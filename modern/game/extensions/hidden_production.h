@@ -4,18 +4,22 @@
 #include <array>
 #include <climits>
 #include <cstdint>
+#include <vector>
 
 namespace GameExtensions::HiddenDelivery {
 // Derived from delivered type counts; never owns a producer or an exit cell.
 struct Production {
     std::array<int64_t,8> factories{};
-    int64_t allPlans{};
+    std::array<int64_t,8> excluded{};
+    int64_t allPlans{},aiSupply{},aiLoad{},independentSatellites{};
     int64_t purifiers{},poweredPurifiers{},radars{},satellites{},infantryHeal{},unitHeal{};
     struct Discounts {
         double infantry=1,units=1,aircraft=1,buildings=1,defenses=1;
     };
     Discounts standard, powered;
-    bool hasPoweredPlant=false;
+    struct Pair { Discounts standard, powered; };
+    std::vector<Pair> specific;
+    bool hasPoweredPlant=false, includesPhysical=false;
     int Healing(bool infantry,int deployed) const noexcept {
         const int64_t count=(infantry?infantryHeal:unitHeal)+deployed;
         return count<=0 ? 0 : count>INT_MAX ? INT_MAX : int(count);

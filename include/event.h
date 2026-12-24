@@ -80,6 +80,7 @@ class EventClass
 			ABANDON_ALL,
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			TOGGLE_POWER,
+			MODULE_INPUT,
 #endif
 
 			LAST_EVENT,

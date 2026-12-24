@@ -144,7 +144,8 @@ static void TriggerChecks(RulesClass&)
         void Assign_Destination(AbstractClass *, bool) override {}
         void Assign_Target(AbstractClass *) override {}
         void QueueMission(MissionType mission, bool) override { CurrentMission = mission; }
-        bool Captured(HouseClass *owner, bool) override { House = owner; return true; }
+        bool refuse{};
+        bool Captured(HouseClass *owner, bool) override { if (refuse) return false; House = owner; return true; }
     };
     InfantryTypeClass prisoner("TRGINF");
     prisoner.MaxStrength = 100;
@@ -177,6 +178,28 @@ static void TriggerChecks(RulesClass&)
         "Ares successful abduction attaches a single passenger and selects passenger turret");
     transport.Cargo.Detach_Object();
     victim.Transporter = nullptr;
+    auto driver=[&](bool reset,bool ignore,bool passive,bool refuse,bool temporal,HouseClass* expected,bool killed) {
+        victim.IsInLimbo=false;
+        victim.House=&enemy;
+        victim.DriverKilled=true;
+        victim.refuse=refuse;
+        country.IsMultiplayPassive=passive;
+        beam.AbductorResetDriver=reset;
+        beam.AbductorIgnoreDriver=ignore;
+        beam.AbductorTemporal=temporal;
+        Check(AresTriggers::Abduct(victim,transport,beam,temporal) && victim.IsInLimbo &&
+            victim.Transporter==&transport && victim.House==expected && victim.DriverKilled==killed &&
+            transport.Cargo.How_Many()==1,"abduction preserves boarding independently of driver and capture");
+        transport.Cargo.Detach_Object();
+        victim.Transporter=nullptr;
+    };
+    const bool passive=country.IsMultiplayPassive;
+    driver(true,false,false,false,false,&owner,false);
+    driver(false,false,false,false,true,&owner,true);
+    driver(true,true,false,false,false,&enemy,true);
+    driver(true,false,true,false,true,&owner,true);
+    driver(true,false,false,true,false,&enemy,true);
+    country.IsMultiplayPassive=passive;
     transport.IsInLimbo = true;
 
     CampaignClass mission("TRGMIS"), debug("TRGDBG");

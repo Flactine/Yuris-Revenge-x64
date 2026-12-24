@@ -22,6 +22,13 @@
 #include "infantry.h"
 #include "infatype.h"
 #include "techno.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "index.h"
+#include "target.h"
+#include "game/engine_combat.h"
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/yrpp_a.h"
+#endif
 #include "cast.h"
 
 // SYNTHETIC: GAMEMD 0x006AEF10 SYMBOL
@@ -582,6 +589,15 @@ void SlaveManagerClass::Killed(TechnoClass * killer, HouseClass * owner)
 		}
 	}
 	TechnoClass * first = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	using YR::Common::Combat::Engine::Identity;
+	const Identity killerId(killer);
+	Identity firstId;
+	const auto live = [](const Identity& id, const TechnoClass* t) {
+		return t && id.Matches(t) && t->IsActive && !t->IsInLimbo &&
+			!t->DestructionSettled && t->Strength > 0;
+	};
+#endif
 	for (int index = SlaveNodes.Count() - 1; index >= 0; index--) {
 		InfantryClass * slave = SlaveNodes[index]->Slave;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -594,13 +610,37 @@ void SlaveManagerClass::Killed(TechnoClass * killer, HouseClass * owner)
 		}
 #endif
 		if (slave != NULL && GameActive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!killerId.Matches(killer)) killer = NULL;
+			const Identity slaveId(slave);
+#endif
 			bool limbo = slave->IsInLimbo;
 			slave->SlaveOwner = NULL;
 			if (limbo) {
 				slave->RegisterDestruction(killer);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!slaveId.Matches(slave)) continue;
+#endif
 				slave->Delete_Me();
 			} else {
 				HouseClass * house;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto policy = GameExtensions::Modules::slaveRulesActive && slave->Class ?
+					GameExtensions::Modules::SlaveRelease(*slave->Class) : uint32_t(YR_SLAVE_NATIVE);
+				if (policy != YR_SLAVE_NATIVE) {
+					// SIDE_NONE must not select an unrelated side-less house.
+					auto* neutral = side != SIDE_NONE ? civilian : nullptr;
+					house = policy == YR_SLAVE_MASTER ? slave->House :
+						policy == YR_SLAVE_SUICIDE ? nullptr :
+						policy == YR_SLAVE_NEUTRAL && neutral ? neutral :
+						killer && killer->House ? killer->House : neutral;
+					if (!house) {
+						int damage = slave->Strength;
+						slave->Take_Damage(damage, 0, Rule->C4Warhead, nullptr, true, false, nullptr);
+						continue;
+					}
+				} else
+#endif
 				if (killer != NULL) {
 					house = killer->House;
 				} else if (owner != NULL) {
@@ -613,15 +653,32 @@ void SlaveManagerClass::Killed(TechnoClass * killer, HouseClass * owner)
 					continue;
 				}
 				slave->Captured(house, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!live(slaveId,slave) || slave->House != house) continue;
+#endif
 				slave->Guard();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!live(slaveId,slave)) continue;
+#endif
 				slave->Cheer(true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!live(firstId,first) && live(slaveId,slave)) {
+					firstId = slaveId;
+#else
 				if (first == NULL) {
+#endif
 					first = slave;
 				}
 			}
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameActive && !ScenarioInit && live(firstId,first) &&
+		!GameExtensions::Battle::Voice(YR_B_FREE_VOICE,first,nullptr,Rule->SlavesFreeSound) &&
+		Rule->SlavesFreeSound != -1) {
+#else
 	if (GameActive && first != NULL && !ScenarioInit && Rule->SlavesFreeSound != -1) {
+#endif
 		VocClass::PlayAt(Rule->SlavesFreeSound, Coord(first->Position));
 	}
 	Owner = NULL;

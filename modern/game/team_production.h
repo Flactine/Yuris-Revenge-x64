@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <cstddef>
+#include <type_traits>
 
 #include <climits>
 #include <cstdint>
@@ -43,11 +45,11 @@ bool Recruitable(Object &object, Owner const *owner)
     return object.House == owner && object.Is_Recruitable(owner);
 }
 
-// Team_Members expands quantities then deletes one matching slot per live
-// member. Work directly on the (at most six) rows. A forced passenger may
-// not match any row, and repeated rows of a type must share the deductions.
-template<class TeamList, class Owner, class Emit, class Match = decltype(nullptr)>
-void Collect(TeamList const & teams, Owner const * owner, Emit emit, Match extra = nullptr)
+// Each admission has charged exactly one requested row or none. Reuse
+// those six counters so overlapping aliases and later conversions cannot
+// reassign demand. No member list, pair queries or temporary type expansion.
+template<class TeamList, class Owner, class Emit>
+void Collect(TeamList const & teams, Owner const * owner, Emit emit)
 {
     for (int i = 0; i < teams.Count(); ++i) {
         auto const * team = teams[i];
@@ -55,35 +57,11 @@ void Collect(TeamList const & teams, Owner const * owner, Emit emit, Match extra
 
         auto const & force = *team->Class->TaskForce;
         constexpr int capacity = std::extent<decltype(force.Members)>::value;
-        int remaining[capacity];
         if (force.ClassCount <= 0 || force.ClassCount > capacity) continue;
         for (int row = 0; row < force.ClassCount; ++row) {
-            remaining[row] = force.Members[row].Quantity;
-        }
-        for (auto * member = team->Member; member; member = member->Member) {
-            auto const * type = member->TClass;
-            int row = 0;
-            for (; row < force.ClassCount; ++row) {
-                if (remaining[row] > 0 && force.Members[row].Class == type) {
-                    --remaining[row];
-                    break;
-                }
-            }
-            if constexpr (!std::is_same_v<Match,decltype(nullptr)>) {
-                if (row == force.ClassCount && extra) {
-                    for (int alt = 0; alt < force.ClassCount; ++alt) {
-                        if (remaining[alt] > 0 && extra(type,force.Members[alt].Class)) {
-                            --remaining[alt];
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        for (int row = 0; row < force.ClassCount; ++row) {
-            if (remaining[row] > 0 && force.Members[row].Class) {
-                emit(force.Members[row].Class, remaining[row], team->CreationFrame);
-            }
+            const auto& need=force.Members[row];
+            if (need.Class && need.Quantity>team->Quantity[row])
+                emit(need.Class,need.Quantity-team->Quantity[row],team->CreationFrame);
         }
     }
 }
@@ -120,12 +98,13 @@ public:
     }
 
     // Is_Recruitable is a pure predicate. Stop once no type needs a recruit.
-    template<class List, class Owner>
-    void Cover(List const & objects, Owner const * owner)
+    template<class List, class Owner, class Observe=std::nullptr_t>
+    void Cover(List const & objects, Owner const * owner, Observe observe=nullptr)
     {
         for (int i = 0; Outstanding && i < objects.Count(); ++i) {
             auto * object = objects[i];
             if (!object || object->House != owner) continue;
+            if constexpr (!std::is_same_v<Observe,std::nullptr_t>) observe(*object);
             const int id = object->Class->HeapID;
             if (id < First || id > Last) continue;
             auto & e = Entries[id];

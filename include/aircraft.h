@@ -6,6 +6,9 @@
 
 #include "foot.h"
 #include "iflyctrl.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/air_intercept.h"
+#endif
 
 class AircraftTypeClass;
 class BuildingClass;
@@ -139,6 +142,7 @@ class AircraftClass : public FootClass, public IFlyControl
 		int DirectionalRounds;
 		xCell OrbitLast;
 		bool OrbitReturnPending;
+		GameExtensions::Intercept::Motion Intercept;
 #endif
 
 	private:

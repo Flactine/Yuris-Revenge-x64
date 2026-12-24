@@ -257,7 +257,10 @@ void GlobalTargets() {
     scanner.House = &owner;
     scanner.Class = &type;
     scanner.Layer = LAYER_NONE;
+    // SDK target validation requires a live type even for the selection spy.
+    UnitTypeClass victim("E4_VICTIM");
     UnitClass first, hostile, last;
+    first.Class = hostile.Class = last.Class = &victim;
     first.House = last.House = &owner;
     hostile.House = &opponent;
     first.Layer = hostile.Layer = last.Layer = LAYER_GROUND;
@@ -283,9 +286,7 @@ void GlobalTargets() {
     first.House = &opponent;
     Check(scan(2, &hostile), "ownership change needs no index invalidation");
     first.House = &owner;
-    UnitTypeClass victim("E4_VICTIM");
     victim.Armor = ARMOR_STEEL;
-    hostile.Class = &victim;
     hostile.EstimatedHealth = 10;
     WarheadTypeClass warhead("E4_WH");
     weapon.WarheadPtr = &warhead;
@@ -313,7 +314,7 @@ void GlobalTargets() {
     type.VHPScan = 1;
     Check(fires(1), "weighted health scan still checks target");
     GameExtensions::Counters::mask = savedMask;
-    hostile.Class = nullptr;
+    first.Class = hostile.Class = last.Class = nullptr;
     type.Weapons[1].Weapon = nullptr;
     weapon.WarheadPtr = nullptr;
     std::puts("PASS E4 passive targeting, selected slot, health and counter ordering");
@@ -322,6 +323,7 @@ void GlobalTargets() {
     scanner.selected = 0;
     UnitClass group[19];
     for (auto& u : group) {
+        u.Class = &victim;
         u.House = &owner;
         u.Layer = LAYER_GROUND;
     }
@@ -339,6 +341,7 @@ void GlobalTargets() {
     weapon.Attack = -20;
     Check(scan(18, &group[18]), "repair scan preserves all eligible allies");
     for (auto& u : group) {
+        u.Class = nullptr;
         u.House = nullptr;
         u.Layer = LAYER_NONE;
     }

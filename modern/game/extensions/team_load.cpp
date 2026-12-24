@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
+#include "unit.h"
 #include "geometry.h"
 #include "team_load.h"
 #include "team_load_api.h"
@@ -98,9 +99,19 @@ int32_t __cdecl RequestBoarding(void* context)
 {
     const auto& cursor = *static_cast<Cursor*>(context);
     if (!cursor.rider) return YR_BOARD_DECLINED;
+    // The native enter mission and the SDK share one boarding seat.
+    // Never redirect another rider, nor send a second request for a held seat.
+    if (cursor.carrier->Fetch_RTTI()==RTTI_UNIT) {
+        const auto& carrier=*static_cast<const UnitClass*>(cursor.carrier);
+        if (carrier.BoardingRider>=0)
+            return carrier.BoardingRider==cursor.rider->Fetch_ID() ? YR_BOARD_PENDING : YR_BOARD_DECLINED;
+        if (carrier.LiftRequest>=0) return YR_BOARD_DECLINED;
+    }
     if (!cursor.bridge) {
         if (!cursor.lift || !cursor.carrier->In_Air()) return YR_BOARD_NATIVE;
-        if (!cursor.carrier->House || !cursor.carrier->House->Is_Ally(cursor.rider)) return YR_BOARD_DECLINED;
+        if (!cursor.carrier->House || !cursor.rider->House ||
+            !cursor.carrier->House->Is_Ally(cursor.rider) || !cursor.rider->House->Is_Ally(cursor.carrier))
+            return YR_BOARD_DECLINED;
         Enter(context);
         return Entering(*cursor.rider) ? YR_BOARD_PENDING : YR_BOARD_DECLINED;
     }
@@ -130,7 +141,7 @@ bool Step(TeamClass& team)
     const auto* api = Service();
     if (!api) return false;
     Cursor cursor{team.Get_Member(), Boarding()};
-    const PH_LoadOpsV1 ops{&cursor, NextCarrier, NextRider, (cursor.bridge || RulesActive()) ? RequestBoarding : nullptr, Enter};
+    const PH_LoadOpsV1 ops{&cursor, NextCarrier, NextRider, RequestBoarding, Enter};
     return api->step(&ops) == 1;
 }
 }

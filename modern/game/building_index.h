@@ -5,12 +5,16 @@
 #include <map>
 #include "rtti.hh"
 
+class Coord;
+class TechnoClass;
 class BuildingClass;
 class HouseClass;
 class TechnoTypeClass;
 
 namespace BuildingIndex {
 bool IsEnhancer(int id);
+int CountGridAt(const HouseClass*,const Coord&,int source,int radius,int footprint);
+int CountGrid(const HouseClass*,const TechnoClass*,int source,int radius);
 int32_t __cdecl CountEnhancers(void* context,int32_t source,int32_t radius);
 std::map<int, BuildingClass*> const& Forwarders();
 struct Candidate {
@@ -26,6 +30,7 @@ void Remove(BuildingClass const* building);
 void Forget(HouseClass const* owner);
 void Clear();
 void Rebuild();
+int BonusFactories(HouseClass const* owner, RTTIType type, bool naval, int active);
 unsigned FactoryCountries(HouseClass const* owner, RTTIType type, bool naval);
 bool HasUnscored(HouseClass const* owner, int type);
 bool HasUpgrade(HouseClass const* owner, int type);

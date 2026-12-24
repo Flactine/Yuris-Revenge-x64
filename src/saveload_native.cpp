@@ -13,6 +13,7 @@
 #include "ilinkstm.h"
 #include "persiststream.h"
 #include "saveformat.h"
+#include "game/extensions/ordered_layers.h"
 #include "savever.h"
 #include "persistence/load_scenario.h"
 #include "persistence/network_save.h"
@@ -21,6 +22,8 @@
 #include "persistence/policy_block.h"
 #include "persistence/line_snapshot.h"
 #include "game/extensions/production_lines.h"
+#include "game/extensions/yrpp_a.h"
+#include "persistence/module_snapshot.h"
 #include "persistence/save_stream.h"
 #include <optional>
 
@@ -45,6 +48,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 
 	NativeSave::PolicyBlock policy;
 	NativeSave::LineSnapshot lines;
+	NativeSave::ModuleSnapshot modules;
 	NativeSave::ClientSave values;
 	bool loaded;
 	std::optional<SwizzleLoadScope> pending;
@@ -78,7 +82,8 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 		if (client && !values.Read(storage, type == NativeSave::Campaign)) return false;
 		if (!policy.Read(storage, NativeSave::PolicyVersion(),NativeSave::VariableVersion())) return false;
 
-		if (!lines.Read(storage) || (!lines.words.empty() && !GameExtensions::Lines::Supported())) return false;
+		if (!modules.Read(storage) || !GameExtensions::Modules::Preflight(modules.bytes,!network || GameExtensions::Modules::NetworkState())) return false;
+        if (!lines.Read(storage) || (!lines.words.empty() && !GameExtensions::Lines::Supported())) return false;
 		IStreamPtr content;
 		if (FAILED(storage->OpenStream(L"CONTENTS", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE, 0, &content))) {
 			return false;
@@ -109,6 +114,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 		pending.emplace();
 		file_cost.Next(FrameCost::FileStage::Restore);
 		NativeSave::BeginScenarioLoad(type);
+		GameExtensions::LayerOrder::BeginRestore((uint64_t(policy.header.layerSerialHigh)<<32)|policy.header.layerSerialLow);
 		loaded = NativeSave::ReadScenario(stream, saved);
 		file_cost.Next(FrameCost::FileStage::Unlink);
 		const HRESULT unlinked = link->Unlink_Stream(nullptr);
@@ -134,6 +140,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 	pending.reset();
 	file_cost.Stop();
 	if (!loaded) {
+		GameExtensions::LayerOrder::Clear();
 		NativeSave::DiscardScenarioRestore();
 		NativeSave::RestoreRandom(*previous);
 		return false;
@@ -142,7 +149,8 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 	FrameCost::FileTimer activate_cost(FrameCost::FileStage::Activate);
 	{
 		NativeSave::PolicyRestore restoring(policy);
-		if (!NativeSave::FinishScenarioLoad(lines)) {
+		const auto watermark=(uint64_t(policy.header.layerSerialHigh)<<32)|policy.header.layerSerialLow;
+		if (!GameExtensions::LayerOrder::Restore(watermark) || !NativeSave::FinishScenarioLoad(lines) || !GameExtensions::Modules::Restore(modules.bytes,!network || GameExtensions::Modules::NetworkState())) {
 			NativeSave::DiscardScenarioRestore();
 			NativeSave::RestoreRandom(*previous);
 			return false;
@@ -153,6 +161,9 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 	NativeSave::RestoreRandom(*saved);
 	if (client) *client = values;
 	transition.Commit();
+	// Restored observers activate the module providers. Never ask for old
+	// sampling positions while DLL-owned references are still being rebound.
+	GameExtensions::Modules::RebuildRestoredRadar();
 	operation.sample.success = true;
 	FUN_004068E0("LOADING GAME [%s] - Complete\n\n", file_name);
 	return true;

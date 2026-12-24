@@ -10,6 +10,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_sw.h"
 #include "game/extensions/techno_policy.h"
+#include "game/extensions/rule_views.h"
 #endif
 #include "_map.h"
 #include "_mixfile.h"
@@ -1179,7 +1180,16 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		CanBeOccupied = ini.Get_Bool(IniName, "CanBeOccupied", CanBeOccupied);
 		CanOccupyFire = ini.Get_Bool(IniName, "CanOccupyFire", CanOccupyFire);
 		ShowOccupantPips = ini.Get_Bool(IniName, "ShowOccupantPips", ShowOccupantPips);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // The native muzzle and evacuation offsets share this fixed capacity.
+        // Invalid map overrides leave a valid lower-layer capacity intact.
+        const unsigned slots=sizeof(MuzzleFlash)/sizeof(MuzzleFlash[0]);
+        if (unsigned(MaxNumberOccupants)>slots) MaxNumberOccupants=0;
+        const int seats=ini.Get_Int(IniName,"MaxNumberOccupants",MaxNumberOccupants);
+        if (unsigned(seats)<=slots) MaxNumberOccupants=seats;
+#else
 		MaxNumberOccupants = ini.Get_Int(IniName, "MaxNumberOccupants", MaxNumberOccupants);
+#endif
 		NumberImpassableRows = ini.Get_Int(IniName, "NumberImpassableRows", NumberImpassableRows);
 		ProduceCashStartup = ini.Get_Int(IniName, "ProduceCashStartup", ProduceCashStartup);
 		ProduceCashAmount = ini.Get_Int(IniName, "ProduceCashAmount", ProduceCashAmount);
@@ -1419,7 +1429,9 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		if (strlen(key) != 0) {
 			strcpy(BuildupFilename, key);
 		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		Fetch_Building_Normal_Image(Scen->Theater);
+#endif
 		sprintf(triple_def, "%d,%d,%d", Anims[BSTATE_IDLE].Start, Anims[BSTATE_IDLE].Count,
 				Anims[BSTATE_IDLE].Rate);
 		if (ArtINI.Get_String(GraphicName, "AnimIdle", triple_def, triple_out, 64) > 0) {
@@ -1458,9 +1470,14 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		READ_ANIM(BANIM_SPECIAL_FOUR, BANIM_SPECIAL_FOUR, "SpecialAnimFour");
 		READ_ANIM(BANIM_LOW_POWER, BANIM_LOW_POWER, "LowPower");
 		READ_ANIM(BANIM_SUPER_LOW_POWER, BANIM_SUPER_LOW_POWER, "SuperLowPower");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		READ_ANIM(BANIM_PRODUCTION, BANIM_PRODUCTION, "ProductionAnim");
+		READ_ANIM(BANIM_PRE_PRODUCTION, BANIM_PRE_PRODUCTION, "PreProductionAnim");
+#else
 		READ_ANIM_PLAIN(BANIM_PRODUCTION, BANIM_PRODUCTION, "ProductionAnim");
-		READ_ANIM(BANIM_IDLE, BANIM_IDLE, "IdleAnim");
 		READ_ANIM_PLAIN(BANIM_PRE_PRODUCTION, BANIM_PRE_PRODUCTION, "PreProductionAnim");
+#endif
+		READ_ANIM(BANIM_IDLE, BANIM_IDLE, "IdleAnim");
 		ini.Get_String(IniName, "TurretAnim", "", key, 16);
 		if (strlen(key) != 0) {
 			strcpy(AnimData[BANIM_TURRET].Anim, key);
@@ -1486,6 +1503,10 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		IsTurretAnimAVoxel = ini.Get_Bool(IniName, "TurretAnimIsVoxel", IsTurretAnimAVoxel);
 		IsBarrelAnimAVoxel = ini.Get_Bool(IniName, "BarrelAnimIsVoxel", IsBarrelAnimAVoxel);
 		ini.Get_String(IniName, "VoxelBarrelFile", VoxelBarrelFile, VoxelBarrelFile, 16);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// This also fetches the turret and barrel. Map-only types may have no later theater reload.
+		Fetch_Building_Normal_Image(Scen->Theater);
+#endif
 		VoxelBarrelOffsetToPitchPivotPoint =
 			ini.Get_Point(IniName, "VoxelBarrelOffsetToPitchPivotPoint", VoxelBarrelOffsetToPitchPivotPoint);
 		VoxelBarrelOffsetToRotatePivotPoint =
@@ -2091,6 +2112,7 @@ bool BuildingTypeClass::FUN_00465D30(void) const
 bool BuildingTypeClass::IsVehicle(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto* p=GameExtensions::RuleViews::BuildingPolicy(this);p && p->vehicle>=0) return p->vehicle!=0;
 	return UndeploysInto != nullptr && Width() == 1 && Height() == 1;
 #else
 	return(UndeploysInto != NULL && SizeWidth[Size] == 1 && SizeHeight[Size] == 1);

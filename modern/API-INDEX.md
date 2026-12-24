@@ -1,6 +1,6 @@
 # 原生 x64 API 暴露索引
 
-94 组服务与 ABI 版本 · 123 个引擎函数和方法 · 361 个服务表成员 · 65 个基础或辅助回调 · 33 个回调类型 · 108 个引用章节
+109 组服务与 ABI 版本 · 123 个引擎函数和方法 · 539 个服务表成员 · 158 个基础或辅助回调 · 51 个回调类型 · 117 个引用章节
 
 由 [tools/api_index.py](../tools/api_index.py) 生成。请修改声明或功能文档后重新生成。使用 Ctrl+F 搜中文用途、服务 ID、表成员、类型或函数。 [服务目录](#服务目录) · [扩展接口](#扩展接口) · [通用接口](#通用接口) · [章节反查](#章节反查)
 
@@ -12,100 +12,115 @@
 
 服务 ID 和版本 | 用途 | 宿主动作与源码 | 接口表 | 章节
 ---|---|---|---|---
-`Kaleidoscope.CarryallBoarding ABI 1` | 小队装载与运输机登机 | 宿主查询 [1](../modern/game/extensions/team_load.cpp#L27) | [`YR_CarryallBoardingV1`](../modern/game/extensions/team_load_api.h#L14) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183)
-`Kaleidoscope.HUD ABI 1` | HUD 联动 | 宿主查询 [1](../modern/game/extensions/extension_ui.cpp#L62) [2](../modern/game/extensions/observer_sidebar.inc#L358) [3](../modern/game/extensions/tooltip_ui.cpp#L73) [4](../modern/game/extensions/yard_ui.cpp#L311) [5](../src/bittext.cpp#L374) [6](../src/init.cpp#L5499) | [`KaleidoscopeHudV1`](../modern/game/extensions/companion_ui.h#L8) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D054](../modern/EXTENSION-WORK.md?plain=1#L227) [D055](../modern/EXTENSION-WORK.md?plain=1#L242) [D056](../modern/EXTENSION-WORK.md?plain=1#L261) [D061](../modern/PHOBOS-EXTENSION.md?plain=1#L153)
-`Phobos.AIConditions ABI 1` | AI 触发条件 | 宿主查询 [1](../modern/game/extensions/ai_conditions.cpp#L40) [2](../modern/game/extensions/rule_views.cpp#L108) | [`PhobosAIConditionsV1`](../modern/game/extensions/ai_conditions_api.h#L24) [`PhobosTriggerRulesV1`](../modern/game/extensions/phobos_rule_views.h#L242) | [D070](../modern/PHOBOS-EXTENSION.md?plain=1#L382)
-`Phobos.Adjacency ABI 1` | 建筑邻接 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L92) | [`PhobosAdjacencyV1`](../modern/game/extensions/adjacency_api.h#L11) | [D079](../modern/PHOBOS-EXTENSION.md?plain=1#L461)
-`Phobos.AirportExit ABI 1` | 机场出厂 | 宿主查询 [1](../modern/game/extensions/airport_exit.cpp#L24) | [`PhobosAircraftEntryV1`](../modern/game/extensions/airport_exit.h#L12) [`PhobosAirportExitV1`](../modern/game/extensions/airport_exit.h#L6) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D056](../modern/EXTENSION-WORK.md?plain=1#L261)
-`Phobos.Banner ABI 1` | 地图横幅 | 宿主查询 [1](../modern/game/extensions/banners.cpp#L44) | [`PhobosBannerV1`](../modern/game/extensions/banner_api.h#L32) | [D076](../modern/PHOBOS-EXTENSION.md?plain=1#L437)
-`Phobos.BuildLimits ABI 1` | 建造限制 | 宿主查询 [1](../modern/game/extensions/build_limits.cpp#L50) | [`PhobosBuildLimitsV1`](../modern/game/extensions/build_limits_api.h#L28) | [D077](../modern/PHOBOS-EXTENSION.md?plain=1#L444)
-`Phobos.CameoOrder ABI 1` | 图标排序 | 宿主查询 [1](../modern/game/extensions/cameo_order.cpp#L36) | [`PhobosCameoOrderV1`](../modern/game/extensions/cameo_order_api.h#L16) | [D061](../modern/PHOBOS-EXTENSION.md?plain=1#L153)
-`Phobos.DropCrate ABI 1` | 掉落箱子 | 宿主查询 [1](../modern/game/extensions/drop_crate.cpp#L27) | [`PhobosDropCrateV1`](../modern/game/extensions/drop_crate_api.h#L25) | [D075](../modern/PHOBOS-EXTENSION.md?plain=1#L429)
-`Phobos.ExtendedBuildingPlacing ABI 1` | 放置、让路与部署 | 宿主查询 [1](../modern/game/extensions/placing.cpp#L53) [2](../modern/game/extensions/placing.cpp#L169) [3](../modern/game/extensions/placing.cpp#L398) [4](../modern/game/extensions/rule_views.cpp#L138) | [`PhobosPlacingAutoV1`](../modern/game/extensions/placing_api.h#L29) [`PhobosPlacingV1`](../modern/game/extensions/placing_api.h#L11) [`PhobosSiteRulesV1`](../modern/game/extensions/phobos_rule_views.h#L237) [`PhobosSiteSelectionV1`](../modern/game/extensions/placing_candidates.h#L16) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D080](../modern/PHOBOS-EXTENSION.md?plain=1#L471) [D105](../modern/YRPP-X64-S0.md?plain=1#L41)
-`Phobos.HUD ABI 1` | HUD 联动 | 宿主查询 [1](../modern/game/extensions/extension_ui.cpp#L60) [2](../modern/game/extensions/rule_views.cpp#L159) [3](../modern/game/extensions/rule_views.cpp#L162) [4](../modern/game/extensions/yard_ui.cpp#L212) | [`PhobosFactoryHudV1`](../modern/game/extensions/companion_ui.h#L23) [`PhobosHudRulesV1`](../modern/game/extensions/phobos_rule_views.h#L247) [`PhobosHudV1`](../modern/game/extensions/companion_ui.h#L16) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D061](../modern/PHOBOS-EXTENSION.md?plain=1#L153)
-`Phobos.HouseActions ABI 1` | 所属方动作 | 宿主查询 [1](../modern/game/extensions/house_actions.cpp#L20) | [`PhobosHouseActionsV1`](../modern/game/extensions/house_actions_api.h#L20) | [D073](../modern/PHOBOS-EXTENSION.md?plain=1#L414)
-`Phobos.MapActions ABI 1` | 地图动作 | 宿主查询 [1](../modern/game/extensions/map_actions.cpp#L32) | [`PhobosMapActionsV1`](../modern/game/extensions/map_actions_api.h#L20) | [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L337)
-`Phobos.MapEvents ABI 1` | 地图事件 | 宿主查询 [1](../modern/game/extensions/map_events.cpp#L22) | [`PhobosMapEventsV1`](../modern/game/extensions/map_events_api.h#L29) | [D071](../modern/PHOBOS-EXTENSION.md?plain=1#L395)
-`Phobos.MapStrike ABI 1` | 地图发射超武 | 宿主查询 [1](../modern/game/extensions/map_strike.cpp#L28) | [`PhobosMapStrikeV1`](../modern/game/extensions/strike_api.h#L33) | [D072](../modern/PHOBOS-EXTENSION.md?plain=1#L404)
-`Phobos.MapVariables ABI 1` | 地图变量 | 宿主查询 [1](../modern/game/extensions/map_rules.cpp#L66) | [`PhobosMapVariablesV1`](../modern/game/extensions/map_variables.h#L20) | [D065](../modern/PHOBOS-EXTENSION.md?plain=1#L328)
-`Phobos.Mission ABI 1` | 任务与计时器 | 宿主查询 [1](../modern/game/extensions/mission_actions.cpp#L23) | [`PhobosMissionV1`](../modern/game/extensions/mission_api.h#L21) | [D074](../modern/PHOBOS-EXTENSION.md?plain=1#L421)
-`Phobos.SWSidebar ABI 1` | 超武侧栏 | 宿主查询 [1](../modern/game/extensions/sw_sidebar.cpp#L238) [2](../modern/game/extensions/sw_sidebar.cpp#L442) | [`PhobosSWBarV1`](../modern/game/extensions/sw_sidebar_api.h#L22) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D054](../modern/EXTENSION-WORK.md?plain=1#L227) [D061](../modern/PHOBOS-EXTENSION.md?plain=1#L153)
-`Phobos.SelectedDisplay ABI 1` | phobos_rule_views | 宿主查询 [1](../modern/game/extensions/rule_views.cpp#L165) [2](../modern/game/extensions/selected_display.cpp#L164) [3](../modern/game/extensions/selected_display.cpp#L166) | [`PhobosEntryRulesV1`](../modern/game/extensions/phobos_rule_views.h#L253) [`PhobosSelectedV1`](../modern/game/extensions/selected_display_api.h#L42) | [D061](../modern/PHOBOS-EXTENSION.md?plain=1#L153)
-`Phobos.TeamChrono ABI 1` | 超时空小队 | 宿主查询 [1](../modern/game/extensions/team_chrono.cpp#L30) | [`PhobosTeamChronoV1`](../modern/game/extensions/team_chrono_api.h#L14) | [D059](../modern/PHOBOS-EXTENSION.md?plain=1#L119) [D067](../modern/PHOBOS-EXTENSION.md?plain=1#L349)
-`Phobos.TeamCombat ABI 1` | 小队战斗 | 宿主查询 [1](../modern/game/extensions/team_combat.cpp#L32) | [`PhobosTeamCombatV1`](../modern/game/extensions/team_combat_api.h#L15) | [D068](../modern/PHOBOS-EXTENSION.md?plain=1#L360)
-`Phobos.TeamFlow ABI 1` | 脚本流程 | 宿主查询 [1](../modern/game/extensions/team_flow.cpp#L34) | [`PhobosTeamFlowV1`](../modern/game/extensions/team_flow_api.h#L18) | [D067](../modern/PHOBOS-EXTENSION.md?plain=1#L349)
-`Phobos.TeamLoad ABI 1` | 小队装载与运输机登机 | 宿主查询 [1](../modern/game/extensions/team_load.cpp#L21) | [`PhobosTeamLoadV1`](../modern/game/extensions/team_load_api.h#L40) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L337)
-`Phobos.TeamOrders ABI 1` | 小队命令 | 宿主查询 [1](../modern/game/extensions/team_orders.cpp#L23) | [`PhobosTeamOrdersV1`](../modern/game/extensions/team_orders_api.h#L20) | [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L337)
-`Phobos.TeamRaid ABI 1` | 工程师突袭 | 宿主查询 [1](../modern/game/extensions/team_raid.cpp#L34) | [`PhobosTeamRaidV1`](../modern/game/extensions/team_raid_api.h#L11) | [D069](../modern/PHOBOS-EXTENSION.md?plain=1#L371)
-`Phobos.TeamRepair ABI 1` | 小队维修 | 宿主查询 [1](../modern/game/extensions/team_repair.cpp#L27) | [`PhobosTeamRepairV1`](../modern/game/extensions/team_repair_api.h#L20) | [D067](../modern/PHOBOS-EXTENSION.md?plain=1#L349)
-`Phobos.TechnoPolicy ABI 1` | 单位规则、战斗与箱子 | 宿主查询 [1](../modern/game/extensions/extension_sidebar.cpp#L312) [2](../modern/game/extensions/rule_views.cpp#L114) [3](../modern/game/extensions/rule_views.cpp#L117) [4](../modern/game/extensions/rule_views.cpp#L120) [5](../modern/game/extensions/rule_views.cpp#L123) [6](../modern/game/extensions/rule_views.cpp#L126) [7](../modern/game/extensions/rule_views.cpp#L129) [8](../modern/game/extensions/rule_views.cpp#L132) [9](../modern/game/extensions/rule_views.cpp#L135) [10](../modern/game/extensions/rule_views.cpp#L141) [11](../modern/game/extensions/rule_views.cpp#L144) [12](../modern/game/extensions/rule_views.cpp#L147) [13](../modern/game/extensions/rule_views.cpp#L150) [14](../modern/game/extensions/rule_views.cpp#L153) [15](../modern/game/extensions/rule_views.cpp#L156) [16](../modern/game/extensions/techno_policy.cpp#L151) [17](../modern/game/extensions/techno_policy.cpp#L158) [18](../modern/game/extensions/techno_policy.cpp#L163) [19](../modern/game/extensions/techno_policy.cpp#L168) [20](../modern/game/extensions/techno_policy.cpp#L173) [21](../modern/game/extensions/techno_policy.cpp#L178) [22](../modern/game/extensions/techno_policy.cpp#L183) [23](../modern/game/extensions/techno_policy.cpp#L188) [24](../modern/game/extensions/techno_policy.cpp#L193) [25](../modern/game/extensions/techno_policy.cpp#L198) [26](../modern/game/extensions/techno_policy.cpp#L203) | [`PhobosTechnoPolicyV1`](../modern/game/extensions/techno_policy_api.h#L83) [`PhobosTypeRulesV1`](../modern/game/extensions/phobos_rule_views.h#L258) | [D056](../modern/EXTENSION-WORK.md?plain=1#L261) [D059](../modern/PHOBOS-EXTENSION.md?plain=1#L119) [D060](../modern/PHOBOS-EXTENSION.md?plain=1#L131) [D065](../modern/PHOBOS-EXTENSION.md?plain=1#L328) [D078](../modern/PHOBOS-EXTENSION.md?plain=1#L454) [D082](../modern/PHOBOS-EXTENSION.md?plain=1#L497) [D083](../modern/PHOBOS-EXTENSION.md?plain=1#L505) [D084](../modern/PHOBOS-EXTENSION.md?plain=1#L525) [D085](../modern/PHOBOS-EXTENSION.md?plain=1#L537) [D086](../modern/PHOBOS-EXTENSION.md?plain=1#L547) [D087](../modern/PHOBOS-EXTENSION.md?plain=1#L557) [D088](../modern/PHOBOS-EXTENSION.md?plain=1#L567) [D089](../modern/PHOBOS-EXTENSION.md?plain=1#L575) [D090](../modern/PHOBOS-EXTENSION.md?plain=1#L585) [D091](../modern/PHOBOS-EXTENSION.md?plain=1#L595) [D092](../modern/PHOBOS-EXTENSION.md?plain=1#L607) [D093](../modern/PHOBOS-EXTENSION.md?plain=1#L617) [D094](../modern/PHOBOS-EXTENSION.md?plain=1#L627) [D095](../modern/PHOBOS-EXTENSION.md?plain=1#L637) [D096](../modern/PHOBOS-EXTENSION.md?plain=1#L647) [D097](../modern/PHOBOS-EXTENSION.md?plain=1#L657)
-`Phobos.Tooltips ABI 1` | 提示文字 | 宿主查询 [1](../modern/game/extensions/tooltip_ui.cpp#L194) [2](../modern/game/extensions/tooltip_ui.cpp#L196) | [`PhobosTooltipV1`](../modern/game/extensions/tooltip_api.h#L18) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D061](../modern/PHOBOS-EXTENSION.md?plain=1#L153) [D062](../modern/PHOBOS-EXTENSION.md?plain=1#L185)
-`phobos.attach_effect ABI 1` | 附加效果及其来源 | 宿主查询 [1](../modern/game/extensions/attach_runtime.inc#L15) [2](../modern/game/extensions/counter_runtime.cpp#L385) [3](../modern/game/extensions/rules_session.cpp#L220) | [`YR_AttachEffectV1`](../modern/game/extensions/attach_effect.h#L53) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D104](../modern/YRPP-X64-S0.md?plain=1#L7) [D107](../modern/YRPP-X64-S0.md?plain=1#L54)
-`phobos.interceptor ABI 1` | 抛射体拦截 | 宿主查询 [1](../modern/game/extensions/observation_runtime.inc#L1122) [2](../modern/game/extensions/rules_session.cpp#L224) | [`YR_InterceptorV1`](../modern/game/extensions/interceptor_policy.h#L11) | [D010](../modern/COMMON-API.md?plain=1#L25) [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.achievement.record ABI 1` | 成就记录 | 宿主查询 [1](../modern/game/extensions/control_session.cpp#L249) [2](../modern/game/extensions/control_session.cpp#L270) [3](../modern/game/extensions/control_session.cpp#L322) [4](../modern/game/extensions/optional_policies.h#L76) | [`YR_AchievementSpawnV1`](../modern/game/extensions/achievement.h#L43) [`YR_AchievementStatsV1`](../modern/game/extensions/achievement.h#L21) [`YR_AchievementTimingV1`](../modern/game/extensions/achievement.h#L27) [`YR_AchievementV1`](../modern/game/extensions/achievement.h#L11) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.ai.planning ABI 1` | phase3_rules_api | 宿主查询 [1](../modern/game/extensions/phase3_rules.cpp#L48) | [`YR_AIPlanningV1`](../modern/game/extensions/phase3_rules_api.h#L437) | —
+`Kaleidoscope.CarryallBoarding ABI 1` | 小队装载与运输机登机 | 宿主查询 [1](../modern/game/extensions/team_load.cpp#L28) | [`YR_CarryallBoardingV1`](../modern/game/extensions/team_load_api.h#L14) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188)
+`Kaleidoscope.HUD ABI 1` | HUD 联动 | 宿主查询 [1](../modern/game/extensions/extension_ui.cpp#L67) [2](../modern/game/extensions/observer_sidebar.inc#L375) [3](../modern/game/extensions/tooltip_ui.cpp#L74) [4](../modern/game/extensions/yard_ui.cpp#L311) [5](../src/bittext.cpp#L374) [6](../src/init.cpp#L5566) | [`KaleidoscopeHudV1`](../modern/game/extensions/companion_ui.h#L8) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D054](../modern/EXTENSION-WORK.md?plain=1#L232) [D055](../modern/EXTENSION-WORK.md?plain=1#L247) [D056](../modern/EXTENSION-WORK.md?plain=1#L266) [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L155)
+`Phobos.AIConditions ABI 1` | AI 触发条件 | 宿主查询 [1](../modern/game/extensions/ai_conditions.cpp#L40) [2](../modern/game/extensions/rule_views.cpp#L245) | [`PhobosAIConditionsV1`](../modern/game/extensions/ai_conditions_api.h#L24) [`PhobosTriggerRulesV1`](../modern/game/extensions/phobos_rule_views.h#L311) | [D075](../modern/PHOBOS-EXTENSION.md?plain=1#L384)
+`Phobos.Adjacency ABI 1` | 建筑邻接 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L95) | [`PhobosAdjacencyV1`](../modern/game/extensions/adjacency_api.h#L11) | [D084](../modern/PHOBOS-EXTENSION.md?plain=1#L463)
+`Phobos.AirportExit ABI 1` | 机场出厂 | 宿主查询 [1](../modern/game/extensions/airport_exit.cpp#L27) | [`PhobosAircraftEntryV1`](../modern/game/extensions/airport_exit.h#L12) [`PhobosAirportExitV1`](../modern/game/extensions/airport_exit.h#L6) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D056](../modern/EXTENSION-WORK.md?plain=1#L266)
+`Phobos.Banner ABI 1` | 地图横幅 | 宿主查询 [1](../modern/game/extensions/banners.cpp#L44) | [`PhobosBannerV1`](../modern/game/extensions/banner_api.h#L32) | [D081](../modern/PHOBOS-EXTENSION.md?plain=1#L439)
+`Phobos.BuildLimits ABI 1` | 建造限制 | 宿主查询 [1](../modern/game/extensions/build_limits.cpp#L54) | [`PhobosBuildLimitsV1`](../modern/game/extensions/build_limits_api.h#L28) | [D082](../modern/PHOBOS-EXTENSION.md?plain=1#L446)
+`Phobos.CameoOrder ABI 1` | 图标排序 | 宿主查询 [1](../modern/game/extensions/cameo_order.cpp#L36) | [`PhobosCameoOrderV1`](../modern/game/extensions/cameo_order_api.h#L16) | [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L155)
+`Phobos.DropCrate ABI 1` | 掉落箱子 | 宿主查询 [1](../modern/game/extensions/drop_crate.cpp#L27) | [`PhobosDropCrateV1`](../modern/game/extensions/drop_crate_api.h#L25) | [D080](../modern/PHOBOS-EXTENSION.md?plain=1#L431)
+`Phobos.ExtendedBuildingPlacing ABI 1` | 放置、让路与部署 | 宿主查询 [1](../modern/game/extensions/construction_cover.inc#L23) [2](../modern/game/extensions/placing.cpp#L59) [3](../modern/game/extensions/placing.cpp#L175) [4](../modern/game/extensions/placing.cpp#L425) [5](../modern/game/extensions/rule_views.cpp#L275) [6](../src/init.cpp#L5576) | [`PhobosPlacingAutoV1`](../modern/game/extensions/placing_api.h#L29) [`PhobosPlacingV1`](../modern/game/extensions/placing_api.h#L11) [`PhobosSiteRulesV1`](../modern/game/extensions/phobos_rule_views.h#L306) [`PhobosSiteSelectionV1`](../modern/game/extensions/placing_candidates.h#L16) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D085](../modern/PHOBOS-EXTENSION.md?plain=1#L473) [D114](../modern/YRPP-X64-S0.md?plain=1#L41)
+`Phobos.HUD ABI 1` | HUD 联动 | 宿主查询 [1](../modern/game/extensions/extension_ui.cpp#L65) [2](../modern/game/extensions/rule_views.cpp#L296) [3](../modern/game/extensions/rule_views.cpp#L299) [4](../modern/game/extensions/yard_ui.cpp#L212) | [`PhobosFactoryHudV1`](../modern/game/extensions/companion_ui.h#L23) [`PhobosHudRulesV1`](../modern/game/extensions/phobos_rule_views.h#L316) [`PhobosHudV1`](../modern/game/extensions/companion_ui.h#L16) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L155)
+`Phobos.HouseActions ABI 1` | 所属方动作 | 宿主查询 [1](../modern/game/extensions/house_actions.cpp#L20) | [`PhobosHouseActionsV1`](../modern/game/extensions/house_actions_api.h#L20) | [D078](../modern/PHOBOS-EXTENSION.md?plain=1#L416)
+`Phobos.MapActions ABI 1` | 地图动作 | 宿主查询 [1](../modern/game/extensions/map_actions.cpp#L32) | [`PhobosMapActionsV1`](../modern/game/extensions/map_actions_api.h#L20) | [D071](../modern/PHOBOS-EXTENSION.md?plain=1#L339)
+`Phobos.MapEvents ABI 1` | 地图事件 | 宿主查询 [1](../modern/game/extensions/map_events.cpp#L22) | [`PhobosMapEventsV1`](../modern/game/extensions/map_events_api.h#L29) | [D076](../modern/PHOBOS-EXTENSION.md?plain=1#L397)
+`Phobos.MapStrike ABI 1` | 地图发射超武 | 宿主查询 [1](../modern/game/extensions/map_strike.cpp#L28) | [`PhobosMapStrikeV1`](../modern/game/extensions/strike_api.h#L33) | [D077](../modern/PHOBOS-EXTENSION.md?plain=1#L406)
+`Phobos.MapVariables ABI 1` | 地图变量 | 宿主查询 [1](../modern/game/extensions/map_rules.cpp#L68) [2](../src/init.cpp#L5541) | [`PhobosMapVariablesV1`](../modern/game/extensions/map_variables.h#L20) | [D070](../modern/PHOBOS-EXTENSION.md?plain=1#L330)
+`Phobos.Mission ABI 1` | 任务与计时器 | 宿主查询 [1](../modern/game/extensions/mission_actions.cpp#L25) | [`PhobosMissionV1`](../modern/game/extensions/mission_api.h#L21) | [D079](../modern/PHOBOS-EXTENSION.md?plain=1#L423)
+`Phobos.SWSidebar ABI 1` | 超武侧栏 | 宿主查询 [1](../modern/game/extensions/sw_sidebar.cpp#L238) [2](../modern/game/extensions/sw_sidebar.cpp#L442) | [`PhobosSWBarV1`](../modern/game/extensions/sw_sidebar_api.h#L22) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D054](../modern/EXTENSION-WORK.md?plain=1#L232) [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L155)
+`Phobos.SelectedDisplay ABI 1` | phobos_rule_views | 宿主查询 [1](../modern/game/extensions/rule_views.cpp#L302) [2](../modern/game/extensions/selected_display.cpp#L171) [3](../modern/game/extensions/selected_display.cpp#L173) | [`PhobosEntryRulesV1`](../modern/game/extensions/phobos_rule_views.h#L322) [`PhobosSelectedV1`](../modern/game/extensions/selected_display_api.h#L42) | [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L155)
+`Phobos.TeamChrono ABI 1` | 超时空小队 | 宿主查询 [1](../modern/game/extensions/team_chrono.cpp#L30) | [`PhobosTeamChronoV1`](../modern/game/extensions/team_chrono_api.h#L14) | [D064](../modern/PHOBOS-EXTENSION.md?plain=1#L119) [D072](../modern/PHOBOS-EXTENSION.md?plain=1#L351)
+`Phobos.TeamCombat ABI 1` | 小队战斗 | 宿主查询 [1](../modern/game/extensions/team_combat.cpp#L32) | [`PhobosTeamCombatV1`](../modern/game/extensions/team_combat_api.h#L15) | [D073](../modern/PHOBOS-EXTENSION.md?plain=1#L362)
+`Phobos.TeamFlow ABI 1` | 脚本流程 | 宿主查询 [1](../modern/game/extensions/team_flow.cpp#L34) | [`PhobosTeamFlowV1`](../modern/game/extensions/team_flow_api.h#L18) | [D072](../modern/PHOBOS-EXTENSION.md?plain=1#L351)
+`Phobos.TeamLoad ABI 1` | 小队装载与运输机登机 | 宿主查询 [1](../modern/game/extensions/team_load.cpp#L22) | [`PhobosTeamLoadV1`](../modern/game/extensions/team_load_api.h#L40) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D071](../modern/PHOBOS-EXTENSION.md?plain=1#L339)
+`Phobos.TeamOrders ABI 1` | 小队命令 | 宿主查询 [1](../modern/game/extensions/team_orders.cpp#L23) | [`PhobosTeamOrdersV1`](../modern/game/extensions/team_orders_api.h#L20) | [D043](../modern/EXTENSION-WORK.md?plain=1#L55) [D071](../modern/PHOBOS-EXTENSION.md?plain=1#L339)
+`Phobos.TeamRaid ABI 1` | 工程师突袭 | 宿主查询 [1](../modern/game/extensions/team_raid.cpp#L35) | [`PhobosTeamRaidV1`](../modern/game/extensions/team_raid_api.h#L11) | [D074](../modern/PHOBOS-EXTENSION.md?plain=1#L373)
+`Phobos.TeamRepair ABI 1` | 小队维修 | 宿主查询 [1](../modern/game/extensions/team_repair.cpp#L27) | [`PhobosTeamRepairV1`](../modern/game/extensions/team_repair_api.h#L20) | [D072](../modern/PHOBOS-EXTENSION.md?plain=1#L351)
+`Phobos.TechnoPolicy ABI 1` | 单位规则、战斗与箱子 | 宿主查询 [1](../modern/game/extensions/building_binding.inc#L68) [2](../modern/game/extensions/extension_sidebar.cpp#L317) [3](../modern/game/extensions/rule_views.cpp#L251) [4](../modern/game/extensions/rule_views.cpp#L254) [5](../modern/game/extensions/rule_views.cpp#L257) [6](../modern/game/extensions/rule_views.cpp#L260) [7](../modern/game/extensions/rule_views.cpp#L263) [8](../modern/game/extensions/rule_views.cpp#L266) [9](../modern/game/extensions/rule_views.cpp#L269) [10](../modern/game/extensions/rule_views.cpp#L272) [11](../modern/game/extensions/rule_views.cpp#L278) [12](../modern/game/extensions/rule_views.cpp#L281) [13](../modern/game/extensions/rule_views.cpp#L284) [14](../modern/game/extensions/rule_views.cpp#L287) [15](../modern/game/extensions/rule_views.cpp#L290) [16](../modern/game/extensions/rule_views.cpp#L293) [17](../modern/game/extensions/techno_policy.cpp#L152) [18](../modern/game/extensions/techno_policy.cpp#L159) [19](../modern/game/extensions/techno_policy.cpp#L164) [20](../modern/game/extensions/techno_policy.cpp#L169) [21](../modern/game/extensions/techno_policy.cpp#L174) [22](../modern/game/extensions/techno_policy.cpp#L179) [23](../modern/game/extensions/techno_policy.cpp#L184) [24](../modern/game/extensions/techno_policy.cpp#L189) [25](../modern/game/extensions/techno_policy.cpp#L194) [26](../modern/game/extensions/techno_policy.cpp#L199) [27](../modern/game/extensions/techno_policy.cpp#L204) | [`PhobosTechnoPolicyV1`](../modern/game/extensions/techno_policy_api.h#L83) [`PhobosTypeRulesV1`](../modern/game/extensions/phobos_rule_views.h#L328) | [D056](../modern/EXTENSION-WORK.md?plain=1#L266) [D064](../modern/PHOBOS-EXTENSION.md?plain=1#L119) [D065](../modern/PHOBOS-EXTENSION.md?plain=1#L133) [D070](../modern/PHOBOS-EXTENSION.md?plain=1#L330) [D083](../modern/PHOBOS-EXTENSION.md?plain=1#L456) [D087](../modern/PHOBOS-EXTENSION.md?plain=1#L499) [D088](../modern/PHOBOS-EXTENSION.md?plain=1#L507) [D089](../modern/PHOBOS-EXTENSION.md?plain=1#L527) [D090](../modern/PHOBOS-EXTENSION.md?plain=1#L539) [D091](../modern/PHOBOS-EXTENSION.md?plain=1#L549) [D092](../modern/PHOBOS-EXTENSION.md?plain=1#L559) [D093](../modern/PHOBOS-EXTENSION.md?plain=1#L569) [D094](../modern/PHOBOS-EXTENSION.md?plain=1#L577) [D095](../modern/PHOBOS-EXTENSION.md?plain=1#L587) [D096](../modern/PHOBOS-EXTENSION.md?plain=1#L597) [D097](../modern/PHOBOS-EXTENSION.md?plain=1#L609) [D098](../modern/PHOBOS-EXTENSION.md?plain=1#L619) [D099](../modern/PHOBOS-EXTENSION.md?plain=1#L629) [D100](../modern/PHOBOS-EXTENSION.md?plain=1#L639) [D101](../modern/PHOBOS-EXTENSION.md?plain=1#L649) [D102](../modern/PHOBOS-EXTENSION.md?plain=1#L659)
+`Phobos.Tooltips ABI 1` | 提示文字 | 宿主查询 [1](../modern/game/extensions/tooltip_ui.cpp#L195) [2](../modern/game/extensions/tooltip_ui.cpp#L197) | [`PhobosTooltipV1`](../modern/game/extensions/tooltip_api.h#L18) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L155) [D067](../modern/PHOBOS-EXTENSION.md?plain=1#L187)
+`phobos.attach_effect ABI 1` | 附加效果及其来源 | 宿主查询 [1](../modern/game/extensions/attach_runtime.inc#L15) [2](../modern/game/extensions/counter_runtime.cpp#L418) [3](../modern/game/extensions/rules_session.cpp#L231) | [`YR_AttachEffectV1`](../modern/game/extensions/attach_effect.h#L53) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D113](../modern/YRPP-X64-S0.md?plain=1#L7) [D116](../modern/YRPP-X64-S0.md?plain=1#L54)
+`phobos.interceptor ABI 1` | 抛射体拦截 | 宿主查询 [1](../modern/game/extensions/observation_runtime.inc#L1127) [2](../modern/game/extensions/rules_session.cpp#L235) | [`YR_InterceptorV1`](../modern/game/extensions/interceptor_policy.h#L11) | [D010](../modern/COMMON-API.md?plain=1#L25) [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.achievement.record ABI 1` | 成就记录 | 宿主查询 [1](../modern/game/extensions/control_session.cpp#L257) [2](../modern/game/extensions/control_session.cpp#L278) [3](../modern/game/extensions/control_session.cpp#L330) [4](../modern/game/extensions/optional_policies.h#L76) | [`YR_AchievementSpawnV1`](../modern/game/extensions/achievement.h#L43) [`YR_AchievementStatsV1`](../modern/game/extensions/achievement.h#L21) [`YR_AchievementTimingV1`](../modern/game/extensions/achievement.h#L27) [`YR_AchievementV1`](../modern/game/extensions/achievement.h#L11) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.ai.planning ABI 1` | 弹体、超武、世界、美术与 AI 规则 | 宿主查询 [1](../modern/game/extensions/phase3_rules.cpp#L57) | [`YR_AIPlanningV1`](../modern/game/extensions/phase3_rules_api.h#L447) | —
 `yr.aircraft.heading ABI 1` | 航空队航向 | 宿主查询 [1](../modern/game/extensions/heading.inc#L67) | [`YR_DirectionalDragV1`](../modern/game/extensions/directional.h#L18) [`YR_DirectionalV1`](../modern/game/extensions/directional.h#L9) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.art.rules ABI 1` | phase3_rules_api | 宿主查询 [1](../modern/game/extensions/phase3_rules.cpp#L49) | [`YR_ArtRulesV1`](../modern/game/extensions/phase3_rules_api.h#L445) | —
-`yr.brief ABI 1` | 任务简报 | 宿主查询 [1](../src/gscreen.cpp#L300) | [`YR_BriefV1`](../modern/game/extensions/brief.h#L33) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D054](../modern/EXTENSION-WORK.md?plain=1#L227) [D055](../modern/EXTENSION-WORK.md?plain=1#L242)
-`yr.brief.variables ABI 1` | 任务简报 | 宿主查询 [1](../src/gscreen.cpp#L163) | [`YR_BriefVariablesV1`](../modern/game/extensions/brief.h#L45) | [D043](../modern/EXTENSION-WORK.md?plain=1#L52) [D044](../modern/EXTENSION-WORK.md?plain=1#L63) [D046](../modern/EXTENSION-WORK.md?plain=1#L78)
-`yr.build_speed ABI 1` | 建造速度 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L175) [2](../src/techtype.cpp#L708) | [`YR_BuildSpeedV1`](../modern/game/extensions/build_speed.h#L10) | —
-`yr.camera.action ABI 1` | 视角与缩放 | 宿主查询 [1](../modern/game/battlefield_camera.cpp#L503) [2](../modern/game/zoom_command.h#L36) | [`YR_CameraActionV1`](../modern/game/extensions/tactical_zoom.h#L32) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208)
-`yr.camera.fixed ABI 1` | 视角与缩放 | 宿主查询 [1](../modern/game/battlefield_camera.cpp#L480) | [`YR_FixedViewV1`](../modern/game/extensions/tactical_zoom.h#L39) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208)
-`yr.cargo.display ABI 1` | 原生货舱格子显示 | 宿主查询 [1](../src/techno.cpp#L2094) | [`YR_CargoDisplayV1`](../modern/game/extensions/cargo_display.h#L12) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.cinema ABI 1` | 过场与字幕 | 宿主查询 [1](../modern/game/battlefield_camera.cpp#L1223) [2](../modern/game/battlefield_camera.cpp#L1271) [3](../src/gscreen.cpp#L700) | [`YR_CinemaV1`](../modern/game/extensions/cinema.h#L22) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D061](../modern/PHOBOS-EXTENSION.md?plain=1#L153)
-`yr.construction.ai ABI 1` | 工地、AI 与效果 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L517) | [`YR_SiteAIV1`](../modern/game/extensions/site_policy.h#L24) | —
-`yr.construction.core ABI 1` | 建筑核心交付 | 宿主查询 [1](../modern/game/building_index.cpp#L216) [2](../modern/game/extensions/core_delivery.cpp#L58) [3](../modern/game/extensions/core_delivery.cpp#L67) | [`YR_CoreOptionsPolicyV1`](../modern/game/extensions/core_policy.h#L50) [`YR_CorePlacementPolicyV1`](../modern/game/extensions/core_policy.h#L54) [`YR_CorePolicyV1`](../modern/game/extensions/core_policy.h#L22) [`YR_CoreSourcePolicyV1`](../modern/game/extensions/core_policy.h#L42) [`YR_CoreTimedPolicyV1`](../modern/game/extensions/core_policy.h#L36) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D054](../modern/EXTENSION-WORK.md?plain=1#L227) [D055](../modern/EXTENSION-WORK.md?plain=1#L242)
-`yr.construction.display ABI 1` | 工地、AI 与效果 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L556) | [`YR_SiteDisplayV1`](../modern/game/extensions/site_policy.h#L17) | —
-`yr.construction.effects ABI 1` | 工地、AI 与效果 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L543) | [`YR_SiteEffectsV1`](../modern/game/extensions/site_policy.h#L32) | —
-`yr.construction.extra_providers ABI 1` | 额外建造范围来源 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L96) | [`YR_RangeExtrasV1`](../modern/game/extensions/range_extras.h#L8) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183)
-`yr.construction.providers ABI 1` | 建造范围与来源资格 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L88) | [`YR_RangeFilterV1`](../modern/game/extensions/range_policy.h#L17) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D079](../modern/PHOBOS-EXTENSION.md?plain=1#L461)
-`yr.construction.range ABI 1` | 建造范围与来源资格 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L87) | [`YR_RangePolicyV1`](../modern/game/extensions/range_policy.h#L10) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183)
-`yr.construction.site ABI 1` | 工地、AI 与效果 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L89) | [`YR_SitePolicyV1`](../modern/game/extensions/site_policy.h#L6) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D054](../modern/EXTENSION-WORK.md?plain=1#L227)
-`yr.construction.upgrades ABI 1` | 建筑插件独立订单 | 宿主查询 [1](../modern/game/extensions/upgrade_work.inc#L89) | [`YR_UpgradeHubV1`](../modern/game/extensions/upgrade_policy.h#L25) [`YR_UpgradePolicyV1`](../modern/game/extensions/upgrade_policy.h#L14) | [D048](../modern/EXTENSION-WORK.md?plain=1#L100)
-`yr.control.policy ABI 1` | 离线操作控制 | 宿主查询 [1](../modern/game/extensions/control_session.cpp#L111) | [`YR_ControlPolicyV1`](../modern/game/extensions/control_policy.h#L10) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.counter.policy ABI 1` | 资源、冷却与协议 | 宿主查询 [1](../modern/game/extensions/counter_runtime.cpp#L636) [2](../modern/game/extensions/counter_runtime.cpp#L722) [3](../modern/game/extensions/counter_runtime.cpp#L724) [4](../modern/game/extensions/counter_runtime.cpp#L726) [5](../modern/game/extensions/counter_runtime.cpp#L788) [6](../modern/game/extensions/counter_runtime.cpp#L1629) [7](../modern/game/extensions/optional_policies.h#L40) [8](../modern/game/extensions/optional_policies.h#L51) | [`YR_CounterDeliveryV1`](../modern/game/extensions/counter_policy.h#L239) [`YR_CounterMiningV1`](../modern/game/extensions/counter_policy.h#L251) [`YR_CounterPermissionV1`](../modern/game/extensions/counter_policy.h#L234) [`YR_CounterPolicyV1`](../modern/game/extensions/counter_policy.h#L210) [`YR_CounterReadV1`](../modern/game/extensions/counter_policy.h#L266) [`YR_CounterResolveV1`](../modern/game/extensions/counter_policy.h#L276) | [D010](../modern/COMMON-API.md?plain=1#L25) [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D108](../tools/PORT-INDEX.md?plain=1#L5)
-`yr.country_crew ABI 1` | 国家乘员 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L169) [2](../src/techno.cpp#L8998) | [`YR_CountryCrewV1`](../modern/game/extensions/country_crew.h#L12) | —
+`yr.art.rules ABI 1` | 弹体、超武、世界、美术与 AI 规则 | 宿主查询 [1](../modern/game/extensions/phase3_rules.cpp#L58) | [`YR_ArtRulesV1`](../modern/game/extensions/phase3_rules_api.h#L455) | —
+`yr.b.events ABI 1` | yrpp_b_api | 宿主发布 [1](../src/startup.cpp#L731) | [`YR_BEventsV1`](../modern/game/extensions/yrpp_b_api.h#L1845) | —
+`yr.b.operations ABI 1` | yrpp_b_api | 宿主发布 [1](../src/startup.cpp#L733) | [`YR_BOperationsV1`](../modern/game/extensions/yrpp_b_api.h#L1944) | —
+`yr.brief ABI 1` | 任务简报 | 宿主查询 [1](../src/gscreen.cpp#L300) | [`YR_BriefV1`](../modern/game/extensions/brief.h#L33) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D054](../modern/EXTENSION-WORK.md?plain=1#L232) [D055](../modern/EXTENSION-WORK.md?plain=1#L247)
+`yr.brief.variables ABI 1` | 任务简报 | 宿主查询 [1](../src/gscreen.cpp#L163) | [`YR_BriefVariablesV1`](../modern/game/extensions/brief.h#L45) | [D043](../modern/EXTENSION-WORK.md?plain=1#L55) [D044](../modern/EXTENSION-WORK.md?plain=1#L68) [D046](../modern/EXTENSION-WORK.md?plain=1#L83)
+`yr.build_speed ABI 1` | 建造速度 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L183) [2](../src/techtype.cpp#L731) | [`YR_BuildSpeedV1`](../modern/game/extensions/build_speed.h#L10) | —
+`yr.camera.action ABI 1` | 视角与缩放 | 宿主查询 [1](../modern/game/battlefield_camera.cpp#L503) [2](../modern/game/zoom_command.h#L36) | [`YR_CameraActionV1`](../modern/game/extensions/tactical_zoom.h#L32) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213)
+`yr.camera.fixed ABI 1` | 视角与缩放 | 宿主查询 [1](../modern/game/battlefield_camera.cpp#L480) | [`YR_FixedViewV1`](../modern/game/extensions/tactical_zoom.h#L39) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213)
+`yr.cargo.display ABI 1` | 原生货舱格子显示 | 宿主查询 [1](../src/techno.cpp#L2286) | [`YR_CargoDisplayV1`](../modern/game/extensions/cargo_display.h#L12) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.cinema ABI 1` | 过场与字幕 | 宿主查询 [1](../modern/game/battlefield_camera.cpp#L1223) [2](../modern/game/battlefield_camera.cpp#L1271) [3](../src/gscreen.cpp#L700) | [`YR_CinemaV1`](../modern/game/extensions/cinema.h#L22) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L155)
+`yr.construction.ai ABI 1` | 工地、AI 与效果 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L551) | [`YR_SiteAIV1`](../modern/game/extensions/site_policy.h#L24) | —
+`yr.construction.core ABI 1` | 建筑核心交付 | 宿主查询 [1](../modern/game/building_index.cpp#L301) [2](../modern/game/extensions/core_delivery.cpp#L60) [3](../modern/game/extensions/core_delivery.cpp#L69) | [`YR_CoreDispatchV1`](../modern/game/extensions/core_policy.h#L61) [`YR_CoreOptionsPolicyV1`](../modern/game/extensions/core_policy.h#L51) [`YR_CorePlacementPolicyV1`](../modern/game/extensions/core_policy.h#L55) [`YR_CorePolicyV1`](../modern/game/extensions/core_policy.h#L23) [`YR_CoreSourcePolicyV1`](../modern/game/extensions/core_policy.h#L43) [`YR_CoreTimedPolicyV1`](../modern/game/extensions/core_policy.h#L37) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D054](../modern/EXTENSION-WORK.md?plain=1#L232) [D055](../modern/EXTENSION-WORK.md?plain=1#L247)
+`yr.construction.display ABI 1` | 工地、AI 与效果 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L590) | [`YR_SiteDisplayV1`](../modern/game/extensions/site_policy.h#L17) | —
+`yr.construction.effects ABI 1` | 工地、AI 与效果 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L577) | [`YR_SiteEffectsV1`](../modern/game/extensions/site_policy.h#L32) | —
+`yr.construction.extra_providers ABI 1` | 额外建造范围来源 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L99) | [`YR_RangeExtrasV1`](../modern/game/extensions/range_extras.h#L8) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188)
+`yr.construction.providers ABI 1` | 建造范围与来源资格 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L91) | [`YR_RangeFilterV1`](../modern/game/extensions/range_policy.h#L17) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D084](../modern/PHOBOS-EXTENSION.md?plain=1#L463)
+`yr.construction.range ABI 1` | 建造范围与来源资格 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L90) | [`YR_RangePolicyV1`](../modern/game/extensions/range_policy.h#L10) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188)
+`yr.construction.site ABI 1` | 工地、AI 与效果 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L92) | [`YR_SitePolicyV1`](../modern/game/extensions/site_policy.h#L6) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D054](../modern/EXTENSION-WORK.md?plain=1#L232)
+`yr.construction.upgrades ABI 1` | 建筑插件独立订单 | 宿主查询 [1](../modern/game/extensions/upgrade_work.inc#L79) | [`YR_UpgradeDecisionV1`](../modern/game/extensions/upgrade_policy.h#L39) [`YR_UpgradeHubV1`](../modern/game/extensions/upgrade_policy.h#L25) [`YR_UpgradePolicyV1`](../modern/game/extensions/upgrade_policy.h#L14) | [D048](../modern/EXTENSION-WORK.md?plain=1#L105)
+`yr.control.policy ABI 1` | 离线操作控制 | 宿主查询 [1](../modern/game/extensions/control_session.cpp#L112) | [`YR_ControlPolicyV1`](../modern/game/extensions/control_policy.h#L10) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.counter.policy ABI 1` | 资源、冷却与协议 | 宿主查询 [1](../modern/game/extensions/counter_runtime.cpp#L725) [2](../modern/game/extensions/counter_runtime.cpp#L811) [3](../modern/game/extensions/counter_runtime.cpp#L813) [4](../modern/game/extensions/counter_runtime.cpp#L815) [5](../modern/game/extensions/counter_runtime.cpp#L880) [6](../modern/game/extensions/counter_runtime.cpp#L1859) [7](../modern/game/extensions/optional_policies.h#L40) [8](../modern/game/extensions/optional_policies.h#L51) | [`YR_CounterDeliveryV1`](../modern/game/extensions/counter_policy.h#L243) [`YR_CounterMiningV1`](../modern/game/extensions/counter_policy.h#L255) [`YR_CounterPermissionV1`](../modern/game/extensions/counter_policy.h#L238) [`YR_CounterPolicyV1`](../modern/game/extensions/counter_policy.h#L214) [`YR_CounterReadV1`](../modern/game/extensions/counter_policy.h#L270) [`YR_CounterResolveV1`](../modern/game/extensions/counter_policy.h#L280) | [D010](../modern/COMMON-API.md?plain=1#L25) [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D117](../tools/PORT-INDEX.md?plain=1#L5)
+`yr.country_crew ABI 1` | 国家乘员 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L177) [2](../src/techno.cpp#L10216) | [`YR_CountryCrewV1`](../modern/game/extensions/country_crew.h#L12) | —
 `yr.credits.text ABI 1` | 对局显示、资金文本与选择 | 宿主查询 [1](../src/credits.cpp#L157) | [`YR_CreditTextV1`](../modern/game/extensions/scenario_display.h#L27) | —
-`yr.cursor_art ABI 1` | 光标素材 | 宿主查询 [1](../src/mouse.cpp#L277) | [`YR_CursorArtV1`](../modern/game/extensions/cursor_art.h#L11) | —
+`yr.cursor_art ABI 1` | 光标素材 | 宿主查询 [1](../src/mouse.cpp#L280) | [`YR_CursorArtV1`](../modern/game/extensions/cursor_art.h#L11) | —
 `yr.directional.armor ABI 1` | 方向装甲与来袭角度 | 宿主查询 [1](../modern/game/extensions/directional_hit.h#L14) | [`YR_DirectionalArmorV1`](../modern/game/extensions/directional_armor.h#L11) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.display.factory_bars ABI 1` | 工厂进度与样式 | 宿主查询 [1](../modern/game/extensions/factory_overlay.cpp#L28) | [`YR_FactoryBarsV1`](../modern/game/extensions/factory_bars.h#L22) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D055](../modern/EXTENSION-WORK.md?plain=1#L242) [D081](../modern/PHOBOS-EXTENSION.md?plain=1#L487)
-`yr.effect.commands ABI 1` | scenario_commands_api | 宿主发布 [1](../src/startup.cpp#L709) | [`YR_EffectCommandsV1`](../modern/game/extensions/scenario_commands_api.h#L22) | [D060](../modern/PHOBOS-EXTENSION.md?plain=1#L131)
-`yr.engineer.rules ABI 1` | 工程师规则 | 宿主查询 [1](../modern/game/extensions/extension_sidebar.cpp#L147) [2](../modern/game/extensions/rules_session.cpp#L172) [3](../src/infantry.cpp#L895) | [`YR_EngineerRulesV1`](../modern/game/extensions/engineer_rules.h#L11) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D054](../modern/EXTENSION-WORK.md?plain=1#L227)
-`yr.environment.effects ABI 1` | 场景地形与光照 | 宿主查询 [1](../modern/game/extensions/environment_runtime.inc#L82) [2](../modern/game/extensions/optional_policies.h#L81) | [`YR_EnvironmentLayersV1`](../modern/game/extensions/environment_policy.h#L28) [`YR_EnvironmentLightingV1`](../modern/game/extensions/environment_policy.h#L57) [`YR_EnvironmentReliefV1`](../modern/game/extensions/environment_policy.h#L86) [`YR_EnvironmentSurfaceV1`](../modern/game/extensions/environment_policy.h#L46) [`YR_EnvironmentTileV1`](../modern/game/extensions/environment_policy.h#L33) [`YR_EnvironmentV1`](../modern/game/extensions/environment_policy.h#L19) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.experience.growth ABI 1` | 经验换算与晋升 | 宿主查询 [1](../src/techno.cpp#L7085) | [`YR_GrowthV1`](../modern/game/extensions/experience_growth.h#L17) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.health_bar ABI 1` | 血条 | 宿主查询 [1](../modern/game/extensions/extension_sidebar.cpp#L305) [2](../modern/game/extensions/shields.inc#L110) [3](../src/techno.cpp#L1985) | [`YR_HealthBarV1`](../modern/game/extensions/health_bar.h#L15) [`YR_ShieldStylesV1`](../modern/game/extensions/health_bar.h#L24) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D054](../modern/EXTENSION-WORK.md?plain=1#L227) [D106](../modern/YRPP-X64-S0.md?plain=1#L48)
-`yr.ime_follow ABI 1` | 输入法跟随 | 宿主查询 [1](../src/msglist.cpp#L48) | [`YR_ImeFollowV1`](../modern/game/extensions/ime_follow.h#L18) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D055](../modern/EXTENSION-WORK.md?plain=1#L242) [D056](../modern/EXTENSION-WORK.md?plain=1#L261)
-`yr.ini.keys ABI 1` | 按来源读取 INI 节内键名 | 宿主发布 [1](../src/startup.cpp#L707) | [`YR_IniKeysV1`](../modern/game/extensions/ini_keys.h#L16) | [D014](../modern/COMMON-API.md?plain=1#L87) [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D049](../modern/EXTENSION-WORK.md?plain=1#L163)
-`yr.loadscreen ABI 1` | 载入画面 | 宿主查询 [1](../src/ldprgmgr.cpp#L698) | [`YR_LoadScreenV1`](../modern/game/extensions/loadscreen.h#L28) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208)
-`yr.loose.assets ABI 1` | 资源搜索路径 | 宿主查询 [1](../modern/game/extensions/control_session.cpp#L42) [2](../modern/game/extensions/control_session.cpp#L55) [3](../modern/game/extensions/control_session.cpp#L67) [4](../modern/game/extensions/yard_ui.cpp#L154) | [`YR_ArchiveAssetsV1`](../modern/game/extensions/loose_assets.h#L15) [`YR_ArchiveFilesV1`](../modern/game/extensions/loose_assets.h#L35) [`YR_ArchiveMountV1`](../modern/game/extensions/loose_assets.h#L28) [`YR_ArchivePriorityV1`](../modern/game/extensions/loose_assets.h#L22) [`YR_LooseAssetsV1`](../modern/game/extensions/loose_assets.h#L7) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.mission.display ABI 1` | 任务显示 | 宿主查询 [1](../modern/game/extensions/counter_runtime.cpp#L1680) | [`YR_MissionDisplayV1`](../modern/game/extensions/mission_display.h#L10) | [D010](../modern/COMMON-API.md?plain=1#L25) [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.display.factory_bars ABI 1` | 工厂进度与样式 | 宿主查询 [1](../modern/game/extensions/factory_overlay.cpp#L28) | [`YR_FactoryBarsV1`](../modern/game/extensions/factory_bars.h#L22) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D055](../modern/EXTENSION-WORK.md?plain=1#L247) [D086](../modern/PHOBOS-EXTENSION.md?plain=1#L489)
+`yr.effect.commands ABI 1` | 受控效果操作与场景变量 | 宿主发布 [1](../src/startup.cpp#L713) | [`YR_EffectCommandsV1`](../modern/game/extensions/scenario_commands_api.h#L22) | [D065](../modern/PHOBOS-EXTENSION.md?plain=1#L133)
+`yr.engineer.rules ABI 1` | 工程师规则 | 宿主查询 [1](../modern/game/extensions/extension_sidebar.cpp#L147) [2](../modern/game/extensions/rules_session.cpp#L180) [3](../src/infantry.cpp#L960) | [`YR_EngineerRulesV1`](../modern/game/extensions/engineer_rules.h#L11) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D054](../modern/EXTENSION-WORK.md?plain=1#L232)
+`yr.environment.effects ABI 1` | 场景地形与光照 | 宿主查询 [1](../modern/game/extensions/environment_runtime.inc#L80) [2](../modern/game/extensions/optional_policies.h#L81) | [`YR_EnvironmentLayersV1`](../modern/game/extensions/environment_policy.h#L28) [`YR_EnvironmentLightingV1`](../modern/game/extensions/environment_policy.h#L57) [`YR_EnvironmentReliefV1`](../modern/game/extensions/environment_policy.h#L86) [`YR_EnvironmentSurfaceV1`](../modern/game/extensions/environment_policy.h#L46) [`YR_EnvironmentTileV1`](../modern/game/extensions/environment_policy.h#L33) [`YR_EnvironmentV1`](../modern/game/extensions/environment_policy.h#L19) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.events.local ABI 1` | 离线只读场景、对象与地图通知 | 宿主发布 [1](../modern/game/extensions/extension_host.cpp#L209) | [`YR_LocalEventsV1`](../modern/game/extensions/local_events_api.h#L34) | [D057](../modern/EXTENSION-WORK.md?plain=1#L279)
+`yr.experience.display ABI 1` | yrpp_a_actions_api | 宿主查询 [1](../modern/game/extensions/selected_display.cpp#L717) | [`YR_ExperienceDisplayV1`](../modern/game/extensions/yrpp_a_actions_api.h#L475) | —
+`yr.experience.growth ABI 1` | 经验换算与晋升 | 宿主查询 [1](../src/techno.cpp#L8007) | [`YR_GrowthV1`](../modern/game/extensions/experience_growth.h#L17) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.health_bar ABI 1` | 血条 | 宿主查询 [1](../modern/game/extensions/extension_sidebar.cpp#L310) [2](../modern/game/extensions/shields.inc#L174) [3](../src/techno.cpp#L2174) | [`YR_HealthBarV1`](../modern/game/extensions/health_bar.h#L15) [`YR_ShieldStylesV1`](../modern/game/extensions/health_bar.h#L24) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D054](../modern/EXTENSION-WORK.md?plain=1#L232) [D115](../modern/YRPP-X64-S0.md?plain=1#L48)
+`yr.ime_follow ABI 1` | 输入法跟随 | 宿主查询 [1](../src/msglist.cpp#L51) | [`YR_ImeFollowV1`](../modern/game/extensions/ime_follow.h#L18) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D055](../modern/EXTENSION-WORK.md?plain=1#L247) [D056](../modern/EXTENSION-WORK.md?plain=1#L266)
+`yr.ini.keys ABI 1` | 按来源读取 INI 节内键名 | 宿主发布 [1](../src/startup.cpp#L711) | [`YR_IniKeysV1`](../modern/game/extensions/ini_keys.h#L16) | [D014](../modern/COMMON-API.md?plain=1#L87) [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D049](../modern/EXTENSION-WORK.md?plain=1#L168)
+`yr.input.group_order ABI 1` | yrpp_a_actions_api | 宿主查询 [1](../src/init.cpp#L6287) | [`YR_GroupOrderV1`](../modern/game/extensions/yrpp_a_actions_api.h#L465) | —
+`yr.loadscreen ABI 1` | 载入画面 | 宿主查询 [1](../src/ldprgmgr.cpp#L738) | [`YR_LoadScreenV1`](../modern/game/extensions/loadscreen.h#L28) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213)
+`yr.local.disguise ABI 1` | yrpp_a_actions_api | 宿主查询 [1](../modern/game/extensions/yrpp_a.cpp#L1285) | [`YR_DisguiseViewV1`](../modern/game/extensions/yrpp_a_actions_api.h#L491) | —
+`yr.local.session ABI 1` | yrpp_a_actions_api | 宿主查询 [1](../modern/game/extensions/yrpp_a.cpp#L686) | [`YR_LocalSessionV1`](../modern/game/extensions/yrpp_a_actions_api.h#L503) | —
+`yr.loose.assets ABI 1` | 资源搜索路径 | 宿主查询 [1](../modern/game/extensions/control_session.cpp#L43) [2](../modern/game/extensions/control_session.cpp#L56) [3](../modern/game/extensions/control_session.cpp#L68) [4](../modern/game/extensions/yard_ui.cpp#L154) | [`YR_ArchiveAssetsV1`](../modern/game/extensions/loose_assets.h#L15) [`YR_ArchiveFilesV1`](../modern/game/extensions/loose_assets.h#L35) [`YR_ArchiveMountV1`](../modern/game/extensions/loose_assets.h#L28) [`YR_ArchivePriorityV1`](../modern/game/extensions/loose_assets.h#L22) [`YR_LooseAssetsV1`](../modern/game/extensions/loose_assets.h#L7) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.mission.display ABI 1` | 任务显示 | 宿主查询 [1](../modern/game/extensions/counter_runtime.cpp#L1910) | [`YR_MissionDisplayV1`](../modern/game/extensions/mission_display.h#L10) | [D010](../modern/COMMON-API.md?plain=1#L25) [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
 `yr.mouse_control ABI 1` | 鼠标控制 | 宿主查询 [1](../modern/game/extensions/mouse_control.h#L33) | [`YR_MouseControlV1`](../modern/game/extensions/mouse_control.h#L11) | —
-`yr.observation.policy ABI 1` | 附加效果与命中 | 宿主查询 [1](../modern/game/extensions/observation_runtime.inc#L209) [2](../modern/game/extensions/observation_runtime.inc#L211) [3](../modern/game/extensions/optional_policies.h#L104) | [`YR_ObservationCycleV1`](../modern/game/extensions/observation_policy.h#L134) [`YR_ObservationPolicyV1`](../modern/game/extensions/observation_policy.h#L100) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.power.enhancer ABI 1` | 电厂增幅 | 宿主查询 [1](../modern/game/building_index.cpp#L124) [2](../modern/game/extensions/rules_session.cpp#L263) [3](../modern/game/extensions/rules_session.cpp#L386) [4](../modern/game/extensions/rules_session.cpp#L463) [5](../src/building.cpp#L7501) | [`YR_PowerEnhancerV1`](../modern/game/extensions/power_enhancer.h#L14) | [D012](../modern/COMMON-API.md?plain=1#L49) [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.production.cash ABI 1` | 生产资金 | 宿主查询 [1](../modern/game/ares_bounty.cpp#L51) [2](../modern/game/ares_bounty.cpp#L59) [3](../modern/game/extensions/rules_session.cpp#L146) [4](../src/factory.cpp#L139) | [`YR_ProductionCashV1`](../modern/game/extensions/production_cash.h#L14) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208)
-`yr.production.dispatch ABI 1` | 多生产线、等待队列与分派 | 宿主查询 [1](../modern/game/extensions/airport.cpp#L37) [2](../modern/game/extensions/airport.cpp#L79) [3](../modern/game/extensions/airport_exit.cpp#L54) [4](../modern/game/extensions/optional_policies.h#L65) [5](../modern/game/extensions/production_lines.cpp#L130) [6](../modern/game/extensions/rules_session.cpp#L128) | [`YR_DispatchUpgradeV1`](../modern/game/extensions/production_dispatch.h#L79) [`YR_DispatchV1`](../modern/game/extensions/production_dispatch.h#L20) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D054](../modern/EXTENSION-WORK.md?plain=1#L227) [D055](../modern/EXTENSION-WORK.md?plain=1#L242) [D056](../modern/EXTENSION-WORK.md?plain=1#L261)
-`yr.production.gate ABI 1` | 生产资格 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L166) | [`YR_ProductionGateV1`](../modern/game/extensions/production_gate.h#L13) | —
-`yr.production.progress ABI 1` | 工厂进度与样式 | 宿主查询 [1](../modern/game/extensions/factory_overlay.cpp#L37) | [`YR_ProducerProgressV1`](../modern/game/extensions/factory_bars.h#L13) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D055](../modern/EXTENSION-WORK.md?plain=1#L242) [D081](../modern/PHOBOS-EXTENSION.md?plain=1#L487)
-`yr.production.queue ABI 1` | 建筑排队 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L152) | [`YR_QueuePolicyV1`](../modern/game/extensions/queue_policy.h#L6) | [D051](../modern/EXTENSION-WORK.md?plain=1#L183)
-`yr.projectile.rules ABI 1` | phase3_rules_api | 宿主查询 [1](../modern/game/extensions/phase3_rules.cpp#L45) | [`YR_ProjectileRulesV1`](../modern/game/extensions/phase3_rules_api.h#L408) | —
-`yr.reactor.power ABI 1` | 反应堆电力 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L149) [2](../src/building.cpp#L7452) [3](../src/cargo.cpp#L65) | [`YR_ReactorPowerV1`](../modern/game/extensions/reactor_power.h#L10) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D054](../modern/EXTENSION-WORK.md?plain=1#L227)
-`yr.recruit.identity ABI 1` | 招募身份 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L155) | [`YR_RecruitIdentityV1`](../modern/game/extensions/recruit_identity.h#L12) | —
-`yr.refund ABI 1` | 退款与回收 | 宿主查询 [1](../modern/game/extensions/refund.h#L32) [2](../modern/game/extensions/rules_session.cpp#L143) | [`YR_RefundV1`](../modern/game/extensions/refund.h#L12) | —
-`yr.scenario.display ABI 1` | 对局显示、资金文本与选择 | 宿主查询 [1](../modern/game/extensions/extension_sidebar.cpp#L303) [2](../modern/game/extensions/extension_sidebar.cpp#L375) [3](../modern/game/extensions/extension_sidebar.cpp#L381) [4](../modern/game/extensions/observer_sidebar.inc#L371) [5](../src/scenario.cpp#L2262) | [`YR_ScenarioDisplayV1`](../modern/game/extensions/scenario_display.h#L9) [`YR_ScenarioObserverV1`](../modern/game/extensions/scenario_display.h#L22) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D054](../modern/EXTENSION-WORK.md?plain=1#L227) [D055](../modern/EXTENSION-WORK.md?plain=1#L242) [D056](../modern/EXTENSION-WORK.md?plain=1#L261)
-`yr.scenario.variables ABI 1` | scenario_commands_api | 宿主发布 [1](../src/startup.cpp#L711) | [`YR_ScenarioVariablesV1`](../modern/game/extensions/scenario_commands_api.h#L36) | [D060](../modern/PHOBOS-EXTENSION.md?plain=1#L131)
-`yr.selection.filter ABI 1` | 对局显示、资金文本与选择 | 宿主查询 [1](../modern/game/extensions/extension_sidebar.cpp#L304) [2](../src/object.cpp#L501) | [`YR_SelectionV1`](../modern/game/extensions/scenario_display.h#L33) | —
-`yr.settlement ABI 1` | 载员逃生与击杀经验 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L235) [2](../modern/game/extensions/rules_session.cpp#L285) [3](../src/foot.cpp#L4500) [4](../src/techno.cpp#L7259) | [`YR_SettlementEventsV1`](../modern/game/extensions/settlement_api.h#L36) | [D050](../modern/EXTENSION-WORK.md?plain=1#L169)
-`yr.shield.policy ABI 1` | phobos_rule_views | 宿主查询 [1](../modern/game/extensions/rule_views.cpp#L111) [2](../modern/game/extensions/shields.inc#L42) | [`PhobosShieldRulesV1`](../modern/game/extensions/phobos_rule_views.h#L232) [`YR_ShieldPolicyV1`](../modern/game/extensions/shield_policy.h#L12) | [D010](../modern/COMMON-API.md?plain=1#L25) [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D104](../modern/YRPP-X64-S0.md?plain=1#L7)
-`yr.sidebar.yard_skin ABI 1` | 建造场皮肤 | 宿主查询 [1](../modern/game/extensions/yard_ui.cpp#L192) | [`YR_YardSkinV1`](../modern/game/extensions/yard_skin.h#L19) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D054](../modern/EXTENSION-WORK.md?plain=1#L227) [D055](../modern/EXTENSION-WORK.md?plain=1#L242) [D056](../modern/EXTENSION-WORK.md?plain=1#L261) [D061](../modern/PHOBOS-EXTENSION.md?plain=1#L153)
-`yr.simulation.v1 ABI 1` | 模拟随机数与延后捕获 | 宿主发布 [1](../src/startup.cpp#L713) | [`YR_SimulationV1`](../modern/game/extensions/simulation_api.h#L21) | [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D060](../modern/PHOBOS-EXTENSION.md?plain=1#L131) [D105](../modern/YRPP-X64-S0.md?plain=1#L41)
-`yr.super.action ABI 1` | 超武操作分类 | 宿主查询 [1](../modern/game/extensions/optional_policies.h#L91) [2](../modern/game/extensions/rules_session.cpp#L83) | [`YR_SuperActionV1`](../modern/game/extensions/super_action.h#L10) [`YR_SuperRouteV1`](../modern/game/extensions/super_action.h#L21) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.super.rules ABI 1` | phase3_rules_api | 宿主查询 [1](../modern/game/extensions/phase3_rules.cpp#L47) | [`YR_SuperRulesV1`](../modern/game/extensions/phase3_rules_api.h#L422) | [D043](../modern/EXTENSION-WORK.md?plain=1#L52) [D044](../modern/EXTENSION-WORK.md?plain=1#L63)
-`yr.tactical.zoom ABI 1` | 视角与缩放 | 宿主查询 [1](../modern/game/battlefield_camera.cpp#L379) [2](../modern/game/battlefield_camera.cpp#L524) | [`YR_TacticalZoomV1`](../modern/game/extensions/tactical_zoom.h#L21) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208)
-`yr.techno.reader ABI 1` | 对象读取、生命快照、移动对象与所在格 | 宿主发布 [1](../src/startup.cpp#L705) | [`YR_TechnoReaderV1`](../modern/game/extensions/techno_ref_api.h#L48) | [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D059](../modern/PHOBOS-EXTENSION.md?plain=1#L119) [D060](../modern/PHOBOS-EXTENSION.md?plain=1#L131) [D101](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L71) [D103](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L156) [D105](../modern/YRPP-X64-S0.md?plain=1#L41)
-`yr.text_action ABI 1` | 过场与字幕 | 宿主查询 [1](../src/taction.cpp#L971) | [`YR_TextActionV1`](../modern/game/extensions/cinema.h#L35) | [D053](../modern/EXTENSION-WORK.md?plain=1#L208) [D061](../modern/PHOBOS-EXTENSION.md?plain=1#L153)
-`yr.unit.policy ABI 1` | 建筑处置与电力 | 宿主查询 [1](../modern/game/extensions/unit_runtime.h#L19) [2](../modern/game/extensions/unit_runtime.h#L27) | [`YR_UnitPolicyV1`](../modern/game/extensions/unit_policy.h#L95) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.weapon.policy ABI 1` | 武器选择与发射 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L408) [2](../modern/game/extensions/weapon_runtime.h#L13) | [`YR_WeaponPolicyV1`](../modern/game/extensions/weapon_policy.h#L36) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-`yr.world.rules ABI 1` | phase3_rules_api | 宿主查询 [1](../modern/game/extensions/phase3_rules.cpp#L46) | [`YR_WorldRulesV1`](../modern/game/extensions/phase3_rules_api.h#L429) | —
+`yr.observation.policy ABI 1` | 附加效果与命中 | 宿主查询 [1](../modern/game/extensions/observation_runtime.inc#L214) [2](../modern/game/extensions/observation_runtime.inc#L216) [3](../modern/game/extensions/optional_policies.h#L104) | [`YR_ObservationCycleV1`](../modern/game/extensions/observation_policy.h#L134) [`YR_ObservationPolicyV1`](../modern/game/extensions/observation_policy.h#L100) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.power.enhancer ABI 1` | 电厂增幅 | 宿主查询 [1](../modern/game/building_index.cpp#L140) [2](../modern/game/building_index.cpp#L181) [3](../modern/game/extensions/mobile_power.inc#L34) [4](../modern/game/extensions/rules_session.cpp#L275) [5](../modern/game/extensions/rules_session.cpp#L414) [6](../modern/game/extensions/rules_session.cpp#L494) [7](../modern/game/extensions/yrpp_b_production.inc#L275) [8](../src/building.cpp#L7974) | [`YR_PowerEnhancerV1`](../modern/game/extensions/power_enhancer.h#L15) | [D012](../modern/COMMON-API.md?plain=1#L49) [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.production.cash ABI 1` | 生产资金 | 宿主查询 [1](../modern/game/ares_bounty.cpp#L51) [2](../modern/game/ares_bounty.cpp#L59) [3](../modern/game/extensions/rules_session.cpp#L154) [4](../src/factory.cpp#L155) | [`YR_ProductionCashV1`](../modern/game/extensions/production_cash.h#L14) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213)
+`yr.production.dispatch ABI 1` | 多生产线、等待队列与分派 | 宿主查询 [1](../modern/game/extensions/airport.cpp#L36) [2](../modern/game/extensions/airport.cpp#L78) [3](../modern/game/extensions/airport_exit.cpp#L77) [4](../modern/game/extensions/optional_policies.h#L65) [5](../modern/game/extensions/production_lines.cpp#L131) [6](../modern/game/extensions/rules_session.cpp#L136) | [`YR_DispatchUpgradeV1`](../modern/game/extensions/production_dispatch.h#L79) [`YR_DispatchV1`](../modern/game/extensions/production_dispatch.h#L20) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D054](../modern/EXTENSION-WORK.md?plain=1#L232) [D055](../modern/EXTENSION-WORK.md?plain=1#L247) [D056](../modern/EXTENSION-WORK.md?plain=1#L266)
+`yr.production.gate ABI 1` | 生产资格 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L174) | [`YR_ProductionGateV1`](../modern/game/extensions/production_gate.h#L13) | —
+`yr.production.progress ABI 1` | 工厂进度与样式 | 宿主查询 [1](../modern/game/extensions/factory_overlay.cpp#L37) | [`YR_ProducerProgressV1`](../modern/game/extensions/factory_bars.h#L13) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D055](../modern/EXTENSION-WORK.md?plain=1#L247) [D086](../modern/PHOBOS-EXTENSION.md?plain=1#L489)
+`yr.production.queue ABI 1` | 建筑排队 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L160) | [`YR_QueuePolicyV1`](../modern/game/extensions/queue_policy.h#L6) | [D051](../modern/EXTENSION-WORK.md?plain=1#L188)
+`yr.projectile.rules ABI 1` | 弹体、超武、世界、美术与 AI 规则 | 宿主查询 [1](../modern/game/extensions/phase3_rules.cpp#L54) | [`YR_ProjectileRulesV1`](../modern/game/extensions/phase3_rules_api.h#L415) | —
+`yr.reactor.power ABI 1` | 反应堆电力 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L157) [2](../src/building.cpp#L7920) [3](../src/cargo.cpp#L89) | [`YR_ReactorPowerV1`](../modern/game/extensions/reactor_power.h#L10) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D054](../modern/EXTENSION-WORK.md?plain=1#L232)
+`yr.recruit.identity ABI 1` | 招募身份 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L163) | [`YR_RecruitIdentityV1`](../modern/game/extensions/recruit_identity.h#L12) | —
+`yr.refund ABI 1` | 退款与回收 | 宿主查询 [1](../modern/game/extensions/refund.h#L32) [2](../modern/game/extensions/rules_session.cpp#L151) | [`YR_RefundV1`](../modern/game/extensions/refund.h#L12) | —
+`yr.scenario.display ABI 1` | 对局显示、资金文本与选择 | 宿主查询 [1](../modern/game/extensions/extension_sidebar.cpp#L308) [2](../modern/game/extensions/extension_sidebar.cpp#L380) [3](../modern/game/extensions/extension_sidebar.cpp#L386) [4](../modern/game/extensions/observer_sidebar.inc#L388) [5](../src/scenario.cpp#L2434) | [`YR_ScenarioDisplayV1`](../modern/game/extensions/scenario_display.h#L9) [`YR_ScenarioObserverV1`](../modern/game/extensions/scenario_display.h#L22) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D054](../modern/EXTENSION-WORK.md?plain=1#L232) [D055](../modern/EXTENSION-WORK.md?plain=1#L247) [D056](../modern/EXTENSION-WORK.md?plain=1#L266)
+`yr.scenario.variables ABI 1` | 受控效果操作与场景变量 | 宿主发布 [1](../src/startup.cpp#L715) | [`YR_ScenarioVariablesV1`](../modern/game/extensions/scenario_commands_api.h#L36) | [D065](../modern/PHOBOS-EXTENSION.md?plain=1#L133)
+`yr.selection.filter ABI 1` | 对局显示、资金文本与选择 | 宿主查询 [1](../modern/game/extensions/extension_sidebar.cpp#L309) [2](../src/object.cpp#L536) | [`YR_SelectionV1`](../modern/game/extensions/scenario_display.h#L33) | —
+`yr.settlement ABI 1` | 载员逃生与击杀经验 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L246) [2](../modern/game/extensions/rules_session.cpp#L301) [3](../src/foot.cpp#L4813) [4](../src/techno.cpp#L8187) | [`YR_SettlementEventsV1`](../modern/game/extensions/settlement_api.h#L36) | [D050](../modern/EXTENSION-WORK.md?plain=1#L174)
+`yr.shield.policy ABI 1` | phobos_rule_views | 宿主查询 [1](../modern/game/extensions/rule_views.cpp#L248) [2](../modern/game/extensions/shields.inc#L52) | [`PhobosShieldRulesV1`](../modern/game/extensions/phobos_rule_views.h#L301) [`YR_ShieldPolicyV1`](../modern/game/extensions/shield_policy.h#L12) | [D010](../modern/COMMON-API.md?plain=1#L25) [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D113](../modern/YRPP-X64-S0.md?plain=1#L7)
+`yr.sidebar.yard_skin ABI 1` | 建造场皮肤 | 宿主查询 [1](../modern/game/extensions/yard_ui.cpp#L192) | [`YR_YardSkinV1`](../modern/game/extensions/yard_skin.h#L19) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D054](../modern/EXTENSION-WORK.md?plain=1#L232) [D055](../modern/EXTENSION-WORK.md?plain=1#L247) [D056](../modern/EXTENSION-WORK.md?plain=1#L266) [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L155)
+`yr.simulation.actions ABI 1` | yrpp_a_actions_api | 宿主发布 [1](../src/startup.cpp#L725) | [`YR_ActionsV1`](../modern/game/extensions/yrpp_a_actions_api.h#L322) | —
+`yr.simulation.dictionary ABI 1` | yrpp_a_api | 宿主发布 [1](../src/startup.cpp#L721) | [`YR_DictionaryV1`](../modern/game/extensions/yrpp_a_api.h#L54) | —
+`yr.simulation.modules ABI 1` | yrpp_a_api | 宿主发布 [1](../src/startup.cpp#L717) | [`YR_ModulesV1`](../modern/game/extensions/yrpp_a_api.h#L58) | —
+`yr.simulation.references ABI 1` | yrpp_a_refs_api | 宿主发布 [1](../src/startup.cpp#L723) | [`YR_ReferencesV1`](../modern/game/extensions/yrpp_a_refs_api.h#L24) | —
+`yr.simulation.space ABI 1` | yrpp_a_space_api | 宿主发布 [1](../src/startup.cpp#L727) | [`YR_SpaceV1`](../modern/game/extensions/yrpp_a_space_api.h#L73) | —
+`yr.simulation.sync ABI 1` | yrpp_a_sync_api | 宿主发布 [1](../src/startup.cpp#L719) | [`YR_ModuleSyncV1`](../modern/game/extensions/yrpp_a_sync_api.h#L36) | —
+`yr.simulation.v1 ABI 1` | 模拟随机数与延后捕获 | 宿主发布 [1](../src/startup.cpp#L735) | [`YR_SimulationV1`](../modern/game/extensions/simulation_api.h#L21) | [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D065](../modern/PHOBOS-EXTENSION.md?plain=1#L133) [D109](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L183) [D114](../modern/YRPP-X64-S0.md?plain=1#L41)
+`yr.simulation.world ABI 1` | yrpp_a_api | 宿主发布 [1](../src/startup.cpp#L729) | [`YR_WorldV1`](../modern/game/extensions/yrpp_a_api.h#L94) | —
+`yr.super.action ABI 1` | 超武操作分类 | 宿主查询 [1](../modern/game/extensions/optional_policies.h#L91) [2](../modern/game/extensions/rules_session.cpp#L86) | [`YR_SuperActionV1`](../modern/game/extensions/super_action.h#L10) [`YR_SuperRouteV1`](../modern/game/extensions/super_action.h#L21) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.super.rules ABI 1` | 弹体、超武、世界、美术与 AI 规则 | 宿主查询 [1](../modern/game/extensions/phase3_rules.cpp#L56) | [`YR_SuperRulesV1`](../modern/game/extensions/phase3_rules_api.h#L429) | [D043](../modern/EXTENSION-WORK.md?plain=1#L55) [D044](../modern/EXTENSION-WORK.md?plain=1#L68)
+`yr.tactical.zoom ABI 1` | 视角与缩放 | 宿主查询 [1](../modern/game/battlefield_camera.cpp#L379) [2](../modern/game/battlefield_camera.cpp#L524) | [`YR_TacticalZoomV1`](../modern/game/extensions/tactical_zoom.h#L21) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213)
+`yr.techno.reader ABI 1` | 对象、类型、效果摘要、所属方关系与分层地格 | 宿主发布 [1](../src/startup.cpp#L709) | [`YR_TechnoReaderV1`](../modern/game/extensions/techno_ref_api.h#L173) | [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D057](../modern/EXTENSION-WORK.md?plain=1#L279) [D058](../modern/EXTENSION-WORK.md?plain=1#L289) [D064](../modern/PHOBOS-EXTENSION.md?plain=1#L119) [D065](../modern/PHOBOS-EXTENSION.md?plain=1#L133) [D106](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L73) [D108](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L162) [D114](../modern/YRPP-X64-S0.md?plain=1#L41)
+`yr.text_action ABI 1` | 过场与字幕 | 宿主查询 [1](../src/taction.cpp#L999) | [`YR_TextActionV1`](../modern/game/extensions/cinema.h#L35) | [D053](../modern/EXTENSION-WORK.md?plain=1#L213) [D066](../modern/PHOBOS-EXTENSION.md?plain=1#L155)
+`yr.ui.controls ABI 1` | 本地控件、布局、分页与输入 | 宿主发布 [1](../modern/game/extensions/extension_host.cpp#L210) | [`YR_ControlsV1`](../modern/game/extensions/controls_api.h#L62) | [D058](../modern/EXTENSION-WORK.md?plain=1#L289)
+`yr.unit.policy ABI 1` | 建筑处置与电力 | 宿主查询 [1](../modern/game/extensions/unit_runtime.h#L32) [2](../modern/game/extensions/unit_runtime.h#L40) [3](../modern/game/extensions/unit_runtime.h#L42) | [`YR_UnitPolicyV1`](../modern/game/extensions/unit_policy.h#L136) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D043](../modern/EXTENSION-WORK.md?plain=1#L55)
+`yr.weapon.policy ABI 1` | 武器选择与发射 | 宿主查询 [1](../modern/game/extensions/rules_session.cpp#L436) [2](../modern/game/extensions/weapon_runtime.h#L13) | [`YR_WeaponPolicyV1`](../modern/game/extensions/weapon_policy.h#L36) | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+`yr.world.rules ABI 1` | 弹体、超武、世界、美术与 AI 规则 | 宿主查询 [1](../modern/game/extensions/phase3_rules.cpp#L55) | [`YR_WorldRulesV1`](../modern/game/extensions/phase3_rules_api.h#L439) | —
 
 ## 扩展接口
 
@@ -156,7 +171,7 @@
 
 ### 机场出厂 · [airport_exit.h](../modern/game/extensions/airport_exit.h)
 
-引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L183)
+引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L188)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -216,7 +231,7 @@
 表成员 | [`YR_BriefV1.text`](../modern/game/extensions/brief.h#L36) | `const YR_BriefTextV1* (__cdecl *text)(void*)` | —
 表成员 | [`YR_BriefV1.place`](../modern/game/extensions/brief.h#L38) | `int32_t (__cdecl *place)(void*, int32_t view_width, int32_t view_height, int32_t line_width, int32_t line_height, YR_BriefBoxV1*)` | —
 结构 | [`YR_BriefVariablesV1`](../modern/game/extensions/brief.h#L45) | `uint32_t struct_size` | —
-表成员 | [`YR_BriefVariablesV1.read`](../modern/game/extensions/brief.h#L47) | `int32_t (__cdecl *read)(const uint16_t* key,int32_t* value)` | [D045](../modern/EXTENSION-WORK.md?plain=1#L70) [D046](../modern/EXTENSION-WORK.md?plain=1#L78)
+表成员 | [`YR_BriefVariablesV1.read`](../modern/game/extensions/brief.h#L47) | `int32_t (__cdecl *read)(const uint16_t* key,int32_t* value)` | [D045](../modern/EXTENSION-WORK.md?plain=1#L75) [D046](../modern/EXTENSION-WORK.md?plain=1#L83)
 
 ### 建造限制 · [build_limits_api.h](../modern/game/extensions/build_limits_api.h)
 
@@ -274,7 +289,7 @@
 
 ### HUD 联动 · [companion_ui.h](../modern/game/extensions/companion_ui.h)
 
-引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L183)
+引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L188)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -300,31 +315,70 @@
 结构 | [`YR_ControlPolicyV1`](../modern/game/extensions/control_policy.h#L10) | `uint32_t struct_size` | —
 表成员 | [`YR_ControlPolicyV1.decide`](../modern/game/extensions/control_policy.h#L13) | `int32_t (__cdecl *decide)(int32_t action,int32_t current,uint32_t flags)` | —
 
-### 建筑核心交付 · [core_policy.h](../modern/game/extensions/core_policy.h)
+### 本地控件、布局、分页与输入 · [controls_api.h](../modern/game/extensions/controls_api.h)
 
-引用本头文件的章节　[D009](../modern/COMMON-API.md?plain=1#L13)
+引用本头文件的章节　[D058](../modern/EXTENSION-WORK.md?plain=1#L289)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
-结构 | [`YR_CorePlanV1`](../modern/game/extensions/core_policy.h#L8) | `char vehicle[32]; int32_t max_active; int32_t build_frames; int32_t deploy_frames; int32_t land_first` | —
-结构 | [`YR_CoreRouteV1`](../modern/game/extensions/core_policy.h#L17) | `int32_t edge; uint32_t count; const int32_t* buildings` | —
-结构 | [`YR_CorePolicyV1`](../modern/game/extensions/core_policy.h#L22) | `uint32_t struct_size` | —
-表成员 | [`YR_CorePolicyV1.plan`](../modern/game/extensions/core_policy.h#L24) | `int32_t (__cdecl *plan)(int32_t side,int32_t building,YR_CorePlanV1* result)` | —
-表成员 | [`YR_CorePolicyV1.stage`](../modern/game/extensions/core_policy.h#L25) | `int32_t (__cdecl *stage)(int32_t elapsed,int32_t duration)` | —
-表成员 | [`YR_CorePolicyV1.due`](../modern/game/extensions/core_policy.h#L26) | `int32_t (__cdecl *due)(int32_t balance,int32_t stage,int32_t next)` | —
-表成员 | [`YR_CorePolicyV1.descend`](../modern/game/extensions/core_policy.h#L27) | `int32_t (__cdecl *descend)(int32_t height)` | —
-表成员 | [`YR_CorePolicyV1.routed_plan`](../modern/game/extensions/core_policy.h#L28) | `int32_t (__cdecl *routed_plan)(int32_t side,int32_t building,YR_CorePlanV1* result,YR_CoreRouteV1* route)` | —
-表成员 | [`YR_CorePolicyV1.is_exit`](../modern/game/extensions/core_policy.h#L29) | `int32_t (__cdecl *is_exit)(int32_t building)` | —
-结构 | [`YR_CoreTimingV1`](../modern/game/extensions/core_policy.h#L33) | `int32_t build_bonus,deploy_bonus` | —
-结构 | [`YR_CoreTimedPolicyV1`](../modern/game/extensions/core_policy.h#L36) | `YR_CorePolicyV1 base` | —
-表成员 | [`YR_CoreTimedPolicyV1.timed_plan`](../modern/game/extensions/core_policy.h#L38) | `int32_t (__cdecl *timed_plan)(int32_t side,int32_t building,YR_CorePlanV1*,YR_CoreRouteV1*,YR_CoreTimingV1*)` | [D047](../modern/EXTENSION-WORK.md?plain=1#L88)
-结构 | [`YR_CoreSourcePolicyV1`](../modern/game/extensions/core_policy.h#L42) | `YR_CoreTimedPolicyV1 base` | —
-表成员 | [`YR_CoreSourcePolicyV1.source_plan`](../modern/game/extensions/core_policy.h#L44) | `int32_t (__cdecl *source_plan)(int32_t side,int32_t building,YR_CorePlanV1*,YR_CoreRouteV1*,YR_CoreTimingV1*,int32_t* source)` | [D046](../modern/EXTENSION-WORK.md?plain=1#L78)
-结构 | [`YR_CoreOptionsV1`](../modern/game/extensions/core_policy.h#L46) | `int32_t wait, paradrop; char transport[32]` | —
-结构 | [`YR_CoreOptionsPolicyV1`](../modern/game/extensions/core_policy.h#L50) | `YR_CoreSourcePolicyV1 base` | —
-表成员 | [`YR_CoreOptionsPolicyV1.options_plan`](../modern/game/extensions/core_policy.h#L52) | `int32_t (__cdecl *options_plan)(int32_t side,int32_t building,YR_CorePlanV1*,YR_CoreRouteV1*,YR_CoreTimingV1*,int32_t* source,YR_CoreOptionsV1*)` | [D045](../modern/EXTENSION-WORK.md?plain=1#L70)
-结构 | [`YR_CorePlacementPolicyV1`](../modern/game/extensions/core_policy.h#L54) | `YR_CoreOptionsPolicyV1 base` | —
-表成员 | [`YR_CorePlacementPolicyV1.placement_plan`](../modern/game/extensions/core_policy.h#L56) | `int32_t (__cdecl *placement_plan)(int32_t side,int32_t building,YR_CorePlanV1*,YR_CoreRouteV1*,YR_CoreTimingV1*,int32_t* source,YR_CoreOptionsV1*,int32_t* build_first)` | [D045](../modern/EXTENSION-WORK.md?plain=1#L70)
+别名 | [`YR_Control`](../modern/game/extensions/controls_api.h#L15) | `typedef uint64_t YR_Control` | —
+枚举 | [`YR_ControlKind`](../modern/game/extensions/controls_api.h#L16) | `enum YR_ControlKind { YR_UI_PANEL=1, YR_UI_DIALOG, YR_UI_BUTTON, YR_UI_ICON_BUTTON, YR_UI_CHECKBOX, YR_UI_LABEL, YR_UI_STRIP, YR_UI_LIST, YR_UI_PAGES }` | —
+枚举 | [`YR_ControlModal`](../modern/game/extensions/controls_api.h#L20) | `enum YR_ControlModal { YR_UI_PASS, YR_UI_AREA, YR_UI_TACTICAL, YR_UI_SCREEN }` | —
+枚举 | [`YR_ControlAnchor`](../modern/game/extensions/controls_api.h#L21) | `enum YR_ControlAnchor { YR_UI_ORIGIN, YR_UI_CENTER, YR_UI_LEFT, YR_UI_RIGHT, YR_UI_TOP, YR_UI_TOP_LEFT, YR_UI_TOP_RIGHT, YR_UI_BOTTOM, YR_UI_BOTTOM_LEFT, YR_UI_BOTTOM_RIGHT }` | —
+枚举 | [`YR_ControlEvent`](../modern/game/extensions/controls_api.h#L25) | `enum YR_ControlEvent { YR_UI_CLICK, YR_UI_RIGHT_CLICK, YR_UI_TOGGLE, YR_UI_CLOSE }` | —
+枚举 | [`YR_ControlLayout`](../modern/game/extensions/controls_api.h#L26) | `enum YR_ControlLayout { YR_UI_FREE, YR_UI_ROW, YR_UI_COLUMN, YR_UI_GRID }` | —
+枚举 | [`YR_ControlMask`](../modern/game/extensions/controls_api.h#L27) | `enum YR_ControlMask { YR_UI_POS=1, YR_UI_SIZE=2, YR_UI_ANCHOR=4, YR_UI_VISIBLE=8, YR_UI_ENABLED=16, YR_UI_BORDER=32, YR_UI_COLORS=64 }` | —
+结构 | [`YR_ControlDescV1`](../modern/game/extensions/controls_api.h#L31) | `uint32_t struct_size, kind; int32_t x, y, width, height; const wchar_t* text` | —
+结构 | [`YR_ControlViewV1`](../modern/game/extensions/controls_api.h#L37) | `uint32_t struct_size, mask; int32_t x, y, width, height; uint32_t anchor, visible, enabled, border, hover_border, border_rgb; uint32_t normal_rgb, hover_rgb, disabled_rgb, text_rgb, opacity` | —
+结构 | [`YR_ControlTextV1`](../modern/game/extensions/controls_api.h#L44) | `uint32_t struct_size, delegate_tip, tip_width; const wchar_t *text, *tip_title, *tip` | —
+结构 | [`YR_ControlSkinV1`](../modern/game/extensions/controls_api.h#L49) | `uint32_t struct_size, frame, anchor; int32_t x, y; const char *file, *palette` | —
+结构 | [`YR_ControlLayoutV1`](../modern/game/extensions/controls_api.h#L55) | `uint32_t struct_size, mode, columns, rows; int32_t width, height, gap_x, gap_y; const int32_t* widths` | —
+回调类型 | [`YR_ControlEventV1`](../modern/game/extensions/controls_api.h#L61) | `typedef void (__cdecl *YR_ControlEventV1)(void*, YR_Control, uint32_t event, int32_t checked)` | —
+结构 | [`YR_ControlsV1`](../modern/game/extensions/controls_api.h#L62) | `uint32_t struct_size; void* context` | —
+表成员 | [`YR_ControlsV1.create`](../modern/game/extensions/controls_api.h#L65) | `uint64_t (__cdecl *create)(void*, const YR_ControlDescV1*)` | —
+表成员 | [`YR_ControlsV1.open`](../modern/game/extensions/controls_api.h#L66) | `int32_t (__cdecl *open)(void*, YR_Control, uint32_t modal)` | —
+表成员 | [`YR_ControlsV1.close`](../modern/game/extensions/controls_api.h#L67) | `int32_t (__cdecl *close)(void*, YR_Control)` | —
+表成员 | [`YR_ControlsV1.set_parent`](../modern/game/extensions/controls_api.h#L68) | `int32_t (__cdecl *set_parent)(void*, YR_Control child, YR_Control parent)` | —
+表成员 | [`YR_ControlsV1.set_view`](../modern/game/extensions/controls_api.h#L69) | `int32_t (__cdecl *set_view)(void*, YR_Control, const YR_ControlViewV1*)` | —
+表成员 | [`YR_ControlsV1.set_text`](../modern/game/extensions/controls_api.h#L70) | `int32_t (__cdecl *set_text)(void*, YR_Control, const YR_ControlTextV1*)` | —
+表成员 | [`YR_ControlsV1.set_skin`](../modern/game/extensions/controls_api.h#L71) | `int32_t (__cdecl *set_skin)(void*, YR_Control, const YR_ControlSkinV1*)` | —
+表成员 | [`YR_ControlsV1.bind_input`](../modern/game/extensions/controls_api.h#L72) | `int32_t (__cdecl *bind_input)(void*, YR_Control, uint32_t event, uint32_t vk, YR_ControlEventV1 callback, void* user)` | —
+表成员 | [`YR_ControlsV1.activate`](../modern/game/extensions/controls_api.h#L74) | `int32_t (__cdecl *activate)(void*, YR_Control, uint32_t right)` | —
+表成员 | [`YR_ControlsV1.set_checked`](../modern/game/extensions/controls_api.h#L75) | `int32_t (__cdecl *set_checked)(void*, YR_Control, uint32_t checked)` | —
+表成员 | [`YR_ControlsV1.layout`](../modern/game/extensions/controls_api.h#L76) | `int32_t (__cdecl *layout)(void*, YR_Control, const YR_ControlLayoutV1*)` | —
+表成员 | [`YR_ControlsV1.select_page`](../modern/game/extensions/controls_api.h#L77) | `int32_t (__cdecl *select_page)(void*, YR_Control, int32_t index, uint32_t relative)` | —
+表成员 | [`YR_ControlsV1.page_info`](../modern/game/extensions/controls_api.h#L78) | `int32_t (__cdecl *page_info)(void*, YR_Control, int32_t* index, int32_t* count)` | —
+表成员 | [`YR_ControlsV1.refresh`](../modern/game/extensions/controls_api.h#L79) | `int32_t (__cdecl *refresh)(void*, YR_Control)` | —
+
+### 建筑核心交付 · [core_policy.h](../modern/game/extensions/core_policy.h)
+
+引用本头文件的章节　[D009](../modern/COMMON-API.md?plain=1#L13) [D059](../modern/EXTENSION-WORK.md?plain=1#L295)
+
+类型 | 名称与源码 | 声明或数据字段 | 章节
+---|---|---|---
+结构 | [`YR_CorePlanV1`](../modern/game/extensions/core_policy.h#L9) | `char vehicle[32]; int32_t max_active; int32_t build_frames; int32_t deploy_frames; int32_t land_first` | —
+结构 | [`YR_CoreRouteV1`](../modern/game/extensions/core_policy.h#L18) | `int32_t edge; uint32_t count; const int32_t* buildings` | —
+结构 | [`YR_CorePolicyV1`](../modern/game/extensions/core_policy.h#L23) | `uint32_t struct_size` | —
+表成员 | [`YR_CorePolicyV1.plan`](../modern/game/extensions/core_policy.h#L25) | `int32_t (__cdecl *plan)(int32_t side,int32_t building,YR_CorePlanV1* result)` | —
+表成员 | [`YR_CorePolicyV1.stage`](../modern/game/extensions/core_policy.h#L26) | `int32_t (__cdecl *stage)(int32_t elapsed,int32_t duration)` | —
+表成员 | [`YR_CorePolicyV1.due`](../modern/game/extensions/core_policy.h#L27) | `int32_t (__cdecl *due)(int32_t balance,int32_t stage,int32_t next)` | —
+表成员 | [`YR_CorePolicyV1.descend`](../modern/game/extensions/core_policy.h#L28) | `int32_t (__cdecl *descend)(int32_t height)` | —
+表成员 | [`YR_CorePolicyV1.routed_plan`](../modern/game/extensions/core_policy.h#L29) | `int32_t (__cdecl *routed_plan)(int32_t side,int32_t building,YR_CorePlanV1* result,YR_CoreRouteV1* route)` | —
+表成员 | [`YR_CorePolicyV1.is_exit`](../modern/game/extensions/core_policy.h#L30) | `int32_t (__cdecl *is_exit)(int32_t building)` | —
+结构 | [`YR_CoreTimingV1`](../modern/game/extensions/core_policy.h#L34) | `int32_t build_bonus,deploy_bonus` | —
+结构 | [`YR_CoreTimedPolicyV1`](../modern/game/extensions/core_policy.h#L37) | `YR_CorePolicyV1 base` | —
+表成员 | [`YR_CoreTimedPolicyV1.timed_plan`](../modern/game/extensions/core_policy.h#L39) | `int32_t (__cdecl *timed_plan)(int32_t side,int32_t building,YR_CorePlanV1*,YR_CoreRouteV1*,YR_CoreTimingV1*)` | [D047](../modern/EXTENSION-WORK.md?plain=1#L93)
+结构 | [`YR_CoreSourcePolicyV1`](../modern/game/extensions/core_policy.h#L43) | `YR_CoreTimedPolicyV1 base` | —
+表成员 | [`YR_CoreSourcePolicyV1.source_plan`](../modern/game/extensions/core_policy.h#L45) | `int32_t (__cdecl *source_plan)(int32_t side,int32_t building,YR_CorePlanV1*,YR_CoreRouteV1*,YR_CoreTimingV1*,int32_t* source)` | [D046](../modern/EXTENSION-WORK.md?plain=1#L83)
+结构 | [`YR_CoreOptionsV1`](../modern/game/extensions/core_policy.h#L47) | `int32_t wait, paradrop; char transport[32]` | —
+结构 | [`YR_CoreOptionsPolicyV1`](../modern/game/extensions/core_policy.h#L51) | `YR_CoreSourcePolicyV1 base` | —
+表成员 | [`YR_CoreOptionsPolicyV1.options_plan`](../modern/game/extensions/core_policy.h#L53) | `int32_t (__cdecl *options_plan)(int32_t side,int32_t building,YR_CorePlanV1*,YR_CoreRouteV1*,YR_CoreTimingV1*,int32_t* source,YR_CoreOptionsV1*)` | [D045](../modern/EXTENSION-WORK.md?plain=1#L75)
+结构 | [`YR_CorePlacementPolicyV1`](../modern/game/extensions/core_policy.h#L55) | `YR_CoreOptionsPolicyV1 base` | —
+表成员 | [`YR_CorePlacementPolicyV1.placement_plan`](../modern/game/extensions/core_policy.h#L57) | `int32_t (__cdecl *placement_plan)(int32_t side,int32_t building,YR_CorePlanV1*,YR_CoreRouteV1*,YR_CoreTimingV1*,int32_t* source,YR_CoreOptionsV1*,int32_t* build_first)` | [D045](../modern/EXTENSION-WORK.md?plain=1#L75)
+结构 | [`YR_CoreDispatchV1`](../modern/game/extensions/core_policy.h#L61) | `YR_CorePlacementPolicyV1 base` | —
+表成员 | [`YR_CoreDispatchV1.inset`](../modern/game/extensions/core_policy.h#L63) | `int32_t (__cdecl *inset)(int32_t width,int32_t height)` | —
+表成员 | [`YR_CoreDispatchV1.retry`](../modern/game/extensions/core_policy.h#L64) | `int32_t (__cdecl *retry)(int32_t mode,int64_t remaining)` | —
+表成员 | [`YR_CoreDispatchV1.launch_effects`](../modern/game/extensions/core_policy.h#L67) | `void (__cdecl *launch_effects)(const YR_SidebarConfigV2*,YR_EntryExistsV1,const char* section, void* context,void (__cdecl *emit)(void*,const char* id,int32_t kind))` | —
 
 ### 资源、冷却与协议 · [counter_policy.h](../modern/game/extensions/counter_policy.h)
 
@@ -336,69 +390,69 @@
 枚举 | [`YR_CT_PLAYER_BASE`](../modern/game/extensions/counter_policy.h#L17) | `enum { YR_CT_PLAYER_BASE=256 }` | —
 枚举 | [`YR_CT_TICK`](../modern/game/extensions/counter_policy.h#L18) | `enum { YR_CT_TICK, YR_CT_CAN_FIRE, YR_CT_SHOT, YR_CT_KILL, YR_CT_CAPTURE, YR_CT_ACTION, YR_CT_HIT, YR_CT_DAMAGE, YR_CT_HEAL, YR_CT_SUPER_CHECK, YR_CT_SUPER, YR_CT_PRODUCED, YR_CT_SUPPLY, YR_CT_HARVEST, YR_CT_SPY, YR_CT_CHARGE, YR_CT_RECOVER, YR_CT_SEAT, YR_CT_MIND, YR_CT_MONEY, YR_CT_LOSS, YR_CT_REFLECT, YR_CT_PRICE, YR_CT_BUY, YR_CT_PANEL, YR_CT_PICK, YR_CT_GATHER, YR_CT_CARGO, YR_CT_RELOAD, YR_CT_QUOTE, YR_CT_BALANCE, YR_CT_REBATE }` | —
 枚举 | [`YR_CT_ATTACH`](../modern/game/extensions/counter_policy.h#L24) | `enum { YR_CT_ATTACH=1, YR_CT_DETACH, YR_CT_BUILD, YR_CT_GRANT, YR_CT_ACTIVATE, YR_CT_NOTICE }` | —
-枚举 | [`YR_CT_MISSION_ACCESS`](../modern/game/extensions/counter_policy.h#L28) | `enum { YR_CT_MISSION_ACCESS=7, YR_CT_PERMIT, YR_CT_PROHIBIT, YR_CT_PERMANENT, YR_CT_HIDDEN, YR_CT_AVAILABLE, YR_CT_UNUSED, YR_CT_DELIVER_UNIT }` | —
-枚举 | [`YR_CT_DENY`](../modern/game/extensions/counter_policy.h#L30) | `enum { YR_CT_DENY=1, YR_CT_NO_ROF=2, YR_CT_NO_AMMO=4, YR_CT_HANDLED=8, YR_CT_ACTOR_LOST=16, YR_CT_AMMO_EMPTY=32, YR_CT_AMMO_INCOMPLETE=64 }` | —
-枚举 | [`YR_CT_READ_NONE`](../modern/game/extensions/counter_policy.h#L34) | `enum { YR_CT_READ_NONE, YR_CT_READ_HEALTH, YR_CT_READ_HEALTH_PERCENT, YR_CT_READ_AMMO, YR_CT_READ_ROF_REMAINING, YR_CT_READ_RELOAD_REMAINING, YR_CT_READ_IRONCURTAIN_REMAINING, YR_CT_READ_CLOAK_REMAINING, YR_CT_READ_EMP_REMAINING, YR_CT_READ_CHRONO_REMAINING, YR_CT_READ_BERSERK_REMAINING, YR_CT_READ_EXPERIENCE, YR_CT_READ_RANK, YR_CT_READ_GATTLING_VALUE, YR_CT_READ_GATTLING_STAGE, YR_CT_READ_PASSENGERS, YR_CT_READ_POSITION_X, YR_CT_READ_POSITION_Y, YR_CT_READ_POSITION_Z, YR_CT_READ_FIREPOWER_MULTIPLIER, YR_CT_READ_ARMOR_MULTIPLIER, YR_CT_READ_HOUSE_MONEY, YR_CT_READ_HOUSE_POWEROUTPUT, YR_CT_READ_HOUSE_POWERDRAIN, YR_CT_READ_HOUSE_POWERSURPLUS, YR_CT_READ_TYPE_STRENGTH, YR_CT_READ_TYPE_AMMO, YR_CT_READ_TYPE_COST, YR_CT_READ_WEAPON_DAMAGE, YR_CT_READ_WEAPON_ROF, YR_CT_READ_WEAPON_RANGE, YR_CT_READ_WEAPON_BURST, YR_CT_READ_WEAPON_SPEED, YR_CT_READ_COUNTER, YR_CT_READ_HEIGHT, YR_CT_READ_INAIR, YR_CT_READ_DEACTIVATED, YR_CT_READ_CLOAK_STATE, YR_CT_READ_CLOAK_PROGRESS, YR_CT_READ_STORAGE, YR_CT_READ_STORAGE_VALUE, YR_CT_READ_STORAGE_PERCENT, YR_CT_READ_HOUSE_CREDITSSPENT, YR_CT_READ_HOUSE_HARVESTEDCREDITS, YR_CT_READ_HOUSE_COSTUNITS, YR_CT_READ_HOUSE_COSTINFANTRY, YR_CT_READ_HOUSE_COSTAIRCRAFT, YR_CT_READ_HOUSE_COSTBUILDINGS, YR_CT_READ_HOUSE_COSTDEFENSES, YR_CT_READ_TYPE_SPEED, YR_CT_READ_TYPE_SIGHT, YR_CT_READ_TYPE_STORAGE, YR_CT_READ_TYPE_PASSENGERS, YR_CT_READ_BUILDING_OCCUPANTS, YR_CT_READ_SCENARIO_FRAME, YR_CT_READ_CAPTURE_COUNT, YR_CT_READ_CAPTURE_CAPACITY, YR_CT_READ_CAPTURE_OVERLOADREMAINING, YR_CT_READ_SUBMARINE_DEPTH, YR_CT_READ_SUBMARINE_EXPOSEREMAINING, YR_CT_READ_MIND_LOAD, YR_CT_READ_MIND_STRENGTH, YR_CT_READ_MIND_PRESSURE, YR_CT_READ_MIND_EXCESS, YR_CT_READ_MIND_CAPACITY, YR_CT_READ_MIND_TOLERANCE, YR_CT_READ_COUNTER_CAP, YR_CT_READ_HOUSE_COUNTER, YR_CT_READ_HOUSE_COUNTER_CAP, }` | —
-枚举 | [`YR_CT_SELF`](../modern/game/extensions/counter_policy.h#L98) | `enum { YR_CT_SELF, YR_CT_AIM, YR_CT_TRANSPORT, YR_CT_PARENT, YR_CT_CONTROLLER }` | —
-结构 | [`YR_CounterValueV1`](../modern/game/extensions/counter_policy.h#L99) | `double value; uint32_t frame; int32_t extra` | —
-结构 | [`YR_ChoiceV1`](../modern/game/extensions/counter_policy.h#L106) | `const char *id,*title,*description,*icon; int32_t level,levels,points,cash,enabled,confirm` | —
-结构 | [`YR_CounterViewV1`](../modern/game/extensions/counter_policy.h#L110) | `uint32_t struct_size; int32_t first,capacity; YR_ChoiceV1* rows; int32_t count,columns,lines,points,experience,cooldown,button; const char* title` | —
-结构 | [`YR_ProtocolViewV1`](../modern/game/extensions/counter_policy.h#L119) | `YR_CounterViewV1 base; int32_t draw, open_requested` | —
-结构 | [`YR_ProtocolStatusV1`](../modern/game/extensions/counter_policy.h#L125) | `YR_ProtocolViewV1 base; uint64_t used; int32_t cooldown_total` | —
-结构 | [`YR_CounterQuoteV1`](../modern/game/extensions/counter_policy.h#L131) | `uint32_t struct_size; void* context` | —
-辅助回调 | [`YR_CounterQuoteV1.line`](../modern/game/extensions/counter_policy.h#L134) | `void (__cdecl *line)(void*,const char* id,const char* label,double cost,double available)` | —
-结构 | [`YR_BalanceStyleV1`](../modern/game/extensions/counter_policy.h#L139) | `int32_t x,y,sidebar,bar; uint32_t color; const wchar_t* title` | —
-结构 | [`YR_BalanceViewV1`](../modern/game/extensions/counter_policy.h#L144) | `YR_CounterQuoteV1 base; YR_BalanceStyleV1* style` | —
-枚举 | [`YR_CT_SOURCE_INFANTRY`](../modern/game/extensions/counter_policy.h#L150) | `enum { YR_CT_SOURCE_INFANTRY=2 }` | —
-结构 | [`YR_CounterEventV1`](../modern/game/extensions/counter_policy.h#L151) | `uint32_t struct_size, event, frame; int32_t owner, target_owner, burst, aircraft, powered, ai; const char *id, *unit, *target; double amount, health, target_health; void* context; double* accepted; int32_t max_health, target_kind, allied, nested; double size, contents; int32_t target_id; uint32_t cell; int32_t production_cost; int32_t incoming, body, turret, weapon, unit_type; const char* country; YR_CounterViewV1* view; const double* stored; double* capacities; int32_t* groups; const char* const* ores; const YR_CargoStyleV1** styles; double armor; const YR_CounterQuoteV1* quote; uint32_t source_fields; int32_t* unload_wait` | [D012](../modern/COMMON-API.md?plain=1#L49) [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-辅助回调 | [`YR_CounterEventV1.get`](../modern/game/extensions/counter_policy.h#L158) | `int32_t (__cdecl *get)(void*,int32_t,const char*,YR_CounterValueV1*)` | —
-辅助回调 | [`YR_CounterEventV1.put`](../modern/game/extensions/counter_policy.h#L159) | `int32_t (__cdecl *put)(void*,int32_t,const char*,const YR_CounterValueV1*)` | —
-辅助回调 | [`YR_CounterEventV1.cash`](../modern/game/extensions/counter_policy.h#L163) | `int32_t (__cdecl *cash)(void*,int32_t,int32_t)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.effect`](../modern/game/extensions/counter_policy.h#L168) | `int32_t (__cdecl *effect)(void*,uint32_t,const char*,int32_t)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.notice`](../modern/game/extensions/counter_policy.h#L171) | `void (__cdecl *notice)(void*,const wchar_t*,uint32_t,uint32_t)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.source_live`](../modern/game/extensions/counter_policy.h#L174) | `int32_t (__cdecl *source_live)(void*,int32_t,uint32_t,int32_t)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.draw`](../modern/game/extensions/counter_policy.h#L176) | `int32_t (__cdecl *draw)(void*,int32_t lo,int32_t hi)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.reply`](../modern/game/extensions/counter_policy.h#L180) | `int32_t (__cdecl *reply)(void*,int32_t attacker,int32_t owner,int32_t weapon,int32_t damage,const char* override_id)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.attach`](../modern/game/extensions/counter_policy.h#L181) | `int32_t (__cdecl *attach)(void*,const char*,uint32_t channel,int32_t add)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.sample`](../modern/game/extensions/counter_policy.h#L183) | `int32_t (__cdecl *sample)(void*,uint32_t object,uint32_t field,const char* id,int32_t slot,double* value)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.notice_at`](../modern/game/extensions/counter_policy.h#L195) | `void (__cdecl *notice_at)(void*,const wchar_t*,uint32_t color,uint32_t viewers, int32_t recipient,int32_t at_firer,int32_t dx,int32_t dy)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.award_effect`](../modern/game/extensions/counter_policy.h#L202) | `int32_t (__cdecl *award_effect)(void*,const char* effect,int32_t duration, uint32_t mode,const char* const* types,uint32_t count)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.power_loss`](../modern/game/extensions/counter_policy.h#L204) | `int32_t (__cdecl *power_loss)(void*,int32_t amount,int32_t duration)` | —
-辅助回调 · 可选 | [`YR_CounterEventV1.announce`](../modern/game/extensions/counter_policy.h#L205) | `void (__cdecl *announce)(void*,const char* voice)` | —
-枚举 | [`YR_AWARD_CHECK`](../modern/game/extensions/counter_policy.h#L209) | `enum { YR_AWARD_CHECK, YR_AWARD_EXISTING, YR_AWARD_PRODUCED }` | —
-结构 | [`YR_CounterPolicyV1`](../modern/game/extensions/counter_policy.h#L210) | `uint32_t struct_size` | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
-表成员 | [`YR_CounterPolicyV1.begin`](../modern/game/extensions/counter_policy.h#L212) | `void (__cdecl *begin)(const YR_SidebarConfigV2*,YR_EntryExistsV1,YR_ListEntriesV1)` | —
-表成员 | [`YR_CounterPolicyV1.section`](../modern/game/extensions/counter_policy.h#L213) | `void (__cdecl *section)(const YR_SidebarConfigV2*,const char*,YR_EntryExistsV1,YR_ListEntriesV1)` | —
-表成员 | [`YR_CounterPolicyV1.events`](../modern/game/extensions/counter_policy.h#L214) | `uint32_t (__cdecl *events)(void)` | —
-表成员 | [`YR_CounterPolicyV1.apply`](../modern/game/extensions/counter_policy.h#L215) | `uint32_t (__cdecl *apply)(const YR_CounterEventV1*)` | —
-表成员 · 可选 | [`YR_CounterPolicyV1.instant`](../modern/game/extensions/counter_policy.h#L216) | `int32_t (__cdecl *instant)(const char*)` | —
-表成员 · 可选 | [`YR_CounterPolicyV1.slots`](../modern/game/extensions/counter_policy.h#L217) | `const struct YR_CounterSlotsV1* (__cdecl *slots)(void)` | —
-枚举 | [`YR_PERMISSION_MISSION`](../modern/game/extensions/counter_policy.h#L222) | `enum { YR_PERMISSION_MISSION=1, YR_PERMISSION_ALLOW=2, YR_PERMISSION_BLOCK=3 }` | —
-结构 | [`YR_BuildPermissionV1`](../modern/game/extensions/counter_policy.h#L223) | `uint32_t struct_size, kind; int32_t duration; char target[128]` | —
-枚举 | [`YR_DELIVER_POWER`](../modern/game/extensions/counter_policy.h#L228) | `enum { YR_DELIVER_POWER=1, YR_DELIVER_BUILDING=2, YR_DELIVER_LIMBO=3, YR_DELIVER_UNIT=4 }` | —
-结构 | [`YR_DeliveryRuleV1`](../modern/game/extensions/counter_policy.h#L229) | `uint32_t struct_size, kind; int32_t amount, permanent, activate, limbo_id; char target[128]` | —
-结构 | [`YR_CounterPermissionV1`](../modern/game/extensions/counter_policy.h#L234) | `YR_CounterPolicyV1 base` | —
-表成员 | [`YR_CounterPermissionV1.build_permission`](../modern/game/extensions/counter_policy.h#L236) | `int32_t (__cdecl *build_permission)(const YR_SidebarConfigV2*,YR_EntryExistsV1, const char* section,int32_t mission,YR_BuildPermissionV1*)` | —
-结构 | [`YR_CounterDeliveryV1`](../modern/game/extensions/counter_policy.h#L239) | `YR_CounterPermissionV1 base` | —
-表成员 | [`YR_CounterDeliveryV1.delivery_rule`](../modern/game/extensions/counter_policy.h#L241) | `int32_t (__cdecl *delivery_rule)(const YR_SidebarConfigV2*,YR_EntryExistsV1, const char* section,YR_DeliveryRuleV1*)` | —
-结构 | [`YR_OreSupplyV1`](../modern/game/extensions/counter_policy.h#L246) | `uint32_t struct_size; int32_t amount, frames, stock, public_access, play_anim; char ore[64]` | —
-结构 | [`YR_CounterMiningV1`](../modern/game/extensions/counter_policy.h#L251) | `YR_CounterDeliveryV1 base` | —
-表成员 | [`YR_CounterMiningV1.supply_rule`](../modern/game/extensions/counter_policy.h#L253) | `int32_t (__cdecl *supply_rule)(const YR_SidebarConfigV2*,YR_EntryExistsV1, const char* section,YR_OreSupplyV1*)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L100)
-枚举 | [`YR_BAR_FILL`](../modern/game/extensions/counter_policy.h#L258) | `enum { YR_BAR_FILL=0, YR_BAR_GROUPS=1, YR_BAR_FRAMES=2 }` | —
-结构 | [`YR_CounterBarV1`](../modern/game/extensions/counter_policy.h#L259) | `const char *image, *box; int32_t x,y,box_x,box_y,box_frame,mode,frame,spacing; int32_t count,rounds,round_frame` | —
-回调类型 | [`YR_CounterPaintV1`](../modern/game/extensions/counter_policy.h#L264) | `typedef void (__cdecl *YR_CounterPaintV1)(void*,const YR_CounterBarV1*)` | —
-枚举 | [`YR_CT_SOURCE_QUOTED_REBATE`](../modern/game/extensions/counter_policy.h#L265) | `enum { YR_CT_SOURCE_QUOTED_REBATE=4 }` | —
-结构 | [`YR_CounterReadV1`](../modern/game/extensions/counter_policy.h#L266) | `YR_CounterMiningV1 base` | —
-表成员 | [`YR_CounterReadV1.bars`](../modern/game/extensions/counter_policy.h#L268) | `void (__cdecl *bars)(const YR_CounterEventV1*,int32_t infantry,void*,YR_CounterPaintV1)` | [D047](../modern/EXTENSION-WORK.md?plain=1#L88)
-表成员 | [`YR_CounterReadV1.rebate`](../modern/game/extensions/counter_policy.h#L271) | `double (__cdecl *rebate)(const YR_CounterEventV1*)` | —
-结构 | [`YR_CounterResolveV1`](../modern/game/extensions/counter_policy.h#L276) | `YR_CounterReadV1 base` | —
-表成员 | [`YR_CounterResolveV1.resolve`](../modern/game/extensions/counter_policy.h#L278) | `int32_t (__cdecl *resolve)(const YR_CounterEventV1*,const char* name,int32_t house, double* value,double* capacity)` | [D046](../modern/EXTENSION-WORK.md?plain=1#L78)
-枚举 | [`YR_BAR_PIPS`](../modern/game/extensions/counter_policy.h#L282) | `enum { YR_BAR_PIPS=3 }` | —
-结构 | [`YR_CounterPipsV1`](../modern/game/extensions/counter_policy.h#L283) | `YR_CounterBarV1 base; int32_t total,empty_frame` | [D046](../modern/EXTENSION-WORK.md?plain=1#L78)
+枚举 | [`YR_CT_MISSION_ACCESS`](../modern/game/extensions/counter_policy.h#L28) | `enum { YR_CT_MISSION_ACCESS=7, YR_CT_PERMIT, YR_CT_PROHIBIT, YR_CT_PERMANENT, YR_CT_HIDDEN, YR_CT_AVAILABLE, YR_CT_UNUSED, YR_CT_DELIVER_UNIT, YR_CT_EXPIRE_WEAPON }` | —
+枚举 | [`YR_CT_DENY`](../modern/game/extensions/counter_policy.h#L33) | `enum { YR_CT_DENY=1, YR_CT_NO_ROF=2, YR_CT_NO_AMMO=4, YR_CT_HANDLED=8, YR_CT_ACTOR_LOST=16, YR_CT_AMMO_EMPTY=32, YR_CT_AMMO_INCOMPLETE=64 }` | —
+枚举 | [`YR_CT_READ_NONE`](../modern/game/extensions/counter_policy.h#L37) | `enum { YR_CT_READ_NONE, YR_CT_READ_HEALTH, YR_CT_READ_HEALTH_PERCENT, YR_CT_READ_AMMO, YR_CT_READ_ROF_REMAINING, YR_CT_READ_RELOAD_REMAINING, YR_CT_READ_IRONCURTAIN_REMAINING, YR_CT_READ_CLOAK_REMAINING, YR_CT_READ_EMP_REMAINING, YR_CT_READ_CHRONO_REMAINING, YR_CT_READ_BERSERK_REMAINING, YR_CT_READ_EXPERIENCE, YR_CT_READ_RANK, YR_CT_READ_GATTLING_VALUE, YR_CT_READ_GATTLING_STAGE, YR_CT_READ_PASSENGERS, YR_CT_READ_POSITION_X, YR_CT_READ_POSITION_Y, YR_CT_READ_POSITION_Z, YR_CT_READ_FIREPOWER_MULTIPLIER, YR_CT_READ_ARMOR_MULTIPLIER, YR_CT_READ_HOUSE_MONEY, YR_CT_READ_HOUSE_POWEROUTPUT, YR_CT_READ_HOUSE_POWERDRAIN, YR_CT_READ_HOUSE_POWERSURPLUS, YR_CT_READ_TYPE_STRENGTH, YR_CT_READ_TYPE_AMMO, YR_CT_READ_TYPE_COST, YR_CT_READ_WEAPON_DAMAGE, YR_CT_READ_WEAPON_ROF, YR_CT_READ_WEAPON_RANGE, YR_CT_READ_WEAPON_BURST, YR_CT_READ_WEAPON_SPEED, YR_CT_READ_COUNTER, YR_CT_READ_HEIGHT, YR_CT_READ_INAIR, YR_CT_READ_DEACTIVATED, YR_CT_READ_CLOAK_STATE, YR_CT_READ_CLOAK_PROGRESS, YR_CT_READ_STORAGE, YR_CT_READ_STORAGE_VALUE, YR_CT_READ_STORAGE_PERCENT, YR_CT_READ_HOUSE_CREDITSSPENT, YR_CT_READ_HOUSE_HARVESTEDCREDITS, YR_CT_READ_HOUSE_COSTUNITS, YR_CT_READ_HOUSE_COSTINFANTRY, YR_CT_READ_HOUSE_COSTAIRCRAFT, YR_CT_READ_HOUSE_COSTBUILDINGS, YR_CT_READ_HOUSE_COSTDEFENSES, YR_CT_READ_TYPE_SPEED, YR_CT_READ_TYPE_SIGHT, YR_CT_READ_TYPE_STORAGE, YR_CT_READ_TYPE_PASSENGERS, YR_CT_READ_BUILDING_OCCUPANTS, YR_CT_READ_SCENARIO_FRAME, YR_CT_READ_CAPTURE_COUNT, YR_CT_READ_CAPTURE_CAPACITY, YR_CT_READ_CAPTURE_OVERLOADREMAINING, YR_CT_READ_SUBMARINE_DEPTH, YR_CT_READ_SUBMARINE_EXPOSEREMAINING, YR_CT_READ_MIND_LOAD, YR_CT_READ_MIND_STRENGTH, YR_CT_READ_MIND_PRESSURE, YR_CT_READ_MIND_EXCESS, YR_CT_READ_MIND_CAPACITY, YR_CT_READ_MIND_TOLERANCE, YR_CT_READ_COUNTER_CAP, YR_CT_READ_HOUSE_COUNTER, YR_CT_READ_HOUSE_COUNTER_CAP, }` | —
+枚举 | [`YR_CT_SELF`](../modern/game/extensions/counter_policy.h#L101) | `enum { YR_CT_SELF, YR_CT_AIM, YR_CT_TRANSPORT, YR_CT_PARENT, YR_CT_CONTROLLER }` | —
+结构 | [`YR_CounterValueV1`](../modern/game/extensions/counter_policy.h#L102) | `double value; uint32_t frame; int32_t extra` | —
+结构 | [`YR_ChoiceV1`](../modern/game/extensions/counter_policy.h#L109) | `const char *id,*title,*description,*icon; int32_t level,levels,points,cash,enabled,confirm` | —
+结构 | [`YR_CounterViewV1`](../modern/game/extensions/counter_policy.h#L113) | `uint32_t struct_size; int32_t first,capacity; YR_ChoiceV1* rows; int32_t count,columns,lines,points,experience,cooldown,button; const char* title` | —
+结构 | [`YR_ProtocolViewV1`](../modern/game/extensions/counter_policy.h#L122) | `YR_CounterViewV1 base; int32_t draw, open_requested` | —
+结构 | [`YR_ProtocolStatusV1`](../modern/game/extensions/counter_policy.h#L128) | `YR_ProtocolViewV1 base; uint64_t used; int32_t cooldown_total` | —
+结构 | [`YR_CounterQuoteV1`](../modern/game/extensions/counter_policy.h#L134) | `uint32_t struct_size; void* context` | —
+辅助回调 | [`YR_CounterQuoteV1.line`](../modern/game/extensions/counter_policy.h#L137) | `void (__cdecl *line)(void*,const char* id,const char* label,double cost,double available)` | —
+结构 | [`YR_BalanceStyleV1`](../modern/game/extensions/counter_policy.h#L143) | `int32_t x,y,sidebar,bar; uint32_t color; const wchar_t* title` | —
+结构 | [`YR_BalanceViewV1`](../modern/game/extensions/counter_policy.h#L148) | `YR_CounterQuoteV1 base; YR_BalanceStyleV1* style` | —
+枚举 | [`YR_CT_SOURCE_INFANTRY`](../modern/game/extensions/counter_policy.h#L154) | `enum { YR_CT_SOURCE_INFANTRY=2 }` | —
+结构 | [`YR_CounterEventV1`](../modern/game/extensions/counter_policy.h#L155) | `uint32_t struct_size, event, frame; int32_t owner, target_owner, burst, aircraft, powered, ai; const char *id, *unit, *target; double amount, health, target_health; void* context; double* accepted; int32_t max_health, target_kind, allied, nested; double size, contents; int32_t target_id; uint32_t cell; int32_t production_cost; int32_t incoming, body, turret, weapon, unit_type; const char* country; YR_CounterViewV1* view; const double* stored; double* capacities; int32_t* groups; const char* const* ores; const YR_CargoStyleV1** styles; double armor; const YR_CounterQuoteV1* quote; uint32_t source_fields; int32_t* unload_wait` | [D012](../modern/COMMON-API.md?plain=1#L49) [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+辅助回调 | [`YR_CounterEventV1.get`](../modern/game/extensions/counter_policy.h#L162) | `int32_t (__cdecl *get)(void*,int32_t,const char*,YR_CounterValueV1*)` | —
+辅助回调 | [`YR_CounterEventV1.put`](../modern/game/extensions/counter_policy.h#L163) | `int32_t (__cdecl *put)(void*,int32_t,const char*,const YR_CounterValueV1*)` | —
+辅助回调 | [`YR_CounterEventV1.cash`](../modern/game/extensions/counter_policy.h#L167) | `int32_t (__cdecl *cash)(void*,int32_t,int32_t)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.effect`](../modern/game/extensions/counter_policy.h#L172) | `int32_t (__cdecl *effect)(void*,uint32_t,const char*,int32_t)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.notice`](../modern/game/extensions/counter_policy.h#L175) | `void (__cdecl *notice)(void*,const wchar_t*,uint32_t,uint32_t)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.source_live`](../modern/game/extensions/counter_policy.h#L178) | `int32_t (__cdecl *source_live)(void*,int32_t,uint32_t,int32_t)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.draw`](../modern/game/extensions/counter_policy.h#L180) | `int32_t (__cdecl *draw)(void*,int32_t lo,int32_t hi)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.reply`](../modern/game/extensions/counter_policy.h#L184) | `int32_t (__cdecl *reply)(void*,int32_t attacker,int32_t owner,int32_t weapon,int32_t damage,const char* override_id)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.attach`](../modern/game/extensions/counter_policy.h#L185) | `int32_t (__cdecl *attach)(void*,const char*,uint32_t channel,int32_t add)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.sample`](../modern/game/extensions/counter_policy.h#L187) | `int32_t (__cdecl *sample)(void*,uint32_t object,uint32_t field,const char* id,int32_t slot,double* value)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.notice_at`](../modern/game/extensions/counter_policy.h#L199) | `void (__cdecl *notice_at)(void*,const wchar_t*,uint32_t color,uint32_t viewers, int32_t recipient,int32_t at_firer,int32_t dx,int32_t dy)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.award_effect`](../modern/game/extensions/counter_policy.h#L206) | `int32_t (__cdecl *award_effect)(void*,const char* effect,int32_t duration, uint32_t mode,const char* const* types,uint32_t count)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.power_loss`](../modern/game/extensions/counter_policy.h#L208) | `int32_t (__cdecl *power_loss)(void*,int32_t amount,int32_t duration)` | —
+辅助回调 · 可选 | [`YR_CounterEventV1.announce`](../modern/game/extensions/counter_policy.h#L209) | `void (__cdecl *announce)(void*,const char* voice)` | —
+枚举 | [`YR_AWARD_CHECK`](../modern/game/extensions/counter_policy.h#L213) | `enum { YR_AWARD_CHECK, YR_AWARD_EXISTING, YR_AWARD_PRODUCED }` | —
+结构 | [`YR_CounterPolicyV1`](../modern/game/extensions/counter_policy.h#L214) | `uint32_t struct_size` | [D042](../modern/EXTENSION-WORK.md?plain=1#L5)
+表成员 | [`YR_CounterPolicyV1.begin`](../modern/game/extensions/counter_policy.h#L216) | `void (__cdecl *begin)(const YR_SidebarConfigV2*,YR_EntryExistsV1,YR_ListEntriesV1)` | —
+表成员 | [`YR_CounterPolicyV1.section`](../modern/game/extensions/counter_policy.h#L217) | `void (__cdecl *section)(const YR_SidebarConfigV2*,const char*,YR_EntryExistsV1,YR_ListEntriesV1)` | —
+表成员 | [`YR_CounterPolicyV1.events`](../modern/game/extensions/counter_policy.h#L218) | `uint32_t (__cdecl *events)(void)` | —
+表成员 | [`YR_CounterPolicyV1.apply`](../modern/game/extensions/counter_policy.h#L219) | `uint32_t (__cdecl *apply)(const YR_CounterEventV1*)` | —
+表成员 · 可选 | [`YR_CounterPolicyV1.instant`](../modern/game/extensions/counter_policy.h#L220) | `int32_t (__cdecl *instant)(const char*)` | —
+表成员 · 可选 | [`YR_CounterPolicyV1.slots`](../modern/game/extensions/counter_policy.h#L221) | `const struct YR_CounterSlotsV1* (__cdecl *slots)(void)` | —
+枚举 | [`YR_PERMISSION_MISSION`](../modern/game/extensions/counter_policy.h#L226) | `enum { YR_PERMISSION_MISSION=1, YR_PERMISSION_ALLOW=2, YR_PERMISSION_BLOCK=3 }` | —
+结构 | [`YR_BuildPermissionV1`](../modern/game/extensions/counter_policy.h#L227) | `uint32_t struct_size, kind; int32_t duration; char target[128]` | —
+枚举 | [`YR_DELIVER_POWER`](../modern/game/extensions/counter_policy.h#L232) | `enum { YR_DELIVER_POWER=1, YR_DELIVER_BUILDING=2, YR_DELIVER_LIMBO=3, YR_DELIVER_UNIT=4 }` | —
+结构 | [`YR_DeliveryRuleV1`](../modern/game/extensions/counter_policy.h#L233) | `uint32_t struct_size, kind; int32_t amount, permanent, activate, limbo_id; char target[128]` | —
+结构 | [`YR_CounterPermissionV1`](../modern/game/extensions/counter_policy.h#L238) | `YR_CounterPolicyV1 base` | —
+表成员 | [`YR_CounterPermissionV1.build_permission`](../modern/game/extensions/counter_policy.h#L240) | `int32_t (__cdecl *build_permission)(const YR_SidebarConfigV2*,YR_EntryExistsV1, const char* section,int32_t mission,YR_BuildPermissionV1*)` | —
+结构 | [`YR_CounterDeliveryV1`](../modern/game/extensions/counter_policy.h#L243) | `YR_CounterPermissionV1 base` | —
+表成员 | [`YR_CounterDeliveryV1.delivery_rule`](../modern/game/extensions/counter_policy.h#L245) | `int32_t (__cdecl *delivery_rule)(const YR_SidebarConfigV2*,YR_EntryExistsV1, const char* section,YR_DeliveryRuleV1*)` | —
+结构 | [`YR_OreSupplyV1`](../modern/game/extensions/counter_policy.h#L250) | `uint32_t struct_size; int32_t amount, frames, stock, public_access, play_anim; char ore[64]` | —
+结构 | [`YR_CounterMiningV1`](../modern/game/extensions/counter_policy.h#L255) | `YR_CounterDeliveryV1 base` | —
+表成员 | [`YR_CounterMiningV1.supply_rule`](../modern/game/extensions/counter_policy.h#L257) | `int32_t (__cdecl *supply_rule)(const YR_SidebarConfigV2*,YR_EntryExistsV1, const char* section,YR_OreSupplyV1*)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L105)
+枚举 | [`YR_BAR_FILL`](../modern/game/extensions/counter_policy.h#L262) | `enum { YR_BAR_FILL=0, YR_BAR_GROUPS=1, YR_BAR_FRAMES=2 }` | —
+结构 | [`YR_CounterBarV1`](../modern/game/extensions/counter_policy.h#L263) | `const char *image, *box; int32_t x,y,box_x,box_y,box_frame,mode,frame,spacing; int32_t count,rounds,round_frame` | —
+回调类型 | [`YR_CounterPaintV1`](../modern/game/extensions/counter_policy.h#L268) | `typedef void (__cdecl *YR_CounterPaintV1)(void*,const YR_CounterBarV1*)` | —
+枚举 | [`YR_CT_SOURCE_QUOTED_REBATE`](../modern/game/extensions/counter_policy.h#L269) | `enum { YR_CT_SOURCE_QUOTED_REBATE=4 }` | —
+结构 | [`YR_CounterReadV1`](../modern/game/extensions/counter_policy.h#L270) | `YR_CounterMiningV1 base` | —
+表成员 | [`YR_CounterReadV1.bars`](../modern/game/extensions/counter_policy.h#L272) | `void (__cdecl *bars)(const YR_CounterEventV1*,int32_t infantry,void*,YR_CounterPaintV1)` | [D047](../modern/EXTENSION-WORK.md?plain=1#L93)
+表成员 | [`YR_CounterReadV1.rebate`](../modern/game/extensions/counter_policy.h#L275) | `double (__cdecl *rebate)(const YR_CounterEventV1*)` | —
+结构 | [`YR_CounterResolveV1`](../modern/game/extensions/counter_policy.h#L280) | `YR_CounterReadV1 base` | —
+表成员 | [`YR_CounterResolveV1.resolve`](../modern/game/extensions/counter_policy.h#L282) | `int32_t (__cdecl *resolve)(const YR_CounterEventV1*,const char* name,int32_t house, double* value,double* capacity)` | [D046](../modern/EXTENSION-WORK.md?plain=1#L83)
+枚举 | [`YR_BAR_PIPS`](../modern/game/extensions/counter_policy.h#L286) | `enum { YR_BAR_PIPS=3 }` | —
+结构 | [`YR_CounterPipsV1`](../modern/game/extensions/counter_policy.h#L287) | `YR_CounterBarV1 base; int32_t total,empty_frame` | [D046](../modern/EXTENSION-WORK.md?plain=1#L83)
 
 ### 乘员和心控槽位 · [counter_slots.h](../modern/game/extensions/counter_slots.h)
 
-引用本头文件的章节　[D010](../modern/COMMON-API.md?plain=1#L25)
+引用本头文件的章节　[D010](../modern/COMMON-API.md?plain=1#L25) [D059](../modern/EXTENSION-WORK.md?plain=1#L295)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -409,6 +463,8 @@
 辅助回调 | [`YR_CounterSlotsV1.count`](../modern/game/extensions/counter_slots.h#L26) | `uint32_t (__cdecl *count)(const char* type,uint32_t mode)` | —
 辅助回调 | [`YR_CounterSlotsV1.describe`](../modern/game/extensions/counter_slots.h#L27) | `int32_t (__cdecl *describe)(const char* type,uint32_t mode,uint32_t position, const char* other,uint32_t kind,double size,YR_CounterSlotV1* out)` | —
 辅助回调 | [`YR_CounterSlotsV1.allows`](../modern/game/extensions/counter_slots.h#L29) | `int32_t (__cdecl *allows)(const char* weapon,const char* slot)` | —
+结构 | [`YR_SeatPolicyV1`](../modern/game/extensions/counter_slots.h#L33) | `YR_CounterSlotsV1 base` | —
+辅助回调 | [`YR_SeatPolicyV1.select`](../modern/game/extensions/counter_slots.h#L35) | `int32_t (__cdecl *select)(const char*,const char*,uint32_t,double,int32_t same,int32_t allied, int32_t nested,int32_t fallback,void*,int32_t (__cdecl *fits)(void*,uint32_t,const YR_CounterSlotV1*))` | —
 
 ### 国家乘员 · [country_crew.h](../modern/game/extensions/country_crew.h)
 
@@ -497,9 +553,9 @@
 回调类型 | [`YR_StartLightV1`](../modern/game/extensions/environment_policy.h#L55) | `typedef uint64_t (__cdecl *YR_StartLightV1)(const YR_EnvLightV1*)` | —
 回调类型 | [`YR_StopLightV1`](../modern/game/extensions/environment_policy.h#L56) | `typedef int32_t (__cdecl *YR_StopLightV1)(uint64_t)` | —
 结构 | [`YR_EnvironmentLightingV1`](../modern/game/extensions/environment_policy.h#L57) | `YR_EnvironmentSurfaceV1 base` | —
-表成员 | [`YR_EnvironmentLightingV1.attach`](../modern/game/extensions/environment_policy.h#L59) | `void (__cdecl *attach)(YR_StartLightV1,YR_StopLightV1)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L100)
-表成员 | [`YR_EnvironmentLightingV1.begin_light`](../modern/game/extensions/environment_policy.h#L60) | `uint64_t (__cdecl *begin_light)(const char* profile)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L100)
-表成员 | [`YR_EnvironmentLightingV1.end_light`](../modern/game/extensions/environment_policy.h#L61) | `int32_t (__cdecl *end_light)(uint64_t handle)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L100)
+表成员 | [`YR_EnvironmentLightingV1.attach`](../modern/game/extensions/environment_policy.h#L59) | `void (__cdecl *attach)(YR_StartLightV1,YR_StopLightV1)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L105)
+表成员 | [`YR_EnvironmentLightingV1.begin_light`](../modern/game/extensions/environment_policy.h#L60) | `uint64_t (__cdecl *begin_light)(const char* profile)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L105)
+表成员 | [`YR_EnvironmentLightingV1.end_light`](../modern/game/extensions/environment_policy.h#L61) | `int32_t (__cdecl *end_light)(uint64_t handle)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L105)
 结构 | [`YR_ReliefCellV1`](../modern/game/extensions/environment_policy.h#L65) | `int32_t tile,land; uint8_t sub,level,slope,elevation` | —
 结构 | [`YR_ReliefEditV1`](../modern/game/extensions/environment_policy.h#L69) | `int32_t x,y; YR_ReliefCellV1 before,after` | —
 枚举 | [`YR_RELIEF_READ`](../modern/game/extensions/environment_policy.h#L73) | `enum { YR_RELIEF_READ=1,YR_RELIEF_BUSY=2,YR_RELIEF_DEFORMABLE=4 }` | —
@@ -510,7 +566,7 @@
 辅助回调 | [`YR_ReliefRequestV1.art`](../modern/game/extensions/environment_policy.h#L83) | `int32_t (__cdecl *art)(void*,int32_t slope,int32_t level,YR_ReliefCellV1*)` | —
 辅助回调 | [`YR_ReliefRequestV1.emit`](../modern/game/extensions/environment_policy.h#L84) | `int32_t (__cdecl *emit)(void*,const YR_ReliefEditV1*)` | —
 结构 | [`YR_EnvironmentReliefV1`](../modern/game/extensions/environment_policy.h#L86) | `YR_EnvironmentLightingV1 base` | —
-表成员 | [`YR_EnvironmentReliefV1.plan_relief`](../modern/game/extensions/environment_policy.h#L88) | `int32_t (__cdecl *plan_relief)(const YR_ReliefRequestV1*)` | [D047](../modern/EXTENSION-WORK.md?plain=1#L88)
+表成员 | [`YR_EnvironmentReliefV1.plan_relief`](../modern/game/extensions/environment_policy.h#L88) | `int32_t (__cdecl *plan_relief)(const YR_ReliefRequestV1*)` | [D047](../modern/EXTENSION-WORK.md?plain=1#L93)
 
 ### 经验换算与晋升 · [experience_growth.h](../modern/game/extensions/experience_growth.h)
 
@@ -527,21 +583,21 @@
 
 ### 扩展加载、侧栏与注册表 · [extension.h](../modern/game/extensions/extension.h)
 
-引用本头文件的章节　[D002](../modern/COMMON-API-QUICKSTART.md?plain=1#L7) [D039](../modern/EXTENSION-PORTING.md?plain=1#L155) [D052](../modern/EXTENSION-WORK.md?plain=1#L201) [D063](../modern/PHOBOS-EXTENSION.md?plain=1#L199) [D099](../modern/README.md?plain=1#L92)
+引用本头文件的章节　[D002](../modern/COMMON-API-QUICKSTART.md?plain=1#L7) [D039](../modern/EXTENSION-PORTING.md?plain=1#L155) [D052](../modern/EXTENSION-WORK.md?plain=1#L206) [D068](../modern/PHOBOS-EXTENSION.md?plain=1#L201) [D104](../modern/README.md?plain=1#L92)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 常量 | [`YR_EXTENSION_ABI_V1`](../modern/game/extensions/extension.h#L7) | `YR_EXTENSION_ABI_V1 1u` | —
 常量 | [`YR_EXTENSION_ABI_V2`](../modern/game/extensions/extension.h#L8) | `YR_EXTENSION_ABI_V2 2u` | —
-导出 | [`YR_Extension_Query`](../modern/game/extensions/extension.h#L9) | `YR_EXTENSION_QUERY_EXPORT "YR_Extension_Query"` | [D058](../modern/PHOBOS-EXTENSION.md?plain=1#L85) [D099](../modern/README.md?plain=1#L92)
+导出 | [`YR_Extension_Query`](../modern/game/extensions/extension.h#L9) | `YR_EXTENSION_QUERY_EXPORT "YR_Extension_Query"` | [D063](../modern/PHOBOS-EXTENSION.md?plain=1#L85) [D104](../modern/README.md?plain=1#L92)
 结构 | [`YR_ExtensionHostV1`](../modern/game/extensions/extension.h#L16) | `uint32_t struct_size; uint32_t abi_version; void* log_context` | —
-基础回调 | [`YR_ExtensionHostV1.log`](../modern/game/extensions/extension.h#L20) | `void (__cdecl *log)(void* log_context, const char* message)` | [D054](../modern/EXTENSION-WORK.md?plain=1#L227)
+基础回调 | [`YR_ExtensionHostV1.log`](../modern/game/extensions/extension.h#L20) | `void (__cdecl *log)(void* log_context, const char* message)` | [D054](../modern/EXTENSION-WORK.md?plain=1#L232)
 结构 | [`YR_ExtensionApiV1`](../modern/game/extensions/extension.h#L23) | `uint32_t struct_size; uint32_t abi_version` | —
 基础回调 | [`YR_ExtensionApiV1.start`](../modern/game/extensions/extension.h#L27) | `int32_t (__cdecl *start)(const YR_ExtensionHostV1* host, void** state)` | —
 基础回调 | [`YR_ExtensionApiV1.stop`](../modern/game/extensions/extension.h#L28) | `void (__cdecl *stop)(void* state)` | —
 基础回调 · 可选 | [`YR_ExtensionApiV1.after_logic`](../modern/game/extensions/extension.h#L30) | `void (__cdecl *after_logic)(void* state, uint32_t frame)` | —
 枚举 | [`YR_INI_UI`](../modern/game/extensions/extension.h#L35) | `enum { YR_INI_UI, YR_INI_PLAYER, YR_INI_RULES, YR_INI_MAP, YR_INI_ART = 0x53504152 }` | —
-结构 | [`YR_SidebarConfigV2`](../modern/game/extensions/extension.h#L36) | `const char* side; void* context` | [D052](../modern/EXTENSION-WORK.md?plain=1#L201) [D054](../modern/EXTENSION-WORK.md?plain=1#L227) [D055](../modern/EXTENSION-WORK.md?plain=1#L242) [D056](../modern/EXTENSION-WORK.md?plain=1#L261) [D091](../modern/PHOBOS-EXTENSION.md?plain=1#L595) [D092](../modern/PHOBOS-EXTENSION.md?plain=1#L607) [D093](../modern/PHOBOS-EXTENSION.md?plain=1#L617)
+结构 | [`YR_SidebarConfigV2`](../modern/game/extensions/extension.h#L36) | `const char* side; void* context` | [D052](../modern/EXTENSION-WORK.md?plain=1#L206) [D054](../modern/EXTENSION-WORK.md?plain=1#L232) [D055](../modern/EXTENSION-WORK.md?plain=1#L247) [D056](../modern/EXTENSION-WORK.md?plain=1#L266) [D096](../modern/PHOBOS-EXTENSION.md?plain=1#L597) [D097](../modern/PHOBOS-EXTENSION.md?plain=1#L609) [D098](../modern/PHOBOS-EXTENSION.md?plain=1#L619)
 基础回调 | [`YR_SidebarConfigV2.read`](../modern/game/extensions/extension.h#L39) | `int32_t (__cdecl *read)(void*, uint32_t source, const char* section, const char* key, char* buffer, uint32_t capacity)` | [D014](../modern/COMMON-API.md?plain=1#L87)
 基础回调 | [`YR_SidebarConfigV2.localize`](../modern/game/extensions/extension.h#L41) | `const wchar_t* (__cdecl *localize)(void*, const char* key)` | —
 枚举 | [`YR_UI_CREDITS`](../modern/game/extensions/extension.h#L44) | `enum { YR_UI_CREDITS = 1, YR_UI_POWER = 2, YR_UI_WEEDS = 4 }` | —
@@ -557,7 +613,7 @@
 枚举 | [`YR_UI_HARVEST`](../modern/game/extensions/extension.h#L67) | `enum { YR_UI_HARVEST = 8, YR_UI_PROGRESS = 16 }` | —
 结构 | [`YR_TabV2`](../modern/game/extensions/extension.h#L68) | `int32_t frames, stage; int32_t x, y, frame` | —
 结构 | [`YR_TimerStyleV2`](../modern/game/extensions/extension.h#L72) | `int32_t priority, percentage` | —
-结构 | [`YR_DisplayExtrasV2`](../modern/game/extensions/extension.h#L75) | `YR_DisplayExtrasV2` | [D064](../modern/PHOBOS-EXTENSION.md?plain=1#L267)
+结构 | [`YR_DisplayExtrasV2`](../modern/game/extensions/extension.h#L75) | `YR_DisplayExtrasV2` | [D069](../modern/PHOBOS-EXTENSION.md?plain=1#L269)
 基础回调 · 可选 | [`YR_DisplayExtrasV2.counted`](../modern/game/extensions/extension.h#L76) | `int32_t (__cdecl *counted)(void*, const YR_SidebarConfigV2*, const char* type, int32_t default_value)` | —
 基础回调 · 可选 | [`YR_DisplayExtrasV2.harvester`](../modern/game/extensions/extension.h#L77) | `void (__cdecl *harvester)(void*, int32_t active, int32_t total, YR_SidebarLabelV2*)` | —
 基础回调 · 可选 | [`YR_DisplayExtrasV2.progress`](../modern/game/extensions/extension.h#L78) | `void (__cdecl *progress)(void*, int32_t side, YR_TabV2* four_tabs)` | —
@@ -566,9 +622,9 @@
 结构 | [`YR_ExtensionApiV2Display`](../modern/game/extensions/extension.h#L82) | `YR_ExtensionApiV2 prefix; YR_DisplayExtrasV2 extras` | —
 回调类型 | [`YR_ExtensionQuery`](../modern/game/extensions/extension.h#L89) | `typedef const YR_ExtensionApiV1* (__cdecl *YR_ExtensionQuery)(uint32_t abi_version)` | —
 常量 | [`YR_SERVICES_ABI_V1`](../modern/game/extensions/extension.h#L93) | `YR_SERVICES_ABI_V1 1u` | —
-导出 | [`YR_Extension_Services`](../modern/game/extensions/extension.h#L94) | `YR_SERVICES_QUERY_EXPORT "YR_Extension_Services"` | [D001](../AGENTS.md?plain=1#L3) [D002](../modern/COMMON-API-QUICKSTART.md?plain=1#L7) [D039](../modern/EXTENSION-PORTING.md?plain=1#L155) [D099](../modern/README.md?plain=1#L92)
+导出 | [`YR_Extension_Services`](../modern/game/extensions/extension.h#L94) | `YR_SERVICES_QUERY_EXPORT "YR_Extension_Services"` | [D001](../AGENTS.md?plain=1#L3) [D002](../modern/COMMON-API-QUICKSTART.md?plain=1#L7) [D039](../modern/EXTENSION-PORTING.md?plain=1#L155) [D104](../modern/README.md?plain=1#L92)
 结构 | [`YR_ServicesV1`](../modern/game/extensions/extension.h#L96) | `uint32_t struct_size; uint32_t abi_version; void* context` | —
-基础回调 | [`YR_ServicesV1.publish`](../modern/game/extensions/extension.h#L102) | `int32_t (__cdecl *publish)(void*, const char* name, uint32_t version, const void* table, uint32_t bytes)` | [D050](../modern/EXTENSION-WORK.md?plain=1#L169)
+基础回调 | [`YR_ServicesV1.publish`](../modern/game/extensions/extension.h#L102) | `int32_t (__cdecl *publish)(void*, const char* name, uint32_t version, const void* table, uint32_t bytes)` | [D050](../modern/EXTENSION-WORK.md?plain=1#L174)
 基础回调 | [`YR_ServicesV1.find`](../modern/game/extensions/extension.h#L104) | `const void* (__cdecl *find)(void*, const char* name, uint32_t version, uint32_t minimum_bytes)` | —
 结构 | [`YR_ServiceHooksV1`](../modern/game/extensions/extension.h#L107) | `uint32_t struct_size; uint32_t abi_version` | —
 基础回调 · 可选 | [`YR_ServiceHooksV1.publish`](../modern/game/extensions/extension.h#L112) | `int32_t (__cdecl *publish)(void* state, const YR_ServicesV1* registry)` | —
@@ -578,7 +634,7 @@
 
 ### 工厂进度与样式 · [factory_bars.h](../modern/game/extensions/factory_bars.h)
 
-引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L183)
+引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L188)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -622,14 +678,14 @@
 
 ### 按来源读取 INI 节内键名 · [ini_keys.h](../modern/game/extensions/ini_keys.h)
 
-引用本头文件的章节　[D014](../modern/COMMON-API.md?plain=1#L87) [D049](../modern/EXTENSION-WORK.md?plain=1#L163)
+引用本头文件的章节　[D014](../modern/COMMON-API.md?plain=1#L87) [D049](../modern/EXTENSION-WORK.md?plain=1#L168)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 回调类型 | [`YR_EntryVisitV1`](../modern/game/extensions/ini_keys.h#L9) | `typedef void (__cdecl *YR_EntryVisitV1)(void*,const char* text)` | —
 回调类型 | [`YR_ListEntriesV1`](../modern/game/extensions/ini_keys.h#L10) | `typedef void (__cdecl *YR_ListEntriesV1)(void*,uint32_t,const char*,YR_EntryVisitV1,void*)` | —
 结构 | [`YR_IniKeysV1`](../modern/game/extensions/ini_keys.h#L16) | `uint32_t struct_size` | —
-表成员 | [`YR_IniKeysV1.keys`](../modern/game/extensions/ini_keys.h#L18) | `YR_ListEntriesV1 keys` | [D014](../modern/COMMON-API.md?plain=1#L87) [D049](../modern/EXTENSION-WORK.md?plain=1#L163)
+表成员 | [`YR_IniKeysV1.keys`](../modern/game/extensions/ini_keys.h#L18) | `YR_ListEntriesV1 keys` | [D014](../modern/COMMON-API.md?plain=1#L87) [D049](../modern/EXTENSION-WORK.md?plain=1#L168)
 
 ### 抛射体拦截 · [interceptor_policy.h](../modern/game/extensions/interceptor_policy.h)
 
@@ -653,6 +709,20 @@
 结构 | [`YR_LoadScreenV1`](../modern/game/extensions/loadscreen.h#L28) | `uint32_t struct_size; void* state` | —
 表成员 | [`YR_LoadScreenV1.configure`](../modern/game/extensions/loadscreen.h#L33) | `int32_t (__cdecl *configure)(void*, const YR_LoadScreenInputV1*, YR_LoadArtV1*)` | —
 
+### 离线只读场景、对象与地图通知 · [local_events_api.h](../modern/game/extensions/local_events_api.h)
+
+引用本头文件的章节　[D057](../modern/EXTENSION-WORK.md?plain=1#L279)
+
+类型 | 名称与源码 | 声明或数据字段 | 章节
+---|---|---|---
+枚举 | [`YR_NOTICE_SESSION`](../modern/game/extensions/local_events_api.h#L11) | `enum { YR_NOTICE_SESSION=1, YR_NOTICE_OBJECT=2, YR_NOTICE_MAP=4 }` | —
+枚举 | [`YR_NOTICE_READY`](../modern/game/extensions/local_events_api.h#L12) | `enum { YR_NOTICE_READY=1, YR_NOTICE_CLEARING, YR_NOTICE_RESTORED, YR_NOTICE_REJECTED, YR_NOTICE_RESTORE_FAILED, YR_NOTICE_UNAVAILABLE, YR_NOTICE_CREATED=10, YR_NOTICE_REMOVED, YR_NOTICE_ENTERED, YR_NOTICE_LEFT, YR_NOTICE_OWNER_CHANGED, YR_NOTICE_MAP_EVENT=20 }` | —
+枚举 | [`YR_REASON_NONE`](../modern/game/extensions/local_events_api.h#L18) | `enum { YR_REASON_NONE=0, YR_REASON_PLACED, YR_REASON_BOARDED, YR_REASON_UNLOADED, YR_REASON_WITHDRAWN, YR_REASON_REMOVED, YR_REASON_ABANDONED, YR_REASON_SOLD, YR_REASON_CAPTURED, YR_REASON_CONTROL, YR_REASON_RELEASE, YR_REASON_PERMANENT, YR_REASON_DEPENDENT }` | —
+结构 | [`YR_LocalNoticeV1`](../modern/game/extensions/local_events_api.h#L24) | `uint32_t struct_size, channel, event, reason; uint64_t generation; int32_t frame; int32_t type_index, owner_id, previous_owner_id; YR_TechnoRefV1 subject; int32_t x, y, z; int32_t map_event, actor_id, super_index` | —
+回调类型 | [`YR_LocalCallbackV1`](../modern/game/extensions/local_events_api.h#L33) | `typedef void (__cdecl *YR_LocalCallbackV1)(void*,const YR_LocalNoticeV1*)` | —
+结构 | [`YR_LocalEventsV1`](../modern/game/extensions/local_events_api.h#L34) | `uint32_t struct_size; void* context` | —
+表成员 | [`YR_LocalEventsV1.subscribe`](../modern/game/extensions/local_events_api.h#L39) | `int32_t (__cdecl *subscribe)(void*,uint32_t channels,YR_LocalCallbackV1,void* user)` | —
+
 ### 资源搜索路径 · [loose_assets.h](../modern/game/extensions/loose_assets.h)
 
 引用本头文件的章节　[D013](../modern/COMMON-API.md?plain=1#L63)
@@ -668,9 +738,9 @@
 结构 | [`YR_ArchivePriorityV1`](../modern/game/extensions/loose_assets.h#L22) | `YR_ArchiveAssetsV1 base` | —
 表成员 | [`YR_ArchivePriorityV1.preferred`](../modern/game/extensions/loose_assets.h#L24) | `int32_t (__cdecl *preferred)(const char* path)` | —
 结构 | [`YR_ArchiveMountV1`](../modern/game/extensions/loose_assets.h#L28) | `YR_ArchivePriorityV1 base` | —
-表成员 | [`YR_ArchiveMountV1.mount_zip`](../modern/game/extensions/loose_assets.h#L30) | `int32_t (__cdecl *mount_zip)(const uint8_t* data,uint32_t bytes)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L100)
-结构 | [`YR_ArchiveFilesV1`](../modern/game/extensions/loose_assets.h#L35) | `YR_ArchiveMountV1 base` | [D045](../modern/EXTENSION-WORK.md?plain=1#L70)
-表成员 | [`YR_ArchiveFilesV1.size`](../modern/game/extensions/loose_assets.h#L37) | `int32_t (__cdecl *size)(const char* path)` | [D046](../modern/EXTENSION-WORK.md?plain=1#L78)
+表成员 | [`YR_ArchiveMountV1.mount_zip`](../modern/game/extensions/loose_assets.h#L30) | `int32_t (__cdecl *mount_zip)(const uint8_t* data,uint32_t bytes)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L105)
+结构 | [`YR_ArchiveFilesV1`](../modern/game/extensions/loose_assets.h#L35) | `YR_ArchiveMountV1 base` | [D045](../modern/EXTENSION-WORK.md?plain=1#L75)
+表成员 | [`YR_ArchiveFilesV1.size`](../modern/game/extensions/loose_assets.h#L37) | `int32_t (__cdecl *size)(const char* path)` | [D046](../modern/EXTENSION-WORK.md?plain=1#L83)
 
 ### 地图动作 · [map_actions_api.h](../modern/game/extensions/map_actions_api.h)
 
@@ -699,7 +769,7 @@
 
 ### 地图变量 · [map_variables.h](../modern/game/extensions/map_variables.h)
 
-引用本头文件的章节　[D065](../modern/PHOBOS-EXTENSION.md?plain=1#L328)
+引用本头文件的章节　[D070](../modern/PHOBOS-EXTENSION.md?plain=1#L330)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -786,9 +856,9 @@
 结构 | [`YR_ObservationCycleV1`](../modern/game/extensions/observation_policy.h#L134) | `YR_ObservationPolicyV1 base` | —
 表成员 | [`YR_ObservationCycleV1.mount_cycle`](../modern/game/extensions/observation_policy.h#L136) | `int32_t (__cdecl *mount_cycle)(const YR_MountCycleV1*,int64_t* next_ready)` | —
 
-### phase3_rules_api · [phase3_rules_api.h](../modern/game/extensions/phase3_rules_api.h)
+### 弹体、超武、世界、美术与 AI 规则 · [phase3_rules_api.h](../modern/game/extensions/phase3_rules_api.h)
 
-引用本头文件的章节　[D008](../modern/COMMON-API.md?plain=1#L9) [D057](../modern/PHOBOS-EXTENSION.md?plain=1#L62)
+引用本头文件的章节　[D008](../modern/COMMON-API.md?plain=1#L9) [D059](../modern/EXTENSION-WORK.md?plain=1#L295) [D062](../modern/PHOBOS-EXTENSION.md?plain=1#L62)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -800,59 +870,61 @@
 结构 | [`YR_ProjectilePayloadDataV1`](../modern/game/extensions/phase3_rules_api.h#L86) | `uint32_t present; int32_t lifetime; int32_t pass_detonate; char warhead[96]; int32_t damage; int32_t interval; int32_t initial_delay; int32_t local; int32_t disperse_coord; char weapons[512]; char bursts[512]; char delays[512]; int32_t retarget_interval; double retarget_radius; char retarget_houses[512]` | —
 枚举 | [`YR_DELIVERY_USE_WEEDS`](../modern/game/extensions/phase3_rules_api.h#L104) | `enum { YR_DELIVERY_USE_WEEDS = 1u << 0, YR_DELIVERY_AMOUNT = 1u << 1, YR_DELIVERY_STORAGE_TIMER = 1u << 2, YR_DELIVERY_READINESS = 1u << 3, YR_DELIVERY_TYPES = 1u << 4, YR_DELIVERY_IDS = 1u << 5, YR_DELIVERY_NEXT = 1u << 6, YR_DELIVERY_REAL_LAUNCH = 1u << 7, YR_DELIVERY_IGNORE_INHIBITORS = 1u << 8, YR_DELIVERY_IGNORE_DESIGNATORS = 1u << 9, YR_DELIVERY_MIN_RANGE = 1u << 10, YR_DELIVERY_MAX_RANGE = 1u << 11, YR_DELIVERY_DESIGNATORS = 1u << 12, YR_DELIVERY_INHIBITORS = 1u << 13, }` | —
 结构 | [`YR_SuperDeliveryDataV1`](../modern/game/extensions/phase3_rules_api.h#L120) | `uint32_t present; int32_t use_weeds; int32_t amount; int32_t storage_timer; double readiness; char types[512]; char ids[512]; char next[512]; int32_t real_launch; int32_t ignore_inhibitors; int32_t ignore_designators; double min_range; double max_range; char designators[512]; char inhibitors[512]` | —
-枚举 | [`YR_SCENARIO_KEEP_BUILDINGS`](../modern/game/extensions/phase3_rules_api.h#L138) | `enum { YR_SCENARIO_KEEP_BUILDINGS = 1u << 0, YR_SCENARIO_FIRE_SALE = 1u << 1, YR_SCENARIO_DESTROY_ORE = 1u << 2, YR_SCENARIO_IGNORE_TARGET = 1u << 3, YR_SCENARIO_INSTANT_INVISIBLE = 1u << 4, YR_SCENARIO_VEIN_WARHEAD = 1u << 5, YR_SCENARIO_BATTLE_ADVANTAGE = 1u << 6, YR_SCENARIO_SHRAPNEL_GROUND = 1u << 7, }` | —
-结构 | [`YR_ScenarioRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L148) | `uint32_t present; int32_t keep_buildings; int32_t fire_sale; int32_t destroy_ore; int32_t ignore_target; int32_t instant_invisible; char vein_warhead[96]; int32_t battle_advantage; int32_t shrapnel_ground` | —
-枚举 | [`YR_TERRAIN_ANIMATION_LENGTH`](../modern/game/extensions/phase3_rules_api.h#L160) | `enum { YR_TERRAIN_ANIMATION_LENGTH = 1u << 0, YR_TERRAIN_RESOURCE_TYPE = 1u << 1, YR_TERRAIN_RESOURCE_RANGE = 1u << 2, YR_TERRAIN_DESTROY_ANIM = 1u << 3, YR_TERRAIN_DESTROY_SOUND = 1u << 4, YR_TERRAIN_RADAR = 1u << 5, YR_TERRAIN_PALETTE = 1u << 6, YR_TERRAIN_PALETTE_REMAP = 1u << 7, }` | —
-结构 | [`YR_TerrainRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L170) | `uint32_t present; int32_t animation_length; int32_t resource_type; int32_t resource_range; char destroy_anim[512]; char destroy_sound[96]; int32_t radar[3]; char palette[96]; int32_t palette_remap` | —
-枚举 | [`YR_OVERLAY_Z_ADJUST`](../modern/game/extensions/phase3_rules_api.h#L182) | `enum { YR_OVERLAY_Z_ADJUST = 1u << 0, YR_OVERLAY_PALETTE = 1u << 1, YR_OVERLAY_PALETTE_REMAP = 1u << 2, YR_OVERLAY_IGNORE_MOUSE = 1u << 3, }` | —
-结构 | [`YR_OverlayRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L188) | `uint32_t present; int32_t z_adjust; char palette[96]; int32_t palette_remap; int32_t ignore_mouse` | —
-枚举 | [`YR_BASE_RULES_PLANNER`](../modern/game/extensions/phase3_rules_api.h#L196) | `enum { YR_BASE_RULES_PLANNER = 1u << 0, YR_BASE_RULES_EXPAND = 1u << 1, YR_BASE_RULES_EXPANSION_BUDGET = 1u << 2, YR_BASE_RULES_PLACEMENT_TIMEOUT = 1u << 3, YR_BASE_RULES_RETRY_DELAY = 1u << 4, YR_BASE_RULES_REACTIVE_DEFENSE = 1u << 5, YR_BASE_RULES_AUTO_DEPLOY = 1u << 6, YR_BASE_RULES_REBUILD = 1u << 7, YR_BASE_RULES_ENHANCERS = 1u << 8, YR_BASE_RULES_ADJACENT_MAX = 1u << 9, YR_BASE_RULES_DOCK_GATE = 1u << 10, }` | —
-结构 | [`YR_BaseRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L209) | `uint32_t present; int32_t planner; int32_t expand; int32_t expansion_budget; int32_t placement_timeout; int32_t retry_delay; int32_t reactive_defense; int32_t auto_deploy; int32_t rebuild; int32_t enhancers; int32_t adjacent_max; int32_t dock_gate` | —
-枚举 | [`YR_BASE_RULES_SELL_HEALTH`](../modern/game/extensions/phase3_rules_api.h#L224) | `enum { YR_BASE_RULES_SELL_HEALTH=1u<<11, YR_BASE_RULES_ASSISTED=1u<<12 }` | —
-结构 | [`YR_BaseSiegeRulesV1`](../modern/game/extensions/phase3_rules_api.h#L225) | `YR_BaseRulesDataV1 base; int32_t assisted, sell_health_percent` | [D048](../modern/EXTENSION-WORK.md?plain=1#L100)
-枚举 | [`YR_TASK_BUDGET_ARBITRATION`](../modern/game/extensions/phase3_rules_api.h#L230) | `enum { YR_TASK_BUDGET_ARBITRATION = 1u << 0, YR_TASK_BUDGET_DIAGNOSTICS = 1u << 1, YR_TASK_BUDGET_INTERVAL = 1u << 2, YR_TASK_BUDGET_CANDIDATES = 1u << 3, YR_TASK_BUDGET_SUBMIT = 1u << 4, YR_TASK_BUDGET_FACTORIES = 1u << 5, YR_TASK_BUDGET_RESERVE = 1u << 6, YR_TASK_BUDGET_AGE_STEP = 1u << 7, YR_TASK_BUDGET_AGE_LIMIT = 1u << 8, }` | —
-结构 | [`YR_TaskBudgetDataV1`](../modern/game/extensions/phase3_rules_api.h#L241) | `uint32_t present; int32_t arbitration; int32_t diagnostics; int32_t interval; int32_t candidates; int32_t submit; int32_t factories; int32_t reserve; int32_t age_step; int32_t age_limit` | —
-枚举 | [`YR_SUPPORT_RULES_SUPPORT`](../modern/game/extensions/phase3_rules_api.h#L254) | `enum { YR_SUPPORT_RULES_SUPPORT = 1u << 0, YR_SUPPORT_RULES_RETARGET = 1u << 1, YR_SUPPORT_RULES_CAPTURE_RAIDS = 1u << 2, YR_SUPPORT_RULES_MAP_ADAPTATION = 1u << 3, YR_SUPPORT_RULES_GARRISON = 1u << 4, YR_SUPPORT_RULES_INTERVAL = 1u << 5, YR_SUPPORT_RULES_SCAN_BUDGET = 1u << 6, YR_SUPPORT_RULES_PAIR_BUDGET = 1u << 7, YR_SUPPORT_RULES_ORDER_BUDGET = 1u << 8, YR_SUPPORT_RULES_RADIUS = 1u << 9, YR_SUPPORT_RULES_CHASE_RADIUS = 1u << 10, YR_SUPPORT_RULES_QUIET_FRAMES = 1u << 11, YR_SUPPORT_RULES_MAX_DURATION = 1u << 12, YR_SUPPORT_RULES_RESPONDERS = 1u << 13, }` | —
-结构 | [`YR_SupportRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L270) | `uint32_t present; int32_t support; int32_t retarget; int32_t capture_raids; int32_t map_adaptation; int32_t garrison; int32_t interval; int32_t scan_budget; int32_t pair_budget; int32_t order_budget; int32_t radius; int32_t chase_radius; int32_t quiet_frames; int32_t max_duration; int32_t responders` | —
-枚举 | [`YR_TYPE_ART_YELLOW`](../modern/game/extensions/phase3_rules_api.h#L288) | `enum { YR_TYPE_ART_YELLOW = 1u << 0, YR_TYPE_ART_RED = 1u << 1, YR_TYPE_ART_INSIGNIA_FRAMES = 1u << 2, YR_TYPE_ART_VOXEL_SCALE = 1u << 3, YR_TYPE_ART_SHP_SCALE = 1u << 4, YR_TYPE_ART_SHADOW_INDICES = 1u << 5, }` | —
-结构 | [`YR_TechnoArtDataV1`](../modern/game/extensions/phase3_rules_api.h#L296) | `uint32_t present; char yellow[96]; char red[96]; char insignia_frames[512]; double voxel_scale; double shp_scale; char shadow_indices[512]` | —
-枚举 | [`YR_ANIMATION_X_OFFSET`](../modern/game/extensions/phase3_rules_api.h#L306) | `enum { YR_ANIMATION_X_OFFSET = 1u << 0, YR_ANIMATION_OBJECT_LAYER = 1u << 1, YR_ANIMATION_EXPLODE_WATER = 1u << 2, YR_ANIMATION_DAMAGE_DELAY = 1u << 3, YR_ANIMATION_VISIBLE_TO = 1u << 4, YR_ANIMATION_OBSERVER = 1u << 5, }` | —
-结构 | [`YR_AnimationRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L314) | `uint32_t present; int32_t x_offset; int32_t object_layer; int32_t explode_water; int32_t damage_delay; char visible_to[512]; int32_t observer` | —
-枚举 | [`YR_PARTICLE_ADJUST_ROTATION`](../modern/game/extensions/phase3_rules_api.h#L324) | `enum { YR_PARTICLE_ADJUST_ROTATION = 1u << 0, YR_PARTICLE_DRIFT_SPEED = 1u << 1, YR_PARTICLE_TRAILS = 1u << 2, }` | —
-结构 | [`YR_ParticleRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L329) | `uint32_t present; int32_t adjust_rotation; int32_t drift_speed; char trails[512]` | —
-枚举 | [`YR_BEAM_RADIUS`](../modern/game/extensions/phase3_rules_api.h#L336) | `enum { YR_BEAM_RADIUS = 1u << 0, YR_BEAM_RESET_SEQUENCE = 1u << 1, YR_BEAM_ARCS = 1u << 2, YR_BEAM_BOLT_Z = 1u << 3, YR_BEAM_LASER_Z = 1u << 4, YR_BEAM_SINGLE_COLOR = 1u << 5, YR_BEAM_LASER_UPDATE = 1u << 6, YR_BEAM_STOP_CONVERT = 1u << 7, YR_BEAM_ANIM_UPDATE = 1u << 8, }` | —
-结构 | [`YR_BeamRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L347) | `uint32_t present; double radius; int32_t reset_sequence; int32_t arcs; int32_t bolt_z; int32_t laser_z; int32_t single_color; char laser_update[96]; int32_t stop_convert` | —
-枚举 | [`YR_AUDIO_PICKUP`](../modern/game/extensions/phase3_rules_api.h#L359) | `enum { YR_AUDIO_PICKUP = 1u << 0, YR_AUDIO_DISABLE_DAMAGE = 1u << 1, YR_AUDIO_GRINDER = 1u << 2, YR_AUDIO_SOLD = 1u << 3, YR_AUDIO_COMBAT_ALERT = 1u << 4, }` | —
-结构 | [`YR_AudioRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L366) | `uint32_t present; char pickup[96]; int32_t disable_damage; char grinder[96]; char sold[96]; int32_t combat_alert` | —
-枚举 | [`YR_SCENE_LIGHT_FIX`](../modern/game/extensions/phase3_rules_api.h#L375) | `enum { YR_SCENE_LIGHT_FIX = 1u << 0, YR_SCENE_SPARKLE_DELAY = 1u << 1, YR_SCENE_GLOBAL_VOICE = 1u << 2, YR_SCENE_TURRET_SHADOW = 1u << 3, YR_SCENE_COLOR_RGB8 = 1u << 4, YR_SCENE_PARTICLE_FLASH = 1u << 5, YR_SCENE_RAIN = 1u << 6, YR_SCENE_SNOW = 1u << 7, YR_SCENE_FIRE = 1u << 8, YR_SCENE_THUNDER = 1u << 9, YR_SCENE_CLOUD_MODE = 1u << 10, YR_SCENE_RAIN_SOUND = 1u << 11, YR_SCENE_SNOW_SOUND = 1u << 12, }` | —
-结构 | [`YR_SceneRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L390) | `uint32_t present; int32_t light_fix; int32_t sparkle_delay; int32_t global_voice; int32_t turret_shadow; int32_t color_rgb8; int32_t particle_flash; int32_t rain; int32_t snow; int32_t fire; int32_t thunder; int32_t cloud_mode; char rain_sound[96]; char snow_sound[96]` | —
-结构 | [`YR_ProjectileRulesV1`](../modern/game/extensions/phase3_rules_api.h#L408) | `uint32_t struct_size, semantics` | —
-表成员 | [`YR_ProjectileRulesV1.trajectory`](../modern/game/extensions/phase3_rules_api.h#L410) | `int32_t (__cdecl *trajectory)(const YR_RuleSourceV1*, YR_TrajectoryDataV1*, uint32_t)` | —
-表成员 | [`YR_ProjectileRulesV1.payload`](../modern/game/extensions/phase3_rules_api.h#L411) | `int32_t (__cdecl *payload)(const YR_RuleSourceV1*, YR_ProjectilePayloadDataV1*, uint32_t)` | —
-枚举 | [`YR_LIMBO_KILL_MAX_GROUPS`](../modern/game/extensions/phase3_rules_api.h#L415) | `enum { YR_LIMBO_KILL_MAX_GROUPS = 512 }` | —
-结构 | [`YR_LimboKillDataV1`](../modern/game/extensions/phase3_rules_api.h#L418) | `uint32_t present, affects_house, count; int32_t groups[YR_LIMBO_KILL_MAX_GROUPS], amounts[YR_LIMBO_KILL_MAX_GROUPS]` | —
-结构 | [`YR_SuperRulesV1`](../modern/game/extensions/phase3_rules_api.h#L422) | `uint32_t struct_size, semantics` | [D008](../modern/COMMON-API.md?plain=1#L9)
-表成员 | [`YR_SuperRulesV1.delivery`](../modern/game/extensions/phase3_rules_api.h#L424) | `int32_t (__cdecl *delivery)(const YR_RuleSourceV1*, YR_SuperDeliveryDataV1*, uint32_t)` | —
-表成员 | [`YR_SuperRulesV1.limbo_kill`](../modern/game/extensions/phase3_rules_api.h#L425) | `int32_t (__cdecl *limbo_kill)(const YR_RuleSourceV1*, YR_LimboKillDataV1*, uint32_t)` | [D044](../modern/EXTENSION-WORK.md?plain=1#L63)
-结构 | [`YR_WorldRulesV1`](../modern/game/extensions/phase3_rules_api.h#L429) | `uint32_t struct_size, semantics` | —
-表成员 | [`YR_WorldRulesV1.scenario`](../modern/game/extensions/phase3_rules_api.h#L431) | `int32_t (__cdecl *scenario)(const YR_RuleSourceV1*, YR_ScenarioRulesDataV1*, uint32_t)` | —
-表成员 | [`YR_WorldRulesV1.terrain`](../modern/game/extensions/phase3_rules_api.h#L432) | `int32_t (__cdecl *terrain)(const YR_RuleSourceV1*, YR_TerrainRulesDataV1*, uint32_t)` | —
-表成员 | [`YR_WorldRulesV1.overlay`](../modern/game/extensions/phase3_rules_api.h#L433) | `int32_t (__cdecl *overlay)(const YR_RuleSourceV1*, YR_OverlayRulesDataV1*, uint32_t)` | —
-结构 | [`YR_AIPlanningV1`](../modern/game/extensions/phase3_rules_api.h#L437) | `uint32_t struct_size, semantics` | —
-表成员 | [`YR_AIPlanningV1.base_rules`](../modern/game/extensions/phase3_rules_api.h#L439) | `int32_t (__cdecl *base_rules)(const YR_RuleSourceV1*, YR_BaseRulesDataV1*, uint32_t)` | —
-表成员 | [`YR_AIPlanningV1.task_budget`](../modern/game/extensions/phase3_rules_api.h#L440) | `int32_t (__cdecl *task_budget)(const YR_RuleSourceV1*, YR_TaskBudgetDataV1*, uint32_t)` | —
-表成员 | [`YR_AIPlanningV1.support_rules`](../modern/game/extensions/phase3_rules_api.h#L441) | `int32_t (__cdecl *support_rules)(const YR_RuleSourceV1*, YR_SupportRulesDataV1*, uint32_t)` | —
-结构 | [`YR_ArtRulesV1`](../modern/game/extensions/phase3_rules_api.h#L445) | `uint32_t struct_size, semantics` | —
-表成员 | [`YR_ArtRulesV1.type_art`](../modern/game/extensions/phase3_rules_api.h#L447) | `int32_t (__cdecl *type_art)(const YR_RuleSourceV1*, YR_TechnoArtDataV1*, uint32_t)` | —
-表成员 | [`YR_ArtRulesV1.animation`](../modern/game/extensions/phase3_rules_api.h#L448) | `int32_t (__cdecl *animation)(const YR_RuleSourceV1*, YR_AnimationRulesDataV1*, uint32_t)` | —
-表成员 | [`YR_ArtRulesV1.particle`](../modern/game/extensions/phase3_rules_api.h#L449) | `int32_t (__cdecl *particle)(const YR_RuleSourceV1*, YR_ParticleRulesDataV1*, uint32_t)` | —
-表成员 | [`YR_ArtRulesV1.beam`](../modern/game/extensions/phase3_rules_api.h#L450) | `int32_t (__cdecl *beam)(const YR_RuleSourceV1*, YR_BeamRulesDataV1*, uint32_t)` | —
-表成员 | [`YR_ArtRulesV1.audio`](../modern/game/extensions/phase3_rules_api.h#L451) | `int32_t (__cdecl *audio)(const YR_RuleSourceV1*, YR_AudioRulesDataV1*, uint32_t)` | —
-表成员 | [`YR_ArtRulesV1.scene`](../modern/game/extensions/phase3_rules_api.h#L452) | `int32_t (__cdecl *scene)(const YR_RuleSourceV1*, YR_SceneRulesDataV1*, uint32_t)` | —
+枚举 | [`YR_SCENARIO_KEEP_BUILDINGS`](../modern/game/extensions/phase3_rules_api.h#L138) | `enum { YR_SCENARIO_KEEP_BUILDINGS = 1u << 0, YR_SCENARIO_FIRE_SALE = 1u << 1, YR_SCENARIO_DESTROY_ORE = 1u << 2, YR_SCENARIO_IGNORE_TARGET = 1u << 3, YR_SCENARIO_INSTANT_INVISIBLE = 1u << 4, YR_SCENARIO_VEIN_WARHEAD = 1u << 5, YR_SCENARIO_BATTLE_ADVANTAGE = 1u << 6, YR_SCENARIO_SHRAPNEL_GROUND = 1u << 7, YR_SCENARIO_KEEP_DEFENSES = 1u << 8, YR_SCENARIO_KEEP_INFANTRY = 1u << 9, YR_SCENARIO_KEEP_UNITS = 1u << 10, YR_SCENARIO_KEEP_AIRCRAFT = 1u << 11, }` | —
+结构 | [`YR_ScenarioRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L152) | `uint32_t present; int32_t keep_buildings; int32_t fire_sale; int32_t destroy_ore; int32_t ignore_target; int32_t instant_invisible; char vein_warhead[96]; int32_t battle_advantage; int32_t shrapnel_ground; int32_t keep_defenses,keep_infantry,keep_units,keep_aircraft` | —
+枚举 | [`YR_TERRAIN_ANIMATION_LENGTH`](../modern/game/extensions/phase3_rules_api.h#L167) | `enum { YR_TERRAIN_ANIMATION_LENGTH = 1u << 0, YR_TERRAIN_RESOURCE_TYPE = 1u << 1, YR_TERRAIN_RESOURCE_RANGE = 1u << 2, YR_TERRAIN_DESTROY_ANIM = 1u << 3, YR_TERRAIN_DESTROY_SOUND = 1u << 4, YR_TERRAIN_RADAR = 1u << 5, YR_TERRAIN_PALETTE = 1u << 6, YR_TERRAIN_PALETTE_REMAP = 1u << 7, }` | —
+结构 | [`YR_TerrainRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L177) | `uint32_t present; int32_t animation_length; int32_t resource_type; int32_t resource_range; char destroy_anim[512]; char destroy_sound[96]; int32_t radar[3]; char palette[96]; int32_t palette_remap` | —
+枚举 | [`YR_OVERLAY_Z_ADJUST`](../modern/game/extensions/phase3_rules_api.h#L189) | `enum { YR_OVERLAY_Z_ADJUST = 1u << 0, YR_OVERLAY_PALETTE = 1u << 1, YR_OVERLAY_PALETTE_REMAP = 1u << 2, YR_OVERLAY_IGNORE_MOUSE = 1u << 3, }` | —
+结构 | [`YR_OverlayRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L195) | `uint32_t present; int32_t z_adjust; char palette[96]; int32_t palette_remap; int32_t ignore_mouse` | —
+枚举 | [`YR_BASE_RULES_PLANNER`](../modern/game/extensions/phase3_rules_api.h#L203) | `enum { YR_BASE_RULES_PLANNER = 1u << 0, YR_BASE_RULES_EXPAND = 1u << 1, YR_BASE_RULES_EXPANSION_BUDGET = 1u << 2, YR_BASE_RULES_PLACEMENT_TIMEOUT = 1u << 3, YR_BASE_RULES_RETRY_DELAY = 1u << 4, YR_BASE_RULES_REACTIVE_DEFENSE = 1u << 5, YR_BASE_RULES_AUTO_DEPLOY = 1u << 6, YR_BASE_RULES_REBUILD = 1u << 7, YR_BASE_RULES_ENHANCERS = 1u << 8, YR_BASE_RULES_ADJACENT_MAX = 1u << 9, YR_BASE_RULES_DOCK_GATE = 1u << 10, }` | —
+结构 | [`YR_BaseRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L216) | `uint32_t present; int32_t planner; int32_t expand; int32_t expansion_budget; int32_t placement_timeout; int32_t retry_delay; int32_t reactive_defense; int32_t auto_deploy; int32_t rebuild; int32_t enhancers; int32_t adjacent_max; int32_t dock_gate` | —
+枚举 | [`YR_BASE_RULES_SELL_HEALTH`](../modern/game/extensions/phase3_rules_api.h#L231) | `enum { YR_BASE_RULES_SELL_HEALTH=1u<<11, YR_BASE_RULES_ASSISTED=1u<<12 }` | —
+结构 | [`YR_BaseSiegeRulesV1`](../modern/game/extensions/phase3_rules_api.h#L232) | `YR_BaseRulesDataV1 base; int32_t assisted, sell_health_percent` | [D048](../modern/EXTENSION-WORK.md?plain=1#L105)
+枚举 | [`YR_TASK_BUDGET_ARBITRATION`](../modern/game/extensions/phase3_rules_api.h#L237) | `enum { YR_TASK_BUDGET_ARBITRATION = 1u << 0, YR_TASK_BUDGET_DIAGNOSTICS = 1u << 1, YR_TASK_BUDGET_INTERVAL = 1u << 2, YR_TASK_BUDGET_CANDIDATES = 1u << 3, YR_TASK_BUDGET_SUBMIT = 1u << 4, YR_TASK_BUDGET_FACTORIES = 1u << 5, YR_TASK_BUDGET_RESERVE = 1u << 6, YR_TASK_BUDGET_AGE_STEP = 1u << 7, YR_TASK_BUDGET_AGE_LIMIT = 1u << 8, }` | —
+结构 | [`YR_TaskBudgetDataV1`](../modern/game/extensions/phase3_rules_api.h#L248) | `uint32_t present; int32_t arbitration; int32_t diagnostics; int32_t interval; int32_t candidates; int32_t submit; int32_t factories; int32_t reserve; int32_t age_step; int32_t age_limit` | —
+枚举 | [`YR_SUPPORT_RULES_SUPPORT`](../modern/game/extensions/phase3_rules_api.h#L261) | `enum { YR_SUPPORT_RULES_SUPPORT = 1u << 0, YR_SUPPORT_RULES_RETARGET = 1u << 1, YR_SUPPORT_RULES_CAPTURE_RAIDS = 1u << 2, YR_SUPPORT_RULES_MAP_ADAPTATION = 1u << 3, YR_SUPPORT_RULES_GARRISON = 1u << 4, YR_SUPPORT_RULES_INTERVAL = 1u << 5, YR_SUPPORT_RULES_SCAN_BUDGET = 1u << 6, YR_SUPPORT_RULES_PAIR_BUDGET = 1u << 7, YR_SUPPORT_RULES_ORDER_BUDGET = 1u << 8, YR_SUPPORT_RULES_RADIUS = 1u << 9, YR_SUPPORT_RULES_CHASE_RADIUS = 1u << 10, YR_SUPPORT_RULES_QUIET_FRAMES = 1u << 11, YR_SUPPORT_RULES_MAX_DURATION = 1u << 12, YR_SUPPORT_RULES_RESPONDERS = 1u << 13, }` | —
+结构 | [`YR_SupportRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L277) | `uint32_t present; int32_t support; int32_t retarget; int32_t capture_raids; int32_t map_adaptation; int32_t garrison; int32_t interval; int32_t scan_budget; int32_t pair_budget; int32_t order_budget; int32_t radius; int32_t chase_radius; int32_t quiet_frames; int32_t max_duration; int32_t responders` | —
+枚举 | [`YR_TYPE_ART_YELLOW`](../modern/game/extensions/phase3_rules_api.h#L295) | `enum { YR_TYPE_ART_YELLOW = 1u << 0, YR_TYPE_ART_RED = 1u << 1, YR_TYPE_ART_INSIGNIA_FRAMES = 1u << 2, YR_TYPE_ART_VOXEL_SCALE = 1u << 3, YR_TYPE_ART_SHP_SCALE = 1u << 4, YR_TYPE_ART_SHADOW_INDICES = 1u << 5, }` | —
+结构 | [`YR_TechnoArtDataV1`](../modern/game/extensions/phase3_rules_api.h#L303) | `uint32_t present; char yellow[96]; char red[96]; char insignia_frames[512]; double voxel_scale; double shp_scale; char shadow_indices[512]` | —
+枚举 | [`YR_ANIMATION_X_OFFSET`](../modern/game/extensions/phase3_rules_api.h#L313) | `enum { YR_ANIMATION_X_OFFSET = 1u << 0, YR_ANIMATION_OBJECT_LAYER = 1u << 1, YR_ANIMATION_EXPLODE_WATER = 1u << 2, YR_ANIMATION_DAMAGE_DELAY = 1u << 3, YR_ANIMATION_VISIBLE_TO = 1u << 4, YR_ANIMATION_OBSERVER = 1u << 5, }` | —
+结构 | [`YR_AnimationRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L321) | `uint32_t present; int32_t x_offset; int32_t object_layer; int32_t explode_water; int32_t damage_delay; char visible_to[512]; int32_t observer` | —
+枚举 | [`YR_PARTICLE_ADJUST_ROTATION`](../modern/game/extensions/phase3_rules_api.h#L331) | `enum { YR_PARTICLE_ADJUST_ROTATION = 1u << 0, YR_PARTICLE_DRIFT_SPEED = 1u << 1, YR_PARTICLE_TRAILS = 1u << 2, }` | —
+结构 | [`YR_ParticleRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L336) | `uint32_t present; int32_t adjust_rotation; int32_t drift_speed; char trails[512]` | —
+枚举 | [`YR_BEAM_RADIUS`](../modern/game/extensions/phase3_rules_api.h#L343) | `enum { YR_BEAM_RADIUS = 1u << 0, YR_BEAM_RESET_SEQUENCE = 1u << 1, YR_BEAM_ARCS = 1u << 2, YR_BEAM_BOLT_Z = 1u << 3, YR_BEAM_LASER_Z = 1u << 4, YR_BEAM_SINGLE_COLOR = 1u << 5, YR_BEAM_LASER_UPDATE = 1u << 6, YR_BEAM_STOP_CONVERT = 1u << 7, YR_BEAM_ANIM_UPDATE = 1u << 8, }` | —
+结构 | [`YR_BeamRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L354) | `uint32_t present; double radius; int32_t reset_sequence; int32_t arcs; int32_t bolt_z; int32_t laser_z; int32_t single_color; char laser_update[96]; int32_t stop_convert` | —
+枚举 | [`YR_AUDIO_PICKUP`](../modern/game/extensions/phase3_rules_api.h#L366) | `enum { YR_AUDIO_PICKUP = 1u << 0, YR_AUDIO_DISABLE_DAMAGE = 1u << 1, YR_AUDIO_GRINDER = 1u << 2, YR_AUDIO_SOLD = 1u << 3, YR_AUDIO_COMBAT_ALERT = 1u << 4, }` | —
+结构 | [`YR_AudioRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L373) | `uint32_t present; char pickup[96]; int32_t disable_damage; char grinder[96]; char sold[96]; int32_t combat_alert` | —
+枚举 | [`YR_SCENE_LIGHT_FIX`](../modern/game/extensions/phase3_rules_api.h#L382) | `enum { YR_SCENE_LIGHT_FIX = 1u << 0, YR_SCENE_SPARKLE_DELAY = 1u << 1, YR_SCENE_GLOBAL_VOICE = 1u << 2, YR_SCENE_TURRET_SHADOW = 1u << 3, YR_SCENE_COLOR_RGB8 = 1u << 4, YR_SCENE_PARTICLE_FLASH = 1u << 5, YR_SCENE_RAIN = 1u << 6, YR_SCENE_SNOW = 1u << 7, YR_SCENE_FIRE = 1u << 8, YR_SCENE_THUNDER = 1u << 9, YR_SCENE_CLOUD_MODE = 1u << 10, YR_SCENE_RAIN_SOUND = 1u << 11, YR_SCENE_SNOW_SOUND = 1u << 12, }` | —
+结构 | [`YR_SceneRulesDataV1`](../modern/game/extensions/phase3_rules_api.h#L397) | `uint32_t present; int32_t light_fix; int32_t sparkle_delay; int32_t global_voice; int32_t turret_shadow; int32_t color_rgb8; int32_t particle_flash; int32_t rain; int32_t snow; int32_t fire; int32_t thunder; int32_t cloud_mode; char rain_sound[96]; char snow_sound[96]` | —
+结构 | [`YR_ProjectileRulesV1`](../modern/game/extensions/phase3_rules_api.h#L415) | `uint32_t struct_size, semantics` | —
+表成员 | [`YR_ProjectileRulesV1.trajectory`](../modern/game/extensions/phase3_rules_api.h#L417) | `int32_t (__cdecl *trajectory)(const YR_RuleSourceV1*, YR_TrajectoryDataV1*, uint32_t)` | —
+表成员 | [`YR_ProjectileRulesV1.payload`](../modern/game/extensions/phase3_rules_api.h#L418) | `int32_t (__cdecl *payload)(const YR_RuleSourceV1*, YR_ProjectilePayloadDataV1*, uint32_t)` | —
+枚举 | [`YR_LIMBO_KILL_MAX_GROUPS`](../modern/game/extensions/phase3_rules_api.h#L422) | `enum { YR_LIMBO_KILL_MAX_GROUPS = 512 }` | —
+结构 | [`YR_LimboKillDataV1`](../modern/game/extensions/phase3_rules_api.h#L425) | `uint32_t present, affects_house, count; int32_t groups[YR_LIMBO_KILL_MAX_GROUPS], amounts[YR_LIMBO_KILL_MAX_GROUPS]` | —
+结构 | [`YR_SuperRulesV1`](../modern/game/extensions/phase3_rules_api.h#L429) | `uint32_t struct_size, semantics` | [D008](../modern/COMMON-API.md?plain=1#L9)
+表成员 | [`YR_SuperRulesV1.delivery`](../modern/game/extensions/phase3_rules_api.h#L431) | `int32_t (__cdecl *delivery)(const YR_RuleSourceV1*, YR_SuperDeliveryDataV1*, uint32_t)` | —
+表成员 | [`YR_SuperRulesV1.limbo_kill`](../modern/game/extensions/phase3_rules_api.h#L432) | `int32_t (__cdecl *limbo_kill)(const YR_RuleSourceV1*, YR_LimboKillDataV1*, uint32_t)` | [D044](../modern/EXTENSION-WORK.md?plain=1#L68)
+表成员 · 可选 | [`YR_SuperRulesV1.accepts`](../modern/game/extensions/phase3_rules_api.h#L434) | `int32_t (__cdecl *accepts)(uint32_t mask,int32_t same,int32_t allied,int32_t neutral)` | —
+表成员 | [`YR_SuperRulesV1.keep_empty`](../modern/game/extensions/phase3_rules_api.h#L435) | `int32_t (__cdecl *keep_empty)(const char* key)` | —
+结构 | [`YR_WorldRulesV1`](../modern/game/extensions/phase3_rules_api.h#L439) | `uint32_t struct_size, semantics` | —
+表成员 | [`YR_WorldRulesV1.scenario`](../modern/game/extensions/phase3_rules_api.h#L441) | `int32_t (__cdecl *scenario)(const YR_RuleSourceV1*, YR_ScenarioRulesDataV1*, uint32_t)` | —
+表成员 | [`YR_WorldRulesV1.terrain`](../modern/game/extensions/phase3_rules_api.h#L442) | `int32_t (__cdecl *terrain)(const YR_RuleSourceV1*, YR_TerrainRulesDataV1*, uint32_t)` | —
+表成员 | [`YR_WorldRulesV1.overlay`](../modern/game/extensions/phase3_rules_api.h#L443) | `int32_t (__cdecl *overlay)(const YR_RuleSourceV1*, YR_OverlayRulesDataV1*, uint32_t)` | —
+结构 | [`YR_AIPlanningV1`](../modern/game/extensions/phase3_rules_api.h#L447) | `uint32_t struct_size, semantics` | —
+表成员 | [`YR_AIPlanningV1.base_rules`](../modern/game/extensions/phase3_rules_api.h#L449) | `int32_t (__cdecl *base_rules)(const YR_RuleSourceV1*, YR_BaseRulesDataV1*, uint32_t)` | —
+表成员 | [`YR_AIPlanningV1.task_budget`](../modern/game/extensions/phase3_rules_api.h#L450) | `int32_t (__cdecl *task_budget)(const YR_RuleSourceV1*, YR_TaskBudgetDataV1*, uint32_t)` | —
+表成员 | [`YR_AIPlanningV1.support_rules`](../modern/game/extensions/phase3_rules_api.h#L451) | `int32_t (__cdecl *support_rules)(const YR_RuleSourceV1*, YR_SupportRulesDataV1*, uint32_t)` | —
+结构 | [`YR_ArtRulesV1`](../modern/game/extensions/phase3_rules_api.h#L455) | `uint32_t struct_size, semantics` | —
+表成员 | [`YR_ArtRulesV1.type_art`](../modern/game/extensions/phase3_rules_api.h#L457) | `int32_t (__cdecl *type_art)(const YR_RuleSourceV1*, YR_TechnoArtDataV1*, uint32_t)` | —
+表成员 | [`YR_ArtRulesV1.animation`](../modern/game/extensions/phase3_rules_api.h#L458) | `int32_t (__cdecl *animation)(const YR_RuleSourceV1*, YR_AnimationRulesDataV1*, uint32_t)` | —
+表成员 | [`YR_ArtRulesV1.particle`](../modern/game/extensions/phase3_rules_api.h#L459) | `int32_t (__cdecl *particle)(const YR_RuleSourceV1*, YR_ParticleRulesDataV1*, uint32_t)` | —
+表成员 | [`YR_ArtRulesV1.beam`](../modern/game/extensions/phase3_rules_api.h#L460) | `int32_t (__cdecl *beam)(const YR_RuleSourceV1*, YR_BeamRulesDataV1*, uint32_t)` | —
+表成员 | [`YR_ArtRulesV1.audio`](../modern/game/extensions/phase3_rules_api.h#L461) | `int32_t (__cdecl *audio)(const YR_RuleSourceV1*, YR_AudioRulesDataV1*, uint32_t)` | —
+表成员 | [`YR_ArtRulesV1.scene`](../modern/game/extensions/phase3_rules_api.h#L462) | `int32_t (__cdecl *scene)(const YR_RuleSourceV1*, YR_SceneRulesDataV1*, uint32_t)` | —
 
 ### phobos_rule_views · [phobos_rule_views.h](../modern/game/extensions/phobos_rule_views.h)
 
-引用本头文件的章节　[D057](../modern/PHOBOS-EXTENSION.md?plain=1#L62)
+引用本头文件的章节　[D060](../modern/EXTENSION-WORK.md?plain=1#L310) [D061](../modern/EXTENSION-WORK.md?plain=1#L317) [D062](../modern/PHOBOS-EXTENSION.md?plain=1#L62) [D112](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L282)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -865,71 +937,75 @@
 结构 | [`PH_MountRulesV1`](../modern/game/extensions/phobos_rule_views.h#L85) | `uint32_t present; int32_t rate_down_delay; uint32_t force_weapon_in_range_techno_only; uint32_t can_manual_reload; uint32_t recount_burst; uint32_t ammo_shared` | —
 结构 | [`PH_SpawnRulesV1`](../modern/game/extensions/phobos_rule_views.h#L95) | `uint32_t present; uint32_t spawner_attack_immediately; char spawns_queue[128]; int32_t initial_spawns_number; uint32_t promote_include_spawns; uint32_t missile_spawn_use_other_flhs` | —
 结构 | [`PH_FacilityRulesV1`](../modern/game/extensions/phobos_rule_views.h#L105) | `uint32_t present; double power_plant_damage_factor; uint32_t grinding_allow_allies; uint32_t grinding_allow_owner; double units_repair_rate; int32_t units_repair_step; double units_repair_percent; uint32_t units_use_repair_cost; uint32_t reserved_v1; int32_t engineer_capture_delay; uint32_t engineer_ignore_neutral; char engineer_progress_offset[128]` | —
-结构 | [`PH_FactoryRulesV1`](../modern/game/extensions/phobos_rule_views.h#L121) | `uint32_t present; char barracks_exit_cell[128]; uint32_t exclude_from_multiple_factory_bonus; int32_t factory_plant_max_count` | —
-结构 | [`PH_PlacementRulesV1`](../modern/game/extensions/phobos_rule_views.h#L129) | `uint32_t present; uint32_t can_be_built_on; uint32_t extra_base_normal; uint32_t extra_base_for_ally_building` | —
-结构 | [`PH_DeployFormsV1`](../modern/game/extensions/phobos_rule_views.h#L137) | `PH_PlacementRulesV1 base; uint32_t extra; char land[512], water[512]` | —
-结构 | [`PH_FireRulesV1`](../modern/game/extensions/phobos_rule_views.h#L144) | `uint32_t present; uint32_t attack_no_threat_buildings; uint32_t cylinder_rangefinding; char area_fire_target[128]; char rof_random_delay[128]; char burst_delays[128]` | —
-结构 | [`PH_DamageRulesV1`](../modern/game/extensions/phobos_rule_views.h#L154) | `uint32_t present; uint32_t temporal_apply_versus; uint32_t create_anims_on_zero_damage; uint32_t merge_building_damage; uint32_t affects_underground; uint32_t detonate_on_all_map_objects; uint32_t no_cell_spread; uint32_t affects_harmless` | —
-结构 | [`PH_ImpactRulesV1`](../modern/game/extensions/phobos_rule_views.h#L166) | `uint32_t present; uint32_t remove_mind_control_silent; uint32_t remove_mind_control_on_victim; int32_t transact_money; uint32_t remove_parasite; uint32_t remove_disguise; uint32_t building_sell; double voxel_scale_factor` | —
-结构 | [`PH_AttachmentRulesV1`](../modern/game/extensions/phobos_rule_views.h#L178) | `uint32_t present; char flh[128]; uint32_t is_on_turret; uint32_t respawn_at_creation; int32_t respawn_delay; uint32_t inherit_commands; uint32_t inherit_commands_stop_command; uint32_t inherit_commands_deploy_command` | —
-结构 | [`PH_VisibilityRulesV1`](../modern/game/extensions/phobos_rule_views.h#L190) | `uint32_t present; char radar_jam_houses[128]; char radar_invisible_to_house[128]` | —
-结构 | [`PH_RelationRulesV1`](../modern/game/extensions/phobos_rule_views.h#L197) | `uint32_t present; uint32_t building_radio_link_sync_owner` | —
-结构 | [`PH_DisplayOptionsV1`](../modern/game/extensions/phobos_rule_views.h#L203) | `uint32_t present; int32_t selection_flash_duration; uint32_t show_designator_range; uint32_t placement_preview; int32_t placement_preview_translucency; uint32_t build_range_fill; uint32_t build_range_disable_yellow; uint32_t build_range_disable_red` | —
-结构 | [`PH_InputOptionsV1`](../modern/game/extensions/phobos_rule_views.h#L215) | `uint32_t present; uint32_t scroll_sidebar_strip_in_tactical; uint32_t hold_alt; uint32_t hold_ctrl; uint32_t hold_shift; uint32_t select_captured; uint32_t switch_no_move` | —
-结构 | [`PH_EntryStyleV1`](../modern/game/extensions/phobos_rule_views.h#L226) | `uint32_t present; uint32_t unique_techno; uint32_t low_selection_priority` | —
-结构 | [`PhobosShieldRulesV1`](../modern/game/extensions/phobos_rule_views.h#L232) | `YR_ShieldPolicyV1 base` | —
-表成员 | [`PhobosShieldRulesV1.bind_defense`](../modern/game/extensions/phobos_rule_views.h#L234) | `int32_t (__cdecl *bind_defense)(const YR_SidebarConfigV2*, const char*, PH_BindDefenseV1* out, uint32_t bytes)` | —
-结构 | [`PhobosSiteRulesV1`](../modern/game/extensions/phobos_rule_views.h#L237) | `PhobosPlacingAutoV1 base` | —
-表成员 | [`PhobosSiteRulesV1.placement_rules`](../modern/game/extensions/phobos_rule_views.h#L239) | `int32_t (__cdecl *placement_rules)(const YR_SidebarConfigV2*, const char*, PH_PlacementRulesV1* out, uint32_t bytes)` | —
-结构 | [`PhobosTriggerRulesV1`](../modern/game/extensions/phobos_rule_views.h#L242) | `PhobosAIConditionsV1 base` | —
-表成员 | [`PhobosTriggerRulesV1.trigger_rules`](../modern/game/extensions/phobos_rule_views.h#L244) | `int32_t (__cdecl *trigger_rules)(const YR_SidebarConfigV2*, const char*, PH_TriggerRulesV1* out, uint32_t bytes)` | —
-结构 | [`PhobosHudRulesV1`](../modern/game/extensions/phobos_rule_views.h#L247) | `PhobosFactoryHudV1 base` | —
-表成员 | [`PhobosHudRulesV1.display_options`](../modern/game/extensions/phobos_rule_views.h#L249) | `int32_t (__cdecl *display_options)(const YR_SidebarConfigV2*, const char*, PH_DisplayOptionsV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosHudRulesV1.input_options`](../modern/game/extensions/phobos_rule_views.h#L250) | `int32_t (__cdecl *input_options)(const YR_SidebarConfigV2*, const char*, PH_InputOptionsV1* out, uint32_t bytes)` | —
-结构 | [`PhobosEntryRulesV1`](../modern/game/extensions/phobos_rule_views.h#L253) | `PhobosSelectedV1 base` | —
-表成员 | [`PhobosEntryRulesV1.entry_style`](../modern/game/extensions/phobos_rule_views.h#L255) | `int32_t (__cdecl *entry_style)(const YR_SidebarConfigV2*, const char*, PH_EntryStyleV1* out, uint32_t bytes)` | —
-结构 | [`PhobosTypeRulesV1`](../modern/game/extensions/phobos_rule_views.h#L258) | `PhobosTechnoPolicyV1 base` | —
-表成员 | [`PhobosTypeRulesV1.combat_rules`](../modern/game/extensions/phobos_rule_views.h#L260) | `int32_t (__cdecl *combat_rules)(const YR_SidebarConfigV2*, const char*, PH_CombatRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.life_rules`](../modern/game/extensions/phobos_rule_views.h#L261) | `int32_t (__cdecl *life_rules)(const YR_SidebarConfigV2*, const char*, PH_LifeRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.movement_rules`](../modern/game/extensions/phobos_rule_views.h#L262) | `int32_t (__cdecl *movement_rules)(const YR_SidebarConfigV2*, const char*, PH_MovementRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.transport_rules`](../modern/game/extensions/phobos_rule_views.h#L263) | `int32_t (__cdecl *transport_rules)(const YR_SidebarConfigV2*, const char*, PH_TransportRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.mount_rules`](../modern/game/extensions/phobos_rule_views.h#L264) | `int32_t (__cdecl *mount_rules)(const YR_SidebarConfigV2*, const char*, PH_MountRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.spawn_rules`](../modern/game/extensions/phobos_rule_views.h#L265) | `int32_t (__cdecl *spawn_rules)(const YR_SidebarConfigV2*, const char*, PH_SpawnRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.facility_rules`](../modern/game/extensions/phobos_rule_views.h#L266) | `int32_t (__cdecl *facility_rules)(const YR_SidebarConfigV2*, const char*, PH_FacilityRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.factory_rules`](../modern/game/extensions/phobos_rule_views.h#L267) | `int32_t (__cdecl *factory_rules)(const YR_SidebarConfigV2*, const char*, PH_FactoryRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.fire_rules`](../modern/game/extensions/phobos_rule_views.h#L268) | `int32_t (__cdecl *fire_rules)(const YR_SidebarConfigV2*, const char*, PH_FireRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.damage_rules`](../modern/game/extensions/phobos_rule_views.h#L269) | `int32_t (__cdecl *damage_rules)(const YR_SidebarConfigV2*, const char*, PH_DamageRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.impact_rules`](../modern/game/extensions/phobos_rule_views.h#L270) | `int32_t (__cdecl *impact_rules)(const YR_SidebarConfigV2*, const char*, PH_ImpactRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.attachment_rules`](../modern/game/extensions/phobos_rule_views.h#L271) | `int32_t (__cdecl *attachment_rules)(const YR_SidebarConfigV2*, const char*, PH_AttachmentRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.visibility_rules`](../modern/game/extensions/phobos_rule_views.h#L272) | `int32_t (__cdecl *visibility_rules)(const YR_SidebarConfigV2*, const char*, PH_VisibilityRulesV1* out, uint32_t bytes)` | —
-表成员 | [`PhobosTypeRulesV1.relation_rules`](../modern/game/extensions/phobos_rule_views.h#L273) | `int32_t (__cdecl *relation_rules)(const YR_SidebarConfigV2*, const char*, PH_RelationRulesV1* out, uint32_t bytes)` | —
+结构 | [`PH_FacilityOptionsV1`](../modern/game/extensions/phobos_rule_views.h#L122) | `PH_FacilityRulesV1 base; uint32_t fields; char guard[64]; int32_t bunker_delay; uint32_t bunker_any; double occupy_damage; double occupy_rof; double bunker_damage; double bunker_rof; double extra_damage; double extra_rof; char walls_up[96]; char walls_down[96]; char sell[96]; int32_t online; int32_t charge; uint32_t satellite; uint32_t drown; int32_t power; int32_t ai_power; uint32_t ai_enhancers; int32_t radar_jam; char gain[32]` | —
+结构 | [`PH_FactoryRulesV1`](../modern/game/extensions/phobos_rule_views.h#L149) | `uint32_t present; char barracks_exit_cell[128]; uint32_t exclude_from_multiple_factory_bonus; int32_t factory_plant_max_count` | —
+结构 | [`PH_BuildingOptionsV1`](../modern/game/extensions/phobos_rule_views.h#L158) | `PH_FactoryRulesV1 base; uint32_t fields; uint32_t vehicle; int32_t face; uint32_t random; int32_t sell; uint32_t hide_alpha; int32_t fire_delay; int32_t idle; int32_t off_idle; int32_t fire; int32_t off_fire; int32_t idle_rate; int32_t fire_rate; uint32_t obstacle; uint32_t rally; char rally_speed[48]; int32_t air_barrier` | —
+结构 | [`PH_PlacementRulesV1`](../modern/game/extensions/phobos_rule_views.h#L180) | `uint32_t present; uint32_t can_be_built_on; uint32_t extra_base_normal; uint32_t extra_base_for_ally_building` | —
+结构 | [`PH_DeployFormsV1`](../modern/game/extensions/phobos_rule_views.h#L188) | `PH_PlacementRulesV1 base; uint32_t extra; char land[512], water[512]` | —
+结构 | [`PH_FireRulesV1`](../modern/game/extensions/phobos_rule_views.h#L195) | `uint32_t present; uint32_t attack_no_threat_buildings; uint32_t cylinder_rangefinding; char area_fire_target[128]; char rof_random_delay[128]; char burst_delays[128]` | —
+结构 | [`PH_DamageRulesV1`](../modern/game/extensions/phobos_rule_views.h#L205) | `uint32_t present; uint32_t temporal_apply_versus; uint32_t create_anims_on_zero_damage; uint32_t merge_building_damage; uint32_t affects_underground; uint32_t detonate_on_all_map_objects; uint32_t no_cell_spread; uint32_t affects_harmless` | —
+结构 | [`PH_ImpactRulesV1`](../modern/game/extensions/phobos_rule_views.h#L217) | `uint32_t present; uint32_t remove_mind_control_silent; uint32_t remove_mind_control_on_victim; int32_t transact_money; uint32_t remove_parasite; uint32_t remove_disguise; uint32_t building_sell; double voxel_scale_factor` | —
+结构 | [`PH_AttachmentRulesV1`](../modern/game/extensions/phobos_rule_views.h#L229) | `uint32_t present; char flh[128]; uint32_t is_on_turret; uint32_t respawn_at_creation; int32_t respawn_delay; uint32_t inherit_commands; uint32_t inherit_commands_stop_command; uint32_t inherit_commands_deploy_command` | —
+结构 | [`PH_VisibilityRulesV1`](../modern/game/extensions/phobos_rule_views.h#L241) | `uint32_t present; char radar_jam_houses[128]; char radar_invisible_to_house[128]` | —
+结构 | [`PH_RelationRulesV1`](../modern/game/extensions/phobos_rule_views.h#L248) | `uint32_t present; uint32_t building_radio_link_sync_owner` | —
+结构 | [`PH_DisplayOptionsV1`](../modern/game/extensions/phobos_rule_views.h#L254) | `uint32_t present; int32_t selection_flash_duration; uint32_t show_designator_range; uint32_t placement_preview; int32_t placement_preview_translucency; uint32_t build_range_fill; uint32_t build_range_disable_yellow; uint32_t build_range_disable_red` | —
+结构 | [`PH_InputOptionsV1`](../modern/game/extensions/phobos_rule_views.h#L266) | `uint32_t present; uint32_t scroll_sidebar_strip_in_tactical; uint32_t hold_alt; uint32_t hold_ctrl; uint32_t hold_shift; uint32_t select_captured; uint32_t switch_no_move` | —
+结构 | [`PH_InputFiltersV1`](../modern/game/extensions/phobos_rule_views.h#L278) | `PH_InputOptionsV1 base; uint32_t box; uint32_t deploy; uint32_t buildings` | —
+结构 | [`PH_EntryStyleV1`](../modern/game/extensions/phobos_rule_views.h#L286) | `uint32_t present; uint32_t unique_techno; uint32_t low_selection_priority` | —
+结构 | [`PH_EntryFiltersV1`](../modern/game/extensions/phobos_rule_views.h#L294) | `PH_EntryStyleV1 base; uint32_t low_deploy; uint32_t high_deploy; char forbid[4096]` | —
+结构 | [`PhobosShieldRulesV1`](../modern/game/extensions/phobos_rule_views.h#L301) | `YR_ShieldPolicyV1 base` | —
+表成员 | [`PhobosShieldRulesV1.bind_defense`](../modern/game/extensions/phobos_rule_views.h#L303) | `int32_t (__cdecl *bind_defense)(const YR_SidebarConfigV2*, const char*, PH_BindDefenseV1* out, uint32_t bytes)` | —
+结构 | [`PhobosSiteRulesV1`](../modern/game/extensions/phobos_rule_views.h#L306) | `PhobosPlacingAutoV1 base` | —
+表成员 | [`PhobosSiteRulesV1.placement_rules`](../modern/game/extensions/phobos_rule_views.h#L308) | `int32_t (__cdecl *placement_rules)(const YR_SidebarConfigV2*, const char*, PH_PlacementRulesV1* out, uint32_t bytes)` | —
+结构 | [`PhobosTriggerRulesV1`](../modern/game/extensions/phobos_rule_views.h#L311) | `PhobosAIConditionsV1 base` | —
+表成员 | [`PhobosTriggerRulesV1.trigger_rules`](../modern/game/extensions/phobos_rule_views.h#L313) | `int32_t (__cdecl *trigger_rules)(const YR_SidebarConfigV2*, const char*, PH_TriggerRulesV1* out, uint32_t bytes)` | —
+结构 | [`PhobosHudRulesV1`](../modern/game/extensions/phobos_rule_views.h#L316) | `PhobosFactoryHudV1 base` | —
+表成员 | [`PhobosHudRulesV1.display_options`](../modern/game/extensions/phobos_rule_views.h#L318) | `int32_t (__cdecl *display_options)(const YR_SidebarConfigV2*, const char*, PH_DisplayOptionsV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosHudRulesV1.input_options`](../modern/game/extensions/phobos_rule_views.h#L319) | `int32_t (__cdecl *input_options)(const YR_SidebarConfigV2*, const char*, PH_InputOptionsV1* out, uint32_t bytes)` | —
+结构 | [`PhobosEntryRulesV1`](../modern/game/extensions/phobos_rule_views.h#L322) | `PhobosSelectedV1 base` | —
+表成员 | [`PhobosEntryRulesV1.entry_style`](../modern/game/extensions/phobos_rule_views.h#L324) | `int32_t (__cdecl *entry_style)(const YR_SidebarConfigV2*, const char*, PH_EntryStyleV1* out, uint32_t bytes)` | —
+结构 | [`PhobosTypeRulesV1`](../modern/game/extensions/phobos_rule_views.h#L328) | `PhobosTechnoPolicyV1 base; const YR_BuildingPolicyV1* buildings` | —
+表成员 | [`PhobosTypeRulesV1.combat_rules`](../modern/game/extensions/phobos_rule_views.h#L330) | `int32_t (__cdecl *combat_rules)(const YR_SidebarConfigV2*, const char*, PH_CombatRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.life_rules`](../modern/game/extensions/phobos_rule_views.h#L331) | `int32_t (__cdecl *life_rules)(const YR_SidebarConfigV2*, const char*, PH_LifeRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.movement_rules`](../modern/game/extensions/phobos_rule_views.h#L332) | `int32_t (__cdecl *movement_rules)(const YR_SidebarConfigV2*, const char*, PH_MovementRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.transport_rules`](../modern/game/extensions/phobos_rule_views.h#L333) | `int32_t (__cdecl *transport_rules)(const YR_SidebarConfigV2*, const char*, PH_TransportRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.mount_rules`](../modern/game/extensions/phobos_rule_views.h#L334) | `int32_t (__cdecl *mount_rules)(const YR_SidebarConfigV2*, const char*, PH_MountRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.spawn_rules`](../modern/game/extensions/phobos_rule_views.h#L335) | `int32_t (__cdecl *spawn_rules)(const YR_SidebarConfigV2*, const char*, PH_SpawnRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.facility_rules`](../modern/game/extensions/phobos_rule_views.h#L336) | `int32_t (__cdecl *facility_rules)(const YR_SidebarConfigV2*, const char*, PH_FacilityRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.factory_rules`](../modern/game/extensions/phobos_rule_views.h#L337) | `int32_t (__cdecl *factory_rules)(const YR_SidebarConfigV2*, const char*, PH_FactoryRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.fire_rules`](../modern/game/extensions/phobos_rule_views.h#L338) | `int32_t (__cdecl *fire_rules)(const YR_SidebarConfigV2*, const char*, PH_FireRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.damage_rules`](../modern/game/extensions/phobos_rule_views.h#L339) | `int32_t (__cdecl *damage_rules)(const YR_SidebarConfigV2*, const char*, PH_DamageRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.impact_rules`](../modern/game/extensions/phobos_rule_views.h#L340) | `int32_t (__cdecl *impact_rules)(const YR_SidebarConfigV2*, const char*, PH_ImpactRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.attachment_rules`](../modern/game/extensions/phobos_rule_views.h#L341) | `int32_t (__cdecl *attachment_rules)(const YR_SidebarConfigV2*, const char*, PH_AttachmentRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.visibility_rules`](../modern/game/extensions/phobos_rule_views.h#L342) | `int32_t (__cdecl *visibility_rules)(const YR_SidebarConfigV2*, const char*, PH_VisibilityRulesV1* out, uint32_t bytes)` | —
+表成员 | [`PhobosTypeRulesV1.relation_rules`](../modern/game/extensions/phobos_rule_views.h#L343) | `int32_t (__cdecl *relation_rules)(const YR_SidebarConfigV2*, const char*, PH_RelationRulesV1* out, uint32_t bytes)` | —
 
 ### 放置、让路与部署 · [placing_api.h](../modern/game/extensions/placing_api.h)
 
-引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D080](../modern/PHOBOS-EXTENSION.md?plain=1#L471)
+引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D085](../modern/PHOBOS-EXTENSION.md?plain=1#L473)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 枚举 | [`PH_PLACE_CHECK`](../modern/game/extensions/placing_api.h#L6) | `enum { PH_PLACE_CHECK = 1, PH_PLACE_MOVE = 2, PH_PLACE_LAST = 4 }` | —
 结构 | [`PhobosPlacingV1`](../modern/game/extensions/placing_api.h#L11) | `uint32_t struct_size` | —
-表成员 | [`PhobosPlacingV1.schedule`](../modern/game/extensions/placing_api.h#L15) | `uint32_t (__cdecl *schedule)(uint32_t elapsed)` | [D080](../modern/PHOBOS-EXTENSION.md?plain=1#L471)
-表成员 | [`PhobosPlacingV1.assign`](../modern/game/extensions/placing_api.h#L20) | `int32_t (__cdecl *assign)(uint32_t units, uint32_t cells, uint32_t edges, const uint32_t* offsets, const uint32_t* choices, uint32_t* results)` | [D080](../modern/PHOBOS-EXTENSION.md?plain=1#L471)
+表成员 | [`PhobosPlacingV1.schedule`](../modern/game/extensions/placing_api.h#L15) | `uint32_t (__cdecl *schedule)(uint32_t elapsed)` | [D085](../modern/PHOBOS-EXTENSION.md?plain=1#L473)
+表成员 | [`PhobosPlacingV1.assign`](../modern/game/extensions/placing_api.h#L20) | `int32_t (__cdecl *assign)(uint32_t units, uint32_t cells, uint32_t edges, const uint32_t* offsets, const uint32_t* choices, uint32_t* results)` | [D085](../modern/PHOBOS-EXTENSION.md?plain=1#L473)
 枚举 | [`PH_AUTO_DEPLOY`](../modern/game/extensions/placing_api.h#L26) | `enum { PH_AUTO_DEPLOY = 1, PH_AUTO_AI = 2 }` | —
 枚举 | [`PH_AUTO_CLEAR`](../modern/game/extensions/placing_api.h#L27) | `enum { PH_AUTO_CLEAR = 0, PH_AUTO_MOBILE = 1, PH_AUTO_BLOCKED = 2 }` | —
 枚举 | [`PH_AUTO_ABORT`](../modern/game/extensions/placing_api.h#L28) | `enum { PH_AUTO_ABORT = 0, PH_AUTO_PLACE = 1, PH_AUTO_WAIT = 2, PH_AUTO_MOVE = 3 }` | —
-结构 | [`PhobosPlacingAutoV1`](../modern/game/extensions/placing_api.h#L29) | `PhobosPlacingV1 base` | [D080](../modern/PHOBOS-EXTENSION.md?plain=1#L471)
-表成员 · 可选 | [`PhobosPlacingAutoV1.decide`](../modern/game/extensions/placing_api.h#L33) | `uint32_t (__cdecl *decide)(uint32_t kind, uint32_t state, uint32_t elapsed, uint32_t since_move, uint32_t* delay)` | [D080](../modern/PHOBOS-EXTENSION.md?plain=1#L471)
+结构 | [`PhobosPlacingAutoV1`](../modern/game/extensions/placing_api.h#L29) | `PhobosPlacingV1 base` | [D085](../modern/PHOBOS-EXTENSION.md?plain=1#L473)
+表成员 · 可选 | [`PhobosPlacingAutoV1.decide`](../modern/game/extensions/placing_api.h#L33) | `uint32_t (__cdecl *decide)(uint32_t kind, uint32_t state, uint32_t elapsed, uint32_t since_move, uint32_t* delay)` | [D085](../modern/PHOBOS-EXTENSION.md?plain=1#L473)
 
 ### 建筑让路候选批次 · [placing_candidates.h](../modern/game/extensions/placing_candidates.h)
 
-引用本头文件的章节　[D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D080](../modern/PHOBOS-EXTENSION.md?plain=1#L471) [D102](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L98)
+引用本头文件的章节　[D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D085](../modern/PHOBOS-EXTENSION.md?plain=1#L473) [D107](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L100)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 枚举 | [`PH_SITE_BATCH`](../modern/game/extensions/placing_candidates.h#L9) | `enum { PH_SITE_BATCH = 32 }` | —
 结构 | [`PH_SiteOccupantV1`](../modern/game/extensions/placing_candidates.h#L10) | `int32_t kind; uint32_t motion; uint32_t excluded` | —
 结构 | [`PhobosSiteSelectionV1`](../modern/game/extensions/placing_candidates.h#L16) | `PhobosSiteRulesV1 base` | —
-表成员 | [`PhobosSiteSelectionV1.select`](../modern/game/extensions/placing_candidates.h#L22) | `int32_t (__cdecl *select)(uint32_t count, const PH_SiteOccupantV1* rows, uint32_t* mask)` | [D080](../modern/PHOBOS-EXTENSION.md?plain=1#L471)
+表成员 | [`PhobosSiteSelectionV1.select`](../modern/game/extensions/placing_candidates.h#L22) | `int32_t (__cdecl *select)(uint32_t count, const PH_SiteOccupantV1* rows, uint32_t* mask)` | [D085](../modern/PHOBOS-EXTENSION.md?plain=1#L473)
 
 ### 电厂增幅 · [power_enhancer.h](../modern/game/extensions/power_enhancer.h)
 
@@ -937,13 +1013,13 @@
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
-回调类型 | [`YR_CountEnhancersV1`](../modern/game/extensions/power_enhancer.h#L12) | `typedef int32_t (__cdecl *YR_CountEnhancersV1)(void*,int32_t source,int32_t radius)` | —
-回调类型 | [`YR_FindPlantV1`](../modern/game/extensions/power_enhancer.h#L13) | `typedef int32_t (__cdecl *YR_FindPlantV1)(const char* name)` | —
-结构 | [`YR_PowerEnhancerV1`](../modern/game/extensions/power_enhancer.h#L14) | `uint32_t struct_size` | —
-表成员 | [`YR_PowerEnhancerV1.reset`](../modern/game/extensions/power_enhancer.h#L16) | `void (__cdecl *reset)()` | —
-表成员 | [`YR_PowerEnhancerV1.configure`](../modern/game/extensions/power_enhancer.h#L17) | `void (__cdecl *configure)(const YR_SidebarConfigV2*,YR_FindPlantV1,int32_t source,const char* name)` | —
-表成员 | [`YR_PowerEnhancerV1.source`](../modern/game/extensions/power_enhancer.h#L18) | `int32_t (__cdecl *source)(int32_t type)` | —
-表成员 | [`YR_PowerEnhancerV1.adjust`](../modern/game/extensions/power_enhancer.h#L21) | `int32_t (__cdecl *adjust)(int32_t plant,void*,YR_CountEnhancersV1,double* factor,int64_t* bonus)` | —
+回调类型 | [`YR_CountEnhancersV1`](../modern/game/extensions/power_enhancer.h#L13) | `typedef int32_t (__cdecl *YR_CountEnhancersV1)(void*,int32_t source,int32_t radius)` | —
+回调类型 | [`YR_FindPlantV1`](../modern/game/extensions/power_enhancer.h#L14) | `typedef int32_t (__cdecl *YR_FindPlantV1)(const char* name)` | —
+结构 | [`YR_PowerEnhancerV1`](../modern/game/extensions/power_enhancer.h#L15) | `uint32_t struct_size` | —
+表成员 | [`YR_PowerEnhancerV1.reset`](../modern/game/extensions/power_enhancer.h#L17) | `void (__cdecl *reset)()` | —
+表成员 | [`YR_PowerEnhancerV1.configure`](../modern/game/extensions/power_enhancer.h#L18) | `void (__cdecl *configure)(const YR_SidebarConfigV2*,YR_FindPlantV1,int32_t source,const char* name)` | —
+表成员 | [`YR_PowerEnhancerV1.source`](../modern/game/extensions/power_enhancer.h#L19) | `int32_t (__cdecl *source)(int32_t type)` | —
+表成员 | [`YR_PowerEnhancerV1.adjust`](../modern/game/extensions/power_enhancer.h#L22) | `int32_t (__cdecl *adjust)(int32_t plant,void*,YR_CountEnhancersV1,double* factor,int64_t* bonus)` | —
 
 ### 生产资金 · [production_cash.h](../modern/game/extensions/production_cash.h)
 
@@ -960,7 +1036,7 @@
 
 ### 多生产线、等待队列与分派 · [production_dispatch.h](../modern/game/extensions/production_dispatch.h)
 
-引用本头文件的章节　[D049](../modern/EXTENSION-WORK.md?plain=1#L163) [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D052](../modern/EXTENSION-WORK.md?plain=1#L201)
+引用本头文件的章节　[D049](../modern/EXTENSION-WORK.md?plain=1#L168) [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D052](../modern/EXTENSION-WORK.md?plain=1#L206)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -985,7 +1061,7 @@
 表成员 · 可选 | [`YR_DispatchV1.item`](../modern/game/extensions/production_dispatch.h#L45) | `const char* (__cdecl *item)(void*,int32_t house,int32_t manager,int32_t order)` | —
 表成员 · 可选 | [`YR_DispatchV1.cursor`](../modern/game/extensions/production_dispatch.h#L46) | `uint32_t (__cdecl *cursor)(void*,int32_t house,int32_t manager)` | —
 表成员 · 可选 | [`YR_DispatchV1.restore`](../modern/game/extensions/production_dispatch.h#L48) | `int32_t (__cdecl *restore)(void*,int32_t house,int32_t manager,uint32_t cursor, const char* const* products,int32_t length)` | —
-表成员 · 可选 | [`YR_DispatchV1.recover`](../modern/game/extensions/production_dispatch.h#L51) | `int32_t (__cdecl *recover)(void*,int32_t house,int32_t manager,const char* product)` | [D052](../modern/EXTENSION-WORK.md?plain=1#L201)
+表成员 · 可选 | [`YR_DispatchV1.recover`](../modern/game/extensions/production_dispatch.h#L51) | `int32_t (__cdecl *recover)(void*,int32_t house,int32_t manager,const char* product)` | [D052](../modern/EXTENSION-WORK.md?plain=1#L206)
 表成员 · 可选 | [`YR_DispatchV1.categories`](../modern/game/extensions/production_dispatch.h#L54) | `uint32_t (__cdecl *categories)(void*,const char* site)` | —
 表成员 · 可选 | [`YR_DispatchV1.selected_only`](../modern/game/extensions/production_dispatch.h#L55) | `int32_t (__cdecl *selected_only)(void*,const char* product)` | —
 表成员 · 可选 | [`YR_DispatchV1.catalog`](../modern/game/extensions/production_dispatch.h#L57) | `int32_t (__cdecl *catalog)(void*,const char* site,YR_LineV1* out)` | —
@@ -1001,23 +1077,23 @@
 
 ### 生产资格 · [production_gate.h](../modern/game/extensions/production_gate.h)
 
-引用本头文件的章节　[D052](../modern/EXTENSION-WORK.md?plain=1#L201)
+引用本头文件的章节　[D052](../modern/EXTENSION-WORK.md?plain=1#L206)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 回调类型 | [`YR_BuildingIndexV1`](../modern/game/extensions/production_gate.h#L10) | `typedef int32_t (__cdecl *YR_BuildingIndexV1)(const char* name)` | —
-回调类型 | [`YR_BuildingCountV1`](../modern/game/extensions/production_gate.h#L11) | `typedef int32_t (__cdecl *YR_BuildingCountV1)(const void* owner, int32_t index)` | [D052](../modern/EXTENSION-WORK.md?plain=1#L201)
+回调类型 | [`YR_BuildingCountV1`](../modern/game/extensions/production_gate.h#L11) | `typedef int32_t (__cdecl *YR_BuildingCountV1)(const void* owner, int32_t index)` | [D052](../modern/EXTENSION-WORK.md?plain=1#L206)
 回调类型 | [`YR_EntryExistsV1`](../modern/game/extensions/production_gate.h#L12) | `typedef int32_t (__cdecl *YR_EntryExistsV1)(void* context, uint32_t source, const char* section, const char* key)` | [D014](../modern/COMMON-API.md?plain=1#L87)
 结构 | [`YR_ProductionGateV1`](../modern/game/extensions/production_gate.h#L13) | `uint32_t struct_size; void* state` | —
 表成员 | [`YR_ProductionGateV1.keep_empty`](../modern/game/extensions/production_gate.h#L17) | `int32_t (__cdecl *keep_empty)(const char* key)` | —
 表成员 | [`YR_ProductionGateV1.reset`](../modern/game/extensions/production_gate.h#L18) | `void (__cdecl *reset)(void*)` | —
 表成员 | [`YR_ProductionGateV1.configure_type`](../modern/game/extensions/production_gate.h#L19) | `void (__cdecl *configure_type)(void*, const YR_SidebarConfigV2*, const char*, YR_BuildingIndexV1, YR_EntryExistsV1)` | —
-表成员 | [`YR_ProductionGateV1.allows`](../modern/game/extensions/production_gate.h#L20) | `int32_t (__cdecl *allows)(void*, const char*, const void* owner, YR_BuildingCountV1)` | [D052](../modern/EXTENSION-WORK.md?plain=1#L201)
+表成员 | [`YR_ProductionGateV1.allows`](../modern/game/extensions/production_gate.h#L20) | `int32_t (__cdecl *allows)(void*, const char*, const void* owner, YR_BuildingCountV1)` | [D052](../modern/EXTENSION-WORK.md?plain=1#L206)
 表成员 | [`YR_ProductionGateV1.watches`](../modern/game/extensions/production_gate.h#L21) | `int32_t (__cdecl *watches)(void*, int32_t index)` | —
 
 ### 建筑排队 · [queue_policy.h](../modern/game/extensions/queue_policy.h)
 
-引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L183)
+引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L188)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -1088,9 +1164,9 @@
 表成员 | [`YR_RefundV1.sale_flags`](../modern/game/extensions/refund.h#L17) | `uint32_t (__cdecl *sale_flags)(void*, const char* type)` | —
 表成员 | [`YR_RefundV1.amount`](../modern/game/extensions/refund.h#L19) | `int32_t (__cdecl *amount)(void*, const char* type, uint32_t kind, int32_t native_amount, int32_t soylent, int32_t health, int32_t strength)` | —
 
-### scenario_commands_api · [scenario_commands_api.h](../modern/game/extensions/scenario_commands_api.h)
+### 受控效果操作与场景变量 · [scenario_commands_api.h](../modern/game/extensions/scenario_commands_api.h)
 
-引用本头文件的章节　[D057](../modern/PHOBOS-EXTENSION.md?plain=1#L62) [D060](../modern/PHOBOS-EXTENSION.md?plain=1#L131)
+引用本头文件的章节　[D062](../modern/PHOBOS-EXTENSION.md?plain=1#L62) [D065](../modern/PHOBOS-EXTENSION.md?plain=1#L133)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -1127,7 +1203,7 @@
 ---|---|---|---
 结构 | [`PhobosSelectedOptions`](../modern/game/extensions/selected_display_api.h#L6) | `int32_t enabled, expand, maxCameos, ingameTimer; char panel[128], emblem[128], bottom[128], main[128], toggle[128], palette[128]; char protocol[128], protocolPalette[128]` | —
 枚举 | [`PH_VALUE_NONE`](../modern/game/extensions/selected_display_api.h#L11) | `enum { PH_VALUE_NONE, PH_VALUE_HP, PH_VALUE_AMMO, PH_VALUE_PASSENGERS, PH_VALUE_STORAGE, PH_VALUE_MIND_CONTROL, PH_VALUE_SPAWNS, PH_VALUE_EXPERIENCE, PH_VALUE_OCCUPANTS, PH_VALUE_GATTLING_STAGE, PH_VALUE_ROF, PH_VALUE_RELOAD, PH_VALUE_SPAWN_TIMER, PH_VALUE_GATTLING_TIMER, PH_VALUE_CASH, PH_VALUE_SUPER, PH_VALUE_IRON, PH_VALUE_TEMPORAL, PH_VALUE_FACTORY }` | —
-枚举 | [`PH_SELECTED_ART`](../modern/game/extensions/selected_display_api.h#L17) | `enum { PH_SELECTED_ART = YR_INI_ART }` | [D059](../modern/PHOBOS-EXTENSION.md?plain=1#L119)
+枚举 | [`PH_SELECTED_ART`](../modern/game/extensions/selected_display_api.h#L17) | `enum { PH_SELECTED_ART = YR_INI_ART }` | [D064](../modern/PHOBOS-EXTENSION.md?plain=1#L119)
 结构 | [`PhobosSelectedLine`](../modern/game/extensions/selected_display_api.h#L18) | `int32_t value, divisor; uint32_t color` | —
 结构 | [`PhobosSelectedType`](../modern/game/extensions/selected_display_api.h#L22) | `char group[64]; PhobosSelectedLine upper, below` | —
 结构 | [`PhobosSelectedDetails`](../modern/game/extensions/selected_display_api.h#L26) | `PhobosSelectedType fields; int32_t upperIndex, belowIndex, cameoIndex, cameoValue; char selectedPCX[128]` | —
@@ -1149,11 +1225,11 @@
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 常量 | [`YR_SETTLEMENT_PROVIDER_PREFIX`](../modern/game/extensions/settlement_api.h#L19) | `YR_SETTLEMENT_PROVIDER_PREFIX "yr.settlement."` | —
-结构 | [`YR_EscapeInputV1`](../modern/game/extensions/settlement_api.h#L24) | `uint32_t struct_size; int32_t carrier_rank, passenger_rank, native_percent; const char* carrier_type; const char* passenger_type` | [D050](../modern/EXTENSION-WORK.md?plain=1#L169)
-结构 | [`YR_ExperienceInputV1`](../modern/game/extensions/settlement_api.h#L30) | `uint32_t struct_size; int32_t victim_rank, killer_rank, weighted_points; const char* victim_type; const char* killer_type` | [D050](../modern/EXTENSION-WORK.md?plain=1#L169)
-结构 | [`YR_SettlementEventsV1`](../modern/game/extensions/settlement_api.h#L36) | `uint32_t struct_size` | [D050](../modern/EXTENSION-WORK.md?plain=1#L169)
-表成员 | [`YR_SettlementEventsV1.try_escape`](../modern/game/extensions/settlement_api.h#L38) | `int32_t (__cdecl *try_escape)(const YR_EscapeInputV1*)` | [D050](../modern/EXTENSION-WORK.md?plain=1#L169)
-表成员 | [`YR_SettlementEventsV1.price_experience`](../modern/game/extensions/settlement_api.h#L39) | `int32_t (__cdecl *price_experience)(const YR_ExperienceInputV1*)` | [D050](../modern/EXTENSION-WORK.md?plain=1#L169)
+结构 | [`YR_EscapeInputV1`](../modern/game/extensions/settlement_api.h#L24) | `uint32_t struct_size; int32_t carrier_rank, passenger_rank, native_percent; const char* carrier_type; const char* passenger_type` | [D050](../modern/EXTENSION-WORK.md?plain=1#L174)
+结构 | [`YR_ExperienceInputV1`](../modern/game/extensions/settlement_api.h#L30) | `uint32_t struct_size; int32_t victim_rank, killer_rank, weighted_points; const char* victim_type; const char* killer_type` | [D050](../modern/EXTENSION-WORK.md?plain=1#L174)
+结构 | [`YR_SettlementEventsV1`](../modern/game/extensions/settlement_api.h#L36) | `uint32_t struct_size` | [D050](../modern/EXTENSION-WORK.md?plain=1#L174)
+表成员 | [`YR_SettlementEventsV1.try_escape`](../modern/game/extensions/settlement_api.h#L38) | `int32_t (__cdecl *try_escape)(const YR_EscapeInputV1*)` | [D050](../modern/EXTENSION-WORK.md?plain=1#L174)
+表成员 | [`YR_SettlementEventsV1.price_experience`](../modern/game/extensions/settlement_api.h#L39) | `int32_t (__cdecl *price_experience)(const YR_ExperienceInputV1*)` | [D050](../modern/EXTENSION-WORK.md?plain=1#L174)
 
 ### 护盾与伤害吸收 · [shield_policy.h](../modern/game/extensions/shield_policy.h)
 
@@ -1168,7 +1244,7 @@
 
 ### 模拟随机数与延后捕获 · [simulation_api.h](../modern/game/extensions/simulation_api.h)
 
-引用本头文件的章节　[D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D060](../modern/PHOBOS-EXTENSION.md?plain=1#L131) [D100](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L7) [D105](../modern/YRPP-X64-S0.md?plain=1#L41)
+引用本头文件的章节　[D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D065](../modern/PHOBOS-EXTENSION.md?plain=1#L133) [D105](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L9) [D114](../modern/YRPP-X64-S0.md?plain=1#L41)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -1291,7 +1367,7 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 
 ### 小队装载与运输机登机 · [team_load_api.h](../modern/game/extensions/team_load_api.h)
 
-引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L183)
+引用本头文件的章节　[D051](../modern/EXTENSION-WORK.md?plain=1#L188)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -1343,10 +1419,10 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 枚举 | [`PH_NO_MANUAL_MOVE`](../modern/game/extensions/techno_policy_api.h#L11) | `enum { PH_NO_MANUAL_MOVE = 1u, PH_NO_MANUAL_EJECT = 2u, PH_NO_AUTO_FIRE_AI = 4u, PH_DEPLOY_SKIP_PASSENGER_UNLOAD = 8u, PH_DEPLOY_NO_PASSENGER = 16u, PH_HAS_DROP_CRATE = 32u, PH_ALLOW_DEPLOY_CONTROLLED_MCV = 64u, PH_DISABLE_OVEROPTIMIZATION = 1u << 5, PH_NO_KILL = 128u, PH_ATTACK_MOVE_IGNORE_WEAPON_CHECK = 256u, PH_APPROACH_STOP_IN_RANGE = 1u << 13, PH_APPROACH_STOP_IN_RANGE_SET = 1u << 14, PH_BERZERK_TARGETING = 1u << 16, PH_BERZERK_TARGETING_SHIFT = 17, PH_BERZERK_TARGETING_MASK = 15u << PH_BERZERK_TARGETING_SHIFT, PH_CRATE_ONLY_ON_LAND = 1u << 21, PH_HEAL_BASE_NO_SCATTER = 1u << 22, PH_CRATE_OPTIONS = 1u << 23, PH_FREE_MCV = 1u << 24, PH_BURST_NO_DELAY = 1u << 25, PH_NO_REARM_UNDER_EMP = 1u << 26, PH_NO_REARM_TEMPORAL = 1u << 27, PH_NO_RELOAD_UNDER_EMP = 1u << 28, PH_NO_RELOAD_TEMPORAL = 1u << 29, PH_NO_REARM_UNDER_EMP_SET = 1u << 5, PH_NO_REARM_TEMPORAL_SET = 1u << 6, PH_NO_RELOAD_UNDER_EMP_SET = 1u << 7, PH_NO_RELOAD_TEMPORAL_SET = 1u << 15, PH_BUILDING_WAYPOINTS = 1u << 30, PH_CRATE_REROLL = 1u << 31, PH_ADJACENT_WALL_DAMAGE = 1u << 15, PH_ENGINEER_REPAIR = 1u << 9, PH_REPAIRED_SOUND_SET = 1u, PH_NO_KICK_OUT_PASSENGERS = 1u << 10, PH_ALLOW_DAMAGE_ON_SELF = 1u << 11, PH_HAS_IGNORE_FOR_BASE_CENTER = 1u << 12, PH_IGNORE_FOR_BASE_CENTER = 1u << 24, PH_AIRCRAFT_IS_A_LOANER_SET = 1u << 16, PH_AIRCRAFT_IS_A_LOANER = 1u << 17, PH_AUTO_TARGET_OWN_POSITION = 1u << 18, PH_AUTO_TARGET_OWN_POSITION_SELF = 1u << 19, PH_RATE_DOWN_RESET = 1u << 20, PH_FACTORY_PLANT_POWERED = 1u << 21, PH_ORE_PURIFIER_POWERED = 1u << 22, PH_CLONING_POWERED_OFF = 1u << 23, PH_POWER_PLANT_DAMAGE_FACTOR = 1u << 25, PH_TECHNO_CAP_ENGINEER_REPAIR = 1u << 7, PH_TECHNO_CAP_NO_KICK_OUT_PASSENGERS = 1u << 8, PH_TECHNO_CAP_ALLOW_DAMAGE_ON_SELF = 1u << 9, PH_TECHNO_CAP_IGNORE_FOR_BASE_CENTER = 1u << 10, PH_TECHNO_CAP_TARGETING_OPTIONS = 1u << 11, PH_TECHNO_CAP_COMBAT_TARGETING = 1u << 12, PH_TECHNO_CAP_FACILITY_POWER = 1u << 13, PH_TECHNO_CAP_CLONING_POWER = 1u << 14, PH_TECHNO_CAP_POWER_PLANT_DAMAGE = 1u << 15 }` | —
-结构 | [`PhobosCrateOptionsV1`](../modern/game/extensions/techno_policy_api.h#L65) | `int32_t unitCrateVehicleCap; int32_t freeMcvCreditsThreshold` | [D087](../modern/PHOBOS-EXTENSION.md?plain=1#L557)
-结构 | [`PhobosCrateRerollV1`](../modern/game/extensions/techno_policy_api.h#L69) | `uint32_t chanceBits` | [D091](../modern/PHOBOS-EXTENSION.md?plain=1#L595)
-结构 | [`PhobosWallDamageV1`](../modern/game/extensions/techno_policy_api.h#L72) | `int32_t adjacentWallDamage` | [D092](../modern/PHOBOS-EXTENSION.md?plain=1#L607)
-结构 | [`PhobosEngineerRepairV1`](../modern/game/extensions/techno_policy_api.h#L75) | `int32_t amount; int32_t repairedSound; uint32_t flags` | [D093](../modern/PHOBOS-EXTENSION.md?plain=1#L617)
+结构 | [`PhobosCrateOptionsV1`](../modern/game/extensions/techno_policy_api.h#L65) | `int32_t unitCrateVehicleCap; int32_t freeMcvCreditsThreshold` | [D092](../modern/PHOBOS-EXTENSION.md?plain=1#L559)
+结构 | [`PhobosCrateRerollV1`](../modern/game/extensions/techno_policy_api.h#L69) | `uint32_t chanceBits` | [D096](../modern/PHOBOS-EXTENSION.md?plain=1#L597)
+结构 | [`PhobosWallDamageV1`](../modern/game/extensions/techno_policy_api.h#L72) | `int32_t adjacentWallDamage` | [D097](../modern/PHOBOS-EXTENSION.md?plain=1#L609)
+结构 | [`PhobosEngineerRepairV1`](../modern/game/extensions/techno_policy_api.h#L75) | `int32_t amount; int32_t repairedSound; uint32_t flags` | [D098](../modern/PHOBOS-EXTENSION.md?plain=1#L619)
 结构 | [`PhobosPowerPlantDamageV1`](../modern/game/extensions/techno_policy_api.h#L80) | `uint32_t factorBits` | —
 结构 | [`PhobosTechnoPolicyV1`](../modern/game/extensions/techno_policy_api.h#L83) | `uint32_t struct_size; uint32_t semantics; uint32_t capabilities` | —
 表成员 | [`PhobosTechnoPolicyV1.configure_type`](../modern/game/extensions/techno_policy_api.h#L87) | `uint32_t (__cdecl *configure_type)(const YR_SidebarConfigV2*, int32_t kind, const char* section)` | —
@@ -1360,25 +1436,61 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 表成员 · 可选 | [`PhobosTechnoPolicyV1.configure_engineer_repair`](../modern/game/extensions/techno_policy_api.h#L104) | `uint32_t (__cdecl *configure_engineer_repair)(const YR_SidebarConfigV2*, int32_t kind, const char* section, int32_t (__cdecl *find_sound)(const char*), PhobosEngineerRepairV1* value)` | —
 表成员 · 可选 | [`PhobosTechnoPolicyV1.configure_power_plant_damage`](../modern/game/extensions/techno_policy_api.h#L109) | `uint32_t (__cdecl *configure_power_plant_damage)(const YR_SidebarConfigV2*, const char* section, PhobosPowerPlantDamageV1* value)` | —
 
-### 对象读取、生命快照、移动对象与所在格 · [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)
+### 对象、类型、效果摘要、所属方关系与分层地格 · [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)
 
-引用本头文件的章节　[D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D051](../modern/EXTENSION-WORK.md?plain=1#L183) [D057](../modern/PHOBOS-EXTENSION.md?plain=1#L62) [D059](../modern/PHOBOS-EXTENSION.md?plain=1#L119) [D060](../modern/PHOBOS-EXTENSION.md?plain=1#L131) [D100](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L7) [D101](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L71) [D105](../modern/YRPP-X64-S0.md?plain=1#L41)
+引用本头文件的章节　[D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) [D042](../modern/EXTENSION-WORK.md?plain=1#L5) [D051](../modern/EXTENSION-WORK.md?plain=1#L188) [D057](../modern/EXTENSION-WORK.md?plain=1#L279) [D062](../modern/PHOBOS-EXTENSION.md?plain=1#L62) [D064](../modern/PHOBOS-EXTENSION.md?plain=1#L119) [D065](../modern/PHOBOS-EXTENSION.md?plain=1#L133) [D105](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L9) [D106](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L73) [D108](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L162) [D110](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L203) [D111](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L249) [D114](../modern/YRPP-X64-S0.md?plain=1#L41)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 枚举 | [`YR_TECHNO_INFANTRY`](../modern/game/extensions/techno_ref_api.h#L12) | `enum { YR_TECHNO_INFANTRY = 0, YR_TECHNO_UNIT = 1, YR_TECHNO_AIRCRAFT = 2, YR_TECHNO_BUILDING = 3 }` | —
 结构 | [`YR_TechnoRefV1`](../modern/game/extensions/techno_ref_api.h#L16) | `uint64_t generation, registration; int32_t id, kind` | —
-枚举 | [`YR_TECHNO_OK`](../modern/game/extensions/techno_ref_api.h#L21) | `enum { YR_TECHNO_OK = 1, YR_TECHNO_LIMBO = 2, YR_TECHNO_INVALID = 0, YR_TECHNO_WRONG_PHASE = -1, YR_TECHNO_EXPIRED = -2, YR_TECHNO_INACTIVE = -3, YR_TECHNO_TYPE_CHANGED = -4 }` | [D059](../modern/PHOBOS-EXTENSION.md?plain=1#L119) [D101](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L71)
+枚举 | [`YR_TECHNO_OK`](../modern/game/extensions/techno_ref_api.h#L21) | `enum { YR_TECHNO_OK = 1, YR_TECHNO_LIMBO = 2, YR_TECHNO_INVALID = 0, YR_TECHNO_WRONG_PHASE = -1, YR_TECHNO_EXPIRED = -2, YR_TECHNO_INACTIVE = -3, YR_TECHNO_TYPE_CHANGED = -4 }` | [D064](../modern/PHOBOS-EXTENSION.md?plain=1#L119) [D106](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L73)
 枚举 | [`YR_TECHNO_IN_LIMBO`](../modern/game/extensions/techno_ref_api.h#L26) | `enum { YR_TECHNO_IN_LIMBO = 1, YR_TECHNO_ANY_TYPE = -1 }` | —
 结构 | [`YR_TechnoSnapshotV1`](../modern/game/extensions/techno_ref_api.h#L27) | `int32_t type_index; int32_t owner_id; int32_t strength; uint32_t flags` | —
 枚举 | [`YR_FOOT_ON_BRIDGE`](../modern/game/extensions/techno_ref_api.h#L33) | `enum { YR_FOOT_ON_BRIDGE = 1, YR_FOOT_HAS_BRIDGE = 2, YR_FOOT_HAS_DESTINATION = 4, YR_FOOT_MOVING = 8 }` | —
 结构 | [`YR_FootSnapshotV1`](../modern/game/extensions/techno_ref_api.h#L40) | `YR_TechnoSnapshotV1 techno; int32_t x, y, z; int32_t cell_x, cell_y, cell_height; uint32_t flags` | —
 枚举 | [`YR_TYPE_LABEL_VALID`](../modern/game/extensions/techno_ref_api.h#L46) | `enum { YR_TYPE_LABEL_VALID = 1, YR_TYPE_FIXED_WING_VALID = 2, YR_TYPE_FIXED_WING = 4 }` | —
-结构 | [`YR_TechnoReaderV1`](../modern/game/extensions/techno_ref_api.h#L48) | `uint32_t struct_size` | —
-表成员 | [`YR_TechnoReaderV1.read`](../modern/game/extensions/techno_ref_api.h#L54) | `int32_t (__cdecl *read)(const YR_TechnoRefV1*, int32_t expected_type, YR_TechnoSnapshotV1*)` | —
-表成员 · 可选 | [`YR_TechnoReaderV1.read_effect_summary`](../modern/game/extensions/techno_ref_api.h#L57) | `int32_t (__cdecl *read_effect_summary)(const YR_TechnoRefV1*, int32_t* count)` | —
-表成员 · 可选 | [`YR_TechnoReaderV1.read_type_info`](../modern/game/extensions/techno_ref_api.h#L60) | `int32_t (__cdecl *read_type_info)(int32_t kind, int32_t type_index, char* label, uint32_t capacity, uint32_t* flags)` | —
-表成员 · 可选 | [`YR_TechnoReaderV1.read_foot`](../modern/game/extensions/techno_ref_api.h#L65) | `int32_t (__cdecl *read_foot)(const YR_TechnoRefV1*, int32_t expected_type, YR_FootSnapshotV1*)` | —
+枚举 | [`YR_HOUSE_SELF`](../modern/game/extensions/techno_ref_api.h#L50) | `enum { YR_HOUSE_SELF = 1, YR_HOUSE_ALLY = 2, YR_HOUSE_PASSIVE = 4, YR_HOUSE_NEUTRAL_ID = 8, YR_HOUSE_SPECIAL_ID = 16, YR_HOUSE_KNOWN = 32 }` | —
+结构 | [`YR_HouseRelationV1`](../modern/game/extensions/techno_ref_api.h#L54) | `int32_t observer_id, subject_id, subject_slot; uint32_t flags` | —
+枚举 | [`YR_CELL_GROUND`](../modern/game/extensions/techno_ref_api.h#L59) | `enum { YR_CELL_GROUND = 0, YR_CELL_DECK = 1, YR_CELL_LIMIT = 16, YR_CELL_WATER = 1, YR_CELL_HAS_BRIDGE = 2, YR_CELL_TOP_TECHNO = 4, YR_CELL_STRANGE = 1, YR_CELL_OVERFLOW = -6 }` | —
+结构 | [`YR_CellOccupantV1`](../modern/game/extensions/techno_ref_api.h#L64) | `YR_TechnoRefV1 ref; uint32_t flags, house_flags` | —
+结构 | [`YR_CellSnapshotV1`](../modern/game/extensions/techno_ref_api.h#L70) | `int32_t height; uint32_t flags, count; YR_CellOccupantV1 objects[YR_CELL_LIMIT]` | —
+枚举 | [`YR_AREA_RADIUS`](../modern/game/extensions/techno_ref_api.h#L76) | `enum { YR_AREA_RADIUS = 3, YR_AREA_CELLS = 49, YR_AREA_LIMIT = 64 }` | —
+结构 | [`YR_AreaObjectV1`](../modern/game/extensions/techno_ref_api.h#L77) | `YR_CellOccupantV1 object; uint64_t cells` | —
+结构 | [`YR_AreaSnapshotV1`](../modern/game/extensions/techno_ref_api.h#L83) | `uint64_t valid, water, bridge, top_techno; uint32_t count; int32_t height[YR_AREA_CELLS]; YR_AreaObjectV1 objects[YR_AREA_LIMIT]` | —
+枚举 | [`YR_STATUS_ON_MAP`](../modern/game/extensions/techno_ref_api.h#L90) | `enum { YR_STATUS_ON_MAP = 1, YR_STATUS_HAS_TARGET = 2, YR_STATUS_TECHNO_TARGET = 4, YR_STATUS_BASE_WEAPON = 8, YR_STATUS_BUILDING = 16, YR_STATUS_SELF_RELOAD = 32, YR_STATUS_ATTACKING = 64, YR_STATUS_NO_SLOT = -1 }` | —
+结构 | [`YR_ActorStatusV1`](../modern/game/extensions/techno_ref_api.h#L98) | `YR_TechnoSnapshotV1 techno; YR_TechnoRefV1 target; int32_t max_strength, ammo, capacity, mission, queued_mission; int32_t weapon_id, range, minimum_range, ammo_cost; uint32_t flags` | —
+结构 | [`YR_OwnerEconomyV1`](../modern/game/extensions/techno_ref_api.h#L105) | `int32_t id, slot, available, power, drain` | —
+枚举 | [`YR_POSE_AIRBORNE`](../modern/game/extensions/techno_ref_api.h#L112) | `enum { YR_POSE_AIRBORNE=1, YR_POSE_ON_BRIDGE=2, YR_POSE_MIND_CONTROLLED=4, YR_POSE_ON_MAP=8 }` | —
+结构 | [`YR_ObjectPoseV1`](../modern/game/extensions/techno_ref_api.h#L116) | `YR_TechnoSnapshotV1 techno; int32_t center_x,center_y,center_z,cell_x,cell_y,height,max_strength; uint32_t flags` | —
+枚举 | [`YR_OWNER_HUMAN`](../modern/game/extensions/techno_ref_api.h#L121) | `enum { YR_OWNER_HUMAN=1, YR_OWNER_HUMAN_CONTROL=2, YR_OWNER_PASSIVE=4, YR_OWNER_NEUTRAL_ID=8, YR_OWNER_SPECIAL_ID=16, YR_OWNER_DEFEATED=32 }` | —
+结构 | [`YR_OwnerInfoV1`](../modern/game/extensions/techno_ref_api.h#L127) | `int32_t id,slot,country,side,difficulty; uint32_t flags` | —
+结构 | [`YR_GroundInfoV1`](../modern/game/extensions/techno_ref_api.h#L133) | `int32_t height; uint32_t flags` | —
+结构 | [`YR_SessionInfoV1`](../modern/game/extensions/techno_ref_api.h#L140) | `uint64_t generation; int32_t frame, left, top, width, height; int32_t local_slot, local_id` | —
+枚举 | [`YR_TRAIT_TRAINABLE`](../modern/game/extensions/techno_ref_api.h#L145) | `enum { YR_TRAIT_TRAINABLE=1, YR_TRAIT_ORGANIC=2, YR_TRAIT_NAVAL=4, YR_TRAIT_CLOAKABLE=8, YR_TRAIT_PASSENGERS_BY_SIZE=16 }` | —
+结构 | [`YR_ActorTypeV1`](../modern/game/extensions/techno_ref_api.h#L149) | `int32_t kind, type_index, strength, cost, armor, sight, speed, ammo, passengers; uint32_t flags; char id[32]` | —
+枚举 | [`YR_CONDITION_CLOAKED`](../modern/game/extensions/techno_ref_api.h#L154) | `enum { YR_CONDITION_CLOAKED=1, YR_CONDITION_DEACTIVATED=2, YR_CONDITION_EMP=4, YR_CONDITION_INVULNERABLE=8, YR_CONDITION_WARP_OUT=16, YR_CONDITION_WARP_IN=32, YR_CONDITION_CRASHING=64, YR_CONDITION_SINKING=128, YR_CONDITION_IN_TRANSPORT=256, YR_CONDITION_IMMOBILIZED=512, YR_CONDITION_SELECTED=1024, YR_CONDITION_FALLING=2048 }` | —
+结构 | [`YR_ActorConditionV1`](../modern/game/extensions/techno_ref_api.h#L160) | `int32_t rank, passengers; uint32_t flags` | —
+枚举 | [`YR_LINK_TRANSPORTER`](../modern/game/extensions/techno_ref_api.h#L164) | `enum { YR_LINK_TRANSPORTER=1, YR_LINK_CONTROLLER=2, YR_LINK_SPAWN_OWNER=3, YR_LINK_FIRST_PASSENGER=4, YR_LINK_PARASITE=5, YR_LINK_PARASITE_VICTIM=6 }` | —
+结构 | [`YR_ActorLinkV1`](../modern/game/extensions/techno_ref_api.h#L168) | `YR_TechnoRefV1 ref; uint32_t present` | —
+结构 | [`YR_TechnoReaderV1`](../modern/game/extensions/techno_ref_api.h#L173) | `uint32_t struct_size` | —
+表成员 | [`YR_TechnoReaderV1.read`](../modern/game/extensions/techno_ref_api.h#L179) | `int32_t (__cdecl *read)(const YR_TechnoRefV1*, int32_t expected_type, YR_TechnoSnapshotV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_effect_summary`](../modern/game/extensions/techno_ref_api.h#L182) | `int32_t (__cdecl *read_effect_summary)(const YR_TechnoRefV1*, int32_t* count)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_type_info`](../modern/game/extensions/techno_ref_api.h#L185) | `int32_t (__cdecl *read_type_info)(int32_t kind, int32_t type_index, char* label, uint32_t capacity, uint32_t* flags)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_foot`](../modern/game/extensions/techno_ref_api.h#L190) | `int32_t (__cdecl *read_foot)(const YR_TechnoRefV1*, int32_t expected_type, YR_FootSnapshotV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_relation`](../modern/game/extensions/techno_ref_api.h#L192) | `int32_t (__cdecl *read_relation)(const YR_TechnoRefV1* observer, const YR_TechnoRefV1* subject, YR_HouseRelationV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_cell`](../modern/game/extensions/techno_ref_api.h#L197) | `int32_t (__cdecl *read_cell)(const YR_TechnoRefV1* observer, int32_t x, int32_t y, int32_t layer, YR_CellSnapshotV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_area`](../modern/game/extensions/techno_ref_api.h#L203) | `int32_t (__cdecl *read_area)(const YR_TechnoRefV1* observer, int32_t x, int32_t y, int32_t radius, int32_t layer, YR_AreaSnapshotV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_status`](../modern/game/extensions/techno_ref_api.h#L206) | `int32_t (__cdecl *read_status)(const YR_TechnoRefV1*,int32_t expected_type, int32_t slot,YR_ActorStatusV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_economy`](../modern/game/extensions/techno_ref_api.h#L209) | `int32_t (__cdecl *read_economy)(const YR_TechnoRefV1*,YR_OwnerEconomyV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_pose`](../modern/game/extensions/techno_ref_api.h#L212) | `int32_t (__cdecl *read_pose)(const YR_TechnoRefV1*,int32_t expected_type,YR_ObjectPoseV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_owner`](../modern/game/extensions/techno_ref_api.h#L213) | `int32_t (__cdecl *read_owner)(const YR_TechnoRefV1*,YR_OwnerInfoV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_ground`](../modern/game/extensions/techno_ref_api.h#L214) | `int32_t (__cdecl *read_ground)(int32_t x,int32_t y,int32_t layer,YR_GroundInfoV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_session`](../modern/game/extensions/techno_ref_api.h#L217) | `int32_t (__cdecl *read_session)(YR_SessionInfoV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_actor_type`](../modern/game/extensions/techno_ref_api.h#L218) | `int32_t (__cdecl *read_actor_type)(const YR_TechnoRefV1*,int32_t expected_type,YR_ActorTypeV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_condition`](../modern/game/extensions/techno_ref_api.h#L219) | `int32_t (__cdecl *read_condition)(const YR_TechnoRefV1*,int32_t expected_type,YR_ActorConditionV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_link`](../modern/game/extensions/techno_ref_api.h#L220) | `int32_t (__cdecl *read_link)(const YR_TechnoRefV1*,int32_t relation,YR_ActorLinkV1*)` | —
+表成员 · 可选 | [`YR_TechnoReaderV1.read_house`](../modern/game/extensions/techno_ref_api.h#L222) | `int32_t (__cdecl *read_house)(uint64_t generation,int32_t slot,int32_t id,YR_OwnerInfoV1*)` | —
 
 ### 提示文字 · [tooltip_api.h](../modern/game/extensions/tooltip_api.h)
 
@@ -1397,54 +1509,80 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 
 ### 建筑处置与电力 · [unit_policy.h](../modern/game/extensions/unit_policy.h)
 
-引用本头文件的章节　[D009](../modern/COMMON-API.md?plain=1#L13) [D011](../modern/COMMON-API.md?plain=1#L38) [D012](../modern/COMMON-API.md?plain=1#L49) [D013](../modern/COMMON-API.md?plain=1#L63) [D015](../modern/COMMON-API.md?plain=1#L91)
+引用本头文件的章节　[D009](../modern/COMMON-API.md?plain=1#L13) [D011](../modern/COMMON-API.md?plain=1#L38) [D012](../modern/COMMON-API.md?plain=1#L49) [D013](../modern/COMMON-API.md?plain=1#L63) [D015](../modern/COMMON-API.md?plain=1#L91) [D059](../modern/EXTENSION-WORK.md?plain=1#L295) [D112](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L282)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 回调类型 | [`YR_UnitCanStandV1`](../modern/game/extensions/unit_policy.h#L9) | `typedef int32_t (__cdecl *YR_UnitCanStandV1)(void* context,int32_t x,int32_t y)` | —
-枚举 | [`YR_SPAWN_SQUAD`](../modern/game/extensions/unit_policy.h#L10) | `enum { YR_SPAWN_SQUAD=1, YR_SPAWN_PATROL=2, YR_SPAWN_HUB=3, YR_SPAWN_GIFT=4, YR_SPAWN_REMOVE=1, YR_SPAWN_POWERED=2, YR_SPAWN_CONTROL=4, YR_SPAWN_KEEP=8, YR_SPAWN_DETACH=16, YR_SPAWN_DESTROY=32, YR_GIFT_DEATH=64, YR_GIFT_EXPERIENCE=128, YR_GIFT_AMMO=256, YR_GIFT_REARM=512, YR_GIFT_HP=1024, YR_GIFT_TARGET=2048, YR_PATROL_LOWEST=4096, YR_GIFT_EXPLODE=8192, YR_GIFT_GUARD=16384, YR_GIFT_AREA=32768, YR_GIFT_HUNT=65536, YR_GIFT_SLEEP=131072, YR_SQUAD_SELECT=262144, YR_SQUAD_SUCCESSOR=524288, YR_GIFT_TRANSFORM=1048576, YR_GIFT_REAL=2097152, YR_GIFT_PASSENGERS=4194304, YR_HUB_MANUAL=16777216, YR_GIFT_MARKED=8388608 }` | —
-结构 | [`YR_UnitSpawnV1`](../modern/game/extensions/unit_policy.h#L24) | `uint32_t kind, flags, count; int32_t delay, retry, respawn, radius, chase, maximum; double health; char names[64][25]` | —
-结构 | [`YR_UnitSpawnDisplayV1`](../modern/game/extensions/unit_policy.h#L31) | `YR_UnitSpawnV1 base; int32_t ghost, offset_x, offset_y, thickness, height, peak, line_base, pulse` | [D045](../modern/EXTENSION-WORK.md?plain=1#L70)
-结构 | [`YR_UnitGiftV1`](../modern/game/extensions/unit_policy.h#L38) | `YR_UnitSpawnV1 plan; int32_t earliest, latest, draws, empty_only; double chance[64], cumulative[64]; int32_t health_number; double health_fraction` | —
-结构 | [`YR_UnitGiftEffectsV1`](../modern/game/extensions/unit_policy.h#L47) | `YR_UnitGiftV1 base; uint32_t inherit, remove_count, add_count; char remove[64][64], add[64][64]; double chance[64]` | —
-结构 | [`YR_UnitGiftGateV1`](../modern/game/extensions/unit_policy.h#L53) | `YR_UnitGiftEffectsV1 effects; uint32_t mark_count; char marks[64][64]` | —
-枚举 | [`YR_GARRISON_ALLIES`](../modern/game/extensions/unit_policy.h#L58) | `enum { YR_GARRISON_ALLIES = 1, YR_GARRISON_CONTEST = 2, YR_GARRISON_ATTACK_FIRST = 4, YR_CONTROL_BOARD = 8, YR_CONTROL_SEND = 16, YR_CONTROL_RECEIVE = 32, YR_CONTROL_ALL = 64, YR_ORBIT_HOLD = 128, YR_ORBIT_REVERSE = 256, YR_ORBIT_RETURN_EMPTY = 512, YR_LIFT_ENABLE = 1024, YR_DIVE_ENABLE = 2048, YR_DIVE_DEPLOY = 4096, YR_SQUAD_LOCAL_TARGET = 8192, YR_SQUAD_LOCAL_MISSION = 16384, YR_SQUAD_LOCAL_GOAL = 32768, YR_SQUAD_CIRCLE = 65536, YR_ORBIT_ATTACK = 131072, YR_DEPLOY_PREVIEW = 262144, YR_LIFT_VEHICLES=524288, YR_LIFT_PARADROP=1048576, YR_DIVE_NO_BRIDGE=2097152, YR_HUB_NO_RESPAWN=4194304 }` | —
-结构 | [`YR_UnitTraitsV1`](../modern/game/extensions/unit_policy.h#L71) | `uint32_t flags; int32_t contest_interval; double contest_weight; int32_t control_range, control_cooldown, control_count; int32_t orbit_radius; int32_t lift_limit, dive_depth, dive_speed, surface_delay, expose_delay; int32_t follow_cells, replace_delay, sale_delay, search_cells; int32_t garrison_independent, garrison_scan, garrison_member; int32_t orbit_speed; int32_t lift_fire; double lift_speed; char drop_mission[32]` | —
-枚举 | [`YR_SALE_SELL`](../modern/game/extensions/unit_policy.h#L85) | `enum { YR_SALE_SELL = 1, YR_SALE_QUERY_HOSTILE = 2, YR_SALE_QUERY_ENGINEER = 4, YR_SALE_DIRECT = 8, YR_SALE_RETREAT = 16, YR_SALE_QUERIED = 4, YR_SALE_HOSTILE = 8, YR_SALE_ENGINEER = 16, YR_SALE_CAN_RETREAT = 32 }` | —
-结构 | [`YR_UnitPolicyV1`](../modern/game/extensions/unit_policy.h#L95) | `uint32_t struct_size` | —
-表成员 | [`YR_UnitPolicyV1.weapon`](../modern/game/extensions/unit_policy.h#L97) | `void (__cdecl *weapon)(const YR_SidebarConfigV2*,const char*,int32_t range)` | —
-表成员 | [`YR_UnitPolicyV1.sale`](../modern/game/extensions/unit_policy.h#L100) | `int32_t (__cdecl *sale)(const char*,int32_t control,uint32_t flags,int32_t health, int32_t strength,int32_t* countdown,int32_t* visits)` | —
-表成员 | [`YR_UnitPolicyV1.infiltrated`](../modern/game/extensions/unit_policy.h#L102) | `void (__cdecl *infiltrated)(const char*,int32_t control,int32_t* visits)` | —
-表成员 | [`YR_UnitPolicyV1.drain`](../modern/game/extensions/unit_policy.h#L104) | `int32_t (__cdecl *drain)(const char* unit,const char* weapon,int32_t generation, int32_t* cut,int32_t* extra,int32_t* transfer)` | —
-表成员 | [`YR_UnitPolicyV1.unpowered`](../modern/game/extensions/unit_policy.h#L107) | `int32_t (__cdecl *unpowered)(const char* weapon,int32_t output,int32_t load)` | —
-表成员 | [`YR_UnitPolicyV1.shot`](../modern/game/extensions/unit_policy.h#L110) | `int32_t (__cdecl *shot)(const char* weapon,int32_t* duration,int32_t* gradual)` | —
-表成员 | [`YR_UnitPolicyV1.block_distant`](../modern/game/extensions/unit_policy.h#L113) | `int32_t (__cdecl *block_distant)(const char* weapon,int32_t x,int32_t y,int32_t target_x,int32_t target_y)` | —
-表成员 | [`YR_UnitPolicyV1.engineer_range`](../modern/game/extensions/unit_policy.h#L116) | `int32_t (__cdecl *engineer_range)(const char* type)` | —
-表成员 | [`YR_UnitPolicyV1.traits`](../modern/game/extensions/unit_policy.h#L117) | `const YR_UnitTraitsV1* (__cdecl *traits)(const char* type, uint32_t size)` | —
-表成员 | [`YR_UnitPolicyV1.orbit`](../modern/game/extensions/unit_policy.h#L119) | `int32_t (__cdecl *orbit)(const YR_UnitTraitsV1*,int32_t step,int32_t* x,int32_t* y)` | —
-表成员 | [`YR_UnitPolicyV1.move`](../modern/game/extensions/unit_policy.h#L122) | `int32_t (__cdecl *move)(int32_t frame,int32_t owner,uint32_t actor,int32_t* x,int32_t* y, void* context,YR_UnitCanStandV1 valid)` | —
-表成员 | [`YR_UnitPolicyV1.spawn`](../modern/game/extensions/unit_policy.h#L124) | `const YR_UnitSpawnV1* (__cdecl *spawn)(const char* type,uint32_t size)` | —
-表成员 | [`YR_UnitPolicyV1.gift`](../modern/game/extensions/unit_policy.h#L125) | `const YR_UnitGiftV1* (__cdecl *gift)(const char* type,int32_t elite,uint32_t size)` | —
-表成员 | [`YR_UnitPolicyV1.upgrade`](../modern/game/extensions/unit_policy.h#L128) | `int32_t (__cdecl *upgrade)(const char* plugin,const char* host)` | —
-表成员 | [`YR_UnitPolicyV1.deployment`](../modern/game/extensions/unit_policy.h#L130) | `int32_t (__cdecl *deployment)()` | —
-表成员 | [`YR_UnitPolicyV1.depth`](../modern/game/extensions/unit_policy.h#L132) | `int32_t (__cdecl *depth)(const YR_UnitTraitsV1*,int32_t current,int32_t wait,int32_t surfacing)` | —
-表成员 | [`YR_UnitPolicyV1.lift`](../modern/game/extensions/unit_policy.h#L133) | `int32_t (__cdecl *lift)(const YR_UnitTraitsV1*,double size,int32_t allowed,int32_t ally, int32_t occupied,int32_t unavailable,int32_t airborne)` | —
-表成员 | [`YR_UnitPolicyV1.warhead`](../modern/game/extensions/unit_policy.h#L135) | `void (__cdecl *warhead)(const YR_SidebarConfigV2*,const char*)` | —
-表成员 | [`YR_UnitPolicyV1.handoff`](../modern/game/extensions/unit_policy.h#L138) | `int32_t (__cdecl *handoff)(const char* weapon,const char* warhead)` | —
-表成员 | [`YR_UnitPolicyV1.dive`](../modern/game/extensions/unit_policy.h#L141) | `int32_t (__cdecl *dive)(const YR_UnitTraitsV1*,const char* weapon,const char* warhead, int32_t damage,int32_t* visibility,int32_t* surface)` | —
-表成员 | [`YR_UnitPolicyV1.naval`](../modern/game/extensions/unit_policy.h#L144) | `int32_t (__cdecl *naval)(const char* weapon,int32_t mode)` | —
-表成员 | [`YR_UnitPolicyV1.universal`](../modern/game/extensions/unit_policy.h#L146) | `int32_t (__cdecl *universal)(const char* type)` | —
+枚举 | [`YR_PLAN_INFANTRY`](../modern/game/extensions/unit_policy.h#L12) | `enum { YR_PLAN_INFANTRY=1, YR_PLAN_SIMPLE=2, YR_PLAN_BUILDING=3, YR_PLAN_UNLOAD=4, YR_PLAN_REJECT=0, YR_PLAN_MOVE=1, YR_PLAN_MARK=2 }` | —
+枚举 | [`YR_SPAWN_SQUAD`](../modern/game/extensions/unit_policy.h#L16) | `enum { YR_SPAWN_SQUAD=1, YR_SPAWN_PATROL=2, YR_SPAWN_HUB=3, YR_SPAWN_GIFT=4, YR_SPAWN_REMOVE=1, YR_SPAWN_POWERED=2, YR_SPAWN_CONTROL=4, YR_SPAWN_KEEP=8, YR_SPAWN_DETACH=16, YR_SPAWN_DESTROY=32, YR_GIFT_DEATH=64, YR_GIFT_EXPERIENCE=128, YR_GIFT_AMMO=256, YR_GIFT_REARM=512, YR_GIFT_HP=1024, YR_GIFT_TARGET=2048, YR_PATROL_LOWEST=4096, YR_GIFT_EXPLODE=8192, YR_GIFT_GUARD=16384, YR_GIFT_AREA=32768, YR_GIFT_HUNT=65536, YR_GIFT_SLEEP=131072, YR_SQUAD_SELECT=262144, YR_SQUAD_SUCCESSOR=524288, YR_GIFT_TRANSFORM=1048576, YR_GIFT_REAL=2097152, YR_GIFT_PASSENGERS=4194304, YR_HUB_MANUAL=16777216, YR_GIFT_MARKED=8388608, YR_SQUAD_INHERIT_REFILL=33554432 }` | —
+结构 | [`YR_UnitSpawnV1`](../modern/game/extensions/unit_policy.h#L31) | `uint32_t kind, flags, count; int32_t delay, retry, respawn, radius, chase, maximum; double health; char names[64][25]` | —
+结构 | [`YR_UnitSpawnDisplayV1`](../modern/game/extensions/unit_policy.h#L38) | `YR_UnitSpawnV1 base; int32_t ghost, offset_x, offset_y, thickness, height, peak, line_base, pulse` | [D045](../modern/EXTENSION-WORK.md?plain=1#L75)
+结构 | [`YR_UnitGiftV1`](../modern/game/extensions/unit_policy.h#L45) | `YR_UnitSpawnV1 plan; int32_t earliest, latest, draws, empty_only; double chance[64], cumulative[64]; int32_t health_number; double health_fraction` | —
+结构 | [`YR_UnitGiftEffectsV1`](../modern/game/extensions/unit_policy.h#L54) | `YR_UnitGiftV1 base; uint32_t inherit, remove_count, add_count; char remove[64][64], add[64][64]; double chance[64]` | —
+结构 | [`YR_UnitGiftGateV1`](../modern/game/extensions/unit_policy.h#L60) | `YR_UnitGiftEffectsV1 effects; uint32_t mark_count; char marks[64][64]` | —
+枚举 | [`YR_GARRISON_ALLIES`](../modern/game/extensions/unit_policy.h#L65) | `enum { YR_GARRISON_ALLIES = 1, YR_GARRISON_CONTEST = 2, YR_GARRISON_ATTACK_FIRST = 4, YR_CONTROL_BOARD = 8, YR_CONTROL_SEND = 16, YR_CONTROL_RECEIVE = 32, YR_CONTROL_ALL = 64, YR_ORBIT_HOLD = 128, YR_ORBIT_REVERSE = 256, YR_ORBIT_RETURN_EMPTY = 512, YR_LIFT_ENABLE = 1024, YR_DIVE_ENABLE = 2048, YR_DIVE_DEPLOY = 4096, YR_SQUAD_LOCAL_TARGET = 8192, YR_SQUAD_LOCAL_MISSION = 16384, YR_SQUAD_LOCAL_GOAL = 32768, YR_SQUAD_CIRCLE = 65536, YR_ORBIT_ATTACK = 131072, YR_DEPLOY_PREVIEW = 262144, YR_LIFT_VEHICLES=524288, YR_LIFT_PARADROP=1048576, YR_DIVE_NO_BRIDGE=2097152, YR_HUB_NO_RESPAWN=4194304, YR_SQUAD_SELECTABLE=8388608, YR_ORBIT_INTERCEPT=16777216 }` | —
+结构 | [`YR_UnitTraitsV1`](../modern/game/extensions/unit_policy.h#L79) | `uint32_t flags; int32_t contest_interval; double contest_weight; int32_t control_range, control_cooldown, control_count; int32_t orbit_radius; int32_t lift_limit, dive_depth, dive_speed, surface_delay, expose_delay; int32_t follow_cells, replace_delay, sale_delay, search_cells; int32_t garrison_independent, garrison_scan, garrison_member; int32_t orbit_speed; int32_t lift_fire; double lift_speed; char drop_mission[32]` | —
+结构 | [`YR_UnitFlightV1`](../modern/game/extensions/unit_policy.h#L95) | `YR_UnitTraitsV1 base; double guard_radius, chase_extra, pass_distance; int32_t pass_frames` | —
+枚举 | [`YR_SALE_SELL`](../modern/game/extensions/unit_policy.h#L100) | `enum { YR_SALE_SELL = 1, YR_SALE_QUERY_HOSTILE = 2, YR_SALE_QUERY_ENGINEER = 4, YR_SALE_DIRECT = 8, YR_SALE_RETREAT = 16, YR_SALE_QUERIED = 4, YR_SALE_HOSTILE = 8, YR_SALE_ENGINEER = 16, YR_SALE_CAN_RETREAT = 32 }` | —
+结构 | [`YR_RosterMemberV1`](../modern/game/extensions/unit_policy.h#L113) | `int32_t seat, id, owner; uint32_t allies; const char* type` | —
+结构 | [`YR_RosterV1`](../modern/game/extensions/unit_policy.h#L118) | `void* context; int32_t count` | —
+辅助回调 | [`YR_RosterV1.read`](../modern/game/extensions/unit_policy.h#L121) | `int32_t (__cdecl *read)(void*,int32_t,YR_RosterMemberV1*)` | —
+辅助回调 | [`YR_RosterV1.allied`](../modern/game/extensions/unit_policy.h#L122) | `int32_t (__cdecl *allied)(void*,int32_t,int32_t)` | —
+辅助回调 | [`YR_RosterV1.draw`](../modern/game/extensions/unit_policy.h#L123) | `double (__cdecl *draw)(void*)` | —
+辅助回调 | [`YR_RosterV1.pick`](../modern/game/extensions/unit_policy.h#L124) | `int32_t (__cdecl *pick)(void*,int32_t)` | —
+结构 | [`YR_RosterPolicyV1`](../modern/game/extensions/unit_policy.h#L126) | `uint32_t struct_size` | —
+辅助回调 | [`YR_RosterPolicyV1.contest`](../modern/game/extensions/unit_policy.h#L128) | `int32_t (__cdecl *contest)(const char*,const YR_RosterV1*,int32_t* delay,int32_t* contested)` | —
+辅助回调 | [`YR_RosterPolicyV1.independent`](../modern/game/extensions/unit_policy.h#L129) | `int32_t (__cdecl *independent)(const char*,const char* member,int32_t mixed)` | —
+辅助回调 | [`YR_RosterPolicyV1.command`](../modern/game/extensions/unit_policy.h#L130) | `int32_t (__cdecl *command)(int32_t owner,int32_t issuer,int32_t allied,int32_t occupant)` | —
+辅助回调 | [`YR_RosterPolicyV1.admit`](../modern/game/extensions/unit_policy.h#L131) | `int32_t (__cdecl *admit)(const char*,int32_t allied,int32_t attack)` | —
+辅助回调 | [`YR_RosterPolicyV1.prefer`](../modern/game/extensions/unit_policy.h#L132) | `int32_t (__cdecl *prefer)(int32_t passive,int32_t taken,int32_t distance,int32_t id, int32_t shared,int32_t bestDistance,int32_t bestId)` | —
+辅助回调 | [`YR_RosterPolicyV1.scan`](../modern/game/extensions/unit_policy.h#L134) | `int32_t (__cdecl *scan)(const char*)` | —
+结构 | [`YR_UnitPolicyV1`](../modern/game/extensions/unit_policy.h#L136) | `uint32_t struct_size; const YR_RosterPolicyV1* roster` | —
+表成员 | [`YR_UnitPolicyV1.weapon`](../modern/game/extensions/unit_policy.h#L138) | `void (__cdecl *weapon)(const YR_SidebarConfigV2*,const char*,int32_t range)` | —
+表成员 | [`YR_UnitPolicyV1.sale`](../modern/game/extensions/unit_policy.h#L141) | `int32_t (__cdecl *sale)(const char*,int32_t control,uint32_t flags,int32_t health, int32_t strength,int32_t* countdown,int32_t* visits)` | —
+表成员 | [`YR_UnitPolicyV1.infiltrated`](../modern/game/extensions/unit_policy.h#L143) | `void (__cdecl *infiltrated)(const char*,int32_t control,int32_t* visits)` | —
+表成员 | [`YR_UnitPolicyV1.drain`](../modern/game/extensions/unit_policy.h#L145) | `int32_t (__cdecl *drain)(const char* unit,const char* weapon,int32_t generation, int32_t* cut,int32_t* extra,int32_t* transfer)` | —
+表成员 | [`YR_UnitPolicyV1.unpowered`](../modern/game/extensions/unit_policy.h#L148) | `int32_t (__cdecl *unpowered)(const char* weapon,int32_t output,int32_t load)` | —
+表成员 | [`YR_UnitPolicyV1.shot`](../modern/game/extensions/unit_policy.h#L151) | `int32_t (__cdecl *shot)(const char* weapon,int32_t* duration,int32_t* gradual)` | —
+表成员 | [`YR_UnitPolicyV1.block_distant`](../modern/game/extensions/unit_policy.h#L154) | `int32_t (__cdecl *block_distant)(const char* weapon,int32_t x,int32_t y,int32_t target_x,int32_t target_y)` | —
+表成员 | [`YR_UnitPolicyV1.engineer_range`](../modern/game/extensions/unit_policy.h#L157) | `int32_t (__cdecl *engineer_range)(const char* type)` | —
+表成员 | [`YR_UnitPolicyV1.traits`](../modern/game/extensions/unit_policy.h#L158) | `const YR_UnitTraitsV1* (__cdecl *traits)(const char* type, uint32_t size)` | —
+表成员 | [`YR_UnitPolicyV1.orbit`](../modern/game/extensions/unit_policy.h#L160) | `int32_t (__cdecl *orbit)(const YR_UnitTraitsV1*,int32_t step,int32_t* x,int32_t* y)` | —
+表成员 | [`YR_UnitPolicyV1.move`](../modern/game/extensions/unit_policy.h#L163) | `int32_t (__cdecl *move)(int32_t frame,int32_t owner,uint32_t actor,int32_t* x,int32_t* y, void* context,YR_UnitCanStandV1 valid)` | —
+表成员 | [`YR_UnitPolicyV1.spawn`](../modern/game/extensions/unit_policy.h#L165) | `const YR_UnitSpawnV1* (__cdecl *spawn)(const char* type,uint32_t size)` | —
+表成员 | [`YR_UnitPolicyV1.gift`](../modern/game/extensions/unit_policy.h#L166) | `const YR_UnitGiftV1* (__cdecl *gift)(const char* type,int32_t elite,uint32_t size)` | —
+表成员 | [`YR_UnitPolicyV1.upgrade`](../modern/game/extensions/unit_policy.h#L169) | `int32_t (__cdecl *upgrade)(const char* plugin,const char* host)` | —
+表成员 | [`YR_UnitPolicyV1.deployment`](../modern/game/extensions/unit_policy.h#L171) | `int32_t (__cdecl *deployment)()` | —
+表成员 | [`YR_UnitPolicyV1.depth`](../modern/game/extensions/unit_policy.h#L173) | `int32_t (__cdecl *depth)(const YR_UnitTraitsV1*,int32_t current,int32_t wait,int32_t surfacing)` | —
+表成员 | [`YR_UnitPolicyV1.lift`](../modern/game/extensions/unit_policy.h#L174) | `int32_t (__cdecl *lift)(const YR_UnitTraitsV1*,double size,int32_t allowed,int32_t ally, int32_t occupied,int32_t unavailable,int32_t airborne)` | —
+表成员 | [`YR_UnitPolicyV1.warhead`](../modern/game/extensions/unit_policy.h#L176) | `void (__cdecl *warhead)(const YR_SidebarConfigV2*,const char*)` | —
+表成员 | [`YR_UnitPolicyV1.handoff`](../modern/game/extensions/unit_policy.h#L179) | `int32_t (__cdecl *handoff)(const char* weapon,const char* warhead)` | —
+表成员 | [`YR_UnitPolicyV1.dive`](../modern/game/extensions/unit_policy.h#L182) | `int32_t (__cdecl *dive)(const YR_UnitTraitsV1*,const char* weapon,const char* warhead, int32_t damage,int32_t* visibility,int32_t* surface)` | —
+表成员 | [`YR_UnitPolicyV1.naval`](../modern/game/extensions/unit_policy.h#L185) | `int32_t (__cdecl *naval)(const char* weapon,int32_t mode)` | —
+表成员 | [`YR_UnitPolicyV1.universal`](../modern/game/extensions/unit_policy.h#L187) | `int32_t (__cdecl *universal)(const char* type)` | —
+表成员 · 可选 | [`YR_UnitPolicyV1.plan`](../modern/game/extensions/unit_policy.h#L190) | `int32_t (__cdecl *plan)(int32_t kind)` | —
 
 ### 建筑插件独立订单 · [upgrade_policy.h](../modern/game/extensions/upgrade_policy.h)
+
+引用本头文件的章节　[D059](../modern/EXTENSION-WORK.md?plain=1#L295)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 结构 | [`YR_UpgradeRulesV1`](../modern/game/extensions/upgrade_policy.h#L10) | `int32_t enabled,x,y,delay,explicit_ai,ignore_level,hide; char manual[2048],automatic[2048],chances[2048],eva[96]` | —
 结构 | [`YR_UpgradePolicyV1`](../modern/game/extensions/upgrade_policy.h#L14) | `uint32_t struct_size` | —
-表成员 | [`YR_UpgradePolicyV1.read`](../modern/game/extensions/upgrade_policy.h#L16) | `int32_t (__cdecl *read)(const YR_SidebarConfigV2*,YR_EntryExistsV1,const char*,YR_UpgradeRulesV1*)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L100)
+表成员 | [`YR_UpgradePolicyV1.read`](../modern/game/extensions/upgrade_policy.h#L16) | `int32_t (__cdecl *read)(const YR_SidebarConfigV2*,YR_EntryExistsV1,const char*,YR_UpgradeRulesV1*)` | [D048](../modern/EXTENSION-WORK.md?plain=1#L105)
 结构 | [`YR_HubLayoutV1`](../modern/game/extensions/upgrade_policy.h#L20) | `uint64_t offsets; uint8_t radius[64]; int16_t x[64],y[64]` | —
 结构 | [`YR_UpgradeHubV1`](../modern/game/extensions/upgrade_policy.h#L25) | `YR_UpgradePolicyV1 base` | —
-表成员 | [`YR_UpgradeHubV1.layout`](../modern/game/extensions/upgrade_policy.h#L27) | `int32_t (__cdecl *layout)(const YR_SidebarConfigV2*,YR_EntryExistsV1,const char*,YR_HubLayoutV1*)` | [D047](../modern/EXTENSION-WORK.md?plain=1#L88)
+表成员 | [`YR_UpgradeHubV1.layout`](../modern/game/extensions/upgrade_policy.h#L27) | `int32_t (__cdecl *layout)(const YR_SidebarConfigV2*,YR_EntryExistsV1,const char*,YR_HubLayoutV1*)` | [D047](../modern/EXTENSION-WORK.md?plain=1#L93)
+结构 | [`YR_UpgradeSelectionV1`](../modern/game/extensions/upgrade_policy.h#L31) | `int32_t count,explicit_list,initial_delay,delay,cursor; uint64_t approved; void* context` | —
+辅助回调 | [`YR_UpgradeSelectionV1.chance`](../modern/game/extensions/upgrade_policy.h#L35) | `int32_t (__cdecl *chance)(void*,int32_t index)` | —
+辅助回调 | [`YR_UpgradeSelectionV1.draw`](../modern/game/extensions/upgrade_policy.h#L36) | `int32_t (__cdecl *draw)(void*)` | —
+辅助回调 | [`YR_UpgradeSelectionV1.eligible`](../modern/game/extensions/upgrade_policy.h#L37) | `int32_t (__cdecl *eligible)(void*,int32_t index)` | —
+结构 | [`YR_UpgradeDecisionV1`](../modern/game/extensions/upgrade_policy.h#L39) | `YR_UpgradeHubV1 base` | —
+表成员 | [`YR_UpgradeDecisionV1.decode`](../modern/game/extensions/upgrade_policy.h#L41) | `void (__cdecl *decode)(const char*,const char*,void*,void (__cdecl *)(void*,const char*,int32_t))` | —
+表成员 | [`YR_UpgradeDecisionV1.select`](../modern/game/extensions/upgrade_policy.h#L42) | `int32_t (__cdecl *select)(YR_UpgradeSelectionV1*)` | —
+表成员 | [`YR_UpgradeDecisionV1.page`](../modern/game/extensions/upgrade_policy.h#L43) | `int32_t (__cdecl *page)(int32_t count,int32_t capacity,int32_t* current,int32_t* pages,int32_t* offset)` | —
 
 ### 武器选择与发射 · [weapon_policy.h](../modern/game/extensions/weapon_policy.h)
 
@@ -1468,7 +1606,7 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 
 ### 建造场皮肤 · [yard_skin.h](../modern/game/extensions/yard_skin.h)
 
-引用本头文件的章节　[D098](../modern/PHOBOS-EXTENSION.md?plain=1#L729)
+引用本头文件的章节　[D103](../modern/PHOBOS-EXTENSION.md?plain=1#L731)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -1481,11 +1619,604 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 表成员 | [`YR_YardSkinV1.frame`](../modern/game/extensions/yard_skin.h#L29) | `int32_t (__cdecl *frame)(void*, uint32_t now_ms, YR_YardFrameV1*)` | —
 表成员 | [`YR_YardSkinV1.decorate`](../modern/game/extensions/yard_skin.h#L31) | `void (__cdecl *decorate)(void*, uint32_t now_ms, uint16_t* pixels, int32_t stride_pixels, int32_t width, int32_t height, int32_t edge)` | —
 
+### yrpp_a_actions_api · [yrpp_a_actions_api.h](../modern/game/extensions/yrpp_a_actions_api.h)
+
+类型 | 名称与源码 | 声明或数据字段 | 章节
+---|---|---|---
+枚举 | [`YR_PARAM_MAX_SPEED`](../modern/game/extensions/yrpp_a_actions_api.h#L9) | `enum { YR_PARAM_MAX_SPEED=1,YR_PARAM_DEPLOY_ALLOWED,YR_PARAM_DEPLOY_TYPE,YR_PARAM_UNDEPLOY_TYPE, YR_PARAM_DEPLOY_DELAY,YR_PARAM_HARVEST_RATE, YR_PARAM_TUNNEL_DISTANCE,YR_PARAM_TUNNEL_PATH, YR_PARAM_TUNNEL_Z,YR_PARAM_TUNNEL_STEP,YR_PARAM_DIG_DOWN,YR_PARAM_DIG_UP, YR_PARAM_DIG_START_TICKS,YR_PARAM_DIG_END_TICKS, YR_PARAM_WARP_TRIGGER,YR_PARAM_WARP_FACTOR,YR_PARAM_WARP_MIN_TICKS, YR_PARAM_WARP_MIN_DISTANCE,YR_PARAM_WARP_PRE_TICKS,YR_PARAM_WARP_LOCK_TICKS, YR_PARAM_PRONE_CRAWL,YR_PARAM_PRONE_STILL, YR_PARAM_CURLEY_SHUFFLE,YR_PARAM_OPEN_WARP_CELLS,YR_PARAM_KEEP_WARP_CELLS, YR_PARAM_TUNNEL_BASE,YR_PARAM_DIG_DOWN_BASE,YR_PARAM_DIG_UP_BASE, YR_PARAM_WARP_CLEAR_TICKS,YR_PARAM_WARP_SPHERE_TICKS, YR_PARAM_SEATED_RELOAD, YR_PARAM_COUNT }` | —
+结构 | [`YR_ParameterV1`](../modern/game/extensions/yrpp_a_actions_api.h#L34) | `uint32_t struct_size,parameter; YR_TechnoRefV1 actor; int32_t type,owner,value,frame` | —
+回调类型 | [`YR_ParameterQueryV1`](../modern/game/extensions/yrpp_a_actions_api.h#L42) | `typedef int32_t (__cdecl *YR_ParameterQueryV1)(void*,const YR_ParameterV1*,int32_t*)` | —
+枚举 | [`YR_RATE_DUMP`](../modern/game/extensions/yrpp_a_actions_api.h#L43) | `enum { YR_RATE_DUMP=1,YR_RATE_IDLE=2 }` | —
+结构 | [`YR_RateV1`](../modern/game/extensions/yrpp_a_actions_api.h#L46) | `uint64_t lower_bits,upper_bits` | —
+回调类型 | [`YR_RateQueryV1`](../modern/game/extensions/yrpp_a_actions_api.h#L47) | `typedef int32_t (__cdecl *YR_RateQueryV1)(void*,const YR_ParameterV1*,YR_RateV1*)` | —
+枚举 | [`YR_CARGO_RESERVE`](../modern/game/extensions/yrpp_a_actions_api.h#L48) | `enum { YR_CARGO_RESERVE=1,YR_CARGO_CANCEL,YR_CARGO_LIFT,YR_CARGO_CANCEL_LIFT, YR_CARGO_DROP,YR_CARGO_GARRISON,YR_CARGO_EVACUATE,YR_CARGO_RELEASE, YR_CARGO_ENTER,YR_CARGO_ABORT_ENTER, YR_CARGO_BOARD,YR_CARGO_UNLOAD, YR_CARGO_RELOAD, YR_CARGO_CONSUME,YR_CARGO_CONSUME_CREDIT, YR_CARGO_SETTLE }` | —
+结构 | [`YR_TransportRequestV1`](../modern/game/extensions/yrpp_a_actions_api.h#L66) | `uint32_t struct_size,action; YR_TechnoRefV1 carrier,member; int32_t carrier_owner,member_owner; YR_WorldCellV1 cell` | —
+结构 | [`YR_CargoSettlementV1`](../modern/game/extensions/yrpp_a_actions_api.h#L78) | `YR_TransportRequestV1 request; double factor; int32_t suppression_ticks; uint32_t credit_kill` | —
+枚举 | [`YR_SEAT_ALLIED`](../modern/game/extensions/yrpp_a_actions_api.h#L84) | `enum { YR_SEAT_ALLIED=1, YR_SEAT_SLING=2, YR_SEAT_PARASITE=4, YR_SEAT_HOST_EMP=8, YR_SEAT_HOST_DISABLED=16 }` | —
+结构 | [`YR_SeatInfoV1`](../modern/game/extensions/yrpp_a_actions_api.h#L86) | `YR_TechnoRefV1 member; int32_t carrier_owner,member_owner,type_index,cost; double size; uint32_t flags,reserved` | —
+结构 | [`YR_TransportStateV1`](../modern/game/extensions/yrpp_a_actions_api.h#L92) | `uint32_t struct_size,count,capacity; int32_t owner; YR_TechnoRefV1 reserved,requested,lifted` | —
+回调类型 | [`YR_AfterLogicV1`](../modern/game/extensions/yrpp_a_actions_api.h#L97) | `typedef void (__cdecl *YR_AfterLogicV1)(void* user,uint64_t token,int32_t frame)` | —
+结构 | [`YR_PlacementV1`](../modern/game/extensions/yrpp_a_actions_api.h#L101) | `uint32_t struct_size,facing; YR_WorldTypeV1 type; YR_WorldHouseV1 owner; YR_WorldCellV1 cell; int32_t offset_x,offset_y,strength` | —
+枚举 | [`YR_BUILD_QUERY`](../modern/game/extensions/yrpp_a_actions_api.h#L113) | `enum { YR_BUILD_QUERY=0, YR_BUILD_BEGIN, YR_BUILD_PAUSE, YR_BUILD_RESUME, YR_BUILD_CANCEL, YR_BUILD_PLACE }` | —
+枚举 | [`YR_BUILD_EMPTY`](../modern/game/extensions/yrpp_a_actions_api.h#L115) | `enum { YR_BUILD_EMPTY=0, YR_BUILD_ACTIVE, YR_BUILD_PAUSED, YR_BUILD_READY, YR_BUILD_PLACED }` | —
+结构 | [`YR_BuildOrderV1`](../modern/game/extensions/yrpp_a_actions_api.h#L116) | `uint32_t struct_size,action; YR_WorldHouseV1 owner; int32_t building,expected_id; YR_WorldCellV1 cell` | —
+结构 | [`YR_BuildResultV1`](../modern/game/extensions/yrpp_a_actions_api.h#L122) | `uint32_t struct_size,state; int32_t product_id,progress` | —
+枚举 | [`YR_WARP_OUT`](../modern/game/extensions/yrpp_a_actions_api.h#L126) | `enum { YR_WARP_OUT=1,YR_WARP_IN,YR_SHIFT_OUT,YR_SHIFT_IN,YR_WARP_AWAY }` | —
+枚举 | [`YR_WARP_DAMAGE_CELLS`](../modern/game/extensions/yrpp_a_actions_api.h#L127) | `enum { YR_WARP_DAMAGE_CELLS=1 }` | —
+结构 | [`YR_WarpStageV1`](../modern/game/extensions/yrpp_a_actions_api.h#L130) | `uint32_t struct_size,stage; YR_TechnoRefV1 actor; int32_t type,owner,frame,x,y,z,distance,threshold; int32_t choice` | —
+结构 | [`YR_WarpEffectV1`](../modern/game/extensions/yrpp_a_actions_api.h#L139) | `uint32_t struct_size,flags; int32_t animation,weapon; uint32_t choices` | —
+回调类型 | [`YR_WarpQueryV1`](../modern/game/extensions/yrpp_a_actions_api.h#L146) | `typedef int32_t (__cdecl *YR_WarpQueryV1)(void*,const YR_WarpStageV1*,YR_WarpEffectV1*)` | —
+回调类型 | [`YR_CrewQueryV1`](../modern/game/extensions/yrpp_a_actions_api.h#L149) | `typedef int32_t (__cdecl *YR_CrewQueryV1)(void*,const char*,int32_t,int32_t)` | —
+枚举 | [`YR_CATALOG_OVERLAY`](../modern/game/extensions/yrpp_a_actions_api.h#L152) | `enum { YR_CATALOG_OVERLAY=256,YR_CATALOG_TIBERIUM,YR_CATALOG_SOUND }` | —
+结构 | [`YR_FiringPortV1`](../modern/game/extensions/yrpp_a_actions_api.h#L154) | `int32_t slot,forward,lateral,height` | —
+枚举 | [`YR_PORT_ON_BODY`](../modern/game/extensions/yrpp_a_actions_api.h#L155) | `enum { YR_PORT_ON_BODY=1, YR_PORT_VEHICLES=2 }` | —
+枚举 | [`YR_SPAWN_PROMOTE`](../modern/game/extensions/yrpp_a_actions_api.h#L156) | `enum { YR_SPAWN_PROMOTE=1, YR_SPAWN_RECALL_GREEN=2, YR_SPAWN_TURRET_FACING=4, YR_SPAWN_ATTACK_NOW=8, YR_SPAWN_BURST_OFFSETS=16, YR_SPAWN_POWER_LOSS=32, YR_SPAWN_INTERCEPT_DEATH=64, YR_SPAWN_RECOVER_TURRET=128, YR_SPAWN_LIMIT_RANGE=256 }` | —
+结构 | [`YR_SpawnRecoveryV1`](../modern/game/extensions/yrpp_a_actions_api.h#L167) | `uint32_t struct_size; int32_t forward,lateral,height,range; uint32_t count; const int32_t* animations` | —
+结构 | [`YR_SpawnSlotsV1`](../modern/game/extensions/yrpp_a_actions_api.h#L173) | `uint32_t struct_size,flags; int32_t initial,delay; uint32_t count; const int32_t* aircraft; const YR_SpawnRecoveryV1* recovery; int32_t normal_range,elite_range` | —
+枚举 | [`YR_LOSS_NO_CREW`](../modern/game/extensions/yrpp_a_actions_api.h#L185) | `enum { YR_LOSS_NO_CREW=1, YR_LOSS_NO_PASSENGERS=2, YR_LOSS_NO_OCCUPANTS=4, YR_LOSS_RANDOM_SEQUENCE=8 }` | —
+枚举 | [`YR_DURATION_NATIVE`](../modern/game/extensions/yrpp_a_actions_api.h#L191) | `enum { YR_DURATION_NATIVE=0, YR_DURATION_REPLACE, YR_DURATION_IF_ZERO, YR_DURATION_MIN, YR_DURATION_MAX, YR_DURATION_ADD, YR_DURATION_SUBTRACT, YR_DURATION_MULTIPLY, YR_DURATION_DIVIDE }` | —
+结构 | [`YR_LossRuleV1`](../modern/game/extensions/yrpp_a_actions_api.h#L195) | `int32_t warhead; uint32_t flags; int32_t sequence` | —
+枚举 | [`YR_OMNI_BODY`](../modern/game/extensions/yrpp_a_actions_api.h#L200) | `enum { YR_OMNI_BODY=1, YR_OMNI_REARM=2, YR_OMNI_TURRET=4 }` | —
+枚举 | [`YR_TRANSITION_AMMO`](../modern/game/extensions/yrpp_a_actions_api.h#L205) | `enum { YR_TRANSITION_AMMO=1, YR_TRANSITION_HEALTH=2, YR_TRANSITION_CAPTURE=4 }` | —
+结构 | [`YR_TransitionInputV1`](../modern/game/extensions/yrpp_a_actions_api.h#L206) | `uint32_t struct_size,reason; YR_TechnoRefV1 actor; int32_t type,owner,previous_owner; int32_t ammo,max_ammo,strength,max_strength; uint32_t human,previous_human` | —
+回调类型 | [`YR_TransitionQueryV1`](../modern/game/extensions/yrpp_a_actions_api.h#L215) | `typedef int32_t (__cdecl *YR_TransitionQueryV1)(void*,const YR_TransitionInputV1*)` | —
+结构 | [`YR_QuickUnloadV1`](../modern/game/extensions/yrpp_a_actions_api.h#L219) | `uint32_t struct_size,completed; YR_TechnoRefV1 vehicle,dock; float removed[4]; int64_t cash_delta` | —
+回调类型 | [`YR_QuickReceiptV1`](../modern/game/extensions/yrpp_a_actions_api.h#L225) | `typedef void (__cdecl *YR_QuickReceiptV1)(void*,const YR_QuickUnloadV1*)` | —
+枚举 | [`YR_SLAVE_NATIVE`](../modern/game/extensions/yrpp_a_actions_api.h#L226) | `enum { YR_SLAVE_NATIVE=0, YR_SLAVE_KILLER, YR_SLAVE_MASTER, YR_SLAVE_NEUTRAL, YR_SLAVE_SUICIDE }` | —
+枚举 | [`YR_DRIVER_KEEP_PASSENGERS`](../modern/game/extensions/yrpp_a_actions_api.h#L227) | `enum { YR_DRIVER_KEEP_PASSENGERS=1, YR_DRIVER_KILL_PASSENGERS=2, YR_SURVIVOR_TAG_THIEF=4, YR_SURVIVOR_TAG_CREW=8, YR_SURVIVOR_TAG_PASSENGERS=16, YR_SURVIVOR_DEFAULT=YR_SURVIVOR_TAG_THIEF\|YR_SURVIVOR_TAG_CREW }` | —
+枚举 | [`YR_MOVE_FLIGHT_CLIMB`](../modern/game/extensions/yrpp_a_actions_api.h#L232) | `enum { YR_MOVE_FLIGHT_CLIMB=0, YR_MOVE_FLIGHT_DESCENT, YR_MOVE_ATTACK_SCATTER, YR_MOVE_TRACE_MISSILE, YR_MOVE_JET_SPEED_TYPE, YR_MOVE_JET_PREDICT, YR_MOVE_JET_IGNORE_BUILDINGS, YR_MOVE_JET_NO_STOP, YR_MOVE_SINKABLE, YR_MOVE_SINK_SPEED, YR_MOVE_SQUID_SINK, YR_MOVE_BALLOON_PATH, YR_MOVE_DISGUISE_SPEED, YR_MOVE_COUNT }` | —
+枚举 | [`YR_CABIN_NO_EMP_FIRE`](../modern/game/extensions/yrpp_a_actions_api.h#L249) | `enum { YR_CABIN_NO_EMP_FIRE=1, YR_CABIN_NO_LOCO_FIRE=2, YR_CABIN_NO_SHARE=4, YR_CABIN_NO_DECLOAK=8, YR_CABIN_STOP_CARRIER=16, YR_CABIN_STOP_RIDER=32, YR_CABIN_IGNORE_RANGE=64, YR_CABIN_SYNC_OWNER=128, YR_CABIN_KEEP_OWNER=256, YR_CABIN_NO_SYNC_OWNER=512 }` | —
+结构 | [`YR_CabinV1`](../modern/game/extensions/yrpp_a_actions_api.h#L256) | `uint32_t struct_size,flags; int32_t carrier_cells,rider_cells; double carrier_factor,rider_factor` | —
+结构 | [`YR_JetTiltV1`](../modern/game/extensions/yrpp_a_actions_api.h#L261) | `uint32_t struct_size; float acceleration,speed,rotation,turn_speed` | —
+枚举 | [`YR_CRUSH_VEHICLE`](../modern/game/extensions/yrpp_a_actions_api.h#L267) | `enum { YR_CRUSH_VEHICLE=1, YR_CRUSH_OVERLAY=2, YR_CRUSH_CUSTOM_STEP=4, YR_CRUSH_SKIP=8 }` | —
+结构 | [`YR_CrushV1`](../modern/game/extensions/yrpp_a_actions_api.h#L268) | `uint32_t struct_size,flags; float step,extra; double cap` | —
+枚举 | [`YR_CRUSH_LEVELS`](../modern/game/extensions/yrpp_a_actions_api.h#L279) | `enum { YR_CRUSH_LEVELS=16, YR_CRUSH_NATIVE_MOTION=32 }` | —
+结构 | [`YR_CrushLevelsV1`](../modern/game/extensions/yrpp_a_actions_api.h#L280) | `YR_CrushV1 motion; int32_t attack[3],resistance[3],deployed[3]; int32_t crusher,omni,wall` | —
+枚举 | [`YR_HIDE_BLOCKED`](../modern/game/extensions/yrpp_a_actions_api.h#L286) | `enum { YR_HIDE_BLOCKED=1, YR_HIDE_LOW_HP=2, YR_HIDE_CRUSH=4, YR_HIDE_EJECT=8 }` | —
+结构 | [`YR_CloakV1`](../modern/game/extensions/yrpp_a_actions_api.h#L287) | `uint32_t struct_size,flags; const int32_t *enter,*exit; uint32_t enter_count,exit_count` | —
+枚举 | [`YR_CULL_INFANTRY`](../modern/game/extensions/yrpp_a_actions_api.h#L295) | `enum { YR_CULL_INFANTRY=1, YR_CULL_UNIT=2, YR_CULL_AIRCRAFT=4, YR_PARASITE_DEFAULT=-1, YR_PARASITE_OFF=-2 }` | —
+结构 | [`YR_ParasiteV1`](../modern/game/extensions/yrpp_a_actions_api.h#L297) | `uint32_t struct_size,cull; int32_t warhead; int32_t system; int32_t grapple` | —
+枚举 | [`YR_SCATTER_PARENT`](../modern/game/extensions/yrpp_a_actions_api.h#L307) | `enum { YR_SCATTER_PARENT=1, YR_SCATTER_OCCUPIES=2 }` | —
+回调类型 | [`YR_ScatterParentV1`](../modern/game/extensions/yrpp_a_actions_api.h#L308) | `typedef int32_t (__cdecl *YR_ScatterParentV1)(void*,const YR_TechnoRefV1*,YR_TechnoRefV1*)` | —
+结构 | [`YR_AnimationEndV1`](../modern/game/extensions/yrpp_a_actions_api.h#L311) | `uint32_t struct_size; int32_t instance,type,frame,x,y,z; YR_WorldHouseV1 owner; YR_TechnoRefV1 invoker` | —
+回调类型 | [`YR_AnimationPlanV1`](../modern/game/extensions/yrpp_a_actions_api.h#L320) | `typedef int32_t (__cdecl *YR_AnimationPlanV1)(void*,const YR_AnimationEndV1*,YR_PlacementV1*)` | —
+回调类型 | [`YR_AnimationResultV1`](../modern/game/extensions/yrpp_a_actions_api.h#L321) | `typedef void (__cdecl *YR_AnimationResultV1)(void*,const YR_AnimationEndV1*,int32_t,const YR_TechnoRefV1*)` | —
+结构 | [`YR_ActionsV1`](../modern/game/extensions/yrpp_a_actions_api.h#L322) | `uint32_t struct_size` | —
+表成员 | [`YR_ActionsV1.parameters`](../modern/game/extensions/yrpp_a_actions_api.h#L325) | `int32_t (__cdecl *parameters)(uint64_t provider,uint32_t mask,YR_ParameterQueryV1)` | —
+表成员 | [`YR_ActionsV1.transport`](../modern/game/extensions/yrpp_a_actions_api.h#L326) | `int32_t (__cdecl *transport)(uint64_t token,const YR_TransportRequestV1*)` | —
+表成员 | [`YR_ActionsV1.state`](../modern/game/extensions/yrpp_a_actions_api.h#L327) | `int32_t (__cdecl *state)(const YR_TechnoRefV1*,YR_TransportStateV1*)` | —
+表成员 | [`YR_ActionsV1.type_name`](../modern/game/extensions/yrpp_a_actions_api.h#L329) | `int32_t (__cdecl *type_name)(YR_WorldTypeV1,char* text,uint32_t capacity)` | —
+表成员 | [`YR_ActionsV1.plan_deploy`](../modern/game/extensions/yrpp_a_actions_api.h#L332) | `int32_t (__cdecl *plan_deploy)(uint64_t token,const YR_TechnoRefV1*,int32_t owner,int32_t type, YR_WorldCellV1 destination,uint32_t duration)` | —
+表成员 | [`YR_ActionsV1.rates`](../modern/game/extensions/yrpp_a_actions_api.h#L334) | `int32_t (__cdecl *rates)(uint64_t provider,uint32_t mask,YR_RateQueryV1)` | —
+表成员 | [`YR_ActionsV1.after_logic`](../modern/game/extensions/yrpp_a_actions_api.h#L337) | `int32_t (__cdecl *after_logic)(uint64_t provider,YR_AfterLogicV1)` | —
+表成员 | [`YR_ActionsV1.place`](../modern/game/extensions/yrpp_a_actions_api.h#L338) | `int32_t (__cdecl *place)(uint64_t token,const YR_PlacementV1*,YR_TechnoRefV1*)` | —
+表成员 | [`YR_ActionsV1.convert_checked`](../modern/game/extensions/yrpp_a_actions_api.h#L345) | `int32_t (__cdecl *convert_checked)(uint64_t token,const YR_TechnoRefV1* actor, int32_t owner,int32_t previous_type,YR_WorldTypeV1 target,YR_TechnoRefV1* out)` | —
+表成员 | [`YR_ActionsV1.build_order`](../modern/game/extensions/yrpp_a_actions_api.h#L347) | `int32_t (__cdecl *build_order)(uint64_t token,const YR_BuildOrderV1*,YR_BuildResultV1*)` | —
+表成员 | [`YR_ActionsV1.warp`](../modern/game/extensions/yrpp_a_actions_api.h#L349) | `int32_t (__cdecl *warp)(uint64_t provider,YR_WarpQueryV1)` | —
+表成员 · 可选 | [`YR_ActionsV1.crew`](../modern/game/extensions/yrpp_a_actions_api.h#L352) | `int32_t (__cdecl *crew)(uint64_t provider,YR_CrewQueryV1)` | —
+表成员 | [`YR_ActionsV1.catalog`](../modern/game/extensions/yrpp_a_actions_api.h#L357) | `int32_t (__cdecl *catalog)(int32_t kind,int32_t index,char* out,uint32_t capacity)` | —
+表成员 | [`YR_ActionsV1.firing_ports`](../modern/game/extensions/yrpp_a_actions_api.h#L363) | `int32_t (__cdecl *firing_ports)(const YR_FiringPortV1* ports,uint32_t count,uint32_t flags)` | —
+表成员 | [`YR_ActionsV1.disguises`](../modern/game/extensions/yrpp_a_actions_api.h#L369) | `int32_t (__cdecl *disguises)(int32_t kind,int32_t fixed_index,const int32_t* terrain,int32_t count)` | —
+表成员 | [`YR_ActionsV1.spawn_slots`](../modern/game/extensions/yrpp_a_actions_api.h#L376) | `int32_t (__cdecl *spawn_slots)(const YR_SpawnSlotsV1*)` | —
+表成员 | [`YR_ActionsV1.loss_rules`](../modern/game/extensions/yrpp_a_actions_api.h#L382) | `int32_t (__cdecl *loss_rules)(uint32_t defaults,const YR_LossRuleV1* rules,uint32_t count)` | —
+表成员 | [`YR_ActionsV1.transitions`](../modern/game/extensions/yrpp_a_actions_api.h#L385) | `int32_t (__cdecl *transitions)(uint32_t mask,YR_TransitionQueryV1 query,void* user)` | —
+表成员 | [`YR_ActionsV1.initial_health`](../modern/game/extensions/yrpp_a_actions_api.h#L391) | `int32_t (__cdecl *initial_health)(int32_t initial,double clone_low,double clone_high)` | —
+表成员 | [`YR_ActionsV1.hit_rule`](../modern/game/extensions/yrpp_a_actions_api.h#L396) | `int32_t (__cdecl *hit_rule)(int32_t warhead,uint32_t duration,uint32_t keep_cloak)` | —
+表成员 | [`YR_ActionsV1.omni_aim`](../modern/game/extensions/yrpp_a_actions_api.h#L401) | `int32_t (__cdecl *omni_aim)(int32_t weapon,uint32_t flags)` | —
+表成员 | [`YR_ActionsV1.fast_board`](../modern/game/extensions/yrpp_a_actions_api.h#L407) | `int32_t (__cdecl *fast_board)(int32_t distance)` | —
+表成员 | [`YR_ActionsV1.quick_unload`](../modern/game/extensions/yrpp_a_actions_api.h#L412) | `int32_t (__cdecl *quick_unload)(YR_QuickReceiptV1 receipt,void* user)` | —
+表成员 | [`YR_ActionsV1.slave_release`](../modern/game/extensions/yrpp_a_actions_api.h#L417) | `int32_t (__cdecl *slave_release)(uint32_t policy)` | —
+表成员 | [`YR_ActionsV1.survivors`](../modern/game/extensions/yrpp_a_actions_api.h#L422) | `int32_t (__cdecl *survivors)(uint32_t flags)` | —
+表成员 | [`YR_ActionsV1.boarding_heal`](../modern/game/extensions/yrpp_a_actions_api.h#L427) | `int32_t (__cdecl *boarding_heal)(int32_t kind,int32_t index,uint32_t enable)` | —
+表成员 | [`YR_ActionsV1.reserve_dock`](../modern/game/extensions/yrpp_a_actions_api.h#L431) | `int32_t (__cdecl *reserve_dock)(uint32_t enable)` | —
+表成员 | [`YR_ActionsV1.movement`](../modern/game/extensions/yrpp_a_actions_api.h#L432) | `int32_t (__cdecl *movement)(uint32_t key,int32_t value)` | —
+表成员 | [`YR_ActionsV1.initial_facing`](../modern/game/extensions/yrpp_a_actions_api.h#L436) | `int32_t (__cdecl *initial_facing)(int32_t projectile,int32_t mode)` | —
+表成员 | [`YR_ActionsV1.cabin`](../modern/game/extensions/yrpp_a_actions_api.h#L438) | `int32_t (__cdecl *cabin)(const YR_CabinV1*)` | —
+表成员 | [`YR_ActionsV1.jet_tilt`](../modern/game/extensions/yrpp_a_actions_api.h#L439) | `int32_t (__cdecl *jet_tilt)(const YR_JetTiltV1*)` | —
+表成员 | [`YR_ActionsV1.crush`](../modern/game/extensions/yrpp_a_actions_api.h#L441) | `int32_t (__cdecl *crush)(const YR_CrushV1*)` | —
+表成员 | [`YR_ActionsV1.cloak`](../modern/game/extensions/yrpp_a_actions_api.h#L442) | `int32_t (__cdecl *cloak)(const YR_CloakV1*)` | —
+表成员 · 可选 | [`YR_ActionsV1.read_seats`](../modern/game/extensions/yrpp_a_actions_api.h#L447) | `int32_t (__cdecl *read_seats)(const YR_TechnoRefV1* carrier, YR_SeatInfoV1* rows,uint32_t capacity,uint32_t* count)` | —
+表成员 · 可选 | [`YR_ActionsV1.parasite`](../modern/game/extensions/yrpp_a_actions_api.h#L450) | `int32_t (__cdecl *parasite)(const YR_ParasiteV1*)` | —
+表成员 · 可选 | [`YR_ActionsV1.scatter_parent`](../modern/game/extensions/yrpp_a_actions_api.h#L452) | `int32_t (__cdecl *scatter_parent)(uint64_t provider,YR_ScatterParentV1)` | —
+表成员 · 可选 | [`YR_ActionsV1.animation_placement`](../modern/game/extensions/yrpp_a_actions_api.h#L454) | `int32_t (__cdecl *animation_placement)(uint64_t provider,YR_AnimationPlanV1,YR_AnimationResultV1)` | —
+枚举 | [`YR_GROUP_HOVER`](../modern/game/extensions/yrpp_a_actions_api.h#L464) | `enum { YR_GROUP_HOVER=1,YR_GROUP_CLICK=2 }` | —
+结构 | [`YR_GroupOrderV1`](../modern/game/extensions/yrpp_a_actions_api.h#L465) | `uint32_t struct_size` | —
+表成员 | [`YR_GroupOrderV1.enter`](../modern/game/extensions/yrpp_a_actions_api.h#L467) | `int32_t (__cdecl *enter)(uint32_t stage,uint32_t count,int32_t unit_type, int32_t owned,int32_t airborne)` | —
+结构 | [`YR_ExperienceDisplayV1`](../modern/game/extensions/yrpp_a_actions_api.h#L475) | `uint32_t struct_size` | —
+表成员 | [`YR_ExperienceDisplayV1.points`](../modern/game/extensions/yrpp_a_actions_api.h#L477) | `int32_t (__cdecl *points)(const char* type,int32_t cost,double ratio, double progress,double cap,int32_t* current,int32_t* maximum)` | —
+枚举 | [`YR_BLINK_OWNER`](../modern/game/extensions/yrpp_a_actions_api.h#L488) | `enum { YR_BLINK_OWNER=1, YR_BLINK_ALLY=2, YR_BLINK_ENEMY=4, YR_BLINK_NEUTRAL=8 }` | —
+结构 | [`YR_DisguiseViewV1`](../modern/game/extensions/yrpp_a_actions_api.h#L491) | `uint32_t struct_size` | —
+表成员 | [`YR_DisguiseViewV1.audience`](../modern/game/extensions/yrpp_a_actions_api.h#L493) | `int32_t (__cdecl *audience)(const char* country)` | —
+枚举 | [`YR_LOCAL_TOGGLE`](../modern/game/extensions/yrpp_a_actions_api.h#L496) | `enum { YR_LOCAL_TOGGLE=-1, YR_LOCAL_INSPECT=-2, YR_LOCAL_TOOL=-3 }` | —
+结构 | [`YR_LocalObjectV1`](../modern/game/extensions/yrpp_a_actions_api.h#L497) | `uint32_t struct_size; YR_TechnoRefV1 actor; const char* name; int32_t owner,type,health,maximum,ammo,mission,x,y,z,frame,hovered` | —
+结构 | [`YR_LocalSessionV1`](../modern/game/extensions/yrpp_a_actions_api.h#L503) | `uint32_t struct_size` | —
+表成员 | [`YR_LocalSessionV1.key`](../modern/game/extensions/yrpp_a_actions_api.h#L505) | `int32_t (__cdecl *key)(uint32_t key,uint32_t modifiers,int32_t held)` | —
+表成员 | [`YR_LocalSessionV1.inspect`](../modern/game/extensions/yrpp_a_actions_api.h#L507) | `int32_t (__cdecl *inspect)(int32_t request,const YR_LocalObjectV1*)` | —
+表成员 | [`YR_LocalSessionV1.delay`](../modern/game/extensions/yrpp_a_actions_api.h#L510) | `int32_t (__cdecl *delay)(int32_t frame,int32_t native_delay,int32_t campaign)` | —
+
+### yrpp_a_api · [yrpp_a_api.h](../modern/game/extensions/yrpp_a_api.h)
+
+类型 | 名称与源码 | 声明或数据字段 | 章节
+---|---|---|---
+枚举 | [`YR_MODULE_FRAME`](../modern/game/extensions/yrpp_a_api.h#L14) | `enum { YR_MODULE_FRAME=0, YR_MODULE_EVENTS=32, YR_MODULE_BYTES=64, YR_MODULE_QUEUE=64, YR_MODULE_STATE=1048576, YR_MODULE_VARIABLES=4096 }` | —
+结构 | [`YR_SimNoticeV1`](../modern/game/extensions/yrpp_a_api.h#L16) | `uint32_t struct_size, event; int32_t frame; uint32_t size; const uint8_t* data` | —
+结构 | [`YR_SavedActorV1`](../modern/game/extensions/yrpp_a_api.h#L22) | `int32_t id, kind` | —
+回调类型 | [`YR_RebindActorV1`](../modern/game/extensions/yrpp_a_api.h#L23) | `typedef int32_t (__cdecl *YR_RebindActorV1)(YR_SavedActorV1,YR_TechnoRefV1*)` | —
+枚举 | [`YR_MISSION_BEGIN`](../modern/game/extensions/yrpp_a_api.h#L24) | `enum { YR_MISSION_BEGIN=1,YR_MISSION_OVERRIDE=2,YR_MISSION_RESUME=3,YR_MISSION_CANCEL=4 }` | —
+结构 | [`YR_MissionNoticeV1`](../modern/game/extensions/yrpp_a_api.h#L25) | `uint32_t struct_size,reason; int32_t frame,previous,current,owner_id; YR_TechnoRefV1 actor,target,destination; int32_t destination_x,destination_y` | —
+结构 | [`YR_SimModuleV1`](../modern/game/extensions/yrpp_a_api.h#L31) | `uint32_t struct_size, schema; uint64_t key, config; uint32_t event_mask, state_size; void* user` | —
+辅助回调 | [`YR_SimModuleV1.dispatch`](../modern/game/extensions/yrpp_a_api.h#L36) | `void (__cdecl *dispatch)(void*,uint64_t,const YR_SimNoticeV1*)` | —
+辅助回调 | [`YR_SimModuleV1.save`](../modern/game/extensions/yrpp_a_api.h#L38) | `int32_t (__cdecl *save)(void*,uint8_t*,uint32_t)` | —
+辅助回调 | [`YR_SimModuleV1.validate`](../modern/game/extensions/yrpp_a_api.h#L39) | `int32_t (__cdecl *validate)(void*,const uint8_t*,uint32_t)` | —
+辅助回调 | [`YR_SimModuleV1.restore`](../modern/game/extensions/yrpp_a_api.h#L40) | `int32_t (__cdecl *restore)(void*,const uint8_t*,uint32_t,YR_RebindActorV1)` | —
+辅助回调 | [`YR_SimModuleV1.clear`](../modern/game/extensions/yrpp_a_api.h#L41) | `void (__cdecl *clear)(void*)` | —
+辅助回调 · 可选 | [`YR_SimModuleV1.configure`](../modern/game/extensions/yrpp_a_api.h#L43) | `void (__cdecl *configure)(void*,const YR_SidebarConfigV2*,int32_t kind,int32_t index,const char* name)` | —
+辅助回调 | [`YR_SimModuleV1.mission`](../modern/game/extensions/yrpp_a_api.h#L45) | `void (__cdecl *mission)(void*,const YR_MissionNoticeV1*)` | —
+枚举 | [`YR_DYNAMIC_DEFINE`](../modern/game/extensions/yrpp_a_api.h#L47) | `enum { YR_DYNAMIC_DEFINE=1, YR_DYNAMIC_READ=2, YR_DYNAMIC_WRITE=3 }` | —
+枚举 | [`YR_DYNAMIC_PUT`](../modern/game/extensions/yrpp_a_api.h#L53) | `enum { YR_DYNAMIC_PUT=4, YR_DYNAMIC_GET_OR_ZERO=5 }` | —
+结构 | [`YR_DictionaryV1`](../modern/game/extensions/yrpp_a_api.h#L54) | `uint32_t struct_size` | —
+表成员 | [`YR_DictionaryV1.access`](../modern/game/extensions/yrpp_a_api.h#L56) | `int32_t (__cdecl *access)(uint64_t token,uint32_t scope,uint32_t operation,int32_t key,int32_t* value)` | —
+结构 | [`YR_ModulesV1`](../modern/game/extensions/yrpp_a_api.h#L58) | `uint32_t struct_size` | —
+表成员 | [`YR_ModulesV1.subscribe`](../modern/game/extensions/yrpp_a_api.h#L61) | `int32_t (__cdecl *subscribe)(const YR_SimModuleV1*)` | —
+表成员 | [`YR_ModulesV1.enqueue`](../modern/game/extensions/yrpp_a_api.h#L63) | `int32_t (__cdecl *enqueue)(uint64_t,uint32_t event,const uint8_t*,uint32_t size)` | —
+表成员 | [`YR_ModulesV1.variable`](../modern/game/extensions/yrpp_a_api.h#L65) | `int32_t (__cdecl *variable)(uint64_t,uint32_t operation,int32_t key,int32_t* value)` | —
+表成员 | [`YR_ModulesV1.persist`](../modern/game/extensions/yrpp_a_api.h#L66) | `int32_t (__cdecl *persist)(const YR_TechnoRefV1*,YR_SavedActorV1*)` | —
+表成员 | [`YR_ModulesV1.toggle_power`](../modern/game/extensions/yrpp_a_api.h#L69) | `int32_t (__cdecl *toggle_power)(const YR_TechnoRefV1*)` | —
+结构 | [`YR_WorldTypeV1`](../modern/game/extensions/yrpp_a_api.h#L71) | `uint64_t generation; int32_t kind,index` | —
+结构 | [`YR_WorldHouseV1`](../modern/game/extensions/yrpp_a_api.h#L72) | `uint64_t generation; int32_t slot,id` | —
+结构 | [`YR_WorldCellV1`](../modern/game/extensions/yrpp_a_api.h#L73) | `int32_t x,y,layer` | —
+结构 | [`YR_ManifestV1`](../modern/game/extensions/yrpp_a_api.h#L74) | `uint32_t count,capacity; YR_TechnoRefV1 member` | —
+枚举 | [`YR_ORDER_MOVE`](../modern/game/extensions/yrpp_a_api.h#L78) | `enum { YR_ORDER_MOVE=1,YR_ORDER_GUARD=2,YR_ORDER_ATTACK=3,YR_ORDER_DEPLOY=4,YR_ORDER_STOP=5 }` | —
+结构 | [`YR_WorldOrderV1`](../modern/game/extensions/yrpp_a_api.h#L79) | `uint32_t struct_size,action; YR_TechnoRefV1 subject,target; YR_WorldCellV1 cell; int32_t expected_owner,expected_type` | —
+结构 | [`YR_OccupancyV1`](../modern/game/extensions/yrpp_a_api.h#L85) | `YR_TechnoRefV1 building; int32_t terrain_id,terrain_type,bridge,level` | —
+枚举 | [`YR_FOOTPRINT_TERRAIN`](../modern/game/extensions/yrpp_a_api.h#L89) | `enum { YR_FOOTPRINT_TERRAIN=4, YR_BRIDGE_NONE=0, YR_BRIDGE_BLOCKED=1, YR_BRIDGE_OPEN=2 }` | —
+结构 | [`YR_OffsetV1`](../modern/game/extensions/yrpp_a_api.h#L90) | `int32_t x,y` | —
+结构 | [`YR_WorldV1`](../modern/game/extensions/yrpp_a_api.h#L94) | `uint32_t struct_size` | —
+表成员 | [`YR_WorldV1.manifest`](../modern/game/extensions/yrpp_a_api.h#L97) | `int32_t (__cdecl *manifest)(const YR_TechnoRefV1*,int32_t index,YR_ManifestV1*)` | —
+表成员 | [`YR_WorldV1.board`](../modern/game/extensions/yrpp_a_api.h#L98) | `int32_t (__cdecl *board)(uint64_t,const YR_TechnoRefV1*,const YR_TechnoRefV1*)` | —
+表成员 | [`YR_WorldV1.unload`](../modern/game/extensions/yrpp_a_api.h#L99) | `int32_t (__cdecl *unload)(uint64_t,const YR_TechnoRefV1*,const YR_TechnoRefV1*,YR_WorldCellV1)` | —
+表成员 | [`YR_WorldV1.convert`](../modern/game/extensions/yrpp_a_api.h#L100) | `int32_t (__cdecl *convert)(uint64_t,const YR_TechnoRefV1*,YR_WorldTypeV1,YR_TechnoRefV1*)` | —
+表成员 | [`YR_WorldV1.order`](../modern/game/extensions/yrpp_a_api.h#L101) | `int32_t (__cdecl *order)(uint64_t,const YR_WorldOrderV1*)` | —
+表成员 | [`YR_WorldV1.spawn`](../modern/game/extensions/yrpp_a_api.h#L102) | `int32_t (__cdecl *spawn)(uint64_t,YR_WorldTypeV1,YR_WorldHouseV1,YR_WorldCellV1,uint32_t facing,YR_TechnoRefV1*)` | —
+表成员 | [`YR_WorldV1.occupancy`](../modern/game/extensions/yrpp_a_api.h#L103) | `int32_t (__cdecl *occupancy)(uint64_t generation,YR_WorldCellV1,YR_OccupancyV1*)` | —
+表成员 | [`YR_WorldV1.garrison`](../modern/game/extensions/yrpp_a_api.h#L104) | `int32_t (__cdecl *garrison)(const YR_TechnoRefV1*,int32_t index,YR_ManifestV1*)` | —
+表成员 | [`YR_WorldV1.release_boarding`](../modern/game/extensions/yrpp_a_api.h#L105) | `int32_t (__cdecl *release_boarding)(uint64_t,const YR_TechnoRefV1*,const YR_TechnoRefV1*)` | —
+表成员 | [`YR_WorldV1.footprint`](../modern/game/extensions/yrpp_a_api.h#L108) | `int32_t (__cdecl *footprint)(YR_WorldTypeV1,YR_OffsetV1*,uint32_t capacity)` | —
+
+### yrpp_a_refs_api · [yrpp_a_refs_api.h](../modern/game/extensions/yrpp_a_refs_api.h)
+
+类型 | 名称与源码 | 声明或数据字段 | 章节
+---|---|---|---
+枚举 | [`YR_REF_BULLET`](../modern/game/extensions/yrpp_a_refs_api.h#L9) | `enum { YR_REF_BULLET=1, YR_REF_ANIM, YR_REF_PARTICLE, YR_REF_SYSTEM, YR_REF_TERRAIN, YR_REF_ALL=31 }` | —
+结构 | [`YR_ObjectRefV1`](../modern/game/extensions/yrpp_a_refs_api.h#L11) | `uint64_t generation,registration; int32_t id; uint32_t kind` | —
+结构 | [`YR_SavedObjectV1`](../modern/game/extensions/yrpp_a_refs_api.h#L17) | `uint32_t kind,ordinal; int32_t identity` | —
+枚举 | [`YR_TYPE_INFANTRY`](../modern/game/extensions/yrpp_a_refs_api.h#L18) | `enum { YR_TYPE_INFANTRY=0,YR_TYPE_UNIT,YR_TYPE_AIRCRAFT,YR_TYPE_BUILDING, YR_TYPE_TERRAIN,YR_TYPE_ANIM,YR_TYPE_BULLET,YR_TYPE_PARTICLE, YR_TYPE_SYSTEM,YR_TYPE_WEAPON,YR_TYPE_WARHEAD,YR_TYPE_SUPER }` | —
+结构 | [`YR_SavedTypeV1`](../modern/game/extensions/yrpp_a_refs_api.h#L21) | `int32_t kind,index; char name[32]` | —
+结构 | [`YR_SavedHouseV1`](../modern/game/extensions/yrpp_a_refs_api.h#L22) | `int32_t slot,id` | —
+结构 | [`YR_ReferencesV1`](../modern/game/extensions/yrpp_a_refs_api.h#L24) | `uint32_t struct_size` | —
+表成员 | [`YR_ReferencesV1.track`](../modern/game/extensions/yrpp_a_refs_api.h#L27) | `int32_t (__cdecl *track)(uint32_t mask)` | —
+表成员 | [`YR_ReferencesV1.find`](../modern/game/extensions/yrpp_a_refs_api.h#L28) | `int32_t (__cdecl *find)(uint32_t kind,int32_t id,YR_ObjectRefV1*)` | —
+表成员 | [`YR_ReferencesV1.valid`](../modern/game/extensions/yrpp_a_refs_api.h#L29) | `int32_t (__cdecl *valid)(const YR_ObjectRefV1*)` | —
+表成员 | [`YR_ReferencesV1.persist`](../modern/game/extensions/yrpp_a_refs_api.h#L31) | `int32_t (__cdecl *persist)(const YR_ObjectRefV1*,YR_SavedObjectV1*)` | —
+表成员 | [`YR_ReferencesV1.bind`](../modern/game/extensions/yrpp_a_refs_api.h#L33) | `int32_t (__cdecl *bind)(const YR_SavedObjectV1*,YR_ObjectRefV1*)` | —
+表成员 | [`YR_ReferencesV1.save_type`](../modern/game/extensions/yrpp_a_refs_api.h#L34) | `int32_t (__cdecl *save_type)(YR_WorldTypeV1,YR_SavedTypeV1*)` | —
+表成员 | [`YR_ReferencesV1.bind_type`](../modern/game/extensions/yrpp_a_refs_api.h#L35) | `int32_t (__cdecl *bind_type)(const YR_SavedTypeV1*,YR_WorldTypeV1*)` | —
+表成员 | [`YR_ReferencesV1.save_house`](../modern/game/extensions/yrpp_a_refs_api.h#L36) | `int32_t (__cdecl *save_house)(YR_WorldHouseV1,YR_SavedHouseV1*)` | —
+表成员 | [`YR_ReferencesV1.bind_house`](../modern/game/extensions/yrpp_a_refs_api.h#L37) | `int32_t (__cdecl *bind_house)(const YR_SavedHouseV1*,YR_WorldHouseV1*)` | —
+
+### yrpp_a_space_api · [yrpp_a_space_api.h](../modern/game/extensions/yrpp_a_space_api.h)
+
+类型 | 名称与源码 | 声明或数据字段 | 章节
+---|---|---|---
+枚举 | [`YR_SPACE_CELLS`](../modern/game/extensions/yrpp_a_space_api.h#L9) | `enum { YR_SPACE_CELLS=128, YR_SPACE_RADIUS=16, YR_SPACE_RESERVATIONS=1024 }` | —
+结构 | [`YR_FootprintRectV1`](../modern/game/extensions/yrpp_a_space_api.h#L10) | `uint32_t struct_size; uint32_t spacing; YR_WorldTypeV1 type; int32_t anchor_x,anchor_y; int32_t x,y,width,height; uint32_t include_bib` | —
+结构 | [`YR_SpatialHitV1`](../modern/game/extensions/yrpp_a_space_api.h#L18) | `YR_TechnoRefV1 object; YR_WorldCellV1 cell; int32_t owner` | —
+结构 | [`YR_SweepV1`](../modern/game/extensions/yrpp_a_space_api.h#L23) | `uint32_t struct_size,count; YR_TechnoRefV1 actor; int32_t expected_owner,expected_type; const YR_WorldCellV1* cells` | —
+结构 | [`YR_TrackOrderV1`](../modern/game/extensions/yrpp_a_space_api.h#L29) | `uint32_t struct_size; int32_t track,expected_owner,expected_type; YR_TechnoRefV1 actor; YR_WorldCellV1 destination; int32_t offset_x,offset_y` | —
+结构 | [`YR_DockV1`](../modern/game/extensions/yrpp_a_space_api.h#L45) | `uint32_t struct_size,slot; YR_TechnoRefV1 host,client; int32_t host_owner,client_owner` | —
+结构 | [`YR_PoseV1`](../modern/game/extensions/yrpp_a_space_api.h#L50) | `uint32_t struct_size; int32_t owner,type,x,y,z,body,turret,layer` | —
+结构 | [`YR_BridgeV1`](../modern/game/extensions/yrpp_a_space_api.h#L54) | `uint32_t struct_size; int32_t index,from_x,from_y,to_x,to_y,passable` | —
+枚举 | [`YR_MOBILE_TRANSPORTED`](../modern/game/extensions/yrpp_a_space_api.h#L58) | `enum { YR_MOBILE_TRANSPORTED=1, YR_MOBILE_BUNKER=2, YR_MOBILE_SLAVE=4, YR_MOBILE_ENTER_ABSORBER=8, YR_MOBILE_ENTER_OCCUPIABLE=16, YR_MOBILE_GARRISON=32, YR_MOBILE_DEACTIVATED=64, YR_MOBILE_WARPING_OUT=128, YR_MOBILE_SPAWN_OWNER=256, YR_MOBILE_GATHERER=512, YR_MOBILE_SPAWNED=1024, YR_MOBILE_MISSILE=2048, YR_MOBILE_HARVESTER=4096, YR_MOBILE_WEEDER=8192, YR_MOBILE_NAVAL=16384, YR_MOBILE_INITIATED=32768, YR_MOBILE_RECRUITABLE=65536, YR_MOBILE_HAS_TARGET=131072, YR_MOBILE_HAS_DESTINATION=262144, YR_MOBILE_TEAM=524288 }` | —
+结构 | [`YR_MobileSlotV1`](../modern/game/extensions/yrpp_a_space_api.h#L67) | `uint32_t struct_size,flags; int32_t total,type,team,mission,queued,x,y,z; YR_WorldHouseV1 owner; YR_TechnoRefV1 object,target` | —
+结构 | [`YR_SpaceV1`](../modern/game/extensions/yrpp_a_space_api.h#L73) | `uint32_t struct_size` | —
+表成员 | [`YR_SpaceV1.range`](../modern/game/extensions/yrpp_a_space_api.h#L75) | `int32_t (__cdecl *range)(uint64_t generation,YR_WorldCellV1 center,uint32_t radius, YR_SpatialHitV1* hits,uint32_t capacity)` | —
+表成员 | [`YR_SpaceV1.check`](../modern/game/extensions/yrpp_a_space_api.h#L77) | `int32_t (__cdecl *check)(const YR_SweepV1*,uint32_t* blocked_index)` | —
+表成员 | [`YR_SpaceV1.reserve`](../modern/game/extensions/yrpp_a_space_api.h#L78) | `int32_t (__cdecl *reserve)(uint64_t token,const YR_SweepV1*,uint32_t* blocked_index)` | —
+表成员 | [`YR_SpaceV1.release`](../modern/game/extensions/yrpp_a_space_api.h#L79) | `int32_t (__cdecl *release)(uint64_t token,const YR_TechnoRefV1*)` | —
+表成员 | [`YR_SpaceV1.claimant`](../modern/game/extensions/yrpp_a_space_api.h#L80) | `int32_t (__cdecl *claimant)(uint64_t generation,YR_WorldCellV1,YR_TechnoRefV1*)` | —
+表成员 | [`YR_SpaceV1.waypoint`](../modern/game/extensions/yrpp_a_space_api.h#L81) | `int32_t (__cdecl *waypoint)(uint64_t generation,int32_t index,int32_t layer,YR_WorldCellV1*)` | —
+表成员 | [`YR_SpaceV1.force_track`](../modern/game/extensions/yrpp_a_space_api.h#L83) | `int32_t (__cdecl *force_track)(uint64_t token,const YR_TrackOrderV1*)` | —
+表成员 | [`YR_SpaceV1.dock`](../modern/game/extensions/yrpp_a_space_api.h#L84) | `int32_t (__cdecl *dock)(uint64_t token,const YR_DockV1*,int32_t release)` | —
+表成员 | [`YR_SpaceV1.holder`](../modern/game/extensions/yrpp_a_space_api.h#L85) | `int32_t (__cdecl *holder)(const YR_TechnoRefV1* host,uint32_t slot,YR_TechnoRefV1* out)` | —
+表成员 | [`YR_SpaceV1.pose`](../modern/game/extensions/yrpp_a_space_api.h#L86) | `int32_t (__cdecl *pose)(const YR_TechnoRefV1*,YR_PoseV1*)` | —
+表成员 | [`YR_SpaceV1.air_range`](../modern/game/extensions/yrpp_a_space_api.h#L89) | `int32_t (__cdecl *air_range)(uint64_t generation,YR_WorldCellV1 center,uint32_t radius, YR_SpatialHitV1* hits,uint32_t capacity)` | —
+表成员 | [`YR_SpaceV1.bridge`](../modern/game/extensions/yrpp_a_space_api.h#L94) | `int32_t (__cdecl *bridge)(uint64_t generation,YR_WorldCellV1 center,uint32_t distance, int32_t start,YR_BridgeV1* out)` | —
+表成员 · 可选 | [`YR_SpaceV1.mobile`](../modern/game/extensions/yrpp_a_space_api.h#L102) | `int32_t (__cdecl *mobile)(uint64_t generation,int32_t slot,YR_MobileSlotV1* out)` | —
+表成员 · 可选 | [`YR_SpaceV1.overlaps_rect`](../modern/game/extensions/yrpp_a_space_api.h#L106) | `int32_t (__cdecl *overlaps_rect)(const YR_FootprintRectV1*,int32_t* out)` | —
+
+### yrpp_a_sync_api · [yrpp_a_sync_api.h](../modern/game/extensions/yrpp_a_sync_api.h)
+
+类型 | 名称与源码 | 声明或数据字段 | 章节
+---|---|---|---
+结构 | [`YR_SyncInputV1`](../modern/game/extensions/yrpp_a_sync_api.h#L12) | `uint32_t struct_size,key,modifiers; int32_t frame,house_slot,house_id` | —
+回调类型 | [`YR_ModuleInputV1`](../modern/game/extensions/yrpp_a_sync_api.h#L16) | `typedef void (__cdecl *YR_ModuleInputV1)(void*,const YR_SyncInputV1*)` | —
+结构 | [`YR_SyncOptionsV1`](../modern/game/extensions/yrpp_a_sync_api.h#L17) | `uint32_t struct_size,wire_mask; uint64_t provider,configuration` | —
+辅助回调 | [`YR_SyncOptionsV1.input`](../modern/game/extensions/yrpp_a_sync_api.h#L20) | `YR_ModuleInputV1 input` | —
+辅助回调 | [`YR_SyncOptionsV1.state_word`](../modern/game/extensions/yrpp_a_sync_api.h#L23) | `uint64_t (__cdecl *state_word)(void*)` | —
+结构 | [`YR_SyncNoticeV1`](../modern/game/extensions/yrpp_a_sync_api.h#L27) | `YR_SimNoticeV1 base; int32_t source_slot,source_id; uint32_t sequence; int32_t accepted_frame; YR_TechnoRefV1 selected` | —
+结构 | [`YR_ModuleSyncV1`](../modern/game/extensions/yrpp_a_sync_api.h#L36) | `uint32_t struct_size` | —
+表成员 | [`YR_ModuleSyncV1.enable`](../modern/game/extensions/yrpp_a_sync_api.h#L38) | `int32_t (__cdecl *enable)(const YR_SyncOptionsV1*)` | —
+表成员 | [`YR_ModuleSyncV1.submit`](../modern/game/extensions/yrpp_a_sync_api.h#L39) | `int32_t (__cdecl *submit)(uint32_t event,const uint8_t* data,uint32_t length)` | —
+表成员 · 可选 | [`YR_ModuleSyncV1.submit_selection`](../modern/game/extensions/yrpp_a_sync_api.h#L43) | `int32_t (__cdecl *submit_selection)(uint32_t event,const uint8_t* data,uint32_t length)` | —
+
+### yrpp_b_api · [yrpp_b_api.h](../modern/game/extensions/yrpp_b_api.h)
+
+类型 | 名称与源码 | 声明或数据字段 | 章节
+---|---|---|---
+常量 | [`YR_B3_ART_V1`](../modern/game/extensions/yrpp_b_api.h#L6) | `YR_B3_ART_V1 1` | —
+枚举 | [`YR_B_CREATE`](../modern/game/extensions/yrpp_b_api.h#L13) | `enum { YR_B_CREATE=1, YR_B_FLIGHT, YR_B_LOST, YR_B_COLLISION, YR_B_DETONATE, YR_B_RETIRE, YR_B_THREAT, YR_B_ELIGIBLE, YR_B_SIGHT, YR_B_WEAPON, YR_B_DAMAGE, YR_B_DAMAGED, YR_B_HIT, YR_B_AREA, YR_B_ARMOR, YR_B_SPAWN, YR_B_UPDATE, YR_B_DESTROY, YR_B_LAUNCH, YR_B_DELIVERED, YR_B_NODE, YR_B_BUDGET, YR_B_SUPPORT, YR_B_PRODUCTION, YR_B_ORDER_RESULT, YR_B_JOIN, YR_B_LEAVE, YR_B_SCRIPT, YR_B_ANIM_ACTION, YR_B_BUILD_ACTION, YR_B_EFFECT, YR_B_SCENARIO, YR_B_TERRAIN, YR_B_SCAN_DELAY, YR_B_CHILD, YR_B_DRIFT, YR_B_ATTRIBUTION, YR_B_DRAW, YR_B_PALETTE, YR_B_OVERLAY, YR_B_BEAM, YR_B_RADAR, YR_B_BRIEFING, YR_B_KEY, YR_B_FOG, YR_B_REDRAW, YR_B_SOUND, YR_B_LIGHT, YR_B_WEATHER, YR_B_QUEUE_BEGIN, YR_B_QUEUE_CANCEL, YR_B_QUEUE_PLACE, YR_B_QUEUE_PAUSE, YR_B_QUEUE_RESULT, YR_B_STEP, YR_B_SURVIVE, YR_B_SALE, YR_B_LAUNCH_CHECK, YR_B_LAUNCH_RESULT, YR_B_PATH, YR_B_GRAVITY, YR_B_OBSTACLE, YR_B_SCATTER, YR_B_CLUSTER, YR_B_SHRAPNEL, YR_B_PARTICLE_MOVE, YR_B_SYSTEM_MOVE, YR_B_ANIM_DAMAGE, YR_B_ANIM_WATER, YR_B_ACTION, YR_B_CONDITION, YR_B_UNLINK, YR_B_LINK, YR_B_LAYER, YR_B_RESOURCE, YR_B_CRATER, YR_B_ADMIT, YR_B_RECRUIT, YR_B_VOXEL, YR_B_SHP, YR_B_SHADOW, YR_B_INSIGNIA, YR_B_SPRITE, YR_B_VISIBLE, YR_B_AUDIO, YR_B_VIEW, YR_B_CAMPAIGN, YR_B_RENDER, YR_B_VOXEL_PALETTE, YR_B_ARCS, YR_B_LASER_COLOR, YR_B_SW_ELIGIBLE, YR_B_BASENODE_FAILED, YR_B_SCAN, YR_B_FIRE_ALLOWED, YR_B_TEAM_DELAY, YR_B_ORDNANCE, YR_B_RECEIPT, YR_B_VOICE, YR_B_MINIMAP, YR_B_SEED, YR_B_BREAK_ANIM, YR_B_BREAK_SOUND, YR_B_SEQUENCE, YR_B_AMBIENT, YR_B_TRACK_BEAM, YR_B_BOLT_PLOTS, YR_B_INSTANT, YR_B_SPREAD, YR_B_DRIFT_LIMIT, YR_B_REAIM, YR_B_FUSE, YR_B_DISK_RADIUS, YR_B_SHADOW_LAYERS, YR_B_KILL, YR_B_READY_VOICE, YR_B_POINTER, YR_B_REPAIR_ENTRY, YR_B_NATURAL, YR_B_CELL_PULSE, YR_B_PART_SHADOW, YR_B_LINE_CHECK, YR_B_LINE_CHANGE, YR_B_ALERT, YR_B_AIM, YR_B_INITIAL, YR_B_RAY, YR_B_LOAD_SETTINGS, YR_B_SUCCESSORS, YR_B_SUCCESSOR_RESULT, YR_B_ALERT_PREVIEW, YR_B_ALPHA, YR_B_PITCH, YR_B_OFFER, YR_B_OFFER_RESULT, YR_B_SITE, YR_B_NODE_MATCH, YR_B_UPGRADE_NODE, YR_B_TINT, YR_B_WEAPON_POINT, YR_B_TERMINAL, YR_B_TRIGGER_WEIGHT, YR_B_SITE_CHECK, YR_B_AREA_VIEW, YR_B_DROP_PLANE, YR_B_SIGNED_ARMOR, YR_B_REMEMBER_RADAR, YR_B_PATROL, YR_B_SCAN_INITIAL, YR_B_RECRUIT_CHECK, YR_B_SECONDARY, YR_B_HOME, YR_B_FRAGMENT, YR_B_DISPERSION, YR_B_VOLLEY, YR_B_ANIM_SYSTEM, YR_B_CHUTE, YR_B_ROCKET, YR_B_WAKE, YR_B_RECRUIT_MATCH, YR_B_REVEAL_RADIUS, YR_B_SIGHT_SHARE, YR_B_ANCHOR, YR_B_ANIM_HIT, YR_B_ANIM_DRAW, YR_B_INVOKER, YR_B_KEEP_ANIM, YR_B_EXTEND_FRAME, YR_B_LAYER_CHANGE, YR_B_LAYER_RESULT, YR_B_LAYER_INPUT, YR_B_LAYER_COMMIT, YR_B_MOTION, YR_B_PIVOT, YR_B_MOTION_PLAN, YR_B_MOTION_RESULT, YR_B_KEY_RESULT, YR_B_RADAR_ORIGIN, YR_B_BEACON_KEY, YR_B_BEACON_SLOT, YR_B_SIDEBAR_WHEEL, YR_B_KEY_RELEASE, YR_B_RELOAD_DURATION, YR_B_SPREAD_AMMO, YR_B_IMPACT_AMMO, YR_B_GUARD_MODE, YR_B_FALLBACK, YR_B_SPLIT_TARGETS, YR_B_PARALLEL_LINE, YR_B_WATER_SEQUENCE, YR_B_INFANTRY_RATE, YR_B_SPARKLES, YR_B_FLASH, YR_B_NOTICE, YR_B_SW_PLAN, YR_B_SW_PLAN_RESULT, YR_B_SUPER_DEPENDENCY, YR_B_SUPER_CYCLE, YR_B_PULSE_SLOT, YR_B_PULSE_RESULT, YR_B_SW_BLOCK, YR_B_ORE_THRESHOLD, YR_B_ORE_COLOR, YR_B_ORE_RAMP, YR_B_TERRAIN_CYCLE, YR_B_SOW, YR_B_CRUMBLE, YR_B_CRUMBLE_SOUND, YR_B_UNIT_ART, YR_B_BADGE, YR_B_SEQUENCE_RATE, YR_B_COLORIZE, YR_B_BOLT_STYLE, YR_B_RANK_EFFECT, YR_B_TRAILER_DELAY, YR_B_TURRET_FRAME, YR_B_TURRET_IMAGE, YR_B_BADGE_POSITION, YR_B_DEFAULT_VISUAL, YR_B_BOMB_CENTER, YR_B_BOMB_MARKER, YR_B_RECOIL, YR_B_ROCK, YR_B_LIGHT_STYLE, YR_B_RING, YR_B_WEAPON_TIME, YR_B_IMPACT_STYLE, YR_B_DEBRIS_IMPACT, YR_B_EXTRA_SHADOW, YR_B_BURST_CONTROL, YR_B_VISUAL_ENDPOINT, YR_B_UI_OPTION, YR_B_HIT_POLICY, YR_B_MARKER, YR_B_ECONOMY, YR_B_SCHEDULE, YR_B_STANCE, YR_B_CLICK, YR_B_GRIND_AUDIO, YR_B_SETTLED, YR_B_FIELD_AMMO, YR_B_LAND_SITE, YR_B_BLAST_SHAPE, YR_B_MAP_IMPACT, YR_B_UNDERLAY, YR_B_WIDGET_PICK, YR_B_OVERLOAD, YR_B_OVERLOAD_SOUND, YR_B_EXPIRY_FX, YR_B_DEATH_ART, YR_B_DEPLOY_ART, YR_B_ATTACHED_ART, YR_B_AIR_DRAW, YR_B_MUZZLE, YR_B_DISTANCE, YR_B_AREA_POINT, YR_B_TARGET_TIMING, YR_B_SPECIAL_RULE, YR_B_POD_RULE, YR_B_CAMEO, YR_B_BLAST_DEPTH, YR_B_ROTATION, YR_B_MOUNT_DRAW, YR_B_PRE_FIRE, YR_B_PROTECTION, YR_B_TEMPORAL_STEP, YR_B_ART_LOCAL, YR_B_SMUDGE_STAMP, YR_B_TOOLTIP, YR_B_DELIVERY, YR_B_HIT_RELEASE, YR_B_PARASITE_EXIT, YR_B_HIT_CHANGE, YR_B_HIT_CREDITS, YR_B_HIT_POSTED, YR_B_TRIGGER_PLAN, YR_B_TRIGGER_RESULT, YR_B_PROVOKE, YR_B_AUTO_STRUCTURE, YR_B_SEARCH, YR_B_CONTROL_CHANGE, YR_B_CONTROL_RULE, YR_B_CONTROL_BUDGET, YR_B_WORLD_HIT, YR_B_TARGET_WRITE, YR_B_SEAT_HIT, YR_B_FIELD_EMIT, YR_B_INTERCEPT, YR_B_INTERCEPT_AREA, YR_B_SHOT_DAMAGE, YR_B_JET_PROFILE, YR_B_SW_PICK, YR_B_AIR_EDGE, YR_B_FALL_DAMAGE, YR_B_DEATH_GATE,YR_B_DEATH_LOADOUT, YR_B_LAYER_POLICY, YR_B_LAYER_MOVED, YR_B_SHIELD_PLAN, YR_B_DESCENT, YR_B_FALL_TARGETS, YR_B_FIELD_LEVEL, YR_B_FIELD_LIGHT, YR_B_SHIELD_COVER, YR_B_SHIELD_COMMITTED, YR_B_DISPLACE,YR_B_DISPLACE_RESULT, YR_B_AIR_SPAWN, YR_B_SHIELD_PROFILE, YR_B_LOCAL_LOSS,YR_B_LOCAL_CUE, YR_B_ORDER_POLICY, YR_B_FOLLOW_ROUTE,YR_B_FOLLOW_RESULT, YR_B_AIR_RUN,YR_B_AIR_RUN_RESULT, YR_B_LIMIT }` | —
+枚举 | [`YR_B_FREE_VICTIM`](../modern/game/extensions/yrpp_b_api.h#L295) | `enum { YR_B_FREE_VICTIM=1, YR_B_FREE_CONTROLLED=2, YR_B_CLEAR_DISGUISE=4, YR_B_FREE_QUIET=8 }` | —
+枚举 | [`YR_B_BLAST_CYLINDER`](../modern/game/extensions/yrpp_b_api.h#L301) | `enum { YR_B_BLAST_CYLINDER=1,YR_B_BLAST_SKIP_AIR=2,YR_B_BLAST_SKIP_GROUND=4 }` | —
+枚举 | [`YR_B_WARP_MULTIPLIERS`](../modern/game/extensions/yrpp_b_api.h#L317) | `enum { YR_B_WARP_MULTIPLIERS=1, YR_B_WARP_VERSUS=2 }` | —
+枚举 | [`YR_B_AT_DETONATION`](../modern/game/extensions/yrpp_b_api.h#L318) | `enum { YR_B_AT_DETONATION=1, YR_B_AT_RECEIVE }` | —
+枚举 | [`YR_B_POLICY_PROJECTILE`](../modern/game/extensions/yrpp_b_api.h#L319) | `enum { YR_B_POLICY_PROJECTILE=1,YR_B_POLICY_AREA,YR_B_POLICY_RECEIVE, YR_B_POLICY_FOOTPRINT,YR_B_POLICY_DIRECT }` | —
+枚举 | [`YR_B_POLICY_MERGE`](../modern/game/extensions/yrpp_b_api.h#L321) | `enum { YR_B_POLICY_MERGE=8,YR_B_POLICY_SINGLE=16 }` | —
+枚举 | [`YR_B_POLICY_KEEP_ONE`](../modern/game/extensions/yrpp_b_api.h#L329) | `enum { YR_B_POLICY_KEEP_ONE=32 }` | —
+枚举 | [`YR_B_POLICY_DENY`](../modern/game/extensions/yrpp_b_api.h#L330) | `enum { YR_B_POLICY_DENY=1,YR_B_POLICY_SCALE=2,YR_B_POLICY_ALLIED=4 }` | —
+枚举 | [`YR_B_SCHED_PRIORITY`](../modern/game/extensions/yrpp_b_api.h#L341) | `enum { YR_B_SCHED_PRIORITY=1,YR_B_SCHED_PICKED,YR_B_SCHED_CREATED, YR_B_SCHED_UPDATE,YR_B_SCHED_ENDED }` | —
+枚举 | [`YR_B_STANCE_STRUCTURE`](../modern/game/extensions/yrpp_b_api.h#L347) | `enum { YR_B_STANCE_STRUCTURE=1,YR_B_STANCE_SCAN,YR_B_STANCE_RETALIATE }` | —
+结构 | [`YR_BClickTestV1`](../modern/game/extensions/yrpp_b_api.h#L353) | `YR_BClickTestV1` | —
+辅助回调 | [`YR_BClickTestV1.test`](../modern/game/extensions/yrpp_b_api.h#L354) | `int32_t (__cdecl *test)(const YR_TechnoRefV1*)` | —
+结构 | [`YR_BScheduleV1`](../modern/game/extensions/yrpp_b_api.h#L356) | `int32_t created,total,required,full,moving,reforming,forced,defense` | —
+枚举 | [`YR_B_ECON_REPAIR`](../modern/game/extensions/yrpp_b_api.h#L365) | `enum { YR_B_ECON_REPAIR=1,YR_B_ECON_RESCAN,YR_B_ECON_REFINERY,YR_B_ECON_STORAGE, YR_B_ECON_DEFEND,YR_B_ECON_STATION,YR_B_ECON_CAPTURE_SELL,YR_B_ECON_ANGER, YR_B_ECON_AUTO_REPAIR,YR_B_ECON_HUNT,YR_B_ECON_GRIND, YR_B_ECON_KEEP_CENTER,YR_B_ECON_CENTER,YR_B_ECON_STRAY, YR_B_ECON_SUCCESSOR,YR_B_ECON_INHERIT,YR_B_ECON_JAM,YR_B_ECON_JAM_STEP,YR_B_ECON_SHARE }` | —
+枚举 | [`YR_B_SETTLED_ORE`](../modern/game/extensions/yrpp_b_api.h#L381) | `enum { YR_B_SETTLED_ORE=1,YR_B_SETTLED_GRIND,YR_B_SETTLED_SHIELD }` | —
+枚举 | [`YR_B_UI_CSF_SPACES`](../modern/game/extensions/yrpp_b_api.h#L391) | `enum { YR_B_UI_CSF_SPACES=1,YR_B_UI_CHAT,YR_B_UI_TIMER_SECONDS,YR_B_UI_TIMER_BLINK, YR_B_UI_PLAN_PATHS,YR_B_UI_CENTER_PAUSE,YR_B_UI_HIDE_EMPTY,YR_B_UI_LOADING_NOTE,YR_B_UI_REPAIR_ON, YR_B_UI_TEXT,YR_B_UI_WHEEL,YR_B_UI_HOVER,YR_B_UI_SCHEME, YR_B_UI_STEALTH,YR_B_UI_RADAR,YR_B_UI_REMAP,YR_B_UI_LOCKED }` | —
+枚举 | [`YR_B_INPUT_REPAIR`](../modern/game/extensions/yrpp_b_api.h#L401) | `enum { YR_B_INPUT_REPAIR=0x10001 }` | —
+回调类型 | [`YR_BPageStageV1`](../modern/game/extensions/yrpp_b_api.h#L407) | `typedef int32_t (__cdecl *YR_BPageStageV1)(const char* csf,int32_t width,int32_t lines)` | —
+结构 | [`YR_BPageV1`](../modern/game/extensions/yrpp_b_api.h#L408) | `const struct YR_SidebarConfigV2* config; const char* country; int32_t observer,campaign` | —
+辅助回调 | [`YR_BPageV1.stage`](../modern/game/extensions/yrpp_b_api.h#L412) | `YR_BPageStageV1 stage` | —
+枚举 | [`YR_B_BURST_FIRED`](../modern/game/extensions/yrpp_b_api.h#L423) | `enum { YR_B_BURST_FIRED=1,YR_B_BURST_SWITCH,YR_B_BURST_IDLE,YR_B_SKIP_CHARGE }` | —
+枚举 | [`YR_B_END_LASER`](../modern/game/extensions/yrpp_b_api.h#L427) | `enum { YR_B_END_LASER=1,YR_B_END_BOLT,YR_B_END_BEAM }` | —
+枚举 | [`YR_B_PULSE_DENY`](../modern/game/extensions/yrpp_b_api.h#L440) | `enum { YR_B_PULSE_DENY=-2, YR_B_PULSE_AUTO=-1, YR_B_PULSE_CANDIDATE=1, YR_B_PULSE_AIM, YR_B_PULSE_FIRE, YR_B_PULSE_QUEUED, YR_B_PULSE_FIRED, YR_B_PULSE_CANCELLED }` | —
+枚举 | [`YR_B_WIN`](../modern/game/extensions/yrpp_b_api.h#L457) | `enum { YR_B_WIN=1,YR_B_LOSS,YR_B_SUPER_NOTICE,YR_B_FRAME_NOTICE,YR_B_LINK_NOTICE, YR_B_IMPACT_NOTICE }` | —
+枚举 | [`YR_B_SELF`](../modern/game/extensions/yrpp_b_api.h#L462) | `enum { YR_B_SELF=1,YR_B_ALLY,YR_B_ENEMY }` | —
+结构 | [`YR_BNoticeV1`](../modern/game/extensions/yrpp_b_api.h#L463) | `uint32_t struct_size; int32_t duration; char theme[32],eva[40]; uint16_t text[128]` | —
+枚举 | [`YR_B_CENTER`](../modern/game/extensions/yrpp_b_api.h#L474) | `enum { YR_B_CENTER=1,YR_B_OCCUPIED=2,YR_B_SLOTS=4,YR_B_OFFSETS=8 }` | —
+枚举 | [`YR_B_COMBAT_LIGHT`](../modern/game/extensions/yrpp_b_api.h#L480) | `enum { YR_B_COMBAT_LIGHT=1,YR_B_SHAKE=2 }` | —
+枚举 | [`YR_B_JITTER`](../modern/game/extensions/yrpp_b_api.h#L505) | `enum { YR_B_JITTER=1,YR_B_BURST_WAIT,YR_B_CHARGED,YR_B_CHARGE_FRAME, YR_B_FIRE_SEQUENCE,YR_B_SEQUENCE_SHOT,YR_B_RETARGET_SEQUENCE }` | —
+枚举 | [`YR_B_MARK_SELF`](../modern/game/extensions/yrpp_b_api.h#L516) | `enum { YR_B_MARK_SELF=1,YR_B_MARK_ALLY=2,YR_B_MARK_ENEMY=4,YR_B_MARK_NEUTRAL=8 }` | —
+枚举 | [`YR_B_PALETTE_FILE`](../modern/game/extensions/yrpp_b_api.h#L543) | `enum { YR_B_PALETTE_FILE=65536 }` | —
+枚举 | [`YR_B_REPLACE`](../modern/game/extensions/yrpp_b_api.h#L567) | `enum { YR_B_REPLACE=1,YR_B_ADD,YR_B_REMOVE_SELECTION,YR_B_CLEAR_SELECTION, YR_B_FOCUS_SELECTION, YR_B_SELECTION_MISS, YR_B_SELECT_GROUP, YR_B_HOLD_KEY }` | —
+枚举 | [`YR_B_DEFAULT_HARVESTER`](../modern/game/extensions/yrpp_b_api.h#L576) | `enum { YR_B_DEFAULT_HARVESTER=1, YR_B_CONTROLLED=2, YR_B_PERMANENT=4, YR_B_ON_SCREEN=8 }` | —
+枚举 | [`YR_B_MOVE_VOICE`](../modern/game/extensions/yrpp_b_api.h#L582) | `enum { YR_B_MOVE_VOICE=1,YR_B_ENTER_VOICE,YR_B_HIT_VOICE,YR_B_FREE_VOICE, YR_B_ATTACK_VOICE,YR_B_ANIM_VOICE, YR_B_EMPTY_HOLD }` | —
+枚举 | [`YR_B_SEAT_DAMAGE`](../modern/game/extensions/yrpp_b_api.h#L585) | `enum { YR_B_SEAT_DAMAGE=1,YR_B_SEAT_FATAL=2 }` | —
+枚举 | [`YR_B_PARTICLE`](../modern/game/extensions/yrpp_b_api.h#L589) | `enum { YR_B_PARTICLE=1, YR_B_SYSTEM, YR_B_ANIMATION, YR_B_GROUND, YR_B_PROJECTILE, YR_B_DEBRIS=7 }` | —
+枚举 | [`YR_B_PASS`](../modern/game/extensions/yrpp_b_api.h#L595) | `enum { YR_B_PASS=0, YR_B_SET=1, YR_B_STOP=2 }` | —
+枚举 | [`YR_B_NATIVE`](../modern/game/extensions/yrpp_b_api.h#L596) | `enum { YR_B_NATIVE=0, YR_B_VELOCITY=1, YR_B_EXPLODE=2, YR_B_REMOVE=3, YR_B_RETARGET=4 }` | —
+枚举 | [`YR_B_SCRIPT_ID`](../modern/game/extensions/yrpp_b_api.h#L597) | `enum { YR_B_SCRIPT_ID=1, YR_B_ACTION_ID=2, YR_B_EVENT_ID=3 }` | —
+结构 | [`YR_BPointV1`](../modern/game/extensions/yrpp_b_api.h#L598) | `int32_t x,y,z` | —
+结构 | [`YR_BSowV1`](../modern/game/extensions/yrpp_b_api.h#L617) | `uint32_t struct_size,count; int32_t resource,min_cells,max_cells,min_stage,max_stage,particle; const YR_BPointV1* offsets` | —
+结构 | [`YR_BHouseV1`](../modern/game/extensions/yrpp_b_api.h#L622) | `int32_t slot,id; uint64_t generation` | —
+结构 | [`YR_BFlightV1`](../modern/game/extensions/yrpp_b_api.h#L623) | `YR_BPointV1 destination; double vx,vy,vz; int32_t weapon,warhead,damage,speed; const char *projectile_name,*weapon_name,*warhead_name` | —
+结构 | [`YR_BFuseV1`](../modern/game/extensions/yrpp_b_api.h#L633) | `YR_TechnoRefV1 target; int32_t lease` | —
+结构 | [`YR_BBombV1`](../modern/game/extensions/yrpp_b_api.h#L637) | `uint32_t struct_size; int32_t lease,planted,due,on_death,weapon,limbo; YR_TechnoRefV1 planter; YR_BHouseV1 owner` | —
+枚举 | [`YR_B_POLICY_HARVEST`](../modern/game/extensions/yrpp_b_api.h#L646) | `enum { YR_B_POLICY_HARVEST=1, YR_B_POLICY_ENGINEER, YR_B_POLICY_KEEP_LOCK, YR_B_POLICY_FOLLOW_SELF, YR_B_POLICY_CONTROLLED, YR_B_POLICY_BERZERK, YR_B_POLICY_PSYCHIC, YR_B_POLICY_STRAY, YR_B_POLICY_PURSUIT, YR_B_POLICY_FRIENDLY,YR_B_POLICY_CURSOR, YR_B_POLICY_ESTIMATE, YR_B_POLICY_DEPLETED, YR_B_POLICY_DROP, YR_B_POLICY_WALL, YR_B_POLICY_RESCAN, YR_B_POLICY_SCAN_BELOW, YR_B_POLICY_BELOW, YR_B_POLICY_MIN_RANGE,YR_B_POLICY_MAX_RANGE, YR_B_POLICY_STRAFE, YR_B_POLICY_PASSES, YR_B_POLICY_AMMO,YR_B_POLICY_CELL,YR_B_POLICY_SIM_BURST, YR_B_POLICY_DELAY, YR_B_POLICY_AGGRESSIVE, YR_B_POLICY_SCORE }` | —
+枚举 | [`YR_B_RUN_FIRST`](../modern/game/extensions/yrpp_b_api.h#L672) | `enum { YR_B_RUN_FIRST=1,YR_B_RUN_NEXT,YR_B_RUN_SPY_ENTER,YR_B_RUN_SPY_EXIT,YR_B_RUN_DIRECTIONAL }` | —
+枚举 | [`YR_B_RUN_ALTERNATE`](../modern/game/extensions/yrpp_b_api.h#L675) | `enum { YR_B_RUN_ALTERNATE=1,YR_B_RUN_SPEND=2,YR_B_RUN_CELL=4 }` | —
+枚举 | [`YR_B_SCAN_STOP`](../modern/game/extensions/yrpp_b_api.h#L676) | `enum { YR_B_SCAN_STOP=1,YR_B_SCAN_MOVE,YR_B_SCAN_HARVEST,YR_B_SCAN_ATTACK_LOST, YR_B_SCAN_SITE_LOST,YR_B_SCAN_LOST,YR_B_SCAN_DAMAGED,YR_B_SCAN_PREDICTED }` | —
+结构 | [`YR_BKillV1`](../modern/game/extensions/yrpp_b_api.h#L680) | `YR_BHouseV1 victim; int32_t victim_kind,victim_type,killer_kind,killer_type,points,capture; int32_t veteran_rank,mind_controlled,neutral; uint32_t killer_allies,victim_allies` | —
+枚举 | [`YR_B_ALERT_RADAR`](../modern/game/extensions/yrpp_b_api.h#L691) | `enum { YR_B_ALERT_RADAR=1,YR_B_ALERT_SOUND=2,YR_B_ALERT_EVA=4 }` | —
+结构 | [`YR_BAlertV1`](../modern/game/extensions/yrpp_b_api.h#L692) | `YR_BHouseV1 source; int32_t warhead,malicious,allied,onscreen,in_playfield,insignificant,spawned; int32_t feedback,attack,damage,building` | —
+结构 | [`YR_BCombatV1`](../modern/game/extensions/yrpp_b_api.h#L701) | `YR_TechnoRefV1 source; int32_t weapon,warhead,distance,armor,delay,self_owned; const YR_EffectItemV1* items; uint32_t count` | —
+枚举 | [`YR_B_DRIVING`](../modern/game/extensions/yrpp_b_api.h#L746) | `enum { YR_B_DRIVING=1,YR_B_HOVERING,YR_B_SAILING,YR_B_WALKING,YR_B_GRAPPLE,YR_B_SINKING }` | —
+枚举 | [`YR_B_AIRBURST_CHILD`](../modern/game/extensions/yrpp_b_api.h#L765) | `enum { YR_B_AIRBURST_CHILD=1, YR_B_FRAGMENT_CHILD=2, YR_B_PAYLOAD_CHILD=3 }` | —
+枚举 | [`YR_B_FX_LASER`](../modern/game/extensions/yrpp_b_api.h#L766) | `enum { YR_B_FX_LASER=1, YR_B_FX_BOLT=2, YR_B_FX_RAD=4, YR_B_FX_SYSTEM=8, YR_B_FX_MUZZLE=16, YR_B_FX_REPORT=32 }` | —
+结构 | [`YR_BPlanV1`](../modern/game/extensions/yrpp_b_api.h#L800) | `int32_t node,attempts,credits,reserved,kind,candidate,quantity,age; int32_t mode,players,difficulty,power,drain; int32_t starting_points; uint32_t participants,alive,allies; int32_t preplaced,repair` | —
+结构 | [`YR_BSceneV1`](../modern/game/extensions/yrpp_b_api.h#L809) | `int32_t frame,layer,palette,facing,resource,brightness,observer,flags; const char* type_name` | —
+结构 | [`YR_BActionV1`](../modern/game/extensions/yrpp_b_api.h#L813) | `int32_t space,number,parameter,waypoint,format,first` | —
+结构 | [`YR_BSelectionV1`](../modern/game/extensions/yrpp_b_api.h#L816) | `YR_TechnoRefV1 object; int32_t type_index` | —
+结构 | [`YR_BSelectionInfoV1`](../modern/game/extensions/yrpp_b_api.h#L823) | `uint32_t struct_size; int32_t category,type_index,cost,actual_cost,ordinal,selected,eligible; const char *name,*group; const uint16_t* label` | —
+结构 | [`YR_BInputV1`](../modern/game/extensions/yrpp_b_api.h#L829) | `uint32_t key,modifiers,count; const YR_BSelectionV1* selection` | —
+辅助回调 | [`YR_BInputV1.message`](../modern/game/extensions/yrpp_b_api.h#L834) | `int32_t (__cdecl *message)(const uint16_t*,uint32_t length,int32_t ticks)` | —
+辅助回调 · 可选 | [`YR_BInputV1.describe`](../modern/game/extensions/yrpp_b_api.h#L837) | `int32_t (__cdecl *describe)(const YR_TechnoRefV1*,int32_t ordinal,YR_BSelectionInfoV1*)` | —
+辅助回调 | [`YR_BInputV1.at`](../modern/game/extensions/yrpp_b_api.h#L842) | `int32_t (__cdecl *at)(uint32_t index,YR_BSelectionV1*)` | —
+辅助回调 | [`YR_BInputV1.next_owned`](../modern/game/extensions/yrpp_b_api.h#L849) | `int32_t (__cdecl *next_owned)(uint64_t* cursor,YR_BSelectionV1*)` | —
+辅助回调 | [`YR_BInputV1.harvesting`](../modern/game/extensions/yrpp_b_api.h#L850) | `int32_t (__cdecl *harvesting)(const YR_TechnoRefV1*)` | —
+辅助回调 · 可选 | [`YR_BInputV1.traits`](../modern/game/extensions/yrpp_b_api.h#L855) | `int32_t (__cdecl *traits)(const YR_TechnoRefV1*)` | —
+辅助回调 | [`YR_BInputV1.localized`](../modern/game/extensions/yrpp_b_api.h#L859) | `const uint16_t* (__cdecl *localized)(const char* key)` | —
+结构 | [`YR_BShadowLayerV1`](../modern/game/extensions/yrpp_b_api.h#L869) | `int32_t layer,frame` | —
+结构 | [`YR_BPictureV1`](../modern/game/extensions/yrpp_b_api.h#L870) | `int32_t frame,brightness,dx,dy,scale,visible,image,palette; int32_t observer,player_slot,owner_slot,allied,health,maximum` | —
+枚举 | [`YR_B_ALTITUDE`](../modern/game/extensions/yrpp_b_api.h#L876) | `enum { YR_B_ALTITUDE=1,YR_B_AIRCRAFT_ART=2,YR_B_JET_ART=4, YR_B_SELECTED_ART=8,YR_B_HOVER_ART=16,YR_B_VOXEL_ART=32 }` | —
+结构 | [`YR_BPictureViewV1`](../modern/game/extensions/yrpp_b_api.h#L878) | `YR_BPictureV1 base; uint32_t size,flags; int32_t altitude,cruise,category,rank` | —
+结构 | [`YR_BUnitArtV1`](../modern/game/extensions/yrpp_b_api.h#L889) | `uint32_t struct_size; int32_t health,maximum,ammo,passengers,rank,water,bridge,voxel; double stored` | —
+结构 | [`YR_BBadgeInputV1`](../modern/game/extensions/yrpp_b_api.h#L915) | `int32_t rank,weapon,passengers` | —
+辅助回调 | [`YR_BBadgeInputV1.occupied`](../modern/game/extensions/yrpp_b_api.h#L917) | `int32_t (__cdecl *occupied)(void)` | —
+结构 | [`YR_BBadgeV1`](../modern/game/extensions/yrpp_b_api.h#L919) | `uint32_t struct_size; char image[32],palette[32]` | —
+结构 | [`YR_BQueueV1`](../modern/game/extensions/yrpp_b_api.h#L923) | `int32_t operation,category,index,naval,option,power,drain,credits,alive,buildings` | —
+结构 | [`YR_BStepV1`](../modern/game/extensions/yrpp_b_api.h#L926) | `int32_t number,argument,first; void* context` | —
+辅助回调 | [`YR_BStepV1.next`](../modern/game/extensions/yrpp_b_api.h#L930) | `int32_t (__cdecl *next)(void*,YR_TechnoRefV1*)` | —
+枚举 | [`YR_B_SW_INSPECT`](../modern/game/extensions/yrpp_b_api.h#L932) | `enum { YR_B_SW_INSPECT=0,YR_B_SW_GRANT,YR_B_SW_LOSE,YR_B_SW_CHARGE,YR_B_SW_HOLD,YR_B_SW_FIRE,YR_B_SW_STRIKE }` | —
+枚举 | [`YR_B_IGNORE_INHIBITORS`](../modern/game/extensions/yrpp_b_api.h#L933) | `enum { YR_B_IGNORE_INHIBITORS=1,YR_B_IGNORE_DESIGNATORS=2 }` | —
+枚举 | [`YR_B_SW_ABSENT`](../modern/game/extensions/yrpp_b_api.h#L934) | `enum { YR_B_SW_ABSENT=-10,YR_B_SW_WAIT=-11,YR_B_SW_SUSPENDED=-12,YR_B_SW_COST=-13, YR_B_SW_TARGET=-14,YR_B_SW_CONSTRAINT=-15,YR_B_SW_BUSY=-16,YR_B_SW_VETO=-17,YR_B_SW_REJECT=-18 }` | —
+枚举 | [`YR_B_REQUEST_ROLLS`](../modern/game/extensions/yrpp_b_api.h#L946) | `enum { YR_B_REQUEST_ROLLS=1001, YR_B_ROLLS_READY=1002 }` | —
+结构 | [`YR_BSuccessorV1`](../modern/game/extensions/yrpp_b_api.h#L947) | `int32_t index,action,flags` | —
+枚举 | [`YR_B_PLAN_DIRECT`](../modern/game/extensions/yrpp_b_api.h#L958) | `enum { YR_B_PLAN_DIRECT=1,YR_B_PLAN_AFTER=2 }` | —
+枚举 | [`YR_B_PLAN_STORE`](../modern/game/extensions/yrpp_b_api.h#L959) | `enum { YR_B_PLAN_STORE=1,YR_B_PLAN_ADJUST=2 }` | —
+枚举 | [`YR_B_GRANT_ONCE`](../modern/game/extensions/yrpp_b_api.h#L960) | `enum { YR_B_GRANT_ONCE=1,YR_B_RESET_CHARGE=2,YR_B_READY_CHARGE=4,YR_B_RESET_NEW=8 }` | —
+结构 | [`YR_BChainResultV1`](../modern/game/extensions/yrpp_b_api.h#L961) | `YR_BSuccessorV1 request; int32_t ordinal,status` | —
+结构 | [`YR_BSuperV1`](../modern/game/extensions/yrpp_b_api.h#L965) | `uint32_t struct_size; int32_t present,ready,suspended,one_time,remaining,shots,available,affordable,allowed,valid; int32_t max_shots,amount; float min_range,max_range` | —
+结构 | [`YR_BActorV1`](../modern/game/extensions/yrpp_b_api.h#L971) | `uint32_t struct_size; YR_BHouseV1 owner; YR_BPointV1 position; int32_t ammo,driver_killed,strength,weapon,range,damage,warhead; YR_TechnoRefV1 parasite; int32_t falling,shield,mission,armor` | —
+结构 | [`YR_BLauncherV1`](../modern/game/extensions/yrpp_b_api.h#L982) | `YR_BActorV1 base; int32_t burst,weapon_burst; double firepower,veteran` | —
+结构 | [`YR_BActorStateV1`](../modern/game/extensions/yrpp_b_api.h#L989) | `YR_BLauncherV1 launcher; YR_TechnoRefV1 target; int32_t maximum,rank,curtain,force,emp,deactivated,transported,sinking; int32_t underground,warping,limbo,active,charge,stage` | —
+枚举 | [`YR_B_OVERRIDE_ATTACK`](../modern/game/extensions/yrpp_b_api.h#L995) | `enum { YR_B_OVERRIDE_ATTACK=1,YR_B_RELEASE_ATTACK=2 }` | —
+结构 | [`YR_BCandidateV1`](../modern/game/extensions/yrpp_b_api.h#L1003) | `uint32_t struct_size; int32_t weapon,warhead,ammo_cost,has_ammo,never_use,anti_air,anti_ground; int32_t minimum_range,maximum_range,target_air,target_water,target_bridge; int32_t can_fire,native_reason,flags; double versus` | —
+结构 | [`YR_BViewStateV1`](../modern/game/extensions/yrpp_b_api.h#L1010) | `uint32_t struct_size; int32_t tracking,grey,allies,viewed,shade,overridden; YR_BHouseV1 house` | —
+结构 | [`YR_BPathV1`](../modern/game/extensions/yrpp_b_api.h#L1015) | `YR_BPointV1 source,destination; double vx,vy,vz; int32_t range,damage,speed,impact,forced,exhausted` | —
+枚举 | [`YR_B_SEGMENT`](../modern/game/extensions/yrpp_b_api.h#L1050) | `enum { YR_B_SEGMENT=5, YR_B_PIERCE=6, YR_B_NO_OWNER=7, YR_B_MANAGED=8, YR_B_MANAGED_ORIGIN=9, YR_B_RETARGET_POINT=10 }` | —
+枚举 | [`YR_B_POINT_HIT`](../modern/game/extensions/yrpp_b_api.h#L1073) | `enum { YR_B_POINT_HIT=1,YR_B_AREA_HIT=2,YR_B_CONTACT=3 }` | —
+枚举 | [`YR_B_FIELD_QUERY`](../modern/game/extensions/yrpp_b_api.h#L1081) | `enum { YR_B_FIELD_QUERY=0,YR_B_FIELD_SPHERE=1,YR_B_FIELD_CYLINDER=2 }` | —
+枚举 | [`YR_B_DIRECT`](../modern/game/extensions/yrpp_b_api.h#L1082) | `enum { YR_B_DIRECT=1,YR_B_SPLASH=2,YR_B_SPAWN_SHOT=3,YR_B_SPAWN_POINT=4, YR_B_FULL_WARHEAD=5,YR_B_FULL_WEAPON=6, YR_B_ORDER_ATTACK=7,YR_B_ORDER_SELL=8,YR_B_ORDER_PACK=9, YR_B_IMPACT_FIRE=10,YR_B_IMPACT_STRIKE=11, YR_B_RESET_GATTLING=12 }` | —
+枚举 | [`YR_B_AT_PROVIDER`](../modern/game/extensions/yrpp_b_api.h#L1100) | `enum { YR_B_AT_PROVIDER=256 }` | —
+枚举 | [`YR_B_AFTER_SHOT`](../modern/game/extensions/yrpp_b_api.h#L1101) | `enum { YR_B_AFTER_SHOT=5,YR_B_AFTER_KILL,YR_B_AFTER_IMPACT,YR_B_AFTER_HIT, YR_B_BEFORE_HIT, YR_B_AFTER_SUPER }` | —
+枚举 | [`YR_B_FROM_TRANSPORT`](../modern/game/extensions/yrpp_b_api.h#L1113) | `enum { YR_B_FROM_TRANSPORT=1,YR_B_FORCED_HIT=2 }` | —
+枚举 | [`YR_B_RESPONSE_RETALIATE`](../modern/game/extensions/yrpp_b_api.h#L1114) | `enum { YR_B_RESPONSE_RETALIATE=1,YR_B_RESPONSE_TAG,YR_B_RESPONSE_BASE,YR_B_RESPONSE_ALERT }` | —
+枚举 | [`YR_B_SEARCH_RANGE`](../modern/game/extensions/yrpp_b_api.h#L1115) | `enum { YR_B_SEARCH_RANGE=1,YR_B_SEARCH_ZONE,YR_B_SEARCH_REQUEST,YR_B_SEARCH_BONUS,YR_B_SEARCH_FINAL }` | —
+枚举 | [`YR_B_CONTROL_LINK`](../modern/game/extensions/yrpp_b_api.h#L1116) | `enum { YR_B_CONTROL_LINK=1,YR_B_CONTROL_MOVE,YR_B_CONTROL_UNLINK, YR_B_CONTROL_ACQUIRE,YR_B_CONTROL_RETURN_FIRE,YR_B_CONTROL_RESET,YR_B_CONTROL_LOST }` | —
+枚举 | [`YR_B_BUDGET_FULL`](../modern/game/extensions/yrpp_b_api.h#L1118) | `enum { YR_B_BUDGET_FULL=1,YR_B_BUDGET_PROBE,YR_B_BUDGET_COMMIT,YR_B_BUDGET_TRANSFER }` | —
+结构 | [`YR_BParentV1`](../modern/game/extensions/yrpp_b_api.h#L1122) | `uint32_t struct_size; int32_t instance,phase,ordinal; YR_BPointV1 destination` | —
+结构 | [`YR_BPayloadV1`](../modern/game/extensions/yrpp_b_api.h#L1127) | `uint32_t struct_size,action; YR_TechnoRefV1 source,target; YR_BHouseV1 owner; YR_BPointV1 position,destination; int32_t index,damage,distance; double vx,vy,vz` | —
+枚举 | [`YR_B_TRAVEL`](../modern/game/extensions/yrpp_b_api.h#L1139) | `enum { YR_B_TRAVEL=1, YR_B_IMPACT, YR_B_ANIM_TICK, YR_B_MAX_ACTIONS=32 }` | —
+枚举 | [`YR_B_BURST`](../modern/game/extensions/yrpp_b_api.h#L1148) | `enum { YR_B_BURST=4, YR_B_MAX_VOLLEY=4096 }` | —
+枚举 | [`YR_B_WORLD_AREA`](../modern/game/extensions/yrpp_b_api.h#L1154) | `enum { YR_B_WORLD_AREA=1,YR_B_WORLD_FULL=2 }` | —
+结构 | [`YR_BWorldHitV1`](../modern/game/extensions/yrpp_b_api.h#L1155) | `const char* warhead_name; int32_t warhead,weapon,damage,aircraft,buildings,infantry,units,limit` | —
+辅助回调 | [`YR_BWorldHitV1.at`](../modern/game/extensions/yrpp_b_api.h#L1158) | `int32_t (__cdecl *at)(uint32_t,int32_t,YR_TechnoRefV1*)` | —
+结构 | [`YR_BOrdnanceV1`](../modern/game/extensions/yrpp_b_api.h#L1160) | `YR_BPointV1 previous,destination; int32_t weapon,warhead,damage,range,impact,forced,exhausted; int32_t ordinal,status,result` | —
+结构 | [`YR_BOccupantV1`](../modern/game/extensions/yrpp_b_api.h#L1169) | `YR_TechnoRefV1 techno; int32_t height,immune_to_veins,vein_proof` | —
+结构 | [`YR_BPulseV1`](../modern/game/extensions/yrpp_b_api.h#L1173) | `int32_t overlay,frame,ramp,veins,vein_damage; void* context` | —
+辅助回调 | [`YR_BPulseV1.next`](../modern/game/extensions/yrpp_b_api.h#L1176) | `int32_t (__cdecl *next)(void*,YR_BOccupantV1*)` | —
+枚举 | [`YR_B_INTERCEPT_CLAIM`](../modern/game/extensions/yrpp_b_api.h#L1178) | `enum { YR_B_INTERCEPT_CLAIM=1,YR_B_INTERCEPT_REARM,YR_B_INTERCEPT_REPLACE }` | —
+枚举 | [`YR_B_SPAWN_DISTANCE`](../modern/game/extensions/yrpp_b_api.h#L1179) | `enum { YR_B_SPAWN_DISTANCE=1,YR_B_SPAWN_HEIGHT=2,YR_B_SPAWN_FACE=4 }` | —
+枚举 | [`YR_B_EDGE_FIXED`](../modern/game/extensions/yrpp_b_api.h#L1180) | `enum { YR_B_EDGE_FIXED=1,YR_B_EDGE_RANDOM,YR_B_EDGE_CLOSEST }` | —
+枚举 | [`YR_B_DEATH_EXPLODES`](../modern/game/extensions/yrpp_b_api.h#L1181) | `enum { YR_B_DEATH_EXPLODES=1,YR_B_DEATH_CARGO,YR_B_DEATH_CRUSHED,YR_B_DEATH_DESTROY_FX, YR_B_DEATH_FOUNDATION,YR_B_DEATH_GLOBAL_DAMAGE }` | —
+枚举 | [`YR_B_SHIELD_HIT`](../modern/game/extensions/yrpp_b_api.h#L1183) | `enum { YR_B_SHIELD_HIT=1,YR_B_SHIELD_RECOVER }` | —
+枚举 | [`YR_B_SHIELD_BIND`](../modern/game/extensions/yrpp_b_api.h#L1184) | `enum { YR_B_SHIELD_BIND=1,YR_B_SHIELD_REMOVE,YR_B_SHIELD_REBIND }` | —
+结构 | [`YR_BShieldV1`](../modern/game/extensions/yrpp_b_api.h#L1185) | `uint32_t struct_size; int32_t points,maximum,initial,due,armor,requires_power,offline; int32_t absorb,pass,discard,restart,heal,interval,respawn,delay; int32_t pierced,shatter,initialized; char name[128]` | —
+枚举 | [`YR_B_SHIFT_STEP`](../modern/game/extensions/yrpp_b_api.h#L1195) | `enum { YR_B_SHIFT_STEP=1,YR_B_SHIFT_ARC=2 }` | —
+结构 | [`YR_BDisplaceV1`](../modern/game/extensions/yrpp_b_api.h#L1196) | `uint32_t struct_size; int32_t tick; YR_BHouseV1 owner; YR_BPointV1 from,to` | —
+结构 | [`YR_BShiftProbeV1`](../modern/game/extensions/yrpp_b_api.h#L1202) | `uint32_t struct_size; YR_BPointV1 from; int32_t facing,height,airborne,bridge,deck,ground,can_enter,controlled,falling` | —
+结构 | [`YR_BJetV1`](../modern/game/extensions/yrpp_b_api.h#L1207) | `uint32_t struct_size; int32_t turn,speed,height,deviation,no_wobbles; double climb,crash,accel,wobbles` | —
+结构 | [`YR_BInterceptV1`](../modern/game/extensions/yrpp_b_api.h#L1212) | `const YR_BFlightV1 *strike,*incoming; YR_BHouseV1 other; int32_t projectile; uint64_t generation; YR_BPointV1 position; int32_t invisible; double spread` | —
+结构 | [`YR_BFieldRulesV1`](../modern/game/extensions/yrpp_b_api.h#L1221) | `uint32_t struct_size; int32_t duration,interval,maximum,decay_delay,light_delay,red,green,blue; double factor,light,tint; const char* warhead_name` | —
+结构 | [`YR_BAirSampleV1`](../modern/game/extensions/yrpp_b_api.h#L1229) | `uint32_t struct_size; YR_TechnoRefV1 actor; YR_BHouseV1 owner; int32_t x,y,allied,cloaked` | —
+结构 | [`YR_BFieldLightV1`](../modern/game/extensions/yrpp_b_api.h#L1235) | `uint32_t struct_size; int32_t ambient,red,green,blue` | —
+结构 | [`YR_BFieldV1`](../modern/game/extensions/yrpp_b_api.h#L1239) | `const char* weapon_name; const YR_BFieldRulesV1* defaults; int32_t level,radius; uint64_t generation` | —
+结构 | [`YR_BMemberV1`](../modern/game/extensions/yrpp_b_api.h#L1245) | `YR_TechnoRefV1 ref; YR_BHouseV1 owner; int32_t height,airborne,building,immune_to_radiation` | —
+结构 | [`YR_BFieldHitV1`](../modern/game/extensions/yrpp_b_api.h#L1255) | `uint32_t struct_size,action; YR_TechnoRefV1 source,target; YR_BHouseV1 owner,expected; YR_BPointV1 tile; int32_t deck,warhead,damage,projectile` | —
+结构 | [`YR_BSurfaceV1`](../modern/game/extensions/yrpp_b_api.h#L1262) | `uint32_t struct_size; int32_t height,land,water,bridge,deck,overlay,data; YR_TechnoRefV1 building` | —
+结构 | [`YR_BDispatchV1`](../modern/game/extensions/yrpp_b_api.h#L1269) | `int32_t space,number,raised,format,argument,extra,waypoint,x,y,width,height; const char* text` | —
+枚举 | [`YR_B_VIEW_GET`](../modern/game/extensions/yrpp_b_api.h#L1273) | `enum { YR_B_VIEW_GET=0,YR_B_VIEW_OWNER,YR_B_VIEW_REVEAL,YR_B_VIEW_COVER, YR_B_VIEW_ADD,YR_B_VIEW_REMOVE,YR_B_VIEW_REFRESH,YR_B_VIEW_RESET }` | —
+枚举 | [`YR_B_MAP_REVEAL`](../modern/game/extensions/yrpp_b_api.h#L1275) | `enum { YR_B_MAP_REVEAL=1,YR_B_MAP_RESHROUD,YR_B_MAP_SIGHT,YR_B_MAP_CELL,YR_B_MAP_REDUCE }` | —
+枚举 | [`YR_B_NEW_SYSTEM`](../modern/game/extensions/yrpp_b_api.h#L1276) | `enum { YR_B_NEW_SYSTEM=1,YR_B_NEW_PARTICLE,YR_B_NEW_ANIM,YR_B_BIND_ANIM,YR_B_END_SYSTEM,YR_B_END_PARTICLE, YR_B_SET_INVOKER, YR_B_NEW_INVOKED_ANIM }` | —
+结构 | [`YR_BAttachmentV1`](../modern/game/extensions/yrpp_b_api.h#L1281) | `uint32_t struct_size,operation; int32_t index; YR_BHouseV1 owner; YR_TechnoRefV1 source,target; YR_BPointV1 position,destination; const struct YR_ObjectRefV1* parent` | —
+结构 | [`YR_BAttachmentStateV1`](../modern/game/extensions/yrpp_b_api.h#L1292) | `uint32_t struct_size,parent_kind; int32_t parent_id,remaining,stage,retiring; YR_BHouseV1 owner; YR_TechnoRefV1 source,target; YR_BPointV1 position,destination; char type_name[64]` | —
+枚举 | [`YR_B_ORIGIN_TECHNO`](../modern/game/extensions/yrpp_b_api.h#L1302) | `enum { YR_B_ORIGIN_TECHNO=6,YR_B_ORIGIN_HOUSE,YR_B_ORIGIN_WEAPON,YR_B_ORIGIN_WARHEAD }` | —
+枚举 | [`YR_B_DELAY`](../modern/game/extensions/yrpp_b_api.h#L1303) | `enum { YR_B_DELAY=1,YR_B_SKIP_UNKNOWN=2,YR_B_REFRESH_ALL=4,YR_B_REFRESH_ATTACH=8,YR_B_SAME_SOURCE=16 }` | —
+结构 | [`YR_BOriginV1`](../modern/game/extensions/yrpp_b_api.h#L1304) | `uint32_t struct_size,kind; const struct YR_ObjectRefV1* object; YR_TechnoRefV1 techno; YR_BHouseV1 house; uint64_t generation; int32_t index` | —
+结构 | [`YR_BLayerFilterV1`](../modern/game/extensions/yrpp_b_api.h#L1316) | `uint32_t struct_size; int32_t source_kind,origin_id,invoker_id,house_id; uint64_t generation` | —
+结构 | [`YR_BLayerV1`](../modern/game/extensions/yrpp_b_api.h#L1321) | `uint32_t struct_size,count,source_kind,channel; int32_t invoker_id,house_id,origin_id,delay,recreate,applied; int64_t start,end; char name[64]` | —
+枚举 | [`YR_B_WATCH_LAYER`](../modern/game/extensions/yrpp_b_api.h#L1331) | `enum { YR_B_WATCH_LAYER=1u<<23 }` | —
+结构 | [`YR_BLayerPolicyV1`](../modern/game/extensions/yrpp_b_api.h#L1332) | `const YR_BLayerV1* layer; int32_t health,maximum,ammo,mission,queued,land,sequence,has_destination; int32_t moving,harvesting,human,shots,hits` | —
+枚举 | [`YR_B_UNKNOWN_LAYER`](../modern/game/extensions/yrpp_b_api.h#L1337) | `enum { YR_B_UNKNOWN_LAYER=0,YR_B_WAIT_LAYER,YR_B_LIVE_LAYER,YR_B_OFFLINE_LAYER, YR_B_ENDED_LAYER,YR_B_RESTART_LAYER }` | —
+结构 | [`YR_BLayerInfoV1`](../modern/game/extensions/yrpp_b_api.h#L1339) | `YR_BLayerV1 base; int32_t state,duration,shots,hits; int64_t projected_start,projected_end; double firepower,armor,speed,rof,experience; int32_t cloak,disable_weapons` | —
+结构 | [`YR_BLayerDropV1`](../modern/game/extensions/yrpp_b_api.h#L1358) | `const char* name; uint32_t minimum,maximum` | —
+结构 | [`YR_BLayerEditV1`](../modern/game/extensions/yrpp_b_api.h#L1359) | `uint32_t struct_size,flags,add_count,remove_count; const YR_EffectItemV1* add; const YR_BLayerDropV1* remove` | —
+枚举 | [`YR_B_ACTIVATE_LAYER`](../modern/game/extensions/yrpp_b_api.h#L1374) | `enum { YR_B_ACTIVATE_LAYER=1,YR_B_EXPIRE_LAYER,YR_B_DISCARD_LAYER, YR_B_REMOVE_LAYER,YR_B_DEATH_LAYER }` | —
+结构 | [`YR_BLoadV1`](../modern/game/extensions/yrpp_b_api.h#L1382) | `const char *mission,*background,*palette; int32_t x,y` | —
+辅助回调 | [`YR_BLoadV1.read`](../modern/game/extensions/yrpp_b_api.h#L1385) | `int32_t (__cdecl *read)(int32_t scope,const char* key,char* out,uint32_t capacity)` | —
+结构 | [`YR_BLayoutV1`](../modern/game/extensions/yrpp_b_api.h#L1387) | `const char *background,*palette` | —
+结构 | [`YR_BCampaignV1`](../modern/game/extensions/yrpp_b_api.h#L1388) | `const char *mission,*briefing_key,*normal,*alternate,*text_key; int32_t retry` | —
+辅助回调 | [`YR_BCampaignV1.flag`](../modern/game/extensions/yrpp_b_api.h#L1391) | `int32_t (__cdecl *flag)(int32_t global_scope,int32_t index,int32_t* out)` | —
+辅助回调 | [`YR_BCampaignV1.set_key`](../modern/game/extensions/yrpp_b_api.h#L1392) | `int32_t (__cdecl *set_key)(const char*)` | —
+枚举 | [`YR_B_AUDIO_PLAY`](../modern/game/extensions/yrpp_b_api.h#L1394) | `enum { YR_B_AUDIO_PLAY=1,YR_B_AUDIO_PLAY_AT,YR_B_AUDIO_STOP,YR_B_AUDIO_LIVE,YR_B_AUDIO_VOLUME }` | —
+枚举 | [`YR_B_PIXEL`](../modern/game/extensions/yrpp_b_api.h#L1395) | `enum { YR_B_PIXEL=1,YR_B_LINE,YR_B_FILL }` | —
+结构 | [`YR_BPrimitiveV1`](../modern/game/extensions/yrpp_b_api.h#L1396) | `uint32_t shape,color; int32_t x,y,x2,y2` | —
+结构 | [`YR_BEmissionV1`](../modern/game/extensions/yrpp_b_api.h#L1414) | `YR_BPointV1 position; uint32_t count; const int32_t* animations` | —
+结构 | [`YR_BMotionSampleV1`](../modern/game/extensions/yrpp_b_api.h#L1419) | `uint32_t struct_size; YR_BPointV1 point; int32_t underground,drop_pod,observer,allied,sensed,shrouded,fog` | —
+结构 | [`YR_BMotionV1`](../modern/game/extensions/yrpp_b_api.h#L1424) | `const char* name; int32_t removed,mission,moving_order,cloaked,uncloaking,selected,hovered; int32_t airborne,spawn_owner,body,turret` | —
+辅助回调 | [`YR_BMotionV1.sample`](../modern/game/extensions/yrpp_b_api.h#L1428) | `int32_t (__cdecl *sample)(YR_BPointV1 flh,uint32_t flags,YR_BMotionSampleV1*)` | —
+结构 | [`YR_BStampV1`](../modern/game/extensions/yrpp_b_api.h#L1430) | `int32_t animation,frame,x,y,brightness,translucency` | —
+结构 | [`YR_BRasterV1`](../modern/game/extensions/yrpp_b_api.h#L1435) | `uint32_t struct_size; int32_t x,y,width,height; uint32_t count; const uint32_t* pixels` | —
+结构 | [`YR_BRenderV1`](../modern/game/extensions/yrpp_b_api.h#L1441) | `int32_t width,height,camera_x,camera_y` | —
+辅助回调 | [`YR_BRenderV1.draw`](../modern/game/extensions/yrpp_b_api.h#L1444) | `int32_t (__cdecl *draw)(const YR_BPrimitiveV1*,uint32_t)` | —
+辅助回调 | [`YR_BRenderV1.stamp`](../modern/game/extensions/yrpp_b_api.h#L1447) | `int32_t (__cdecl *stamp)(const YR_BStampV1*,uint32_t)` | —
+辅助回调 | [`YR_BRenderV1.project`](../modern/game/extensions/yrpp_b_api.h#L1448) | `int32_t (__cdecl *project)(YR_BPointV1 world,YR_BPointV1* screen)` | —
+辅助回调 | [`YR_BRenderV1.blend`](../modern/game/extensions/yrpp_b_api.h#L1449) | `int32_t (__cdecl *blend)(const YR_BRasterV1*)` | —
+枚举 | [`YR_B_MARKER_BEFORE`](../modern/game/extensions/yrpp_b_api.h#L1455) | `enum { YR_B_MARKER_BEFORE=1,YR_B_MARKER_AFTER }` | —
+枚举 | [`YR_B_MARKER_SELECTED`](../modern/game/extensions/yrpp_b_api.h#L1456) | `enum { YR_B_MARKER_SELECTED=1,YR_B_MARKER_HOVER=2,YR_B_MARKER_NATIVE=4, YR_B_MARKER_OBSERVER=8,YR_B_MARKER_ALLY=16,YR_B_MARKER_OWN=32,YR_B_MARKER_DETAILS=64 }` | —
+枚举 | [`YR_B_MARKER_WITH_DETAILS`](../modern/game/extensions/yrpp_b_api.h#L1466) | `enum { YR_B_MARKER_WITH_DETAILS=0x10000\|YR_B_MARKER,YR_B_MARKER_SHIELD=19 }` | —
+回调类型 | [`YR_BMeasureV1`](../modern/game/extensions/yrpp_b_api.h#L1467) | `typedef int32_t (__cdecl *YR_BMeasureV1)(int32_t kind,int32_t index,int32_t* current,int32_t* maximum)` | —
+回调类型 | [`YR_BPortraitV1`](../modern/game/extensions/yrpp_b_api.h#L1468) | `typedef int32_t (__cdecl *YR_BPortraitV1)(const YR_TechnoRefV1*,int32_t seat,int32_t x,int32_t y)` | —
+枚举 | [`YR_B_HIDE_BAR`](../modern/game/extensions/yrpp_b_api.h#L1469) | `enum { YR_B_HIDE_BAR=1,YR_B_HIDE_BOARD=2,YR_B_HIDE_PIPS=4 }` | —
+结构 | [`YR_BMarkerV1`](../modern/game/extensions/yrpp_b_api.h#L1470) | `const YR_BRenderV1* render; uint32_t flags; int32_t strength,maximum,offset` | —
+辅助回调 | [`YR_BMarkerV1.measure`](../modern/game/extensions/yrpp_b_api.h#L1474) | `YR_BMeasureV1 measure` | —
+辅助回调 | [`YR_BMarkerV1.portrait`](../modern/game/extensions/yrpp_b_api.h#L1475) | `YR_BPortraitV1 portrait` | —
+枚举 | [`YR_B_AI_QUERY`](../modern/game/extensions/yrpp_b_api.h#L1477) | `enum { YR_B_AI_QUERY=0,YR_B_AI_START,YR_B_AI_RESUME,YR_B_AI_PAUSE,YR_B_AI_CANCEL, YR_B_AI_PLACE,YR_B_AI_NODE,YR_B_AI_ATTEMPTS,YR_B_AI_PREPARED,YR_B_AI_SELL }` | —
+结构 | [`YR_BProductionV1`](../modern/game/extensions/yrpp_b_api.h#L1486) | `uint32_t struct_size,action; YR_BHouseV1 owner; int32_t kind,index; int32_t x,y,expected_id,attempts` | —
+结构 | [`YR_BSaleV1`](../modern/game/extensions/yrpp_b_api.h#L1492) | `YR_BProductionV1 base; YR_TechnoRefV1 subject` | —
+结构 | [`YR_BProductionStateV1`](../modern/game/extensions/yrpp_b_api.h#L1496) | `uint32_t struct_size; int32_t credits,power,drain,difficulty,nodes,naval,build_category,price; int32_t current_id,progress,suspended,finished,placed,x,y,attempts,result` | —
+枚举 | [`YR_B_SHARED`](../modern/game/extensions/yrpp_b_api.h#L1501) | `enum { YR_B_SHARED=0,YR_B_MAIN,YR_B_INDEPENDENT,YR_B_BARRACKS,YR_B_AIRFIELD }` | —
+枚举 | [`YR_B_TEST_BUILD`](../modern/game/extensions/yrpp_b_api.h#L1502) | `enum { YR_B_TEST_BUILD=1, YR_B_TEST_SITE=2 }` | —
+结构 | [`YR_BFactoryV1`](../modern/game/extensions/yrpp_b_api.h#L1503) | `uint32_t struct_size; int32_t level,cost,can_build,legal,adjacent,power,drain; int32_t output,usage,present,outstanding,pending,progress,suspended,finished; int32_t current_id,current_kind,current_type,pending_kind,pending_type` | —
+枚举 | [`YR_B_ASSIGNED`](../modern/game/extensions/yrpp_b_api.h#L1513) | `enum { YR_B_ASSIGNED=1,YR_B_CANCELLED,YR_B_CONSUMED,YR_B_EXITED, YR_B_DETACHED,YR_B_FACTORY_GONE,YR_B_REPLACED }` | —
+结构 | [`YR_BLineV1`](../modern/game/extensions/yrpp_b_api.h#L1515) | `uint32_t struct_size; int32_t total,id,reason,product,kind,index,outstanding,progress,pending,suspended,finished; YR_BHouseV1 owner` | —
+枚举 | [`YR_B_IRON`](../modern/game/extensions/yrpp_b_api.h#L1523) | `enum { YR_B_IRON=1,YR_B_FORCE=2,YR_B_BERSERK=4,YR_B_AIRSTRIKE=8 }` | —
+结构 | [`YR_BTintV1`](../modern/game/extensions/yrpp_b_api.h#L1524) | `int32_t iron,force,berserk,airstrike; uint32_t flags` | —
+枚举 | [`YR_B_COLOR_SHP`](../modern/game/extensions/yrpp_b_api.h#L1532) | `enum { YR_B_COLOR_SHP=1,YR_B_COLOR_VOXEL,YR_B_COLOR_TURRET,YR_B_COLOR_VEHICLE,YR_B_COLOR_ATTACHMENT }` | —
+结构 | [`YR_BColorV1`](../modern/game/extensions/yrpp_b_api.h#L1533) | `YR_BTintV1 effects; int32_t brightness,observer,player_slot,owner_slot,allied` | —
+结构 | [`YR_BMapChangeV1`](../modern/game/extensions/yrpp_b_api.h#L1545) | `uint32_t struct_size; int32_t ore,crate,ambient,red,green,blue` | —
+结构 | [`YR_BEventV1`](../modern/game/extensions/yrpp_b_api.h#L1549) | `uint32_t struct_size,stage; int32_t tick,instance,kind,type_index; YR_BHouseV1 owner; YR_TechnoRefV1 actor,target; YR_BPointV1 position; int32_t original,current` | —
+辅助回调 | [`YR_BEventV1.data.pick.at`](../modern/game/extensions/yrpp_b_api.h#L1588) | `int32_t (__cdecl *at)(uint32_t,int32_t,YR_TechnoRefV1*)` | —
+枚举 | [`YR_B_HIT_ART`](../modern/game/extensions/yrpp_b_api.h#L1781) | `enum { YR_B_HIT_ART=1,YR_B_FRAGMENTS,YR_B_WATER_ART }` | —
+枚举 | [`YR_B_ART_KEEP`](../modern/game/extensions/yrpp_b_api.h#L1782) | `enum { YR_B_ART_KEEP=0,YR_B_ART_OMIT,YR_B_ART_PICK,YR_B_ART_ALL,YR_B_ART_DAMAGE,YR_B_ART_VOXELS }` | —
+枚举 | [`YR_B_WET_CELL`](../modern/game/extensions/yrpp_b_api.h#L1783) | `enum { YR_B_WET_CELL=1,YR_B_SURFACE_SHIP=2,YR_B_NATIVE_SPLASH=4,YR_B_INVISIBLE_SHOT=8, YR_B_CONVENTIONAL=16,YR_B_ART_CAP=256 }` | —
+结构 | [`YR_BFragmentRangeV1`](../modern/game/extensions/yrpp_b_api.h#L1785) | `int32_t slot,minimum,maximum` | —
+结构 | [`YR_BImpactStyleV1`](../modern/game/extensions/yrpp_b_api.h#L1786) | `uint32_t struct_size,mode,count,repeat; int32_t z_adjust,scatter_min,scatter_max,damage_step; const int32_t* animations; const YR_BFragmentRangeV1* ranges` | —
+枚举 | [`YR_B_EXPLODE_WATER`](../modern/game/extensions/yrpp_b_api.h#L1799) | `enum { YR_B_EXPLODE_WATER=1,YR_B_FULL_BLAST=2,YR_B_RANDOM_SPLASH=4 }` | —
+结构 | [`YR_BLandingV1`](../modern/game/extensions/yrpp_b_api.h#L1800) | `uint32_t struct_size,flags,wake_count,splash_count; int32_t projectile; const int32_t* wakes; const int32_t* splashes` | —
+结构 | [`YR_BReplyV1`](../modern/game/extensions/yrpp_b_api.h#L1806) | `uint32_t struct_size; int32_t value; double vx,vy,vz; union { const YR_TechnoRefV1* selection; const YR_BPayloadV1* actions; const YR_BJetV1* jet; const struct YR_ObjectRefV1* projectiles; const YR_BShadowLayerV1* layers; const YR_BSuccessorV1* successors; const YR_BLayoutV1* layout; const char* palette_file; const char* shape_file; const char* next_layer; const YR_BLayerEditV1* edits; const YR_BEmissionV1* emissions; const YR_BNoticeV1* notice; const YR_BPointV1* offsets; const YR_BSowV1* sow; const YR_BBadgeV1* badge; const YR_BImpactStyleV1* impact_style; const YR_BLandingV1* landing; const YR_BMapChangeV1* map_change; const int32_t* animations; int32_t impact_damage; int32_t air_delay; const YR_BFuseV1* fuses; const char* shield_name; const YR_BDisplaceV1* displace; const YR_BFieldLightV1* field_light; const uint16_t* tip_text; }; uint32_t count; YR_TechnoRefV1 target; YR_BHouseV1 owner; int32_t dx,dy` | —
+回调类型 | [`YR_BCallbackV1`](../modern/game/extensions/yrpp_b_api.h#L1844) | `typedef int32_t (__cdecl *YR_BCallbackV1)(void*,const YR_BEventV1*,YR_BReplyV1*)` | —
+结构 | [`YR_BEventsV1`](../modern/game/extensions/yrpp_b_api.h#L1845) | `uint32_t struct_size` | —
+表成员 | [`YR_BEventsV1.subscribe`](../modern/game/extensions/yrpp_b_api.h#L1850) | `uint64_t (__cdecl *subscribe)(uint32_t stage,int32_t priority,uint64_t key,YR_BCallbackV1,void*)` | —
+表成员 | [`YR_BEventsV1.unsubscribe`](../modern/game/extensions/yrpp_b_api.h#L1851) | `int32_t (__cdecl *unsubscribe)(uint64_t handle)` | —
+表成员 | [`YR_BEventsV1.decode_cell`](../modern/game/extensions/yrpp_b_api.h#L1854) | `int32_t (__cdecl *decode_cell)(int32_t format,int32_t packed,int32_t width,int32_t height,YR_BPointV1*)` | —
+表成员 | [`YR_BEventsV1.decode_seat`](../modern/game/extensions/yrpp_b_api.h#L1855) | `int32_t (__cdecl *decode_seat)(int32_t encoded,int32_t* slot)` | —
+表成员 | [`YR_BEventsV1.waypoint_id`](../modern/game/extensions/yrpp_b_api.h#L1856) | `int32_t (__cdecl *waypoint_id)(const char* letters,uint32_t length,int32_t* index)` | —
+枚举 | [`YR_B_GRANTED`](../modern/game/extensions/yrpp_b_api.h#L1858) | `enum { YR_B_GRANTED=1, YR_B_AT_LIMIT=2 }` | —
+枚举 | [`YR_B_VOC_TYPE`](../modern/game/extensions/yrpp_b_api.h#L1859) | `enum { YR_B_VOC_TYPE=100 }` | —
+枚举 | [`YR_B_PROBE_WEAPON`](../modern/game/extensions/yrpp_b_api.h#L1863) | `enum { YR_B_PROBE_WEAPON=1, YR_B_PROBE_RANGE=2, YR_B_PROBE_ZONE=4, YR_B_PROBE_ENTRY=8, YR_B_PROBE_BRIDGE=16 }` | —
+枚举 | [`YR_B_REDIRECT`](../modern/game/extensions/yrpp_b_api.h#L1864) | `enum { YR_B_REDIRECT=1,YR_B_RESTORE_FOCUS,YR_B_STAND_DOWN,YR_B_ENGAGE,YR_B_CAPTURE,YR_B_OCCUPY,YR_B_REPAIR_BRIDGE }` | —
+结构 | [`YR_BTacticsV1`](../modern/game/extensions/yrpp_b_api.h#L1865) | `uint32_t struct_size; YR_BHouseV1 owner,opponent; int32_t tick,unit_id,opponent_id,current,queued,started,target_id,destination_id; int32_t team,script,line,step_done,focus_id,mission_target_id; YR_TechnoRefV1 focus,mission_target; int32_t recruited_allowed,initiated,transported,controlled,disabled; int32_t same_zone,capture,occupy,occupants,capacity; int32_t slot,damage,spawner,weapon_valid; YR_BCandidateV1 weapon` | —
+结构 | [`YR_BTacticsDetailV1`](../modern/game/extensions/yrpp_b_api.h#L1879) | `YR_BTacticsV1 base; int32_t script_type,team_created` | —
+枚举 | [`YR_B_TEAM_REFORM`](../modern/game/extensions/yrpp_b_api.h#L1886) | `enum { YR_B_TEAM_REFORM=1, YR_B_TEAM_REGROUP=2, YR_B_TEAM_SUSPENDED=4, YR_B_TEAM_LEAVING=8, YR_B_TEAM_SUICIDE=16, YR_B_TEAM_FOREIGN=32 }` | —
+枚举 | [`YR_B_SITE_PLACED`](../modern/game/extensions/yrpp_b_api.h#L1888) | `enum { YR_B_SITE_PLACED=1, YR_B_SITE_POWERED=2, YR_B_SITE_DISABLED=4, YR_B_SITE_EMP=8, YR_B_SITE_WARP=16, YR_B_SITE_SELLING=32, YR_B_SITE_DISCOVERED=64, YR_B_SITE_BUNKER=128, YR_B_SITE_RESERVED=256, YR_B_SITE_LINKED_ACTOR=512, YR_B_SITE_BRIDGE_HUT=1024, YR_B_SITE_CAN_REPAIR=2048 }` | —
+结构 | [`YR_BResponderV1`](../modern/game/extensions/yrpp_b_api.h#L1892) | `YR_BTacticsDetailV1 detail; int32_t team_type,action,argument,team_size; uint32_t team_flags,site_flags; YR_TechnoRefV1 first_member,next_member` | —
+结构 | [`YR_BRouteFactsV1`](../modern/game/extensions/yrpp_b_api.h#L1900) | `YR_BResponderV1 base; int32_t attack_move,airborne,type_index; YR_BPointV1 origin` | —
+结构 | [`YR_BTargetFactsV1`](../modern/game/extensions/yrpp_b_api.h#L1908) | `uint32_t struct_size; YR_BHouseV1 owner; YR_BPointV1 origin; int32_t legal,warping,air,allied,disguised,cloaked,sensed; int32_t width,height,armor,damage100,range,air_bonus` | —
+结构 | [`YR_BApproachV1`](../modern/game/extensions/yrpp_b_api.h#L1915) | `uint32_t struct_size; int32_t movement,speed,source_zone,destination_zone; int32_t clear,found; YR_BPointV1 position` | —
+结构 | [`YR_BMagazineV1`](../modern/game/extensions/yrpp_b_api.h#L1923) | `uint32_t struct_size; YR_TechnoRefV1 actor,target; YR_BHouseV1 owner; YR_BPointV1 position; int32_t tick,type_index,rounds,capacity,rearm,reload; int32_t berserk,disabled` | —
+枚举 | [`YR_B_START_RELOAD`](../modern/game/extensions/yrpp_b_api.h#L1931) | `enum { YR_B_START_RELOAD=1, YR_B_RESET_REARM=2 }` | —
+结构 | [`YR_BPrerequisiteV1`](../modern/game/extensions/yrpp_b_api.h#L1932) | `uint32_t struct_size; int32_t tech_level,owned,active,virtual_count,building_requirement` | —
+结构 | [`YR_BHarvestV1`](../modern/game/extensions/yrpp_b_api.h#L1936) | `uint32_t struct_size; YR_TechnoRefV1 actor; YR_BHouseV1 owner; int32_t x,y,ore,levels; double multiplier; int32_t taken,credits` | —
+结构 | [`YR_BOperationsV1`](../modern/game/extensions/yrpp_b_api.h#L1944) | `uint32_t struct_size` | —
+表成员 | [`YR_BOperationsV1.deliver`](../modern/game/extensions/yrpp_b_api.h#L1949) | `int32_t (__cdecl *deliver)(uint64_t token,YR_BHouseV1 owner,int32_t type,int32_t group)` | —
+表成员 | [`YR_BOperationsV1.revoke`](../modern/game/extensions/yrpp_b_api.h#L1950) | `int32_t (__cdecl *revoke)(uint64_t token,YR_BHouseV1 owner,int32_t type,int32_t group,int32_t count)` | —
+表成员 | [`YR_BOperationsV1.resolve_seat`](../modern/game/extensions/yrpp_b_api.h#L1951) | `int32_t (__cdecl *resolve_seat)(int32_t encoded,YR_BHouseV1* owner)` | —
+表成员 · 可选 | [`YR_BOperationsV1.attach`](../modern/game/extensions/yrpp_b_api.h#L1959) | `int32_t (__cdecl *attach)(uint64_t token,const YR_TechnoRefV1* target, YR_BHouseV1 owner,const YR_TechnoRefV1* invoker,const YR_TechnoRefV1* origin, int32_t has_delay,int32_t skip_unknown,const YR_EffectItemV1* items,uint32_t count,int32_t* applied)` | —
+表成员 | [`YR_BOperationsV1.detonate_attached`](../modern/game/extensions/yrpp_b_api.h#L1964) | `int32_t (__cdecl *detonate_attached)(uint64_t token,const YR_TechnoRefV1* target,int32_t bomb_id)` | —
+表成员 · 可选 | [`YR_BOperationsV1.actor`](../modern/game/extensions/yrpp_b_api.h#L1967) | `int32_t (__cdecl *actor)(const YR_TechnoRefV1*,int32_t slot,YR_BActorV1*)` | —
+表成员 | [`YR_BOperationsV1.super_action`](../modern/game/extensions/yrpp_b_api.h#L1974) | `int32_t (__cdecl *super_action)(uint64_t,YR_BHouseV1,int32_t index,int32_t action, int32_t option,int32_t cell_x,int32_t cell_y,YR_BSuperV1*)` | —
+表成员 | [`YR_BOperationsV1.payload`](../modern/game/extensions/yrpp_b_api.h#L1978) | `int32_t (__cdecl *payload)(uint64_t,const YR_BPayloadV1*,int32_t* result)` | —
+表成员 | [`YR_BOperationsV1.projectile`](../modern/game/extensions/yrpp_b_api.h#L1980) | `int32_t (__cdecl *projectile)(const struct YR_ObjectRefV1*,YR_BEventV1*)` | —
+表成员 | [`YR_BOperationsV1.bind_key`](../modern/game/extensions/yrpp_b_api.h#L1982) | `uint64_t (__cdecl *bind_key)(uint32_t key,uint32_t modifiers,int32_t priority, uint64_t provider,YR_BCallbackV1,void*)` | —
+表成员 | [`YR_BOperationsV1.view`](../modern/game/extensions/yrpp_b_api.h#L1986) | `int32_t (__cdecl *view)(uint32_t mode,YR_BHouseV1* owner,int32_t x,int32_t y,int32_t radius)` | —
+表成员 | [`YR_BOperationsV1.sight`](../modern/game/extensions/yrpp_b_api.h#L1989) | `int32_t (__cdecl *sight)(uint64_t,YR_BHouseV1 owner,uint32_t mode,int32_t x,int32_t y,int32_t radius)` | —
+表成员 | [`YR_BOperationsV1.attachment`](../modern/game/extensions/yrpp_b_api.h#L1992) | `int32_t (__cdecl *attachment)(uint64_t,const YR_BAttachmentV1*,int32_t* instance)` | —
+表成员 | [`YR_BOperationsV1.attach_from`](../modern/game/extensions/yrpp_b_api.h#L1993) | `int32_t (__cdecl *attach_from)(uint64_t,const YR_TechnoRefV1* target,YR_BHouseV1 owner, const YR_TechnoRefV1* invoker,const YR_BOriginV1*,uint32_t flags, const YR_EffectItemV1*,uint32_t count,int32_t* applied)` | —
+表成员 | [`YR_BOperationsV1.effect_layer`](../modern/game/extensions/yrpp_b_api.h#L1997) | `int32_t (__cdecl *effect_layer)(const YR_TechnoRefV1*,int32_t index,YR_BLayerV1*)` | —
+表成员 | [`YR_BOperationsV1.waypoint`](../modern/game/extensions/yrpp_b_api.h#L1998) | `int32_t (__cdecl *waypoint)(int32_t id,YR_BPointV1* cell)` | —
+表成员 | [`YR_BOperationsV1.audio`](../modern/game/extensions/yrpp_b_api.h#L2001) | `int32_t (__cdecl *audio)(uint32_t op,int32_t voc,YR_BPointV1 position,int32_t volume,uint64_t* handle)` | —
+表成员 | [`YR_BOperationsV1.production`](../modern/game/extensions/yrpp_b_api.h#L2006) | `int32_t (__cdecl *production)(uint64_t,const YR_BProductionV1*,YR_BProductionStateV1*)` | —
+表成员 | [`YR_BOperationsV1.surface`](../modern/game/extensions/yrpp_b_api.h#L2008) | `int32_t (__cdecl *surface)(uint64_t generation,YR_BPointV1,YR_BSurfaceV1*)` | —
+表成员 | [`YR_BOperationsV1.attachment_state`](../modern/game/extensions/yrpp_b_api.h#L2009) | `int32_t (__cdecl *attachment_state)(const struct YR_ObjectRefV1*,YR_BAttachmentStateV1*)` | —
+表成员 | [`YR_BOperationsV1.bomb`](../modern/game/extensions/yrpp_b_api.h#L2012) | `int32_t (__cdecl *bomb)(uint64_t,const YR_TechnoRefV1*,YR_BBombV1*)` | —
+表成员 | [`YR_BOperationsV1.shorten_fuse`](../modern/game/extensions/yrpp_b_api.h#L2013) | `int32_t (__cdecl *shorten_fuse)(uint64_t,const YR_BFuseV1*)` | —
+表成员 | [`YR_BOperationsV1.candidate`](../modern/game/extensions/yrpp_b_api.h#L2014) | `int32_t (__cdecl *candidate)(int32_t slot,int32_t check_range,YR_BCandidateV1*)` | —
+表成员 | [`YR_BOperationsV1.view_state`](../modern/game/extensions/yrpp_b_api.h#L2017) | `int32_t (__cdecl *view_state)(int32_t slot,int32_t x,int32_t y,YR_BViewStateV1*)` | —
+表成员 · 可选 | [`YR_BOperationsV1.factory`](../modern/game/extensions/yrpp_b_api.h#L2021) | `int32_t (__cdecl *factory)(const YR_BProductionV1*,const YR_TechnoRefV1* producer, uint32_t lane,int32_t ordinal,uint32_t tests,YR_BFactoryV1*)` | —
+表成员 | [`YR_BOperationsV1.asset`](../modern/game/extensions/yrpp_b_api.h#L2026) | `int32_t (__cdecl *asset)(uint64_t generation,int32_t kind,const char* name,int32_t id)` | —
+表成员 | [`YR_BOperationsV1.set_firer_owner`](../modern/game/extensions/yrpp_b_api.h#L2029) | `int32_t (__cdecl *set_firer_owner)(uint64_t,const struct YR_ObjectRefV1*,const YR_BHouseV1* owner)` | —
+表成员 | [`YR_BOperationsV1.line`](../modern/game/extensions/yrpp_b_api.h#L2031) | `int32_t (__cdecl *line)(uint64_t generation,int32_t ordinal,YR_BLineV1*)` | —
+表成员 | [`YR_BOperationsV1.detach_from`](../modern/game/extensions/yrpp_b_api.h#L2034) | `int32_t (__cdecl *detach_from)(uint64_t,const YR_TechnoRefV1*,const YR_BLayerFilterV1*, int32_t filter,const char* const* ids,uint32_t count,int32_t* affected)` | —
+表成员 | [`YR_BOperationsV1.tactics`](../modern/game/extensions/yrpp_b_api.h#L2044) | `int32_t (__cdecl *tactics)(const YR_TechnoRefV1*,const YR_TechnoRefV1*, uint32_t probes,int32_t slot,YR_BTacticsV1*)` | —
+表成员 | [`YR_BOperationsV1.direct`](../modern/game/extensions/yrpp_b_api.h#L2050) | `int32_t (__cdecl *direct)(uint64_t,uint32_t mode,const YR_TechnoRefV1* actor, const YR_BTacticsV1* expected,const YR_TechnoRefV1* target,const YR_TechnoRefV1* previous_mission_target)` | —
+表成员 | [`YR_BOperationsV1.target_facts`](../modern/game/extensions/yrpp_b_api.h#L2052) | `int32_t (__cdecl *target_facts)(YR_BHouseV1 viewer,const YR_TechnoRefV1* firer, const YR_TechnoRefV1* target,int32_t weapon_index,int32_t warhead_index,YR_BTargetFactsV1*)` | —
+表成员 | [`YR_BOperationsV1.parent`](../modern/game/extensions/yrpp_b_api.h#L2056) | `int32_t (__cdecl *parent)(int32_t child,YR_BParentV1*)` | —
+表成员 | [`YR_BOperationsV1.grid`](../modern/game/extensions/yrpp_b_api.h#L2060) | `int32_t (__cdecl *grid)(YR_BHouseV1 owner,int32_t plant,YR_BPointV1 center,double* scale,int64_t* bonus)` | —
+表成员 | [`YR_BOperationsV1.endpoint`](../modern/game/extensions/yrpp_b_api.h#L2064) | `int32_t (__cdecl *endpoint)(const YR_TechnoRefV1*,const struct YR_ObjectRefV1*, int32_t slot,YR_BPointV1* out)` | —
+表成员 | [`YR_BOperationsV1.caption`](../modern/game/extensions/yrpp_b_api.h#L2069) | `int32_t (__cdecl *caption)(const char* label,int32_t scheme,int32_t x,int32_t y, int32_t measure,int32_t* width,int32_t* height)` | —
+表成员 | [`YR_BOperationsV1.approach`](../modern/game/extensions/yrpp_b_api.h#L2074) | `int32_t (__cdecl *approach)(const YR_TechnoRefV1*,int32_t x,int32_t y, int32_t layer,int32_t search,YR_BApproachV1*)` | —
+表成员 · 可选 | [`YR_BOperationsV1.stamp_owner`](../modern/game/extensions/yrpp_b_api.h#L2078) | `int32_t (__cdecl *stamp_owner)(YR_BHouseV1,const YR_BStampV1*,uint32_t)` | —
+表成员 | [`YR_BOperationsV1.magazine`](../modern/game/extensions/yrpp_b_api.h#L2087) | `int32_t (__cdecl *magazine)(uint64_t,const YR_TechnoRefV1*,YR_BMagazineV1*)` | —
+表成员 | [`YR_BOperationsV1.set_ammo`](../modern/game/extensions/yrpp_b_api.h#L2088) | `int32_t (__cdecl *set_ammo)(uint64_t,const YR_BMagazineV1*,int32_t rounds,uint32_t flags)` | —
+表成员 · 可选 | [`YR_BOperationsV1.detonate`](../modern/game/extensions/yrpp_b_api.h#L2096) | `int32_t (__cdecl *detonate)(uint64_t,const YR_BPayloadV1*,int32_t projectile,int32_t current)` | —
+表成员 | [`YR_BOperationsV1.prerequisite`](../modern/game/extensions/yrpp_b_api.h#L2102) | `int32_t (__cdecl *prerequisite)(YR_BHouseV1,int32_t kind,int32_t index,YR_BPrerequisiteV1*)` | —
+表成员 | [`YR_BOperationsV1.harvest_cell`](../modern/game/extensions/yrpp_b_api.h#L2105) | `int32_t (__cdecl *harvest_cell)(uint64_t token,YR_BHarvestV1* io)` | —
+表成员 | [`YR_BOperationsV1.override_target`](../modern/game/extensions/yrpp_b_api.h#L2110) | `int32_t (__cdecl *override_target)(uint64_t token,uint32_t operation, const YR_TechnoRefV1* actor,YR_BHouseV1 owner,const YR_TechnoRefV1* target,YR_BHouseV1 other)` | —
+表成员 | [`YR_BOperationsV1.members`](../modern/game/extensions/yrpp_b_api.h#L2116) | `int32_t (__cdecl *members)(uint64_t generation,YR_BPointV1 position,int32_t deck, YR_BMemberV1* records,uint32_t capacity,uint32_t stride)` | —
+表成员 | [`YR_BOperationsV1.intercept`](../modern/game/extensions/yrpp_b_api.h#L2121) | `int32_t (__cdecl *intercept)(uint64_t token,const YR_TechnoRefV1* actor,YR_BHouseV1 owner, const struct YR_ObjectRefV1* projectile,YR_BHouseV1 other,int32_t release)` | —
+表成员 · 可选 | [`YR_BOperationsV1.shield`](../modern/game/extensions/yrpp_b_api.h#L2127) | `int32_t (__cdecl *shield)(const YR_TechnoRefV1*,int32_t warhead,YR_BShieldV1*)` | —
+表成员 | [`YR_BOperationsV1.step`](../modern/game/extensions/yrpp_b_api.h#L2128) | `int32_t (__cdecl *step)(const YR_TechnoRefV1*,YR_BHouseV1 owner,YR_BPointV1,YR_BShiftProbeV1*)` | —
+表成员 | [`YR_BOperationsV1.field_hit`](../modern/game/extensions/yrpp_b_api.h#L2132) | `int32_t (__cdecl *field_hit)(uint64_t token,const YR_BFieldHitV1*,int32_t* result)` | —
+表成员 | [`YR_BOperationsV1.air_sample`](../modern/game/extensions/yrpp_b_api.h#L2137) | `int32_t (__cdecl *air_sample)(YR_BHouseV1 viewer,int32_t region,int32_t ordinal, YR_BAirSampleV1* sample)` | —
+表成员 | [`YR_BOperationsV1.refresh_light`](../modern/game/extensions/yrpp_b_api.h#L2142) | `int32_t (__cdecl *refresh_light)(uint64_t token,uint64_t generation,int32_t x,int32_t y)` | —
+
+### yrpp_building · [yrpp_building.h](../modern/game/extensions/yrpp_building.h)
+
+引用本头文件的章节　[D059](../modern/EXTENSION-WORK.md?plain=1#L295)
+
+类型 | 名称与源码 | 声明或数据字段 | 章节
+---|---|---|---
+枚举 | [`YR_RULE_VALUE`](../modern/game/extensions/yrpp_building.h#L12) | `enum { YR_RULE_VALUE, YR_ART_VALUE, YR_PLAYER_VALUE }` | —
+枚举 | [`YR_INTEGER`](../modern/game/extensions/yrpp_building.h#L13) | `enum { YR_INTEGER, YR_BOOLEAN, YR_ZONE, YR_SUPER_ID, YR_PRESENT }` | —
+枚举 | [`YR_SOUND_ID`](../modern/game/extensions/yrpp_building.h#L14) | `enum { YR_SOUND_ID, YR_ANIM_ID, YR_SPEED_ID, YR_BUILDING_ID }` | —
+结构 | [`YR_BindSourceV1`](../modern/game/extensions/yrpp_building.h#L15) | `void* context` | —
+辅助回调 | [`YR_BindSourceV1.number`](../modern/game/extensions/yrpp_building.h#L17) | `int32_t (__cdecl *number)(void*,uint32_t,const char*,const char*,uint32_t,int32_t)` | —
+辅助回调 | [`YR_BindSourceV1.text`](../modern/game/extensions/yrpp_building.h#L18) | `int32_t (__cdecl *text)(void*,uint32_t,const char*,const char*,char*,uint32_t)` | —
+辅助回调 | [`YR_BindSourceV1.real`](../modern/game/extensions/yrpp_building.h#L19) | `double (__cdecl *real)(void*,const char*,const char*,double)` | —
+辅助回调 | [`YR_BindSourceV1.resolve`](../modern/game/extensions/yrpp_building.h#L20) | `int32_t (__cdecl *resolve)(uint32_t,const char*)` | —
+结构 | [`YR_IntervalV1`](../modern/game/extensions/yrpp_building.h#L22) | `int32_t low,high` | —
+结构 | [`YR_FacilityPlanV1`](../modern/game/extensions/yrpp_building.h#L23) | `int32_t victimWeapon,infiltratorWeapon; YR_IntervalV1 guard; double occupyDamage,occupyROF,bunkerDamage,bunkerROF,extraDamage,extraROF; int32_t bunkerDelay,up,down,sell,online,charge,satellite,drown,power,aiPower,aiEnhancers,jam,gain; int32_t bunkerAny,customAI,range; uint32_t fields` | —
+结构 | [`YR_BuildingPlanV1`](../modern/game/extensions/yrpp_building.h#L31) | `int32_t vehicle,face,sell,delay,speed,zone; int32_t idle,lowIdle,fire,lowFire,idleRate,fireRate; int32_t random,hideAlpha,depth,obstacle,turret` | —
+结构 | [`YR_PreviewV1`](../modern/game/extensions/yrpp_building.h#L36) | `int32_t x,y,z,frame,alpha,preview,remap; char shape[256],palette[256]` | —
+结构 | [`YR_GridV1`](../modern/game/extensions/yrpp_building.h#L40) | `int32_t expand,corners,preview,fill,disableYellow,disableRed,opacity,refresh; int32_t colors[3][3],alpha,land[3],water[3],styles[4]` | —
+结构 | [`YR_BuildDefaultsV1`](../modern/game/extensions/yrpp_building.h#L44) | `YR_IntervalV1 guard; int32_t bunkerDelay,hover; YR_BuildingPlanV1 building; YR_PreviewV1 preview; YR_GridV1 grid; int32_t mobile,directRally,cleanAir,placing,direction,productionPose,fieldPose,defaultPose` | —
+结构 | [`YR_NoticeV1`](../modern/game/extensions/yrpp_building.h#L52) | `int32_t x,y; uint32_t audience` | —
+结构 | [`YR_TransferV1`](../modern/game/extensions/yrpp_building.h#L53) | `int32_t request,show,target,income; YR_NoticeV1 source,destination` | —
+结构 | [`YR_PowerPartV1`](../modern/game/extensions/yrpp_building.h#L57) | `int64_t supply,budget,loadDelta,extra,budgetExtra` | —
+结构 | [`YR_RoofV1`](../modern/game/extensions/yrpp_building.h#L60) | `char Anim[16],AnimDamaged[16],AnimGarrisoned[16]; int32_t x,y,YSort,ZAdjust,Powered,PoweredLight,PoweredEffect,PoweredSpecial` | —
+结构 | [`YR_FactoryPlanV1`](../modern/game/extensions/yrpp_building.h#L64) | `int32_t direction,bib,rows,defaultPose,hasRoof,upgrade; YR_RoofV1 roof` | —
+结构 | [`YR_FactoryFactsV1`](../modern/game/extensions/yrpp_building.h#L68) | `int32_t id,upgrade,linear,naval,warFactory,docks,canAnimate; const char *name,*art` | —
+结构 | [`YR_LandingV1`](../modern/game/extensions/yrpp_building.h#L72) | `int32_t carrier,dock,slot,heading,pose,production,defaultPose,landing,airport,current,fallback` | —
+结构 | [`YR_HealPlanV1`](../modern/game/extensions/yrpp_building.h#L75) | `int32_t limit,allies,controlled` | —
+结构 | [`YR_BuildingPolicyV1`](../modern/game/extensions/yrpp_building.h#L79) | `uint32_t struct_size` | —
+辅助回调 | [`YR_BuildingPolicyV1.reset`](../modern/game/extensions/yrpp_building.h#L81) | `void (__cdecl *reset)(void)` | —
+辅助回调 | [`YR_BuildingPolicyV1.begin`](../modern/game/extensions/yrpp_building.h#L82) | `int32_t (__cdecl *begin)(const YR_BindSourceV1*,const YR_SidebarConfigV2*,YR_BuildDefaultsV1*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.facility`](../modern/game/extensions/yrpp_building.h#L83) | `int32_t (__cdecl *facility)(const YR_BindSourceV1*,const char*,int32_t,int32_t,const PH_FacilityOptionsV1*,YR_FacilityPlanV1*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.building`](../modern/game/extensions/yrpp_building.h#L84) | `int32_t (__cdecl *building)(const YR_BindSourceV1*,const char*,const char*,const PH_BuildingOptionsV1*,YR_BuildingPlanV1*,YR_PreviewV1*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.factory`](../modern/game/extensions/yrpp_building.h#L85) | `int32_t (__cdecl *factory)(const YR_BindSourceV1*,const YR_FactoryFactsV1*,YR_FactoryPlanV1*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.product`](../modern/game/extensions/yrpp_building.h#L86) | `int32_t (__cdecl *product)(const YR_BindSourceV1*,const char*,int32_t,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.country`](../modern/game/extensions/yrpp_building.h#L87) | `int32_t (__cdecl *country)(const YR_BindSourceV1*,const char*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.training`](../modern/game/extensions/yrpp_building.h#L88) | `void (__cdecl *training)(int32_t,void*,void (__cdecl *)(void*,const char*,int32_t))` | —
+辅助回调 | [`YR_BuildingPolicyV1.terrain`](../modern/game/extensions/yrpp_building.h#L89) | `int32_t (__cdecl *terrain)(const YR_BindSourceV1*,const char*,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.campaign`](../modern/game/extensions/yrpp_building.h#L90) | `int32_t (__cdecl *campaign)(const YR_BindSourceV1*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.upgrade`](../modern/game/extensions/yrpp_building.h#L91) | `int32_t (__cdecl *upgrade)(int32_t,int32_t,int32_t,int32_t,int32_t,int32_t,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.automatic`](../modern/game/extensions/yrpp_building.h#L92) | `int32_t (__cdecl *automatic)(int32_t,int32_t,int32_t,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.landing`](../modern/game/extensions/yrpp_building.h#L93) | `int32_t (__cdecl *landing)(const YR_LandingV1*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.form`](../modern/game/extensions/yrpp_building.h#L94) | `uint32_t (__cdecl *form)(uint32_t,uint32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.deploy`](../modern/game/extensions/yrpp_building.h#L95) | `int32_t (__cdecl *deploy)(int32_t,int32_t,int32_t,int32_t,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.animation`](../modern/game/extensions/yrpp_building.h#L96) | `int32_t (__cdecl *animation)(const YR_BuildingPlanV1*,int32_t,int32_t,int32_t,uint64_t*,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.validate`](../modern/game/extensions/yrpp_building.h#L97) | `int32_t (__cdecl *validate)(uint64_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.capture`](../modern/game/extensions/yrpp_building.h#L98) | `int32_t (__cdecl *capture)(const PH_FacilityRulesV1*,const PH_FacilityRulesV1*,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.charge`](../modern/game/extensions/yrpp_building.h#L99) | `int32_t (__cdecl *charge)(const YR_FacilityPlanV1*,int64_t,int32_t,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.level`](../modern/game/extensions/yrpp_building.h#L100) | `int32_t (__cdecl *level)(const YR_BindSourceV1*,const char*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.service`](../modern/game/extensions/yrpp_building.h#L101) | `int32_t (__cdecl *service)(const PH_FacilityRulesV1*,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.repair`](../modern/game/extensions/yrpp_building.h#L102) | `void (__cdecl *repair)(const PH_FacilityRulesV1*,int32_t,int32_t,int32_t,double,int32_t*,int32_t*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.factor`](../modern/game/extensions/yrpp_building.h#L103) | `double (__cdecl *factor)(const YR_FacilityPlanV1*,const YR_FacilityPlanV1*,int32_t,int32_t,double)` | —
+辅助回调 | [`YR_BuildingPolicyV1.healing`](../modern/game/extensions/yrpp_building.h#L104) | `void (__cdecl *healing)(int32_t,int32_t,int32_t,int32_t,YR_HealPlanV1*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.pip`](../modern/game/extensions/yrpp_building.h#L105) | `void (__cdecl *pip)(int32_t,int32_t,int32_t*,int32_t*,int32_t*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.surplus`](../modern/game/extensions/yrpp_building.h#L106) | `int32_t (__cdecl *surplus)(int32_t,int32_t,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.sound`](../modern/game/extensions/yrpp_building.h#L107) | `int32_t (__cdecl *sound)(const YR_FacilityPlanV1*,int32_t,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.voice`](../modern/game/extensions/yrpp_building.h#L108) | `const char* (__cdecl *voice)(int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.transfer`](../modern/game/extensions/yrpp_building.h#L109) | `int32_t (__cdecl *transfer)(int32_t,int32_t,int32_t,int32_t,int32_t,YR_TransferV1*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.effect`](../modern/game/extensions/yrpp_building.h#L110) | `int32_t (__cdecl *effect)(int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.component`](../modern/game/extensions/yrpp_building.h#L111) | `void (__cdecl *component)(const YR_FacilityPlanV1*,int64_t,int32_t,int32_t,double,int64_t,YR_PowerPartV1*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.output`](../modern/game/extensions/yrpp_building.h#L112) | `int32_t (__cdecl *output)(int64_t,double,double,double)` | —
+辅助回调 | [`YR_BuildingPolicyV1.mobile`](../modern/game/extensions/yrpp_building.h#L113) | `void (__cdecl *mobile)(const YR_FacilityPlanV1*,double,int64_t,YR_PowerPartV1*)` | —
+辅助回调 | [`YR_BuildingPolicyV1.discount`](../modern/game/extensions/yrpp_building.h#L114) | `int32_t (__cdecl *discount)(const YR_SidebarConfigV2*,const char*,void*,void (__cdecl *)(void*,const char*,int32_t))` | —
+辅助回调 | [`YR_BuildingPolicyV1.copies`](../modern/game/extensions/yrpp_building.h#L115) | `int32_t (__cdecl *copies)(int32_t,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.accepts`](../modern/game/extensions/yrpp_building.h#L116) | `int32_t (__cdecl *accepts)(int32_t,int32_t,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.academy`](../modern/game/extensions/yrpp_building.h#L117) | `int32_t (__cdecl *academy)(int32_t,int32_t,int32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.face`](../modern/game/extensions/yrpp_building.h#L118) | `int32_t (__cdecl *face)(const YR_BuildingPlanV1*,int32_t,int32_t (__cdecl *)(void))` | —
+辅助回调 | [`YR_BuildingPolicyV1.capture_art`](../modern/game/extensions/yrpp_building.h#L119) | `void (__cdecl *capture_art)(const YR_SidebarConfigV2*,const char*,char*,char*,uint32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.upgrade_art`](../modern/game/extensions/yrpp_building.h#L121) | `uint32_t (__cdecl *upgrade_art)(const YR_BindSourceV1*,const char*,int32_t,uint32_t)` | —
+辅助回调 | [`YR_BuildingPolicyV1.requires_link`](../modern/game/extensions/yrpp_building.h#L122) | `int32_t (__cdecl *requires_link)(int32_t warFactory,int32_t vehicleCloning)` | —
+辅助回调 | [`YR_BuildingPolicyV1.use_pointer`](../modern/game/extensions/yrpp_building.h#L123) | `int32_t (__cdecl *use_pointer)(int32_t onBattlefield)` | —
+
 ## 通用接口
 
 ### 生命、伤害与失能 · [common_combat.h](../modern/game/common_combat.h)
 
-引用本头文件的章节　[D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D023](../modern/COMMON-API.md?plain=1#L214) [D026](../modern/COMMON-API.md?plain=1#L236) [D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) [D051](../modern/EXTENSION-WORK.md?plain=1#L183)
+引用本头文件的章节　[D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D023](../modern/COMMON-API.md?plain=1#L214) [D026](../modern/COMMON-API.md?plain=1#L236) [D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) [D051](../modern/EXTENSION-WORK.md?plain=1#L188)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -1562,7 +2293,7 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
-结构 | [`YR::Common::TypeKey`](../modern/game/common_counts.h#L13) | `RTTIType category; int id` | [D059](../modern/PHOBOS-EXTENSION.md?plain=1#L119)
+结构 | [`YR::Common::TypeKey`](../modern/game/common_counts.h#L13) | `RTTIType category; int id` | [D064](../modern/PHOBOS-EXTENSION.md?plain=1#L119)
 方法 | [`YR::Common::TypeKey::UnscoredIndex`](../modern/game/common_counts.h#L16) | `int UnscoredIndex() const` | —
 方法 | [`YR::Common::TypeKey::From`](../modern/game/common_counts.h#L26) | `static TypeKey From(const TechnoTypeClass& type)` | [D003](../modern/COMMON-API-QUICKSTART.md?plain=1#L38) [D016](../modern/COMMON-API.md?plain=1#L101)
 函数 | [`YR::Common::Owned`](../modern/game/common_counts.h#L34) | `inline int Owned(const HouseClass& owner, TypeKey type)` | [D004](../modern/COMMON-API-QUICKSTART.md?plain=1#L75) [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D016](../modern/COMMON-API.md?plain=1#L101)
@@ -1615,12 +2346,12 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 
 ### 阵营关系与电力 · [common_house.h](../modern/game/common_house.h)
 
-引用本头文件的章节　[D003](../modern/COMMON-API-QUICKSTART.md?plain=1#L38) [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D024](../modern/COMMON-API.md?plain=1#L220) [D026](../modern/COMMON-API.md?plain=1#L236) [D038](../modern/EXTENSION-PORTING.md?plain=1#L26)
+引用本头文件的章节　[D003](../modern/COMMON-API-QUICKSTART.md?plain=1#L38) [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D024](../modern/COMMON-API.md?plain=1#L220) [D026](../modern/COMMON-API.md?plain=1#L236) [D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D108](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L162)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
 枚举 | [`YR::Common::House::Relation`](../modern/game/common_house.h#L15) | `enum class Relation { Unknown, Self, Ally, Neutral, Enemy }` | —
-函数 | [`YR::Common::House::Between`](../modern/game/common_house.h#L16) | `inline Relation Between(const HouseClass& observer, const HouseClass* subject)` | —
+函数 | [`YR::Common::House::Between`](../modern/game/common_house.h#L16) | `inline Relation Between(const HouseClass& observer, const HouseClass* subject)` | [D108](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L162)
 函数 | [`YR::Common::House::FriendlyToViewer`](../modern/game/common_house.h#L23) | `inline bool FriendlyToViewer(const HouseClass& subject)` | —
 函数 | [`YR::Common::House::Defeated`](../modern/game/common_house.h#L26) | `inline bool Defeated(const HouseClass& house)` | —
 函数 | [`YR::Common::House::Owner`](../modern/game/common_house.h#L29) | `inline const HouseClass* Owner(const TechnoClass& object)` | —
@@ -1641,8 +2372,8 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
-函数 | [`YR::Common::HouseSync::TechnoWord`](../modern/game/common_house_sync.h#L46) | `inline unsigned TechnoWord(const TechnoClass& object)` | —
-函数 | [`YR::Common::HouseSync::AddPower`](../modern/game/common_house_sync.h#L49) | `inline void AddPower(CRCEngine& crc, const HouseClass& house)` | —
+函数 | [`YR::Common::HouseSync::TechnoWord`](../modern/game/common_house_sync.h#L66) | `inline unsigned TechnoWord(const TechnoClass& object)` | —
+函数 | [`YR::Common::HouseSync::AddPower`](../modern/game/common_house_sync.h#L69) | `inline void AddPower(CRCEngine& crc, const HouseClass& house)` | —
 
 ### 本地输入 · [common_input.h](../modern/game/common_input.h)
 
@@ -1679,11 +2410,11 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 枚举 | [`YR::Common::LookupStatus`](../modern/game/common_object.h#L18) | `enum class LookupStatus { Found, WrongPhase, Expired, Invalid, NotRegistered, WrongKind }` | —
 结构 | [`YR::Common::TechnoLookup`](../modern/game/common_object.h#L19) | `LookupStatus status; const TechnoClass* object = nullptr` | —
 函数 | [`YR::Common::Resolve`](../modern/game/common_object.h#L24) | `inline TechnoLookup Resolve(TechnoRef ref)` | [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D007](../modern/COMMON-API-QUICKSTART.md?plain=1#L112) [D016](../modern/COMMON-API.md?plain=1#L101)
-函数 | [`YR::Common::Reference`](../modern/game/common_object.h#L46) | `inline TechnoRef Reference(const TechnoClass& object)` | [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D007](../modern/COMMON-API-QUICKSTART.md?plain=1#L112) [D016](../modern/COMMON-API.md?plain=1#L101) [D059](../modern/PHOBOS-EXTENSION.md?plain=1#L119)
+函数 | [`YR::Common::Reference`](../modern/game/common_object.h#L46) | `inline TechnoRef Reference(const TechnoClass& object)` | [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D007](../modern/COMMON-API-QUICKSTART.md?plain=1#L112) [D016](../modern/COMMON-API.md?plain=1#L101) [D064](../modern/PHOBOS-EXTENSION.md?plain=1#L119)
 
 ### 目标与命令 · [common_orders.h](../modern/game/common_orders.h)
 
-引用本头文件的章节　[D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D022](../modern/COMMON-API.md?plain=1#L208) [D026](../modern/COMMON-API.md?plain=1#L236) [D036](../modern/COMMON-API.md?plain=1#L462) [D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D100](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L7)
+引用本头文件的章节　[D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D022](../modern/COMMON-API.md?plain=1#L208) [D026](../modern/COMMON-API.md?plain=1#L236) [D036](../modern/COMMON-API.md?plain=1#L462) [D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D105](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L9)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
@@ -1695,7 +2426,7 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 函数 | [`YR::Common::Orders::CanOrder`](../modern/game/common_orders.h#L27) | `inline bool CanOrder(const TechnoClass& actor)` | [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95)
 枚举 | [`YR::Common::Orders::Slot`](../modern/game/common_orders.h#L31) | `enum class Slot { Target, Destination }` | —
 函数 | [`YR::Common::Orders::Assign`](../modern/game/common_orders.h#L32) | `inline CommandResult Assign(TechnoRef ref, TechnoRef target, Slot slot)` | —
-函数 | [`YR::Common::Orders::Request`](../modern/game/common_orders.h#L47) | `inline CommandResult Request(TechnoRef ref, MissionType mission, bool start)` | —
+函数 | [`YR::Common::Orders::Request`](../modern/game/common_orders.h#L49) | `inline CommandResult Request(TechnoRef ref, MissionType mission, bool start)` | —
 
 ### 本地显示与选中对象 · [common_presentation.h](../modern/game/common_presentation.h)
 
@@ -1772,12 +2503,12 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 
 ### 地形、通行与着陆 · [common_space.h](../modern/game/common_space.h)
 
-引用本头文件的章节　[D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D022](../modern/COMMON-API.md?plain=1#L208) [D026](../modern/COMMON-API.md?plain=1#L236) [D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D100](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L7) [D101](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L71)
+引用本头文件的章节　[D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D022](../modern/COMMON-API.md?plain=1#L208) [D026](../modern/COMMON-API.md?plain=1#L236) [D038](../modern/EXTENSION-PORTING.md?plain=1#L26) [D105](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L9) [D106](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L73)
 
 类型 | 名称与源码 | 声明或数据字段 | 章节
 ---|---|---|---
-函数 | [`YR::Common::Space::Lookup`](../modern/game/common_space.h#L11) | `inline const CellClass* Lookup(const MapClass& map, Cell cell)` | [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D101](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L71)
-函数 | [`YR::Common::Space::Lookup`](../modern/game/common_space.h#L17) | `inline const CellClass* Lookup(const MapClass& map, Coord point)` | [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D101](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L71)
+函数 | [`YR::Common::Space::Lookup`](../modern/game/common_space.h#L11) | `inline const CellClass* Lookup(const MapClass& map, Cell cell)` | [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D106](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L73)
+函数 | [`YR::Common::Space::Lookup`](../modern/game/common_space.h#L17) | `inline const CellClass* Lookup(const MapClass& map, Coord point)` | [D006](../modern/COMMON-API-QUICKSTART.md?plain=1#L95) [D106](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L73)
 函数 | [`YR::Common::Space::Passable`](../modern/game/common_space.h#L22) | `inline bool Passable(const CellClass& tile, SpeedType speed, int zone = -1, MZoneType mode = MZONE_NORMAL, int height = -1, bool checkBridge = true)` | —
 函数 | [`YR::Common::Space::LandingClear`](../modern/game/common_space.h#L29) | `inline bool LandingClear(const CellClass& tile, SpeedType speed, bool deck)` | —
 函数 | [`YR::Common::Space::Landing`](../modern/game/common_space.h#L35) | `inline const CellClass* Landing(const MapClass& map, Coord point, SpeedType speed, bool deck)` | —
@@ -1862,69 +2593,78 @@ C 声明 | [`PhobosSWBarAPISize`](../modern/game/extensions/sw_sidebar_api.h#L33
 [D040](../modern/EXTENSION-PORTING.md?plain=1#L223) | EXTENSION-PORTING.md | 7.1 两边独立查询应得到的共同结论 | `YR::Common::Combat::SetHealth`、`yr.techno.reader`、`yr.simulation.v1` | [common_combat.h](../modern/game/common_combat.h)、[techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[simulation_api.h](../modern/game/extensions/simulation_api.h)
 [D041](../modern/EXTENSION-PORTING.md?plain=1#L233) | EXTENSION-PORTING.md | 7.2 两边会怎样分工 | `YR::Common::Combat::SetHealth` | —
 [D042](../modern/EXTENSION-WORK.md?plain=1#L5) | EXTENSION-WORK.md | 当前分工 | `yr.techno.reader`、`Phobos.ExtendedBuildingPlacing`、`YR_CounterEventV1`、`YR_CounterPolicyV1`、`yr.shield.policy`、`yr.health_bar`、`yr.loose.assets`、`yr.unit.policy`、`phobos.interceptor`、`YR_CounterSlotsV1`、`yr.mission.display`、`phobos.attach_effect`、`yr.directional.armor`、`yr.power.enhancer`、`yr.environment.effects`、`yr.observation.policy`、`yr.counter.policy`、`yr.control.policy`、`yr.aircraft.heading`、`yr.achievement.record`、`yr.cargo.display`、`yr.weapon.policy`、`Phobos.HUD`、`yr.super.action`、`yr.experience.growth`、`yr.ini.keys` | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[placing_candidates.h](../modern/game/extensions/placing_candidates.h)、[settlement_api.h](../modern/game/extensions/settlement_api.h)
-[D043](../modern/EXTENSION-WORK.md?plain=1#L52) | EXTENSION-WORK.md | 第四阶段第七轮的接口归属 | `yr.super.rules`、`yr.brief.variables` | —
-[D044](../modern/EXTENSION-WORK.md?plain=1#L63) | EXTENSION-WORK.md | 第四阶段第六轮的接口归属 | `yr.super.rules`、`YR_SuperRulesV1.limbo_kill`、`yr.brief.variables` | —
-[D045](../modern/EXTENSION-WORK.md?plain=1#L70) | EXTENSION-WORK.md | 第四阶段第五轮的接口归属 | `YR_CoreOptionsPolicyV1.options_plan`、`YR_CorePlacementPolicyV1.placement_plan`、`YR_UnitSpawnDisplayV1`、`YR_BriefVariablesV1.read`、`YR_ArchiveFilesV1` | —
-[D046](../modern/EXTENSION-WORK.md?plain=1#L78) | EXTENSION-WORK.md | 第四阶段第四轮的接口归属 | `yr.brief.variables`、`YR_BriefVariablesV1.read`、`YR_ArchiveFilesV1.size`、`YR_CoreSourcePolicyV1.source_plan`、`YR_CounterResolveV1.resolve`、`YR_CounterPipsV1` | —
-[D047](../modern/EXTENSION-WORK.md?plain=1#L88) | EXTENSION-WORK.md | 第四阶段第三轮的接口归属 | `YR_CoreTimedPolicyV1.timed_plan`、`YR_UpgradeHubV1.layout`、`YR_CounterReadV1.bars`、`YR_EnvironmentReliefV1.plan_relief` | —
-[D048](../modern/EXTENSION-WORK.md?plain=1#L100) | EXTENSION-WORK.md | 第四阶段第二轮的接口归属 | `yr.construction.upgrades`、`YR_UpgradePolicyV1.read`、`YR_ArchiveMountV1.mount_zip`、`YR_CounterMiningV1.supply_rule`、`YR_BaseSiegeRulesV1`、`YR_EnvironmentLightingV1.attach`、`YR_EnvironmentLightingV1.begin_light`、`YR_EnvironmentLightingV1.end_light` | —
-[D049](../modern/EXTENSION-WORK.md?plain=1#L163) | EXTENSION-WORK.md | 配置期的稀疏 INI 键名 | `yr.ini.keys`、`YR_IniKeysV1.keys` | [ini_keys.h](../modern/game/extensions/ini_keys.h)、[production_dispatch.h](../modern/game/extensions/production_dispatch.h)
-[D050](../modern/EXTENSION-WORK.md?plain=1#L169) | EXTENSION-WORK.md | 载员逃生与击杀经验 | `YR_ServicesV1.publish`、`yr.settlement`、`YR_SettlementEventsV1`、`YR_SettlementEventsV1.try_escape`、`YR_EscapeInputV1`、`YR_SettlementEventsV1.price_experience`、`YR_ExperienceInputV1` | —
-[D051](../modern/EXTENSION-WORK.md?plain=1#L183) | EXTENSION-WORK.md | 查重索引 | `yr.production.queue`、`yr.production.dispatch`、`yr.display.factory_bars`、`yr.production.progress`、`yr.construction.providers`、`yr.construction.extra_providers`、`yr.construction.range`、`yr.construction.site`、`yr.construction.core`、`Phobos.AirportExit`、`Phobos.TeamLoad`、`Kaleidoscope.CarryallBoarding`、`Phobos.HUD`、`Kaleidoscope.HUD`、`yr.techno.reader`、`yr.simulation.v1` | [common_combat.h](../modern/game/common_combat.h)、[techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[queue_policy.h](../modern/game/extensions/queue_policy.h)、[production_dispatch.h](../modern/game/extensions/production_dispatch.h)、[factory_bars.h](../modern/game/extensions/factory_bars.h)、[placing_api.h](../modern/game/extensions/placing_api.h)、[airport_exit.h](../modern/game/extensions/airport_exit.h)、[team_load_api.h](../modern/game/extensions/team_load_api.h)、[companion_ui.h](../modern/game/extensions/companion_ui.h)、[simulation_api.h](../modern/game/extensions/simulation_api.h)
-[D052](../modern/EXTENSION-WORK.md?plain=1#L201) | EXTENSION-WORK.md | 独立产线退单与建筑数量前提 | `YR_DispatchV1.recover`、`YR_ProductionGateV1.allows`、`YR_BuildingCountV1`、`YR_SidebarConfigV2` | [production_dispatch.h](../modern/game/extensions/production_dispatch.h)、[production_gate.h](../modern/game/extensions/production_gate.h)、[extension.h](../modern/game/extensions/extension.h)
-[D053](../modern/EXTENSION-WORK.md?plain=1#L208) | EXTENSION-WORK.md | 万花镜十二项复查 | `yr.scenario.display`、`yr.tactical.zoom`、`yr.camera.action`、`yr.camera.fixed`、`yr.ime_follow`、`Phobos.Tooltips`、`yr.brief`、`yr.loadscreen`、`yr.health_bar`、`yr.cinema`、`yr.text_action`、`yr.sidebar.yard_skin`、`Kaleidoscope.HUD`、`Phobos.SWSidebar`、`yr.construction.core`、`yr.construction.site`、`Phobos.ExtendedBuildingPlacing`、`yr.engineer.rules`、`yr.reactor.power`、`yr.production.cash` | —
-[D054](../modern/EXTENSION-WORK.md?plain=1#L227) | EXTENSION-WORK.md | 万花镜第十九批 | `yr.scenario.display`、`YR_ExtensionHostV1.log`、`yr.health_bar`、`yr.brief`、`Kaleidoscope.HUD`、`YR_SidebarConfigV2`、`yr.sidebar.yard_skin`、`Phobos.SWSidebar`、`yr.construction.core`、`yr.construction.site`、`yr.production.dispatch`、`yr.engineer.rules`、`yr.reactor.power` | —
-[D055](../modern/EXTENSION-WORK.md?plain=1#L242) | EXTENSION-WORK.md | 万花镜第二十批 | `yr.scenario.display`、`YR_SidebarConfigV2`、`yr.ime_follow`、`Kaleidoscope.HUD`、`yr.brief`、`yr.sidebar.yard_skin`、`yr.production.dispatch`、`yr.construction.core`、`yr.production.progress`、`yr.display.factory_bars` | —
-[D056](../modern/EXTENSION-WORK.md?plain=1#L261) | EXTENSION-WORK.md | 万花镜第二十一批 | `yr.scenario.display`、`YR_SidebarConfigV2`、`Phobos.TechnoPolicy`、`yr.ime_follow`、`Kaleidoscope.HUD`、`yr.sidebar.yard_skin`、`yr.production.dispatch`、`Phobos.AirportExit` | —
-[D057](../modern/PHOBOS-EXTENSION.md?plain=1#L62) | PHOBOS-EXTENSION.md | 第三阶段的公共接口 | — | [scenario_commands_api.h](../modern/game/extensions/scenario_commands_api.h)、[techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[phase3_rules_api.h](../modern/game/extensions/phase3_rules_api.h)、[phobos_rule_views.h](../modern/game/extensions/phobos_rule_views.h)
-[D058](../modern/PHOBOS-EXTENSION.md?plain=1#L85) | PHOBOS-EXTENSION.md | 范围和分工 | `YR_Extension_Query` | —
-[D059](../modern/PHOBOS-EXTENSION.md?plain=1#L119) | PHOBOS-EXTENSION.md | P04 第一批 · 离线类型规则与短期引用 | `Phobos.TeamChrono`、`yr.techno.reader`、`YR::Common::Reference`、`YR_TECHNO_OK`、`Phobos.TechnoPolicy`、`PH_SELECTED_ART`、`YR::Common::TypeKey` | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)
-[D060](../modern/PHOBOS-EXTENSION.md?plain=1#L131) | PHOBOS-EXTENSION.md | P04 第二批 · 保存开局规则与同步检查 | `Phobos.TechnoPolicy`、`yr.simulation.v1`、`yr.effect.commands`、`yr.scenario.variables`、`yr.techno.reader` | [simulation_api.h](../modern/game/extensions/simulation_api.h)、[scenario_commands_api.h](../modern/game/extensions/scenario_commands_api.h)、[techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)
-[D061](../modern/PHOBOS-EXTENSION.md?plain=1#L153) | PHOBOS-EXTENSION.md | 万花镜双向联动与后续移植 | `Phobos.Tooltips`、`Phobos.CameoOrder`、`Phobos.SelectedDisplay`、`Phobos.SWSidebar`、`Phobos.HUD`、`yr.text_action`、`Kaleidoscope.HUD`、`yr.cinema`、`yr.sidebar.yard_skin` | —
-[D062](../modern/PHOBOS-EXTENSION.md?plain=1#L185) | PHOBOS-EXTENSION.md | 2026-12-16 · P02 和仓库拆分 | `Phobos.Tooltips` | —
-[D063](../modern/PHOBOS-EXTENSION.md?plain=1#L199) | PHOBOS-EXTENSION.md | P00 与 P01 使用方法 | — | [extension.h](../modern/game/extensions/extension.h)
-[D064](../modern/PHOBOS-EXTENSION.md?plain=1#L267) | PHOBOS-EXTENSION.md | P02 侧栏与超武计时器 | `YR_DisplayExtrasV2` | —
-[D065](../modern/PHOBOS-EXTENSION.md?plain=1#L328) | PHOBOS-EXTENSION.md | P05 整数变量 | `Phobos.MapVariables`、`Phobos.TechnoPolicy` | [map_variables.h](../modern/game/extensions/map_variables.h)
-[D066](../modern/PHOBOS-EXTENSION.md?plain=1#L337) | PHOBOS-EXTENSION.md | P05 通用脚本与地图动作 | `Phobos.TeamOrders`、`Phobos.TeamLoad`、`Phobos.MapActions` | —
-[D067](../modern/PHOBOS-EXTENSION.md?plain=1#L349) | PHOBOS-EXTENSION.md | P05 超时空、维修与流程控制 | `Phobos.TeamChrono`、`Phobos.TeamRepair`、`Phobos.TeamFlow` | —
-[D068](../modern/PHOBOS-EXTENSION.md?plain=1#L360) | PHOBOS-EXTENSION.md | P05 攻击、移动与目标选择 | `Phobos.TeamCombat` | —
-[D069](../modern/PHOBOS-EXTENSION.md?plain=1#L371) | PHOBOS-EXTENSION.md | P05 工程师突袭 | `Phobos.TeamRaid` | —
-[D070](../modern/PHOBOS-EXTENSION.md?plain=1#L382) | PHOBOS-EXTENSION.md | P05 AI 触发条件与科技线路 | `Phobos.AIConditions` | —
-[D071](../modern/PHOBOS-EXTENSION.md?plain=1#L395) | PHOBOS-EXTENSION.md | P05 所属方与单元格事件 | `Phobos.MapEvents` | —
-[D072](../modern/PHOBOS-EXTENSION.md?plain=1#L404) | PHOBOS-EXTENSION.md | P05 地图发射超武 | `Phobos.MapStrike` | —
-[D073](../modern/PHOBOS-EXTENSION.md?plain=1#L414) | PHOBOS-EXTENSION.md | P05 所属方动作 | `Phobos.HouseActions` | —
-[D074](../modern/PHOBOS-EXTENSION.md?plain=1#L421) | PHOBOS-EXTENSION.md | P05 地图存档与任务计时器 | `Phobos.Mission` | —
-[D075](../modern/PHOBOS-EXTENSION.md?plain=1#L429) | PHOBOS-EXTENSION.md | P05 死亡掉箱 | `Phobos.DropCrate` | —
-[D076](../modern/PHOBOS-EXTENSION.md?plain=1#L437) | PHOBOS-EXTENSION.md | P05 地图横幅 | `Phobos.Banner` | —
-[D077](../modern/PHOBOS-EXTENSION.md?plain=1#L444) | PHOBOS-EXTENSION.md | P06 建造限制组 | `Phobos.BuildLimits` | —
-[D078](../modern/PHOBOS-EXTENSION.md?plain=1#L454) | PHOBOS-EXTENSION.md | P06 受控基地车部署 | `Phobos.TechnoPolicy` | —
-[D079](../modern/PHOBOS-EXTENSION.md?plain=1#L461) | PHOBOS-EXTENSION.md | P06 建筑邻接 | `Phobos.Adjacency`、`yr.construction.providers` | —
-[D080](../modern/PHOBOS-EXTENSION.md?plain=1#L471) | PHOBOS-EXTENSION.md | P06 建筑放置自动让路 | `Phobos.ExtendedBuildingPlacing`、`PhobosSiteSelectionV1.select`、`PhobosPlacingV1.schedule`、`PhobosPlacingV1.assign`、`PhobosPlacingAutoV1.decide`、`PhobosPlacingAutoV1` | [placing_candidates.h](../modern/game/extensions/placing_candidates.h)、[placing_api.h](../modern/game/extensions/placing_api.h)
-[D081](../modern/PHOBOS-EXTENSION.md?plain=1#L487) | PHOBOS-EXTENSION.md | P06 建筑生产进度 | `yr.display.factory_bars`、`yr.production.progress` | —
-[D082](../modern/PHOBOS-EXTENSION.md?plain=1#L497) | PHOBOS-EXTENSION.md | P08 弹头不可击杀 | `Phobos.TechnoPolicy` | —
-[D083](../modern/PHOBOS-EXTENSION.md?plain=1#L505) | PHOBOS-EXTENSION.md | P08 攻击移动忽略武器检查 | `Phobos.TechnoPolicy` | —
-[D084](../modern/PHOBOS-EXTENSION.md?plain=1#L525) | PHOBOS-EXTENSION.md | P08 混乱目标筛选 | `Phobos.TechnoPolicy` | —
-[D085](../modern/PHOBOS-EXTENSION.md?plain=1#L537) | PHOBOS-EXTENSION.md | P08 随机地图箱仅陆地 | `Phobos.TechnoPolicy` | —
-[D086](../modern/PHOBOS-EXTENSION.md?plain=1#L547) | PHOBOS-EXTENSION.md | P08 基地回血不散开 | `Phobos.TechnoPolicy` | —
-[D087](../modern/PHOBOS-EXTENSION.md?plain=1#L557) | PHOBOS-EXTENSION.md | P08 免费 MCV 与车辆箱上限 | `Phobos.TechnoPolicy`、`PhobosCrateOptionsV1` | —
-[D088](../modern/PHOBOS-EXTENSION.md?plain=1#L567) | PHOBOS-EXTENSION.md | P08 连发无延迟 | `Phobos.TechnoPolicy` | —
-[D089](../modern/PHOBOS-EXTENSION.md?plain=1#L575) | PHOBOS-EXTENSION.md | P08 计时器暂停 | `Phobos.TechnoPolicy` | —
-[D090](../modern/PHOBOS-EXTENSION.md?plain=1#L585) | PHOBOS-EXTENSION.md | P08 建筑路径点 | `Phobos.TechnoPolicy` | —
-[D091](../modern/PHOBOS-EXTENSION.md?plain=1#L595) | PHOBOS-EXTENSION.md | P08 单位箱重抽概率 | `Phobos.TechnoPolicy`、`YR_SidebarConfigV2`、`PhobosCrateRerollV1` | —
-[D092](../modern/PHOBOS-EXTENSION.md?plain=1#L607) | PHOBOS-EXTENSION.md | P08 邻近墙体伤害 | `Phobos.TechnoPolicy`、`YR_SidebarConfigV2`、`PhobosWallDamageV1` | —
-[D093](../modern/PHOBOS-EXTENSION.md?plain=1#L617) | PHOBOS-EXTENSION.md | P08 工程师修复 | `Phobos.TechnoPolicy`、`YR_SidebarConfigV2`、`PhobosEngineerRepairV1` | —
-[D094](../modern/PHOBOS-EXTENSION.md?plain=1#L627) | PHOBOS-EXTENSION.md | P08 自伤放行 | `Phobos.TechnoPolicy` | —
-[D095](../modern/PHOBOS-EXTENSION.md?plain=1#L637) | PHOBOS-EXTENSION.md | P08 飞机开火保留乘客 | `Phobos.TechnoPolicy` | —
-[D096](../modern/PHOBOS-EXTENSION.md?plain=1#L647) | PHOBOS-EXTENSION.md | P08 基地中心忽略类型 | `Phobos.TechnoPolicy` | —
-[D097](../modern/PHOBOS-EXTENSION.md?plain=1#L657) | PHOBOS-EXTENSION.md | P08 禁用目标选择提前返回 | `Phobos.TechnoPolicy` | —
-[D098](../modern/PHOBOS-EXTENSION.md?plain=1#L729) | PHOBOS-EXTENSION.md | P05 编号清单 | — | [yard_skin.h](../modern/game/extensions/yard_skin.h)
-[D099](../modern/README.md?plain=1#L92) | README.md | Native x64 extension host | `YR_Extension_Services`、`YR_Extension_Query` | [extension.h](../modern/game/extensions/extension.h)
-[D100](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L7) | YRPP-X64-ECS-PLAN.md | 协作入口 | — | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[common_space.h](../modern/game/common_space.h)、[common_orders.h](../modern/game/common_orders.h)、[simulation_api.h](../modern/game/extensions/simulation_api.h)
-[D101](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L71) | YRPP-X64-ECS-PLAN.md | S1 只读样例 | `yr.techno.reader`、`YR_TECHNO_OK`、`YR::Common::Space::Lookup` | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[common_space.h](../modern/game/common_space.h)
-[D102](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L98) | YRPP-X64-ECS-PLAN.md | S2 建筑让路对照 | — | [placing_candidates.h](../modern/game/extensions/placing_candidates.h)
-[D103](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L156) | YRPP-X64-ECS-PLAN.md | 5. 下一次开工 | `yr.techno.reader` | —
-[D104](../modern/YRPP-X64-S0.md?plain=1#L7) | YRPP-X64-S0.md | 版本与输入 | `yr.shield.policy`、`phobos.attach_effect` | —
-[D105](../modern/YRPP-X64-S0.md?plain=1#L41) | YRPP-X64-S0.md | 建筑让路 | `Phobos.ExtendedBuildingPlacing`、`yr.techno.reader`、`yr.simulation.v1` | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[simulation_api.h](../modern/game/extensions/simulation_api.h)
-[D106](../modern/YRPP-X64-S0.md?plain=1#L48) | YRPP-X64-S0.md | 护盾 | `yr.health_bar` | —
-[D107](../modern/YRPP-X64-S0.md?plain=1#L54) | YRPP-X64-S0.md | Phobos 附加效果 | `phobos.attach_effect` | —
-[D108](../tools/PORT-INDEX.md?plain=1#L5) | PORT-INDEX.md | 在引擎仓库根目录运行 | `yr.counter.policy` | —
+[D043](../modern/EXTENSION-WORK.md?plain=1#L55) | EXTENSION-WORK.md | 第四阶段第七轮的接口归属 | `yr.unit.policy`、`Phobos.TeamOrders`、`yr.super.rules`、`yr.brief.variables` | —
+[D044](../modern/EXTENSION-WORK.md?plain=1#L68) | EXTENSION-WORK.md | 第四阶段第六轮的接口归属 | `yr.super.rules`、`YR_SuperRulesV1.limbo_kill`、`yr.brief.variables` | —
+[D045](../modern/EXTENSION-WORK.md?plain=1#L75) | EXTENSION-WORK.md | 第四阶段第五轮的接口归属 | `YR_CoreOptionsPolicyV1.options_plan`、`YR_CorePlacementPolicyV1.placement_plan`、`YR_UnitSpawnDisplayV1`、`YR_BriefVariablesV1.read`、`YR_ArchiveFilesV1` | —
+[D046](../modern/EXTENSION-WORK.md?plain=1#L83) | EXTENSION-WORK.md | 第四阶段第四轮的接口归属 | `yr.brief.variables`、`YR_BriefVariablesV1.read`、`YR_ArchiveFilesV1.size`、`YR_CoreSourcePolicyV1.source_plan`、`YR_CounterResolveV1.resolve`、`YR_CounterPipsV1` | —
+[D047](../modern/EXTENSION-WORK.md?plain=1#L93) | EXTENSION-WORK.md | 第四阶段第三轮的接口归属 | `YR_CoreTimedPolicyV1.timed_plan`、`YR_UpgradeHubV1.layout`、`YR_CounterReadV1.bars`、`YR_EnvironmentReliefV1.plan_relief` | —
+[D048](../modern/EXTENSION-WORK.md?plain=1#L105) | EXTENSION-WORK.md | 第四阶段第二轮的接口归属 | `yr.construction.upgrades`、`YR_UpgradePolicyV1.read`、`YR_ArchiveMountV1.mount_zip`、`YR_CounterMiningV1.supply_rule`、`YR_BaseSiegeRulesV1`、`YR_EnvironmentLightingV1.attach`、`YR_EnvironmentLightingV1.begin_light`、`YR_EnvironmentLightingV1.end_light` | —
+[D049](../modern/EXTENSION-WORK.md?plain=1#L168) | EXTENSION-WORK.md | 配置期的稀疏 INI 键名 | `yr.ini.keys`、`YR_IniKeysV1.keys` | [ini_keys.h](../modern/game/extensions/ini_keys.h)、[production_dispatch.h](../modern/game/extensions/production_dispatch.h)
+[D050](../modern/EXTENSION-WORK.md?plain=1#L174) | EXTENSION-WORK.md | 载员逃生与击杀经验 | `YR_ServicesV1.publish`、`yr.settlement`、`YR_SettlementEventsV1`、`YR_SettlementEventsV1.try_escape`、`YR_EscapeInputV1`、`YR_SettlementEventsV1.price_experience`、`YR_ExperienceInputV1` | —
+[D051](../modern/EXTENSION-WORK.md?plain=1#L188) | EXTENSION-WORK.md | 查重索引 | `yr.production.queue`、`yr.production.dispatch`、`yr.display.factory_bars`、`yr.production.progress`、`yr.construction.providers`、`yr.construction.extra_providers`、`yr.construction.range`、`yr.construction.site`、`yr.construction.core`、`Phobos.AirportExit`、`Phobos.TeamLoad`、`Kaleidoscope.CarryallBoarding`、`Phobos.HUD`、`Kaleidoscope.HUD`、`yr.techno.reader`、`yr.simulation.v1` | [common_combat.h](../modern/game/common_combat.h)、[techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[queue_policy.h](../modern/game/extensions/queue_policy.h)、[production_dispatch.h](../modern/game/extensions/production_dispatch.h)、[factory_bars.h](../modern/game/extensions/factory_bars.h)、[placing_api.h](../modern/game/extensions/placing_api.h)、[airport_exit.h](../modern/game/extensions/airport_exit.h)、[team_load_api.h](../modern/game/extensions/team_load_api.h)、[companion_ui.h](../modern/game/extensions/companion_ui.h)、[simulation_api.h](../modern/game/extensions/simulation_api.h)
+[D052](../modern/EXTENSION-WORK.md?plain=1#L206) | EXTENSION-WORK.md | 独立产线退单与建筑数量前提 | `YR_DispatchV1.recover`、`YR_ProductionGateV1.allows`、`YR_BuildingCountV1`、`YR_SidebarConfigV2` | [production_dispatch.h](../modern/game/extensions/production_dispatch.h)、[production_gate.h](../modern/game/extensions/production_gate.h)、[extension.h](../modern/game/extensions/extension.h)
+[D053](../modern/EXTENSION-WORK.md?plain=1#L213) | EXTENSION-WORK.md | 万花镜十二项复查 | `yr.scenario.display`、`yr.tactical.zoom`、`yr.camera.action`、`yr.camera.fixed`、`yr.ime_follow`、`Phobos.Tooltips`、`yr.brief`、`yr.loadscreen`、`yr.health_bar`、`yr.cinema`、`yr.text_action`、`yr.sidebar.yard_skin`、`Kaleidoscope.HUD`、`Phobos.SWSidebar`、`yr.construction.core`、`yr.construction.site`、`Phobos.ExtendedBuildingPlacing`、`yr.engineer.rules`、`yr.reactor.power`、`yr.production.cash` | —
+[D054](../modern/EXTENSION-WORK.md?plain=1#L232) | EXTENSION-WORK.md | 万花镜第十九批 | `yr.scenario.display`、`YR_ExtensionHostV1.log`、`yr.health_bar`、`yr.brief`、`Kaleidoscope.HUD`、`YR_SidebarConfigV2`、`yr.sidebar.yard_skin`、`Phobos.SWSidebar`、`yr.construction.core`、`yr.construction.site`、`yr.production.dispatch`、`yr.engineer.rules`、`yr.reactor.power` | —
+[D055](../modern/EXTENSION-WORK.md?plain=1#L247) | EXTENSION-WORK.md | 万花镜第二十批 | `yr.scenario.display`、`YR_SidebarConfigV2`、`yr.ime_follow`、`Kaleidoscope.HUD`、`yr.brief`、`yr.sidebar.yard_skin`、`yr.production.dispatch`、`yr.construction.core`、`yr.production.progress`、`yr.display.factory_bars` | —
+[D056](../modern/EXTENSION-WORK.md?plain=1#L266) | EXTENSION-WORK.md | 万花镜第二十一批 | `yr.scenario.display`、`YR_SidebarConfigV2`、`Phobos.TechnoPolicy`、`yr.ime_follow`、`Kaleidoscope.HUD`、`yr.sidebar.yard_skin`、`yr.production.dispatch`、`Phobos.AirportExit` | —
+[D057](../modern/EXTENSION-WORK.md?plain=1#L279) | EXTENSION-WORK.md | SDK 独立交付 S18–S20 | `yr.techno.reader`、`yr.events.local` | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[local_events_api.h](../modern/game/extensions/local_events_api.h)
+[D058](../modern/EXTENSION-WORK.md?plain=1#L289) | EXTENSION-WORK.md | 双仓全量审查与 SDK 优先顺序 | `yr.techno.reader`、`yr.ui.controls` | [controls_api.h](../modern/game/extensions/controls_api.h)
+[D059](../modern/EXTENSION-WORK.md?plain=1#L295) | EXTENSION-WORK.md | 第 02、03 期 DLL 职责调整 | — | [unit_policy.h](../modern/game/extensions/unit_policy.h)、[counter_slots.h](../modern/game/extensions/counter_slots.h)、[upgrade_policy.h](../modern/game/extensions/upgrade_policy.h)、[core_policy.h](../modern/game/extensions/core_policy.h)、[yrpp_building.h](../modern/game/extensions/yrpp_building.h)、[phase3_rules_api.h](../modern/game/extensions/phase3_rules_api.h)
+[D060](../modern/EXTENSION-WORK.md?plain=1#L310) | EXTENSION-WORK.md | 双仓移植第 02 期 | — | [phobos_rule_views.h](../modern/game/extensions/phobos_rule_views.h)
+[D061](../modern/EXTENSION-WORK.md?plain=1#L317) | EXTENSION-WORK.md | 双仓移植第 03 期 | — | [phobos_rule_views.h](../modern/game/extensions/phobos_rule_views.h)
+[D062](../modern/PHOBOS-EXTENSION.md?plain=1#L62) | PHOBOS-EXTENSION.md | 第三阶段的公共接口 | — | [scenario_commands_api.h](../modern/game/extensions/scenario_commands_api.h)、[techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[phase3_rules_api.h](../modern/game/extensions/phase3_rules_api.h)、[phobos_rule_views.h](../modern/game/extensions/phobos_rule_views.h)
+[D063](../modern/PHOBOS-EXTENSION.md?plain=1#L85) | PHOBOS-EXTENSION.md | 范围和分工 | `YR_Extension_Query` | —
+[D064](../modern/PHOBOS-EXTENSION.md?plain=1#L119) | PHOBOS-EXTENSION.md | P04 第一批 · 离线类型规则与短期引用 | `Phobos.TeamChrono`、`yr.techno.reader`、`YR::Common::Reference`、`YR_TECHNO_OK`、`Phobos.TechnoPolicy`、`PH_SELECTED_ART`、`YR::Common::TypeKey` | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)
+[D065](../modern/PHOBOS-EXTENSION.md?plain=1#L133) | PHOBOS-EXTENSION.md | P04 第二批 · 保存开局规则与同步检查 | `Phobos.TechnoPolicy`、`yr.simulation.v1`、`yr.effect.commands`、`yr.scenario.variables`、`yr.techno.reader` | [simulation_api.h](../modern/game/extensions/simulation_api.h)、[scenario_commands_api.h](../modern/game/extensions/scenario_commands_api.h)、[techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)
+[D066](../modern/PHOBOS-EXTENSION.md?plain=1#L155) | PHOBOS-EXTENSION.md | 万花镜双向联动与后续移植 | `Phobos.Tooltips`、`Phobos.CameoOrder`、`Phobos.SelectedDisplay`、`Phobos.SWSidebar`、`Phobos.HUD`、`yr.text_action`、`Kaleidoscope.HUD`、`yr.cinema`、`yr.sidebar.yard_skin` | —
+[D067](../modern/PHOBOS-EXTENSION.md?plain=1#L187) | PHOBOS-EXTENSION.md | 2026-12-16 · P02 和仓库拆分 | `Phobos.Tooltips` | —
+[D068](../modern/PHOBOS-EXTENSION.md?plain=1#L201) | PHOBOS-EXTENSION.md | P00 与 P01 使用方法 | — | [extension.h](../modern/game/extensions/extension.h)
+[D069](../modern/PHOBOS-EXTENSION.md?plain=1#L269) | PHOBOS-EXTENSION.md | P02 侧栏与超武计时器 | `YR_DisplayExtrasV2` | —
+[D070](../modern/PHOBOS-EXTENSION.md?plain=1#L330) | PHOBOS-EXTENSION.md | P05 整数变量 | `Phobos.MapVariables`、`Phobos.TechnoPolicy` | [map_variables.h](../modern/game/extensions/map_variables.h)
+[D071](../modern/PHOBOS-EXTENSION.md?plain=1#L339) | PHOBOS-EXTENSION.md | P05 通用脚本与地图动作 | `Phobos.TeamOrders`、`Phobos.TeamLoad`、`Phobos.MapActions` | —
+[D072](../modern/PHOBOS-EXTENSION.md?plain=1#L351) | PHOBOS-EXTENSION.md | P05 超时空、维修与流程控制 | `Phobos.TeamChrono`、`Phobos.TeamRepair`、`Phobos.TeamFlow` | —
+[D073](../modern/PHOBOS-EXTENSION.md?plain=1#L362) | PHOBOS-EXTENSION.md | P05 攻击、移动与目标选择 | `Phobos.TeamCombat` | —
+[D074](../modern/PHOBOS-EXTENSION.md?plain=1#L373) | PHOBOS-EXTENSION.md | P05 工程师突袭 | `Phobos.TeamRaid` | —
+[D075](../modern/PHOBOS-EXTENSION.md?plain=1#L384) | PHOBOS-EXTENSION.md | P05 AI 触发条件与科技线路 | `Phobos.AIConditions` | —
+[D076](../modern/PHOBOS-EXTENSION.md?plain=1#L397) | PHOBOS-EXTENSION.md | P05 所属方与单元格事件 | `Phobos.MapEvents` | —
+[D077](../modern/PHOBOS-EXTENSION.md?plain=1#L406) | PHOBOS-EXTENSION.md | P05 地图发射超武 | `Phobos.MapStrike` | —
+[D078](../modern/PHOBOS-EXTENSION.md?plain=1#L416) | PHOBOS-EXTENSION.md | P05 所属方动作 | `Phobos.HouseActions` | —
+[D079](../modern/PHOBOS-EXTENSION.md?plain=1#L423) | PHOBOS-EXTENSION.md | P05 地图存档与任务计时器 | `Phobos.Mission` | —
+[D080](../modern/PHOBOS-EXTENSION.md?plain=1#L431) | PHOBOS-EXTENSION.md | P05 死亡掉箱 | `Phobos.DropCrate` | —
+[D081](../modern/PHOBOS-EXTENSION.md?plain=1#L439) | PHOBOS-EXTENSION.md | P05 地图横幅 | `Phobos.Banner` | —
+[D082](../modern/PHOBOS-EXTENSION.md?plain=1#L446) | PHOBOS-EXTENSION.md | P06 建造限制组 | `Phobos.BuildLimits` | —
+[D083](../modern/PHOBOS-EXTENSION.md?plain=1#L456) | PHOBOS-EXTENSION.md | P06 受控基地车部署 | `Phobos.TechnoPolicy` | —
+[D084](../modern/PHOBOS-EXTENSION.md?plain=1#L463) | PHOBOS-EXTENSION.md | P06 建筑邻接 | `Phobos.Adjacency`、`yr.construction.providers` | —
+[D085](../modern/PHOBOS-EXTENSION.md?plain=1#L473) | PHOBOS-EXTENSION.md | P06 建筑放置自动让路 | `Phobos.ExtendedBuildingPlacing`、`PhobosSiteSelectionV1.select`、`PhobosPlacingV1.schedule`、`PhobosPlacingV1.assign`、`PhobosPlacingAutoV1.decide`、`PhobosPlacingAutoV1` | [placing_candidates.h](../modern/game/extensions/placing_candidates.h)、[placing_api.h](../modern/game/extensions/placing_api.h)
+[D086](../modern/PHOBOS-EXTENSION.md?plain=1#L489) | PHOBOS-EXTENSION.md | P06 建筑生产进度 | `yr.display.factory_bars`、`yr.production.progress` | —
+[D087](../modern/PHOBOS-EXTENSION.md?plain=1#L499) | PHOBOS-EXTENSION.md | P08 弹头不可击杀 | `Phobos.TechnoPolicy` | —
+[D088](../modern/PHOBOS-EXTENSION.md?plain=1#L507) | PHOBOS-EXTENSION.md | P08 攻击移动忽略武器检查 | `Phobos.TechnoPolicy` | —
+[D089](../modern/PHOBOS-EXTENSION.md?plain=1#L527) | PHOBOS-EXTENSION.md | P08 混乱目标筛选 | `Phobos.TechnoPolicy` | —
+[D090](../modern/PHOBOS-EXTENSION.md?plain=1#L539) | PHOBOS-EXTENSION.md | P08 随机地图箱仅陆地 | `Phobos.TechnoPolicy` | —
+[D091](../modern/PHOBOS-EXTENSION.md?plain=1#L549) | PHOBOS-EXTENSION.md | P08 基地回血不散开 | `Phobos.TechnoPolicy` | —
+[D092](../modern/PHOBOS-EXTENSION.md?plain=1#L559) | PHOBOS-EXTENSION.md | P08 免费 MCV 与车辆箱上限 | `Phobos.TechnoPolicy`、`PhobosCrateOptionsV1` | —
+[D093](../modern/PHOBOS-EXTENSION.md?plain=1#L569) | PHOBOS-EXTENSION.md | P08 连发无延迟 | `Phobos.TechnoPolicy` | —
+[D094](../modern/PHOBOS-EXTENSION.md?plain=1#L577) | PHOBOS-EXTENSION.md | P08 计时器暂停 | `Phobos.TechnoPolicy` | —
+[D095](../modern/PHOBOS-EXTENSION.md?plain=1#L587) | PHOBOS-EXTENSION.md | P08 建筑路径点 | `Phobos.TechnoPolicy` | —
+[D096](../modern/PHOBOS-EXTENSION.md?plain=1#L597) | PHOBOS-EXTENSION.md | P08 单位箱重抽概率 | `Phobos.TechnoPolicy`、`YR_SidebarConfigV2`、`PhobosCrateRerollV1` | —
+[D097](../modern/PHOBOS-EXTENSION.md?plain=1#L609) | PHOBOS-EXTENSION.md | P08 邻近墙体伤害 | `Phobos.TechnoPolicy`、`YR_SidebarConfigV2`、`PhobosWallDamageV1` | —
+[D098](../modern/PHOBOS-EXTENSION.md?plain=1#L619) | PHOBOS-EXTENSION.md | P08 工程师修复 | `Phobos.TechnoPolicy`、`YR_SidebarConfigV2`、`PhobosEngineerRepairV1` | —
+[D099](../modern/PHOBOS-EXTENSION.md?plain=1#L629) | PHOBOS-EXTENSION.md | P08 自伤放行 | `Phobos.TechnoPolicy` | —
+[D100](../modern/PHOBOS-EXTENSION.md?plain=1#L639) | PHOBOS-EXTENSION.md | P08 飞机开火保留乘客 | `Phobos.TechnoPolicy` | —
+[D101](../modern/PHOBOS-EXTENSION.md?plain=1#L649) | PHOBOS-EXTENSION.md | P08 基地中心忽略类型 | `Phobos.TechnoPolicy` | —
+[D102](../modern/PHOBOS-EXTENSION.md?plain=1#L659) | PHOBOS-EXTENSION.md | P08 禁用目标选择提前返回 | `Phobos.TechnoPolicy` | —
+[D103](../modern/PHOBOS-EXTENSION.md?plain=1#L731) | PHOBOS-EXTENSION.md | P05 编号清单 | — | [yard_skin.h](../modern/game/extensions/yard_skin.h)
+[D104](../modern/README.md?plain=1#L92) | README.md | Native x64 extension host | `YR_Extension_Services`、`YR_Extension_Query` | [extension.h](../modern/game/extensions/extension.h)
+[D105](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L9) | YRPP-X64-ECS-PLAN.md | 协作入口 | — | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[common_space.h](../modern/game/common_space.h)、[common_orders.h](../modern/game/common_orders.h)、[simulation_api.h](../modern/game/extensions/simulation_api.h)
+[D106](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L73) | YRPP-X64-ECS-PLAN.md | S1 只读样例 | `yr.techno.reader`、`YR_TECHNO_OK`、`YR::Common::Space::Lookup` | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[common_space.h](../modern/game/common_space.h)
+[D107](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L100) | YRPP-X64-ECS-PLAN.md | S2 建筑让路对照 | — | [placing_candidates.h](../modern/game/extensions/placing_candidates.h)
+[D108](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L162) | YRPP-X64-ECS-PLAN.md | S4 和 S5 的关系与类型 | `yr.techno.reader`、`YR::Common::House::Between` | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[common_house.h](../modern/game/common_house.h)
+[D109](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L183) | YRPP-X64-ECS-PLAN.md | S7 和 S8 的命令与恢复 | `yr.simulation.v1` | —
+[D110](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L203) | YRPP-X64-ECS-PLAN.md | S6 区域查询及成本 | — | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)
+[D111](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L249) | YRPP-X64-ECS-PLAN.md | S11 对象和玩家快照 | — | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)
+[D112](../modern/YRPP-X64-ECS-PLAN.md?plain=1#L282) | YRPP-X64-ECS-PLAN.md | 双仓批量移植第一批 | — | [phobos_rule_views.h](../modern/game/extensions/phobos_rule_views.h)、[unit_policy.h](../modern/game/extensions/unit_policy.h)
+[D113](../modern/YRPP-X64-S0.md?plain=1#L7) | YRPP-X64-S0.md | 版本与输入 | `yr.shield.policy`、`phobos.attach_effect` | —
+[D114](../modern/YRPP-X64-S0.md?plain=1#L41) | YRPP-X64-S0.md | 建筑让路 | `Phobos.ExtendedBuildingPlacing`、`yr.techno.reader`、`yr.simulation.v1` | [techno_ref_api.h](../modern/game/extensions/techno_ref_api.h)、[simulation_api.h](../modern/game/extensions/simulation_api.h)
+[D115](../modern/YRPP-X64-S0.md?plain=1#L48) | YRPP-X64-S0.md | 护盾 | `yr.health_bar` | —
+[D116](../modern/YRPP-X64-S0.md?plain=1#L54) | YRPP-X64-S0.md | Phobos 附加效果 | `phobos.attach_effect` | —
+[D117](../tools/PORT-INDEX.md?plain=1#L5) | PORT-INDEX.md | 在引擎仓库根目录运行 | `yr.counter.policy` | —

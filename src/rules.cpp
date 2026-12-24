@@ -8,9 +8,14 @@
 #include "rules.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ore.h"
+#include "game/sight_cells.h"
+#include "game/ini_type_value.h"
 #include "game/common_config.h"
 #include "game/common_rule_config.h"
 #include "game/extensions/loose_asset_index.h"
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_b.h"
+#include "game/extensions/yrpp_b3_early.inc"
 #include "game/production_index.h"
 #include "game/client_assets.h"
 #include <climits>
@@ -140,10 +145,14 @@ RulesClass::RulesClass(void) :
 	SmallVisceroid(NULL),
 	AttackingAircraftSightRange(5),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ExtraSight(0),
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AllowBypassBuildLimit{},
 	AllowParallelAIQueues(true),
 	TogglePowerAllowed(false), DebugKeysEnabled(true),
 	FixDestroyableCliffs(true), FixCratesOnLoad(true),
+	ArtImageSwap(false), UpdateOccupiers(false), UpdatePassengers(false), UpdateParasites(false), ExtendedScatterAction(false),
 	TogglePowerDelay(45),
 	IQTogglePower(-1),
 #endif
@@ -990,6 +999,8 @@ void RulesClass::Initialize(CCINIClass & ini)
 	DebugKeysEnabled = true;
 	FixDestroyableCliffs = true;
 	FixCratesOnLoad = true;
+	ArtImageSwap = false;
+	UpdateOccupiers=UpdatePassengers=UpdateParasites=ExtendedScatterAction=false;
 	AresTunnels::Reset();
 	IQTogglePower = -1;
 #endif
@@ -1779,17 +1790,48 @@ bool RulesClass::Read_ColorAdd(CCINIClass const & ini)
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool GeneralFog(const CCINIClass& ini,bool fallback)
+{
+	// Unlike the legacy first-character parser, a malformed optional
+	// override must not mask a valid multiplayer default.
+	char text[16]{};
+	if (!ini.Get_String("General","FogOfWar","",text,sizeof(text))) return fallback;
+	if (!_stricmp(text,"yes") || !_stricmp(text,"true") || !strcmp(text,"1")) return true;
+	if (!_stricmp(text,"no") || !_stricmp(text,"false") || !strcmp(text,"0")) return false;
+	return fallback;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0066D530
 bool RulesClass::General(CCINIClass const & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	using YR::Common::Config::Key;
+	FogOfWar=GeneralFog(ini,FogOfWar);
 	const int deployFacing = Key{ini, "General", "DeployDir"}.Integer(DeployDir >> 5, 0, 7);
 	if (deployFacing >= 0 && deployFacing < 8) DeployDir = deployFacing * 32;
 	char controls[128];
 	DebugKeysEnabled = ini.Get_Bool("GlobalControls", "DebugKeysEnabled", DebugKeysEnabled);
 	FixDestroyableCliffs = ini.Get_Bool("General", "Ares.FixDestroyableCliffs", FixDestroyableCliffs);
 	FixCratesOnLoad = ini.Get_Bool("General", "Ares.FixCratesOnLoad", FixCratesOnLoad);
+	int choice{};
+	const int updates=(UpdateOccupiers ? 1 : 0)|(UpdatePassengers ? 2 : 0)|(UpdateParasites ? 4 : 0);
+	if (!GameExtensions::RuleViews::LayerOption(ini,PH_LAYER_UPDATES,updates,choice)) {
+		YR::Config::ReadValue(ini,"General","UpdateInLimbo.Occupier",UpdateOccupiers);
+		YR::Config::ReadValue(ini,"General","UpdateInLimbo.NormalPassenger",UpdatePassengers);
+		YR::Config::ReadValue(ini,"General","UpdateInLimbo.Parasite",UpdateParasites);
+		choice=(UpdateOccupiers ? 1 : 0)|(UpdatePassengers ? 2 : 0)|(UpdateParasites ? 4 : 0);
+	}
+	const int selected=GameExtensions::Battle::RuleLayer(YR_B_LAYER_UPDATES,updates,choice);
+	UpdateOccupiers=(selected&1)!=0;
+	UpdatePassengers=(selected&2)!=0;
+	UpdateParasites=(selected&4)!=0;
+	const int previousTraffic=ExtendedScatterAction;
+	if (GameExtensions::RuleViews::LayerOption(ini,PH_LAYER_TRAFFIC,ExtendedScatterAction,choice))
+		ExtendedScatterAction=choice!=0;
+	else YR::Config::ReadValue(ini,"General","ExtendedScatterAction",ExtendedScatterAction);
+	ExtendedScatterAction=GameExtensions::Battle::RuleLayer(YR_B_LAYER_TRAFFIC,previousTraffic,ExtendedScatterAction)!=0;
 	TogglePowerAllowed = Key{ini, "General", "TogglePowerAllowed"}.Boolean(TogglePowerAllowed);
 	TogglePowerDelay = Key{ini, "General", "TogglePowerDelay"}.Frames(TogglePowerDelay);
 	ReturnStructures = ini.Get_Bool("General", "ReturnStructures", ReturnStructures);
@@ -2285,6 +2327,10 @@ bool RulesClass::General(CCINIClass const & ini)
 bool RulesClass::MPlayer(CCINIClass const & ini)
 {
 	static char const * MPLAYER = "MultiplayerDialogSettings";
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Startup copies the lobby defaults before General() runs.
+	FogOfWar=GeneralFog(ini,ini.Get_Bool(MPLAYER,"FogOfWar",FogOfWar));
+#endif
 	if (ini.Is_Present(MPLAYER)) {
 		MinMoney = ini.Get_Int(MPLAYER, "MinMoney", MinMoney);
 		MPMoney = ini.Get_Int(MPLAYER, "Money", MPMoney);
@@ -2311,7 +2357,9 @@ bool RulesClass::MPlayer(CCINIClass const & ini)
 		ShortGame = ini.Get_Bool(MPLAYER, "ShortGame", ShortGame);
 		SuperWeaponsAllowed = ini.Get_Bool(MPLAYER, "SuperWeaponsAllowed", SuperWeaponsAllowed);
 		BuildOffAlly = ini.Get_Bool(MPLAYER, "BuildOffAlly", BuildOffAlly);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		FogOfWar = ini.Get_Bool(MPLAYER, "FogOfWar", FogOfWar);
+#endif
 		MCVRedeploys = ini.Get_Bool(MPLAYER, "MCVRedeploys", MCVRedeploys);
 		return(true);
 	}
@@ -2764,6 +2812,15 @@ bool RulesClass::Jumpjet_Controls(CCINIClass const & ini)
 {
 	static char const * SECTION = "JumpjetControls";
 	if (ini.Is_Present(SECTION)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        YR::Config::ReadValue(ini,SECTION,"TurnRate",JumpjetTurnRate,1,255);
+        YR::Config::ReadValue(ini,SECTION,"Speed",JumpjetSpeed,1,INT_MAX/50);
+        YR::Config::ReadValue(ini,SECTION,"Climb",JumpjetClimb,0.,65535.);
+        YR::Config::ReadValue(ini,SECTION,"CruiseHeight",JumpjetCruiseHeight,0,INT_MAX/2);
+        YR::Config::ReadValue(ini,SECTION,"Acceleration",JumpjetAcceleration,0.,65535.);
+        YR::Config::ReadValue(ini,SECTION,"WobblesPerSecond",JumpjetWobblesPerSecond,0.,65535.);
+        YR::Config::ReadValue(ini,SECTION,"WobbleDeviation",JumpjetWobbleDeviation,0,INT_MAX/2);
+#else
 		JumpjetTurnRate = ini.Get_Int(SECTION, "TurnRate", JumpjetTurnRate);
 		JumpjetSpeed = ini.Get_Int(SECTION, "Speed", JumpjetSpeed);
 		JumpjetClimb = ini.Get_Float(SECTION, "Climb", JumpjetClimb);
@@ -2771,6 +2828,7 @@ bool RulesClass::Jumpjet_Controls(CCINIClass const & ini)
 		JumpjetAcceleration = ini.Get_Float(SECTION, "Acceleration", JumpjetAcceleration);
 		JumpjetWobblesPerSecond = ini.Get_Float(SECTION, "WobblesPerSecond", JumpjetWobblesPerSecond);
 		JumpjetWobbleDeviation = ini.Get_Int(SECTION, "WobbleDeviation", JumpjetWobbleDeviation);
+#endif
 		return(true);
 	}
 	return(false);
@@ -3714,6 +3772,8 @@ void RulesClass::Detach(AbstractClass const * target, bool all)
 bool RulesClass::Objects(CCINIClass & ini)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int swapImage=GameExtensions::B3::Early(ini,"General",ArtImageSwap,YR_PLAN_IMAGE_SWAP);
+	ArtImageSwap=swapImage<0 ? ini.Get_Bool("General","ArtImageSwap",ArtImageSwap) : swapImage!=0;
 	ArmorTypes.Read(ini);
 	AresRequirements::ReadGroups(*this, ini);
 	AresBounty::Read(*this, ini);
@@ -3769,7 +3829,14 @@ bool RulesClass::Objects(CCINIClass & ini)
 		SuperWeaponTypes[index]->Read_INI(ini);
 	}
 	for (int anim = 0; anim < AnimTypes.Count(); anim++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto& type=*AnimTypes[anim];
+		const bool drawer=YR::Config::CellDrawer(ini,ArtINI,type.Name(),type.ShouldUseCellDrawer);
+#endif
 		AnimTypes[anim]->Read_INI(ArtINI);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		type.ShouldUseCellDrawer=drawer;
+#endif
 	}
 	int bindex;
 	for (bindex = 0; bindex < BuildingTypes.Count(); bindex++) {
@@ -3835,7 +3902,15 @@ bool RulesClass::Objects(CCINIClass & ini)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// BehavesLike is loaded after technos. Resolve fallback lists once per
 	// INI layer so damaged units never allocate or scan the original list.
-	for (int i = 0; i < TechnoTypes.Count(); ++i) TechnoTypes[i]->Resolve_Damage_Particles();
+	int sightDelta{};
+	const int parsedSight=GameExtensions::RuleViews::LayerOption(ini,PH_LAYER_SIGHT,ExtraSight,sightDelta)
+		? sightDelta : ini.Get_Int(GENERAL,"ExtraSight",ExtraSight);
+	ExtraSight=GameExtensions::Battle::RuleLayer(YR_B_LAYER_SIGHT,ExtraSight,parsedSight);
+	for (int i = 0; i < TechnoTypes.Count(); ++i) {
+		auto& type = *TechnoTypes[i];
+		type.Resolve_Damage_Particles();
+		type.SightRange = YR::Sight::Effective(type.BaseSightRange,ExtraSight,MAP_CELL_W);
+	}
 #endif
 	for (int vindex = 0; vindex < VoxelAnimTypes.Count(); vindex++) {
 		VoxelAnimTypes[vindex]->Read_INI(ini);

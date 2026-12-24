@@ -39,6 +39,9 @@
 
 
 #include "filesystem.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b3_art.inc"
+#endif
 
 // SYNTHETIC: GAMEMD 0x006B5050 SYMBOL
 // _$E2
@@ -164,6 +167,14 @@ void SmudgeTypeClass::Draw_It(Point2D const & point, Rect const & cliprect, int 
 		}
 		CellClass * cellptr = &Map[cell];
 		int brightness = cellptr->TileBrightness;
+		int fade=0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int style=GameExtensions::Battle::ArtView::Stamp(false,HeapID,Name(),cell.X,cell.Y,size);
+		if (style==4) return;
+		if (style&8) cellptr->Register_For_Redraw();
+		fade=(style&3)==1 ? SHAPE_TRANSLUCENT25 : (style&3)==2 ? SHAPE_TRANSLUCENT50 :
+			(style&3)==3 ? SHAPE_TRANSLUCENT75 : 0;
+#endif
 #if defined(YR_X64_DX11)
 		if (YR::Display::Is_Sprite_Capture_Active(LogicalSurface)) {
 			// SHAPE_ALPHA alone ignores Z. Use the queue's read-only lit blitters
@@ -172,12 +183,12 @@ void SmudgeTypeClass::Draw_It(Point2D const & point, Rect const & cliprect, int 
 			// decreases it each row, so even a stored depth of zero passes.
 			constexpr int always_pass = -1 - USHRT_MAX;
 			Draw_Shape(*LogicalSurface, *cellptr->Drawer, ptr, 0, drawpoint, cliprect,
-				ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZREAD),
+				ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZREAD|fade),
 				nullptr, always_pass, ZGRAD_GROUND, brightness);
 			return;
 		}
 #endif
-		Draw_Shape(*LogicalSurface, *cellptr->Drawer, ptr, 0, drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), NULL, -1 - TacticalMap->Z_Lepton_To_Pixel(z), ZGRAD_GROUND, brightness);
+		Draw_Shape(*LogicalSurface, *cellptr->Drawer, ptr, 0, drawpoint, cliprect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|fade), NULL, -1 - TacticalMap->Z_Lepton_To_Pixel(z), ZGRAD_GROUND, brightness);
 	}
 }
 
@@ -379,6 +390,9 @@ void SmudgeTypeClass::Place(Cell const & origin) const
 			CellClass * cell = &Map[newcell];
 			cell->Smudge = HeapID;
 			cell->SmudgeData = w + (h*Width);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Battle::ArtView::Stamp(true,HeapID,Name(),newcell.X,newcell.Y,cell->SmudgeData);
+#endif
 			cell->Register_For_Redraw();
 		}
 	}

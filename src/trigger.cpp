@@ -189,13 +189,24 @@ bool TriggerClass::Should_Spring(TEventType event, ObjectClass * object, bool fo
 	if (!Class || !Class->House) return false;
 	const auto *owner = forced ? nullptr : HouseClass::FindByCountryIndex(Class->House->HeapID);
 	unsigned remembered = 0;
+	bool hasSpyCondition = false;
 #endif
 	if (!forced) {
 		TEventClass * tevent = Class->FirstEvent;
 		int index = 0;
 		while (tevent != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (Is_Event_Tripped(index) || tevent->operator()(event, owner, object, Timer, persistent, source)) {
+			// A single entrant produces both identity signals. Match a pair
+			// against that same entrant only on its first listed signal.
+			auto incoming=event;
+			const bool identity=(tevent->Event==53 || tevent->Event==54);
+			if (identity && (event==53 || event==54)) {
+				if (!hasSpyCondition && tevent->Event!=event) return false;
+				hasSpyCondition=true;
+				incoming=tevent->Event;
+			}
+			const bool transient=identity || tevent->Event==TEVENT_SPIED;
+			if ((!transient && Is_Event_Tripped(index)) || tevent->operator()(incoming, owner, object, Timer, persistent, source)) {
 #else
 			if (Is_Event_Tripped(index) || tevent->operator()(event, HouseClass::FindByCountryIndex((HousesType)Class->House->HeapID), object, Timer, persistent, source)) {
 #endif

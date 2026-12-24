@@ -3,11 +3,14 @@
 #include "../debug_log.h"
 #include "geometry.h"
 #include "production_lines.h"
+#include "yrpp_b2_followup_access.h"
+#include "b2_p5_access.h"
 #include "yard_ui.h"
 #include "game/sidebar_scale.h"
 #include <memory>
 #include "build_range.h"
 #include "airport.h"
+#include "airport_exit.h"
 #include "cinema.h"
 #include "tactical.h"
 #include "_rect.h"
@@ -241,7 +244,8 @@ void advance(Site& s) {
     } else {
         auto& player=players.at(s.owner);
         player.deferred.insert(&s);
-        player.retry=15;
+        const int delay=B2::Choose(YR_B2_LINE_RETRY,s.owner->HeapID,s.catalog->manager,1,0,15,1,3600);
+        if (!player.retry || delay<player.retry) player.retry=delay;
     }
 }
 struct Route {
@@ -284,8 +288,11 @@ struct Offer {
     Product product{};
     std::vector<Site*> slots;
     bool queued{};
+    bool sharedAvailable{},committed{};
     static int32_t __cdecl accept(void* raw,int32_t slot,const char*) {
         auto& o=*static_cast<Offer*>(raw);
+        if (o.committed || slot<0 || size_t(slot)>o.slots.size() ||
+            (size_t(slot)==o.slots.size() && !o.sharedAvailable)) return 0;
         // A queued handoff moves the existing reservation. A synchronous
         // submit with queuing disabled has no manager reservation yet.
         const bool transfer=o.queued && limited(o.owner,o.product);
@@ -300,9 +307,11 @@ struct Offer {
         }
         reserved=nullptr;
         if (transfer && !accepted) ++players.at(&o.owner).cores;
+        o.committed=accepted;
         return accepted;
     }
     bool collect(Player& player,int manager,Product p) {
+        committed=false;
         product=p;
         slots.clear();
         auto it=player.offers.find(p);
@@ -311,7 +320,8 @@ struct Offer {
                 slots.push_back(s);
         }
         const auto* d=api();
-        return d->native(d->state,manager) && !owner.Fetch_Factory(Airport::Kind(*p),p->Naval,buildTab(p)) && ordinary(owner,p);
+        sharedAvailable=d->native(d->state,manager) && !owner.Fetch_Factory(Airport::Kind(*p),p->Naval,buildTab(p)) && ordinary(owner,p);
+        return sharedAvailable;
     }
 };
 void pump(HouseClass& h,Player& state) {
@@ -326,18 +336,45 @@ void pump(HouseClass& h,Player& state) {
     for (auto* s:deferred) advance(*s);
     Offer offer{h};
     offer.queued=true;
+    const auto* queue=OverrideAllowed(false)
+        ? Policies::Tail<YR_DispatchQueueV1>(YR_DISPATCH_SERVICE) : nullptr;
     for (int m:state.managers) {
         std::set<Product> blocked;
+        // Products are borrowed from the type registry, never a transient
+        // item() result. Re-read the chosen order before committing it.
+        const int preferred=Pipeline::Priority(Pipeline::Get(),[&](int index,YR_PlanItemV1& item){
+            const auto* key=d->item(d->state,h.HeapID,m,index);
+            if (!key) return false;
+            auto entry=names.find(key);
+            if (entry==names.end()) return false;
+            const auto* p=entry->second;
+            item={index,int(h.HeapID),m,int(p->Fetch_RTTI()),int(p->Fetch_Heap_ID()),double(Frame),p->Name()};
+            return true;
+        },queue);
+        auto attempt=[&](int index,Product p) {
+            const bool shared=offer.collect(state,m,p);
+            const int result=d->dispatch(d->state,h.HeapID,m,index,int(offer.slots.size()),shared,Offer::accept,&offer);
+            if (result && offer.committed) return true;
+            blocked.insert(p);
+            return false;
+        };
+        if (preferred>0) {
+            if (const auto* key=d->item(d->state,h.HeapID,m,preferred)) {
+                const auto entry=names.find(key);
+                if (entry!=names.end()) attempt(preferred,entry->second);
+            }
+        }
         for (int i=0;const char* name=d->item(d->state,h.HeapID,m,i);) {
             auto entry=names.find(name);
             if (entry==names.end() || blocked.contains(entry->second)) { ++i; continue; }
             Product p=entry->second;
-            const bool shared=offer.collect(state,m,p);
-            if (d->dispatch(d->state,h.HeapID,m,i,int(offer.slots.size()),shared,Offer::accept,&offer)) continue;
-            blocked.insert(p);
+            if (attempt(i,p)) continue;
             ++i;
         }
-        if (!blocked.empty()) state.retry=15;
+        if (!blocked.empty()) {
+            const int delay=B2::Choose(YR_B2_LINE_RETRY,h.HeapID,m,0,0,15,1,3600);
+            if (!state.retry || delay<state.retry) state.retry=delay;
+        }
     }
 }
 }
@@ -368,6 +405,17 @@ Placement ReadyBuilding(HouseClass& h,int id,bool retry) {
     auto* obj=f->Get_Object();
     if (!obj || obj->Fetch_ID()!=id || obj->House!=&h || !obj->IsInLimbo || obj->Fetch_RTTI()!=RTTI_BUILDING) return {};
     return {b,f};
+}
+bool ReplacePlacement(HouseClass& h,int oldId,int nextId) {
+    auto p=players.find(&h);
+    if (p==players.end() || !p->second.placement.contains(oldId)) return true;
+    auto& table=p->second.placement;
+    if (nextId<0 || table.contains(nextId)) return false;
+    auto node=table.extract(oldId);
+    node.key()=nextId;
+    node.mapped()->buildingId=nextId;
+    table.insert(std::move(node));
+    return true;
 }
 void Placed(HouseClass& h,int id) {
     if (!ManagedBuilding(h,id)) return;
@@ -564,7 +612,7 @@ void Ready() {
             if (!d->line(d->state,id,p->Name(),&line)) return;
             c.offers.emplace(p,line);
             if (names.emplace(p->Name(),p).second && p->Fetch_RTTI()==RTTI_AIRCRAFTTYPE &&
-                static_cast<const AircraftTypeClass*>(p)->IsAirportBound) padTypes.push_back(p);
+                static_cast<const AircraftTypeClass*>(p)->IsAirportBound && !AirportExit::Proxy(p)) padTypes.push_back(p);
         };
         if (mode>0) {
             std::vector<Product> listed;
@@ -876,6 +924,42 @@ int Reserved(HouseClass& h,const TechnoTypeClass& p,bool group) {
         if (separate || !obj->CountedAsOwned || p.DontScore || p.IsInsignificant) ++count;
     }
     return (std::max)(0,count);
+}
+int TrimWaiting(HouseClass& h,const TechnoTypeClass& product,int maximum) {
+    if (maximum<=0 || !RulesActive()) return 0;
+    auto it=players.find(&h);
+    const auto* d=api();
+    if (!d || it==players.end() || !names.contains(product.Name())) return 0;
+    auto& player=it->second;
+    const bool core=limited(h,&product);
+    int removed=0;
+    // Manager backlog has no producer yet. Never use the normal click path
+    // here: it also cancels an active paid order when the backlog is empty.
+    for (int m:player.managers) {
+        const int waiting=d->count(d->state,h.HeapID,m,product.Name());
+        if (waiting<=0) continue;
+        for (int i=0;i<waiting && removed<maximum;) {
+            const int n=d->cancel(d->state,h.HeapID,m,product.Name(),maximum-removed>=waiting-i);
+            if (n<=0) break;
+            removed+=n;
+            i+=n;
+            if (core) player.cores-=n;
+        }
+        if (removed>=maximum) break;
+    }
+    auto offer=player.offers.find(&product);
+    if (removed<maximum && offer!=player.offers.end()) for (auto* s:offer->second) {
+        if (s->waiting.empty()) continue;
+        const int n=(std::min)(maximum-removed,pending(*s,&product));
+        if (n<=0) continue;
+        int keep=pending(*s,&product)-n;
+        std::erase_if(s->waiting,[&](Product t){return t==&product && keep--<=0;});
+        if (core) { player.cores-=n; s->waitingCores-=n; }
+        removed+=n;
+        if (removed>=maximum) break;
+    }
+    if (removed) { player.dirty=true; SelectionChanged(); }
+    return removed;
 }
 int CoreReservations(HouseClass& h) {
     auto player=players.find(&h);

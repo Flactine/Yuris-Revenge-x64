@@ -5,6 +5,20 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/phase3_rules.h"
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/yrpp_b2_advice.inc"
+#include "game/extensions/yrpp_b2_cameo.inc"
+#include "game/extensions/placing.h"
+#include "game/extensions/placement_forms.h"
+#include "game/extensions/yrpp_b2_followup_access.h"
+#include "game/extensions/client_site.h"
+#include "cell.h"
+#include "game/production_admission.h"
+#include "game/extensions/line_placement.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
 #include "game/extensions/observer_sidebar.h"
 #include "game/extensions/heading.h"
@@ -389,7 +403,7 @@ static bool Observer_Sidebar()
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// A replay viewer has no additional house. Keep the recorded roster intact.
-	if (YR::Spawn::Replay::Spectating() && Session.Type == GAME_SKIRMISH) return true;
+	if ((Session.MultiplayerObserver || YR::Spawn::Replay::Spectating()) && Session.Type == GAME_SKIRMISH) return true;
 	if (PlayerPtr != DAT_00AC1198 && GameExtensions::ObserverCards::RosterObserver()) return true;
 #endif
 	return PlayerPtr == DAT_00AC1198;
@@ -784,7 +798,8 @@ void SidebarClass::Init_IO(void)
 		DiplomacyNumHouses = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const auto* lobby = YR::Spawn::Current();
-		if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET ||
+		const bool observing = Session.Type == GAME_SKIRMISH && Session.MultiplayerObserver;
+		if (observing || Session.Type == GAME_IPX || Session.Type == GAME_INTERNET ||
 			(Session.Type == GAME_SKIRMISH && lobby && (lobby->mode == YR::Spawn::Mode::Network || lobby->observerShowAI || lobby->replaySpectator))) {
 			// Build the rows once in house order. Don't restart from house 0
 			// per row or append a ninth sentinel when all slots are occupied.
@@ -793,7 +808,8 @@ void SidebarClass::Init_IO(void)
 				if (!house || !house->Class || house->Class->IsMultiplayPassive) continue;
 				if (lobby && lobby->HasRoster()) {
 					if (!lobby->ShowOnObserverSidebar(house->HeapID, house->IsHuman)) continue;
-				} else if (!house->IsHuman || YR::Spawn::IsInitialObserver(house)) {
+				} else if (YR::Spawn::IsInitialObserver(house) || (observing && house == DAT_00AC1198) ||
+					(!house->IsHuman && !(lobby ? lobby->observerShowAI || lobby->replaySpectator : observing))) {
 					continue;
 				}
 				DiplomacyHouses[DiplomacyNumHouses] = house;
@@ -1777,7 +1793,11 @@ void SidebarClass::AI(KeyNumType & input, Point2D const & xy)
 		if (button >= 0) {
 			play(Rule->GUIMainButtonSound);
 			if (button == 1) Sell_Mode_Control(-1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			else if (!GameExtensions::Battle::Advice::Toggle(GameExtensions::Battle::Advice::RepairState(PlayerPtr),GameExtensions::Modules::Input)) Repair_Mode_Control(-1);
+#else
 			else Repair_Mode_Control(-1);
+#endif
 		} else if (tab >= 0) {
 			SetTab(tab);
 			play(Rule->GUITabSound);
@@ -1803,7 +1823,13 @@ void SidebarClass::AI(KeyNumType & input, Point2D const & xy)
 		}
 	}
 	if (!IsSellMode && Power.IsOn) Power.Turn_Off();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int automatic=GameExtensions::Battle::Advice::RepairState(PlayerPtr);
+	if (automatic==1 && !Repair.IsOn) Repair.Turn_On();
+	else if ((automatic==0 || (automatic<0 && !IsRepairMode)) && Repair.IsOn) Repair.Turn_Off();
+#else
 	if (!IsRepairMode && Repair.IsOn) Repair.Turn_Off();
+#endif
 	BASECLASS::AI(input, xy);
 }
 
@@ -2325,6 +2351,102 @@ unsigned short DAT_00B07BC4[66];
 
 int DAT_00B0B514;
 void __fastcall FUN_00734250(BuildingClass * building);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Probe the perimeter of owned anchors, newest first by default. Only a completed local
+// order requests this. Invalid candidates never change the cursor or order.
+static Cell AutomaticSite(HouseClass& owner,BuildingTypeClass& part,int gap)
+{
+	if (gap<0 || gap>=MAP_CELL_W || gap>=MAP_CELL_H) return CELL_NONE;
+	const auto* cells=part.Occupy_List(true);
+	if (!cells || *cells==REFRESH_EOL) return CELL_NONE;
+	const int w=part.Width(), h=part.Height(false);
+	if (w<=0 || h<=0) return CELL_NONE;
+	const bool forms=GameExtensions::RuleViews::HasForms(&part);
+	auto legal=[&](Cell origin) {
+		auto* shape=&part;
+		if (forms) {
+			const auto center=origin+Cell((w-1)/2,(h-1)/2);
+			shape=GameExtensions::Placing::SelectAt(part,center);
+			if (!GameExtensions::Placing::CheckRange(owner,part,center)) return false;
+			origin=center-Cell((shape->Width()-1)/2,(shape->Height(false)-1)/2);
+		}
+		const auto* footprint=shape->Occupy_List(true);
+		const int width=shape->Width(),height=shape->Height(false);
+		if (!footprint || *footprint==REFRESH_EOL || width<=0 || height<=0 || !Map.In_Radar(origin) ||
+			!Map.In_Radar(origin+Cell(width-1,height-1)) || !shape->Legal_Placement(origin,&owner) ||
+			!Map.Passes_Shroud_Check(shape,HousesType(owner.HeapID),footprint,origin) ||
+			!Map.Passes_Proximity_Check(shape,HousesType(owner.HeapID),footprint,origin)) return false;
+		if (!gap) return true;
+		// A concave footprint may contain a perfectly legal courtyard.
+		// Only occupied offsets contribute to the Chebyshev margin.
+		if (shape->CustomFoundation) {
+			for (auto* p=footprint;*p!=REFRESH_EOL;++p) {
+				const auto cell=origin+*p;
+				for (int y=-gap;y<=gap;++y) for (int x=-gap;x<=gap;++x) {
+					const auto at=cell+Cell(x,y);
+					if ((x || y) && Map.Is_Valid(at) && Map[at].Cell_Building()) return false;
+				}
+			}
+			return true;
+		}
+		for (int dy=-gap;dy<height+gap;++dy) {
+			for (int dx=-gap;dx<width+gap;++dx) {
+				if (dx>=0 && dx<width && dy>=0 && dy<height) continue;
+				const auto at=origin+Cell(dx,dy);
+				if (Map.Is_Valid(at) && Map[at].Cell_Building()) return false;
+			}
+		}
+		return true;
+	};
+	const int count=owner.Buildings.Count();
+	const int order=GameExtensions::B2::SiteOrder(part.Fetch_Heap_ID(),owner.HeapID,count);
+	for (int n=0;n<count;++n) {
+		auto* base=owner.Buildings[GameExtensions::Client::Anchor(order,n,count)];
+		if (!base || base->House!=&owner || !base->Class || !base->IsActive || base->IsInLimbo ||
+			base->Strength<=0 || base->Get_Mission()==MISSION_DECONSTRUCTION ||
+			(!base->Class->IsBase && !part.IsCanPlaceAnywhere)) continue;
+		const auto pos=base->Get_Cell();
+		const int left=pos.X-w-gap, right=pos.X+base->Class->Width()+gap;
+		const int top=pos.Y-h-gap, bottom=pos.Y+base->Class->Height(false)+gap;
+		Cell found=CELL_NONE;
+		if (GameExtensions::Client::Perimeter(order,left,right,top,bottom,[&](int x,int y) {
+			found=Cell(x,y);
+			return legal(found);
+		})) return found;
+	}
+	return CELL_NONE;
+}
+bool ProductionAdmission::AutoPlace(FactoryClass& f,bool independent)
+{
+	using namespace GameExtensions;
+	if (!PlayerPtr || f.Get_House()!=PlayerPtr || Session.Play || Map.PendingObjectPtr || !RulesActive() ||
+		!f.Has_Completed() || Core::AwaitingExit(f) || Core::Fabricating(f)) return false;
+	auto* product=f.Get_Object();
+	if (!product || !product->IsInLimbo || product->House!=PlayerPtr || product->Fetch_RTTI()!=RTTI_BUILDING) return false;
+	auto* job=static_cast<BuildingClass*>(product);
+	auto* part=job->Class;
+	if (!part || Placing::Waiting(*job)) return false;
+	const bool upgrade=RuleViews::AutoUpgrade(*part);
+	const int gap=RuleViews::AutoBuildingGap(*part);
+	if (!upgrade && gap<0) return false;
+	const int id=independent ? Lines::EncodePlacement(job->Fetch_ID()) : part->HeapID;
+	if (id==-1 || (independent && Lines::ReadyBuilding(*PlayerPtr,job->Fetch_ID()).factory!=&f)) return false;
+	Cell host=upgrade ? PlayerPtr->Where_To_Place_Upgrade(part) : AutomaticSite(*PlayerPtr,*part,gap);
+	if (host==CELL_NONE) return false;
+	const int previous=job->PlacementForm;
+	if (!upgrade && RuleViews::HasForms(part)) {
+		const auto center=host+Cell((part->Width()-1)/2,(part->Height(false)-1)/2);
+		auto* form=Placing::SelectAt(*part,center);
+		host=center-Cell((form->Width()-1)/2,(form->Height(false)-1)/2);
+		if (!Placing::CheckRange(*PlayerPtr,*part,center) || !form->Legal_Placement(host,PlayerPtr) ||
+			!Map.Passes_Shroud_Check(form,HousesType(PlayerPtr->HeapID),form->Occupy_List(true),host) ||
+			!Placing::Prepare(*job,form)) return false;
+	}
+	if (OutList.Add(EventClass(job->Owner(),EventClass::PLACE,RTTI_BUILDING,id,part->Naval,host))) return true;
+	job->PlacementForm=previous;
+	return false;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x006A8B30
 bool SidebarClass::StripClass::AI(KeyNumType & input, Point2D const & xy)
@@ -2436,6 +2558,10 @@ building:
 		for (int index = 0; index < BuildableCount; index++) {
 			FactoryClass * factory = Buildables[index].Factory;
 			bool changed = factory && factory->Has_Changed();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!changed && factory && Frame%90==0 && Buildables[index].BuildableType==RTTI_BUILDINGTYPE)
+				ProductionAdmission::AutoPlace(*factory,false);
+#endif
 			if (changed) {
 				redraw = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2451,6 +2577,7 @@ building:
 						case RTTI_BUILDING: {
 							VoxClass::Play("EVA_ConstructionComplete");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (ProductionAdmission::AutoPlace(*factory,false)) break;
 							if (pending->IsInLimbo)
 #endif
 								FUN_00734250(As_Building(pending));
@@ -2740,6 +2867,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					ShapeSet const * shapefile = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					const AresUI::Cameo* icon = nullptr;
+					bool lockedIcon = false;
 					bool alternate = false;
 #endif
 					FactoryClass * factory = NULL;
@@ -2803,6 +2931,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
                                 independent = LineUI::Routed(obj) && !LineUI::NativeReady(*obj,Buildables[index].Factory);
                                 const auto reason = independent ? Reason::Allowed :
                                     YR::Common::Production::Sidebar(*PlayerPtr, *obj, inproduction);
+                                lockedIcon=reason==Reason::Restricted || reason==Reason::MissingPrerequisite;
                                 if (reason != Reason::BuildingBusy && reason != Reason::NoFactory)
                                     production = reason == Reason::AtLimit;
                                 isbusy = reason != Reason::Allowed ||
@@ -2978,7 +3107,25 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					YR::Display::SidebarPanelScope cameo(YR::Display::SidebarPanelScope::Cameo(row * columns + col));
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (auto* image = icon ? icon->Image(alternate) : nullptr) {
+					int iconFrame=0;
+					auto* iconImage=icon ? icon->Image(alternate) : nullptr;
+					if (!iconImage && index<BuildableCount && GameExtensions::Battle::Enabled(YR_B_CAMEO) &&
+						(!shapefile || shapefile==AresUI::Shape("XXICON.SHP"))) {
+						const auto& entry=Buildables[index];
+						const auto art=GameExtensions::Battle::Cameo::Read(0,PlayerPtr,entry.BuildableType,
+							entry.BuildableID,darken,lockedIcon);
+						if (art.pcx) {
+							auto* picture=AresUI::Picture(art.name);
+							if (picture && picture->Get_Width()==60 && picture->Get_Height()==48) iconImage=picture;
+						} else if (art.name[0]) {
+							auto* shape=static_cast<const ShapeSet*>(AresUI::Shape(art.name));
+							if (shape && art.frame<shape->Get_Count() && shape->Get_Width()==60 && shape->Get_Height()==48) {
+								shapefile=shape;
+								iconFrame=art.frame;
+							}
+						}
+					}
+					if (auto* image = iconImage) {
 #if defined(YR_X64_DX11)
 						if (target != SidebarSurface ||
 							!YR::Display::Try_Queue_Panel_Image(*SidebarSurface, *image, Rect(x, y, 60, 48), false))
@@ -2986,7 +3133,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 							target->Blit_From(Rect(x, y, 60, 48), *image, image->Get_Rect(), false, true);
 					} else if (shapefile) {
 						auto drawer = icon ? AresUI::Palette(icon->palette, CameoDrawer) : CameoDrawer;
-						Draw_Shape(*target, *drawer, shapefile, 0, Point2D(x, y), rect, SHAPE_WIN_REL);
+						Draw_Shape(*target, *drawer, shapefile, iconFrame, Point2D(x, y), rect, SHAPE_WIN_REL);
 					}
 #else
 					if (shapefile != NULL) {
@@ -3011,6 +3158,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/yrpp_b2_icon.inc"
 					if (index < BuildableCount && Buildables[index].FlashEndFrame > Frame && Frame % 16 > 8) {
 #else
 					if (Buildables[index].FlashEndFrame > Frame && Frame % 16 > 8) {
@@ -3344,7 +3492,9 @@ bool SidebarClass::StripClass::Recalc(void)
             // Selection changes only hide cards; they must not abandon another
             // producer's live order or the ordinary factory's queue.
             ok = offered || reason == Reason::Allowed || reason == Reason::AtLimit ||
-                GameExtensions::Lines::HasOrder(*PlayerPtr,*tech);
+                GameExtensions::Lines::HasOrder(*PlayerPtr,*tech) ||
+                ((reason==Reason::Restricted || reason==Reason::MissingPrerequisite) &&
+                    GameExtensions::Battle::Cameo::IsLockedCard(PlayerPtr,tech->Fetch_RTTI(),tech->Fetch_Heap_ID()));
 #else
 			BuildingClass const * who = tech->Who_Can_Build_Me(true, false, false, PlayerPtr);
 			ok = who != NULL && who->House->Can_Build(tech, false, true);
@@ -4045,6 +4195,10 @@ int SidebarClass::GetObjectTabIdx(RTTIType type, int id, bool naval)
 		return Build_Category(type, id) == 5;
 	}
 	if (type == RTTI_SUPERWEAPON || type == RTTI_SUPERWEAPONTYPE || type == RTTI_SPECIAL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (unsigned(id)<unsigned(SuperWeaponTypes.Count()))
+			return GameExtensions::Phase3Rules::SuperTab(SuperWeaponTypes[id]);
+#endif
 		return 1;
 	}
 	return -1;
@@ -4397,7 +4551,7 @@ found:
 	} else if (rtti == RTTI_BUILDING || rtti == RTTI_BUILDINGTYPE) {
 		tab = Build_Category(rtti, id) == 5;
 	} else if (rtti == RTTI_SUPERWEAPON || rtti == RTTI_SUPERWEAPONTYPE || rtti == RTTI_SPECIAL) {
-		tab = 1;
+		tab = GetObjectTabIdx(rtti,id,false);
 	} else {
 		return;
 	}

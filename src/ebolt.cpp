@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_scene.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "ebolt.h"
@@ -21,6 +24,9 @@
 #include "techno.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "weapon.h"
+#include "techtype.h"
+#include "house.h"
+#include "game/extensions/techno_ref.h"
 #include "display/bloom_settings.h"
 #endif
 #include "unit.h"
@@ -83,8 +89,14 @@ EBolt::EBolt(void)
 // FUNCTION: GAMEMD 0x004C1E50
 void EBolt::ClearOwner(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	FollowSource={};
+#endif
 	if (Owner != NULL) {
-		((UnitClass *)Owner)->ElectricBolt = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (static_cast<UnitClass*>(Owner)->ElectricBolt==this)
+#endif
+			((UnitClass *)Owner)->ElectricBolt = NULL;
 		Owner = NULL;
 	}
 }
@@ -122,7 +134,12 @@ struct BoltSegment
 // FUNCTION: GAMEMD 0x004C1F20
 void EBolt::Draw_Bolt(Coord start, Coord end, int color)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BoltSegment stack[12]; // Maximum accepted depth, independent of DLL input.
+#else
 	BoltSegment stack[8];
+	const int SplitDepth=8;
+#endif
 	Coord mids[3];
 	Coord starts[3];
 	Coord ends[3];
@@ -135,6 +152,15 @@ void EBolt::Draw_Bolt(Coord start, Coord end, int color)
 		int threshold = (length * 102) >> 8;
 		int deviation = (length * 23) >> 8;
 		int start_z = unknown_18;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Battle::Enabled(YR_B_BEAM))
+			start_z=GameExtensions::Battle::Scene(YR_B_BEAM,1,-1,-1,
+				{start.X,start.Y,start.Z},{},start_z,-4096,4096);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int arcs=GameExtensions::Battle::Scene(YR_B_ARCS,1,-1,WeaponSlot,
+			{start.X,start.Y,start.Z},{Lifetime,0,0,0,0,0,0,int(AlternateColor)},3,0,3);
+#endif
 		BoltSegment * seg = stack;
 		int end_z = 0;
 		for (int i = 0; i < 3; i++) {
@@ -143,7 +169,7 @@ void EBolt::Draw_Bolt(Coord start, Coord end, int color)
 		}
 
 		for (;;) {
-			if (length > 64 && depth < 8) {
+			if (length > 64 && depth < SplitDepth) {
 				for (int j = 0; j < 3; j++) {
 					mids[j].X = (starts[j].X + ends[j].X) >> 1;
 					mids[j].Y = (starts[j].Y + ends[j].Y) >> 1;
@@ -201,9 +227,9 @@ void EBolt::Draw_Bolt(Coord start, Coord end, int color)
 				end_z = mid_z;
 			} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				FUN_004C1E70(starts[1], ends[1], color, start_z, end_z, Colors[0]);
-				FUN_004C1E70(starts[2], ends[2], color, start_z, end_z, Colors[1]);
-				FUN_004C1E70(starts[0], ends[0], 15, start_z, end_z, Colors[2]);
+				if (arcs>0 && !(HiddenStrands&1)) FUN_004C1E70(starts[1], ends[1], color, start_z, end_z, Colors[0]);
+				if (arcs>1 && !(HiddenStrands&2)) FUN_004C1E70(starts[2], ends[2], color, start_z, end_z, Colors[1]);
+				if (arcs>2 && !(HiddenStrands&4)) FUN_004C1E70(starts[0], ends[0], 15, start_z, end_z, Colors[2]);
 #else
 				FUN_004C1E70(starts[1], ends[1], color, start_z, end_z);
 				FUN_004C1E70(starts[2], ends[2], color, start_z, end_z);
@@ -234,7 +260,21 @@ void EBolt::Draw(void)
 		TacticalMap->Coord_To_Pixel(Point1, p1);
 		TacticalMap->Coord_To_Pixel(Point2, p2);
 		if (Clip_Line_To_Rect(p1, p2, TacticalRect)) {
-			Draw_Bolt(Point1, Point2, AlternateColor ? 5 : 10);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int plots=1;
+			if (GameExtensions::Battle::Enabled(YR_B_BOLT_PLOTS)) {
+				auto e=GameExtensions::Battle::Native(YR_B_BOLT_PLOTS,1,nullptr,Owner);
+				e.type_index=WeaponSlot;
+				e.position={Point1.X,Point1.Y,Point1.Z};
+				e.data.path.destination={Point2.X,Point2.Y,Point2.Z};
+				e.data.path.range=Lifetime;
+				plots=GameExtensions::Battle::Reduce(e,0,32);
+			}
+			// Each plot has independent visual displacement. Only repeat the
+			// clipped bolt, without ticking its lifetime or advancing game RNG.
+			for (int plot=0;plot<plots;++plot)
+#endif
+				Draw_Bolt(Point1, Point2, AlternateColor ? 5 : 10);
 		}
 		Random++;
 	}
@@ -246,12 +286,16 @@ void EBolt::FUN_004C2830(void)
 {
 	for (int i = EBoltArray.Count() - 1; i >= 0; i--) {
 		EBolt * bolt = EBoltArray[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bolt->RefreshSource();
+#else
 		if (bolt->Owner != NULL) {
 			Coord source = bolt->Owner->Fire_Coord(bolt->WeaponSlot, Coord(0, 0, 0));
 			if (source != COORD_NONE) {
 				bolt->Point1 = source;
 			}
 		}
+#endif
 		bolt->Draw();
 		if (bolt->Lifetime == 0) {
 			EBoltArray.Delete(bolt);
@@ -282,6 +326,20 @@ void EBolt::Fire(Coord start, Coord end, int zadjust)
 	Random = NonCriticalRandomNumber(0, 0x100);
 	EBoltArray.Add(this);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	using namespace GameExtensions::Battle;
+	if (weapon && Enabled(YR_B_BOLT_STYLE)) {
+		auto e=Native(YR_B_BOLT_STYLE,-1);
+		e.type_index=weapon->Fetch_ID();
+		e.position={start.X,start.Y,start.Z};
+		e.data.path.destination={end.X,end.Y,end.Z};
+		const auto r=Decide(e);
+		if (r.value>=0) {
+			SplitDepth=r.value;
+			HiddenStrands=int(r.count);
+			FollowMode=r.dy;
+			if (r.dx) Lifetime=1u<<((r.dx<1 ? 1 : r.dx>31 ? 31 : r.dx)-1);
+		}
+	}
 	auto *sparks = Rule->DefaultSparkSystem;
 	if (weapon) {
 		if (weapon->Effects.HasBoltParticles) sparks = weapon->Effects.BoltParticles;
@@ -295,6 +353,46 @@ void EBolt::Fire(Coord start, Coord end, int zadjust)
 	new ParticleSystemClass(Rule->DefaultSparkSystem, end, NULL, NULL, COORD_NONE, NULL);
 #endif
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void EBolt::TrackSource(TechnoClass const& source,int slot)
+{
+	if (FollowMode!=2 || unsigned(slot)>=TechnoTypeClass::MAX_WEAPONS) return;
+	const auto ref=GameExtensions::TechnoRefs::Make(source);
+	const TechnoClass* current=nullptr;
+	YR_TechnoSnapshotV1 snapshot{};
+	if (GameExtensions::TechnoRefs::ResolveRef(&ref,YR_TECHNO_ANY_TYPE,current,&snapshot)!=YR_TECHNO_OK ||
+		current!=&source) return;
+	const auto* data=source.Get_Class_Weapon_Data(slot);
+	if (!data || !data->Weapon) return;
+	WeaponSlot=slot;
+	FollowSource=ref;
+	SourceType=snapshot.type_index;
+	SourceHouse=snapshot.owner_id;
+	SourceWeapon=data->Weapon->Fetch_ID();
+}
+
+void EBolt::RefreshSource()
+{
+	if (FollowMode==1) return;
+	Coord source=COORD_NONE;
+	if (FollowMode==2) {
+		if (!FollowSource.registration) return;
+		const TechnoClass* current=nullptr;
+		YR_TechnoSnapshotV1 snapshot{};
+		const auto* data=GameExtensions::TechnoRefs::ResolveRef(&FollowSource,SourceType,current,&snapshot)==YR_TECHNO_OK &&
+			snapshot.owner_id==SourceHouse ? current->Get_Class_Weapon_Data(WeaponSlot) : nullptr;
+		if (!data || !data->Weapon || data->Weapon->Fetch_ID()!=SourceWeapon) {
+			FollowSource={};
+			return;
+		}
+		source=current->Fire_Coord(WeaponSlot,Coord(0,0,0));
+	} else if (Owner) {
+		source=GetSourceCoords();
+	}
+	if (source!=COORD_NONE) Point1=source;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x004C2B40
 Coord EBolt::GetSourceCoords(void) const

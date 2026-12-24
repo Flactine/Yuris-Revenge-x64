@@ -27,6 +27,7 @@ void Cancel(const BuildingClass&);
 bool PreserveCursor();
 bool DeployPreview(const UnitClass&,const Cell&);
 BuildingTypeClass* Deployment(const UnitClass&,const Cell& center);
+bool ScriptDeploy(UnitClass&);
 int DeployDelay(UnitClass&); // positive wait, zero native, negative abort
 bool EndAuto(const MissionClass&);
 int AIPlacement(BuildingClass&,const Cell&); // -1 native, 0 clear, 1 defer, 2 reject

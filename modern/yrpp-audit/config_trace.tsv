@@ -1,0 +1,683 @@
+﻿仓别	候选	位置	归属线索	读入类型	参数或字段	其他同名位置	同名位置数	首轮匹配	补查位置	补查结论
+K	MindControl.Transfer.Mode	K/src/Ext/TechnoType/Body.cpp:78	K7.6	选项、别名或存在性检查	MindControl.Transfer.Mode			名称前缀相关		
+K	Insignificant	K/src/Features/AutoSell.cpp:363	K6.1	提取字段候选	excluded	K/src/Features/AutoSell.cpp:365 K/src/Features/AutoSell.cpp:366 K/src/Modules/IndependentProduction/IndependentProduction.cpp:1353 K/src/Modules/IndependentProduction/IndependentProduction.cpp:1356	20	仅定位源文件		
+K	HIND_0	K/src/Features/Carryall.cpp:218	K4.1	标记或固定文本				仅定位源文件		
+K	General	K/src/Features/Carryall.cpp:1114	K4.1	节名或同一行首参数	DeployPlanning.Anim			仅定位源文件		
+K	AudioVisual	K/src/Features/Carryall.cpp:1176	K4.1	节名或同一行首参数	DeployPreview.Offset			仅定位源文件		
+K	AudioVisual	K/src/Features/Carryall.cpp:1184	K4.1	节名或同一行首参数	DeployPreview.PlaceImage			仅定位源文件		
+K	AudioVisual	K/src/Features/Carryall.cpp:1187	K4.1	节名或同一行首参数	DeployPreview.PlacePalette			仅定位源文件		
+K	__MISSING__	K/src/Features/Carryall.cpp:3414	K4.1	标记或固定文本				仅定位源文件		
+K	General	K/src/Features/Carryall.cpp:5690	K4.1	节名或公共配置入口				仅定位源文件		
+K	CanBeBuiltOn	K/src/Features/Carryall.cpp:5691	K4.1	提取字段候选	canBuild	K/src/Features/Carryall.cpp:5686 K/src/Features/Carryall.cpp:5694 K/src/Features/Carryall.cpp:5695 K/src/Modules/IndependentProduction/IndependentProduction.cpp:1757	12	仅定位源文件		
+K	Kaleidoscope	K/src/Features/Carryall.cpp:5929	K4.1	节名或同一行首参数	DeployPreview			仅定位源文件		
+K	Load	K/src/Features/CounterDataSource.cpp:81	K10.2	枚举或内部读值	Load			仅定位源文件		
+K	Pressure	K/src/Features/CounterDataSource.cpp:83	K10.2	枚举或内部读值	Pressure			仅定位源文件		
+K	Excess	K/src/Features/CounterDataSource.cpp:84	K10.2	枚举或内部读值	Excess			仅定位源文件		
+K	AudioVisual	K/src/Features/CounterDisplay.cpp:123	K10.2	节名或同一行首参数	DisplayIncome			仅定位源文件		
+K	General	K/src/Features/CounterSystem.cpp:468	K10.2	节名或公共配置入口				仅定位源文件		
+K	General	K/src/Features/CounterSystem.cpp:482	K10.2	节名或公共配置入口				仅定位源文件		
+K	General	K/src/Features/CounterSystem.cpp:748	K10.2	节名或公共配置入口				仅定位源文件		
+K	General	K/src/Features/CounterSystem.cpp:779	K10.2	节名或公共配置入口				仅定位源文件		
+K	General	K/src/Features/CounterSystem.cpp:784	K10.2	节名或公共配置入口				仅定位源文件		
+K	Unit	K/src/Features/CounterSystem.cpp:843	K10.2	枚举或内部读值	Unit			仅定位源文件		
+K	General	K/src/Features/CounterSystem.cpp:906	K10.2	节名或公共配置入口				仅定位源文件		
+K	General	K/src/Features/CounterSystem.cpp:1102	K10.2	节名或公共配置入口				仅定位源文件		
+K	AudioVisual	K/src/Features/CounterSystem.cpp:1702	K10.2	节名或公共配置入口				仅定位源文件		
+K	Pips	K/src/Features/CounterSystem.cpp:1746	K10.2	提取字段候选	pipCount	K/src/Features/CounterSystem.cpp:1635 K/src/Features/CounterSystem.cpp:1818 K/src/Features/CounterSystem.cpp:1903 K/src/Features/CounterSystem.cpp:1904	6	仅定位源文件		
+K	GroupSize	K/src/Features/CounterSystem.cpp:1781	K10.2	提取字段候选	groupSize	K/src/Features/CounterSystem.cpp:1636 K/src/Features/CounterSystem.cpp:1916	2	仅定位源文件		
+K	RoundFrame	K/src/Features/CounterSystem.cpp:1782	K10.2	提取字段候选	roundFrame	K/src/Features/CounterSystem.cpp:1637 K/src/Features/CounterSystem.cpp:1818 K/src/Features/CounterSystem.cpp:1912 K/src/Features/CounterSystem.cpp:1918	4	仅定位源文件		
+K	EmptyFrame	K/src/Features/CounterSystem.cpp:1783	K10.2	提取字段候选	emptyFrame	K/src/Features/CounterSystem.cpp:1638 K/src/Features/CounterSystem.cpp:1818 K/src/Features/CounterSystem.cpp:1879 K/src/Features/CounterSystem.cpp:1913	4	仅定位源文件		
+K	Spacing	K/src/Features/CounterSystem.cpp:1785	K10.2	提取字段候选	spacing	K/src/Features/CounterSystem.cpp:1639 K/src/Features/CounterSystem.cpp:1786 K/src/Features/CounterSystem.cpp:1816 K/src/Features/CounterSystem.cpp:1818	18	仅定位源文件		
+K	CombatDamage	K/src/Features/CounterSystem.cpp:3772	K10.2	节名或同一行首参数	Counter.Enabled			仅定位源文件		
+K	CombatDamage	K/src/Features/CounterSystem.cpp:3773	K10.2	节名或同一行首参数	Cryo.Enabled			仅定位源文件		
+K	General	K/src/Features/Crew.cpp:117	K6.6	节名或同一行首参数	CrewCountry			仅定位源文件		
+K	AttachFire.CheckRange	K/src/Features/ExtraFire.cpp:529	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.CheckAA	K/src/Features/ExtraFire.cpp:530	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.CheckAAOnly	K/src/Features/ExtraFire.cpp:531	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.CheckAG	K/src/Features/ExtraFire.cpp:532	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.CheckVersus	K/src/Features/ExtraFire.cpp:533	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.CheckOmniFire	K/src/Features/ExtraFire.cpp:534	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.RadialFire	K/src/Features/ExtraFire.cpp:536	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.SimulateBurst	K/src/Features/ExtraFire.cpp:538	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.SimulateBurstDelay	K/src/Features/ExtraFire.cpp:539	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.SimulateBurstMode	K/src/Features/ExtraFire.cpp:541	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.Feedback	K/src/Features/ExtraFire.cpp:547	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.OnlyFireInTransport	K/src/Features/ExtraFire.cpp:548	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.UseAlternateFLH	K/src/Features/ExtraFire.cpp:549	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.OnlyFireWhenHP	K/src/Features/ExtraFire.cpp:596	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.OnlyFireWhenTargetHP	K/src/Features/ExtraFire.cpp:597	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectTerrain	K/src/Features/ExtraFire.cpp:599	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectCell	K/src/Features/ExtraFire.cpp:600	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectBuilding	K/src/Features/ExtraFire.cpp:601	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectInfantry	K/src/Features/ExtraFire.cpp:602	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectUnit	K/src/Features/ExtraFire.cpp:603	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectAircraft	K/src/Features/ExtraFire.cpp:604	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectTypes	K/src/Features/ExtraFire.cpp:606	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectTypes	K/src/Features/ExtraFire.cpp:607	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.NotAffectTypes	K/src/Features/ExtraFire.cpp:608	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.NotAffectTypes	K/src/Features/ExtraFire.cpp:609	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectsOwner	K/src/Features/ExtraFire.cpp:611	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectsAllies	K/src/Features/ExtraFire.cpp:612	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectsEnemies	K/src/Features/ExtraFire.cpp:613	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachFire.AffectsCivilian	K/src/Features/ExtraFire.cpp:614	K8.11	组合键或旧别名				仅定位源文件		
+K	EliteWeapon	K/src/Features/ExtraFire.cpp:1441	K8.11	组合键或旧别名				仅定位源文件		
+K	TargetMode	K/src/Features/ExtraFire.cpp:1448	K8.11	组合键或旧别名				仅定位源文件		
+K	MaxTargets	K/src/Features/ExtraFire.cpp:1457	K8.11	组合键或旧别名				仅定位源文件		
+K	SearchInterval	K/src/Features/ExtraFire.cpp:1463	K8.11	组合键或旧别名				仅定位源文件		
+K	WeaponIndex	K/src/Features/ExtraFire.cpp:1464	K8.11	组合键或旧别名				仅定位源文件		
+K	OnBody	K/src/Features/ExtraFire.cpp:1473	K8.11	组合键或旧别名				仅定位源文件		
+K	EliteOnBody	K/src/Features/ExtraFire.cpp:1474	K8.11	组合键或旧别名				仅定位源文件		
+K	AttachWeapon.Types	K/src/Features/ExtraFire.cpp:1504	K8.11	组合键或旧别名				名称前缀相关		
+K	CloseFollowFire.LowHealthThreshold	K/src/Features/FireArc.cpp:286	K8.1	提取字段候选	LB	K/src/Features/FireArc.cpp:252 K/src/Features/FireArc.cpp:287 K/src/Features/FireArc.cpp:288 K/src/Features/FireArc.cpp:289	5	名称前缀相关		
+K	General	K/src/Features/FireArc.cpp:937	K8.1	节名或同一行首参数	ShieldHealthBar.Enable			仅定位源文件		
+K	General	K/src/Features/Formation.cpp:591	K4.3	节名或同一行首参数	FormationMove.Enable			仅定位源文件		
+K	WaterImage	K/src/Features/Formation.cpp:820	K4.3	模块配置或资源读取	WaterImage			仅定位源文件		
+K	LaunchCost	K/src/Features/HouseCounters.cpp:220	K10.3	提取字段候选	second	K/src/Features/AutoSell.cpp:241 K/src/Features/AutoSell.cpp:254 K/src/Features/AutoSell.cpp:284 K/src/Features/AutoSell.cpp:285	907	仅定位源文件		
+K	Unit	K/src/Features/HouseCounters.cpp:476	K10.3	枚举或内部读值	Unit			仅定位源文件		
+K	Observer.Fog	K/src/Features/Main.cpp:1482	K3.4	选项、别名或存在性检查	Observer.Fog			仅定位源文件		
+K	General	K/src/Features/Observer.cpp:850	K3.4	节名或同一行首参数	ObserverEnhancement.Enable			仅定位源文件		
+K	General	K/src/Features/Observer.cpp:851	K3.4	节名或同一行首参数	ObserverUnitPanel.Enable			仅定位源文件		
+K	General	K/src/Features/Observer.cpp:852	K3.4	节名或同一行首参数	ObserverUnitPanel.ToolTip			仅定位源文件		
+K	General	K/src/Features/Observer.cpp:853	K3.4	节名或同一行首参数	ObserverMultiFix.Enable			仅定位源文件		
+K	gclock2.shp	K/src/Features/Observer.cpp:1414	K3.4	枚举或内部读值	gclock2.shp			仅定位源文件		
+K	Insignificant	K/src/Features/Observer.cpp:1730	K3.4	模块配置或资源读取	Insignificant			仅定位源文件		
+K	Survivor.Passenger.Type	K/src/Features/PassengerSurvival.h:110	K4.4	拼接、别名或兼容读取	Survivor.Passenger.Type			名称前缀相关		
+K	Survivor.Passenger.Veteran.Type	K/src/Features/PassengerSurvival.h:111	K4.4	拼接、别名或兼容读取	Survivor.Passenger.Veteran.Type			名称前缀相关		
+K	Survivor.Passenger.Elite.Type	K/src/Features/PassengerSurvival.h:112	K4.4	拼接、别名或兼容读取	Survivor.Passenger.Elite.Type			名称前缀相关		
+K	Kaleidoscope	K/src/Features/RightClick.cpp:281	K2.2	节名或同一行首参数	RightClickCommand			仅定位源文件		
+K	Telescope	K/src/Features/RightClick.cpp:282	K2.2	节名或同一行首参数	RightClickCommand			仅定位源文件		
+K	Kaleidoscope	K/src/Features/RightClick.cpp:284	K2.2	节名或同一行首参数	TypeSelectByMultiClick.Range			仅定位源文件		
+K	Telescope	K/src/Features/RightClick.cpp:285	K2.2	节名或同一行首参数	TypeSelectByMultiClick.Range			仅定位源文件		
+K	Split	K/src/Features/SharedDamage.cpp:524	Q09	枚举或内部读值	Split			仅定位源文件		
+K	Target	K/src/Features/SharedDamage.cpp:532	Q09	枚举或内部读值	Target			仅定位源文件		
+K	SharedDamage.Type	K/src/Features/SharedDamage.cpp:732	Q09	拼接、别名或兼容读取	SharedDamage.Type			名称前缀相关		
+K	TelescopeObservation.Type	K/src/Features/SharedDamage.cpp:732	Q09	拼接、别名或兼容读取	TelescopeObservation.Type			仅定位源文件		
+K	SharedDamage.Attach	K/src/Features/SharedDamage.cpp:775	Q09	拼接、别名或兼容读取	SharedDamage.Attach			名称前缀相关		
+K	TelescopeObservation.Attach	K/src/Features/SharedDamage.cpp:775	Q09	拼接、别名或兼容读取	TelescopeObservation.Attach			仅定位源文件		
+K	SharedDamage.Detach	K/src/Features/SharedDamage.cpp:777	Q09	拼接、别名或兼容读取	SharedDamage.Detach			名称前缀相关		
+K	TelescopeObservation.Detach	K/src/Features/SharedDamage.cpp:777	Q09	拼接、别名或兼容读取	TelescopeObservation.Detach			仅定位源文件		
+K	TelescopeObservation.Duration	K/src/Features/SharedDamage.cpp:780	Q09	拼接、别名或兼容读取	TelescopeObservation.Duration			仅定位源文件		
+K	SharedDamage.Duration	K/src/Features/SharedDamage.cpp:781	Q09	拼接、别名或兼容读取	SharedDamage.Duration			名称前缀相关		
+K	TelescopeObservation.Duration.Adjust	K/src/Features/SharedDamage.cpp:784	Q09	拼接、别名或兼容读取	TelescopeObservation.Duration.Adjust			仅定位源文件		
+K	SharedDamage.Duration.Adjust	K/src/Features/SharedDamage.cpp:785	Q09	拼接、别名或兼容读取	SharedDamage.Duration.Adjust			名称前缀相关		
+K	dispatch	K/src/Features/Squad.cpp:716	K7.1	标记或固定文本				仅定位源文件		
+K	entered	K/src/Features/Squad.cpp:1033	K7.1	标记或固定文本				仅定位源文件		
+K	entered	K/src/Features/Squad.cpp:1043	K7.1	标记或固定文本				仅定位源文件		
+K	capacity	K/src/Features/Squad.cpp:1589	K7.1	标记或固定文本				仅定位源文件		
+K	garrison-preflight	K/src/Features/Squad.cpp:1742	K7.1	标记或固定文本				仅定位源文件		
+K	AudioVisual	K/src/Features/Submarine.cpp:246	K7.2	节名或公共配置入口				仅定位源文件		
+K	CombatDamage	K/src/Features/Submarine.cpp:398	K7.2	节名或同一行首参数	EnhancedUnderwater			仅定位源文件		
+K	General	K/src/Features/Submarine.cpp:400	K7.2	节名或同一行首参数	AllowUnderwaterCrossBridge			仅定位源文件		
+K	Kaleidoscope	K/src/Features/TooltipRound.cpp:814	K2.5	节名或同一行首参数	ToolTip.CornerRadius			仅定位源文件		
+K	Kaleidoscope	K/src/Features/TooltipRound.cpp:821	K2.5	节名或同一行首参数	ToolTip.FadeIn			仅定位源文件		
+K	Kaleidoscope	K/src/Features/TooltipRound.cpp:822	K2.5	节名或同一行首参数	ToolTip.FadeOut			仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:238	Q02	状态块或恢复入口				仅定位源文件		
+K	TestMode	K/src/Kaleidoscope.Ext.cpp:238	Q02	状态块或恢复入口				名称前缀相关		
+K	Loans	K/src/Kaleidoscope.Ext.cpp:239	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:239	Q02	状态块或恢复入口				仅定位源文件		
+K	ObserverFog	K/src/Kaleidoscope.Ext.cpp:240	Q02	状态块或恢复入口				名称前缀相关		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:240	Q02	状态块或恢复入口				仅定位源文件		
+K	MissionSuperWeapon	K/src/Kaleidoscope.Ext.cpp:241	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:241	Q02	状态块或恢复入口				仅定位源文件		
+K	DefenseHub	K/src/Kaleidoscope.Ext.cpp:242	K5.5	状态块或恢复入口				名称前缀相关		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:242	Q02	状态块或恢复入口				仅定位源文件		
+K	MindControlContainer	K/src/Kaleidoscope.Ext.cpp:243	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:243	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:244	Q02	状态块或恢复入口				仅定位源文件		
+K	ProtocolSync	K/src/Kaleidoscope.Ext.cpp:245	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:245	Q02	状态块或恢复入口				仅定位源文件		
+K	Navigation	K/src/Kaleidoscope.Ext.cpp:247	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:247	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:248	Q02	状态块或恢复入口				仅定位源文件		
+K	AircraftOrbit	K/src/Kaleidoscope.Ext.cpp:249	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:249	Q02	状态块或恢复入口				仅定位源文件		
+K	ExperienceShare	K/src/Kaleidoscope.Ext.cpp:250	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:250	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:251	Q02	状态块或恢复入口				仅定位源文件		
+K	WeaponPower	K/src/Kaleidoscope.Ext.cpp:251	Q02	状态块或恢复入口				仅定位源文件		
+K	DirectionalSW	K/src/Kaleidoscope.Ext.cpp:252	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:252	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:253	Q02	状态块或恢复入口				仅定位源文件		
+K	RetiredWarheadDeath	K/src/Kaleidoscope.Ext.cpp:254	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:254	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:257	Q02	状态块或恢复入口				仅定位源文件		
+K	Squad	K/src/Kaleidoscope.Ext.cpp:257	Q02	状态块或恢复入口				名称前缀相关		
+K	GiftBox	K/src/Kaleidoscope.Ext.cpp:259	Q02	状态块或恢复入口				名称前缀相关		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:259	Q02	状态块或恢复入口				仅定位源文件		
+K	CounterSystem	K/src/Kaleidoscope.Ext.cpp:263	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:263	Q02	状态块或恢复入口				仅定位源文件		
+K	HouseCounters	K/src/Kaleidoscope.Ext.cpp:268	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:268	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:272	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:274	Q02	状态块或恢复入口				仅定位源文件		
+K	RetiredOrePipeline	K/src/Kaleidoscope.Ext.cpp:275	Q02	状态块或恢复入口				仅定位源文件		
+K	ScenarioFeatures	K/src/Kaleidoscope.Ext.cpp:275	Q02	状态块或恢复入口				仅定位源文件		
+K	General	K/src/Kaleidoscope.INI.cpp:123	K1.2	节名或同一行首参数	FogSpreadRate			仅定位源文件		
+K	General	K/src/Kaleidoscope.INI.cpp:129	K1.2	节名或同一行首参数	Grinding.RefundByHealth			仅定位源文件		
+K	General	K/src/Kaleidoscope.INI.cpp:131	K1.2	节名或同一行首参数	Grinding.MinimumRefundRatio			仅定位源文件		
+K	General	K/src/Kaleidoscope.INI.cpp:137	K1.2	节名或同一行首参数	Sell.RefundByHealth			仅定位源文件		
+K	General	K/src/Kaleidoscope.INI.cpp:138	K1.2	节名或同一行首参数	Sell.RefundAtStart			仅定位源文件		
+K	General	K/src/Kaleidoscope.INI.cpp:139	K1.2	节名或同一行首参数	Sell.DisplayRefund			仅定位源文件		
+K	General	K/src/Kaleidoscope.INI.cpp:141	K1.2	节名或同一行首参数	Sell.MinimumRefundRatio			仅定位源文件		
+K	HideInstallTips	K/src/Kaleidoscope.INI.cpp:338	K1.2	提取字段候选	HideInstallTips	K/src/Features/Main.cpp:1403 K/src/Kaleidoscope.INI.cpp:92 K/src/Kaleidoscope.INI.cpp:354	3	仅定位源文件		
+K	AktDebug	K/src/Kaleidoscope.INI.cpp:368	K1.2	模块配置或资源读取	AktDebug			仅定位源文件		
+K	SidebarDebug	K/src/Kaleidoscope.INI.cpp:369	K1.2	模块配置或资源读取	SidebarDebug			仅定位源文件		
+K	CampaignDefaultGameSpeed	K/src/Kaleidoscope.INI.cpp:384	K1.2	提取字段候选	CampaignDefaultGameSpeed	K/src/Kaleidoscope.INI.cpp:90 K/src/Kaleidoscope.INI.cpp:385 K/src/Kaleidoscope.INI.cpp:386 K/src/Kaleidoscope.INI.cpp:389	4	仅定位源文件		
+K	CapturedYards	K/src/Modules/Achievements/Achievements.cpp:154	K12.4	成就指标与配置				仅定位源文件		
+K	DebugMode	K/src/Modules/Achievements/Achievements.cpp:263	K12.4	成就指标与配置				仅定位源文件		
+K	Participants	K/src/Modules/Achievements/Achievements.cpp:263	K12.4	成就指标与配置				仅定位源文件		
+K	TanksProduced	K/src/Modules/Achievements/Achievements.cpp:268	K12.4	成就指标与配置				仅定位源文件		
+K	BrutesProduced	K/src/Modules/Achievements/Achievements.cpp:269	K12.4	成就指标与配置				仅定位源文件		
+K	CompletedAt	K/src/Modules/Achievements/Achievements.cpp:271	K12.4	成就指标与配置				仅定位源文件		
+K	CampaignHard	K/src/Modules/Achievements/Achievements.cpp:279	K12.4	成就指标与配置				仅定位源文件		
+K	CampaignMission	K/src/Modules/Achievements/Achievements.cpp:280	K12.4	成就指标与配置				仅定位源文件		
+K	EventHistory	K/src/Modules/Achievements/Achievements.cpp:287	K12.4	成就指标与配置				仅定位源文件		
+K	SaveUsed	K/src/Modules/Achievements/Achievements.cpp:287	K12.4	成就指标与配置				仅定位源文件		
+K	EventDirty	K/src/Modules/Achievements/Achievements.cpp:314	K12.4	成就指标与配置				仅定位源文件		
+K	Condition	K/src/Modules/Achievements/Achievements.cpp:436	K12.4	成就指标与配置				仅定位源文件		
+K	AchievementContext	K/src/Modules/Achievements/Achievements.cpp:450	K12.4	成就指标与配置				仅定位源文件		
+K	AchievementChallengeTypes	K/src/Modules/Achievements/Achievements.cpp:451	K12.4	成就指标与配置				仅定位源文件		
+K	AircraftKills	K/src/Modules/Achievements/Achievements.cpp:486	K12.4	成就指标与配置				仅定位源文件		
+K	Participants	K/src/Modules/Achievements/Achievements.cpp:553	K12.4	成就指标与配置				仅定位源文件		
+K	EnemyUnitsKilled	K/src/Modules/Achievements/BattleMetrics.cpp:89	K12.4	成就指标与配置				仅定位源文件		
+K	HeroKills	K/src/Modules/Achievements/BattleMetrics.cpp:90	K12.4	成就指标与配置				仅定位源文件		
+K	TanyaKills	K/src/Modules/Achievements/BattleMetrics.cpp:91	K12.4	成就指标与配置				仅定位源文件		
+K	HadBase	K/src/Modules/Achievements/BattleMetrics.cpp:114	K12.4	成就指标与配置				仅定位源文件		
+K	InitialAllies	K/src/Modules/Achievements/BattleMetrics.cpp:115	K12.4	成就指标与配置				仅定位源文件		
+K	RecoveryWarMask	K/src/Modules/Achievements/BattleMetrics.cpp:115	K12.4	成就指标与配置				仅定位源文件		
+K	RecoveryCaptured	K/src/Modules/Achievements/BattleMetrics.cpp:119	K12.4	成就指标与配置				仅定位源文件		
+K	Types.	K/src/Modules/Achievements/BattleMetrics.cpp:128	K12.4	成就指标与配置				仅定位源文件		
+K	Types.PowerCountries	K/src/Modules/Achievements/BattleMetrics.cpp:168	K12.4	成就指标与配置				仅定位源文件		
+K	HarvestObserved	K/src/Modules/Achievements/BattleMetrics.cpp:193	K12.4	成就指标与配置				仅定位源文件		
+K	HadNetPower	K/src/Modules/Achievements/BattleMetrics.cpp:197	K12.4	成就指标与配置				仅定位源文件		
+K	HadBase	K/src/Modules/Achievements/BattleMetrics.cpp:201	K12.4	成就指标与配置				仅定位源文件		
+K	BetrayedPending	K/src/Modules/Achievements/BattleMetrics.cpp:202	K12.4	成就指标与配置				仅定位源文件		
+K	BetrayedMask	K/src/Modules/Achievements/BattleMetrics.cpp:203	K12.4	成就指标与配置				仅定位源文件		
+K	RecoveryWarMask	K/src/Modules/Achievements/BattleMetrics.cpp:207	K12.4	成就指标与配置				仅定位源文件		
+K	RecoveryCaptured	K/src/Modules/Achievements/BattleMetrics.cpp:208	K12.4	成就指标与配置				仅定位源文件		
+K	MaxBuffTypes	K/src/Modules/Achievements/BattleMetrics.cpp:220	K12.4	成就指标与配置				仅定位源文件		
+K	MaxBuffTypes	K/src/Modules/Achievements/BattleMetrics.cpp:223	K12.4	成就指标与配置				仅定位源文件		
+K	BaseEnemyDestroyed	K/src/Modules/Achievements/BattleMetrics.cpp:245	K12.4	成就指标与配置				仅定位源文件		
+K	BetrayedMask	K/src/Modules/Achievements/BattleMetrics.cpp:283	K12.4	成就指标与配置				仅定位源文件		
+K	BetrayedPending	K/src/Modules/Achievements/BattleMetrics.cpp:291	K12.4	成就指标与配置				仅定位源文件		
+K	InitialAllies	K/src/Modules/Achievements/BattleMetrics.cpp:292	K12.4	成就指标与配置				仅定位源文件		
+K	RecoveryWarMask	K/src/Modules/Achievements/BattleMetrics.cpp:292	K12.4	成就指标与配置				仅定位源文件		
+K	InfiltrationDone	K/src/Modules/Achievements/EventMetrics.cpp:141	K12.4	成就指标与配置				仅定位源文件		
+K	InfiltrationGoals	K/src/Modules/Achievements/EventMetrics.cpp:141	K12.4	成就指标与配置				仅定位源文件		
+K	SoulGhosts	K/src/Modules/Achievements/EventMetrics.cpp:178	K12.4	成就指标与配置				仅定位源文件		
+K	AuroraArc.Fade	K/src/Modules/AuroraArc/AuroraArc.INI.cpp:13	K8.7	提取字段候选	duration	K/src/Ext/WeaponType/Body.cpp:27 K/src/Features/CounterSystem.cpp:1454 K/src/Features/CounterSystem.cpp:1455 K/src/Features/SharedDamage.cpp:294	84	名称前缀相关		
+K	AuroraArc.FadeTime	K/src/Modules/AuroraArc/AuroraArc.INI.cpp:14	K8.7	提取字段候选	duration	K/src/Ext/WeaponType/Body.cpp:27 K/src/Features/CounterSystem.cpp:1454 K/src/Features/CounterSystem.cpp:1455 K/src/Features/SharedDamage.cpp:294	84	名称前缀相关		
+K	AuroraArc.InnerColor	K/src/Modules/AuroraArc/AuroraArc.INI.cpp:50	K8.7	提取字段候选	inner	K/src/Modules/AuroraArc/AuroraArc.INI.cpp:49 K/src/Modules/AuroraArc/AuroraArc.INI.cpp:52 K/src/Modules/SpotlightCone/SpotlightCone.cpp:491 K/src/Modules/SpotlightCone/SpotlightCone.cpp:492	7	名称前缀相关		
+K	AuroraArc.OuterColor	K/src/Modules/AuroraArc/AuroraArc.INI.cpp:55	K8.7	提取字段候选	outer	K/src/Modules/AuroraArc/AuroraArc.INI.cpp:54 K/src/Modules/AuroraArc/AuroraArc.INI.cpp:57 K/src/Modules/DefenseHub/DefenseHub.cpp:565 K/src/Modules/DefenseHub/DefenseHub.cpp:569	11	名称前缀相关		
+K	AllowLoadSHP	K/src/Modules/Authorization/ProjectFingerprint.cpp:212	专项	配套专项				仅定位源文件		
+K	TREngine	K/src/Modules/Authorization/ProjectFingerprint.cpp:212	专项	配套专项				仅定位源文件		
+K	General	K/src/Modules/BuildingPlugin/BuildingPlugin.cpp:202	K5.3	节名或同一行首参数	Plugins.IconOffset			仅定位源文件		
+K	General	K/src/Modules/BuildingPlugin/BuildingPlugin.cpp:204	K5.3	节名或公共配置入口				仅定位源文件		
+K	General	K/src/Modules/BuildingPlugin/BuildingPlugin.cpp:220	K5.3	节名或公共配置入口				仅定位源文件		
+K	General	K/src/Modules/BuildingPlugin/BuildingPlugin.cpp:221	K5.3	节名或公共配置入口				仅定位源文件		
+K	General	K/src/Modules/CounterMindControl/CounterMindControl.cpp:475	K10.14	节名或同一行首参数	MindControlLink.VisibleToHouse			仅定位源文件		
+K	General	K/src/Modules/CounterMindControl/CounterMindControl.cpp:668	K10.14	节名或同一行首参数	MindControl.KeepOnEnter			仅定位源文件		
+K	PreventPassengerEscape	K/src/Modules/CounterPassengers/CounterPassengers.cpp:570	K10.13	提取字段候选	warheadPrevents	K/src/Modules/CounterPassengers/CounterPassengers.cpp:571	1	仅定位源文件		
+K	Survivor.PassengerChance	K/src/Modules/CounterPassengers/CounterPassengers.cpp:579	K4.4	提取字段候选	fallback	K/src/Features/Carryall.cpp:2969 K/src/Features/Carryall.cpp:3138 K/src/Features/CounterDisplay.cpp:78 K/src/Features/CounterDisplay.cpp:80	122	名称前缀相关		
+K	Kaleidoscope	K/src/Modules/DeployWaypoint/DeployWaypoint.cpp:617	K4.2	节名或同一行首参数	DeployWaypoint			仅定位源文件		
+K	Kaleidoscope	K/src/Modules/DeployWaypoint/DeployWaypoint.cpp:618	K4.2	节名或同一行首参数	DeployWaypoint.Timeout			仅定位源文件		
+K	AudioVisual	K/src/Modules/EngineerDetected/EngineerDetected.cpp:74	K6.2	节名或同一行首参数	EngineerDetected.EVA			仅定位源文件		
+K	AudioVisual	K/src/Modules/EngineerDetected/EngineerDetected.cpp:78	K6.2	节名或同一行首参数	EngineerDetected.Interval			仅定位源文件		
+K	General	K/src/Modules/Garrison/Garrison.cpp:718	K6.3	节名或公共配置入口				仅定位源文件		
+K	BuildingTypes	K/src/Modules/Garrison/Garrison.cpp:719	K6.3	节名或公共配置入口				仅定位源文件		
+K	InfantryTypes	K/src/Modules/Garrison/Garrison.cpp:726	K6.3	节名或公共配置入口				仅定位源文件		
+K	istransform	K/src/Modules/GiftBox/Rules.h:84	K7.5	组合键或旧别名				仅定位源文件		
+K	explodes	K/src/Modules/GiftBox/Rules.h:85	K7.5	组合键或旧别名				仅定位源文件		
+K	openwhendestroyed	K/src/Modules/GiftBox/Rules.h:85	K7.5	组合键或旧别名				仅定位源文件		
+K	maxopens	K/src/Modules/GiftBox/Rules.h:86	K7.5	组合键或旧别名				仅定位源文件		
+K	healthnumber	K/src/Modules/GiftBox/Rules.h:90	K7.5	组合键或旧别名				仅定位源文件		
+K	inheritexp	K/src/Modules/GiftBox/Rules.h:91	K7.5	组合键或旧别名				仅定位源文件		
+K	inherithealthnumber	K/src/Modules/GiftBox/Rules.h:91	K7.5	组合键或旧别名				仅定位源文件		
+K	inherittarget	K/src/Modules/GiftBox/Rules.h:91	K7.5	组合键或旧别名				仅定位源文件		
+K	inheritammo	K/src/Modules/GiftBox/Rules.h:92	K7.5	组合键或旧别名				仅定位源文件		
+K	inheritpassenger	K/src/Modules/GiftBox/Rules.h:92	K7.5	组合键或旧别名				仅定位源文件		
+K	inheritrof	K/src/Modules/GiftBox/Rules.h:92	K7.5	组合键或旧别名				仅定位源文件		
+K	inheritae	K/src/Modules/GiftBox/Rules.h:93	K7.5	组合键或旧别名				仅定位源文件		
+K	randomrange	K/src/Modules/GiftBox/Rules.h:93	K7.5	组合键或旧别名				仅定位源文件		
+K	realcoords	K/src/Modules/GiftBox/Rules.h:93	K7.5	组合键或旧别名				仅定位源文件		
+K	randomtoemptycell	K/src/Modules/GiftBox/Rules.h:94	K7.5	组合键或旧别名				仅定位源文件		
+K	forcemission	K/src/Modules/GiftBox/Rules.h:97	K7.5	组合键或旧别名				仅定位源文件		
+K	AudioVisual	K/src/Modules/GlobalLighting/GlobalLighting.cpp:507	K14.2	节名或同一行首参数	GlobalLighting.Enabled			仅定位源文件		
+K	AudioVisual	K/src/Modules/GlobalLighting/GlobalLighting.cpp:509	K14.2	节名或同一行首参数	GlobalLighting.CountMode			仅定位源文件		
+K	AudioVisual	K/src/Modules/GlobalLighting/GlobalLighting.cpp:515	K14.2	节名或同一行首参数	GlobalLighting.StackIntensity			仅定位源文件		
+K	W:	K/src/Modules/GlobalLighting/GlobalLighting.cpp:528	K14.2	标记或固定文本				仅定位源文件		
+K	H:	K/src/Modules/GlobalLighting/GlobalLighting.cpp:529	K14.2	标记或固定文本				仅定位源文件		
+K	S:	K/src/Modules/GlobalLighting/GlobalLighting.cpp:530	K14.2	标记或固定文本				仅定位源文件		
+K	Kaleidoscope	K/src/Modules/ImeFollow/ImeFollow.cpp:65	K2.5	节名或同一行首参数	ImeFollow			仅定位源文件		
+K	BuildingProductionQueue	K/src/Modules/IndependentProduction/IndependentProduction.cpp:4139	K5.1	提取字段候选	BuildingQueueEnabled	K/src/Modules/IndependentProduction/IndependentProduction.cpp:173 K/src/Modules/IndependentProduction/IndependentProduction.cpp:593 K/src/Modules/IndependentProduction/IndependentProduction.cpp:1784 K/src/Modules/IndependentProduction/IndependentProduction.cpp:1787	13	仅定位源文件		
+K	General	K/src/Modules/IndependentProduction/IndependentProduction.cpp:4139	K5.1	节名或同一行首参数	BuildingProductionQueue			仅定位源文件		
+K	AI	K/src/Modules/IndependentProduction/IndependentProduction.cpp:4140	K5.1	节名或同一行首参数	AI.BuildingPlanner.PlacementTimeout			仅定位源文件		
+K	AI.BuildingPlanner.PlacementTimeout	K/src/Modules/IndependentProduction/IndependentProduction.cpp:4140	Q15	选项、别名或存在性检查	AI.BuildingPlanner.PlacementTimeout			仅定位源文件		
+K	AI	K/src/Modules/IndependentProduction/IndependentProduction.cpp:4141	K5.1	节名或同一行首参数	AI.BuildingPlanner.PlacementTimeout			仅定位源文件		
+K	AI.BuildingPlanner.PlacementTimeout	K/src/Modules/IndependentProduction/IndependentProduction.cpp:4141	Q15	提取字段候选	AIPlacementTimeout	K/src/Modules/IndependentProduction/IndependentProduction.cpp:340	1	仅定位源文件		
+K	General	K/src/Modules/IndependentProduction/IndependentProduction.cpp:4144	K5.1	节名或同一行首参数	Construction.ContinuousNaturalParticleSystem			仅定位源文件		
+K	ExcludeFromMultipleFactoryBonus	K/src/Modules/IndependentProduction/IndependentProduction.cpp:4247	K5.1	模块配置或资源读取	ExcludeFromMultipleFactoryBonus			仅定位源文件		
+K	General	K/src/Modules/IndependentProduction/PlaceFirst.h:220	K5.4	节名或同一行首参数	Construction.ContinuousNaturalParticleSystem			仅定位源文件		
+K	General	K/src/Modules/IndependentProduction/PlaceFirst.h:221	K5.4	节名或同一行首参数	Construction.ContinuousNaturalParticleSystem			仅定位源文件		
+K	General	K/src/Modules/IndependentProduction/PlaceFirst.h:247	K5.4	节名或同一行首参数	Construction.ContinuousNaturalParticleSystem			仅定位源文件		
+K	LimboBuild	K/src/Modules/IndependentProduction/PlaceFirst.h:284	K5.4	选项、别名或存在性检查	LimboBuild			仅定位源文件		
+K	LimboBuild	K/src/Modules/IndependentProduction/PlaceFirst.h:289	K5.4	提取字段候选	Limbo	K/src/Features/Carryall.cpp:1856 K/src/Features/InfantryMining.cpp:284 K/src/Features/Squad.cpp:776 K/src/Features/Squad.cpp:795	8	仅定位源文件		
+K	General	K/src/Modules/KillExperience/ExperienceShare.cpp:54	K8.12	节名或同一行首参数	Experience.Share			仅定位源文件		
+K	General	K/src/Modules/KillExperience/ExperienceShare.cpp:55	K8.12	节名或同一行首参数	Experience.Share.TimeWindow			仅定位源文件		
+K	General	K/src/Modules/KillExperience/ExperienceShare.cpp:56	K8.12	节名或同一行首参数	Experience.Share.TimeWindow			仅定位源文件		
+K	General	K/src/Modules/LoadingScreen/LoadingScreen.cpp:543	K2.9	节名或同一行首参数	LoadScreen.Enable			仅定位源文件		
+K	AudioVisual	K/src/Modules/Loans/Loans.cpp:398	K11.3	节名或同一行首参数	Loan.ShowDebt			仅定位源文件		
+K	AudioVisual	K/src/Modules/Loans/Loans.cpp:399	K11.3	节名或同一行首参数	Loan.DebtOffset			仅定位源文件		
+K	AudioVisual	K/src/Modules/Loans/Loans.cpp:400	K11.3	节名或同一行首参数	Loan.Panel.Enabled			仅定位源文件		
+K	AudioVisual	K/src/Modules/Loans/Loans.cpp:401	K11.3	节名或同一行首参数	Loan.Panel.Offset			仅定位源文件		
+K	AudioVisual	K/src/Modules/Loans/Loans.cpp:402	K11.3	节名或同一行首参数	Loan.Panel.PageDuration			仅定位源文件		
+K	AudioVisual	K/src/Modules/Loans/Loans.cpp:403	K11.3	节名或同一行首参数	Loan.Panel.ContractsPerPage			仅定位源文件		
+K	AudioVisual	K/src/Modules/Loans/Loans.cpp:404	K11.3	节名或同一行首参数	Loan.Panel.EntriesPerPage			仅定位源文件		
+K	Loan.Reorganize.Chunk	K/src/Modules/Loans/Loans.cpp:466	K11.3	提取字段候选	Chunk	K/src/Modules/Loans/Loans.cpp:48 K/src/Modules/Loans/Loans.cpp:61 K/src/Modules/Loans/Loans.cpp:420 K/src/Modules/Loans/Loans.cpp:421	9	仅定位源文件		
+K	Loan.Reorganize.Value	K/src/Modules/Loans/Loans.cpp:510	K11.3	选项、别名或存在性检查	Loan.Reorganize.Value			仅定位源文件		
+K	Loan.Reorganize.Value	K/src/Modules/Loans/Loans.cpp:512	K11.3	提取字段候选	value	K/src/Ext/TechnoType/Body.cpp:65 K/src/Ext/TechnoType/Body.cpp:67 K/src/Ext/TechnoType/Body.cpp:68 K/src/Ext/TechnoType/Body.cpp:117	660	仅定位源文件		
+K	General	K/src/Modules/MindControlContainer/MindControlContainer.cpp:169	K7.6	节名或同一行首参数	MindControl.KeepOnEnter			仅定位源文件		
+K	General	K/src/Modules/MindControlContainer/MindControlContainer.cpp:170	K7.6	节名或同一行首参数	MindControl.KeepOnEnter			仅定位源文件		
+K	W:	K/src/Modules/MindControlTransfer/MindControlTransfer.cpp:343	K7.6	标记或固定文本				仅定位源文件		
+K	H:	K/src/Modules/MindControlTransfer/MindControlTransfer.cpp:344	K7.6	标记或固定文本				仅定位源文件		
+K	AudioVisual	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:495	K12.1	节名或同一行首参数	Mission.Panel.Enabled			仅定位源文件		
+K	AudioVisual	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:496	K12.1	节名或同一行首参数	Mission.Timer.Enabled			仅定位源文件		
+K	AudioVisual	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:497	K12.1	节名或同一行首参数	Mission.Timer.Rows			仅定位源文件		
+K	CustomGS	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:498	K12.1	提取字段候选	CustomSpeed	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:88 K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:99 K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:819	3	仅定位源文件		
+K	General	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:498	K12.1	节名或同一行首参数	CustomGS			仅定位源文件		
+K	AudioVisual	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:499	K12.1	节名或同一行首参数	Mission.Panel.Rows			仅定位源文件		
+K	Kaleidoscope	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:771	K12.1	节名或同一行首参数	RealTimeTimers			仅定位源文件		
+K	RealTimeTimers	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:771	K12.1	提取字段候选	real	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:772	1	仅定位源文件		
+K	RealTimeTimers.Adaptive	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:771	K12.1	提取字段候选	real	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:772	1	仅定位源文件		
+K	Phobos	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:772	K12.1	节名或同一行首参数	RealTimeTimers			仅定位源文件		
+K	RealTimeTimers	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:772	K12.1	提取字段候选	RealTime	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:88 K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:99	2	仅定位源文件		
+K	RealTimeTimers.Adaptive	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:772	K12.1	提取字段候选	RealTime	K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:88 K/src/Modules/MissionSuperWeapon/MissionSuperWeapon.cpp:99	2	仅定位源文件		
+K	Kaleidoscope	K/src/Modules/MouseShape/MouseShape.cpp:138	K2.3	节名或同一行首参数	Mouse.Image			仅定位源文件		
+K	Kaleidoscope	K/src/Modules/MouseShape/MouseShape.cpp:223	K2.3	节名或同一行首参数	Mouse.Image.Enable			仅定位源文件		
+K	General	K/src/Modules/Navigation/MoveControl.cpp:51	Q11	节名或同一行首参数	GroupMove.Spread			仅定位源文件		
+K	General	K/src/Modules/Navigation/MoveControl.cpp:52	Q11	节名或同一行首参数	GroupMove.Radius			仅定位源文件		
+K	General	K/src/Modules/Navigation/MoveControl.cpp:53	Q11	节名或同一行首参数	GroupMove.ChecksPerUnit			仅定位源文件		
+K	General	K/src/Modules/Navigation/MoveControl.cpp:54	Q11	节名或同一行首参数	GroupMove.Window			仅定位源文件		
+K	General	K/src/Modules/ProtocolSync/ProtocolSync.cpp:137	Q07	节名或同一行首参数	ProtocolSync.Test			仅定位源文件		
+K	ProtocolSync.Test	K/src/Modules/ProtocolSync/ProtocolSync.cpp:137	Q07	协议判定或状态				仅定位源文件		
+K	superweapon-availability-v1	K/src/Modules/Protocols/Model.h:159	K13.2	协议判定或状态				仅定位源文件		
+K	used-by-buildings-v1	K/src/Modules/Protocols/Model.h:162	K13.2	协议判定或状态				仅定位源文件		
+K	General	K/src/Modules/TestMode/TestMode.cpp:366	K1.3	节名或同一行首参数	TestMode.Enabled			仅定位源文件		
+K	General	K/src/Modules/TestMode/TestMode.cpp:367	K1.3	节名或同一行首参数	CampaignControl.Enabled			仅定位源文件		
+K	Kaleidoscope	K/src/Modules/VecText/VecText.cpp:2539	K2.5	节名或同一行首参数	VecText.Enable			仅定位源文件		
+K	Telescope	K/src/Modules/VecText/VecText.cpp:2540	K2.5	节名或同一行首参数	VecText.Enable			仅定位源文件		
+K	Perf	K/src/Modules/VecText/VecText.cpp:2612	K2.5	标记或固定文本				仅定位源文件		
+K	Kaleidoscope	K/src/UI/PlatformMenu/PlatformMenuSelf.cpp:317	K3.1	节名或同一行首参数	PlatformMenu.SelfDrawn			仅定位源文件		
+K	Sidebar	K/src/UI/Sidebar/CameoFlash.cpp:47	K3.1 K3.2 K3.7	提取字段候选	c_Enabled	K/src/UI/Sidebar/CameoFlash.cpp:28 K/src/UI/Sidebar/CameoFlash.cpp:68 K/src/UI/Sidebar/CameoFlash.cpp:201 K/src/UI/Sidebar/CameoFlash.cpp:327	5	名称前缀相关		
+K	Sidebar	K/src/UI/Sidebar/CameoFlash.cpp:48	K3.1 K3.2 K3.7	提取字段候选	c_PeriodMs	K/src/UI/Sidebar/CameoFlash.cpp:29 K/src/UI/Sidebar/CameoFlash.cpp:57 K/src/UI/Sidebar/CameoFlash.cpp:58 K/src/UI/Sidebar/CameoFlash.cpp:68	8	名称前缀相关		
+K	Sidebar	K/src/UI/Sidebar/CameoFlash.cpp:49	K3.1 K3.2 K3.7	提取字段候选	c_Pulses	K/src/UI/Sidebar/CameoFlash.cpp:30 K/src/UI/Sidebar/CameoFlash.cpp:59 K/src/UI/Sidebar/CameoFlash.cpp:60 K/src/UI/Sidebar/CameoFlash.cpp:68	5	名称前缀相关		
+K	Sidebar	K/src/UI/Sidebar/CameoFlash.cpp:50	K3.1 K3.2 K3.7	提取字段候选	c_BoostPct	K/src/UI/Sidebar/CameoFlash.cpp:31 K/src/UI/Sidebar/CameoFlash.cpp:61 K/src/UI/Sidebar/CameoFlash.cpp:62 K/src/UI/Sidebar/CameoFlash.cpp:68	5	名称前缀相关		
+K	Sidebar	K/src/UI/Sidebar/CameoFlash.cpp:51	K3.1 K3.2 K3.7	提取字段候选	c_Sw	K/src/UI/Sidebar/CameoFlash.cpp:32 K/src/UI/Sidebar/CameoFlash.cpp:68 K/src/UI/Sidebar/CameoFlash.cpp:286 K/src/UI/Sidebar/CameoFlash.cpp:334	5	名称前缀相关		
+K	Sidebar	K/src/UI/Sidebar/CameoFlash.cpp:52	K3.1 K3.2 K3.7	提取字段候选	c_SwX	K/src/UI/Sidebar/CameoFlash.cpp:33 K/src/UI/Sidebar/CameoFlash.cpp:312	2	名称前缀相关		
+K	Sidebar	K/src/UI/Sidebar/CameoFlash.cpp:53	K3.1 K3.2 K3.7	提取字段候选	c_SwY	K/src/UI/Sidebar/CameoFlash.cpp:34 K/src/UI/Sidebar/CameoFlash.cpp:313	2	名称前缀相关		
+K	Sidebar	K/src/UI/Sidebar/CameoFlash.cpp:54	K3.1 K3.2 K3.7	提取字段候选	c_SwW	K/src/UI/Sidebar/CameoFlash.cpp:35 K/src/UI/Sidebar/CameoFlash.cpp:63 K/src/UI/Sidebar/CameoFlash.cpp:65 K/src/UI/Sidebar/CameoFlash.cpp:312	5	名称前缀相关		
+K	Sidebar	K/src/UI/Sidebar/CameoFlash.cpp:55	K3.1 K3.2 K3.7	提取字段候选	c_SwH	K/src/UI/Sidebar/CameoFlash.cpp:36 K/src/UI/Sidebar/CameoFlash.cpp:64 K/src/UI/Sidebar/CameoFlash.cpp:66 K/src/UI/Sidebar/CameoFlash.cpp:313	5	名称前缀相关		
+K	Sidebar	K/src/UI/Sidebar/CameoFlash.cpp:56	K3.1 K3.2 K3.7	提取字段候选	c_SwDebug	K/src/UI/Sidebar/CameoFlash.cpp:37 K/src/UI/Sidebar/CameoFlash.cpp:286 K/src/UI/Sidebar/CameoFlash.cpp:342 K/src/UI/Sidebar/CameoFlash.cpp:381	5	名称前缀相关		
+K	AudioVisual	K/src/UI/Sidebar/CompactCredits.cpp:21	K2.7	节名或同一行首参数	Credits.CompactDisplay			仅定位源文件		
+K	AudioVisual	K/src/UI/Sidebar/CompactCredits.cpp:22	K2.7	节名或同一行首参数	Credits.CompactDisplay			仅定位源文件		
+K	Kaleidoscope	K/src/UI/Sidebar/SidebarModular.cpp:354	K3.1	节名或同一行首参数	Sidebar.Modular			仅定位源文件		
+K	Kaleidoscope	K/src/UI/Sidebar/SidebarModular.cpp:359	K3.1	节名或同一行首参数	Sidebar.EdgePan			仅定位源文件		
+K	Kaleidoscope	K/src/UI/Sidebar/SidebarModular.cpp:360	K3.1	节名或同一行首参数	Sidebar.ShellFit			仅定位源文件		
+K	Sidebar	K/src/UI/Sidebar/SidebarModular.cpp:370	K3.1	提取字段候选	producingProgressShow	K/src/UI/Sidebar/SidebarModular.cpp:418 K/src/UI/Sidebar/SidebarModular.cpp:445	2	名称前缀相关		
+K	Sidebar.HeightPercent	K/src/UI/Sidebar/SidebarModular.cpp:377	K3.1	提取字段候选	legacy	K/src/Features/CounterSystem.cpp:307 K/src/Features/CounterSystem.cpp:320 K/src/Features/CounterSystem.cpp:434 K/src/Features/CounterSystem.cpp:451	40	名称前缀相关		
+K	None	K/src/UI/Sidebar/SidebarModular.cpp:381	K3.1	标记或固定文本				仅定位源文件		
+K	Kaleidoscope	K/src/UI/Sidebar/SidebarModular.cpp:475	K3.1	节名或公共配置入口				仅定位源文件		
+K	General	K/src/UI/Sidebar/SidebarYardSkin.cpp:563	K3.7	节名或同一行首参数	Sidebar.YardSkinDuration			仅定位源文件		
+K	General	K/src/UI/Sidebar/SidebarYardSkin.cpp:564	K3.7	节名或同一行首参数	Sidebar.YardSkinTransition			仅定位源文件		
+K	General	K/src/UI/Sidebar/SidebarYardSkin.cpp:565	K3.7	节名或同一行首参数	Sidebar.YardSkinPrimaryOnly			仅定位源文件		
+K	object-data	K/src/Utilities/Container.h:623	Q02	状态块或恢复入口				仅定位源文件		
+K	HPKE-v1	K/src/Utilities/HpkCrypto.cpp:72	专项	配套专项				仅定位源文件		
+K	HPKE-v1	K/src/Utilities/HpkCrypto.cpp:79	专项	配套专项				仅定位源文件		
+K	TRUNCATE	K/src/Utilities/HpkCrypto.cpp:94	专项	配套专项				仅定位源文件		
+K	probe.bin	K/src/Utilities/HpkReaderCheck.cpp:61	专项	配套专项				仅定位源文件		
+K	ScenarioFeatures	K/src/Utilities/ScenarioFeatureTail.h:22	Q02	状态块或恢复入口				仅定位源文件		
+K	DynamicTerrain	K/src/Utilities/ScenarioFeatureTail.h:29	K14.1	状态块或恢复入口				名称前缀相关		
+K	ScenarioFeatures	K/src/Utilities/ScenarioFeatureTail.h:29	Q02	状态块或恢复入口				仅定位源文件		
+Mix	EC::Internal::ListenerAccess	Mix/ECSDK/IH.Loader.cpp:52	旧平台	配套专项				仅定位源文件		
+Mix	EC::Internal::IHCore	Mix/ECSDK/IH.Loader.cpp:84	旧平台	配套专项				仅定位源文件		
+Mix	EC::Internal::ListenerAccess	Mix/ECSDK/IH.Loader.cpp:84	旧平台	配套专项				仅定位源文件		
+Mix	Phobos	Mix/ECSDK/Phobos.ECInit.h:26	旧平台	节名或公共配置入口				仅定位源文件		
+Mix	AI	Mix/src/Ext/Aircraft/Hooks.cpp:793	Q15	节名或同一行首参数	AI.AircraftLanding.Diagnostics			仅定位源文件		
+Mix	Missile.TakeOffAnim	Mix/src/Ext/AircraftType/Body.cpp:44	Q03	提取字段候选	Missile_TakeOffAnim	Mix/src/Ext/AircraftType/Body.cpp:12 Mix/src/Ext/Techno/Hooks.cpp:2913 Mix/src/Ext/Techno/Hooks.cpp:2915	3	名称前缀相关		
+Mix	XDrawOffset.ApplyBracketWidth	Mix/src/Ext/AnimType/Body.cpp:83	F046	提取字段候选	XDrawOffset_ApplyBracketWidth	Mix/src/Ext/Anim/Hooks.cpp:291	1	名称前缀相关		
+Mix	Translucency	Mix/src/Ext/AnimType/Body.cpp:115	F042	提取字段候选	Translucency	Mix/src/Ext/Anim/Hooks.cpp:604 Mix/src/Ext/Anim/Hooks.cpp:607 Mix/src/Ext/Techno/Body.Visuals.cpp:872 Mix/src/Misc/Hooks.AI.cpp:1003	4	名称前缀相关		
+Mix	PowerPlantEnhancer.PowerPlants	Mix/src/Ext/BuildingType/Body.cpp:1521	N020	选项、别名或存在性检查	PowerPlantEnhancer.PowerPlants			名称前缀相关		
+Mix	PowerPlantEnhancer.PowerPlants	Mix/src/Ext/BuildingType/Body.cpp:1525	N020	提取字段候选	PowerPlantEnhancer_AffectTypes	Mix/src/Ext/Building/Hooks.cpp:393 Mix/src/Ext/Building/Hooks.cpp:406 Mix/src/Ext/Building/Hooks.cpp:423 Mix/src/Ext/Building/Hooks.cpp:1792	9	名称前缀相关		
+Mix	AIBaseNormal	Mix/src/Ext/BuildingType/Body.cpp:1637	Q08	提取字段候选	AIBaseNormal	Mix/src/Ext/Techno/Hooks.Others.cpp:1801	1	仅定位源文件		
+Mix	PreProductionAnimPowered	Mix/src/Ext/BuildingType/Body.cpp:1702	Q08	提取字段候选	Powered	Mix/src/Ext/Building/Hooks.cpp:1643 Mix/src/Ext/Building/Hooks.cpp:1652 Mix/src/Ext/Building/Hooks.cpp:1665 Mix/src/Ext/Building/Hooks.cpp:1705	14	仅定位源文件		
+Mix	PreProductionAnimPoweredLight	Mix/src/Ext/BuildingType/Body.cpp:1703	Q08	提取字段候选	PoweredLight	Mix/src/Ext/Building/Hooks.cpp:1644 Mix/src/Ext/Building/Hooks.cpp:1653 Mix/src/Ext/Building/Hooks.cpp:1666 Mix/src/Ext/Building/Hooks.cpp:1706	8	仅定位源文件		
+Mix	PreProductionAnimPoweredEffect	Mix/src/Ext/BuildingType/Body.cpp:1704	Q08	提取字段候选	PoweredEffect	Mix/src/Ext/Building/Hooks.cpp:1645 Mix/src/Ext/Building/Hooks.cpp:1654 Mix/src/Ext/Building/Hooks.cpp:1667 Mix/src/Ext/Building/Hooks.cpp:1707	8	仅定位源文件		
+Mix	PreProductionAnimPoweredSpecial	Mix/src/Ext/BuildingType/Body.cpp:1705	Q08	提取字段候选	PoweredSpecial	Mix/src/Ext/Building/Hooks.cpp:1646 Mix/src/Ext/Building/Hooks.cpp:1655 Mix/src/Ext/Building/Hooks.cpp:1668 Mix/src/Ext/Building/Hooks.cpp:1708	10	仅定位源文件		
+Mix	Academy.InfantryVeterancy	Mix/src/Ext/BuildingType/Body.cpp:1725	Q08	提取字段候选	Academy_Infantry_Veterancy	Mix/src/Ext/BuildingType/Body.cpp:1443 Mix/src/Ext/BuildingType/Body.cpp:1729	2	名称前缀相关		
+Mix	Academy.VehicleVeterancy	Mix/src/Ext/BuildingType/Body.cpp:1726	Q08	提取字段候选	Academy_Vehicle_Veterancy	Mix/src/Ext/BuildingType/Body.cpp:1447 Mix/src/Ext/BuildingType/Body.cpp:1730	2	名称前缀相关		
+Mix	Academy.AircraftVeterancy	Mix/src/Ext/BuildingType/Body.cpp:1727	Q08	提取字段候选	Academy_Aircraft_Veterancy	Mix/src/Ext/BuildingType/Body.cpp:1451 Mix/src/Ext/BuildingType/Body.cpp:1731	2	名称前缀相关		
+Mix	Academy.BuildingVeterancy	Mix/src/Ext/BuildingType/Body.cpp:1728	Q08	提取字段候选	Academy_Building_Veterancy	Mix/src/Ext/BuildingType/Body.cpp:1455 Mix/src/Ext/BuildingType/Body.cpp:1732	2	名称前缀相关		
+Mix	SuperWeapons	Mix/src/Ext/BuildingType/Body.cpp:1749	Q08	提取字段候选	SuperWeapons	Mix/src/Ext/BuildingType/Body.cpp:64 Mix/src/Ext/BuildingType/Body.cpp:89 Mix/src/Ext/BuildingType/Body.cpp:90 Mix/src/Ext/House/Hooks.cpp:623	9	仅定位源文件		
+Mix	SpyEffect.AttachEffect.	Mix/src/Ext/BuildingType/Body.cpp:1755	N001	拼接、别名或兼容读取	SpyEffect.AttachEffect.			名称前缀相关		
+Mix	Rubble.Intact	Mix/src/Ext/BuildingType/Body.cpp:1794	Q08	提取字段候选	RubbleIntact	Mix/src/Ext/Infantry/Hooks.cpp:180 Mix/src/Ext/Script/Body.cpp:1361	2	仅定位源文件		
+Mix	Rubble.Intact.Remove	Mix/src/Ext/BuildingType/Body.cpp:1795	Q08	提取字段候选	RubbleIntactRemove	Mix/src/Ext/Infantry/Hooks.cpp:180 Mix/src/Ext/Script/Body.cpp:1361	2	仅定位源文件		
+Mix	Tunnel	Mix/src/Ext/BuildingType/Body.cpp:1798	Q08	提取字段候选	Tunnel	Mix/src/Ext/Building/Hooks.Unload.cpp:99 Mix/src/Ext/Foot/Body.cpp:983 Mix/src/Ext/Techno/Hooks.cpp:3154 Mix/src/Locomotion/AdvancedDriveLocomotionClass.cpp:714	8	仅定位源文件		
+Mix	EngineerRepairable	Mix/src/Ext/BuildingType/Body.cpp:1801	Q08	提取字段候选	EngineerRepairable	Mix/src/Ext/Script/Body.cpp:1336	1	仅定位源文件		
+Mix	UnitSell	Mix/src/Ext/BuildingType/Body.cpp:1804	补22	提取字段候选	UnitSell	Mix/src/Misc/Hooks.BugFixes.cpp:3650	1	仅定位源文件		
+Mix	Trajectory.Missile.PreAimScatter.Min	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:99	Q03	提取字段候选	PreAimScatter_Min	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:100 Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:387	2	仅定位源文件		
+Mix	Trajectory.Missile.PreAimScatter.Max	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:101	Q03	提取字段候选	PreAimScatter_Max	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:102 Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:388	2	仅定位源文件		
+Mix	Trajectory.Missile.CollisionDetection	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:116	Q03	提取字段候选	CollisionDetection	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:596	1	仅定位源文件		
+Mix	Trajectory.Missile.VolatilityRange	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:119	Q03	提取字段候选	VolatilityRange	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:120 Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:578 Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:586	3	仅定位源文件		
+Mix	Trajectory.Missile.VolatilityPeriod	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:121	Q03	提取字段候选	VolatilityPeriod	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:122 Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:588	2	仅定位源文件		
+Mix	Trajectory.Speed	Mix/src/Ext/Bullet/Trajectories/PhobosTrajectory.cpp:753	Q03	提取字段候选	Speed	Mix/src/Ext/Aircraft/Hooks.cpp:237 Mix/src/Ext/Aircraft/Hooks.cpp:552 Mix/src/Ext/Aircraft/Hooks.cpp:674 Mix/src/Ext/Aircraft/Hooks.cpp:924	166	仅定位源文件		
+Mix	Armor	Mix/src/Ext/BulletType/Body.cpp:33	Q03	提取字段候选	Armor	Mix/src/Commands/DistributionMode.cpp:434 Mix/src/Ext/Bullet/AdditionalWeapons.cpp:434 Mix/src/Ext/Bullet/Body.cpp:405 Mix/src/Ext/Bullet/Body.cpp:412	25	仅定位源文件		
+Mix	PeacefulVanish	Mix/src/Ext/BulletType/Body.cpp:51	Q03	提取字段候选	PeacefulVanish	Mix/src/Ext/Bullet/Body.cpp:173 Mix/src/Ext/Bullet/Trajectories/PhobosTrajectory.cpp:481	2	仅定位源文件		
+Mix	AttachEffect.AttachOnOwnerChange	Mix/src/Ext/HouseType/Body.cpp:26	N001	提取字段候选	AttachEffects_AttachOnOwnerChange	Mix/src/Ext/House/Hooks.cpp:382	1	名称前缀相关		
+Mix	Deployed	Mix/src/Ext/InfantryType/Body.cpp:36	Q10	模块配置或资源读取	Deployed			仅定位源文件		
+Mix	Prone	Mix/src/Ext/InfantryType/Body.cpp:37	Q10	模块配置或资源读取	Prone			仅定位源文件		
+Mix	Sequence	Mix/src/Ext/InfantryType/Body.cpp:49	Q10	模块配置或资源读取	Sequence			仅定位源文件		
+Mix	IgnoredByMouse	Mix/src/Ext/OverlayType/Body.cpp:35	X121	提取字段候选	IgnoredByMouse	Mix/src/Ext/Techno/Hooks.Others.cpp:1309 Mix/src/Ext/Techno/Hooks.Others.cpp:1325 Mix/src/Ext/Techno/Hooks.Others.cpp:1331	3	仅定位源文件		
+Mix	Spread	Mix/src/Ext/Rules/Body.cpp:71	Q08	模块配置或资源读取	Spread			仅定位源文件		
+Mix	SpreadPercentage	Mix/src/Ext/Rules/Body.cpp:72	Q08	模块配置或资源读取	SpreadPercentage			仅定位源文件		
+Mix	GrowthPercentage	Mix/src/Ext/Rules/Body.cpp:74	Q08	模块配置或资源读取	GrowthPercentage			仅定位源文件		
+Mix	Value	Mix/src/Ext/Rules/Body.cpp:75	Q08	枚举或内部读值	Value			仅定位源文件		
+Mix	Power	Mix/src/Ext/Rules/Body.cpp:76	Q08	枚举或内部读值	Power			仅定位源文件		
+Mix	ShowPowerPlantEnhancerRange	Mix/src/Ext/Rules/Body.cpp:238	补21	提取字段候选	ShowPowerPlantEnhancerRange	Mix/src/Misc/Hooks.UI.cpp:742 Mix/src/Phobos.INI.cpp:74	2	仅定位源文件		
+Mix	GlobalControls	Mix/src/Ext/Rules/Body.cpp:367	Q08	节名或同一行首参数	AllowParallelAIQueues			仅定位源文件		
+Mix	GlobalControls	Mix/src/Ext/Rules/Body.cpp:368	Q08	节名或同一行首参数	ForbidParallelAIQueues.Aircraft			仅定位源文件		
+Mix	GlobalControls	Mix/src/Ext/Rules/Body.cpp:369	Q08	节名或同一行首参数	ForbidParallelAIQueues.Building			仅定位源文件		
+Mix	GlobalControls	Mix/src/Ext/Rules/Body.cpp:370	Q08	节名或同一行首参数	ForbidParallelAIQueues.Infantry			仅定位源文件		
+Mix	GlobalControls	Mix/src/Ext/Rules/Body.cpp:371	Q08	节名或同一行首参数	ForbidParallelAIQueues.Navy			仅定位源文件		
+Mix	GlobalControls	Mix/src/Ext/Rules/Body.cpp:372	Q08	节名或同一行首参数	ForbidParallelAIQueues.Vehicle			仅定位源文件		
+Mix	AirstrikeLineZAdjust	Mix/src/Ext/Rules/Body.cpp:393	F093	提取字段候选	AirstrikeLineZAdjust	Mix/src/Ext/Techno/Hooks.Airstrike.cpp:306	1	仅定位源文件		
+Mix	PlayerAutoRepair	Mix/src/Ext/Rules/Body.cpp:471	Q08	提取字段候选	PlayerAutoRepair	Mix/src/Ext/Building/Hooks.cpp:513 Mix/src/Ext/Event/Body.cpp:298 Mix/src/Ext/Event/Body.cpp:304 Mix/src/Ext/House/Hooks.cpp:925	6	仅定位源文件		
+Mix	PlayerReturnFire.Smarter	Mix/src/Ext/Rules/Body.cpp:472	Q08	提取字段候选	PlayerReturnFire_Smarter		0	仅定位源文件	Mix/src/Ext/Rules/Body.cpp:1311 Mix/src/Ext/Rules/Body.h:1058	仅见默认值、读入和存储，未见旧版执行点，不据此新增接口。
+Mix	OpenTopped.FireWhileMoving.BasedOnDestination	Mix/src/Ext/Rules/Body.cpp:727	Q08	提取字段候选	OpenTopped_FireWhileMoving_BasedOnDestination	Mix/src/Ext/Techno/Hooks.Firing.cpp:529	1	名称前缀相关		
+Mix	UnitsUnsellable	Mix/src/Ext/Rules/Body.cpp:795	补22	提取字段候选	UnitsUnsellable	Mix/src/Misc/Hooks.BugFixes.cpp:3641	1	仅定位源文件		
+Mix	AttachEffects.AttachOnOwnerChange	Mix/src/Ext/Rules/Body.cpp:862	N001	提取字段候选	AttachEffects_AttachOnOwnerChange	Mix/src/Ext/House/Hooks.cpp:382	1	仅定位源文件		
+Mix	SpecialWeapons	Mix/src/Ext/Rules/Body.cpp:1879	Q08	节名或公共配置入口				仅定位源文件		
+Mix	NukeWarhead	Mix/src/Ext/Rules/Body.cpp:1913	Q14	原生规则对象定位	NukeWarhead			仅定位源文件		
+Mix	NukeProjectile	Mix/src/Ext/Rules/Body.cpp:1914	Q14	原生规则对象定位	NukeProjectile			仅定位源文件		
+Mix	NukeDown	Mix/src/Ext/Rules/Body.cpp:1915	Q14	原生规则对象定位	NukeDown			仅定位源文件		
+Mix	MutateWarhead	Mix/src/Ext/Rules/Body.cpp:1916	Q14	原生规则对象定位	MutateWarhead			仅定位源文件		
+Mix	MutateExplosionWarhead	Mix/src/Ext/Rules/Body.cpp:1917	Q14	原生规则对象定位	MutateExplosionWarhead			仅定位源文件		
+Mix	EMPulseWarhead	Mix/src/Ext/Rules/Body.cpp:1918	Q14	原生规则对象定位	EMPulseWarhead			仅定位源文件		
+Mix	EMPulseProjectile	Mix/src/Ext/Rules/Body.cpp:1919	Q14	原生规则对象定位	EMPulseProjectile			仅定位源文件		
+Mix	WallModel	Mix/src/Ext/Rules/Body.cpp:1932	Q08	提取字段候选	WallCrushableLevel	Mix/src/Ext/Unit/Hooks.Crushing.cpp:63 Mix/src/Ext/Unit/Hooks.Crushing.cpp:79 Mix/src/Ext/Unit/Hooks.Crushing.cpp:92 Mix/src/Ext/Unit/Hooks.Crushing.cpp:108	4	仅定位源文件		
+Mix	Image	Mix/src/Ext/Rules/Hooks.Image.cpp:6	Q08	提取字段候选	INI_Art	Mix/src/Ext/BuildingType/Body.cpp:1506 Mix/src/Ext/BuildingType/Hooks.Upgrade.cpp:175 Mix/src/Ext/BulletType/Body.cpp:160 Mix/src/Ext/InfantryType/Body.cpp:32	14	名称前缀相关		
+Mix	Image	Mix/src/Ext/Rules/Hooks.Image.cpp:18	Q08	提取字段候选	INI_Art	Mix/src/Ext/BuildingType/Body.cpp:1506 Mix/src/Ext/BuildingType/Hooks.Upgrade.cpp:175 Mix/src/Ext/BulletType/Body.cpp:160 Mix/src/Ext/InfantryType/Body.cpp:32	14	名称前缀相关		
+Mix	Image	Mix/src/Ext/Rules/Hooks.Image.cpp:41	Q08	提取字段候选	INI_Art	Mix/src/Ext/BuildingType/Body.cpp:1506 Mix/src/Ext/BuildingType/Hooks.Upgrade.cpp:175 Mix/src/Ext/BulletType/Body.cpp:160 Mix/src/Ext/InfantryType/Body.cpp:32	14	名称前缀相关		
+Mix	Type	Mix/src/Ext/SWType/Body.cpp:131	Q14	提取字段候选	TypeID	Mix/src/Ext/Aircraft/Hooks.cpp:518 Mix/src/Ext/Aircraft/Hooks.cpp:715 Mix/src/Ext/Aircraft/Hooks.cpp:716 Mix/src/Ext/Aircraft/Hooks.cpp:717	12	仅定位源文件		
+Mix	SW.UseAITargeting	Mix/src/Ext/SWType/Body.cpp:138	Q14	提取字段候选	SW_UseAITargeting	Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:77 Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:199 Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:205	3	仅定位源文件		
+Mix	SW.Unstoppable	Mix/src/Ext/SWType/Body.cpp:153	Q14	提取字段候选	SW_Unstoppable	Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:186	1	仅定位源文件		
+Mix	SW.RequiredHouses	Mix/src/Ext/SWType/Body.cpp:162	Q14	提取字段候选	SW_RequiredHouses	Mix/src/Ext/SWType/SWHelpers.cpp:229	1	仅定位源文件		
+Mix	SW.ForbiddenHouses	Mix/src/Ext/SWType/Body.cpp:163	Q14	提取字段候选	SW_ForbiddenHouses	Mix/src/Ext/SWType/SWHelpers.cpp:229	1	仅定位源文件		
+Mix	SW.MaxCount	Mix/src/Ext/SWType/Body.cpp:171	Q14	提取字段候选	SW_MaxCount	Mix/src/Ext/SWType/FireSuperWeapon.cpp:324	1	仅定位源文件		
+Mix	Message.CannotFire	Mix/src/Ext/SWType/Body.cpp:178	Q14	提取字段候选	Message_CannotFire	Mix/src/Ext/SWType/Body.cpp:14 Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:230	2	名称前缀相关		
+Mix	Message.InsufficientFunds	Mix/src/Ext/SWType/Body.cpp:179	Q14	提取字段候选	Message_InsufficientFunds	Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:197	1	名称前缀相关		
+Mix	Message.FirerColor	Mix/src/Ext/SWType/Body.cpp:182	Q14	提取字段候选	Message_FirerColor	Mix/src/Ext/SWType/SWHelpers.cpp:343	1	名称前缀相关		
+Mix	Message.Color	Mix/src/Ext/SWType/Body.cpp:183	Q14	提取字段候选	Message_ColorScheme	Mix/src/Ext/SWType/SWHelpers.cpp:353 Mix/src/Ext/SWType/SWHelpers.cpp:356	2	名称前缀相关		
+Mix	LimboKill.Affected	Mix/src/Ext/SWType/Body.cpp:191	Q14	选项、别名或存在性检查	LimboKill.Affected			仅定位源文件		
+Mix	LimboKill.Affected	Mix/src/Ext/SWType/Body.cpp:195	Q14	提取字段候选	LimboKill_AffectsHouse	Mix/src/Ext/SWType/FireSuperWeapon.cpp:165	1	仅定位源文件		
+Mix	EMPulse.Cannons	Mix/src/Ext/SWType/Body.cpp:210	Q14	提取字段候选	EMPulse_Cannons	Mix/src/Ext/SWType/FireSuperWeapon.cpp:349 Mix/src/Ext/SWType/FireSuperWeapon.cpp:356 Mix/src/Ext/SWType/FireSuperWeapon.cpp:357 Mix/src/Ext/SWType/SWHelpers.cpp:282	4	名称前缀相关		
+Mix	LimboDelivery.RandomWeights	Mix/src/Ext/SWType/Body.cpp:231	Q14	提取字段候选	weights	Mix/src/Commands/ObjectInfo.cpp:139 Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:581 Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:583 Mix/src/Ext/SWType/Body.cpp:217	25	名称前缀相关		
+Mix	SW.Next.RandomWeights	Mix/src/Ext/SWType/Body.cpp:257	Q14	提取字段候选	weights2	Mix/src/Ext/SWType/Body.cpp:243 Mix/src/Ext/SWType/Body.cpp:247 Mix/src/Ext/SWType/Body.cpp:251 Mix/src/Ext/SWType/Body.cpp:253	8	仅定位源文件		
+Mix	SW.Link.RandomWeights	Mix/src/Ext/SWType/Body.cpp:294	Q14	提取字段候选	weights3	Mix/src/Ext/SWType/Body.cpp:284 Mix/src/Ext/SWType/Body.cpp:288 Mix/src/Ext/SWType/Body.cpp:291 Mix/src/Ext/SWType/Body.cpp:293	14	仅定位源文件		
+Mix	SidebarPalette	Mix/src/Ext/SWType/Body.cpp:340	Q14	模块配置或资源读取	SidebarPalette			仅定位源文件		
+Mix	SidebarPCX	Mix/src/Ext/SWType/Body.cpp:343	Q14	提取字段候选	SidebarPCX	Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:44	1	仅定位源文件		
+Mix	LS640BriefLocX	Mix/src/Ext/Scenario/Hooks.cpp:61	A011	提取字段候选	LS640BriefLocX		0	仅定位源文件	H/src/ldprgmgr.cpp:747	宿主载入简报直接使用坐标。
+Mix	LS640BriefLocY	Mix/src/Ext/Scenario/Hooks.cpp:62	A011	提取字段候选	LS640BriefLocY		0	仅定位源文件	H/src/ldprgmgr.cpp:748	宿主载入简报直接使用坐标。
+Mix	LS800BriefLocX	Mix/src/Ext/Scenario/Hooks.cpp:63	A011	提取字段候选	LS800BriefLocX		0	仅定位源文件	H/src/ldprgmgr.cpp:750	宿主载入简报直接使用坐标。
+Mix	LS800BriefLocY	Mix/src/Ext/Scenario/Hooks.cpp:64	A011	提取字段候选	LS800BriefLocY		0	仅定位源文件	H/src/ldprgmgr.cpp:751	宿主载入简报直接使用坐标。
+Mix	LS640BkgdName	Mix/src/Ext/Scenario/Hooks.cpp:66	A011	模块配置或资源读取	LS640BkgdName			仅定位源文件		
+Mix	Sidebar	Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:128	U052 X129	提取字段候选	INI_UIMD	Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:134	1	名称前缀相关		
+Mix	Sidebar	Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:134	U052 X129	模块配置或资源读取	Sidebar			名称前缀相关		
+Mix	AI	Mix/src/Ext/Techno/Hooks.Scatter.cpp:178	Q15	节名或同一行首参数	AI.System.Diagnostics			仅定位源文件		
+Mix	HighDeployPriority	Mix/src/Ext/TechnoType/Body.cpp:1231	补23	提取字段候选	HighDeployPriority	Mix/src/Ext/Techno/Hooks.Misc.cpp:1316 Mix/src/Ext/Techno/Hooks.Misc.cpp:1335	2	仅定位源文件		
+Mix	DeployForbidTypes	Mix/src/Ext/TechnoType/Body.cpp:1232	补23	提取字段候选	DeployForbidTypes	Mix/src/Ext/Techno/Hooks.Misc.cpp:1327	1	仅定位源文件		
+Mix	AutoDeath.PlayerMoney.Max	Mix/src/Ext/TechnoType/Body.cpp:1302	Q08	提取字段候选	AutoDeath_PlayerMoney_Max	Mix/src/Ext/Techno/Body.Update.cpp:250 Mix/src/Ext/Techno/Body.Update.cpp:252 Mix/src/Ext/TechnoType/Body.cpp:1305 Mix/src/Ext/TechnoType/Body.cpp:1307	4	名称前缀相关		
+Mix	AutoDeath.PlayerMoney.Min	Mix/src/Ext/TechnoType/Body.cpp:1303	Q08	提取字段候选	AutoDeath_PlayerMoney_Min	Mix/src/Ext/Techno/Body.Update.cpp:250 Mix/src/Ext/Techno/Body.Update.cpp:253 Mix/src/Ext/TechnoType/Body.cpp:1306 Mix/src/Ext/TechnoType/Body.cpp:1307	4	名称前缀相关		
+Mix	OpenTopped.FireWhileMoving.BasedOnDestination	Mix/src/Ext/TechnoType/Body.cpp:1360	Q08	提取字段候选	OpenTopped_FireWhileMoving_BasedOnDestination	Mix/src/Ext/Techno/Hooks.Firing.cpp:529	1	名称前缀相关		
+Mix	AutoFire	Mix/src/Ext/TechnoType/Body.cpp:1368	Q06	选项、别名或存在性检查	AutoFire			仅定位源文件		
+Mix	AutoFire	Mix/src/Ext/TechnoType/Body.cpp:1372	Q06	提取字段候选	AutoTargetOwnPosition	Mix/src/Ext/Foot/Body.cpp:891 Mix/src/Ext/Techno/Body.Update.cpp:2448 Mix/src/Ext/Techno/Hooks.TargetEvaluation.cpp:90 Mix/src/Ext/TechnoType/Body.cpp:1370	5	仅定位源文件		
+Mix	AutoFire.TargetSelf	Mix/src/Ext/TechnoType/Body.cpp:1374	Q06	选项、别名或存在性检查	AutoFire.TargetSelf			仅定位源文件		
+Mix	AutoFire.TargetSelf	Mix/src/Ext/TechnoType/Body.cpp:1378	Q06	提取字段候选	AutoTargetOwnPosition_Self	Mix/src/Ext/Techno/Hooks.TargetEvaluation.cpp:92	1	仅定位源文件		
+Mix	EnemyUIName	Mix/src/Ext/TechnoType/Body.cpp:1403	Q08	提取字段候选	EnemyUIName	Mix/src/Ext/Sidebar/SelectedButton/SelectedColumnClass.cpp:99 Mix/src/Ext/Sidebar/SelectedButton/SelectedColumnClass.cpp:100 Mix/src/Ext/TechnoType/Hooks.cpp:75 Mix/src/Ext/TechnoType/Hooks.cpp:88	4	仅定位源文件		
+Mix	RevengeWeapon.AffectsHouses	Mix/src/Ext/TechnoType/Body.cpp:1575	N001	选项、别名或存在性检查	RevengeWeapon.AffectsHouses			名称前缀相关		
+Mix	RevengeWeapon.AffectsHouses	Mix/src/Ext/TechnoType/Body.cpp:1579	N001	提取字段候选	RevengeWeapon_AffectsHouse	Mix/src/Ext/Techno/WeaponHelpers.cpp:289 Mix/src/Ext/Techno/WeaponHelpers.cpp:312 Mix/src/Ext/Techno/WeaponHelpers.cpp:314 Mix/src/Ext/Techno/WeaponHelpers.cpp:317	4	名称前缀相关		
+Mix	TurretROT	Mix/src/Ext/TechnoType/Body.cpp:1596	Q08	提取字段候选	TurretROT	Mix/src/Ext/Techno/Body.Update.cpp:710 Mix/src/Ext/TechnoType/Hooks.MatrixOp.cpp:70 Mix/src/Ext/TechnoType/Hooks.MatrixOp.cpp:85	3	仅定位源文件		
+Mix	Power	Mix/src/Ext/TechnoType/Body.cpp:1770	Q08	提取字段候选	Power	Mix/src/Ext/House/Power.cpp:91 Mix/src/Ext/House/Power.cpp:106 Mix/src/Ext/House/Power.cpp:141 Mix/src/Ext/House/Power.cpp:147	22	仅定位源文件		
+Mix	Foundation.TurnAssist	Mix/src/Ext/TechnoType/Body.cpp:1943	X006	提取字段候选	turnAssist	Mix/src/Ext/TechnoType/Body.cpp:1924 Mix/src/Ext/TechnoType/Body.cpp:1944	2	名称前缀相关		
+Mix	Foundation.FireArc	Mix/src/Ext/TechnoType/Body.cpp:1949	X006	提取字段候选	fireArc	Mix/src/Ext/TechnoType/Body.cpp:1926 Mix/src/Ext/TechnoType/Body.cpp:1950	2	名称前缀相关		
+Mix	Foundation.TurnMode	Mix/src/Ext/TechnoType/Body.cpp:1967	X006	选项、别名或存在性检查	Foundation.TurnMode			名称前缀相关		
+Mix	Foundation.Pivot	Mix/src/Ext/TechnoType/Body.cpp:1979	X006	选项、别名或存在性检查	Foundation.Pivot			名称前缀相关		
+Mix	IgnoredByMouse	Mix/src/Ext/TechnoType/Body.cpp:2028	X121	提取字段候选	IgnoredByMouse	Mix/src/Ext/Techno/Hooks.Others.cpp:1309 Mix/src/Ext/Techno/Hooks.Others.cpp:1325 Mix/src/Ext/Techno/Hooks.Others.cpp:1331	3	仅定位源文件		
+Mix	IgnoredByMouse.ToSelf	Mix/src/Ext/TechnoType/Body.cpp:2029	X121	提取字段候选	IgnoredByMouse_ToSelf	Mix/src/Ext/Techno/Hooks.Others.cpp:1312	1	仅定位源文件		
+Mix	IgnoredByMouse.ToAlly	Mix/src/Ext/TechnoType/Body.cpp:2030	X121	提取字段候选	IgnoredByMouse_ToAlly	Mix/src/Ext/Techno/Hooks.Others.cpp:1314	1	仅定位源文件		
+Mix	IgnoredByMouse.ToEnemy	Mix/src/Ext/TechnoType/Body.cpp:2031	X121	提取字段候选	IgnoredByMouse_ToEnemy	Mix/src/Ext/Techno/Hooks.Others.cpp:1316	1	仅定位源文件		
+Mix	CameoPCX	Mix/src/Ext/TechnoType/Body.cpp:2587	Q08	提取字段候选	CameoPCX	Mix/src/Ext/Sidebar/Hooks.cpp:233 Mix/src/Ext/Sidebar/Hooks.cpp:236 Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:59 Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:60	15	仅定位源文件		
+Mix	VoiceIFVRepair	Mix/src/Ext/TechnoType/Body.cpp:2631	Q08	提取字段候选	VoiceIFVRepair	Mix/src/Ext/TechnoType/Hooks.MultiWeapon.cpp:89 Mix/src/Ext/TechnoType/Hooks.MultiWeapon.cpp:92	2	仅定位源文件		
+Mix	Drain.Local	Mix/src/Ext/TechnoType/Body.cpp:2634	Q08	提取字段候选	Drain_Local	Mix/src/Ext/House/Power.cpp:240	1	仅定位源文件		
+Mix	Drain.Amount	Mix/src/Ext/TechnoType/Body.cpp:2635	Q08	提取字段候选	Drain_Amount	Mix/src/Ext/House/Power.cpp:246	1	仅定位源文件		
+Mix	InitialPayload.Types	Mix/src/Ext/TechnoType/Body.cpp:2643	Q08	提取字段候选	InitialPayload_Types	Mix/src/Misc/Hooks.BugFixes.cpp:4200	1	仅定位源文件		
+Mix	Passengers.BySize	Mix/src/Ext/TechnoType/Body.cpp:2650	Q08	提取字段候选	Passengers_BySize	Mix/src/Ext/Techno/Body.Visuals.cpp:307 Mix/src/Ext/Techno/Hooks.Transport.cpp:290 Mix/src/Misc/TacticalButtons.cpp:972	3	名称前缀相关		
+Mix	Cloneable	Mix/src/Ext/TechnoType/Body.cpp:2658	Q08	提取字段候选	Cloneable	Mix/src/Ext/Techno/Hooks.Others.cpp:870	1	仅定位源文件		
+Mix	ClonedAt	Mix/src/Ext/TechnoType/Body.cpp:2659	Q08	提取字段候选	ClonedAt	Mix/src/Ext/Techno/Hooks.Others.cpp:880	1	仅定位源文件		
+Mix	ClonedAs	Mix/src/Ext/TechnoType/Body.cpp:2660	Q08	提取字段候选	ClonedAs	Mix/src/Ext/Techno/Hooks.Others.cpp:873	1	仅定位源文件		
+Mix	FakeOf	Mix/src/Ext/TechnoType/Body.cpp:2661	Q08	提取字段候选	FakeOf	Mix/src/Commands/DistributionMode.cpp:429 Mix/src/Commands/DistributionMode.cpp:430 Mix/src/Ext/Sidebar/SelectedButton/SelectedColumnClass.cpp:78 Mix/src/Ext/Sidebar/SelectedButton/SelectedColumnClass.cpp:85	4	仅定位源文件		
+Mix	Speed	Mix/src/Ext/TechnoType/Hooks.cpp:145	Q08	模块配置或资源读取	Speed			仅定位源文件		
+Mix	Image	Mix/src/Ext/TechnoType/Hooks.cpp:161	Q08	提取字段候选	INI_Art	Mix/src/Ext/BuildingType/Body.cpp:1506 Mix/src/Ext/BuildingType/Hooks.Upgrade.cpp:175 Mix/src/Ext/BulletType/Body.cpp:160 Mix/src/Ext/InfantryType/Body.cpp:32	14	名称前缀相关		
+Mix	Foundation.X	Mix/src/Ext/TerrainType/Body.cpp:74	X006	提取字段候选	exArtINI	Mix/src/Ext/BuildingType/Body.cpp:1508 Mix/src/Ext/BulletType/Body.cpp:160 Mix/src/Ext/InfantryType/Body.cpp:33 Mix/src/Ext/InfantryType/Body.cpp:36	19	名称前缀相关		
+Mix	Foundation.Y	Mix/src/Ext/TerrainType/Body.cpp:80	X006	提取字段候选	exArtINI	Mix/src/Ext/BuildingType/Body.cpp:1508 Mix/src/Ext/BulletType/Body.cpp:160 Mix/src/Ext/InfantryType/Body.cpp:33 Mix/src/Ext/InfantryType/Body.cpp:36	19	名称前缀相关		
+Mix	IgnoredByMouse	Mix/src/Ext/TerrainType/Body.cpp:181	X121	提取字段候选	IgnoredByMouse	Mix/src/Ext/Techno/Hooks.Others.cpp:1309 Mix/src/Ext/Techno/Hooks.Others.cpp:1325 Mix/src/Ext/Techno/Hooks.Others.cpp:1331	3	仅定位源文件		
+Mix	HULL	Mix/src/Ext/Unit/Footprint.cpp:5616	X006	标记或固定文本				仅定位源文件		
+Mix	Reveal	Mix/src/Ext/WarheadType/Body.cpp:187	Q09	提取字段候选	Reveal	Mix/src/Ext/WarheadType/Detonate.cpp:89 Mix/src/Ext/WarheadType/Detonate.cpp:106 Mix/src/Misc/Hooks.Crates.cpp:105	3	仅定位源文件		
+Mix	Crit.Affects	Mix/src/Ext/WarheadType/Body.cpp:285	Q09	选项、别名或存在性检查	Crit.Affects			仅定位源文件		
+Mix	Crit.Affects	Mix/src/Ext/WarheadType/Body.cpp:289	Q09	提取字段候选	Crit_AffectsTarget	Mix/src/Ext/WarheadType/Detonate.cpp:701 Mix/src/Ext/WarheadType/Detonate.cpp:704	2	仅定位源文件		
+Mix	Crit.AffectsHouses	Mix/src/Ext/WarheadType/Body.cpp:291	Q09	选项、别名或存在性检查	Crit.AffectsHouses			仅定位源文件		
+Mix	Crit.AffectsHouses	Mix/src/Ext/WarheadType/Body.cpp:295	Q09	提取字段候选	Crit_AffectsHouse	Mix/src/Ext/WarheadType/Detonate.cpp:698	1	仅定位源文件		
+Mix	Crit.AffectBelowPercent	Mix/src/Ext/WarheadType/Body.cpp:302	Q09	选项、别名或存在性检查	Crit.AffectBelowPercent			仅定位源文件		
+Mix	Crit.AffectBelowPercent	Mix/src/Ext/WarheadType/Body.cpp:306	Q09	提取字段候选	Crit_AffectsBelowPercent	Mix/src/Ext/WarheadType/Body.cpp:316 Mix/src/Ext/WarheadType/Detonate.cpp:695	2	仅定位源文件		
+Mix	Crit.AffectAbovePercent	Mix/src/Ext/WarheadType/Body.cpp:308	Q09	选项、别名或存在性检查	Crit.AffectAbovePercent			仅定位源文件		
+Mix	Crit.AffectAbovePercent	Mix/src/Ext/WarheadType/Body.cpp:312	Q09	提取字段候选	Crit_AffectsAbovePercent	Mix/src/Ext/WarheadType/Body.cpp:316 Mix/src/Ext/WarheadType/Detonate.cpp:695	2	仅定位源文件		
+Mix	DetonateOnAllMapObjects.AffectTargets	Mix/src/Ext/WarheadType/Body.cpp:401	Q09	选项、别名或存在性检查	DetonateOnAllMapObjects.AffectTargets			名称前缀相关		
+Mix	DetonateOnAllMapObjects.AffectTargets	Mix/src/Ext/WarheadType/Body.cpp:405	Q09	提取字段候选	DetonateOnAllMapObjects_AffectsTarget	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:177 Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:221 Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:225 Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:229	9	名称前缀相关		
+Mix	DetonateOnAllMapObjects.AffectHouses	Mix/src/Ext/WarheadType/Body.cpp:407	Q09	选项、别名或存在性检查	DetonateOnAllMapObjects.AffectHouses			名称前缀相关		
+Mix	DetonateOnAllMapObjects.AffectHouses	Mix/src/Ext/WarheadType/Body.cpp:411	Q09	提取字段候选	DetonateOnAllMapObjects_AffectsHouse	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:178 Mix/src/Ext/WarheadType/Body.cpp:146	2	名称前缀相关		
+Mix	ForceTrack	Mix/src/Ext/WarheadType/Body.cpp:471	补20	提取字段候选	ForceTrack	Mix/src/Ext/WarheadType/Body.cpp:658 Mix/src/Ext/WarheadType/Detonate.cpp:334	2	仅定位源文件		
+Mix	ForceTrack.Index	Mix/src/Ext/WarheadType/Body.cpp:472	补20	提取字段候选	ForceTrack_Index	Mix/src/Ext/WarheadType/Detonate.cpp:389	1	仅定位源文件		
+Mix	ForceTrack.Coord	Mix/src/Ext/WarheadType/Body.cpp:473	补20	提取字段候选	ForceTrack_Coord	Mix/src/Ext/WarheadType/Detonate.cpp:389	1	仅定位源文件		
+Mix	NoCellSpread_SnapDistance	Mix/src/Ext/WarheadType/Body.cpp:478	Q09	提取字段候选	NoCellSpread_SnapDistance	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:136	1	仅定位源文件		
+Mix	KillWeapon.AffectsHouses	Mix/src/Ext/WarheadType/Body.cpp:486	Q09	选项、别名或存在性检查	KillWeapon.AffectsHouses			名称前缀相关		
+Mix	KillWeapon.AffectsHouses	Mix/src/Ext/WarheadType/Body.cpp:490	Q09	提取字段候选	KillWeapon_AffectsHouse	Mix/src/Ext/Techno/WeaponHelpers.cpp:262	1	名称前缀相关		
+Mix	KillWeapon.OnFirer.AffectsHouses	Mix/src/Ext/WarheadType/Body.cpp:492	Q09	选项、别名或存在性检查	KillWeapon.OnFirer.AffectsHouses			名称前缀相关		
+Mix	KillWeapon.OnFirer.AffectsHouses	Mix/src/Ext/WarheadType/Body.cpp:496	Q09	提取字段候选	KillWeapon_OnFirer_AffectsHouse	Mix/src/Ext/Techno/WeaponHelpers.cpp:270	1	名称前缀相关		
+Mix	KillWeapon.Affects	Mix/src/Ext/WarheadType/Body.cpp:498	Q09	选项、别名或存在性检查	KillWeapon.Affects			名称前缀相关		
+Mix	KillWeapon.Affects	Mix/src/Ext/WarheadType/Body.cpp:502	Q09	提取字段候选	KillWeapon_AffectsTarget	Mix/src/Ext/Techno/WeaponHelpers.cpp:263	1	名称前缀相关		
+Mix	KillWeapon.OnFirer.Affects	Mix/src/Ext/WarheadType/Body.cpp:504	Q09	选项、别名或存在性检查	KillWeapon.OnFirer.Affects			名称前缀相关		
+Mix	KillWeapon.OnFirer.Affects	Mix/src/Ext/WarheadType/Body.cpp:508	Q09	提取字段候选	KillWeapon_OnFirer_AffectsTarget	Mix/src/Ext/Techno/WeaponHelpers.cpp:271	1	名称前缀相关		
+Mix	Ammo	Mix/src/Ext/WarheadType/Body.cpp:581	N150	提取字段候选	Ammo	Mix/src/Commands/ManualReloadAmmo.cpp:10 Mix/src/Commands/ManualReloadAmmo.cpp:15 Mix/src/Commands/ManualReloadAmmo.cpp:25 Mix/src/Commands/ObjectInfo.cpp:101	133	仅定位源文件		
+Mix	InflictLocomotor	Mix/src/Ext/WarheadType/Body.cpp:599	补17	测试宏关闭				仅定位源文件		
+Mix	RemoveInflictedLocomotor	Mix/src/Ext/WarheadType/Body.cpp:600	补17	测试宏关闭				仅定位源文件		
+Mix	Damage.Deployed	Mix/src/Ext/WarheadType/Body.cpp:628	Q09	提取字段候选	Damage_Deployed	Mix/src/Ext/Techno/Hooks.cpp:3001	1	仅定位源文件		
+Mix	SpawnsCrate.Weight	Mix/src/Ext/WarheadType/Body.cpp:695	N159	提取字段候选	weight	Mix/src/Ext/WarheadType/Body.cpp:670 Mix/src/Ext/WarheadType/Body.cpp:675 Mix/src/Ext/WarheadType/Body.cpp:694 Mix/src/Ext/WarheadType/Body.cpp:697	24	仅定位源文件		
+Mix	Bolt.ParticleSystem	Mix/src/Ext/WeaponType/Body.cpp:100	Q10	选项、别名或存在性检查	Bolt.ParticleSystem			仅定位源文件		
+Mix	CanTargetHouses	Mix/src/Ext/WeaponType/Body.cpp:115	Q06	提取字段候选	CanTargetHouses	Mix/src/Ext/Bullet/AdditionalWeapons.cpp:424 Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:753 Mix/src/Ext/Bullet/Hooks.cpp:405 Mix/src/Ext/Techno/Body.Update.cpp:136	10	仅定位源文件		
+Mix	ExtraWarheads.RandomWeights	Mix/src/Ext/WeaponType/Body.cpp:158	Q09	提取字段候选	weights3	Mix/src/Ext/SWType/Body.cpp:284 Mix/src/Ext/SWType/Body.cpp:288 Mix/src/Ext/SWType/Body.cpp:291 Mix/src/Ext/SWType/Body.cpp:293	14	名称前缀相关		
+Mix	AttachEffect.Required.Any	Mix/src/Ext/WeaponType/Body.cpp:181	N001	提取字段候选	AttachEffect_Required_Any	Mix/src/Ext/WeaponType/Body.cpp:38 Mix/src/Ext/WeaponType/Body.cpp:41	2	名称前缀相关		
+Mix	AttachEffect.Required.Houses	Mix/src/Ext/WeaponType/Body.cpp:182	N001	提取字段候选	AttachEffect_Required_Houses	Mix/src/Ext/WeaponType/Body.cpp:38 Mix/src/Ext/WeaponType/Body.cpp:41	2	名称前缀相关		
+Mix	AttachEffect.Disallowed.Any	Mix/src/Ext/WeaponType/Body.cpp:185	N001	提取字段候选	AttachEffect_Disallowed_Any	Mix/src/Ext/WeaponType/Body.cpp:32 Mix/src/Ext/WeaponType/Body.cpp:35	2	名称前缀相关		
+Mix	AttachEffect.Disallowed.Houses	Mix/src/Ext/WeaponType/Body.cpp:186	N001	提取字段候选	AttachEffect_Disallowed_Houses	Mix/src/Ext/WeaponType/Body.cpp:32 Mix/src/Ext/WeaponType/Body.cpp:35	2	名称前缀相关		
+Mix	AttachEffect.SameSourceOnly	Mix/src/Ext/WeaponType/Body.cpp:189	N001	提取字段候选	AttachEffect_SameSourceOnly	Mix/src/Ext/WeaponType/Body.cpp:32 Mix/src/Ext/WeaponType/Body.cpp:35 Mix/src/Ext/WeaponType/Body.cpp:38 Mix/src/Ext/WeaponType/Body.cpp:41	4	名称前缀相关		
+Mix	AttackIronCurtain	Mix/src/Ext/WeaponType/Body.cpp:194	Q06	提取字段候选	AttackIronCurtain		0	仅定位源文件	Mix/src/Ext/WeaponType/Body.cpp:319 Mix/src/Ext/WeaponType/Body.h:205	仅见默认值、读入和存储，未见旧版执行点，不据此新增接口。
+Mix	Beam.Duration	Mix/src/Ext/WeaponType/Body.cpp:200	Q06	提取字段候选	Beam_Duration	Mix/src/Ext/Bullet/Body.cpp:700	1	仅定位源文件		
+Mix	Beam.IsHouseColor	Mix/src/Ext/WeaponType/Body.cpp:202	Q06	提取字段候选	Beam_IsHouseColor	Mix/src/Ext/Bullet/Body.cpp:697	1	仅定位源文件		
+Mix	LaserThickness	Mix/src/Ext/WeaponType/Body.cpp:203	Q10	提取字段候选	LaserThickness	Mix/src/Ext/Bullet/Body.cpp:615 Mix/src/Ext/Bullet/Trajectories/PhobosVirtualTrajectory.cpp:172	2	仅定位源文件		
+Mix	AI	Mix/src/Misc/AIBaseGrowth.cpp:580	Q15	节名或同一行首参数	AI.BuildingPlanner.Expand			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIBaseGrowth.cpp:581	Q15	节名或同一行首参数	AI.BuildingPlanner.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIBaseGrowth.cpp:582	Q15	节名或同一行首参数	AI.BuildingPlanner.ExpansionRetryDelay			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIBaseGrowth.cpp:583	Q15	节名或同一行首参数	AI.BuildingPlanner.ExpansionStallDelay			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIBaseGrowth.cpp:584	Q15	节名或同一行首参数	AI.Strategy.Fortifications			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIBaseGrowth.cpp:585	Q15	节名或同一行首参数	AI.Strategy.Fortifications			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIBaseGrowth.cpp:588	Q15	节名或同一行首参数	AI.BuildingPlanner.ExpansionBudget			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatDeploy.cpp:230	Q15	节名或同一行首参数	AI.System.CombatDeploy			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatDeploy.cpp:231	Q15	节名或同一行首参数	AI.System.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:551	Q15	节名或同一行首参数	AI.System.Support			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:552	Q15	节名或同一行首参数	AI.System.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:553	Q15	节名或同一行首参数	AI.System.Support.Interval			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:554	Q15	节名或同一行首参数	AI.System.Support.ScanBudget			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:555	Q15	节名或同一行首参数	AI.System.Support.PairBudget			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:556	Q15	节名或同一行首参数	AI.System.Support.OrderBudget			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:557	Q15	节名或同一行首参数	AI.System.Support.Radius			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:558	Q15	节名或同一行首参数	AI.System.Support.QuietFrames			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:559	Q15	节名或同一行首参数	AI.System.Support.MaxDuration			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:560	Q15	节名或同一行首参数	AI.System.Support.Responders			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:561	Q15	节名或同一行首参数	AI.System.Support.NavalRadius			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:562	Q15	节名或同一行首参数	AI.System.Support.ChaseRadius			仅定位源文件		
+Mix	AI	Mix/src/Misc/AICombatSupport.cpp:563	Q15	节名或同一行首参数	AI.System.Support.NavalChaseRadius			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIGarrisonDefense.cpp:876	Q15	节名或同一行首参数	AI.GarrisonDefense			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIGarrisonDefense.cpp:877	Q15	节名或同一行首参数	AI.GarrisonDefense.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIGarrisonDefense.cpp:878	Q15	节名或同一行首参数	AI.GarrisonDefense.MaxUnready			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIMapAdaptation.cpp:423	Q15	节名或同一行首参数	AI.MapAdaptation			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIMapAdaptation.cpp:424	Q15	节名或同一行首参数	AI.MapAdaptation.ReserveSpace			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIMapAdaptation.cpp:425	Q15	节名或同一行首参数	AI.MapAdaptation.RepairBridges			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIMapAdaptation.cpp:426	Q15	节名或同一行首参数	AI.MapAdaptation.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIMapAdaptation.cpp:427	Q15	节名或同一行首参数	AI.MapAdaptation.NavalWeight			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIMapAdaptation.cpp:428	Q15	节名或同一行首参数	AI.MapAdaptation.AntiAirWeight			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIMapAdaptation.cpp:431	Q15	节名或同一行首参数	AI.BuildingPlanner.PlacementTimeout			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIPermanentDefense.cpp:19	Q15	节名或同一行首参数	AI.System.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIReactiveDefense.cpp:270	Q15	节名或同一行首参数	AI.ReactiveDefense			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIReactiveDefense.cpp:271	Q15	节名或同一行首参数	AI.ReactiveDefense.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIReactiveDefense.cpp:272	Q15	节名或同一行首参数	AI.ReactiveDefense.QuietDelay			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIReactiveDefense.cpp:273	Q15	节名或同一行首参数	AI.ReactiveDefense.ReserveMoney			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIReactiveDefense.cpp:274	Q15	节名或同一行首参数	AI.ReactiveDefense.PredictFrames			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIReactiveDefense.cpp:275	Q15	节名或同一行首参数	AI.ReactiveDefense.LookAhead			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIRetarget.cpp:739	Q15	节名或公共配置入口				仅定位源文件		
+Mix	AI	Mix/src/Misc/AIStrategy.cpp:903	Q15	节名或公共配置入口				仅定位源文件		
+Mix	AI	Mix/src/Misc/AIStrategy.cpp:910	Q15	节名或同一行首参数	AI.Strategy.AssaultPeriod			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIStrategy.cpp:913	Q15	节名或同一行首参数	AI.Strategy.ChaseFrames			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIStrategy.cpp:915	Q15	节名或同一行首参数	AI.Strategy.SellHealthPercent			仅定位源文件		
+Mix	AI	Mix/src/Misc/AIStrategy.cpp:916	Q15	节名或同一行首参数	AI.Strategy.ScanBudget			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskArbiter.cpp:429	Q15	节名或同一行首参数	AI.System.Arbitration			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskArbiter.cpp:430	Q15	节名或同一行首参数	AI.System.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskArbiter.cpp:431	Q15	节名或同一行首参数	AI			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskObserver.cpp:440	Q15	节名或同一行首参数	AI.System.Mode			仅定位源文件		
+Mix	AI.System.Mode	Mix/src/Misc/AITaskObserver.cpp:440	Q15	选项、别名或存在性检查	AI.System.Mode			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskObserver.cpp:443	Q15	节名或同一行首参数	AI.System.Mode			仅定位源文件		
+Mix	AI.System.Mode	Mix/src/Misc/AITaskObserver.cpp:443	Q15	选项、别名或存在性检查	AI.System.Mode			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskObserver.cpp:453	Q15	节名或同一行首参数	AI.System.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskObserver.cpp:454	Q15	节名或同一行首参数	AI.System.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskObserver.cpp:455	Q15	节名或同一行首参数	AI.System.ScanBudget			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskObserver.cpp:456	Q15	节名或同一行首参数	AI.System.ScanBudget			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskObserver.cpp:457	Q15	节名或同一行首参数	AI.System.Interval			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskObserver.cpp:458	Q15	节名或同一行首参数	AI.System.Interval			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskRegistry.cpp:407	Q15	节名或同一行首参数	AI.System.Mode			仅定位源文件		
+Mix	AI.System.Mode	Mix/src/Misc/AITaskRegistry.cpp:407	Q15	选项、别名或存在性检查	AI.System.Mode			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskRegistry.cpp:410	Q15	节名或同一行首参数	AI.System.Mode			仅定位源文件		
+Mix	AI.System.Mode	Mix/src/Misc/AITaskRegistry.cpp:410	Q15	选项、别名或存在性检查	AI.System.Mode			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITaskRegistry.cpp:413	Q15	节名或同一行首参数	AI.System.Diagnostics			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITriggerConditions.cpp:448	Q15	节名或公共配置入口				仅定位源文件		
+Mix	AI	Mix/src/Misc/AITriggerConditions.cpp:450	Q15	节名或公共配置入口				仅定位源文件		
+Mix	AI	Mix/src/Misc/AITriggerScheduler.cpp:281	Q15	节名或同一行首参数	AI.Scheduler			仅定位源文件		
+Mix	AI	Mix/src/Misc/AITriggerScheduler.cpp:282	Q15	节名或同一行首参数	AI.Scheduler.Diagnostics			仅定位源文件		
+Mix	$Include	Mix/src/Misc/Hooks.INIInheritance.cpp:225	Q08	标记或固定文本				仅定位源文件		
+Mix	OverlayDataPack	Mix/src/Misc/Hooks.Overlay.cpp:193	Q18	标记或固定文本				仅定位源文件		
+Mix	OVERLAY	Mix/src/Misc/Hooks.Overlay.cpp:230	Q18	标记或固定文本				仅定位源文件		
+Mix	Enable	Mix/src/Misc/SaveShot.cpp:369	Q16	提取字段候选	s_Enable	Mix/src/Misc/SaveShot.cpp:50 Mix/src/Misc/SaveShot.cpp:379 Mix/src/Misc/SaveShot.cpp:451 Mix/src/Misc/SaveShot.cpp:475	6	仅定位源文件		
+Mix	Width	Mix/src/Misc/SaveShot.cpp:370	Q16	提取字段候选	w	Mix/src/Ext/Surface/Body.cpp:44 Mix/src/Ext/Surface/Body.cpp:53 Mix/src/Ext/Surface/Body.cpp:58 Mix/src/Ext/Surface/Body.cpp:78	206	仅定位源文件		
+Mix	Vehicle	Mix/src/Misc/TacticalButtons.cpp:894	Q20	标记或固定文本				仅定位源文件		
+Mix	Infantry	Mix/src/Misc/TacticalButtons.cpp:896	Q20	标记或固定文本				仅定位源文件		
+Mix	Aircraft	Mix/src/Misc/TacticalButtons.cpp:898	Q20	标记或固定文本				仅定位源文件		
+Mix	Building	Mix/src/Misc/TacticalButtons.cpp:900	Q20	标记或固定文本				仅定位源文件		
+Mix	Task:	Mix/src/Misc/TacticalButtons.cpp:1167	Q20	标记或固定文本				仅定位源文件		
+Mix	Settings	Mix/src/Misc/Weather.cpp:593	E002	节名或同一行首参数	Seed			仅定位源文件		
+Mix	image	Mix/src/Misc/Weather.cpp:680	E002	枚举或内部读值	image			名称前缀相关		
+Mix	Fire	Mix/src/Misc/Weather.cpp:869	E002	节名或公共配置入口				仅定位源文件		
+Mix	AttachmentTransform.Types	Mix/src/New/Entity/AttachmentClass.cpp:538	Q05	提取字段候选	types	Mix/src/Commands/CycleTypeSelection.cpp:282 Mix/src/Ext/BuildingType/Body.cpp:210 Mix/src/Ext/BuildingType/Body.cpp:211 Mix/src/Ext/BuildingType/Body.cpp:217	68	仅定位源文件		
+Mix	AttachmentTransform.AffectedHouses	Mix/src/New/Entity/AttachmentClass.cpp:539	Q05	提取字段候选	affectedHouses	Mix/src/New/Entity/AttachmentClass.cpp:467 Mix/src/New/Entity/AttachmentClass.cpp:469 Mix/src/New/Entity/AttachmentClass.cpp:506 Mix/src/New/Entity/AttachmentClass.cpp:527	15	仅定位源文件		
+Mix	AttachmentTransform.FLHTime	Mix/src/New/Entity/AttachmentClass.cpp:540	Q05	提取字段候选	flhTime	Mix/src/New/Entity/AttachmentClass.cpp:467 Mix/src/New/Entity/AttachmentClass.cpp:477 Mix/src/New/Entity/AttachmentClass.cpp:478 Mix/src/New/Entity/AttachmentClass.cpp:507	10	仅定位源文件		
+Mix	AttachmentTransform.FLH	Mix/src/New/Entity/AttachmentClass.cpp:541	Q05	提取字段候选	flh	Mix/src/Ext/Anim/Body.cpp:102 Mix/src/Ext/Anim/Body.cpp:104 Mix/src/Ext/Bullet/Hooks.Obstacles.cpp:115 Mix/src/Ext/Bullet/Hooks.Obstacles.cpp:118	32	仅定位源文件		
+Mix	AttachmentTransform.RotationTime	Mix/src/New/Entity/AttachmentClass.cpp:542	Q05	提取字段候选	rotationTime	Mix/src/New/Entity/AttachmentClass.cpp:467 Mix/src/New/Entity/AttachmentClass.cpp:480 Mix/src/New/Entity/AttachmentClass.cpp:481 Mix/src/New/Entity/AttachmentClass.cpp:509	10	仅定位源文件		
+Mix	AttachmentTransform.Rotation	Mix/src/New/Entity/AttachmentClass.cpp:543	Q05	提取字段候选	rotation	Mix/src/Ext/Bullet/Trajectories/PhobosTrajectory.cpp:618 Mix/src/Ext/Bullet/Trajectories/PhobosTrajectory.cpp:621 Mix/src/Ext/Bullet/Trajectories/PhobosTrajectory.cpp:622 Mix/src/New/Entity/AttachmentClass.cpp:467	10	仅定位源文件		
+Mix	Tint.Cumulative	Mix/src/New/Type/Affiliated/TintTypeClass.cpp:10	Q10	提取字段候选	Cumulative	Mix/src/Ext/Techno/Body.Update.cpp:1183 Mix/src/Ext/Techno/Body.Update.cpp:1231 Mix/src/Ext/Techno/Body.Update.cpp:1291 Mix/src/Ext/Techno/Body.Update.cpp:1621	23	仅定位源文件		
+Mix	Convert	Mix/src/New/Type/Affiliated/TypeConvertGroup.cpp:126	Q05	模块配置或资源读取	Convert			仅定位源文件		
+Mix	Convert	Mix/src/New/Type/Affiliated/TypeConvertGroup.cpp:131	Q05	提取字段候选	legacyPair	Mix/src/New/Type/Affiliated/TypeConvertGroup.cpp:129 Mix/src/New/Type/Affiliated/TypeConvertGroup.cpp:134 Mix/src/New/Type/Affiliated/TypeConvertGroup.cpp:136	3	仅定位源文件		
+Mix	Cumulative	Mix/src/New/Type/AttachEffectTypeClass.cpp:108	N001	提取字段候选	Cumulative	Mix/src/Ext/Techno/Body.Update.cpp:1183 Mix/src/Ext/Techno/Body.Update.cpp:1231 Mix/src/Ext/Techno/Body.Update.cpp:1291 Mix/src/Ext/Techno/Body.Update.cpp:1621	23	仅定位源文件		
+Mix	Powered	Mix/src/New/Type/AttachEffectTypeClass.cpp:110	N001	提取字段候选	Powered	Mix/src/Ext/Building/Hooks.cpp:1643 Mix/src/Ext/Building/Hooks.cpp:1652 Mix/src/Ext/Building/Hooks.cpp:1665 Mix/src/Ext/Building/Hooks.cpp:1705	15	名称前缀相关		
+Mix	DiscardOn.OwnerChange.HumanToComputer	Mix/src/New/Type/AttachEffectTypeClass.cpp:135	N001	提取字段候选	DiscardOn_OwnerChange_HumanToComputer	Mix/src/Ext/House/Hooks.cpp:352	1	仅定位源文件		
+Mix	DiscardOn.OwnerChange.ComputerToHuman	Mix/src/New/Type/AttachEffectTypeClass.cpp:136	N001	提取字段候选	DiscardOn_OwnerChange_ComputerToHuman	Mix/src/Ext/House/Hooks.cpp:353	1	仅定位源文件		
+Mix	DiscardOn.OwnerChange.IgnoreRevertOnExit	Mix/src/New/Type/AttachEffectTypeClass.cpp:137	N001	提取字段候选	DiscardOn_OwnerChange_IgnoreRevertOnExit	Mix/src/Ext/House/Hooks.cpp:355	1	仅定位源文件		
+Mix	AllowTransfer.Convert	Mix/src/New/Type/AttachEffectTypeClass.cpp:139	N001	提取字段候选	AllowTransfer_Convert	Mix/src/Ext/Techno/Body.Update.cpp:1334 Mix/src/New/Entity/ShieldClass.cpp:615	2	仅定位源文件		
+Mix	AffectTargets	Mix/src/New/Type/AttachEffectTypeClass.cpp:144	N001	模块配置或资源读取	AffectTargets			仅定位源文件		
+Mix	AffectTargets	Mix/src/New/Type/AttachEffectTypeClass.cpp:148	N001	提取字段候选	AffectsTarget	Mix/src/Ext/Techno/Body.Update.cpp:1332 Mix/src/Ext/WarheadType/Body.cpp:287 Mix/src/Ext/WarheadType/Body.cpp:403 Mix/src/Ext/WarheadType/Body.cpp:500	8	仅定位源文件		
+Mix	Animation	Mix/src/New/Type/AttachEffectTypeClass.cpp:151	N001	提取字段候选	Animation	Mix/src/Ext/Anim/Body.cpp:202 Mix/src/Ext/Anim/Body.cpp:234 Mix/src/Ext/Anim/Body.cpp:238 Mix/src/Ext/Anim/Body.cpp:243	60	仅定位源文件		
+Mix	CumulativeAnimations.CountIncrement	Mix/src/New/Type/AttachEffectTypeClass.cpp:154	N001	提取字段候选	CumulativeAnimations_CountIncrement	Mix/src/New/Type/AttachEffectTypeClass.cpp:329 Mix/src/New/Type/AttachEffectTypeClass.cpp:332	2	仅定位源文件		
+Mix	ArmorMultiplier.Delay	Mix/src/New/Type/AttachEffectTypeClass.cpp:184	N001	提取字段候选	ArmorMultiplier_Delay	Mix/src/Ext/Techno/Hooks.cpp:813 Mix/src/Ext/Techno/Hooks.cpp:814 Mix/src/New/Entity/AttachEffectClass.cpp:104 Mix/src/New/Entity/AttachEffectClass.cpp:105	6	仅定位源文件		
+Mix	RevengeWeapon.AffectsHouses	Mix/src/New/Type/AttachEffectTypeClass.cpp:233	N001	选项、别名或存在性检查	RevengeWeapon.AffectsHouses			名称前缀相关		
+Mix	RevengeWeapon.AffectsHouses	Mix/src/New/Type/AttachEffectTypeClass.cpp:237	N001	提取字段候选	RevengeWeapon_AffectsHouse	Mix/src/Ext/Techno/WeaponHelpers.cpp:289 Mix/src/Ext/Techno/WeaponHelpers.cpp:312 Mix/src/Ext/Techno/WeaponHelpers.cpp:314 Mix/src/Ext/Techno/WeaponHelpers.cpp:317	4	名称前缀相关		
+Mix	ReflectDamage.AffectsHouses	Mix/src/New/Type/AttachEffectTypeClass.cpp:245	N001	选项、别名或存在性检查	ReflectDamage.AffectsHouses			仅定位源文件		
+Mix	ReflectDamage.AffectsHouses	Mix/src/New/Type/AttachEffectTypeClass.cpp:249	N001	提取字段候选	ReflectDamage_AffectsHouse	Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:586 Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:601 Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:617	3	仅定位源文件		
+Mix	ReflectDamage.Delay	Mix/src/New/Type/AttachEffectTypeClass.cpp:252	N001	提取字段候选	ReflectDamage_Delay	Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:596 Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:597 Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:611 Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:612	7	仅定位源文件		
+Mix	Groups	Mix/src/New/Type/AttachEffectTypeClass.cpp:281	N001	模块配置或资源读取	Groups			仅定位源文件		
+Mix	CumulativeRefreshAll	Mix/src/New/Type/AttachEffectTypeClass.cpp:669	N001	提取字段候选	CumulativeRefreshAll	Mix/src/New/Entity/AttachEffectClass.cpp:1331 Mix/src/New/Entity/AttachEffectClass.cpp:1372 Mix/src/New/Type/AttachEffectTypeClass.cpp:704	3	仅定位源文件		
+Mix	CumulativeRefreshAll.OnAttach	Mix/src/New/Type/AttachEffectTypeClass.cpp:670	N001	提取字段候选	CumulativeRefreshAll_OnAttach	Mix/src/New/Entity/AttachEffectClass.cpp:1372 Mix/src/New/Type/AttachEffectTypeClass.cpp:705	2	仅定位源文件		
+Mix	CumulativeRefreshSameSourceOnly	Mix/src/New/Type/AttachEffectTypeClass.cpp:671	N001	提取字段候选	CumulativeRefreshSameSourceOnly	Mix/src/New/Entity/AttachEffectClass.cpp:1312 Mix/src/New/Type/AttachEffectTypeClass.cpp:706	2	仅定位源文件		
+Mix	ReplaceLongerDuration	Mix/src/New/Type/AttachEffectTypeClass.cpp:672	N001	提取字段候选	ReplaceLongerDuration	Mix/src/New/Entity/AttachEffectClass.cpp:1284 Mix/src/New/Entity/AttachEffectClass.cpp:1348 Mix/src/New/Type/AttachEffectTypeClass.cpp:707	3	仅定位源文件		
+Mix	CumulativeRemoveMinCounts	Mix/src/New/Type/AttachEffectTypeClass.cpp:675	N001	提取字段候选	CumulativeRemoveMinCounts	Mix/src/New/Entity/AttachEffectClass.cpp:1457	1	仅定位源文件		
+Mix	CumulativeRemoveMaxCounts	Mix/src/New/Type/AttachEffectTypeClass.cpp:676	N001	提取字段候选	CumulativeRemoveMaxCounts	Mix/src/New/Entity/AttachEffectClass.cpp:1458	1	仅定位源文件		
+Mix	Delays	Mix/src/New/Type/AttachEffectTypeClass.cpp:678	N001	提取字段候选	Delays	Mix/src/Interop/AttachEffect.cpp:114 Mix/src/New/Type/AttachEffectTypeClass.cpp:695 Mix/src/New/Type/AttachEffectTypeClass.cpp:696	3	仅定位源文件		
+Mix	TechnoType	Mix/src/New/Type/AttachmentTypeClass.cpp:17	Q02	提取字段候选	TechnoType		0	仅定位源文件	Mix/src/New/Entity/AttachmentClass.h:68	头内 GetChildType 读取。
+Mix	FLH	Mix/src/New/Type/AttachmentTypeClass.cpp:18	Q02	提取字段候选	FLH	Mix/src/Ext/Bullet/Hooks.Obstacles.cpp:115 Mix/src/Ext/Foot/Body.cpp:211 Mix/src/Ext/Foot/Body.cpp:221 Mix/src/Ext/Infantry/Body.cpp:250	29	仅定位源文件		
+Mix	InheritOwner.DetachToOriginal	Mix/src/New/Type/AttachmentTypeClass.cpp:30	Q02	提取字段候选	InheritOwner_DetachToOriginal	Mix/src/New/Entity/AttachmentClass.cpp:367 Mix/src/New/Type/AttachmentTypeClass.cpp:83	2	仅定位源文件		
+Mix	PCX	Mix/src/New/Type/BannerTypeClass.cpp:18	A070	提取字段候选	PCX	Mix/src/Ext/Sidebar/Hooks.cpp:236 Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:46 Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:57 Mix/src/Ext/Sidebar/SWSidebar/SWButtonClass.cpp:59	40	仅定位源文件		
+Mix	SHP	Mix/src/New/Type/BannerTypeClass.cpp:19	A070	提取字段候选	Shape	Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:31 Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:70 Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:71 Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:98	29	仅定位源文件		
+Mix	CSF	Mix/src/New/Type/BannerTypeClass.cpp:21	A070	提取字段候选	CSF	Mix/src/New/Entity/BannerClass.cpp:40 Mix/src/New/Entity/BannerClass.cpp:171 Mix/src/New/Entity/BannerClass.cpp:174 Mix/src/New/Entity/BannerClass.cpp:181	4	仅定位源文件		
+Mix	Delay	Mix/src/New/Type/BannerTypeClass.cpp:26	A070	提取字段候选	Delay	Mix/ECSDK/IH.Ext.cpp:128 Mix/ECSDK/IH.Ext.cpp:416 Mix/ECSDK/IH.Ext.cpp:418 Mix/ECSDK/IH.Ext.cpp:424	20	仅定位源文件		
+Mix	Horizontal	Mix/src/New/Type/BannerTypeClass.cpp:29	A070	提取字段候选	Horizontal	Mix/src/Misc/BridgeLookup.cpp:21 Mix/src/Misc/BridgeLookup.cpp:59 Mix/src/Misc/BridgeLookup.cpp:64 Mix/src/Misc/BridgeLookup.cpp:93	9	仅定位源文件		
+Mix	Vertical	Mix/src/New/Type/BannerTypeClass.cpp:30	A070	提取字段候选	Vertical	Mix/src/Ext/BulletType/Body.cpp:198 Mix/src/Ext/BulletType/Body.cpp:200 Mix/src/Ext/BulletType/Body.cpp:201 Mix/src/Misc/BridgeLookup.cpp:21	21	仅定位源文件		
+Mix	Offset	Mix/src/New/Type/DigitalDisplayTypeClass.cpp:22	U005	提取字段候选	Offset	Mix/src/Ext/Techno/Body.Visuals.cpp:918 Mix/src/Ext/Unit/Footprint.cpp:5300 Mix/src/Misc/AIBaseGrowth.cpp:77 Mix/src/Misc/AIBaseGrowth.cpp:258	28	仅定位源文件		
+Mix	Shape	Mix/src/New/Type/DigitalDisplayTypeClass.cpp:27	U005	提取字段候选	Shape	Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:31 Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:70 Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:71 Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:98	29	仅定位源文件		
+Mix	Color	Mix/src/New/Type/LaserTrailTypeClass.cpp:22	N004	提取字段候选	Color	Mix/src/Ext/Bullet/Body.cpp:697 Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/BombardTrajectory.cpp:499 Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/BombardTrajectory.cpp:501 Mix/src/Ext/CaptureManager/Hooks.cpp:104	33	仅定位源文件		
+Mix	Shape	Mix/src/New/Type/SelectBoxTypeClass.cpp:18	U012	提取字段候选	Shape	Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:31 Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:70 Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:71 Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:98	29	仅定位源文件		
+Mix	Frames	Mix/src/New/Type/SelectBoxTypeClass.cpp:20	U012	提取字段候选	Frames	Mix/src/Ext/Anim/Body.cpp:206 Mix/src/Ext/BuildingType/Hooks.Placing.cpp:1088 Mix/src/Ext/BuildingType/Hooks.Placing.cpp:2191 Mix/src/Ext/BuildingType/Hooks.cpp:95	68	仅定位源文件		
+Mix	Offset	Mix/src/New/Type/SelectBoxTypeClass.cpp:21	U012	提取字段候选	Offset	Mix/src/Ext/Techno/Body.Visuals.cpp:918 Mix/src/Ext/Unit/Footprint.cpp:5300 Mix/src/Misc/AIBaseGrowth.cpp:77 Mix/src/Misc/AIBaseGrowth.cpp:258	28	仅定位源文件		
+Mix	Translucency	Mix/src/New/Type/SelectBoxTypeClass.cpp:22	U012	提取字段候选	Translucency	Mix/src/Ext/Anim/Hooks.cpp:604 Mix/src/Ext/Anim/Hooks.cpp:607 Mix/src/Ext/Techno/Body.Visuals.cpp:872 Mix/src/Misc/Hooks.AI.cpp:1003	4	名称前缀相关		
+Mix	Strength	Mix/src/New/Type/ShieldTypeClass.cpp:18	N005	提取字段候选	Strength	Mix/src/Commands/ObjectInfo.cpp:93 Mix/src/Commands/ObjectInfo.cpp:99 Mix/src/Commands/ObjectInfo.cpp:260 Mix/src/Commands/ObjectInfo.cpp:266	58	仅定位源文件		
+Mix	ConditionYellow	Mix/src/New/Type/ShieldTypeClass.cpp:20	N005	提取字段候选	ConditionYellow	Mix/src/Ext/Building/Hooks.cpp:1743 Mix/src/Ext/BuildingType/Hooks.Placing.cpp:1133 Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:193 Mix/src/Ext/Sidebar/SelectedButton/SelectedColumnClass.cpp:140	27	名称前缀相关		
+Mix	ConditionRed	Mix/src/New/Type/ShieldTypeClass.cpp:21	N005	提取字段候选	ConditionRed	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:193 Mix/src/Ext/Sidebar/SelectedButton/SelectedColumnClass.cpp:140 Mix/src/Ext/Sidebar/SelectedButton/SelectedColumnClass.cpp:194 Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:111	15	仅定位源文件		
+Mix	Armor	Mix/src/New/Type/ShieldTypeClass.cpp:22	N005	提取字段候选	Armor	Mix/src/Commands/DistributionMode.cpp:434 Mix/src/Ext/Bullet/AdditionalWeapons.cpp:434 Mix/src/Ext/Bullet/Body.cpp:405 Mix/src/Ext/Bullet/Body.cpp:412	25	仅定位源文件		
+Mix	Powered	Mix/src/New/Type/ShieldTypeClass.cpp:28	N005	提取字段候选	Powered	Mix/src/Ext/Building/Hooks.cpp:1643 Mix/src/Ext/Building/Hooks.cpp:1652 Mix/src/Ext/Building/Hooks.cpp:1665 Mix/src/Ext/Building/Hooks.cpp:1705	15	名称前缀相关		
+Mix	AllowTransfer.Convert	Mix/src/New/Type/ShieldTypeClass.cpp:77	N005	提取字段候选	AllowTransfer_Convert	Mix/src/Ext/Techno/Body.Update.cpp:1334 Mix/src/New/Entity/ShieldClass.cpp:615	2	仅定位源文件		
+Mix	Pips	Mix/src/New/Type/ShieldTypeClass.cpp:79	N005	提取字段候选	Pips	Mix/src/New/Entity/ShieldClass.cpp:1219	1	仅定位源文件		
+Mix	ShowPowerPlantEnhancerRange	Mix/src/Phobos.INI.cpp:225	补21	提取字段候选	ShowPowerPlantEnhancerRange	Mix/src/Misc/Hooks.UI.cpp:742 Mix/src/Phobos.INI.cpp:74	2	仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:395	Q20	节名或同一行首参数	DebugKeysEnabled			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:396	Q20	节名或同一行首参数	DamageNumbersEnabled			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:397	Q20	节名或同一行首参数	DebugToolEnabled			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:398	Q20	节名或同一行首参数	SuperWeaponSidebarKeysEnabled			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:399	Q20	节名或同一行首参数	DebugPlanningPaths			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:400	Q20	节名或同一行首参数	CycleTypeSelectionPrintSummary			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:403	Q20	节名或同一行首参数	NextIdleHarvesterKeyEnabled			仅定位源文件		
+Mix	NextIdleHarvesterKeyEnabled	Mix/src/Phobos.INI.cpp:403	Q20	提取字段候选	NextIdleHarvesterCommand	Mix/src/Commands/Commands.cpp:56 Mix/src/Phobos.INI.cpp:113	2	仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:404	Q20	节名或同一行首参数	QuickSaveKeyEnabled			仅定位源文件		
+Mix	QuickSaveKeyEnabled	Mix/src/Phobos.INI.cpp:404	Q20	提取字段候选	QuickSaveCommand	Mix/src/Commands/Commands.cpp:59 Mix/src/Phobos.INI.cpp:114	2	仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:405	Q20	节名或同一行首参数	ToggleDigitalDisplayKeyEnabled			仅定位源文件		
+Mix	ToggleDigitalDisplayKeyEnabled	Mix/src/Phobos.INI.cpp:405	Q20	提取字段候选	ToggleDigitalDisplayCommand	Mix/src/Commands/Commands.cpp:62 Mix/src/Phobos.INI.cpp:115	2	仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:406	Q20	节名或同一行首参数	ToggleDesignatorRangeKeyEnabled			仅定位源文件		
+Mix	ToggleDesignatorRangeKeyEnabled	Mix/src/Phobos.INI.cpp:406	Q20	提取字段候选	ToggleDesignatorRangeCommand	Mix/src/Commands/Commands.cpp:65 Mix/src/Phobos.INI.cpp:116	2	仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:407	Q20	节名或同一行首参数	ToggleMessageListKeyEnabled			仅定位源文件		
+Mix	ToggleMessageListKeyEnabled	Mix/src/Phobos.INI.cpp:407	Q20	提取字段候选	ToggleMessageListCommand	Mix/src/Commands/Commands.cpp:82 Mix/src/Phobos.INI.cpp:117	2	仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:408	Q20	节名或同一行首参数	ToggleSuperWeaponSidebarKeyEnabled			仅定位源文件		
+Mix	ToggleSuperWeaponSidebarKeyEnabled	Mix/src/Phobos.INI.cpp:408	Q20	提取字段候选	ToggleSuperWeaponSidebarCommand	Mix/src/Commands/Commands.cpp:85 Mix/src/Phobos.INI.cpp:118	2	仅定位源文件		
+Mix	DeselectObjectKeysEnabled	Mix/src/Phobos.INI.cpp:409	Q20	提取字段候选	DeselectObjectCommand	Mix/src/Commands/Commands.cpp:88 Mix/src/Phobos.INI.cpp:119	2	仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:409	Q20	节名或同一行首参数	DeselectObjectKeysEnabled			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:410	Q20	节名或同一行首参数	CycleSelectionKeyEnabled			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:411	Q20	节名或同一行首参数	CycleTypeSelectionKeyEnabled			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:412	Q20	节名或同一行首参数	SelectCapturedKeyEnabled			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:414	Q20	节名或同一行首参数	AllowSwitchNoMoveCommand			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:415	Q20	节名或同一行首参数	AllowDistributionCommand			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:416	Q20	节名或同一行首参数	AllowDistributionCommand.SpreadMode			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:417	Q20	节名或同一行首参数	AllowDistributionCommand.SpreadModeScroll			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:418	Q20	节名或同一行首参数	AllowDistributionCommand.FilterMode			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:419	Q20	节名或同一行首参数	AllowDistributionCommand.AffectsAllies			仅定位源文件		
+Mix	GlobalControls	Mix/src/Phobos.INI.cpp:420	Q20	节名或同一行首参数	AllowDistributionCommand.AffectsEnemies			仅定位源文件		
+Mix	A	Mix/src/UI/Controls/Label.cpp:99	X143	标记或固定文本				仅定位源文件		

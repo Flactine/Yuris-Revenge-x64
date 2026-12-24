@@ -43,6 +43,31 @@ int main() {
     }
     Check(Read(target.c_str()) == 'C' && GetFileAttributesW(temporary.c_str()) == INVALID_FILE_ATTRIBUTES);
     Check(FAILED(NativeSave::FilePath(nullptr, temporary)) && FAILED(NativeSave::FilePath("", temporary)));
+    const auto pattern = YR::Unicode::Utf8(std::wstring(directory)+L"\\SVGM_???.NET");
+    const auto slot = std::wstring(directory)+L"\\SVGM_047.NET";
+    const auto invalid = std::wstring(directory)+L"\\SVGM_99X.NET";
+    const auto last = std::wstring(directory)+L"\\SVGM_999.NET";
+    int next = -1;
+    Check(NativeSave::NextNetworkNumber(pattern.c_str(),next)==S_OK && next==0);
+    Write(invalid.c_str(),'I');
+    {
+        NativeSave::PendingFile pending;
+        Check(pending.Prepare(YR::Unicode::Utf8(slot).c_str())==S_OK);
+        Write(pending.Path(),'F');
+        Check(pending.Publish(false)==S_OK && Read(slot.c_str())=='F');
+    }
+    Check(NativeSave::NextNetworkNumber(pattern.c_str(),next)==S_OK && next==48);
+    {
+        NativeSave::PendingFile pending;
+        Check(pending.Prepare(YR::Unicode::Utf8(slot).c_str())==S_OK);
+        temporary=pending.Path();
+        Write(temporary.c_str(),'G');
+        Check(FAILED(pending.Publish(false)) && Read(slot.c_str())=='F');
+    }
+    Check(GetFileAttributesW(temporary.c_str())==INVALID_FILE_ATTRIBUTES);
+    Write(last.c_str(),'L');
+    Check(NativeSave::NextNetworkNumber(pattern.c_str(),next)==S_OK && next==1000);
+    Check(DeleteFileW(last.c_str()) && DeleteFileW(invalid.c_str()) && DeleteFileW(slot.c_str()));
     Check(DeleteFileW(target.c_str()) && RemoveDirectoryW(directory));
     std::puts("x64 save publication: abort, locked destination, replacement and long paths passed");
 }

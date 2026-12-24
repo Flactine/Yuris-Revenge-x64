@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#endif
 #include "ftimer.h"
 #include "geometry.h"
 #include "rect.h"
@@ -191,6 +194,12 @@ ParticleClass::ParticleClass(ParticleTypeClass const * type, Coord const & origi
 	}
 
 	Unlimbo(coord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && GameExtensions::Battle::Enabled(YR_B_SPAWN))
+		GameExtensions::Battle::Life(YR_B_SPAWN,YR_B_PARTICLE,ID,-1,
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},System ? System->Source_Object() : nullptr,
+            System ? System->OwnerHouse : nullptr,System ? System->ID : -1,Class->Name());
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062BB20
@@ -222,6 +231,11 @@ ParticleClass::ParticleClass(void) :
 // FUNCTION: GAMEMD 0x0062BCC0
 ParticleClass::~ParticleClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && GameExtensions::Battle::Enabled(YR_B_DESTROY))
+		GameExtensions::Battle::Life(YR_B_DESTROY,YR_B_PARTICLE,ID,-1,
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},nullptr,nullptr,-1,Class->Name());
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Local::ParticleTimer timing{FrameCost::Local::ParticleOp::FreeParticle};
 #endif
@@ -255,10 +269,16 @@ void ParticleClass::Gas_Behavior_AI(void)
 		Coord coord = Get_Coord();
 		if ((abs(Scen->RandomNumber()) & 7) == 0) {
 			GasDrift += Particle_Drift_Displacement();
-			if (GasDrift.X < -2) GasDrift.X = -2;
-			else if (GasDrift.X > 2) GasDrift.X = 2;
-			if (GasDrift.Y < -2) GasDrift.Y = -2;
-			else if (GasDrift.Y > 2) GasDrift.Y = 2;
+			int limit=2;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Class && GameExtensions::Battle::Enabled(YR_B_DRIFT_LIMIT))
+				limit=GameExtensions::Battle::Scene(YR_B_DRIFT_LIMIT,YR_B_PARTICLE,ID,-1,
+					{coord.X,coord.Y,coord.Z},{GasDrift.X,GasDrift.Y,0,0,0,0,-1,0,Class->Name()},limit,0,256);
+#endif
+			if (GasDrift.X < -limit) GasDrift.X = -limit;
+			else if (GasDrift.X > limit) GasDrift.X = limit;
+			if (GasDrift.Y < -limit) GasDrift.Y = -limit;
+			else if (GasDrift.Y > limit) GasDrift.Y = limit;
 		}
 
 		Vector3 position(coord.X, coord.Y, coord.Z);
@@ -496,6 +516,9 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	using FrameCost::Local::ParticleOp;
+	if (Class && GameExtensions::Battle::Enabled(YR_B_VISIBLE) &&
+		!GameExtensions::Battle::Scene(YR_B_VISIBLE,YR_B_PARTICLE,ID,-1,
+			{point.X,point.Y,0},{0,0,0,0,System ? System->ID : -1,0,0,0,Class->Name()},1,0,1)) return;
 	FrameCost::Local::ParticleTimer timing{ParticleOp::DrawShape};
 	if (timing.start && (Class->BehavesLike == BEHAVIOR_SPARK || Class->BehavesLike == BEHAVIOR_RAILGUN))
 		timing.op = ParticleOp::DrawPoint;
@@ -618,6 +641,12 @@ void ParticleClass::Gas_Motion_AI(void)
 	Coord previous_coord = coord;
 
 	int wind_effect = Class->WindEffect;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::Enabled(YR_B_DRIFT))
+		wind_effect=GameExtensions::Battle::Scene(YR_B_DRIFT,YR_B_PARTICLE,ID,-1,
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},
+			{0,0,0,int(Rule->WindDirection),0,0,-1,0,Class->Name()},wind_effect,-256,256);
+#endif
 
 	Point2D wind;
 	wind.X = GasWindX[Rule->WindDirection] * wind_effect;
@@ -662,6 +691,30 @@ void ParticleClass::Fire_Motion_AI(void)
 // FUNCTION: GAMEMD 0x0062D5E0
 void ParticleClass::Motion_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && GameExtensions::Battle::Enabled(YR_B_UPDATE))
+		GameExtensions::Battle::Life(YR_B_UPDATE,YR_B_PARTICLE,ID,-1,
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},System ? System->Source_Object() : nullptr,
+            System ? System->OwnerHouse : nullptr,System ? System->ID : -1,Class->Name());
+	if (Class && GameExtensions::Battle::Enabled(YR_B_PARTICLE_MOVE)) {
+		auto e=GameExtensions::Battle::Native(YR_B_PARTICLE_MOVE,0,System ? System->OwnerHouse : nullptr,
+			System ? System->Source_Object() : nullptr,System ? System->Target_Object() : nullptr);
+		e.instance=ID;
+		e.kind=YR_B_PARTICLE;
+		e.position={PositionCoord.X,PositionCoord.Y,PositionCoord.Z};
+		e.data.path={{FireOrigin.X,FireOrigin.Y,FireOrigin.Z},{FireTarget.X,FireTarget.Y,FireTarget.Z},
+			MovementDirection.X,MovementDirection.Y,MovementDirection.Z,RemainingEC,RemainingDC};
+		const auto r=GameExtensions::Battle::Decide(e);
+		if (r.value==YR_B_SEGMENT && unsigned(r.dx)<MAP_CELL_W*CELL_LEPTON &&
+			unsigned(r.dy)<MAP_CELL_H*CELL_LEPTON && int32_t(r.count)>=-32767 && int32_t(r.count)<=32767 &&
+			Map.Is_Valid(Coord(r.dx,r.dy,int32_t(r.count)).As_Cell())) {
+			PositionCoord=Coord(r.dx,r.dy,int32_t(r.count));
+			PrecisePosition=Vector3(float(r.dx),float(r.dy),float(int32_t(r.count)));
+			MovementDirection=Vector3(float(r.vx),float(r.vy),float(r.vz));
+			return;
+		}
+	}
+#endif
 	switch (Class->BehavesLike)
 	{
 		case BEHAVIOR_GAS:

@@ -44,4 +44,25 @@ typedef struct YR_AchievementSpawnV1 {
     YR_AchievementTimingV1 base;
     int32_t (__cdecl *observe_spawn)(const YR_SpawnObservationV1*);
 } YR_AchievementSpawnV1;
+typedef struct YR_SpawnMetricV1 {
+    char id[32]; // NUL-terminated registered local operation, empty disables
+    int32_t parameter;
+} YR_SpawnMetricV1;
+// Optional ABI 1 tail. Called once after configure succeeds. Return 1 to
+// select the operation for counted landings, 0 for legacy handling.
+// Output is zeroed, borrowed only during the call. No simulation effects.
+typedef struct YR_AchievementMetricV1 {
+    YR_AchievementSpawnV1 base;
+    int32_t (__cdecl *spawn_metric)(YR_SpawnMetricV1* out,uint32_t capacity);
+} YR_AchievementMetricV1;
+#ifdef __cplusplus
+namespace YRpp::Client {
+inline YR_SpawnMetricV1 SpawnMetric(const YR_AchievementMetricV1* api,YR_SpawnMetricV1 fallback) {
+    YR_SpawnMetricV1 value{};
+    if (api && api->base.base.base.base.struct_size>=sizeof(*api) && api->spawn_metric &&
+        api->spawn_metric(&value,sizeof(value))==1 && !value.id[31]) return value;
+    return fallback;
+}
+}
+#endif
 #pragma pack(pop)

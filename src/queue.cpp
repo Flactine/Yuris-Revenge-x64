@@ -8,6 +8,10 @@
 #include "game/spawn.h"
 #include "network/spawn_latency.h"
 #include "game/spawn_replay.h"
+#include "game/yrpp_module_protocol.h"
+#include "game/common_sync_report.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/ordered_layers.h"
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_orders.h"
 #endif
@@ -25,6 +29,9 @@
 #include "network/compressed_events.h"
 #include "game/engine_scenario.h"
 #include "game/common_orders.h"
+#include "game/extensions/yrpp_b2_share.inc"
+#include "game/extensions/advanced_drive.h"
+#include "game/spread_index.h"
 #include "game/extensions/map_rules.h"
 #include <memory>
 #endif
@@ -252,7 +259,11 @@ QueueRecord::QueueRecord(void)
 QueueRecord::~QueueRecord(void)
 {
 	if (Buffer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		delete[] Buffer;
+#else
 		delete Buffer;
+#endif
 	}
 }
 
@@ -356,6 +367,15 @@ bool Queue_Mission(TargetClass whom, MissionType mission, TargetClass & target, 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto *actor = whom.As_Techno();
 	if (!actor || !YR::Common::Orders::CanOrder(*actor)) return false;
+	if (Session.Type!=GAME_NORMAL && actor->House!=PlayerPtr) {
+		namespace Shared=GameExtensions::Battle::SharedOrders;
+		if (!Shared::Local(actor) || !Shared::Allowed(*actor,PlayerPtr,mission,target.As_Abstract(),destination.As_Abstract()))
+			return false;
+		EventClass event(PlayerPtr->HeapID,whom,mission,target,destination,TargetClass());
+		auto& request=event.Data.MegaMission;
+		Shared::Stamp(request,actor->House->Fetch_ID());
+		return Shared::Format(request) && OutList.Add(event);
+	}
 #endif
 	if (! OutList.Add(EventClass(PlayerPtr->HeapID, whom, mission, target, destination, TargetClass()))) {
 		return(false);
@@ -369,7 +389,8 @@ bool Queue_Mission(TargetClass whom, MissionType mission, TargetClass & target, 
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto *actor = whom.As_Techno();
-	if (!actor || !YR::Common::Orders::CanOrder(*actor)) return false;
+	if (!actor || !YR::Common::Orders::CanOrder(*actor) ||
+		(Session.Type!=GAME_NORMAL && actor->House!=PlayerPtr)) return false;
 #endif
 	if (! OutList.Add(EventClass(PlayerPtr->HeapID, whom, mission, target, destination, speed, maxspeed))) {
 		return(false);
@@ -485,7 +506,7 @@ bool ValidProduction(RTTIType type, int id, BOOL naval, bool allowCurrent)
 	}
 }
 
-bool ValidPayload(const EventClass& order, bool networkReplay)
+bool ValidPayload(const EventClass& order, bool networkReplay,uint32_t (&sequences)[32],uint32_t& pending)
 {
 	const auto& d = order.Data;
 	const auto validHouse = [](int id) {
@@ -505,6 +526,15 @@ bool ValidPayload(const EventClass& order, bool networkReplay)
 		return networkReplay && validHouse(d.General.Value) && Houses[d.General.Value]->IsHuman;
 	case EventClass::ALLY:
 		return validHouse(d.General.Value);
+	case EventClass::MODULE_INPUT: {
+		GameExtensions::ModuleProtocol::Wire wire{};
+		std::memcpy(&wire,d.DataBuffer,sizeof(wire));
+		if (unsigned(order.ID)>=32 || wire.sequence<=sequences[order.ID] ||
+			!GameExtensions::ModuleProtocol::Receive(wire,order.ID,false,pending)) return false;
+		++pending;
+		sequences[order.ID]=wire.sequence;
+		return true;
+	}
 	case EventClass::POWERON: case EventClass::POWEROFF: case EventClass::TOGGLE_POWER:
 		return d.Power.Stamp && ValidObject(d.Power.Whom);
 	case EventClass::REPAIR: case EventClass::SELL: case EventClass::PRIMARY:
@@ -516,7 +546,8 @@ bool ValidPayload(const EventClass& order, bool networkReplay)
 		return ValidObject(d.NavCom.Whom) && ValidTarget(d.NavCom.Where);
 	case EventClass::MEGAMISSION: {
 		const auto& m = d.MegaMission;
-		return unsigned(m.Mission) < MISSION_COUNT && unsigned(m.IsPlanningEvent) <= 2 &&
+		return unsigned(m.Mission) < MISSION_COUNT &&
+			(unsigned(m.IsPlanningEvent)<=2 || GameExtensions::AdvancedDrive::Format(m,MISSION_MOVE) || GameExtensions::Battle::SharedOrders::Format(m)) &&
 			ValidObject(m.Whom) && ValidTarget(m.Target) && ValidTarget(m.Destination) && ValidTarget(m.Follow);
 	}
 	case EventClass::PRODUCE: case EventClass::SUSPEND: case EventClass::ABANDON: case EventClass::ABANDON_ALL:
@@ -568,6 +599,7 @@ bool Inject(std::span<const EventClass> orders, bool networkReplay)
 	DoList.Init();
 	MirrorList.Init();
 	if (!PlayerPtr || !PlayerPtr->Class || orders.size() > MAX_EVENTS * 128) return false;
+	uint32_t sequences[32]{}, pending{};
 	for (const auto& order : orders) {
 		if (order.Frame != Frame || order.IsExecuted || unsigned(order.ID) >= unsigned(Houses.Count()) ||
 			!Houses[order.ID] || !(Houses[order.ID]->IsHuman || Houses[order.ID]->IsPlayerControl)) {
@@ -586,7 +618,7 @@ bool Inject(std::span<const EventClass> orders, bool networkReplay)
 			if (networkReplay) continue;
 			break;
 		}
-		if (!ValidPayload(order, networkReplay) || !DoList.Add(order)) {
+		if (!ValidPayload(order, networkReplay,sequences,pending) || !DoList.Add(order)) {
 			DoList.Init();
 			return false;
 		}
@@ -1356,7 +1388,10 @@ static int Add_Uncompressed_Events(void *buf, int bufsize, int frame_delay, int 
 	return(size);
 }
 
-static int Build_Send_Packet(void *buf, int bufsize, int frame_delay, int num_cmds, int cap, int & processed)
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+static
+#endif
+int Build_Send_Packet(void *buf, int bufsize, int frame_delay, int num_cmds, int cap, int & processed)
 {
 	int size = 0;
 	EventClass *finfo;
@@ -2310,7 +2345,12 @@ int __fastcall Execute_DoList(int max_houses, HousesType base_house, ConnManClas
 // FUNCTION: GAMEMD 0x0064CD30
 void __fastcall Update_Event_Destination(int start, int count, xTargetClass whom, xTargetClass * destination)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (start < 0 || count <= 0 || start > MirrorList.Count-count) return;
+	for (int i = start; i < start + count; i++) {
+#else
 	for (int i = start; i <= start + count; i++) {
+#endif
 		if (whom == MirrorList[i].Data.MegaMission.Whom) {
 			MirrorList[i].Data.MegaMission.Destination = *destination;
 			return;
@@ -2321,6 +2361,9 @@ void __fastcall Update_Event_Destination(int start, int count, xTargetClass whom
 // FUNCTION: GAMEMD 0x0064CDA0
 void __fastcall Spread_Units_Around_Cell(int start, int count)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (start < 0 || count <= 0 || start > MirrorList.Count-count) return;
+#endif
 	if (!MirrorList[start].Data.MegaMission.Destination.Is_Valid() || MirrorList[start].Data.MegaMission.Destination != RTTI_CELL) return;
 
 	CellClass * cellptr = MirrorList[start].Data.MegaMission.Destination.As_Cell();
@@ -2330,7 +2373,19 @@ void __fastcall Spread_Units_Around_Cell(int start, int count)
 	if (cell == CELL_NONE) return;
 
 	DynamicVectorClass<ObjectClass *> movers;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Orders::SpreadIndex group(count);
+	const auto write = [&](ObjectClass* object,const xTargetClass& dest) {
+		const TargetClass target(object);
+		const int event=group.First(target.RTTI,target.ID);
+		if (event>=0) MirrorList[event].Data.MegaMission.Destination=dest;
+	};
+#endif
 	for (int i = start; i < start + count; i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto& target=MirrorList[i].Data.MegaMission.Whom;
+		group.Register(target.RTTI,target.ID,i);
+#endif
 		TechnoClass * techno = MirrorList[i].Data.MegaMission.Whom.As_Techno();
 		if (techno != NULL && techno->Is_Foot() && ((FootClass *)techno)->CurrentTube < 0) {
 			movers.Add(techno);
@@ -2359,9 +2414,22 @@ void __fastcall Spread_Units_Around_Cell(int start, int count)
 		for (int n = 0; n < movers.Count(); n++) {
 			FootClass * mover = (FootClass *)movers[n];
 			Cell newcell = cell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto origin=mover->Get_Cell();
+			const int leader=group.Leader(origin.X,origin.Y,n);
+			if (leader!=n) {
+				write(mover,TargetClass(&Map[cells[leader]]));
+				continue;
+			}
+#endif
 			if (n == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				taken[0] = !Map[cell].IsToGrowVeins;
+				Map[cell].IsToGrowVeins = true;
+#else
 				Map[cell].IsToGrowVeins = true;
 				taken[0] = true;
+#endif
 			} else if (!taken[n]) {
 				Cell lastgood = cell;
 				Cell destcell = mover->Destination_Coord().As_Cell();
@@ -2373,7 +2441,12 @@ void __fastcall Spread_Units_Around_Cell(int start, int count)
 				bool blocked = false;
 				int maxdist = 0;
 				TechnoTypeClass const * ttype = mover->Techno_Type_Class();
-				int zone = Map.Get_Cell_Zone(&cell, ttype->MZone, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const bool airborne=GameExtensions::Modules::BalloonPath(*mover);
+#else
+				const bool airborne=false;
+#endif
+				int zone = airborne ? -1 : Map.Get_Cell_Zone(&cell, ttype->MZone, true);
 				bool found = false;
 				Cell trycell;
 				for (; tries < 6; tries++) {
@@ -2381,6 +2454,12 @@ void __fastcall Spread_Units_Around_Cell(int start, int count)
 					trycell = Cell((int)pos.X, (int)pos.Y);
 					CellClass * cptr = &Map[trycell];
 					if (!Map.In_Local_Radar(trycell, true)) break;
+					if (airborne) {
+						if (cptr==&InvalidCell) break;
+						if (cptr->IsToGrowVeins) continue;
+						found=true;
+						break;
+					}
 					int tryzone = Map.Get_Cell_Zone(&trycell, ttype->MZone, cptr->IsUnderBridge);
 					MoveType move = mover->Can_Enter_Cell(cptr, FACING_NONE, height, NULL, true);
 					if (tryzone == zone) {
@@ -2409,10 +2488,17 @@ void __fastcall Spread_Units_Around_Cell(int start, int count)
 				newcell = !found ? lastgood : Cell((int)pos.X, (int)pos.Y);
 				cells[n] = newcell;
 				TargetClass dest(&Map[newcell]);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				write(mover,dest);
+				taken[n] = !Map[newcell].IsToGrowVeins;
+				Map[newcell].IsToGrowVeins = true;
+#else
 				Update_Event_Destination(start, count, TargetClass(mover), &dest);
 				Map[newcell].IsToGrowVeins = true;
 				taken[n] = true;
+#endif
 			}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			for (int scan = n + 1; scan < movers.Count(); scan++) {
 				if (!taken[scan] && mover->Get_Cell() == movers[scan]->Get_Cell()) {
 					TargetClass dest(&Map[newcell]);
@@ -2420,9 +2506,13 @@ void __fastcall Spread_Units_Around_Cell(int start, int count)
 					taken[scan] = true;
 				}
 			}
+#endif
 		}
 
 		for (int q = 0; q < cells.Count(); q++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!taken[q]) continue;
+#endif
 			Map[cells[q]].IsToGrowVeins = false;
 		}
 	}
@@ -2488,8 +2578,14 @@ void Compute_Game_CRC(void)
 		Add_CRC(&DAT_00AC51FC, rulesCRC());
 	}
 	Add_CRC(&DAT_00AC51FC, TargetTracker.PowerSequence());
-	if (const auto variables = GameExtensions::MapRules::SyncWord())
-		Add_CRC(&DAT_00AC51FC, variables);
+	if (const auto high=GameExtensions::LayerOrder::Watermark()) {
+		Add_CRC(&DAT_00AC51FC,uint32_t(high));
+		Add_CRC(&DAT_00AC51FC,uint32_t(high>>32));
+	}
+	const auto modules = GameExtensions::Modules::SyncWord();
+	if (modules) Add_CRC(&DAT_00AC51FC,modules);
+	const auto variables = GameExtensions::MapRules::SyncWord();
+	if (variables) Add_CRC(&DAT_00AC51FC, variables);
 	// Replace the three category passes with the existing registration
 	// order. Every sync sample needs the live poses and settlement bits,
 	// including aircraft outside Logic. No parallel registry or dirty list.
@@ -2541,10 +2637,46 @@ void Compute_Game_CRC(void)
 			continue;
 		}
 		Add_CRC(&DAT_00AC51FC, (int)objp->PositionCoord.As_Int() + (int)objp->RTTI);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Fold explicit projectile attribution into the existing Logic sample.
+		if (objp->RTTI == RTTI_BULLET) {
+			const auto* bullet=static_cast<const BulletClass*>(objp);
+			if (bullet->FiringOwnerSlot!=-1 || bullet->FiringOwnerID!=-1) {
+				Add_CRC(&DAT_00AC51FC, bullet->Fetch_ID());
+				Add_CRC(&DAT_00AC51FC, bullet->FiringOwnerSlot);
+				Add_CRC(&DAT_00AC51FC, bullet->FiringOwnerID);
+			}
+		}
+#endif
 	}
 
 	Add_CRC(&DAT_00AC51FC, Scen->RandomNumber());
 	Fill_Sync_State(Frame % 256);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned slot = unsigned(Frame) & 255u;
+	namespace Report = YR::Common::SyncReport;
+	namespace Protocol = GameExtensions::ModuleProtocol;
+	extern int DAT_00AFA26C;
+	Report::latest = {YR::Common::Scenario().generation, Protocol::Declared(), Protocol::Loaded(),
+		Frame, modules, variables, DAT_00AC51FC,
+		Game::EnableMPSyncDebug ? QueueRecords[slot].Random : DAT_00AFA26C};
+	if (Game::EnableMPSyncDebug) Report::history[slot] = Report::latest;
+	// ScenarioCRC in F2 is a session handshake. Capture the actual per-frame
+	// checksum separately without querying the world or advancing the RNG.
+	struct SyncTrace {
+		std::FILE* file=nullptr;
+		SyncTrace() {
+			wchar_t path[1024];
+			const auto n=GetEnvironmentVariableW(L"YR_X64_SYNC_TRACE",path,1024);
+			if (n && n<1024 && !_wfopen_s(&file,path,L"wbx"))
+				std::setvbuf(file,nullptr,_IONBF,0);
+		}
+		~SyncTrace() { if (file) std::fclose(file); }
+	};
+	static SyncTrace trace;
+	if (trace.file) std::fprintf(trace.file,"%d %08x %08x %08x\n",
+		Frame,Report::latest.crc,modules,variables);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0064DE80
@@ -2572,6 +2704,11 @@ const char * Get_CPU_Type_Name(void);
 // FUNCTION: GAMEMD 0x0064DEA0
 void __fastcall Print_CRCs(EventClass *ev)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	unsigned int reportCRC = 0;
+#else
+	unsigned int &reportCRC = DAT_00AC51FC;
+#endif
 	int i, j;
 	ObjectClass *objp;
 	FILE *fp;
@@ -2651,7 +2788,7 @@ void __fastcall Print_CRCs(EventClass *ev)
 	fprintf(fp, "\n---Player Details---\n");
 
 	for (house = HOUSE_FIRST; house < Houses.Count(); house++) {
-		DAT_00AC51FC = 0;
+		reportCRC = 0;
 		HouseClass *housep = Houses[house];
 		HousesType type = housep->Class->HeapID;
 		int scheme = housep->Scheme;
@@ -2667,17 +2804,17 @@ void __fastcall Print_CRCs(EventClass *ev)
 			housep->StartingPoint,
 			housep->IsVisionary,
 			housep->MapIsClear);
-		FUN_005BD1F0(mono, "House %s:%x\n", housep->Class->Name(), DAT_00AC51FC);
+		FUN_005BD1F0(mono, "House %s:%x\n", housep->Class->Name(), reportCRC);
 	}
 
 	for (house = HOUSE_FIRST; house < Houses.Count(); house++) {
 		HouseClass *housep = Houses[house];
-		DAT_00AC51FC = 0;
+		reportCRC = 0;
 		fprintf(fp, "-------------------- %s (%d) Infantry -------------------\n", housep->Class->Name(), housep->HeapID);
 		for (i = 0; i < Infantry.Count(); i++) {
 			InfantryClass *infp = Infantry[i];
 			if (infp->House == housep) {
-				Add_CRC(&DAT_00AC51FC, (int)infp->PositionCoord.As_Int() + (int)infp->PrimaryFacing.Current().As_Dir256());
+				Add_CRC(&reportCRC, (int)infp->PositionCoord.As_Int() + (int)infp->PrimaryFacing.Current().As_Dir256());
 
 				AbstractClass *tarcom = infp->TarCom;
 				int tarcom_x = 0;
@@ -2704,17 +2841,17 @@ void __fastcall Print_CRCs(EventClass *ev)
 					infp->Class->HeapID, infp->Class->Name(), tarcom_name, tarcom_x, tarcom_y, int(infp->Speed * (static_cast<double>(MPH_LIGHT_SPEED) + 1.0)), navcom_name, navcom_x, navcom_y);
 			}
 		}
-		FUN_005BD1F0(mono, "%s Infantry:%x\n", housep->Class->Name(), DAT_00AC51FC);
+		FUN_005BD1F0(mono, "%s Infantry:%x\n", housep->Class->Name(), reportCRC);
 	}
 
 	for (house = HOUSE_FIRST; house < Houses.Count(); house++) {
 		HouseClass *housep = Houses[house];
-		DAT_00AC51FC = 0;
+		reportCRC = 0;
 		fprintf(fp, "-------------------- %s (%d) Units -------------------\n", housep->Class->Name(), housep->HeapID);
 		for (i = 0; i < Units.Count(); i++) {
 			UnitClass *unitp = Units[i];
 			if (unitp->House == housep) {
-				Add_CRC(&DAT_00AC51FC, (int)unitp->PositionCoord.As_Int() + (int)unitp->PrimaryFacing.Current().As_Dir256() +
+				Add_CRC(&reportCRC, (int)unitp->PositionCoord.As_Int() + (int)unitp->PrimaryFacing.Current().As_Dir256() +
 					(int)unitp->SecondaryFacing.Current().As_Dir256());
 
 				AbstractClass *tarcom = unitp->TarCom;
@@ -2743,17 +2880,17 @@ void __fastcall Print_CRCs(EventClass *ev)
 					unitp->Locomotion->Get_Track_Number(), unitp->Locomotion->Get_Track_Index(), unitp->Locomotion->Get_Speed_Accum());
 			}
 		}
-		FUN_005BD1F0(mono, "%s Units:%x\n", housep->Class->Name(), DAT_00AC51FC);
+		FUN_005BD1F0(mono, "%s Units:%x\n", housep->Class->Name(), reportCRC);
 	}
 
 	for (house = HOUSE_FIRST; house < Houses.Count(); house++) {
 		HouseClass *housep = Houses[house];
-		DAT_00AC51FC = 0;
+		reportCRC = 0;
 		fprintf(fp, "-------------------- %s (%d) Buildings -------------------\n", housep->Class->Name(), housep->HeapID);
 		for (i = 0; i < Buildings.Count(); i++) {
 			BuildingClass *bldgp = Buildings[i];
 			if (bldgp->House == housep) {
-				Add_CRC(&DAT_00AC51FC, (int)bldgp->PositionCoord.As_Int() + (int)bldgp->PrimaryFacing.Current().As_Dir256());
+				Add_CRC(&reportCRC, (int)bldgp->PositionCoord.As_Int() + (int)bldgp->PrimaryFacing.Current().As_Dir256());
 
 				AbstractClass *tarcom = bldgp->TarCom;
 				int tarcom_x = 0;
@@ -2770,17 +2907,17 @@ void __fastcall Print_CRCs(EventClass *ev)
 					bldgp->Class->HeapID, bldgp->Class->Name(), tarcom_name, tarcom_x, tarcom_y);
 			}
 		}
-		FUN_005BD1F0(mono, "%s Buildings:%x\n", housep->Class->Name(), DAT_00AC51FC);
+		FUN_005BD1F0(mono, "%s Buildings:%x\n", housep->Class->Name(), reportCRC);
 	}
 
 	for (house = HOUSE_FIRST; house < Houses.Count(); house++) {
 		HouseClass *housep = Houses[house];
-		DAT_00AC51FC = 0;
+		reportCRC = 0;
 		fprintf(fp, "-------------------- %s (%d) Aircraft -------------------\n", housep->Class->Name(), housep->HeapID);
 		for (i = 0; i < Aircraft.Count(); i++) {
 			AircraftClass *airp = (AircraftClass *)Aircraft[i];
 			if (airp->House == housep) {
-				Add_CRC(&DAT_00AC51FC, (int)airp->PositionCoord.As_Int() + (int)airp->PrimaryFacing.Current().As_Dir256());
+				Add_CRC(&reportCRC, (int)airp->PositionCoord.As_Int() + (int)airp->PrimaryFacing.Current().As_Dir256());
 
 				AbstractClass *tarcom = airp->TarCom;
 				int tarcom_x = 0;
@@ -2797,10 +2934,10 @@ void __fastcall Print_CRCs(EventClass *ev)
 					airp->Class->HeapID, airp->Class->Name(), tarcom_name, tarcom_x, tarcom_y);
 			}
 		}
-		FUN_005BD1F0(mono, "%s Aircraft:%x\n", housep->Class->Name(), DAT_00AC51FC);
+		FUN_005BD1F0(mono, "%s Aircraft:%x\n", housep->Class->Name(), reportCRC);
 	}
 
-	DAT_00AC51FC = 0;
+	reportCRC = 0;
 	for (i = 0; i < LAYER_COUNT; i++) {
 		fprintf(fp, ">>>> MAP LAYER %d <<<<\n", i);
 		for (j = 0; j < Map.Layer[i].Count(); j++) {
@@ -2808,7 +2945,7 @@ void __fastcall Print_CRCs(EventClass *ev)
 			if (objp->RTTI == RTTI_ANIM && objp->Fetch_ID() == -2) {
 				continue;
 			}
-			Add_CRC(&DAT_00AC51FC, (int)objp->PositionCoord.As_Int() + (int)objp->RTTI);
+			Add_CRC(&reportCRC, (int)objp->PositionCoord.As_Int() + (int)objp->RTTI);
 			fprintf(fp, "Object %d: %x ", j, objp->PositionCoord.As_Int());
 			if (objp->RTTI != RTTI_WAVE && objp->RTTI != RTTI_LIGHT) {
 				fprintf(fp, "%s\t(Type:%d(%s)) ",
@@ -2829,16 +2966,16 @@ void __fastcall Print_CRCs(EventClass *ev)
 
 		}
 	}
-	FUN_005BD1F0(mono, "Map Layers:%x  \n", DAT_00AC51FC);
+	FUN_005BD1F0(mono, "Map Layers:%x  \n", reportCRC);
 
-	DAT_00AC51FC = 0;
+	reportCRC = 0;
 	fprintf(fp, ">>>> LOGIC LAYER <<<<\n");
 	for (i = 0; i < Logic.Count(); i++) {
 		objp = (ObjectClass *)Logic[i];
 		if (objp->RTTI == RTTI_ANIM && objp->Fetch_ID() == -2) {
 			continue;
 		}
-		Add_CRC(&DAT_00AC51FC, (int)objp->PositionCoord.As_Int() + (int)objp->RTTI);
+		Add_CRC(&reportCRC, (int)objp->PositionCoord.As_Int() + (int)objp->RTTI);
 		fprintf(fp, "Object %d: %x ", i, objp->PositionCoord.As_Int());
 
 		if (objp->RTTI == RTTI_AIRCRAFT)
@@ -2886,9 +3023,17 @@ void __fastcall Print_CRCs(EventClass *ev)
 		}
 
 	}
-	FUN_005BD1F0(mono, "Logic:%x  \n", DAT_00AC51FC);
+	FUN_005BD1F0(mono, "Logic:%x  \n", reportCRC);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto &sample = YR::Common::SyncReport::latest;
+	char summary[192];
+	const bool current = sample.Format(summary, sizeof(summary), YR::Common::Scenario().generation, Frame);
+	if (current) fputs(summary, fp);
+	const int rnd = current ? sample.random : 0;
+#else
 	int rnd = Scen->RandomNumber();
+#endif
 	FUN_005BD1F0(mono, "Random Number:%x  \n", rnd);
 	fprintf(fp, "\nRandom Number:%d\n", rnd);
 
@@ -3382,10 +3527,20 @@ void __fastcall Fill_Sync_State(int index)
 			}
 			sh->IsHuman = Houses[i]->IsHuman;
 			sh->ColorEnd = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int scheme = Houses[i]->Scheme;
+			if (unsigned(scheme) >= unsigned(ColorSchemes.Count()) || !ColorSchemes[scheme])
+				sh->Color[0] = 0;
+			else
+#endif
 			strncpy(sh->Color, ColorSchemes[Houses[i]->Scheme]->Name, sizeof(sh->Color));
 			sh->ID = i;
 			sh->TypeNameEnd = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			strncpy(sh->TypeName, Houses[i]->Class->IniName, sizeof(sh->TypeName));
+#else
 			strncpy(sh->TypeName, HouseTypes[Houses[i]->Class->HeapID]->IniName, sizeof(sh->TypeName));
+#endif
 		}
 	}
 
@@ -3648,6 +3803,13 @@ void __fastcall Fill_Sync_State(int index)
 // FUNCTION: GAMEMD 0x006516F0
 void __fastcall Write_Sync_File(int slot, EventClass *ev)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(slot) >= 256) return;
+	char summary[192];
+	const auto &sample = YR::Common::SyncReport::history[slot];
+	if (!sample.Format(summary, sizeof(summary), YR::Common::Scenario().generation, QueueRecords[slot].Frame)
+		|| sample.frame > Frame || Frame - sample.frame >= 256) return;
+#endif
 	QueueRecord *log = &QueueRecords[slot];
 	FILE *fp;
 	int i, j;
@@ -3689,6 +3851,9 @@ void __fastcall Write_Sync_File(int slot, EventClass *ev)
 	fprintf(fp, "FrameSendRate: %d\n", Session.FrameSendRate);
 	fprintf(fp, "\nFrame: %d\n", log->Frame);
 	fprintf(fp, "Slot: %d\n", slot);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	fputs(summary, fp);
+#endif
 
 	if (PacketTransport != NULL) {
 		for (i = 0; i < PacketTransport->Get_Num_Local_Addresses(); i++) {
@@ -4102,7 +4267,8 @@ int __fastcall Process_Receive_Packet(ConnManClass * net, char * multi_packet_bu
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const auto* live = their == TheirFrameSync ? YR::Spawn::NetworkConfig() : nullptr;
 		if (live && (packetlen < int(offsetof(EventClass, Data) + sizeof(event->Data.FrameInfo)) ||
-			(event->Type != EventClass::FRAMEINFO && event->Type != EventClass::FRAMESYNC))) return RC_NORMAL;
+			(event->Type != EventClass::FRAMEINFO && event->Type != EventClass::FRAMESYNC) ||
+			event->ID!=id)) return RC_NORMAL;
 		const auto prior = t->recv;
 #endif
 		if (t->frame < event->Frame - event->Data.FrameInfo.Delay) {
@@ -4274,6 +4440,7 @@ int __fastcall Add_Compressed_Events(void * buf, int bufsize, int frame_delay, i
 				mission = next.Mission;
 				if (!cached && numunits < 128 && mission == prev.Mission &&
 					next.IsPlanningEvent == prev.IsPlanningEvent &&
+					(next.IsPlanningEvent!=GameExtensions::Battle::SharedOrders::Marker || next.Follow.ID==prev.Follow.ID) &&
 					same_target(next.Target, prev.Target) && same_target(next.Destination, prev.Destination) &&
 					same_target(next.Follow, prev.Follow)) {
 #else

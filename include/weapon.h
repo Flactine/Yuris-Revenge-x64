@@ -125,6 +125,7 @@ class WeaponTypeClass : public AbstractTypeClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Trivial storage preserves saved overrides through NoInit reconstruction.
 		bool Abductor, AbductorTemporal, AbductorChangeOwner;
+		bool AbductorResetDriver, AbductorIgnoreDriver;
 		float AbductorBelow;
 		int AbductorMaxHealth;
 		AnimTypeClass *AbductorAnim;

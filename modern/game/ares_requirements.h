@@ -64,6 +64,7 @@ struct OwnerPlans {
 };
 unsigned NativePlans(HouseTypeClass const *country);
 bool Reversed(HouseClass const &owner, TechnoTypeClass const &type);
+bool Reverse(HouseClass &owner, TechnoTypeClass const &victim);
 bool Reverse(BuildingClass const &building, TechnoTypeClass const &victim);
 void Undo(HouseClass &owner);
 Provider Source(BuildingClass const &building, int slot);

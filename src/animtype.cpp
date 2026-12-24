@@ -8,6 +8,9 @@
 #include "globals.h"
 #include "geometry.h"
 #include "animtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_visuals.h"
+#endif
 #include "_mixfile.h"
 #include "_rules.h"
 #include "_theater.h"
@@ -210,6 +213,9 @@ AnimTypeClass::AnimTypeClass(NoInitClass const & x) :
 AnimTypeClass::~AnimTypeClass(void)
 {
 	AbstractTypePtrTracker.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Battle::InvalidateAnimationIndex();
+#endif
 	AnimTypes.Delete(this);
 }
 
@@ -503,6 +509,9 @@ HRESULT STDMETHODCALLTYPE AnimTypeClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) AnimTypeClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Battle::InvalidateAnimationIndex();
+#endif
 
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();
@@ -559,6 +568,7 @@ void AnimTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Layer);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(int(MakeInfantryOwner));
+	crc(ShouldUseCellDrawer);
 #endif
 	crc(Normalized);
 	crc(Flat);

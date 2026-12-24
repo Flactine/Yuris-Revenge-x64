@@ -341,6 +341,12 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		// A reservation belongs to the order, not the building used to exit it.
 		FactoryClass * AIProduction[5];
 		int DefensePluginHost; // Stable building ID, -1 when the combat lane is free.
+		struct ExpansionSearch {
+			int vehicle, step, origin, preferred, next, last, team;
+		} Expansion;
+		struct BasePlanning {
+			int generated, idleAt, demand, order, lastProgress, stage, lastCell;
+		} Planner;
 		FactoryClass ** AI_Production_Slot(RTTIType type, bool naval);
 		void Release_AI_Production(FactoryClass const * order);
 #endif
@@ -704,7 +710,11 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		SUGGESTED_TEAM_LIST Suggested_New_Team(bool alertcheck = false);
 		void Adjust_Threat(int region, int threat);
 		void Tracking_Remove(TechnoClass const * techno);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Tracking_Add(TechnoClass const * techno, bool recordTotal = true);
+#else
 		void Tracking_Add(TechnoClass const * techno);
+#endif
 		void RegisterLoss(TechnoClass * techno, bool keeptiberium);
 		void RegisterGain(TechnoClass * techno, bool ownerchange);
 		void Tracking_Active_Remove(TechnoClass * techno, bool bycapture);

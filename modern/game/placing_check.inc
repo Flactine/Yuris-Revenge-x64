@@ -272,9 +272,14 @@ static void CheckPlacingOrders(HouseClass& h) {
             b.movable=false;
             Verify(!P::DeployPreview(a,pos) && P::DeployDelay(a)<0 && a.moves==own && b.moves==peer+3,
                 "hard deployment blocker stops without scatter");
+            a.Set_Mission(MISSION_GUARD);
+            Verify(P::ScriptDeploy(a) && a.CurrentMission==MISSION_HUNT && a.Status==2 &&
+                P::ScriptDeploy(a) && b.moves==peer+3 && a.moves==own,
+                "A082 blocked deploy schedules the native clear-spot search once without reissuing a scatter");
             b.movable=true;
+            a.Set_Mission(MISSION_UNLOAD);
             Session.Record=true;
-            Verify(P::DeployDelay(a)==0 && !P::DeployPreview(a,pos),"recording uses native deployment");
+            Verify(!P::ScriptDeploy(a) && P::DeployDelay(a)==0 && !P::DeployPreview(a,pos),"recording uses native deployment");
             Session.Record=false;
             a.Set_Mission(MISSION_GUARD);
             vehicle.DeploysInto=nullptr;

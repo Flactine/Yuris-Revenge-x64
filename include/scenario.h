@@ -25,6 +25,7 @@
 #include "waypoint.hh"
 
 #include <cstdlib>
+#include <cstdint>
 
 #define SCEN_LOCAL_COUNT 100
 #define SCEN_GLOBAL_COUNT 50
@@ -42,6 +43,12 @@ class ScenarioClass {
 
 		ScenarioClass(void);
 		ScenarioClass(NoInitClass const &);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		~ScenarioClass();
+		bool WaypointAt(int32_t id,Cell& out) const;
+        bool Pick_Waypoint(Cell& out) const;
+        void Shift_Waypoints(Cell offset);
+#endif
 		void Set_Scenario_Name(char const * name);
 		static bool WasGameSaved;
 		void Reset(void);

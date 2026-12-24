@@ -1,0 +1,1041 @@
+﻿仓别	位置	写入候选	操作	判定分组	依据	复核方向	所在函数候选
+K	K/src/Interop/ScenarioExt.cpp:33	Variables[域][索引].Value	write	变量	按变量域和声明状态核实写入，旧版隐式建项见补06。	Q24	SetVariableImpl
+K	K/src/Misc/ParticlePerformance.cpp:57	entry.Type	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	K1.2	Record
+K	K/src/Misc/ParticlePerformance.cpp:69	entry.Destroyed	update	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	K1.2	Record
+K	K/src/Misc/SurfaceView.cpp:88	next->MaxValue	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	原生显示	SurfaceView::RecreateZBuffer
+K	K/src/Misc/SurfaceView.cpp:118	z->MaxValue	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	原生显示	SurfaceView::RecreateDepthBuffers
+K	K/src/Misc/SurfaceView.cpp:472	columns[x].Samples[columns[x].Count	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	原生显示	SurfaceView::StretchAreaAverage
+K	K/src/Modules/AuroraArc/AuroraArc.cpp:101	v.Z	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K8.7	FromScreenPixels
+K	K/src/Modules/AuroraArc/AuroraArc.cpp:171	p.Z	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K8.7	LiftAboveGround
+K	K/src/Modules/AuroraArc/AuroraArc.cpp:314	pCore->IsHouseColor	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K8.7	DrawRibbonPath
+K	K/src/Modules/AuroraArc/AuroraArc.cpp:315	pCore->Thickness	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K8.7	DrawRibbonPath
+K	K/src/Modules/AuroraArc/AuroraArc.cpp:316	pCore->IsSupported	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K8.7	DrawRibbonPath
+K	K/src/Modules/Authorization/LicenseFormat.cpp:443	license.Serial	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	专项	ParseAndVerify
+K	K/src/Modules/GlobalLighting/LightingModel.cpp:79	effect.Active	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K14.2	Model::Advance
+K	K/src/Modules/GlobalLighting/LightingModel.cpp:93	group.Count	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K14.2	Model::Mix
+K	K/src/Modules/ProtocolSync/ProtocolSync.cpp:124	State.Enabled	write	模块状态	协议启用状态与事件队列分离，见补08。	Q07	ProtocolSync::Configure
+K	K/src/Modules/SelectionGuard/SelectableCapacity.cpp:51	module.dwSize	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	补16	InstallImpl
+K	K/src/Modules/VecText/GdiText.cpp:568	c.B	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:568	c.R	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:569	e.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:569	e.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:569	e.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:569	e.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:571	e.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:573	e.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:573	e.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:573	e.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:575	e.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	GtDrawOutline
+K	K/src/Modules/VecText/GdiText.cpp:669	rc.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	Calibrate
+K	K/src/Modules/VecText/GdiText.cpp:669	rc.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	Calibrate
+K	K/src/Modules/VecText/GdiText.cpp:669	rc.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	Calibrate
+K	K/src/Modules/VecText/GdiText.cpp:669	rc.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	Calibrate
+K	K/src/Modules/VecText/GdiText.cpp:675	pt.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	Calibrate
+K	K/src/Modules/VecText/GdiText.cpp:675	pt.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	Calibrate
+K	K/src/Modules/VecText/GdiText.cpp:948	e->len	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K2.5	RowCE_Put
+K	K/src/Rendering/CpuPixelBlit.cpp:39	out.Z	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	原生显示	Prepare
+K	K/src/Rendering/CpuPixelBlit.cpp:43	out.Palette	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	原生显示	Prepare
+K	K/src/UI/Sidebar/SidebarCategories.cpp:65	Instance.SidebarBackgroundNeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	SelectNative
+K	K/src/UI/Sidebar/SidebarCategories.cpp:65	Instance.SidebarNeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	SelectNative
+K	K/src/UI/Sidebar/SidebarCategories.cpp:119	strip->TopRowIndex	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	AresRecheck
+K	K/src/UI/Sidebar/SidebarCategories.cpp:121	strip->TopRowIndex	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	AresRecheck
+K	K/src/UI/Sidebar/SidebarCategories.cpp:135	strip->TopRowIndex	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	AresRecheck
+K	K/src/UI/Sidebar/SidebarCategories.cpp:138	strip->IsScrolling	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	AresRecheck
+K	K/src/UI/Sidebar/SidebarCategories.cpp:139	strip->LastScrollOffset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	AresRecheck
+K	K/src/UI/Sidebar/SidebarCategories.cpp:139	strip->ScrollOffset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	AresRecheck
+K	K/src/UI/Sidebar/SidebarCategories.cpp:180	bar.SidebarBackgroundNeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Dirty
+K	K/src/UI/Sidebar/SidebarCategories.cpp:180	bar.SidebarNeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Dirty
+K	K/src/UI/Sidebar/SidebarCategories.cpp:182	bar.Tabs[bar.ActiveTabIndex].NeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Dirty
+K	K/src/UI/Sidebar/SidebarCategories.cpp:220	entries[i].Category	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	ReadEntries
+K	K/src/UI/Sidebar/SidebarCategories.cpp:373	strip.TopRowIndex	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Prepare
+K	K/src/UI/Sidebar/SidebarCategories.cpp:374	strip.LastScrollOffset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Prepare
+K	K/src/UI/Sidebar/SidebarCategories.cpp:374	strip.ScrollOffset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Prepare
+K	K/src/UI/Sidebar/SidebarCategories.cpp:375	strip.IsScrolling	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Prepare
+K	K/src/UI/Sidebar/SidebarCategories.cpp:404	strip.TopRowIndex	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Select
+K	K/src/UI/Sidebar/SidebarCategories.cpp:406	strip.LastScrollOffset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Select
+K	K/src/UI/Sidebar/SidebarCategories.cpp:406	strip.PendingScrollRows	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Select
+K	K/src/UI/Sidebar/SidebarCategories.cpp:406	strip.ScrollOffset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Select
+K	K/src/UI/Sidebar/SidebarCategories.cpp:407	strip.IsScrolling	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Select
+K	K/src/UI/Sidebar/SidebarCategories.cpp:408	strip.AllowedToDraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Select
+K	K/src/UI/Sidebar/SidebarCategories.cpp:408	strip.NeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Select
+K	K/src/UI/Sidebar/SidebarCategories.cpp:551	strip->NeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::RecoverRightClickFactory
+K	K/src/UI/Sidebar/SidebarCategories.cpp:563	strip->TopRowIndex	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Scroll
+K	K/src/UI/Sidebar/SidebarCategories.cpp:564	strip->LastScrollOffset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Scroll
+K	K/src/UI/Sidebar/SidebarCategories.cpp:564	strip->PendingScrollRows	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Scroll
+K	K/src/UI/Sidebar/SidebarCategories.cpp:564	strip->ScrollOffset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Scroll
+K	K/src/UI/Sidebar/SidebarCategories.cpp:565	strip->IsScrolling	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.2	Sidebar::Categories::Scroll
+K	K/src/UI/Sidebar/SidebarLayout.cpp:125	rect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::SidebarLayout::CellContentRect
+K	K/src/UI/Sidebar/SidebarLayout.cpp:126	rect.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::SidebarLayout::CellContentRect
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:91	Patches[0].Source.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::FitRadar
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:92	Patches[i].Destination.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::FitRadar
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:93	Canvas.Height	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::FitRadar
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:111	Patches[1].Destination.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::FitShell
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:113	footer.Destination	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::FitShell
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:114	Canvas.Height	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::FitShell
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:186	text.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::AvoidHudText
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:238	Patches[3].Source.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::SetCategoryBar
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:239	Patches[3].Destination.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::SetCategoryBar
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:247	ToggleButton.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::SetCategoryBar
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:265	source.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::SlidePatch
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:266	source.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::SlidePatch
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:275	ToggleButton.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::SetToggleButton
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:285	Canvas.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::SetEdgePan
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:309	p.Destination.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::KeepRadarOnly
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:310	p.Source.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayLayout::KeepRadarOnly
+K	K/src/UI/Sidebar/SidebarOverlay.cpp:464	Capture.Owner	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayMessageCapture::Consume
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:249	button->IsPressed	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	UpdateArrowFeedback
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:250	button->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	UpdateArrowFeedback
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:251	button->NeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	UpdateArrowFeedback
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:257	Instance.SidebarNeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	UpdateArrowFeedback
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:280	strip.TopRowIndex	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	ScrollFooterArrow
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:281	strip.LastScrollOffset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	ScrollFooterArrow
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:281	strip.PendingScrollRows	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	ScrollFooterArrow
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:281	strip.ScrollOffset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	ScrollFooterArrow
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:282	strip.IsScrolling	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	ScrollFooterArrow
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:283	strip.ScrollingDown	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	ScrollFooterArrow
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:284	strip.AllowedToDraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	ScrollFooterArrow
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:284	strip.NeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	ScrollFooterArrow
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:285	sidebar.SidebarBackgroundNeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	ScrollFooterArrow
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:285	sidebar.SidebarNeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	ScrollFooterArrow
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:383	native.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::RadarHoverPoint
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:499	list->X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::PositionSpecialUnitButtons
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:499	list->Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::PositionSpecialUnitButtons
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:500	list->NeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::PositionSpecialUnitButtons
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:756	next.Patches[2].Source.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::Present
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:757	next.Canvas.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::Present
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:839	p.Source.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::Present
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:865	Handle.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::Present
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:876	rect.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::Present
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:1112	ViewBounds.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::BeginTimerView
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:1118	ViewBounds.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::EndTimerView
+K	K/src/UI/Sidebar/SidebarOverlayRuntime.cpp:1293	Capture.Owner	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	K3.1	Sidebar::OverlayRuntime::RouteGadget
+K	K/src/Utilities/AiGuard.cpp:63	data.pFile	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	本地辅助	HasValidSignature
+K	K/src/Utilities/AiGuard.cpp:132	identity.Path	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	本地辅助	ReadIdentity
+K	K/src/Utilities/AiGuard.cpp:135	identity.Description	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	本地辅助	ReadIdentity
+K	K/src/Utilities/AiGuard.cpp:217	entry.dwSize	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	本地辅助	ProcessPresent
+K	K/src/Utilities/AresHelper.cpp:61	modEntry.dwSize	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	AresHelper::GetGameModulesBaseAddresses
+K	K/src/Utilities/AssetZip.cpp:51	source->Size	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	yr.loose.assets	AssetZip::FileSource
+K	K/src/Utilities/Constructs.cpp:100	this->Palette	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	CustomPalette::Clear
+K	K/src/Utilities/Constructs.cpp:124	this->filename	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	
+K	K/src/Utilities/Constructs.cpp:175	this->filename	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	PhobosPCXFile::Load
+K	K/src/Utilities/Constructs.cpp:202	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	
+K	K/src/Utilities/Constructs.cpp:206	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	
+K	K/src/Utilities/Constructs.cpp:215	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	CSFText::load
+K	K/src/Utilities/Constructs.cpp:220	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	CSFText::load
+K	K/src/Utilities/InternalWriteWatch.cpp:166	Data->Signature	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	本地辅助	Initialize
+Mix	Mix/ECSDK/EC.cpp:167	Temp_VersionInfo.Version	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	StoreInitConfig
+Mix	Mix/ECSDK/EC.cpp:169	Temp_VersionInfo.Description	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	StoreInitConfig
+Mix	Mix/ECSDK/IH.Ext.cpp:12	Funcs.Data	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	CallInterface::Reload
+Mix	Mix/ECSDK/IH.Ext.cpp:13	Funcs.Data	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	CallInterface::Reload
+Mix	Mix/ECSDK/IH.Ext.cpp:141	Idx.Type	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	ActiveExecutor::ActiveExecutor
+Mix	Mix/ECSDK/IH.Ext.cpp:148	Idx.Type	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	ActiveExecutor::Init
+Mix	Mix/ECSDK/SyringeEx.cpp:215	pLibArray.Data	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	InitRemoteData
+Mix	Mix/ECSDK/SyringeEx.cpp:223	pAddrArray.Data	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	InitRemoteData
+Mix	Mix/ECSDK/SyringeEx.cpp:229	pHookArray.Data	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	InitRemoteData
+Mix	Mix/ECSDK/SyringeEx.cpp:235	pMemArray.Data	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	InitRemoteData
+Mix	Mix/ECSDK/SyringeEx.cpp:312	Ret.Data	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	GetOpCode
+Mix	Mix/ECSDK/SyringeEx.cpp:315	Ret.Data	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	GetOpCode
+Mix	Mix/ECSDK/SyringeEx.cpp:573	Stack.Data	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	HookContext::HookContext
+Mix	Mix/src/Commands/RecallCarrierAircraft.cpp:107	node.Data	write	命令登记	写入注册节点，召回执行另查 X007。	X007	RecallCarrierAircraftCommandClass::EnsureStopRebind
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:121	middleCurCell.Y	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:127	middleCurCell.X	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:133	middleCurCell.X	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:135	middleCurCell.X	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:136	middleCurCell.Y	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:138	middleCurCell.X	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:185	leftCurCell.Y	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:200	leftCurCell.X	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:217	leftCurCell.Y	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:228	leftCurCell.X	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:243	rightCurCell.Y	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:258	rightCurCell.X	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:275	rightCurCell.Y	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:286	rightCurCell.X	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:295	middleCurCell.X	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:300	middleCurCell.X	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:307	leftCurCell.Y	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:315	rightCurCell.Y	update	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetCellsInRectangle
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:382	pBullet->Health	write	弹体伤害	Health 在此作为伤害值使用，同步核对近炸与穿越伤害，不能当成扣除单位生命。	N176	BulletExt::CalculateNewDamage
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:406	detonateCoords.Z	write	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::PassWithDetonateAt
+Mix	Mix/src/Ext/Bullet/AdditionalWarheads.cpp:515	velocityCrd.Z	write	局部计算	额外弹头的路径点和引爆坐标，在提交前计算。	N176	BulletExt::GetTargetsInProximityRadius
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:121	house->ProducingBuildingTypeIndex	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	AdaptiveResult
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:129	live.Attempts	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	AdaptiveResult
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:129	live.MapCoords	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	AdaptiveResult
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:196	node->Attempts	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	BuildingClass_KickOutUnit_ExactPlacementFailure
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:196	node->MapCoords	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	BuildingClass_KickOutUnit_ExactPlacementFailure
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:202	node->MapCoords	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	BuildingClass_KickOutUnit_ExactPlacementFailure
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:206	house->ProducingBuildingTypeIndex	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	BuildingClass_KickOutUnit_ExactPlacementFailure
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:227	live.Attempts	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	BuildingClass_AdaptivePlacementBusyDemand
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:227	live.MapCoords	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	BuildingClass_AdaptivePlacementBusyDemand
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:231	house->ProducingBuildingTypeIndex	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	BuildingClass_AdaptivePlacementBusyDemand
+Mix	Mix/src/Ext/House/Hooks.AIBuildingPlacementFailover.cpp:270	house->ProducingBuildingTypeIndex	write	生产与放置	AI 失败后的队列、位置或重试状态。复用现有生产和放置提交。	X146 Q15	BuildingClass_UpdateFactory_BusyPlacement
+Mix	Mix/src/Ext/House/Hooks.AIVirtualPrerequisites.cpp:23	Nodes.IsAllocated	write	临时集合	虚拟前提候选列表，只用于规划。	X146 Q15	~NativePlanBuffer
+Mix	Mix/src/Ext/House/Hooks.AIVirtualPrerequisites.cpp:24	Nodes.Items	write	临时集合	虚拟前提候选列表，只用于规划。	X146 Q15	~NativePlanBuffer
+Mix	Mix/src/Ext/House/Power.cpp:47	pThis->RecheckPower	write	电力结算	更新输出、消耗和重算标志，核对原生电力维护。	Q15	HouseExt::RecheckUnitPower
+Mix	Mix/src/Ext/House/Power.cpp:179	pThis->PowerOutput	write	电力结算	更新输出、消耗和重算标志，核对原生电力维护。	Q15	HouseExt::UpdateUnitPower
+Mix	Mix/src/Ext/House/Power.cpp:181	pThis->PowerDrain	write	电力结算	更新输出、消耗和重算标志，核对原生电力维护。	Q15	HouseExt::UpdateUnitPower
+Mix	Mix/src/Ext/RadSite/Body.cpp:14	this->Type	write	模块状态	辐射类型及来源，引用失效与保存由 DLL 管理。	N003	RadSiteExt::Initialize
+Mix	Mix/src/Ext/RadSite/Body.cpp:56	pRadExt->Weapon	write	模块状态	辐射类型及来源，引用失效与保存由 DLL 管理。	N003	RadSiteExt::CreateInstance
+Mix	Mix/src/Ext/RadSite/Body.cpp:57	pRadExt->Type	write	模块状态	辐射类型及来源，引用失效与保存由 DLL 管理。	N003	RadSiteExt::CreateInstance
+Mix	Mix/src/Ext/RadSite/Body.cpp:92	pThis->Intensity	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::CreateLight
+Mix	Mix/src/Ext/RadSite/Body.cpp:93	pThis->LevelSteps	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::CreateLight
+Mix	Mix/src/Ext/RadSite/Body.cpp:94	pThis->IntensitySteps	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::CreateLight
+Mix	Mix/src/Ext/RadSite/Body.cpp:95	pThis->IntensityDecrement	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::CreateLight
+Mix	Mix/src/Ext/RadSite/Body.cpp:108	pThis->Tint	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::CreateLight
+Mix	Mix/src/Ext/RadSite/Body.cpp:117	pThis->LightSource	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::CreateLight
+Mix	Mix/src/Ext/RadSite/Body.cpp:118	pLight->DetailLevel	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::CreateLight
+Mix	Mix/src/Ext/RadSite/Body.cpp:141	pThis->RadLevel	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::Add
+Mix	Mix/src/Ext/RadSite/Body.cpp:142	pThis->RadDuration	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::Add
+Mix	Mix/src/Ext/RadSite/Body.cpp:143	pThis->RadTimeLeft	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::Add
+Mix	Mix/src/Ext/RadSite/Body.cpp:151	pThis->RadLevel	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::SetRadLevel
+Mix	Mix/src/Ext/RadSite/Body.cpp:152	pThis->RadDuration	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::SetRadLevel
+Mix	Mix/src/Ext/RadSite/Body.cpp:153	pThis->RadTimeLeft	write	辐射或光照	辐射运行参数或光源细节，区分模拟与显示。	N003	RadSiteExt::SetRadLevel
+Mix	Mix/src/Ext/Rules/Hooks.Image.cpp:11	pType->Image	write	资源绑定	规则图像，需明确载入时限和释放责任。	Q10	ReplaceImageInfantry
+Mix	Mix/src/Ext/Rules/Hooks.Image.cpp:33	pType->Image	write	资源绑定	规则图像，需明确载入时限和释放责任。	Q10	ReplaceImageUnit
+Mix	Mix/src/Ext/SWType/AirCluster.cpp:75	next.Owner	write	局部计算	空中集群记录和候选坐标，提交另查 N054。	N054 Q14	
+Mix	Mix/src/Ext/SWType/AirCluster.cpp:76	next.Frame	write	局部计算	空中集群记录和候选坐标，提交另查 N054。	N054 Q14	
+Mix	Mix/src/Ext/SWType/AirCluster.cpp:166	result->Cell	write	局部计算	空中集群记录和候选坐标，提交另查 N054。	N054 Q14	
+Mix	Mix/src/Ext/Scenario/ScenarioLightingState.cpp:75	scheme->LightConvert->Color1	write	照明资源	转换表及格子光照，重建和卸载时检查资源生命周期。	Q22	ScenarioLightingState::RestorePaletteTints
+Mix	Mix/src/Ext/Scenario/ScenarioLightingState.cpp:89	schemes[i]->LightConvert->Color1	write	照明资源	转换表及格子光照，重建和卸载时检查资源生命周期。	Q22	ScenarioLightingState::RestorePaletteTints
+Mix	Mix/src/Ext/Scenario/ScenarioLightingState.cpp:139	defaultDrawer->Color1	write	照明资源	转换表及格子光照，重建和卸载时检查资源生命周期。	Q22	ScenarioLightingState::RestoreTerrainDrawers
+Mix	Mix/src/Ext/Scenario/ScenarioLightingState.cpp:161	drawer->Color1	write	照明资源	转换表及格子光照，重建和卸载时检查资源生命周期。	Q22	ScenarioLightingState::RestoreTerrainDrawers
+Mix	Mix/src/Ext/Scenario/ScenarioLightingState.cpp:175	cell->LightConvert	write	照明资源	转换表及格子光照，重建和卸载时检查资源生命周期。	Q22	ScenarioLightingState::RestoreTerrainDrawers
+Mix	Mix/src/Ext/Scenario/ScenarioLightingState.cpp:176	drawer->RefCount	update	照明资源	转换表及格子光照，重建和卸载时检查资源生命周期。	Q22	ScenarioLightingState::RestoreTerrainDrawers
+Mix	Mix/src/Ext/Sidebar/Body.cpp:66	pDisplay->CurrentBuilding	write	放置交互	清除客户端当前放置对象、类型和玩家引用，不直接取消生产。	X103	SidebarExt::AresTabCameo_RemoveCameo
+Mix	Mix/src/Ext/Sidebar/Body.cpp:67	pDisplay->CurrentBuildingType	write	放置交互	清除客户端当前放置对象、类型和玩家引用，不直接取消生产。	X103	SidebarExt::AresTabCameo_RemoveCameo
+Mix	Mix/src/Ext/Sidebar/Body.cpp:68	pDisplay->CurrentBuildingOwnerArrayIndex	write	放置交互	清除客户端当前放置对象、类型和玩家引用，不直接取消生产。	X103	SidebarExt::AresTabCameo_RemoveCameo
+Mix	Mix/src/Ext/Sidebar/SWSidebar/SWColumnClass.cpp:9	this->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	SWColumnClass::SWColumnClass
+Mix	Mix/src/Ext/Sidebar/SWSidebar/SWColumnClass.cpp:143	this->Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	SWColumnClass::SetHeight
+Mix	Mix/src/Ext/Sidebar/SWSidebar/SWColumnClass.cpp:146	this->Height	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	SWColumnClass::SetHeight
+Mix	Mix/src/Ext/Sidebar/SWSidebar/SWColumnClass.cpp:149	this->Height	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	SWColumnClass::SetHeight
+Mix	Mix/src/Ext/Sidebar/SWSidebar/SWSidebarClass.cpp:120	toggleButton->Flags	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	SWSidebarClass::InitIO
+Mix	Mix/src/Ext/Sidebar/SWSidebar/SWSidebarClass.cpp:327	location.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	SWSidebarClass::SortButtons
+Mix	Mix/src/Ext/Sidebar/SWSidebar/SWSidebarClass.cpp:328	location.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	SWSidebarClass::SortButtons
+Mix	Mix/src/Ext/Sidebar/SWSidebar/SWSidebarClass.cpp:332	location.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	SWSidebarClass::SortButtons
+Mix	Mix/src/Ext/Sidebar/SWSidebar/ToggleSWButtonClass.cpp:67	this->IsPressed	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	ToggleSWButtonClass::OnMouseLeave
+Mix	Mix/src/Ext/Sidebar/SWSidebar/ToggleSWButtonClass.cpp:87	this->IsPressed	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	ToggleSWButtonClass::Action
+Mix	Mix/src/Ext/Sidebar/SWSidebar/ToggleSWButtonClass.cpp:91	this->IsPressed	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	ToggleSWButtonClass::Action
+Mix	Mix/src/Ext/Sidebar/SWSidebar/ToggleSWButtonClass.cpp:110	position.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	ToggleSWButtonClass::UpdatePosition
+Mix	Mix/src/Ext/Sidebar/SWSidebar/ToggleSWButtonClass.cpp:111	position.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	ToggleSWButtonClass::UpdatePosition
+Mix	Mix/src/Ext/Sidebar/SWSidebar/ToggleSWButtonClass.cpp:115	position.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	ToggleSWButtonClass::UpdatePosition
+Mix	Mix/src/Ext/Sidebar/SWSidebar/ToggleSWButtonClass.cpp:116	position.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	ToggleSWButtonClass::UpdatePosition
+Mix	Mix/src/Ext/Sidebar/SWSidebar/ToggleSWButtonClass.cpp:134	pColumn->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	ToggleSWButtonClass::SwitchSidebar
+Mix	Mix/src/Ext/Sidebar/SWSidebar/ToggleSWButtonClass.cpp:140	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U053	ToggleSWButtonClass::SwitchSidebar
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:10	this->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::SelectedCameoClass
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:20	this->Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::OnMouseEnter
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:21	this->Height	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::OnMouseEnter
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:29	this->Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::OnMouseLeave
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:30	this->Height	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::OnMouseLeave
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:171	fillRect.Height	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::DrawInfo
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:199	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::DrawInfo
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:207	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::DrawInfo
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:215	rect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::DrawInfo
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:216	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::DrawInfo
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:217	rect.Height	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedCameoClass::DrawInfo
+Mix	Mix/src/Ext/Sidebar/SelectedButton/SelectedCameoClass.cpp:244	this->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X103	SelectedMainCameoClass::SelectedMainCameoClass
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:13	this->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::UniqueTechnoButtonClass
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:179	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:184	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:188	rect.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:189	rect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:190	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:191	rect.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:195	rect.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:196	rect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:197	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:198	rect.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:208	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:217	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:245	rect.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:246	rect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:247	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:248	rect.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:254	rect.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:255	rect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:256	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:257	rect.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoButtonClass.cpp:263	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoButtonClass::Draw
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoColumnClass.cpp:30	position.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoColumnClass::InitIO
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoColumnClass.cpp:40	this->Visible	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoColumnClass::SwitchVisible
+Mix	Mix/src/Ext/Sidebar/UniqueButton/UniqueTechnoColumnClass.cpp:46	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X104	UniqueTechnoColumnClass::SwitchVisible
+Mix	Mix/src/Ext/Team/Body.cpp:58	area.Frame	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q17	TeamExt::LoadFromStream
+Mix	Mix/src/Ext/Techno/Hooks.Cloak.cpp:13	pThis->Cloakable	update	临时修改再恢复	隐身资格检查中合并附加效果，调用后恢复。优先只读传值。	X021 Q06	TechnoClass_IsReadyToCloak_Wrapper
+Mix	Mix/src/Ext/Techno/Hooks.Cloak.cpp:25	pThis->Cloakable	write	临时修改再恢复	隐身资格检查中合并附加效果，调用后恢复。优先只读传值。	X021 Q06	TechnoClass_IsReadyToCloak_Wrapper
+Mix	Mix/src/Ext/Techno/Hooks.Cloak.cpp:40	pThis->Cloakable	update	临时修改再恢复	隐身资格检查中合并附加效果，调用后恢复。优先只读传值。	X021 Q06	TechnoClass_ShouldNotCloak_Wrapper
+Mix	Mix/src/Ext/Techno/Hooks.Cloak.cpp:44	pThis->Cloakable	write	临时修改再恢复	隐身资格检查中合并附加效果，调用后恢复。优先只读传值。	X021 Q06	TechnoClass_ShouldNotCloak_Wrapper
+Mix	Mix/src/Ext/Unit/Footprint.cpp:207	motion.Moving	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierDeckMotion
+Mix	Mix/src/Ext/Unit/Footprint.cpp:214	motion.Moving	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierDeckMotion
+Mix	Mix/src/Ext/Unit/Footprint.cpp:672	offset.Z	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	GetCarrierDockSlotCoords
+Mix	Mix/src/Ext/Unit/Footprint.cpp:962	local.Z	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	GetCarrierRunwayPoints
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1518	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	ClearCarrierLandingProgress
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1519	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	ClearCarrierLandingProgress
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1567	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	ReleaseCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1568	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	ReleaseCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1577	progress.Reserved	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	ReleaseCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1624	progress.Reserved	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginCarrierLandingControl
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1663	progress.Reserved	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginCarrierLandingControl
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1669	progress.Reserved	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginCarrierLandingControl
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1678	progress.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginCarrierLandingControl
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1701	progress.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginCarrierLandingControl
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1706	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	BeginCarrierLandingControl
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1707	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	BeginCarrierLandingControl
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1718	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	BeginCarrierLandingControl
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1728	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	BeginCarrierLandingControl
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1738	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	BeginCarrierLandingControl
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1773	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	CancelCarrierLanding
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1774	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	CancelCarrierLanding
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1779	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	CancelCarrierLanding
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1790	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	CancelCarrierLanding
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1791	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	CancelCarrierLanding
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1792	pFly->IsElevating	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	CancelCarrierLanding
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1793	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	CancelCarrierLanding
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1857	current.X	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	MoveCarrierTaxiStep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1858	current.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	MoveCarrierTaxiStep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1859	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	MoveCarrierTaxiStep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1868	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	MoveCarrierTaxiStep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1869	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	MoveCarrierTaxiStep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1872	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	MoveCarrierTaxiStep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1873	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	MoveCarrierTaxiStep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1874	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	MoveCarrierTaxiStep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1919	current.X	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	MoveCarrierAutopilot
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1920	current.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	MoveCarrierAutopilot
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1954	current.X	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	MoveCarrierJoinStep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1955	current.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	MoveCarrierJoinStep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1982	current.X	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	MoveCarrierDirect
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1983	current.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	MoveCarrierDirect
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1993	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierFlightLevel
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1994	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierFlightLevel
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1995	pFly->IsElevating	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierFlightLevel
+Mix	Mix/src/Ext/Unit/Footprint.cpp:1999	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierFlightLevel
+Mix	Mix/src/Ext/Unit/Footprint.cpp:2856	min.X	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	FootprintGeometry::Build
+Mix	Mix/src/Ext/Unit/Footprint.cpp:2857	min.Y	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	FootprintGeometry::Build
+Mix	Mix/src/Ext/Unit/Footprint.cpp:2858	max.X	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	FootprintGeometry::Build
+Mix	Mix/src/Ext/Unit/Footprint.cpp:2859	max.Y	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	FootprintGeometry::Build
+Mix	Mix/src/Ext/Unit/Footprint.cpp:3592	pThis->SpawnManager	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::EnsureAircraftCarrierSpawns
+Mix	Mix/src/Ext/Unit/Footprint.cpp:3710	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::EnsureAircraftCarrierSpawns
+Mix	Mix/src/Ext/Unit/Footprint.cpp:3765	pAircraft->SpawnOwner	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::EnsureAircraftCarrierSpawns
+Mix	Mix/src/Ext/Unit/Footprint.cpp:3787	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::EnsureAircraftCarrierSpawns
+Mix	Mix/src/Ext/Unit/Footprint.cpp:3789	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::EnsureAircraftCarrierSpawns
+Mix	Mix/src/Ext/Unit/Footprint.cpp:3948	pNew->SpawnOwner	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierRestore
+Mix	Mix/src/Ext/Unit/Footprint.cpp:3962	pNew->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierRestore
+Mix	Mix/src/Ext/Unit/Footprint.cpp:3964	pNew->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierRestore
+Mix	Mix/src/Ext/Unit/Footprint.cpp:4437	ground.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	CarrierAircraftIsBehindIsland
+Mix	Mix/src/Ext/Unit/Footprint.cpp:4755	out.Index	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	GetDeckCalPhaseInfo
+Mix	Mix/src/Ext/Unit/Footprint.cpp:4765	out.Index	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	GetDeckCalPhaseInfo
+Mix	Mix/src/Ext/Unit/Footprint.cpp:4775	out.Index	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	GetDeckCalPhaseInfo
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5103	deckClick.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	PlaceDeckCalibrationTarget
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5557	tip.X	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::DrawCarrierDeckSlotsOverlay
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5558	tip.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::DrawCarrierDeckSlotsOverlay
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5880	record.Destination	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::NotifyDestinationAssigned
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5881	record.MegaDestination	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::NotifyDestinationAssigned
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5882	record.MegaTarget	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::NotifyDestinationAssigned
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5883	record.Target	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::NotifyDestinationAssigned
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5884	record.ArchiveTarget	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::NotifyDestinationAssigned
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5885	record.CurrentMission	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::NotifyDestinationAssigned
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5886	record.QueuedMission	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::NotifyDestinationAssigned
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5887	record.MissionStatus	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::NotifyDestinationAssigned
+Mix	Mix/src/Ext/Unit/Footprint.cpp:5888	record.Frame	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::NotifyDestinationAssigned
+Mix	Mix/src/Ext/Unit/Footprint.cpp:6359	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	TryAdoptForeignCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:6363	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	TryAdoptForeignCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:6970	intent.Aircraft	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::QueueCarrierLandingIntent
+Mix	Mix/src/Ext/Unit/Footprint.cpp:6979	intent.Frame	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::QueueCarrierLandingIntent
+Mix	Mix/src/Ext/Unit/Footprint.cpp:6997	intent.Aircraft	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::QueueCarrierTakeoffIntent
+Mix	Mix/src/Ext/Unit/Footprint.cpp:6999	intent.Frame	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::QueueCarrierTakeoffIntent
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7199	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::ProcessCarrierIntents
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7202	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::ProcessCarrierIntents
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7203	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::ProcessCarrierIntents
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7360	pAircraft->CurrentMission	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ForceCarrierSleep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7361	pAircraft->QueuedMission	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ForceCarrierSleep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7362	pAircraft->MissionStatus	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ForceCarrierSleep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7376	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ResetCarrierFlightState
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7377	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ResetCarrierFlightState
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7378	pFly->IsElevating	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ResetCarrierFlightState
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7379	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ResetCarrierFlightState
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7442	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7477	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7478	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7484	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7489	pAircraft->Target	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7490	pAircraft->ArchiveTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7507	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7508	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7513	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7514	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7521	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7543	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7580	pAircraft->Target	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7581	pAircraft->ArchiveTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7638	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7639	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7640	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7641	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7653	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::LockParkedCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7716	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ParkCarrierPayloadAtSlot
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7717	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ParkCarrierPayloadAtSlot
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7718	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ParkCarrierPayloadAtSlot
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7719	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ParkCarrierPayloadAtSlot
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7720	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	ParkCarrierPayloadAtSlot
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7789	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	CancelRunwayTakeoff
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7790	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	CancelRunwayTakeoff
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7816	handoff.Aircraft	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	CompleteRunwayTakeoff
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7829	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	CompleteRunwayTakeoff
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7830	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	CompleteRunwayTakeoff
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7862	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7864	runway.MaxSpeed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7865	runway.Acceleration	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7866	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7878	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7890	runway.LastCoords	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7891	runway.Path	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7893	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7907	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7908	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7909	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7910	pAircraft->Target	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7911	pAircraft->ArchiveTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7916	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:7917	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	StartRunwayTakeoffActive
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8008	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	RequestRunwayTakeoff
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8009	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	RequestRunwayTakeoff
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8010	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	RequestRunwayTakeoff
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8068	task.Aircraft	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginRunwayLandingTaxi
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8070	task.Target	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginRunwayLandingTaxi
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8071	task.Path	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginRunwayLandingTaxi
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8074	task.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginRunwayLandingTaxi
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8078	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	BeginRunwayLandingTaxi
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8079	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	BeginRunwayLandingTaxi
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8080	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	BeginRunwayLandingTaxi
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8093	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginRunwayLandingTaxi
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8094	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	BeginRunwayLandingTaxi
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8129	watch.Location	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayTaxiTask
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8130	watch.Facing	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayTaxiTask
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8164	task.Path	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayTaxiTask
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8201	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayTaxiTask
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8254	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8255	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8262	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8263	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8264	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8349	runway.LastCoords	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8397	runway.Path	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8399	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8419	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8420	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8421	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8429	runway.LastCoords	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8430	runway.Path	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8432	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8443	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8502	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8504	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8505	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8506	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8507	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8526	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8528	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8529	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8530	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8531	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8547	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8548	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8549	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8590	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8599	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8651	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8657	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8660	runway.Timer	update	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8665	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8669	runway.MaxSpeed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8670	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8696	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8712	current.X	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8713	current.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8716	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8723	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8724	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8725	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8734	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8735	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8736	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8737	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8738	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8741	pAircraft->Target	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8742	pAircraft->ArchiveTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8748	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8749	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8750	pFly->IsElevating	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8754	departure.Aircraft	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8755	departure.Start	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8756	departure.End	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8757	departure.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8758	departure.MaxSpeed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8761	departure.Acceleration	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8777	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8778	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8779	runway.MaxSpeed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8780	runway.Acceleration	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8816	current.X	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8817	current.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8821	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8823	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8826	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8827	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8831	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8832	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8833	pFly->IsElevating	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8834	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8867	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8885	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8898	watch.Location	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8899	watch.Facing	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8928	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8929	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8932	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8933	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8952	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8981	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8990	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8991	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8993	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:8994	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9012	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9015	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9048	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9057	current.X	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9058	current.Y	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9059	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9064	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9072	current.X	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9073	current.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9074	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9076	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9083	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9121	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9144	task.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9153	current.X	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9154	current.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9158	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9160	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9163	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9164	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9169	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9170	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9171	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9177	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9178	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9179	pFly->IsElevating	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9180	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9196	handoff.Aircraft	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateRunwayDeparture
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9317	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9347	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9349	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9352	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9355	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9385	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9390	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9404	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9411	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9416	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9434	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9437	runway.LastCoords	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9438	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9444	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9447	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9448	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierRunwayReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9499	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	StartLandingGoAround
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9500	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	StartLandingGoAround
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9543	coords.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9578	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9579	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9583	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9603	progress.Reserved	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9717	progress.Reserved	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9749	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9751	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9754	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9767	progress.Reserved	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9781	progress.Reserved	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9842	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9844	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9847	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9909	progress.Reserved	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9960	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9968	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:9971	progress.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10006	progress.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10058	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10060	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10107	progress.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10112	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10150	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10151	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingReturn
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10321	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10324	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10367	progress.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10444	progress.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10463	position.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10470	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10491	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10501	progress.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10504	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10505	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10536	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10548	progress.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10551	runway.Timer	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10552	runway.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10590	progress.Speed	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10594	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10618	current.X	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10619	current.Y	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10620	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10670	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10694	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10765	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	UpdateCarrierLandingRunway
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10991	pAircraft->Destination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10992	pAircraft->MegaDestination	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10993	pAircraft->MegaTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10994	pAircraft->Target	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10995	pAircraft->ArchiveTarget	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10996	pAircraft->CurrentMission	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10997	pAircraft->QueuedMission	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:10998	pAircraft->MissionStatus	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11084	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11085	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11094	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11095	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11214	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11222	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11293	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11322	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11358	lift.Z	update	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11365	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11431	pAircraft->Ammo	update	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11449	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11488	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11489	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11543	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11544	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11640	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11642	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11645	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11805	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11806	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11813	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11814	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11815	pFly->IsElevating	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11816	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11819	pFly->CurrentSpeed	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11822	pFly->TargetSpeed	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11832	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11833	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11834	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11864	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11865	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11866	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11983	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11984	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11988	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11989	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:11990	pFly->IsElevating	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12009	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12011	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12014	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12063	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12064	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12074	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12075	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12076	pFly->IsElevating	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12080	current.X	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12081	current.Y	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12084	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12086	current.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12089	pFly->FlightLevel	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12186	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12192	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12208	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12212	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12217	pFly->IsLanding	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12218	pFly->IsTakingOff	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12219	pFly->IsElevating	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::UpdateCarrierPayload
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12351	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::Mark
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12353	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::Mark
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12373	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::Mark
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12375	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::Mark
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12380	pState->Initialized	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::Mark
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12436	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::Unmark
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12442	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::Unmark
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12465	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::Unmark
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12471	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::Unmark
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12476	pState->Initialized	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::Unmark
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12515	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::CommitSpan
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12521	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::CommitSpan
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12542	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::CommitSpan
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12548	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::CommitSpan
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12562	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::CommitSpan
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12564	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::CommitSpan
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12587	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::CommitSpan
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12589	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::CommitSpan
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12594	pState->Initialized	write	甲板和多格内部记录	队列、航线、姿态或预留数据，不逐字段开放对象写权限。	X006 X007 Q19 Q11 Q02	Footprint::CommitSpan
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12626	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ReserveSweep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12628	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ReserveSweep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12675	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ReserveSweep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12677	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ReserveSweep
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12716	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ReleaseReservation
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12722	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ReleaseReservation
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12811	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ClearAll
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12813	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ClearAll
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12829	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ClearAll
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12831	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ClearAll
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12850	pCell->AltOccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ClearAll
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12852	pCell->OccupationFlags	update	占格变化	格子地面或桥面占用位，需要按实际占用和预留区分，见补19。	X006 X007 Q19 Q11 Q02	Footprint::ClearAll
+Mix	Mix/src/Ext/Unit/Footprint.cpp:12926	pThis->Locomotor	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::EnsureLocomotor
+Mix	Mix/src/Ext/Unit/Footprint.cpp:13434	center.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::BeginCarrierSinkDestruction
+Mix	Mix/src/Ext/Unit/Footprint.cpp:13479	coords.Z	write	局部或输出坐标	位置、几何中间量或函数结果，由调用者决定是否提交。	X006 X007 Q19 Q11 Q02	Footprint::BeginCarrierSinkDestruction
+Mix	Mix/src/Ext/Unit/Footprint.cpp:13513	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::BeginCarrierSinkDestruction
+Mix	Mix/src/Ext/Unit/Footprint.cpp:13515	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::BeginCarrierSinkDestruction
+Mix	Mix/src/Ext/Unit/Footprint.cpp:13601	pAircraft->InAir	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::OnUnitDestroyed
+Mix	Mix/src/Ext/Unit/Footprint.cpp:13602	pAircraft->DockNowHeadingTo	write	甲板和移动对象	飞行、停靠、生成关系或移动状态，区分起飞、着舰、移除和恢复。见补18。	X006 X007 Q19 Q11 Q02	Footprint::OnUnitDestroyed
+Mix	Mix/src/Ext/Unit/FootprintDebug.cpp:40	s_config.Initialized	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q19	IsEnabled
+Mix	Mix/src/Ext/Unit/FootprintDebug.cpp:41	s_config.Enabled	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q19	IsEnabled
+Mix	Mix/src/Ext/Unit/FootprintDebug.cpp:73	start.Y	update	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q19	DrawThickLine
+Mix	Mix/src/Ext/Unit/FootprintDebug.cpp:74	end.Y	update	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q19	DrawThickLine
+Mix	Mix/src/Ext/Unit/Hooks.Footprint.cpp:34	pType->Locomotor	write	移动类型	移动实现选择，旧类标识不作为新 ABI。	Q19	UnitClass_Constructor_ForceFootprintLocomotion
+Mix	Mix/src/Interop/AircraftMission.cpp:13	p->DockNowHeadingTo	write	飞机任务	准备新任务时解除停靠、清理返回及弹药标记，检查是否已由原生提交处理。	Q11	Prepare
+Mix	Mix/src/Interop/AircraftMission.cpp:14	p->IsLocked	write	飞机任务	准备新任务时解除停靠、清理返回及弹药标记，检查是否已由原生提交处理。	Q11	Prepare
+Mix	Mix/src/Interop/AircraftMission.cpp:14	p->IsReturningFromAttackRun	write	飞机任务	准备新任务时解除停靠、清理返回及弹药标记，检查是否已由原生提交处理。	Q11	Prepare
+Mix	Mix/src/Interop/AircraftMission.cpp:16	p->IsLocked	write	飞机任务	准备新任务时解除停靠、清理返回及弹药标记，检查是否已由原生提交处理。	Q11	Steer
+Mix	Mix/src/Interop/AircraftMission.cpp:19	p->IsLocked	write	飞机任务	准备新任务时解除停靠、清理返回及弹药标记，检查是否已由原生提交处理。	Q11	Return
+Mix	Mix/src/Interop/AircraftMission.cpp:36	p->ShouldLoseAmmo	write	飞机任务	准备新任务时解除停靠、清理返回及弹药标记，检查是否已由原生提交处理。	Q11	Fire
+Mix	Mix/src/Interop/FogOwner.cpp:30	c->Flags	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:33	c->AltFlags	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:34	c->Visibility	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:39	c->Foggedness	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:40	c->ShroudCounter	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:68	c->Flags	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:72	c->AltFlags	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:73	c->Visibility	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:74	c->Foggedness	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:104	c2->Flags	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:105	c2->Visibility	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:161	c2->Flags	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Interop/FogOwner.cpp:162	c2->Visibility	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	DEFINE_EXPORT
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:181	expanded.Count	update	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindRegularPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:284	pPathQueue->Count	update	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindRegularPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:288	pPathQueue->LMost	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindRegularPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:291	pPathQueue->RMost	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindRegularPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:314	pPathQueue->Count	update	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindRegularPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:318	pPathQueue->LMost	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindRegularPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:321	pPathQueue->RMost	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindRegularPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:366	pPathQueue->Count	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindRegularPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:697	pHierarchyQueue->Count	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:730	pBufferNodes->Count	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:744	pFirstNode->Cost	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:745	pFirstNode->Count	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:847	expanded.Count	update	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:850	pHierarchicalNode->Cost	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:851	pHierarchicalNode->Count	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:874	pHierarchyQueue->Count	update	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:878	pHierarchyQueue->LMost	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:881	pHierarchyQueue->RMost	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/AStar/AStarClass.cpp:911	pHierarchyQueue->Count	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	X166 Q19	AStarClass::FindHierarchicalPath
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:62	this->Moving	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Load
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:64	this->HeadToCoord	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Load
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:67	this->Powered	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Load
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:68	this->UnLocked	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Load
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:180	this->Moving	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Process
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:234	this->Moving	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Process
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:246	this->Moving	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Process
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:314	this->Moving	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Move_To
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:323	pLinked->WaypointCell	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::Move_To
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:324	pLinked->WaypointNearbyAccessibleCellDelta	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::Move_To
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:367	this->Moving	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Move_To
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:386	this->HeadToCoord	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Move_To
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:387	this->Moving	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Move_To
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:394	this->Moving	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Stop_Moving
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:396	this->HeadToCoord	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::Stop_Moving
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:410	pLinked->Destination	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::Stop_Moving
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:411	pLinked->LastDestination	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::Stop_Moving
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:412	pLinked->MegaDestination	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::Stop_Moving
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:581	pLinked->LastMapCoords	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::ResetEngineMapState
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:582	pLinked->CurrentMapCoords	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::ResetEngineMapState
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:584	pLinked->WaypointCell	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::ResetEngineMapState
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:585	pLinked->WaypointNearbyAccessibleCellDelta	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::ResetEngineMapState
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:709	this->HeadToCoord	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::BeginMove
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:756	this->HeadToCoord	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::TranslateOneFrame
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:790	pLinked->LastMapCoords	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::TranslateOneFrame
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:791	pLinked->CurrentMapCoords	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::TranslateOneFrame
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:793	pLinked->WaypointCell	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::TranslateOneFrame
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:794	pLinked->WaypointNearbyAccessibleCellDelta	write	移动对象	关联单位的目标、路径点和格子变化，复用宿主移动提交。	Q19	FootprintLocomotionClass::TranslateOneFrame
+Mix	Mix/src/Locomotion/FootprintLocomotionClass.cpp:810	this->HeadToCoord	write	移动内部状态	移动器内部速度方向和运动状态。	Q19	FootprintLocomotionClass::TranslateOneFrame
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:119	this->LinkedTo->IsOnMap	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::BeginShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:121	this->LinkedTo->IsOnMap	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::BeginShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:123	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::BeginShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:125	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::BeginShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:176	this->LinkedTo->IsOnMap	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:178	this->LinkedTo->IsOnMap	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:179	this->LinkedTo->OnBridge	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:198	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:200	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:219	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:221	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:248	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:250	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:252	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:254	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:271	this->LinkedTo->OnBridge	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:294	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:296	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::FinishShift
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:372	this->LinkedTo->IsOnMap	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:374	this->LinkedTo->IsOnMap	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:375	this->LinkedTo->OnBridge	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:394	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:396	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:415	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:417	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:444	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:446	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:448	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/ShiftLocomotionClass.cpp:450	this->LinkedTo->FrozenStill	write	移动对象	特殊位移开始和结束切换占地与桥面状态，见补17。	N148 N163 Q11	ShiftLocomotionClass::Process
+Mix	Mix/src/Locomotion/TestLocomotionClass.cpp:53	coord.X	update	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	TestLocomotionClass::Process
+Mix	Mix/src/Locomotion/TestLocomotionClass.cpp:54	coord.Y	update	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	TestLocomotionClass::Process
+Mix	Mix/src/Locomotion/TestLocomotionClass.cpp:81	this->IsMoving	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	TestLocomotionClass::Move_To
+Mix	Mix/src/Locomotion/TestLocomotionClass.cpp:87	this->HeadToCoord	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	TestLocomotionClass::Stop_Moving
+Mix	Mix/src/Locomotion/TestLocomotionClass.cpp:92	this->IsMoving	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	TestLocomotionClass::Stop_Moving
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:62	p.Unit	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Record
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:66	p.Count	update	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Record
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:70	p.House	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Record
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:71	p.Mission	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Record
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:73	p.Target	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Record
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:74	p.Destination	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Record
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:110	order.House	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Placement::Placement
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:111	order.Type	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Placement::Placement
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:124	s.Cell	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Rejected
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:130	s.Object	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Rejected
+Mix	Mix/src/Misc/AIFailureDiagnostics.cpp:153	Current->Type	write	诊断记录	采样或失败快照，不能据此认定模拟状态发生改变。	Q15	Placement::Finish
+Mix	Mix/src/Misc/AIPermanentDefense.cpp:36	last.Type	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AIPermanentDefense::Trace
+Mix	Mix/src/Misc/AIPermanentDefense.cpp:56	state.Frame	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AIPermanentDefense::Snapshot
+Mix	Mix/src/Misc/AITaskObserver.cpp:99	total.Owner	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	Aggregate
+Mix	Mix/src/Misc/AITaskObserver.cpp:103	total.Production	update	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	Aggregate
+Mix	Mix/src/Misc/AITaskObserver.cpp:132	task.Factory	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	SetFactory
+Mix	Mix/src/Misc/AITaskObserver.cpp:215	task.ID	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	Observe
+Mix	Mix/src/Misc/AITaskObserver.cpp:218	task.Source	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	Observe
+Mix	Mix/src/Misc/AITaskObserver.cpp:219	task.Owner	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	Observe
+Mix	Mix/src/Misc/AITaskObserver.cpp:220	task.HouseIndex	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	Observe
+Mix	Mix/src/Misc/AITaskObserver.cpp:222	task.Type	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	Observe
+Mix	Mix/src/Misc/AITaskObserver.cpp:243	task.Progress	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	Update
+Mix	Mix/src/Misc/AITaskObserver.cpp:245	task.Flags	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	Update
+Mix	Mix/src/Misc/AITaskObserver.cpp:263	task->Cell	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	SampleFactory
+Mix	Mix/src/Misc/AITaskObserver.cpp:311	task.Cell	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	Review
+Mix	Mix/src/Misc/AITaskObserver.cpp:389	task->Cell	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskObserver::ExpansionEvent
+Mix	Mix/src/Misc/AITaskObserver.cpp:400	task.Owner	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskObserver::PointerGotInvalid
+Mix	Mix/src/Misc/AITaskObserver.cpp:402	task.Factory	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskObserver::PointerGotInvalid
+Mix	Mix/src/Misc/AITaskObserver.cpp:424	task.Owner	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskObserver::PointerGotInvalid
+Mix	Mix/src/Misc/AITaskRegistry.cpp:195	t.Source	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskRegistry::Begin
+Mix	Mix/src/Misc/AITaskRegistry.cpp:196	t.Owner	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskRegistry::Begin
+Mix	Mix/src/Misc/AITaskRegistry.cpp:197	t.House	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskRegistry::Begin
+Mix	Mix/src/Misc/AITaskRegistry.cpp:199	t.Target	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskRegistry::Begin
+Mix	Mix/src/Misc/AITaskRegistry.cpp:247	t.Unit	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskRegistry::Reserve
+Mix	Mix/src/Misc/AITaskRegistry.cpp:286	it->second.State	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskRegistry::SetPhase
+Mix	Mix/src/Misc/AITaskRegistry.cpp:304	t.Owner	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskRegistry::PointerGotInvalid
+Mix	Mix/src/Misc/AITaskRegistry.cpp:306	t.Target	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskRegistry::PointerGotInvalid
+Mix	Mix/src/Misc/AITaskRegistry.cpp:307	t.Unit	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskRegistry::PointerGotInvalid
+Mix	Mix/src/Misc/AITaskRegistry.cpp:331	t.Unit	write	AI 内部记录	任务、观察值或计划状态，分开检查实际生产或出兵命令。	Q15	AITaskRegistry::PointerGotInvalid
+Mix	Mix/src/Misc/ExceptionHandler.Dialog.cpp:199	actCtx.cbSize	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	ExceptionHandler::ShowDialog
+Mix	Mix/src/Misc/ExceptionHandler.Dialog.cpp:200	actCtx.dwFlags	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	ExceptionHandler::ShowDialog
+Mix	Mix/src/Misc/ExceptionHandler.cpp:97	entry.dwSize	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	SuspendOtherThreads
+Mix	Mix/src/Misc/FlyingStrings.cpp:20	item.Location	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	FlyingStrings::Add
+Mix	Mix/src/Misc/FlyingStrings.cpp:22	item.CreationFrame	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	FlyingStrings::Add
+Mix	Mix/src/Misc/FlyingStrings.cpp:23	item.Color	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	FlyingStrings::Add
+Mix	Mix/src/Misc/FlyingStrings.cpp:47	pixelOffset.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	FlyingStrings::AddMoneyString
+Mix	Mix/src/Misc/FlyingStrings.cpp:66	bound.Height	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	FlyingStrings::UpdateAll
+Mix	Mix/src/Misc/FlyingStrings.cpp:69	point.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	FlyingStrings::UpdateAll
+Mix	Mix/src/Misc/FlyingStrings.cpp:74	shadowPoint.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	FlyingStrings::UpdateAll
+Mix	Mix/src/Misc/FlyingStrings.cpp:75	shadowPoint.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	FlyingStrings::UpdateAll
+Mix	Mix/src/Misc/FoggedVoxel.cpp:95	found->Owner	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	Find
+Mix	Mix/src/Misc/FoggedVoxel.cpp:104	point.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	Anchor
+Mix	Mix/src/Misc/FoggedVoxel.cpp:105	point.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	Anchor
+Mix	Mix/src/Misc/FoggedVoxel.cpp:117	Visible[building].Frame	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::Prepare
+Mix	Mix/src/Misc/FoggedVoxel.cpp:140	Visible[building].Palettes	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::SelectPalette
+Mix	Mix/src/Misc/FoggedVoxel.cpp:155	PaletteState.Flags	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::SelectPalette
+Mix	Mix/src/Misc/FoggedVoxel.cpp:184	image.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::Capture
+Mix	Mix/src/Misc/FoggedVoxel.cpp:185	image.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::Capture
+Mix	Mix/src/Misc/FoggedVoxel.cpp:186	image.ZAdjust	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::Capture
+Mix	Mix/src/Misc/FoggedVoxel.cpp:188	image.Intensity	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::Capture
+Mix	Mix/src/Misc/FoggedVoxel.cpp:189	image.Tint	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::Capture
+Mix	Mix/src/Misc/FoggedVoxel.cpp:198	visible.Frame	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::Capture
+Mix	Mix/src/Misc/FoggedVoxel.cpp:274	anchor.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::Freeze
+Mix	Mix/src/Misc/FoggedVoxel.cpp:275	anchor.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q21	FoggedVoxel::Freeze
+Mix	Mix/src/Misc/FootprintPathfinder.cpp:281	step.Cell	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	Q19	FootprintPathfinder::FindPath
+Mix	Mix/src/Misc/FootprintPathfinder.cpp:287	step.Cell	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	Q19	FootprintPathfinder::FindPath
+Mix	Mix/src/Misc/FootprintPathfinder.cpp:290	step.Reverse	write	寻路工作区	队列、节点代价或单步结果，不能以此推导独立命令。	Q19	FootprintPathfinder::FindPath
+Mix	Mix/src/Misc/Hooks.Gamespeed.cpp:13	Instance.GameSpeed	write	速度与计时	客户端速度与帧计时，单人速度档位专项。	M010	SessionClass_Resume_CampaignGameSpeed
+Mix	Mix/src/Misc/Hooks.Gamespeed.cpp:27	FrameTimer.TimeLeft	write	速度与计时	客户端速度与帧计时，单人速度档位专项。	M010	SyncDelay_Start
+Mix	Mix/src/Misc/Hooks.Gamespeed.cpp:32	FrameTimer.TimeLeft	write	速度与计时	客户端速度与帧计时，单人速度档位专项。	M010	SyncDelay_Start
+Mix	Mix/src/Misc/Hooks.Gamespeed.cpp:42	FrameTimer.TimeLeft	write	速度与计时	客户端速度与帧计时，单人速度档位专项。	M010	SyncDelay_End
+Mix	Mix/src/Misc/MessageColumn.cpp:17	this->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::MessageToggleClass
+Mix	Mix/src/Misc/MessageColumn.cpp:84	drawRect.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:85	drawRect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:86	drawRect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:87	drawRect.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:104	drawRect.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:105	drawRect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:106	drawRect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:107	drawRect.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:111	drawRect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:115	drawRect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageToggleClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:126	this->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageButtonClass::MessageButtonClass
+Mix	Mix/src/Misc/MessageColumn.cpp:127	this->Flags	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageButtonClass::MessageButtonClass
+Mix	Mix/src/Misc/MessageColumn.cpp:192	drawRect.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageButtonClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:193	drawRect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageButtonClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:194	drawRect.Width	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageButtonClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:195	drawRect.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageButtonClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:206	this->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageScrollClass::MessageScrollClass
+Mix	Mix/src/Misc/MessageColumn.cpp:330	drawRect.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageScrollClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:331	drawRect.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageScrollClass::DrawShape
+Mix	Mix/src/Misc/MessageColumn.cpp:366	rect.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageLabelClass::Draw
+Mix	Mix/src/Misc/MessageColumn.cpp:380	this->AnimPos	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageLabelClass::Draw
+Mix	Mix/src/Misc/MessageColumn.cpp:383	this->AnimTiming	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageLabelClass::Draw
+Mix	Mix/src/Misc/MessageColumn.cpp:547	this->Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Initialize
+Mix	Mix/src/Misc/MessageColumn.cpp:548	this->Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Initialize
+Mix	Mix/src/Misc/MessageColumn.cpp:549	this->Color	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Initialize
+Mix	Mix/src/Misc/MessageColumn.cpp:739	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::MouseEnter
+Mix	Mix/src/Misc/MessageColumn.cpp:754	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::MouseLeave
+Mix	Mix/src/Misc/MessageColumn.cpp:791	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Expand
+Mix	Mix/src/Misc/MessageColumn.cpp:794	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Expand
+Mix	Mix/src/Misc/MessageColumn.cpp:797	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Expand
+Mix	Mix/src/Misc/MessageColumn.cpp:800	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Expand
+Mix	Mix/src/Misc/MessageColumn.cpp:823	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::PackUp
+Mix	Mix/src/Misc/MessageColumn.cpp:826	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::PackUp
+Mix	Mix/src/Misc/MessageColumn.cpp:829	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::PackUp
+Mix	Mix/src/Misc/MessageColumn.cpp:844	pLabel->Animate	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::PackUp
+Mix	Mix/src/Misc/MessageColumn.cpp:845	pLabel->AnimPos	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::PackUp
+Mix	Mix/src/Misc/MessageColumn.cpp:868	pButton->Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::CleanUp
+Mix	Mix/src/Misc/MessageColumn.cpp:869	pButton->Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::CleanUp
+Mix	Mix/src/Misc/MessageColumn.cpp:870	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::CleanUp
+Mix	Mix/src/Misc/MessageColumn.cpp:874	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::CleanUp
+Mix	Mix/src/Misc/MessageColumn.cpp:883	pButton->Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Refresh
+Mix	Mix/src/Misc/MessageColumn.cpp:884	pButton->Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Refresh
+Mix	Mix/src/Misc/MessageColumn.cpp:885	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Refresh
+Mix	Mix/src/Misc/MessageColumn.cpp:891	pButton->Disabled	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Refresh
+Mix	Mix/src/Misc/MessageColumn.cpp:902	pLabel->Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::Update
+Mix	Mix/src/Misc/MessageColumn.cpp:1008	color.R	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::IncreaseBrightness
+Mix	Mix/src/Misc/MessageColumn.cpp:1010	color.B	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::IncreaseBrightness
+Mix	Mix/src/Misc/MessageColumn.cpp:1015	color.R	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::DecreaseBrightness
+Mix	Mix/src/Misc/MessageColumn.cpp:1017	color.B	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	MessageColumnClass::DecreaseBrightness
+Mix	Mix/src/Misc/MessageColumn.cpp:1197	pRect->Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U037	DSurface_sub_623880_DrawBitFontStrings
+Mix	Mix/src/Misc/PhobosToolTip.cpp:58	临时数据.Type	write	临时对象	旧版构造临时数据查询建造时间，未改变真实对象。优先复用只读建造时间查询。	U057	PhobosToolTip::GetBuildTime
+Mix	Mix/src/Misc/PhobosToolTip.cpp:62	临时数据.Type	write	临时对象	旧版构造临时数据查询建造时间，未改变真实对象。优先复用只读建造时间查询。	U057	PhobosToolTip::GetBuildTime
+Mix	Mix/src/Misc/PhobosToolTip.cpp:66	临时数据.Type	write	临时对象	旧版构造临时数据查询建造时间，未改变真实对象。优先复用只读建造时间查询。	U057	PhobosToolTip::GetBuildTime
+Mix	Mix/src/Misc/PhobosToolTip.cpp:70	临时数据.Type	write	临时对象	旧版构造临时数据查询建造时间，未改变真实对象。优先复用只读建造时间查询。	U057	PhobosToolTip::GetBuildTime
+Mix	Mix/src/Misc/PhobosToolTip.cpp:77	临时数据.Owner	write	临时对象	旧版构造临时数据查询建造时间，未改变真实对象。优先复用只读建造时间查询。	U057	PhobosToolTip::GetBuildTime
+Mix	Mix/src/Misc/PhobosToolTip.cpp:177	this->TextBuffer	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	PhobosToolTip::HelpText_Techno
+Mix	Mix/src/Misc/PhobosToolTip.cpp:232	this->TextBuffer	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	PhobosToolTip::HelpText_Super
+Mix	Mix/src/Misc/PhobosToolTip.cpp:291	this->TextBuffer	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	PhobosToolTip::HelpText_Object
+Mix	Mix/src/Misc/PhobosToolTip.cpp:396	pThis->FullRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw1
+Mix	Mix/src/Misc/PhobosToolTip.cpp:441	Rect->Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_SetY
+Mix	Mix/src/Misc/PhobosToolTip.cpp:444	Rect->Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_SetY
+Mix	Mix/src/Misc/PhobosToolTip.cpp:499	pRect->X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:500	pTextRect->Right	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:501	pTextRect->Left	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:502	pRect->Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:503	pTextRect->Bottom	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:504	pTextRect->Top	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:509	pRect->X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:510	pTextRect->Left	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:511	pRect->Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:512	pTextRect->Top	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:522	pRect->X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:523	pTextRect->Right	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:524	pTextRect->Left	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:525	pRect->Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:526	pTextRect->Bottom	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:527	pTextRect->Top	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/PhobosToolTip.cpp:539	Instance.SidebarBackgroundNeedsRedraw	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	U057	CCToolTip_Draw2_FillRect
+Mix	Mix/src/Misc/SHPScale.cpp:153	output->Frames	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Scaled
+Mix	Mix/src/Misc/SHPScale.cpp:153	output->Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Scaled
+Mix	Mix/src/Misc/SHPScale.cpp:153	output->Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Scaled
+Mix	Mix/src/Misc/SHPScale.cpp:155	out.Left	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Scaled
+Mix	Mix/src/Misc/SHPScale.cpp:155	out.Top	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Scaled
+Mix	Mix/src/Misc/SHPScale.cpp:156	out.Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Scaled
+Mix	Mix/src/Misc/SHPScale.cpp:156	out.Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Scaled
+Mix	Mix/src/Misc/SHPScale.cpp:157	out.Color	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Scaled
+Mix	Mix/src/Misc/SHPScale.cpp:158	out.Offset	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Scaled
+Mix	Mix/src/Misc/SHPScale.cpp:206	result->X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Dimensions
+Mix	Mix/src/Misc/SHPScale.cpp:206	result->Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Dimensions
+Mix	Mix/src/Misc/SHPScale.cpp:207	result->Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Dimensions
+Mix	Mix/src/Misc/SHPScale.cpp:207	result->Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Dimensions
+Mix	Mix/src/Misc/SightEdges.cpp:79	cell->Visibility	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	SightEdges::Flush
+Mix	Mix/src/Misc/SightEdges.cpp:80	cell->Foggedness	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	SightEdges::Flush
+Mix	Mix/src/Misc/SightEdges.cpp:81	cell->VisibilityChanged	write	视野与重绘	揭示、重盖及边缘变化，区分观察者本地状态和同步状态，见补04。	Q21	SightEdges::Flush
+Mix	Mix/src/Misc/SoundFx.cpp:43	s_Cache[s_CacheN].idx	write	声音记录	音效缓存与循环声道，核对停止与卸载。	Q22	Sfx_Index
+Mix	Mix/src/Misc/SoundFx.cpp:104	s_Loop[ch].Event	write	声音记录	音效缓存与循环声道，核对停止与卸载。	Q22	Sfx_LoopStop
+Mix	Mix/src/Misc/SoundFx.cpp:105	s_Loop[ch].EventType	write	声音记录	音效缓存与循环声道，核对停止与卸载。	Q22	Sfx_LoopStop
+Mix	Mix/src/New/Entity/BannerClass.cpp:15	this->Duration	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::Render
+Mix	Mix/src/New/Entity/BannerClass.cpp:21	this->Duration	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::Render
+Mix	Mix/src/New/Entity/BannerClass.cpp:22	this->Delay	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::Render
+Mix	Mix/src/New/Entity/BannerClass.cpp:30	this->Delay	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::Render
+Mix	Mix/src/New/Entity/BannerClass.cpp:52	position.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderPCX
+Mix	Mix/src/New/Entity/BannerClass.cpp:55	position.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderPCX
+Mix	Mix/src/New/Entity/BannerClass.cpp:64	position.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderPCX
+Mix	Mix/src/New/Entity/BannerClass.cpp:67	position.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderPCX
+Mix	Mix/src/New/Entity/BannerClass.cpp:79	position.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderPCX
+Mix	Mix/src/New/Entity/BannerClass.cpp:80	position.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderPCX
+Mix	Mix/src/New/Entity/BannerClass.cpp:96	position.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderSHP
+Mix	Mix/src/New/Entity/BannerClass.cpp:99	position.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderSHP
+Mix	Mix/src/New/Entity/BannerClass.cpp:108	position.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderSHP
+Mix	Mix/src/New/Entity/BannerClass.cpp:111	position.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderSHP
+Mix	Mix/src/New/Entity/BannerClass.cpp:123	position.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderSHP
+Mix	Mix/src/New/Entity/BannerClass.cpp:124	position.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderSHP
+Mix	Mix/src/New/Entity/BannerClass.cpp:199	position.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderCSF
+Mix	Mix/src/New/Entity/BannerClass.cpp:202	position.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderCSF
+Mix	Mix/src/New/Entity/BannerClass.cpp:211	position.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderCSF
+Mix	Mix/src/New/Entity/BannerClass.cpp:214	position.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderCSF
+Mix	Mix/src/New/Entity/BannerClass.cpp:225	position.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderCSF
+Mix	Mix/src/New/Entity/BannerClass.cpp:226	position.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	A070	BannerClass::RenderCSF
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:119	s.Position.X	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	LinearShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:120	s.Position.Y	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	LinearShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:121	s.Position.Z	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	LinearShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:123	s.Facing	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	LinearShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:216	s.Position.X	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	ParabolaShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:217	s.Position.Y	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	ParabolaShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:220	s.Position.Z	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	ParabolaShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:222	s.Facing	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	ParabolaShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:350	s.Position.X	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	PathShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:351	s.Position.Y	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	PathShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:353	s.Position.Z	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	PathShiftSchedule::SampleAt
+Mix	Mix/src/New/Entity/ShiftSchedule.cpp:360	s.Facing	write	位移采样	轨迹采样，最终占地变化查移动对象。	N148 N163 Q11	PathShiftSchedule::SampleAt
+Mix	Mix/src/UI/Controls/Button.cpp:22	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	
+Mix	Mix/src/UI/Controls/CheckBox.cpp:16	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	
+Mix	Mix/src/UI/Controls/Dialog.cpp:8	this->X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	Dialog::Dialog
+Mix	Mix/src/UI/Controls/Dialog.cpp:9	this->Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	Dialog::Dialog
+Mix	Mix/src/UI/Controls/Dialog.cpp:10	this->Width	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	Dialog::Dialog
+Mix	Mix/src/UI/Controls/Dialog.cpp:11	this->Height	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	Dialog::Dialog
+Mix	Mix/src/UI/Controls/Dialog.cpp:29	this->Title	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	
+Mix	Mix/src/UI/Controls/Label.cpp:66	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	
+Mix	Mix/src/UI/Controls/Label.cpp:72	this->Color	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	
+Mix	Mix/src/UI/Controls/Tooltip.cpp:244	location.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	TooltipRenderer::Draw
+Mix	Mix/src/UI/Controls/Tooltip.cpp:247	location.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	TooltipRenderer::Draw
+Mix	Mix/src/UI/Controls/Tooltip.cpp:288	location.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	TooltipRenderer::Draw
+Mix	Mix/src/UI/Controls/Tooltip.cpp:290	location.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	TooltipRenderer::Draw
+Mix	Mix/src/UI/Controls/Tooltip.cpp:296	location.X	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	TooltipRenderer::Draw
+Mix	Mix/src/UI/Controls/Tooltip.cpp:298	location.Y	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	TooltipRenderer::Draw
+Mix	Mix/src/UI/Controls/Tooltip.cpp:317	textPos.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	TooltipRenderer::Draw
+Mix	Mix/src/UI/Controls/Tooltip.cpp:326	textPos.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	X143	TooltipRenderer::Draw
+Mix	Mix/src/UI/Example/MutationInterop.cpp:118	info.ID	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	样例	MutationInterop::GetAvailableMutations
+Mix	Mix/src/UI/Example/MutationInterop.cpp:119	info.Name	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	样例	MutationInterop::GetAvailableMutations
+Mix	Mix/src/UI/Example/MutationInterop.cpp:120	info.Description	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	样例	MutationInterop::GetAvailableMutations
+Mix	Mix/src/UI/Example/MutationInterop.cpp:121	info.Score	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	样例	MutationInterop::GetAvailableMutations
+Mix	Mix/src/Utilities/Anchor.cpp:35	result.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Anchor::OffsetPosition
+Mix	Mix/src/Utilities/Anchor.cpp:36	result.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Anchor::OffsetPosition
+Mix	Mix/src/Utilities/Anchor.cpp:47	result.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Anchor::OffsetPosition
+Mix	Mix/src/Utilities/Anchor.cpp:48	result.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	Anchor::OffsetPosition
+Mix	Mix/src/Utilities/AresHelper.cpp:61	modEntry.dwSize	write	配套或样例	平台状态、工具或默认关闭示例，排除为玩法命令。	旧平台	AresHelper::GetGameModulesBaseAddresses
+Mix	Mix/src/Utilities/Constructs.cpp:98	this->Palette	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	CustomPalette::Clear
+Mix	Mix/src/Utilities/Constructs.cpp:122	this->filename	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	
+Mix	Mix/src/Utilities/Constructs.cpp:173	this->filename	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	PhobosPCXFile::Load
+Mix	Mix/src/Utilities/Constructs.cpp:200	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	
+Mix	Mix/src/Utilities/Constructs.cpp:204	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	
+Mix	Mix/src/Utilities/Constructs.cpp:213	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	CSFText::load
+Mix	Mix/src/Utilities/Constructs.cpp:218	this->Text	write	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	本地辅助	CSFText::load
+Mix	Mix/src/Utilities/ShapeTextPrinter.cpp:62	position.X	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	ShapeTextPrinter::PrintShape
+Mix	Mix/src/Utilities/ShapeTextPrinter.cpp:63	position.Y	update	呈现或界面	按显示、布局、控件或缓冲区数据复核，不属于模拟命令。	Q10	ShapeTextPrinter::PrintShape

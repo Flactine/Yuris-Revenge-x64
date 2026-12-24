@@ -87,17 +87,17 @@ V11	R	P	Phobos.Tooltips	format	提示与说明	U048 U057	沿用提示格式化�
 V12	E	P	Phobos.SelectedDisplay	entry_style	选择条目与载员	X103 X104 X105 X108	按类型返回独立分组、叠图和乘员提示样式，宿主聚合选择后复用原布局及拾取。	PhobosEntryRulesV1
 V13	H	H	-	text	本地文本、数字及计时	U010 U011 U014 U016 U019 U037 U047 M003 X113	文本、占位图、游戏时间和数字显示在宿主格式化。实际收入或伤害先结算，再向本地投递。	-
 V14	H	H	-	reveal	视野边界	F064	复用原生揭图与地图边界限制，不能改写观察者的模拟阵营。	-
-W01	N	H	yr.ui.controls	create	创建控件	X143	按有类型的创建描述分配代际句柄，复制初始文本与布局。九种构造共用控件生命周期。	-
-W02	N	H	yr.ui.controls	open	打开根控件	X143	指定模态，拒绝子控件重复接管。	-
-W03	N	H	yr.ui.controls	close	关闭与释放	X143	按单个句柄或本调用方全部关闭，回调栈退出后销毁，失效句柄拒绝访问。	-
-W04	N	H	yr.ui.controls	set_parent	调整控件树	X143	空父级表示摘下，子树由父管理但不转移调用方所有权。阻止循环及跨所有者挂接。	-
-W05	N	H	yr.ui.controls	set_view	更新通用外观	X143	尺寸、位置、锚点、可见性、启用、边框与色彩用有效位局部更新。	-
-W06	N	H	yr.ui.controls	set_text	内容与提示	X143	指定文本、提示内容、委托和宽度，调用内复制。	-
-W07	N	H	yr.ui.controls	set_skin	控件皮肤	X143	面板背景和按钮样式按类型校验，资源失败保留原皮肤。	-
-W08	N	H	yr.ui.controls	bind_input	输入事件绑定	X143	按事件绑定快捷键及点击、勾选、关闭操作，以调用方和事件标识路由，断开先拒新事件、注销并排空在途回调，再释放该调用方全部句柄。	-
-W09	N	H	yr.ui.controls	activate	主动触发按钮	X143	走与实际点击相同的禁用、关闭及重入检查。	-
-W10	N	H	yr.ui.controls	set_checked	勾选状态	X143	仅对勾选控件生效，状态不变不重复派发。	-
-W11	N	H	yr.ui.controls	layout	布局与网格	X143	行、列、网格、列表列宽及图标间距按布局类型传有界参数。	-
-W12	N	H	yr.ui.controls	select_page	切换页面	X143	绝对或相对页号，页数变化时重验。	-
-W13	N	H	yr.ui.controls	page_info	分页快照	X143	同一次只读查询取当前页和总页数。	-
-W14	N	H	yr.ui.controls	refresh	刷新列表	X143	仅令目标列表或图标条缓存失效，父级关闭时停止。	-
+W01	N	H	yr.ui.controls	create	创建控件	X143	按有类型的创建描述分配代际句柄，复制初始文本与布局。九种构造共用控件生命周期。	YR_ControlsV1
+W02	N	H	yr.ui.controls	open	打开根控件	X143	指定模态，拒绝子控件重复接管。	YR_ControlsV1
+W03	N	H	yr.ui.controls	close	关闭与释放	X143	按单个句柄或本调用方全部关闭，回调栈退出后销毁，失效句柄拒绝访问。	YR_ControlsV1
+W04	N	H	yr.ui.controls	set_parent	调整控件树	X143	空父级表示摘下，子树由父管理但不转移调用方所有权。阻止循环及跨所有者挂接。	YR_ControlsV1
+W05	N	H	yr.ui.controls	set_view	更新通用外观	X143	尺寸、位置、锚点、可见性、启用、边框与色彩用有效位局部更新。	YR_ControlsV1
+W06	N	H	yr.ui.controls	set_text	内容与提示	X143	指定文本、提示内容、委托和宽度，调用内复制。	YR_ControlsV1
+W07	N	H	yr.ui.controls	set_skin	控件皮肤	X143	面板背景和按钮样式按类型校验，资源失败保留原皮肤。	YR_ControlsV1
+W08	N	H	yr.ui.controls	bind_input	输入事件绑定	X143	按事件绑定快捷键及点击、勾选、关闭操作，以调用方和事件标识路由，断开先拒新事件、注销并排空在途回调，再释放该调用方全部句柄。	YR_ControlsV1
+W09	N	H	yr.ui.controls	activate	主动触发按钮	X143	走与实际点击相同的禁用、关闭及重入检查。	YR_ControlsV1
+W10	N	H	yr.ui.controls	set_checked	勾选状态	X143	仅对勾选控件生效，状态不变不重复派发。	YR_ControlsV1
+W11	N	H	yr.ui.controls	layout	布局与网格	X143	行、列、网格、列表列宽及图标间距按布局类型传有界参数。	YR_ControlsV1
+W12	N	H	yr.ui.controls	select_page	切换页面	X143	绝对或相对页号，页数变化时重验。	YR_ControlsV1
+W13	N	H	yr.ui.controls	page_info	分页快照	X143	同一次只读查询取当前页和总页数。	YR_ControlsV1
+W14	N	H	yr.ui.controls	refresh	刷新列表	X143	仅令目标列表或图标条缓存失效，父级关闭时停止。	YR_ControlsV1

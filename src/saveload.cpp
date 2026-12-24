@@ -16,11 +16,15 @@
 #include "astar.h"
 #include "persistence/path_graph.h"
 #include "persistence/techno_order.h"
+#include "game/transport_restore.h"
+#include "game/extensions/upgrade_work.h"
 #include "persiststream.h"
 #include "persistence/save_file.h"
 #include "persistence/policy_block.h"
 #include "persistence/line_snapshot.h"
 #include "game/extensions/production_lines.h"
+#include "game/extensions/yrpp_a.h"
+#include "persistence/module_snapshot.h"
 #include "game/extensions/control_session.h"
 #include "persistence/autosave_job.h"
 #include "game/autosave.h"
@@ -31,6 +35,7 @@
 #include "persistence/load_reference.h"
 #include "game/building_index.h"
 #include "game/production_index.h"
+#include "game/ares_ui.h"
 #include "game/ares_sw.h"
 #include "game/ares_radar_jam.h"
 #include "game/ares_bounty.h"
@@ -137,6 +142,45 @@ extern unsigned int DAT_00AC51FC;
 #include "radsite.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "multiplayer.h"
+#include "persistence/motion_hold.inc"
+#include "_rect.h"
+#include "_surface.h"
+#include "game/save_preview.h"
+#include "unicode_text.h"
+
+SavePreview::Image SavePreview::Capture()
+{
+    auto* surface=CompositeSurface;
+    if (!config.enabled || !surface || !TacticalMap || surface->Bytes_Per_Pixel()!=2) return {};
+    const auto area=Intersect(TacticalRect,surface->Get_Rect());
+    if (area.Width<16 || area.Height<16) return {};
+    bool rgb565=true;
+    if (surface->Is_Direct_Draw()) {
+        auto* dd=surface->Get_DD_Surface();
+        DDPIXELFORMAT fmt{};
+        fmt.dwSize=sizeof fmt;
+        if (!dd || FAILED(dd->GetPixelFormat(&fmt))) return {};
+        rgb565=fmt.dwGBitMask==0x7e0;
+        if ((!rgb565 && fmt.dwGBitMask!=0x3e0) || fmt.dwBBitMask!=31 || fmt.dwRBitMask!=(rgb565 ? 0xf800 : 0x7c00)) return {};
+    }
+    Image image;
+    auto* data=surface->Lock(Point2D(area.X,area.Y));
+    if (!data) return {};
+    const bool ok=Sample(image,data,surface->Stride(),area.Width,area.Height,config.width,rgb565);
+    const Rect unchanged(0,0,0,0);
+    if (!surface->Unlock_Region(&unchanged) || !ok) return {};
+    return image;
+}
+
+namespace {
+struct SaveThumbnail final : NativeSave::AutoSaveSidecar {
+    SavePreview::Path target;
+    SavePreview::Image image;
+    explicit SaveThumbnail(const std::string& name) : target(YR::Unicode::Wide(name)),image(SavePreview::Capture()) {}
+    void Publish() noexcept override { SavePreview::Publish(target,image); }
+};
+}
+
 #endif
 
 // SYNTHETIC: GAMEMD 0x0067C480 SYMBOL
@@ -344,13 +388,15 @@ bool NativeSave::StartAutoSave(AutoSaveJob& job, const char* name, const wchar_t
 	if (!cfg || !YR::Spawn::CheckSaveDirectory(*cfg, true)) return false;
 	const auto target = YR::Spawn::SavePath(name, cfg);
 	const ClientSave client{Session.Type == GAME_NORMAL ? cfg->customMissionID : 0, Options.GameSpeed};
-	return job.Start(target.c_str(), client, [label](SaveVersionInfo& info, IStream* stream, AutoSaveState& state) {
+	return job.Start(target.c_str(), client, [label,&target](SaveVersionInfo& info, IStream* stream, AutoSaveState& state) {
 			FrameCost::Timer capture(FrameCost::SaveCapture);
 			FrameCost::Timer phase(FrameCost::SavePolicy);
 			FillSaveInfo(info, label);
-			if (!CapturePolicy(state.policy) || !GameExtensions::Lines::Capture(state.lines)) return false;
+			if (!GameExtensions::Modules::Capture(state.modules.bytes) || !CapturePolicy(state.policy) || !GameExtensions::Lines::Capture(state.lines)) return false;
 			phase.Next(FrameCost::SaveObjects);
 			if (!Put_All(stream, 0)) return false;
+			try { state.sidecar=std::make_unique<SaveThumbnail>(target); }
+			catch (...) {}
 			if (YR::Spawn::Replay::Active()) {
 				phase.Next(FrameCost::SaveCheckpoint);
 				state.checkpoint = YR::Spawn::Replay::CaptureAutoSave();
@@ -369,11 +415,24 @@ static bool WriteNativeGame(const char *file_name, const wchar_t *descr, ILockBy
 	FrameCost::FileOperation operation(false);
 	FrameCost::FileTimer file_cost(FrameCost::FileStage::Prepare);
 	NativeSave::PendingFile pending;
+	std::string target;
+	bool numbered = false;
 	if (!memory) {
 		if (YR::Spawn::SaveLoadDisabled()) return false;
-		const auto target = YR::Spawn::SavePath(file_name);
 		if (const auto* config = YR::Spawn::Current(); config && !YR::Spawn::CheckSaveDirectory(*config, true))
 			return false;
+		const auto* network = YR::Spawn::NetworkConfig();
+		numbered = network && network->numberNetworkSaves && Session.Type == GAME_IPX &&
+			file_name && !_stricmp(file_name,"SAVEGAME.NET");
+		char basename[13];
+		if (numbered) {
+			auto& next = YR::Spawn::networkSaves.nextNumber;
+			if (next < 0 && FAILED(NativeSave::NextNetworkNumber(
+				YR::Spawn::SavePath("SVGM_???.NET").c_str(),next))) return false;
+			if (next >= 1000) return false;
+			sprintf_s(basename,"SVGM_%03d.NET",next);
+		}
+		target = YR::Spawn::SavePath(numbered ? basename : file_name);
 		if (FAILED(pending.Prepare(target.c_str()))) return false;
 	}
 #else
@@ -414,7 +473,9 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (FAILED(info.Save(storage))) return false;
 	NativeSave::PolicyBlock policy;
-	if (!NativeSave::CapturePolicy(policy) || !policy.Write(storage)) return false;
+	NativeSave::ModuleSnapshot modules;
+    if (!GameExtensions::Modules::Capture(modules.bytes) || !modules.Write(storage)) return false;
+    if (!NativeSave::CapturePolicy(policy) || !policy.Write(storage)) return false;
 	NativeSave::LineSnapshot lines;
 	if (!GameExtensions::Lines::Capture(lines) || !lines.Write(storage)) return false;
 	static_assert(GAME_IPX == NativeSave::Network);
@@ -496,7 +557,16 @@ bool Save_Game(char const * file_name, wchar_t const * descr, bool bargraph)
 	storage.Release();
 	file_cost.Next(FrameCost::FileStage::Publish);
 	if (!memory) {
-		if (FAILED(pending.Publish())) return false;
+		if (FAILED(pending.Publish(!numbered))) {
+			if (numbered) YR::Spawn::networkSaves.nextNumber = -1;
+			return false;
+		}
+		if (numbered) ++YR::Spawn::networkSaves.nextNumber;
+		try {
+			const SavePreview::Path save=YR::Unicode::Wide(target);
+			if (SavePreview::config.enabled && SavePreview::menu) SavePreview::Publish(save,*SavePreview::menu);
+			else SavePreview::Publish(save,SavePreview::Capture());
+		} catch (...) {}
 		if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::GameSaved(pending.Target(), record.frame ? &record : nullptr);
 	}
 	file_cost.Stop();
@@ -527,6 +597,7 @@ bool Put_All(IStream * stream, int save_net)
 	HRESULT res;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	NativeSave::Motion::Scope motion;
 	if (!YR::Common::Engine::CanSave() || FAILED(Scen->Save(stream))) return false;
 #else
 	Scen->Save(stream);
@@ -923,7 +994,8 @@ void NativeSave::BeginScenarioLoad(int gameType)
 bool NativeSave::ValidateScenarioRoots()
 {
 	return ValidRoot(PlayerPtr, Houses, Presence::Required)
-		&& ValidRoot(GasSystem, ParticleSystems, Presence::Optional);
+		&& ValidRoot(GasSystem, ParticleSystems, Presence::Optional)
+		&& ObjectLinks::ValidateTransport();
 }
 
 void NativeSave::DiscardScenarioReferences()
@@ -968,6 +1040,7 @@ void NativeSave::DiscardUnownedRecords()
 
 void NativeSave::DiscardScenarioRestore()
 {
+	GameExtensions::UpgradeWork::DiscardBatches();
 	// ReadScenario has already retired the previous world. Unresolved objects
 	// were never active, so their destructors must not run gameplay logic.
 	struct InactiveWorld {
@@ -985,8 +1058,9 @@ void NativeSave::DiscardScenarioRestore()
 
 bool NativeSave::FinishScenarioLoad(const LineSnapshot& lines)
 {
-	// Post_Load_Game owns the single building and radar jam rebuilds.
+	// Post_Load_Game restores native indexes. Radar needs live module samples.
 	Post_Load_Game();
+	if (!GameExtensions::UpgradeWork::RestoreBatches()) return false;
 	if (!GameExtensions::Lines::Restore(lines)) return false;
 	if (!GameExtensions::Control::Validate()) return false;
 
@@ -1071,6 +1145,7 @@ bool Get_All(IStream * stream, bool save_net)
 
 	Clear_Scenario();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	NativeSave::Motion::Scope motion;
 	if (FAILED(Scen->Load(stream))) return false;
 	// Capture before legacy constructors consume any game randomness.
 	// Keep this checkpoint until post-load initialization has also finished.
@@ -1106,6 +1181,7 @@ bool Get_All(IStream * stream, bool save_net)
 	Init_Theater(Scen->Theater);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresUI::RebindTheaterPalettes();
 	if (FAILED(Rule->Load(stream))) return false;
 #else
 	Rule->Load(stream);
@@ -1494,7 +1570,7 @@ bool Get_All(IStream * stream, bool save_net)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!NativeSave::LoadTechnoOrder(stream, Technos, Feet)) return false;
+	if (!NativeSave::LoadTechnoOrder(stream, Technos, Feet) || !motion.Resolve()) return false;
 	Scen->UniqueID = savedID;
 #endif
 	return(true);
@@ -1872,7 +1948,10 @@ bool Get_Savefile_Info(char const * name, SaveVersionInfo * info)
 	if (SUCCEEDED(result) && info->MatchesNativeFormat()) {
 		NativeSave::PolicyBlock policy;
 		NativeSave::LineSnapshot lines;
-		if (!lines.Read(storage) || (!lines.words.empty() && !GameExtensions::Lines::Supported())) info->Set_Internal_Version(0);
+		NativeSave::ModuleSnapshot modules;
+        if (!modules.Read(storage) || !GameExtensions::Modules::Preflight(modules.bytes,
+            NativeSave::IsOffline(info->Get_Game_Type()) || GameExtensions::Modules::NetworkState())) info->Set_Internal_Version(0);
+        if (!lines.Read(storage) || (!lines.words.empty() && !GameExtensions::Lines::Supported())) info->Set_Internal_Version(0);
 		if (!policy.Read(storage, NativeSave::PolicyVersion(),NativeSave::VariableVersion())) info->Set_Internal_Version(0);
 	}
 #endif

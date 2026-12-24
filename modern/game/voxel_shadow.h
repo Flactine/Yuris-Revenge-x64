@@ -135,13 +135,13 @@ public:
 extern ShadowPoseCache ShadowPoses;
 
 inline bool Prepare_Shadow(ShadowPose& pose, const VoxelDataStruct& model, int layer, const Matrix3D& matrix,
-    bool aircraft, int dx, int dy, bool keyed, const UnitShadowScope* contour, const Point2D& point, const Rect& clip)
+    bool aircraft, int dx, int dy, bool keyed, const UnitShadowScope* contour, const Point2D& point, const Rect& clip, int frame=0)
 {
     auto* vox = model.VoxLib;
     auto* motion = model.MotLib;
     if (!vox || !motion || vox->Load_Failed() || motion->Load_Failed()
         || unsigned(layer) >= vox->Get_Layer_Count() || layer >= motion->Get_Layer_Count()
-        || motion->Get_Frame_Count() <= 0 || unsigned(vox->Get_Layer(layer).InfoIndex) >= vox->Get_Layer_Info_Count())
+        || motion->Get_Frame_Count() <= 0 || unsigned(frame)>=unsigned(motion->Get_Frame_Count()) || unsigned(vox->Get_Layer(layer).InfoIndex) >= vox->Get_Layer_Info_Count())
         return false;
     const auto& info = vox->Get_Layer_Info(layer, 0);
     if (!vox->Has_Dx11_Shadow_Columns(info)) return false;
@@ -150,7 +150,7 @@ inline bool Prepare_Shadow(ShadowPose& pose, const VoxelDataStruct& model, int l
     if (aircraft) camera.Scale(0.5f);
     VoxelDrawSystem::Begin_Dx11_Projection();
     VoxelDrawSystem::Prep_For_Shadow(vox, layer, 0, VoxelCameraMatrix * camera,
-        matrix * Matrix3D(motion->Get_Layer_Matrix(layer, 0)), VoxelShadowLightVector);
+        matrix * Matrix3D(motion->Get_Layer_Matrix(layer, frame)), VoxelShadowLightVector);
     const auto& corners = VoxelShadowRenderData[0].ShadowCorner;
     const auto center = 0.5f * (MaxVoxelBounds + MinVoxelBounds);
     const int width = int(MaxVoxelBounds.X - MinVoxelBounds.X) + 8;

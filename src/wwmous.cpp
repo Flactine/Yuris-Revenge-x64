@@ -36,10 +36,10 @@
 void __cdecl FUN_004068E0(char const * format, ...);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-static MouseWorker MousePollingThread;
 static std::timed_mutex MouseFallbackLock;
 static std::atomic<bool> MousePollingFallback{false};
 static std::atomic<bool> MouseInFocus{false};
+static MouseWorker MousePollingThread(MouseInFocus);
 WWMouseClass * _Mouse;
 HANDLE DAT_00B78168;
 #else

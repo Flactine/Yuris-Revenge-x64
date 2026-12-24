@@ -27,6 +27,11 @@
 #include "tracker.h"
 
 #include <math.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <algorithm>
+#include <memory>
+#include <vector>
+#endif
 
 // SYNTHETIC: GAMEMD 0x0071D370 SYMBOL
 // _$E2
@@ -82,6 +87,81 @@ static Cell const * Terrain_Footprint(BSizeType size)
 	if (size == BSIZE_00) return nullptr;
 	return static_cast<unsigned>(size) < ARRAY_SIZE(_OccupyLists) ? _OccupyLists[size] : _OccupyLists[BSIZE_11];
 }
+
+static bool Earlier_Terrain_Cell(const Cell& a,const Cell& b)
+{
+	return a.Y != b.Y ? a.Y < b.Y : a.X < b.X;
+}
+
+void TerrainTypeClass::Read_Footprint()
+{
+	if (CustomCells) delete[] Occupy;
+	CustomCells = 0;
+	const auto* section = Graphic_Name();
+	char value[INIClass::MAX_LINE_LENGTH];
+	ArtINI.Get_String(section,"Foundation","",value,sizeof(value));
+	if (_stricmp(value,"Custom")) {
+		Foundation = ArtINI.Get_BSizeType(section,"Foundation",Foundation);
+		Occupy = Terrain_Footprint(Foundation);
+		return;
+	}
+	Foundation = BSIZE_11;
+	Occupy = Terrain_Footprint(Foundation);
+	const int w = ArtINI.Get_Int(section,"Foundation.X",0);
+	const int h = ArtINI.Get_Int(section,"Foundation.Y",0);
+	if (w<1 || h<1 || w>MAP_CELL_W || h>MAP_CELL_H) return;
+	std::vector<Cell> cells;
+	for (int i=0;i<w*h;++i) {
+		char key[32];
+		sprintf_s(key,"Foundation.%d",i);
+		if (!ArtINI.Get_String(section,key,"",value,sizeof(value))) break;
+		int x,y;
+		char tail;
+		if (sscanf_s(value," %d , %d %c",&x,&y,&tail,1u)!=2 ||
+			x<0 || y<0 || x>=w || y>=h) return;
+		cells.emplace_back(x,y);
+	}
+	// Canonicalize once per art binding. No occupancy-time sorting or per-cell allocation.
+	std::sort(cells.begin(),cells.end(),Earlier_Terrain_Cell);
+	if (cells.empty() || !(cells.front()==Cell(0,0))) return;
+	cells.erase(std::unique(cells.begin(),cells.end()),cells.end());
+	auto* list = new Cell[cells.size()+1];
+	std::copy(cells.begin(),cells.end(),list);
+	list[cells.size()] = REFRESH_EOL;
+	Occupy = list;
+	CustomCells = unsigned(cells.size());
+}
+
+HRESULT TerrainTypeClass::Save_Footprint(IStream* stream) const
+{
+	if (!CustomCells) return S_OK;
+	ULONG done = 0;
+	const ULONG bytes = CustomCells*sizeof(Cell);
+	return stream && stream->Write(Occupy,bytes,&done)==S_OK && done==bytes ? S_OK : STG_E_WRITEFAULT;
+}
+
+HRESULT TerrainTypeClass::Load_Footprint(IStream* stream,unsigned count)
+{
+	static_assert(sizeof(Cell)==4);
+	if (count>MAP_CELL_TOTAL || (count && Foundation!=BSIZE_11)) return E_FAIL;
+	std::unique_ptr<Cell[]> list;
+	if (count) {
+		list.reset(new(std::nothrow) Cell[count+1]);
+		if (!list) return E_OUTOFMEMORY;
+		ULONG done = 0;
+		const ULONG bytes = count*sizeof(Cell);
+		if (!stream || stream->Read(list.get(),bytes,&done)!=S_OK || done!=bytes ||
+			!(list[0]==Cell(0,0))) return STG_E_READFAULT;
+		for (unsigned i=1;i<count;++i)
+			if (unsigned(list[i].X)>=MAP_CELL_W || unsigned(list[i].Y)>=MAP_CELL_H ||
+				!Earlier_Terrain_Cell(list[i-1],list[i])) return E_FAIL;
+		list[count] = REFRESH_EOL;
+	}
+	if (CustomCells) delete[] Occupy;
+	CustomCells = count;
+	Occupy = count ? list.release() : Terrain_Footprint(Foundation);
+	return S_OK;
+}
 #endif
 
 // FUNCTION: GAMEMD 0x0071DA80
@@ -89,6 +169,9 @@ TerrainTypeClass::TerrainTypeClass(char const * ininame) :
 	BASECLASS(ininame),
 	HeapID(TERRAIN_NONE),
 	Foundation(BSIZE_FIRST),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CustomCells(0),
+#endif
 	RadarColor(0, 0, 0),
 	TemperateOccupationBits(7),
 	SnowOccupationBits(7),
@@ -127,6 +210,7 @@ TerrainTypeClass::TerrainTypeClass(NoInitClass const & x) :
 TerrainTypeClass::~TerrainTypeClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (CustomCells) delete[] Occupy;
     // FileSystem owns cached SHP references. Theater bytes are this type's array.
     if (ImageAllocated) delete [] static_cast<char const *>(ImageData);
     ImageData = nullptr;
@@ -235,10 +319,10 @@ bool TerrainTypeClass::Read_INI(CCINIClass & ini)
 		IsTiberiumSpawn = ini.Get_Bool(Name(), "SpawnsTiberium", IsTiberiumSpawn);
 		IsFlammable = ini.Get_Bool(Name(), "IsFlammable", IsFlammable);
 
-		Foundation = ArtINI.Get_BSizeType(Graphic_Name(), "Foundation", Foundation);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Occupy = Terrain_Footprint(Foundation);
+		Read_Footprint();
 #else
+		Foundation = ArtINI.Get_BSizeType(Graphic_Name(), "Foundation", Foundation);
 		Occupy = _OccupyLists[Foundation];
 #endif
 
@@ -284,6 +368,13 @@ void TerrainTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(IsTiberiumSpawn);
 	crc(IsFlammable);
 	crc(Foundation);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(int(CustomCells));
+	for (unsigned i=0;i<CustomCells;++i) {
+		crc(int(Occupy[i].X));
+		crc(int(Occupy[i].Y));
+	}
+#endif
 	crc(IsAnimated);
 	crc(AnimationRate);
 	crc(AnimationProbability);
@@ -292,14 +383,22 @@ void TerrainTypeClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x0071E1D0
 HRESULT STDMETHODCALLTYPE TerrainTypeClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CustomCells) delete[] Occupy;
+#endif
 	HRESULT result = BASECLASS::Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const unsigned count = CustomCells;
+	CustomCells = 0;
+	Occupy = nullptr;
+#endif
 	if (SUCCEEDED(result)) {
 		new (this) TerrainTypeClass(NoInitClass());
 
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Occupy = Terrain_Footprint(Foundation);
+		if (FAILED(result=Load_Footprint(stream,count))) return result;
 #else
 		Occupy = _OccupyLists[Foundation];
 #endif
@@ -312,11 +411,20 @@ HRESULT STDMETHODCALLTYPE TerrainTypeClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x0071E240
 HRESULT STDMETHODCALLTYPE TerrainTypeClass::Save(IStream * stream, BOOL cleardirty)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The native image must not contain a process address, including stock lists.
+	const auto* list = Occupy;
+	Occupy = nullptr;
+	const HRESULT result = BASECLASS::Save(stream, cleardirty);
+	Occupy = list;
+	return FAILED(result) ? result : Save_Footprint(stream);
+#else
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		result = S_OK;
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0071E260

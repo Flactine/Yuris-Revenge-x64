@@ -6,6 +6,7 @@
 #include "sw_sidebar_api.h"
 #include "extension_ui.h"
 #include "game/extensions/yard_ui.h"
+#include "game/extensions/client_presentation.h"
 #include "extension_host.h"
 #include "game/common_draw.h"
 #include "game/ares_ui.h"
@@ -118,6 +119,7 @@ struct Local {
     int previousSkin = -1;
     std::vector<PhobosSWItemV1> slots;
     std::vector<Column> columns;
+    int fireColumn{};
     // Slot identities are checked again after layout, scroll or owner changes.
     std::unique_ptr<YR::Display::SidebarPulse[]> flashes;
     unsigned pass{}, now{};
@@ -257,7 +259,11 @@ bool Prepare()
     if (from >= 0 && s.skin != from && (s.skin != skin || s.previousSkin != from)) Skin(from);
     const bool refresh = s.skin != skin || s.columns.empty();
     if (s.skin != skin) Skin(skin);
-    if (update || refresh) Position();
+    if (update || refresh) {
+        Position();
+        const int count=int(s.columns.size());
+        s.fireColumn=Client::Visual(YR_UI_FIRE_COLUMN,0,count-1,count);
+    }
     return true;
 }
 
@@ -304,7 +310,7 @@ void Button(Surface& surface, const PhobosSWItemV1& item, int color, int hover,
         canvas.Image(SidebarDrawer, Effect(false), 0, at, ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_DARKEN));
     const bool ready = !sw->IsSuspended &&
         (type->UseChargeDrain ? sw->ChargeDrainState == SuperClass::READY : sw->Is_Ready());
-    const auto* key = ready && state.options.fire_keys && item.column == 0 ? FireLabel(item.row) : nullptr;
+    const auto* key = ready && state.options.fire_keys && item.column == state.fireColumn ? FireLabel(item.row) : nullptr;
     if (auto* text = key ? key : sw->NameReadiness())
         canvas.Text(text, Point2D(item.x + 30, item.y + 1), color,
             TextPrintType(TPF_8POINT | TPF_FULLSHADOW | TPF_CENTER | 0x400));
@@ -363,7 +369,7 @@ public:
             sprintf_s(name, "FireTacticalSW%d", row + 1);
             label = Format(AresCSF::CommandText("TXT_FIRE_TACTICAL_SW_XX", L"Fire Super Weapon %d", L"\u53d1\u5c04\u8d85\u7ea7\u6b66\u5668 %d"));
             description = Format(AresCSF::CommandText("TXT_FIRE_TACTICAL_SW_XX_DESC",
-                L"Fire the Super Weapon in slot %d of the first column.", L"\u53d1\u5c04\u8d85\u6b66\u4fa7\u8fb9\u680f\u9996\u5217\u7b2c %d \u9879"));
+                L"Fire the Super Weapon in slot %d of the hotkey column.", L"\u53d1\u5c04\u8d85\u6b66\u4fa7\u8fb9\u680f\u70ed\u952e\u5217\u7b2c %d \u9879"));
         }
     }
     const char* Get_Unique_Name() const override { return name; }
@@ -375,8 +381,10 @@ public:
     void Execute(int) const override {
         if (!UIInteractive() || !Prepare()) return;
         if (row < 0) { Switch(); return; }
-        if (!state.expanded || state.columns.empty() || row >= state.columns.front().count) return;
-        const int id = state.slots[row].index;
+        if (!state.expanded || unsigned(state.fireColumn)>=state.columns.size()) return;
+        const auto& column=state.columns[state.fireColumn];
+        if (row>=column.count) return;
+        const int id = state.slots[column.first+row].index;
         if (Current(id)) Activate(id);
     }
 };

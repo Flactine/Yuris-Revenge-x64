@@ -5,6 +5,7 @@
 #include "abstype.h"
 #include "aitrig.h"
 #include "ares_csf.h"
+#include "ares_logging.h"
 #include "debug_log.h"
 #include "command.h"
 #include "globals.h"

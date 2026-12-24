@@ -3,9 +3,12 @@
 #include "../../windows_file.h"
 #include "geometry.h"
 #include "yard_ui.h"
+#include "client_presentation.h"
 #include "loose_assets.h"
 #include "service_lookup.h"
 #include "companion_ui.h"
+#include "client_binding.h"
+#include "optional_policies.h"
 #include "game/common_house.h"
 #include "scenario.h"
 #include "session.h"
@@ -193,10 +196,61 @@ const YR_YardSkinV1* Api()
     return Lookup<YR_YardSkinV1>(YR_YARD_SKIN_SERVICE, 1);
 }
 int pending = -2;
+// An opening action is borrowed only until this service group is reconfigured.
+uint64_t pendingRevision{};
 uint64_t configured{};
 uint32_t tick{};
 YR_YardFrameV1 frame{};
 int boundary = -1;
+// Local UI only. Keep no building or type pointer after the request.
+// One running transition and one replaceable queued destination.
+bool retirePanel = false;
+struct Origin {
+    int id = -1;
+    int owner = -1;
+    bool lost = false;
+    void Invalidate(int key) {
+        if (id == key) lost = true;
+    }
+};
+struct Sources {
+    Origin current{}, queued{};
+    int queuedFrom = -1;
+    bool returning = false;
+
+    void Advance(const YR_YardFrameV1& sample) {
+        if (queuedFrom >= 0 && (sample.from != queuedFrom || sample.from == sample.to)) {
+            current = queued;
+            queued = {};
+            queuedFrom = -1;
+            returning = false;
+        }
+        if (!current.lost && current.id >= 0 && (!PlayerPtr || current.owner != PlayerPtr->Fetch_ID())) {
+            current.lost = true;
+            retirePanel = true;
+        }
+    }
+} origins;
+
+bool Request(const YR_YardSkinV1* api, int cause, const BuildingClass* yard, int side) {
+    if (!api || !api->request || !api->frame) return false;
+    const auto now = GetTickCount();
+    YR_YardFrameV1 before{};
+    if (!api->frame(api->state,now,&before)) return false;
+    origins.Advance(before);
+    if (!api->request(api->state,now,cause,yard ? yard->Class->Name() : nullptr,side)) return false;
+    Origin source;
+    if (yard) source = {yard->Fetch_ID(),yard->House->Fetch_ID(),false};
+    if (before.from != before.to) {
+        origins.queued = source;
+        origins.queuedFrom = before.from;
+    } else {
+        origins = {};
+        origins.current = source;
+    }
+    return true;
+}
+
 YR::Display::SidebarFlash flash;
 YR::Display::ModularSidebar layout;
 uint64_t settingsRevision{}, hudRevision{};
@@ -228,6 +282,11 @@ bool BeginFactoryTabs(CCINIClass* map)
     factoryRevision = 0;
     factoryOverrides.clear();
     if (!PlayerPtr || Session.MultiplayerObserver || !FactoryTabsAvailable()) return false;
+    int32_t enabled{};
+    if (Client::Factory(Policies::Tail<YR_ClientFactoryV1>("Phobos.HUD"),ConfigView(map,""),nullptr,enabled)) {
+        if (enabled) factoryRevision=GameModule().ServiceRevision();
+        return enabled!=0;
+    }
     constexpr auto key = "SetTabBySelectingFactory";
     const bool fallback = RuleINI && RuleINI->Get_Bool("General", key, false);
     if (!(map ? map->Get_Bool("General", key, fallback) : fallback)) return false;
@@ -239,6 +298,11 @@ bool BeginFactoryTabs(CCINIClass* map)
 // an entry. Never retain the borrowed map INI or inspect it during selection.
 void ConfigureFactoryTab(CCINIClass* map, const BuildingTypeClass& type)
 {
+    int32_t page=-1;
+    if (Client::Factory(Policies::Tail<YR_ClientFactoryV1>("Phobos.HUD"),ConfigView(map,""),type.Name(),page)) {
+        if (page>=0) factoryOverrides[type.HeapID]=page;
+        return;
+    }
     constexpr auto key = "SetTabBySelecting";
     if (RuleINI) RuleINI->Reset();
     if (map) map->Reset();
@@ -297,6 +361,8 @@ void Configure(const YR_SidebarConfigV2* config)
     // modules even without an active yard skin or six-category header.
     YR::Display::Reset_Sidebar_Modules();
     YR::Display::vehiclePages = {};
+    origins = {};
+    retirePanel = false;
     frame = {};
     shown.reset();
     prior.reset();
@@ -305,12 +371,17 @@ void Configure(const YR_SidebarConfigV2* config)
     factoryRevision = 0;
     factoryOverrides.clear();
     boundary = -1;
-    int opening = pending;
+    const int opening = pending >= -1 && pendingRevision == GameModule().ServiceRevision() ? pending : -2;
     pending = -2;
+    pendingRevision = 0;
     ++settingsRevision;
     hudRevision = 0;
     const auto* hud = Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD",1);
-    if (hud && hud->hidden && config && config->read && Scen && PlayerPtr && !Session.MultiplayerObserver) {
+    const auto* plan=Client::current.Get(GameModule().ServiceRevision(),YR_CLIENT_SIDEBAR);
+    if (plan && config && Scen && PlayerPtr && !Session.MultiplayerObserver) {
+        Client::Apply(plan->panel,flash,layout);
+        hudRevision=GameModule().ServiceRevision();
+    } else if (hud && hud->hidden && config && config->read && Scen && PlayerPtr && !Session.MultiplayerObserver) {
         char value[64];
         YR::Display::ReadSidebarEffects([&](bool player, const char* section, const char* key) {
             value[0] = 0;
@@ -340,8 +411,22 @@ void MapAction(int side)
     if (side < -1 || side >= Sides.Count() || Session.MultiplayerObserver) return;
     auto* api = Api();
     if (!api || !api->request) return;
-    if (!configured) pending = side;
-    else if (Active()) api->request(api->state,GetTickCount(),YR_YARD_MAP,nullptr,side);
+    if (Active()) {
+        Request(api,YR_YARD_MAP,nullptr,side);
+    } else {
+        pending = side;
+        pendingRevision = GameModule().ServiceRevision();
+    }
+}
+
+void Lost(const BuildingClass& yard) noexcept
+{
+    if (origins.current.id < 0 && origins.queued.id < 0) return;
+    const int id = yard.Fetch_ID();
+    if (id < 0) return;
+    if (origins.current.id == id) retirePanel = true;
+    origins.current.Invalidate(id);
+    origins.queued.Invalidate(id);
 }
 
 void Building(const BuildingClass& yard, bool primary)
@@ -350,8 +435,7 @@ void Building(const BuildingClass& yard, bool primary)
         !yard.IsActive || Session.MultiplayerObserver) return;
     if (yard.Class->ToBuild == RTTI_BUILDINGTYPE && Active()) {
         auto* api = Api();
-        if (api && api->request && api->request(api->state,GetTickCount(),
-            primary ? YR_YARD_PRIMARY : YR_YARD_SELECT,yard.Class->Name(),-1)) return;
+        if (Request(api,primary ? YR_YARD_PRIMARY : YR_YARD_SELECT,&yard,-1)) return;
     }
     if (primary || !factoryRevision) return;
     const bool six = Layout().six && YR::Display::Floating_Radar() && YR::Display::vehiclePages.ready &&
@@ -375,14 +459,30 @@ void BeginFrame(unsigned now, int height)
         frame.from = frame.to = Scen ? Scen->PlayerSideIndex : -1;
         return;
     }
+    origins.Advance(frame);
+    if (origins.current.lost) {
+        // The old service queues a home request while a sweep is running.
+        // Hide invalid art immediately, without replacing a newer valid request.
+        const int home = Scen ? Scen->PlayerSideIndex : -1;
+        if (origins.queuedFrom < 0) {
+            if (frame.from == home && frame.to == home) origins = {};
+            else if (!origins.returning && api->request)
+                origins.returning = api->request(api->state,now,YR_YARD_MAP,nullptr,-1) != 0;
+        }
+        frame.from = frame.to = home;
+        frame.progress = 1000;
+        return;
+    }
     if (frame.from == frame.to || frame.progress == 1000) return;
     tick = now;
     // First destination row not yet revealed. The 62-pixel tail exits below the HUD.
-    boundary = (std::max)(0,int((int64_t(height)+62)*frame.progress/1000)-3);
+    boundary = Client::Wipe(frame.from,frame.to,frame.progress,height,
+        (std::max)(0,int((int64_t(height)+62)*frame.progress/1000)-3));
 }
 
 int Effective(int requested)
 {
+    if (origins.current.lost && Scen) return Scen->PlayerSideIndex;
     return requestedSide == requested && shownSide >= 0 ? shownSide : requested;
 }
 
@@ -401,7 +501,16 @@ bool PreparePanel(int height)
     BeginFrame(GetTickCount(), height);
     const int home = Scen->PlayerSideIndex;
     const int target = frame.to;
-    bool changed = false;
+    bool changed = retirePanel;
+    if (retirePanel) {
+        // Another request may have arrived before the first draw after loss.
+        // Never use a retired image as the source or the missing-art fallback.
+        retirePanel = false;
+        shown.reset();
+        prior.reset();
+        requestedSide = shownSide = priorSide = panelEdge = boundary = -1;
+        YR::Display::Reset_Sidebar_Modules();
+    }
     if (shownSide < 0) shownSide = home;
     if (requestedSide != target) {
         requestedSide = target;

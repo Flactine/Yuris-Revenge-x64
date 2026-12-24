@@ -3,8 +3,17 @@
 #include "always.h"
 #include "geometry.h"
 #include "placing.h"
+#include "yrpp_b2_followup_access.h"
+#include "placement_forms.h"
+#include "velocity.h"
+#include "build_limits.h"
+#include "../engine_lifetime.h"
+extern CCINIClass RA2MDINI;
 #include "rule_views.h"
+#include "construction_cover.h"
 #include "placing_api.h"
+#include "yrpp_b2_access.h"
+#include "yrpp_b2_build.h"
 #include "placing_selection.h"
 #include "service_lookup.h"
 #include "rules_session.h"
@@ -46,7 +55,10 @@ struct Request {
 };
 std::vector<Request> pending;
 std::unordered_map<const TechnoTypeClass*,Visual> visuals;
-bool enabled{},autoEnabled{};
+bool enabled{};
+uint64_t placingRevision{};
+const PhobosPlacingAutoV1* autoPolicy{};
+Selection::Selector candidatePolicy{};
 int replaying=-1;
 
 const PhobosPlacingV1* Api() {
@@ -82,7 +94,7 @@ bool CanVacate(const CellClass& tile,BuildingTypeClass& type,HouseClass& h,
     if (!tile.OccupierPtr || !tile.Is_Clear_To_Build(type.Speed,&type,&h,nullptr,true)) return false;
     bool blocker=false;
     for (auto* obj=tile.OccupierPtr;obj;obj=obj->Next) {
-        if (obj==deployer) continue;
+        if (obj==deployer || GameExtensions::RuleViews::CanCover(obj)) continue;
         blocker=true;
         if (obj->RTTI!=RTTI_INFANTRY && obj->RTTI!=RTTI_UNIT) return false;
         auto& u=*static_cast<FootClass*>(obj);
@@ -164,10 +176,7 @@ bool Evacuate(const PhobosPlacingV1& api,BuildingTypeClass& type,Cell origin,
 }
 
 Selection::Selector CandidatePolicy() {
-    const auto* base=Api();
-    if (!base || base->struct_size<sizeof(PhobosSiteSelectionV1)) return nullptr;
-    const auto* table=GameModule().FindService(PH_PLACING_SERVICE,1,sizeof(PhobosSiteSelectionV1));
-    return table==base ? static_cast<const PhobosSiteSelectionV1*>(table)->select : nullptr;
+    return placingRevision==GameModule().ServiceRevision() ? candidatePolicy : nullptr;
 }
 
 State Scan(HouseClass& h,BuildingTypeClass& type,Cell origin,
@@ -214,11 +223,7 @@ struct Retry {
 };
 std::unordered_map<const MissionClass*,Retry> automatic;
 const PhobosPlacingAutoV1* AutoApi() {
-    if (!autoEnabled) return nullptr;
-    const auto* base=Api();
-    if (!base || base->struct_size<sizeof(PhobosPlacingAutoV1)) return nullptr;
-    const auto* api=reinterpret_cast<const PhobosPlacingAutoV1*>(base);
-    return api->decide ? api : nullptr;
+    return enabled && placingRevision==GameModule().ServiceRevision() ? autoPolicy : nullptr;
 }
 
 int RetryDelay(const PhobosPlacingAutoV1& api,TechnoClass& actor,BuildingTypeClass& type,
@@ -282,6 +287,8 @@ BuildingClass* Resolve(HouseClass& h,const Request& r) {
 }
 }
 
+#include "placement_forms.inc"
+
 bool EndAuto(const MissionClass& actor) {
     return !automatic.empty() && automatic.erase(&actor)!=0;
 }
@@ -296,6 +303,27 @@ bool DeployPreview(const UnitClass& u,const Cell& origin) {
     auto* t=Deployment(u,u.PositionCell);
     return t && u.House && Eligible(*t,*u.House) && AutoApi() &&
         Scan(*u.House,*t,origin,nullptr,&u)==State::Waiting;
+}
+bool ScriptDeploy(UnitClass& u) {
+    if (!RulesActive() || !Api() || !u.Class || !u.Class->DeploysInto || !u.House) return false;
+    if (u.CurrentMission==MISSION_UNLOAD || u.MissionQueue==MISSION_UNLOAD ||
+        (u.CurrentMission==MISSION_HUNT && (u.Status==2 || u.Status==1 || u.NavCom))) return true;
+    auto* form=Deployment(u,u.PositionCell);
+    const Cell at=form->Width()>2 || form->Height(false)>2 ? Adjacent_Cell(u.PositionCell,FACING_NW) : u.PositionCell;
+    if (form->IsCanPlaceAnywhere || form->Legal_Placement_Except(at,u.House,&u) || DeployPreview(u,at)) {
+        u.Assign_Destination(nullptr,true);
+        u.Assign_Target(nullptr);
+        u.QueueMission(MISSION_UNLOAD,false);
+    } else {
+        const int action=B2::Deploy(B2::Build(),u.Class->HeapID,form->HeapID);
+        if (action==YR_B2_DEPLOY_NATIVE) return false;
+        if (action==YR_B2_DEPLOY_WAIT) return true;
+        // Let the native hunt handler run its existing clear-spot search.
+        // This is one request, never a second scan from the team update.
+        u.Set_Mission(MISSION_HUNT);
+        u.Status=2;
+    }
+    return true;
 }
 int DeployDelay(UnitClass& u) {
     auto* t=Deployment(u,u.PositionCell);
@@ -344,7 +372,30 @@ void BindVisual(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type)
         if (_stricmp(text,"none")==0) *text=0;
         strcpy_s(field,text);
     };
-    if (unit) {
+    YR_DeployStyleV1 v{};
+    bool fromOverride=false;
+    auto preview=[&]() {
+        if (!unit) return false;
+        if (B2::OverridePreview(cfg,type.Name(),v)) { fromOverride=true; return true; }
+        const auto* plan=B2::Build();
+        if (!plan || !plan->preview) return false;
+        v.struct_size=sizeof(v);
+        try { return plan->preview(&cfg,type.Name(),&v)==1 && B2::Preview(v); }
+        catch (...) { return false; }
+    };
+    if (preview()) {
+        style.anim=B2::PreviewAnimation(v.animation,[](const char* name) {
+            const int id=int(AnimTypeClass::From_Name(name));
+            return unsigned(id)<unsigned(AnimTypes.Count()) && AnimTypes[id] ? id : -1;
+        },[&](YR_DeployStyleV1& fallback) {
+            return fromOverride && B2::OverridePreview(cfg,"",fallback);
+        });
+        strcpy_s(style.shape,v.shape);
+        strcpy_s(style.palette,v.palette);
+        style.x=v.x;
+        style.y=v.y;
+        style.z=v.z;
+    } else if (unit) {
         char animation[128]{};
         read("General","DeployPlanning.Anim",animation);
         read(type.Name(),"DeployPlanning.Anim",animation);
@@ -370,11 +421,12 @@ void BindVisual(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type)
         apply("AudioVisual");
         apply(type.Name());
     } else {
-        read(type.Name(),"Engineer.CaptureProgress.SHP",style.shape);
-        read(type.Name(),"Engineer.CaptureProgress.Palette",style.palette);
+        if (const auto* api=RuleViews::BuildingService())
+            api->capture_art(&cfg,type.Name(),style.shape,style.palette,sizeof(style.shape));
     }
     if (*style.shape || *style.palette || style.anim>=0 || style.x || style.y || style.z)
         visuals.insert_or_assign(&type,style);
+    else visuals.erase(&type);
 }
 const Visual* Style(const TechnoTypeClass* type)
 {
@@ -383,19 +435,39 @@ const Visual* Style(const TechnoTypeClass* type)
     return it==visuals.end() ? nullptr : &it->second;
 }
 void Clear() {
+    ResetDrag(true);
     visuals.clear();
     automatic.clear();
     for (const auto& job:pending) ClearCopy(job.product);
     pending.clear();
-    enabled=autoEnabled=false;
+    enabled=false;
+    placingRevision=0;
+    candidatePolicy=nullptr;
+    autoPolicy=nullptr;
     replaying=-1;
 }
 void Configure(CCINIClass* map) {
-    if (!Api()) return;
-    constexpr auto key="ExtendedBuildingPlacing";
-    const bool base=RuleINI && RuleINI->Get_Bool("General",key,false);
-    enabled=map ? map->Get_Bool("General",key,base) : base;
-    autoEnabled=enabled && GameModule().FindService(PH_PLACING_SERVICE,1,sizeof(PhobosPlacingAutoV1));
+    enabled=false;
+    placingRevision=0;
+    candidatePolicy=nullptr;
+    autoPolicy=nullptr;
+    const auto* base=Api();
+    if (!base) return;
+    initial=direction=0;
+    enabled=RuleViews::PlacementMode(initial);
+    direction=initial;
+    // Bind each optional prefix once per rules session. Never carry a
+    // callback across a module revision or infer length from a longer sibling.
+    const auto optional=[&](uint32_t size) {
+        return base->struct_size>=size && GameModule().FindService(PH_PLACING_SERVICE,1,size)==base;
+    };
+    if (optional(sizeof(PhobosPlacingAutoV1))) {
+        const auto* ext=reinterpret_cast<const PhobosPlacingAutoV1*>(base);
+        if (ext->decide) autoPolicy=ext;
+    }
+    if (optional(sizeof(PhobosSiteSelectionV1)))
+        candidatePolicy=reinterpret_cast<const PhobosSiteSelectionV1*>(base)->select;
+    placingRevision=GameModule().ServiceRevision();
 }
 bool Preview(const CellClass& tile,BuildingTypeClass& type,HouseClass& h) {
     if (!Eligible(type,h) || !CanVacate(tile,type,h,nullptr)) return false;
@@ -425,7 +497,7 @@ bool Wait(HouseClass& h,BuildingClass& b,int order,const Cell& pos) {
     for (const auto& r:pending) if (r.product==b.Fetch_ID() && r.origin==pos) return true;
     Cancel(b);
     const auto* api=Api();
-    if (!api || Inspect(*api,h,*b.Class,pos,true)!=State::Waiting) return false;
+    if (!api || Inspect(*api,h,*Selected(b),pos,true)!=State::Waiting) return false;
     pending.push_back({h.Fetch_ID(),b.Fetch_ID(),order,int(b.Class->BuildCat),b.Class->Naval,pos,uint32_t(Frame)});
     return true;
 }
@@ -445,7 +517,7 @@ void Tick(HouseClass& h) {
         auto* b=Resolve(h,job);
         auto state=State::Impossible;
         if (b && Eligible(*b->Class,h) && (job.order<=-2 || b->Who_Can_Build_Me(false,false))) {
-            state=Inspect(*api,h,*b->Class,job.origin,(step&PH_PLACE_MOVE)!=0,true);
+            state=Inspect(*api,h,*Selected(*b),job.origin,(step&PH_PLACE_MOVE)!=0,true);
         }
         if (state==State::Waiting && !(step&PH_PLACE_LAST)) { ++i; continue; }
         // Native placement may release the factory, start the next queue entry

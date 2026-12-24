@@ -6,15 +6,21 @@
 #include "building.h"
 #include "builtype.h"
 #include "house.h"
+#include "houstype.h"
+#include <cstring>
 #include "globals.h"
+#include "extensions/yrpp_b2_sample.inc"
 #include <map>
 #include <unordered_map>
 
 namespace AresRadarJam {
+namespace Jam = GameExtensions::Battle::Jamming;
 namespace {
 struct Receiver {
     HouseClass *Owner;
     Coord Position;
+    int Type;
+    bool Neutral;
     unsigned Count = 0;
 };
 struct Source {
@@ -22,17 +28,25 @@ struct Source {
     unsigned Allies;
     Coord Position;
     long long Range;
+    int Type, Kind;
+    YR_TechnoRefV1 Actor{};
+
+    void Revoke() const
+    {
+        Jam::Revoke(Owner,Actor,Type,{Position.X,Position.Y,Position.Z});
+    }
 
     bool Covers(Receiver const &r) const
     {
         const unsigned id = unsigned(r.Owner->HeapID);
-        if (Owner == r.Owner || (id < 32 && (Allies & (1u << id)))) return false;
+        const int relation=Jam::Relation(Owner==r.Owner,id,Allies);
         // Use the engine's 3D lepton positions, including aircraft altitude.
         // Convert before subtraction and squaring even for huge INI radii.
         const double dx = double(Position.X) - r.Position.X;
         const double dy = double(Position.Y) - r.Position.Y;
         const double dz = double(Position.Z) - r.Position.Z;
-        return dx*dx + dy*dy + dz*dz <= double(Range) * double(Range);
+        return dx*dx + dy*dy + dz*dz <= double(Range) * double(Range) &&
+            Jam::Affects(Type,Kind,r.Type,relation,r.Neutral);
     }
 };
 using Columns = std::multimap<long long, Receiver>;
@@ -61,6 +75,7 @@ void DropSource(TechnoClass const *object)
     auto &sources = State().Sources;
     if (auto i = sources.find(object); i != sources.end()) {
         Change(i->second, nullptr, false);
+        i->second.Revoke();
         sources.erase(i);
     }
 }
@@ -92,9 +107,14 @@ void Synchronize(TechnoClass const &object)
         if (site.Class->IsRadar || site.Class->SpySat) {
             auto i = grid.Receivers.find(&object);
             if (i == grid.Receivers.end() || i->second->second.Owner != site.House ||
+                i->second->second.Type != site.Class->Fetch_Heap_ID() ||
                 !(i->second->second.Position == site.Position)) {
                 DropReceiver(&object);
-                Receiver r{site.House, site.Position};
+                // Snapshot the named neutral house once at registration.
+                // Ownership changes already replace the entire receiver.
+                const auto* country=site.House->Class;
+                Receiver r{site.House, site.Position, site.Class->Fetch_Heap_ID(),
+                           country && !_stricmp(country->Name(),"Neutral")};
                 // On installation only. Arbitrarily large radii mean that any
                 // active emitter may cover a new site, regardless of origin.
                 for (auto const &entry : grid.Sources) if (entry.second.Covers(r)) ++r.Count;
@@ -107,16 +127,35 @@ void Synchronize(TechnoClass const &object)
         DropSource(&object);
         return;
     }
-    const Source next{object.House, object.House->Allied_House_Mask(), object.Position, 256LL * type->RadarJamRadius};
+    Source next{object.House, object.House->Allied_House_Mask(), object.Position, 256LL * type->RadarJamRadius,
+                type->Fetch_Heap_ID(),int(type->Fetch_RTTI())};
     auto [i, added] = grid.Sources.try_emplace(&object, next);
     auto &old = i->second;
-    if (added) Change(next, nullptr, true);
-    else if (old.Owner != next.Owner || old.Allies != next.Allies ||
+    const bool replaced=!added && (old.Owner!=next.Owner || old.Type!=next.Type || old.Kind!=next.Kind);
+    if (replaced) old.Revoke();
+    if (!added && !replaced && old.Position==object.Position && old.Actor.registration) {
+        next.Actor=old.Actor;
+    } else if (GameExtensions::Battle::Enabled(YR_B_ECONOMY)) {
+        // The DLL owns the interval and restores its last sample before
+        // Rebuild. Query only a new emitter or a pending position change.
+        auto e=GameExtensions::Battle::Native(YR_B_ECONOMY,0,object.House,&object);
+        next.Actor=e.actor;
+        if (next.Actor.registration) {
+            e.type_index=next.Type;
+            e.position={object.Position.X,object.Position.Y,object.Position.Z};
+            const auto pos=Jam::Sample(e);
+            next.Position=Coord(pos.x,pos.y,pos.z);
+        }
+    }
+    if (added) {
+        old=next;
+        Change(next, nullptr, true);
+    } else if (replaced || old.Allies != next.Allies ||
              old.Range != next.Range || !(old.Position == next.Position)) {
         Change(old, &next, false);
         Change(next, &old, true);
         old = next;
-    }
+    } else old.Actor=next.Actor;
 }
 
 bool Jammed(TechnoClass const *receiver)

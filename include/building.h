@@ -46,8 +46,11 @@ class BuildingClass : public TechnoClass
 		int IndependentExitFrame;
 		int AutoSellCountdown, AutoSellSpyCount, AutoPackOwner;
 		GameExtensions::UpgradeWork::Work PluginOrder;
+		int PlacementForm; // chosen type while the paid main product is in limbo
 		int SiegeHit, SiegeReview;
-		int ContestDelay;
+		int ContestDelay, PaveRetry;
+		int ConstructionFacing; // One synchronized draw, retained across packing and saves.
+		uint64_t PresentationState; // Opaque, zero-initialized extension slot.
 		bool Contested;
 		int TransferCredit, TransferReceiver, TransferReceiverID;
 		char DrainWeaponName[25];
@@ -250,6 +253,7 @@ class BuildingClass : public TechnoClass
 		int Power_Output(void) const;
 		int Power_Drain(void) const;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int Grid_Output(long long* aiSupply,long long* aiDrain) const;
 		int Online_Drain() const;
 #endif
 		Cell Check_Point(CheckPointType cp) const;

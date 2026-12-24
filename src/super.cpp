@@ -6,6 +6,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_orders.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -19,6 +22,9 @@
 #include "game/ares_firestorm.h"
 #include "game/ares_sw.h"
 #include "game/extensions/rules_session.h"
+#include "game/extensions/phase3_rules.h"
+#include "game/extensions/yrpp_b2_build.h"
+#include "game/extensions/b2_p5_access.h"
 #include "game/engine_super.h"
 #endif
 #include "super.h"
@@ -220,6 +226,30 @@ bool SuperClass::SetOnHold(bool on)
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+struct WeedCharge {
+	int amount{};
+	double threshold{};
+	bool timer{};
+	int nearFrames{},farFrames{};
+};
+WeedCharge WeedRules(const SuperWeaponTypeClass* type)
+{
+	if (!type || type->UseChargeDrain) return {};
+	const auto* binding=GameExtensions::Phase3Rules::Bound(type);
+	if (!binding) return {};
+	const auto* r=&binding->rule;
+	if (!(r->present & YR_DELIVERY_USE_WEEDS) || !r->use_weeds) return {};
+	const int amount=(r->present & YR_DELIVERY_AMOUNT) ? r->amount : (Rule ? Rule->WeedCapacity : 0);
+	if (amount<=0) return {};
+	return {amount,(r->present & YR_DELIVERY_READINESS) ? r->readiness : 0.9,
+		(r->present & YR_DELIVERY_STORAGE_TIMER) && r->storage_timer,binding->nearFrames,binding->farFrames};
+}
+}
+bool GameExtensions::Battle::AllowCharge(SuperClass& sw) noexcept { return !WeedRules(sw.Class).amount; }
+#endif
+
 // FUNCTION: GAMEMD 0x006CB560
 bool SuperClass::Grant(bool oneTime, bool announce, bool onHold)
 {
@@ -237,7 +267,11 @@ bool SuperClass::Grant(bool oneTime, bool announce, bool onHold)
 		bool charged = false;
 		UIName = Class->UIName;
 		if (!oneTime) SetOnHold(false);
-		if (Class->ShowTimer && !House->Class->IsMultiplayPassive) {
+		if (Class->ShowTimer && !House->Class->IsMultiplayPassive
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& !WeedRules(Class).amount
+#endif
+		) {
 			ShowTimers.Add(this);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			GameExtensions::TimersChanged();
@@ -327,7 +361,8 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool consumed = IsOneTime;
-	return AresSW::Fire(*this, cell, player) && consumed && !IsPresent;
+	const bool fired=AresSW::Fire(*this, cell, player);
+	return fired && consumed && !IsPresent;
 #else
 	if (Class->UseChargeDrain) {
 		if (House->Is_Human_Player()) {
@@ -416,6 +451,27 @@ bool SuperClass::AI(bool player)
 				return(true);
 			}
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (const auto cost=WeedRules(Class); cost.amount && House) {
+				const float stored=House->Weed.Get_Total_Amount();
+			const auto* policy=GameExtensions::Pipeline::Get();
+			if (stored < cost.amount) {
+				const int delay=stored >= cost.amount*cost.threshold ? cost.nearFrames : cost.farFrames;
+				Control=GameExtensions::Pipeline::Charge(policy,1,House->HeapID,Class->HeapID,cost.amount,delay,stored);
+					const int stage=Anim_Stage();
+					if (stage==OldStage) return false;
+					OldStage=stage;
+					return true;
+				}
+				// The native harvester can deposit into any of the four storage
+				// slots. Debit only on the transition to ready, in slot order.
+			if (GameExtensions::Pipeline::Charge(policy,2,House->HeapID,Class->HeapID,cost.amount,0,stored) ||
+				!GameExtensions::Pipeline::Debit(House->Weed,float(cost.amount))) return false;
+				Control=0;
+			if (policy && policy->choose)
+				GameExtensions::Pipeline::Charge(policy,3,House->HeapID,Class->HeapID,cost.amount,0,House->Weed.Get_Total_Amount());
+			}
+#endif
 			if (Control == 0) {
 				if (Class->UseChargeDrain) {
 					if (ChargeDrainState == FIRESTORM_ON) {
@@ -491,6 +547,12 @@ int SuperClass::Anim_Stage(void) const
 {
 	if (IsPresent) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (const auto cost=WeedRules(Class); cost.amount && House) {
+			if (IsReady) return ANIMATION_STAGES;
+			if (!cost.timer) return 0;
+			const double stored=House->Weed.Get_Total_Amount();
+			return stored>=cost.amount ? ANIMATION_STAGES : int(stored*double(ANIMATION_STAGES)/cost.amount);
+		}
 		if (Class->UseChargeDrain) {
 			if (ChargeDrainState == READY || Charge_Time(this) <= 0) return ANIMATION_STAGES;
 			if (ChargeDrainState == FIRESTORM_ON)
@@ -594,6 +656,9 @@ void SuperClass::Forced_Charge(bool player)
 // FUNCTION: GAMEMD 0x006CC1E0
 void SuperClass::SetCharge(int percentage)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (WeedRules(Class).amount) return;
+#endif
 	if (IsPresent && percentage >= 0 && percentage <= 100) {
 		int time = (CustomChargeTime == -1) ? Class->RechargeTime : CustomChargeTime;
 		int remaining = time - int(time * (percentage * 0.01f));
@@ -684,6 +749,7 @@ wchar_t const * SuperClass::NameReadiness(void) const
 char SuperClass::CanFire(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsPresent && GameExtensions::Battle::SuperBlocked(*this)) return false;
 	if (IsPresent && GameExtensions::IsSaveAction(*Class) && House->Is_Human_Player())
 		return !IsSuspended && (!Class->SW.Auto || Class->SW.Manual) && AresSW::Affordable(*this);
 	if (!IsPresent || !AresSW::Affordable(*this) || (Class->SW.Auto && !Class->SW.Manual) ||

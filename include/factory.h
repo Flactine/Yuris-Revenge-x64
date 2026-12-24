@@ -64,6 +64,12 @@ class FactoryClass : public AbstractClass
 		bool Suspend(bool onhold=true);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool Redeem_Production(TechnoClass* producer = nullptr);
+		int PendingCount() const { return QueuedObjects.Count(); }
+		const TechnoTypeClass* PendingAt(int i) const
+		{
+			return unsigned(i) < unsigned(QueuedObjects.Count()) ? QueuedObjects[i] : nullptr;
+		}
+		int Outstanding() const { return Balance; }
 		// A building-local order is independent of the house sidebar queue.
 		void Set_Local_Power(bool online)
 		{
@@ -84,6 +90,8 @@ class FactoryClass : public AbstractClass
 		static constexpr int AI_SITE_PROBE = -2;
 		bool Is_AI_Site() const { return !LineInterval && LineProbe==AI_SITE_PROBE; }
 		void Bind_AI_Site() { LineProbe=AI_SITE_PROBE; }
+		// Nonzero only for a standalone DLL order. Preserved by NoInit.
+		unsigned long long ModuleProvider;
 #endif
 		char const * Name(void) {return("Factory");}
 

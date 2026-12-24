@@ -5,6 +5,12 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/yrpp_b2_advice.inc"
+#include "game/extensions/yrpp_b_commands.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -33,6 +39,9 @@
 #include "network/protocol.h"
 #include "game/recording_rules.h"
 #include "game/extensions/map_rules.h"
+#include "game/extensions/mission_actions.h"
+#include "event.h"
+#include "game/extensions/map_variables.h"
 #include "game/spawn.h"
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
@@ -2536,6 +2545,10 @@ void __fastcall FUN_007B2720(int value);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_debug_keys.h"
 #include "game/performance_command.h"
+#include "game/extensions/placement_forms.h"
+#include "game/extensions/placing_api.h"
+#include "game/extensions/service_lookup.h"
+#include "game/extensions/rules_session.h"
 #if defined(YR_X64_DX11)
 #include "game/zoom_command.h"
 #include "game/extensions/control_session.h"
@@ -2553,6 +2566,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	DumpTypesRequested = false;
+	NoExceptionHandler = false;
 	AresDebug::AllowControl = AresDebug::Logging = false;
 	// A normal launch can use the desktop format through window presentation.
 	WindowedMode = true;
@@ -2570,6 +2584,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 			DumpTypesRequested = true;
 			continue;
 		}
+		if (GameExit::Parse_Exception_Option(string, NoExceptionHandler)) continue;
 		if (AresDebug::Parse(string)) continue;
 #endif
 		if (stricmp("-jabber", string) == 0) {
@@ -4722,6 +4737,9 @@ class ToggleRepairCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Battle::Advice::Toggle(GameExtensions::Battle::Advice::RepairState(PlayerPtr),GameExtensions::Modules::Input)) return;
+#endif
 			Map.Repair_Mode_Control(-1);
 		}
 };
@@ -4798,7 +4816,11 @@ class BeaconPlacementCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Battle::BeaconKey(Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH)) {
+#else
 			if (Session.Type != GAME_NORMAL && Session.Type != 5) {
+#endif
 				Command_Beacon();
 			}
 		}
@@ -5492,7 +5514,52 @@ void Init_Commands(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Keep the binding available even when the current map disables the action.
 	AllCommands.Add(new TogglePowerCommandClass);
+	class QuickSave final : public CommandClass {
+	public:
+		const char* Get_Unique_Name() const override { return "Quicksave"; }
+		const wchar_t* Get_Display_Name() const override {
+			return AresCSF::CommandText("TXT_QUICKSAVE",L"Quicksave",L"\u5feb\u901f\u5b58\u6863");
+		}
+		const wchar_t* Get_Category() const override {
+			return AresCSF::CommandText("TXT_INTERFACE",L"Interface",L"\u754c\u9762");
+		}
+		const wchar_t* Get_Description() const override {
+			return AresCSF::CommandText("TXT_QUICKSAVE_DESC",L"Save the current game.",L"\u4fdd\u5b58\u5f53\u524d\u6e38\u620f");
+		}
+		void Execute(int) const override {
+			if (!GameActive || !PlayerPtr || Session.Play || YR::Spawn::Replay::Playing() ||
+				YR::Spawn::SaveLoadDisabled() || Session.MultiplayerObserver) return;
+			if (GameExtensions::MissionActions::RequestQuickSave()) return;
+			if (Session.Type == GAME_IPX && YR::Spawn::NetworkConfig() &&
+				OutList.Add(EventClass(PlayerPtr->HeapID,EventClass::SAVEGAME))) return;
+			AresDebug::Message(AresCSF::CommandText("MSG:NotAvailableInMultiplayer",
+				L"Quicksave unavailable.",L"\u65e0\u6cd5\u5feb\u901f\u5b58\u6863"));
+		}
+	};
+	AllCommands.Add(new QuickSave);
 	AresDebug::Register();
+	if (GameExtensions::Lookup<PhobosMapVariablesV1>(PH_MAP_VARIABLES_SERVICE,1)) {
+		class SaveVariables final : public CommandClass {
+		public:
+			const char* Get_Unique_Name() const override { return "Save Variables to File"; }
+			const wchar_t* Get_Display_Name() const override {
+				return AresCSF::CommandText("TXT_SAVE_VARIABLES",L"Save Variables to File",L"\u5bfc\u51fa\u53d8\u91cf");
+			}
+			const wchar_t* Get_Category() const override {
+				return AresCSF::CommandText("TXT_DEVELOPMENT",L"Development",L"\u5f00\u53d1");
+			}
+			const wchar_t* Get_Description() const override {
+				return AresCSF::CommandText("TXT_SAVE_VARIABLES_DESC",L"Save local and global variables to INI files.",
+					L"\u5c06\u5c40\u90e8\u548c\u5168\u5c40\u53d8\u91cf\u5199\u5165 INI \u6587\u4ef6");
+			}
+			void Execute(int) const override {
+				if (Rule && Rule->DebugKeysEnabled && GameExtensions::MapRules::Active())
+					AresDebug::Message(GameExtensions::MapRules::ExportVariables(false) ?
+						L"Variables saved." : L"Variable export failed.");
+			}
+		};
+		AllCommands.Add(new SaveVariables);
+	}
 #if defined(YR_X64_DX11)
 	YR::Display::RegisterZoomCommands();
 	GameExtensions::Control::Register();
@@ -5506,6 +5573,31 @@ void Init_Commands(void)
 	fpsCommand = new YR::PerfHud::Command;
 	AllCommands.Add(fpsCommand);
 	GameExtensions::SWBar::RegisterCommands();
+	if (GameExtensions::Lookup<PhobosPlacingV1>(PH_PLACING_SERVICE,1)) {
+		class AutoPlaceCommand final : public CommandClass {
+			bool combat;
+		public:
+			explicit AutoPlaceCommand(bool defense) : combat(defense) {}
+			const char* Get_Unique_Name() const override { return combat ? "Auto Combat Building" : "Auto Building"; }
+			const wchar_t* Get_Category() const override {
+				return AresCSF::CommandText("TXT_INTERFACE",L"Interface",L"\u754c\u9762");
+			}
+			const wchar_t* Get_Display_Name() const override {
+				return combat ? AresCSF::CommandText("TXT_AUTO_COMBAT_BUILDING",L"Auto Combat Building",L"\u81ea\u52a8\u653e\u7f6e\u9632\u5fa1\u5efa\u7b51") :
+					AresCSF::CommandText("TXT_AUTO_BUILDING",L"Auto Building",L"\u81ea\u52a8\u653e\u7f6e\u666e\u901a\u5efa\u7b51");
+			}
+			const wchar_t* Get_Description() const override { return Get_Display_Name(); }
+			void Execute(int) const override {
+				if (!GameExtensions::RulesActive()) return;
+				const bool on=GameExtensions::RuleViews::ToggleAutoBuilding(combat);
+				wchar_t message[256]{};
+				_snwprintf_s(message,_TRUNCATE,L"%ls %ls",Get_Display_Name(),on ? L"ON" : L"OFF");
+				Session.Messages.Add_Message(nullptr,0,message,3,TextPrintType(0x4046),0x96,false);
+			}
+		};
+		AllCommands.Add(new AutoPlaceCommand(false));
+		AllCommands.Add(new AutoPlaceCommand(true));
+	}
 #endif
 
 	Init_Hotkeys();
@@ -5577,6 +5669,19 @@ bool Init_Hotkeys(void)
 // FUNCTION: GAMEMD 0x00533F50
 void Execute_Command(char const * name)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Only the wheel dispatch goes through this entry. Direct hotkeys stay independent.
+	const bool up = !strcmp(name,"SidebarUp");
+	if (MouseCursor && (up || !strcmp(name,"SidebarDown"))) {
+		const int x = MouseCursor->Get_Mouse_X();
+		if (const auto* o = GameExtensions::RuleViews::Options(); o && o->input_options.present &&
+			Keyboard && !GameExtensions::RuleViews::AllowWheel(o->input_options, x < TacticalRect.Width,
+				Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2),
+				Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2),
+				Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2))) return;
+		if (!GameExtensions::Battle::SidebarWheel(up,x,MouseCursor->Get_Mouse_Y())) return;
+	}
+#endif
 	for (int command = 0; command < AllCommands.Count(); command++) {
 		if (strcmp(AllCommands[command]->Get_Unique_Name(), name) == 0) {
 			AllCommands[command]->Execute(0);
@@ -6171,8 +6276,32 @@ bool __fastcall Prep_For_Side(int side)
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/group_order.h"
+#include "game/extensions/client_presentation.h"
+#include "game/extensions/yrpp_a_actions_api.h"
+#include "game/extensions/yrpp_a_guard.h"
+#include "game/extensions/service_lookup.h"
+static bool GroupEnterEnabled(ObjectClass* target,uint32_t stage)
+{
+	if (!target || CurrentObject.Count()<2 || target->Fetch_RTTI()!=RTTI_UNIT || !PlayerPtr) return false;
+	const auto* api=GameExtensions::Lookup<YR_GroupOrderV1>(YR_GROUP_ORDER_SERVICE,1);
+	if (!api || !api->enter) return false;
+	auto* unit=static_cast<UnitClass*>(target);
+	if (!unit->Class || unit->Class->MaxPassengers<=0 || !unit->House || !unit->IsActive ||
+		unit->IsInLimbo || unit->Strength<=0 || unit->DestructionSettled || !PlayerPtr->Is_Ally(unit->House)) return false;
+	if (Keyboard && (Keyboard->Down(Options.KeyForceMove1) || Keyboard->Down(Options.KeyForceMove2) ||
+		Keyboard->Down(Options.KeyForceAttack1) || Keyboard->Down(Options.KeyForceAttack2) ||
+		Keyboard->Down(Options.KeySelect1) || Keyboard->Down(Options.KeySelect2))) return false;
+	GameExtensions::ReadOnlyScope guard;
+	return api->enter(stage,CurrentObject.Count(),unit->Class->Fetch_Heap_ID(),
+		unit->House==PlayerPtr,unit->In_Air())==1;
+}
+static ObjectClass* SelectionRepresentative(Cell const* cell,ObjectClass const* target,bool* canEnter)
+#else
 // FUNCTION: GAMEMD 0x005353D0
 ObjectClass * __fastcall Best_Selected_Object(Cell const * cell, ObjectClass const * target)
+#endif
 {
 	ObjectClass * best_obj = NULL;
 	int best_value = -1;
@@ -6181,6 +6310,12 @@ ObjectClass * __fastcall Best_Selected_Object(Cell const * cell, ObjectClass con
 	if (CurrentObject.Count() > 0) {
 		for (int index = 0; index < CurrentObject.Count(); index++) {
 			ObjectClass * obj = CurrentObject[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Reuse the representative pass. Only the first legal rider is
+			// needed. A cached answer would go stale on capacity/owner changes.
+			if (canEnter && !*canEnter && obj!=target && obj->Is_Foot() &&
+				obj->What_Action(target,false)==ACTION_ENTER) *canEnter=true;
+#endif
 			int value = 0;
 
 			if (obj->Is_Techno()) {
@@ -6227,6 +6362,44 @@ ObjectClass * __fastcall Best_Selected_Object(Cell const * cell, ObjectClass con
 	}
 	return(best_obj);
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+ObjectClass * __fastcall Best_Selected_Object(Cell const * cell, ObjectClass const * target)
+{
+	return SelectionRepresentative(cell,target,nullptr);
+}
+
+ActionType GameExtensions::GroupOrder::Hover(ObjectClass* target)
+{
+	bool enter=false;
+	auto* first=SelectionRepresentative(nullptr,target,GroupEnterEnabled(target,YR_GROUP_HOVER)?&enter:nullptr);
+	if (!first) return ACTION_NONE;
+	const auto action=first->What_Action(target,false);
+	return enter && (action==ACTION_NONE || action==ACTION_MOVE || action==ACTION_NOMOVE ||
+		action==ACTION_NO_ENTER || action==ACTION_SELECT) &&
+		GameExtensions::Client::Visual(YR_UI_GROUP_ENTER,1,1,action) ? ACTION_ENTER : action;
+}
+
+bool GameExtensions::GroupOrder::Dispatch(ObjectClass* target,ActionType action,PathType path,char waypoint)
+{
+	if (action!=ACTION_ENTER || !GroupEnterEnabled(target,YR_GROUP_CLICK)) return false;
+	bool issued=false;
+	// One pass replaces both native click loops. Never change waypoints,
+	// patrol or voice feedback on an ineligible member.
+	for (int i=0;i<CurrentObject.Count();++i) {
+		auto* obj=CurrentObject[i];
+		if (!obj || obj==target || !obj->Is_Foot() || obj->What_Action(target,false)!=ACTION_ENTER) continue;
+		obj->Set_Waypoint_Path(path,waypoint);
+		static_cast<TechnoClass*>(obj)->IsOnPatrol=false;
+		obj->Active_Click_With(ACTION_ENTER,target,false);
+		issued=true;
+		AllowVoice=false;
+	}
+	if (!issued && !GameExtensions::Client::Visual(YR_UI_EMPTY_ENTER,1,1)) return false;
+	AllowVoice=true;
+	return true;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x005355C0
 ThemeType Fetch_Main_Menu_Theme(void)

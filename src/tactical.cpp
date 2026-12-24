@@ -6,6 +6,12 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/yrpp_b2_ui.inc"
+#include "game/extensions/yrpp_b2_details.inc"
+namespace FPSCounter { extern unsigned CurrentFrameRate; }
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn_playback.h"
 #include "game/extensions/extension_sidebar.h"
 #include "game/extensions/production_lines.h"
@@ -60,6 +66,9 @@
 #include "mixfile.h"
 #include "mouse.h"
 #include "overtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "overlay.h"
+#endif
 #include "ovrlight.h"
 #include "radbeam.h"
 #include "rules.h"
@@ -71,7 +80,13 @@
 #include "game/common_presentation.h"
 #include "game/extensions/placing.h"
 #include "game/extensions/unit_runtime.h"
+#include "game/extensions/rule_views.h"
+#include "game/extensions/placement_forms.h"
+#include "game/extensions/build_range.h"
+#include "game/enhancer_preview.h"
+#include "lightcon.h"
 #include "game/extensions/unit_spawn.h"
+#include "game/extensions/unit_parts.h"
 #include "game/extensions/hub_geometry.h"
 #include <unordered_map>
 #include "game/extensions/slot_runtime.h"
@@ -301,6 +316,85 @@ static bool Hub_Footprint_Visible(const BuildingTypeClass& form,const Cell& at)
         if (!Map.In_Radar(tile) || Map[tile].Is_Shrouded() || Map.Is_Fogged(Map[tile].Center_Coord())) return false;
     }
     return Map.In_Radar(at) && !Map[at].Is_Shrouded() && !Map.Is_Fogged(Map[at].Center_Coord());
+}
+void FUN_005F96B0(char* name,TheaterType theater);
+void FUN_005F9710(char* name);
+#include "game/extensions/range_paint.inc"
+static void Draw_Form_Direction(Tactical& view,const BuildingTypeClass& form,Cell origin)
+{
+    if (!NormalDrawer || !Map.PendingObjectPtr || Map.PendingObjectPtr->RTTI!=RTTI_BUILDING) return;
+    auto* job=static_cast<BuildingClass*>(Map.PendingObjectPtr);
+    if (job->House!=PlayerPtr || !job->IsInLimbo || !GameExtensions::RuleViews::HasForms(job->Class)) return;
+    const Cell center=origin+Cell((form.Width()-1)/2,(form.Height(false)-1)/2);
+    if (!Map.In_Radar(center) || !Map.Is_Valid(center)) return;
+    const auto art=GameExtensions::RuleViews::DirectionArt(job->Class,Map[center].Land_Type()==LAND_WATER,
+        GameExtensions::Placing::CursorDirection());
+    if (!art.shape || !Hub_Footprint_Visible(form,origin)) return;
+    auto* image=static_cast<const ShapeSet*>(AresUI::Shape(art.shape));
+    Point2D pixel;
+    if (!image || image->Get_Count()<=0 || !view.Coord_To_Pixel(Map[center].Center_Coord(),pixel)) return;
+    auto* drawer=*art.palette ? AresUI::Palette(art.palette,NormalDrawer) : NormalDrawer;
+    Draw_Shape(*LogicalSurface,*drawer,image,(std::min)(art.frame,int(image->Get_Count())-1),
+        pixel,TacticalRect,ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_NONZERO_ALPHA|SHAPE_TRANSLUCENT50));
+}
+static void Draw_Placement_Art(Tactical& view,const BuildingTypeClass& form,Cell origin,
+    const GameExtensions::RuleViews::PlacementGrid& grid)
+{
+    if (grid.corners && form.Adjacent>=0 && form.Adjacent<MAP_CELL_W) {
+        const int radius=form.Adjacent+1;
+        const int color=DSurface::Build_Hicolor_Pixel(255,255,255);
+        // Two short projected edges at each of the four corners.
+        for (int u:{-1,1}) for (int v:{-1,1}) {
+            const Cell at=origin+Cell(u<0 ? -radius : form.Width()-1+radius,
+                v<0 ? -radius : form.Height(false)-1+radius);
+            if (!Map.In_Radar(at) || Map[at].Is_Shrouded() || Map.Is_Fogged(Map[at].Center_Coord())) continue;
+            Point2D c;
+            if (!view.Coord_To_Pixel(Map[at].Center_Coord(),c)) continue;
+            c.X+=(u-v)*ISO_TILE_PIXEL_W/4;
+            c.Y+=(u+v)*ISO_TILE_PIXEL_H/4;
+            LogicalSurface->Draw_Line(TacticalRect,c,Point2D(c.X-u*20,c.Y-u*10),color);
+            LogicalSurface->Draw_Line(TacticalRect,c,Point2D(c.X+v*20,c.Y-v*10),color);
+        }
+    }
+    const auto* art=GameExtensions::RuleViews::PreviewArt(&form);
+    if (!art || !NormalDrawer || !Map.PendingObjectPtr || Map.PendingObjectPtr->RTTI!=RTTI_BUILDING ||
+        !Hub_Footprint_Visible(form,origin)) return;
+    const auto* image=static_cast<const ShapeSet*>(AresUI::Shape(art->shape));
+    int frame=0;
+    if (!image) {
+        // Get_Buildup_Data also sets the construction timing. A client-only
+        // preview must never trigger that side effect.
+        image=static_cast<const ShapeSet*>(form.BuildupData);
+        if (!image && *form.BuildupFilename && Scen) {
+            char file[MAX_PATH]{};
+            std::snprintf(file,sizeof(file),"%s.SHP",static_cast<const char*>(form.BuildupFilename));
+            FUN_005F96B0(file,Scen->Theater);
+            image=static_cast<const ShapeSet*>(AresUI::Shape(file));
+            if (!image) {
+                FUN_005F9710(file);
+                image=static_cast<const ShapeSet*>(AresUI::Shape(file));
+            }
+        }
+        if (image) frame=(std::max)(0,int(image->Get_Count())/2-1);
+        else image=static_cast<const ShapeSet*>(form.ImageData);
+    }
+    if (!image || image->Get_Count()<=0) return;
+    if (art->frame>=0) frame=(std::min)(art->frame,int(image->Get_Count())-1);
+    auto world=Map[origin].Center_Coord();
+    world.Z+=art->z;
+    Point2D pixel;
+    if (!view.Coord_To_Pixel(world,pixel)) return;
+    pixel.X+=art->x;
+    pixel.Y+=art->y;
+    ConvertClass* drawer=NormalDrawer;
+    if (art->remap) {
+        if (static_cast<BuildingClass*>(Map.PendingObjectPtr)->House)
+            if (auto* own=Map.PendingObjectPtr->GetRemapColour()) drawer=own;
+    } else if (*art->palette) drawer=AresUI::Palette(art->palette,NormalDrawer);
+    const int alpha=art->alpha==75 ? SHAPE_TRANSLUCENT75 : art->alpha==50 ? SHAPE_TRANSLUCENT50 :
+        art->alpha==25 ? SHAPE_TRANSLUCENT25 : 0;
+    Draw_Shape(*LogicalSurface,*drawer,image,frame,pixel,TacticalRect,
+        ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_NONZERO_ALPHA|alpha));
 }
 static void Draw_Hub_Ghost(const BuildingTypeClass& form,const Cell& at,bool allowed)
 {
@@ -1241,6 +1335,167 @@ static void Draw_Timer_Value(int index, ColorScheme * scheme, int time, wchar_t 
 #endif
 
 // FUNCTION: GAMEMD 0x006D3D10
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool GameExtensions::Battle::InViewport(YR_BPointV1 p) noexcept {
+	Point2D pt;
+	return TacticalMap && TacticalMap->Coord_To_Pixel(Coord(p.x,p.y,p.z),pt) &&
+		unsigned(pt.X)<unsigned(TacticalRect.Width) && unsigned(pt.Y)<unsigned(TacticalRect.Height);
+}
+namespace {
+Surface* battleSurface;
+bool markerPass;
+uint64_t drawingProvider;
+unsigned remainingPrimitives;
+uint64_t rasterProvider,remainingPixels;
+int32_t __cdecl BattleBlend(const YR_BRasterV1* r) noexcept {
+	const auto key=GameExtensions::Battle::LocalProvider();
+	auto* s=battleSurface;
+	const auto& v=TacticalRect;
+	if (!key || !s || !r || r->struct_size<sizeof(*r) || !r->pixels ||
+		r->x<0 || r->y<0 || r->width<=0 || r->height<=0 ||
+		r->width>v.Width-r->x || r->height>v.Height-r->y ||
+		v.X<0 || v.Y<0 || v.Width>s->Get_Width()-v.X || v.Height>s->Get_Height()-v.Y ||
+		s->Bytes_Per_Pixel()!=2 || uint64_t(r->width)*r->height!=r->count) return 0;
+	if (rasterProvider!=key) { rasterProvider=key; remainingPixels=markerPass ? 65536u : uint64_t(v.Width)*v.Height; }
+	if (r->count>remainingPixels) return 0;
+	const Rect area(v.X+r->x,v.Y+r->y,r->width,r->height);
+#if defined(YR_X64_DX11)
+	YR::Display::SpriteLockScope lock(s);
+#endif
+	auto* base=static_cast<unsigned char*>(s->Lock());
+	if (!base) return 0;
+	const int pitch=s->Stride();
+	if (pitch/2<s->Get_Width() || pitch%2) { s->Unlock(); return 0; }
+	remainingPixels-=r->count;
+	{
+#if defined(YR_X64_DX11)
+		YR::Display::SpriteAccessScope access(s,area);
+#endif
+		// Per-pixel opacity cannot be expressed by a native opaque fill.
+		// Only caller-supplied rectangles, one lock, no full-screen copy.
+		const auto* in=r->pixels;
+		for (int y=0;y<area.Height;++y) {
+			auto* dst=reinterpret_cast<uint16_t*>(base+size_t(y+area.Y)*pitch)+area.X;
+			for (int x=0;x<area.Width;++x) {
+				const unsigned c=*in++,a=c>>24;
+				if (!a) continue;
+				const unsigned d=dst[x];
+				const auto mix=[a](unsigned u,unsigned v) { return (u*a+v*(255-a)+127)/255; };
+				dst[x]=uint16_t(mix((c>>19)&31,d>>11)<<11 |
+					mix((c>>10)&63,(d>>5)&63)<<5 | mix((c>>3)&31,d&31));
+			}
+		}
+	}
+	s->Unlock();
+	return 1;
+}
+int32_t __cdecl BattleProject(YR_BPointV1 p,YR_BPointV1* out) noexcept {
+	if (!battleSurface || !GameExtensions::Battle::LocalProvider() || !out || !TacticalMap ||
+		unsigned(p.x)>=MAP_CELL_W*CELL_LEPTON || unsigned(p.y)>=MAP_CELL_H*CELL_LEPTON ||
+		p.z< -32767 || p.z>32767) return 0;
+	Point2D point;
+	if (!TacticalMap->Coord_To_Pixel(Coord(p.x,p.y,p.z),point)) return 0;
+	*out={point.X,point.Y,0};
+	return 1;
+}
+int32_t BattleArt(const YR_BStampV1* rows,uint32_t n,ConvertClass* remap) noexcept {
+	const auto key=GameExtensions::Battle::LocalProvider();
+	if (!key || !battleSurface || !rows || !n) return 0;
+	if (drawingProvider!=key) { drawingProvider=key; remainingPrimitives=markerPass ? 128 : 4096; }
+	if (n>remainingPrimitives) return 0;
+	remainingPrimitives-=n;
+	int accepted=0;
+	// Only the explicitly submitted rows, with existing loaded animation art.
+	// Do not create an AnimClass or advance simulation while painting weather.
+	for (unsigned i=0;i<n;++i) {
+		const auto& row=rows[i];
+		if (unsigned(row.animation)>=unsigned(AnimTypes.Count()) || unsigned(row.brightness)>4000 ||
+			row.x< -4096 || row.y< -4096 || row.x>TacticalRect.Width+4096 || row.y>TacticalRect.Height+4096 ||
+			unsigned(row.translucency)>75 || row.translucency%25) continue;
+		auto* type=AnimTypes[row.animation];
+		const auto* art=type ? static_cast<const ShapeSet*>(type->ImageData) : nullptr;
+		if (!art || unsigned(row.frame)>=unsigned(art->Get_Count())) continue;
+		auto* drawer=remap ? remap : AresUI::Palette(type->CustomPalette,AnimDrawer);
+		if (!drawer) continue;
+		const int alpha=row.translucency==75 ? SHAPE_TRANSLUCENT75 : row.translucency==50 ?
+			SHAPE_TRANSLUCENT50 : row.translucency==25 ? SHAPE_TRANSLUCENT25 : 0;
+		Draw_Shape(*battleSurface,*drawer,art,row.frame,Point2D(row.x,row.y),TacticalRect,
+			ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|alpha),nullptr,0,ZGRAD_NONE,row.brightness);
+		++accepted;
+	}
+	return accepted;
+}
+int32_t __cdecl BattleStamps(const YR_BStampV1* rows,uint32_t n) noexcept {
+	return BattleArt(rows,n,nullptr);
+}
+int32_t __cdecl DrawBattleBatch(const YR_BPrimitiveV1* rows,uint32_t n) noexcept {
+	const auto key=GameExtensions::Battle::LocalProvider();
+	if (!key || !battleSurface || !rows || !n) return 0;
+	if (drawingProvider!=key) { drawingProvider=key; remainingPrimitives=markerPass ? 128 : 4096; }
+	if (n>remainingPrimitives) return 0;
+	remainingPrimitives-=n;
+	int accepted=0;
+	// Each requested primitive has independent coordinates and color. This
+	// consumes the caller's bounded buffer directly inside the existing batch.
+	for (unsigned i=0;i<n;++i) {
+		const auto& p=rows[i];
+		if (p.color>65535 || unsigned(p.x)>=unsigned(TacticalRect.Width) ||
+			unsigned(p.y)>=unsigned(TacticalRect.Height)) continue;
+		const Point2D a(p.x+TacticalRect.X,p.y+TacticalRect.Y);
+		if (p.shape==YR_B_PIXEL) accepted+=battleSurface->Put_Pixel(a,p.color);
+		else if (unsigned(p.x2)<unsigned(TacticalRect.Width) && unsigned(p.y2)<unsigned(TacticalRect.Height)) {
+			const Point2D z(p.x2+TacticalRect.X,p.y2+TacticalRect.Y);
+			if (p.shape==YR_B_LINE) accepted+=battleSurface->Draw_Line(TacticalRect,a,z,p.color);
+			else if (p.shape==YR_B_FILL && p.x2>=p.x && p.y2>=p.y)
+				accepted+=battleSurface->Fill_Rect(TacticalRect,Rect(a,p.x2-p.x+1,p.y2-p.y+1),p.color);
+		}
+	}
+	return accepted;
+}
+}
+namespace GameExtensions::Battle {
+int32_t __cdecl StampOwner(YR_BHouseV1 owner,const YR_BStampV1* rows,uint32_t n) noexcept {
+	if (!LocalProvider() || !battleSurface) return 0;
+	YR_BReplyV1 reply{};
+	reply.owner=owner;
+	auto* drawer=AnimPalette(reply);
+	return drawer ? BattleArt(rows,n,drawer) : 0;
+}
+const wchar_t* ExistingLabel(const char*);
+int32_t __cdecl Caption(const char* label,int32_t scheme,int32_t x,int32_t y,
+    int32_t measure,int32_t* width,int32_t* height) noexcept {
+    const auto key=LocalProvider();
+    if (!key || !battleSurface || !width || !height || unsigned(measure)>1) return 0;
+    if (scheme==-1 && PlayerPtr) scheme=PlayerPtr->Scheme;
+    if (unsigned(scheme)>=unsigned(ColorSchemes.Count()) || !ColorSchemes[scheme] ||
+        (!measure && (unsigned(x)>=unsigned(TacticalRect.Width) || unsigned(y)>=unsigned(TacticalRect.Height)))) return 0;
+    if (drawingProvider!=key) { drawingProvider=key; remainingPrimitives=markerPass ? 128 : 4096; }
+    if (!remainingPrimitives) return 0;
+    --remainingPrimitives;
+    try {
+        const auto* text=ExistingLabel(label);
+        if (!text || !*text || wcsnlen(text,512)>=512) return 0;
+        const auto flags=TextPrintType(0x4618);
+        auto* font=Font_From_TPF(flags);
+        if (!font) return 0;
+        int w=0,h=0;
+        font->GetTextDimension(text,&w,&h,TacticalRect.Width);
+        if (w<=0 || h<=0) return 0;
+        if (!measure) {
+            const Point2D at(TacticalRect.X+x,TacticalRect.Y+y);
+            Simple_Text_Print_Wide(text,battleSurface,&TacticalRect,&at,ColorSchemes[scheme],0,flags,1);
+        }
+        *width=w;
+        *height=h;
+        return 1;
+    } catch (...) { return 0; }
+}
+}
+#include "game/extensions/yrpp_b2_widget.inc"
+#include "game/extensions/visible_art.h"
+#include "game/extensions/garrison_runtime.h"
+#include "game/yrpp_b2_marker.inc"
+#endif
 void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 {
 	static bool scrolled_off_screen = false;
@@ -1567,6 +1822,18 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #endif
 		LaserDrawClass::Draw_All();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Battle::Enabled(YR_B_RENDER)) {
+			auto e=GameExtensions::Battle::Native(YR_B_RENDER,0,PlayerPtr);
+			e.type_index=GameExtensions::Battle::Widget::TargetMode(Map.IsTargettingMode,SuperWeaponTypes.Count());
+			e.kind=Session.MultiplayerObserver ? 1 : 0;
+			e.data.render={TacticalRect.Width,TacticalRect.Height,TacPixelX,TacPixelY,DrawBattleBatch,BattleStamps,BattleProject,BattleBlend};
+			battleSurface=surface;
+			drawingProvider=rasterProvider=0;
+			GameExtensions::Battle::Reduce(e);
+			battleSurface=nullptr;
+		}
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		fx_part.Next(FrameCost::FxBolt);
 #endif
 		EBolt::FUN_004C2830();
@@ -1741,6 +2008,11 @@ static void Draw_Timer_Value(int index, ColorScheme * scheme, int time, wchar_t 
 	wchar_t buf3[256];
 	BitFont * font = Font_From_TPF((TextPrintType)0x4618);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Never rescale formatted mission values or the percentage flash sentinel.
+	if (!value) time = GameExtensions::Battle::LocalUI::Seconds(time, Options.GameSpeed,
+		FPSCounter::CurrentFrameRate, Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH);
+#endif
 	int total_minutes = time / 60;
 	int hours = total_minutes / 60;
 	int seconds = time % 60;
@@ -1773,7 +2045,12 @@ static void Draw_Timer_Value(int index, ColorScheme * scheme, int time, wchar_t 
 			*flashstate = !*flashstate;
 		}
 		if (*flashstate) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int blink = GameExtensions::Battle::LocalUI::Blink(5, ColorSchemes.Count());
+			if (blink >= 0 && ColorSchemes[blink]) flash = ColorSchemes[blink];
+#else
 			flash = ColorSchemes[5];
+#endif
 		}
 	}
 
@@ -1925,6 +2202,19 @@ void Tactical::Draw_Placement(bool drawtrans)
 
 		bool all_valid = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Debug_Map && PlayerPtr && Map.PendingObject->Fetch_RTTI()==RTTI_BUILDINGTYPE) {
+			if (drawtrans) Draw_Form_Direction(*this,*static_cast<const BuildingTypeClass*>(Map.PendingObject),
+				Map.ZoneCell+Map.ZoneOffset);
+			if (const auto* grid=GameExtensions::RuleViews::GridStyle()) {
+				const auto& form=*static_cast<const BuildingTypeClass*>(Map.PendingObject);
+				const Cell origin=Map.ZoneCell+Map.ZoneOffset;
+				if (!drawtrans && grid->fill)
+					Draw_Placement_Range(*this,const_cast<BuildingTypeClass&>(form),*grid);
+				if (!drawtrans && grid->expand)
+					GameExtensions::BuildRange::PrepareGrid(*PlayerPtr,form,origin.X,origin.Y);
+				if (drawtrans) Draw_Placement_Art(*this,form,origin,*grid);
+			}
+		}
 		if (Map.PendingObject->Fetch_RTTI() == RTTI_BUILDINGTYPE && ((BuildingTypeClass const *)Map.PendingObject)->CustomFoundation) {
 			all_valid = draw_custom(Map.CursorSize, Map.ZoneCell + Map.ZoneOffset);
 			dims = Cell(0, 0);
@@ -3213,6 +3503,10 @@ void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
 	Point2D pixel;
 	if (TacticalMap->Coord_To_Pixel(object->Center_Coord(), pixel)) {
 		object->Draw_Pre_Render(pixel, cliprect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (object->IsSelected && object->Is_Techno() && GameExtensions::Battle::Enabled(YR_B_UNDERLAY))
+			GameExtensions::Battle::Marker::Paint(*static_cast<TechnoClass*>(object),pixel.X,pixel.Y,false,0);
+#endif
 #if defined(YR_X64_DX11)
 		// Keep this first marker pass before the building's own Render call.
 		YR::Display::SpriteBatchScope markers(LogicalSurface);
@@ -3224,6 +3518,9 @@ void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
 // FUNCTION: GAMEMD 0x006D8DB0
 void Tactical::Draw_Objects(bool forced)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool icons=GameExtensions::Battle::Enabled(YR_B_VISIBLE_ART);
+#endif
 	int width = TacticalRect.Width;
 	int pixelx = TacPixelX;
 	int pixely = TacPixelY;
@@ -3250,7 +3547,13 @@ void Tactical::Draw_Objects(bool forced)
 					if (TacticalMap->Coord_To_Pixel(obj->Center_Coord(), pixel)) {
 						obj->IsVisible = true;
 						obj->Draw_Pre_Render(pixel, TacticalRect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (obj->IsSelected && GameExtensions::Battle::Enabled(YR_B_UNDERLAY))
+							GameExtensions::Battle::Marker::Paint(*static_cast<TechnoClass*>(obj),pixel.X,pixel.Y,false,0);
+#endif
 #if defined(YR_X64_DX11)
+						// The art pass ends after reflection and sprite scopes.
+						GameExtensions::Battle::Marker::ArtPass art(icons ? static_cast<TechnoClass*>(obj) : nullptr,pixel.X,pixel.Y);
 						// Keep cached aircraft blits in the same ordered stream as direct projections.
 						const bool sprite = obj->RTTI == RTTI_INFANTRY || obj->RTTI == RTTI_UNIT || obj->RTTI == RTTI_AIRCRAFT;
 						YR::Display::WaterReflectionScope reflection(
@@ -3266,6 +3569,11 @@ void Tactical::Draw_Objects(bool forced)
 				if (view.Is_Point_Within(Point2D(position.X, position.Y))) {
 					obj->IsVisible = true;
 					Draw_Render_Hooks(obj, TacticalRect);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Point2D anchor(0,0);
+					const bool paint=icons && TacticalMap->Coord_To_Pixel(obj->Center_Coord(),anchor);
+					GameExtensions::Battle::Marker::ArtPass art(paint ? static_cast<TechnoClass*>(obj) : nullptr,anchor.X,anchor.Y);
+#endif
 					obj->Render(TacticalRect, forced, true);
 				}
 			} else {
@@ -3686,6 +3994,35 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 {
 	ObjectClass * best = NULL;
 	unsigned int bestdist = -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool filter=GameExtensions::Battle::Enabled(YR_B_POINTER);
+	const auto allowed=[&](ObjectClass* obj) {
+		if (!filter || !obj) return true;
+		auto e=GameExtensions::Battle::Native(YR_B_POINTER,1,PlayerPtr,obj);
+		e.position={point.X,point.Y,0};
+		e.instance=obj->Fetch_ID();
+		if (obj->Is_Techno()) {
+			auto* tech=static_cast<TechnoClass*>(obj);
+			if (!YR::View::VisibleToPointer(*tech) || !tech->TClass) return false;
+			e.kind=6;
+			e.type_index=tech->TClass->Fetch_Heap_ID();
+			GameExtensions::Battle::Audience(e,*tech);
+		} else if (obj->Fetch_RTTI()==RTTI_TERRAIN) {
+			auto* terrain=static_cast<TerrainClass*>(obj);
+			if (!terrain->Class) return false;
+			e.kind=YR_B_GROUND;
+			e.type_index=terrain->Class->Fetch_Heap_ID();
+			e.data.audience.type_name=terrain->Class->Name();
+		} else if (obj->Fetch_RTTI()==RTTI_OVERLAY) {
+			auto* overlay=static_cast<OverlayClass*>(obj);
+			if (!overlay->Class) return false;
+			e.kind=0;
+			e.type_index=overlay->Class->HeapID;
+			e.data.audience.type_name=overlay->Class->Name();
+		} else return true;
+		return GameExtensions::Battle::Reduce(e,0,1)!=0;
+	};
+#endif
 
 	int pixelx = point.X + TacPixelX;
 	int pixely = point.Y + TacPixelY;
@@ -3725,7 +4062,7 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 				unsigned int dist = int(double(pos.X * pos.X) + double(pos.Y * pos.Y) * 0.5);
 				if (dist < bestdist && dist < 200) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (tech && !YR::View::VisibleToPointer(*tech)) continue;
+					if (filter ? !allowed(obj) : (tech && !YR::View::VisibleToPointer(*tech))) continue;
 #endif
 					bestdist = dist;
 					best = obj;
@@ -3737,7 +4074,15 @@ ObjectClass * Tactical::Get_Selectable_Object(Point2D const & point)
 		return(best);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto* obj=Map[Cell(Pixel_To_Cell(TacticalRect.Top_Left()+point))].Cell_Occupier();
+	// Only when a candidate was rejected, continue on the same cell's chain.
+	// No extra radius scan or rebuilding of the selectable index.
+	while (obj && filter && !allowed(obj)) obj=obj->Next;
+	return obj;
+#else
 	return(Map[Cell(Pixel_To_Cell(TacticalRect.Top_Left() + point))].Cell_Occupier());
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006DA560
@@ -3771,6 +4116,27 @@ void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectCla
 	AllowVoice = true;
 
 	if (rect.Is_Valid()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Only a box gesture with low-priority types configured needs this
+		// preflight. Stop at the first eligible normal object. A later match
+		// must suppress earlier low objects before Select or a callback runs.
+		bool filter=false;
+		if (GameExtensions::RuleViews::FilterBox() || GameExtensions::Units::Parts::Filter()) {
+			for (int i=0;i<SelectableCount;++i) {
+				const auto& sel=Selectable_At(i);
+				auto* obj=sel.Object;
+				if (!obj || !obj->IsActive || !obj->Is_Techno() || obj->IsInLimbo ||
+					!rect.Is_Point_Within(sel.Position-Point2D(TacPixelX,TacPixelY))) continue;
+				auto* owner=obj->Owner_HouseClass();
+				if (owner && owner->Is_Player_Control() && obj->CanBeSelected() && obj->CanBeSelectedNow() &&
+					!GameExtensions::RuleViews::LowSelection(obj->Techno_Type_Class()) &&
+					!GameExtensions::Units::Parts::Low(*static_cast<const TechnoClass*>(obj))) {
+					filter=true;
+					break;
+				}
+			}
+		}
+#endif
 
 		for (int index = 0; index < SelectableCount; index++) {
 			Selectable const & sel = Selectable_At(index);
@@ -3786,6 +4152,10 @@ void Tactical::Select_These(Rect const & rect, void (*select_callback)(ObjectCla
 				continue;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (filter && obj->Is_Techno() && (GameExtensions::RuleViews::LowSelection(obj->Techno_Type_Class()) ||
+				GameExtensions::Units::Parts::Low(*static_cast<const TechnoClass*>(obj)))) continue;
+#endif
 			if (IsTypeSelecting()) {
 				Game::UICommands_TypeSelect_7327D0(obj->Selection_Group());
 				continue;
@@ -4233,6 +4603,16 @@ void Tactical::Draw_Radial_Indicators(void)
 	if (!Options.ActionLines) return;
 	BuildingClass * pending = (BuildingClass *)Map.PendingObjectPtr;
 	if (pending && pending->Fetch_RTTI() == RTTI_BUILDING) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// One draw per resulting circle. No building search on repeated paints.
+		if (PlayerPtr && pending->Class) {
+			for (const auto& ring:BuildingIndex::EnhancerPreview(PlayerPtr,pending->Class->HeapID,Map.ZoneCell)) {
+				Coord center=ring.origin;
+				center.Z=Map.Get_Height_GL(center);
+				DrawRadialIndicator(center,PlayerPtr->RemapColorRGB,float(ring.radius),false,true,false,true);
+			}
+		}
+#endif
 		if (pending->GetRadialIndicatorRange() > 0) {
 			Cell zone = Map.ZoneCell;
 			Coord center = Map[zone].Cell_Coord();

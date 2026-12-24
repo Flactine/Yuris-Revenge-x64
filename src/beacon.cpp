@@ -61,6 +61,26 @@
 #include "game/spawn_playback.h"
 #include "game/spawn_replay.h"
 #include "game/spawn_replay_side.h"
+#include "game/extensions/battle_scene.h"
+#include <algorithm>
+#include "game/extensions/yrpp_b_commands.h"
+namespace {
+// Native beacon slots outlive module connections. Keep a compact insertion
+// order attached to the live singleton only, never to extension pointers.
+struct SlotOrder {
+	unsigned char first=0,second=0,last=0; // slot+1, zero means empty
+	void remove(int value) noexcept {
+		if (first==value) { first=second; second=last; last=0; }
+		else if (second==value) { second=last; last=0; }
+		else if (last==value) last=0;
+	}
+	void placed(int slot) noexcept {
+		remove(slot+1);
+		(!first ? first : !second ? second : last)=static_cast<unsigned char>(slot+1);
+	}
+};
+SlotOrder sequence[8];
+}
 #endif
 
 extern template Rect const Intersect<int>(Rect const &, Rect const &, int *, int *);
@@ -247,6 +267,9 @@ BeaconManagerClass::~BeaconManagerClass(void)
 // FUNCTION: GAMEMD 0x00430980
 void BeaconManagerClass::Reset(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (this==&BeaconManager) std::fill_n(sequence,8,SlotOrder{});
+#endif
 	if (AllocatedCount) {
 		for (int i = 0; i < 8; i++) {
 			for (int j = 0; j < 3; j++) {
@@ -361,6 +384,36 @@ int BeaconSlot(const BeaconManagerClass& manager, const BeaconClass* beacon)
 }
 }
 
+bool GameExtensions::Battle::BeaconKey(bool nativeAllowed) noexcept
+{
+	if (!PlayerPtr || Session.MultiplayerObserver || Session.Play || YR::Spawn::Replay::Playing()) return false;
+	if (!Enabled(YR_B_BEACON_KEY)) return nativeAllowed;
+	auto event=Native(YR_B_BEACON_KEY,int(nativeAllowed),PlayerPtr);
+	event.kind=int(Session.Type);
+	return Reduce(event,0,1)!=0;
+}
+
+bool GameExtensions::Battle::OpenBeaconSlot(int house) noexcept
+{
+	if (!Enabled(YR_B_BEACON_SLOT) || !PlayerPtr || !ValidBeaconHouse(house) || Houses[house]!=PlayerPtr ||
+		PlayerPtr->HeapID!=house || Session.MultiplayerObserver || Session.Play || YR::Spawn::Replay::Playing())
+		return false;
+	const auto order=sequence[house];
+	if (!order.last || BeaconManager.CanPlaceBeacon(house)) return false;
+	auto event=Native(YR_B_BEACON_SLOT,0,PlayerPtr);
+	event.position={order.first-1,order.second-1,order.last-1};
+	const int slot=Reduce(event,0,3)-1;
+	if (unsigned(slot)>=3) return false;
+	auto* victim=BeaconManager.Beacons[house][slot];
+	if (!victim || victim->HouseID!=house) return false;
+	// Only a selected delete is broadcast. Keep the native recorder, radar
+	// erase and transmission together, without generating our own packets.
+	BeaconManager.ClearSelection();
+	victim->SetFlashing(true);
+	BeaconManager.DeleteBeacon(-1,-1);
+	return !BeaconManager.Beacons[house][slot];
+}
+
 namespace YR::Spawn::Replay {
 void PlayBeacon(const SideRecord& record)
 {
@@ -443,6 +496,7 @@ void BeaconManagerClass::PlaceBeacon(int house, Coord coord, int id)
 	beacon->SetCoordAndHouse(coord, house);
 	AllocatedCount++;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (this==&BeaconManager) sequence[house].placed(id);
 	RecordBeacon(YR::Spawn::Replay::SideType::Place, house, id, coord);
 #endif
 
@@ -635,6 +689,9 @@ void BeaconManagerClass::DeleteBeacon(int house, int id)
 	delete beacon;
 	for (k = 0; k < 3; k++) {
 		if (beacon == Beacons[beaconhouse][k]) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (this==&BeaconManager) sequence[beaconhouse].remove(k+1);
+#endif
 			Beacons[beaconhouse][k] = 0;
 			AllocatedCount--;
 			if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {

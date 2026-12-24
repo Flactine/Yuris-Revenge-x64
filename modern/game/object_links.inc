@@ -3,6 +3,8 @@
 #include "alphashp.h"
 #include "anim.h"
 #include "blight.h"
+#include "builtype.h"
+#include "game/transport_restore.h"
 #include "bullet.h"
 #include "game/extensions/observation_runtime.h"
 #include "bullettype.h"
@@ -289,6 +291,77 @@ void Changed(const AbstractClass* receiver) {
     QueueChanged(receiver);
 }
 
+bool ValidateTransport() noexcept {
+    // Only staged owners after swizzling. A cargo list has no independent
+    // length or ownership index on disk. Validate each actual member once,
+    // sharing the transient owner table with garrisons. A nested carrier
+    // joins the same tree as its parent. Compress paths to bound deep loads.
+    try {
+        std::unordered_map<const TechnoClass*,const TechnoClass*> seats;
+        auto add=[&](const TechnoClass* owner,const TechnoClass* passenger) {
+            if (passenger==owner) return false;
+            if (passenger->Cargo.Is_Something_Attached()) {
+                for (;;) {
+                    const auto it=seats.find(owner);
+                    if (it==seats.end()) break;
+                    const auto parent=seats.find(it->second);
+                    if (parent!=seats.end()) it->second=parent->second;
+                    owner=it->second;
+                }
+                if (owner==passenger) return false;
+            }
+            return seats.emplace(passenger,owner).second;
+        };
+        for (auto* r=State().loading;r;r=r->next) {
+            if (!r->object->Is_Techno()) continue;
+            const auto& host=*static_cast<TechnoClass*>(r->object);
+            const auto kind=host.Fetch_RTTI();
+            const auto* bunker=static_cast<const TechnoClass*>(host.BunkerLinkedItem);
+            if (bunker) {
+                if ((kind!=RTTI_UNIT && kind!=RTTI_BUILDING) ||
+                    bunker->Fetch_RTTI()!=(kind==RTTI_UNIT ? RTTI_BUILDING : RTTI_UNIT) ||
+                    bunker->BunkerLinkedItem!=&host) return false;
+                const auto& site=static_cast<const BuildingClass&>(kind==RTTI_BUILDING ? host : *bunker);
+                if (!site.Class || !site.Class->Bunker || site.TankBunkerState!=6) return false;
+            }
+            const int lift=kind==RTTI_UNIT ? static_cast<const UnitClass&>(host).LiftedUnit : -1;
+            bool found=lift<0;
+            const ObjectClass* member=host.Cargo.Attached_Object();
+            const int count=host.Cargo.How_Many();
+            if (count<0) return false;
+            for (int i=0;i<count;++i) {
+                if (!member || !member->Is_Foot()) return false;
+                const auto* rider=static_cast<const FootClass*>(member);
+                // Native aircraft slings need not populate Transporter.
+                if ((rider->Transporter && rider->Transporter!=&host) ||
+                    rider->BunkerLinkedItem || !add(&host,rider)) return false;
+                if (lift>=0 && rider->Fetch_ID()==lift) {
+                    auto* link=TargetTracker.Find_Index(lift);
+                    if (!link || link->Data!=rider || found || rider->Fetch_RTTI()!=RTTI_UNIT ||
+                        rider->Transporter!=&host || !rider->IsInTransport || !rider->IsInLimbo) return false;
+                    found=true;
+                }
+                member=rider->Next;
+            }
+            if (member || !found) return false;
+            if (kind==RTTI_BUILDING) {
+                const auto& site=static_cast<const BuildingClass&>(host);
+                const int n=site.Occupants.Count();
+                if (!n) continue;
+                if (!site.Class || n>site.Class->MaxNumberOccupants ||
+                    unsigned(n)>sizeof(site.Class->MuzzleFlash)/sizeof(site.Class->MuzzleFlash[0]) ||
+                    unsigned(site.FiringOccupantIndex)>=unsigned(n)) return false;
+                for (int i=0;i<n;++i) {
+                    auto* member=site.Occupants[i];
+                    if (!member || member->Fetch_RTTI()!=RTTI_INFANTRY || !member->IsInLimbo ||
+                        member->Transporter || !add(&site,member)) return false;
+                }
+            }
+        }
+        return true;
+    } catch (const std::bad_alloc&) { return false; }
+}
+
 bool Unresolved(const AbstractClass* receiver) {
     const auto& receivers = State().receivers;
     const auto it = receivers.find(receiver);
@@ -401,6 +474,7 @@ void AnimClass::Collect_Object_Links(Collector& links) const
     ObjectClass::Collect_Object_Links(links);
     links.Link(OwnerObject);
     links.Link(AttachedBullet);
+    links.Link(AnimationInvoker);
 }
 
 void AlphaShapeClass::Collect_Object_Links(Collector& links) const
@@ -439,6 +513,8 @@ void FootClass::Collect_Object_Links(Collector& links) const
     TechnoClass::Collect_Object_Links(links);
     links.Link(NavCom);
     links.Link(SuspendedNavCom);
+    links.Link(HeldSpeedDestination);
+    links.Link(HeldSpeedTarget);
     links.Link(MegaDestination);
     links.Link(MegaTarget);
     links.Link(Member);

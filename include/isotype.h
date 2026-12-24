@@ -95,6 +95,9 @@ class IsometricTileTypeClass : public ObjectTypeClass
 		int ToTemperateTheater;
 
 		AnimType Anim;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		char TileAnimName[32]; // canonical INI name survives slot changes
+#endif
 		Point2D Offset;
 		int AttachesTo;
 		int ZAdjust;

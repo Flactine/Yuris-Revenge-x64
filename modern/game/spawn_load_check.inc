@@ -74,8 +74,9 @@ static void SpawnLoadChecks()
     schedule.pending = true;
     Check(schedule.Due(cfg, 17, 934) && !schedule.Due(cfg, 17, 999), "manual-only network saves");
     schedule.pending = true;
+    schedule.nextNumber = 41;
     schedule.Begin(18, 0);
-    Check(!schedule.Due(cfg, 18, 1), "no stale save across games");
+    Check(schedule.nextNumber == -1 && !schedule.Due(cfg, 18, 1), "no stale save across games");
     cfg.disableSaveLoad = true;
     schedule.pending = true;
     Check(!schedule.Due(cfg, 18, 2) && !schedule.pending, "disabled network save discarded");

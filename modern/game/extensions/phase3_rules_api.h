@@ -144,6 +144,10 @@ enum {
     YR_SCENARIO_VEIN_WARHEAD = 1u << 5,
     YR_SCENARIO_BATTLE_ADVANTAGE = 1u << 6,
     YR_SCENARIO_SHRAPNEL_GROUND = 1u << 7,
+    YR_SCENARIO_KEEP_DEFENSES = 1u << 8,
+    YR_SCENARIO_KEEP_INFANTRY = 1u << 9,
+    YR_SCENARIO_KEEP_UNITS = 1u << 10,
+    YR_SCENARIO_KEEP_AIRCRAFT = 1u << 11,
 };
 typedef struct YR_ScenarioRulesDataV1 {
     uint32_t present;
@@ -155,6 +159,9 @@ typedef struct YR_ScenarioRulesDataV1 {
     char vein_warhead[96]; // VeinholeWarhead
     int32_t battle_advantage; // BattleAdvantage.Enabled
     int32_t shrapnel_ground; // Shrapnel.AffectsGround
+    // Optional 32-bit booleans after the original 128-byte prefix. Publish
+    // only fields fully inside the caller's capacity. Absent preserves native.
+    int32_t keep_defenses,keep_infantry,keep_units,keep_aircraft;
 } YR_ScenarioRulesDataV1;
 
 enum {
@@ -343,6 +350,9 @@ enum {
     YR_BEAM_LASER_UPDATE = 1u << 6,
     YR_BEAM_STOP_CONVERT = 1u << 7,
     YR_BEAM_ANIM_UPDATE = 1u << 8, // effective Anim.Update with AudioVisual fallback
+    // Building EBolt only. Preserve a positive starting depth before
+    // adding BOLT_Z once. Absent means clamp to zero as in the engine.
+    YR_BEAM_UNCLAMP_BOLT = 1u << 9,
 };
 typedef struct YR_BeamRulesDataV1 {
     uint32_t present;
@@ -423,6 +433,9 @@ typedef struct YR_SuperRulesV1 {
     uint32_t struct_size, semantics;
     int32_t (__cdecl *delivery)(const YR_RuleSourceV1*, YR_SuperDeliveryDataV1*, uint32_t);
     int32_t (__cdecl *limbo_kill)(const YR_RuleSourceV1*, YR_LimboKillDataV1*, uint32_t);
+    // Optional. Evaluate current relations once per house on successful launch.
+    int32_t (__cdecl *accepts)(uint32_t mask,int32_t same,int32_t allied,int32_t neutral);
+    int32_t (__cdecl *keep_empty)(const char* key);
 } YR_SuperRulesV1;
 
 #define YR_WORLD_RULES_SERVICE "yr.world.rules"
@@ -440,6 +453,25 @@ typedef struct YR_AIPlanningV1 {
     int32_t (__cdecl *task_budget)(const YR_RuleSourceV1*, YR_TaskBudgetDataV1*, uint32_t);
     int32_t (__cdecl *support_rules)(const YR_RuleSourceV1*, YR_SupportRulesDataV1*, uint32_t);
 } YR_AIPlanningV1;
+
+// Offline planning only. A sorted, non-overlapping run of local cells
+// [x,end) at row y. The host validates all bounds before calling.
+typedef struct YR_PlotSpanV1 {
+    int32_t y,x,end;
+} YR_PlotSpanV1;
+typedef struct YR_PlotV1 {
+    int32_t x,y,width,height,bib; // dimensions 1..64, height already includes any bib
+    uint32_t count; // <=4096. Zero with null spans means a solid rectangle.
+    const YR_PlotSpanV1* spans;
+} YR_PlotV1;
+typedef struct YR_AIPlacementV1 {
+    YR_AIPlanningV1 base;
+    // Borrow both views for this call only. Ordered by (y,x), bib is 0/1.
+    // Ask only for overlapping bounds with at least one nonrectangular
+    // footprint. Apply the 0..4 cell gap once. 0 separate, 1 overlap,
+    // otherwise keep the rectangle result. Never bypass native legality.
+    int32_t (__cdecl *overlap)(const YR_PlotV1* candidate, const YR_PlotV1* reserved, int32_t gap);
+} YR_AIPlacementV1;
 
 #define YR_ART_RULES_SERVICE "yr.art.rules"
 typedef struct YR_ArtRulesV1 {

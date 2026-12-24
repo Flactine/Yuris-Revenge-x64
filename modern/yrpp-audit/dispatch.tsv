@@ -1,0 +1,191 @@
+﻿类别	数值	枚举	主项	功能	定义	源码引用
+TAction	500	SaveGame	A052	动作 500 存档	Mix/src/Ext/TAction/Body.h:12	Mix/src/Ext/TAction/Body.cpp:56
+TAction	501	EditVariable	A053	501 修改变量	Mix/src/Ext/TAction/Body.h:13	Mix/src/Ext/TAction/Body.cpp:58
+TAction	502	GenerateRandomNumber	A054	502 随机数	Mix/src/Ext/TAction/Body.h:14	Mix/src/Ext/TAction/Body.cpp:60
+TAction	503	PrintVariableValue	A055	503 显示变量	Mix/src/Ext/TAction/Body.h:15	Mix/src/Ext/TAction/Body.cpp:62
+TAction	504	BinaryOperation	A056	504 二元运算	Mix/src/Ext/TAction/Body.h:16	Mix/src/Ext/TAction/Body.cpp:64
+TAction	505	RunSuperWeaponAtLocation	A057	505 指定坐标发射超武	Mix/src/Ext/TAction/Body.h:17	Mix/src/Ext/TAction/Body.cpp:66
+TAction	506	RunSuperWeaponAtWaypoint	A058	506 路径点发射超武	Mix/src/Ext/TAction/Body.h:18	Mix/src/Ext/TAction/Body.cpp:68
+TAction	510	ToggleMCVRedeploy	A059	510 基地车再部署开关	Mix/src/Ext/TAction/Body.h:19	Mix/src/Ext/TAction/Body.cpp:71
+TAction	511	UndeployToWaypoint	A060	511 收起建筑至路径点	Mix/src/Ext/TAction/Body.h:20	Mix/src/Ext/TAction/Body.cpp:73
+TAction	512	SetFollowsIndexForVehicle	A061	512 设置跟随	Mix/src/Ext/TAction/Body.h:21	Mix/src/Ext/TAction/Body.cpp:75
+TAction	513	SetMissionTimer	A062	513 任务计时器	Mix/src/Ext/TAction/Body.h:22	Mix/src/Ext/TAction/Body.cpp:77
+TAction	600	SetDropCrate	A063	600 配置掉箱	Mix/src/Ext/TAction/Body.h:24	Mix/src/Ext/TAction/Body.cpp:80
+TAction	606	EditAngerNode	A064	606 修改仇恨	Mix/src/Ext/TAction/Body.h:26	Mix/src/Ext/TAction/Body.cpp:83
+TAction	607	ClearAngerNode	A065	607 清除仇恨	Mix/src/Ext/TAction/Body.h:27	Mix/src/Ext/TAction/Body.cpp:85
+TAction	608	SetForceEnemy	A066	608 强制敌方	Mix/src/Ext/TAction/Body.h:28	Mix/src/Ext/TAction/Body.cpp:87
+TAction	609	SetFreeRadar	A067	609 雷达模式	Mix/src/Ext/TAction/Body.h:29	Mix/src/Ext/TAction/Body.cpp:89
+TAction	610	SetTeamDelay	A068	610 设置小队延迟	Mix/src/Ext/TAction/Body.h:30	Mix/src/Ext/TAction/Body.cpp:91
+TAction	611	SetNextScanario	A069	611 下一关	Mix/src/Ext/TAction/Body.h:31	Mix/src/Ext/TAction/Body.cpp:93
+TAction	800	CreateBannerLocal	A070	800～802 横幅	Mix/src/Ext/TAction/Body.h:33	Mix/src/Ext/TAction/Body.cpp:96
+TAction	801	CreateBannerGlobal	A070	800～802 横幅	Mix/src/Ext/TAction/Body.h:34	Mix/src/Ext/TAction/Body.cpp:98
+TAction	802	DeleteBanner	A070	800～802 横幅	Mix/src/Ext/TAction/Body.h:35	Mix/src/Ext/TAction/Body.cpp:100
+TEvent	500	LocalVariableGreaterThan	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:12	Mix/src/Ext/TEvent/Body.cpp:65
+TEvent	501	LocalVariableLessThan	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:13	Mix/src/Ext/TEvent/Body.cpp:67
+TEvent	502	LocalVariableEqualsTo	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:14	Mix/src/Ext/TEvent/Body.cpp:69
+TEvent	503	LocalVariableGreaterThanOrEqualsTo	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:15	Mix/src/Ext/TEvent/Body.cpp:71
+TEvent	504	LocalVariableLessThanOrEqualsTo	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:16	Mix/src/Ext/TEvent/Body.cpp:73
+TEvent	505	LocalVariableAndIsTrue	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:17	Mix/src/Ext/TEvent/Body.cpp:75
+TEvent	506	GlobalVariableGreaterThan	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:18	Mix/src/Ext/TEvent/Body.cpp:77
+TEvent	507	GlobalVariableLessThan	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:19	Mix/src/Ext/TEvent/Body.cpp:79
+TEvent	508	GlobalVariableEqualsTo	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:20	Mix/src/Ext/TEvent/Body.cpp:81
+TEvent	509	GlobalVariableGreaterThanOrEqualsTo	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:21	Mix/src/Ext/TEvent/Body.cpp:83
+TEvent	510	GlobalVariableLessThanOrEqualsTo	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:22	Mix/src/Ext/TEvent/Body.cpp:85
+TEvent	511	GlobalVariableAndIsTrue	A071	事件 500～511 常数比较	Mix/src/Ext/TEvent/Body.h:23	Mix/src/Ext/TEvent/Body.cpp:87
+TEvent	512	LocalVariableGreaterThanLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:24	Mix/src/Ext/TEvent/Body.cpp:90
+TEvent	513	LocalVariableLessThanLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:25	Mix/src/Ext/TEvent/Body.cpp:92
+TEvent	514	LocalVariableEqualsToLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:26	Mix/src/Ext/TEvent/Body.cpp:94
+TEvent	515	LocalVariableGreaterThanOrEqualsToLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:27	Mix/src/Ext/TEvent/Body.cpp:96
+TEvent	516	LocalVariableLessThanOrEqualsToLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:28	Mix/src/Ext/TEvent/Body.cpp:98
+TEvent	517	LocalVariableAndIsTrueLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:29	Mix/src/Ext/TEvent/Body.cpp:100
+TEvent	518	GlobalVariableGreaterThanLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:30	Mix/src/Ext/TEvent/Body.cpp:102
+TEvent	519	GlobalVariableLessThanLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:31	Mix/src/Ext/TEvent/Body.cpp:104
+TEvent	520	GlobalVariableEqualsToLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:32	Mix/src/Ext/TEvent/Body.cpp:106
+TEvent	521	GlobalVariableGreaterThanOrEqualsToLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:33	Mix/src/Ext/TEvent/Body.cpp:108
+TEvent	522	GlobalVariableLessThanOrEqualsToLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:34	Mix/src/Ext/TEvent/Body.cpp:110
+TEvent	523	GlobalVariableAndIsTrueLocalVariable	A072	512～523 局部变量比较	Mix/src/Ext/TEvent/Body.h:35	Mix/src/Ext/TEvent/Body.cpp:112
+TEvent	524	LocalVariableGreaterThanGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:36	Mix/src/Ext/TEvent/Body.cpp:115
+TEvent	525	LocalVariableLessThanGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:37	Mix/src/Ext/TEvent/Body.cpp:117
+TEvent	526	LocalVariableEqualsToGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:38	Mix/src/Ext/TEvent/Body.cpp:119
+TEvent	527	LocalVariableGreaterThanOrEqualsToGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:39	Mix/src/Ext/TEvent/Body.cpp:121
+TEvent	528	LocalVariableLessThanOrEqualsToGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:40	Mix/src/Ext/TEvent/Body.cpp:123
+TEvent	529	LocalVariableAndIsTrueGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:41	Mix/src/Ext/TEvent/Body.cpp:125
+TEvent	530	GlobalVariableGreaterThanGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:42	Mix/src/Ext/TEvent/Body.cpp:127
+TEvent	531	GlobalVariableLessThanGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:43	Mix/src/Ext/TEvent/Body.cpp:129
+TEvent	532	GlobalVariableEqualsToGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:44	Mix/src/Ext/TEvent/Body.cpp:131
+TEvent	533	GlobalVariableGreaterThanOrEqualsToGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:45	Mix/src/Ext/TEvent/Body.cpp:133
+TEvent	534	GlobalVariableLessThanOrEqualsToGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:46	Mix/src/Ext/TEvent/Body.cpp:135
+TEvent	535	GlobalVariableAndIsTrueGlobalVariable	A073	524～535 全局变量比较	Mix/src/Ext/TEvent/Body.h:47	Mix/src/Ext/TEvent/Body.cpp:137
+TEvent	600	ShieldBroken	A074	600 破盾	Mix/src/Ext/TEvent/Body.h:49	Mix/src/Ext/TEvent/Body.cpp:39 Mix/src/Ext/TEvent/Body.cpp:159
+TEvent	601	HouseOwnsTechnoType	A075	601～602 持有类型	Mix/src/Ext/TEvent/Body.h:50	Mix/src/Ext/TEvent/Body.cpp:140
+TEvent	602	HouseDoesntOwnTechnoType	A075	601～602 持有类型	Mix/src/Ext/TEvent/Body.h:51	Mix/src/Ext/TEvent/Body.cpp:142
+TEvent	604	CellHasTechnoType	A076	604～605 进入单元格	Mix/src/Ext/TEvent/Body.h:52	Mix/src/Ext/TEvent/Body.cpp:144
+TEvent	605	CellHasAnyTechnoTypeFromList	A076	604～605 进入单元格	Mix/src/Ext/TEvent/Body.h:53	Mix/src/Ext/TEvent/Body.cpp:146
+TEvent	606	AttachedIsUnderAttachedEffect	A077	606 附加效果存在	Mix/src/Ext/TEvent/Body.h:54	Mix/src/Ext/TEvent/Body.cpp:148
+Script	24	PlaySpeech	A087	脚本 24 播报语音	Mix/src/Ext/Script/Body.h:11	Mix/src/Ext/Script/Body.cpp:112
+Script	10000	RepeatAttackCloser	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:15	Mix/src/Ext/Script/Body.cpp:132
+Script	10001	SingleAttackCloser	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:16	Mix/src/Ext/Script/Body.cpp:148
+Script	10002	RepeatAttackTypeCloser	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:17	Mix/src/Ext/Script/Body.cpp:170
+Script	10003	SingleAttackTypeCloser	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:18	Mix/src/Ext/Script/Body.cpp:186
+Script	10004	RandomAttackTypeCloser	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:19	Mix/src/Ext/Script/Body.cpp:239
+Script	10005	RepeatAttackFarther	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:20	Mix/src/Ext/Script/Body.cpp:136
+Script	10006	SingleAttackFarther	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:21	Mix/src/Ext/Script/Body.cpp:152
+Script	10007	RepeatAttackTypeFarther	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:22	Mix/src/Ext/Script/Body.cpp:174
+Script	10008	SingleAttackTypeFarther	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:23	Mix/src/Ext/Script/Body.cpp:190
+Script	10009	RandomAttackTypeFarther	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:24	Mix/src/Ext/Script/Body.cpp:243
+Script	10010	RepeatAttackCloserThreat	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:25	Mix/src/Ext/Script/Body.cpp:124
+Script	10011	SingleAttackCloserThreat	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:26	Mix/src/Ext/Script/Body.cpp:140
+Script	10012	RepeatAttackTypeCloserThreat	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:27	Mix/src/Ext/Script/Body.cpp:162
+Script	10013	SingleAttackTypeCloserThreat	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:28	Mix/src/Ext/Script/Body.cpp:178
+Script	10014	RepeatAttackFartherThreat	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:29	Mix/src/Ext/Script/Body.cpp:128
+Script	10015	SingleAttackFartherThreat	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:30	Mix/src/Ext/Script/Body.cpp:144
+Script	10016	RepeatAttackTypeFartherThreat	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:31	Mix/src/Ext/Script/Body.cpp:166
+Script	10017	SingleAttackTypeFartherThreat	A018	攻击脚本 10000～10017	Mix/src/Ext/Script/Body.h:32	Mix/src/Ext/Script/Body.cpp:182
+Script	10050	MoveToEnemyCloser	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:34	Mix/src/Ext/Script/Body.cpp:83 Mix/src/Ext/Script/Body.cpp:203
+Script	10051	MoveToTypeEnemyCloser	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:35	Mix/src/Ext/Script/Body.cpp:84 Mix/src/Ext/Script/Body.cpp:219
+Script	10052	RandomMoveToTypeEnemyCloser	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:36	Mix/src/Ext/Script/Body.cpp:85 Mix/src/Ext/Script/Body.cpp:247
+Script	10053	MoveToFriendlyCloser	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:37	Mix/src/Ext/Script/Body.cpp:211
+Script	10054	MoveToTypeFriendlyCloser	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:38	Mix/src/Ext/Script/Body.cpp:227
+Script	10055	RandomMoveToTypeFriendlyCloser	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:39	Mix/src/Ext/Script/Body.cpp:255
+Script	10056	MoveToEnemyFarther	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:40	Mix/src/Ext/Script/Body.cpp:86 Mix/src/Ext/Script/Body.cpp:207
+Script	10057	MoveToTypeEnemyFarther	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:41	Mix/src/Ext/Script/Body.cpp:87 Mix/src/Ext/Script/Body.cpp:223
+Script	10058	RandomMoveToTypeEnemyFarther	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:42	Mix/src/Ext/Script/Body.cpp:88 Mix/src/Ext/Script/Body.cpp:251
+Script	10059	MoveToFriendlyFarther	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:43	Mix/src/Ext/Script/Body.cpp:215
+Script	10060	MoveToTypeFriendlyFarther	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:44	Mix/src/Ext/Script/Body.cpp:231
+Script	10061	RandomMoveToTypeFriendlyFarther	A019	移动脚本 10050～10061	Mix/src/Ext/Script/Body.h:45	Mix/src/Ext/Script/Body.cpp:259
+Script	10100	TimedAreaGuard	A021	10100 限时区域警戒	Mix/src/Ext/Script/Body.h:47	Mix/src/Ext/Script/Body.cpp:115
+Script	10101	WaitUntilFullAmmo	A022	10101 等待装满弹药	Mix/src/Ext/Script/Body.h:48	Mix/src/Ext/Script/Body.cpp:121
+Script	10102	GatherAroundLeader	A023	10102 临时集结	Mix/src/Ext/Script/Body.h:49	Mix/src/Ext/Script/Body.cpp:271
+Script	10103	LoadIntoTransports	A024	10103 装载	Mix/src/Ext/Script/Body.h:50	Mix/src/Ext/Script/Body.cpp:118
+Script	10104	ChronoshiftToEnemyBase	A025	10104 超时空至敌方基地	Mix/src/Ext/Script/Body.h:51	Mix/src/Ext/Script/Body.cpp:292
+Script	10105	RepairToWarpoint	A026	10105 路径点维修	Mix/src/Ext/Script/Body.h:52	Mix/src/Ext/Script/Body.cpp:296
+Script	12000	WaitIfNoTarget	A028	12000 无目标等待	Mix/src/Ext/Script/Body.h:55	Mix/src/Ext/Script/Body.cpp:194
+Script	12001	ModifyTargetDistance	A029	12001 修改目标距离	Mix/src/Ext/Script/Body.h:56	Mix/src/Ext/Script/Body.cpp:235
+Script	12002	SetMoveMissionEndMode	A030	12002 移动结束方式	Mix/src/Ext/Script/Body.h:57	Mix/src/Ext/Script/Body.cpp:263
+Script	14000	TeamWeightReward	A032	14000 触发权重奖励	Mix/src/Ext/Script/Body.h:60	Mix/src/Ext/Script/Body.cpp:197
+Script	14001	IncreaseCurrentAITriggerWeight	A033	14001 增权	Mix/src/Ext/Script/Body.h:61	Mix/src/Ext/Script/Body.cpp:159
+Script	14002	DecreaseCurrentAITriggerWeight	A034	14002 减权	Mix/src/Ext/Script/Body.h:62	Mix/src/Ext/Script/Body.cpp:156
+Script	14003	UnregisterGreatSuccess	A035	14003 取消成功记录	Mix/src/Ext/Script/Body.h:63	Mix/src/Ext/Script/Body.cpp:267
+Script	14004	ForceGlobalOnlyTargetHouseEnemy	A036	14004 强制敌方目标	Mix/src/Ext/Script/Body.h:64	Mix/src/Ext/Script/Body.cpp:299
+Script	16000	SameLineForceJumpCountdown	A038	16000 定时跳回本行	Mix/src/Ext/Script/Body.h:68	Mix/src/Ext/Script/Body.cpp:285
+Script	16001	NextLineForceJumpCountdown	A039	16001 定时跳至下行	Mix/src/Ext/Script/Body.h:69	Mix/src/Ext/Script/Body.cpp:281
+Script	16002	StopForceJumpCountdown	A040	16002 停止跳转	Mix/src/Ext/Script/Body.h:70	Mix/src/Ext/Script/Body.cpp:277
+Script	16003	RandomSkipNextAction	A041	16003 随机跳过	Mix/src/Ext/Script/Body.h:71	Mix/src/Ext/Script/Body.cpp:274
+Script	16004	PickRandomScript	A042	16004 随机脚本	Mix/src/Ext/Script/Body.h:72	Mix/src/Ext/Script/Body.cpp:63 Mix/src/Ext/Script/Body.cpp:200
+Script	16005	JumpBackToPreviousScript	A043	16005 返回上个脚本	Mix/src/Ext/Script/Body.h:73	Mix/src/Ext/Script/Body.cpp:64 Mix/src/Ext/Script/Body.cpp:289
+Script	18000	LocalVariableSet	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:76	Mix/src/Ext/Script/Body.cpp:966 Mix/src/Ext/Script/Body.cpp:1168
+Script	18001	LocalVariableAdd	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:77	Mix/src/Ext/Script/Body.cpp:968
+Script	18002	LocalVariableMinus	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:78	Mix/src/Ext/Script/Body.cpp:970
+Script	18003	LocalVariableMultiply	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:79	Mix/src/Ext/Script/Body.cpp:972
+Script	18004	LocalVariableDivide	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:80	Mix/src/Ext/Script/Body.cpp:974
+Script	18005	LocalVariableMod	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:81	Mix/src/Ext/Script/Body.cpp:976
+Script	18006	LocalVariableLeftShift	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:82	Mix/src/Ext/Script/Body.cpp:978
+Script	18007	LocalVariableRightShift	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:83	Mix/src/Ext/Script/Body.cpp:980
+Script	18008	LocalVariableReverse	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:84	Mix/src/Ext/Script/Body.cpp:982
+Script	18009	LocalVariableXor	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:85	Mix/src/Ext/Script/Body.cpp:984
+Script	18010	LocalVariableOr	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:86	Mix/src/Ext/Script/Body.cpp:986
+Script	18011	LocalVariableAnd	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:87	Mix/src/Ext/Script/Body.cpp:988
+Script	18012	GlobalVariableSet	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:88	Mix/src/Ext/Script/Body.cpp:990
+Script	18013	GlobalVariableAdd	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:89	Mix/src/Ext/Script/Body.cpp:992
+Script	18014	GlobalVariableMinus	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:90	Mix/src/Ext/Script/Body.cpp:994
+Script	18015	GlobalVariableMultiply	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:91	Mix/src/Ext/Script/Body.cpp:996
+Script	18016	GlobalVariableDivide	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:92	Mix/src/Ext/Script/Body.cpp:998
+Script	18017	GlobalVariableMod	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:93	Mix/src/Ext/Script/Body.cpp:1000
+Script	18018	GlobalVariableLeftShift	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:94	Mix/src/Ext/Script/Body.cpp:1002
+Script	18019	GlobalVariableRightShift	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:95	Mix/src/Ext/Script/Body.cpp:1004
+Script	18020	GlobalVariableReverse	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:96	Mix/src/Ext/Script/Body.cpp:1006
+Script	18021	GlobalVariableXor	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:97	Mix/src/Ext/Script/Body.cpp:1008
+Script	18022	GlobalVariableOr	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:98	Mix/src/Ext/Script/Body.cpp:1010
+Script	18023	GlobalVariableAnd	A045	18000～18023 常数运算	Mix/src/Ext/Script/Body.h:99	Mix/src/Ext/Script/Body.cpp:1012
+Script	18024	LocalVariableSetByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:100	Mix/src/Ext/Script/Body.cpp:1014
+Script	18025	LocalVariableAddByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:101	Mix/src/Ext/Script/Body.cpp:1016
+Script	18026	LocalVariableMinusByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:102	Mix/src/Ext/Script/Body.cpp:1018
+Script	18027	LocalVariableMultiplyByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:103	Mix/src/Ext/Script/Body.cpp:1020
+Script	18028	LocalVariableDivideByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:104	Mix/src/Ext/Script/Body.cpp:1022
+Script	18029	LocalVariableModByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:105	Mix/src/Ext/Script/Body.cpp:1024
+Script	18030	LocalVariableLeftShiftByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:106	Mix/src/Ext/Script/Body.cpp:1026
+Script	18031	LocalVariableRightShiftByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:107	Mix/src/Ext/Script/Body.cpp:1028
+Script	18032	LocalVariableReverseByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:108	Mix/src/Ext/Script/Body.cpp:1030
+Script	18033	LocalVariableXorByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:109	Mix/src/Ext/Script/Body.cpp:1032
+Script	18034	LocalVariableOrByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:110	Mix/src/Ext/Script/Body.cpp:1034
+Script	18035	LocalVariableAndByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:111	Mix/src/Ext/Script/Body.cpp:1036
+Script	18036	GlobalVariableSetByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:112	Mix/src/Ext/Script/Body.cpp:1038
+Script	18037	GlobalVariableAddByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:113	Mix/src/Ext/Script/Body.cpp:1040
+Script	18038	GlobalVariableMinusByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:114	Mix/src/Ext/Script/Body.cpp:1042
+Script	18039	GlobalVariableMultiplyByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:115	Mix/src/Ext/Script/Body.cpp:1044
+Script	18040	GlobalVariableDivideByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:116	Mix/src/Ext/Script/Body.cpp:1046
+Script	18041	GlobalVariableModByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:117	Mix/src/Ext/Script/Body.cpp:1048
+Script	18042	GlobalVariableLeftShiftByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:118	Mix/src/Ext/Script/Body.cpp:1050
+Script	18043	GlobalVariableRightShiftByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:119	Mix/src/Ext/Script/Body.cpp:1052
+Script	18044	GlobalVariableReverseByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:120	Mix/src/Ext/Script/Body.cpp:1054
+Script	18045	GlobalVariableXorByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:121	Mix/src/Ext/Script/Body.cpp:1056
+Script	18046	GlobalVariableOrByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:122	Mix/src/Ext/Script/Body.cpp:1058
+Script	18047	GlobalVariableAndByLocal	A046	18024～18047 局部变量运算	Mix/src/Ext/Script/Body.h:123	Mix/src/Ext/Script/Body.cpp:1060
+Script	18048	LocalVariableSetByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:124	Mix/src/Ext/Script/Body.cpp:1062
+Script	18049	LocalVariableAddByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:125	Mix/src/Ext/Script/Body.cpp:1064
+Script	18050	LocalVariableMinusByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:126	Mix/src/Ext/Script/Body.cpp:1066
+Script	18051	LocalVariableMultiplyByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:127	Mix/src/Ext/Script/Body.cpp:1068
+Script	18052	LocalVariableDivideByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:128	Mix/src/Ext/Script/Body.cpp:1070
+Script	18053	LocalVariableModByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:129	Mix/src/Ext/Script/Body.cpp:1072
+Script	18054	LocalVariableLeftShiftByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:130	Mix/src/Ext/Script/Body.cpp:1074
+Script	18055	LocalVariableRightShiftByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:131	Mix/src/Ext/Script/Body.cpp:1076
+Script	18056	LocalVariableReverseByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:132	Mix/src/Ext/Script/Body.cpp:1078
+Script	18057	LocalVariableXorByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:133	Mix/src/Ext/Script/Body.cpp:1080
+Script	18058	LocalVariableOrByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:134	Mix/src/Ext/Script/Body.cpp:1082
+Script	18059	LocalVariableAndByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:135	Mix/src/Ext/Script/Body.cpp:1084
+Script	18060	GlobalVariableSetByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:136	Mix/src/Ext/Script/Body.cpp:1086
+Script	18061	GlobalVariableAddByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:137	Mix/src/Ext/Script/Body.cpp:1088
+Script	18062	GlobalVariableMinusByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:138	Mix/src/Ext/Script/Body.cpp:1090
+Script	18063	GlobalVariableMultiplyByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:139	Mix/src/Ext/Script/Body.cpp:1092
+Script	18064	GlobalVariableDivideByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:140	Mix/src/Ext/Script/Body.cpp:1094
+Script	18065	GlobalVariableModByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:141	Mix/src/Ext/Script/Body.cpp:1096
+Script	18066	GlobalVariableLeftShiftByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:142	Mix/src/Ext/Script/Body.cpp:1098
+Script	18067	GlobalVariableRightShiftByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:143	Mix/src/Ext/Script/Body.cpp:1100
+Script	18068	GlobalVariableReverseByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:144	Mix/src/Ext/Script/Body.cpp:1102
+Script	18069	GlobalVariableXorByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:145	Mix/src/Ext/Script/Body.cpp:1104
+Script	18070	GlobalVariableOrByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:146	Mix/src/Ext/Script/Body.cpp:1106
+Script	18071	GlobalVariableAndByGlobal	A047	18048～18071 全局变量运算	Mix/src/Ext/Script/Body.h:147	Mix/src/Ext/Script/Body.cpp:1108 Mix/src/Ext/Script/Body.cpp:1168
+Script	20002	RaidApproach	A049	20000～20003 分支脚本	Mix/src/Ext/Script/Body.h:152	Mix/src/Ext/Script/Body.cpp:106
+Script	20003	RaidCapture	A049	20000～20003 分支脚本	Mix/src/Ext/Script/Body.h:153	Mix/src/Ext/Script/Body.cpp:109
+Script	20000	CARRYALL_SCRIPT_DROP	A049	20000～20003 分支脚本	K/src/Features/Carryall.cpp:1981	K/src/Features/Carryall.cpp:2005
+Script	20001	CARRYALL_SCRIPT_LIFT	A049	20000～20003 分支脚本	K/src/Features/Carryall.cpp:2016	K/src/Features/Carryall.cpp:2039

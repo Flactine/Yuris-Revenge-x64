@@ -2,11 +2,14 @@
 #pragma once
 
 #include "extension.h"
+#include "controls_api.h"
+#include "local_events_api.h"
 
 #include <windows.h>
 #include <memory>
 
 namespace GameExtensions {
+namespace Controls { class Scene; }
 
 class Module {
 public:
@@ -14,7 +17,13 @@ public:
 
     // Optional game-owned tables are published before any DLL binds.
     using Publisher = int32_t (__cdecl *)(const YR_ServicesV1*);
-    explicit Module(Logger logger, void* log_context = nullptr, Publisher publisher = nullptr);
+    using SkinCheck = bool (*)(const YR_ControlSkinV1&);
+    using Watch = bool (*)(uint32_t,YR_LocalCallbackV1,void*);
+    enum class Stage { Connecting, Connected, Stopping, Disconnected, CanStop };
+    using Lifecycle = bool (*)(Stage) noexcept;
+    explicit Module(Logger logger, void* log_context = nullptr, Publisher publisher = nullptr,
+                    SkinCheck check = nullptr, Watch watch = nullptr, Lifecycle lifecycle = nullptr);
+    Controls::Scene* Widgets() const;
     ~Module();
     Module(const Module&) = delete;
     Module& operator=(const Module&) = delete;
@@ -46,6 +55,9 @@ public:
 private:
     YR_ExtensionHostV1 Host;
     Publisher PublishHost;
+    SkinCheck CheckSkin;
+    Watch WatchLocal;
+    Lifecycle Notify;
     YR_ExtensionApiV2 Api{};
     YR_DisplayExtrasV2 Display{};
     uint64_t Revision{};
@@ -57,6 +69,7 @@ private:
     YR_SidebarLabelsV2 Output{};
     struct Group;
     std::unique_ptr<Group> Active;
+    bool Changing{};
     uint64_t ServiceEpoch{};
     const char* Activate(const wchar_t* primary, const wchar_t* companions, bool& retry_primary);
     void* State{};

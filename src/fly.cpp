@@ -4,11 +4,16 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_a.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "fly.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/unit_runtime.h"
+#include "game/extensions/flight_path.h"
 #endif
 #include "_map.h"
 #include "_rand.h"
@@ -344,7 +349,17 @@ bool FlyLocomotionClass::Landing_Takeoff_AI(void)
 bool FlyLocomotionClass::Edge_Of_World_AI(void)
 {
 	if (!Map.In_Local_Radar((Coord const &)LinkedTo->PositionCoord)) {
-		if (LinkedTo->Mission == MISSION_RETREAT) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Only a negative end delay selects edge retirement. A literal
+		// INT_MAX is a finite timer and must not retire a live aircraft.
+		const auto* drop=LinkedTo->Mission==MISSION_PARADROP_OVERFLY && !LinkedTo->Cargo.Is_Something_Attached()
+			? GameExtensions::RuleViews::Type(LinkedTo->Techno_Type_Class()) : nullptr;
+#endif
+		if (LinkedTo->Mission == MISSION_RETREAT
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| (drop && drop->drop_end_delay<0)
+#endif
+		) {
 			while (LinkedTo->Cargo.Is_Something_Attached()) {
 				FootClass * obj = LinkedTo->Cargo.Detach_Object();
 
@@ -508,6 +523,9 @@ void FlyLocomotionClass::Movement_AI(void)
 				if (climb > 16) {
 					climb = 16;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				climb = GameExtensions::Modules::FlightStep(*ttype, YR_MOVE_FLIGHT_CLIMB, climb, FlightLevel - current_height);
+#endif
 				LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
 			} else {
 				int climb = FlightLevel - current_height;
@@ -517,6 +535,9 @@ void FlyLocomotionClass::Movement_AI(void)
 				else
 #endif
 				climb = MIN(is_loaded ? 10 : 20, climb);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				climb = GameExtensions::Modules::FlightStep(*ttype, YR_MOVE_FLIGHT_CLIMB, climb, FlightLevel - current_height);
+#endif
 				LinkedTo->Set_Height_AGL(bridge_height + current_height + climb);
 			}
 
@@ -559,6 +580,10 @@ void FlyLocomotionClass::Movement_AI(void)
 				}
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			descent = GameExtensions::Modules::FlightStep(*ttype, YR_MOVE_FLIGHT_DESCENT, descent,
+				LinkedTo->Strength ? current_height - FlightLevel : MAX(0, current_height));
+#endif
 			current_height -= descent;
 			if (LinkedTo->Strength == 0 && current_height <= 1) {
 				current_height = 1;
@@ -723,6 +748,9 @@ bool FlyLocomotionClass::Process_Take_Off(void)
 }
 
 // FUNCTION: GAMEMD 0x004CE840
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b3_air.inc"
+#endif
 bool FlyLocomotionClass::Process_Landing(void)
 {
 	if (!IsLanding) {
@@ -788,11 +816,23 @@ bool FlyLocomotionClass::Process_Landing(void)
 		coord.Z = Map.Get_Height_GL(coord);
 		CommencedLanding = true;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const char* name=LinkedTo->TClass->IsDropship ? "DROPLAND" :
+			LinkedTo->Fetch_RTTI()==RTTI_AIRCRAFT && static_cast<AircraftClass*>(LinkedTo)->Class->IsCarryall ? "CARYLAND" : nullptr;
+		const int id=name ? int(AnimTypeClass::From_Name(name)) : -1;
+		const auto* original=unsigned(id)<unsigned(AnimTypes.Count()) ? AnimTypes[id] : nullptr;
+		if (const auto* fx=GameExtensions::Battle::AirArt::Select(*LinkedTo,nullptr,1,original)) {
+			auto* anim=new AnimClass(fx,coord);
+			if (anim && anim->IsInLimbo) anim->Release();
+			else if (anim && fx!=original) GameExtensions::Battle::BindInvoker(*anim,LinkedTo,LinkedTo->House);
+		}
+#else
 		if (LinkedTo->TClass->IsDropship) {
 			new AnimClass(AnimTypes[AnimTypeClass::From_Name("DROPLAND")], coord);
 		} else if (LinkedTo->Fetch_RTTI() == RTTI_AIRCRAFT && ((AircraftClass *)LinkedTo)->Class->IsCarryall) {
 			new AnimClass(AnimTypes[AnimTypeClass::From_Name("CARYLAND")], coord);
 		}
+#endif
 
 		if (LinkedTo->Strength > 0) {
 			VocClass::PlayAt(LinkedTo->TClass->AuxSound2, coord, NULL);
@@ -894,6 +934,25 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, CoordStruct coord)
 	LinkedTo->Get_Height();
 
 	int dist = _Distance(LinkedTo, aim);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* plane=LinkedTo->Fetch_RTTI()==RTTI_AIRCRAFT ? static_cast<AircraftClass*>(LinkedTo) : nullptr;
+	const bool returning=plane && plane->NavCom && !plane->Airstrike && !plane->IsALoaner &&
+		(plane->NavCom==plane->DockNowHeadingTo || plane->NavCom==plane->SpawnOwner);
+	const auto m=returning ? GameExtensions::FlightPath::For(LinkedTo->TClass) : GameExtensions::FlightPath::Missions{};
+	bool aligned=true;
+	if (m.rear && flyctrl && !IsLanding && !IsTakingOff) {
+		const DirType landing(FacingType(flyctrl->Landing_Direction()));
+		aligned=GameExtensions::FlightPath::Aligned(LinkedTo->PrimaryFacing.Current().As_Int(),landing.As_Int());
+		if (!aligned && dist>0) {
+			const auto& type=*LinkedTo->TClass;
+			const int radius=GameExtensions::FlightPath::TurnRadius(type.MaxSpeed,type.ROT);
+			const int offset=(std::min)(dist,(std::max)(type.SlowdownDistance,2*radius));
+			const auto behind=Move_Coord(aim,Dir256((int(landing.As_Dir256())+128)&255),offset);
+			coord.X=behind.X;
+			coord.Y=behind.Y;
+		}
+	}
+#endif
 
 	if (flyctrl == NULL || !flyctrl->Is_Locked()) {
 		DirType dir = LinkedTo->Direction(coord);
@@ -918,6 +977,15 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, CoordStruct coord)
 			DirType land(DIR_N);
 			if (flyctrl != NULL) {
 				land = DirType(FacingType(flyctrl->Landing_Direction()));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (LinkedTo->Fetch_RTTI()==RTTI_AIRCRAFT) {
+					const auto& plane=*static_cast<AircraftClass*>(LinkedTo);
+					const auto* contact=plane.RadioLinkCount() ? plane.RadioLinks[0] : nullptr;
+					const auto* dock=contact && contact->Fetch_RTTI()==RTTI_BUILDING ?
+						static_cast<const BuildingClass*>(contact) : nullptr;
+					land=DirType(Dir256(GameExtensions::RuleViews::AircraftPose(plane,dock,false,land.As_Dir256())));
+				}
+#endif
 			}
 			if (flyctrl == NULL || !flyctrl->Is_Locked()) {
 				LinkedTo->SecondaryFacing.Set_Desired(land);
@@ -930,6 +998,13 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, CoordStruct coord)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (m.descend && !IsLanding && !IsTakingOff && !IsElevating) {
+		const int height=DestinationCoord.Z-Map.Get_Height_GL(DestinationCoord)+1;
+		FlightLevel=GameExtensions::FlightPath::ApproachLevel(LinkedTo->TClass->GetFlightLevel(),
+			height,dist,LinkedTo->TClass->SlowdownDistance,aligned);
+	} else
+#endif
 	if (IsElevating && dist < CELL_LEPTON * 3) {
 		FlightLevel = DestinationCoord.Z - Map.Get_Height_GL(DestinationCoord);
 	} else {
@@ -1044,6 +1119,9 @@ Point2DStruct STDMETHODCALLTYPE FlyLocomotionClass::Draw_Point(void)
 
 	if (!LinkedTo->TClass->IsDropship && !IsLanding && !IsTakingOff && LinkedTo->HeightAGL > landing_altitude) {
 		y = (fastmath::sin((Frame % 20) * M_PI / 10)) * 1.5 + 0.5;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		y=GameExtensions::Battle::AirArt::Draw(*LinkedTo,1,y);
+#endif
 	}
 
 	return(Point2D(0, y));
@@ -1284,6 +1362,12 @@ bool FlyLocomotionClass::Needs_To_Land(void)
 	if (IsLanding) {
 		return(true);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (aircraft && aircraft->Class->IsAirportBound && !aircraft->Team && !aircraft->Airstrike &&
+		!aircraft->IsALoaner && !aircraft->SpawnOwner && aircraft->CurrentMission!=MISSION_ENTER &&
+		aircraft->MissionQueue!=MISSION_ENTER && GameExtensions::FlightPath::For(aircraft->Class).extended)
+		return false;
+#endif
 
 	if (!IsElevating) {
 		return(true);

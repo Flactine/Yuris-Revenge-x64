@@ -27,13 +27,18 @@ class UnitClass : public FootClass
 		int LiftRequest, LiftedUnit;
 		int DiveDepth, SurfaceDelay, DiveDirection;
 		int BoardingRider;
+		int DriveX, DriveY, DriveSeen, DriveDistance, DriveAltitude;
+		unsigned char ReverseOrder, DriveBack;
 		bool VerifiedLanding;
+		unsigned char DeploySiteOnly, RetainMoveTarget;
+		bool Keep_Move_Target();
+		void Update_Move_Target();
 		bool LowerForCargo() const;
 		void Update_Lift();
 		bool Drop_Lift();
 		bool Can_Lift_Unit(const UnitClass&) const;
 		void Update_Dive();
-		void Plan_Deploy(Cell destination, unsigned duration);
+		void Plan_Deploy(Cell destination, unsigned duration, bool siteOnly=false);
 		void Check_Planned_Deploy();
 #endif
 		bool IsDumping;
@@ -166,6 +171,9 @@ class UnitClass : public FootClass
 		virtual AbstractClass * Approach_Target(bool = false) override;
 		virtual void Assign_Destination(AbstractClass * target, bool = true) override;
 		virtual bool Enter_Idle_Mode(bool initial=false, bool=true) override;
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		MoveType Can_Enter_Single(const CellClass*,FacingType,int,const CellClass*,bool) const;
+#endif
 		virtual MoveType Can_Enter_Cell(CellClass const * cell, FacingType dir = FACING_NONE, int cell_height = -1, CellClass const * = 0, bool = true) const override;
 		virtual void Per_Cell_Process(PCPType why) override;
 		virtual bool INoticeSink_Unknown(DWORD unknown, DWORD unknown2) override;

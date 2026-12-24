@@ -11,6 +11,11 @@ class TechnoTypeClass;
 // Derived simulation state. Never serialized or used as network identity.
 namespace ProductionIndex {
 void Register(FactoryClass &factory);
+FactoryClass* Independent(const HouseClass&) noexcept;
+bool BindIndependent(FactoryClass&) noexcept;
+void CancelIndependent(const HouseClass&);
+void StopIndependent();
+bool ValidateIndependent(bool (*registered)(std::uint64_t)) noexcept;
 bool DefenseBusy(HouseClass const& owner);
 void Remove(FactoryClass &factory);
 void ProductChanged(FactoryClass &factory);

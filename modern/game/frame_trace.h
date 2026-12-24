@@ -55,7 +55,8 @@ private:
 };
 
 // Enabled on first use by YR_X64_FRAME_TRACE=<output path>.
-void Capture_Frame();
+std::uint32_t Outcome();
+void Capture_Frame(std::uint32_t beforeReplayCleanup=UINT32_MAX);
 void Flush();
 
 } // namespace GameTrace

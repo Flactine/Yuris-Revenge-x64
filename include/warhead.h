@@ -104,6 +104,12 @@ class WarheadTypeClass : public AbstractTypeClass
 		bool Airstrike;
 		bool Psychedelic;
 		bool BombDisarm;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool UnlimboDetonate:1;
+		bool ReturnExact:1;
+		bool ReturnKeepTarget:1;
+		bool ReturnKeepSelected:1;
+#endif
 		int Paralyzes;
 		bool Culling;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -127,6 +133,7 @@ class WarheadTypeClass : public AbstractTypeClass
 		bool AffectsEnemies;
 		signed char AffectsOwner;
 		bool AllowZeroDamage, Malicious, PreventScatter, SuppressUnitLost;
+        bool PreventScatterExplicit;
 		bool EffectsRequireDamage, EffectsRequireVerses;
 		bool KillDriver, RemoveDriverVeterancy;
 		double DriverChance, DriverBelow;

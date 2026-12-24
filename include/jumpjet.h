@@ -43,6 +43,7 @@ class JumpjetLocomotionClass : public LocomotionClass, public IPiggyback
 		virtual FireErrorType STDMETHODCALLTYPE Can_Fire(void) override;
 		static JumpjetLocomotionClass * From(ILocomotion * motion);
 		void Face_Target(DirType dir);
+		void Cancel_Deploy_Landing();
 		DirType Body_Angle() const { return Facing.Current(); }
 		void Set_Body_Angle(DirType dir) { Facing.Set(dir); }
 #endif

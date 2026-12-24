@@ -3,12 +3,20 @@
 #include "always.h"
 #include "geometry.h"
 #include "building_index.h"
+#include "extensions/yrpp_b2_followup_access.h"
+#include "enhancer_preview.h"
+#include "production_admission.h"
 #if defined(YR_X64_DX11)
 #include "water_animation.h"
+#include "extensions/production_art.h"
+#include "anim.h"
+#include "animtype.h"
 #include "display/water_settings.h"
 #endif
 #include "extensions/power_enhancer.h"
 #include "extensions/service_lookup.h"
+#include "extensions/rule_views.h"
+#include "extensions/rules_session.h"
 #include "extensions/core_policy.h"
 #include "extensions/counter_runtime.h"
 #include "ares_firestorm.h"
@@ -34,17 +42,25 @@ struct Record {
     bool Academy = false, Cloner = false, Forwarder = false;
     int Unscored = -1;
     int FactorySlot = -1;
+    bool ExcludeBonus = false;
     int CoreExit = -1;
     int Source = -1, Tunnel = 0, Enhancer = -1;
-    bool FirestormWall = false, Station = false;
+    bool FirestormWall = false, Station = false, Dock = false;
     std::uint64_t Token = 0;
 };
 struct OwnerState {
     AresRequirements::OwnerPlans Plans;
+    std::array<int, 8> ExcludedFactories{};
     std::vector<unsigned> Upgrades;
     std::unordered_map<int, unsigned> Unscored;
     std::unordered_map<int,std::map<int,BuildingClass*>> Enhancers;
     std::unordered_map<int,std::map<std::uint64_t,BuildingClass*>> CoreExits;
+    struct Preview {
+        std::vector<Ring> rings;
+        Cell center{0,0};
+        int plant=-1;
+        std::uint64_t revision{};
+    } preview;
     struct Supply { std::uint64_t Revision = 0; bool Online = false; };
     std::uint64_t PowerRevision = 0;
     std::vector<unsigned> SourceCounts, OnlineSources;
@@ -52,7 +68,7 @@ struct OwnerState {
     std::unordered_map<int, std::map<int, BuildingClass*>> Tunnels;
     std::unordered_map<TechnoTypeClass const*, unsigned> Boons;
     std::array<std::map<std::uint64_t, BuildingClass*>, 8> Factories;
-    std::map<std::uint64_t, BuildingClass*> Academies, Cloners;
+    std::map<std::uint64_t, BuildingClass*> Academies, Cloners, Docks;
     std::map<std::uint64_t, BuildingClass*> Walls;
     std::unordered_set<BuildingClass const*> Buildings;
 };
@@ -77,6 +93,7 @@ int FactorySlot(RTTIType type, bool naval)
 }
 void Adjust(OwnerState& state, Record const& record, bool add)
 {
+    if (record.ExcludeBonus) state.ExcludedFactories[record.FactorySlot] += add ? 1 : -1;
     if (record.Unscored >= 0) {
         if (add) ++state.Unscored[record.Unscored];
         else if (auto it = state.Unscored.find(record.Unscored); it != state.Unscored.end() && !--it->second)
@@ -126,21 +143,91 @@ bool IsEnhancer(int id)
 }
 int32_t __cdecl CountEnhancers(void* context,int32_t source,int32_t radius)
 {
-    auto* plant=static_cast<BuildingClass const*>(context);
+    auto* plant=static_cast<TechnoClass const*>(context);
     if (!plant || !plant->House) return 0;
+    return CountGrid(plant->House,plant,source,radius);
+}
+static int32_t __cdecl CollectRings(void* context,int32_t source,int32_t radius) noexcept
+{
+    const auto range=radius/CELL_LEPTON;
+    if (range<=0) return 0;
+    auto& owner=*static_cast<OwnerState*>(context);
+    auto& preview=owner.preview;
+    const auto group=owner.Enhancers.find(source);
+    if (!preview.revision || group==owner.Enhancers.end()) return 0;
+    // Only when the cursor, recipient, rules or membership changes. Each
+    // powered source of a matching type has an independent distance test.
+    try {
+        for (auto [id,building]:group->second) {
+            const Coord at=building->Get_Coord();
+            const auto cell=at.As_Cell();
+            const int64_t dx=cell.X-preview.center.X,dy=cell.Y-preview.center.Y;
+            if (4*(dx*dx+dy*dy)<=9LL*range*range) preview.rings.push_back({at,range});
+        }
+    } catch (...) {
+        preview.rings.clear();
+        preview.revision=0;
+    }
+    return 0; // Discover matching types without applying any power modifier.
+}
+std::span<const Ring> EnhancerPreview(const HouseClass* house,int plant,Cell center)
+{
+    const auto rev=GameExtensions::RuleViews::EnhancerPreviewRevision();
+    if (!rev || !house || plant<0) return {};
     auto& owners=State().Owners;
-    auto owner=owners.find(plant->House);
-    if (owner==owners.end()) return 0;
+    auto it=owners.find(house);
+    if (it==owners.end() || it->second.Enhancers.empty()) return {};
+    auto& preview=it->second.preview;
+    if (preview.revision!=rev || preview.center!=center || preview.plant!=plant) {
+        const auto* e=GameExtensions::Lookup<YR_PowerEnhancerV1>(YR_POWER_ENHANCER_SERVICE,1);
+        if (!e || !e->adjust || !e->source || !e->reset || !e->configure) return {};
+        preview.center=center;
+        preview.plant=plant;
+        preview.revision=rev;
+        preview.rings.clear();
+        double factor=1.;
+        int64_t bonus=0;
+        e->adjust(plant,&it->second,CollectRings,&factor,&bonus);
+    }
+    return preview.rings;
+}
+static int GridSources(const HouseClass* house,const TechnoClass* plant,
+    const Coord* center,int source,int radius,int footprint)
+{
+    if (!house || (radius>0 && !plant && !center)) return 0;
+    // Virtual grants have no origin. Never use them for a local radius.
+    int hidden=0;
+    if (radius<=0 && house->CounterData) {
+        const bool powered=house->Power_Fraction()>=1.;
+        const bool outage=int(house->PowerBlackoutTimer)!=0;
+        if (GameExtensions::B2::Choose(YR_B2_VIRTUAL_GRID,house->HeapID,source,powered,outage,powered && !outage))
+            hidden=GameExtensions::Counters::VirtualCount(*house,source);
+    }
+    auto& owners=State().Owners;
+    auto owner=owners.find(house);
+    if (owner==owners.end()) return hidden;
     auto group=owner->second.Enhancers.find(source);
-    if (group==owner->second.Enhancers.end()) return 0;
-    if (radius<=0) return int(group->second.size());
+    if (group==owner->second.Enhancers.end()) return hidden;
+    if (radius<=0) return hidden+int((std::min)(size_t(INT_MAX-hidden),group->second.size()));
+    // Existing plants use ObjectClass::Distance(target). A hypothetical
+    // plant supplies the identical foundation deduction without inserting
+    // a temporary object, updating ownership or changing the power grid.
     // A nonzero range depends on the queried plant's exact center. Only
     // test this owner's live sources of this specific configured type on
     // a power query. A per-plant cache would need cascading invalidation.
     int count=0;
     for (const auto& entry:group->second)
-        if (entry.second->Distance(plant)<=radius) ++count;
+        if (plant ? entry.second->Distance(plant)<=radius :
+            entry.second->Distance(*center)-footprint<=radius) ++count;
     return count;
+}
+int CountGrid(const HouseClass* house,const TechnoClass* plant,int source,int radius)
+{
+    return GridSources(house,plant,nullptr,source,radius,0);
+}
+int CountGridAt(const HouseClass* house,const Coord& center,int source,int radius,int footprint)
+{
+    return GridSources(house,nullptr,&center,source,radius,footprint);
 }
 
 // The lowest live ID owns the one serialized Cargo chain. Moving the head
@@ -170,6 +257,7 @@ void Remove(BuildingClass const* building)
     if (owner != index.Owners.end()) {
         if (int id=record->second.Enhancer; id>=0) {
             record->second.Owner->RecalcPower=true;
+            owner->second.preview.revision=0;
             auto& groups=owner->second.Enhancers;
             if (auto it=groups.find(id);it!=groups.end()) {
                 it->second.erase(building->Fetch_ID());
@@ -197,6 +285,7 @@ void Remove(BuildingClass const* building)
             }
         }
         if (record->second.Academy) owner->second.Academies.erase(record->second.Token);
+        if (record->second.Dock) owner->second.Docks.erase(record->second.Token);
         if (record->second.Cloner) owner->second.Cloners.erase(record->second.Token);
         if (record->second.FirestormWall) owner->second.Walls.erase(record->second.Token);
         owner->second.Buildings.erase(building);
@@ -213,6 +302,7 @@ void Synchronize(BuildingClass* building)
     }
     Record next;
     next.Owner = building->House;
+    next.Dock = building->Class->NumberOfDocks>0;
     if (const auto* core=GameExtensions::Lookup<YR_CorePolicyV1>(YR_CORE_POLICY_SERVICE,1);
         core && core->is_exit && core->is_exit(building->Class->HeapID))
         next.CoreExit=building->Class->HeapID;
@@ -230,6 +320,10 @@ void Synchronize(BuildingClass* building)
         next.Source = building->Class->HeapID;
     if (building->Class->SecretLab) next.Boon = building->FUN_00459840();
     next.FactorySlot = FactorySlot(building->Class->ToBuild, building->Class->Naval);
+    if (next.FactorySlot >= 0) {
+        const auto* v = GameExtensions::RuleViews::Type(building->Class);
+        next.ExcludeBonus = v && (v->factory_rules.present & 2u) && v->factory_rules.exclude_from_multiple_factory_bonus;
+    }
     next.Plans = AresRequirements::Source(*building, next.FactorySlot);
     next.Academy = building->Class->FactoryRules.IsAcademy();
     next.Cloner = AresFactories::IsCloner(*building->Class);
@@ -244,7 +338,7 @@ void Synchronize(BuildingClass* building)
             if (id >= 0 && id < BuildingTypes.Count()) { next.Upgrades[slot] = id; upgraded = true; }
         }
     }
-    if (!next.Station && next.CoreExit<0 && next.Enhancer<0 && next.Unscored < 0 && !next.Tunnel && next.Source < 0 && !next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
+    if (!next.Dock && !next.Station && next.CoreExit<0 && next.Enhancer<0 && next.Unscored < 0 && !next.Tunnel && next.Source < 0 && !next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
     auto& index = State();
     auto previous = index.Buildings.find(building);
     if (previous != index.Buildings.end() && previous->second.Owner == next.Owner &&
@@ -252,7 +346,8 @@ void Synchronize(BuildingClass* building)
         previous->second.Unscored == next.Unscored && previous->second.Tunnel == next.Tunnel &&
         previous->second.Academy == next.Academy && previous->second.Cloner == next.Cloner &&
         previous->second.FirestormWall == next.FirestormWall &&
-        previous->second.Station == next.Station && previous->second.Forwarder == next.Forwarder && previous->second.FactorySlot == next.FactorySlot) {
+        previous->second.ExcludeBonus == next.ExcludeBonus &&
+        previous->second.Dock == next.Dock && previous->second.Station == next.Station && previous->second.Forwarder == next.Forwarder && previous->second.FactorySlot == next.FactorySlot) {
         if (previous->second.Upgrades == next.Upgrades && previous->second.Plans == next.Plans &&
             previous->second.Source == next.Source && previous->second.Boon == next.Boon) return;
         auto& owner = index.Owners.at(next.Owner);
@@ -267,6 +362,7 @@ void Synchronize(BuildingClass* building)
     Remove(building);
     auto& owner = index.Owners[next.Owner];
     if (next.Enhancer>=0) {
+        owner.preview.revision=0;
         owner.Enhancers[next.Enhancer].emplace(building->Fetch_ID(),building);
         next.Owner->RecalcPower=true;
     }
@@ -282,6 +378,7 @@ void Synchronize(BuildingClass* building)
     if (next.CoreExit>=0 || next.FirestormWall || next.FactorySlot >= 0 || next.Academy || next.Cloner) next.Token = ++index.Sequence;
     if (next.FirestormWall) owner.Walls.emplace(next.Token, building);
     if (next.Academy) owner.Academies.emplace(next.Token, building);
+    if (next.Dock) owner.Docks.emplace(next.Token,building);
     if (next.Cloner) owner.Cloners.emplace(next.Token, building);
     if (next.Forwarder) index.Forwarders.emplace(building->Fetch_ID(), building);
     if (next.Station) GameExtensions::Counters::TrackStation(*building);
@@ -291,6 +388,19 @@ void Synchronize(BuildingClass* building)
     }
     owner.Buildings.insert(building);
     index.Buildings.emplace(building, next);
+}
+
+int BonusFactories(HouseClass const* owner, RTTIType type, bool naval, int active)
+{
+    // The physical count still determines prerequisites, exits and queue admission.
+    if (active <= 0 || !GameExtensions::RulesActive()) return active;
+    const int slot = FactorySlot(type, naval);
+    const auto& owners = State().Owners;
+    const auto found = owners.find(owner);
+    if (slot < 0 || found == owners.end()) return active;
+    const auto& counts = found->second.ExcludedFactories;
+    const int excluded = type == RTTI_UNITTYPE ? counts[slot] : counts[slot & ~1] + counts[slot | 1];
+    return active > excluded ? active - excluded : 0;
 }
 
 unsigned FactoryCountries(HouseClass const* owner, RTTIType type, bool naval)
@@ -365,6 +475,15 @@ unsigned UpgradeCount(HouseClass const* owner, int type)
         static_cast<std::size_t>(type) < found->second.Upgrades.size() ? found->second.Upgrades[type] : 0;
 }
 
+void AvailableDocks(const HouseClass& owner,ProductionAdmission::Docks& docks)
+{
+    const auto found=State().Owners.find(&owner);
+    if (found==State().Owners.end()) return;
+    // One aircraft admission pass. Selling and construction change between
+    // registry events, so consult live missions of this owner's docks only.
+    for (const auto& [token,building]:found->second.Docks) docks.Add(*building);
+}
+
 Candidate NextFactory(HouseClass const* owner, RTTIType type, bool naval, std::uint64_t after)
 {
     const int slot = FactorySlot(type, naval);
@@ -434,9 +553,13 @@ void Rebuild()
                 if (!building || !building->Class || !YR::Display::waterSettings.Reflecting()) continue;
                 const auto* type = building->Class;
                 for (int slot = 0; slot < BANIM_COUNT; ++slot) {
-                    if (auto* anim = building->Anims[slot])
+                    if (auto* anim = building->Anims[slot]) {
+                        const auto* roof = slot == BANIM_PRODUCTION && anim->Type
+                            ? GameExtensions::RuleViews::RoofArt(type, anim->Type->Name()) : nullptr;
+                        const auto& location = (roof ? *roof : type->AnimData[slot]).Location;
                         YR::Display::buildingWaterLines.Bind(anim, YR::Display::Building_Profile(*type),
-                            type->AnimData[slot].Location.X, type->AnimData[slot].Location.Y);
+                            location.X, location.Y);
+                    }
                 }
 #endif
             }

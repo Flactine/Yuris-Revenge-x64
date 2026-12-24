@@ -31,8 +31,8 @@ Snapshot State(const CellClass& c) {
     return {c.ITType==ISOTILE_NONE ? 65535 : int(c.ITType),int(c.Land),c.SubTile,
         uint8_t(c.Height),c.Ramp,uint8_t(c.Elevation)};
 }
-bool Free(const CellClass& c) {
-    return !c.OccupiedBy && !c.Cell_Occupier() && !c.Cell_Bridge_Occupier() && !c.Jumpjet &&
+bool Free(const CellClass& c,const BuildingClass* carrier=nullptr) {
+    return vacant(c,carrier) && !c.Cell_Bridge_Occupier() && !c.Jumpjet &&
         !c.Rubble && c.Overlay==OVERLAY_NONE && !c.IsUnderBridge && !c.IsBridgeDeck &&
         !c.BridgeDeckCell && !c.Has_Tunnel() && !c.IsAnimAttached &&
         c.Land!=LAND_WATER && c.Land!=LAND_TUNNEL && c.Ramp<=20;
@@ -40,6 +40,7 @@ bool Free(const CellClass& c) {
 struct Plan {
     std::vector<Edit> edits;
     bool anyLand{};
+    const BuildingClass* carrier{};
     Snapshot shapes[21]{};
     uint32_t known{};
     static uint32_t __cdecl Read(void* context,int32_t x,int32_t y,Snapshot* out) noexcept {
@@ -48,7 +49,7 @@ struct Plan {
         if (!Map.In_Radar(id)) return 0;
         auto& c=Map[id];
         *out=State(c);
-        if (!Free(c) || patches.contains(Key(x,y)) || out->level>14)
+        if (!Free(c,static_cast<Plan*>(context)->carrier) || patches.contains(Key(x,y)) || out->level>14)
             return YR_RELIEF_READ|YR_RELIEF_BUSY;
         if (out->tile!=65535 && (unsigned(out->tile)>=unsigned(IsometricTileTypes.Count()) ||
             !IsometricTileTypes[out->tile])) return YR_RELIEF_READ|YR_RELIEF_BUSY;

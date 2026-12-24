@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "extensions/extension.h"
+#include "extensions/client_plans.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -16,7 +17,7 @@ struct Options {
 };
 
 // Read only during scenario configuration. Invalid map values inherit.
-inline Options Read(const YR_SidebarConfigV2* cfg) noexcept {
+inline Options Read(const YR_SidebarConfigV2* cfg, const uint32_t* logging=nullptr) noexcept {
     if (!cfg || !cfg->read) return {};
     constexpr auto controls = "GlobalControls";
     auto read = [&](const char* section, const char* key, auto fallback) {
@@ -48,9 +49,10 @@ inline Options Read(const YR_SidebarConfigV2* cfg) noexcept {
     if (!read(controls,"Performance.Diagnostics",false)) return {};
     Options result;
     result.standalone = read(controls,"Performance.Diagnostics.Standalone",false);
-    if (!result.standalone && !read("General","Debug.Recording",false)) return {};
+    if (!result.standalone && !(logging ? (*logging&YR_LOG_RECORD)!=0 : read("General","Debug.Recording",false)))
+        return {};
     result.enabled = true;
-    result.plainNames = read("General","Debug.Recording.PlainNames",false);
+    result.plainNames = logging ? (*logging&YR_LOG_PLAIN_NAMES)!=0 : read("General","Debug.Recording.PlainNames",false);
     result.detail = read(controls,"Performance.Diagnostics.RenderDetail",false);
     if (result.detail) result.sampleMs=std::clamp(read(controls,"Performance.Diagnostics.RenderSampleMS",2),1,20);
     result.render = result.detail || read(controls,"Performance.Diagnostics.RenderTiming",false);

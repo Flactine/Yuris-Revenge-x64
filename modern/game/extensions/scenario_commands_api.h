@@ -39,6 +39,23 @@ typedef struct YR_ScenarioVariablesV1 {
     int32_t (__cdecl *read)(uint64_t token, int32_t scope, int32_t index, int32_t* out);
     int32_t (__cdecl *write)(uint64_t token, int32_t scope, int32_t index, int32_t value);
 } YR_ScenarioVariablesV1;
+// Optional host suffix. ABI 1, game thread, current simulation token only.
+// The same scenario variables as read/write, never the module dictionary.
+// Scope LOCAL or GLOBAL, index 0..INT32_MAX. Outputs borrowed for this call.
+// Hit returns 1. A missing key returns MISSING and writes zero without
+// creating a record. Inactive scenario: REJECTED. Unauthorized: DENIED.
+// Negative index, bad scope or null output: BAD_ARGUMENT. Errors do not
+// change any output. put returns 1 on create (even zero) or update. The
+// host mirrors the value and notifies once on creation or actual change.
+// Policy stream budget (64 MiB including other segments and global copy):
+// QUEUE_FULL on insert only. Existing keys stay writable.
+// No implied write through the legacy prefix. Check each slot separately.
+enum { YR_VARIABLE_MISSING=2 };
+typedef struct YR_ScenarioUpsertV1 {
+    YR_ScenarioVariablesV1 base;
+    int32_t (__cdecl *get_or_zero)(uint64_t token,int32_t scope,int32_t index,int32_t* out);
+    int32_t (__cdecl *put)(uint64_t token,int32_t scope,int32_t index,int32_t value);
+} YR_ScenarioUpsertV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

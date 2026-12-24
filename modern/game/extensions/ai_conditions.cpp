@@ -3,6 +3,8 @@
 #include "geometry.h"
 #include "ai_conditions.h"
 #include "ai_conditions_api.h"
+#include "yrpp_b2_access.h"
+#include "b2_p5_access.h"
 #include "ai_ini.h"
 #include "condition_values.h"
 #include "team_raid.h"
@@ -35,6 +37,7 @@ struct Program {
     int neutral = -1;
 };
 Program live;
+uint32_t routeWords{};
 
 const PhobosAIConditionsV1* Service() {
     const auto* api = Lookup<PhobosAIConditionsV1>(PH_AI_CONDITIONS_SERVICE, 1);
@@ -63,12 +66,14 @@ struct Reference {
 };
 struct Compiler {
     const AIIni::Layers& config;
+    const YR_TeamPlansV1* policy=B2::Team(true);
     std::unordered_set<std::string> roots, children;
     std::unordered_map<std::string, Reference> compiled;
     std::unordered_map<std::string, int> types, supers;
     bool respectAll{}, indexedTypes{}, indexedSupers{};
 
-    explicit Compiler(const AIIni::Layers& source) : config(source) {
+    explicit Compiler(const AIIni::Layers& source,bool legacy=true) : config(source) {
+        if (!legacy) return;
         auto ids = [&](const char* registry, auto& names) {
             for (const auto& entry : config.Registry(registry))
                 if (!entry.second.empty() && entry.second != "<NONE>") names.insert(entry.second);
@@ -99,7 +104,7 @@ struct Compiler {
         return it == table.end() ? 0 : it->second;
     }
 
-    bool Leaf(const std::string& id, const std::string& kind, Node& n) {
+    bool LegacyTokens(const std::string& id, const std::string& kind, Node& n) {
         const auto subject = config.Read(id, "House");
         if (subject == "ENEMY")
             n.subject = PH_AI_ENEMY;
@@ -136,12 +141,16 @@ struct Compiler {
             n.kind = PH_AI_SUPER_WEAPON;
         else if (kind == "CAPTURERAIDS")
             n.kind = PH_AI_CAPTURE_RAIDS;
-        else if (kind == "TECHROUTE") {
+        else if (kind == "TECHROUTE")
             n.kind = PH_AI_TECH_ROUTE;
+        else return false;
+        return true;
+    }
+    bool Leaf(const std::string& id, Node& n) {
+        if (n.kind==PH_AI_TECH_ROUTE) {
             n.object = TechRoutes::Key(config.Read(id, "Route").c_str());
             return n.object > 0;
-        } else
-            return false;
+        }
         if (n.kind == PH_AI_COUNT || n.kind == PH_AI_PREREQUISITE || n.kind == PH_AI_SUPER_WEAPON) {
             n.object = Object(config.Read(id, "Object"), n.kind == PH_AI_SUPER_WEAPON);
             if (!n.object) return false;
@@ -173,8 +182,20 @@ struct Compiler {
         Node n{};
         const auto kind = config.Read(id, "Type");
         unsigned depth = 1;
-        if (kind == "ALL" || kind == "ANY" || kind == "NOT") {
-            n.kind = kind == "ALL" ? PH_AI_ALL : kind == "ANY" ? PH_AI_ANY : PH_AI_NOT;
+        bool supplied=false;
+        if (policy && policy->condition) {
+            supplied=policy->condition(kind.c_str(),config.Read(id,"House").c_str(),config.Read(id,"Operator").c_str(),
+                &n.kind,&n.subject,&n.compare)==1 && n.kind>=PH_AI_ALL && n.kind<=PH_AI_CAPTURE_RAIDS &&
+                n.subject<=PH_AI_NEUTRAL && n.compare<=PH_AI_NOT_EQUAL;
+        }
+        if (!supplied) {
+            n={};
+            if (kind=="ALL" || kind=="ANY" || kind=="NOT")
+                n.kind=kind=="ALL" ? PH_AI_ALL : kind=="ANY" ? PH_AI_ANY : PH_AI_NOT;
+            else if (!LegacyTokens(id,kind,n)) return {};
+        }
+        if (n.kind<=PH_AI_NOT) {
+            n.subject=n.compare=0;
             const auto names = config.Read(id, "Subtype");
             std::string_view rest = names;
             std::vector<uint32_t> edges;
@@ -199,7 +220,7 @@ struct Compiler {
             n.first = uint32_t(live.edges.size());
             n.count = uint32_t(edges.size());
             live.edges.insert(live.edges.end(), edges.begin(), edges.end());
-        } else if (!Leaf(id, kind, n))
+        } else if (!Leaf(id, n))
             return {};
         live.nodes.push_back(n);
         ref = {int(live.nodes.size()), depth};
@@ -220,6 +241,13 @@ struct Compiler {
             }
         }
         if (gate.root < 0 && !low && !high && !respect && !respectAll) return {};
+        if (policy && policy->levels) {
+            int32_t minimum=-1,maximum=-2;
+            if (policy->levels(raw,respectAll,respect ? config.Read(id,"RespectTechLevel").c_str() : nullptr,
+                low ? config.Read(id,"TechLevel.Min").c_str() : nullptr,
+                high ? config.Read(id,"TechLevel.Max").c_str() : nullptr,&minimum,&maximum)==1 &&
+                minimum>=0 && (maximum==-1 || maximum>=minimum)) return {gate.root,minimum,maximum};
+        }
         bool local = false;
         if (respect && !Boolean(config.Read(id, "RespectTechLevel"), local)) return bad;
         if (low && (!Number(config.Read(id, "TechLevel.Min"), gate.minimum) || gate.minimum < 0)) return bad;
@@ -242,6 +270,17 @@ bool Validate(const std::vector<Node>& nodes, const std::vector<uint32_t>& edges
     const auto graph = Graph(nodes, edges);
     std::vector<uint32_t> depths(nodes.size());
     return api && api->validate(&graph, depths.data(), graph.node_count) == 1;
+}
+#include "b2_p5_graph.inc"
+bool ConfigureGraph(const AIIni::Layers& config,std::vector<Binding>& bindings) {
+    const auto* api=Pipeline::Get(true);
+    if (!api || !api->compile) return false;
+    GraphDraft draft(config);
+    Pipeline::Transaction<AIIni::Layers,GraphDraft> transaction{config,draft};
+    if (!transaction.Run(api,YR_PLAN_GRAPH)) return false;
+    draft.Commit();
+    bindings=std::move(draft.bindings);
+    return true;
 }
 struct Context {
     const HouseClass* self;
@@ -319,7 +358,13 @@ void Checksum(const Binding& g, CRCEngine& crc) {
 }
 void Clear() {
     live = {};
+    routeWords=0;
     TechRoutes::Clear();
+}
+void Measure(NativeSave::PolicyHeader& h) {
+    h.conditionNodes=uint32_t(live.nodes.size());
+    h.conditionEdges=uint32_t(live.edges.size());
+    h.routeWords=routeWords;
 }
 void Capture(NativeSave::PolicyBlock& dest) {
     dest.nodes = live.nodes;
@@ -362,18 +407,25 @@ uint64_t Configure(CCINIClass* map, NativeSave::PolicyBlock* snapshot) {
         AIIni::Layers config(map);
         TechRoutes::Configure(config);
         TechRoutes::Capture(routes);
-        Compiler compiler(config);
-        for (int i = 0; i < AITriggerTypes.Count(); ++i)
-            if (auto* t = AITriggerTypes[i]) t->ConditionGate = compiler.Bind(Key(t->Name()), t->RawTriggerLevel);
-        if (!Validate(live.nodes, live.edges)) {
-            live.nodes.clear();
-            live.edges.clear();
+        std::vector<Binding> bindings;
+        if (ConfigureGraph(config,bindings)) {
+            for (int i=0;i<AITriggerTypes.Count();++i)
+                if (auto* t=AITriggerTypes[i]) t->ConditionGate=bindings[i];
+        } else {
+            Compiler compiler(config);
+            for (int i = 0; i < AITriggerTypes.Count(); ++i)
+                if (auto* t = AITriggerTypes[i]) t->ConditionGate = compiler.Bind(Key(t->Name()), t->RawTriggerLevel);
+            if (!Validate(live.nodes, live.edges)) {
+                live.nodes.clear();
+                live.edges.clear();
+            }
         }
     }
     live.cache.resize(live.nodes.size());
     uint64_t hash = 0;
     const auto word = [&](uint32_t v) { hash = (hash ^ v) * 1099511628211ull; };
-    word(uint32_t(routes.size()));
+    routeWords=uint32_t(routes.size());
+    word(routeWords);
     for (auto v : routes)
         word(v);
     word(uint32_t(live.nodes.size()));

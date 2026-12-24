@@ -4,6 +4,7 @@
 #include "ares_triggers.h"
 #include "geometry.h"
 #include "ares_hijack.h"
+#include "extensions/yrpp_a.h"
 #include "anim.h"
 #include "capmgr.h"
 #include "globals.h"
@@ -174,7 +175,8 @@ int Escape(TechnoClass &vehicle, bool forced, bool select)
     if (!airborne) survivor->Scatter(COORD_NONE, true);
     survivor->QueueMission(MISSION_GUARD, true);
     if (select && survivor->House->Is_Player_Control()) survivor->Select();
-    if (vehicle.Tag && vehicle.Tag->Is_To_Inherit()) survivor->Attach_Tag(vehicle.Tag);
+    if (vehicle.Tag && (GameExtensions::Modules::Survivors(*vehicle.Techno_Type_Class()) & YR_SURVIVOR_TAG_THIEF) &&
+        vehicle.Tag->Is_To_Inherit()) survivor->Attach_Tag(vehicle.Tag);
     if (type->HijackerLeaveSound >= 0) VocClass::PlayAt(type->HijackerLeaveSound, pos);
     return killed;
 }

@@ -9,6 +9,8 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/yrpp_b2_page.inc"
+#include "game/extensions/client_presentation.h"
 #include "game/sidebar_scale.h"
 #endif
 #include "rect.h"
@@ -3515,6 +3517,13 @@ void __fastcall Layout_Sidebar_Art(int width, int height)
 	int w = shape->Width;
 	int h = shape->Height;
 	DAT_00B0FC30 = new Rect(0, 0, w, h);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::LocalUI::Flag(YR_B_UI_CENTER_PAUSE)) {
+		DAT_00B0FC30->X = GameExtensions::Battle::LocalUI::CenterOffset(width,168,w);
+		DAT_00B0FC30->Y = GameExtensions::Battle::LocalUI::CenterOffset(height,32,h);
+	}
+	GameExtensions::Client::PauseOrigin(width,height,w,h,DAT_00B0FC30->X,DAT_00B0FC30->Y);
+#endif
 	w = DAT_00B0FB08->Width;
 	h = DAT_00B0FB08->Height;
 	x0 -= w;

@@ -32,6 +32,10 @@
 #include "tracker.h"
 #include "vector.h"
 #include "waypoint.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/yrpp_b2_schedule.inc"
+#endif
 
 // SYNTHETIC: GAMEMD 0x006F0470 SYMBOL
 // _$E2
@@ -263,6 +267,12 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 #endif
 			DiscreteDistributionClass<AITriggerTypeClass> trigdist;
 			bool found_override = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			namespace Scheduler=GameExtensions::Battle::Schedule;
+			const bool scheduled=GameExtensions::Battle::Enabled(YR_B_SCHEDULE) &&
+				Scheduler::Eligible(house,GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH);
+			int priority=0;
+#endif
 			for (i = 0; i < AITriggerTypes.Count(); i++) {
 				AITriggerTypeClass *trig = AITriggerTypes[i];
 				if (trig != NULL) {
@@ -272,6 +282,30 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 						if (Has_Pending_Trigger_Team(house, *trig)) continue;
 #endif
 						int weight = (int)trig->Get_Current_Weight();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                        const bool adjust=GameExtensions::Battle::Enabled(YR_B_TRIGGER_WEIGHT);
+                        if (adjust || scheduled) {
+                            using namespace GameExtensions::Battle;
+                            auto e=Native(YR_B_TRIGGER_WEIGHT,weight,house);
+                            e.instance=i;
+                            auto* first=trig->Get_First_TeamType();
+                            auto* second=trig->Get_Second_TeamType();
+                            e.data.trigger={trig->Name(),first ? first->Fetch_Heap_ID() : -1,
+                                second ? second->Fetch_Heap_ID() : -1,enemy ? enemy->Fetch_ID() : -1};
+                            // Reuse the original candidate pass and random draw. Never
+                            // accumulate a policy weight past the distribution's range.
+                            const int adjusted=adjust ? Reduce(e,0,INT_MAX) : weight;
+                            if (adjusted==0) continue;
+                            if (scheduled && adjusted>0 &&
+                                !Scheduler::Admit(trigdist,priority,found_override,
+                                    Scheduler::Candidate(*trig,house,enemy,i,adjusted))) continue;
+                            const unsigned remaining=UINT_MAX-trigdist.Get_Total_Weight();
+                            if ((adjusted==5000 && !found_override) || unsigned(adjusted)<=remaining)
+                                weight=adjusted;
+                            else if (weight<=0 || (unsigned(weight)>remaining && !(weight==5000 && !found_override)))
+                                continue;
+                        }
+#endif
 						if (weight == 5000) {
 							if (!found_override) {
 								found_override = true;
@@ -285,6 +319,9 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 				}
 			}
 			AITriggerTypeClass *trig = trigdist.Sample();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (scheduled && trig) Scheduler::Candidate(*trig,house,enemy,-1,-1);
+#endif
 			if (trig != NULL) {
 				if (trig->Get_First_TeamType() != NULL) {
 					best.Add(trig->Get_First_TeamType());

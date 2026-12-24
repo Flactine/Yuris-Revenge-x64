@@ -7,6 +7,9 @@
 #include "noinit.h"
 
 class FootClass;
+class TechnoClass;
+class TechnoTypeClass;
+class CellClass;
 class MonoClass;
 class ObjectClass;
 
@@ -22,6 +25,9 @@ class CargoClass {
 		CargoClass(CargoClass const &) = delete;
 		CargoClass & operator=(CargoClass const &) = delete;
 		bool TransferTo(CargoClass & destination);
+		FootClass * Detach_Operator(TechnoTypeClass const &host);
+		bool TryUnload(FootClass &host, FootClass &rider, CellClass &cell, bool deck);
+		bool ConsumeSeat(TechnoClass &host, FootClass &rider, bool credit, double factor, int suppression);
 #endif
 
 		CargoClass(void) : Quantity(0), CargoHold(0) {};

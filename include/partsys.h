@@ -26,7 +26,11 @@ class ParticleSystemClass : public ObjectClass
 	public:
 		YR_COLLECT_LINKS;
 		ParticleSystemClass(NoInitClass const & x) : BASECLASS(x) {};
-		ParticleSystemClass(ParticleSystemTypeClass const * system, Coord const & coord1, AbstractClass * = NULL, AbstractClass * = NULL, Coord const & coord2 = COORD_NONE, HouseClass * = NULL);
+		ParticleSystemClass(ParticleSystemTypeClass const * system, Coord const & coord1, AbstractClass * = NULL, AbstractClass * = NULL, Coord const & coord2 = COORD_NONE, HouseClass * = NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			, bool explicitEndpoint = false
+#endif
+		);
 		ParticleSystemClass(void);
 		virtual ~ParticleSystemClass(void) override;
 

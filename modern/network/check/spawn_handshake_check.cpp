@@ -279,6 +279,17 @@ void NegativeCases()
         Message packet(other);
         return receiver.Accept(1, packet.bytes, packet.size) && receiver.Failed() && !receiver.Complete();
     };
+    Handshake extension(host,1,2,3);
+    extension.BindModules(0x17a5f8421001ULL);
+    Check(rejects(extension), "missing simulation manifest");
+    Handshake partner(guest,1,2,3);
+    partner.BindModules(0x17a5f8421001ULL);
+    Check(extension.MatchKey()==partner.MatchKey(), "same modules across local-first rosters");
+    Handshake incompatible(guest,1,2,3);
+    incompatible.BindModules(0x17a5f8421002ULL);
+    Message request(extension);
+    Check(incompatible.Accept(1,request.bytes,request.size) && incompatible.Failed(), "different module digest");
+    Check(partner.Accept(1,request.bytes,request.size) && !partner.Failed(), "matching module digest");
     auto resumed = host;
     resumed.resumeFrame = 8000;
     resumed.resumeCRC = 354;

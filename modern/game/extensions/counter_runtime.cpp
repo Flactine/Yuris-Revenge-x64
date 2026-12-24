@@ -2,11 +2,13 @@
 #include "always.h"
 #include "geometry.h"
 #include "counter_runtime.h"
+#include "yrpp_world_override_access.h"
+#include "yrpp_b_native.h"
+#include "rule_views.h"
 #include "mission_display.h"
-#include "counter_slots.h"
+#include "counter_threshold.h"
 #include "counter_capacity.h"
 #include "counter_evaluation.h"
-#include "rule_views.h"
 #include "slot_runtime.h"
 #include "game/passenger_limbo.h"
 #include "game/engine_lifetime.h"
@@ -28,6 +30,7 @@
 #include "voc.h"
 #include "scenario.h"
 #include "weapon.h"
+#include "bullet.h"
 #include "warhead.h"
 #include "game/ares_bounty.h"
 #include "line_job.h"
@@ -47,6 +50,7 @@
 #include "houstype.h"
 #include "hidden_delivery.h"
 #include "hidden_production.h"
+#include "game/building_index.h"
 #include "techno_policy.h"
 #include "building.h"
 #include "builtype.h"
@@ -95,6 +99,7 @@ struct CounterJob {
 static_assert(sizeof(CounterJob)==76);
 using CounterJobs=std::multimap<uint32_t,CounterJob>;
 struct CounterLedger {
+    bool pendingExpiry=false;
     std::unique_ptr<CounterJobs> jobs;
     CounterJobs& queue() {
         if (!jobs) jobs=std::make_unique<CounterJobs>();
@@ -109,10 +114,14 @@ struct CounterLedger {
     std::unique_ptr<std::vector<int>> hiddenTypes;
     std::unique_ptr<GameExtensions::HiddenDelivery::Order> hiddenOrder;
     std::unique_ptr<GameExtensions::HiddenDelivery::Production> hiddenProduction;
+    static bool budgetOverride(const BuildingTypeClass& type) {
+        const auto* policy=GameExtensions::RuleViews::SiteFor(&type);
+        return policy && policy->customAI;
+    }
     void prepareVirtual(const BuildingTypeClass& type) {
         if (!hiddenProduction && (GameExtensions::HiddenDelivery::Production::Slot(type.ToBuild,type.Naval)>=0 ||
             type.Requirements.AllPlans || type.OrePurifier || type.InfantryGainSelfHeal || type.UnitsGainSelfHeal ||
-            type.IsRadar || type.SpySat || type.FactoryPlant)) hiddenProduction=std::make_unique<GameExtensions::HiddenDelivery::Production>();
+            type.IsRadar || type.SpySat || type.FactoryPlant || budgetOverride(type))) hiddenProduction=std::make_unique<GameExtensions::HiddenDelivery::Production>();
     }
     void addVirtual(int type) {
         if (!hiddenTypes) hiddenTypes=std::make_unique<std::vector<int>>();
@@ -332,6 +341,32 @@ struct CaseLess {
 };
 std::map<std::string,int,CaseLess> structures,powers;
 std::map<std::string,const TechnoTypeClass*,CaseLess> products;
+// Only names explicitly referenced by a filter need their own price bucket.
+// Neither a failed grant nor a zero multiplier requires dividing out a bonus.
+struct PlantFilter {
+    std::set<size_t> allow,deny;
+    int limit=-1;
+    bool applies(size_t i) const {
+        const auto* api=RuleViews::BuildingService();
+        return api && api->accepts(!allow.empty(),allow.contains(i),deny.contains(i));
+    }
+};
+static std::map<std::string,size_t,CaseLess> priceBuckets;
+static std::map<int,PlantFilter> plantFilters;
+struct SuperLinks { std::vector<std::string> reset,ready; };
+static std::map<int,SuperLinks> superLinks;
+static void BindPlant(const BuildingTypeClass& plant,const YR_SidebarConfigV2& cfg) {
+    const auto* api=RuleViews::BuildingService();
+    if (!cfg.read || !plant.FactoryPlant || !api) return;
+    PlantFilter filter;
+    filter.limit=api->discount(&cfg,plant.Name(),&filter,[](void* context,const char* id,int32_t deny) {
+        auto& f=*static_cast<PlantFilter*>(context);
+        const auto bucket=priceBuckets.try_emplace(id,priceBuckets.size()).first->second;
+        (deny ? f.deny : f.allow).insert(bucket);
+    });
+    if (!filter.allow.empty() || !filter.deny.empty() || filter.limit>=0)
+        plantFilters.insert_or_assign(plant.HeapID,std::move(filter));
+}
 
 bool permitKey(const char* type,char (&key)[64]) {
     if (!type || !*type || strnlen(type,59)>58) return false;
@@ -398,6 +433,8 @@ int32_t __cdecl awardEffect(void* raw,const char* id,int32_t duration,uint32_t m
         if (count && !std::binary_search(types,types+count,u->Techno_Type_Class()->Name(),
             [](const char* a,const char* b){return _stricmp(a,b)<0;})) return;
         if (ApplyPhobosEffect(*u,id,duration)) return;
+        const int delay=Battle::UnitRule(YR_B_RULE_AWARD_RETRY,*u,nullptr,30,0,INT32_MAX,duration,mode);
+        if (!delay) return;
         // Only a rejected recipient is retried. Successful recipients,
         // including cumulative effects, never see this grant a second time.
         try {
@@ -408,7 +445,7 @@ int32_t __cdecl awardEffect(void* raw,const char* id,int32_t duration,uint32_t m
             strcpy_s(job.effect,id);
             job.duration=duration;
             job.id=c.house->HeapID;
-            job.frame=uint32_t(Frame)+30;
+            job.frame=uint32_t(Frame)+uint32_t(delay);
             queue.emplace(job.frame,job);
         } catch (...) {}
     };
@@ -491,11 +528,67 @@ int32_t __cdecl source_live(void* raw,int32_t id,uint32_t cell,int32_t radius) {
     const int dx=int(spot.X)-int(short(cell&0xffff)),dy=int(spot.Y)-int(short(cell>>16));
     return double(dx)*dx+double(dy)*dy<=double(radius)*radius;
 }
+// Use the victim's existing serialized ledger. The next unit update takes
+// the entire batch before firing so nested damage only populates a new batch.
+static int QueueExpiry(Context& c,const char* name) {
+    if (c.kind!=YR_CT_CHARGE || !c.unit || !c.target || !c.unit->CounterData ||
+        !c.target->IsActive || c.target->Strength<=0 || c.target->Fetch_ID()<=0) return 0;
+    const int gun=FindWeapon(name);
+    if (unsigned(gun)>=unsigned(Weapons.Count()) || !Weapons[gun] || !Weapons[gun]->Bullet) return 0;
+    auto& cells=c.unit->CounterData->entries;
+    if (cells.size()+2>limit) return 0;
+    try {
+        auto& count=cells["$Expiry"].extra;
+        if (count<0 || count>=4096) return 0;
+        char key[32];
+        sprintf_s(key,"$Expiry:%d",count);
+        cells[key]={0.,uint32_t(c.target->Fetch_ID()),gun};
+        ++count;
+        c.unit->CounterData->pendingExpiry=true;
+        return 1;
+    } catch (...) {return 0;}
+}
+static bool FlushExpiry(TechnoClass& victim) {
+    auto& cells=victim.CounterData->entries;
+    victim.CounterData->pendingExpiry=false;
+    const auto it=cells.find("$Expiry");
+    if (it==cells.end()) return true;
+    const int count=it->second.extra;
+    if (count<=0 || count>4096) {cells.erase(it);return true;}
+    std::vector<YR_CounterValueV1> batch;
+    try { batch.reserve(count); } catch (...) {victim.CounterData->pendingExpiry=true; return true;}
+    cells.erase(it);
+    for (int i=0;i<count;++i) {
+        char key[32];
+        sprintf_s(key,"$Expiry:%d",i);
+        const auto row=cells.find(key);
+        if (row==cells.end()) continue;
+        batch.push_back(row->second);
+        cells.erase(row);
+    }
+    const int victimID=victim.Fetch_ID();
+    for (const auto& shot:batch) {
+        const auto* entry=shot.frame && shot.frame<=INT_MAX ? TargetTracker.Find_Index(int(shot.frame)) : nullptr;
+        if (!entry || !entry->Data || !entry->Data->Is_Techno() || unsigned(shot.extra)>=unsigned(Weapons.Count())) continue;
+        auto* source=static_cast<TechnoClass*>(entry->Data);
+        auto* gun=Weapons[shot.extra];
+        if (!source->IsActive || source->Strength<=0 || !gun || !gun->Bullet || !gun->WarheadPtr) continue;
+        if (auto* bullet=Create_Bullet(gun->Bullet,&victim,source,gun->Attack,gun->WarheadPtr,gun->MaxSpeed,gun->IsBright)) {
+            bullet->Set_Weapon_Type(gun);
+            bullet->Limbo();
+            bullet->Detonate(victim.PositionCoord);
+            bullet->Release();
+            if (TargetTracker[victimID]!=&victim || !victim.IsActive || victim.IsInLimbo || victim.Strength<=0) return false;
+        }
+    }
+    return true;
+}
 int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration) {
     auto& c=*static_cast<Context*>(raw);
     if (!valid(name) || (c.readonly && !(c.kind==YR_CT_PANEL && duration<0 &&
         (kind==YR_CT_BUILD || kind==YR_CT_GRANT || kind==YR_CT_ACTIVATE ||
             (kind>=YR_CT_PERMIT && kind<=YR_CT_DELIVER_UNIT))))) return 0;
+    if (kind==YR_CT_EXPIRE_WEAPON) return QueueExpiry(c,name);
     if (kind==YR_CT_ATTACH || kind==YR_CT_DETACH) {
         if (!c.unit || !c.unit->IsActive || c.unit->Strength<=0) return 0;
         return kind==YR_CT_ATTACH ? ApplyObservation(*c.unit,name,duration) : RemoveObservation(*c.unit,name);
@@ -766,8 +859,11 @@ YR_CounterValueV1* slot(TechnoClass& unit,const char* key) {
 }
 }
 void Reset() {
-    mask=0; structures.clear(); powers.clear(); products.clear();
+    mask=0; structures.clear(); powers.clear(); products.clear(); plantFilters.clear(); priceBuckets.clear(); superLinks.clear();
     stations.clear(); depots.clear(); unloaders.clear();
+}
+void BindFactoryPlant(const BuildingTypeClass& t,const YR_SidebarConfigV2& config) {
+    BindPlant(t,config);
 }
 void BindProduct(const TechnoTypeClass& type,const YR_SidebarConfigV2& config,YR_EntryExistsV1 has) {
     if (valid(type.Name())) products.emplace(type.Name(),&type);
@@ -873,13 +969,17 @@ void UpdatePending(TechnoClass& host) {
     if (!book || !book->jobs || host.IsInLimbo || !host.IsActive || host.Strength<=0) return;
     auto& queue=*book->jobs;
     // One earliest-deadline check on a host with waiting recipients.
-    // No global scan. Failed exits and AE conflicts retry at most once/sec.
+    // Miner exits keep their original cadence. Only failed effects may reschedule.
     while (!queue.empty() && queue.begin()->first<=uint32_t(Frame)) {
         auto node=queue.extract(queue.begin());
         auto& job=node.mapped();
+        int delay=TICKS_PER_SECOND;
         if (job.effect[0]) {
             if (!host.House || host.House->HeapID!=job.id || host.House->IsDefeated ||
-                ApplyPhobosEffect(host,job.effect,job.duration)) continue;
+                host.DestructionSettled || ApplyPhobosEffect(host,job.effect,job.duration)) continue;
+            B2::OverrideChoice(YR_B2_EFFECT_RETRY,host.Fetch_ID(),job.duration,1,TICKS_PER_SECOND,
+                0,INT_MAX,delay);
+            if (!delay) continue;
         } else {
             auto* miner=WaitingMiner(job.id,host.Fetch_ID());
             if (!miner) continue;
@@ -896,7 +996,15 @@ void UpdatePending(TechnoClass& host) {
                 }
             }
         }
-        node.key()=job.frame=uint32_t(Frame)+TICKS_PER_SECOND;
+        // The queue is ordered by absolute unsigned deadlines. A wrapped
+        // key would immediately re-enter this loop in the current frame.
+        const uint32_t remaining=UINT32_MAX-uint32_t(Frame);
+        if (!remaining) {
+            node.key()=job.frame=0;
+            queue.insert(std::move(node));
+            break;
+        }
+        node.key()=job.frame=uint32_t(Frame)+(std::min)(uint32_t(delay),remaining);
         queue.insert(std::move(node));
     }
     if (queue.empty()) book->jobs.reset();
@@ -1099,6 +1207,15 @@ static const HiddenDelivery::Production* Support(const HouseClass& owner) {
     const auto* b=owner.CounterData;
     return b && b->hiddenProduction && !owner.IsDefeated && RulesActive() ? b->hiddenProduction.get() : nullptr;
 }
+int SpeedFactories(const HouseClass& owner,RTTIType type,bool naval) {
+    const int real=BuildingIndex::BonusFactories(&owner,type,naval,owner.FUN_00500910(type,naval));
+    const auto* p=Support(owner);
+    const int slot=HiddenDelivery::Production::Slot(type,naval);
+    if (!p || real<=0 || slot<0) return real;
+    const auto extra=[&](int i) { return p->factories[i]-p->excluded[i]; };
+    const int64_t total=real+(slot<2 ? extra(slot) : extra(slot&~1)+extra(slot|1));
+    return total>INT_MAX ? INT_MAX : int(total);
+}
 static bool GridOnline(const HouseClass& owner) {
     return owner.Power_Fraction()>=1. && !int(owner.PowerBlackoutTimer);
 }
@@ -1106,13 +1223,24 @@ int VirtualPurifierCount(const HouseClass& owner,int deployed) {
     const auto* p=Support(owner);
     return p ? p->Purifiers(deployed,!p->poweredPurifiers || GridOnline(owner)) : deployed;
 }
-int HealingSources(const HouseClass& owner,bool infantry,int deployed) {
+int LocalHealingSources(const HouseClass& owner,bool infantry,int deployed) {
     const auto* p=Support(owner);
     return p ? p->Healing(infantry,deployed) : deployed;
 }
+int HealingSources(const HouseClass& owner,bool infantry,int deployed) {
+    return RuleViews::HealingLimit(owner,infantry,LocalHealingSources(owner,infantry,deployed));
+}
+void VirtualBudget(const HouseClass& owner,long long& supply,long long& load) {
+    if (const auto* p=Support(owner)) {
+        supply+=p->aiSupply;
+        load+=p->aiLoad;
+    }
+}
 bool HiddenRadar(const HouseClass& owner,bool satellite) {
     const auto* p=Support(owner);
-    return p && (satellite ? p->satellites : p->radars)>0 && GridOnline(owner);
+    if (!p) return false;
+    if (satellite && p->independentSatellites>0) return true;
+    return (satellite ? p->satellites : p->radars)>0 && GridOnline(owner);
 }
 float HiddenCost(const HouseClass& owner,const TechnoTypeClass& type,float native) {
     const auto* p=Support(owner);
@@ -1126,46 +1254,109 @@ float HiddenCost(const HouseClass& owner,const TechnoTypeClass& type,float nativ
             default: return 1.;
         }
     };
-    const double scale=factor(p->standard)*(p->hasPoweredPlant && GridOnline(owner) ? factor(p->powered) : 1.);
+    const HiddenDelivery::Production::Pair* specific=nullptr;
+    if (!p->specific.empty()) {
+        const auto it=priceBuckets.find(type.Name());
+        if (it!=priceBuckets.end() && it->second<p->specific.size()) specific=&p->specific[it->second];
+    }
+    const double scale=factor(specific ? specific->standard : p->standard)*
+        (p->hasPoweredPlant && GridOnline(owner) ? factor(specific ? specific->powered : p->powered) : 1.);
     return std::isfinite(scale) ? float(native*scale) : native;
+}
+float ProductionCost(const HouseClass& owner,const TechnoTypeClass& type,float native) {
+    const auto* p=Support(owner);
+    // Filtered ledgers already include physical plants. Never apply the
+    // precomputed vanilla multiplier a second time (it may even be zero).
+    if (p && p->includesPhysical) return HiddenCost(owner,type,1.f);
+    return HiddenCost(owner,type,TechnoPolicy::FactoryPlantCostMultiplier(owner,type,native));
 }
 static void ChangeSupport(HiddenDelivery::Production& p,const BuildingTypeClass& t,int count) {
     p.Change(t.ToBuild,t.Naval,t.Requirements.AllPlans,count,t.OrePurifier);
+    if (const int slot=p.Slot(t.ToBuild,t.Naval); slot>=0) {
+        const auto* view=RuleViews::Type(&t);
+        if (view && (view->factory_rules.present&2u) && view->factory_rules.exclude_from_multiple_factory_bonus)
+            p.excluded[slot]+=count;
+    }
     if (t.OrePurifier && TechnoFlag(&t,PH_ORE_PURIFIER_POWERED)) p.poweredPurifiers+=count;
     p.infantryHeal+=int64_t(count)*t.InfantryGainSelfHeal;
     p.unitHeal+=int64_t(count)*t.UnitsGainSelfHeal;
     if (t.IsRadar) p.radars+=count;
     if (t.SpySat) p.satellites+=count;
+    if (const auto* s=RuleViews::SiteFor(&t)) {
+        if (t.SpySat && s->satellite==0) p.independentSatellites+=count;
+        if (s->customAI && s->aiPower!=t.Power-t.Drain) {
+            p.aiSupply+=int64_t(count)*((std::max)(0LL,1LL*s->aiPower)-t.Power);
+            p.aiLoad+=int64_t(count)*((std::max)(0LL,-1LL*s->aiPower)-t.Drain);
+        }
+    }
 }
 static void Discounts(HiddenDelivery::Production& p,const BuildingTypeClass& t,int count) {
+    const auto it=plantFilters.find(t.HeapID);
+    const auto* filter=it==plantFilters.end() ? nullptr : &it->second;
+    if (filter) if (auto* api=RuleViews::BuildingService()) count=api->copies(count,filter->limit);
+    if (!count) return;
     const bool powered=TechnoFlag(&t,PH_FACTORY_PLANT_POWERED);
     p.hasPoweredPlant|=powered;
-    auto& d=powered ? p.powered : p.standard;
+    HiddenDelivery::Production::Discounts d;
     d.infantry*=std::pow(double(t.InfantryCostBonus),count);
     d.units*=std::pow(double(t.UnitsCostBonus),count);
     d.aircraft*=std::pow(double(t.AircraftCostBonus),count);
     d.buildings*=std::pow(double(t.BuildingsCostBonus),count);
     d.defenses*=std::pow(double(t.DefensesCostBonus),count);
+    auto merge=[&](auto& dest) {
+        dest.infantry*=d.infantry; dest.units*=d.units; dest.aircraft*=d.aircraft;
+        dest.buildings*=d.buildings; dest.defenses*=d.defenses;
+    };
+    if (!filter || filter->allow.empty()) merge(powered ? p.powered : p.standard);
+    // Grant, revocation and restore only. Recompute exceptions from distinct
+    // active plant types so the sidebar never scans plants or product lists.
+    for (size_t i=0;i<p.specific.size();++i)
+        if (!filter || filter->applies(i)) merge(powered ? p.specific[i].powered : p.specific[i].standard);
 }
-// A zero multiplier cannot be divided out. Rebuild only on changes to
-// factory plants, from distinct delivered types, never on a cost query.
-static void UpdateDiscounts(CounterLedger& b) {
+// Ordinary prices keep the native multiplier. When filters exist, a physical
+// and a delivered copy of the same type share one cap. Rebuild on roster,
+// local-power or delivery changes, never on sidebar/production queries.
+static void UpdateDiscounts(HouseClass& owner,CounterLedger& b) {
     auto& p=*b.hiddenProduction;
     p.standard={}; p.powered={}; p.hasPoweredPlant=false;
-    if (!b.hiddenTypes) return;
-    for (int id:*b.hiddenTypes) {
+    p.specific.assign(priceBuckets.size(),HiddenDelivery::Production::Pair{});
+    p.includesPhysical=!plantFilters.empty() && owner.FactoryPlants.Count()>0;
+    std::map<int,int> counts;
+    if (p.includesPhysical) {
+        for (int i=0;i<owner.FactoryPlants.Count();++i) {
+            const auto* plant=owner.FactoryPlants[i];
+            if (!plant || !plant->Class || plant->House!=&owner) continue;
+            if (TechnoFlag(plant->Class,PH_FACTORY_PLANT_POWERED) &&
+                (!plant->IsPoweredOn || !plant->IsPowerOnline())) continue;
+            ++counts[plant->Class->HeapID];
+        }
+    }
+    if (b.hiddenTypes) for (int id:*b.hiddenTypes) {
         if (unsigned(id)>=unsigned(BuildingTypes.Count())) continue;
         const auto* plant=BuildingTypes[id];
         if (!plant || !plant->FactoryPlant) continue;
         char key[64];
         sprintf_s(key,"$Virtual:%d",id);
         const auto row=b.entries.find(key);
-        if (row!=b.entries.end() && row->second.extra>0) Discounts(p,*plant,row->second.extra);
+        if (row==b.entries.end() || row->second.extra<=0) continue;
+        auto& n=counts[id];
+        n+= (std::min)(INT_MAX-n,row->second.extra);
     }
+    for (auto [id,n]:counts)
+        if (unsigned(id)<unsigned(BuildingTypes.Count()) && BuildingTypes[id])
+            Discounts(p,*BuildingTypes[id],n);
+}
+void PlantRosterChanged(HouseClass& owner) {
+    if (plantFilters.empty() || !RulesActive()) return;
+    if (!owner.FactoryPlants.Count() && (!owner.CounterData || !owner.CounterData->hiddenProduction)) return;
+    if (!owner.CounterData) owner.CounterData=new CounterLedger;
+    auto& b=*owner.CounterData;
+    if (!b.hiddenProduction) b.hiddenProduction=std::make_unique<HiddenDelivery::Production>();
+    UpdateDiscounts(owner,b);
 }
 void RebuildVirtualProduction(HouseClass& owner) {
     auto* b=owner.CounterData;
-    if (!b) return;
+    if (!b) { PlantRosterChanged(owner); return; }
     std::unique_ptr<HiddenDelivery::Production> rebuilt;
     // Reference restoration only, this house's delivered types, in the existing house pass.
     // Type definitions are not consumed during ledger deserialization or global object scans.
@@ -1174,16 +1365,18 @@ void RebuildVirtualProduction(HouseClass& owner) {
         const auto& definition=*BuildingTypes[type];
         if (HiddenDelivery::Production::Slot(definition.ToBuild,definition.Naval)<0 &&
             !definition.Requirements.AllPlans && !definition.OrePurifier && !definition.IsRadar &&
-            !definition.SpySat && !definition.FactoryPlant && !definition.InfantryGainSelfHeal && !definition.UnitsGainSelfHeal) continue;
+            !definition.SpySat && !definition.FactoryPlant && !definition.InfantryGainSelfHeal && !definition.UnitsGainSelfHeal &&
+            !CounterLedger::budgetOverride(definition)) continue;
         char key[64];
         sprintf_s(key,"$Virtual:%d",type);
         const auto total=b->entries.find(key);
         if (total==b->entries.end() || total->second.extra<=0) continue;
         if (!rebuilt) rebuilt=std::make_unique<HiddenDelivery::Production>();
         ChangeSupport(*rebuilt,definition,total->second.extra);
-        if (definition.FactoryPlant) Discounts(*rebuilt,definition,total->second.extra);
     }
     b->hiddenProduction=std::move(rebuilt);
+    if (b->hiddenProduction) UpdateDiscounts(owner,*b);
+    else PlantRosterChanged(owner);
 }
 unsigned VirtualFactoryPlans(const HouseClass& owner,RTTIType type,bool naval) {
     const auto* b=owner.CounterData;
@@ -1199,12 +1392,14 @@ int GrantVirtual(HouseClass& h,int type,int group) {
         if (!h.CounterData) h.CounterData=new CounterLedger;
         auto* definition=BuildingTypes[type];
         h.CounterData->prepareVirtual(*definition);
+        if (definition->FactoryPlant) h.CounterData->hiddenProduction->specific.resize(priceBuckets.size());
         if (!HiddenDelivery::Grant(*h.CounterData,type,group,definition->Power,definition->Drain)) return 0;
         if (h.CounterData->hiddenProduction)
             ChangeSupport(*h.CounterData->hiddenProduction,*definition,1);
-        if (definition->FactoryPlant) UpdateDiscounts(*h.CounterData);
+        if (definition->FactoryPlant) UpdateDiscounts(h,*h.CounterData);
         if (definition->IsRadar || definition->SpySat) h.RecalcRadar=true;
-        if (definition->Power>0 || definition->Drain>0) h.RecalcPower=true;
+        if (definition->Power>0 || definition->Drain>0 || BuildingIndex::IsEnhancer(type) ||
+            CounterLedger::budgetOverride(*definition)) h.RecalcPower=true;
         h.IsRecalcNeeded=true;
         h.Production_Status_Changed();
         return 1;
@@ -1257,7 +1452,7 @@ int RevokeVirtual(HouseClass& owner,int type,int group,int amount) {
         const auto row=b->entries.find("$HiddenGrid");
         if (row!=b->entries.end()) row->second={double(generated),0,int(drain)};
     }
-    if (definition.FactoryPlant && b->hiddenProduction) UpdateDiscounts(*b);
+    if (definition.FactoryPlant && b->hiddenProduction) UpdateDiscounts(owner,*b);
     if (definition.IsRadar || definition.SpySat) owner.RecalcRadar=true;
     owner.RecalcPower=owner.IsRecalcNeeded=true;
     owner.Production_Status_Changed();
@@ -1280,6 +1475,49 @@ int RevokeVirtualGroup(HouseClass& owner,int group,int amount) {
     return removed;
 }
 
+void BindSuperLinks(const YR_SidebarConfigV2& cfg,const char* name,int index) {
+    superLinks.erase(index);
+    if (!cfg.read || !valid(name) || index<0) return;
+    SuperLinks links;
+    auto list=[&](const char* key,auto& ids) {
+        char text[4096]{};
+        if (!cfg.read(cfg.context,YR_INI_MAP,name,key,text,sizeof text) &&
+            !cfg.read(cfg.context,YR_INI_RULES,name,key,text,sizeof text)) return;
+        if (!memchr(text,0,sizeof text)) return;
+        char* next=nullptr;
+        // Parse once at rule binding. Forward targets may be registered later.
+        for (auto* id=strtok_s(text,", \t",&next);id;id=strtok_s(nullptr,", \t",&next))
+            if (valid(id) && _stricmp(id,"none")) ids.emplace_back(id);
+    };
+    list("Super.ResetRecharge",links.reset);
+    list("Super.SetReady",links.ready);
+    if (!links.reset.empty() || !links.ready.empty()) superLinks.emplace(index,std::move(links));
+}
+void ApplySuperLinks(SuperClass& sw) {
+    if (superLinks.empty() || !sw.Class || !sw.House || !RulesActive()) return;
+    const auto source=superLinks.find(sw.Class->HeapID);
+    if (source==superLinks.end()) return;
+    auto& slots=sw.House->SuperWeapon;
+    bool changed=false;
+    auto apply=[&](const auto& ids,bool ready) {
+        // Successful discharges only. Look up just the explicitly linked IDs,
+        // in legacy reset-then-ready order. Never grant an absent super.
+        for (const auto& id:ids) {
+            const auto found=powers.find(id);
+            if (found==powers.end() || unsigned(found->second)>=unsigned(slots.Count())) continue;
+            auto* target=slots[found->second];
+            if (!target || !target->Class || target->House!=sw.House || !target->Is_Present()) continue;
+            if (!ready) target->Control.Start();
+            target->Control=ready ? 0 : target->GetRechargeTime();
+            target->SetReadiness(ready);
+            target->OldStage=-1;
+            changed=true;
+        }
+    };
+    apply(source->second.reset,false);
+    apply(source->second.ready,true);
+    if (changed && sw.House==PlayerPtr) sw.House->Production_Status_Changed();
+}
 void Bind(const char* name,int index,bool building) {
     if (valid(name)) (building ? structures : powers).insert_or_assign(name,index);
 }
@@ -1287,6 +1525,7 @@ void Bind(const char* name,int index,bool building) {
 bool HasRoom(TechnoClass& unit,RadioClass* from) {
     if (!from || !from->Is_Techno() || from==&unit) return false;
     auto* passenger=static_cast<TechnoClass*>(from);
+    if (passenger->SquadHead>=0 && !Units::SquadFits(*passenger,unit,false)) return false;
     const auto* type=unit.Techno_Type_Class();
     int sling=-1;
     if (unit.Fetch_RTTI()==RTTI_UNIT && type->BalloonHover) {
@@ -1419,6 +1658,10 @@ long Load(IStream* stream,CounterLedger*& book) noexcept {
                 auto& grid=temp.power();
                 grid.loss+=r.value.extra;
                 if (r.value.frame) grid.expiry.emplace(r.value.frame,r.value.extra);
+            }
+            if (!strcmp(r.key,"$Expiry")) {
+                if (r.value.extra<0 || r.value.extra>4096) return STG_E_INVALIDHEADER;
+                temp.pendingExpiry=r.value.extra>0;
             }
             temp.entries.emplace_hint(temp.entries.end(),r.key,r.value);
         }
@@ -1576,6 +1819,9 @@ uint32_t Run(uint32_t kind,HouseClass* house,const char* id,TechnoClass* unit,Te
     struct Guard { unsigned& count; ~Guard(){--count;} } guard{depth};
     ++depth;
     const auto flags=api->apply(&e);
+    if (flags&YR_CT_ACTOR_LOST) return flags;
+    if (kind==YR_CT_RECOVER && unit && unit->CounterData && unit->CounterData->pendingExpiry && !FlushExpiry(*unit))
+        return flags|YR_CT_ACTOR_LOST;
     if (c.attacker) {
         auto* a=resolveAttacker(c.attacker,c.owner);
         if (a && !ReturnShot(*unit,*a,c.weapon,c.damage)) return flags|YR_CT_ACTOR_LOST;

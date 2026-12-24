@@ -8,6 +8,11 @@
 #include "geometry.h"
 #include "rect.h"
 #include "overlay.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/yrpp_b2_map.inc"
+
+#endif
 #include "_map.h"
 #include "_rect.h"
 #include "_rules.h"
@@ -399,6 +404,50 @@ void OverlayClass::Read_INI(CCINIClass & ini)
 {
 	ini.Reset();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (NewINIFormat>=5) {
+		namespace Pack=GameExtensions::OverlayPack;
+		constexpr int cells=MAP_CELL_W*MAP_CELL_H;
+		if (!ini.Is_Present("OverlayPack")) return;
+		auto ids=std::make_unique_for_overwrite<uint16_t[]>(cells);
+		auto scratch=std::make_unique_for_overwrite<uint8_t[]>(Pack::Limit(2*cells)+1);
+		if (!Pack::Read(ini,"OverlayPack",ids.get(),2*cells,scratch.get())) return;
+		std::unique_ptr<uint8_t[]> data;
+		if (ini.Is_Present("OverlayDataPack")) {
+			data=std::make_unique_for_overwrite<uint8_t[]>(cells);
+			if (!Pack::Read(ini,"OverlayDataPack",data.get(),cells,scratch.get())) return;
+		}
+		// Validate before creating anything. A later bad ID cannot be
+		// rolled back after Unlimbo, trigger registration or bridge changes.
+		const int count=OverlayTypes.Count();
+		for (int i=0;i<cells;++i) {
+			const int id=ids[i];
+			if (!Pack::Valid(id,count) || (id!=Pack::empty && !OverlayTypes[id])) return;
+		}
+		// Dense map input has no sparse index. Fuse type and data at the
+		// same cell; apply bridge data after native construction.
+		for (int y=0;y<MAP_CELL_H;++y) for (int x=0;x<MAP_CELL_W;++x) {
+			const int i=y*MAP_CELL_W+x;
+			const int id=ids[i];
+			if (!data && id==Pack::empty) continue;
+			const Cell at(x,y);
+			if (!Map.In_Radar(at) || !Map.Is_Valid(at)) continue;
+			auto& tile=Map[at];
+			if (id!=Pack::empty) {
+				auto* type=OverlayTypes[id];
+				if ((Session.Type==GAME_NORMAL || !type->IsCrate) && (type->Get_Image_Data() || type->CellAnim)) {
+					const auto prior=tile.OverlayData;
+					new OverlayClass(type,at);
+					if (id==OVERLAY_BRIDGE1 || id==OVERLAY_BRIDGE2 ||
+						id==OVERLAY_BRIDGEHEAD21 || id==OVERLAY_BRIDGEHEAD22) tile.OverlayData=prior;
+				}
+			}
+			if (data) tile.OverlayData=data[i];
+		}
+		Process_Deferred_Deletion();
+		return;
+	}
+#endif
 	if (NewINIFormat > 1) {
 
 		BSurface temp_surface(640, 400, 2);
@@ -472,6 +521,34 @@ void OverlayClass::Read_INI(CCINIClass & ini)
 // FUNCTION: GAMEMD 0x005FD6A0
 void OverlayClass::Write_INI(CCINIClass & ini)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (NewINIFormat>=5) {
+		namespace Pack=GameExtensions::OverlayPack;
+		constexpr int cells=MAP_CELL_W*MAP_CELL_H;
+		auto ids=std::make_unique_for_overwrite<uint16_t[]>(cells);
+		auto data=std::make_unique_for_overwrite<uint8_t[]>(cells);
+		// The two dense planes must be emitted for every map cell.
+		for (int y=0;y<MAP_CELL_H;++y) for (int x=0;x<MAP_CELL_W;++x) {
+			const int i=y*MAP_CELL_W+x;
+			const Cell at(x,y);
+			auto* tile=Map.Is_Valid(at) ? &Map[at] : nullptr;
+			const int id=tile ? int(tile->Overlay) : int(OVERLAY_NONE);
+			if (id!=OVERLAY_NONE && (id==Pack::empty || !Pack::Valid(id,OverlayTypes.Count()) ||
+				!OverlayTypes[id])) return;
+			ids[i]=uint16_t(id);
+			data[i]=tile ? tile->OverlayData : 0;
+		}
+		auto scratch=std::make_unique_for_overwrite<uint8_t[]>(Pack::Limit(2*cells)+Pack::Limit(cells));
+		const int first=Pack::Pack(reinterpret_cast<const uint8_t*>(ids.get()),2*cells,
+			scratch.get(),Pack::Limit(2*cells));
+		const int second=Pack::Pack(data.get(),cells,scratch.get()+first,Pack::Limit(cells));
+		if (!first || !second) return;
+		ini.Clear(INI_NAME);
+		ini.Put_UUBlock("OverlayPack",scratch.get(),first);
+		ini.Put_UUBlock("OverlayDataPack",scratch.get()+first,second);
+		return;
+	}
+#endif
 	ini.Clear(INI_NAME);
 	ini.Clear("OverlayPack");
 
@@ -587,12 +664,34 @@ Point2D Overlay_Draw_Offset(OverlayType overlay)
 	return(offset);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Flat-only ore banks may supply numbered slope images separately.
+// Require both variants because native placement chooses one at random.
+static bool Has_Ore_Pair(const TiberiumClass& ore,int slope)
+{
+    if (!ore.Overlay || ore.Variety<=0 || slope<1 || slope>4) return false;
+    const int64_t first=int64_t(ore.Overlay->HeapID)+ore.Variety+2*(slope-1);
+    if (first<0 || first+1>=OverlayTypes.Count()) return false;
+    const auto* a=OverlayTypes[int(first)];
+    const auto* b=OverlayTypes[int(first)+1];
+    return a && b && a->IsTiberium && b->IsTiberium && a->HeapID==first && b->HeapID==first+1;
+}
+bool GameExtensions::Battle::OreRamp(const TiberiumClass* ore,int slope) noexcept
+{
+    return ore && Enabled(YR_B_ORE_RAMP) && Has_Ore_Pair(*ore,slope) &&
+        Scene(YR_B_ORE_RAMP,0,-1,ore->HeapID,{},{slope},0,0,1)!=0;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005FDD20
 TiberiumType Which_Tiberium_Type(OverlayType overlay)
 {
 	if (overlay != OVERLAY_NONE) {
 		OverlayTypeClass const * otype = OverlayTypes[overlay];
 		if (otype->IsTiberium) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			TiberiumType extra=TIBERIUM_NONE;
+#endif
 			for (int index = 0; index < Tiberiums.Count(); index++) {
 				TiberiumClass const * tiberium = Tiberiums[index];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -606,7 +705,16 @@ TiberiumType Which_Tiberium_Type(OverlayType overlay)
 				if (overlay >= tiberium->Overlay->HeapID + tiberium->Variety && overlay < tiberium->Overlay->HeapID + tiberium->Variety+tiberium->RampVariety) {
 					return(tiberium->HeapID);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Preserve priority of any other declared ore bank. Resolving a
+				// saved overlay does not depend on callback or module availability.
+				const int part=int(overlay)-int(tiberium->Overlay->HeapID)-tiberium->Variety;
+				if (unsigned(part)<8 && Has_Ore_Pair(*tiberium,1+part/2)) extra=tiberium->HeapID;
+#endif
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (extra!=TIBERIUM_NONE) return extra;
+#endif
 
 			DebugString("Overlay %s not really tiberium\n", otype->GivenName);
 			return(TIBERIUM_RIPARIUS);

@@ -117,6 +117,34 @@ typedef struct PH_FacilityRulesV1 {
     char engineer_progress_offset[128]; // bit 9
 } PH_FacilityRulesV1;
 
+// Optional facility_rules output. The caller owns this buffer. The prefix
+// and its mask are unchanged. Bits below apply only to the complete tail.
+typedef struct PH_FacilityOptionsV1 {
+    PH_FacilityRulesV1 base;
+    uint32_t fields;
+    char guard[64]; // bit 0  GuardRetryDelay
+    int32_t bunker_delay; // bit 1  BunkerStateUpdateDelay
+    uint32_t bunker_any; // bit 2  BunkerableAnyway
+    double occupy_damage; // bit 3  OccupyDamageMultiplier
+    double occupy_rof; // bit 4  OccupyROFMultiplier
+    double bunker_damage; // bit 5  BunkerDamageMultiplier
+    double bunker_rof; // bit 6  BunkerROFMultMultiplier
+    double extra_damage; // bit 7  ExtraBunkerDamageMultiplier
+    double extra_rof; // bit 8  ExtraBunkerROFMultiplier
+    char walls_up[96]; // bit 9  BunkerWallsUpSound
+    char walls_down[96]; // bit 10  BunkerWallsDownSound
+    char sell[96]; // bit 11  SellSound
+    int32_t online; // bit 12  Overpower.KeepOnline
+    int32_t charge; // bit 13  Overpower.ChargeWeapon
+    uint32_t satellite; // bit 14  SpySat.Powered
+    uint32_t drown; // bit 15  HoverDrownable
+    int32_t power; // bit 16  Power
+    int32_t ai_power; // bit 17  AI.Power
+    uint32_t ai_enhancers; // bit 18  AI.Power.AffectedByEnhancers
+    int32_t radar_jam; // bit 19  SpyEffect.RadarJamDuration
+    char gain[32]; // bit 20  SelfHealGainType
+} PH_FacilityOptionsV1;
+
 // P14
 typedef struct PH_FactoryRulesV1 {
     uint32_t present;
@@ -124,6 +152,29 @@ typedef struct PH_FactoryRulesV1 {
     uint32_t exclude_from_multiple_factory_bonus; // bit 1  ExcludeFromMultipleFactoryBonus
     int32_t factory_plant_max_count; // bit 2  FactoryPlant.MaxCount
 } PH_FactoryRulesV1;
+
+// Optional complete output for factory_rules. The host owns the storage.
+// Only access fields with the corresponding bit after a full-size read.
+typedef struct PH_BuildingOptionsV1 {
+    PH_FactoryRulesV1 base;
+    uint32_t fields;
+    uint32_t vehicle; // bit 0  ConsideredVehicle
+    int32_t face; // bit 1  StartFacing
+    uint32_t random; // bit 2  StartFacing.Random
+    int32_t sell; // bit 3  SellBuildupLength
+    uint32_t hide_alpha; // bit 4  NoAlphaImageOnBuildup
+    int32_t fire_delay; // bit 5  DeployFireDelay
+    int32_t idle; // bit 6  TurretAnim.IdleFrames
+    int32_t off_idle; // bit 7  TurretAnim.LowPowerIdleFrames
+    int32_t fire; // bit 8  TurretAnim.FiringFrames
+    int32_t off_fire; // bit 9  TurretAnim.LowPowerFiringFrames
+    int32_t idle_rate; // bit 10  TurretAnim.IdleRate
+    int32_t fire_rate; // bit 11  TurretAnim.FiringRate
+    uint32_t obstacle; // bit 12  IsDestroyableObstacle
+    uint32_t rally; // bit 13  RallyPointIgnoreReachability
+    char rally_speed[48]; // bit 14  RallySpeedType
+    int32_t air_barrier; // bit 15  CleanUpAirBarrier
+} PH_BuildingOptionsV1;
 
 // P15
 typedef struct PH_PlacementRulesV1 {
@@ -139,6 +190,17 @@ typedef struct PH_DeployFormsV1 {
     uint32_t extra; // bit 3
     char land[512], water[512]; // bits 4,5
 } PH_DeployFormsV1;
+// Optional placement_rules output, never an input table. Both sides must
+// check bytes >= sizeof(PH_DeployViewV1) before accessing the extension.
+// Use base.base.present. An absent bit preserves the old behavior.
+// Offline active-type relationships never alter physical totals or limits.
+// Resource names are NUL-terminated copies. No borrowed handle is returned.
+typedef struct PH_DeployViewV1 {
+    PH_DeployFormsV1 base;
+    uint32_t count_as_main; // bit 6, 0 or 1
+    char direction_shape[128]; // bit 7
+    char direction_palette[128]; // bit 8
+} PH_DeployViewV1;
 
 // P19
 typedef struct PH_FireRulesV1 {
@@ -222,6 +284,15 @@ typedef struct PH_InputOptionsV1 {
     uint32_t switch_no_move; // bit 5  AllowSwitchNoMoveCommand
 } PH_InputOptionsV1;
 
+// V08 extended output, enabled by default. A v1-sized buffer still
+// receives only the original six bits.
+typedef struct PH_InputFiltersV1 {
+    PH_InputOptionsV1 base;
+    uint32_t box;    // bit 6  PrioritySelectionFiltering (player INI)
+    uint32_t deploy; // bit 7  PriorityDeployFiltering (player INI)
+    uint32_t buildings; // bit 8  General.BuildingTypeSelectable (default off)
+} PH_InputFiltersV1;
+
 // V12
 typedef struct PH_EntryStyleV1 {
     uint32_t present;
@@ -229,10 +300,75 @@ typedef struct PH_EntryStyleV1 {
     uint32_t low_selection_priority; // bit 1  LowSelectionPriority
 } PH_EntryStyleV1;
 
+// V12 extended output, configuration only. Independent flags are retained
+// even when both are true. The list is copied, never borrowed by the host.
+typedef struct PH_EntryFiltersV1 {
+    PH_EntryStyleV1 base;
+    uint32_t low_deploy;  // bit 2  LowDeployPriority
+    uint32_t high_deploy; // bit 3  HighDeployPriority
+    char forbid[4096];    // bit 4  DeployForbidTypes
+} PH_EntryFiltersV1;
+
 typedef struct PhobosShieldRulesV1 {
     YR_ShieldPolicyV1 base;
     int32_t (__cdecl *bind_defense)(const YR_SidebarConfigV2*, const char*, PH_BindDefenseV1* out, uint32_t bytes);
 } PhobosShieldRulesV1;
+// Optional continuation on yr.shield.policy, ABI 1. Resolve at bind time.
+// Pure impact callback shared by target preview, inspection and damage.
+// The cookie is a provider-local integer valid only during this rule session.
+enum { PH_SHIELD_COVER, PH_SHIELD_PIERCE, PH_SHIELD_BREAK };
+typedef struct PH_ShieldPlansV1 {
+    PhobosShieldRulesV1 base;
+    int32_t (__cdecl *warhead)(const YR_SidebarConfigV2*,const char*,int32_t* cookie);
+    int32_t (__cdecl *impact)(int32_t cookie,const char* shield);
+} PH_ShieldPlansV1;
+// Offline, once per carrier binding. Both canonical names are borrowed for
+// this call only. current is the type-wide inheritance flag. Return 0 or 1
+// to override, any other value retains current. A valid explicit armor
+// source always has priority. No native pointers, storage or reentry.
+typedef struct PH_ShieldCarrierV1 {
+    PH_ShieldPlansV1 base;
+    int32_t (__cdecl *inherit)(const char* shield,const char* carrier,int32_t current);
+} PH_ShieldCarrierV1;
+// Pure offline policy, scoped to this rules session. No callback may
+// mutate game state, retain a pointer, consume RNG or issue weapons.
+// PROBE: warhead only, shield/out null and bytes=0. 1 admits a possible
+// shield action, never an unrelated damage or effect path.
+// DETONATE: once for an eligible, live shield. 1 proposes a break.
+// BROKEN: only after an ordinary hit actually depleted a shield. 1
+// selects the follow-up. Do not call BROKEN for a DETONATE break.
+// A 0 skips the action. Unknown values, missing or short tables and
+// malformed replies preserve native handling. No cancellation of a hit.
+enum { PH_SHIELD_PROBE=1, PH_SHIELD_DETONATE=2, PH_SHIELD_BROKEN=3 };
+typedef struct PH_ShieldBreakV1 {
+    // Caller-zeroed. NUL-terminated INI name, empty means no weapon.
+    // After a real positive-to-zero commit, the host validates identity
+    // and performs at most one self-targeted emission outside the callback.
+    char weapon[128];
+} PH_ShieldBreakV1;
+typedef struct PH_ShieldBreakPlansV1 {
+    PH_ShieldCarrierV1 base;
+    int32_t (__cdecl *fracture)(int32_t stage,const char* warhead,const char* shield,
+        PH_ShieldBreakV1* out,uint32_t bytes);
+} PH_ShieldBreakPlansV1;
+// Optional offline suffix. Once per committed positive-to-zero transition,
+// including active breaks. No second fracture or weapon dispatch. The host
+// validates all names before drawing and rechecks identity before creation.
+// Input warhead may be null. Return 1 with 1..256 ordered, nonempty INI
+// names (NUL within 128 bytes) borrowed until the next provider call.
+// Decline, invalid or short: native handling. No RNG or state mutation.
+typedef struct PH_ShieldArtV1 {
+    PH_ShieldBreakPlansV1 base;
+    int32_t (__cdecl *break_art)(const char* warhead,const char* shield,
+        const char* const** names,uint32_t* count);
+} PH_ShieldArtV1;
+// Optional, same offline binding window as bind. Only this callback can
+// supply negative heal. Other constraints (including respawn >= 0) stay.
+// Missing tail uses legacy bind. Never merge two replies for one type.
+typedef struct PH_ShieldSignedV1 {
+    PH_ShieldArtV1 base;
+    int32_t (__cdecl *bind_signed)(const YR_SidebarConfigV2*,const char* type,YR_ShieldRuleV1*);
+} PH_ShieldSignedV1;
 
 typedef struct PhobosSiteRulesV1 {
     PhobosPlacingAutoV1 base;
@@ -255,6 +391,7 @@ typedef struct PhobosEntryRulesV1 {
     int32_t (__cdecl *entry_style)(const YR_SidebarConfigV2*, const char*, PH_EntryStyleV1* out, uint32_t bytes);
 } PhobosEntryRulesV1;
 
+#include "yrpp_building.h"
 typedef struct PhobosTypeRulesV1 {
     PhobosTechnoPolicyV1 base;
     int32_t (__cdecl *combat_rules)(const YR_SidebarConfigV2*, const char*, PH_CombatRulesV1* out, uint32_t bytes);
@@ -271,5 +408,65 @@ typedef struct PhobosTypeRulesV1 {
     int32_t (__cdecl *attachment_rules)(const YR_SidebarConfigV2*, const char*, PH_AttachmentRulesV1* out, uint32_t bytes);
     int32_t (__cdecl *visibility_rules)(const YR_SidebarConfigV2*, const char*, PH_VisibilityRulesV1* out, uint32_t bytes);
     int32_t (__cdecl *relation_rules)(const YR_SidebarConfigV2*, const char*, PH_RelationRulesV1* out, uint32_t bytes);
+    const YR_BuildingPolicyV1* buildings;
 } PhobosTypeRulesV1;
+
+// Optional continuation of PH_TECHNO_POLICY_SERVICE, ABI 1, semantics 1.
+// Offline only. Both table lengths must cover the callback used. Synchronous,
+// borrowed inputs, host-owned outputs initialized with struct_size. Return 1
+// with complete groups in present. Failure or omission keeps the old path.
+// Resolve defaults, section and map precedence in the provider. Do not use
+// player/art settings for simulation. No retained names, objects or INI views.
+enum {
+    PH_PLAN_SHARE=1u, PH_PLAN_DECAY=2u, PH_PLAN_DUMP=4u, PH_PLAN_OWNER=8u,
+    PH_PLAN_PROTECTION=16u, PH_PLAN_ORE=32u, PH_PLAN_DROP=64u,
+    PH_PLAN_PRONE=128u, PH_PLAN_AUTO=256u, PH_PLAN_SPIN=512u,
+    PH_PLAN_TARGET=1024u, PH_PLAN_AMMO=2048u, PH_PLAN_LAND=4096u
+};
+enum { PH_FACT_CRAWLS=1, PH_FACT_SIMPLE=2, PH_FACT_GATTLING=4 };
+enum { PH_RESEARCH_NONE, PH_RESEARCH_ATTACKER, PH_RESEARCH_HOUSE,
+       PH_RESEARCH_ATTACKER_OR_HOUSE };
+typedef struct PH_TypePlanV1 {
+    uint32_t struct_size,present;
+    int32_t shared,group,decay_key,delay; // opaque keys for share and decay
+    float dump_limit; // zero = no cap
+    int32_t sync_owner,revert_owner,keep_iron,keep_force,empty_hold;
+    int32_t drop,drop_end; // frames, -1 for no end
+    double prone; // negative = native
+    int32_t auto_deploy;
+    float spin;
+    int32_t keep_target,weapon,distance,no_pursuit; // -1 default slot, leptons
+    int32_t auto_min,auto_max,unlock_min,unlock_max,delta; // -1 unbounded
+    int32_t check_path,block_buildings,custom_land;
+    uint32_t blocked_land; // native land ordinals, zero explicitly allows all
+} PH_TypePlanV1;
+typedef struct PH_DisplayPlanV1 {
+    uint32_t struct_size;
+    int32_t flash_frames,enhancer_preview;
+} PH_DisplayPlanV1;
+enum { PH_LAYER_UPDATES=1, PH_LAYER_TRAFFIC=2, PH_LAYER_SIGHT=3, PH_LAYER_ROTATION=4 };
+// One INI layer, before object initialization. No retained context.
+// UPDATES bits 1 occupier, 2 passenger, 4 parasite. TRAFFIC 0/1. SIGHT
+// signed delta from base. ROTATION bit 0 enabled, bit 1 explicit type
+// override (section is the type). previous is the preceding layer's value.
+typedef struct PH_LayerInputV1 {
+    uint32_t struct_size,operation;
+    int32_t previous;
+    void* context;
+    int32_t (__cdecl *read)(void*,const char* section,const char* key,int32_t fallback,int32_t boolean);
+    const char* section;
+} PH_LayerInputV1;
+typedef struct PH_TypePlanRulesV1 {
+    PhobosTypeRulesV1 base;
+    int32_t (__cdecl *type_plan)(const YR_BindSourceV1*,const char*,int32_t /* YR_TECHNO_* */,
+        uint32_t /* PH_FACT_* */,PH_TypePlanV1*);
+    // Both endpoints must opt in. Return 0/1, otherwise decline transfer.
+    int32_t (__cdecl *share)(int32_t carrier_group,int32_t passenger_group);
+    // Return 1 for a rate override, 0 for normal decay.
+    int32_t (__cdecl *decay)(int32_t key,int32_t ammo,int32_t native_rate,int32_t* rate);
+    int32_t (__cdecl *research)(const YR_BindSourceV1*,const char* warhead,int32_t* mode);
+    int32_t (__cdecl *display)(const YR_BindSourceV1*,PH_DisplayPlanV1*);
+    int32_t (__cdecl *stop_planning)(const YR_BindSourceV1*,int32_t* stop);
+    int32_t (__cdecl *layer)(const PH_LayerInputV1*,int32_t* result);
+} PH_TypePlanRulesV1;
 #pragma pack(pop)

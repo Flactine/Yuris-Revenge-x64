@@ -36,7 +36,9 @@
 #include "game/spawn.h"
 #include "game/radar_drag.h"
 #include "game/extensions/mouse_control.h"
+#include "game/extensions/group_order.h"
 #include "game/extensions/observer_sight.h"
+#include "game/extensions/yrpp_b2_radar.inc"
 #endif
 #include "houstype.h"
 #include "incdec.h"
@@ -68,6 +70,7 @@
 #include "game/gpu_radar.h"
 #include "game/gpu_radar_overlays.h"
 #include "game/ares_ui.h"
+#include "game/extensions/battle_orders.h"
 #include "scenario.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -341,6 +344,12 @@ void RadarClass::Init_For_House(void)
 	}
 	OptionsButtonRect.Y = BriefingButtonRect.Y;
 #if defined(YR_X64_DX11)
+	RadHeight=GameExtensions::Battle::RadarOrigin(Scen->PlayerSideIndex,side,RadHeight,SidebarWidth);
+	if (RadarRect.Width>0 && RadarRect.Height>0) {
+		const int origin=RadHeight+(RadarRect.Width<140 ? (140-RadarRect.Width)/2 : 0);
+		if (RadarViewRect.Width>0) RadarViewRect.X+=origin-RadarRect.X;
+		RadarRect.X=origin;
+	}
 	// House art may change after the sidebar was anchored. The hit area is
 	// the design-space radar panel, with the actual map checked in Action().
 	RadarButton.Set_Position(SidebarRect.X + RadHeight, RadOffX);
@@ -776,7 +785,11 @@ int RadarClass::RTacticalClass::Action(unsigned flags, KeyNumType & key, int mod
 				action = ACTION_AMER_PARA_DROP;
 			} else if (object) {
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				action = GameExtensions::GroupOrder::Hover(object);
+#else
 				action = Best_Selected_Object(NULL, object)->What_Action(object);
+#endif
 			} else {
 				action = Best_Selected_Object(&cell, NULL)->What_Action(cell);
 			}
@@ -1639,6 +1652,8 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 	bool fog = MainWindow && Map.Is_Under_Fog(coord);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool spectator=GameExtensions::ObserverCards::viewed>=0;
+	namespace Style=GameExtensions::Battle::RadarStyle;
+	const int viewer=Style::Viewer(PlayerPtr->HeapID);
 	if (spectator) {
 		const Cell at=coord.As_Cell();
 		const int shade=GameExtensions::ObserverCards::Shade(at.X,at.Y);
@@ -1660,7 +1675,12 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 		if (spectator && (shadow || fog)) continue;
 #endif
 		if (shadow && !candidate->House->Is_Player_Control()) continue;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (candidate->Techno_Type_Class()->IsStealthy &&
+			Style::Read(YR_B_UI_STEALTH,viewer,candidate->House,candidate,!PlayerPtr->Is_Ally(candidate),1)) continue;
+#else
 		if (candidate->Techno_Type_Class()->IsStealthy && !PlayerPtr->Is_Ally(candidate)) continue;
+#endif
 		if (candidate->Techno_Type_Class()->IsInsignificant && !candidate->Techno_Type_Class()->IsRadarVisible &&
 		    (candidate->House == NULL || candidate->House->Class->IsMultiplayPassive)) continue;
 
@@ -1673,13 +1693,20 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 		if (techno->IsDisguised()) {
 			house = techno->GetDisguiseHouse(false);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int ink=Style::Ink(house,viewer);
+#else
+		const int ink=-1;
+#endif
 #if defined(YR_X64_DX11)
 		if (YR::Display::radarCapture.Matches(RadarSurface)) {
 			using YR::Display::RadarMap;
 			const int flash = techno->RadarFlashTimer;
 			const bool invert = flash > 0 && (flash - 1) / Rule->FlashFrameTime % 2 == 1 && techno->House == PlayerPtr;
 			unsigned state;
-			if (house) {
+			if (ink>=0) {
+				state=(invert ? RadarMap::Flash : RadarMap::House) | unsigned(ink);
+			} else if (house) {
 				const auto& rgb = house->RemapColorRGB;
 				state = (invert ? RadarMap::Flash : RadarMap::House) |
 					(rgb.Get_Red() << 16) | (rgb.Get_Green() << 8) | rgb.Get_Blue();
@@ -1693,7 +1720,8 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 			}
 		}
 #endif
-		int color = house ? DSurface::Build_Hicolor_Pixel(house->RemapColorRGB) : Fetch_Scheme_By_Name("LightGrey", 1)->Bright;
+		int color = ink>=0 ? DSurface::Build_Hicolor_Pixel(ink>>16,(ink>>8)&255,ink&255) :
+			house ? DSurface::Build_Hicolor_Pixel(house->RemapColorRGB) : Fetch_Scheme_By_Name("LightGrey", 1)->Bright;
 		int flash = techno->RadarFlashTimer;
 		if (flash > 0 && (flash - 1) / Rule->FlashFrameTime % 2 == 1 && techno->House == PlayerPtr) {
 			RadarSurface->Put_Pixel(point, ~color);
@@ -1771,6 +1799,10 @@ void RadarClass::Render_Tracked_Objects(void)
 // FUNCTION: GAMEMD 0x006562D0
 void RadarClass::Radar_Pixel(Point2D const & point)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A disguise can change before the radar surface exists or after teardown.
+	if (!RadarSurface || !PixelFlags) return;
+#endif
 	if (point.X >= 0 && point.X < RadarSurface->Get_Width() && point.Y >= 0 && point.Y < RadarSurface->Get_Height()) {
 		int id = point.X + point.Y * RadarSurface->Get_Width();
 		int i = id >> 3;

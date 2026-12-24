@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>原生 x64 引擎 · 独立重写工作量估算</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f5;color:#192e34;font:15px/1.6 "Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1060px,94%);margin:32px auto}h1,h2,p{margin:0 0 10px}h1{font-size:clamp(23px,4vw,34px)}h2{font-size:18px}
+header,section{padding:24px;border-radius:14px;margin-bottom:16px;background:white}header{background:#12333e;color:white}
+header p{color:#cde4e8}small{color:#577079}header small{color:#8be2cb;letter-spacing:1px}
+.metrics,.fields{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.metrics{margin-top:20px}.metrics div{border-top:1px solid #577983;padding-top:14px;color:#cde4e8}
+strong{display:block;font-size:clamp(24px,4vw,35px);color:#99f1d9}input,button{font:inherit;color:inherit;border:1px solid #afc6cc;border-radius:6px;padding:6px 10px}
+input{width:100%;background:#f6fafb}button{background:white;cursor:pointer;margin:12px 5px 0 0}button:hover{background:#e5f6f0}
+select{display:block;font:inherit;padding:7px;border:1px solid #afc6cc;border-radius:6px;max-width:100%;margin:5px 0 10px}
+.scope{border-left:4px solid #088275;padding-left:14px;margin-bottom:18px}
+table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{padding:9px 12px;text-align:right;border-bottom:1px solid #dee8e9}th{font-size:13px;color:#52717a;background:#f2f7f8}
+th:first-child,td:first-child{text-align:left}td input{width:80px}tr:hover{background:#f4faf8}.scroll{overflow-x:auto}footer{padding:3px;color:#577079}a{color:#0b6e65}
+@media(max-width:680px){main{margin:12px auto}.fields{grid-template-columns:repeat(2,minmax(0,1fr))}.metrics{gap:8px}header,section{padding:15px}.metrics div{font-size:12px}strong{font-size:20px}}
+@media print{body{background:white}header,.metrics div,header p,header small,strong{background:white;color:black}main{width:100%;margin:0}button{display:none}th,td{padding:4px}input{border:0;padding:0}section,header{padding:8px;margin:0}}
+</style>
+<main>
+<header>
+<small>MODERN / X64　·　7d84662d　·　2026-12-17</small>
+<h1>独立重写工作量估算</h1>
+<p>以现有功能为参照，测算不同重写范围。设置仅在本页生效。</p>
+<div class="metrics" aria-live="polite">
+<div>待覆盖代码行<strong id="size">—</strong></div>
+<div>实现与验证 · 开发日<strong id="days">—</strong></div>
+<div>预计总工期 · 月<strong id="months">—</strong></div>
+</div>
+</header>
+<noscript>请启用 JavaScript 运行离线计算。</noscript>
+<form id="model">
+<section>
+<h2>按近期 AI 协作速度估算</h2>
+<div class="scope">
+<label>上游保留代码的处理范围
+<select id="scope">
+<option value="2" selected>当前 x64 · 略过未启用分支及剔除候选</option>
+<option value="1">保守 · 只略过未启用分支</option>
+<option value="0">原始基线 · 全部计入</option>
+</select></label>
+<p id="basis"></p>
+<small>默认保留旧大厅、随机地图和资源数据。链接剔除候选仅供移植估算，尚未做整局验证。候选复用比例只作用于另行核权的 44,193 行。</small>
+</div>
+<p>12 月 10 至 16 日，团队在 334 个候选文件中留下 44,193 行。单列峰值日后，余下六天平均每天 3,486 行。折算比例和集中验收时间为假设，可用试做结果替换。</p>
+<div class="fields">
+<label>团队参照速度 · 行 / 日<input type="number" id="daily" min="1" value="3486" required></label>
+<label>独立实现有效折算 %<input type="number" id="factor" min="1" max="100" value="50" required></label>
+<label>可投入本项目的团队产能 %<input type="number" id="share" min="1" max="100" value="100" required></label>
+<label>每月有效开发日<input type="number" id="working" min="1" max="31" value="26" required></label>
+<label>额外集中验收 · 月<input type="number" id="release" min="0" value="2" step="any" required></label>
+<label>候选代码实际可复用 %<input type="number" id="reuse" min="0" max="100" value="0" required></label>
+</div>
+<button type="button" id="fast">顺利 · 75%</button>
+<button type="button" id="normal">中间 · 50%</button>
+<button type="button" id="slow">困难 · 30%</button>
+<button type="button" id="restore">恢复所有初始值</button>
+<p id="feedback" role="status"></p>
+<small>工期 = 待覆盖行数 ÷（团队参照速度 × 折算比例 × 投入产能 × 每月开发日）+ 额外验收月数。情景按钮同时切换验收时间。参照速度已包含多人的并行工作。</small>
+</section>
+<section>
+<h2>传统人月模型 · 单独对照</h2>
+<p>按个人验收速度估算约 <b id="effort">—</b> 人月，折合 <b id="years">—</b> 年。仅用于对比，不计入上方团队工期。</p>
+<div class="fields">
+<label>验收速度 · 旧代码行 / 人月<input type="number" id="pace" min="1" value="1600" required></label>
+<label>参与人数<input type="number" id="people" min="1" value="8" required></label>
+<label>每人有效投入 %<input type="number" id="focus" min="1" max="100" value="80" required></label>
+<label>额外集成与回归 %<input type="number" id="extra" min="0" value="35" required></label>
+<label>固定准备与发布 · 人月<input type="number" id="fixed" min="0" value="12" step="any" required></label>
+</div>
+</section>
+<section>
+<h2>按模块调整功能范围</h2>
+<p>保留范围指新引擎需要覆盖的现有功能比例，影响两种估算。表中基础人月采用传统模型，未计入固定工作及跨模块成本。</p>
+<button type="button" id="fresh">全新实现</button>
+<button type="button" id="cleared">假设候选全可复用</button>
+<small>只有核验授权并能独立使用的内容才适合计入复用。上方两个情景按钮仅改变复用比例。默认参数是规划假设，试做后应换成实测数据。</small>
+<div class="scroll"><table><thead><tr><th>工作包</th><th>原始行</th><th>本次略过</th><th>待核权候选</th><th>保留范围 %</th><th>基础人月</th></tr></thead><tbody id="rows"></tbody></table></div>
+</section>
+</form>
+<footer>总人月 = Σ〔（模块原始行 − 本次略过 − 候选行 × 复用比例）× 保留范围〕÷ 验收速度 ×（1 + 额外集成比例）+ 固定人月。折算年数 = 总人月 ÷（人数 × 有效投入比例 × 12）。模型假定线性分工，未计外部授权等待及素材重制。<a href="ENGINE-PROVENANCE.md">审计依据</a> · <a href="engine-x64-scope-7d84662d.csv">逐文件复核</a> · <a href="engine-x64-functions-7d84662d.csv">候选函数</a></footer>
+</main>
+<script>
+const modules = [
+  ['M00 主循环与底层',28899,1963],['M01 单位、建筑与战斗',66713,620],
+  ['M02 阵营、规则和 AI',32351,0],['M03 移动与寻路',21822,41],
+  ['M04 地图与战役',38391,487],['M05 文件与资源格式',9785,239],
+  ['M06 DX11 与绘制',48901,19639],['M07 界面和输入',50413,2683],
+  ['M08 网络与命令',60899,2341],['M09 音视频',21769,763],
+  ['M10 存读档',4449,649],['M11 扩展与通用接口',14768,14768],
+  ['M12 OpenTS 头文件',9479,0]
+]
+// M00 至 M12 依次列出未启用分支及通过复核的剔除候选。
+const excluded = [
+  [1039,2298],[2597,1351],[2431,1226],[536,431],[878,1991],
+  [203,1197],[1245,1619],[1532,3336],[2644,2222],[1234,1016],
+  [496,130],[0,0],[0,0]
+]
+const el = id => document.getElementById(id)
+const num = id => el(id).valueAsNumber
+const fmt = n => Math.round(n).toLocaleString('zh-CN')
+const model = el('model')
+modules.forEach(([name,lines,candidates],i)=>{
+  const tr=el('rows').insertRow()
+  for(const s of [name,fmt(lines)])tr.insertCell().textContent=s
+  tr.insertCell().id='omit'+i
+  tr.insertCell().textContent=fmt(candidates)
+  const input=document.createElement('input')
+  input.type='number'
+  input.required=true
+  input.min=0
+  input.max=100
+  input.defaultValue=100
+  input.id='portion'+i
+  input.setAttribute('aria-label',name+'保留百分比')
+  tr.insertCell().append(input)
+  tr.insertCell().id='subtotal'+i
+})
+function update(){
+  const ok=model.checkValidity()
+  el('feedback').textContent=ok?'':'请填写有效的数字，比例和人数需在允许范围内。'
+  const scope=Number(el('scope').value)
+  let size=0, skipped=0
+  modules.forEach(([,lines,candidates],i)=>{
+    const [inactive,drop]=excluded[i]
+    const omit=(scope>=1?inactive:0)+(scope>=2?drop:0)
+    skipped+=omit
+    el('omit'+i).textContent=fmt(omit)
+    const amount=(lines-omit-candidates*num('reuse')/100)*num('portion'+i)/100
+    size+=amount
+    el('subtotal'+i).textContent=ok?(amount/num('pace')).toFixed(1):'—'
+  })
+  el('basis').textContent='上游 313,694 行中略过 '+fmt(skipped)+' 行，余 '+fmt(313694-skipped)+' 行。加上其余来源，调整复用和功能比例前共 '+fmt(408639-skipped)+' 行。'
+  const effort=size/num('pace')*(1+num('extra')/100)+num('fixed')
+  const days=size/(num('daily')*num('factor')/100*num('share')/100)
+  el('days').textContent=ok?fmt(days):'—'
+  el('months').textContent=ok?(days/num('working')+num('release')).toFixed(1):'—'
+  el('size').textContent=ok?fmt(size):'—'
+  el('effort').textContent=ok?effort.toFixed(1):'—'
+  el('years').textContent=ok?(effort/(12*num('people')*num('focus')/100)).toFixed(1):'—'
+}
+for(const [key,factor,release] of [['fast',75,1],['normal',50,2],['slow',30,3]]){
+  el(key).onclick=()=>{el('factor').value=factor;el('release').value=release;update()}
+}
+el('fresh').onclick=()=>{el('reuse').value=0;update()}
+el('cleared').onclick=()=>{el('reuse').value=100;update()}
+model.oninput=update
+el('restore').onclick=()=>{model.reset();update()}
+model.onsubmit=e=>e.preventDefault()
+update()
+</script>
+</html>

@@ -41,6 +41,7 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "game/ares_status.h"
 #include "aircraft.h"
 #include "animtype.h"
+#include "production_animation.h"
 #include "terrtype.h"
 #include "isotype.h"
 #include "anim.h"
@@ -59,6 +60,8 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "factory.h"
 #include "globals.h"
 #include "house.h"
+#include "extensions/ai_ini.h"
+#include "extensions/tech_routes.h"
 #include "common_counts.h"
 #include "common_object.h"
 #include "game/engine_commands.h"
@@ -519,7 +522,16 @@ void ParallelQueues(RulesClass& rules, HouseTypeClass& country)
         "observer sees each parallel factory's own product");
     cancel(first);
     Check(!AresUI::Selected_Product(first), "idle parallel factory has no production icon");
+    auto** lane=ai.AI_Production_Slot(RTTI_UNITTYPE,false);
+    *lane=second.Factory;
+    Check(AresUI::Selected_Product(first)==second.Factory->Get_Object(),
+        "parallel rules display an explicitly shared AI product on an idle line");
+    Check(start(first) && *lane==second.Factory && AresUI::Selected_Product(first)==first.Factory->Get_Object(),
+        "independent AI product and reserved slot coexist");
+    cancel(first);
+    Check(*lane==second.Factory,"parallel cancellation cannot erase a sibling reservation");
     cancel(second);
+    Check(!*lane,"parallel cancellation clears the exact reserved order");
     CCINIClass config;
     config.Put_String("GlobalControls", "AllowParallelAIQueues", "no");
     rules.General(config);
@@ -657,6 +669,23 @@ void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& coun
     rules.General(partial);
     CCINIClass absent;
     rules.General(absent);
+    {
+        CCINIClass lobby,overrideFog;
+        lobby.Put_String("MultiplayerDialogSettings","FogOfWar","yes");
+        lobby.Put_String("General","FogOfWar","falsehood");
+        rules.MPlayer(lobby);
+        Check(rules.FogOfWar,"invalid General fog leaves the multiplayer default");
+        lobby.Put_String("General","FogOfWar","no");
+        rules.MPlayer(lobby);
+        Check(!rules.FogOfWar,"startup General fog overrides multiplayer before lobby copy");
+        overrideFog.Put_String("General","FogOfWar","TRUE");
+        rules.MPlayer(overrideFog);
+        Check(rules.FogOfWar,"startup honors explicit fog without multiplayer section");
+        rules.General(absent);
+        Check(rules.FogOfWar,"missing fog retains the effective setting");
+        rules.General(lobby);
+        Check(!rules.FogOfWar,"map General fog overrides the prior layer");
+    }
     Check(!rules.AllowBypassBuildLimit[0] && rules.AllowBypassBuildLimit[1] && rules.AllowBypassBuildLimit[2],
         "missing and invalid slots retain prior settings without shifting indices");
     IStream* stream = nullptr;
@@ -772,6 +801,17 @@ static void FactionDefaults(RulesClass &rules)
     AircraftTypeClass aircraft("BTAIR"), other("BTOTHER");
     UnitTypeClass tank("BTTANK2");
     AnimTypeClass canopy("BTCHUTE"), alternate("BTPARA");
+    {
+        using YR::ProductionAnimation::RoofAvailable;
+        Check(!RoofAvailable<AnimTypeClass>(nullptr,false) && !RoofAvailable(&canopy,true),
+            "roof falls back for unknown type and absent local shape");
+        struct DelayedShape {
+            mutable unsigned requests = 0;
+            const void* Get_Image_Data() const { ++requests; return this; }
+        } shape;
+        Check(RoofAvailable(&shape,false) && !shape.requests && RoofAvailable(&shape,true) && shape.requests == 1,
+            "roof loads delayed shape only for local selection");
+    }
     tank.Cost = 600;
     crew.Cost = 200;
     CCINIClass ini;
@@ -876,6 +916,73 @@ static void FactionDefaults(RulesClass &rules)
     Scen->Difficulty = DIFF_EASY;
     Check(yard.AI_Additional_Buildings(owner) == 0, "easy base plan uses the first count");
     Scen->Difficulty = DIFF_HARD;
+    {
+        // The first configured yard is absent; only the second is owned.
+        // Neither is allowed to be rebuilt by this route.
+        BuildingTypeClass absent("BT_OTHER_YARD");
+        absent.CanAIBuildThis=true;
+        absent.AIBasePlanningSide=-1;
+        absent.Level=1;
+        absent.Ownable=yard.Ownable;
+        rules.BuildConst.Clear();
+        rules.BuildConst.Add(&absent);
+        rules.BuildConst.Add(&yard);
+        CCINIClass route;
+        route.Put_String("AITechRoutes","0","BT_ROUTE");
+        route.Put_String("BT_ROUTE","Buildings",plant.Name());
+        route.Put_String(country.Name(),"AI.TechRoutes","BT_ROUTE");
+        route.Put_String(country.Name(),"AI.TechRouteChances","100%");
+        GameExtensions::TechRoutes::Configure(GameExtensions::AIIni::Layers(&route));
+        Check(!GameExtensions::TechRoutes::Allows(owner,yard) && GameExtensions::TechRoutes::Allows(owner,plant),
+            "route denies rebuilding a yard independently of the planning anchor");
+        std::vector<uint32_t> snapshot;
+        GameExtensions::TechRoutes::Capture(snapshot);
+        BuildingClass live(&yard,&owner);
+        live.IsActive=live.IsDown=true;
+        live.IsInLimbo=false;
+        live.Strength=1;
+        live.CurrentMission=MISSION_CONSTRUCTION;
+        owner.ConYards.Add(&live);
+        owner.Make_Base_Nodes();
+        Check(owner.Base.Nodes.Count()==8 && owner.Base.Nodes[0].Type==yard.HeapID &&
+            !GameExtensions::TechRoutes::Allows(owner,yard),"route keeps one owned construction anchor without extra copies");
+        live.CurrentMission=MISSION_DECONSTRUCTION;
+        owner.Make_Base_Nodes();
+        Check(!owner.Base.Nodes.Count(),"selling yard cannot seed planning");
+        live.CurrentMission=MISSION_GUARD;
+        live.IsInLimbo=true;
+        owner.Make_Base_Nodes();
+        Check(!owner.Base.Nodes.Count(),"limbo yard cannot seed planning");
+        live.IsInLimbo=false;
+        live.IsDown=false;
+        owner.Make_Base_Nodes();
+        Check(!owner.Base.Nodes.Count(),"removed yard cannot seed planning");
+        live.IsDown=true;
+        live.Strength=0;
+        owner.Make_Base_Nodes();
+        Check(!owner.Base.Nodes.Count(),"destroyed yard cannot seed planning");
+        live.Strength=1;
+        {
+            HouseClass otherOwner(&country);
+            live.House=&otherOwner;
+            owner.Make_Base_Nodes();
+            Check(!owner.Base.Nodes.Count(),"foreign yard in a stale roster cannot seed planning");
+            live.House=&owner;
+        }
+        GameExtensions::TechRoutes::Clear();
+        Check(GameExtensions::TechRoutes::Restore(snapshot) && !GameExtensions::TechRoutes::Allows(owner,yard),
+            "restoring a route restores the ban without caching an old anchor");
+        snapshot.pop_back();
+        Check(!GameExtensions::TechRoutes::Restore(snapshot) && !GameExtensions::TechRoutes::Allows(owner,yard),
+            "incomplete route data cannot replace active eligibility");
+        owner.Make_Base_Nodes();
+        Check(owner.Base.Nodes.Count()==8,"reinstated yard restores the anchor on regeneration");
+        owner.ConYards.Delete(&live);
+        live.IsDown=false;
+        live.IsInLimbo=true;
+        if (!GameActive && live.CountedAsOwned) owner.Tracking_Remove(&live);
+        GameExtensions::TechRoutes::Clear();
+    }
     rules.BuildConst.Clear();
     CCINIClass art;
     art.Put_String("IMAGETEST", "DockUnloadCell", "-1, 2");
@@ -1179,6 +1286,14 @@ int main(int argc, char** argv)
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     RulesClass rules;
     Rule = &rules;
+    if (argc==2 && !strcmp(argv[1],"--module-replay")) {
+        ScenarioClass scenario;
+        Scen=&scenario;
+        SpawnReplayChecks();
+        SpawnReplayOrderChecks();
+        std::puts("PASS native module replay checks");
+        return 0;
+    }
     YR::Tests::AStarCapacity::Run(Check);
     HiddenDeliveryChecks();
     YR::Tests::WaveBounds::Run(Check);

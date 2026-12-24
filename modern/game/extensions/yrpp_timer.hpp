@@ -4,6 +4,20 @@
 #include <limits>
 
 namespace YRpp {
+// Unsigned simulation stamps are distinct from TimerStruct's stopped sentinel.
+// The caller must sample within one wrap of start.
+constexpr uint32_t ElapsedFrames(uint32_t frame, uint32_t start) noexcept {
+    return frame - start;
+}
+constexpr int64_t FrameDeadline(int32_t frame, int32_t delay) noexcept {
+    return int64_t(frame) + delay;
+}
+enum class ReviewState { Waiting, Due, Finished };
+constexpr ReviewState ReviewAt(uint32_t elapsed, uint32_t next, uint32_t timeout) noexcept {
+    return elapsed >= timeout ? ReviewState::Finished :
+        elapsed < next ? ReviewState::Waiting : ReviewState::Due;
+}
+
 // Behavioral adaptation of Phobos-Mix YRpp/Timer.h (TimerStruct).
 // Explicit simulation frames replace the engine-global clock; this is not an
 // engine object layout or serialization contract. Operations are O(1), allocation free.

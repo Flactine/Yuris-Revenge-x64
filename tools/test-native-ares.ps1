@@ -6,10 +6,12 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
     [switch]$SkipBuild,
-    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'ecs')]
+    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'official', 'modules', 'battle', 'joint', 'module-replay', 'ecs')]
     [string]$Suite = 'all',
     [ValidateSet('Off', 'Time', 'Allocations')]
     [string]$SyncPerf = 'Off',
+    [string]$ModuleDll,
+    [string]$BattleDll,
     [string]$PhobosUI,
     [string]$PhobosDll,
     [string]$KaleidoscopeDll
@@ -27,35 +29,83 @@ try {
     $vsRoot = & $vswhere -utf8 -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 } finally { [Console]::OutputEncoding = $encoding }
 if (-not $vsRoot) { throw 'No Visual Studio C++ toolset was found.' }
-$devCmd = Join-Path $vsRoot 'Common7/Tools/VsDevCmd.bat'
-if (-not (Test-Path -LiteralPath $devCmd -PathType Leaf)) { throw "Missing Visual Studio environment script: $devCmd" }
+$msbuild = Join-Path $vsRoot 'MSBuild/Current/Bin/amd64/MSBuild.exe'
+if (!(Test-Path -LiteralPath $msbuild -PathType Leaf)) { throw "Missing MSBuild: $msbuild" }
 $cmake = Join-Path $vsRoot 'Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe'
+# FileTracker skips dependencies beneath TEMP. Some callers set TEMP to the
+# entire build workspace. Isolate compiler scratch files in a leaf instead,
+# restoring the caller's environment before running the actual tests.
+function Invoke-TrackedBuild([string]$Program, [string[]]$Options) {
+    $savedTemp = $env:TEMP
+    $savedTmp = $env:TMP
+    try {
+        $env:TEMP = [IO.Directory]::CreateDirectory((Join-Path $BuildDir 'native-ares-check/tmp')).FullName
+        $env:TMP = $env:TEMP
+        & $Program @Options
+    } finally {
+        $env:TEMP = $savedTemp
+        $env:TMP = $savedTmp
+    }
+}
+function Invoke-GameBuild([string]$Name) {
+    $options = @('--build', $BuildDir, '--config', $Configuration, '--target', $Name)
+    if (Select-String -LiteralPath (Join-Path $BuildDir 'CMakeCache.txt') -Pattern '^CMAKE_GENERATOR:INTERNAL=Visual Studio') {
+        $options += '--', '/m:1', '/nr:false'
+    } else {
+        $options += '--parallel', '6'
+    }
+    Invoke-TrackedBuild $cmake $options
+}
 if (-not $SkipBuild) {
-    & $cmake --build $BuildDir --config $Configuration --target yr_game_x64 --parallel
+    Invoke-GameBuild yr_game_x64
     if ($LASTEXITCODE -ne 0) { throw 'Native game build failed.' }
 }
 . (Join-Path $repoRoot 'modern/game/x64_regression_dependencies.ps1')
 $dependencies = Get-X64RegressionDependencies $BuildDir $Configuration
 $gameObjects = @(Get-X64GameObjects $BuildDir $Configuration)
-$configFlags = if ($Configuration -eq 'Debug') { '/MDd /Od /Z7' } else { '/MD /O2 /DNDEBUG' }
 if ($gameObjects.Count -lt 100) { throw 'Full native game objects were not found. Build yr_game_x64 first.' }
 $core = Join-Path $BuildDir "$Configuration/yr_modern_core.lib"
 if (-not (Test-Path -LiteralPath $core)) { throw "Missing $core" }
 $outputDir = Join-Path $BuildDir 'native-ares-check'
-$perfDefine = ''
+# Preserve the existing Release executable path. Different tool flags must
+# not share intermediates, tracking logs or executables.
+if ($Configuration -ne 'Release') { $outputDir = Join-Path $outputDir $Configuration }
+$jobs = 6
+$cache = Join-Path $BuildDir 'CMakeCache.txt'
+if (Test-Path -LiteralPath $cache) {
+    $entry = Select-String -LiteralPath $cache -Pattern '^YR_X64_COMPILE_JOBS:STRING=([0-9]+)$'
+    if ($entry) { $jobs = [int]$entry.Matches[0].Groups[1].Value }
+}
+$perfDefine = 0
 if ($SyncPerf -ne 'Off') {
     $outputDir = Join-Path $outputDir "sync-$SyncPerf"
-    $perfDefine = if ($SyncPerf -eq 'Time') { '/DYR_COMMON_SYNC_PERF=1' } else { '/DYR_COMMON_SYNC_PERF=2' }
+    $perfDefine = if ($SyncPerf -eq 'Time') { 1 } else { 2 }
 }
 [IO.Directory]::CreateDirectory($outputDir) | Out-Null
 $fixtureArgs = @()
+if ($Suite -eq 'module-replay') { $fixtureArgs = @('--module-replay') }
+if ($Suite -eq 'joint') {
+    if (!$ModuleDll -or !$BattleDll) { throw 'Supply both -ModuleDll and -BattleDll for the joint SDK fixture.' }
+    $fixtureArgs = @((Resolve-Path -LiteralPath $ModuleDll).Path,(Resolve-Path -LiteralPath $BattleDll).Path)
+}
+if ($Suite -in 'modules','battle') {
+    if (!$ModuleDll) { throw 'Supply the matching SDK fixture DLL with -ModuleDll.' }
+    $fixtureArgs = @((Resolve-Path -LiteralPath $ModuleDll).Path)
+    if ($Suite -eq 'modules' -and $PhobosDll -and $KaleidoscopeDll) {
+        $fixtureArgs += @((Resolve-Path -LiteralPath $PhobosDll).Path,(Resolve-Path -LiteralPath $KaleidoscopeDll).Path)
+    }
+}
+if ($Suite -eq 'official') {
+    if (!$PhobosDll -or !$KaleidoscopeDll) { throw 'Supply both independent release DLLs.' }
+    $fixtureArgs = @('--phase6',(Resolve-Path -LiteralPath $PhobosDll).Path,(Resolve-Path -LiteralPath $KaleidoscopeDll).Path)
+}
 if ($Suite -eq 'yrpp') {
     if (!$PhobosDll -or !$KaleidoscopeDll) { throw 'Supply both independently built YRPP_S1_PROBE DLLs.' }
     $fixtureArgs = @('--yrpp-s1', (Resolve-Path -LiteralPath $PhobosDll).Path, (Resolve-Path -LiteralPath $KaleidoscopeDll).Path)
 }
 if ($Suite -eq 'phobos') {
     if (!$SkipBuild -and !$PhobosDll) {
-        & $cmake --build $BuildDir --config $Configuration --target yr_phobos
+        Invoke-GameBuild yr_phobos
         if ($LASTEXITCODE -ne 0) { throw 'Native Phobos build failed.' }
     }
     if (!$PhobosDll) { $PhobosDll = Join-Path $BuildDir "modern/game/$Configuration/Phobos-x64.dll" }
@@ -63,7 +113,12 @@ if ($Suite -eq 'phobos') {
     if ($PhobosUI) { $fixtureArgs += (Resolve-Path -LiteralPath $PhobosUI).Path }
 }
 $fixtures = switch ($Suite) {
+    'module-replay' { 'native_ares_production_check' }
+    'modules' { 'yrpp_a_native_check' }
+    'battle' { 'yrpp_b_native_check' }
+    'joint' { 'yrpp_a_joint_check' }
     'ecs' { 'ecs_check' }
+    'official' { 'phobos_extension_check' }
     'yrpp' { 'phobos_extension_check' }
     'phobos' { 'phobos_extension_check' }
     'original' { 'native_ares_check' }
@@ -72,59 +127,64 @@ $fixtures = switch ($Suite) {
     'ai' { 'ai_team_selection_check' }
     default { 'native_ares_check'; 'native_ares_production_check'; 'native_ares_building_check'; 'ai_team_selection_check'; 'ecs_check' }
 }
-foreach ($fixture in $fixtures) {
-    $testSource = Join-Path $repoRoot "modern/game/$fixture.cpp"
-    $testObject = Join-Path $outputDir "$fixture.obj"
-    $testExe = Join-Path $outputDir "$fixture.exe"
-    $responseFile = Join-Path $outputDir "$fixture.rsp"
-    $batchFile = Join-Path $outputDir "run_$fixture.cmd"
-    $headers = Join-Path $BuildDir 'legacy-headers'
-    $modern = Join-Path $repoRoot 'modern'
-    $response = @('/NOLOGO /DEBUG /SUBSYSTEM:CONSOLE', "/OUT:`"$testExe`"", "`"$testObject`"", "`"$core`"")
-    $response += $gameObjects | ForEach-Object { '"' + $_.FullName + '"' }
-    $response += $dependencies.Libraries
-    [IO.File]::WriteAllLines($responseFile, [string[]]$response, [Text.Encoding]::Unicode)
-    # Keep paths out of the batch code page. CL and LINK read UTF-16 response
-    # files next to the script, and cmd expands %~dp0 at execution time.
-    $compileFlags = "/nologo /EHsc $configFlags /std:c++20 /Zc:strictStrings- /DWIN32 /DYR_MODERN_BUILD /DYR_X64_DX11 /DNO_BLOWFISH_DLL $perfDefine /I`"$headers`" /I`"$modern`""
-    $compileFile = Join-Path $outputDir "$fixture.compile.rsp"
-    $compile = @($compileFlags, "/c /Fo`"$testObject`" `"$testSource`"")
-    [IO.File]::WriteAllLines($compileFile, [string[]]$compile, [Text.Encoding]::Unicode)
-    $batch = @(
-        '@echo off',
-        'call "%~1" -no_logo -arch=x64 -host_arch=x64',
-        'if errorlevel 1 exit /b %errorlevel%'
-        # Each header gets a separate translation unit without fixture includes.
-        # Discover the headers once per regression run. A public header must
-        # never pull in engine-only transactions to satisfy an include order.
-        if ($fixture -eq 'native_ares_production_check' -and $SyncPerf -eq 'Off') {
-            $gameDir = Join-Path $modern 'game'
-            $publicHeaders = @(Get-ChildItem -LiteralPath $gameDir -File -Filter 'common_*.h')
-            $engineHeaders = @(Get-ChildItem -LiteralPath $gameDir -File -Filter 'engine_*.h')
-            $saveHeaders = @(Get-ChildItem -LiteralPath (Join-Path $modern 'persistence') -File -Filter '*.h')
-            if (!$publicHeaders -or !$engineHeaders -or !$saveHeaders) { throw 'Missing common, engine or persistence headers.' }
-            $leaks = Select-String -LiteralPath $publicHeaders.FullName -Pattern '^\s*#\s*include\s*[<"](?:game/)?engine_'
-            if ($leaks) { throw "Engine-only include in a public header: $leaks" }
-            $headerFile = Join-Path $outputDir "$fixture.headers.rsp"
-            $sources = @($compileFlags, '/Zs /TP')
-            $sources += ($publicHeaders + $engineHeaders + $saveHeaders) | ForEach-Object { '"' + $_.FullName + '"' }
-            [IO.File]::WriteAllLines($headerFile, [string[]]$sources, [Text.Encoding]::Unicode)
-            "cl @`"%~dp0$fixture.headers.rsp`""
-            'if errorlevel 1 exit /b %errorlevel%'
-        }
-        "cl @`"%~dp0$fixture.compile.rsp`"",
-        'if errorlevel 1 exit /b %errorlevel%',
-        "link @`"%~dp0$fixture.rsp`"",
-        'exit /b %errorlevel%'
+# One tracked CL input per header. Compile only, never link these objects.
+# MSBuild uses the actual transitive includes and command line for each
+# translation unit. Keep the manifest stable on a repeat invocation.
+function Invoke-NativeFixtureBuild([string]$Name, [string]$InputXml, [string]$Target) {
+    $project = Join-Path $PSScriptRoot 'native-ares-fixture.vcxproj'
+    $inputs = Join-Path $outputDir "$Name.inputs.props"
+    $xml = "<Project xmlns=`"http://schemas.microsoft.com/developer/msbuild/2003`">$InputXml</Project>"
+    if (![IO.File]::Exists($inputs) -or [IO.File]::ReadAllText($inputs) -cne $xml) {
+        [IO.File]::WriteAllText($inputs, $xml, [Text.UTF8Encoding]::new($true))
+    }
+    Invoke-TrackedBuild $msbuild @(
+        $project, '/nologo', '/m:1', '/nr:false', '/v:minimal', "/t:$Target", '/p:Platform=x64',
+        "/p:Configuration=$Configuration", "/p:YrBuild=$BuildDir", "/p:YrOutput=$outputDir",
+        "/p:YrInputs=$inputs", "/p:YrFixture=$Name", "/p:YrPerf=$perfDefine"
     )
-    [IO.File]::WriteAllLines($batchFile, [string[]]$batch, [Text.Encoding]::ASCII)
-    # Keep the two paths separate. Nested cmd /s /c quoting breaks when
-    # PowerShell quotes a path containing spaces, such as Program Files.
-    & $batchFile $devCmd
-    if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture build failed (exit $LASTEXITCODE)." }
+    if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $Name build failed (exit $LASTEXITCODE)." }
+}
+
+if ('native_ares_production_check' -in $fixtures -and $SyncPerf -eq 'Off') {
+    $gameDir = Join-Path $repoRoot 'modern/game'
+    $publicHeaders = @(Get-ChildItem -LiteralPath $gameDir -File -Filter 'common_*.h')
+    $engineHeaders = @(Get-ChildItem -LiteralPath $gameDir -File -Filter 'engine_*.h')
+    $saveHeaders = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'modern/persistence') -File -Filter '*.h')
+    if (!$publicHeaders -or !$engineHeaders -or !$saveHeaders) { throw 'Missing common, engine or persistence headers.' }
+    $leaks = Select-String -LiteralPath $publicHeaders.FullName -Pattern '^\s*#\s*include\s*[<"](?:game/)?engine_'
+    if ($leaks) { throw "Engine-only include in a public header: $leaks" }
+    $items = foreach ($header in ($publicHeaders + $engineHeaders + $saveHeaders)) {
+        $file = [Security.SecurityElement]::Escape($header.FullName)
+        "<ClCompile Include=`"$file`" />"
+    }
+    $xml = @"
+<ItemDefinitionGroup>
+  <ClCompile>
+    <CompileAs>CompileAsCpp</CompileAs>
+    <MultiProcessorCompilation>true</MultiProcessorCompilation>
+    <ProcessorNumber>$jobs</ProcessorNumber>
+  </ClCompile>
+</ItemDefinitionGroup>
+<ItemGroup>$($items -join [Environment]::NewLine)</ItemGroup>
+"@
+    Invoke-NativeFixtureBuild 'standalone-headers' $xml 'ClCompile'
+}
+
+# The ordered object and library list is the linker's input. Changing a
+# runtime DLL never invalidates the harness, but it is loaded on every run.
+$paths = @($core) + $gameObjects.FullName + @($dependencies.Libraries | ForEach-Object { $_.Trim('"') })
+$libs = [Security.SecurityElement]::Escape(($paths -join ';'))
+foreach ($fixture in $fixtures) {
+    $testExe = Join-Path $outputDir "$fixture.exe"
+    $source = [Security.SecurityElement]::Escape((Join-Path $repoRoot "modern/game/$fixture.cpp"))
+    $xml = @"
+<ItemDefinitionGroup><Link><AdditionalDependencies>$libs</AdditionalDependencies></Link></ItemDefinitionGroup>
+<ItemGroup><ClCompile Include="$source" /></ItemGroup>
+"@
+    Invoke-NativeFixtureBuild $fixture $xml 'Build'
     $runArgs = $fixtureArgs
-    if ($fixture -eq 'native_ares_production_check' -and $dependencies.RuntimeDirectory) {
-        $runArgs = @('--ogg-fixture', (Join-Path $modern 'audio/ogg_stream_fixture.ogg'))
+    if ($fixture -eq 'native_ares_production_check' -and $Suite -ne 'module-replay' -and $dependencies.RuntimeDirectory) {
+        $runArgs = @('--ogg-fixture', (Join-Path $repoRoot 'modern/audio/ogg_stream_fixture.ogg'))
     }
     $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory $runArgs
     $result

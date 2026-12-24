@@ -9,6 +9,9 @@
 #include "game/spawn.h"
 #include "game/instance_state.h"
 #include "game/extensions/mouse_control.h"
+#include "game/save_preview.h"
+#include "game/extensions/client_binding.h"
+#include "game/extensions/optional_policies.h"
 #include "game/extensions/sw_sidebar.h"
 #endif
 #include "audattr.h"
@@ -281,6 +284,14 @@ void OptionsClass::Load_Settings(void)
 	AutoScroll = RA2MDINI.Get_Bool("Options", "AutoScroll", AutoScroll);
 	DebugString("AutoScroll is %s\n", AutoScroll == true ? "ON" : "OFF");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR_SaveShotPlanV1 shot{};
+	if (GameExtensions::Client::SaveShot(GameExtensions::Policies::Tail<YR_ClientFactoryV1>("Phobos.HUD"),
+		GameExtensions::ConfigView(nullptr,""),shot)) {
+		SavePreview::config.Set(shot.enabled!=0,shot.width,shot.preview);
+	} else {
+		SavePreview::config.Set(RA2MDINI.Get_Bool("Phobos.SaveShot","Enable",true),
+			RA2MDINI.Get_Int("Phobos.SaveShot","Width",320),RA2MDINI.Get_Int("Phobos.SaveShot","PreviewWidth",200));
+	}
 	RightClickCommand = RA2MDINI.Get_Bool("Options", "RightClickCommand", RightClickCommand);
 	// Keep the native option separate so saving settings never persists a DLL override.
 	if (const auto* service = GameExtensions::MouseControl()) {

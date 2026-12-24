@@ -3,6 +3,7 @@
 #include "production_gate.h"
 #include "ini_keys.h"
 #include "cargo_display.h"
+#include "counter_slots.h"
 #define YR_COUNTER_SERVICE "yr.counter.policy"
 #ifdef __cplusplus
 extern "C" {
@@ -26,7 +27,10 @@ enum { YR_CT_ATTACH=1, YR_CT_DETACH, YR_CT_BUILD, YR_CT_GRANT, YR_CT_ACTIVATE, Y
 // Mission parameter 1 enters, 0 leaves. Protocol durations use simulation
 // frames (zero lasts for the match). Hidden deliveries carry a group ID.
 enum { YR_CT_MISSION_ACCESS=7, YR_CT_PERMIT, YR_CT_PROHIBIT, YR_CT_PERMANENT,
-       YR_CT_HIDDEN, YR_CT_AVAILABLE, YR_CT_UNUSED, YR_CT_DELIVER_UNIT };
+       YR_CT_HIDDEN, YR_CT_AVAILABLE, YR_CT_UNUSED, YR_CT_DELIVER_UNIT,
+       // CHARGE only. Queue the named weapon at the victim's next update.
+       // Uses the event source, never accepts an external pointer or ID.
+       YR_CT_EXPIRE_WEAPON };
 enum { YR_CT_DENY=1, YR_CT_NO_ROF=2, YR_CT_NO_AMMO=4, YR_CT_HANDLED=8, YR_CT_ACTOR_LOST=16,
        YR_CT_AMMO_EMPTY=32, YR_CT_AMMO_INCOMPLETE=64 };
 // Aircraft CAN_FIRE with amount=-1 queries only ammunition. An empty id
@@ -136,6 +140,7 @@ typedef struct YR_CounterQuoteV1 {
 // BALANCE uses an extended, caller-owned quote sink. Before each line the
 // provider sets *style. cost is the upper limit (<=0 means unlimited), and
 // available is the current balance. Only the line callback may borrow title.
+// sidebar 0 is tactical, 1 sidebar left, 2 sidebar centered with x offset.
 typedef struct YR_BalanceStyleV1 {
     int32_t x,y,sidebar,bar;
     uint32_t color;

@@ -5,6 +5,14 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_scene.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rule_views.h"
+#include "game/extensions/yrpp_a.h"
+#include "psystype.h"
+#endif
 #include "geometry.h"
 #include "parasite.h"
 #include "anim.h"
@@ -234,10 +242,17 @@ void ParasiteClass::UpdateSquid(void)
 	CellClass * cell = Victim->Get_Cell_Ptr();
 	double factor = 1.0;
 	if (cell != NULL && !cell->Is_Tile_Water()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto* source=Owner;
+		const int id=source->Fetch_ID();
+		ExitUnit();
+		if (TargetTracker[id]==source) source->ParalysisTimer=0;
+#else
 		ExitUnit();
 		if (Owner != NULL) {
 			Owner->ParalysisTimer = 0;
 		}
+#endif
 		return;
 	}
 	Victim->ParalysisTimer = warhead->Paralyzes;
@@ -246,11 +261,23 @@ void ParasiteClass::UpdateSquid(void)
 		case 0:
 		{
 			Victim->AngleRotatedSideways = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            const int chosen=GameExtensions::Modules::ParasiteFor(*Owner->Techno_Type_Class(),*warhead).grapple;
+            const AnimType anim=chosen>=0 ? AnimType(chosen) :
+                chosen==YR_PARASITE_OFF ? AnimType(-1) : AnimTypeClass::From_Name("SQDG");
+#else
 			AnimType anim = AnimTypeClass::From_Name("SQDG");
+#endif
 			if (anim != -1) {
 				AnimTypeClass * type = AnimTypes[anim];
-				if (type != NULL) {
-					AnimClass * grapple = new AnimClass(type, coord, 0, 1, ShapeFlags_Type(0x600), 0, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                // AnimClass infers an unspecified end frame from the image.
+                // Missing art must not interrupt the grapple state machine.
+                if (type && (type->End!=-1 || type->Get_Image_Data())) {
+#else
+                if (type != NULL) {
+#endif
+                    AnimClass * grapple = new AnimClass(type, coord, 0, 1, ShapeFlags_Type(0x600), 0, false);
 					if (grapple != NULL) {
 						GrappleAnim = grapple;
 						AnimPtrTracker.Add(this);
@@ -294,6 +321,9 @@ void ParasiteClass::UpdateSquid(void)
 			double rad = -Victim->PrimaryFacing.Current().As_Radian();
 			double cosine = fastmath::cos(rad);
 			double sine = fastmath::sin(rad);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (count > 0)
+#endif
 			for (int i = 0; i < 3; i++) {
 				double dx = i * 128.0 - 128.0;
 				double dy = 64.0;
@@ -308,6 +338,22 @@ void ParasiteClass::UpdateSquid(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (warhead->Culling && warhead->Affects_House(Owner->House, Victim->House) &&
 				warhead->Should_Cull(*Victim, Owner)) {
+				if (Victim->Fetch_RTTI()==RTTI_UNIT && Rule->C4Warhead &&
+					!GameExtensions::Modules::Movement(*Victim->Techno_Type_Class(), YR_MOVE_SQUID_SINK, 1)) {
+					// Failed exit can delete the parasite and its owner synchronously.
+					auto* source=Owner;
+					auto* target=Victim;
+					const int from=source->Fetch_ID(), to=target->Fetch_ID();
+					Clear_Grapple();
+					ExitUnit();
+					if (TargetTracker[from]!=source) source=nullptr;
+					if (source) source->ParalysisTimer=0;
+					if (TargetTracker[to]==target && target->Strength>0) {
+						int lethal=target->Strength;
+						target->Take_Damage(lethal,0,Rule->C4Warhead,source,true,false,nullptr);
+					}
+					return;
+				}
 #else
 			if (warhead->Culling && (Victim->GetHealthStatus() == HEALTH_RED || (Victim->GetHealthStatus() == HEALTH_YELLOW && Owner->Veterancy.Is_Elite()))) {
 #endif
@@ -325,15 +371,26 @@ void ParasiteClass::UpdateSquid(void)
 #endif
 				}
 				FootClass * victim = Victim;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// ExitUnit may destroy both the parasite and its owner. Do not
+				// dereference this after it, even for the native sinking path.
+				auto* source=Owner;
+				const int from=source->Fetch_ID(), to=victim->Fetch_ID();
+				Clear_Grapple();
+				ExitUnit();
+				if (TargetTracker[from]!=source) source=nullptr;
+				if (source) source->ParalysisTimer=0;
+				if (TargetTracker[to]!=victim || victim->Strength<=0) return;
+				victim->IsSinking=true;
+				victim->Death_Announcement(source);
+				if (TargetTracker[to]==victim) victim->Stun();
+				return;
+#else
 				ExitUnit();
 				victim->IsSinking = true;
 				victim->Death_Announcement(Owner);
 				victim->Stun();
 				Clear_Grapple();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (Owner) Owner->ParalysisTimer = 0;
-				return;
-#else
 				Owner->ParalysisTimer = 0;
 				return;
 #endif
@@ -372,6 +429,9 @@ void ParasiteClass::UpdateSquid(void)
 // FUNCTION: GAMEMD 0x00629E90
 void FootClass::CreateWakes(Coord coords)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* animation=GameExtensions::Battle::Wake(*this,YR_B_GRAPPLE,Rule->Wake);
+#endif
 	double rad = -PrimaryFacing.Current().As_Radian();
 	double cosine = fastmath::cos(rad);
 	double sine = fastmath::sin(rad);
@@ -381,7 +441,11 @@ void FootClass::CreateWakes(Coord coords)
 		int ox = (int)(dx * cosine - dy * sine);
 		int oy = (int)(dx * sine + dy * cosine);
 		Coord wake = coords + Coord(ox, oy, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (animation) new AnimClass(animation, wake, 0, 1, ShapeFlags_Type(0x600), 0, false);
+#else
 		new AnimClass(Rule->Wake, wake, 0, 1, ShapeFlags_Type(0x600), 0, false);
+#endif
 	}
 }
 
@@ -394,6 +458,10 @@ void ParasiteClass::AI(void)
 	if (Victim == NULL) {
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Rule && Rule->UpdateParasites && Owner->IsInLimbo && Owner->IsActive && Victim->IsActive)
+		Owner->Set_Coord(Victim->Get_Coord());
+#endif
 	if (Owner->Techno_Type_Class()->Naval && Owner->Techno_Type_Class()->Organic) {
 		UpdateSquid();
 		return;
@@ -415,11 +483,25 @@ void ParasiteClass::AI(void)
 	DamageDeliveryTimer = weapon->ROF;
 	Victim->ParalysisTimer = warhead->Paralyzes;
 	int damage;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const auto policy=GameExtensions::Modules::ParasiteFor(*Owner->Techno_Type_Class(),*warhead);
+    const auto kind=Victim->Fetch_RTTI();
+    const unsigned category=kind==RTTI_INFANTRY ? YR_CULL_INFANTRY :
+        kind==RTTI_UNIT ? YR_CULL_UNIT : kind==RTTI_AIRCRAFT ? YR_CULL_AIRCRAFT : 0;
+    if (policy.cull & category) {
+#else
 	if (Victim->Fetch_RTTI() == RTTI_INFANTRY) {
+#endif
 		damage = Victim->Strength;
 		Victim->Take_Damage(damage, 0, warhead, Owner, true, true, NULL);
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        const auto* system=policy.system>=0 ? ParticleSystemTypes[policy.system] :
+            policy.system==YR_PARASITE_OFF ? nullptr : Rule->DefaultSparkSystem;
+        if (system) new ParticleSystemClass(system,coord,nullptr,nullptr,COORD_NONE,nullptr);
+#else
 		new ParticleSystemClass(Rule->DefaultSparkSystem, coord, NULL, NULL, COORD_NONE, NULL);
+#endif
 		DirType dir = Victim->PrimaryFacing.Current();
 		if (weapon->Anim.Count() != 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -678,7 +760,17 @@ bool ParasiteClass::CanExistOnVictimCell(void) const
 	if (Victim->In_Air()) {
 		return false;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Victim->Get_Cell_Ptr()) return false;
+	const auto* type = Owner ? Owner->Techno_Type_Class() : nullptr;
+	// Override only the naval exemption. Both paths still need an empty
+	// building slot, and disabling the exemption need not block dry land.
+	bool naval = type && type->Naval;
+	if (type) GameExtensions::RuleViews::AllowWaterExit(type, naval);
+	if (!naval) {
+#else
 	if (!Owner->Techno_Type_Class()->Naval) {
+#endif
 		if (Owner != NULL && Owner->Fetch_RTTI() == RTTI_UNIT && Victim->Get_Cell_Ptr()->Cell_Terrain(false) != NULL) {
 			return false;
 		}

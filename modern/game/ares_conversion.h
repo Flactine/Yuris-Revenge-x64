@@ -21,6 +21,7 @@ struct AresConversion {
     void CRC(CRCEngine &crc) const;
 };
 
+bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target);
 bool Ares_Convert_Promotion(TechnoClass &object);
 bool Ares_Convert_Script(TechnoClass &object);
 bool Ares_Convert_Deploy(UnitClass &unit);

@@ -7,6 +7,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "weapon.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/phase3_rules.h"
+#endif
 #include "_rules.h"
 #include "_weapon.h"
 #include "animtype.h"
@@ -128,6 +131,8 @@ WeaponTypeClass::WeaponTypeClass(char const * ininame) :
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Abductor = AbductorTemporal = AbductorChangeOwner = false;
+	AbductorResetDriver = true;
+	AbductorIgnoreDriver = false;
 	AbductorBelow = 1.0f;
 	AbductorMaxHealth = 0;
 	AbductorAnim = nullptr;
@@ -253,6 +258,8 @@ bool WeaponTypeClass::Read_INI(CCINIClass & ini)
 		Abductor = ini.Get_Bool(IniName, "Abductor", Abductor);
 		AbductorTemporal = ini.Get_Bool(IniName, "Abductor.Temporal", AbductorTemporal);
 		AbductorChangeOwner = ini.Get_Bool(IniName, "Abductor.ChangeOwner", AbductorChangeOwner);
+		AbductorResetDriver = ini.Get_Bool(IniName, "Abductor.ChangeOwner.ResetDriverKilled", AbductorResetDriver);
+		AbductorIgnoreDriver = ini.Get_Bool(IniName, "Abductor.ChangeOwner.IgnoreDriverKilled", AbductorIgnoreDriver);
 		AbductorBelow = ini.Get_Float(IniName, "Abductor.AbductBelowPercent", AbductorBelow);
 		AbductorMaxHealth = ini.Get_Int(IniName, "Abductor.MaxHealth", AbductorMaxHealth);
 		AbductorAnim = TGet_Class(ini, IniName, "Abductor.Anim", AbductorAnim);
@@ -420,6 +427,10 @@ ThreatType WeaponTypeClass::Allowed_Threats(void) const
 	ThreatType threat = THREAT_NORMAL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!Bullet) return threat;
+	if (Bullet->IsAntiAircraft) {
+		const auto* data=GameExtensions::Phase3Rules::Payload(Bullet);
+		if (data && (data->present&YR_PAYLOAD_AA_ONLY)) return THREAT_AIR;
+	}
 #endif
 	if (Bullet->IsAntiAircraft) {
 		threat = ThreatType(threat | THREAT_AIR);
@@ -453,6 +464,7 @@ void WeaponTypeClass::Compute_CRC(CRCEngine &crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(Abductor); crc(AbductorTemporal); crc(AbductorChangeOwner);
 	crc(AbductorBelow); crc(AbductorMaxHealth);
+	crc(AbductorResetDriver); crc(AbductorIgnoreDriver);
 	crc(AbductorAnim ? AbductorAnim->Fetch_Heap_ID() : -1);
 	crc(Effects.ProjectileRange);
 	crc(Effects.DetachedRailgun);

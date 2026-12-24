@@ -1,0 +1,76 @@
+﻿读取函数	配置键	读取范围	输出字段	功能候选	Phobos解析	旧版读取	另一条路径	对照位置	处理依据
+Trajectory	Trajectory	rules	kind	N042	P/src/phase3_rules.cpp:64	Mix/src/Ext/Bullet/Trajectories/PhobosTrajectory.cpp:102	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	Gravity	rules	gravity	F087	P/src/phase3_rules.cpp:66	Mix/src/Ext/BulletType/Body.cpp:37	作用域不同	H/src/rules.cpp:1476	全局重力不能代表弹体类型覆盖。
+Trajectory	Arcing.AllowElevationInaccuracy	rules	elevation_inaccuracy	F085	P/src/phase3_rules.cpp:68	Mix/src/Ext/BulletType/Body.cpp:111 Mix/src/Ext/Rules/Body.cpp:742	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	Shrapnel.AffectsGround	rules	affect_ground	F091	P/src/phase3_rules.cpp:70	Mix/src/Ext/BulletType/Body.cpp:99 Mix/src/Ext/Rules/Body.cpp:820	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	Trajectory.Straight.PassThrough	rules	pass_through	N043	P/src/phase3_rules.cpp:72	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/StraightTrajectory.cpp:49	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	Trajectory.Bombard.Height	rules	bombard_height	N044	P/src/phase3_rules.cpp:74	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/BombardTrajectory.cpp:59	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	Trajectory.Missile.IgnoreWaterSurface	rules	ignore_water	N045	P/src/phase3_rules.cpp:76	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:70	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	Trajectory.Engrave.SourceCoord	rules	source_coord	N046	P/src/phase3_rules.cpp:78	Mix/src/Ext/Bullet/Trajectories/VirtualTrajectories/EngraveTrajectory.cpp:44	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	Trajectory.Parabola.OpenFireMode	rules	fire_mode	N047	P/src/phase3_rules.cpp:80	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/ParabolaTrajectory.cpp:90	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	Trajectory.Tracing.TraceMode	rules	trace_mode	N048	P/src/phase3_rules.cpp:82	Mix/src/Ext/Bullet/Trajectories/VirtualTrajectories/TracingTrajectory.cpp:79	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	SubjectToLand	rules	subject_to_land	N050	P/src/phase3_rules.cpp:84	Mix/src/Ext/BulletType/Body.cpp:106	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	BallisticScatter.IncreaseByRange	rules	scale_scatter	X077	P/src/phase3_rules.cpp:86	Mix/src/Ext/BulletType/Body.cpp:118	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	BallisticScatter.Min	rules	scatter_min	F090	P/src/phase3_rules.cpp:88	Mix/src/Ext/BulletType/Body.cpp:157	原生另读	H/src/bullettype.cpp:171 H/src/techno.cpp:5339	原生类型读取下限并传入 Scatter_Min。仍需查随距离缩放及其他发射路径。
+Trajectory	BallisticScatter.Max	rules	scatter_max	F090	P/src/phase3_rules.cpp:90	Mix/src/Ext/BulletType/Body.cpp:158	原生另读	H/src/bullettype.cpp:172 H/src/techno.cpp:5340	原生计算上限并与下限取大值。不能推及全部散布行为。
+Trajectory	ClusterScatter.Min	rules	cluster_min	F086	P/src/phase3_rules.cpp:92	Mix/src/Ext/BulletType/Body.cpp:104	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	ClusterScatter.Max	rules	cluster_max	F086	P/src/phase3_rules.cpp:94	Mix/src/Ext/BulletType/Body.cpp:105	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Trajectory	ZAdjust	art	z_adjust	F092	P/src/phase3_rules.cpp:96	Mix/src/Ext/BulletType/Body.cpp:167 Mix/src/Ext/OverlayType/Body.cpp:40	作用域不同	H/src/animtype.cpp:443 H/src/builtype.cpp:1116	动画和建筑并非弹体或覆盖物。
+Scenario	KeepAlive.Buildings	general	keep_buildings	F002	P/src/phase3_rules.cpp:247	Mix/src/Ext/Rules/Body.cpp:952	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Scenario	AIFireSale	general	fire_sale	F022	P/src/phase3_rules.cpp:249	Mix/src/Ext/Rules/Body.cpp:569	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Scenario	AnimCraterDestroyTiberium	general	destroy_ore	F044	P/src/phase3_rules.cpp:251	Mix/src/Ext/Rules/Body.cpp:636	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Scenario	AmbientDamage.IgnoreTarget	general	ignore_target	F187	P/src/phase3_rules.cpp:253	Mix/src/Ext/Rules/Body.cpp:399 Mix/src/Ext/WeaponType/Body.cpp:169	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Scenario	InvisoLatencyFix	general	instant_invisible	X078	P/src/phase3_rules.cpp:255	Mix/src/Ext/Rules/Body.cpp:593	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Scenario	VeinholeWarhead	combat	vein_warhead	F026	P/src/phase3_rules.cpp:257	Mix/src/Ext/Rules/Body.cpp:187	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Scenario	BattleAdvantage.Enabled	combat	battle_advantage	N185	P/src/phase3_rules.cpp:259	Mix/src/Ext/Rules/Body.cpp:900	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Scenario	Shrapnel.AffectsGround	combat	shrapnel_ground	F091	P/src/phase3_rules.cpp:261	Mix/src/Ext/BulletType/Body.cpp:99 Mix/src/Ext/Rules/Body.cpp:820	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Terrain	AnimationLength	rules	animation_length	F141	P/src/phase3_rules.cpp:272	Mix/src/Ext/TerrainType/Body.cpp:176	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Terrain	SpawnsTiberium.Type	rules	resource_type	F143	P/src/phase3_rules.cpp:274	Mix/src/Ext/TerrainType/Body.cpp:159	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Terrain	SpawnsTiberium.Range	rules	resource_range	F143	P/src/phase3_rules.cpp:276	Mix/src/Ext/TerrainType/Body.cpp:160	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Terrain	DestroyAnim	rules	destroy_anim	N120	P/src/phase3_rules.cpp:278	Mix/src/Ext/TerrainType/Body.cpp:165	作用域不同	H/src/techtype.cpp:1157	单位类型不能代表地形对象。
+Terrain	DestroySound	rules	destroy_sound	N120	P/src/phase3_rules.cpp:280	Mix/src/Ext/TerrainType/Body.cpp:166	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Terrain	MinimapColor	rules	radar	F145	P/src/phase3_rules.cpp:282	Mix/src/Ext/TerrainType/Body.cpp:168 Mix/src/Ext/Tiberium/Body.cpp:23	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Terrain	Palette	art	palette	F142 X139	P/src/phase3_rules.cpp:284	Mix/src/Ext/OverlayType/Body.cpp:41 Mix/src/Ext/TerrainType/Body.cpp:187 Mix/src/New/Type/DigitalDisplayTypeClass.cpp:28	作用域不同		同名文本出现于其他资源，不能说明地形和覆盖物已接入。
+Terrain	PaletteRemap	art	palette_remap	X139	P/src/phase3_rules.cpp:286	Mix/src/Ext/OverlayType/Body.cpp:42 Mix/src/Ext/TerrainType/Body.cpp:188	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Overlay	ZAdjust	art	z_adjust	F081	P/src/phase3_rules.cpp:297	Mix/src/Ext/BulletType/Body.cpp:167 Mix/src/Ext/OverlayType/Body.cpp:40	作用域不同	H/src/animtype.cpp:443 H/src/builtype.cpp:1116	动画和建筑并非弹体或覆盖物。
+Overlay	Palette	art	palette	X139	P/src/phase3_rules.cpp:299	Mix/src/Ext/OverlayType/Body.cpp:41 Mix/src/Ext/TerrainType/Body.cpp:187 Mix/src/New/Type/DigitalDisplayTypeClass.cpp:28	作用域不同		同名文本出现于其他资源，不能说明地形和覆盖物已接入。
+Overlay	PaletteRemap	art	palette_remap	X139	P/src/phase3_rules.cpp:301	Mix/src/Ext/OverlayType/Body.cpp:42 Mix/src/Ext/TerrainType/Body.cpp:188	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Overlay	IgnoredByMouse	rules	ignore_mouse	X121	P/src/phase3_rules.cpp:303	Mix/src/Ext/OverlayType/Body.cpp:35 Mix/src/Ext/TechnoType/Body.cpp:2028 Mix/src/Ext/TerrainType/Body.cpp:181	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Budget	AI.System.Arbitration	ai	arbitration	X154	P/src/phase3_rules.cpp:358	Mix/src/Misc/AITaskArbiter.cpp:429 Mix/src/Misc/AITaskArbiter.cpp:429	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Budget	AI.System.Diagnostics	ai	diagnostics	A001 X153	P/src/phase3_rules.cpp:360	Mix/src/Ext/Techno/Hooks.Scatter.cpp:178 Mix/src/Misc/AICombatDeploy.cpp:231 Mix/src/Misc/AICombatSupport.cpp:552	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Budget	AI.System.Arbitration.Interval	ai	interval	X154	P/src/phase3_rules.cpp:362	Mix/src/Misc/AITaskArbiter.cpp:432	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Budget	AI.System.Arbitration.CandidateBudget	ai	candidates	X154	P/src/phase3_rules.cpp:364	Mix/src/Misc/AITaskArbiter.cpp:433	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Budget	AI.System.Arbitration.SubmitBudget	ai	submit	X154	P/src/phase3_rules.cpp:366	Mix/src/Misc/AITaskArbiter.cpp:434	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Budget	AI.System.Arbitration.FactoryBudget	ai	factories	X154	P/src/phase3_rules.cpp:368	Mix/src/Misc/AITaskArbiter.cpp:435	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Budget	AI.System.ReserveMoney	ai	reserve	X154	P/src/phase3_rules.cpp:370	Mix/src/Misc/AITaskArbiter.cpp:436	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Budget	AI.System.Arbitration.AgeStep	ai	age_step	X154	P/src/phase3_rules.cpp:372	Mix/src/Misc/AITaskArbiter.cpp:437	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Budget	AI.System.Arbitration.AgeLimit	ai	age_limit	X154	P/src/phase3_rules.cpp:374	Mix/src/Misc/AITaskArbiter.cpp:438	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.System.Support	ai	support	X157 X158	P/src/phase3_rules.cpp:385	Mix/src/Misc/AICombatSupport.cpp:551	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.Retarget	ai	retarget	X150	P/src/phase3_rules.cpp:387	Mix/src/Ext/TeamType/Body.cpp:14 Mix/src/Misc/AIRetarget.cpp:741	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.Strategy.CaptureRaids	ai	capture_raids	X155	P/src/phase3_rules.cpp:389	Mix/src/Misc/AIStrategy.cpp:906	专项另读	H/modern/game/extensions/team_raid.cpp:98 H/modern/game/extensions/team_raid.cpp:105 H/src/team.cpp:580	已有突袭脚本按地图优先读取，检查辅助模式与阵营条件。未覆盖通用支援。
+Support	AI.MapAdaptation	ai	map_adaptation	X162	P/src/phase3_rules.cpp:391	Mix/src/Misc/AIMapAdaptation.cpp:423 Mix/src/Misc/AIMapAdaptation.cpp:423	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.GarrisonDefense	ai	garrison	X163	P/src/phase3_rules.cpp:393	Mix/src/Misc/AIGarrisonDefense.cpp:876 Mix/src/Misc/AIGarrisonDefense.cpp:876	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.System.Support.Interval	ai	interval	X157 X158	P/src/phase3_rules.cpp:395	Mix/src/Misc/AICombatSupport.cpp:553	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.System.Support.ScanBudget	ai	scan_budget	X157 X158	P/src/phase3_rules.cpp:397	Mix/src/Misc/AICombatSupport.cpp:554	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.System.Support.PairBudget	ai	pair_budget	X157 X158	P/src/phase3_rules.cpp:399	Mix/src/Misc/AICombatSupport.cpp:555	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.System.Support.OrderBudget	ai	order_budget	X157 X158	P/src/phase3_rules.cpp:401	Mix/src/Misc/AICombatSupport.cpp:556	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.System.Support.Radius	ai	radius	X157 X158	P/src/phase3_rules.cpp:403	Mix/src/Misc/AICombatSupport.cpp:557	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.System.Support.ChaseRadius	ai	chase_radius	X157 X158	P/src/phase3_rules.cpp:405	Mix/src/Misc/AICombatSupport.cpp:562	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.System.Support.QuietFrames	ai	quiet_frames	X157 X158	P/src/phase3_rules.cpp:407	Mix/src/Misc/AICombatSupport.cpp:558	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.System.Support.MaxDuration	ai	max_duration	X157 X158	P/src/phase3_rules.cpp:409	Mix/src/Misc/AICombatSupport.cpp:559	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Support	AI.System.Support.Responders	ai	responders	X157 X158	P/src/phase3_rules.cpp:411	Mix/src/Misc/AICombatSupport.cpp:560	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Art	Image.ConditionYellow	rules	yellow	N007 N124	P/src/phase3_rules.cpp:422	Mix/src/Ext/TechnoType/Body.cpp:1774	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Art	Image.ConditionRed	rules	red	N007 N124	P/src/phase3_rules.cpp:424	Mix/src/Ext/TechnoType/Body.cpp:1775	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Art	InsigniaFrames	rules	insignia_frames	X114	P/src/phase3_rules.cpp:426	Mix/src/Ext/TechnoType/Body.cpp:1477 Mix/src/New/Type/InsigniaTypeClass.cpp:36	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Art	Voxel.Scale	art	voxel_scale	X002	P/src/phase3_rules.cpp:428	Mix/src/Ext/TechnoType/Body.cpp:2165	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Art	SHP.Scale	art	shp_scale	X003	P/src/phase3_rules.cpp:430	Mix/src/Ext/TechnoType/Body.cpp:2186	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Art	ShadowIndices	art	shadow_indices	F137	P/src/phase3_rules.cpp:432	Mix/src/Ext/TechnoType/Body.cpp:2449	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Animation	XDrawOffset	art	x_offset	F046	P/src/phase3_rules.cpp:443	Mix/src/Ext/AnimType/Body.cpp:82	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Animation	Layer.UseObjectLayer	art	object_layer	F048	P/src/phase3_rules.cpp:445	Mix/src/Ext/AnimType/Body.cpp:92	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Animation	ExplodeOnWater	art	explode_water	F043	P/src/phase3_rules.cpp:447	Mix/src/Ext/AnimType/Body.cpp:99 Mix/src/Ext/VoxelAnimType/Body.cpp:13	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Animation	Damage.Delay	art	damage_delay	F040	P/src/phase3_rules.cpp:449	Mix/src/Ext/AnimType/Body.cpp:95	原生另读	H/src/animtype.cpp:387 H/src/animtype.cpp:695 H/src/anim.cpp:925	原生动画推进时调用 Damage_Tick。正伤害且数值至少为 1 时按延迟累计。
+Animation	VisibleTo	art	visible_to	N010 X082	P/src/phase3_rules.cpp:451	Mix/src/Ext/AnimType/Body.cpp:110	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Animation	VisibleToObserver	art	observer	X083	P/src/phase3_rules.cpp:453	Mix/src/Ext/AnimType/Body.cpp:111	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Particle	AdjustTargetCoordsOnRotation	rules	adjust_rotation	F082	P/src/phase3_rules.cpp:464	Mix/src/Ext/ParticleSystemType/Body.cpp:22	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Particle	Gas.MaxDriftSpeed	rules	drift_speed	F083	P/src/phase3_rules.cpp:466	Mix/src/Ext/ParticleType/Body.cpp:23	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。
+Particle	LaserTrail.Types	art	trails	N004	P/src/phase3_rules.cpp:468	Mix/src/Ext/BulletType/Body.cpp:165 Mix/src/Ext/VoxelAnimType/Body.cpp:12	无独立同键执行证据		缺少此读取结果到实际执行点的连接。先对照原生替代，再决定是否扩展公共接口。

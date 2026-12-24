@@ -2,7 +2,12 @@
 #include "always.h"
 #include "geometry.h"
 #include "techno_policy.h"
+#include "ordered_layers.h"
+#include "observation_runtime.h"
 #include "drop_crate.h"
+#include "yrpp_b2_access.h"
+#include "yrpp_b2_followup_access.h"
+#include "yrpp_b2_build.h"
 #include "build_limits.h"
 #include "map_rules.h"
 #include "ai_conditions.h"
@@ -375,12 +380,14 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
     if (!snapshot && Api()->configure_timers)
         flags |= Api()->configure_timers(&input,kind,type.Name()) & timerFlags;
     if (!snapshot && rules.crates) {
-        char value[48]{};
         int drop = -1;
-        if (input.read(input.context,YR_INI_MAP,type.Name(),"DropCrate",value,sizeof(value)) > 0)
-            drop = DropCrate::Parse(value);
-        if (drop < 0 && input.read(input.context,YR_INI_RULES,type.Name(),"DropCrate",value,sizeof(value)) > 0)
-            drop = DropCrate::Parse(value);
+        if (!B2::Crate(B2::Build(),input,type.Name(),drop)) {
+            char value[48]{};
+            if (input.read(input.context,YR_INI_MAP,type.Name(),"DropCrate",value,sizeof(value)) > 0)
+                drop = DropCrate::Parse(value);
+            if (drop < 0 && input.read(input.context,YR_INI_RULES,type.Name(),"DropCrate",value,sizeof(value)) > 0)
+                drop = DropCrate::Parse(value);
+        }
         if (drop >= 0) flags |= unsigned(drop + 1) << NativeSave::DropShift;
     }
     uint32_t crateRerollBits = 0;
@@ -591,6 +598,16 @@ void ConfigureWeapons(const YR_SidebarConfigV2& config,
     }
 }
 
+static void MeasureTypes(NativeSave::PolicyHeader& h)
+{
+    h.warheads=uint32_t(rules.warheads.size());
+    h.weapons=uint32_t(rules.weapons.size());
+    for (unsigned i=0;i<4;++i) h.counts[i]=uint32_t(rules.types[i].size());
+    if (rules.summary.features & PH_CRATE_REROLL)
+        h.unitCrateRerolls=h.counts[YR_TECHNO_UNIT];
+    if (rules.powerPlantDamage)
+        h.powerPlantDamageFactors=h.counts[YR_TECHNO_BUILDING];
+}
 void Finalize()
 {
     if (!rules.building) return;
@@ -646,6 +663,11 @@ void Finalize()
     rules.building = false;
     rules.ready = rules.typesValid && rules.warheadsDone && rules.warheadsValid &&
         rules.weaponsDone && rules.weaponsValid;
+    if (rules.ready) {
+        NativeSave::PolicyHeader sizes{};
+        MeasureTypes(sizes);
+        MapRules::SetBudget(sizes);
+    }
 }
 }
 
@@ -734,7 +756,11 @@ bool TechnoPolicy::BerzerkTargetAllowed(const HouseClass* owner, const HouseClas
     if (allowed == 15u) return true;
     if (!owner || !target) return false;
     if (owner == target) return (allowed & 1u) != 0;
-    if (target->Class && target->Class->IsMultiplayPassive && (allowed & 8u)) return true;
+    if (target->Class && target->Class->IsMultiplayPassive) {
+        const bool ally=owner->Is_Ally(target);
+        return B2::Choose(YR_B2_PASSIVE_TARGET,int(allowed),owner->HeapID,target->HeapID,ally,
+            (allowed & (8u | (ally ? 2u : 4u)))!=0)!=0;
+    }
     if (owner->Is_Ally(target)) return (allowed & 2u) != 0;
     return (allowed & 4u) != 0;
 }
@@ -812,6 +838,7 @@ void TechnoPolicy::ResetGattlingOnRetarget(TechnoClass& techno) noexcept
     if (!rules.ready || !Enabled()) return;
     const auto* type = techno.Techno_Type_Class();
     if (!type || !type->IsGattling || !(TypeFlags(type,PH_RATE_DOWN_RESET) & PH_RATE_DOWN_RESET)) return;
+    Obs::ResetRateDown(techno);
     const int oldStage = techno.CurrentGattlingStage;
     techno.GattlingValue = 0;
     techno.CurrentGattlingStage = 0;
@@ -969,9 +996,10 @@ bool TechnoPolicy::EngineerRenovate(BuildingClass& building, const TechnoTypeCla
     const bool wasDamaged = building.HealthRatio <= Rule->ConditionYellow;
     building.Mark(MARK_CHANGE);
     const int maximum = buildingType->MaxStrength;
-    const int health = std::min(
-        EngineerRepairHealth(building.Strength,maximum,engineerEntry->engineerRepairAmount),
-        EngineerRepairHealth(building.Strength,maximum,buildingEntry->engineerRepairAmount));
+    const int byUnit=EngineerRepairHealth(building.Strength,maximum,engineerEntry->engineerRepairAmount);
+    const int bySite=EngineerRepairHealth(building.Strength,maximum,buildingEntry->engineerRepairAmount);
+    const int health=B2::Choose(YR_B2_REPAIR_LEVEL,building.Strength,maximum,byUnit,bySite,
+        (std::min)(byUnit,bySite),building.Strength,maximum);
     YR::Common::Combat::Engine::SetHealth(building,health,YR::Common::Combat::Change::Repair);
     building.EstimatedHealth = health;
     building.Repair(0);
@@ -1022,6 +1050,9 @@ template<class F> bool VisitPolicyTypes(F&& visit)
 bool CapturePolicy(PolicyBlock& block)
 {
     block = {};
+    const auto order=GameExtensions::LayerOrder::Watermark();
+    block.header.layerSerialLow=uint32_t(order);
+    block.header.layerSerialHigh=uint32_t(order>>32);
     const auto& catalog = GameExtensions::rules;
     if (!catalog.ready) return true; // No rules were enabled for this scenario.
     if (!GameExtensions::Enabled()) return false;
@@ -1033,13 +1064,7 @@ bool CapturePolicy(PolicyBlock& block)
     }
     if (catalog.globalFlags & PH_ADJACENT_WALL_DAMAGE)
         block.header.adjacentWallDamage = catalog.adjacentWallDamage;
-    block.header.warheads = uint32_t(catalog.warheads.size());
-    block.header.weapons = uint32_t(catalog.weapons.size());
-    for (unsigned i = 0; i < 4; ++i) block.header.counts[i] = uint32_t(catalog.types[i].size());
-    if (catalog.summary.features & PH_CRATE_REROLL)
-        block.header.unitCrateRerolls = block.header.counts[YR_TECHNO_UNIT];
-    if (catalog.powerPlantDamage)
-        block.header.powerPlantDamageFactors = block.header.counts[YR_TECHNO_BUILDING];
+    GameExtensions::TechnoPolicy::MeasureTypes(block.header);
     if (!block.ValidHeader(PolicyVersion()) || block.Count() != catalog.summary.types) return false;
     try {
         GameExtensions::MapRules::Capture(block);

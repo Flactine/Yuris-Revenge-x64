@@ -5,15 +5,56 @@
 #include <cmath>
 #include <cstring>
 #include <vector>
+#include <unordered_map>
 
 namespace GameExtensions::Environment {
 // Only an enabled, physically submerged hull may borrow the water lane.
 constexpr bool PlatformPassage(bool platform,bool enhanced,bool submerged,bool cross,bool bridge) {
     return platform && enhanced && submerged && cross && !bridge;
 }
+// Ordinary zone IDs start at 2. Negative IDs are distinct submerged
+// cells, even though their top faces all share the same blocked zone.
+class WaterLinks {
+    struct Group { int parent; unsigned rank; };
+    std::unordered_map<int,Group> nodes;
+    int Root(int id) {
+        auto& n=nodes.at(id);
+        if (n.parent!=id) n.parent=Root(n.parent);
+        return n.parent;
+    }
+public:
+    bool ready{};
+    void Invalidate() { ready=false; }
+    void Reset() { nodes.clear(); ready=false; }
+    static int Zone(int zone) { return zone>1 && zone<65535 ? zone : 0; }
+    static int Deck(int key) { return -1-key; }
+    void Join(int a,int b) {
+        if (!a || !b || a==b) return;
+        nodes.try_emplace(a,Group{a,0});
+        nodes.try_emplace(b,Group{b,0});
+        a=Root(a); b=Root(b);
+        if (a==b) return;
+        if (nodes.at(a).rank<nodes.at(b).rank) std::swap(a,b);
+        nodes.at(b).parent=a;
+        if (nodes.at(a).rank==nodes.at(b).rank) ++nodes.at(a).rank;
+    }
+    bool Cross(int a,int b) {
+        return a && b && a!=b && nodes.contains(a) && nodes.contains(b) && Root(a)==Root(b);
+    }
+};
 // Only the touched cell's distinct profiles are examined. Refreshing a
 // profile moves it to the top without extending other profiles' lifetimes.
 // The timer index has at most one entry per cell, including busy retries.
+inline bool PaveDue(int& timer) {
+    if (timer>0 && --timer) return false;
+    timer=30;
+    return true;
+}
+// Only flat land or ice from the current theater can be used as deck art.
+template<class Check>
+int DeckTile(int requested,int size,int fallback,Check valid) {
+    return requested>0 && requested<size && valid(requested) ? requested : fallback;
+}
 class Layers {
 public:
     struct Layer {

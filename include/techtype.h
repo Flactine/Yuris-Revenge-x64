@@ -236,6 +236,9 @@ class TechnoTypeClass : public ObjectTypeClass
 		bool OpenTopped;
 
 		int SightRange;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int BaseSightRange;
+#endif
 
 		bool ResourceGatherer;
 		bool ResourceDestination;
@@ -450,6 +453,7 @@ class TechnoTypeClass : public ObjectTypeClass
 		int WeaponCount;
 		bool IsChargeTurret;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool NumberedWeapons; // Explicit MultiWeapon setting, retained across INI layers and saves.
 		// Keep the common weapon data inline. Only types using numbered modes
 		// allocate a mapping, and only indices past the inline bank use its pair.
 		struct GunnerMode {
@@ -655,6 +659,13 @@ class TechnoTypeClass : public ObjectTypeClass
 		float JumpjetWobbles;
 		bool JumpjetNoWobbles;
 		int JumpjetDeviation;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // Explicit type keys survive later global layers. Bits 0..9 are jumpjet
+        // controls, 10..12 guard mode and the two mind control offsets.
+        unsigned short ExplicitTypeKeys;
+        bool JumpjetRotateOnCrash;
+        void Read_Jumpjet_Controls(CCINIClass const &ini);
+#endif
 		bool JumpJet;
 		bool Crashable;
 		bool ConsideredAircraft;

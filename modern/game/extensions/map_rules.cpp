@@ -2,7 +2,11 @@
 #include "always.h"
 #include "geometry.h"
 #include "map_rules.h"
+#include "yrpp_b2_access.h"
+#include "yrpp_b2_map.h"
+#include "rule_views.h"
 #include "map_variables.h"
+#include "simulation_api.h"
 #include "team_orders.h"
 #include "team_load.h"
 #include "script_lists.h"
@@ -24,6 +28,7 @@
 #include "service_lookup.h"
 #include "persistence/policy_block.h"
 #include "ccini.h"
+#include "rawfile.h"
 #include "globals.h"
 #include "scenario.h"
 #include "session.h"
@@ -42,6 +47,36 @@ namespace {
 using Entry = NativeSave::VariableEntry;
 using List = std::vector<Entry>;
 NativeSave::VariableState state;
+// Declarations and restored keys never move. New sparse keys need stable
+// addresses too: timers and banners may already be watching either group.
+std::map<int,Entry> added[2];
+uint64_t variableBudget{};
+
+size_t CountKeys(bool global) {
+    return state.scope[global].size()+added[global].size();
+}
+bool Fits(size_t locals,size_t globals,uint64_t extra=0) {
+    NativeSave::PolicyHeader sizes{};
+    Banners::Measure(sizes);
+    const auto checkpoint=(std::max)(globals,state.scope[2].size());
+    return (locals+globals+checkpoint)*sizeof(Entry)+
+        uint64_t(sizes.banners)*sizeof(NativeSave::BannerRecord)+extra<=variableBudget;
+}
+// Only saving and taking a campaign checkpoint need a contiguous sorted
+// image. Merge the two disjoint ordered sources directly into that image.
+void Snapshot(bool global,List& out) {
+    const auto& base=state.scope[global];
+    const auto& delta=added[global];
+    if (delta.empty()) { out=base; return; }
+    out.clear();
+    out.reserve(CountKeys(global));
+    auto first=base.begin();
+    for (const auto& [index,entry]:delta) {
+        while (first!=base.end() && first->index<index) out.push_back(*first++);
+        out.push_back(entry);
+    }
+    out.insert(out.end(),first,base.end());
+}
 // The native flag array stores neither sparse IDs nor long names. Preserve
 // names while decoding declarations, never by scanning on a HUD refresh.
 std::map<std::string,int,std::less<>> names[2];
@@ -129,7 +164,11 @@ Entry* Find(bool global, int index)
 {
     auto& list = state.scope[global];
     const auto it = std::lower_bound(list.begin(),list.end(),index,[](Entry e,int key){ return e.index < key; });
-    return it != list.end() && it->index == index ? &*it : nullptr;
+    if (it!=list.end() && it->index==index) return &*it;
+    auto& extra=added[global];
+    if (extra.empty()) return nullptr;
+    const auto found=extra.find(index);
+    return found==extra.end() ? nullptr : &found->second;
 }
 
 void Mirror(bool global, int index, int value)
@@ -140,15 +179,20 @@ void Mirror(bool global, int index, int value)
     } else if (unsigned(index) < SCEN_LOCAL_COUNT) Scen->LocalFlags[index].Value = value != 0;
 }
 
+void Publish(bool global,const Entry& entry)
+{
+    Mirror(global,entry.index,entry.value);
+    Scen->IsGlobalChanged = true;
+    if (global) TagClass::All_Timer_Global_Reset(entry.index);
+    else TagClass::All_Timer_Local_Reset(entry.index);
+}
+
 void Change(bool global, Entry& entry, int value)
 {
     if (entry.value == value) return;
     liveWord ^= Contribution(global,entry.index,entry.value) ^ Contribution(global,entry.index,value);
     entry.value = value;
-    Mirror(global,entry.index,value);
-    Scen->IsGlobalChanged = true;
-    if (global) TagClass::All_Timer_Global_Reset(entry.index);
-    else TagClass::All_Timer_Local_Reset(entry.index);
+    Publish(global,entry);
 }
 
 int32_t __cdecl Read(void*,int32_t global,int32_t index,int32_t* value)
@@ -216,13 +260,16 @@ void Clear()
     liveWord = 0;
     names[0].clear();
     names[1].clear();
+    added[0].clear();
+    added[1].clear();
+    variableBudget=0;
     state.scope[0] = List{};
     state.scope[1] = List{};
 }
 void ResetCampaign() { state.scope[2] = List{}; }
 void StoreGlobals()
 {
-    if (Active()) state.scope[2] = state.scope[1];
+    if (Active()) Snapshot(true,state.scope[2]);
     else ResetCampaign();
 }
 void RestoreGlobals()
@@ -232,6 +279,15 @@ void RestoreGlobals()
         if (auto* dest = Find(true,saved.index)) Change(true,*dest,saved.value);
 }
 
+void ConfigureRedeploy(const CCINIClass* map,bool restoring)
+{
+    // Campaigns opt in separately from skirmish. A saved options block
+    // already contains any later 510 toggle, so never replay Basic over it.
+    if (!restoring && Session.Type==GAME_NORMAL) {
+        Session.Options.MCVRedeploy=RuleViews::CampaignRedeploy(map);
+    }
+}
+
 void Configure(CCINIClass* map)
 {
     auto* snapshot = NativeSave::restoringPolicy;
@@ -239,6 +295,7 @@ void Configure(CCINIClass* map)
     const auto* provider = Api();
     const auto version = NativeSave::VariableVersion();
     if (!version || (snapshot && snapshot->header.mapVersion != version)) return;
+    ConfigureRedeploy(map,snapshot!=nullptr);
     names[0].clear();
     names[1].clear();
     if (snapshot) {
@@ -290,6 +347,27 @@ void Configure(CCINIClass* map)
 }
 
 uint64_t Digest() noexcept { return digest; }
+void SetBudget(NativeSave::PolicyHeader& sizes)
+{
+    if (!service) return;
+    // Type binding has finished. All segment lengths except variables and
+    // live banners are now fixed. Use the exact save formula, without
+    // copying any registries or enumerating routes on a variable write.
+    AIConditions::Measure(sizes);
+    ScriptLists::Measure(sizes);
+    BuildLimits::Measure(sizes);
+    Banners::Measure(sizes);
+    sizes.banners=0;
+    NativeSave::PolicyBlock block;
+    block.header=sizes;
+    const auto bytes=block.Bytes();
+    variableBudget=bytes<block.PayloadLimit ? block.PayloadLimit-bytes : 0;
+}
+bool CanAddBanner()
+{
+    return Fits(CountKeys(false),CountKeys(true),sizeof(NativeSave::BannerRecord));
+}
+uint32_t Insertions(bool global) noexcept { return uint32_t(added[global].size()); }
 uint32_t SyncWord() noexcept
 {
     // 510 changes this option at runtime, after the initial handshake.
@@ -307,7 +385,9 @@ void Capture(NativeSave::PolicyBlock& dest)
     BuildLimits::Capture(dest);
     ScriptLists::Capture(dest);
     AIConditions::Capture(dest);
-    dest.variables = state;
+    Snapshot(false,dest.variables.scope[0]);
+    Snapshot(true,dest.variables.scope[1]);
+    dest.variables.scope[2]=state.scope[2];
     for (unsigned n = 0; n != 3; ++n)
         dest.header.variables[n] = uint32_t(dest.variables.scope[n].size());
 }
@@ -317,6 +397,59 @@ const int32_t* TimerVariable(bool global, int index)
     const auto* entry = Find(global,index);
     return entry ? &entry->value : nullptr;
 }
+bool CopyVariables(CCINIClass& out,bool global,const char* scenario)
+{
+    if (!Active() || !scenario || !*scenario || std::strpbrk(scenario,"[]\r\n")) return false;
+    // Export alone enumerates every named variable. The map is ordered, and
+    // the authoritative signed value is looked up by sparse ID, never by slot.
+    for (const auto& [name,index]:names[global]) {
+        const auto* entry=Find(global,index);
+        if (!entry || name.empty() || std::strpbrk(name.c_str(),"=[]\r\n") ||
+            !out.Put_Int(scenario,name.c_str(),entry->value,0)) return false;
+    }
+    return true;
+}
+
+bool ExportVariables(bool ending)
+{
+    if (!Active() || (!ending && (!Rule || !Rule->DebugKeysEnabled))) return false;
+    const auto* policy=B2::MapPlan();
+    YR_ExportPlanV1 plan{};
+    plan.struct_size=sizeof(plan);
+    if (policy && policy->variables && policy->variables(ending,RuleINI,B2::ReadBool,&plan)==1 &&
+        B2::ValidExport(plan)) {
+        if (!plan.enabled) return false;
+    } else {
+        plan={};
+        if (ending && (!RuleINI || !RuleINI->Get_Bool("General","SaveVariablesOnScenarioEnd",false))) return false;
+    }
+    const char* scenario=Scen->ScenarioName;
+    if (const auto* slash=std::strrchr(scenario,'\\')) scenario=slash+1;
+    if (const auto* slash=std::strrchr(scenario,'/')) scenario=slash+1;
+    const auto save=[&](bool global) {
+        if (names[global].empty()) return true;
+        const char* path=global ? plan.global_name : plan.local_name;
+        if (!*path) path=global ? "globals.ini" : "locals.ini";
+        CCINIClass ini;
+        RawFileClass input(path);
+        if (input.Is_Available() && !ini.Load(input,false,true)) return false;
+        input.Close();
+        if (!CopyVariables(ini,global,scenario)) return false;
+        // Never truncate a user's previous export on a failed write.
+        char temp[MAX_PATH]{};
+        if (!GetTempFileNameA(".","yrv",0,temp)) return false;
+        RawFileClass output(temp);
+        const int written=ini.Save(output,false);
+        output.Close();
+        if (written>0 && output.Size()==written &&
+            MoveFileExA(temp,path,MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+        DeleteFileA(temp);
+        return false;
+    };
+    const bool local=save(false);
+    return save(true) && local;
+}
+
 int NamedIndex(bool global,const char* key)
 {
     if (!Active() || !key || !*key) return -1;
@@ -325,6 +458,23 @@ int NamedIndex(bool global,const char* key)
     return it==list.end() ? -1 : it->second;
 }
 bool Get(bool global,int index,int& value) { return Active() && Read(nullptr,global,index,&value); }
+int Put(bool global,int index,int value)
+{
+    if (index<0) return YR_SIM_BAD_ARGUMENT;
+    if (!Active()) return YR_SIM_REJECTED;
+    if (auto* entry=Find(global,index)) {
+        Change(global,*entry,value);
+        return 1;
+    }
+    if (!Fits(CountKeys(false)+!global,CountKeys(true)+global)) return YR_SIM_QUEUE_FULL;
+    Entry* created;
+    try {
+        created=&added[global].emplace(index,Entry{index,value}).first->second;
+    } catch (const std::bad_alloc&) { return YR_SIM_QUEUE_FULL; }
+    liveWord ^= Contribution(global,index,value);
+    Publish(global,*created);
+    return 1;
+}
 bool Set(bool global,int index,int value)
 {
     if (!Active()) return false;

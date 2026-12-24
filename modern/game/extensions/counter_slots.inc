@@ -68,22 +68,25 @@ static int Seat(const API& a,TechnoClass& u,TechnoClass& p,bool fallback) {
     }
     const auto count=a.count(u.TClass->Name(),YR_SLOT_SEAT);
     const bool nested=p.Cargo.How_Many() || p.TClass->Max_Passengers()>0 || a.count(p.TClass->Name(),YR_SLOT_SEAT);
-    int match=-1;
-    for (unsigned i=0;i<count;++i) {
-        Slot s{};
-        if (!Describe(a,s,u,YR_SLOT_SEAT,i,&p) || !(s.flags&YR_SLOT_ALLOW)) continue;
-        if (u.House!=p.House && (!(s.flags&YR_SLOT_ALLIES) || !u.House->Is_Ally(p.House))) continue;
-        if (nested && !(s.flags&YR_SLOT_NESTED)) continue;
-        if (match<0) match=int(i);
-        const double cost=Cost(a,u,i,p,s);
-        if (cost>=0. && Read(u,s.name).value+cost<=Capacity(u,s)) return int(i);
-    }
-    return fallback && count ? (std::max)(0,match) : -1;
+    if (a.struct_size<sizeof(YR_SeatPolicyV1)) return -1;
+    const auto* seats=reinterpret_cast<const YR_SeatPolicyV1*>(&a);
+    if (!seats->select) return -1;
+    struct Query { const API& api; TechnoClass& host; TechnoClass& rider; unsigned count; } info{a,u,p,count};
+    const uint32_t kind=p.Fetch_RTTI()==RTTI_INFANTRY ? 1 : p.Fetch_RTTI()==RTTI_UNIT ? 2 : p.Fetch_RTTI()==RTTI_AIRCRAFT ? 4 : 8;
+    const int selected=seats->select(u.TClass->Name(),p.TClass->Name(),kind,p.TClass->Size,u.House==p.House,
+        u.House->Is_Ally(p.House),nested,fallback,&info,[](void* ctx,uint32_t index,const Slot* s)->int32_t {
+            auto& q=*static_cast<Query*>(ctx);
+            if (!s || s->struct_size<sizeof(*s) || index>=q.count || !valid(s->name) ||
+                !s->channel || !*s->channel || !std::isfinite(s->cost)) return 0;
+            const double cost=Cost(q.api,q.host,index,q.rider,*s);
+            return cost>=0. && Read(q.host,s->name).value+cost<=Capacity(q.host,*s);
+        });
+    return unsigned(selected)<count ? selected : -1;
 }
 bool Carrier(const TechnoClass& u) {
     if (!Active(YR_CT_SEAT) || !u.TClass || (!u.Is_Foot() && u.Fetch_RTTI()!=RTTI_BUILDING)) return false;
     const auto* a=Service();
-    return a && a->count(u.TClass->Name(),YR_SLOT_SEAT);
+    return a && a->struct_size>=sizeof(YR_SeatPolicyV1) && reinterpret_cast<const YR_SeatPolicyV1*>(a)->select && a->count(u.TClass->Name(),YR_SLOT_SEAT);
 }
 bool FastTransfer(TechnoClass& u,TechnoClass& rider,bool exiting) {
     if (!RulesActive() || !u.TClass || u.MindControlledBy==&rider ||
@@ -478,7 +481,7 @@ static bool Evaluate(TechnoClass& v) {
         if (!n) {
             std::string channel=s.channel;
             for (auto& c:channel) if (c>='A' && c<='Z') c=char(c+32);
-            p.ready|=(p.channels[channel]+=it->second.value)>=1.;
+            p.channels[channel]+=it->second.value;
         } else {
             p.totals.resize(n);
             for (unsigned j=0;j<n;++j)
@@ -492,7 +495,7 @@ static bool Evaluate(TechnoClass& v) {
         if (n) {
             bool all=true,any=false;
             for (unsigned j=0;j<n;++j) {
-                const bool reached=targets[j].maximum>0 && p.totals[j]>=targets[j].maximum;
+                const bool reached=Reached(*a,p.totals[j],targets[j].maximum,true);
                 all&=reached; any|=reached;
                 maximum[j]=(std::max)(maximum[j],p.totals[j]);
                 pressure[j]+=p.totals[j];
@@ -500,6 +503,7 @@ static bool Evaluate(TechnoClass& v) {
             p.ready=targets[0].flags&YR_SLOT_ANY ? any : all;
         } else {
             for (auto& [channel,amount]:p.channels) {
+                p.ready|=Reached(*a,amount,1.,false);
                 auto& [peak,total]=channels[channel];
                 peak=(std::max)(peak,amount);
                 total+=amount;

@@ -4,7 +4,7 @@
 class CCINIClass;
 class HouseClass;
 class CRCEngine;
-namespace NativeSave { struct PolicyBlock; }
+namespace NativeSave { struct PolicyBlock; struct PolicyHeader; }
 
 namespace GameExtensions::AIConditions {
 // Stored with AITriggerTypeClass. No pointers, temporary INI data or DLL state.
@@ -18,6 +18,7 @@ int Evaluate(const Binding& gate,const HouseClass& owner,const HouseClass* enemy
 void Checksum(const Binding& gate,CRCEngine& crc);
 uint64_t Configure(CCINIClass* map,NativeSave::PolicyBlock* snapshot);
 void Clear();
+void Measure(NativeSave::PolicyHeader& h);
 void Capture(NativeSave::PolicyBlock& dest);
 bool Matches(const NativeSave::PolicyBlock& block);
 }

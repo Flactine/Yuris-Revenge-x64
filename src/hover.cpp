@@ -4,8 +4,15 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_scene.h"
+#endif
 #include "geometry.h"
 #include "hover.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/rule_views.h"
+#include "game/extensions/rules_session.h"
+#endif
 #include "_map.h"
 #include "_rules.h"
 #include "anim.h"
@@ -97,6 +104,14 @@ void HoverLocomotionClass::Gravity_AI(void)
 	if (LinkedTo->TClass->DeployToLand && LinkedTo->Fetch_RTTI() == RTTI_UNIT) {
 		auto *unit = static_cast<UnitClass *>(LinkedTo);
 		if (unit->Class->IsSimpleDeployer && (unit->InAir || unit->Deploying || unit->Deployed)) {
+			// The cell can become occupied after the command but before touchdown.
+			if (unit->InAir && !unit->Deploying && !unit->Deployed &&
+				!GameExtensions::RuleViews::DeploymentAllowed(*unit,true)) {
+				unit->InAir = false;
+				if (unit->MissionQueue == MISSION_NONE || unit->MissionQueue == MISSION_UNLOAD)
+					unit->QueueMission(MISSION_GUARD,true);
+				return;
+			}
 			if (Is_Moving_Now()) {
 				Stop_Moving();
 				unit->Assign_Destination(nullptr, true);
@@ -330,9 +345,14 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 
 	if (Is_Moving_Now() && (Frame % 10) == 0) {
 		if (!LinkedTo->IsOnBridge && LinkedTo->Get_Cell_Ptr()->Land_Type() == LAND_WATER) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (auto* wake=GameExtensions::Battle::Wake(*LinkedTo,YR_B_HOVERING,Rule->Wake))
+				new AnimClass(wake, LinkedTo->Get_Coord(), 0, 1, ShapeFlags_Type(0x600), 0);
+#else
 			if (Rule->Wake != NULL) {
 				new AnimClass(Rule->Wake, LinkedTo->Get_Coord(), 0, 1, ShapeFlags_Type(0x600), 0);
 			}
+#endif
 		}
 	}
 
@@ -361,6 +381,11 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 			Map[LinkedTo->Get_Coord()].Trigger_Veins();
 			if (Map[LinkedTo->Get_Coord()].Land_Type() == LAND_WATER) {
 				if (LinkedTo->Get_Coord().Z < Map.Get_Height_GL(LinkedTo->Get_Coord()) + LEVEL_LEPTON_H) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (LinkedTo->Fetch_RTTI()!=RTTI_UNIT ||
+						!static_cast<UnitClass*>(LinkedTo)->IsDeactivated() ||
+						!GameExtensions::RulesActive() || GameExtensions::RuleViews::HoverDrowns(LinkedTo->Techno_Type_Class()))
+#endif
 					LinkedTo->Fall_From_Height();
 				}
 			}
@@ -536,7 +561,7 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 				Start_Of_Move(0);
 				ok = While_Moving(false);
 			} else {
-				if (LinkedTo->Center_Coord().Distance_To(DestinationCoord) < Rule->CloseEnoughDistance && abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) < 2 * LEVEL_LEPTON_H && Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
+				if (LinkedTo->Center_Coord().Distance_To(DestinationCoord) < LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) && abs(DestinationCoord.Z - LinkedTo->PositionCoord.Z) < 2 * LEVEL_LEPTON_H && Map[LinkedTo->Get_Coord()].Land_Type() != LAND_TUNNEL) {
 					Stop_Moving();
 					LinkedTo->Assign_Destination(NULL);
 					return(MOVE_NO);
@@ -547,7 +572,7 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 				} else {
 					bridge = true;
 				}
-				Map[HeadToCoord].Incoming(COORD_NONE, true, true, bridge);
+				Map[HeadToCoord].Incoming_Traffic(LinkedTo,bridge);
 				HeadToCoord = COORD_NONE;
 				Stop_Driver();
 			}
@@ -587,6 +612,9 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 			break;
 
 		case MOVE_MOVING_BLOCK:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Rule->ExtendedScatterAction) Map[c].Incoming_Traffic(LinkedTo,LinkedTo->IsOnBridge,true);
+#endif
 			HeadToCoord = COORD_NONE;
 			Stop_Driver();
 			if (!LinkedTo->IsToPathAroundBlockage) {
@@ -787,7 +815,7 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 
 			if (!LinkedTo->Is_On_Priority_Mission() &&
 				LinkedTo->Center_Coord().Distance_To(DestinationCoord) <
-					Rule->CloseEnoughDistance &&
+					LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) &&
 				(LinkedTo->Mission == MISSION_MOVE ||
 				 LinkedTo->Mission == MISSION_GUARD_AREA)) {
 				LinkedTo->Assign_Destination(NULL);
@@ -843,7 +871,7 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 
 					if (blockage && LinkedTo->House->Is_Ally(blockage)) {
 						int distance = LinkedTo->Distance(DestinationCoord);
-						if (distance < Rule->CloseEnoughDistance &&
+						if (distance < LinkedTo->Traffic_Range(Rule->CloseEnoughDistance) &&
 							!LinkedTo->HasAnyLink() &&
 							abs(DestinationCoord.Z -
 								LinkedTo->PositionCoord.Z) <
@@ -860,8 +888,7 @@ void HoverLocomotionClass::Start_Of_Move(int num)
 										LEVEL_LEPTON_H -
 									cellptr->Height) > 2;
 
-							cellptr->Incoming(
-								COORD_NONE, true, true, bridge);
+							cellptr->Incoming_Traffic(LinkedTo,bridge);
 						}
 					}
 				}

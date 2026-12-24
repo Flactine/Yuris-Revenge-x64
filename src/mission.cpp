@@ -19,6 +19,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/common_orders.h"
 #include "game/extensions/placing.h"
+#include "game/extensions/yrpp_a.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x005B2B90 SYMBOL
@@ -240,6 +241,7 @@ void MissionClass::Set_Mission(MissionType mission)
 		return;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const auto previous=CurrentMission;
     if (CurrentMission==MISSION_UNLOAD && RTTI==RTTI_UNIT) GameExtensions::Placing::EndAuto(*this);
 #endif
 	CurrentMission = mission;
@@ -249,6 +251,10 @@ void MissionClass::Set_Mission(MissionType mission)
 	CurrentMissionStartTime = ::Frame;
 	MissionAccumulateTime = 0;
 	Timer = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (GameExtensions::Modules::missionActive && previous!=mission)
+        GameExtensions::Modules::Mission(*this,previous,YR_MISSION_BEGIN);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B3040
@@ -327,11 +333,15 @@ bool MissionClass::Commence(void)
 		// actor that died between QueueMission and Commence cannot start it.
 		if (YR::Common::Orders::Settled(*this) ||
 			(Is_Techno() && !IsInLimbo && (!IsActive || Strength <= 0))) {
+            const auto cancelled=MissionQueue;
 			MissionQueue = MISSION_NONE;
+            if (GameExtensions::Modules::missionActive)
+                GameExtensions::Modules::Mission(*this,cancelled,YR_MISSION_CANCEL);
 			return false;
 		}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const auto previous=CurrentMission;
     if (CurrentMission==MISSION_UNLOAD && RTTI==RTTI_UNIT) GameExtensions::Placing::EndAuto(*this);
 #endif
 		CurrentMission = MissionQueue;
@@ -341,6 +351,10 @@ bool MissionClass::Commence(void)
 		CurrentMissionStartTime = ::Frame;
 		MissionAccumulateTime = 0;
 		IsMissionUnloadStandby = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (GameExtensions::Modules::missionActive)
+            GameExtensions::Modules::Mission(*this,previous,YR_MISSION_BEGIN);
+#endif
 		return(true);
 	}
 	return(false);
@@ -386,16 +400,30 @@ void MissionClass::Override_Mission(MissionType mission, AbstractClass *, Abstra
 	} else {
 		SuspendedMission = CurrentMission;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const auto previous=CurrentMission;
+#endif
 	CurrentMission = mission;
 	IsMissionUnloadStandby = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (GameExtensions::Modules::missionActive)
+        GameExtensions::Modules::Mission(*this,previous,YR_MISSION_OVERRIDE);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B36B0
 bool MissionClass::Restore_Mission(void)
 {
 	if (SuspendedMission != MISSION_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        const auto previous=CurrentMission;
+#endif
 		CurrentMission = SuspendedMission;
 		SuspendedMission = MISSION_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (GameExtensions::Modules::missionActive)
+            GameExtensions::Modules::Mission(*this,previous,YR_MISSION_RESUME);
+#endif
 		IsMissionUnloadStandby = false;
 		return(true);
 	}

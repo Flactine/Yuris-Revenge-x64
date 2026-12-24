@@ -168,6 +168,52 @@ constexpr bool PickRelease(int originX, int originY, Legal legal, int& x, int& y
 
     return false;
 }
+// A lifted vehicle released by the carrier's death gets a larger search.
+// Leave ordinary unloads and the established inner-ring ranking untouched.
+template <typename Legal>
+constexpr bool PickCarrierDeathRelease(int ox,int oy,Legal legal,int& x,int& y) {
+    if (unsigned(ox)>511 || unsigned(oy)>511) return false;
+    int innerX=0,innerY=0;
+    if (PickRelease(ox,oy,legal,innerX,innerY)) {
+        if (&x==&y && innerX!=innerY) return false;
+        x=innerX;
+        y=innerY;
+        return true;
+    }
+    // Only when all 49 inner cells fail. Enumerate each of the at most
+    // 240 additional cells once, in ring, increasing x, increasing y order.
+    for (int radius=4;radius<=8;++radius) {
+        for (int dx=-radius;dx<=radius;++dx) {
+            const int cx=ox+dx;
+            if (unsigned(cx)>511) continue;
+            const int step=(dx==-radius || dx==radius) ? 1 : 2*radius;
+            for (int dy=-radius;dy<=radius;dy+=step) {
+                const int cy=oy+dy;
+                if (unsigned(cy)>511 || !legal(cx,cy)) continue;
+                if (&x==&y && cx!=cy) return false;
+                x=cx;
+                y=cy;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+static_assert([] {
+    int x=-1,y=-1,probes=0;
+    auto none=[&](int,int){++probes;return false;};
+    if (PickRelease(20,20,none,x,y) || probes!=49 || x!=-1 || y!=-1) return false;
+    probes=0;
+    if (PickCarrierDeathRelease(20,20,none,x,y) || probes!=289 || x!=-1 || y!=-1) return false;
+    probes=0;
+    if (PickCarrierDeathRelease(0,0,none,x,y) || probes!=81 ||
+        PickCarrierDeathRelease(512,0,none,x,y) || probes!=81) return false;
+    if (!PickCarrierDeathRelease(20,20,[](int a,int b){return a==24 && b==20;},x,y) || x!=24 || y!=20) return false;
+    if (!PickCarrierDeathRelease(20,20,[](int a,int b){return (a==16 && b==22) || (a==17 && b==17);},x,y) ||
+        x!=17 || y!=17) return false;
+    return PickCarrierDeathRelease(20,20,[](int a,int b){return (a==12 && b==28) || (a==13 && b==12);},x,y) &&
+        x==12 && y==28;
+}());
 static_assert([] {
     int f=3,l=0,h=7;
     if (ParseFLH("1,2,32768",f,l,h) || f!=3 || l!=0 || h!=7) return false;

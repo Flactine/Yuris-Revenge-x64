@@ -7,7 +7,7 @@
 #include <cwchar>
 #include <share.h>
 
-namespace AresDebug { inline bool Logging = false; }
+#include "ares_logging.h"
 
 namespace YR::DebugLog {
 // One stream per game directory. Do not keep debug.log open across calls:

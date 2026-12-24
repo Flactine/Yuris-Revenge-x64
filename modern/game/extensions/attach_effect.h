@@ -59,6 +59,53 @@ typedef struct YR_AttachEffectV1 {
     const YR_AttachBindingV1* (__cdecl *binding)(const char* id,uint32_t kind);
     uint32_t (__cdecl *enabled)(void);
 } YR_AttachEffectV1;
+// Optional ABI 1 tail. Pure, synchronous, borrowed for one call. The host
+// still enforces capacity and protects leases belonging to other passengers.
+typedef struct YR_AttachPlansV1 {
+    YR_AttachEffectV1 base;
+    // 0 decline, 1 use normal insertion, 2 refresh the shortest eligible
+    // existing lease only. Other values retain descriptor policy.
+    int32_t (__cdecl *insert)(const char* effect,int32_t count,int32_t limit,
+        int32_t duration,int32_t has_candidate,int32_t same_source);
+    // Same pure fold for projected and committed factors. Return a finite
+    // nonnegative multiplier or a negative value for normal multiplication.
+    double (__cdecl *experience)(const char* effect,double accumulated,double factor);
+} YR_AttachPlansV1;
+// Optional offline ABI 1. One immutable snapshot per insertion attempt,
+// borrowed only during decide. No reentry, retained references or writes.
+// binding and item are the provider's own descriptors when available,
+// otherwise null. Neither is an engine address. Check struct_size first.
+// count includes all unexpired leases of this type. source_count counts
+// those with matching invoker, origin, channel, initial house and kind,
+// before eligibility filtering. eligible_count excludes passenger leases
+// and disallowed sources, and is zero for an incoming passenger lease.
+// same_source and remaining refer to the shortest eligible lease. Remaining
+// ticks include pending delay, -1 is permanent, 0 means no eligible lease.
+typedef struct YR_AttachCandidateV1 {
+    uint32_t struct_size;
+    const char* effect;
+    const YR_AttachBindingV1* binding;
+    const YR_AttachItemV1* item;
+    int32_t count,limit,duration,source_count,eligible_count,same_source;
+    int64_t remaining;
+} YR_AttachCandidateV1;
+// Optional input tail for decide. Pass &view.base and set base.struct_size
+// to sizeof(view). pending is zero for an active or absent lease. For a
+// finite candidate, 0 <= pending < remaining; subtract it only when the
+// policy compares active time. Permanent remaining stays -1. Shorter
+// inputs have no separate delay observation, retain the old comparison.
+typedef struct YR_AttachTimingV1 {
+    YR_AttachCandidateV1 base;
+    int64_t pending;
+} YR_AttachTimingV1;
+typedef struct YR_AttachDecisionsV1 {
+    YR_AttachPlansV1 base;
+    // 0 reject, 1 descriptor policy, 2 refresh shortest only, 3 refresh
+    // all eligible only, even below capacity. 2 and 3 without an eligible
+    // lease reject. Other results, missing or short tail use legacy insert.
+    // Never call both on an accepted decision. Host enforces capacity.
+    int32_t (__cdecl *decide)(const YR_AttachCandidateV1*);
+} YR_AttachDecisionsV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

@@ -971,6 +971,41 @@ void Draw_Cinema_Frame(Surface& target)
 }
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/yrpp_b_commands.h"
+#include "game/extensions/client_presentation.h"
+#include "_rules.h"
+#include "rules.h"
+namespace FPSCounter { extern unsigned CurrentFrameRate; }
+extern bool GameInFocus;
+bool GameExtensions::Battle::SkipPresentation() noexcept
+{
+	// Only the ordinary main-loop redraw calls this. Leave explicit captures,
+	// nested transitions and the input/present pipeline entirely native.
+	const bool notice=Enabled(YR_B_NOTICE);
+	if ((!notice && !Client::Visuals()) || !GameInFocus || !GameActive || !ScenarioActive ||
+		!TacticalActive || !Scen || !Rule || !MouseCursor || !TacticalMap ||
+		Session.Play || Session.Record || Session.Attract || SpecialDialog || _dialog_count ||
+		Debug_MotionCapture || Scen->IsInputLocked || !Map.DirtyOnly() ||
+		Map.IsTargettingMode!=SUPER_NONE || Map.ScreenX || Map.ScreenY || Frame<=0 ||
+		Rule->DetailMinFrameRateNormal<=0 || !FPSCounter::CurrentFrameRate ||
+		FPSCounter::CurrentFrameRate>=unsigned(Rule->DetailMinFrameRateNormal)) return false;
+#if defined(YR_X64_DX11)
+	if (GameExtensions::Heading::Forming() || GameExtensions::CinemaFrame.hide_hud ||
+		YR::Spawn::Replay::Playing()) return false;
+#endif
+	if (FUN_0053BAE0()) return false;
+	auto e=Native(YR_B_NOTICE,0,PlayerPtr);
+	e.kind=YR_B_FRAME_NOTICE;
+	e.data.notice.fps=int(FPSCounter::CurrentFrameRate);
+	e.data.notice.threshold=Rule->DetailMinFrameRateNormal;
+	const int period=notice ? Reduce(e,0,INT32_MAX) : 0;
+	return Client::Visual(YR_UI_FRAME,period>=2 && Frame%period==0,1,Frame,
+		e.data.notice.fps,e.data.notice.threshold)!=0;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004F4480
 void GScreenClass::Render(void)
 {

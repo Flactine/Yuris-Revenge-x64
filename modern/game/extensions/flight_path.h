@@ -4,7 +4,29 @@
 #include <cmath>
 #include <cstdint>
 
+class TechnoTypeClass;
 namespace GameExtensions::FlightPath {
+struct Missions {
+    bool extended{},smooth{},descend{},rear{},scramble{};
+    int damage=-1;
+    bool Hover() const { return damage>=0; }
+    bool DamageDue(unsigned frame,unsigned fired,unsigned id) const {
+        return damage>0 && ((frame-fired+id)&3u)==0;
+    }
+};
+Missions For(const TechnoTypeClass* type);
+inline int TurnRadius(int speed,int rot) {
+    return rot>0 && speed>0 ? int((std::min)(65536.,double(speed)*40.74366543152521/rot)) : 0;
+}
+constexpr int ApproachLevel(int cruise,int touchdown,int distance,int slow,bool aligned) {
+    if (!aligned || slow<=0 || distance>=slow) return cruise;
+    touchdown=std::clamp(touchdown,0,(std::max)(0,cruise));
+    return touchdown+int(int64_t(cruise-touchdown)*(std::max)(distance,0)/slow);
+}
+constexpr bool Aligned(int facing,int desired) {
+    const auto turn=unsigned(facing-desired)&65535u;
+    return turn<16384 || turn>49152;
+}
 inline int ArrowFrame(double dx,double dy) noexcept {
     if (!std::isfinite(dx) || !std::isfinite(dy) || (!dx && !dy)) return 0;
     return int(std::lround(std::atan2(dx,-dy)*40.74366543152521))&255;

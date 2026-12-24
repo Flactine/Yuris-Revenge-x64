@@ -10,18 +10,17 @@ bool Independent(const BuildingClass& site)
 {
     if (firing==&site) return true;
     if (!RulesActive() || !site.CanOccupyFire() || !site.Class) return false;
-    const auto* cfg=Units::Traits(site.Class->Name());
-    if (cfg && cfg->garrison_independent) return true;
+    const auto* policy=Units::Roster();
+    if (!policy) return false;
+    if (policy->independent(site.Class->Name(),nullptr,0)) return true;
     // A mixed roster is itself a trigger. Only this occupied building's
     // seated members are relevant, including per-member opt-ins.
     const HouseClass* first=nullptr;
     for (int i=0;i<site.Occupants.Count();++i) {
         auto* p=site.Occupants[i];
         if (!p || !p->Class || !p->House) continue;
-        if (first && p->House!=first) return true;
+        if (policy->independent(site.Class->Name(),p->Class->Name(),first && p->House!=first)) return true;
         first=p->House;
-        const auto* member=Units::Traits(p->Class->Name());
-        if (member && member->garrison_member) return true;
     }
     return false;
 }
@@ -29,10 +28,11 @@ bool Controls(const BuildingClass& site,const HouseClass* issuer)
 {
     if (!issuer || !site.House || !site.Occupants.Count() || !RulesActive()) return false;
     const bool allied=site.House==issuer || site.House->Is_Ally(issuer);
-    if (!allied) return false;
+    const auto* policy=Units::Roster();
+    if (!policy) return false;
     for (int i=0;i<site.Occupants.Count();++i) {
         const auto* member=site.Occupants[i];
-        if (member && member->House && Transport::MayCommand(site.House->HeapID,issuer->HeapID,
+        if (member && member->House && policy->command(site.House->HeapID,issuer->HeapID,
                 allied,member->House->HeapID)) return Independent(site);
     }
     return false;
@@ -68,8 +68,9 @@ bool Order(BuildingClass& site,HouseClass* issuer,int mission,AbstractClass* tar
 static bool Fire(BuildingClass& site)
 {
     if (firing || site.Contested || !Independent(site)) return true;
-    const auto* cfg=Units::Traits(site.Class->Name());
-    const int interval=cfg?(std::max)(1,cfg->garrison_scan):15;
+    const auto* policy=Units::Roster();
+    if (!policy) return true;
+    const int interval=policy->scan(site.Class->Name());
     const YR::Common::Combat::Engine::Identity identity(&site);
     std::set<int> claimed;
     const int count=site.Occupants.Count();
@@ -122,10 +123,11 @@ static bool Fire(BuildingClass& site)
             bool shared=true;
             const int radius=(std::min)(int(MAP_CELL_W),(std::max)(0,gun->Range)/CELL_LEPTON_W+site.GetOccupyRangeBonus()+2);
             Units::Nearby(site,site.Center_Coord().As_Cell(),radius,[&](TechnoClass& t) {
-                if (!valid(t) || (t.House->Class && t.House->Class->IsMultiplayPassive && !t.TClass->CivilianEnemy)) return false;
+                if (!valid(t)) return false;
                 const bool taken=claimed.contains(t.Fetch_ID());
                 const int d=site.Planar_Distance(&t);
-                if (!dest || taken<shared || (taken==shared && (d<distance || (d==distance && t.Fetch_ID()<dest->Fetch_ID())))) {
+                if (policy->prefer(t.House->Class && t.House->Class->IsMultiplayPassive && !t.TClass->CivilianEnemy,
+                    taken,d,t.Fetch_ID(),shared,distance,dest ? int(dest->Fetch_ID()) : -1)) {
                     dest=&t; shared=taken; distance=d;
                 }
                 return false;

@@ -25,7 +25,12 @@ request a 32 KiB emergency stack before running protected code. This allows the 
 after a real stack overflow, without attempting to resume the faulted game.
 The request is best effort and happens at thread entry, outside frame and poll loops.
 See [the report format and regressions](EXCEPTION-REPORT.md).
-`NoExceptionHandler` leaves these exceptions to the debugger or Windows.
+The x64 host enables exception reporting by default. Pass
+`-ExceptionHandler=false` to leave exceptions to the debugger or Windows.
+The option accepts `true`, `yes`, `1`, `false`, `no` and `0` without regard to
+case. The last valid value wins. Startup sets `NoExceptionHandler` before
+installing the process filter and uses the same setting at game entry.
+This local option has no effect on the simulation or module negotiation.
 [Windows SEH](https://learn.microsoft.com/en-us/cpp/cpp/structured-exception-handling-c-cpp?view=msvc-170)
 [TerminateProcess](https://learn.microsoft.com/en-us/windows/desktop/api/processthreadsapi/nf-processthreadsapi-terminateprocess)
 

@@ -409,6 +409,55 @@ void STDMETHODCALLTYPE TeleportLocomotionClass::Do_Turn(DirStruct coord)
 #include "unit.h"
 #include "unittype.h"
 #include "voc.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/techno_ref.h"
+#include "animtype.h"
+#include "_weapon.h"
+#include "weapon.h"
+#include "bullettype.h"
+
+static void Warp_Animation(FootClass& actor,const YR_WarpEffectV1& effect,const AnimTypeClass* fallback)
+{
+	const auto* type=effect.animation>=0 ? AnimTypes[effect.animation] : fallback;
+	if (type) {
+		auto* animation=new AnimClass(type,actor.PositionCoord);
+		if (animation) animation->Owner=actor.House;
+	}
+}
+
+static bool Warp_Weapon(FootClass& actor,const YR_WarpEffectV1& effect,int distance)
+{
+	if (effect.weapon<0) return true;
+	const auto ref=GameExtensions::TechnoRefs::Make(actor);
+	if (!ref.registration) return false;
+	const int type=actor.Techno_Type_Class()->Fetch_Heap_ID();
+	const auto* owner=actor.House;
+	const Coord origin=actor.PositionCoord;
+	// A self detonation may remove the actor or replace its locomotor.
+	const ILocomotionPtr movement=actor.Locomotion;
+	auto* weapon=Weapons[effect.weapon];
+	const int damage=effect.flags&YR_WARP_DAMAGE_CELLS ? distance/256 : weapon->Attack;
+	auto* shot=Create_Bullet(weapon->Bullet,&actor,&actor,damage,weapon->WarheadPtr,weapon->MaxSpeed,false);
+	if (!shot) return true;
+	shot->Set_Weapon_Type(weapon);
+	shot->Detonate(actor.Center_Coord());
+	shot->Delete_Me();
+	const TechnoClass* live{};
+	return GameExtensions::TechnoRefs::ResolveRef(&ref,type,live)==YR_TECHNO_OK && live==&actor &&
+		actor.House==owner && actor.PositionCoord==origin && !actor.IsSinking &&
+		movement.GetInterfacePtr()==actor.Locomotion.GetInterfacePtr();
+}
+
+int GameExtensions::Modules::WarpDelay(const TechnoClass& actor,int distance) noexcept
+{
+	const int minimum=Parameter(actor,YR_PARAM_WARP_MIN_TICKS,Rule->ChronoMinimumDelay,0,INT_MAX);
+	const int threshold=Parameter(actor,YR_PARAM_WARP_MIN_DISTANCE,Rule->ChronoRangeMinimum,0,INT_MAX);
+	if (distance<threshold || !Parameter(actor,YR_PARAM_WARP_TRIGGER,Rule->ChronoTrigger,0,1)) return minimum;
+	const int factor=Parameter(actor,YR_PARAM_WARP_FACTOR,Rule->ChronoDistanceFactor,1,INT_MAX);
+	return factor>0 ? (std::max)(minimum,distance/factor) : minimum;
+}
+#endif
 
 static inline void Chrono_Out_Sound(FootClass * object)
 {
@@ -455,24 +504,41 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 					}
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const int distance=(Coord(LinkedTo->PositionCoord)-LastCoords).Length();
+				const auto effect=GameExtensions::Modules::WarpEffect(*LinkedTo,YR_WARP_OUT,distance);
+				Warp_Animation(*LinkedTo,effect,Rule->WarpOut);
+				if (effect.weapon>=0) {
+					// Consume the request before a potentially recursive detonation.
+					const auto arrival=LastCoords;
+					Stop_Moving();
+					if (!Warp_Weapon(*LinkedTo,effect,distance) || IsMoving || LastCoords!=arrival) return false;
+				}
+#else
 				new AnimClass(Rule->WarpOut, LinkedTo->PositionCoord);
 
 				int distance = (LinkedTo->Center_Coord() - LastCoords).Length();
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Timer = GameExtensions::Modules::WarpDelay(*LinkedTo,distance);
+#else
 				Timer = 0;
 				if (Rule->ChronoTrigger) {
 					Timer = distance / Rule->ChronoDistanceFactor;
 				}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				Timer = (Timer > Rule->ChronoMinimumDelay) ? static_cast<int>(Timer) : Rule->ChronoMinimumDelay;
-#else
 				Timer = (Timer > Rule->ChronoMinimumDelay) ? Timer : Rule->ChronoMinimumDelay;
-#endif
 				if (distance < Rule->ChronoRangeMinimum) {
 					Timer = Rule->ChronoMinimumDelay;
 				}
+#endif
 
 				LinkedTo->WarpingOut = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (LinkedTo->Fetch_RTTI()==RTTI_UNIT &&
+					(static_cast<UnitClass*>(LinkedTo)->Class->Harvester || static_cast<UnitClass*>(LinkedTo)->Class->Weeder)) {
+#else
 				if (LinkedTo->Fetch_RTTI() == RTTI_UNIT && ((UnitClass *)LinkedTo)->Class->Harvester) {
+#endif
 					Timer = 0;
 					LinkedTo->WarpingOut = false;
 				}
@@ -495,20 +561,59 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 				}
 				LinkedTo->Set_Height_AGL(0);
 				LinkedTo->Mark(MARK_DOWN);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// End this step before cell callbacks, so a redirected order
+				// cannot be cleared by completion of the old one.
+				const ILocomotionPtr keepAlive=LinkedTo->Locomotion;
+				Stop_Moving();
+				const Coord landed=LinkedTo->PositionCoord;
+				const auto landingRef=GameExtensions::TechnoRefs::Make(*LinkedTo);
+				const auto* landingOwner=LinkedTo->House;
+				const auto* landingType=LinkedTo->Techno_Type_Class();
+#endif
 				Chrono_In_Sound(LinkedTo);
 				LinkedTo->Per_Cell_Process(PCP_END);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Cell triggers or a crate can destroy or redirect the traveller.
+				const auto stillHere=[&]() {
+					const TechnoClass* live{};
+					if (landingRef.registration && (GameExtensions::TechnoRefs::ResolveRef(&landingRef,-1,live)!=YR_TECHNO_OK ||
+						live!=LinkedTo)) return false;
+					return !IsMoving && Can_Reserve_Arrival(LinkedTo) &&
+						LinkedTo->Locomotion.GetInterfacePtr()==keepAlive.GetInterfacePtr() && LinkedTo->PositionCoord==landed &&
+						LinkedTo->Techno_Type_Class()==landingType && LinkedTo->House==landingOwner;
+				};
+				if (!stillHere()) return false;
+#else
 				Stop_Moving();
+#endif
 				cell->Goodie_Check(LinkedTo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!stillHere()) return false;
+#endif
 				LinkedTo->Assign_Destination(NULL, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (stillHere()) {
+					LinkedTo->unknown_280=0;
+					const auto incoming=GameExtensions::Modules::WarpEffect(*LinkedTo,YR_WARP_IN,distance);
+					Warp_Animation(*LinkedTo,incoming,Rule->WarpIn);
+					Warp_Weapon(*LinkedTo,incoming,distance);
+				}
+#else
 				new AnimClass(Rule->WarpOut, LinkedTo->PositionCoord);
 				LinkedTo->unknown_280 = 0;
+#endif
 				return(false);
 			}
 			return(false);
 		}
 	} else if (State == 0) {
 		LinkedTo->BeingWarpedOut = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Timer = GameExtensions::Modules::Parameter(*LinkedTo,YR_PARAM_WARP_PRE_TICKS,60,0,INT_MAX);
+#else
 		Timer = 60;
+#endif
 		State++;
 		return(false);
 	}
@@ -519,7 +624,11 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 	}
 
 	if (State == 2) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Warp_Animation(*LinkedTo,GameExtensions::Modules::WarpEffect(*LinkedTo,YR_SHIFT_OUT),Rule->WarpOut);
+#else
 		new AnimClass(Rule->WarpOut, LinkedTo->PositionCoord);
+#endif
 		LinkedTo->Mark(MARK_UP);
 		Chrono_Out_Sound(LinkedTo);
 		LinkedTo->WarpingOut = true;
@@ -552,7 +661,11 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 		if (Clear_Arrival(LinkedTo->ChronoDestCoords, false)) {
 			State++;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LinkedTo->ChronoLockRemaining=GameExtensions::Modules::Parameter(*LinkedTo,YR_PARAM_WARP_CLEAR_TICKS,Rule->ChronoDelay,0,INT_MAX);
+#else
 		LinkedTo->ChronoLockRemaining = Rule->ChronoDelay;
+#endif
 		return(false);
 	}
 
@@ -583,8 +696,13 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 			LinkedTo->ChronoWarpedByHouse = NULL;
 			LinkedTo->Assign_Archive_Target(NULL);
 			LinkedTo->Assign_Destination(NULL, true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Timer=GameExtensions::Modules::Parameter(*LinkedTo,YR_PARAM_WARP_LOCK_TICKS,LinkedTo->ChronoLockRemaining,0,INT_MAX);
+			Warp_Animation(*LinkedTo,GameExtensions::Modules::WarpEffect(*LinkedTo,YR_SHIFT_IN),Rule->WarpIn);
+#else
 			Timer = LinkedTo->ChronoLockRemaining;
 			new AnimClass(Rule->WarpOut, LinkedTo->PositionCoord);
+#endif
 			State++;
 			return(false);
 		}
@@ -592,6 +710,21 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 	}
 
 	if (State == 6) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A sphere delay starts after the arrival lock. Reuse the existing
+		// normal phase-in timer, which already survives save/restore.
+		// Reinforcements enter via unknown_280 and own their entire delay.
+		if (Timer==0 && !LinkedTo->unknown_280) {
+			const int post=GameExtensions::Modules::Parameter(*LinkedTo,YR_PARAM_WARP_SPHERE_TICKS,0,0,INT_MAX);
+			if (post>0) {
+				LinkedTo->WarpingOut=true;
+				Timer=post;
+				IsMoving=false;
+				State=0;
+				return false;
+			}
+		}
+#endif
 		Process_Delay();
 		return(false);
 	}
@@ -735,6 +868,9 @@ HRESULT STDMETHODCALLTYPE TeleportLocomotionClass::End_Piggyback(ILocomotion ** 
 // FUNCTION: GAMEMD 0x00719F30
 boolean STDMETHODCALLTYPE TeleportLocomotionClass::Is_Ok_To_End(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LinkedTo && LinkedTo->WarpingOut && Timer!=0) return false;
+#endif
 	if (!Is_Moving() && Piggybacker != NULL && !Unknown35 && !LinkedTo->IsImmobilized && State == 0 && !LinkedTo->IsAttackedByLocomotor) {
 		return(true);
 	}

@@ -124,7 +124,23 @@ static void CheckTeamChrono(HouseClass& player)
         owner.Power = 2;
         // Reject the selected second stage. A failed click must not leave the
         // source armed, spend its charge or install a mission target.
+        SuperClass* primary=nullptr;
+        SuperClass* partner=nullptr;
+        Verify(C::ScriptPair(owner,primary,partner) && primary==&sw && partner==owner.SuperWeapon[alt.HeapID],
+            "56/57 restored explicit pair overrides default warp");
+        sw.IsSuspended=true;
+        Verify(!C::ScriptPair(owner,primary,partner) && !primary && !partner,
+            "56/57 suspended source clears both references");
+        sw.IsSuspended=false;
+        Verify(C::ScriptPair(owner,primary,partner) &&
+            !C::IssuePair(*primary,*partner,owner.BaseCenter,owner.BaseCenter) &&
+            !C::IssuePair(*primary,*partner,owner.BaseCenter,CELL_NONE) &&
+            !C::IssuePair(*primary,*enemy.SuperWeapon[alt.HeapID],owner.BaseCenter,Cell(10,8)) &&
+            owner.ChronoSourceIndex==-1 && sw.IsReady,"56/57 invalid or foreign pair does not select");
         alt.SW.AITarget = 32;
+        Verify(!C::IssuePair(*primary,*partner,owner.BaseCenter,Cell(10,8)) &&
+            sw.IsReady && !sw.ShotsFired && owner.ChronoSourceIndex==-1 &&
+            !C::Detail::source && !C::Detail::destination,"56/57 failed destination releases selection");
         Verify(C::Step(team,-2) && sw.IsReady && !sw.ShotsFired && !team.MissionTarget &&
             owner.ChronoSourceIndex == -1,"10104 failed warp cancels selection");
         alt.SW.AITarget = 0;
@@ -133,6 +149,14 @@ static void CheckTeamChrono(HouseClass& player)
             "10104 native two-stage activation and enemy approach cell");
         Verify(AresPowers::WarpIndex(sphere) == warp.HeapID && !C::Detail::source && !C::Detail::destination,
             "10104 restores normal weapon pairing");
+        sw.Control=0;
+        sw.IsReady=true;
+        Verify(C::IssuePair(*primary,*partner,owner.BaseCenter,Cell(10,8)) &&
+            !sw.IsReady && sw.ShotsFired==2 && owner.ChronoSourceIndex==-1 &&
+            !C::Detail::source && !C::Detail::destination,"56/57 explicit warp settles once");
+        C::Clear();
+        Verify(!C::ScriptPair(owner,primary,partner) && !primary && !partner,
+            "56/57 scenario reset drops indices");
         team.Member = nullptr;
         team.Target = nullptr;
         team.MissionTarget = nullptr;

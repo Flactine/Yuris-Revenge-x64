@@ -7,6 +7,12 @@ extern "C" {
 #endif
 #pragma pack(push,8)
 typedef int32_t (__cdecl *YR_UnitCanStandV1)(void* context,int32_t x,int32_t y);
+// Per tactical click, after the native selection and deployment checks.
+// No engine references cross the boundary. A site is a marker, not a move.
+enum {
+    YR_PLAN_INFANTRY=1, YR_PLAN_SIMPLE=2, YR_PLAN_BUILDING=3, YR_PLAN_UNLOAD=4,
+    YR_PLAN_REJECT=0, YR_PLAN_MOVE=1, YR_PLAN_MARK=2
+};
 enum {
     YR_SPAWN_SQUAD=1, YR_SPAWN_PATROL=2, YR_SPAWN_HUB=3, YR_SPAWN_GIFT=4,
     YR_SPAWN_REMOVE=1, YR_SPAWN_POWERED=2, YR_SPAWN_CONTROL=4,
@@ -17,7 +23,8 @@ enum {
     YR_SQUAD_SELECT=262144, YR_SQUAD_SUCCESSOR=524288,
     YR_GIFT_TRANSFORM=1048576, YR_GIFT_REAL=2097152, YR_GIFT_PASSENGERS=4194304,
     YR_HUB_MANUAL=16777216,
-    YR_GIFT_MARKED=8388608
+    YR_GIFT_MARKED=8388608,
+    YR_SQUAD_INHERIT_REFILL=33554432
 };
 // Copied by the host when registering the source type. Each slot is a
 // zero-terminated rules ID. A count of zero leaves native behavior intact.
@@ -63,7 +70,8 @@ enum {
     YR_SQUAD_LOCAL_TARGET = 8192, YR_SQUAD_LOCAL_MISSION = 16384, YR_SQUAD_LOCAL_GOAL = 32768,
     YR_SQUAD_CIRCLE = 65536, YR_ORBIT_ATTACK = 131072,
     YR_DEPLOY_PREVIEW = 262144, // traits(NULL) only, local display preference
-    YR_LIFT_VEHICLES=524288, YR_LIFT_PARADROP=1048576, YR_DIVE_NO_BRIDGE=2097152, YR_HUB_NO_RESPAWN=4194304
+    YR_LIFT_VEHICLES=524288, YR_LIFT_PARADROP=1048576, YR_DIVE_NO_BRIDGE=2097152, YR_HUB_NO_RESPAWN=4194304,
+    YR_SQUAD_SELECTABLE=8388608, YR_ORBIT_INTERCEPT=16777216
 };
 // Game-thread borrowed view. Read only during the current rules session.
 // Distances are in leptons, delays in simulation frames. A caller passes
@@ -82,6 +90,13 @@ typedef struct YR_UnitTraitsV1 {
     double lift_speed; // negative inherits the carrier's value
     char drop_mission[32];
 } YR_UnitTraitsV1;
+// Optional larger traits view, immutable for the same rules session.
+// Distances in cells. Ask for the full view only with YR_ORBIT_INTERCEPT.
+typedef struct YR_UnitFlightV1 {
+    YR_UnitTraitsV1 base;
+    double guard_radius, chase_extra, pass_distance;
+    int32_t pass_frames;
+} YR_UnitFlightV1;
 enum {
     YR_SALE_SELL = 1, YR_SALE_QUERY_HOSTILE = 2, YR_SALE_QUERY_ENGINEER = 4,
     YR_SALE_DIRECT = 8, YR_SALE_RETREAT = 16,
@@ -92,6 +107,32 @@ enum {
 // pointers are borrowed for this synchronous game-thread call only.
 // control is 0/1/2 for easy/normal/hard, 3 for player. Bits 0 and 1 of
 // flags mark construction and queued/active deconstruction respectively.
+// Optional roster policy. Borrow only for this synchronous call. The engine
+// validates the returned seat and executes at most one removal or shot.
+// Contest returns a seat or -1. No target means no second random draw.
+typedef struct YR_RosterMemberV1 {
+    int32_t seat, id, owner;
+    uint32_t allies;
+    const char* type;
+} YR_RosterMemberV1;
+typedef struct YR_RosterV1 {
+    void* context;
+    int32_t count;
+    int32_t (__cdecl *read)(void*,int32_t,YR_RosterMemberV1*);
+    int32_t (__cdecl *allied)(void*,int32_t,int32_t);
+    double (__cdecl *draw)(void*);
+    int32_t (__cdecl *pick)(void*,int32_t);
+} YR_RosterV1;
+typedef struct YR_RosterPolicyV1 {
+    uint32_t struct_size;
+    int32_t (__cdecl *contest)(const char*,const YR_RosterV1*,int32_t* delay,int32_t* contested);
+    int32_t (__cdecl *independent)(const char*,const char* member,int32_t mixed);
+    int32_t (__cdecl *command)(int32_t owner,int32_t issuer,int32_t allied,int32_t occupant);
+    int32_t (__cdecl *admit)(const char*,int32_t allied,int32_t attack);
+    int32_t (__cdecl *prefer)(int32_t passive,int32_t taken,int32_t distance,int32_t id,
+                              int32_t shared,int32_t bestDistance,int32_t bestId);
+    int32_t (__cdecl *scan)(const char*);
+} YR_RosterPolicyV1;
 typedef struct YR_UnitPolicyV1 {
     uint32_t struct_size;
     void (__cdecl *weapon)(const YR_SidebarConfigV2*,const char*,int32_t range);
@@ -144,6 +185,10 @@ typedef struct YR_UnitPolicyV1 {
     int32_t (__cdecl *naval)(const char* weapon,int32_t mode);
     // Nonzero identifies a plugin with no required native host type.
     int32_t (__cdecl *universal)(const char* type);
+    // Optional v1 tail. Game thread, offline only. No side effects.
+    // The host owns order submission, recipient checks and cancellation.
+    int32_t (__cdecl *plan)(int32_t kind);
+    const YR_RosterPolicyV1* roster;
 } YR_UnitPolicyV1;
 #pragma pack(pop)
 #ifdef __cplusplus

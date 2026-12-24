@@ -31,7 +31,6 @@ void Clear() {
     nativeSites.clear();
     localSites.clear();
     exitReady=false;
-    AirportExit::Clear();
 }
 void Configure(const TechnoTypeClass& type) {
     const auto* d=Lookup<YR_DispatchV1>(YR_DISPATCH_SERVICE,1);

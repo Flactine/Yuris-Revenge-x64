@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#endif
 #include "ftimer.h"
 #include "globals.h"
 #include "geometry.h"
@@ -75,7 +78,11 @@ static inline void _Add_System(ParticleSystemClass * system)
 }
 
 // FUNCTION: GAMEMD 0x0062DC50
-ParticleSystemClass::ParticleSystemClass(ParticleSystemTypeClass const * type, Coord const & coord, AbstractClass * target, AbstractClass * source, Coord const & spawn_coord, HouseClass * house) :
+ParticleSystemClass::ParticleSystemClass(ParticleSystemTypeClass const * type, Coord const & coord, AbstractClass * target, AbstractClass * source, Coord const & spawn_coord, HouseClass * house
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	, bool explicitEndpoint
+#endif
+) :
 	BASECLASS(),
 	Class((ParticleSystemTypeClass *)type),
 	CoordOffset(0, 0, 0),
@@ -100,6 +107,15 @@ ParticleSystemClass::ParticleSystemClass(ParticleSystemTypeClass const * type, C
 	SystemParticles.Clear();
 	OwnerHouse = house;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (explicitEndpoint) {
+		// Secondary shots retain their own destination. The actor may
+		// already be targeting something else, or no longer exist.
+		SpawnCoord = spawn_coord;
+		Source = source;
+		Target = target;
+	} else {
+#endif
 	if (target != NULL) {
 		SpawnCoord = target->Center_Coord();
 		if (Map[target->Center_Coord()].IsUnderBridge && target->RTTI == RTTI_CELL) {
@@ -109,10 +125,6 @@ ParticleSystemClass::ParticleSystemClass(ParticleSystemTypeClass const * type, C
 		SpawnCoord = spawn_coord;
 	}
 
-	Coord spawn;
-	spawn.X = coord.X;
-	spawn.Y = coord.Y;
-	spawn.Z = coord.Z;
 
 	if (source != NULL) {
 		Source = source;
@@ -124,12 +136,20 @@ ParticleSystemClass::ParticleSystemClass(ParticleSystemTypeClass const * type, C
 		Source = NULL;
 		Target = target;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	}
+#endif
 
-	Unlimbo(spawn);
+	Unlimbo(coord);
 
 	if (Source != NULL) {
 		CoordOffset = Coord(Position) - Source->Center_Coord();
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && GameExtensions::Battle::Enabled(YR_B_SPAWN))
+		GameExtensions::Battle::Life(YR_B_SPAWN,YR_B_SYSTEM,ID,Class->Fetch_ID(),
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},Source,OwnerHouse);
+#endif
 
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	ObjectPtrTracker.Add(this);
@@ -161,6 +181,11 @@ ParticleSystemClass::ParticleSystemClass(void) :
 // FUNCTION: GAMEMD 0x0062E070
 ParticleSystemClass::~ParticleSystemClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && GameExtensions::Battle::Enabled(YR_B_DESTROY))
+		GameExtensions::Battle::Life(YR_B_DESTROY,YR_B_SYSTEM,ID,Class->Fetch_ID(),
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z});
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Local::ParticleTimer timing{FrameCost::Local::ParticleOp::FreeSystem};
 #endif
@@ -201,6 +226,9 @@ ParticleSystemClass::~ParticleSystemClass(void)
 void ParticleSystemClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && GameExtensions::Battle::Enabled(YR_B_VISIBLE) &&
+		!GameExtensions::Battle::Scene(YR_B_VISIBLE,YR_B_SYSTEM,ID,Class->Fetch_ID(),
+			{point.X,point.Y,0},{},1,0,1)) return;
 	FrameCost::Local::ParticleTimer timing{FrameCost::Local::ParticleOp::DrawSystem};
 	if (timing.start) timing.name = Class->Name();
 #endif
@@ -482,7 +510,11 @@ void ParticleSystemClass::Smoke_AI(void)
 {
 	int i;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Source && Source->Is_Object() && Source->What_Am_I() != RTTI_BUILDING) {
+#else
 	if (Source->Is_Object() && Source->What_Am_I() != RTTI_BUILDING) {
+#endif
 		Set_Coord(Source->Center_Coord() + CoordOffset);
 	}
 
@@ -714,7 +746,13 @@ void ParticleSystemClass::Fire_AI(void)
 	TechnoClass *source = Dynamic_Cast<TechnoClass *>(Source);
 	if (source != NULL) {
 		if (source->IsActive) {
-			if (source->TarCom != NULL && source->PrimaryFacing.Is_Rotating()) {
+			if (source->TarCom != NULL && source->PrimaryFacing.Is_Rotating()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& (!GameExtensions::Battle::Enabled(YR_B_REAIM) ||
+					GameExtensions::Battle::Scene(YR_B_REAIM,YR_B_SYSTEM,ID,Class->Fetch_ID(),
+						{SpawnCoord.X,SpawnCoord.Y,SpawnCoord.Z},{0,0,0,0,0,0,-1,0,Class->Name()},1,0,1))
+#endif
+			) {
 				Coord cc = source->TarCom->Center_Coord();
 				Coord delta = cc - source->Get_Coord();
 				int dist = (int)fastmath::sqrt((double)delta.X * (double)delta.X + (double)delta.Y * (double)delta.Y + (double)delta.Z * (double)delta.Z);
@@ -755,6 +793,25 @@ void ParticleSystemClass::Fire_AI(void)
 // FUNCTION: GAMEMD 0x0062FD60
 void ParticleSystemClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class && GameExtensions::Battle::Enabled(YR_B_SYSTEM_MOVE)) {
+		auto e=GameExtensions::Battle::Native(YR_B_SYSTEM_MOVE,0,OwnerHouse,Source,Target);
+		e.kind=YR_B_SYSTEM;
+		e.instance=ID;
+		e.type_index=Class->Fetch_ID();
+		e.position={PositionCoord.X,PositionCoord.Y,PositionCoord.Z};
+		e.data.path.destination={SpawnCoord.X,SpawnCoord.Y,SpawnCoord.Z};
+		e.data.path.range=Lifetime;
+		const auto r=GameExtensions::Battle::Decide(e);
+		if (r.value==YR_B_SEGMENT && unsigned(r.dx)<MAP_CELL_W*CELL_LEPTON &&
+			unsigned(r.dy)<MAP_CELL_H*CELL_LEPTON && int32_t(r.count)>=-32767 && int32_t(r.count)<=32767 &&
+			Map.Is_Valid(Coord(r.dx,r.dy,int32_t(r.count)).As_Cell()))
+			SpawnCoord=Coord(r.dx,r.dy,int32_t(r.count));
+	}
+	if (Class && GameExtensions::Battle::Enabled(YR_B_UPDATE))
+		GameExtensions::Battle::Life(YR_B_UPDATE,YR_B_SYSTEM,ID,Class->Fetch_ID(),
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},Source,OwnerHouse);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	using FrameCost::Local::ParticleOp;
 	static_assert(PSYS_BEHAVIOR_SMOKE == int(ParticleOp::Smoke) && PSYS_BEHAVIOR_GAS == int(ParticleOp::Gas) &&
@@ -813,6 +870,9 @@ void ParticleSystemClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (target && (target==Target || target==Source) && GameExtensions::Battle::Enabled(YR_B_UNLINK))
+		GameExtensions::Battle::Life(YR_B_UNLINK,YR_B_SYSTEM,ID,Class ? Class->Fetch_ID() : -1,
+			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},target,OwnerHouse,target==Source ? 1 : 2);
 	if (target && target->RTTI == RTTI_PARTICLE) {
 		auto* particle = (ParticleClass*)target;
 		if (particle->System == this && SystemParticles.Delete(particle)) particle->System = nullptr;

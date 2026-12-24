@@ -13,20 +13,31 @@ static void PayloadChecks(RulesClass &rules)
             House = owner;
         }
         ~Passenger() override {
+            if (failed) ++*failed;
             if (CountedAsOwned && House) House->Tracking_Remove(this);
             Class = nullptr; House = nullptr;
         }
-        bool Limbo() override { IsInLimbo = true; return true; }
+        int* failed{};
+        bool Limbo() override {
+            if (failed) return false;
+            IsInLimbo = true;
+            return true;
+        }
         void Guard() override { CurrentMission = MISSION_GUARD; }
         void Stun() override {}
         void Delete_Me() override { IsActive = false; }
     };
     struct Troop final : InfantryTypeClass {
         using InfantryTypeClass::InfantryTypeClass;
+        int* failed{};
         ObjectClass *Create_One_Of(HouseClass *owner) const override
         {
             auto *passenger = new Passenger(const_cast<Troop *>(this), owner);
             passenger->InfantryClass::Init();
+            if (failed) {
+                passenger->IsInLimbo=false;
+                passenger->failed=failed;
+            }
             return passenger;
         }
     };
@@ -50,10 +61,42 @@ static void PayloadChecks(RulesClass &rules)
     a.InitialPayload.Read(ini, a);
     Check(carrier.TechnoTypeClass::Read_INI(ini) && list.Types.Count() == 5 &&
         list.Types[0] == &nested && list.Types[2] == nullptr && list.Counts.Count() == 4 &&
-        !a.InitialPayload.Types.Count(), "initial payload preserves count slots and disallows infantry carriers");
+        a.InitialPayload.Types.Count()==1, "initial payload preserves count slots before map capacity overrides");
     auto empty = [](TechnoClass &host) {
         while (auto *p = host.Cargo.Detach_Object()) delete p;
     };
+    {
+        Passenger noSeats(&a,&owner);
+        a.InitialPayload.Apply(noSeats);
+        Check(!noSeats.Cargo.How_Many(), "D412 infantry with no seats cannot produce a passenger");
+        Troop squad("PLSQUAD");
+        ini.Put_String(squad.Name(),"InitialPayload.Types","PLSECOND,PLFIRST");
+        ini.Put_String(squad.Name(),"InitialPayload.Nums","5,1");
+        squad.InitialPayload.Read(ini,squad);
+        squad.MaxPassengers=2;
+        Passenger leader(&squad,&owner);
+        ++ScenarioInit;
+        const int depth=ScenarioInit;
+        squad.InitialPayload.Apply(leader);
+        Check(ScenarioInit==depth && leader.InitialPayloadApplied && leader.Cargo.How_Many()==2,
+            "D412 infantry initial load observes later capacity and restores nesting");
+        --ScenarioInit;
+        auto* member=leader.Cargo.Detach_Object();
+        Check(member && member->Transporter==&leader && member->IsInPlayfield && member->IsInLimbo &&
+            member->Techno_Type_Class()==&b, "D412 infantry payload records its real host and remains off map");
+        delete member;
+        empty(leader);
+        squad.InitialPayload.Apply(leader);
+        Check(!leader.Cargo.How_Many(), "D412 re-entry cannot refill an emptied infantry carrier");
+        Passenger blocked(&squad,&owner);
+        int discarded=0;
+        b.failed=&discarded;
+        squad.InitialPayload.Apply(blocked);
+        b.failed=nullptr;
+        Check(discarded==1 && blocked.Cargo.How_Many()==1 && blocked.Cargo.Attached_Object()->Techno_Type_Class()==&a,
+            "D412 failed placement frees only the failed rider and retains the next valid entry");
+        empty(blocked);
+    }
     Product unit(carrier, owner, RTTI_UNIT);
     BuildingTypeClass school("PLSCHOOL");
     school.FactoryRules.Infantry = 1.5f;

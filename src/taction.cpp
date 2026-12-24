@@ -5,6 +5,10 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/yrpp_b2_labels.inc"
+#endif
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
 #include "game/sidebar_scale.h"
@@ -14,6 +18,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/common_object.h"
 #include "scheme.h"
 #include "game/ares_triggers.h"
 #include "game/extensions/map_rules.h"
@@ -392,7 +397,13 @@ void TActionClass::Read_INI(void)
 		} else if (code == 0xb) {
 			Value2 = atoi(temp);
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			int32_t index;
+			EffectLocation=GameExtensions::Battle::Service()->waypoint_id(temp,uint32_t(strlen(temp)),&index)
+				? WAYPOINT(index) : WAYPOINT(-1);
+#else
 			EffectLocation = Waypoint_From_Name(temp);
+#endif
 		}
 	}
 }
@@ -406,6 +417,23 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 		object = NULL;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::Enabled(YR_B_ACTION)) {
+		auto e=GameExtensions::Battle::Native(YR_B_ACTION,-1,house,object);
+		e.position={cell.X,cell.Y,0};
+		e.instance=ID;
+		e.data.dispatch={YR_B_ACTION_ID,int(Action),-1,NewINIFormat,Data.Value,Value2,
+			EffectLocation,TriggerRect.X,TriggerRect.Y,TriggerRect.Width,TriggerRect.Height,Text[31] ? "" : Text};
+		int result=GameExtensions::Battle::Reduce(e,-1,1);
+		if (result>=0) return result!=0;
+	}
+	if (GameExtensions::Battle::Enabled(YR_B_SCENARIO)) {
+		auto event=GameExtensions::Battle::Native(YR_B_SCENARIO,0,house,object);
+		event.position={cell.X,cell.Y,0};
+		event.data.action={YR_B_ACTION_ID,int(Action),TriggerRect.X,EffectLocation,NewINIFormat,1};
+		GameExtensions::Battle::Reduce(event,0,0);
+	}
+#endif
 	switch (Action) {
 		case 97: success = TAction_TOGGLE_TRAIN_CARGO(house, object, trig, cell); break;
 		case 94: success = TAction_ION_CANNON(house, object, trig, cell); break;
@@ -986,7 +1014,9 @@ bool TActionClass::TAction_TEXT_TRIGGER(HouseClass * , ObjectClass * , TriggerCl
 #endif
 	if (label != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Session.Messages.Add_Message(NULL, 0, text, scheme, TextPrintType(0x4046), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
+		const int duration=int(Rule->MessageDelay*TICKS_PER_MINUTE);
+		if (!GameExtensions::Battle::Labels::Route(text,duration,scheme,ScenarioActive && Scen->IsInputLocked))
+			Session.Messages.Add_Message(NULL, 0, text, scheme, TextPrintType(0x4046), duration, false);
 #else
 		Session.Messages.Add_Message(NULL, 0, StringTable::LoadString(label, NULL, "D:\\ra2mdpost\\TAction.CPP", 1766), scheme, TextPrintType(0x4046), int(Rule->MessageDelay * TICKS_PER_MINUTE), false);
 #endif
@@ -1246,27 +1276,20 @@ bool TActionClass::TAction_PLAY_SOUND(HouseClass * , ObjectClass * , TriggerClas
 bool TActionClass::TAction_PLAY_SOUND_RANDOM(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	Cell list[WAYPT_COUNT];
+	Cell at;
+	if (!Scen || !Scen->Pick_Waypoint(at)) return false;
+	VocClass::PlayIndexAtPos(Data.Sound, Coord(at), 0);
 #else
 	Cell list[100];
-#endif
 	int count = 0;
-
 	for (int index = 0; index < WAYPT_COUNT; index++) {
 		if (Scen->Is_Valid_Waypoint(index)) {
 			list[count++] = Scen->Get_Waypoint_Cell(index);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (count == WAYPT_COUNT) break;
-#else
 			if (count == sizeof(list)) break;
-#endif
 		}
 	}
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!count) return false;
-#endif
 	VocClass::PlayIndexAtPos(Data.Sound, Coord(list[Random_Pick(0, count-1)]), 0);
+#endif
 	return(true);
 }
 
@@ -1573,7 +1596,18 @@ bool TActionClass::TAction_PLAY_ANIM(HouseClass *house, ObjectClass * , TriggerC
 bool TActionClass::TAction_PLAY_ANIM(HouseClass * , ObjectClass * , TriggerClass * , Cell const & )
 #endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell waypoint;
+	if (!Scen->WaypointAt(EffectLocation,waypoint) ||
+		unsigned(Data.Anim)>=unsigned(AnimTypes.Count()) || !AnimTypes[Data.Anim]) return false;
+#else
 	Cell waypoint = Scen->Get_Waypoint_Cell(EffectLocation);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Map.Is_Valid(waypoint)) return false;
+	const bool inert=GameExtensions::Battle::Action(YR_B_ANIM_ACTION,house,Data.Anim,41,
+		TriggerRect.X,EffectLocation,waypoint.X,waypoint.Y,1)!=0;
+#endif
 	Coord coord = Coord (waypoint);
 	coord.Z = Map.Get_Height_GL(coord);
 	if ( Map[waypoint].IsUnderBridge || Map[waypoint].WasUnderBridge ) {
@@ -1581,9 +1615,12 @@ bool TActionClass::TAction_PLAY_ANIM(HouseClass * , ObjectClass * , TriggerClass
 	}
 	AnimClass * anim = new AnimClass(AnimTypes[Data.Anim], coord);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!anim) return false;
 	if (anim->Type && anim->Type->Makes_Infantry()) anim->Set_Infantry_Owner(house, house, house, true);
-#endif
+	anim->IsInert = inert;
+#else
 	anim->IsInert = true;
+#endif
 	return(true);
 }
 
@@ -2548,16 +2585,43 @@ bool TActionClass::TAction_FlashCameo(HouseClass * , ObjectClass * , TriggerClas
 bool TActionClass::TAction_CreateBuildingAt(HouseClass * house, ObjectClass * , TriggerClass * , Cell const & )
 {
 	if (house != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Cell cell;
+		if (!Scen->WaypointAt(EffectLocation,cell)) return false;
+#else
 		Cell cell = Scen->Get_Waypoint_Cell(EffectLocation);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Map.Is_Valid(cell)) return false;
+#endif
 		Coord coord = Map[cell].Center_Coord();
 		int type = BuildingTypeClass::From_Name(TechnoID);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (unsigned(type)<unsigned(BuildingTypes.Count()) && BuildingTypes[type]) {
+			const bool buildup=GameExtensions::Battle::Action(YR_B_BUILD_ACTION,house,type,125,
+				TriggerRect.X,EffectLocation,cell.X,cell.Y,0) && BuildingTypes[type]->Get_Buildup_Data();
+#else
 		if (type >= 0 && type <= BuildingTypes.Count() && BuildingTypes[type] != NULL) {
+#endif
 			BuildingClass * building = (BuildingClass *)BuildingTypes[type]->Create_One_Of(house);
 			if (building != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto ref=YR::Common::Reference(*building);
+				if (buildup) {
+					building->QueueMission(MISSION_CONSTRUCTION,false);
+					building->Commence();
+				}
+				if (!building->ForceCreate(coord, 0)) {
+					// Unlimbo failure already deletes it; blocked placement does not.
+					if (YR::Common::Resolve(ref).object==building) building->Delete_Me();
+				} else {
+					if (!buildup && !building->ActuallyPlacedOnMap) building->Grand_Opening(false);
+#else
 				if (!building->ForceCreate(coord, 0)) {
 					building->Delete_Me();
 				} else {
 					building->Grand_Opening(false);
+#endif
 					return(true);
 				}
 			}

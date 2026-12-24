@@ -123,6 +123,7 @@ static void PhobosBoardingChecks(HouseClass &owner)
 {
     UnitTypeClass vehicle("D207BUS");
     InfantryTypeClass passenger("D207RIDER");
+    passenger.MaxSpeed = MPHType(24);
     passenger.Speed = SPEED_FOOT;
     struct Transport final : UnitClass {
         int requests = 0;

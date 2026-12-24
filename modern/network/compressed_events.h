@@ -30,6 +30,9 @@ inline bool Decode_Uncompressed(std::span<const std::uint8_t> input, std::vector
         Decoded next;
         if (!EventPacket::Read(input, next.event, next.payload)) return false;
         if (next.event.ID < 0 || next.event.ID >= 8) return false;
+        if (next.event.Type==EventClass::MODULE_INPUT && (decoded.empty() ||
+            decoded.front().event.Type!=EventClass::FRAMEINFO ||
+            decoded.front().event.ID!=next.event.ID)) return false;
         if (next.event.Type == EventClass::FRAMESYNC) continue;
         next.event.IsExecuted = false;
         decoded.push_back(next);

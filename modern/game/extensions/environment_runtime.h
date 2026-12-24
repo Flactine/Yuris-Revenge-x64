@@ -5,6 +5,8 @@ class TechnoClass;
 class UnitClass;
 class BuildingClass;
 class CellClass;
+class FootClass;
+class Cell;
 class Coord;
 #include "rect.h"
 struct IStream;
@@ -20,6 +22,8 @@ constexpr LightPhase Phase(int64_t now,int64_t start,int64_t end,int follow,int 
 }
 void EnterIce(const UnitClass&);
 bool IsPlatform(const CellClass&);
+void InvalidateWater();
+bool PlatformRoute(const FootClass&,const Cell&,const Cell&,int zone);
 bool UnderPlatform(const UnitClass&,const CellClass&);
 inline bool paving{};
 bool Pave(BuildingClass&);

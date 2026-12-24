@@ -56,7 +56,7 @@ struct Facility {
         BuildupTime(-1), SellTime(-1), AIBaseNormal(-1), AIInnerBase(-1) {}
     explicit Facility(NoInitClass const &) {}
     bool IsAcademy() const { return Infantry > 0 || Aircraft > 0 || Vehicle > 0 || Building > 0; }
-    float Bonus(TechnoTypeClass const &type) const;
+    float Bonus(TechnoTypeClass const &type,bool countryFilter=false) const;
     void Read(CCINIClass const &ini, char const *section);
     void Detach(AbstractClass const *target);
     HRESULT Load(IStream *stream);

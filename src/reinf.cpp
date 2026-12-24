@@ -7,6 +7,8 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
+#include "game/engine_combat.h"
+#include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/heading.h"
 #endif
 
@@ -73,7 +75,64 @@ bool FUN_0065D8D0(void)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-static FootClass * _Create_Group(TeamTypeClass const * teamtype, bool drop_pod);
+namespace {
+// One synchronous creation. Only the team instance owns this new script;
+// the TeamType and its script template remain available for a retry.
+struct PendingReinforcement {
+	TeamClass *team = nullptr;
+	int slot = -1;
+	int id = 0;
+
+	TeamClass *Create(TeamTypeClass const *type, HouseClass *owner)
+	{
+		slot = Teams.Count();
+		team = new TeamClass(type, owner);
+		if (team) id = team->Fetch_ID();
+		return team;
+	}
+
+	~PendingReinforcement()
+	{
+		// Do not touch a retired team, a replacement in its slot or a
+		// partially placed group. No scan of the live team list.
+		if (!team || slot >= Teams.Count() || Teams[slot] != team ||
+			team->Fetch_ID() != id || !team->Is_Empty()) return;
+		delete team->Script;
+		team->Script = nullptr;
+		if (!GameActive && team->Class) --team->Class->Number;
+		delete team;
+	}
+};
+
+// Only the unplaced suffix is still ours. Attach_Team may already have
+// packed its new passengers. Unit destruction skips cargo in ScenarioInit.
+void DiscardUnplaced(FootClass *head)
+{
+	using YR::Common::Combat::Engine::Identity;
+	while (head) {
+		auto *next = static_cast<FootClass *>(head->Next);
+		const Identity following(next);
+		head->Next = nullptr;
+		if (head->Cargo.Is_Something_Attached()) {
+			// Notify the host of one empty roster, not each intermediate state.
+			const Identity holder(head);
+			CargoClass discarded;
+			head->Cargo.TransferTo(discarded);
+			while (auto *rider = discarded.Detach_Object()) {
+				rider->Transporter = nullptr;
+				if (!GameActive && rider->Team) rider->Team->Remove(rider);
+				delete rider;
+			}
+			if (!holder.Matches(head)) head = nullptr;
+		}
+		if (head && !GameActive && head->Team) head->Team->Remove(head);
+		delete head;
+		head = following.Matches(next) ? next : nullptr;
+	}
+}
+}
+
+static FootClass * _Create_Group(TeamTypeClass const * teamtype, AircraftTypeClass const **dropPlane, PendingReinforcement &pending);
 #else
 FootClass * _Create_Group(TeamTypeClass const * teamtype);
 #endif
@@ -139,22 +198,83 @@ static TechnoClass * _Who_Can_Pop_Out_Of(Cell origin)
 	return candidate;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+struct EntryHeight {
+	int id,x,y,agl;
+};
+// One synchronous Unlimbo only. A nested placement restores the outer
+// request, and an unrelated creation never consumes another plane's height.
+thread_local EntryHeight entryHeight{};
+struct EntryScope {
+	EntryHeight previous=entryHeight;
+	EntryScope() { entryHeight={}; ++ScenarioInit; }
+	~EntryScope() { --ScenarioInit; entryHeight=previous; }
+};
+}
+int GameExtensions::Battle::EntryAltitude(const TechnoClass& plane,int x,int y) noexcept
+{
+	if (entryHeight.agl<=0 || entryHeight.id!=plane.Fetch_ID() || x!=entryHeight.x ||
+		y!=entryHeight.y) return 0;
+	const int height=entryHeight.agl;
+	entryHeight={};
+	return height;
+}
+int GameExtensions::Battle::PlaceReinforcement(TechnoClass& plane,Cell dest)
+{
+	Coord location(dest);
+	Dir256 facing=DIR_N;
+	EntryScope scope;
+	if (Enabled(YR_B_AIR_SPAWN) && plane.IsALoaner && plane.House && plane.Fetch_RTTI()==RTTI_AIRCRAFT) {
+		AbstractClass* focus=plane.TarCom;
+		if (!focus) focus=static_cast<AircraftClass&>(plane).NavCom;
+		auto* type=static_cast<AircraftClass&>(plane).Class;
+		if (type && !type->MissileSpawn && focus && dest!=CELL_NONE) {
+			const auto center=focus->Center_Coord();
+			YR_BPointV1 point{location.X,location.Y,location.Z};
+			int height=0,dir=DIR_N;
+			if (AirSpawn(*type,*plane.House,{center.X,center.Y,center.Z},point,dir,height)) {
+				location=Coord(point.x,point.y,point.z);
+				facing=Dir256(dir);
+				entryHeight={plane.Fetch_ID(),location.X,location.Y,height};
+			}
+		}
+	}
+	return plane.Unlimbo(location,facing);
+}
+#endif
 static inline int _Place_Reinforcement(TechnoClass * plane, Cell const & dest)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return GameExtensions::Battle::PlaceReinforcement(*plane,dest);
+#else
 	ScenarioInit++;
 	Coord location(dest);
 	int placed = plane->Unlimbo(location, DIR_N);
 	ScenarioInit--;
 	return placed;
+#endif
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+const AircraftTypeClass* GameExtensions::Battle::DropPlane(const TeamTypeClass& type,
+    const HouseClass& owner,const AircraftTypeClass* fallback) noexcept
+{
+    if (!Enabled(YR_B_DROP_PLANE)) return fallback;
+    auto e=Native(YR_B_DROP_PLANE,fallback ? fallback->Fetch_Heap_ID() : -1,&owner);
+    e.type_index=type.Fetch_Heap_ID();
+    e.data.drop.name=type.Name();
+    const int index=Reduce(e,0,AircraftTypes.Count()-1);
+    return unsigned(index)<unsigned(AircraftTypes.Count()) && AircraftTypes[index] ? AircraftTypes[index] : fallback;
+}
+static bool _Create_Paradrop(TeamTypeClass const * teamtype, FootClass * object, Cell origin,
+    AircraftTypeClass const *ptype)
+#else
 static bool _Create_Paradrop(TeamTypeClass const * teamtype, FootClass * object, Cell origin)
+#endif
 {
 	Cell dest;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	auto *ptype = AresDrop::Plane(*object->House);
-	if (!ptype) return false;
-#else
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	TechnoTypeClass const * ptype = AircraftTypes[AircraftTypeClass::From_Name("PDPLANE")];
 #endif
 	ScenarioInit++;
@@ -169,7 +289,11 @@ static bool _Create_Paradrop(TeamTypeClass const * teamtype, FootClass * object,
 			if (source < 0 || source > 3) {
 				source = object->House->FUN_0050DA80();
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			dest = GameExtensions::Battle::AirEdgeCell(ptype, *object->House, false, source, nullptr, origin);
+#else
 			dest = Map.Calculated_Cell((SourceType)source, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+#endif
 		}
 		plane->QueueMission(MISSION_PARADROP_APPROACH, false);
 		plane->Assign_Destination(NULL, true);
@@ -192,8 +316,14 @@ bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool drop_pod = teamtype && teamtype->IsDroppod;
-	FootClass *object = _Create_Group(teamtype, drop_pod);
-	if (!object || !object->Team) return false;
+	AircraftTypeClass const *dropPlane = nullptr;
+	PendingReinforcement pending;
+	FootClass *object = _Create_Group(teamtype, drop_pod ? &dropPlane : nullptr, pending);
+	if (!object) return false;
+	if (object->Team != pending.team) {
+		DiscardUnplaced(object);
+		return false;
+	}
 #else
 	if (!teamtype || !teamtype->TaskForce->ClassCount) return false;
 	if (teamtype->Script == NULL || teamtype->Script->MissionCount == 0) {
@@ -234,8 +364,16 @@ bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 	if (!drop_pod) {
 		ok = Create_Reinforcement(teamtype, object, origin, onmap);
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ok = _Create_Paradrop(teamtype, object, origin, dropPlane);
+		if (!ok) DiscardUnplaced(object);
+#else
 		ok = _Create_Paradrop(teamtype, object, origin);
+#endif
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!ok) return false;
+#endif
 	if (ok && teamtype->Get_House() != NULL && teamtype->Get_House()->Is_Ally(PlayerPtr)) {
 		Remember_Radar_Event_Cell(origin);
 	}
@@ -244,13 +382,17 @@ bool __fastcall Do_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 
 // FUNCTION: GAMEMD 0x0065DD30
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-static FootClass * _Create_Group(TeamTypeClass const * teamtype, bool drop_pod)
+static FootClass * _Create_Group(TeamTypeClass const * teamtype, AircraftTypeClass const **dropPlane, PendingReinforcement &pending)
 {
 	if (!teamtype || !teamtype->TaskForce) return nullptr;
 	const auto &force = *teamtype->TaskForce;
 	if (force.ClassCount <= 0 || force.ClassCount > MAX_TEAM_CLASSCOUNT) return nullptr;
 	HouseClass *owner = teamtype->Get_House();
-	if (!owner || owner->IsDefeated || (drop_pod && !AresDrop::Plane(*owner))) return nullptr;
+	if (!owner || owner->IsDefeated) return nullptr;
+	if (dropPlane) {
+		*dropPlane = GameExtensions::Battle::DropPlane(*teamtype,*owner,AresDrop::Plane(*owner));
+		if (!*dropPlane) return nullptr;
+	}
 
 	// Validate before allocating a fallback script or team. Fold both transport
 	// queries into the same bounded pass over this task force.
@@ -274,7 +416,8 @@ static FootClass * _Create_Group(TeamTypeClass const * teamtype, bool drop_pod)
 		orders->MissionList[0] = TeamMissionClass(TMISSION_GUARD, 0);
 		orders->MissionCount = 1;
 	}
-	TeamClass *team = new TeamClass(teamtype, owner);
+	TeamClass *team = pending.Create(teamtype, owner);
+	if (!team) return nullptr;
 #else
 FootClass * _Create_Group(TeamTypeClass const * teamtype)
 {
@@ -336,8 +479,20 @@ FootClass * _Create_Group(TeamTypeClass const * teamtype)
 
 				if (team != NULL) {
 					ScenarioInit++;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const bool admitted = team->AddMember(temp, false);
+					ScenarioInit--;
+					if (!admitted || temp->Team != team) {
+						// No ownership has passed to a transport or the map yet.
+						DiscardUnplaced(temp);
+						DiscardUnplaced(object);
+						DiscardUnplaced(transport);
+						return nullptr;
+					}
+#else
 					team->AddMember(temp, false);
 					ScenarioInit--;
+#endif
 					temp->IsInitiated = true;
 				}
 
@@ -374,14 +529,9 @@ transporter:
 	}
 
 	if (transport == NULL && object == NULL) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// The team destructor unregisters the team, but not its new script instance.
-		if (team) {
-			delete team->Script;
-			team->Script = nullptr;
-		}
-#endif
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (team != NULL) delete team;
+#endif
 		return NULL;
 	}
 
@@ -505,7 +655,13 @@ bool Create_Reinforcement(TeamTypeClass const * teamtype, FootClass * object, Ce
 					continue;
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Keep the current head until the entire unplaced suffix is released.
+				ScenarioInit--;
+				break;
+#else
 				delete object;
+#endif
 			}
 
 			ScenarioInit--;
@@ -517,6 +673,13 @@ bool Create_Reinforcement(TeamTypeClass const * teamtype, FootClass * object, Ce
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	}
+	if (object) {
+		object->Next = o;
+		DiscardUnplaced(object);
+	}
+#else
 	} else if (object != NULL) {
 		delete object;
 	}
@@ -530,6 +693,7 @@ bool Create_Reinforcement(TeamTypeClass const * teamtype, FootClass * object, Ce
 			delete old;
 		}
 	}
+#endif
 
 	return(okvoice);
 }
@@ -558,7 +722,7 @@ bool AresDrop::Send(HouseClass &owner, AbstractClass &target, AircraftTypeClass 
 	obj->IsALoaner = true;
 	int edge = owner.Control.Edge;
 	if (edge < 0 || edge > 3) edge = owner.FUN_0050DA80();
-	Cell entry = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+	Cell entry = GameExtensions::Battle::AirEdgeCell(plane, owner, false, edge, &target, CELL_NONE);
 	AbstractClass* destination=&target;
 	GameExtensions::Heading::Route(*obj,0,1,entry,destination);
 	obj->QueueMission(MISSION_PARADROP_APPROACH, false);
@@ -588,7 +752,11 @@ int __fastcall Create_Paradrop_Planes(HouseClass * house, int air, int number, M
 
 		int edge = house->Control.Edge;
 		if (edge < 0 || edge > 3) edge = house->FUN_0050DA80();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Cell newcell = GameExtensions::Battle::AirEdgeCell(AircraftTypes[air], *house, false, edge, tarcom ? tarcom : navcom, CELL_NONE);
+#else
 		Cell newcell = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (mission==MISSION_PARADROP_APPROACH)
@@ -634,7 +802,11 @@ int __fastcall Create_Airstrike_Planes(HouseClass * house, int air, int number, 
 
 	int edge = house->Control.Edge;
 	if (edge < 0 || edge > 3) edge = house->FUN_0050DA80();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Cell edgecell = GameExtensions::Battle::AirEdgeCell(AircraftTypes[air], *house, false, edge, tarcom ? tarcom : navcom, CELL_NONE);
+#else
 	Cell edgecell = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+#endif
 
 	int sub;
 	for (sub = 0; sub < number; sub++) {
@@ -702,7 +874,11 @@ int __fastcall Create_Spy_Planes(HouseClass * house, int air, int number, Missio
 
 		int edge = house->Control.Edge;
 		if (edge < 0 || edge > 3) edge = house->FUN_0050DA80();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Cell newcell = GameExtensions::Battle::AirEdgeCell(AircraftTypes[air], *house, false, edge, tarcom ? tarcom : navcom, CELL_NONE);
+#else
 		Cell newcell = Map.Calculated_Cell((SourceType)edge, CELL_NONE, CELL_NONE, SPEED_WINGED, true, MZONE_NORMAL);
+#endif
 
 		auto* destination=tarcom;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -756,8 +932,13 @@ void __fastcall Remember_Radar_Event_Cell(Cell const & cell);
 bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOINT wp)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	FootClass *object = _Create_Group(teamtype, false);
-	if (!object || !object->Team) return false;
+	PendingReinforcement pending;
+	FootClass *object = _Create_Group(teamtype, nullptr, pending);
+	if (!object) return false;
+	if (object->Team != pending.team) {
+		DiscardUnplaced(object);
+		return false;
+	}
 #else
 	if (!teamtype || !teamtype->TaskForce->ClassCount) return(false);
 
@@ -818,6 +999,9 @@ bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOIN
 			} else {
 				nearcell = Map.Nearby_Location(Cell(cellptr->Center_Coord()), object->Techno_Type_Class()->Speed);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (nearcell == CELL_NONE) break;
+#endif
 			cellptr = &Map[nearcell];
 			if (!isunit && !isair) {
 				dest = cellptr->Closest_Free_Spot(cellptr->Center_Coord());
@@ -830,7 +1014,11 @@ bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOIN
 		coord.X = dest.X;
 		coord.Y = dest.Y;
 		ScenarioInit++;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool ok = dest != COORD_NONE && object->Unlimbo(coord, DIR_N);
+#else
 		int ok = object->Unlimbo(coord, DIR_N);
+#endif
 		ScenarioInit--;
 		if (ok) {
 			IPiggybackPtr piggy(object->Locomotion);
@@ -853,7 +1041,11 @@ bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOIN
 				object->Next = NULL;
 			}
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			DiscardUnplaced(object);
+#else
 			delete object;
+#endif
 			object = next;
 			if (object != NULL) {
 				next = (FootClass *)(ObjectClass *)object->Next;
@@ -862,6 +1054,9 @@ bool __fastcall Do_Chrono_Reinforcements(TeamTypeClass const * teamtype, WAYPOIN
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!placed) return false;
+#endif
 	object = placed;
 	placed = (FootClass *)(ObjectClass *)object->Next;
 	object->Next = NULL;

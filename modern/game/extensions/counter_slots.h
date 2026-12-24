@@ -28,6 +28,23 @@ typedef struct YR_CounterSlotsV1 {
         const char* other,uint32_t kind,double size,YR_CounterSlotV1* out);
     int32_t (__cdecl *allows)(const char* weapon,const char* slot);
 } YR_CounterSlotsV1;
+// Optional seat choice. The engine supplies the live nested manifest
+// and authoritative free capacity only for an eligible local slot.
+typedef struct YR_SeatPolicyV1 {
+    YR_CounterSlotsV1 base;
+    int32_t (__cdecl *select)(const char*,const char*,uint32_t,double,int32_t same,int32_t allied,
+        int32_t nested,int32_t fallback,void*,int32_t (__cdecl *fits)(void*,uint32_t,const YR_CounterSlotV1*));
+} YR_SeatPolicyV1;
+// Optional offline suffix returned by slots(). select can be null.
+// Read only after base.base.struct_size covers the entire suffix.
+// One raw sum for a single house and channel, before ANY/ALL. Explicit
+// targets supply their positive threshold, implicit targets use 1.
+// Pure decision: 1 reached, 0 not reached, otherwise native fallback.
+// Do not alter displayed thresholds, pressure, overload or other channels.
+typedef struct YR_ThresholdPolicyV1 {
+    YR_SeatPolicyV1 base;
+    int32_t (__cdecl *reached)(double total,double need,int32_t explicit_target);
+} YR_ThresholdPolicyV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

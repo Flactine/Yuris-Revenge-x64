@@ -12,6 +12,7 @@
 #include "game/type_select.h"
 #include "game/extensions/core_delivery.h"
 #include "game/extensions/unit_runtime.h"
+#include "game/extensions/rule_views.h"
 #include "game/spawn.h"
 #endif
 
@@ -79,6 +80,23 @@ extern bool AllowVoice;
 #undef LoadString
 #endif
 #include "stringtable.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/type_match.h"
+#include "game/extensions/yrpp_b2_widget.inc"
+#include "game/extensions/client_presentation.h"
+#include "game/extensions/yrpp_b2_share.inc"
+#include "game/extensions/rules_session.h"
+extern bool UserInputLocked;
+#include "game/extensions/yrpp_b_commands.h"
+#include "game/extensions/extension_sidebar.h"
+#include "_surface.h"
+#include "dsurface.h"
+#include "game/extensions/techno_ref.h"
+#include <vector>
+#include <unordered_map>
+#include "globals.h"
+#endif
 
 typedef DynamicVectorClass<TechnoClass *> TechnoList;
 TechnoList * DAT_00B0FE6C;
@@ -206,12 +224,19 @@ void FUN_00730AF0(void)
 	bool deployed = false;
 	bool undeployed = false;
 	int count = CurrentObject.Count();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::RuleViews::DeployGroup group(count);
+	const bool needAll=planningDeploy || group.Active();
+#else
+	constexpr bool needAll=planningDeploy;
+#endif
 	for (int i = 0; i < count; i++) {
 		object = CurrentObject[i];
 		if (object) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Reuse the mixed-selection classification pass. A deployable
 			// actor anywhere in the group reserves D for the map click.
+			if (group.Active() && object->Is_Techno()) group.Include(object->Techno_Type_Class());
 			if (planningDeploy && object->Is_Techno() &&
 				GameExtensions::Units::CanPlanDeployment(*static_cast<TechnoClass*>(object))) return;
 #endif
@@ -221,14 +246,14 @@ void FUN_00730AF0(void)
 				} else {
 					undeployed = true;
 				}
-				if (deployed && undeployed && !planningDeploy) break;
+				if (deployed && undeployed && !needAll) break;
 			} else if (object->RTTI == RTTI_UNIT && ((UnitClass *)object)->Class->IsSimpleDeployer) {
 				if (((UnitClass *)object)->FUN_00746D90()) {
 					deployed = true;
 				} else {
 					undeployed = true;
 				}
-				if (deployed && undeployed && !planningDeploy) break;
+				if (deployed && undeployed && !needAll) break;
 			}
 		}
 	}
@@ -237,7 +262,10 @@ void FUN_00730AF0(void)
 		if (object && (object->Can_Player_Move() || object->Can_Player_Fire()) && (object->AbstractFlags & 1)) {
 			TechnoClass * techno = (TechnoClass *)object;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (techno->Can_Attack_Now() && (GameExtensions::Core::CanDeploy(*techno) || techno->Can_Deploy_Now()) && !techno->Berzerk) {
+			const bool deployFire=object->RTTI==RTTI_BUILDING && techno->House->Is_Player_Control() &&
+				GameExtensions::RuleViews::CanDeployFire(static_cast<BuildingClass*>(techno)->Class);
+			if (techno->Can_Attack_Now() && (deployFire || GameExtensions::Core::CanDeploy(*techno) || techno->Can_Deploy_Now()) && !techno->Berzerk) {
+				if (group.Active() && !group.Allows(techno->Techno_Type_Class())) continue;
 #else
 			if (techno->Can_Attack_Now() && techno->Can_Deploy_Now() && !techno->Berzerk) {
 #endif
@@ -275,6 +303,10 @@ void FUN_00730D60(void)
 			if (object && (object->AbstractFlags & 1)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				TechnoClass * techno = (TechnoClass *)object;
+				if (GameExtensions::Battle::SharedOrders::Local(techno)) {
+					if (!techno->Player_Assign_Mission(MISSION_GUARD_AREA,techno->Get_Target_Cell_Ptr(),nullptr,nullptr)) return;
+					continue;
+				}
 				if (!techno->House->Is_Player_Control() || techno->Berzerk || !techno->Can_Player_Move()) continue;
 #endif
 				if (object->Can_Player_Move() && object->Can_Player_Fire() && object->RTTI != RTTI_BUILDING) {
@@ -306,6 +338,12 @@ void FUN_00730EA0(void)
 		bool ok = true;
 		for (int i = 0; i < count; i++) {
 			ObjectClass * object = CurrentObject[i];
+			#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (GameExtensions::Battle::SharedOrders::Local(object)) {
+				if (!static_cast<TechnoClass*>(object)->Player_Assign_Mission(MISSION_GUARD,nullptr,nullptr,nullptr)) return;
+				continue;
+			}
+#endif
 			if (object && (object->AbstractFlags & 1) && (object->Can_Player_Move() || object->Can_Player_Fire())) {
 				TechnoClass * techno = (TechnoClass *)object;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -407,6 +445,287 @@ static inline void Cancel_Modes(void)
 	Map.Sell_Mode_Control(0);
 	Map.Place_Beacon_Mode_Control(0);
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+// Only a real KEY or KEY_RESULT may inspect a selection. No engine
+// pointers leave the host. A separate cursor in each extension can keep
+// references across key-downs; authority is checked again on every read.
+struct KeyRead {
+	bool message=true;
+	bool choosing=true;
+	bool open=false;
+	std::unordered_map<const TechnoTypeClass*,int> ordinals;
+};
+thread_local KeyRead* keyRead=nullptr;
+bool ReadingKey() noexcept {
+	return keyRead && keyRead->open && GameExtensions::Battle::InCallback();
+}
+int32_t __cdecl SelectedAt(uint32_t i,YR_BSelectionV1* out) noexcept {
+	if (!ReadingKey() || !out || i>=unsigned(CurrentObject.Count())) return 0;
+	auto* obj=CurrentObject[i];
+	if (!obj || !obj->Is_Techno()) return 0;
+	auto* t=static_cast<TechnoClass*>(obj);
+	if (!t->House || !t->TClass || !Player_Owned(t)) return 0;
+	auto ref=GameExtensions::TechnoRefs::Make(*t);
+	if (!ref.registration) return 0;
+	*out={ref,t->TClass->Fetch_Heap_ID()};
+	return 1;
+}
+// Explicit KEY requests only. DisplayClass::Next_Object restarts at the
+// first layer on each call. Continue from the last slot instead, so one
+// complete cycle visits each displayed candidate at most once. No list
+// survives the callback or needs capture, theater or load invalidation.
+int32_t __cdecl NextOwned(uint64_t* cursor,YR_BSelectionV1* out) noexcept {
+	if (!ReadingKey() || !keyRead->choosing || !cursor || !out) return 0;
+	constexpr LayerType layers[]={LAYER_GROUND,LAYER_AIR,LAYER_TOP};
+	for (uint64_t layer=*cursor>>32;layer<3;++layer) {
+		const auto& objects=DisplayClass::Layer[layers[layer]];
+		for (uint32_t i=uint32_t(*cursor);i<unsigned(objects.Count());++i) {
+			*cursor=(layer<<32)|(i+1u);
+			auto* obj=objects[i];
+			if (!obj || !obj->Is_Techno()) continue;
+			auto* t=static_cast<TechnoClass*>(obj);
+			if (!t->House || !t->TClass || !t->IsActive || !Player_Owned(t) ||
+				!t->Is_Players_Army() || !t->CanBeSelectedNow() || t->IsBeingWarpedOut()) continue;
+			const auto ref=GameExtensions::TechnoRefs::Make(*t);
+			if (!ref.registration) continue;
+			*out={ref,t->TClass->Fetch_Heap_ID()};
+			return 1;
+		}
+		*cursor=(layer+1)<<32;
+	}
+	return 0;
+}
+const TechnoClass* KeyCandidate(const YR_TechnoRefV1* ref) noexcept {
+	if (!ReadingKey() || !keyRead->choosing || !ref) return nullptr;
+	const TechnoClass* t=nullptr;
+	if (GameExtensions::TechnoRefs::ResolveRef(ref,YR_TECHNO_ANY_TYPE,t)!=YR_TECHNO_OK ||
+		!t->House || !t->TClass || !t->IsActive || t->Strength<=0 || t->IsInLimbo ||
+		!Player_Owned(const_cast<TechnoClass*>(t)) || !t->Is_Players_Army() ||
+		!t->CanBeSelectedNow() || t->IsBeingWarpedOut()) return nullptr;
+	return t;
+}
+int32_t __cdecl Harvesting(const YR_TechnoRefV1* ref) noexcept {
+	const auto* t=KeyCandidate(ref);
+	return t ? int(GameExtensions::HarvestingNow(*t)) : -1;
+}
+int32_t __cdecl SelectionTraits(const YR_TechnoRefV1* ref) noexcept {
+	const auto* t=KeyCandidate(ref);
+	if (!t) return -1;
+	const bool miner=t->TClass->Enslaves || (t->Fetch_RTTI()==RTTI_UNIT &&
+		static_cast<const UnitTypeClass*>(t->TClass)->Harvester);
+	int flags=(miner ? YR_B_DEFAULT_HARVESTER : 0) | (t->IsMindControlled() ? YR_B_CONTROLLED : 0) |
+		(t->MindControlledByAUnit ? YR_B_PERMANENT : 0);
+	if (CompositeSurface && TacticalMap) {
+		const auto rect=CompositeSurface->Get_Rect();
+		const auto pixel=TacticalMap->Coord_To_Pixel_Absolute(t->Get_Coord());
+		const int64_t x=int64_t(pixel.X)-TacticalMap->TacPixelX;
+		const int64_t y=int64_t(pixel.Y)-TacticalMap->TacPixelY;
+		if (x>=0 && x<=rect.Width && y>=0 && y<=rect.Height) flags|=YR_B_ON_SCREEN;
+	}
+	return flags;
+}
+int32_t __cdecl DescribeKey(const YR_TechnoRefV1* ref,int ordinal,YR_BSelectionInfoV1* out) noexcept {
+	if (!ReadingKey() || !ref || unsigned(ordinal)>1 || !out || out->struct_size<sizeof(*out)) return 0;
+	const TechnoClass* t=nullptr;
+	if (GameExtensions::TechnoRefs::ResolveRef(ref,YR_TECHNO_ANY_TYPE,t)!=YR_TECHNO_OK ||
+		!t->TClass || !t->House || t->Strength<=0 || t->IsInLimbo ||
+		!Player_Owned(const_cast<TechnoClass*>(t))) return 0;
+	const auto* type=t->TClass;
+	int order=-1;
+	if (ordinal) try {
+		// Only on an explicit tie-break request. The native unified array
+		// has no inverse index. Build it once per key, never once per unit.
+		auto& index=keyRead->ordinals;
+		if (index.empty()) {
+			index.reserve(TechnoTypes.Count());
+			for (int i=0;i<TechnoTypes.Count();++i) index.emplace(TechnoTypes[i],i);
+		}
+		auto it=index.find(type);
+		if (it==index.end() || unsigned(it->second)>=unsigned(TechnoTypes.Count()) ||
+			TechnoTypes[it->second]!=type) return 0;
+		order=it->second;
+	} catch (...) { return 0; }
+	*out={sizeof(*out),int(t->Fetch_RTTI()),type->Fetch_Heap_ID(),type->Cost,type->Cost_Of(t->House),
+		order,int(t->IsSelected),int(t->CanBeSelectedNow() && !t->IsBeingWarpedOut()),
+		type->Name(),type->Selection_Group(),reinterpret_cast<const uint16_t*>(t->Full_Name())};
+	return 1;
+}
+const uint16_t* __cdecl LocalizedKey(const char* key) noexcept {
+	if (!ReadingKey() || !StringTable::IsLoaded || !key || !*key || strnlen(key,64)>=64 ||
+		!strncmp(key,"NOSTR:",6)) return nullptr;
+	try {
+		const auto* text=StringTable::LoadString(key,nullptr,__FILE__,__LINE__);
+		return text && *text && wcsncmp(text,L"MISSING:",8)
+			? reinterpret_cast<const uint16_t*>(text) : nullptr;
+	} catch (...) { return nullptr; }
+}
+int32_t __cdecl LocalSummary(const uint16_t* line,uint32_t length,int ticks) noexcept {
+	if (!ReadingKey() || !keyRead->message || !line ||
+		!length || length>=128 || ticks<1 || ticks>3600) return 0;
+	wchar_t copy[128]{};
+	static_assert(sizeof(wchar_t)==sizeof(*line));
+	std::memcpy(copy,line,length*sizeof(*line));
+	keyRead->message=false;
+	FUN_00730A90(copy,ticks);
+	return 1;
+}
+}
+bool GameExtensions::Battle::SidebarWheel(bool up,int x,int y) noexcept
+{
+	if (!PlayerPtr || !Enabled(YR_B_SIDEBAR_WHEEL)) return true;
+	auto e=Native(YR_B_SIDEBAR_WHEEL,1,PlayerPtr);
+	e.kind=int(up);
+	e.position={x,y,0};
+	return Reduce(e,0,1)!=0;
+}
+void GameExtensions::Battle::Widget::Release(int x,int y,int button) noexcept
+{
+	if (button!=1 || !Enabled(YR_B_WIDGET_PICK) ||
+		!Allowed(OfflineSession(),Planning_Active(),Session.MultiplayerObserver,
+			!UserInputLocked && TacticalMap && PlayerPtr && !PlayerPtr->IsDefeated)) return;
+	const auto ref=Pick(PlayerPtr,x,y,button);
+	if (!ref.registration) return;
+	auto resolve=[&]() -> TechnoClass* {
+		const TechnoClass* p=nullptr;
+		if (TechnoRefs::ResolveRef(&ref,YR_TECHNO_ANY_TYPE,p)!=YR_TECHNO_OK ||
+			!p->TClass || !p->IsActive || p->IsInLimbo || p->Strength<=0 ||
+			p->House!=PlayerPtr || p->IsBeingWarpedOut()) return nullptr;
+		auto* target=const_cast<TechnoClass*>(p);
+		return Player_Owned(target) ? target : nullptr;
+	};
+	auto* target=resolve();
+	if (!target) return;
+	const bool sole=target->IsSelected && CurrentObject.Count()==1;
+	const bool selectable=target->CanBeSelectedNow();
+	const int mode=GameExtensions::Client::Visual(YR_UI_WIDGET,0,2,sole,selectable);
+	if (mode!=1 && selectable && !sole) {
+		Cancel_Modes();
+		FUN_006DA740(TacticalMap);
+		target=resolve();
+		if (!target) return;
+		if (target->CanBeSelectedNow() && target->Select()) {
+			TechnoClass::Reset_Action_Line_Timer();
+			Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+			return;
+		}
+		target=resolve();
+	}
+	if (mode!=2 && target && TacticalMap) TacticalMap->Set_Tactical_Position(target->PositionCoord);
+}
+
+bool GameExtensions::Battle::LocalKey(uint32_t key,uint32_t modifiers) noexcept
+{
+	if (TacticalMap && PlayerPtr && key && Enabled(YR_B_VIEW) &&
+		(Session.MultiplayerObserver || PlayerPtr->IsDefeated)) {
+		auto e=Native(YR_B_VIEW,0,PlayerPtr);
+		e.data.input={key,modifiers,0,nullptr};
+		return Reduce(e,0,1)!=0;
+	}
+	if (KeyHeld(key)) return true;
+	if (keyRead || !Enabled(YR_B_KEY) || !TacticalMap || !PlayerPtr || PlayerPtr->IsDefeated ||
+		Session.MultiplayerObserver || !key || unsigned(CurrentObject.Count())>4096) return false;
+	try {
+		// Only unbound key-downs with listeners. Snapshot exactly the selected
+		// entries, never the techno list. The returned subset can include
+		// surviving objects from an earlier key-down (cycling across types).
+		std::vector<YR_BSelectionV1> snapshot;
+		snapshot.reserve(CurrentObject.Count());
+		for (int i=0;i<CurrentObject.Count();++i) {
+			auto* p=CurrentObject[i];
+			if (!p || !p->Is_Techno()) return false;
+			auto* actor=static_cast<TechnoClass*>(p);
+			if (!actor->House || !actor->TClass || !Player_Owned(actor)) return false;
+			auto ref=TechnoRefs::Make(*actor);
+			if (!ref.registration) return false;
+			snapshot.push_back({ref,actor->TClass->Fetch_Heap_ID()});
+		}
+		auto event=Native(YR_B_KEY,0,PlayerPtr);
+		event.type_index=int32_t(sizeof(YR_BInputV1));
+		event.data.input={key,modifiers,uint32_t(snapshot.size()),snapshot.data(),LocalSummary,DescribeKey,SelectedAt,NextOwned,Harvesting,SelectionTraits,LocalizedKey};
+		KeyRead ctx;
+		struct Reset { ~Reset() { keyRead=nullptr; } } reset;
+		keyRead=&ctx;
+		ctx.open=true;
+		auto result=Decide(event);
+		ctx.open=false;
+		if (!result.value) return false;
+		const auto finish=[&](bool accepted) {
+			if (Enabled(YR_B_KEY_RESULT)) {
+				ctx.choosing=false;
+				auto post=Native(YR_B_KEY_RESULT,accepted,PlayerPtr);
+				post.kind=result.value;
+				post.data.input={key,modifiers,uint32_t(CurrentObject.Count()),nullptr,LocalSummary,DescribeKey,SelectedAt};
+				ctx.open=true;
+				Reduce(post,0,1);
+				ctx.open=false;
+			}
+			return accepted;
+		};
+		if (result.value==YR_B_SELECTION_MISS) {
+			Cancel_Modes();
+			if (Rule && Rule->SystemError!=-1) VocClass::PlayGlobal(Rule->SystemError,1.0f,0x2000);
+			return finish(true);
+		}
+		if (result.value==YR_B_CLEAR_SELECTION) {
+			FUN_006DA740(TacticalMap);
+			TechnoClass::Reset_Action_Line_Timer();
+			return finish(true);
+		}
+		if (!result.count) return finish(true);
+		// Validate the entire bounded response before touching selection.
+		// Native Select can fire triggers, so re-resolve each ref at use.
+		std::vector<YR_TechnoRefV1> chosen(result.selection,result.selection+result.count);
+		const bool focus=result.value==YR_B_FOCUS_SELECTION;
+		const bool group=result.value==YR_B_SELECT_GROUP;
+		auto eligible=[&](const YR_TechnoRefV1& ref) -> TechnoClass* {
+			const TechnoClass* p=nullptr;
+			if (TechnoRefs::ResolveRef(&ref,YR_TECHNO_ANY_TYPE,p)!=YR_TECHNO_OK ||
+				!p->House || !p->TClass || !p->IsActive || p->Strength<=0 || p->IsInLimbo ||
+				((focus || group) && !p->Is_Players_Army()) ||
+				!p->CanBeSelectedNow() || p->IsBeingWarpedOut()) return nullptr;
+			auto* t=const_cast<TechnoClass*>(p);
+			return Player_Owned(t) ? t : nullptr;
+		};
+		for (const auto& ref:chosen) if (!eligible(ref)) return finish(false);
+		if (focus || group) Cancel_Modes();
+		const bool same=chosen.size()==1 && snapshot.size()==1 &&
+			chosen[0].registration==snapshot[0].object.registration;
+		if (result.value==YR_B_REPLACE && same) return finish(true);
+		if (result.value==YR_B_REPLACE || group || (focus && !same)) FUN_006DA740(TacticalMap);
+		const bool voice=AllowVoice;
+		bool selected=false;
+		for (const auto& ref:chosen) {
+			auto* p=eligible(ref);
+			if (!p) continue;
+			if (result.value==YR_B_REMOVE_SELECTION) {
+				if (p->IsSelected) p->Unselect();
+			} else if (!p->IsSelected) {
+				const bool ok=p->Select();
+				if (group && ok) {
+					selected=true;
+					AllowVoice=false;
+				}
+			}
+		}
+		if (group) AllowVoice=voice;
+		TechnoClass::Reset_Action_Line_Timer();
+		if (group) {
+			Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+			return finish(selected && CurrentObject.Count()>0);
+		}
+		if (focus) {
+			auto* target=eligible(chosen.front());
+			if (!target || !target->IsSelected || CurrentObject.Count()!=1 || CurrentObject[0]!=target)
+				return finish(false);
+			Map.Center_Map();
+			Map.Flag_To_Redraw(GS_REDRAW_TACTICAL);
+		}
+		return finish(true);
+	} catch (...) { return false; }
+}
+#endif
 
 // FUNCTION: GAMEMD 0x007311C0
 void __fastcall FUN_007311C0(int group)
@@ -1004,6 +1323,9 @@ unsigned TypeSelectKeyTime;
 void __fastcall FUN_00732950(void);
 
 typedef DynamicVectorClass<char const *> NameList;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static NameList * Collect_Type_Names(GameExtensions::Battle::ModeSelection*);
+#endif
 NameList * FUN_00732D10(void);
 bool __fastcall Is_Named_Selectable(TechnoClass * techno, NameList * names);
 
@@ -1030,17 +1352,26 @@ void __fastcall Game::UICommands_TypeSelect_7327D0(char const * name)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-static bool __fastcall Named_Selection_Test(TechnoClass * techno, NameList * names)
+// Reuse the native visible prefix for the availability test. Remember
+// the first accepted item so that a successful query is never reissued.
+static int First_Type_Match(TechnoList* list,NameList* names,GameExtensions::Battle::ModeSelection& modes)
 {
-	bool selectable = Is_Named_Selectable(techno, names);
+	const int count=list->Count();
+	for (int i=0;i<count;++i) {
+		auto* t=(*list)[i];
+		if (!t->IsSelected && Is_Named_Selectable(t,names) && modes.Accept(t))
+			return i;
+	}
+	return -1;
+}
 #else
 static bool __fastcall Named_Selection_Test(TechnoClass * techno, int context)
 {
 	bool selectable = Is_Named_Selectable(techno, (NameList *)context);
-#endif
 	bool selected = techno->IsSelected;
 	return selectable && !selected;
 }
+#endif
 
 // FUNCTION: GAMEMD 0x00732950
 void __fastcall FUN_00732950(void)
@@ -1053,14 +1384,21 @@ void __fastcall FUN_00732950(void)
 	if (Unsorted::NavCycleMode != 2) {
 		DAT_00B0FE64 = false;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Battle::ModeSelection modes;
+	NameList * names=Collect_Type_Names(&modes);
+	int accepted=-1;
+#else
 	NameList * names = FUN_00732D10();
+#endif
 	TechnoList * list;
 	if (DAT_00B0FE64) {
 		list = Collect_Technos(Is_Owned_Active, 0);
 	} else {
 		list = Collect_Owned_Visible();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!Any_Of(list, Named_Selection_Test, names)) {
+		accepted=First_Type_Match(list,names,modes);
+		if (accepted<0) {
 #else
 		if (!Any_Of(list, Named_Selection_Test, (int)names)) {
 #endif
@@ -1074,7 +1412,12 @@ void __fastcall FUN_00732950(void)
 	int count = list->Count();
 	for (int i = 0; i < count; ++i) {
 		TechnoClass * techno = (*list)[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (i==accepted || (i>accepted && !techno->IsSelected && Is_Named_Selectable(techno,names) &&
+			modes.Accept(techno))) {
+#else
 		if (Is_Named_Selectable(techno, names)) {
+#endif
 			techno->Select();
 		}
 	}
@@ -1108,6 +1451,12 @@ bool __fastcall Is_Named_Selectable(TechnoClass * techno, DynamicVectorClass<cha
 			if (techno && techno->Fetch_RTTI() == RTTI_BUILDING) {
 				TechnoTypeClass const * type = techno->Techno_Type_Class();
 				bool can_undeploy = type->UndeploysInto != NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// The old IDMatches hook bypassed only IsVehicle during a
+				// type command. Keep native techno checks and final Select.
+				if (!can_undeploy && GameExtensions::RuleViews::BuildingTypeSelectable())
+					return techno->TechnoClass::CanBeSelectedNow();
+#endif
 				if (can_undeploy) {
 					return true;
 				}
@@ -1187,7 +1536,7 @@ static inline bool Add_Name(NameList * list, char const * name)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-void __fastcall Modern_Type_Select_Visible(char const * name, char const * deploys_into, char const * undeploys_into)
+void __fastcall Modern_Type_Select_Visible(TechnoClass * primary, char const * name, char const * deploys_into, char const * undeploys_into)
 {
 	if (Session.MultiplayerObserver) return;
 	FUN_006DA770(TacticalMap);
@@ -1201,7 +1550,7 @@ void __fastcall Modern_Type_Select_Visible(char const * name, char const * deplo
 	int count = list->Count();
 	for (int i = 0; i < count; i++) {
 		TechnoClass * techno = (*list)[i];
-		if (Is_Named_Selectable(techno, names)) techno->Select();
+		if (Is_Named_Selectable(techno, names) && GameExtensions::Battle::TypeMatch(primary,techno)) techno->Select();
 	}
 	AllowVoice = feedback;
 	delete list;
@@ -1210,7 +1559,12 @@ void __fastcall Modern_Type_Select_Visible(char const * name, char const * deplo
 #endif
 
 // FUNCTION: GAMEMD 0x00732D10
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+NameList * FUN_00732D10(void) { return Collect_Type_Names(nullptr); }
+static NameList * Collect_Type_Names(GameExtensions::Battle::ModeSelection* modes)
+#else
 NameList * FUN_00732D10(void)
+#endif
 {
 	NameList * list = new NameList(0, NULL);
 	int count = CurrentObject.Count();
@@ -1219,7 +1573,8 @@ NameList * FUN_00732D10(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		auto *type = object->Techno_Type_Class();
 		if (!type) continue;
-		Add_Name(list, type->Selection_Group());
+		if (modes && type->Gunner && object->Is_Techno()) modes->Add(static_cast<TechnoClass*>(object));
+		Add_Name(list, object->Selection_Group());
 		// Different members of the same group may have distinct deployment pairs.
 		if (Rule->TypeSelectUseDeploy) {
 			if (type->DeploysInto) Add_Name(list, type->DeploysInto->Selection_Group());

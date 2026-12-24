@@ -5,6 +5,9 @@
 #include "team_combat_api.h"
 #include "team_combat_orders.h"
 #include "team_masks.h"
+#include "yrpp_b2_access.h"
+#include "yrpp_b2_team.h"
+#include <cmath>
 #include "script_lists.h"
 #include "service_lookup.h"
 #include "globals.h"
@@ -38,17 +41,40 @@ struct Search {
     FootClass& leader;
     HouseClass* enemy;
     int zone;
+    YR_TargetPlanV1 target;
 
-    bool Accept(TechnoClass& t) const
+    static bool EnemyControl(const HouseClass& owner,const TechnoClass& t)
+    {
+        const TechnoClass* controller=t.MindControlledBy;
+        return t.IsMindControlled() && !owner.Is_Ally(static_cast<const ObjectClass*>(controller));
+    }
+
+    // Mix builds a ticket per available object in scenario order. Only
+    // the first member's diplomacy is used here, not the leader's zone.
+    bool Ticket(TechnoClass& t,const HouseClass& owner) const
+    {
+        if (!t.IsActive || !t.IsDown || !t.House || t.Strength<=0 || t.IsInLimbo ||
+            t.IsSinking || t.DestructionSettled || t.IsInTransport || t.Transporter || t.Absorbed)
+            return false;
+        const bool ally=owner.Is_Ally(t.House);
+        if (plan.kind==PH_COMBAT_ATTACK ? ally && !EnemyControl(owner,t) : ally!=bool(plan.friendly))
+            return false;
+        return ScriptLists::TargetSlot(plan.value,t.Techno_Type_Class())>=0;
+    }
+
+    bool Accept(TechnoClass& t,bool listed=false) const
     {
         if (&t==&leader || !t.IsActive || !t.IsDown || !t.House || t.Strength<=0 || t.IsInLimbo ||
             t.IsSinking || t.DestructionSettled || t.IsInTransport || t.Transporter || t.Absorbed ||
             t.TemporalTargetingMe || t.IsBeingWarpedOut() || (enemy && t.House!=enemy)) return false;
-        if (bool(plan.friendly)!=(leader.House==t.House || leader.House->Is_Ally(t.House))) return false;
+        const bool ally=leader.House->Is_Ally(t.House);
+        if (plan.kind==PH_COMBAT_ATTACK) {
+            if (leader.House==t.House || (ally && !EnemyControl(*leader.House,t))) return false;
+        } else if (bool(plan.friendly)!=ally) return false;
         const auto* type = t.Techno_Type_Class();
         if (!type || (t.Fetch_RTTI()==RTTI_BUILDING && static_cast<BuildingClass&>(t).Class->IsInvisibleInGame))
             return false;
-        if (plan.list ? ScriptLists::TargetSlot(plan.value,type)<0 : !TeamMasks::Match(t,plan.value,leader))
+        if (plan.list ? !listed && ScriptLists::TargetSlot(plan.value,type)<0 : !TeamMasks::Test(t,target,leader))
             return false;
         const auto* own = leader.Techno_Type_Class();
         if (type->Naval) {
@@ -68,10 +94,15 @@ struct Search {
         return Orders::CanAttack(leader,t);
     }
 
-    TechnoClass* Find(const PhobosTeamCombatV1& api) const
+    TechnoClass* Find(const PhobosTeamCombatV1& api,int sampling,FootClass* first,bool& noType) const
     {
-        // Only random commands retain candidates. One scenario draw, weighted by
-        // actual eligible objects, then rank only objects of the selected type.
+        const bool drawType=plan.random && plan.list && sampling==YR_B2_SAMPLE_TYPE;
+        noType=drawType;
+        if (drawType && (!first || !first->House)) return nullptr;
+        // Only on acquisition after loss or a retry. Global masks may match
+        // any owner anywhere. A spatial query cannot preserve scenario order
+        // or evaluate diplomacy, zone and current weapon eligibility by type.
+        // Retain pointers only for one draw, never across a frame.
         std::vector<TechnoClass*> candidates;
         TechnoClass* best = nullptr;
         double highest = 0;
@@ -90,17 +121,32 @@ struct Search {
                 if (t.House->Enemy==leader.House->HeapID) data.enemy_bonus = Rule->EnemyHouseThreatBonus;
             }
             const double value = api.score(&plan,&data);
-            if (!best || value>highest) { best=&t; highest=value; }
+            if (std::isfinite(value) && (!best || value>highest)) { best=&t; highest=value; }
         };
         for (int i=0; i<Technos.Count(); ++i) {
             auto* t = Technos[i];
-            if (!t || !Accept(*t)) continue;
-            if (plan.random) candidates.push_back(t);
+            if (!t || !(drawType ? Ticket(*t,*first->House) : Accept(*t))) continue;
+            if (sampling!=YR_B2_SCORE_ALL) candidates.push_back(t);
             else rank(*t);
         }
         if (!candidates.empty()) {
-            auto* type = candidates[Scen->RandomNumber(0,int(candidates.size())-1)]->Techno_Type_Class();
-            for (auto* t : candidates) if (t->Techno_Type_Class()==type) rank(*t);
+            noType=false;
+            auto* chosen=candidates[Scen->RandomNumber(0,int(candidates.size())-1)];
+            if (sampling==YR_B2_SAMPLE_OBJECT) return chosen;
+            auto* type=chosen->Techno_Type_Class();
+            // Reuse the one draw's candidates. Check reachability, weapon
+            // and visibility only for the selected type, with no redraw.
+            if (drawType && first->House!=leader.House) {
+                // Different diplomatic filters: the first member's pool
+                // need not contain the leader's match of this same type.
+                for (int i=0;i<Technos.Count();++i) {
+                    auto* t=Technos[i];
+                    if (t && t->Techno_Type_Class()==type && Accept(*t,true)) rank(*t);
+                }
+            } else {
+                for (auto* t : candidates)
+                    if (t->Techno_Type_Class()==type && (!drawType || Accept(*t,true))) rank(*t);
+            }
         }
         return best;
     }
@@ -145,8 +191,7 @@ void Killed(TechnoClass& killer,TechnoClass& victim)
     if (!team || team->Combat.active!=1 || team->MissionTarget!=&victim || team->Combat.killed) return;
     team->Combat.killed=1;
     if (team->Combat.reward) {
-        TeamFlow::Reward(*team,team->Combat.reward);
-        team->Combat.reward=0;
+        TeamFlow::Reward(*team,B2::Award(B2::Team(),team->Combat.reward));
     }
 }
 
@@ -154,15 +199,16 @@ bool Step(TeamClass& team,int id,int argument)
 {
     const auto* api = Service();
     PH_CombatPlanV1 p{};
-    if (!api || !Scen || !Rule || !api->plan(id,argument,&p)) return false;
+    if (!api || !Scen || !Rule || api->plan(id,argument,&p)!=1) return false;
     auto& s = team.Combat;
     switch (p.kind) {
-    case PH_COMBAT_WAIT: s.retries=p.value; return true;
+    case PH_COMBAT_WAIT: if (p.value>=-1) s.retries=p.value; return true;
     case PH_COMBAT_DISTANCE: s.distance=p.value>0 ? p.value : 0; return true;
-    case PH_COMBAT_END_MODE: s.mode=static_cast<unsigned char>(p.value); return true;
-    case PH_COMBAT_REWARD: s.reward=p.value; return true;
+    case PH_COMBAT_END_MODE: if (unsigned(p.value)<=2) s.mode=static_cast<unsigned char>(p.value); return true;
+    case PH_COMBAT_REWARD: if (p.value>=0) s.reward=p.value; return true;
     case PH_COMBAT_ENEMY:
-        if (team.House) team.House->ScriptEnemyOverride=p.value==2 ? Scen->RandomNumber(0,1) : p.value;
+        if (team.House) team.House->ScriptEnemyOverride=B2::Enemy(B2::Team(),p.value,
+            []{return Scen->RandomNumber(0,1);});
         return true;
     case PH_COMBAT_ATTACK: case PH_COMBAT_MOVE: break;
     default: return true;
@@ -174,19 +220,22 @@ bool Step(TeamClass& team,int id,int argument)
         s.killed=0;
         Release(team);
     }
+    const auto* policy=B2::Team();
     if (s.waiting) {
-        if (unsigned(Frame)-s.retryStart<30u) return false;
+        if (unsigned(Frame)-s.retryStart<B2::Retry(policy,id,s.retries)) return false;
         s.waiting=0;
         s.retryStart=0;
         if (s.retries>0) --s.retries;
     }
-    if (p.list ? !ScriptLists::TargetCount(argument) : (argument<1 || argument>40)) return Finish(team);
+    const auto predicate=p.list ? YR_TargetPlanV1{} : B2::Target(policy,p.value);
+    if (p.list ? !ScriptLists::TargetCount(p.value) :
+        (predicate.predicate<YR_B2_ANY || predicate.predicate>YR_B2_LAND)) return Finish(team);
     auto* leader = Orders::Leader(team,attack);
     if (!leader || !leader->House || !team.House || !team.Class) return Finish(team);
     const int overrideMode = team.House->ScriptEnemyOverride;
     const bool restricted = overrideMode<0 ? team.Class->OnlyTargetHouseEnemy : overrideMode==1;
     auto* owner = leader->House;
-    Search search{p,*leader,nullptr,-1};
+    Search search{p,*leader,nullptr,-1,predicate};
     if (!p.friendly && restricted && unsigned(owner->Enemy)<unsigned(Houses.Count()))
         search.enemy=Houses[owner->Enemy];
     const auto zoneType = leader->Techno_Type_Class()->MZone;
@@ -197,9 +246,10 @@ bool Step(TeamClass& team,int id,int argument)
     auto* focus = dynamic_cast<TechnoClass*>(team.MissionTarget);
     if (!focus || !search.Accept(*focus)) {
         if (team.MissionTarget) Release(team);
-        focus=search.Find(*api);
+        bool noType=false;
+        focus=search.Find(*api,B2::Sampling(policy,id,argument,p.random),team.Get_Member(),noType);
         if (!focus) {
-            if (!s.retries) return Finish(team);
+            if (noType || !s.retries) return Finish(team);
             s.waiting=1;
             s.retryStart=unsigned(Frame);
             return false;

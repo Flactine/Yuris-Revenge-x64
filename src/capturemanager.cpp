@@ -17,6 +17,11 @@
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_lifetime.h"
+#include "game/engine_combat.h"
+#include "game/extensions/yrpp_b2_overload.inc"
+#include "game/extensions/yrpp_b_native.h"
+#include "globals.h"
+#include "psystype.h"
 #include "game/extensions/unit_runtime.h"
 #include "persistence/load_reference.h"
 #endif
@@ -171,12 +176,14 @@ bool CaptureManagerClass::Accept_Control(CaptureManagerClass& sender, int index)
 	auto* node = sender.ControlNodes[index];
 	if (!node || !node->Unit || node->Unit==Owner || node->Unit->MindControlledBy!=sender.Owner ||
 		!node->Unit->IsActive || node->Unit->IsInLimbo || node->Unit->Strength<=0 || !node->OriginalOwner) return false;
+	if (!bySlot && GameExtensions::Battle::ControlBudget(*Owner,node->Unit,YR_B_BUDGET_TRANSFER)==0) return false;
 	if (bySlot && !GameExtensions::Counters::Slots::Transfer(*sender.Owner,*Owner,*node->Unit,false)) return false;
 	if (node->Unit->House!=Owner->House || (!bySlot && GameExtensions::Counters::Active(YR_CT_MIND) &&
 		(GameExtensions::Counters::Run(YR_CT_MIND,Owner->House,Owner->Techno_Type_Class()->Name(),
 			Owner,node->Unit,ControlNodes.Count())&YR_CT_DENY))) return false;
 	// Keep the exact node (including OriginalOwner). No release, capture,
 	// score change or callback can interleave the two ownership updates.
+	GameExtensions::Battle::ControlNote moved(YR_B_CONTROL_MOVE,Owner,node->Unit,node->OriginalOwner,sender.Owner);
 	if (!ControlNodes.Add(node)) return false;
 	sender.ControlNodes.Delete_Index(index);
 	node->Unit->MindControlledBy=Owner;
@@ -186,6 +193,7 @@ bool CaptureManagerClass::Accept_Control(CaptureManagerClass& sender, int index)
 	if (bySlot) GameExtensions::Counters::Slots::Transfer(*sender.Owner,*Owner,*node->Unit,true);
 	GameExtensions::Units::TransferFeedback(*sender.Owner,false);
 	GameExtensions::Units::TransferFeedback(*Owner,true);
+	moved.Commit();
 	return true;
 }
 
@@ -249,8 +257,10 @@ void CaptureManagerClass::HandleOverload(void)
 		OverloadDeathSoundPlayed=false;
 		return;
 	}
-	if ((!custom && !InfiniteMindControl) || !Rule || !Rule->OverloadCount.Count() ||
-		!Rule->OverloadFrames.Count() || !Rule->OverloadDamage.Count()) return;
+	if ((!custom && !InfiniteMindControl) || !Rule || !Owner) return;
+	const bool configured=Rule->OverloadCount.Count() && Rule->OverloadFrames.Count() &&
+		Rule->OverloadDamage.Count();
+	if (!configured && !GameExtensions::Battle::Enabled(YR_B_OVERLOAD)) return;
 #else
 	if (!InfiniteMindControl) return;
 #endif
@@ -261,7 +271,7 @@ void CaptureManagerClass::HandleOverload(void)
 	}
 	int stage = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	while (load > Rule->OverloadCount[stage]) {
+	while (configured && load > Rule->OverloadCount[stage]) {
 #else
 	while (ControlNodes.Count() > Rule->OverloadCount[stage]) {
 #endif
@@ -269,12 +279,42 @@ void CaptureManagerClass::HandleOverload(void)
 		++stage;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	OverloadDamageDelay = Rule->OverloadFrames[(std::min)(stage,Rule->OverloadFrames.Count()-1)];
-	int damage = Rule->OverloadDamage[(std::min)(stage,Rule->OverloadDamage.Count()-1)];
+	namespace OL=GameExtensions::Battle::Overload;
+	auto* controller=Owner;
+	const auto* type=controller->Techno_Type_Class();
+	const OL::Query query{controller->House,controller,type ? type->Fetch_Heap_ID() : -1,ControlNodes.Count()};
+	stage=query.Read(OL::Step,stage,configured ? stage : -1);
+	if (stage<0) return;
+	OverloadDamageDelay=query.Read(OL::Delay,stage,OL::At(Rule->OverloadFrames,stage));
+	int damage=query.Read(OL::Damage,stage,OL::At(Rule->OverloadDamage,stage));
+	if (damage<=0) {
+		OverloadDeathSoundPlayed=false;
+		return;
+	}
+	const int system=query.Read(OL::System,stage,-2,ParticleSystemTypes.Count()-1);
+	const auto* spark=system==-2 ? Rule->DefaultSparkSystem : system<0 ? nullptr : ParticleSystemTypes[system];
+	const int count=spark ? query.Read(OL::Particles,stage,5,256) : 0;
+	const int sound=OverloadDeathSoundPlayed ? -1 :
+		query.Read(0,stage,Rule->MasterMindOverloadDeathSound,VocArray.Count()-1);
+	const auto position=controller->PositionCoord;
+	const YR::Common::Combat::Engine::Identity identity(controller);
+	OverloadPipState=10;
+	OverloadDeathSoundPlayed=true;
+	controller->Take_Damage(damage,0,Rule->C4Warhead,NULL,false,false,NULL);
+	if (sound>=0) VocClass::PlayAt(sound,position,NULL);
+	// Each requested system consumes its own native random pair and spawn.
+	for (int i=0; i<count; ++i) {
+		Coord where(position.X+Random_Pick(-200,200),position.Y+Random_Pick(-200,200),position.Z+100);
+		new ParticleSystemClass(spark,where);
+	}
+	if (stage>0 && identity.Matches(controller) && controller->IsActive &&
+		controller->CaptureManager==this && controller->Strength>0 && !controller->IsInLimbo && !controller->IsSinking) {
+		const float rate=stage==1 ? 0.015f : 0.03f;
+		controller->RockingSidewaysPerFrame=Random_Pick(0,100)<50 ? -rate : rate;
+	}
 #else
 	OverloadDamageDelay = Rule->OverloadFrames[stage];
 	int damage = Rule->OverloadDamage[stage];
-#endif
 	if (damage > 0) {
 		OverloadPipState = 10;
 		Owner->Take_Damage(damage, 0, Rule->C4Warhead, NULL, false, false, NULL);
@@ -297,6 +337,7 @@ void CaptureManagerClass::HandleOverload(void)
 	} else {
 		OverloadDeathSoundPlayed = false;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00471C90
@@ -341,6 +382,11 @@ bool CaptureManagerClass::CanCapture(TechnoClass * techno)
 	if (GameExtensions::Counters::Active(YR_CT_MIND) &&
 		(GameExtensions::Counters::Run(YR_CT_MIND,Owner->House,Owner->Techno_Type_Class()->Name(),
 			Owner,techno,ControlNodes.Count())&YR_CT_DENY)) return false;
+	if (Owner && GameExtensions::Battle::Enabled(YR_B_CONTROL_BUDGET)) {
+		const int mode=GameExtensions::Battle::ControlBudget(*Owner,techno,YR_B_BUDGET_PROBE);
+		if (mode>=0) return mode!=0 && techno->CurrentMission!=MISSION_DECONSTRUCTION &&
+			techno->CurrentMission!=MISSION_CONSTRUCTION;
+	}
 #endif
 	if (InfiniteMindControl || ControlNodes.Count() < MaxControlNodes || MaxControlNodes == 1) {
 		if (techno->CurrentMission == MISSION_DECONSTRUCTION || techno->CurrentMission == MISSION_CONSTRUCTION) {
@@ -352,6 +398,10 @@ bool CaptureManagerClass::CanCapture(TechnoClass * techno)
 }
 
 // FUNCTION: GAMEMD 0x00471D40
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b3_air.inc"
+#include "game/extensions/yrpp_b3_special.inc"
+#endif
 bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 {
 	if (target == NULL) {
@@ -362,6 +412,39 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 		return false;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool custom=Owner && MaxControlNodes>1 && !InfiniteMindControl &&
+		GameExtensions::Battle::Enabled(YR_B_CONTROL_BUDGET) && !GameExtensions::Counters::Slots::Controller(*Owner);
+	static thread_local bool replacing=false;
+	if (custom && replacing) return false;
+	struct BudgetScope {
+		bool active;
+		explicit BudgetScope(bool enter) : active(enter) { if (active) replacing=true; }
+		~BudgetScope() { if (active) replacing=false; }
+	} scope(custom);
+	if (custom) {
+		auto* holder=Owner;
+		const YR::Common::Combat::Engine::Identity controller(holder),candidate(techno);
+		const auto* house=holder->House;
+		const auto* original=techno->House;
+		int mode=GameExtensions::Battle::ControlBudget(*holder,techno,YR_B_BUDGET_COMMIT);
+		if (!mode || (mode<0 && ControlNodes.Count()>=MaxControlNodes)) return false;
+		// Evict only the required prefix, and require one fewer link per
+		// step. Callbacks can change costs, ownership or remove a candidate.
+		while (mode==2) {
+			const int before=ControlNodes.Count();
+			if (!before || !ControlNodes[0] || !ControlNodes[0]->Unit ||
+				!FreeUnit(ControlNodes[0]->Unit) || !controller.Matches(holder) ||
+				!candidate.Matches(techno) || holder->CaptureManager!=this ||
+				holder->House!=house || techno->House!=original || holder->IsInLimbo ||
+				techno->IsInLimbo || !holder->IsActive || !techno->IsActive ||
+				holder->Strength<=0 || techno->Strength<=0 || ControlNodes.Count()!=before-1 ||
+				!CanCapture(techno)) return false;
+			mode=GameExtensions::Battle::ControlBudget(*holder,techno,YR_B_BUDGET_COMMIT);
+			if (mode<=0) return false;
+		}
+	}
+#endif
 	if (MaxControlNodes == 1
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		&& !GameExtensions::Counters::Slots::Controller(*Owner)
@@ -372,6 +455,8 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 
 	HouseClass * previous = techno->Owner_HouseClass();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Battle::ControlNote linked(YR_B_CONTROL_LINK,Owner,techno,previous,nullptr,
+		GameExtensions::Battle::Special::Capture::Source(Owner,techno));
 	YR::Common::Engine::OwnerTransfer transfer(*techno, Owner->Owner_HouseClass(), YR::Common::OwnerReason::Control);
 #endif
 	if (!techno->Captured(Owner->Owner_HouseClass(), true)) {
@@ -402,7 +487,14 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 		building = NULL;
 		ring = techno->Center_Coord() + Coord(0, 0, techno->Techno_Type_Class()->MindControlRingOffset);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* selected=GameExtensions::Battle::AirArt::Select(*techno,Owner,2,Rule->ControlledAnimationType,
+		GameExtensions::Battle::Special::Capture::Source(Owner,techno));
+	auto* anim=selected ? new AnimClass(selected,ring,0,1,ShapeFlags_Type(0x600),0,false) : nullptr;
+	if (anim && anim->IsInLimbo) { anim->Release(); anim=nullptr; }
+#else
 	AnimClass * anim = new AnimClass(Rule->ControlledAnimationType, ring, 0, 1, (ShapeFlags_Type)0x600, 0, false);
+#endif
 	techno->MindControlRingAnim = anim;
 	if (anim != NULL) {
 		anim->Attach_To(techno);
@@ -412,6 +504,7 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	transfer.Commit();
+	linked.Commit();
 #endif
 	return true;
 }
@@ -422,9 +515,15 @@ bool CaptureManagerClass::FUN_00471F90(AbstractClass * ptr)
 	for (int index = ControlNodes.Count() - 1; index >= 0; index--) {
 		ControlNode * node = ControlNodes[index];
 		if (node->Unit == ptr) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Battle::ControlNote lost(YR_B_CONTROL_LOST,Owner,node->Unit,node->OriginalOwner);
+#endif
 			delete node;
 			ControlNodes.Delete_Index(index);
 			YR_LINKS_CHANGED(Owner);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			lost.Commit();
+#endif
 		}
 	}
 	return true;
@@ -436,35 +535,64 @@ bool CaptureManagerClass::FreeUnit(TechnoClass * techno)
 	if (techno == NULL) {
 		return false;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Weighted replacement always starts at the oldest link. Shrinking
+	// starts at the newest. Both endpoints can be removed without a scan.
+	int start=ControlNodes.Count()-1;
+	if (start>0 && ControlNodes[0] && ControlNodes[0]->Unit==techno) start=0;
+	for (int index=start;index>=0;--index) {
+#else
 	for (int index = ControlNodes.Count() - 1; index >= 0; index--) {
+#endif
 		ControlNode * node = ControlNodes[index];
 		if (node->Unit == techno) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* holder=Owner;
+			const YR::Common::Combat::Engine::Identity controller(holder),victim(techno);
+			auto linked=[&] {
+				return controller.Matches(holder) && victim.Matches(techno) &&
+					holder && holder->CaptureManager==this && index<ControlNodes.Count() &&
+					ControlNodes[index]==node && node->Unit==techno;
+			};
+			if (!linked() || !node->OriginalOwner) return false;
+			GameExtensions::Battle::ControlNote released(YR_B_CONTROL_UNLINK,Owner,techno,node->OriginalOwner);
 			if (Owner) GameExtensions::Counters::Slots::Released(*Owner,*techno);
 #endif
 			if (techno->MindControlRingAnim != NULL) {
 				techno->MindControlRingAnim->Delete_Me();
 				techno->MindControlRingAnim = NULL;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!GameExtensions::Battle::QuietRelease(*techno))
+#endif
+			{
 			int sound = techno->Techno_Type_Class()->MindClearedSound;
 			if (sound != -1) {
 				VocClass::PlayAt(techno->Techno_Type_Class()->MindClearedSound, techno->PositionCoord);
 			} else if (Rule->MindClearedSound != -1) {
 				VocClass::PlayAt(Rule->MindClearedSound, techno->PositionCoord);
 			}
+			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			YR::Common::Engine::OwnerTransfer transfer(*techno, node->OriginalOwner, YR::Common::OwnerReason::Release);
 			const bool transferred = techno->Captured(node->OriginalOwner, true);
+			if (!linked()) return false;
 #else
 			techno->Captured(node->OriginalOwner, true);
 #endif
 			DecideUnitFate(techno);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!linked()) return false;
+#endif
 			techno->MindControlledBy = NULL;
 			delete ControlNodes[index];
 			ControlNodes.Delete_Index(index);
 			YR_LINKS_CHANGED(Owner);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (transferred) transfer.Commit();
+			if (transferred) { transfer.Commit(); released.Commit(); }
+			// CanCapture forbids a second link to the same victim. No need
+			// to rescan retained links after removing the last node.
+			return true;
 #endif
 		}
 	}
@@ -537,6 +665,10 @@ bool CaptureManagerClass::CannotControlAnyMore(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Owner && GameExtensions::Counters::Slots::Controller(*Owner)) return false;
+	if (Owner && GameExtensions::Battle::Enabled(YR_B_CONTROL_BUDGET)) {
+		const int mode=GameExtensions::Battle::ControlBudget(*Owner,nullptr,YR_B_BUDGET_FULL);
+		if (mode>=0) return mode==0;
+	}
 #endif
 	if (InfiniteMindControl) {
 		return false;

@@ -11,10 +11,18 @@
 #include "game/shroud_changes.h"
 #include "game/frame_cost.h"
 #include "game/extensions/mouse_control.h"
+#include "game/extensions/yrpp_b_commands.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/group_order.h"
+#include "game/extensions/rules_session.h"
+#include "game/extensions/techno_ref.h"
+#include "game/extensions/yrpp_b2_intent.inc"
+#include "game/extensions/yrpp_b2_share.inc"
 #include "game/extensions/heading.h"
 #include "game/extensions/control_session.h"
 #include "game/extensions/production_lines.h"
 #include "game/extensions/line_placement.h"
+#include "game/extensions/placement_forms.h"
 #include "game/extensions/build_range.h"
 #include "game/extensions/range_policy.h"
 #include "game/extensions/techno_policy.h"
@@ -131,7 +139,7 @@ namespace Game { void __fastcall UICommands_TypeSelect_7327D0(char const * name)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 bool __fastcall FUN_00731BF0(void);
 bool __fastcall Planning_Active(void);
-void __fastcall Modern_Type_Select_Visible(char const * name, char const * deploys_into, char const * undeploys_into);
+void __fastcall Modern_Type_Select_Visible(TechnoClass * primary, char const * name, char const * deploys_into, char const * undeploys_into);
 static DWORD ModernLeftClickTime = 0;
 static ObjectClass * ModernLeftClickObject = nullptr;
 static bool ModernLeftClickValid = false;
@@ -592,6 +600,10 @@ Cell DisplayClass::Set_Cursor_Pos(Cell const & xpos)
 		return(result);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* previousShape=PendingObject;
+	if (PendingObjectPtr && !Debug_Map) pos=GameExtensions::Placing::Cursor(pos);
+#endif
 	Cell cursor;
 	if (!Debug_Map) {
 		cursor = TacticalMap->Clamp_Cursor_To_Tactical(pos + ZoneOffset, CursorSize) - ZoneOffset;
@@ -599,7 +611,11 @@ Cell DisplayClass::Set_Cursor_Pos(Cell const & xpos)
 		cursor = pos;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (cursor == ZoneCell && previousShape==PendingObject) return cursor;
+#else
 	if (cursor == ZoneCell) return(cursor);
+#endif
 
 	result = ZoneCell;
 	if (CursorSize != NULL) {
@@ -769,7 +785,7 @@ bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 
 	cellptr->IsFogMapped = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!cellptr->IsMapped) ShroudChanges::state.Changed(cell);
+	if (!cellptr->IsMapped || (wasfogged && Scen->Special.IsFogOfWar)) ShroudChanges::state.Changed(cell);
 #endif
 	cellptr->IsMapped = true;
 
@@ -887,6 +903,9 @@ bool DisplayClass::RevealFogShroud(Cell const & cell, HouseClass * house, bool i
 
 	cellptr->IsToFog = false;
 	cellptr->IsFogMapped = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (wasfogged && Scen->Special.IsFogOfWar) ShroudChanges::state.Changed(cell);
+#endif
 
 	if (increase) {
 		cellptr->IncreaseShroudCounter();
@@ -939,6 +958,9 @@ bool DisplayClass::Fog_Map_Cell(Cell const & cell, HouseClass * house)
 	cellptr->IsToFog = false;
 
 	cellptr->IsFogMapped = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (wasfogged && Scen->Special.IsFogOfWar) ShroudChanges::state.Changed(cell);
+#endif
 
 	signed char fframe = TacticalMap->Cell_Shadow(cell, true);
 	if (fframe != cellptr->FogFrame) {
@@ -1420,6 +1442,9 @@ void DisplayClass::Mouse_Right_Release(Point2D const & point)
     if (GameExtensions::Units::planningHub && GameExtensions::Units::UndoHub(false)) return;
 #endif
 	if (PendingObjectPtr && PendingObjectPtr->Is_Techno()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Placing::ResetDrag(false);
+#endif
 		PendingObjectPtr = NULL;
 		PendingObject = NULL;
 		PendingHouse = HOUSE_NONE;
@@ -1510,6 +1535,9 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 		if (techno && (techno->Fetch_RTTI() != RTTI_BUILDING ||
 			!((BuildingClass *)techno)->Class->IsInvisibleInGame) && !Debug_Map) {
 			techno->IsMouseHovering = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Modules::LocalHover(techno);
+#endif
 		}
 	}
 
@@ -2028,13 +2056,24 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 	ModernLeftClickObject = nullptr;
 #endif
 	if (PendingObjectPtr) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const Cell center=Debug_Map ? cell : GameExtensions::Placing::Cursor(cell);
+		GameExtensions::Placing::ResetDrag(false);
+#else
+		const Cell& center=cell;
+#endif
 		if (PendingObject->RTTI == RTTI_BUILDINGTYPE) {
 			ProximityCheck = Passes_Proximity_Check(PendingObject, PendingHouse, CursorSize,
-				cell + ZoneOffset);
+				center + ZoneOffset);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (PlayerPtr && PendingObjectPtr->RTTI==RTTI_BUILDING && !Debug_Map)
+				ProximityCheck &= GameExtensions::Placing::CheckRange(*PlayerPtr,
+					*static_cast<BuildingClass*>(PendingObjectPtr)->Class,center);
+#endif
 #if defined(YR_X64_DX11)
 			// The camera (or pointer) may have moved since the last hover.
 			// Validate both placement conditions against the released footprint.
-			ShroudCheck = Passes_Shroud_Check(PendingObject, PendingHouse, CursorSize, cell + ZoneOffset);
+			ShroudCheck = Passes_Shroud_Check(PendingObject, PendingHouse, CursorSize, center + ZoneOffset);
 #endif
 		}
 		if (PendingObject->RTTI == RTTI_BUILDINGTYPE && object && object->RTTI == RTTI_BUILDING) {
@@ -2043,7 +2082,7 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 				ProximityCheck = true;
 			}
 		}
-		Cell placement=cell+ZoneOffset;
+		Cell placement=center+ZoneOffset;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool completeHub=false;
 		if (PendingObjectPtr->RTTI==RTTI_BUILDING && GameExtensions::Units::PlanHub(
@@ -2057,15 +2096,28 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			bool naval = type && type->Naval;
 			int placementId = PendingObject->Fetch_Heap_ID();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			BuildingClass* formJob=nullptr;
+			int previous=-1;
+			if (!Debug_Map && PendingObjectPtr->RTTI==RTTI_BUILDING) {
+				auto* job=static_cast<BuildingClass*>(PendingObjectPtr);
+				if (GameExtensions::RuleViews::HasForms(job->Class)) {
+					formJob=job;
+					previous=job->PlacementForm;
+					if (!GameExtensions::Placing::Prepare(*job,GameExtensions::Placing::SelectAt(*job->Class,center))) return;
+					placementId=job->Class->HeapID;
+					naval=job->Class->Naval;
+				}
+			}
 			if (PendingObjectPtr && PendingObjectPtr->RTTI == RTTI_BUILDING &&
 				GameExtensions::Lines::ManagedBuilding(*PlayerPtr, PendingObjectPtr->Fetch_ID())) {
 				placementId = GameExtensions::Lines::EncodePlacement(PendingObjectPtr->Fetch_ID());
-				if (placementId == -1) return;
+				if (placementId == -1) { if (formJob) formJob->PlacementForm=previous; return; }
 			}
 #endif
 			const bool queued = OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::PLACE, PendingObjectPtr->RTTI,
 				placementId, naval, placement));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (formJob && !queued) { formJob->PlacementForm=previous; return; }
 			if (completeHub) {
 				GameExtensions::Units::CommitHub(queued);
 				if (!queued) return;
@@ -2186,7 +2238,7 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 				if (type->DeploysInto) deploys_into = type->DeploysInto->Selection_Group();
 				if (type->UndeploysInto) undeploys_into = type->UndeploysInto->Selection_Group();
 			}
-			Modern_Type_Select_Visible(object->Selection_Group(), deploys_into, undeploys_into);
+			Modern_Type_Select_Visible(techno, object->Selection_Group(), deploys_into, undeploys_into);
 			Set_Default_Mouse(MOUSE_NORMAL, wsmall);
 			TechnoClass::Reset_Action_Line_Timer();
 			IsTentative = false;
@@ -2215,7 +2267,11 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 #endif
 
 	if (action == ACTION_TOGGLE_SELECT) {
-		if (!object || !CurrentObject.Count() || !CurrentObject[0]->Owner_HouseClass()->Is_Player_Control()) {
+		if (!object || !CurrentObject.Count() || (!CurrentObject[0]->Owner_HouseClass()->Is_Player_Control()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& !GameExtensions::Battle::SharedOrders::Local(CurrentObject[0])
+#endif
+		)) {
 			action = ACTION_SELECT;
 		} else if (object->IsSelected) {
 			if (IsTypeSelecting()) {
@@ -2352,7 +2408,11 @@ done:
 void __fastcall Bandbox_Selection_Callback(ObjectClass * object)
 {
 	HouseClass * owner = object->Owner_HouseClass();
-	if (owner && owner->Is_Player_Control() && object->CanBeSelected() && object->CanBeSelectedNow() && !object->IsInLimbo && object->Select()) {
+	if (owner && (owner->Is_Player_Control()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		|| GameExtensions::Battle::SharedOrders::Local(object)
+#endif
+		) && object->CanBeSelected() && object->CanBeSelectedNow() && !object->IsInLimbo && object->Select()) {
 		AllowVoice = false;
 	}
 }
@@ -2360,6 +2420,9 @@ void __fastcall Bandbox_Selection_Callback(ObjectClass * object)
 // FUNCTION: GAMEMD 0x004AC310
 void DisplayClass::Mouse_Left_Press(Point2D const & point)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (PendingObjectPtr && !Debug_Map) GameExtensions::Placing::Press(ZoneCell);
+#endif
 	if (!IsRepairMode && !IsPowerMode && !IsSellMode && IsTargettingMode == SUPER_NONE && !PendingObject) {
 		IsTentative = true;
 		Band.BandX = point.X;
@@ -2637,7 +2700,11 @@ void DisplayClass::Repair_Mode_Control(int control)
 // FUNCTION: GAMEMD 0x004AC960
 void DisplayClass::Place_Beacon_Mode_Control(int control)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool mode = PlaceBeaconMode;
+#else
 	bool mode = IsRepairMode;
+#endif
 	switch (control) {
 		case 0:
 			mode = false;
@@ -2653,9 +2720,14 @@ void DisplayClass::Place_Beacon_Mode_Control(int control)
 	}
 
 	if (mode != PlaceBeaconMode && !PendingObject) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (mode && (!PlayerPtr || (!BeaconManager.CanPlaceBeacon(PlayerPtr->HeapID) &&
+			!GameExtensions::Battle::OpenBeaconSlot(PlayerPtr->HeapID)))) mode = false;
+#else
 		if (mode && !BeaconManager.CanPlaceBeacon(PlayerPtr->HeapID)) {
 			mode = false;
 		}
+#endif
 		IsSellMode = false;
 		IsPowerMode = false;
 		IsWaypointMode = false;
@@ -2762,6 +2834,9 @@ void DisplayClass::Fog_Cell(Cell const & cell)
 		fog = true;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (fog) ShroudChanges::state.Changed(cell);
+#endif
 	cellptr->IsFogMapped = false;
 	cellptr->IsFogVisible = false;
 	cellptr->FogFrame = -2;
@@ -3504,6 +3579,10 @@ HRESULT DisplayClass::Save(IStream * stream)
 	return(result);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/yrpp_b2_click.inc"
+#endif
+
 // FUNCTION: GAMEMD 0x004AE750
 void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType action)
 {
@@ -3519,6 +3598,9 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 	if (waypoint) {
 		PlayerPtr->Fetch_Waypoint_Data(waypoint, waypoint_path, waypoint_id);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::GroupOrder::Dispatch(object,action,waypoint_path,waypoint_id)) return;
+#endif
 	for (index = 0; index < CurrentObject.Count(); index++) {
 		selected = CurrentObject[index];
 		selected->Set_Waypoint_Path(waypoint_path, waypoint_id);
@@ -3528,9 +3610,20 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 		}
 	}
 	if (object) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool distribute=GameExtensions::Battle::Enabled(YR_B_CLICK) &&
+			GameExtensions::Battle::Intent::Permit(GameExtensions::OfflineSession(),Planning_Active(),
+				Session.MultiplayerObserver,PlayerPtr!=nullptr);
+#endif
 		for (index = 0; index < CurrentObject.Count(); index++) {
 			selected = CurrentObject[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto nativeAction=selected->What_Action(object);
+			if (!distribute || !GameExtensions::Battle::Intent::Click(selected,object,nativeAction,action,index))
+				selected->Active_Click_With(nativeAction,object,false);
+#else
 			CurrentObject[index]->Active_Click_With(selected->What_Action(object), object, false);
+#endif
 			AllowVoice = false;
 		}
 	} else if (action == ACTION_MOVE || action == ACTION_PATROL_WAYPOINT) {

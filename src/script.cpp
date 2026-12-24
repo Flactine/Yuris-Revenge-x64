@@ -58,6 +58,9 @@ ScriptClass::ScriptClass(ScriptTypeClass *type):
 	Class(type),
 	CurrentLineNumber(-1)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Scen) Create_ID();
+#endif
 	Scripts.Add(this);
 }
 

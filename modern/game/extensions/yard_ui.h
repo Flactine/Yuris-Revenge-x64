@@ -22,6 +22,7 @@ const YR::Display::SidebarFlash* Effects();
 uint64_t SettingsRevision();
 void Brighten(Surface& dst, const Rect& region, double factor);
 void Building(const BuildingClass& yard, bool primary);
+void Lost(const BuildingClass& yard) noexcept;
 void MapAction(int side);
 void BeginFrame(unsigned now, int height);
 // Resolve the actual panel once before any of its consumers draw this frame.

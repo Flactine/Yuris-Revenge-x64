@@ -2,6 +2,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "core_delivery.h"
+#include "yrpp_b2_followup_access.h"
+#include "placement_forms.h"
 #include "core_flight.h"
 #include "phase3_rules.h"
 #include "site_values.h"
@@ -25,6 +27,7 @@
 #include "service_lookup.h"
 #include "optional_policies.h"
 #include "../production_index.h"
+#include "counter_runtime.h"
 #include "globals.h"
 #include "index.h"
 #include "target.h"
@@ -128,7 +131,7 @@ int CoreFrames(const HouseClass& owner,const BuildingTypeClass& type,int frames,
     if (!std::isfinite(factor) || factor<=0. || factor==1.) return frames;
     // Fixed durations receive only MultipleFactory. Truncate per extra yard
     // as in the native clock. Read the indexed count once at stage start.
-    int n=owner.FUN_00500910(RTTI_BUILDING,false);
+    int n=Counters::SpeedFactories(owner,RTTI_BUILDINGTYPE,false);
     for (;n>1;--n) {
         const double scaled=frames*factor;
         const int next=scaled>=INT_MAX ? INT_MAX : (std::max)(1,int(scaled));
@@ -166,7 +169,11 @@ bool valid(Cell pos) {
         Map.Is_Valid(pos) && Map.In_Local_Radar(pos,false) && Map[pos].CellID==pos;
 }
 Cell destination(BuildingClass& b,Cell target) {
-    return b.Class->Width()>2 || b.Class->Height(false)>2 ? target+Cell(1,1) : target;
+    const auto* form=Placing::Selected(b);
+    const auto* api=Policies::Tail<YR_CoreDispatchV1>(YR_CORE_POLICY_SERVICE);
+    const bool inset=api && api->inset ? api->inset(form->Width(),form->Height(false))!=0 :
+        form->Width()>2 || form->Height(false)>2;
+    return inset ? target+Cell(1,1) : target;
 }
 struct Trip {
     FactoryClass* order{};
@@ -438,7 +445,7 @@ struct Job {
     static bool reserved(BuildingClass& b,Cell target) {
         auto owner=active.find(b.House);
         if (owner==active.end()) return false;
-        auto* cells=b.Class->Occupy_List(true);
+        auto* cells=Placing::Selected(b)->Occupy_List(true);
         if (!cells || *cells==REFRESH_EOL) return true;
         for (auto& [id,trip]:owner->second.orders) {
             auto& f=*trip.order;
@@ -446,7 +453,7 @@ struct Job {
                 (f.LineProbe!=travel && f.LineProbe!=deployHere && f.LineProbe!=restoreUnit))) continue;
             if (!f.Get_Object() || f.Get_Object()==&b) continue;
             auto* site=static_cast<BuildingClass*>(f.Get_Object());
-            auto* occupied=site->Class->Occupy_List(true);
+            auto* occupied=Placing::Selected(*site)->Occupy_List(true);
             if (!occupied) continue;
             const auto pos=f.CorePlacement==2 && !waiting(f) ?
                 Cell(short(f.CoreTarget&65535),short((f.CoreTarget>>16)&0x3fff)) : targetOf(f);
@@ -473,7 +480,16 @@ struct Job {
             auto* b=dynamic_cast<BuildingClass*>(f.Get_Object());
             if (!b || !b->Class || !f.House || b->House!=f.House || !b->IsInLimbo || f.IsSuspended ||
                 (yard && yard->House!=f.House) || !valid(target) || !valid(destination(*b,target)) ||
-                reserved(*b,target) || !b->Class->Legal_Placement(target,f.House)) return false;
+                reserved(*b,target) || !Placing::Selected(*b)->Legal_Placement(target,f.House)) return false;
+            const auto* selected=Placing::Selected(*b);
+            if (selected!=b->Class) {
+                YR_CorePlanV1 cfg{};
+                YR_CoreTimingV1 timing{};
+                if (!plan(*f.House,*selected,cfg,nullptr,&timing) || !carrier(cfg)) return false;
+                const int duration=CoreFrames(*f.House,*selected,cfg.build_frames,timing.build_bonus!=0);
+                if (f.LineInterval) f.LineInterval=duration;
+                else f.LineFrame=duration;
+            }
             f.CoreTarget=packed(target);
             f.CorePlacement=2;
             b->ClearSidebarTabObject();
@@ -489,8 +505,9 @@ struct Job {
         YR_CoreRouteV1 route{};
         int32_t source=-1;
         YR_CoreOptionsV1 options{};
-        if (!b.Class || b.House!=f.House || !b.IsInLimbo || !plan(*f.House,*b.Class,cfg,&route,nullptr,&source,&options) ||
-            reserved(b,target) || !b.Class->Legal_Placement(target,f.House)) return false;
+        auto* form=Placing::Selected(b);
+        if (!form || b.House!=f.House || !b.IsInLimbo || !plan(*f.House,*form,cfg,&route,nullptr,&source,&options) ||
+            reserved(b,target) || !form->Legal_Placement(target,f.House)) return false;
         auto dest=destination(b,target);
         auto* type=carrier(cfg);
         if (!type || !valid(dest)) return false;
@@ -551,6 +568,14 @@ struct Job {
             f.Get_Object()!=&b || f.House!=b.House || (u && u->House!=f.House)) return false;
         if (!released) return postpone(f,b,target);
         auto order=std::make_unique<FactoryClass>();
+        // Freeze the actual building on the trip. The ordered identity and
+        // producer remain unchanged for retries, refunds and lane release.
+        std::unique_ptr<BuildingClass> replacement;
+        if (form!=b.Class) {
+            replacement.reset(static_cast<BuildingClass*>(form->Create_One_Of(f.House)));
+            if (!replacement) return false;
+            replacement->PurchasePrice=b.PurchasePrice;
+        }
         const int producer=f.CoreProducerID;
         if (!f.Completed()) return false;
         if (ai(f)) forget(f);
@@ -558,7 +583,10 @@ struct Job {
         // cannot clear a newer cursor. Set resets it on the next order.
         if (!waiting(f)) f.LineProbe=-1;
         b.ClearSidebarTabObject();
-        order->Set(b);
+        if (replacement) {
+            order->Set(*replacement.release());
+            Placing::Discard(&b);
+        } else order->Set(b);
         order->Production.Set_Stage(0);
         order->LineProbe=travel;
         order->LineFrame=u->Fetch_ID();
@@ -645,10 +673,13 @@ struct Job {
             return at!=CELL_NONE && at!=exclude && valid(at) && valid(destination(b,at)) &&
                 b.Class->Legal_Placement(at,&h) && !reserved(b,at);
         };
-        if (usable(preferred)) return preferred;
+        const bool node=usable(preferred);
+        if (node && B2::Choose(YR_B2_PREFER_NODE,h.HeapID,b.Class->HeapID,preferred.X,preferred.Y,1))
+            return preferred;
         if (b.Class->Naval && (!h.ConYards.Count() || !h.FirstBuildableFromArray(Rule->Shipyard))) return CELL_NONE;
         auto at=h.Where_To_Place_Building(b.Class,HouseClass::Base_Cell_Weight_By_Distance,-1);
         if (usable(at)) return at;
+        if (node) return preferred;
         if (b.Class->Naval || h.Base.PlacementCenter==CELL_NONE ||
             b.Class->FactoryRules.PrefersCenter(b.Class->IsCloakGenerator)) return CELL_NONE;
         const int n=h.Base.InnerCells.Count();
@@ -685,16 +716,21 @@ struct Job {
         const Cell requested=f.CorePlacement==2 ?
             Cell(short(f.CoreTarget&65535),short((f.CoreTarget>>16)&0x3fff)) : preferred;
         const auto target=findTarget(*b,requested,CELL_NONE,it->second.cursor);
-        if (target==CELL_NONE) return remaining<90 ? int(remaining) : 90;
+        const auto retry=[&](bool exit) {
+            const auto* api=Policies::Tail<YR_CoreDispatchV1>(YR_CORE_POLICY_SERVICE);
+            if (api && api->retry) return (std::max)(1,api->retry(exit,remaining));
+            return int((std::min)(remaining,exit ? 15LL : 90LL));
+        };
+        if (target==CELL_NONE) return retry(false);
         if (needsPlacement(f)) {
             YR_CorePlanV1 cfg{};
             YR_CoreTimingV1 timing{};
             if (!plan(*h,*b->Class,cfg,nullptr,&timing) || !launch(f,&yard,target))
-                return remaining<15 ? int(remaining) : 15;
+                return retry(true);
             f.LineFrame=CoreFrames(*h,*b->Class,cfg.build_frames,timing.build_bonus!=0);
             return 1;
         }
-        if (!launch(f,&yard,target,node>=0)) return remaining<15 ? int(remaining) : 15;
+        if (!launch(f,&yard,target,node>=0)) return retry(true);
         if (h->BuildStructure==id) h->BuildStructure=STRUCT_NONE;
         if (node>=0 && node<h->Base.Nodes.Count()) {
             auto& entry=h->Base.Nodes[node];
@@ -991,20 +1027,15 @@ void Forget(const HouseClass& h) {
 void ResetRules() { ++rules; carriers.clear(); effects.clear(); notice={}; }
 void BindEffects(const YR_SidebarConfigV2& cfg,const BuildingTypeClass& type,YR_EntryExistsV1 has) {
     if (!cfg.read || !service()) return;
-    auto read=[&](const char* key,bool phobos) {
-        char text[2048]{};
-        // An empty map value cancels the entire inherited list.
-        const auto source=has && has(cfg.context,YR_INI_MAP,type.Name(),key) ? YR_INI_MAP : YR_INI_RULES;
-        if (!cfg.read(cfg.context,source,type.Name(),key,text,sizeof text)) return;
-        text[sizeof text-1]=0;
-        char* cursor=nullptr;
-        // Split the two per-building lists at rule binding. At launch the
-        // lookup is by producer product type, not by scanning global effects.
-        for (auto* id=strtok_s(text,", \t",&cursor);id;id=strtok_s(nullptr,", \t",&cursor))
-            if (_stricmp(id,"none") && strlen(id)<64) effects[&type].push_back({id,phobos});
-    };
-    read("Construction.Core.KAE",false);
-    read("Construction.Core.PAE",true);
+    const auto* api=Policies::Tail<YR_CoreDispatchV1>(YR_CORE_POLICY_SERVICE);
+    if (!api || !api->launch_effects) return;
+    std::vector<LaunchEffect> plan;
+    api->launch_effects(&cfg,has,type.Name(),&plan,[](void* context,const char* id,int32_t kind) {
+        if (id && *id && unsigned(kind)<=1 && strnlen_s(id,64)<64)
+            static_cast<std::vector<LaunchEffect>*>(context)->push_back({id,kind!=0});
+    });
+    if (plan.empty()) effects.erase(&type);
+    else effects.insert_or_assign(&type,std::move(plan));
 }
 std::uint64_t RuleRevision() { return rules; }
 void Clear() { flights.clear(); active.clear(); producers.clear(); holds.clear(); ResetRules(); }

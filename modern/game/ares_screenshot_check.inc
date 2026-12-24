@@ -1,9 +1,55 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "game/ares_screenshot.h"
+#include "game/save_preview.h"
+
+static void SavePreviewChecks()
+{
+    namespace S=SavePreview;
+    S::Settings cfg;
+    Check(cfg.enabled && cfg.width==320 && cfg.preview==200,"save preview defaults");
+    cfg.Set(false,0,1000);
+    Check(!cfg.enabled && cfg.width==96 && cfg.preview==420,"save preview min capture max panel");
+    cfg.Set(true,1000,0);
+    Check(cfg.width==640 && cfg.preview==120,"save preview max capture min panel");
+    unsigned short rows[32][196]{};
+    rows[0][0]=0x1234;
+    rows[30][192]=0xabcd;
+    S::Image picture;
+    Check(!S::Sample(picture,rows,384,194,32,97) && S::Sample(picture,rows,392,194,32,97) &&
+        picture.header.info.biHeight==-16 && picture.header.info.biSizeImage==196*16,
+        "viewport sampling bounds, aspect and odd width");
+    if (!picture.pixels) return;
+    const auto* px=reinterpret_cast<const unsigned short*>(picture.pixels.get());
+    Check(px[0]==0x1234 && px[15*98+96]==0xabcd && !px[97],"ignores source stride padding and clears destination padding");
+    const auto root=S::Path(L"yr-preview-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+    const bool created=CreateDirectoryW(root.c_str(),nullptr)!=FALSE;
+    Check(created,"isolated save preview fixture");
+    if (!created) return;
+    const auto save=root/L"\u4fdd\u5b58.01.SAV",file=S::Thumb(save);
+    Check(file==root/L"Thumbs"/L"\u4fdd\u5b58.01.bmp" && !S::Read(save).pixels,"missing and Unicode dotted save");
+    S::Publish(save,picture);
+    auto loaded=S::Read(save);
+    Check(loaded.pixels && !memcmp(loaded.pixels.get(),picture.pixels.get(),196*16),"published preview reads back");
+    picture.pixels[0]^=0x42;
+    S::Publish(save,picture);
+    loaded=S::Read(save);
+    Check(loaded.pixels && loaded.pixels[0]==picture.pixels[0],"replace preview with its new slot");
+    HANDLE out=CreateFileW(file.c_str(),GENERIC_WRITE,0,nullptr,TRUNCATE_EXISTING,0,nullptr);
+    DWORD bytes{};
+    if (out!=INVALID_HANDLE_VALUE) {
+        WriteFile(out,&picture.header,sizeof picture.header,&bytes,nullptr);
+        CloseHandle(out);
+    }
+    Check(bytes==sizeof picture.header && !S::Read(save).pixels,"reject truncated thumbnail before drawing");
+    S::Publish(save,{});
+    Check(GetFileAttributesW(file.c_str())==INVALID_FILE_ATTRIBUTES && RemoveDirectoryW(file.parent_path().c_str()) &&
+        RemoveDirectoryW(root.c_str()),"slot deletion removes the preview");
+}
 
 static void ScreenshotChecks()
 {
+    SavePreviewChecks();
     using namespace AresScreenshot;
     SYSTEMTIME time{2026, 4, 0, 8, 16, 30, 5, 19};
     AresScreenshot::Name name;

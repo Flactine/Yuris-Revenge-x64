@@ -151,11 +151,16 @@ class RulesClass
 		UnitTypeClass const * SmallVisceroid;
 		int AttackingAircraftSightRange;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int ExtraSight;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Uses the alignment gap in x64 layout 3. Indexed by AI difficulty, not handicap.
 		unsigned char AllowBypassBuildLimit[DIFF_COUNT];
 		bool AllowParallelAIQueues;
 		bool TogglePowerAllowed, DebugKeysEnabled;
 		bool FixDestroyableCliffs, FixCratesOnLoad;
+		bool ArtImageSwap;
+		bool UpdateOccupiers, UpdatePassengers, UpdateParasites, ExtendedScatterAction;
 		int TogglePowerDelay;
 		int IQTogglePower;
 #endif

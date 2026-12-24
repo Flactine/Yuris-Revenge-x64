@@ -7,6 +7,7 @@
 #include "saveload.h"
 #include "persistence/load_scenario.h"
 #include "game/spawn_playback.h"
+#include "game/yrpp_module_protocol.h"
 #include "game/spawn_replay_bar.h"
 #include "game/spawn_keyframe_cache.h"
 #include "game/spawn_archive.h"
@@ -247,6 +248,7 @@ const CheckpointView* TakeRestoredView() noexcept
 
 void ClosePlayback()
 {
+    GameExtensions::ModuleProtocol::playback=0;
     restored = nullptr;
     imported.reset();
     keyframes.Reset(0);

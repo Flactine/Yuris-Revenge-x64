@@ -1,0 +1,838 @@
+﻿编号	标题	清单状态	候选模块	方案号	操作分类	旧源码线索	DLL线索	宿主线索	测试线索	未见直读的标签	未命中线索	清单位置
+K1.1	日志开关	主流程已接入			无历史方案号	K/src/Kaleidoscope.INI.cpp:246 Kaleidoscope::LoadRulesExtData	K/Telescope-x64/src/plugin.cpp:193 configure	H/modern/game/performance_options.h:51 Read	H/modern/game/performance_check.cpp:338 CheckDiagnostics			K/Telescope-x64/PORTING-CHECKLIST.md:77
+K1.2	兼容诊断（排查工具）	主流程已接入			无历史方案号	K/src/Features/AutoSell.cpp:600 OnSpyArrival	K/Telescope-x64/src/plugin.cpp:195 configure	H/modern/game/performance_options.h:48 Read	H/modern/game/performance_check.cpp:341 CheckDiagnostics			K/Telescope-x64/PORTING-CHECKLIST.md:78
+K1.3	单机测试与控制权切换	部分接入	输入与选择	K18 K24	已核对表声明	K/src/Features/Carryall.cpp:1434 CanLift		H/modern/game/extensions/control_session.cpp:366 Execute	H/modern/game/yard_ui_check.inc:579 CheckControlAndResources		DLL	K/Telescope-x64/PORTING-CHECKLIST.md:80
+K2.1	战术视角缩放	主流程已接入			无历史方案号	K/src/Features/CounterDisplay.cpp:131 Configure	K/Telescope-x64/src/tactical_zoom.cpp:147 tactical_zoom_configure		K/Telescope-x64/tests/check.cpp:119 check_compatibility			K/Telescope-x64/PORTING-CHECKLIST.md:85
+K2.2	现代RTS游戏的鼠标操作方式	主流程已接入			无历史方案号	K/src/Features/RightClick.cpp:281 RefreshConfig	K/Telescope-x64/src/mouse_control.cpp:27 configure	H/src/options.cpp:261 OptionsClass::Load_Settings	K/Telescope-x64/tests/mouse_control.cpp:21 read_setting			K/Telescope-x64/PORTING-CHECKLIST.md:87
+K2.3	自定义鼠标指针素材	主流程已接入			无历史方案号	K/src/Features/AutoSell.cpp:600 OnSpyArrival	K/Telescope-x64/src/cursor_art.cpp:16 select_image		K/Telescope-x64/tests/cursor_art.cpp:19 query			K/Telescope-x64/PORTING-CHECKLIST.md:88
+K2.4	无法选中	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:102 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/plugin.cpp:213 selection_type		K/Telescope-x64/tests/check.cpp:193 read			K/Telescope-x64/PORTING-CHECKLIST.md:89
+K2.5	字体、提示框与输入法	主流程已接入			无历史方案号	K/src/Features/Main.cpp:1679 EffectiveClampWidth	K/Telescope-x64/src/ime_follow.cpp:20 begin	H/modern/game/extensions/tooltip_ui.cpp:83 Configure	H/modern/display/check/dx11_scene_planes_check.cpp:990 MeasureSubmit			K/Telescope-x64/PORTING-CHECKLIST.md:90
+K2.6	血条与护盾条	部分接入	护盾与装甲 血条与状态显示	K21 P01	已核对表声明	K/src/Features/CounterSystem.cpp:1755 AssembleBar	K/Telescope-x64/src/bar_policy.h:45 read_style		K/Telescope-x64/tests/health_bar.cpp:24 read_setting			K/Telescope-x64/PORTING-CHECKLIST.md:92
+K2.7	资金缩写显示	主流程已接入			无历史方案号	K/src/Features/CounterDisplay.cpp:131 Configure	K/Telescope-x64/src/plugin.cpp:197 configure		K/Telescope-x64/tests/check.cpp:191 read			K/Telescope-x64/PORTING-CHECKLIST.md:94
+K2.8	绘制地图简报	部分接入	简报与战役	K19	已核对表声明	K/src/Features/MapBrief.cpp:61 KaleidoscopeLog	K/Telescope-x64/src/brief.cpp:180 load		K/Telescope-x64/tests/brief.cpp:23 lookup			K/Telescope-x64/PORTING-CHECKLIST.md:95
+K2.9	战役载入界面素材与色盘	主流程已接入			无历史方案号	K/src/Features/CounterDisplay.cpp:131 Configure	K/Telescope-x64/src/loadscreen.cpp:16 side_section		K/Telescope-x64/tests/loadscreen.cpp:28 read_setting			K/Telescope-x64/PORTING-CHECKLIST.md:96
+K2.11	战役演出模式	主流程已接入			无历史方案号	K/src/Features/Carryall.cpp:1644 FindPassengerExit	K/Telescope-x64/src/cinema.cpp:249 cinema_configure		K/Telescope-x64/tests/cinema.cpp:14 input			K/Telescope-x64/PORTING-CHECKLIST.md:97
+K3.1	模块化侧边栏	主流程已接入			无历史方案号	K/src/Features/Observer.cpp:1858 ObserverPanelRefresh		H/modern/game/sidebar_effects.h:178 ReadSidebarEffects	H/modern/game/sidebar_scale_check.cpp:103 main		DLL	K/Telescope-x64/PORTING-CHECKLIST.md:101
+K3.2	六分类建造栏	主流程已接入			无历史方案号	K/src/UI/Sidebar/SidebarModular.cpp:370 Sidebar::LoadModularConfiguration		H/modern/game/extensions/yard_ui.cpp:230 BeginFactoryTabs	H/modern/game/sidebar_scale_check.cpp:104 main		DLL	K/Telescope-x64/PORTING-CHECKLIST.md:103
+K3.3	生产图标和超武图标平滑闪烁	主流程已接入			无历史方案号	K/src/UI/Sidebar/CameoFlash.cpp:47 LoadConfig		H/modern/game/sidebar_effects.h:163 ReadSidebarEffects	H/modern/game/sidebar_scale_check.cpp:53 main		DLL	K/Telescope-x64/PORTING-CHECKLIST.md:104
+K3.4	观察者面板与战争迷雾	部分接入	界面与绘制	K13	宿主原生操作	K/src/Ext/TechnoType/Body.cpp:180 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/counter_state/policy.cpp:301 load	H/modern/game/extensions/observer_sidebar.inc:365 Configure	H/modern/game/native_ares_production_check.cpp:1090 CountriesChecks			K/Telescope-x64/PORTING-CHECKLIST.md:105
+K3.5	HPK 加密资源包与素材路径	加密包暂缓	输入与选择	K18	已核对表声明	K/src/Features/Observer.cpp:1370 CollectClocks	K/Telescope-x64/src/plugin.cpp:317 publish	H/modern/game/extensions/control_session.cpp:74 Configure	H/modern/game/yard_ui_check.inc:555 CheckControlAndResources			K/Telescope-x64/PORTING-CHECKLIST.md:107
+K3.7	选择建造场切换侧边栏	部分接入	侧栏与提示	K18 K24	已核对表声明	K/src/Features/SharedDamage.cpp:1003 InnateActive	K/Telescope-x64/src/cinema.cpp:258 cinema_configure		H/modern/game/yard_ui_check.inc:703 CheckYardUI			K/Telescope-x64/PORTING-CHECKLIST.md:109
+K4.1	更好的吊运	部分接入	乘员、吊运与驻军	K07 K15	宿主原生操作 / 已核对表声明	K/src/Features/Carryall.cpp:1431 CanLift	K/Telescope-x64/src/counter_state/policy.cpp:109 code	H/modern/game/ares_tunnels.h:30 Read	H/modern/display/movie-check/movie_color_check.cpp:83 Compare			K/Telescope-x64/PORTING-CHECKLIST.md:114
+K4.2	载具展开预览与单位路径点部署	部分接入	建造资格与放置	K14 K17	宿主原生操作	K/src/Features/Carryall.cpp:1114 ResolveDeployAnim	K/Telescope-x64/src/unit_runtime/policy.cpp:545 read_traits	H/modern/game/extensions/placing.cpp:375 BindVisual	H/modern/game/native_ares_production_check.cpp:306 DeploymentLimits			K/Telescope-x64/PORTING-CHECKLIST.md:116
+K4.3	列队移动与集体落点	部分接入	移动与寻路 输入与选择	K17	宿主原生操作	K/src/Features/Formation.cpp:591 RefreshFormationPreviewConfig	K/Telescope-x64/src/unit_runtime/policy.cpp:560 read_traits	H/modern/game/extensions/heading.inc:320 ConfigureFormation	K/Telescope-x64/tests/local/units.cpp:1			K/Telescope-x64/PORTING-CHECKLIST.md:118
+K4.4	载员逃生概率	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:346 DEFINE_EXPORT	K/Telescope-x64/src/settlement_rules/settlement.cpp:157 settlement_keep_empty		K/Telescope-x64/tests/settlement/native.inc:1			K/Telescope-x64/PORTING-CHECKLIST.md:120
+K5.1	独立产线与队列管理器	主流程已接入			无历史方案号	K/src/Features/SubmarineMotion.h:313 TraceNativeBridgeMotion	K/Telescope-x64/src/production_dispatch.cpp:134 configure	H/src/builtype.cpp:1354 BuildingTypeClass::Read_INI	K/Telescope-x64/tests/airport_native.inc:209 check_airport_native			K/Telescope-x64/PORTING-CHECKLIST.md:125
+K5.2	建筑数量生产前提	主流程已接入			无历史方案号	K/src/Modules/IndependentProduction/IndependentProduction.cpp:817 ReadCountedPrerequisites	K/Telescope-x64/src/production_gate.cpp:16		K/Telescope-x64/tests/native_rules.inc:280 check_rules_session			K/Telescope-x64/PORTING-CHECKLIST.md:127
+K5.3	独立建造建筑插件	部分接入	生产线与工厂出口	K03	已核对表声明	K/src/Features/CounterDisplay.cpp:155 Tick	K/Telescope-x64/src/unit_runtime/policy.cpp:129 read_plugin		H/modern/game/factory_overlay_check.inc:105 CheckFactoryOverlay			K/Telescope-x64/PORTING-CHECKLIST.md:128
+K5.4	先放置后建造与核心建造	部分接入	施工与建造核心	K03 K14 K22	宿主原生操作 / 已核对表声明	K/src/Features/AutoSell.cpp:600 OnSpyArrival	K/Telescope-x64/src/range_policy.cpp:107		H/modern/game/adjacency_check.inc:136 CheckAdjacency			K/Telescope-x64/PORTING-CHECKLIST.md:129
+K5.5	防御中枢与附属建筑	暂无法实现	施工与建造核心 生产线与工厂出口	K03 K22	已核对表声明	K/src/Features/Observer.cpp:1779 RemoveMember	K/Telescope-x64/src/unit_runtime/policy.cpp:379 read_spawn	H/modern/game/extensions/unit_spawn.cpp:1248 IndexType	K/Telescope-x64/tests/local/units.cpp:1			K/Telescope-x64/PORTING-CHECKLIST.md:131
+K6.1	建筑自动处置	主流程已接入			无历史方案号	K/src/Features/AutoSell.cpp:250	K/Telescope-x64/src/unit_runtime/policy.cpp:965 unit_policy_type	H/modern/game/ares_requirements.cpp:323 Config::Read	H/modern/game/requirements_check.inc:199 RequirementsChecks			K/Telescope-x64/PORTING-CHECKLIST.md:135
+K6.2	工程师占领与接近警报	主流程已接入			无历史方案号	K/src/Features/CounterSystem.cpp:2702 DetonateWeaponsAtTarget	K/Telescope-x64/src/engineer_rules.cpp:51 configure_type	H/modern/game/ares_weapon_options.cpp:47 AresNamedCursor::ReadAll	H/modern/game/native_ares_check.cpp:406 main			K/Telescope-x64/PORTING-CHECKLIST.md:136
+K6.3	驻军扩展	主流程已接入	乘员、吊运与驻军	K07	已核对表声明	K/src/Features/CounterSystem.cpp:1265 AdvanceCooldown	K/Telescope-x64/src/unit_runtime/policy.cpp:461 garrison		K/Telescope-x64/tests/local/units.cpp:1			K/Telescope-x64/PORTING-CHECKLIST.md:138
+K6.4	生化反应炉乘员电力	主流程已接入			无历史方案号	K/src/Modules/BioReactorPower/BioReactorPower.cpp:22 BioReactorPower::Read	K/Telescope-x64/src/reactor_power.cpp:14		K/Telescope-x64/tests/reactor_power.inc:173 check_reactor_power			K/Telescope-x64/PORTING-CHECKLIST.md:139
+K6.5	飞碟吸电增强	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:175 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/unit_runtime/policy.cpp:794 weapon	H/src/techtype.cpp:1494	H/modern/game/ares_commands_check.inc:111 AresCommandChecks			K/Telescope-x64/PORTING-CHECKLIST.md:140
+K6.6	国家级 Crew	主流程已接入			无历史方案号	K/src/Features/AutoSell.cpp:600 OnSpyArrival	K/Telescope-x64/src/country_crew.cpp:32 configure	H/src/side.cpp:209 SideClass::Read_Defaults	H/modern/game/native_ares_production_check.cpp:788 FactionDefaults			K/Telescope-x64/PORTING-CHECKLIST.md:141
+K7.1	CNC3 小队系统	部分接入	单位生命周期与换型	K07	已核对表声明	K/src/Features/Carryall.cpp:2912 OnUpdate	K/Telescope-x64/src/unit_runtime/policy.cpp:380 read_spawn	H/modern/game/extensions/unit_spawn.cpp:1406	K/Telescope-x64/tests/unit_runtime/check.cpp:25 read			K/Telescope-x64/PORTING-CHECKLIST.md:145
+K7.2	Underwater 上浮与下潜	部分接入	移动与寻路	K07	已核对表声明	K/src/Ext/TechnoType/Body.cpp:155 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/unit_runtime/policy.cpp:539 read_traits	H/modern/game/extensions/sea_coverage.inc:41 Bind	K/Telescope-x64/tests/local/units.cpp:1			K/Telescope-x64/PORTING-CHECKLIST.md:146
+K7.3	飞机环绕与待命	部分接入	空军与机场	K07	已核对表声明	K/src/Features/CounterDisplay.cpp:131 Configure	K/Telescope-x64/src/unit_runtime/policy.cpp:625 read_traits		K/Telescope-x64/tests/local/units.cpp:1			K/Telescope-x64/PORTING-CHECKLIST.md:148
+K7.4	蜂巢巡逻队	主流程已接入			无历史方案号	K/src/Modules/DefenseHub/DefenseHub.cpp:194 AreaRadius	K/Telescope-x64/src/unit_runtime/policy.cpp:380 read_spawn		K/Telescope-x64/tests/local/units.cpp:1			K/Telescope-x64/PORTING-CHECKLIST.md:150
+K7.5	单位礼盒	部分接入	乘员、吊运与驻军 单位生命周期与换型	B03 K08 K15	宿主原生操作 / 已核对表声明		K/Telescope-x64/src/unit_runtime/policy.cpp:254 read_gift		K/Telescope-x64/tests/local/units.cpp:1		旧源码	K/Telescope-x64/PORTING-CHECKLIST.md:151
+K7.6	心灵控制移交	部分接入	心控与所属方	K10	已核对表声明	K/src/Ext/TechnoType/Body.cpp:61 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/unit_runtime/policy.cpp:556 read_traits	H/modern/game/extensions/unit_spawn.cpp:1347	K/Telescope-x64/tests/local/units.cpp:1			K/Telescope-x64/PORTING-CHECKLIST.md:152
+K7.7	AI招募身份	主流程已接入			无历史方案号	K/src/Modules/AIRecruitIdentity/AIRecruitIdentity.cpp:243 AIRecruitIdentity::LoadConfig	K/Telescope-x64/src/recruit_identity.cpp:10		K/Telescope-x64/tests/native_rules.inc:289 check_rules_session			K/Telescope-x64/PORTING-CHECKLIST.md:153
+K8.1	移动开火与贴近跟火	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:106 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/combat_runtime/policy.cpp:124 bind_infantry	H/src/infatype.cpp:263 InfantryTypeClass::Read_Sequence_INI	K/Telescope-x64/tests/combat_runtime/check.cpp:19			K/Telescope-x64/PORTING-CHECKLIST.md:157
+K8.2	自动分弹	主流程已接入			无历史方案号	K/src/Features/Distributed.cpp:307 GetWeaponConfig	K/Telescope-x64/src/combat_runtime/policy.cpp:220 configure_weapon		K/Telescope-x64/tests/combat_runtime/check.cpp:52			K/Telescope-x64/PORTING-CHECKLIST.md:159
+K8.3	武器发射电量	主流程已接入			无历史方案号	K/src/Ext/WeaponType/OptionalSettings.h:48 Save	K/Telescope-x64/src/unit_runtime/policy.cpp:802 weapon	H/modern/game/ares_requirements.cpp:40	H/modern/game/ai_conditions_check.inc:145 CheckConditionTree			K/Telescope-x64/PORTING-CHECKLIST.md:160
+K8.4	按距离切换武器	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:183 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/combat_runtime/policy.cpp:285 weapon_policy_type		K/Telescope-x64/tests/combat_runtime/check.cpp:12			K/Telescope-x64/PORTING-CHECKLIST.md:161
+K8.5	子机导弹落点散布	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:100 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/combat_runtime/policy.cpp:287 weapon_policy_type		K/Telescope-x64/tests/combat_runtime/check.cpp:48			K/Telescope-x64/PORTING-CHECKLIST.md:162
+K8.6	追踪激光	主流程已接入			无历史方案号	K/src/Features/Laser.cpp:284 AttachLaser	K/Telescope-x64/src/combat_runtime/policy.cpp:219 configure_weapon		K/Telescope-x64/tests/combat_runtime/check.cpp:57			K/Telescope-x64/PORTING-CHECKLIST.md:163
+K8.7	极光弧（AuroraArc）	主流程已接入			无历史方案号	K/src/Features/AutoSell.cpp:600 OnSpyArrival	K/Telescope-x64/src/combat_runtime/policy.cpp:233 configure_weapon		K/Telescope-x64/tests/combat_runtime/check.cpp:58			K/Telescope-x64/PORTING-CHECKLIST.md:164
+K8.8	热诱弹	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:198 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/combat_runtime/observation.cpp:506 add_source		K/Telescope-x64/tests/combat_runtime/observation_check.cpp:29			K/Telescope-x64/PORTING-CHECKLIST.md:165
+K8.9	击杀经验计价	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:116 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/combat_runtime/observation.cpp:559 observation_begin		K/Telescope-x64/tests/combat_runtime/observation_check.cpp:13			K/Telescope-x64/PORTING-CHECKLIST.md:166
+K8.10	车体开火阶段模型	主流程已接入			无历史方案号	K/src/Features/CounterDisplay.cpp:131 Configure	K/Telescope-x64/src/combat_runtime/charge.inc:26 read_charge		K/Telescope-x64/tests/combat_runtime/observation_check.cpp:33			K/Telescope-x64/PORTING-CHECKLIST.md:167
+K8.11	旧版额外武器兼容	部分接入	选武器与弹药	K05	已核对表声明				K/Telescope-x64/tests/combat_runtime/observation_check.cpp:32		旧源码 DLL	K/Telescope-x64/PORTING-CHECKLIST.md:168
+K8.12	单位经验与晋升	主流程已接入			无历史方案号	K/src/Modules/KillExperience/ExperienceGrowth.cpp:131 KaleidoscopeLog	K/Telescope-x64/src/settlement_rules/growth.cpp:159 observation_experience		K/Telescope-x64/tests/combat_runtime/native.inc:232 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:169
+K8.13	渗透弹头	主流程已接入			无历史方案号	K/src/Features/SharedDamage.cpp:2120 TryInfiltration	K/Telescope-x64/src/combat_runtime/policy.cpp:36 configure_warhead	H/src/infatype.cpp:344 InfantryTypeClass::Read_INI	H/modern/game/ares_commands_check.inc:242 AresCommandChecks			K/Telescope-x64/PORTING-CHECKLIST.md:170
+K8.14	悬浮旋转弹头	主流程已接入			无历史方案号	K/src/Features/SpinLift.cpp:87 ReadRules	K/Telescope-x64/src/combat_runtime/observation.cpp:472 add_source		K/Telescope-x64/tests/combat_runtime/observation_check.cpp:27			K/Telescope-x64/PORTING-CHECKLIST.md:171
+K9.1	注册与通用属性	部分接入	附加效果	K25	宿主原生操作	K/src/Ext/WeaponType/OptionalSettings.h:48 Save	K/Telescope-x64/src/combat_runtime/observation.cpp:312 add_definition	H/modern/game/extensions/banners.cpp:172 ReadType	H/modern/game/banner_check.inc:45 BannerFixture			K/Telescope-x64/PORTING-CHECKLIST.md:175
+K9.2	挂载武器效果	部分接入	选武器与弹药	K05	已核对表声明	K/src/Features/SharedDamage.cpp:1158 AEAttach	K/Telescope-x64/src/combat_runtime/observation.cpp:154 timing		K/Telescope-x64/tests/combat_runtime/observation_check.cpp:37			K/Telescope-x64/PORTING-CHECKLIST.md:176
+K9.3	低血触发AE	主流程已接入			无历史方案号	K/src/Features/LowHP.cpp:177	K/Telescope-x64/src/combat_runtime/observation.cpp:484 add_source		K/Telescope-x64/tests/combat_runtime/native.inc:225 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:177
+K9.4	经验效果	主流程已接入			无历史方案号	K/src/Modules/KillExperience/ExperienceGrowth.cpp:263 ReadModifiers	K/Telescope-x64/src/combat_runtime/observation.cpp:357 add_definition		K/Telescope-x64/tests/combat_runtime/native.inc:198 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:178
+K9.5	替换单位武器	主流程已接入			无历史方案号				K/Telescope-x64/tests/combat_runtime/native.inc:228 check_weapon_policy		旧源码 DLL	K/Telescope-x64/PORTING-CHECKLIST.md:179
+K9.6	闪避生命伤害	主流程已接入			无历史方案号	K/src/Features/SharedDamage.cpp:2059 KaleidoscopeLog	K/Telescope-x64/src/combat_runtime/observation.cpp:313 add_definition		K/Telescope-x64/tests/combat_runtime/native.inc:200 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:180
+K9.7	乘客赋予载具效果	主流程已接入			无历史方案号	K/src/Features/SharedDamage.cpp:725 KaleidoscopeLog	K/Telescope-x64/src/combat_runtime/observation.cpp:519 add_source		K/Telescope-x64/tests/combat_runtime/observation_check.cpp:52			K/Telescope-x64/PORTING-CHECKLIST.md:181
+K10.1	注册与基础配置	部分接入	计数器与资源结算	B03 K25	宿主原生操作 / 已核对表声明	K/src/Features/CounterBindingMath.h:20 Matches	K/Telescope-x64/src/counter_state/bindings.cpp:123 keep_empty	H/modern/game/ares_sw.cpp:154 Config::Read	H/modern/game/ai_conditions_check.inc:132 CheckConditionTree			K/Telescope-x64/PORTING-CHECKLIST.md:185
+K10.2	已有数据绑定	部分接入	计数器与资源结算	K06	已核对表声明	K/src/Features/Carryall.cpp:1586 RemovePassenger	K/Telescope-x64/src/counter_state/bindings.cpp:122 keep_empty		K/Telescope-x64/tests/combat_runtime/native.inc:213 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:186
+K10.3	玩家共享计数器	部分接入	计数器与资源结算	K11	已核对表声明	K/src/Features/AutoSell.cpp:413 HostileInRange	K/Telescope-x64/src/counter_state/bindings.cpp:123 keep_empty	H/modern/game/spawn_config.cpp:517 ParseConfig	K/Telescope-x64/tests/combat_runtime/native.inc:213 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:187
+K10.4	矿物兑换与分槽采集	部分接入	矿物与经济	K11	已核对表声明	K/src/Features/Carryall.cpp:5483 DeployPreviewImage	K/Telescope-x64/src/counter_state/bindings.cpp:123 keep_empty	H/src/builtype.cpp:1282 BuildingTypeClass::Read_INI	K/Telescope-x64/tests/combat_runtime/native.inc:213 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:188
+K10.5	货舱格子显示	主流程已接入			无历史方案号			H/src/techtype.cpp:1227	K/Telescope-x64/tests/counter_state/field_cases.inc:23		旧源码 DLL	K/Telescope-x64/PORTING-CHECKLIST.md:190
+K10.6	共享资源事件与操作	部分接入	计数器与资源结算	K06	已核对表声明	K/src/Features/Carryall.cpp:1586 RemovePassenger	K/Telescope-x64/src/counter_state/bindings.cpp:122 keep_empty	H/modern/game/frame_cost.cpp:463 Local::Audio	H/modern/game/ai_conditions_check.inc:153 CheckConditionTree			K/Telescope-x64/PORTING-CHECKLIST.md:191
+K10.7	共享资源收入飘字	部分接入	计数器与资源结算	K11	已核对表声明	K/src/Features/AutoSell.cpp:353 ClearTime	K/Telescope-x64/src/counter_state/policy.cpp:1060 section		K/Telescope-x64/tests/counter_state/policy.cpp:130 main			K/Telescope-x64/PORTING-CHECKLIST.md:192
+K10.8	任务与地图调用	部分接入	地图事件与变量 计数器与资源结算	K11	已核对表声明	K/src/Ext/Techno/Body.cpp:70 TechnoExt::ExtData::InvalidatePointer	K/Telescope-x64/src/counter_state/policy.cpp:1887 build_permission		K/Telescope-x64/tests/counter_state/policy.cpp:1166 main			K/Telescope-x64/PORTING-CHECKLIST.md:193
+K10.9	计数器武器冷却	部分接入	选武器与弹药	K05 K06	已核对表声明	K/src/Features/CounterBindingMath.h:20 Matches	K/Telescope-x64/src/counter_state/bar_config.inc:57 counterBar	H/modern/game/spawn_statistics.cpp:106 StatisticsPacket	K/Telescope-x64/tests/combat_runtime/native.inc:213 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:194
+K10.10	弹药型计数器	部分接入	计数器与资源结算	K06	已核对表声明	K/src/Features/AutoSell.cpp:353 ClearTime	K/Telescope-x64/src/counter_state/bar_config.inc:57 counterBar	H/modern/game/spawn_statistics.cpp:106 StatisticsPacket	K/Telescope-x64/tests/combat_runtime/native.inc:213 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:195
+K10.11	持续施加型（Temporal）	部分接入	计数器与资源结算	K06	已核对表声明	K/src/Features/CounterBindingMath.h:20 Matches	K/Telescope-x64/src/counter_state/bindings.cpp:123 keep_empty	H/modern/game/ares_sw.cpp:154 Config::Read	H/modern/game/ai_conditions_check.inc:132 CheckConditionTree			K/Telescope-x64/PORTING-CHECKLIST.md:196
+K10.12	冷冻与灼热兼容	部分接入	计数器与资源结算	K06	已核对表声明	K/src/Features/CounterSystem.cpp:1018 AssembleCounter	K/Telescope-x64/src/counter_state/bindings.cpp:83 load		K/Telescope-x64/tests/counter_state/policy.cpp:620 main			K/Telescope-x64/PORTING-CHECKLIST.md:197
+K10.13	载员计数器	主流程已接入	乘员、吊运与驻军 计数器与资源结算	K09 K15	宿主原生操作 / 已核对表声明	K/src/Features/CounterBindingMath.h:20 Matches	K/Telescope-x64/src/counter_state/bindings.cpp:123 keep_empty	H/modern/game/ares_payload.cpp:36 Boarding::Read	H/modern/game/payload_check.inc:192 PayloadChecks			K/Telescope-x64/PORTING-CHECKLIST.md:198
+K10.14	心灵控制槽与协同强度	部分接入	心控与所属方	K09	已核对表声明	K/src/Features/AutoSell.cpp:576 ShouldRetreat	K/Telescope-x64/src/counter_state/bindings.cpp:123 keep_empty		K/Telescope-x64/tests/combat_runtime/native.inc:213 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:199
+K10.15	方向装甲攻击记录	主流程已接入			无历史方案号	K/src/Features/CounterBindingMath.h:20 Matches	K/Telescope-x64/src/counter_state/bindings.cpp:123 keep_empty		K/Telescope-x64/tests/combat_runtime/native.inc:213 check_weapon_policy			K/Telescope-x64/PORTING-CHECKLIST.md:200
+K11.1	售卖与回收返款	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:135 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/refund.cpp:68 read_policy		K/Telescope-x64/tests/native_refund.inc:105 check_native_refund			K/Telescope-x64/PORTING-CHECKLIST.md:204
+K11.2	产能换资金	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:126 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/production_cash.cpp:57 configure_type		K/Telescope-x64/tests/native.cpp:157 check_mod_production			K/Telescope-x64/PORTING-CHECKLIST.md:206
+K11.3	贷款、债务投资、现金投资与债务重组	主流程已接入			无历史方案号	K/src/Ext/WeaponType/OptionalSettings.h:48 Save	K/Telescope-x64/src/counter_state/policy.cpp:1007 section	H/modern/game/ares_sw.cpp:154 Config::Read	H/modern/game/ai_conditions_check.inc:132 CheckConditionTree			K/Telescope-x64/PORTING-CHECKLIST.md:207
+K11.4	按操作者调整建造速度	主流程已接入			无历史方案号	K/src/Ext/TechnoType/Body.cpp:34 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/build_speed.cpp:33 configure_type		K/Telescope-x64/tests/build_speed.cpp:19 read_speed			K/Telescope-x64/PORTING-CHECKLIST.md:209
+K12.1	任务超武与任务链	部分接入	任务超武与协议	K01	已核对表声明	K/src/Ext/Techno/Body.cpp:70 TechnoExt::ExtData::InvalidatePointer	K/Telescope-x64/src/counter_state/policy.cpp:1034 section	H/modern/game/ares_sw.cpp:154 Config::Read	H/modern/game/ai_conditions_check.inc:132 CheckConditionTree			K/Telescope-x64/PORTING-CHECKLIST.md:213
+K12.2	SaveGame 超武（释放即存档）	主流程已接入			无历史方案号	K/src/Features/CounterSystem.cpp:2634	K/Telescope-x64/src/counter_state/policy.cpp:1034 section	H/modern/game/ares_sw.cpp:154 Config::Read	H/modern/game/ai_conditions_check.inc:132 CheckConditionTree			K/Telescope-x64/PORTING-CHECKLIST.md:215
+K12.3	指向性航空超武	部分接入	超武与增援	K23	已核对表声明	K/src/Modules/DirectionalSW/DirectionalSW.cpp:1110 DirectionalSW::ConsumeEvent	K/Telescope-x64/src/plugin.cpp:300 publish	H/modern/game/extensions/heading.inc:565 Type	K/Telescope-x64/tests/local/scenario.cpp:1			K/Telescope-x64/PORTING-CHECKLIST.md:216
+K12.4	成就统计与持久记录	主流程已接入			无历史方案号	K/src/Features/CounterDisplay.cpp:131 Configure	K/Telescope-x64/src/counter_state/bar_config.inc:57 counterBar	H/modern/game/extensions/ai_conditions.cpp:149 Leaf	H/modern/display/check/dx11_scene_planes_check.cpp:1005 MeasureSubmit			K/Telescope-x64/PORTING-CHECKLIST.md:217
+K13.1	注册与点数	主流程已接入			无历史方案号	K/src/Features/Carryall.cpp:5498 ResolveDeployAnimPalette	K/Telescope-x64/src/counter_state/policy.cpp:1049 section	H/modern/game/extensions/extension_peer.cpp:62 Connect	H/modern/dialog_data_check.cpp:158 Check_Dialog			K/Telescope-x64/PORTING-CHECKLIST.md:221
+K13.2	协议项目	部分接入	任务超武与协议	K04 K12	已核对表声明	K/src/Ext/TechnoType/Body.cpp:180 TechnoTypeExt::ExtData::LoadFromINIFile	K/Telescope-x64/src/counter_state/policy.cpp:277 load	H/modern/game/extensions/observer_sidebar.inc:462 Type	H/modern/game/simulation_bridge_check.inc:295 CheckSimulationBridge			K/Telescope-x64/PORTING-CHECKLIST.md:222
+K13.3	通用效果	部分接入	任务超武与协议 附加效果	B01 K01 K04	已核对表声明	K/src/Ext/Techno/Body.cpp:70 TechnoExt::ExtData::InvalidatePointer	K/Telescope-x64/src/counter_state/policy.cpp:1880 build_permission		H/modern/game/simulation_bridge_check.inc:437 CheckSimulationBridge			K/Telescope-x64/PORTING-CHECKLIST.md:223
+K13.4	共享冷却	主流程已接入			无历史方案号	K/src/Modules/Protocols/Protocols.cpp:134 Parse	K/Telescope-x64/src/counter_state/policy.cpp:275 load		K/Telescope-x64/tests/counter_state/policy.cpp:156 main			K/Telescope-x64/PORTING-CHECKLIST.md:224
+K13.5	被动协议直接生效	部分接入	任务超武与协议	K04	已核对表声明	K/src/Ext/Techno/Body.cpp:70 TechnoExt::ExtData::InvalidatePointer	K/Telescope-x64/src/counter_state/policy.cpp:1880 build_permission		H/modern/game/simulation_bridge_check.inc:437 CheckSimulationBridge			K/Telescope-x64/PORTING-CHECKLIST.md:225
+K13.6	协议直接创建建筑	主流程已接入	任务超武与协议	K04	已核对表声明	K/src/Ext/Techno/Body.cpp:70 TechnoExt::ExtData::InvalidatePointer	K/Telescope-x64/src/counter_state/policy.cpp:1880 build_permission		H/modern/game/simulation_bridge_check.inc:437 CheckSimulationBridge			K/Telescope-x64/PORTING-CHECKLIST.md:226
+K14.1	动态地形	地形专项	移动与寻路	K02 K16	宿主原生操作 / 已核对表声明	K/src/Ext/WeaponType/OptionalSettings.h:48 Save	K/Telescope-x64/src/counter_state/bar_config.inc:57 counterBar	H/modern/game/extensions/banners.cpp:172 ReadType	H/modern/game/ares_commands_check.inc:259 AresCommandChecks			K/Telescope-x64/PORTING-CHECKLIST.md:230
+K14.2	全局光照混色	部分接入	光照与天气	K20	已核对表声明	K/src/Ext/WeaponType/OptionalSettings.h:48 Save	K/Telescope-x64/src/counter_state/policy.cpp:559 read	H/modern/game/extensions/banners.cpp:172 ReadType	H/modern/game/banner_check.inc:45 BannerFixture			K/Telescope-x64/PORTING-CHECKLIST.md:231
+K14.3	探照灯光锥	部分接入	光照与天气	K20	已核对表声明	K/src/Features/CounterDisplay.cpp:131 Configure	K/Telescope-x64/src/ui_runtime/environment.cpp:56 bind_env	H/modern/game/ares_defence.cpp:38 UnitSettings::Read	H/modern/game/defence_check.inc:22 DefenceChecks			K/Telescope-x64/PORTING-CHECKLIST.md:232
+I008	Variables_GetLocal_Phobos	部分接入	扩展服务与变量桥接	B04	已核对表声明		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:84
+I009	Variables_SetLocal_Phobos	部分接入	扩展服务与变量桥接	B05	已核对表声明		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:85
+I010	Variables_GetGlobal_Phobos	部分接入	扩展服务与变量桥接	B04	已核对表声明		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:86
+I011	Variables_SetGlobal_Phobos	部分接入	扩展服务与变量桥接	B05	已核对表声明		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:87
+I001	AE_Attach	待接入	附加效果	B01	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:91
+I002	AE_Detach	待接入	附加效果	B02	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:92
+I003	AE_DetachByGroups	待接入	附加效果	B02	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:93
+I004	AE_TransferEffects	待接入	附加效果	B03	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:94
+I005	ConvertToType_Phobos	待核实	扩展服务与变量桥接		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:98
+I006	RegisterCalculateExtraThreatCallback	待核实	扩展服务与变量桥接		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:99
+I007	Bullet_SetFirerOwner	待核实	扩展服务与变量桥接		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:100
+I012	EventExt_AddEvent	待核实	扩展服务与变量桥接		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:101
+I013	旧接口版本查询与弃用处理	宿主替代			无历史方案号		P/src/sidebar.cpp:1		P/tests/standalone.cpp:1		旧源码	P/PORTING-CHECKLIST.md:105
+U004	资金跳字步长	主流程已接入			无历史方案号	Mix/src/Phobos.INI.cpp:337	P/src/sidebar.cpp:1		H/modern/game/phobos_extension_check.cpp:160 wmain			P/PORTING-CHECKLIST.md:114
+U006	资金即时显示	主流程已接入			无历史方案号	Mix/src/Phobos.INI.cpp:340	P/src/sidebar.cpp:1		H/modern/game/phobos_extension_check.cpp:226 wmain			P/PORTING-CHECKLIST.md:115
+U050	电力差值	主流程已接入			无历史方案号	Mix/src/Phobos.INI.cpp:292	P/src/sidebar.cpp:1		P/tests/check.cpp:47 Read			P/PORTING-CHECKLIST.md:116
+U054	Weeds 计数	主流程已接入			无历史方案号	Mix/src/Phobos.INI.cpp:286	P/src/sidebar.cpp:1		P/tests/check.cpp:47 Read			P/PORTING-CHECKLIST.md:117
+U002	超武计时百分比	主流程已接入			无历史方案号	Mix/src/Ext/Rules/Body.cpp:204	P/src/sidebar.cpp:1		H/modern/game/phobos_extension_check.cpp:165 wmain			P/PORTING-CHECKLIST.md:126
+U015	超武计时排序	主流程已接入			无历史方案号	Mix/src/Ext/SWType/Body.cpp:205	P/src/sidebar.cpp:1		H/modern/game/phobos_extension_check.cpp:167 wmain			P/PORTING-CHECKLIST.md:127
+U049	矿车计数	主流程已接入			无历史方案号	Mix/src/Phobos.INI.cpp:274	P/src/sidebar.cpp:1		P/tests/standalone.cpp:1			P/PORTING-CHECKLIST.md:128
+U051	侧栏生产进度	主流程已接入			无历史方案号	Mix/src/Phobos.INI.cpp:289	P/src/sidebar.cpp:1	H/modern/game/sidebar_effects.h:176 ReadSidebarEffects	H/modern/game/sidebar_scale_check.cpp:104 main			P/PORTING-CHECKLIST.md:129
+U052	侧栏坐标风格	部分接入	界面与绘制	V07	已核对表声明	Mix/src/Ext/Side/Body.cpp:10 SideExt::Initialize	P/src/sidebar.cpp:1	H/modern/game/ares_ui.cpp:53 Side::Read	H/modern/game/ui_check.inc:10 InterfaceChecks			P/PORTING-CHECKLIST.md:133
+U035	自动建造	主流程已接入	建造资格与放置	V08	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:142
+X120	自动化建筑放置	主流程已接入	建造资格与放置	P16	已核对表声明	Mix/src/Phobos.INI.cpp:187	P/src/building_policy.cpp:254 Begin				测试	P/PORTING-CHECKLIST.md:143
+U009	放置预览	主流程已接入	建造资格与放置	K14	宿主原生操作	Mix/src/Ext/BuildingType/Body.cpp:1773	P/src/building_policy.cpp:359 Building		H/modern/game/simulation_bridge_check.inc:369 CheckSimulationBridge	placementpreview		P/PORTING-CHECKLIST.md:144
+U021	建造网格样式	主流程已接入	界面与绘制	V07	已核对表声明	Mix/src/Phobos.INI.cpp:177	P/src/building_policy.cpp:198 ReadGrid		H/modern/game/simulation_bridge_check.inc:1375 CheckSimulationBridge			P/PORTING-CHECKLIST.md:145
+U007	选中闪烁	主流程已接入	界面与绘制	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:441	P/src/rule_views.cpp:1	H/modern/game/extensions/rule_views.cpp:635 SelectionFlash	H/modern/game/simulation_bridge_check.inc:363 CheckSimulationBridge			P/PORTING-CHECKLIST.md:146
+U008	框选低优先级	主流程已接入	输入与选择	V08	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:1228	P/src/rule_views.cpp:1	H/modern/game/extensions/rule_views.cpp:511 BindType	H/modern/game/simulation_bridge_check.inc:296 CheckSimulationBridge			P/PORTING-CHECKLIST.md:147
+U017	建筑同型选择	主流程已接入	输入与选择	V08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:583	P/src/rule_views.cpp:1		H/modern/game/simulation_bridge_check.inc:364 CheckSimulationBridge			P/PORTING-CHECKLIST.md:148
+U022	选厂自动切页	主流程已接入	侧栏与提示	V09	已核对表声明	Mix/src/Ext/Rules/Body.cpp:440		H/modern/game/extensions/yard_ui.cpp:230 BeginFactoryTabs	H/modern/game/yard_ui_check.inc:653 CheckFactorySelection		DLL	P/PORTING-CHECKLIST.md:149
+U032	超武侧栏快捷键	主流程已接入			无历史方案号		P/src/sw_sidebar.cpp:1		P/tests/check.cpp:1		旧源码	P/PORTING-CHECKLIST.md:150
+U045	图标排序	主流程已接入			无历史方案号	Mix/src/Ext/Rules/Body.cpp:767	P/src/cameo_order.cpp:1		P/tests/cameo_order.inc:1			P/PORTING-CHECKLIST.md:151
+U053	超武侧栏	主流程已接入			无历史方案号	Mix/src/Phobos.INI.cpp:304	P/src/sw_sidebar.cpp:1		P/tests/check.cpp:1			P/PORTING-CHECKLIST.md:152
+X129	选择建造场切换侧边栏外观	主流程已接入			无历史方案号		P/src/sidebar.cpp:1		K/Telescope-x64/tests/yard_skin.cpp:106 read		旧源码	P/PORTING-CHECKLIST.md:153
+X131	战役演出	主流程已接入			无历史方案号		P/src/cinema.h:1		K/Telescope-x64/tests/cinema.cpp:14 input		旧源码	P/PORTING-CHECKLIST.md:154
+U011	实时时钟换算	部分接入	界面与绘制	V13	宿主原生操作	Mix/src/Phobos.INI.cpp:158	P/src/tooltip.cpp:1		P/tests/tooltip_check.inc:1			P/PORTING-CHECKLIST.md:158
+U048	不可建图标及说明	部分接入	侧栏与提示	V11	已核对表声明	Mix/src/Phobos.INI.cpp:176	P/src/tooltip.cpp:1		P/tests/tooltip_check.inc:1			P/PORTING-CHECKLIST.md:159
+U056	载入图尺寸、PCX 与出生点显示	部分接入	界面与绘制	V07	已核对表声明			H/modern/game/ares_ui.cpp:102 Country::Read	H/modern/game/ui_check.inc:40 InterfaceChecks		旧源码 DLL	P/PORTING-CHECKLIST.md:160
+U057	扩展提示、说明与背景样式	部分接入	侧栏与提示	V11	已核对表声明	Mix/src/Phobos.INI.cpp:247	P/src/tooltip.cpp:1		P/tests/tooltip_check.inc:1			P/PORTING-CHECKLIST.md:161
+X103	底边栏选择信息	部分接入	侧栏与提示	V12	已核对表声明	Mix/src/Phobos.INI.cpp:236	P/src/selected_display.cpp:1		P/tests/selected_extra.inc:1			P/PORTING-CHECKLIST.md:162
+X105	图标预览和叠加显示	部分接入	侧栏与提示	V12	已核对表声明	Mix/src/Phobos.INI.cpp:176	P/src/cameo_order.cpp:1		P/tests/cameo_order.inc:1			P/PORTING-CHECKLIST.md:163
+X130	选中单位底栏的指挥协议入口	部分接入	任务超武与协议	K12	已核对表声明	Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.cpp:128	P/src/selected_display.cpp:1		P/tests/selected_extra.inc:1			P/PORTING-CHECKLIST.md:164
+U003	自定义血条	待接入	血条与状态显示	V07	已核对表声明	Mix/src/Ext/Techno/Hooks.Pips.cpp:16 TacticalClass_RenderLayers_DrawBefore					DLL 测试	P/PORTING-CHECKLIST.md:168
+U005	数字显示	待接入	血条与状态显示	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:461					DLL 测试	P/PORTING-CHECKLIST.md:169
+U010	保留 CSF 空格	待接入	界面与绘制	V13	宿主原生操作	Mix/src/Phobos.INI.cpp:170					DLL 测试	P/PORTING-CHECKLIST.md:170
+U012	框选外观	待接入	界面与绘制	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:466					DLL 测试	P/PORTING-CHECKLIST.md:171
+U013	标示器与抑制器范围	待接入	界面与绘制	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:237	P/src/rule_views.cpp:306 display_options		P/tests/rule_views.inc:151 CheckRuleViews	showdesignatorrange		P/PORTING-CHECKLIST.md:172
+U014	游戏时间	待接入	界面与绘制	V13	宿主原生操作	Mix/src/Ext/Rules/Body.cpp:240					DLL 测试	P/PORTING-CHECKLIST.md:173
+U016	屏幕中央任务字幕	待接入	界面与绘制	V13	宿主原生操作	Mix/src/Phobos.INI.cpp:153					DLL 测试	P/PORTING-CHECKLIST.md:174
+U018	视觉特效开关	待接入	光照与天气	V06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:579	P/src/phase3_rules.cpp:537 SceneRules			warheadparticlealphaimageislightflash	测试	P/PORTING-CHECKLIST.md:175
+U019	回收与精炼收入提示	待接入	界面与绘制	V13	宿主原生操作	Mix/src/Ext/Building/Body.cpp:25 BuildingExt::DisplayIncomeString			K/Telescope-x64/tests/counter_state/policy.cpp:655 main		DLL	P/PORTING-CHECKLIST.md:176
+U023	图标展示	待接入	界面与绘制	V07	已核对表声明	Mix/src/Phobos.INI.cpp:194					DLL 测试	P/PORTING-CHECKLIST.md:177
+U024	伤害数字快捷键	待接入	输入与选择	V08	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:178
+U025	对象信息快捷键	待接入	调试、配置与存档	A11	宿主原生操作						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:179
+U026	单步调试快捷键	待接入	调试、配置与存档	A11	宿主原生操作						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:180
+U027	变量导出快捷键	待接入	地图事件与变量	A10	宿主原生操作						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:181
+U028	标示器范围快捷键	待接入	输入与选择	V08	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:182
+U029	数字显示快捷键	待接入	输入与选择	V08	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:183
+U030	下一个闲置矿车	待接入	输入与选择	V08	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:184
+U033	侵略姿态切换	待接入	输入与选择	V08	已核对表声明	Mix/src/Commands/AggressiveStance.cpp:8 AggressiveStanceClass::GetName	P/src/rule_views.cpp:55 combat_rules		P/tests/rule_views.inc:291 CheckRuleViews	aggressivestance		P/PORTING-CHECKLIST.md:185
+U034	手动装填	待接入	选武器与弹药	P10 V08	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:186
+U036	分配模式	待接入	输入与选择	V08	已核对表声明	Mix/src/Phobos.INI.cpp:414	P/src/rule_views.cpp:324 input_options		P/tests/rule_views.inc:192 CheckRuleViews			P/PORTING-CHECKLIST.md:187
+U037	消息标签	待接入	界面与绘制	V13	宿主原生操作						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:188
+U038	取消选中	待接入	输入与选择	V08	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:189
+U039	选择被俘单位	待接入	输入与选择	V08	已核对表声明	Mix/src/Phobos.INI.cpp:412	P/src/rule_views.cpp:323 input_options		P/tests/rule_views.inc:189 CheckRuleViews			P/PORTING-CHECKLIST.md:190
+U040	图标开关	待接入	界面与绘制	V07	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:191
+U042	侧栏滚动	待接入	输入与选择	V08	已核对表声明	Mix/src/Phobos.INI.cpp:183	P/src/rule_views.cpp:319 input_options	H/modern/game/extensions/rule_views.cpp:627 AllowWheel	P/tests/rule_views.inc:177 CheckRuleViews			P/PORTING-CHECKLIST.md:192
+U043	切换自动维修	待接入	输入与选择	V08	已核对表声明	Mix/src/Ext/Event/Body.cpp:293 EventExt::RespondToTogglePlayerAutoRepair					DLL 测试	P/PORTING-CHECKLIST.md:193
+U046	暂停背景居中	待接入	界面与绘制	V07	已核对表声明	Mix/src/Phobos.INI.cpp:301					DLL 测试	P/PORTING-CHECKLIST.md:194
+U047	缺图占位	待接入	界面与绘制	V13	宿主原生操作	Mix/src/Ext/Rules/Body.cpp:188					DLL 测试	P/PORTING-CHECKLIST.md:195
+U055	阵营胜负主题曲	待接入	音效与语音	V05	已核对表声明	Mix/src/Ext/Side/Body.cpp:32					DLL 测试	P/PORTING-CHECKLIST.md:196
+U063	计时器闪烁配色	待接入	界面与绘制	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:236 RulesExt::ExtData::LoadBeforeTypeData					DLL 测试	P/PORTING-CHECKLIST.md:197
+X102	成就只读统计接口	待接入	扩展服务与变量桥接	B06 B07 B08	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:198
+X104	独特单位独立显示	待接入	侧栏与提示	V12	已核对表声明	Mix/src/Ext/House/Hooks.cpp:279 TechnoClass_Captured_UpdateTracking	P/src/rule_views.cpp:340 entry_style		P/tests/rule_views.inc:207 CheckRuleViews	uniquetechno		P/PORTING-CHECKLIST.md:199
+X107	AE 属性状态图标	待接入	附加效果	P03	已核对表声明	Mix/src/Phobos.INI.cpp:196					DLL 测试	P/PORTING-CHECKLIST.md:200
+X108	悬浮载员提示	待接入	侧栏与提示	V12	已核对表声明	Mix/src/Phobos.INI.cpp:195					DLL 测试	P/PORTING-CHECKLIST.md:201
+X109	统一雷达和单位颜色	待接入	界面与绘制	V07	已核对表声明	Mix/src/Phobos.INI.cpp:189					DLL 测试	P/PORTING-CHECKLIST.md:202
+X110	观战者计分板显示电脑	待接入	界面与绘制	V07	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:203
+X111	载入游戏界面显示小提示	待接入	界面与绘制	V07	已核对表声明	Mix/src/Ext/Techno/Hooks.Others.cpp:1875					DLL 测试	P/PORTING-CHECKLIST.md:204
+X112	血条绘制增强	待接入	血条与状态显示	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:955					DLL 测试	P/PORTING-CHECKLIST.md:205
+X113	伤害数字显示	待接入	界面与绘制	V13	宿主原生操作	Mix/src/Phobos.INI.cpp:396					DLL 测试	P/PORTING-CHECKLIST.md:206
+X114	军衔类支持 InsigniaFrames	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Anim/Body.cpp:206 AnimExt::ChangeAnimType	P/src/phase3_rules.cpp:426 TechnoArt				测试	P/PORTING-CHECKLIST.md:207
+X115	切换侵略模式	待接入	输入与选择	V08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:574					DLL 测试	P/PORTING-CHECKLIST.md:208
+X116	切换停火模式	待接入	输入与选择	V08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:575					DLL 测试	P/PORTING-CHECKLIST.md:209
+X117	平均分配模式	待接入	输入与选择	V08	已核对表声明	Mix/src/Phobos.INI.cpp:414	P/src/rule_views.cpp:324 input_options		P/tests/rule_views.inc:192 CheckRuleViews			P/PORTING-CHECKLIST.md:210
+X118	手动回复弹药	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Event/Body.cpp:76 EventExt::RespondToManualReloadEvent	P/src/rule_views.cpp:111 mount_rules		H/modern/game/simulation_bridge_check.inc:424 CheckSimulationBridge	canmanualreload		P/PORTING-CHECKLIST.md:211
+X119	共享盟友控制	待接入	心控与所属方	P30	已核对表声明	Mix/src/Ext/Rules/Body.cpp:587					DLL 测试	P/PORTING-CHECKLIST.md:212
+X121	鼠标忽略的物件	待接入	输入与选择	V08	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:213
+X122	混合编队登载运输车	待接入	乘员、吊运与驻军	A02 K15 P09	宿主原生操作 / 已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:214
+X124	命令提示音与文字区分	待接入	音效与语音	V05	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:215
+X132	单位默认透明度	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Techno/Hooks.Others.cpp:1277 TechnoClass_VisualCharacter_Normal					DLL 测试	P/PORTING-CHECKLIST.md:216
+X143	UI 框架	待接入	界面与绘制	W01 W02 W03 W04 W05 W06 W07 W08 W09 W10 W11 W12 W13 W14	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:217
+U001	单机聊天	待核实	输入与选择		无历史方案号	Mix/src/Ext/Rules/Body.cpp:889					DLL 测试	P/PORTING-CHECKLIST.md:221
+U031	快速存档	待核实	调试、配置与存档		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:222
+U041	跳过战役初始存档	待核实	调试、配置与存档		无历史方案号	Mix/src/Phobos.INI.cpp:162					DLL 测试	P/PORTING-CHECKLIST.md:223
+U058	非索引真彩 PCX	待核实	界面与绘制		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:224
+U059	命令行自定义图标	待核实	调试、配置与存档		无历史方案号	Mix/src/Ext/Aircraft/Hooks.cpp:687					DLL 测试	P/PORTING-CHECKLIST.md:225
+U061	非输入法键盘布局	待核实	输入与选择		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:226
+U062	信息提示与生产图标层次	待核实	侧栏与提示		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:227
+U064	暂停订单数量刷新	待核实	侧栏与提示 生产线与工厂出口		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:228
+U065	鼠标刷新频率	待核实	输入与选择		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:229
+X123	同帧指令上限优化	待核实	输入与选择		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:230
+X134	优化雷达事件位置	待核实	视野与雷达		无历史方案号	Mix/src/Ext/Rules/Body.cpp:703					DLL 测试	P/PORTING-CHECKLIST.md:231
+N102	禁止手动移动	主流程已接入			无历史方案号	Mix/src/Ext/Techno/Hooks.cpp:1185 TechnoClass_CanPlayerMove_NoManualMove	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:134 CheckManualPolicy			P/PORTING-CHECKLIST.md:246
+X018	禁止手动弹出载员	主流程已接入			无历史方案号	Mix/src/Ext/Techno/Hooks.Others.cpp:2282 UnitClass_Unload_NoManualEject	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:166 CheckManualPolicy			P/PORTING-CHECKLIST.md:247
+X059	禁止自动索敌增强	主流程已接入			无历史方案号	Mix/src/Ext/Techno/Hooks.Others.cpp:2005 TechnoClass_SelectAutoTarget_NoAutoFire	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:78 CheckManualPolicy			P/PORTING-CHECKLIST.md:248
+F158	部署乘客及载矿条件	部分接入	乘员、吊运与驻军	P09	已核对表声明	Mix/src/Ext/Unit/Hooks.Unload.cpp:53 UnitClass_Mi_Unload_Subterranean	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:167 CheckManualPolicy			P/PORTING-CHECKLIST.md:252
+A012	基地车再部署	主流程已接入	简报与战役		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:261
+A082	部署脚本受阻寻位	主流程已接入	小队脚本与招募		无历史方案号	Mix/src/Utilities/SequenceRates.h:44		H/modern/game/ares_weapon_options.cpp:38 AresNamedCursor::ReadAll			DLL 测试	P/PORTING-CHECKLIST.md:262
+A087	脚本 24 播报语音	主流程已接入	小队脚本与招募	A04	宿主原生操作	Mix/src/Ext/Script/Body.cpp:1456					DLL 测试	P/PORTING-CHECKLIST.md:263
+A006	国家科技线路	主流程已接入			无历史方案号	Mix/src/Misc/AITechRoutes.cpp:238	P/src/ai_conditions.cpp:1	H/modern/game/extensions/tech_routes.cpp:110 Configure	H/modern/game/ai_conditions_check.inc:128 CheckConditionTree			P/PORTING-CHECKLIST.md:264
+A021	10100 限时区域警戒	主流程已接入			无历史方案号		P/src/team_orders.cpp:1		P/tests/team_scripts.inc:1		旧源码	P/PORTING-CHECKLIST.md:265
+A022	10101 等待装满弹药	主流程已接入			无历史方案号		P/src/team_orders.cpp:1		P/tests/team_scripts.inc:1		旧源码	P/PORTING-CHECKLIST.md:266
+A023	10102 临时集结	主流程已接入			无历史方案号		P/src/team_orders.cpp:1		P/tests/team_scripts.inc:1		旧源码	P/PORTING-CHECKLIST.md:267
+A025	10104 超时空至敌方基地	主流程已接入			无历史方案号		P/src/team_chrono.cpp:1		P/tests/team_scripts.inc:1		旧源码	P/PORTING-CHECKLIST.md:268
+A026	10105 路径点维修	主流程已接入			无历史方案号		P/src/team_repair.cpp:1		P/tests/team_scripts.inc:1		旧源码	P/PORTING-CHECKLIST.md:269
+A028	12000 无目标等待	主流程已接入			无历史方案号		P/src/team_combat.cpp:1		P/tests/team_combat.inc:1		旧源码	P/PORTING-CHECKLIST.md:270
+A029	12001 修改目标距离	主流程已接入			无历史方案号		P/src/team_combat.cpp:1		P/tests/team_combat.inc:1		旧源码	P/PORTING-CHECKLIST.md:271
+A030	12002 移动结束方式	主流程已接入			无历史方案号		P/src/team_combat.cpp:1		P/tests/team_combat.inc:1		旧源码	P/PORTING-CHECKLIST.md:272
+A032	14000 触发权重奖励	主流程已接入			无历史方案号		P/src/team_combat.cpp:1		P/tests/team_combat.inc:1		旧源码	P/PORTING-CHECKLIST.md:273
+A033	14001 增权	主流程已接入			无历史方案号		P/src/team_flow.cpp:1		P/tests/team_flow.inc:1		旧源码	P/PORTING-CHECKLIST.md:274
+A034	14002 减权	主流程已接入			无历史方案号		P/src/team_flow.cpp:1		P/tests/team_flow.inc:1		旧源码	P/PORTING-CHECKLIST.md:275
+A035	14003 取消成功记录	主流程已接入			无历史方案号		P/src/team_flow.cpp:1		P/tests/team_flow.inc:1		旧源码	P/PORTING-CHECKLIST.md:276
+A036	14004 强制敌方目标	主流程已接入			无历史方案号		P/src/team_combat.cpp:1		P/tests/team_combat.inc:1		旧源码	P/PORTING-CHECKLIST.md:277
+A038	16000 定时跳回本行	主流程已接入			无历史方案号		P/src/team_flow.cpp:1		P/tests/team_flow.inc:1		旧源码	P/PORTING-CHECKLIST.md:278
+A039	16001 定时跳至下行	主流程已接入			无历史方案号		P/src/team_flow.cpp:1		P/tests/team_flow.inc:1		旧源码	P/PORTING-CHECKLIST.md:279
+A040	16002 停止跳转	主流程已接入			无历史方案号		P/src/team_flow.cpp:1		P/tests/team_flow.inc:1		旧源码	P/PORTING-CHECKLIST.md:280
+A041	16003 随机跳过	主流程已接入			无历史方案号		P/src/team_flow.cpp:1		P/tests/team_flow.inc:1		旧源码	P/PORTING-CHECKLIST.md:281
+A042	16004 随机脚本	主流程已接入			无历史方案号		P/src/team_flow.cpp:1		P/tests/team_flow.inc:1		旧源码	P/PORTING-CHECKLIST.md:282
+A043	16005 返回上个脚本	主流程已接入			无历史方案号		P/src/team_flow.cpp:1		P/tests/team_flow.inc:1		旧源码	P/PORTING-CHECKLIST.md:283
+A045	18000～18023 常数运算	主流程已接入			无历史方案号		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:284
+A046	18024～18047 局部变量运算	主流程已接入			无历史方案号		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:285
+A047	18048～18071 全局变量运算	主流程已接入			无历史方案号		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:286
+A052	动作 500 存档	主流程已接入			无历史方案号		P/src/mission.cpp:1		P/tests/mission.inc:1		旧源码	P/PORTING-CHECKLIST.md:287
+A053	501 修改变量	主流程已接入			无历史方案号		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:288
+A054	502 随机数	主流程已接入			无历史方案号		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:289
+A055	503 显示变量	主流程已接入			无历史方案号		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:290
+A056	504 二元运算	主流程已接入			无历史方案号		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:291
+A057	505 指定坐标发射超武	主流程已接入			无历史方案号		P/src/strike.cpp:1		P/tests/strike.inc:1		旧源码	P/PORTING-CHECKLIST.md:292
+A058	506 路径点发射超武	主流程已接入			无历史方案号		P/src/strike.cpp:1		P/tests/strike.inc:1		旧源码	P/PORTING-CHECKLIST.md:293
+A059	510 基地车再部署开关	主流程已接入			无历史方案号		P/src/map_actions.cpp:1		P/tests/team_scripts.inc:1		旧源码	P/PORTING-CHECKLIST.md:294
+A060	511 收起建筑至路径点	主流程已接入			无历史方案号		P/src/map_actions.cpp:1		P/tests/team_scripts.inc:1		旧源码	P/PORTING-CHECKLIST.md:295
+A061	512 设置跟随	主流程已接入			无历史方案号		P/src/map_actions.cpp:1		P/tests/team_scripts.inc:1		旧源码	P/PORTING-CHECKLIST.md:296
+A062	513 任务计时器	主流程已接入			无历史方案号		P/src/mission.cpp:1		P/tests/mission.inc:1		旧源码	P/PORTING-CHECKLIST.md:297
+A063	600 配置掉箱	主流程已接入			无历史方案号		P/src/drop_crate.cpp:1		P/tests/drop_crate.inc:1		旧源码	P/PORTING-CHECKLIST.md:298
+A064	606 修改仇恨	主流程已接入			无历史方案号		P/src/house_actions.cpp:1		P/tests/house_actions.inc:1		旧源码	P/PORTING-CHECKLIST.md:299
+A065	607 清除仇恨	主流程已接入			无历史方案号		P/src/house_actions.cpp:1		P/tests/house_actions.inc:1		旧源码	P/PORTING-CHECKLIST.md:300
+A066	608 强制敌方	主流程已接入			无历史方案号		P/src/house_actions.cpp:1		P/tests/house_actions.inc:1		旧源码	P/PORTING-CHECKLIST.md:301
+A067	609 雷达模式	主流程已接入			无历史方案号		P/src/house_actions.cpp:1		P/tests/house_actions.inc:1		旧源码	P/PORTING-CHECKLIST.md:302
+A068	610 设置小队延迟	主流程已接入			无历史方案号		P/src/house_actions.cpp:1		P/tests/house_actions.inc:1		旧源码	P/PORTING-CHECKLIST.md:303
+A069	611 下一关	主流程已接入			无历史方案号		P/src/map_actions.cpp:1		P/tests/team_scripts.inc:1		旧源码	P/PORTING-CHECKLIST.md:304
+A070	800～802 横幅	主流程已接入			无历史方案号		P/src/banner.cpp:1		P/tests/banner.inc:1		旧源码	P/PORTING-CHECKLIST.md:305
+A071	事件 500～511 常数比较	主流程已接入			无历史方案号		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:306
+A072	512～523 局部变量比较	主流程已接入			无历史方案号		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:307
+A073	524～535 全局变量比较	主流程已接入			无历史方案号		P/src/map_variables.cpp:1		P/tests/map_variables.inc:1		旧源码	P/PORTING-CHECKLIST.md:308
+A075	601～602 持有类型	主流程已接入			无历史方案号		P/src/map_events.cpp:1		P/tests/map_events.inc:1		旧源码	P/PORTING-CHECKLIST.md:309
+A076	604～605 进入单元格	主流程已接入			无历史方案号		P/src/map_events.cpp:1		P/tests/map_events.inc:1		旧源码	P/PORTING-CHECKLIST.md:310
+N088	死亡掉箱	主流程已接入			无历史方案号	Mix/src/Ext/TAction/Body.cpp:724 TActionExt::SetDropCrate	P/src/drop_crate.cpp:1	H/modern/game/extensions/techno_policy.cpp:381 Configure	H/modern/game/map_rules_check.inc:159 CheckMapRules			P/PORTING-CHECKLIST.md:311
+A018	攻击脚本 10000～10017	部分接入	小队脚本与招募	A01	已核对表声明		P/src/team_combat.cpp:1		P/tests/team_combat.inc:1		旧源码	P/PORTING-CHECKLIST.md:315
+A019	移动脚本 10050～10061	部分接入	小队脚本与招募	A01	已核对表声明		P/src/team_combat.cpp:1		P/tests/team_combat.inc:1		旧源码	P/PORTING-CHECKLIST.md:316
+A024	10103 装载	部分接入	小队脚本与招募	A02	已核对表声明		P/src/team_load.cpp:1		P/tests/team_scripts.inc:1		旧源码	P/PORTING-CHECKLIST.md:317
+A049	20000～20003 分支脚本	部分接入	小队脚本与招募	A03	有声明，未见发布方引用		P/src/team_raid.cpp:1		P/tests/team_raid.inc:1		旧源码	P/PORTING-CHECKLIST.md:318
+A085	超时空超武选择与后继	部分接入	超武与增援	P24	已核对表声明	Mix/src/Ext/House/Body.cpp:360 HouseExt::GetAIChronoshiftSupers	P/src/team_chrono.cpp:1	H/modern/game/extensions/team_chrono.cpp:94 Configure	H/modern/game/team_chrono_check.inc:83 CheckTeamChrono			P/PORTING-CHECKLIST.md:319
+X147	AI 触发条件组与科技等级限制	部分接入	AI触发与战术调度	A05	已核对表声明	Mix/src/Misc/AITriggerConditions.cpp:447	P/src/ai_conditions.cpp:1	H/modern/game/extensions/ai_conditions.cpp:78 Compiler	H/modern/game/ai_conditions_check.inc:118 CheckConditionTree			P/PORTING-CHECKLIST.md:320
+X155	AI 总攻、前线据点与心控应对	部分接入	AI触发与战术调度	A08	已核对表声明	Mix/src/Misc/AIStrategy.cpp:906	P/src/phase3_rules.cpp:389 SupportRules	H/modern/game/extensions/team_raid.cpp:98 Configure	H/modern/game/map_rules_check.inc:34 CheckMapRules	ai.strategy.captureraids		P/PORTING-CHECKLIST.md:321
+A009	覆盖物数量上限	待接入	地图对象与资源生长	P27	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:325
+A074	600 破盾	待接入	护盾与装甲	P02	宿主原生操作						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:326
+A077	606 附加效果存在	待接入	附加效果	P02	宿主原生操作						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:327
+X089	Carryall 装载与卸载脚本	待接入	乘员、吊运与驻军	A03 K15	宿主原生操作 / 有声明，未见发布方引用	Mix/src/Ext/Rules/Body.cpp:306	P/src/rule_views.cpp:96 transport_rules	H/modern/game/extensions/counter_slots.inc:97 FastTransfer	P/tests/rule_views.inc:378 CheckRuleViews			P/PORTING-CHECKLIST.md:328
+A008	动态小队延迟	待核实	小队脚本与招募		无历史方案号	Mix/src/Ext/House/Hooks.cpp:700 HouseClass_Update_ResetTeamDelay					DLL 测试	P/PORTING-CHECKLIST.md:332
+A010	基地节点维修	待核实	AI基地与生产规划		无历史方案号	Mix/src/Ext/Building/Hooks.cpp:324 BuildingClass_Unlimbo_SetShouldRebuild					DLL 测试	P/PORTING-CHECKLIST.md:333
+A011	载入与简报偏移	待核实	简报与战役		无历史方案号	Mix/src/Ext/Scenario/Hooks.cpp:61					DLL 测试	P/PORTING-CHECKLIST.md:334
+A013	任务标准时间及文本	待核实	简报与战役		无历史方案号	Mix/src/Ext/Scenario/Body.cpp:169					DLL 测试	P/PORTING-CHECKLIST.md:335
+A014	开局显示简报	待核实	简报与战役		无历史方案号	Mix/src/Ext/Scenario/Body.cpp:177					DLL 测试	P/PORTING-CHECKLIST.md:336
+A015	跳过选图增强	待核实	简报与战役		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:337
+A016	脚本目标参数简写	待核实	小队脚本与招募		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:338
+A050	解散时恢复招募资格	待核实	小队脚本与招募		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:339
+A051	小队运输机型号	待核实	小队脚本与招募		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:340
+A078	地图路径点编号范围	待核实	地图事件与变量		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:341
+A079	地图动作 41 动画交互	待核实	地图事件与变量		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:342
+A080	地图动作 125 建筑建造动画	待核实	地图事件与变量		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:343
+A081	局部与全局变量容量	待核实	地图事件与变量		无历史方案号	Mix/src/Ext/Scenario/Body.cpp:54		H/modern/game/extensions/map_rules.cpp:111 ReadList	H/modern/game/map_rules_check.inc:169 CheckMapRules		DLL	P/PORTING-CHECKLIST.md:344
+A083	触发生成小队的多功能与开放载具	待核实	小队脚本与招募		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:345
+A084	预置建筑自然粒子	待核实	粒子与射线		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:346
+A086	小队招募不足修复	待核实	小队脚本与招募		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:347
+A088	矿石类型覆盖	待核实	地图事件与变量		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:348
+A089	简报越界修复	待核实	简报与战役		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:349
+A090	预置对象按玩家席位指定所属方	待核实	地图事件与变量		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:350
+A091	移动到单元格脚本坐标	待核实	小队脚本与招募		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:351
+F071	大门接墙	主流程已接入	建造资格与放置	P15	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:1872		H/modern/game/ares_foundation.cpp:101 BuildingTypeClass::Read_Foundation	H/modern/game/foundation_check.inc:12 FoundationChecks		DLL	P/PORTING-CHECKLIST.md:366
+N016	建筑放置及部署扩展	主流程已接入	建造资格与放置	P15	已核对表声明	Mix/src/Ext/Building/Body.cpp:398 BuildingExt::KickOutStuckUnits	P/src/building_policy.cpp:256 Begin		H/modern/game/simulation_bridge_check.inc:453 CheckSimulationBridge			P/PORTING-CHECKLIST.md:367
+N076	建造限制组	主流程已接入	建造资格与放置	P17	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1001 IsBuildLimitGroupBlockedForQueue	P/src/build_limits.cpp:1	H/modern/game/extensions/build_limits.cpp:144 Compile	H/modern/game/build_limits_check.inc:34 GroupFixture			P/PORTING-CHECKLIST.md:368
+X039	修复载具克隆工厂	主流程已接入	生产线与工厂出口		无历史方案号	Mix/src/Ext/BuildingType/Body.cpp:1791		H/modern/game/ares_factories.cpp:164 Facility::Read	H/modern/game/factories_check.inc:38 FactoriesChecks		DLL	P/PORTING-CHECKLIST.md:369
+X043	建筑快捷键预览定位修正	主流程已接入	建造资格与放置		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:370
+X042	建造范围填色	主流程已接入	界面与绘制	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:194	P/src/rule_views.cpp:309 display_options		H/modern/game/simulation_bridge_check.inc:374 CheckSimulationBridge	buildrange.fill		P/PORTING-CHECKLIST.md:371
+F055	建筑炮塔动画	主流程已接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Building/Body.cpp:577 BuildingExt::GetTurretFrame	P/src/rule_views.cpp:192 factory_rules		H/modern/game/simulation_bridge_check.inc:319 CheckSimulationBridge			P/PORTING-CHECKLIST.md:372
+F057	步兵工厂出口	主流程已接入	生产线与工厂出口	P14	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1322 BuildingClass_FindExitCell_BarracksExitCell	P/src/rule_views.cpp:180 factory_rules		H/modern/game/simulation_bridge_check.inc:399 CheckSimulationBridge			P/PORTING-CHECKLIST.md:373
+F060	可收起建筑出售帧	主流程已接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:382 BuildingClass_AnimationAI_SellBuildup	P/src/rule_views.cpp:189 factory_rules		H/modern/game/simulation_bridge_check.inc:314 CheckSimulationBridge			P/PORTING-CHECKLIST.md:374
+F065	建筑初始朝向	主流程已接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:2052 GetBuildingStartFacing	P/src/building_policy.cpp:243 Begin		H/modern/game/simulation_bridge_check.inc:307 CheckSimulationBridge			P/PORTING-CHECKLIST.md:375
+F066	建筑部署开火	主流程已接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Building/Hooks.Unload.cpp:73 BuildingClass_Mission_Unload_DeployFire	P/src/rule_views.cpp:191 factory_rules		H/modern/game/simulation_bridge_check.inc:315 CheckSimulationBridge			P/PORTING-CHECKLIST.md:376
+N022	屋顶生产动画	主流程已接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1614 PickRoofProductionAnim	P/src/building_policy.cpp:440 FactoryRules				测试	P/PORTING-CHECKLIST.md:377
+X033	集结点增强	主流程已接入	任务与目标选择	A04	宿主原生操作	Mix/src/Ext/Rules/Body.cpp:489	P/src/rule_views.cpp:199 factory_rules		H/modern/game/simulation_bridge_check.inc:306 CheckSimulationBridge			P/PORTING-CHECKLIST.md:378
+X038	集结点寻路优化	主流程已接入	任务与目标选择	A04	宿主原生操作	Mix/src/Ext/BuildingType/Body.cpp:1564	P/src/rule_views.cpp:200 factory_rules		H/modern/game/simulation_bridge_check.inc:317 CheckSimulationBridge			P/PORTING-CHECKLIST.md:379
+N015	地基与工厂出口朝向	主流程已接入	生产线与工厂出口	P14	已核对表声明	Mix/src/Ext/Building/Body.cpp:398 BuildingExt::KickOutStuckUnits	P/src/building_policy.cpp:256 Begin		H/modern/game/simulation_bridge_check.inc:453 CheckSimulationBridge			P/PORTING-CHECKLIST.md:380
+N019	扩展升级插件	主流程已接入	生产线与工厂出口	P14	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:1511	P/src/building_policy.cpp:394 FactoryRules		H/modern/game/simulation_bridge_check.inc:460 CheckSimulationBridge			P/PORTING-CHECKLIST.md:381
+X040	重工和通行建筑自定义	主流程已接入	生产线与工厂出口	P14	已核对表声明	Mix/src/Ext/Building/Body.cpp:398 BuildingExt::KickOutStuckUnits	P/src/building_policy.cpp:256 Begin		H/modern/game/simulation_bridge_check.inc:453 CheckSimulationBridge			P/PORTING-CHECKLIST.md:382
+F053	建造动画深度偏移	主流程已接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:370 BuildingClass_Draw_ZShapePointMove	P/src/building_policy.cpp:337 Building				测试	P/PORTING-CHECKLIST.md:383
+F056	建筑视作载具	主流程已接入	建筑供电与设施	P12	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:1557	P/src/rule_views.cpp:186 factory_rules		H/modern/game/simulation_bridge_check.inc:310 CheckSimulationBridge			P/PORTING-CHECKLIST.md:384
+F067	建造时禁用光效	主流程已接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:1611	P/src/building_policy.cpp:246 Begin		H/modern/game/simulation_bridge_check.inc:309 CheckSimulationBridge			P/PORTING-CHECKLIST.md:385
+N013	学院国家筛选	主流程已接入	建筑供电与设施	P12	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:1419 BuildingTypeExt::ApplyAcademy	P/src/building_policy.cpp:468 Country		H/modern/game/simulation_bridge_check.inc:509 CheckSimulationBridge			P/PORTING-CHECKLIST.md:386
+N017	可摧毁寻路障碍	主流程已接入	地图对象与资源生长 移动与寻路	K16 P28	宿主原生操作 / 已核对表声明	Mix/src/Ext/Building/Hooks.cpp:561 BuildingClass_Unlimbo_DestroyableObstacle	P/src/rule_views.cpp:198 factory_rules		H/modern/game/simulation_bridge_check.inc:316 CheckSimulationBridge			P/PORTING-CHECKLIST.md:387
+N025	自动放置成品	主流程已接入	建造资格与放置	P16	已核对表声明	Mix/src/Phobos.INI.cpp:187	P/src/building_policy.cpp:254 Begin				测试	P/PORTING-CHECKLIST.md:388
+X041	建筑建造范围边界拓展	主流程已接入	建造资格与放置	P15	已核对表声明	Mix/src/Phobos.INI.cpp:177	P/src/building_policy.cpp:198 ReadGrid		H/modern/game/simulation_bridge_check.inc:1375 CheckSimulationBridge			P/PORTING-CHECKLIST.md:389
+F069	排除多厂加速	主流程已接入	生产线与工厂出口	P14	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:1536	P/src/rule_views.cpp:181 factory_rules	H/modern/game/building_index.cpp:255 Synchronize	H/modern/game/simulation_bridge_check.inc:398 CheckSimulationBridge			P/PORTING-CHECKLIST.md:390
+F070	工厂优惠范围	主流程已接入	生产线与工厂出口	P14	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:441 BuildingClass_Unlimbo_FactoryPlant	P/src/building_policy.cpp:672 Discount		H/modern/game/simulation_bridge_check.inc:474 CheckSimulationBridge			P/PORTING-CHECKLIST.md:391
+X035	生化反应炉步兵供电	主流程已接入	建筑供电与设施	P12	已核对表声明				K/Telescope-x64/tests/reactor_power.inc:173 check_reactor_power		旧源码 DLL	P/PORTING-CHECKLIST.md:392
+F054	武装建筑警戒重试	主流程已接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1814 HandleArmedBuildingGuard	P/src/building_policy.cpp:156 SiteDefaults		H/modern/game/simulation_bridge_check.inc:300 CheckSimulationBridge			P/PORTING-CHECKLIST.md:393
+F058	无线电连接同步易主	主流程已接入	心控与所属方	P30	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1550 BuildingClass_SetOwningHouse_SyncLinkedOwner	P/src/rule_views.cpp:297 relation_rules	H/modern/game/extensions/rule_views.cpp:608 SyncDockedOwner	H/modern/game/simulation_bridge_check.inc:395 CheckSimulationBridge			P/PORTING-CHECKLIST.md:394
+F063	磁暴充能	主流程已接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1457 BuildingClass_AI_UpdateOverpower	P/src/building_policy.cpp:561 Level		H/modern/game/simulation_bridge_check.inc:338 CheckSimulationBridge			P/PORTING-CHECKLIST.md:395
+F068	禁用损伤音效	主流程已接入	音效与语音	V05	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:1626	P/src/phase3_rules.cpp:510 AudioRules	H/modern/game/extensions/site_rules.inc:43 DamageSound	H/modern/game/simulation_bridge_check.inc:346 CheckSimulationBridge			P/PORTING-CHECKLIST.md:396
+F072	电厂受损系数	主流程已接入	建筑供电与设施	P12	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:1520	P/src/rule_views.cpp:135 facility_rules	H/src/building.cpp:7790 BuildingClass::Grid_Output	H/modern/game/manual_policy_check.inc:1083 CheckPowerPlantDamagePolicy			P/PORTING-CHECKLIST.md:397
+F074	坦克碉堡	主流程已接入	乘员、吊运与驻军	P09	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:2009 BuildingClass_Mission_Repair_TankBunker	P/src/building_policy.cpp:158 SiteDefaults		H/modern/game/simulation_bridge_check.inc:328 CheckSimulationBridge			P/PORTING-CHECKLIST.md:398
+F075	单位维修	主流程已接入	建筑供电与设施	P12	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:619 BuildingClass_Mission_Repair_UnitReload	P/src/rule_views.cpp:138 facility_rules		H/modern/game/simulation_bridge_check.inc:345 CheckSimulationBridge	units.repairrate		P/PORTING-CHECKLIST.md:399
+N023	间谍渗透	主流程已接入	建筑供电与设施		无历史方案号	Mix/src/Ext/Building/Body.cpp:342 BuildingExt::HandleInfiltrate		H/modern/game/ares_requirements.cpp:323 Config::Read	H/modern/game/requirements_check.inc:199 RequirementsChecks		DLL	P/PORTING-CHECKLIST.md:400
+F098	建筑提供的自愈	主流程已接入	建筑供电与设施	P12	已核对表声明	Mix/src/Ext/Rules/Body.cpp:162	P/src/building_policy.cpp:162 SiteDefaults		H/modern/game/simulation_bridge_check.inc:303 CheckSimulationBridge			P/PORTING-CHECKLIST.md:401
+F059	驻军与碉堡属性	主流程已接入	乘员、吊运与驻军		无历史方案号	Mix/src/Ext/BuildingType/Body.cpp:1628	P/src/rule_views.cpp:153 facility_rules	H/src/rules.cpp:1624 RulesClass::Combat_Damage	H/modern/game/simulation_bridge_check.inc:331 CheckSimulationBridge			P/PORTING-CHECKLIST.md:402
+X031	载具碉堡额外加成	主流程已接入	乘员、吊运与驻军		无历史方案号	Mix/src/Ext/BuildingType/Hooks.cpp:265 TechnoClass_FireAt_BunkerDamageBonus	P/src/rule_views.cpp:157 facility_rules		H/modern/game/simulation_bridge_check.inc:349 CheckSimulationBridge			P/PORTING-CHECKLIST.md:403
+F130	单位耗电	主流程已接入	建筑供电与设施	P12	已核对表声明	Mix/src/Phobos.INI.cpp:362	P/src/building_policy.cpp:160 SiteDefaults		H/modern/game/simulation_bridge_check.inc:301 CheckSimulationBridge			P/PORTING-CHECKLIST.md:404
+N020	电厂增幅器	主流程已接入	建筑供电与设施	P13	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1792 BuildingClass_GetRadialIndicatorRange_Extras	P/src/power_enhancer.cpp:43 configure		K/Telescope-x64/tests/reactor_power.inc:28 check_reactor_power			P/PORTING-CHECKLIST.md:405
+N068	AI 电力预算	主流程已接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/BuildingType/Power.cpp:181 BuildingTypeExt::GetAIPower	P/src/building_policy.cpp:178 SiteDefaults		K/Telescope-x64/tests/reactor_power.inc:38 check_reactor_power	ai.power.affectedbyenhancers		P/PORTING-CHECKLIST.md:406
+X144	工程师占领读条	主流程已接入	血条与状态显示	V07	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:1515	P/src/rule_views.cpp:143 facility_rules		H/modern/game/simulation_bridge_check.inc:335 CheckSimulationBridge	engineer.capturedelay		P/PORTING-CHECKLIST.md:407
+F005	受控基地车部署	主流程已接入			无历史方案号	Mix/src/Ext/Building/Hooks.Selling.cpp:44 BuildingExt::CanUndeployOnSell	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:196 CheckManualPolicy			P/PORTING-CHECKLIST.md:408
+F139	非建筑提供建造范围	主流程已接入			无历史方案号	Mix/src/Ext/BuildingType/Body.cpp:693 BuildingTypeExt::SimulatePlacingAction	P/src/techno_policy.cpp:1		H/modern/game/adjacency_check.inc:152 CheckAdjacency			P/PORTING-CHECKLIST.md:409
+N014	建造范围限制	主流程已接入			无历史方案号	Mix/src/Ext/BuildingType/Body.cpp:1612	P/src/techno_policy.cpp:1		H/modern/game/adjacency_check.inc:119 CheckAdjacency			P/PORTING-CHECKLIST.md:410
+U044	建筑生产排队	主流程已接入			无历史方案号	Mix/src/Ext/Building/Hooks.cpp:717 SelectClass_Action_SkipBuildingProductionCheck	P/src/techno_policy.cpp:1		H/modern/game/placing_check.inc:112 CheckPlacingOrders			P/PORTING-CHECKLIST.md:411
+N024	放置形态与部署	部分接入	建造资格与放置	P15	已核对表声明	Mix/src/Ext/BuildingType/Hooks.Placing.cpp:1025 CellClass_DrawPlaceGrid_RecordCell	P/src/building_policy.cpp:260 Begin		H/modern/game/placing_check.inc:111 CheckPlacingOrders			P/PORTING-CHECKLIST.md:415
+X027	机场生产悬浮空军单位	部分接入	空军与机场	P14	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:921 CountOwnedForBuildLimitGroup	P/src/airport_exit.inc:1	H/modern/game/extensions/airport_exit.cpp:57 Configure	H/modern/game/simulation_bridge_check.inc:533 CheckSimulationBridge			P/PORTING-CHECKLIST.md:416
+X034	重工顺产优化	部分接入	生产线与工厂出口	P14	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1362 BuildingClass_ExitObject_BarracksExitCell	P/src/airport_exit.inc:1	H/src/builtype.cpp:1354 BuildingTypeClass::Read_INI	P/tests/check.cpp:1			P/PORTING-CHECKLIST.md:417
+X044	建筑建造和部署行为拓展	部分接入	建造资格与放置	P15	已核对表声明	Mix/src/Phobos.INI.cpp:174	P/src/building_policy.cpp:261 Begin		P/tests/placing_check.inc:1			P/PORTING-CHECKLIST.md:418
+X128	额外建筑进度条	部分接入	血条与状态显示	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:260	P/src/selected_display.cpp:1		H/modern/game/factory_overlay_check.inc:20 FactoryOverlayRead			P/PORTING-CHECKLIST.md:419
+X171	AI 扩张后续建设修正与生产进度可见性	部分接入	AI基地与生产规划 生产线与工厂出口	P14	已核对表声明	Mix/src/Ext/Rules/Body.cpp:663	P/src/phase3_rules.cpp:314 BaseRules	H/modern/game/expansion.inc:111 PlanExpansion	H/modern/game/simulation_bridge_check.inc:478 CheckSimulationBridge			P/PORTING-CHECKLIST.md:420
+F031	吊运语音	待接入	音效与语音	V05	已核对表声明	Mix/src/Ext/AircraftType/Body.cpp:23	P/src/phase3_rules.cpp:508 AudioRules		P/tests/phase3_rules.inc:333 CheckPhase3Rules			P/PORTING-CHECKLIST.md:424
+F032	伞降延迟	待接入	空军与机场	P08	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:1942 AircraftClass_Mission_Paradrop_Overfly_Delay		H/modern/game/extensions/rule_views.cpp:328 Begin	H/modern/game/simulation_bridge_check.inc:404 CheckSimulationBridge		DLL	P/PORTING-CHECKLIST.md:425
+F051	机场停靠朝向	待接入	空军与机场	P08 P18	已核对表声明	Mix/src/Ext/Aircraft/Body.cpp:165 AircraftExt::GetLandingDir	P/src/building_policy.cpp:257 Begin				测试	P/PORTING-CHECKLIST.md:426
+F052	精炼厂多动画	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Building/Hooks.Refinery.cpp:76 BuildingClass_Place_RefineryActiveAnim					DLL 测试	P/PORTING-CHECKLIST.md:427
+F061	回收站属性	待接入	矿物与经济	P12	已核对表声明	Mix/src/Ext/Building/Body.cpp:250 BuildingExt::CanGrindTechno	P/src/rule_views.cpp:136 facility_rules	H/modern/game/extensions/rule_views.cpp:624 AllowGrinding	H/modern/game/simulation_bridge_check.inc:410 CheckSimulationBridge			P/PORTING-CHECKLIST.md:428
+F064	全图可见半径	待接入	视野与雷达	V14	宿主原生操作	Mix/src/Ext/BuildingType/Body.cpp:1668					DLL 测试	P/PORTING-CHECKLIST.md:429
+F073	连发跳过动画延迟	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1392 BuildingClass_MissionAttack_AnimDelayedFire					DLL 测试	P/PORTING-CHECKLIST.md:430
+F113	驾驶员乘客继承标签	待接入	乘员、吊运与驻军	K15 P09	宿主原生操作 / 已核对表声明	Mix/src/Ext/Rules/Body.cpp:801					DLL 测试	P/PORTING-CHECKLIST.md:431
+F150	矿车区域警戒	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Unit/Hooks.Harvester.cpp:457 FootClass_MissionAreaGuard_Miner					DLL 测试	P/PORTING-CHECKLIST.md:432
+F152	单次卸矿量	待接入	矿物与经济	P12	已核对表声明	Mix/src/Ext/Rules/Body.cpp:161		H/modern/game/extensions/rule_views.cpp:326 Begin	H/modern/game/simulation_bridge_check.inc:401 CheckSimulationBridge		DLL	P/PORTING-CHECKLIST.md:433
+F160	卸矿后再次扫描	待接入	矿物与经济	P12	已核对表声明	Mix/src/Ext/Rules/Body.cpp:625					DLL 测试	P/PORTING-CHECKLIST.md:434
+N012	AI 基地重建	待接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:1743	P/src/phase3_rules.cpp:328 BaseRules	H/modern/display/game_display.cpp:351 Present_Game_Frame			测试	P/PORTING-CHECKLIST.md:435
+N072	自动删除乘客	待接入	乘员、吊运与驻军	P09	已核对表声明	Mix/src/Ext/Anim/Body.cpp:226 AnimExt::ChangeAnimType					DLL 测试	P/PORTING-CHECKLIST.md:436
+N073	乘客自动易主	待接入	乘员、吊运与驻军	K15 P09	宿主原生操作 / 已核对表声明	Mix/src/Ext/Rules/Body.cpp:732	P/src/rule_views.cpp:94 transport_rules		P/tests/rule_views.inc:372 CheckRuleViews	passengers.syncowner		P/PORTING-CHECKLIST.md:437
+N081	开放载具属性	待接入	乘员、吊运与驻军	P09	已核对表声明	Mix/src/Ext/Rules/Body.cpp:719	P/src/rule_views.cpp:95 transport_rules	H/modern/game/extensions/rule_views.cpp:602 IgnorePassengerRange	H/modern/game/simulation_bridge_check.inc:394 CheckSimulationBridge			P/PORTING-CHECKLIST.md:438
+N084	驾驶员阵亡后乘客处理	待接入	乘员、吊运与驻军	P09	已核对表声明	Mix/src/Ext/Rules/Body.cpp:799					DLL 测试	P/PORTING-CHECKLIST.md:439
+N094	快速登载	待接入	乘员、吊运与驻军	K15 P09	宿主原生操作 / 已核对表声明	Mix/src/Ext/Rules/Body.cpp:306	P/src/rule_views.cpp:96 transport_rules	H/modern/game/extensions/counter_slots.inc:97 FastTransfer	P/tests/rule_views.inc:378 CheckRuleViews			P/PORTING-CHECKLIST.md:440
+N121	两栖登载	待接入	乘员、吊运与驻军	P09	已核对表声明	Mix/src/Ext/Rules/Body.cpp:304	P/src/rule_views.cpp:101 transport_rules	H/modern/game/extensions/rule_views.cpp:596 AmphibiousEnter	H/modern/game/simulation_bridge_check.inc:393 CheckSimulationBridge			P/PORTING-CHECKLIST.md:441
+X032	救护车机制	待接入	乘员、吊运与驻军	P09	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:1448					DLL 测试	P/PORTING-CHECKLIST.md:442
+X037	碾压死亡增强	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/Rules/Body.cpp:485					DLL 测试	P/PORTING-CHECKLIST.md:443
+X045	优化让路逻辑	待接入	移动与寻路	A04	宿主原生操作	Mix/src/Ext/Rules/Body.cpp:365					DLL 测试	P/PORTING-CHECKLIST.md:444
+X149	空闲矿场直接卸矿	待接入	矿物与经济	P12	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:1703					DLL 测试	P/PORTING-CHECKLIST.md:445
+F076	按国家指定乘员	待核实	单位生命周期与换型		无历史方案号	Mix/src/Ext/HouseType/Body.cpp:28		H/src/side.cpp:209 SideClass::Read_Defaults	H/modern/game/native_ares_production_check.cpp:788 FactionDefaults		DLL	P/PORTING-CHECKLIST.md:449
+F154	卸矿速度	待核实	矿物与经济		无历史方案号	Mix/src/Ext/Unit/Hooks.Harvester.cpp:482 UnitClass_Harvesting_HarvesterDumpRate		H/src/rules.cpp:2121 RulesClass::General			DLL 测试	P/PORTING-CHECKLIST.md:450
+F155	采矿速度	待核实	矿物与经济		无历史方案号	Mix/src/Ext/Unit/Hooks.Harvester.cpp:472 UnitClass_Harvesting_HarvesterLoadRate		H/src/rules.cpp:2122 RulesClass::General			DLL 测试	P/PORTING-CHECKLIST.md:451
+X160	自定义建筑占地与曙光之战迁移	待核实	建造资格与放置		无历史方案号	Mix/src/Ext/Rules/Body.cpp:663	P/src/phase3_rules.cpp:314 BaseRules	H/modern/game/expansion.inc:111 PlanExpansion	H/modern/game/simulation_bridge_check.inc:478 CheckSimulationBridge			P/PORTING-CHECKLIST.md:452
+F140	可覆盖建设单位	主流程已接入	建造资格与放置	P15	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:267 BuildingTypeExt::CleanUpBuildingSpace	P/src/building_policy.cpp:479 Terrain	H/modern/game/extensions/construction_cover.inc:41 CanCover	H/modern/game/simulation_bridge_check.inc:502 CheckSimulationBridge			P/PORTING-CHECKLIST.md:465
+F146	通行与覆盖建造	主流程已接入	建造资格与放置		无历史方案号	Mix/src/Ext/Rules/Body.cpp:745	P/src/building_policy.cpp:478 Terrain		H/modern/game/simulation_bridge_check.inc:500 CheckSimulationBridge			P/PORTING-CHECKLIST.md:466
+N005	护盾	部分接入	护盾与装甲	P01	已核对表声明	Mix/src/New/Type/ShieldTypeClass.cpp:6 Enumerable<ShieldTypeClass>::GetMainSection	P/src/shield_policy.cpp:1	H/modern/game/extensions/rule_views.cpp:349 Begin	H/modern/game/simulation_bridge_check.inc:427 CheckSimulationBridge			P/PORTING-CHECKLIST.md:469
+F039	动画色盘	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:653 AnimClass_DrawIt_AltPalette					DLL 测试	P/PORTING-CHECKLIST.md:473
+F041	附着位置	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:385 AnimClass_AttachTo_AttachedAnimPosition					DLL 测试	P/PORTING-CHECKLIST.md:474
+F043	残骸与陨石引爆	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:241 AnimClass_AI_HasExtras_Expired	P/src/phase3_rules.cpp:447 AnimationRules			explodeonwater	测试	P/PORTING-CHECKLIST.md:475
+F044	弹坑销矿	待接入	地图对象与资源生长	P27	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:741 AnimClass_Middle_CraterDestroyTiberium	P/src/phase3_rules.cpp:251 ScenarioRules			animcraterdestroytiberium	测试	P/PORTING-CHECKLIST.md:476
+F045	平铺间隔与居中	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:440 AnimClass_DrawIt_Tiled_Interval					DLL 测试	P/PORTING-CHECKLIST.md:477
+F046	动画绘制偏移	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:289 AnimClass_DrawIt_DrawOffset	P/src/phase3_rules.cpp:443 AnimationRules		P/tests/phase3_rules.inc:294 CheckPhase3Rules	xdrawoffset		P/PORTING-CHECKLIST.md:478
+F047	灼烧起火动画	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Anim/Body.cpp:389 AnimExt::SpawnFireAnims					DLL 测试	P/PORTING-CHECKLIST.md:479
+F048	附着图层	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:362 AnimClass_InWhichLayer_AttachedObjectLayer	P/src/phase3_rules.cpp:445 AnimationRules			layer.useobjectlayer	测试	P/PORTING-CHECKLIST.md:480
+F049	矿量隐藏阈值	待接入	地图对象与资源生长	P27	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:29 AnimClass_AI_Early					DLL 测试	P/PORTING-CHECKLIST.md:481
+F079	卧倒速度	待接入	移动与寻路	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:614		H/modern/game/extensions/rule_views.cpp:323 Begin	H/modern/game/simulation_bridge_check.inc:400 CheckSimulationBridge		DLL	P/PORTING-CHECKLIST.md:482
+F081	覆盖物高度偏移	待接入	地图对象与资源生长	P29	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1641 PlayRoofProductionAnim	P/src/phase3_rules.cpp:297 OverlayRules	H/modern/game/extensions/weapon_behavior.inc:199 ArcShot	P/tests/phase3_rules.inc:219 CheckPhase3Rules			P/PORTING-CHECKLIST.md:483
+F097	备用开火点	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Bullet/Trajectories/PhobosVirtualTrajectory.cpp:211 VirtualTrajectory::UpdateTrackingLaser					DLL 测试	P/PORTING-CHECKLIST.md:484
+F104	军衔图标	待接入	界面与绘制	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:167		H/src/rules.cpp:2274 RulesClass::General	H/modern/game/native_ares_check.cpp:409 main		DLL	P/PORTING-CHECKLIST.md:485
+F116	VXL 残骸数量	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:337 BulletClass_Logics_Debris					DLL 测试	P/PORTING-CHECKLIST.md:486
+F134	钻地高度与速度	待接入	钻地运动	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:177	P/src/rule_views.cpp:80 movement_rules		P/tests/rule_views.inc:340 CheckRuleViews	subterraneanheight		P/PORTING-CHECKLIST.md:487
+F137	多段 VXL 阴影	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:2449	P/src/phase3_rules.cpp:432 TechnoArt				测试	P/PORTING-CHECKLIST.md:488
+F138	空中阴影缩放	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Rules/Body.cpp:243					DLL 测试	P/PORTING-CHECKLIST.md:489
+F141	动画地形	待接入	地图对象与资源生长	P28	已核对表声明	Mix/src/Ext/TerrainType/Body.cpp:176	P/src/phase3_rules.cpp:272 TerrainRules			animationlength	测试	P/PORTING-CHECKLIST.md:490
+F142	地形色盘	待接入	地图对象与资源生长	P28	已核对表声明	Mix/src/Ext/OverlayType/Body.cpp:41	P/src/phase3_rules.cpp:284 TerrainRules	H/modern/game/frame_cost.cpp:446 Local::LoadProbe::Publish	H/modern/game/ares_crew_check.inc:305 CrewCheck			P/PORTING-CHECKLIST.md:491
+F143	生矿规则	待接入	地图对象与资源生长	P27	已核对表声明	Mix/src/Ext/TerrainType/Body.cpp:159	P/src/phase3_rules.cpp:274 TerrainRules			spawnstiberium.type	测试	P/PORTING-CHECKLIST.md:492
+F144	受损与倒塌动画	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Rules/Body.cpp:207					DLL 测试	P/PORTING-CHECKLIST.md:493
+F145	地形雷达颜色	待接入	地图对象与资源生长	P28	已核对表声明	Mix/src/Ext/TerrainType/Body.cpp:168	P/src/phase3_rules.cpp:282 TerrainRules		P/tests/phase3_rules.inc:203 CheckPhase3Rules			P/PORTING-CHECKLIST.md:494
+F147	斜坡生长	待接入	地图对象与资源生长	P27	已核对表声明	Mix/src/Ext/Tiberium/Body.cpp:24					DLL 测试	P/PORTING-CHECKLIST.md:495
+F148	矿石雷达颜色	待接入	地图对象与资源生长	P29	已核对表声明	Mix/src/Ext/TerrainType/Body.cpp:168	P/src/phase3_rules.cpp:282 TerrainRules		P/tests/phase3_rules.inc:203 CheckPhase3Rules			P/PORTING-CHECKLIST.md:496
+F161	换型保留铁幕与力盾	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:381	P/src/rule_views.cpp:65 life_rules	H/modern/game/extensions/rule_views.cpp:586 KeepProtection	H/modern/game/simulation_bridge_check.inc:415 CheckSimulationBridge			P/PORTING-CHECKLIST.md:497
+F169	残骸尾迹延迟	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/VoxelAnim/Hooks.cpp:61 VoxelAnimClass_AI_Trailer					DLL 测试	P/PORTING-CHECKLIST.md:498
+F170	VXL 残骸与陨石引爆	待接入	动画与残骸	V02	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:499
+N001	附加效果 AE	待接入	附加效果	B01 B02 B03 P03	已核对表声明	Mix/src/New/Type/AttachEffectTypeClass.cpp:75 Enumerable<AttachEffectTypeClass>::GetMainSection	P/src/attach_effect.cpp:167 begin		H/modern/game/simulation_bridge_check.inc:282 CheckSimulationBridge			P/PORTING-CHECKLIST.md:500
+N002	附件	待接入	单位生命周期与换型	P25	已核对表声明	Mix/src/New/Entity/AttachmentClass.cpp:86 AttachmentClass::Initialize	P/src/rule_views.cpp:276 attachment_rules		P/tests/rule_views.inc:606 CheckRuleViews	respawnatcreation		P/PORTING-CHECKLIST.md:501
+N004	激光尾迹	待接入	粒子与射线	V03	已核对表声明	Mix/src/Ext/BuildingType/Hooks.Placing.cpp:1098 ClearPlacingBuildingData					DLL 测试	P/PORTING-CHECKLIST.md:502
+N006	自定义巡航导弹	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/AircraftType/Body.cpp:42					DLL 测试	P/PORTING-CHECKLIST.md:503
+N007	飞机受损换图	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Aircraft/Body.cpp:216 AircraftExt::GetAircraftTypeExtra	P/src/phase3_rules.cpp:422 TechnoArt				测试	P/PORTING-CHECKLIST.md:504
+N010	动画可见性	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:532 AnimClass_DrawIt_Visibility	P/src/phase3_rules.cpp:451 AnimationRules				测试	P/PORTING-CHECKLIST.md:505
+N011	独立音效	待接入	音效与语音	V05	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:275 AnimClass_Start_DetachedReport					DLL 测试	P/PORTING-CHECKLIST.md:506
+N027	卧倒与部署开火点	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Infantry/Body.cpp:267 InfantryExt::GetSimpleFLH					DLL 测试	P/PORTING-CHECKLIST.md:507
+N028	步兵序列速度	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:799 AircraftLandingRulesLoaded		H/modern/game/ares_sw.cpp:213 Config::Read			DLL 测试	P/PORTING-CHECKLIST.md:508
+N031	非人形死亡动画	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/InfantryType/Body.cpp:21					DLL 测试	P/PORTING-CHECKLIST.md:509
+N032	奴隶主死亡后归属	待接入	乘员、吊运与驻军	P09	已核对表声明	Mix/src/Ext/InfantryType/Body.cpp:19					DLL 测试	P/PORTING-CHECKLIST.md:510
+N033	水上使用陆地动作	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/InfantryType/Body.cpp:39					DLL 测试	P/PORTING-CHECKLIST.md:511
+N034	高级驾驶	待接入	移动与寻路	P08	已核对表声明	Mix/src/Commands/ReversingStance.cpp:44 ReversingStanceClass::ReversingExecute					DLL 测试	P/PORTING-CHECKLIST.md:512
+N056	超武类型转换	待接入	超武与增援	P24	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:513
+N070	按弹药转换	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Foot/Body.cpp:909 FootExt::AmmoAutoConvertActions	P/src/rule_views.cpp:66 life_rules		P/tests/rule_views.inc:311 CheckRuleViews	ammo.autoconvertminimumamount		P/PORTING-CHECKLIST.md:514
+N071	按血量转换	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Foot/Body.cpp:932 FootExt::HealthAutoConvertActions					DLL 测试	P/PORTING-CHECKLIST.md:515
+N077	隐形增强	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:422	P/src/rule_views.cpp:67 life_rules		P/tests/rule_views.inc:314 CheckRuleViews	cloak.kickoutparasite		P/PORTING-CHECKLIST.md:516
+N078	易主换型	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/House/Hooks.cpp:225 TechnoClass_Captured_UpdateTracking					DLL 测试	P/PORTING-CHECKLIST.md:517
+N079	单位着色	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Bullet/Body.cpp:697 BulletExt::SimulatedFiringRadBeam					DLL 测试	P/PORTING-CHECKLIST.md:518
+N087	伪装移速与闪烁	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/HouseType/Body.cpp:31					DLL 测试	P/PORTING-CHECKLIST.md:519
+N096	初始生命与克隆血量	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Techno/Hooks.cpp:599 TechnoClass_Init_InitialStrength	P/src/shield_policy.cpp:63 bind		H/modern/game/simulation_bridge_check.inc:431 CheckSimulationBridge			P/PORTING-CHECKLIST.md:520
+N099	心控增强	待接入	心控与所属方	P07	已核对表声明	Mix/src/Ext/CaptureManager/Body.cpp:180 CaptureManagerExt::CaptureUnit	P/src/rule_views.cpp:69 life_rules		P/tests/rule_views.inc:320 CheckRuleViews	mindcontrol.ignoresize		P/PORTING-CHECKLIST.md:521
+N105	子机晋升	待接入	子机与甲板	P11	已核对表声明	Mix/src/Ext/Rules/Body.cpp:331	P/src/rule_views.cpp:124 spawn_rules		P/tests/rule_views.inc:424 CheckRuleViews	promote.includespawns		P/PORTING-CHECKLIST.md:522
+N106	晋升动画	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Rules/Body.cpp:449					DLL 测试	P/PORTING-CHECKLIST.md:523
+N112	换型后重置心控	待接入	心控与所属方	P07	已核对表声明	Mix/src/Ext/Foot/Body.cpp:517 FootExt::UpdateTypeData	P/src/rule_views.cpp:70 life_rules		P/tests/rule_views.inc:323 CheckRuleViews	convert.resetmindcontrol		P/PORTING-CHECKLIST.md:524
+N120	地形销毁动画和音效	待接入	地图对象与资源生长	P28	已核对表声明	Mix/src/Ext/AnimType/Body.cpp:15 AnimTypeExt::ProcessDestroyAnims	P/src/phase3_rules.cpp:278 TerrainRules	H/src/techtype.cpp:1157	P/tests/phase3_rules.inc:212 CheckPhase3Rules			P/PORTING-CHECKLIST.md:525
+N124	车辆受损换图	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Aircraft/Body.cpp:216 AircraftExt::GetAircraftTypeExtra	P/src/phase3_rules.cpp:422 TechnoArt				测试	P/PORTING-CHECKLIST.md:526
+N125	额外换图条件	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:1777					DLL 测试	P/PORTING-CHECKLIST.md:527
+N129	悬浮移动倾斜	待接入	悬浮与特殊运动	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:322					DLL 测试	P/PORTING-CHECKLIST.md:528
+N139	命中换型	待接入	命中与伤害	P21	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:529
+N160	AE 嘲讽光环	待接入	附加效果	P03	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:530
+X001	按单位状态更换图像	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:1777					DLL 测试	P/PORTING-CHECKLIST.md:531
+X002	VXL 模型缩放	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:2165	P/src/phase3_rules.cpp:428 TechnoArt			voxel.scale	测试	P/PORTING-CHECKLIST.md:532
+X003	SHP 单位缩放	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:2186	P/src/phase3_rules.cpp:430 TechnoArt		P/tests/phase3_rules.inc:285 CheckPhase3Rules	shp.scale		P/PORTING-CHECKLIST.md:533
+X005	残骸系统	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Rules/Body.cpp:619					DLL 测试	P/PORTING-CHECKLIST.md:534
+X006	多格载具	待接入	移动与寻路	P08	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:1872		H/modern/game/ares_foundation.cpp:101 BuildingTypeClass::Read_Foundation	H/modern/game/foundation_check.inc:12 FoundationChecks		DLL	P/PORTING-CHECKLIST.md:535
+X007	航母甲板	待接入	子机与甲板	P11	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:1895					DLL 测试	P/PORTING-CHECKLIST.md:536
+X008	额外视野	待接入	视野与雷达	P26	已核对表声明	Mix/src/Ext/Rules/Body.cpp:104 RulesExt::LoadAfterTypeData					DLL 测试	P/PORTING-CHECKLIST.md:537
+X014	渗透附加AE	待接入	附加效果	P03	已核对表声明	Mix/src/Ext/Building/Body.cpp:342 BuildingExt::HandleInfiltrate		H/modern/game/ares_requirements.cpp:323 Config::Read	H/modern/game/requirements_check.inc:199 RequirementsChecks		DLL	P/PORTING-CHECKLIST.md:538
+X015	工程师自动开火	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Techno/Hooks.Others.cpp:229 TechnoClass_GetGuardRange_Engineer	P/src/rule_views.cpp:57 combat_rules		P/tests/rule_views.inc:297 CheckRuleViews	engineer.canautofire		P/PORTING-CHECKLIST.md:539
+X016	炮塔旋转行为拓展	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Rules/Body.cpp:252					DLL 测试	P/PORTING-CHECKLIST.md:540
+X020	不在地图上保持更新	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:589					DLL 测试	P/PORTING-CHECKLIST.md:541
+X021	自定义解除隐身行为	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:756					DLL 测试	P/PORTING-CHECKLIST.md:542
+X022	进入命令不停止路径点	待接入	移动与寻路	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:470					DLL 测试	P/PORTING-CHECKLIST.md:543
+X023	移动不打破超时空锁定	待接入	任务与目标选择	P08	已核对表声明	Mix/src/Ext/Techno/Hooks.Others.cpp:405 TechnoClass_UpdatePosition_TemporalLetGo	P/src/rule_views.cpp:84 movement_rules		P/tests/rule_views.inc:352 CheckRuleViews	keepwarping		P/PORTING-CHECKLIST.md:544
+X025	导弹子机发射位置拓展	待接入	子机与甲板	P11	已核对表声明	Mix/src/Ext/Techno/Hooks.Others.cpp:536 SpawnManagerClass_Update_MissileSpawnFLH2	P/src/rule_views.cpp:125 spawn_rules		P/tests/rule_views.inc:427 CheckRuleViews	missilespawnuseotherflhs		P/PORTING-CHECKLIST.md:545
+X026	区域警戒跟随目标本身	待接入	任务与目标选择	A04	宿主原生操作	Mix/src/Ext/Rules/Body.cpp:496					DLL 测试	P/PORTING-CHECKLIST.md:546
+X029	子机导弹死亡武器自定义	待接入	子机与甲板	P11	已核对表声明	Mix/src/Ext/AircraftType/Body.cpp:46					DLL 测试	P/PORTING-CHECKLIST.md:547
+X030	单位进入载具时载具获得AE	待接入	附加效果	P03	已核对表声明	Mix/src/Ext/Techno/Body.Update.cpp:1147 TechnoExt::UpdateAttachEffects	P/src/attach_effect.cpp:203 bind		P/tests/attach_effect.inc:15 VerifyAttach			P/PORTING-CHECKLIST.md:548
+X047	自定义钻地决定距离	待接入	钻地运动	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:627					DLL 测试	P/PORTING-CHECKLIST.md:549
+X048	钻地移动方式自定义	待接入	钻地运动	P08	已核对表声明	Mix/src/Ext/Techno/Hooks.Misc.cpp:682 TunnelLocomotionClass_ProcessPreDigIn_DigStartROT					DLL 测试	P/PORTING-CHECKLIST.md:550
+X049	飞机移动方式自定义	待接入	空军与机场	P08	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:1821 FlyLocomotionClass_UpdateLoaction_FlightClimb					DLL 测试	P/PORTING-CHECKLIST.md:551
+X050	火箭移动方式自定义	待接入	悬浮与特殊运动	P08	已核对表声明	Mix/src/Ext/AircraftType/Body.cpp:45					DLL 测试	P/PORTING-CHECKLIST.md:552
+X051	悬浮空军单位速度类型	待接入	悬浮与特殊运动	P08	已核对表声明	Mix/src/Ext/Techno/Hooks.Others.cpp:988 JumpjetLocomotionClass_MoveTo_JumpjetSpeedType					DLL 测试	P/PORTING-CHECKLIST.md:553
+X080	屏幕外依旧绘制	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:730 ObjectClass_DrawIfVisible_OnScreenCheck					DLL 测试	P/PORTING-CHECKLIST.md:554
+X081	单位消失保留附着的动画	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Rules/Body.cpp:705					DLL 测试	P/PORTING-CHECKLIST.md:555
+X082	建筑开火动画所属方	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:532 AnimClass_DrawIt_Visibility	P/src/phase3_rules.cpp:451 AnimationRules				测试	P/PORTING-CHECKLIST.md:556
+X083	动画对观战者隐藏	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:538 AnimClass_DrawIt_Visibility	P/src/phase3_rules.cpp:453 AnimationRules	H/modern/game/extensions/selected_display.cpp:749 Draw			测试	P/PORTING-CHECKLIST.md:557
+X084	AE 激活和结束动画	待接入	附加效果	P03	已核对表声明	Mix/src/New/Entity/AttachEffectClass.cpp:740 AttachEffectClass::PlayActiveAnim		H/src/builtype.cpp:1448 BuildingTypeClass::Read_INI			DLL 测试	P/PORTING-CHECKLIST.md:558
+X085	AE 结束后获得下一个 AE	待接入	附加效果	P03	已核对表声明	Mix/src/New/Entity/AttachEffectClass.cpp:762 AttachEffectClass::AddNextAttachEffectParams					DLL 测试	P/PORTING-CHECKLIST.md:559
+X097	动画类型激光尾焰	待接入	粒子与射线	V03	已核对表声明	Mix/src/Ext/BuildingType/Hooks.Placing.cpp:1098 ClearPlacingBuildingData					DLL 测试	P/PORTING-CHECKLIST.md:560
+X098	附加单位	待接入	单位生命周期与换型	P25	已核对表声明	Mix/src/Ext/Rules/Body.cpp:622					DLL 测试	P/PORTING-CHECKLIST.md:561
+X100	护盾护甲继承	待接入	护盾与装甲	P01	已核对表声明	Mix/src/New/Entity/ShieldClass.cpp:1249 ShieldClass::GetArmorType	P/src/rule_views.cpp:46 bind_defense		P/tests/rule_views.inc:78 CheckRuleViews			P/PORTING-CHECKLIST.md:562
+F040	动画武器与伤害	待核实	动画与残骸		无历史方案号	Mix/src/Ext/Anim/Hooks.cpp:102 AnimClass_AI_Damage					DLL 测试	P/PORTING-CHECKLIST.md:566
+F042	动画透明	待核实	动画与残骸		无历史方案号	Mix/src/Ext/Anim/Hooks.cpp:591 AnimClass_DrawIt_Translucency					DLL 测试	P/PORTING-CHECKLIST.md:567
+F103	个体传送参数	待核实	悬浮与特殊运动		无历史方案号	Mix/src/Ext/TechnoType/Body.cpp:1325		H/src/rules.cpp:1855 RulesClass::General			DLL 测试	P/PORTING-CHECKLIST.md:568
+N003	自定义辐射类型	待核实	地图对象与资源生长		无历史方案号	Mix/src/Ext/RadSite/Hooks.cpp:135 BuildingClass_AI_Radiation					DLL 测试	P/PORTING-CHECKLIST.md:569
+N008	动画生成单位	待核实	动画与残骸		无历史方案号	Mix/src/Commands/AssignRallyPoint.cpp:108 AssignSecondaryRallyPointCommandClass::Execute					DLL 测试	P/PORTING-CHECKLIST.md:570
+N009	附着粒子系统	待核实	粒子与射线		无历史方案号	Mix/src/Ext/Anim/Body.cpp:473 AnimExt::PostLoad		H/src/vanimtype.cpp:152 VoxelAnimTypeClass::Read_INI			DLL 测试	P/PORTING-CHECKLIST.md:571
+N026	步兵部署转换	待核实	单位生命周期与换型		无历史方案号	Mix/src/Ext/Infantry/Hooks.cpp:45 InfantryClass_Mission_Unload_ConvertDeploy_NoSequence		H/modern/game/ares_conversion.cpp:185 AresConversion::Read	H/modern/game/conversion_check.inc:20 CheckTypeConversion		DLL	P/PORTING-CHECKLIST.md:572
+N029	奴隶解放音效	待核实	音效与语音		无历史方案号	Mix/src/Ext/InfantryType/Body.cpp:20		H/src/rules.cpp:1315 RulesClass::Audio_Visual_Rules			DLL 测试	P/PORTING-CHECKLIST.md:573
+N030	步兵默认伪装	待核实	单位生命周期与换型		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:574
+N127	车辆默认伪装	待核实	单位生命周期与换型		无历史方案号	Mix/src/Ext/Techno/Hooks.Misc.cpp:750 UnitClass_UpdateDisguise_DefaultMirageDisguises		H/src/rules.cpp:2264 RulesClass::General			DLL 测试	P/PORTING-CHECKLIST.md:575
+N128	独立 SHP 炮塔	待核实	模型与单位绘制		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:576
+X009	大视野迷雾边缘刷新修正	待核实	视野与雷达		无历史方案号	Mix/src/Ext/Rules/Body.cpp:104 RulesExt::LoadAfterTypeData					DLL 测试	P/PORTING-CHECKLIST.md:577
+X010	载具伪装	待核实	单位生命周期与换型		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:578
+X017	矿车倒矿流程优化	待核实	矿物与经济		无历史方案号	Mix/src/Ext/TechnoType/Body.cpp:1703					DLL 测试	P/PORTING-CHECKLIST.md:579
+X019	移动攻击任务修复	待核实	任务与目标选择		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:580
+X024	修复原超时空保持距离	待核实	悬浮与特殊运动		无历史方案号	Mix/src/Ext/Techno/Hooks.Transport.cpp:223 TemporalClass_AI_Opentopped_WarpDistance					DLL 测试	P/PORTING-CHECKLIST.md:581
+X028	载具中步兵装弹问题修复	待核实	选武器与弹药		无历史方案号	Mix/src/Ext/Rules/Body.cpp:588					DLL 测试	P/PORTING-CHECKLIST.md:582
+X052	悬浮空军单位寻路修正	待核实	悬浮与特殊运动		无历史方案号	Mix/src/Ext/Rules/Body.cpp:630					DLL 测试	P/PORTING-CHECKLIST.md:583
+X013	渗透关闭小地图	主流程已接入	建筑供电与设施 视野与雷达		无历史方案号	Mix/src/Ext/Building/Body.cpp:368 BuildingExt::HandleInfiltrate	P/src/rule_views.cpp:169 facility_rules		H/modern/game/simulation_bridge_check.inc:333 CheckSimulationBridge			P/PORTING-CHECKLIST.md:596
+N085	出售语音音效	主流程已接入	音效与语音	V05	已核对表声明	Mix/src/Ext/Building/Hooks.Selling.cpp:113 BuildingClass_Mi_Selling_EVASold_Plug	P/src/phase3_rules.cpp:514 AudioRules		H/modern/game/simulation_bridge_check.inc:347 CheckSimulationBridge			P/PORTING-CHECKLIST.md:597
+N021	设施供电门槛	主流程已接入	建筑供电与设施	P12	已核对表声明	Mix/src/Ext/BuildingType/Body.cpp:1600	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:723 CheckFacilityPowerPolicy			P/PORTING-CHECKLIST.md:598
+N123	悬浮失电溺亡	主流程已接入	悬浮与特殊运动	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:740	P/src/building_policy.cpp:159 SiteDefaults		H/modern/game/simulation_bridge_check.inc:302 CheckSimulationBridge			P/PORTING-CHECKLIST.md:599
+N080	飞碟抽取	主流程已接入	建筑供电与设施		无历史方案号	Mix/src/Ext/Rules/Body.cpp:434	P/src/building_policy.cpp:116 DisplayRules				测试	P/PORTING-CHECKLIST.md:600
+N098	部署低优先级	主流程已接入	输入与选择	V08	已核对表声明	Mix/src/Ext/Techno/Hooks.Misc.cpp:1318 ProcessDeployCommand_DeployFilter	P/src/rule_views.cpp:1		H/modern/game/simulation_bridge_check.inc:299 CheckSimulationBridge			P/PORTING-CHECKLIST.md:601
+F009	随机箱与奖励	主流程已接入			无历史方案号	Mix/src/Ext/Rules/Body.cpp:413	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:2350 CheckBerzerkPolicy			P/PORTING-CHECKLIST.md:602
+F012	墙体连锁伤害	主流程已接入			无历史方案号	Mix/src/Ext/Cell/Hooks.cpp:139 UnitClass_ClearOccupyBit_Reimpl	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:1831 CheckAdjacentWallPolicy			P/PORTING-CHECKLIST.md:603
+F030	建筑路径点	主流程已接入			无历史方案号	Mix/src/Ext/Building/Hooks.cpp:1401 BuildingTypeClass_CanUseWaypoint	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:1710 CheckBuildingWaypointsPolicy			P/PORTING-CHECKLIST.md:604
+F034	飞机租借身份	主流程已接入			无历史方案号	Mix/src/Ext/Aircraft/Hooks.cpp:1011 AircraftClass_Idle_KeepServicedPad	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:504 CheckTargetingOptionsPolicy			P/PORTING-CHECKLIST.md:605
+F062	克隆设施供电	主流程已接入			无历史方案号	Mix/src/Ext/Building/Body.cpp:558 BuildingExt::KickOutClone	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:1015 CheckCloningPowerPolicy			P/PORTING-CHECKLIST.md:606
+F095	禁用索敌提前返回	主流程已接入			无历史方案号	Mix/src/Ext/Rules/Body.cpp:797	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:492 CheckTargetingOptionsPolicy			P/PORTING-CHECKLIST.md:607
+F132	进入射程停止接近	主流程已接入			无历史方案号	Mix/src/Ext/Rules/Body.cpp:939 RulesExt::ExtData::LoadBeforeTypeData	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:224 CheckManualPolicy			P/PORTING-CHECKLIST.md:608
+F151	单位箱重抽概率	主流程已接入			无历史方案号	Mix/src/Ext/UnitType/Body.cpp:89	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:2072 CheckCrateRerollPolicy			P/PORTING-CHECKLIST.md:609
+F172	允许自伤	主流程已接入			无历史方案号	Mix/src/Ext/Rules/Body.cpp:759	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:1234 CheckRoundOnePolicy			P/PORTING-CHECKLIST.md:610
+F194	飞机开火乘客弹出	主流程已接入			无历史方案号	Mix/src/Ext/Aircraft/Hooks.cpp:501 AircraftClass_Fire_KickOutPassengers	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:1260 CheckRoundOnePolicy			P/PORTING-CHECKLIST.md:611
+N018	工程师维修	主流程已接入			无历史方案号	Mix/src/Ext/Techno/Hooks.cpp:1862 InfantryClass_UpdatePosition_EngineerRepair	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:1946 CheckEngineerPolicy			P/PORTING-CHECKLIST.md:612
+N066	无武器移动攻击	主流程已接入			无历史方案号	Mix/src/Ext/Rules/Body.cpp:641	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:197 CheckManualPolicy			P/PORTING-CHECKLIST.md:613
+N074	自动开火与自身位置索敌	主流程已接入			无历史方案号	Mix/src/Ext/Foot/Body.cpp:891 FootExt::UpdateTypeData	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:597 CheckCombatTargetingPolicy			P/PORTING-CHECKLIST.md:614
+N089	排除基地中心	主流程已接入			无历史方案号	Mix/src/Ext/House/Hooks.cpp:105 HouseClass_RecalcCenter_LimboDelivery	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:1270 CheckRoundOnePolicy			P/PORTING-CHECKLIST.md:615
+N103	EMP 与超时空暂停装填	主流程已接入			无历史方案号	Mix/src/Ext/Rules/Body.cpp:556	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:1569 CheckTimerPolicy			P/PORTING-CHECKLIST.md:616
+N116	混乱目标限制	主流程已接入			无历史方案号	Mix/src/Ext/Rules/Body.cpp:638	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:2225 CheckBerzerkPolicy			P/PORTING-CHECKLIST.md:617
+N165	弹头不可击杀	主流程已接入			无历史方案号	Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:220 TechnoClass_ReceiveDamage_Shield	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:1323 CheckWarheadPolicy			P/PORTING-CHECKLIST.md:618
+N172	连发无延迟	主流程已接入			无历史方案号	Mix/src/Ext/Infantry/Hooks.Firing.cpp:190 InfantryClass_UpdateFiring_BurstNoDelay	P/src/techno_policy.cpp:1		H/modern/game/manual_policy_check.inc:1424 CheckWeaponPolicy			P/PORTING-CHECKLIST.md:619
+N037	抛射体拦截	部分接入	抛射体与弹道	P05	已核对表声明	Mix/src/Ext/Bullet/Body.cpp:459 BulletExt::InterceptBullet					DLL 测试	P/PORTING-CHECKLIST.md:623
+N090	盖特降档	部分接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Techno/Hooks.Misc.cpp:1060 TechnoClass_GattlingValueRateDown_GattlingRateDownDelay	P/src/rule_views.cpp:109 mount_rules	H/src/techno.cpp:11864 Apply_Gattling_Decay	H/modern/game/simulation_bridge_check.inc:421 CheckSimulationBridge			P/PORTING-CHECKLIST.md:625
+F001	碾压与可碾压等级	待接入	移动与寻路	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:691					DLL 测试	P/PORTING-CHECKLIST.md:629
+F004	超时空停用建筑动画	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/Rules/Body.cpp:852					DLL 测试	P/PORTING-CHECKLIST.md:630
+F007	对盟友施加混乱	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:639					DLL 测试	P/PORTING-CHECKLIST.md:631
+F014	心控小目标自动索敌	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:957					DLL 测试	P/PORTING-CHECKLIST.md:632
+F016	混乱任务行为	待接入	任务与目标选择	A04	宿主原生操作	Mix/src/Ext/Rules/Body.cpp:885					DLL 测试	P/PORTING-CHECKLIST.md:633
+F033	飞机攻击散开	待接入	空军与机场	P08	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:341 AircraftClass_Mission_Attack_StrafeCell					DLL 测试	P/PORTING-CHECKLIST.md:634
+F035	飞机任务增强	待接入	空军与机场	A04	宿主原生操作	Mix/src/Ext/Aircraft/Hooks.cpp:1080 AircraftClass_MissionEnter_FindDock_Attached					DLL 测试	P/PORTING-CHECKLIST.md:635
+F082	粒子随射手转向	待接入	粒子与射线	V03	已核对表声明	Mix/src/Ext/ParticleSystemType/Body.cpp:22	P/src/phase3_rules.cpp:464 ParticleRules		P/tests/phase3_rules.inc:303 CheckPhase3Rules	adjusttargetcoordsonrotation		P/PORTING-CHECKLIST.md:636
+F083	气体粒子速度	待接入	粒子与射线	V03	已核对表声明	Mix/src/Ext/ParticleType/Body.cpp:23	P/src/phase3_rules.cpp:466 ParticleRules			gas.maxdriftspeed	测试	P/PORTING-CHECKLIST.md:637
+F085	弧线抛射体	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Hooks.cpp:630 TechnoClass_Fire_BeforeMoveTo	P/src/phase3_rules.cpp:68 Trajectory			arcing.allowelevationinaccuracy	测试	P/PORTING-CHECKLIST.md:638
+F086	集束散布距离	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Hooks.cpp:440 BulletClass_Explode_Cluster	P/src/phase3_rules.cpp:92 Trajectory			clusterscatter.min	测试	P/PORTING-CHECKLIST.md:639
+F087	抛射体重力	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/BulletType/Body.cpp:10 BulletTypeExt::GetAdjustedGravity	P/src/phase3_rules.cpp:66 Trajectory	H/src/rules.cpp:1476 RulesClass::Audio_Visual_Rules	P/tests/phase3_rules.inc:84 CheckPhase3Rules	gravity		P/PORTING-CHECKLIST.md:640
+F089	初始朝向	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/BulletType/Body.cpp:39					DLL 测试	P/PORTING-CHECKLIST.md:641
+F091	破片	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Hooks.cpp:354 BulletClass_Shrapnel_Forced	P/src/phase3_rules.cpp:261 ScenarioRules			shrapnel.affectsground	测试	P/PORTING-CHECKLIST.md:642
+F092	抛射体高度偏移	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1641 PlayRoofProductionAnim	P/src/phase3_rules.cpp:297 OverlayRules	H/modern/game/extensions/weapon_behavior.inc:199 ArcShot	P/tests/phase3_rules.inc:219 CheckPhase3Rules			P/PORTING-CHECKLIST.md:643
+F093	空袭标记	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/Rules/Body.cpp:392					DLL 测试	P/PORTING-CHECKLIST.md:644
+F094	空袭目标资格	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/Techno/Hooks.Airstrike.cpp:178 TechnoClass_WhatAction_AllowAirstrike					DLL 测试	P/PORTING-CHECKLIST.md:645
+F102	目标区域判定	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Script/Mission.Attack.cpp:467 ScriptExt::GreatestThreat					DLL 测试	P/PORTING-CHECKLIST.md:646
+F127	接近时持续追击	待接入	移动与寻路	P08	已核对表声明	Mix/src/Ext/Techno/Hooks.Firing.cpp:1565 FootClass_ApproachTarget_PursuitTarget	P/src/rule_views.cpp:79 movement_rules		P/tests/rule_views.inc:337 CheckRuleViews	approachtarget.pursuittarget		P/PORTING-CHECKLIST.md:647
+F136	扫描与警戒范围	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Techno/Hooks.cpp:2641 GetGuardRange					DLL 测试	P/PORTING-CHECKLIST.md:648
+F157	碾压倾斜与减速	待接入	移动与寻路	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:405					DLL 测试	P/PORTING-CHECKLIST.md:649
+F164	炮塔后坐力	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Techno/Hooks.Firing.cpp:962 TechnoClass_FireAt_TurretRecoil					DLL 测试	P/PORTING-CHECKLIST.md:650
+F165	无炮塔单位朝向	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Rules/Body.cpp:566					DLL 测试	P/PORTING-CHECKLIST.md:651
+F171	超时空伤害加成	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:850	P/src/rule_views.cpp:246 damage_rules		P/tests/rule_views.inc:542 CheckRuleViews	temporal.applyversus		P/PORTING-CHECKLIST.md:652
+F173	混乱时长叠加	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:818					DLL 测试	P/PORTING-CHECKLIST.md:653
+F174	战斗光照	待接入	光照与天气	P21	已核对表声明	Mix/src/Ext/Rules/Body.cpp:580					DLL 测试	P/PORTING-CHECKLIST.md:654
+F175	额外残骸动画	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:315 BulletClass_Logics_Debris					DLL 测试	P/PORTING-CHECKLIST.md:655
+F176	弹头 VXL 残骸限制	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:337 BulletClass_Logics_Debris					DLL 测试	P/PORTING-CHECKLIST.md:656
+F177	摇晃幅度	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:273					DLL 测试	P/PORTING-CHECKLIST.md:657
+F178	弹头动画行为	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:754	P/src/rule_views.cpp:247 damage_rules		P/tests/rule_views.inc:545 CheckRuleViews	createanimsonzerodamage		P/PORTING-CHECKLIST.md:658
+F180	受击解除隐形	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:756					DLL 测试	P/PORTING-CHECKLIST.md:659
+F181	移动方式弹头	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/Foot/Body.cpp:735 FootExt::UpdateTypeData		H/src/techtype.cpp:1530			DLL 测试	P/PORTING-CHECKLIST.md:660
+F182	寄生增强	待接入	乘员、吊运与驻军	P09	已核对表声明	Mix/src/Ext/Rules/Body.cpp:761					DLL 测试	P/PORTING-CHECKLIST.md:661
+F183	弹头动画高度	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:488 BulletClass_Logics_DamageAnimSelected					DLL 测试	P/PORTING-CHECKLIST.md:662
+F184	被控后自动攻击延迟	待接入	心控与所属方	P07	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:56 BulletClass_Logics_ApplyMindControl					DLL 测试	P/PORTING-CHECKLIST.md:663
+F185	不引发反击	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:126 TechnoClass_ReceiveDamage_Shield					DLL 测试	P/PORTING-CHECKLIST.md:664
+F186	视口内震屏	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:42 BulletClass_Logics_NewChecks					DLL 测试	P/PORTING-CHECKLIST.md:665
+F187	环境伤害	待接入	地图对象与资源生长	P27	已核对表声明	Mix/src/Ext/Rules/Body.cpp:399	P/src/phase3_rules.cpp:253 ScenarioRules			ambientdamage.ignoretarget	测试	P/PORTING-CHECKLIST.md:666
+F190	充能炮塔延迟	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Techno/Hooks.Firing.cpp:1126 TechnoClass_Fire_BallisticScatterPhobos					DLL 测试	P/PORTING-CHECKLIST.md:667
+F191	飞碟激光半径	待接入	粒子与射线	V04	已核对表声明	Mix/src/Ext/WeaponType/Body.cpp:87	P/src/phase3_rules.cpp:483 BeamRules	H/modern/game/astar_batch.h:189 Run	P/tests/phase3_rules.inc:314 CheckPhase3Rules			P/PORTING-CHECKLIST.md:668
+F192	射速随机延迟	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/Rules/Body.cpp:418	P/src/rule_views.cpp:237 fire_rules		P/tests/rule_views.inc:528 CheckRuleViews			P/PORTING-CHECKLIST.md:669
+F193	伊文炸弹可见性	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Rules/Body.cpp:712					DLL 测试	P/PORTING-CHECKLIST.md:670
+F195	单发不重置步兵序列	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Techno/Hooks.Firing.cpp:980 TechnoClass_FireAt_FireOnce	P/src/phase3_rules.cpp:485 BeamRules			fireonce.resetsequence	测试	P/PORTING-CHECKLIST.md:671
+F196	电弧样式	待接入	粒子与射线	V04	已核对表声明	Mix/src/Ext/EBolt/Body.cpp:29 EBoltExt::CreateEBolt	P/src/phase3_rules.cpp:487 BeamRules			bolt.arcs	测试	P/PORTING-CHECKLIST.md:672
+F197	电弧高度	待接入	粒子与射线	V04	已核对表声明	Mix/src/Ext/Bullet/Body.cpp:664 BulletExt::SimulatedFiringElectricBolt	P/src/phase3_rules.cpp:489 BeamRules			eboltzadjust	测试	P/PORTING-CHECKLIST.md:673
+F198	激光高度	待接入	粒子与射线	V04	已核对表声明	Mix/src/Ext/Rules/Body.cpp:409	P/src/phase3_rules.cpp:491 BeamRules			laserzadjust	测试	P/PORTING-CHECKLIST.md:674
+F199	单色激光	待接入	粒子与射线	V04	已核对表声明	Mix/src/Ext/Bullet/Body.cpp:608 BulletExt::SimulatedFiringLaser	P/src/phase3_rules.cpp:493 BeamRules			issinglecolor	测试	P/PORTING-CHECKLIST.md:675
+F200	动态开火动画	待接入	粒子与射线	V04	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:762 TechnoClass_Fire_Anim	P/src/phase3_rules.cpp:481 BeamRules		P/tests/phase3_rules.inc:328 CheckPhase3Rules			P/PORTING-CHECKLIST.md:676
+N035	攻击地下单位	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:151		H/src/anim.cpp:941	H/modern/game/attachment_check.inc:42 AttachmentChecks		DLL	P/PORTING-CHECKLIST.md:677
+N038	抛射体生命周期	待接入	抛射体与弹道	P23	已核对表声明	Mix/src/Ext/Bullet/Trajectories/PhobosActualTrajectory.cpp:86 ActualTrajectory::OnUnlimbo	P/src/phase3_rules.cpp:110 ProjectilePayload		P/tests/phase3_rules.inc:103 CheckPhase3Rules	lifeduration		P/PORTING-CHECKLIST.md:678
+N039	抛体释放弹头	待接入	抛射体与弹道	P23	已核对表声明	Mix/src/Ext/Bullet/Body.cpp:112 BulletExt::InitializeOnUnlimbo	P/src/phase3_rules.cpp:112 ProjectilePayload			passdetonate	测试	P/PORTING-CHECKLIST.md:679
+N040	抛体释放武器	待接入	抛射体与弹道	P23	已核对表声明	Mix/src/Ext/Bullet/AdditionalWeapons.cpp:545 BulletExt::CreateDisperseBullets	P/src/phase3_rules.cpp:124 ProjectilePayload			usedispersecoord	测试	P/PORTING-CHECKLIST.md:680
+N041	抛体重新索敌	待接入	抛射体与弹道	P23	已核对表声明	Mix/src/Ext/Bullet/AdditionalWeapons.cpp:32 BulletExt::BulletRetargetTechno	P/src/phase3_rules.cpp:134 ProjectilePayload			retargetradius	测试	P/PORTING-CHECKLIST.md:681
+N042	弹道框架	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Trajectories/PhobosTrajectory.cpp:102	P/src/phase3_rules.cpp:64 Trajectory				测试	P/PORTING-CHECKLIST.md:682
+N043	直线弹道	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/StraightTrajectory.cpp:133 StraightTrajectory::OnDetonateUpdate	P/src/phase3_rules.cpp:72 Trajectory			trajectory.straight.passthrough	测试	P/PORTING-CHECKLIST.md:683
+N044	轰炸弹道	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Commands/SelectCaptured.cpp:46 SelectCapturedCommandClass::Execute	P/src/phase3_rules.cpp:74 Trajectory			trajectory.bombard.height	测试	P/PORTING-CHECKLIST.md:684
+N045	导弹弹道	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/MissileTrajectory.cpp:214 MissileTrajectory::CanHitGroundAt	P/src/phase3_rules.cpp:76 Trajectory			trajectory.missile.ignorewatersurface	测试	P/PORTING-CHECKLIST.md:685
+N046	刻蚀弹道	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Trajectories/VirtualTrajectories/EngraveTrajectory.cpp:205 EngraveTrajectory::ChangeVelocity	P/src/phase3_rules.cpp:78 Trajectory				测试	P/PORTING-CHECKLIST.md:686
+N047	抛物线弹道	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Trajectories/ActualTrajectories/ParabolaTrajectory.cpp:458 ParabolaTrajectory::CalculateBulletVelocityLeadTime	P/src/phase3_rules.cpp:80 Trajectory				测试	P/PORTING-CHECKLIST.md:687
+N048	追踪弹道	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Trajectories/VirtualTrajectories/TracingTrajectory.cpp:224 TracingTrajectory::ChangeVelocity	P/src/phase3_rules.cpp:82 Trajectory				测试	P/PORTING-CHECKLIST.md:688
+N050	水陆阻挡	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Hooks.Obstacles.cpp:69 SubjectToObstacles	P/src/phase3_rules.cpp:84 Trajectory			subjecttoland	测试	P/PORTING-CHECKLIST.md:689
+N051	回返武器	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:628 BulletClass_Logics_Extras					DLL 测试	P/PORTING-CHECKLIST.md:690
+N052	超武音乐	待接入	音效与语音	V05	已核对表声明	Mix/src/Ext/SWType/Body.cpp:17 SWTypeExt::Initialize					DLL 测试	P/PORTING-CHECKLIST.md:691
+N053	AI 超武延迟	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/House/Hooks.cpp:598 HouseClass_ExpertAI_Superweapons					DLL 测试	P/PORTING-CHECKLIST.md:692
+N057	超武页签	待接入	侧栏与提示	V10	已核对表声明	Mix/src/Ext/SWType/Body.cpp:317		H/modern/game/extensions/phase3_rules.cpp:196 Super	H/modern/game/simulation_bridge_check.inc:444 CheckSimulationBridge		DLL	P/PORTING-CHECKLIST.md:693
+N059	后台投送	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/SWType/Body.cpp:188	P/src/phase3_rules.cpp:155 SuperDelivery		P/tests/phase3_rules.inc:177 CheckPhase3Rules			P/PORTING-CHECKLIST.md:694
+N062	按接收方播放信息和语音	待接入	音效与语音	V05	已核对表声明	Mix/src/Ext/SWType/Body.cpp:274					DLL 测试	P/PORTING-CHECKLIST.md:695
+N063	目标格武器与弹头	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/SWType/Body.cpp:303					DLL 测试	P/PORTING-CHECKLIST.md:696
+N064	侵略性移动攻击	待接入	任务与目标选择	A04	宿主原生操作	Mix/src/Ext/Rules/Body.cpp:550					DLL 测试	P/PORTING-CHECKLIST.md:697
+N065	移动攻击跟随	待接入	任务与目标选择	P08	已核对表声明	Mix/src/Ext/Techno/Hooks.cpp:1939 FootClass_UpdateAttackMove_Follow	P/src/rule_views.cpp:82 movement_rules		P/tests/rule_views.inc:346 CheckRuleViews	attackmove.follow		P/PORTING-CHECKLIST.md:698
+N067	单位攻击无威胁建筑	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:783					DLL 测试	P/PORTING-CHECKLIST.md:699
+N069	子机生成定制	待接入	子机与甲板	P11	已核对表声明	Mix/src/Ext/Rules/Body.cpp:327	P/src/rule_views.cpp:121 spawn_rules		P/tests/rule_views.inc:415 CheckRuleViews	spawner.attackimmediately		P/PORTING-CHECKLIST.md:700
+N075	自动攻击建筑	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Commands/AggressiveStance.cpp:8 AggressiveStanceClass::GetName	P/src/rule_views.cpp:55 combat_rules		P/tests/rule_views.inc:291 CheckRuleViews	aggressivestance		P/PORTING-CHECKLIST.md:701
+N082	子机队列	待接入	子机与甲板	P11	已核对表声明	Mix/src/Ext/Techno/Hooks.Misc.cpp:201 SpawnManagerClass_Init_Spawns	P/src/rule_views.cpp:122 spawn_rules		P/tests/rule_views.inc:418 CheckRuleViews			P/PORTING-CHECKLIST.md:702
+N083	雷达干扰增强	待接入	视野与雷达	P26	已核对表声明	Mix/src/Ext/Rules/Body.cpp:332	P/src/rule_views.cpp:288 visibility_rules		P/tests/rule_views.inc:629 CheckRuleViews			P/PORTING-CHECKLIST.md:703
+N091	额外威胁	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:802	P/src/rule_views.cpp:56 combat_rules		P/tests/rule_views.inc:294 CheckRuleViews	extrathreat.isthreat		P/PORTING-CHECKLIST.md:704
+N092	逐发开火点	待接入	选武器与弹药	P10	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:705
+N093	按目标强制选武器	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Rules/Body.cpp:350	P/src/rule_views.cpp:110 mount_rules		P/tests/rule_views.inc:395 CheckRuleViews	forceweapon.inrange.technoonly		P/PORTING-CHECKLIST.md:706
+N095	初始子机数	待接入	子机与甲板	P11	已核对表声明	Mix/src/Ext/Techno/Hooks.Misc.cpp:191 SpawnManagerClass_Init_Spawns	P/src/rule_views.cpp:123 spawn_rules		P/tests/rule_views.inc:421 CheckRuleViews	initialspawnsnumber		P/PORTING-CHECKLIST.md:707
+N097	自动销毁	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/House/Hooks.cpp:257 TechnoClass_Captured_UpdateTracking	P/src/rule_views.cpp:68 life_rules		P/tests/rule_views.inc:317 CheckRuleViews	autodeath.allowlimboed		P/PORTING-CHECKLIST.md:708
+N100	多武器	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Techno/Body.Visuals.cpp:42 TechnoExt::DrawAEStatusIcons					DLL 测试	P/PORTING-CHECKLIST.md:709
+N101	多攻击语音	待接入	音效与语音	V05	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:710
+N104	过载参数	待接入	建筑供电与设施	P12	已核对表声明	Mix/src/Ext/CaptureManager/Hooks.cpp:175 CaptureManagerClass_Overload_AI					DLL 测试	P/PORTING-CHECKLIST.md:711
+N107	受伤警报	待接入	音效与语音	V05	已核对表声明	Mix/src/Ext/Rules/Body.cpp:524	P/src/phase3_rules.cpp:516 AudioRules			combatalert	测试	P/PORTING-CHECKLIST.md:712
+N109	手动清弹重装	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Event/Body.cpp:76 EventExt::RespondToManualReloadEvent	P/src/rule_views.cpp:111 mount_rules		H/modern/game/simulation_bridge_check.inc:424 CheckSimulationBridge	canmanualreload		P/PORTING-CHECKLIST.md:713
+N110	连发索引重算	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Rules/Body.cpp:555	P/src/rule_views.cpp:112 mount_rules		P/tests/rule_views.inc:401 CheckRuleViews	recountburst		P/PORTING-CHECKLIST.md:714
+N111	晋升装填速度	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Rules/Body.cpp:561					DLL 测试	P/PORTING-CHECKLIST.md:715
+N113	反击武器	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Techno/WeaponHelpers.cpp:289 TechnoExt::ApplyRevengeWeapon					DLL 测试	P/PORTING-CHECKLIST.md:716
+N114	共享弹药	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Techno/Body.Update.cpp:1057 TechnoExt::UpdateSharedAmmo	P/src/rule_views.cpp:113 mount_rules	H/modern/game/extensions/rule_views.cpp:405 BindType	H/modern/game/simulation_bridge_check.inc:418 CheckSimulationBridge			P/PORTING-CHECKLIST.md:717
+N115	创建音效	待接入	音效与语音	V05	已核对表声明	Mix/src/Ext/House/Hooks.UnitFromFactory.cpp:21 HouseClass_UnitFromFactory_VoiceCreated	P/src/phase3_rules.cpp:531 SceneRules			isvoicecreatedglobal	测试	P/PORTING-CHECKLIST.md:718
+N117	吞矿	待接入	矿物与经济	P12	已核对表声明	Mix/src/Ext/Foot/Body.cpp:124 FootExt::UpdateTiberiumEater					DLL 测试	P/PORTING-CHECKLIST.md:719
+N118	晋升射程	待接入	武器发射与射程	P06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:563					DLL 测试	P/PORTING-CHECKLIST.md:720
+N122	按弹药部署	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Unit/Body.cpp:165 UnitExt::DepletedAmmoActions					DLL 测试	P/PORTING-CHECKLIST.md:721
+N126	方向装甲	待接入	护盾与装甲	P04	已核对表声明	Mix/src/Ext/Rules/Body.cpp:511	P/src/directional_armor.cpp:104 profile		K/Telescope-x64/tests/unit_runtime/native.inc:275 check_unit_policy			P/PORTING-CHECKLIST.md:722
+N130	多炮塔与炮管	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/TechnoType/Hooks.MatrixOp.cpp:161 UnitClass_DrawAsVXL_RewriteTurretDrawing					DLL 测试	P/PORTING-CHECKLIST.md:723
+N131	炮塔响应	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Foot/Hooks.DisallowMoving.cpp:211 UnitClass_RotationAI_DisallowMoving					DLL 测试	P/PORTING-CHECKLIST.md:724
+N132	无炮塔开火准备	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Unit/Hooks.Firing.cpp:24 UnitClass_UpdateFiring_FireUp		H/src/infatype.cpp:250	H/modern/game/ares_commands_check.inc:249 AresCommandChecks		DLL	P/PORTING-CHECKLIST.md:725
+N133	合并建筑范围伤害	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:769	P/src/rule_views.cpp:248 damage_rules		P/tests/rule_views.inc:548 CheckRuleViews	mergebuildingdamage		P/PORTING-CHECKLIST.md:726
+N134	仅影响施法者	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:773					DLL 测试	P/PORTING-CHECKLIST.md:727
+N135	命中解除心控	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/Rules/Body.cpp:864	P/src/rule_views.cpp:260 impact_rules		P/tests/rule_views.inc:571 CheckRuleViews	removemindcontrol.silent		P/PORTING-CHECKLIST.md:728
+N136	范围增强	待接入	武器发射与射程	P06	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:1091 MapClass_DamageArea_DamageUnderGround					DLL 测试	P/PORTING-CHECKLIST.md:729
+N137	暴击与额外爆炸	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:564					DLL 测试	P/PORTING-CHECKLIST.md:730
+N138	命中易主	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:551					DLL 测试	P/PORTING-CHECKLIST.md:731
+N140	心控动画	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:55 BulletClass_Logics_ApplyMindControl					DLL 测试	P/PORTING-CHECKLIST.md:732
+N141	水花列表	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Anim/Hooks.cpp:236 AnimClass_AI_HasExtras_Expired		H/src/rules.cpp:1584 RulesClass::Combat_Damage			DLL 测试	P/PORTING-CHECKLIST.md:733
+N142	伤害倍率	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:502					DLL 测试	P/PORTING-CHECKLIST.md:734
+N143	伤害地下目标	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:1088 MapClass_DamageArea_DamageUnderGround	P/src/rule_views.cpp:249 damage_rules		P/tests/rule_views.inc:551 CheckRuleViews	affectsunderground		P/PORTING-CHECKLIST.md:735
+N144	全图引爆	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:176 BulletClass_Logics_DetonateOnAllMapObjects	P/src/rule_views.cpp:250 damage_rules		P/tests/rule_views.inc:554 CheckRuleViews	detonateonallmapobjects		P/PORTING-CHECKLIST.md:736
+N145	击杀触发武器	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/Techno/WeaponHelpers.cpp:262 TechnoExt::ApplyKillWeapon					DLL 测试	P/PORTING-CHECKLIST.md:737
+N146	命中收支	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/Techno/Hooks.Firing.cpp:378 TechnoClass_CanFire	P/src/rule_views.cpp:262 impact_rules		P/tests/rule_views.inc:577 CheckRuleViews	transactmoney		P/PORTING-CHECKLIST.md:738
+N147	穿透铁幕与力盾	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:107 WarheadTypeExt::CanAffectInvulnerable					DLL 测试	P/PORTING-CHECKLIST.md:739
+N148	击飞弹头	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:566					DLL 测试	P/PORTING-CHECKLIST.md:740
+N149	命中发射超武	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:384					DLL 测试	P/PORTING-CHECKLIST.md:741
+N150	命中改变弹药	待接入	命中与伤害	P21	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:742
+N151	清除寄生	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:265	P/src/rule_views.cpp:263 impact_rules		P/tests/rule_views.inc:580 CheckRuleViews	removeparasite		P/PORTING-CHECKLIST.md:743
+N152	载具伤害穿透	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:793					DLL 测试	P/PORTING-CHECKLIST.md:744
+N153	解除伪装	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:260	P/src/rule_views.cpp:264 impact_rules		P/tests/rule_views.inc:583 CheckRuleViews	removedisguise		P/PORTING-CHECKLIST.md:745
+N154	反弹弹头	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:844					DLL 测试	P/PORTING-CHECKLIST.md:746
+N155	为己方揭图	待接入	视野与雷达	K13	宿主原生操作						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:747
+N156	逆向工程	待接入	生产线与工厂出口	P14	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:469		H/modern/game/extensions/rule_views.cpp:653 BindImpact	H/modern/game/simulation_bridge_check.inc:473 CheckSimulationBridge		DLL	P/PORTING-CHECKLIST.md:748
+N157	命中出售或收起	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:464	P/src/rule_views.cpp:265 impact_rules		P/tests/rule_views.inc:586 CheckRuleViews	buildingsell		P/PORTING-CHECKLIST.md:749
+N158	遮蔽敌方地图	待接入	视野与雷达	K13	宿主原生操作	Mix/src/Ext/WarheadType/Body.cpp:188					DLL 测试	P/PORTING-CHECKLIST.md:750
+N159	生成箱子	待接入	命中与伤害	P21	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:751
+N161	嘲讽弹头	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:564					DLL 测试	P/PORTING-CHECKLIST.md:752
+N162	逐目标生效时机	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:771					DLL 测试	P/PORTING-CHECKLIST.md:753
+N163	拉扯弹头	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:571					DLL 测试	P/PORTING-CHECKLIST.md:754
+N164	指定非人形死亡序列	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:461 InfantryClass_ReceiveDamage_NotHuman					DLL 测试	P/PORTING-CHECKLIST.md:755
+N166	出场引爆	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:646 BulletClass_Logics_Extras					DLL 测试	P/PORTING-CHECKLIST.md:756
+N167	禁止机组逃生	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Techno/Hooks.ReceiveDamage.cpp:398 TechnoClass_ReceiveDamage_RevengeWeapon					DLL 测试	P/PORTING-CHECKLIST.md:757
+N168	激光绘制位置更新	待接入	粒子与射线	V04	已核对表声明	Mix/src/Ext/Rules/Body.cpp:408	P/src/phase3_rules.cpp:497 BeamRules			laserpositionupdate.stoponfirerconvert	测试	P/PORTING-CHECKLIST.md:758
+N169	区域开火选点	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/Techno/Hooks.Firing.cpp:894 TechnoClass_FireAt_AreaFire	P/src/rule_views.cpp:236 fire_rules		P/tests/rule_views.inc:525 CheckRuleViews			P/PORTING-CHECKLIST.md:759
+N170	武器攻击无威胁建筑	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/Techno/Hooks.cpp:2530 TechnoClass_CanAutoTarget_AttackNoThreatBuildings	P/src/rule_views.cpp:234 fire_rules		P/tests/rule_views.inc:519 CheckRuleViews	attacknothreatbuildings		P/PORTING-CHECKLIST.md:760
+N171	连发延迟	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/WeaponType/Body.cpp:121	P/src/rule_views.cpp:238 fire_rules		P/tests/rule_views.inc:531 CheckRuleViews			P/PORTING-CHECKLIST.md:761
+N173	铁幕目标资格	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/Rules/Body.cpp:688					DLL 测试	P/PORTING-CHECKLIST.md:762
+N174	延迟开火	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/Infantry/Hooks.Firing.cpp:190 InfantryClass_UpdateFiring_BurstNoDelay					DLL 测试	P/PORTING-CHECKLIST.md:763
+N175	额外射程	待接入	武器发射与射程	P06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:777					DLL 测试	P/PORTING-CHECKLIST.md:764
+N176	额外弹头	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:525 GET_BASE					DLL 测试	P/PORTING-CHECKLIST.md:765
+N177	反馈武器	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/Techno/Hooks.Firing.cpp:944 TechnoClass_FireAt_FeedbackWeapon					DLL 测试	P/PORTING-CHECKLIST.md:766
+N178	射击后保持距离	待接入	任务与目标选择	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:400					DLL 测试	P/PORTING-CHECKLIST.md:767
+N179	全向开火时转向	待接入	移动与寻路	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:398					DLL 测试	P/PORTING-CHECKLIST.md:768
+N180	辐射增强	待接入	地图对象与资源生长	P27	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:769
+N181	圆柱射程	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/Rules/Body.cpp:469	P/src/rule_views.cpp:235 fire_rules		P/tests/rule_views.inc:522 CheckRuleViews	cylinderrangefinding		P/PORTING-CHECKLIST.md:770
+N182	飞机扫射	待接入	武器发射与射程 空军与机场	P10	已核对表声明	Mix/src/Ext/Aircraft/Body.cpp:24 AircraftExt::FireWeapon					DLL 测试	P/PORTING-CHECKLIST.md:771
+N183	特效散布	待接入	粒子与射线	V04	已核对表声明	Mix/src/Ext/Rules/Body.cpp:458					DLL 测试	P/PORTING-CHECKLIST.md:772
+N184	武器目标过滤	待接入	武器发射与射程	P19	已核对表声明	Mix/src/Ext/Bullet/AdditionalWeapons.cpp:330 BulletExt::FireDisperseWeapon					DLL 测试	P/PORTING-CHECKLIST.md:773
+N185	战斗优势系统	待接入	地图对象与资源生长	P27	已核对表声明	Mix/src/Ext/Rules/Body.cpp:900	P/src/phase3_rules.cpp:259 ScenarioRules			battleadvantage.enabled	测试	P/PORTING-CHECKLIST.md:774
+X011	步兵移动攻击	待接入	移动与寻路	P08	已核对表声明	Mix/src/Ext/Techno/Hooks.Firing.cpp:595 InfantryClass_CanFire_OnMoving1	P/src/rule_views.cpp:83 movement_rules	H/src/infantry.cpp:2304	H/modern/game/simulation_bridge_check.inc:420 CheckSimulationBridge			P/PORTING-CHECKLIST.md:775
+X012	波能蓄力逻辑	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Techno/Hooks.Firing.cpp:752 TechnoClass_FireAt_AfterFire					DLL 测试	P/PORTING-CHECKLIST.md:776
+X053	区域警戒优化	待接入	任务与目标选择	A04	宿主原生操作	Mix/src/Ext/Rules/Body.cpp:475					DLL 测试	P/PORTING-CHECKLIST.md:777
+X054	自动攻击围墙	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:491					DLL 测试	P/PORTING-CHECKLIST.md:778
+X055	额外索敌时机	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:585					DLL 测试	P/PORTING-CHECKLIST.md:779
+X056	血量检测增强	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Bullet/Body.cpp:23 BulletExt::~BulletExt					DLL 测试	P/PORTING-CHECKLIST.md:780
+X058	方向威胁系数	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Techno/Hooks.Misc.cpp:999 CalculateExtraThreat					DLL 测试	P/PORTING-CHECKLIST.md:781
+X060	AE 持续嘲讽带标记的单位	待接入	附加效果	P03	已核对表声明	Mix/src/New/Entity/AttachEffectClass.cpp:125 AttachEffectClass::AttachEffectClass					DLL 测试	P/PORTING-CHECKLIST.md:782
+X061	武器附加效果	待接入	附加效果	P03	已核对表声明	Mix/src/Ext/WeaponType/Body.cpp:14 WeaponTypeExt::HasRequiredAttachedEffects	P/src/attach_effect.cpp:199 bind		P/tests/attach_effect.inc:17 VerifyAttach			P/PORTING-CHECKLIST.md:783
+X062	VXL 缩放 AE	待接入	附加效果	P03	已核对表声明	Mix/src/Misc/VoxelScale.cpp:100 VoxelScaling::UpdateAttachEffects					DLL 测试	P/PORTING-CHECKLIST.md:784
+X063	AE 经验倍率	待接入	附加效果	P03	已核对表声明	Mix/src/Ext/Bullet/Body.cpp:48 BulletExt::~BulletExt	P/src/attach_effect.cpp:122 register_type	H/modern/game/extensions/banners.cpp:172 ReadType	H/modern/game/banner_check.inc:45 BannerFixture			P/PORTING-CHECKLIST.md:785
+X064	VXL 缩小弹头	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:208	P/src/rule_views.cpp:266 impact_rules		P/tests/rule_views.inc:589 CheckRuleViews	voxelscale.factor		P/PORTING-CHECKLIST.md:786
+X067	杀伤矿石弹头	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:421					DLL 测试	P/PORTING-CHECKLIST.md:787
+X068	仅伤害目标弹头	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:477	P/src/rule_views.cpp:251 damage_rules		P/tests/rule_views.inc:557 CheckRuleViews	nocellspread		P/PORTING-CHECKLIST.md:788
+X069	改变地图光照弹头	待接入	光照与天气	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:416					DLL 测试	P/PORTING-CHECKLIST.md:789
+X070	解除心控弹头扩展	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:262	P/src/rule_views.cpp:261 impact_rules		P/tests/rule_views.inc:574 CheckRuleViews	removemindcontrol.onvictim		P/PORTING-CHECKLIST.md:790
+X071	弹头是否影响无威胁单位	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:30 BulletClass_Logics_NewChecks	P/src/rule_views.cpp:252 damage_rules		P/tests/rule_views.inc:560 CheckRuleViews	affectsharmless		P/PORTING-CHECKLIST.md:791
+X077	抛射体散布增强	待接入	抛射体与弹道	P22	已核对表声明	Mix/src/Ext/Bullet/Hooks.cpp:595 BulletClass_Unlimbo_FlakScatter	P/src/phase3_rules.cpp:86 Trajectory			ballisticscatter.increasebyrange	测试	P/PORTING-CHECKLIST.md:792
+X078	无形抛体无延迟引爆	待接入	抛射体与弹道	P23	已核对表声明	Mix/src/Ext/Rules/Body.cpp:593	P/src/phase3_rules.cpp:255 ScenarioRules			invisolatencyfix	测试	P/PORTING-CHECKLIST.md:793
+X148	弹头替换死亡武器	待接入	命中与伤害	P21	已核对表声明	Mix/src/Ext/WarheadType/Body.cpp:189					DLL 测试	P/PORTING-CHECKLIST.md:794
+X161	AI 弹头受伤自动反击控制	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Techno/Hooks.TargetEvaluation.cpp:579 TechnoClass_CanRetaliateToAttacker_CeaseFireStance					DLL 测试	P/PORTING-CHECKLIST.md:795
+F036	飞机盘旋攻击	待核实	空军与机场		无历史方案号	Mix/src/Ext/Aircraft/Hooks.cpp:1901 AircraftClass_CurleyShuffle_FireAtTarget		H/src/rules.cpp:2021 RulesClass::General			DLL 测试	P/PORTING-CHECKLIST.md:799
+F084	空爆与分裂	待核实	抛射体与弹道		无历史方案号	Mix/src/Ext/Bullet/Hooks.DetonateLogics.cpp:908 BulletClass_Logics_AirburstWeapon					DLL 测试	P/PORTING-CHECKLIST.md:800
+F088	导弹安全高度与丢失目标	待核实	悬浮与特殊运动		无历史方案号	Mix/src/Ext/Bullet/Hooks.cpp:215 BulletClass_AI_GetTargetCoords					DLL 测试	P/PORTING-CHECKLIST.md:801
+F090	高射散布距离	待核实	抛射体与弹道		无历史方案号	Mix/src/Ext/Bullet/Body.h:339 GetScatterOffsets	P/src/phase3_rules.cpp:88 Trajectory	H/src/bullettype.cpp:171 BulletTypeClass::Read_INI	H/modern/game/ares_flight_check.inc:85 FlightChecks			P/PORTING-CHECKLIST.md:802
+F114	按乘员设置警戒	待核实	乘员、吊运与驻军		无历史方案号	Mix/src/Ext/Techno/Hooks.Misc.cpp:1533 UnitClass_DefaultToGuardAreaModes					DLL 测试	P/PORTING-CHECKLIST.md:803
+F135	扫描延迟	待核实	任务与目标选择		无历史方案号	Mix/src/Ext/Rules/Body.cpp:678					DLL 测试	P/PORTING-CHECKLIST.md:804
+F179	弹头触发条件	待核实	命中与伤害		无历史方案号	Mix/src/Ext/WarheadType/Body.cpp:521					DLL 测试	P/PORTING-CHECKLIST.md:805
+F188	超时空监狱与绑架	待核实	乘员、吊运与驻军		无历史方案号	Mix/src/Ext/WeaponType/Body.cpp:225					DLL 测试	P/PORTING-CHECKLIST.md:806
+F189	可攻击盟军	待核实	任务与目标选择		无历史方案号	Mix/src/Ext/Techno/Hooks.cpp:2254 TechnoClass_SelectAutoTarget_Scan_AU		H/src/techtype.cpp:1541			DLL 测试	P/PORTING-CHECKLIST.md:807
+N036	降落伞炸弹	待核实	超武与增援		无历史方案号	Mix/src/Ext/Bullet/Hooks.cpp:672 ObjectClass_Unlimbo_Parachuted_Wrapper					DLL 测试	P/PORTING-CHECKLIST.md:808
+N054	敌方空中集群选点	待核实	超武与增援		无历史方案号	Mix/src/Ext/SWType/Body.cpp:139		H/modern/game/ares_sw.cpp:171 Config::Read	H/modern/game/common_production_check.inc:398 CheckCommonProduction		DLL	P/PORTING-CHECKLIST.md:809
+N055	超武前提及科技等级	待核实	超武与增援		无历史方案号	Mix/src/Ext/SWType/Body.cpp:166					DLL 测试	P/PORTING-CHECKLIST.md:810
+N058	电磁脉冲	待核实	超武与增援		无历史方案号	Mix/src/Ext/Building/Hooks.cpp:152 BuildingClass_Mission_Missile_EMPulseSelectWeapon					DLL 测试	P/PORTING-CHECKLIST.md:811
+N060	超武联动	待核实	超武与增援		无历史方案号	Mix/src/Ext/SWType/Body.cpp:266					DLL 测试	P/PORTING-CHECKLIST.md:812
+N061	后继超武	待核实	超武与增援		无历史方案号	Mix/src/Ext/SWType/Body.cpp:199	P/src/phase3_rules.cpp:159 SuperDelivery				测试	P/PORTING-CHECKLIST.md:813
+N086	禁用副武器回退	待核实	选武器与弹药		无历史方案号	Mix/src/Ext/Rules/Body.cpp:387					DLL 测试	P/PORTING-CHECKLIST.md:814
+N119	传送出入武器	待核实	命中与伤害		无历史方案号	Mix/src/Ext/TechnoType/Body.cpp:1338					DLL 测试	P/PORTING-CHECKLIST.md:815
+X057	维修子机修复	待核实	子机与甲板		无历史方案号	Mix/src/Ext/Techno/Hooks.Misc.cpp:406 ShouldResetSpawnManagerTarget					DLL 测试	P/PORTING-CHECKLIST.md:816
+X079	无形抛体阻挡问题修复	待核实	抛射体与弹道		无历史方案号	Mix/src/Ext/Rules/Body.cpp:647					DLL 测试	P/PORTING-CHECKLIST.md:817
+F096	AI 招募身份	部分接入	小队脚本与招募	A09	宿主原生操作	Mix/src/Ext/Team/Hooks.cpp:121 TeamClass_CanAddMember_Consideration					DLL 测试	P/PORTING-CHECKLIST.md:843
+A001	实验任务观察	待接入	AI触发与战术调度	A07	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:699 ReportLandingHandoff	P/src/phase3_rules.cpp:360 TaskBudget			ai.system.diagnostics	测试	P/PORTING-CHECKLIST.md:847
+A004	驻军预约诊断	待接入	AI触发与战术调度	A08	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:848
+A005	闲置补建与扩张	待接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:663	P/src/phase3_rules.cpp:314 BaseRules	H/modern/game/expansion.inc:111 PlanExpansion	H/modern/game/simulation_bridge_check.inc:478 CheckSimulationBridge			P/PORTING-CHECKLIST.md:849
+A007	防御间距与临时防御	待接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:699 ReportLandingHandoff	P/src/phase3_rules.cpp:324 BaseRules			ai.reactivedefense	测试	P/PORTING-CHECKLIST.md:850
+F022	遭遇战 AI 参数	待接入	地图对象与资源生长	P27	已核对表声明	Mix/src/Ext/House/Hooks.cpp:669 HouseClass_UpdateAI_OnLastLegs	P/src/phase3_rules.cpp:249 ScenarioRules			aifiresale	测试	P/PORTING-CHECKLIST.md:851
+F050	AI 基地建造	待接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/BuildingType/Hooks.Placing.cpp:32 UnitClass_Mission_Guard_AIAutoDeployMCV	P/src/phase3_rules.cpp:326 BaseRules	H/modern/game/expansion.inc:61 AutoDeployAllowed			测试	P/PORTING-CHECKLIST.md:852
+X087	电脑防御基地自定义	待接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/Techno/Hooks.Others.cpp:1949 TechnoClass_BaseIsAttacked_Ignore1					DLL 测试	P/PORTING-CHECKLIST.md:853
+X088	玩家队友电脑智力恢复	待接入	AI触发与战术调度	A04	宿主原生操作	Mix/src/Ext/House/Hooks.cpp:816 HouseClass_UpdateAI_DontAngerOnAlly					DLL 测试	P/PORTING-CHECKLIST.md:854
+X090	脚本巡逻至路径点增强	待接入	小队脚本与招募	A04	宿主原生操作	Mix/src/Ext/Script/Mission.Move.cpp:428 ScriptExt::FindBestObject		H/src/techtype.cpp:1421			DLL 测试	P/PORTING-CHECKLIST.md:855
+X091	新的火卫脚本目标选项	待接入	小队脚本与招募	A01	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:856
+X093	作战方被击败行为扩展	待接入	心控与所属方	P30	已核对表声明	Mix/src/Ext/House/Body.cpp:1570 HouseExt::DecideTechnosFate					DLL 测试	P/PORTING-CHECKLIST.md:857
+X094	电脑建筑节点距离限制	待接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:657	P/src/phase3_rules.cpp:332 BaseRules			aiadjacentmax	测试	P/PORTING-CHECKLIST.md:858
+X095	遭遇战电脑出售占领建筑	待接入	AI触发与战术调度	A04	宿主原生操作	Mix/src/Ext/Building/Hooks.cpp:1515 BuildingClass_SetOwningHouse_Sell					DLL 测试	P/PORTING-CHECKLIST.md:859
+X096	电脑防御建筑独立产线	待接入	AI基地与生产规划 生产线与工厂出口	P14	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:860
+X145	AI 建造与停机坪检查	待接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/House/Hooks.AIAircraftDockGate.cpp:25 AIProduction::CanStartAircraft	P/src/phase3_rules.cpp:334 BaseRules	H/src/house.cpp:4645 Decide			测试	P/PORTING-CHECKLIST.md:861
+X146	自适应 AI 建造（实验性）	待接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:663	P/src/phase3_rules.cpp:314 BaseRules	H/modern/game/expansion.inc:111 PlanExpansion	H/modern/game/simulation_bridge_check.inc:478 CheckSimulationBridge			P/PORTING-CHECKLIST.md:862
+X150	AI 小队目标重评估（实验性）	待接入	AI触发与战术调度	A08	已核对表声明	Mix/src/Ext/TeamType/Body.cpp:14	P/src/phase3_rules.cpp:387 SupportRules			ai.retarget	测试	P/PORTING-CHECKLIST.md:863
+X151	AI 触发调度（实验性）	待接入	AI触发与战术调度	A05	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:699 ReportLandingHandoff	P/src/rule_views.cpp:29 trigger_rules		P/tests/rule_views.inc:120 CheckRuleViews			P/PORTING-CHECKLIST.md:864
+X153	现代 AI 任务身份与预留（实验性）	待接入	AI触发与战术调度	A07	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:699 ReportLandingHandoff	P/src/phase3_rules.cpp:360 TaskBudget			ai.system.diagnostics	测试	P/PORTING-CHECKLIST.md:865
+X154	现代 AI 任务仲裁与软预算（实验性）	待接入	AI触发与战术调度	A07	已核对表声明	Mix/src/Misc/AITaskArbiter.cpp:429	P/src/phase3_rules.cpp:358 TaskBudget			ai.system.arbitration	测试	P/PORTING-CHECKLIST.md:866
+X157	AI 陆空相互支援与矿场选址（实验性）	待接入	AI触发与战术调度	A08	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:699 ReportLandingHandoff	P/src/phase3_rules.cpp:385 SupportRules	H/modern/game/battlefield_camera.cpp:1128 DrawGrid	P/tests/phase3_rules.inc:270 CheckPhase3Rules			P/PORTING-CHECKLIST.md:867
+X158	AI 支援追击边界与单位智能部署（实验性）	待接入	AI触发与战术调度	A08	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:699 ReportLandingHandoff	P/src/phase3_rules.cpp:385 SupportRules	H/modern/game/battlefield_camera.cpp:1128 DrawGrid	P/tests/phase3_rules.inc:270 CheckPhase3Rules			P/PORTING-CHECKLIST.md:868
+X159	已规划围墙与常驻防御独立续单	待接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:663	P/src/phase3_rules.cpp:314 BaseRules	H/modern/game/expansion.inc:111 PlanExpansion	H/modern/game/simulation_bridge_check.inc:478 CheckSimulationBridge			P/PORTING-CHECKLIST.md:869
+X162	AI 地图适配（实验性）	待接入	AI触发与战术调度	A08	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:699 ReportLandingHandoff	P/src/phase3_rules.cpp:391 SupportRules			ai.mapadaptation	测试	P/PORTING-CHECKLIST.md:870
+X163	AI 驻防联合规划（实验性）	待接入	AI触发与战术调度	A08	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:699 ReportLandingHandoff	P/src/phase3_rules.cpp:393 SupportRules			ai.garrisondefense	测试	P/PORTING-CHECKLIST.md:871
+X165	AI 自动寻修设施开关	待接入	AI触发与战术调度	A04	宿主原生操作	Mix/src/Ext/BuildingType/Body.cpp:1512					DLL 测试	P/PORTING-CHECKLIST.md:872
+X170	AI 空闲补建与额外基地车扩张	待接入	AI基地与生产规划	A06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:663	P/src/phase3_rules.cpp:314 BaseRules	H/modern/game/expansion.inc:111 PlanExpansion	H/modern/game/simulation_bridge_check.inc:478 CheckSimulationBridge			P/PORTING-CHECKLIST.md:873
+A002	线路建造根节点	待核实	AI基地与生产规划		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:877
+A003	科技线路查询	待核实	AI基地与生产规划		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:878
+F122	禁止 AI 并行队列	待核实	AI基地与生产规划		无历史方案号	Mix/src/Ext/Building/Hooks.Production.cpp:149 FactoryClass_AbandonProduction_Phobos		H/src/rules.cpp:1804 RulesClass::General	H/modern/game/native_ares_production_check.cpp:524 ParallelQueues		DLL	P/PORTING-CHECKLIST.md:879
+X086	小队集结行为优化	待核实	小队脚本与招募		无历史方案号	Mix/src/Ext/Rules/Body.cpp:707					DLL 测试	P/PORTING-CHECKLIST.md:880
+X092	基地节点尝试次数恢复	待核实	AI基地与生产规划		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:881
+D102	战役基地车再部署开关	主流程已接入	简报与战役		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:895
+F112	屋顶出厂	主流程已接入	生产线与工厂出口	P14	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:1579 IsRoofExitTechno	P/src/building_policy.cpp:465 Product		H/modern/game/simulation_bridge_check.inc:457 CheckSimulationBridge			P/PORTING-CHECKLIST.md:896
+D286	步兵等工厂生产动画	主流程已接入	动画与残骸		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:897
+X136	占据位空气墙修复	主流程已接入	移动与寻路		无历史方案号	Mix/src/Ext/Rules/Body.cpp:364	P/src/rule_views.cpp:201 factory_rules		H/modern/game/simulation_bridge_check.inc:305 CheckSimulationBridge			P/PORTING-CHECKLIST.md:898
+D112	升级件提供卫星	主流程已接入	视野与雷达		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:899
+X137	占领建筑副官语音	主流程已接入	音效与语音	V05	已核对表声明	Mix/src/Ext/Building/Hooks.cpp:524 BuildingClass_SetOwningHouse_CapturedEVA	P/src/building_policy.cpp:181 SiteDefaults		H/modern/game/simulation_bridge_check.inc:356 CheckSimulationBridge			P/PORTING-CHECKLIST.md:900
+F149	碉堡倍率	主流程已接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/BuildingType/Hooks.cpp:265 TechnoClass_FireAt_BunkerDamageBonus	P/src/rule_views.cpp:157 facility_rules		H/modern/game/simulation_bridge_check.inc:349 CheckSimulationBridge			P/PORTING-CHECKLIST.md:901
+D150	AI 电力余量	主流程已接入	AI基地与生产规划		无历史方案号	Mix/src/Ext/House/Body.cpp:933 HouseExt::CalculatePowerSurplus	P/src/building_policy.cpp:180 SiteDefaults		H/modern/game/simulation_bridge_check.inc:361 CheckSimulationBridge			P/PORTING-CHECKLIST.md:902
+D136	升级动画供电	主流程已接入	建筑供电与设施		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:903
+D330	生产动画供电	主流程已接入	建筑供电与设施		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:904
+M001	去除外部 Blowfish 依赖	主流程已接入			无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:905
+E001	灯光抗锯齿	待接入	光照与天气	V06	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:909
+E002	天气系统	待接入	光照与天气	V06	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:910
+E003	存档截图	待接入	调试、配置与存档	A11	宿主原生操作						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:911
+F002	全局保活默认值	待接入	地图对象与资源生长	P27	已核对表声明	Mix/src/Ext/Rules/Body.cpp:952	P/src/phase3_rules.cpp:247 ScenarioRules		H/modern/game/simulation_bridge_check.inc:426 CheckSimulationBridge	keepalive.buildings		P/PORTING-CHECKLIST.md:912
+F003	单机信标快捷键	待接入	输入与选择	V08	已核对表声明	Mix/src/Ext/Beacon/Hooks.cpp:5 BeaconPlacementCommandClass_ExecuteSub_Start					DLL 测试	P/PORTING-CHECKLIST.md:913
+F006	自动移除旧信标	待接入	输入与选择	V08	已核对表声明	Mix/src/Ext/House/Hooks.cpp:1017 BeaconManagerClass_PlaceBeacon_RecordOrder					DLL 测试	P/PORTING-CHECKLIST.md:914
+F008	超时空闪光	待接入	光照与天气	V06	已核对表声明	Mix/src/Ext/Aircraft/Hooks.cpp:404 AircraftClass_ChronoSparkleDelay	P/src/phase3_rules.cpp:529 SceneRules	H/modern/game/extensions/phase3_rules.h:51 SparkleDelay	H/modern/game/simulation_bridge_check.inc:396 CheckSimulationBridge			P/PORTING-CHECKLIST.md:915
+F010	美术节单位图像	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Phobos.INI.cpp:361					DLL 测试	P/PORTING-CHECKLIST.md:916
+F011	资源储存	待接入	矿物与经济	P12	已核对表声明	Mix/src/Ext/House/Hooks.cpp:71 REF_STACK					DLL 测试	P/PORTING-CHECKLIST.md:917
+F015	空中高度光照	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Rules/Body.cpp:518					DLL 测试	P/PORTING-CHECKLIST.md:918
+F017	铁幕与力盾着色	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Rules/Body.cpp:389					DLL 测试	P/PORTING-CHECKLIST.md:919
+F018	伊文炸弹位置	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Rules/Body.cpp:711					DLL 测试	P/PORTING-CHECKLIST.md:920
+F019	范围圈可见性	待接入	界面与绘制	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:232					DLL 测试	P/PORTING-CHECKLIST.md:921
+F021	机场出厂与野外降落朝向	待接入	空军与机场	P08	已核对表声明	Mix/src/Ext/Aircraft/Body.cpp:189 AircraftExt::GetLandingDir	P/src/building_policy.cpp:258 Begin		H/modern/game/simulation_bridge_check.inc:471 CheckSimulationBridge			P/PORTING-CHECKLIST.md:922
+F023	八位 RGB	待接入	光照与天气	V06	已核对表声明	Mix/src/Ext/Rules/Body.cpp:391	P/src/phase3_rules.cpp:535 SceneRules			coloradduse8bitrgb	测试	P/PORTING-CHECKLIST.md:923
+F024	精确维修成本	待接入	建筑供电与设施	P12	已核对表声明	Mix/src/Ext/Rules/Body.cpp:577					DLL 测试	P/PORTING-CHECKLIST.md:924
+F026	矿脉孔	待接入	地图对象与资源生长	P27	已核对表声明	Mix/src/Ext/Anim/Body.cpp:191 AnimExt::VeinAttackAI	P/src/phase3_rules.cpp:257 ScenarioRules				测试	P/PORTING-CHECKLIST.md:925
+F027	Weeds 与收割车	待接入	矿物与经济	P27	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:926
+F028	消耗 Weeds 的超武	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/SWType/Body.cpp:325	P/src/phase3_rules.cpp:147 SuperDelivery	H/src/super.cpp:235 WeedRules	H/modern/game/simulation_bridge_check.inc:446 CheckSimulationBridge			P/PORTING-CHECKLIST.md:927
+F029	VXL 光源	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Rules/Body.cpp:541					DLL 测试	P/PORTING-CHECKLIST.md:928
+F037	降落朝向	待接入	空军与机场	P08	已核对表声明	Mix/src/Ext/Aircraft/Body.cpp:177 AircraftExt::GetLandingDir	P/src/building_policy.cpp:464 Product				测试	P/PORTING-CHECKLIST.md:929
+F038	增援出生	待接入	超武与增援	P18	已核对表声明	Mix/src/Ext/Aircraft/Body.cpp:91 AircraftExt::PickEdgeCellForPlane					DLL 测试	P/PORTING-CHECKLIST.md:930
+F077	步兵自动部署	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Infantry/Hooks.cpp:250 InfantryClass_ApproachTarget_InfantryAutoDeploy					DLL 测试	P/PORTING-CHECKLIST.md:931
+F099	超时空延迟	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/Rules/Body.cpp:172					DLL 测试	P/PORTING-CHECKLIST.md:932
+F100	采矿动画	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/TechnoType/Hooks.cpp:25 UnitClass_DrawIt_OreGath					DLL 测试	P/PORTING-CHECKLIST.md:933
+F101	伞降任务	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/Rules/Body.cpp:786					DLL 测试	P/PORTING-CHECKLIST.md:934
+F105	航迹动画	待接入	粒子与射线	V03	已核对表声明	Mix/src/Ext/Rules/Body.cpp:873					DLL 测试	P/PORTING-CHECKLIST.md:935
+F106	坠桥伤害	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:346					DLL 测试	P/PORTING-CHECKLIST.md:936
+F107	坠机旋转	待接入	空军与机场	P08	已核对表声明	Mix/src/Ext/Techno/Hooks.Misc.cpp:1371 FootClass_Crash_Spin		H/modern/game/extensions/rule_views.cpp:380 BindType	H/modern/game/simulation_bridge_check.inc:406 CheckSimulationBridge		DLL	P/PORTING-CHECKLIST.md:937
+F108	视野分享	待接入	视野与雷达	K13	宿主原生操作	Mix/src/Ext/HouseType/Body.cpp:30					DLL 测试	P/PORTING-CHECKLIST.md:938
+F109	飞机降落动画	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Rules/Body.cpp:869					DLL 测试	P/PORTING-CHECKLIST.md:939
+F110	飞机摆动	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/AircraftType/Body.cpp:39					DLL 测试	P/PORTING-CHECKLIST.md:940
+F111	心灵探测资格	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/Techno/Hooks.Misc.cpp:1513 TechnoClass_PsychicSensorCheck_PsychicDetectable	P/src/rule_views.cpp:54 combat_rules		P/tests/rule_views.inc:288 CheckRuleViews	psychicdetectable		P/PORTING-CHECKLIST.md:941
+F115	受损移速	待接入	移动与寻路	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:617	P/src/rule_views.cpp:78 movement_rules	H/modern/game/extensions/rule_views.cpp:590 DamagedSpeed	H/modern/game/simulation_bridge_check.inc:389 CheckSimulationBridge			P/PORTING-CHECKLIST.md:942
+F117	海上寄生脱离	待接入	乘员、吊运与驻军	P09	已核对表声明	Mix/src/Ext/Rules/Body.cpp:676	P/src/rule_views.cpp:93 transport_rules	H/modern/game/extensions/rule_views.cpp:616 AllowWaterExit	H/modern/game/simulation_bridge_check.inc:392 CheckSimulationBridge			P/PORTING-CHECKLIST.md:943
+F118	空降舱	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/Bullet/Trajectories/VirtualTrajectories/TracingTrajectory.cpp:298 TracingTrajectory::ChangeVelocity					DLL 测试	P/PORTING-CHECKLIST.md:944
+F119	进入回收站语音	待接入	音效与语音	V05	已核对表声明	Mix/src/Ext/Techno/Hooks.cpp:3143 TechnoClass_ClickedMission_VoiceSpecialAttack	P/src/phase3_rules.cpp:512 AudioRules				测试	P/PORTING-CHECKLIST.md:945
+F120	爆炸属性	待接入	命中与伤害	P20	已核对表声明	Mix/src/Ext/Rules/Body.cpp:735					DLL 测试	P/PORTING-CHECKLIST.md:946
+F124	有机体铁幕与力盾	待接入	超武与增援	P24	已核对表声明	Mix/src/Ext/Rules/Body.cpp:382					DLL 测试	P/PORTING-CHECKLIST.md:947
+F125	悬浮爬升	待接入	悬浮与特殊运动	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:498					DLL 测试	P/PORTING-CHECKLIST.md:948
+F126	悬浮坠毁旋转	待接入	悬浮与特殊运动	P08	已核对表声明	Mix/src/Ext/Rules/Body.cpp:1867					DLL 测试	P/PORTING-CHECKLIST.md:949
+F128	低电力销毁子机	待接入	子机与甲板	P11	已核对表声明	Mix/src/Ext/Building/Body.cpp:300 BuildingExt::ApplyPoweredKillSpawns					DLL 测试	P/PORTING-CHECKLIST.md:950
+F129	状态格样式	待接入	界面与绘制	V07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:220					DLL 测试	P/PORTING-CHECKLIST.md:951
+F131	雷达隐形阵营	待接入	视野与雷达	P26	已核对表声明	Mix/src/Ext/Techno/Hooks.cpp:1601 RadarClass_ProcessPoint_RadarInvisible	P/src/rule_views.cpp:289 visibility_rules		P/tests/rule_views.inc:632 CheckRuleViews			P/PORTING-CHECKLIST.md:952
+F153	多功能车类型选择	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Rules/Body.cpp:379					DLL 测试	P/PORTING-CHECKLIST.md:953
+F159	销毁动画	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/AnimType/Body.cpp:21 AnimTypeExt::ProcessDestroyAnims					DLL 测试	P/PORTING-CHECKLIST.md:954
+F162	移动保留目标	待接入	移动与寻路	P08	已核对表声明	Mix/src/Ext/Techno/Hooks.Others.cpp:1514 EventClass_RespondToEvent_ExtraTargeting_MegaMission	P/src/rule_views.cpp:81 movement_rules		P/tests/rule_views.inc:343 CheckRuleViews	keeptargetonmove		P/PORTING-CHECKLIST.md:955
+F163	沉没行为	待接入	单位生命周期与换型	P07	已核对表声明	Mix/src/Ext/Rules/Body.cpp:750					DLL 测试	P/PORTING-CHECKLIST.md:956
+F166	炮塔阴影	待接入	模型与单位绘制	V01	已核对表声明	Mix/src/Ext/Rules/Body.cpp:233	P/src/phase3_rules.cpp:533 SceneRules			drawturretshadow	测试	P/PORTING-CHECKLIST.md:957
+F168	部署时弹药变化	待接入	选武器与弹药	P10	已核对表声明	Mix/src/Ext/Unit/Body.cpp:227 UnitExt::HandleOnDeployAmmoChange					DLL 测试	P/PORTING-CHECKLIST.md:958
+M003	伤害数字	待接入	界面与绘制	V13	宿主原生操作	Mix/src/Phobos.INI.cpp:395		H/src/rules.cpp:1790 RulesClass::General	H/modern/game/ares_debug_keys_check.inc:22 Run		DLL	P/PORTING-CHECKLIST.md:959
+M004	对象信息转储	待接入	调试、配置与存档	A11	宿主原生操作	Mix/src/Phobos.INI.cpp:395		H/src/rules.cpp:1790 RulesClass::General	H/modern/game/ares_debug_keys_check.inc:22 Run		DLL	P/PORTING-CHECKLIST.md:960
+M005	逐帧调试	待接入	调试、配置与存档	A11	宿主原生操作						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:961
+M006	军衔类型	待接入	任务与目标选择	P06	已核对表声明	Mix/src/Ext/TechnoType/Body.cpp:1472					DLL 测试	P/PORTING-CHECKLIST.md:962
+M008	变量导出文件	待接入	地图事件与变量	A10	宿主原生操作	Mix/src/Phobos.INI.cpp:394		H/modern/game/extensions/map_rules.cpp:347 ExportVariables	H/modern/game/simulation_bridge_check.inc:409 CheckSimulationBridge		DLL	P/PORTING-CHECKLIST.md:963
+M012	关键帧动画	待接入	动画与残骸	V02	已核对表声明	Mix/src/New/Type/DigitalDisplayTypeClass.cpp:31					DLL 测试	P/PORTING-CHECKLIST.md:964
+X125	渐隐弹坑	待接入	动画与残骸	V02	已核对表声明	Mix/src/Ext/Rules/Body.cpp:649					DLL 测试	P/PORTING-CHECKLIST.md:965
+X126	减少绘制帧率	待接入	光照与天气	V06	已核对表声明	Mix/src/Phobos.INI.cpp:190					DLL 测试	P/PORTING-CHECKLIST.md:966
+X138	战争迷雾	待接入	视野与雷达	K13	宿主原生操作	Mix/src/Ext/Rules/Body.cpp:653		H/modern/game/extensions/observer_sidebar.inc:402 Configure			DLL 测试	P/PORTING-CHECKLIST.md:967
+X139	地形对象与覆盖物的自定义色盘改进	待接入	地图对象与资源生长	P28 P29	已核对表声明	Mix/src/Ext/OverlayType/Body.cpp:41	P/src/phase3_rules.cpp:284 TerrainRules	H/modern/game/frame_cost.cpp:446 Local::LoadProbe::Publish	H/modern/game/ares_crew_check.inc:305 CrewCheck			P/PORTING-CHECKLIST.md:968
+X140	伪装覆盖物和地形对象支持自定义色盘	待接入	地图对象与资源生长	P28 P29	已核对表声明						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:969
+D003	附件入格散开打断空中母体	待核实	单位生命周期与换型		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:973
+D037	开放载具内备用开火点	待核实	选武器与弹药		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:974
+D040	战败重试时读档按钮	待核实	简报与战役		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:975
+D045	VXL 炮塔三轴偏移	待核实	模型与单位绘制		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:976
+D046	SHP 车辆炮塔偏移	待核实	模型与单位绘制		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:977
+D090	平铺动画色盘	待核实	动画与残骸		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:978
+D094	扩展备用开火点数量	待核实	选武器与弹药		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:979
+D107	仅对空武器	待核实	选武器与弹药		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:980
+D120	负伤害的护甲与衰减	待核实	命中与伤害		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:981
+D151	玩家单位规划路线显示	待核实	界面与绘制		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:982
+D160	观察者数据面板	待核实	界面与绘制		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:983
+D175	小数移速	待核实	移动与寻路		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:984
+D176	空爆子武器特效	待核实	粒子与射线		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:985
+D201	VXL 抛体色盘	待核实	模型与单位绘制		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:986
+D222	步兵盖特	待核实	选武器与弹药		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:987
+D251	部署动画归一与倒放	待核实	动画与残骸		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:988
+D263	坠落目标索敌修正	待核实	任务与目标选择		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:989
+D264	SHP 炮塔着色	待核实	模型与单位绘制		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:990
+D265	恢复事件 2、53、54	待核实	地图事件与变量		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:991
+D314	非战役播放过场	待核实	简报与战役		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:992
+D339	降落伞地格绘制	待核实	动画与残骸		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:993
+D372	旧 Ares 指针警告	待核实	调试、配置与存档		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:994
+D380	联机存档自动编号	待核实	调试、配置与存档		无历史方案号	Mix/src/Phobos.Save.cpp:133 ScenarioClass_SaveGame_AdjustMPSaveFileName		H/src/event.cpp:1021	H/modern/game/spawn_load_check.inc:64 SpawnLoadChecks		DLL	P/PORTING-CHECKLIST.md:995
+D409	步兵部署转换资格	待核实	单位生命周期与换型		无历史方案号	Mix/src/Ext/Infantry/Hooks.cpp:45 InfantryClass_Mission_Unload_ConvertDeploy_NoSequence		H/modern/game/ares_conversion.cpp:185 AresConversion::Read	H/modern/game/conversion_check.inc:20 CheckTypeConversion		DLL	P/PORTING-CHECKLIST.md:996
+D410	巡航导弹上升率	待核实	悬浮与特殊运动		无历史方案号			H/src/airctype.cpp:231 AircraftTypeClass::Read_Aircraft_Effects			旧源码 DLL 测试	P/PORTING-CHECKLIST.md:997
+D412	步兵初始载荷	待核实	乘员、吊运与驻军		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:998
+D414	全局阻止散开默认值	待核实	任务与目标选择		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:999
+D419	地形自定义占地	待核实	建造资格与放置		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:1000
+F013	原版及 Ares 标志默认值	待核实	调试、配置与存档		无历史方案号	Mix/src/Ext/Rules/Body.cpp:150		H/src/techtype.cpp:1519			DLL 测试	P/PORTING-CHECKLIST.md:1001
+F020	恢复悬浮参数节	待核实	悬浮与特殊运动		无历史方案号	Mix/src/Ext/Foot/Body.cpp:741 FootExt::UpdateTypeData					DLL 测试	P/PORTING-CHECKLIST.md:1002
+F078	水上开火动作	待核实	模型与单位绘制		无历史方案号	Mix/src/Ext/InfantryType/Body.cpp:40					DLL 测试	P/PORTING-CHECKLIST.md:1003
+F123	分帧索敌	待核实	任务与目标选择		无历史方案号	Mix/src/Ext/Rules/Body.cpp:684					DLL 测试	P/PORTING-CHECKLIST.md:1004
+F133	固定单位	待核实	移动与寻路		无历史方案号	Mix/src/Ext/Sidebar/SelectedButton/SelectedInfoClass.h:67		H/modern/game/extensions/selected_display.cpp:531 Status	K/Telescope-x64/tests/unit_runtime/check.cpp:165 main		DLL	P/PORTING-CHECKLIST.md:1005
+F156	闲置动作频率	待核实	动画与残骸		无历史方案号	Mix/src/Ext/Infantry/Hooks.cpp:338 InfantryClass_UpdateIdleAction_IdleActionFrequency		H/src/rules.cpp:1477 RulesClass::Audio_Visual_Rules			DLL 测试	P/PORTING-CHECKLIST.md:1006
+F167	简易部署增强	待核实	单位生命周期与换型		无历史方案号	Mix/src/Ext/Unit/Body.cpp:256 UnitExt::SimpleDeployerAllowedToDeploy					DLL 测试	P/PORTING-CHECKLIST.md:1007
+M002	额外同步日志	待核实	调试、配置与存档		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:1008
+M007	缺失音频日志	待核实	音效与语音		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:1009
+M009	移动方式别名	待核实	调试、配置与存档		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:1010
+M010	单人速度档位	待核实	调试、配置与存档		无历史方案号	Mix/src/Phobos.INI.cpp:364					DLL 测试	P/PORTING-CHECKLIST.md:1011
+M011	INI 文件包含	待核实	调试、配置与存档		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:1012
+M013	INI 节继承	待核实	调试、配置与存档		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:1013
+M014	异常处理开关	待核实	调试、配置与存档		无历史方案号	Mix/src/Misc/ExceptionHandler.Report.cpp:693					DLL 测试	P/PORTING-CHECKLIST.md:1014
+M015	视觉样式	待核实	界面与绘制		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:1015
+M016	无限遭遇战颜色	待核实	界面与绘制		无历史方案号	Mix/src/Phobos.INI.cpp:389					DLL 测试	P/PORTING-CHECKLIST.md:1016
+X127	炮塔动画帧修复	待核实	模型与单位绘制		无历史方案号	Mix/src/Ext/Rules/Body.cpp:595					DLL 测试	P/PORTING-CHECKLIST.md:1017
+X142	调试模式	待核实	调试、配置与存档		无历史方案号	Mix/src/Phobos.INI.cpp:397					DLL 测试	P/PORTING-CHECKLIST.md:1018
+X166	寻路修正与性能分析	待核实	移动与寻路		无历史方案号			H/modern/game/performance_options.h:48 Read	H/modern/game/performance_check.cpp:341 CheckDiagnostics		旧源码 DLL	P/PORTING-CHECKLIST.md:1019
+X167	桥梁连接查询索引	待核实	移动与寻路		无历史方案号						旧源码 DLL 测试	P/PORTING-CHECKLIST.md:1020

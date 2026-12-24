@@ -2,6 +2,7 @@
 #pragma once
 #include "game/common_production.h"
 
+class TechnoClass;
 namespace YR::Common::Production::Engine {
 // Engine transitions only. UI input must go through EventClass.
 struct Orders {
@@ -17,6 +18,7 @@ struct Orders {
     static bool Start(FactoryClass &factory, bool onHold) {
         return TryStart(factory, onHold) != StartResult::Rejected;
     }
+    static int Exit(FactoryClass&,TechnoClass& site,TechnoClass*& product);
     static Delivery Deliver(FactoryClass &);
 };
 }

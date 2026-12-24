@@ -36,11 +36,16 @@ void Run(void (*check)(bool, const char *))
         "map overrides only the specified power rules");
     IStream *stream = nullptr;
     RulesClass loaded;
+    const auto savedSwap = Rule->ArtImageSwap;
+    check(!loaded.ArtImageSwap, "new rules default to native art names");
+    Rule->ArtImageSwap = true;
     check(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) && SUCCEEDED(Rule->Save(stream)) &&
         SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) && SUCCEEDED(loaded.Load(stream)) &&
         SUCCEEDED(Swizzler.Reset()) && loaded.TogglePowerAllowed && !loaded.TogglePowerDelay && loaded.IQTogglePower == 3,
         "native rules stream preserves the power settings");
     if (stream) stream->Release();
+    Rule->ArtImageSwap = savedSwap;
+    check(loaded.ArtImageSwap, "native rules stream preserves the art image alias setting");
     check(TogglePower::CanToggle(&owner, &site) && !TogglePower::CanToggle(&rival, &site) &&
         !TogglePower::CanClick(&owner, &site, true), "only the owner can request a switch");
     auto invalid = off;

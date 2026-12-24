@@ -25,7 +25,11 @@ class BaseNodeClass
 	public:
 		BaseNodeClass(void) {};
 		BaseNodeClass(StructType building, Cell const & cell) : Type(building), CellID(cell), Placed(false), Attempts(0) {};
-		BaseNodeClass(BaseNodeClass const & node) : Type(node.Type), CellID(node.CellID), Placed(node.Placed), Attempts(node.Attempts) {};
+		BaseNodeClass(BaseNodeClass const & node) : Type(node.Type), CellID(node.CellID), Placed(node.Placed), Attempts(node.Attempts)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			, Anchor(node.Anchor), DeferredUntil(node.DeferredUntil), Roster(node.Roster)
+#endif
+		{};
 		bool operator == (BaseNodeClass const & node);
 		bool operator != (BaseNodeClass const & node);
 		bool operator > (BaseNodeClass const & node);
@@ -38,6 +42,10 @@ class BaseNodeClass
 		bool Placed;
 
 		int Attempts;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int Anchor=-1; // producing expansion yard, never a process address
+		int DeferredUntil=0, Roster=0;
+#endif
 };
 
 class BaseClass

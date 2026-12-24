@@ -10,11 +10,13 @@ class OverlayTypeClass;
 class AnimTypeClass;
 class ObjectTypeClass;
 class SuperWeaponTypeClass;
+class WeaponTypeClass;
 class HouseClass;
 
 namespace GameExtensions::Phase3Rules {
 bool Available();
 bool HasDelivery();
+int SuperTab(const SuperWeaponTypeClass*);
 bool HasLimboKill();
 bool KeepEmptyLimboKill(const char* key);
 bool HasBeam();
@@ -33,9 +35,11 @@ const YR_SuperDeliveryDataV1* Delivery(const SuperWeaponTypeClass*);
 const YR_LimboKillDataV1* LimboKill(const SuperWeaponTypeClass*);
 void ApplyLimboKill(HouseClass&, const SuperWeaponTypeClass&);
 const YR_ScenarioRulesDataV1* Scenario();
+bool KeepsAlive(const TechnoTypeClass&,bool native) noexcept;
 const YR_TerrainRulesDataV1* Terrain(const TerrainTypeClass*);
 const YR_OverlayRulesDataV1* Overlay(const OverlayTypeClass*);
 const YR_BaseRulesDataV1* Base();
+int NodeRange(bool campaign);
 int SiegeThreshold();
 const YR_TaskBudgetDataV1* Budget();
 const YR_SupportRulesDataV1* Support();
@@ -43,6 +47,11 @@ const YR_TechnoArtDataV1* Art(const TechnoTypeClass*);
 const YR_AnimationRulesDataV1* Animation(const AnimTypeClass*);
 const YR_ParticleRulesDataV1* Particle(const ObjectTypeClass*);
 const YR_BeamRulesDataV1* Beam(int32_t index);
+int BoltDepth(const WeaponTypeClass*,int64_t buildingOffset);
 const YR_AudioRulesDataV1* Audio(const TechnoTypeClass*);
 const YR_SceneRulesDataV1* Scene();
+inline int SparkleDelay() {
+    const auto* r=Scene();
+    return r && (r->present & YR_SCENE_SPARKLE_DELAY) && r->sparkle_delay>0 ? r->sparkle_delay : 24;
+}
 }

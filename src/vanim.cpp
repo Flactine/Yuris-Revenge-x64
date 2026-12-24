@@ -40,6 +40,26 @@
 #include "_voxel.h"
 
 #include <math.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b_native.h"
+namespace {
+void DebrisNotice(const VoxelAnimClass& obj,unsigned stage) noexcept
+{
+    using namespace GameExtensions::Battle;
+    if (!obj.Class || !Enabled(stage)) return;
+    auto e=Native(stage,0,obj.House);
+    e.kind=YR_B_DEBRIS;
+    e.instance=obj.Fetch_ID();
+    e.type_index=obj.Class->Fetch_Heap_ID();
+    const auto p=obj.Get_Coord();
+    e.position={p.X,p.Y,p.Z};
+    e.data.scene.resource=obj.AttachedParticleSys ? obj.AttachedParticleSys->Fetch_ID() : -1;
+    e.data.scene.flags=obj.IsInvisible;
+    e.data.scene.type_name=obj.Class->Name();
+    Reduce(e);
+}
+}
+#endif
 
 // SYNTHETIC: GAMEMD 0x007491A0 SYMBOL
 // _$E2
@@ -126,6 +146,9 @@ VoxelAnimClass::VoxelAnimClass(VoxelAnimTypeClass const * type, Coord const & co
 	if (Class->AttachedSystem) {
 		AttachedParticleSys = new ParticleSystemClass(Class->AttachedSystem, coord, &Map[coord], this);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    DebrisNotice(*this,YR_B_SPAWN);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007498D0
@@ -148,6 +171,9 @@ VoxelAnimClass::VoxelAnimClass(void) :
 // FUNCTION: GAMEMD 0x007499F0
 VoxelAnimClass::~VoxelAnimClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    DebrisNotice(*this,YR_B_DESTROY);
+#endif
 	Detach_This_From_All(this);
 	VoxelAnims.Delete(this);
 	if (AttachedParticleSys != NULL) {
@@ -209,18 +235,23 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 		return;
 	}
 
-	matrix = BounceClass::Get_Matrix();
-	VoxelDrawSystem::Reset();
-	VoxelDrawSystem::Prep_For_Shadow(voxlib, Class->VoxelIndex, 0, VoxelCameraMatrix, matrix, VoxelShadowLightVector);
-
-	VoxelDrawSystem::Render(fromrect, x, y);
-
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Battle::ExtraShadow(YR_B_DEBRIS,Class->Fetch_Heap_ID(),Class->Name()))
+#endif
 	{
-		Point2D drawpoint;
-		drawpoint.X = pixel.X + x;
-		drawpoint.Y = y + pixel.Y;
+		matrix = BounceClass::Get_Matrix();
+		VoxelDrawSystem::Reset();
+		VoxelDrawSystem::Prep_For_Shadow(voxlib, Class->VoxelIndex, 0, VoxelCameraMatrix, matrix, VoxelShadowLightVector);
 
-		Blit_Block(*LogicalSurface, *VoxelDrawer, *VoxelDrawSystem::Get_Surface(), fromrect, drawpoint, cliprect, 0, VoxelDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD)), -4 - TacticalMap->Z_Lepton_To_Pixel(z));
+		VoxelDrawSystem::Render(fromrect, x, y);
+
+		{
+			Point2D drawpoint;
+			drawpoint.X = pixel.X + x;
+			drawpoint.Y = y + pixel.Y;
+
+			Blit_Block(*LogicalSurface, *VoxelDrawer, *VoxelDrawSystem::Get_Surface(), fromrect, drawpoint, cliprect, 0, VoxelDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD)), -4 - TacticalMap->Z_Lepton_To_Pixel(z));
+		}
 	}
 
 	matrix = BounceClass::Get_Matrix();
@@ -282,6 +313,21 @@ void VoxelAnimClass::AI(void)
 	if (ECCounter <= 0) {
 		bool water = Map[Coord(Position)].Land_Type() == LAND_WATER;
 		bool bridge = Coord(Position).Z >= Map.Get_Height_GL(Coord(Position)) + BRIDGE_LEPTON_HEIGHT;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto at=Get_Bounce_Coord();
+		const int handled=GameExtensions::Battle::DebrisImpact(YR_B_DEBRIS,Class->Fetch_Heap_ID(),
+			Class->Name(),House,nullptr,{at.X,at.Y,at.Z},water && !bridge,Class->IsMeteor,
+			Class->Damage,Class->Warhead,Class->ExpireAnim);
+		if (handled>=0) {
+			water=handled==0;
+		} else if (water && !bridge) {
+			if (!Class->IsMeteor && Rule->Wake) new AnimClass(Rule->Wake,Coord(Position));
+			const int n=Rule->SplashList.Count();
+			if (n>0) {
+				const auto* splash=Rule->SplashList[Class->IsMeteor ? n-1 : 0];
+				if (splash) new AnimClass(splash,Coord(Position)+Coord(0,0,Class->IsMeteor ? 5 : 10));
+			}
+#else
 		if (water && !bridge) {
 			if (Class->IsMeteor) {
 				new AnimClass(Rule->SplashList[Rule->SplashList.Count() - 1], Coord(Position) + Coord(0, 0, 5), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
@@ -289,6 +335,7 @@ void VoxelAnimClass::AI(void)
 				new AnimClass(Rule->Wake, Coord(Position), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
 				new AnimClass(Rule->SplashList[0], Coord(Position) + Coord(0, 0, 10), 0, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
 			}
+#endif
 		} else if (Class->ExpireAnim != 0) {
 			new AnimClass(Class->ExpireAnim,
 				Coord(MyCoord.X, MyCoord.Y, MyCoord.Z),
@@ -351,11 +398,39 @@ void VoxelAnimClass::AI(void)
 		Delete_Me();
 		return;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->TrailerAnim) {
+		using namespace GameExtensions::Battle;
+		int period=-1;
+		if (Enabled(YR_B_TRAILER_DELAY)) {
+			auto e=Native(YR_B_TRAILER_DELAY,-1,House);
+			e.kind=YR_B_DEBRIS;
+			e.instance=Fetch_ID();
+			e.type_index=Class->Fetch_Heap_ID();
+			const auto point=Get_Bounce_Coord();
+			e.position={point.X,point.Y,point.Z};
+			e.data.scene.frame=Unused1;
+			e.data.scene.type_name=Class->Name();
+			e.data.scene.resource=Class->TrailerAnim->Fetch_Heap_ID();
+			period=Reduce(e,-1,INT32_MAX);
+		}
+		// Meteor lifetime includes a random deduction. Its remaining time
+		// cannot reconstruct the phase, so use the object's saved start.
+		if (period>=0 && Unused1==-1) Unused1=Frame;
+		if (period<0 ? Frame%2==0 : period<=1 || (unsigned(Frame)-unsigned(Unused1))%unsigned(period)==0) {
+			auto* trail=new AnimClass(Class->TrailerAnim,
+				Coord(MyCoord.X, MyCoord.Y, (MyCoord.Z * CELL_LEPTON_DIAG * 0.019245008972988385 + 0.5)),
+				1, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
+			if (period>=0 && trail && House) trail->FUN_00424CA0(House);
+		}
+	}
+#else
 	if (Class->TrailerAnim != 0 && Frame % 2 == 0) {
 		new AnimClass(Class->TrailerAnim,
 			Coord(MyCoord.X, MyCoord.Y, (MyCoord.Z * CELL_LEPTON_DIAG * 0.019245008972988385 + 0.5)),
 			1, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
 	}
+#endif
 	int result = BounceClass::AI();
 	if (Class->IsMeteor) {
 		Velocity.Z += Gravity;
@@ -398,6 +473,9 @@ void VoxelAnimClass::AI(void)
 			break;
 	}
 	Set_Coord(Get_Bounce_Coord());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    DebrisNotice(*this,YR_B_UPDATE);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0074A960

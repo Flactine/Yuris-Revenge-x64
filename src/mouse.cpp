@@ -6,6 +6,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_a_bridges.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
 #include "game/debug_log.h"
 #endif
@@ -478,6 +481,10 @@ HRESULT MouseClass::Load(IStream * stream)
 		if (FAILED(result)) {
 			return(result);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (result!=S_OK || unsigned(zcount)>MAP_CELL_W*MAP_CELL_H) return STG_E_READFAULT;
+		GameExtensions::Modules::bridges.Reset(&ZoneConnections);
+#endif
 		ZoneConnections.Clear();
 		for (i = 0; i < zcount; i++) {
 			ZoneConnectionClass zcon;
@@ -485,7 +492,15 @@ HRESULT MouseClass::Load(IStream * stream)
 			if (FAILED(result)) {
 				return(result);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (result!=S_OK || !ZoneConnections.Add(zcon)) {
+				GameExtensions::Modules::bridges.Reset();
+				return STG_E_READFAULT;
+			}
+			GameExtensions::Modules::bridges.Appended(ZoneConnections);
+#else
 			ZoneConnections.Add(zcon);
+#endif
 		}
 
 		for (i = 0; i < Array.Length(); i++) {

@@ -33,6 +33,9 @@
 #include "geometry.h"
 #include "vector.h"
 #include "_map.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/environment_runtime.h"
+#endif
 #include "tube.hh"
 #ifdef YR_PATH_BENCHMARK
 #include "game/path_trace.h"
@@ -1869,6 +1872,11 @@ PathStruct * AStarClass::Find_Path(Cell const & from, Cell const & to, FootClass
 		with_hs = true;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// The surface hierarchy cannot represent an underwater deck. Keep
+	// the normal A* cell checks, including reservations and dive depth.
+	if (with_hs && GameExtensions::Environment::PlatformRoute(*foot,from,to,move_zone)) with_hs=false;
+#endif
 	if (from_zone != to_zone) {
 		if (with_hs) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2160,6 +2168,8 @@ int AStarClass::Test_Cell_Walk(Cell const & from, Cell const & to, FootClass con
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (foot && GameExtensions::Environment::PlatformRoute(*foot,from,to,mzone))
+		return MAX(abs(from.X-to.X),abs(from.Y-to.Y));
 	// Always advance the search ID, clear queues and bans, and resolve the
 	// bridge endpoints above. Only the distance escapes this query. A later
 	// regular path may consume subzone scratch only after its own successful HS.

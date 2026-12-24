@@ -177,6 +177,11 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 	}
 
 	if (rtti == RTTI_ANIM) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// This early-return branch skips the normal object path. Notify only
+		// the reverse links of this animation, including particle endpoints.
+		ObjectLinks::Dispatch(target, all);
+#endif
 		for (index = 0; index < AnimPtrTracker.Count(); index++) {
 			AnimPtrTracker[index]->Detach(target, all);
 		}

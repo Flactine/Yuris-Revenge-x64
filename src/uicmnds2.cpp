@@ -92,6 +92,7 @@ void __cdecl FUN_004068E0(char const * format, ...);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/llf.h"
+#include "game/extensions/yrpp_b2_ui.inc"
 #include "game/debug_log.h"
 #include "game/spawn.h"
 #include "rawfile.h"
@@ -473,6 +474,18 @@ int __fastcall Is_Narrow_Text(wchar_t const * text)
 	return 1;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace GameExtensions::Battle {
+// Do not intern failed requests or dynamic NOSTR literals in the CSF cache.
+// The returned text is borrowed only for this synchronous drawing call.
+const wchar_t* ExistingLabel(const char* key) {
+    if (!StringTable::IsLoaded || !key || !*key || strnlen(key,32)>=32 ||
+        !strncmp(key,"NOSTR:",6) || !Current_Text().Table.Find(key)) return nullptr;
+    return StringTable::LoadString(key,nullptr,__FILE__,__LINE__);
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00734E60
 wchar_t const * StringTable::LoadString(char const * label, char ** extra, StringLookupFile file, int line)
 {
@@ -487,6 +500,8 @@ wchar_t const * StringTable::LoadString(char const * label, char ** extra, Strin
 		if (!IsLoaded) return L"***FATAL*** String Manager failed to initilaized properly";
 		if (auto *entry = text.Table.Find(label)) {
 			if (extra && !entry->Extra.empty()) *extra = entry->Extra.data();
+			if (!extra && entry->original && GameExtensions::Battle::LocalUI::Flag(YR_B_UI_CSF_SPACES))
+				return entry->BorrowOriginal();
 #if defined(YR_X64_DX11)
 			if (!entry->prepared && YR::Text::Enabled()) {
 				// Early startup may already have handed out Text.c_str().

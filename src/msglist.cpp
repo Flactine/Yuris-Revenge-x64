@@ -14,6 +14,9 @@
 #include <imm.h>
 #endif
 #include "msglist.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/yrpp_b2_input.inc"
+#endif
 #include "_keyboar.h"
 #include "_rules.h"
 #include "_surface.h"
@@ -541,6 +544,9 @@ int MessageListClass::Input(KeyNumType &input, wchar_t definput)
 	if (IsEdit) {
 		if (definput == 0) {
 			ascii = Keyboard->FUN_0054F530(input) & 0x00ff;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (ascii >= 128) ascii = YR::Input::LayoutCharacter(ascii);
+#endif
 
 			if ((input & WWKEY_VK_BIT) && ascii >= '0' && ascii <= '9') {
 				input = (KeyNumType)(input & ~WWKEY_VK_BIT);

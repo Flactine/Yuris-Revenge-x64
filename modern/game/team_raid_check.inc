@@ -43,6 +43,29 @@
     passenger.IsDown=false;
     truck.Cargo.Attach(&passenger);
     team.House=&owner;
+    const auto roundTrip = [&](bool inReview, bool capture) {
+        TeamClass copy(nullptr,&owner);
+        copy.Raid=team.Raid;
+        copy.RaidObjective=team.RaidObjective;
+        IStreamPtr stream;
+        Verify(SUCCEEDED(CreateStreamOnHGlobal(nullptr,TRUE,&stream)) && SUCCEEDED(copy.Save(stream,FALSE)),
+            "S8 raid phase saved");
+        Dispatch::Cancel(copy);
+        Verify(SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) && SUCCEEDED(copy.Load(stream)) &&
+            SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&owner),&owner)) &&
+            SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&site),&site)) &&
+            SUCCEEDED(Swizzler.Reset()) && copy.RaidObjective==&site &&
+            copy.Raid.phase==team.Raid.phase && copy.Raid.started==team.Raid.started &&
+            copy.Raid.cursor==team.Raid.cursor && copy.Raid.nextReview==team.Raid.nextReview,
+            "S8 raid restores objective, window, deadline and phase");
+        Swizzler.Discard();
+        // No members on the restored copy. A premature review would cancel it.
+        if (inReview) Verify(!Dispatch::Step(copy,capture) && copy.RaidObjective==&site &&
+            copy.Raid.nextReview==team.Raid.nextReview, "S9 restored raid sleeps until next review");
+        team.Raid=copy.Raid;
+        team.RaidObjective=copy.RaidObjective;
+        Dispatch::Cancel(copy);
+    };
     Verify(Dispatch::Step(team,true) && !team.RaidObjective,"20003 never chooses a new target");
     Verify(!Dispatch::Step(team,false) && !team.RaidObjective,"20002 ignores undiscovered factory");
     site.IsDiscoveredByComputer=true;
@@ -50,6 +73,11 @@
     team.Raid.started=unsigned(Frame)-20;
     Verify(!Dispatch::Step(team,false) && team.RaidObjective==&site && truck.NavCom,
         "20002 selects a discovered enemy production site");
+    roundTrip(true,false);
+    const int oldOrders=truck.orders, oldPaths=truck.paths;
+    team.Raid.started=unsigned(Frame)-40;
+    Verify(!Dispatch::Step(team,false) && team.Raid.nextReview==60 && truck.orders==oldOrders &&
+        truck.paths==oldPaths, "S9 resumed approach retains valid route and mission");
     team.Raid.started=unsigned(Frame)-1200;
     Verify(Dispatch::Step(team,false) && !team.RaidObjective && !truck.NavCom && !team.Raid.phase,
         "20002 approach deadline cancels pending path");
@@ -97,22 +125,7 @@
     team.AI();
     Verify(team.IsNextMission && team.RaidObjective==&site && team.Raid.phase==2,
         "20002 transfers objective across native unload");
-    {
-        TeamClass copy(nullptr,&owner);
-        copy.Raid=team.Raid;
-        copy.RaidObjective=&site;
-        IStreamPtr stream;
-        Verify(SUCCEEDED(CreateStreamOnHGlobal(nullptr,TRUE,&stream)) && SUCCEEDED(copy.Save(stream,FALSE)),
-            "raid save during unload");
-        Dispatch::Cancel(copy);
-        Verify(SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) && SUCCEEDED(copy.Load(stream)) &&
-            SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&owner),&owner)) &&
-            SUCCEEDED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&site),&site)) &&
-            SUCCEEDED(Swizzler.Reset()) && copy.Raid.phase==2 && copy.RaidObjective==&site,
-            "raid restores swizzled building across handoff");
-        Swizzler.Discard();
-        Dispatch::Cancel(copy);
-    }
+    roundTrip(false,false);
     truck.Cargo.Detach_Object();
     passenger.IsInTransport=passenger.IsInLimbo=false;
     passenger.IsDown=true;
@@ -125,8 +138,14 @@
     Verify(!team.IsNextMission && script.Current_Line()==3 && passenger.TarCom==&site &&
         passenger.NavCom==&site && passenger.MissionQueue==MISSION_CAPTURE,
         "20003 assigns the original target to the dismounted engineer");
-    site.House=&owner;
+    roundTrip(true,true);
+    const int captures=passenger.orders, paths=passenger.paths;
     team.Raid.started=unsigned(Frame)-20;
+    team.AI();
+    Verify(!team.IsNextMission && passenger.orders==captures && passenger.paths==paths &&
+        team.Raid.nextReview==40, "S9 resumed capture does not repeat target or mission");
+    site.House=&owner;
+    team.Raid.started=unsigned(Frame)-40;
     team.AI();
     Verify(team.IsNextMission && !passenger.TarCom && !passenger.NavCom && !team.RaidObjective,
         "20003 stops on allied ownership");

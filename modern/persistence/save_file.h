@@ -20,6 +20,38 @@ inline HRESULT FilePath(const char *name, std::wstring &path)
     } catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
 }
 
+// On the first numbered save after start/load the directory is the only
+// authoritative high-water mark. Enumerate matching basenames once, not
+// 1000 separate probes per save. A race is rejected by Publish(false).
+inline HRESULT NextNetworkNumber(const char* pattern, int& number)
+{
+    std::wstring path;
+    const auto result = FilePath(pattern,path);
+    if (FAILED(result)) return result;
+    WIN32_FIND_DATAW data{};
+    const auto handle = FindFirstFileW(path.c_str(),&data);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        if (error != ERROR_FILE_NOT_FOUND) return HRESULT_FROM_WIN32(error);
+        number = 0;
+        return S_OK;
+    }
+    int next = 0;
+    do {
+        const auto* name = data.cFileName;
+        if (wcslen(name)!=12 || _wcsnicmp(name,L"SVGM_",5) || _wcsicmp(name+8,L".NET") ||
+            name[5]<L'0' || name[5]>L'9' || name[6]<L'0' || name[6]>L'9' ||
+            name[7]<L'0' || name[7]>L'9') continue;
+        const int index = (name[5]-L'0')*100 + (name[6]-L'0')*10 + name[7]-L'0';
+        if (index>=next) next=index+1;
+    } while (FindNextFileW(handle,&data));
+    const auto error = GetLastError();
+    FindClose(handle);
+    if (error != ERROR_NO_MORE_FILES) return HRESULT_FROM_WIN32(error);
+    number = next;
+    return S_OK;
+}
+
 class PendingFile {
     std::wstring target;
     std::wstring temporary;
@@ -52,9 +84,9 @@ public:
             return S_OK;
         } catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
     }
-    HRESULT Publish() {
+    HRESULT Publish(bool replace=true) {
         if (temporary.empty()) return E_UNEXPECTED;
-        if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        if (!MoveFileExW(temporary.c_str(), target.c_str(), (replace ? MOVEFILE_REPLACE_EXISTING : 0) | MOVEFILE_WRITE_THROUGH))
             return HRESULT_FROM_WIN32(GetLastError());
         temporary.clear();
         return S_OK;

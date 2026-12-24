@@ -42,6 +42,7 @@
 #include "techtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#include "game/ares_hijack.h"
 #include "game/extensions/reactor_power.h"
 #include "game/extensions/observation_runtime.h"
 #include "game/extensions/slot_runtime.h"
@@ -50,6 +51,29 @@
 #include "building.h"
 #include "builtype.h"
 #include "house.h"
+
+FootClass * CargoClass::Detach_Operator(TechnoTypeClass const &host)
+{
+	if (!CargoHold || !AresHijack::RequiresOperator(host)) return nullptr;
+	if (host.AnyOperator) return Detach_Object();
+	// Driver loss only. The cached presence bit cannot identify the seat.
+	// Splice the first eligible operator without reordering the rest.
+	if (!OperatorPresent) return nullptr;
+	FootClass *previous = nullptr, *item = CargoHold;
+	for (unsigned left = Quantity; item && left; --left) {
+		if (item->Techno_Type_Class() && AresHijack::IsOperator(host,*item->Techno_Type_Class())) {
+			if (!previous) return Detach_Object();
+			previous->Next = item->Next;
+			item->Next = nullptr;
+			--Quantity;
+			RosterChanged(item);
+			return item;
+		}
+		previous = item;
+		item = item->Next && item->Next->Is_Foot() ? static_cast<FootClass *>(item->Next) : nullptr;
+	}
+	return nullptr;
+}
 
 void CargoClass::RosterChanged(FootClass const* single)
 {
@@ -99,6 +123,7 @@ void CargoClass::Attach_Team(FootClass &transport, FootClass *head)
 	for (;;) {
 		tail->IsInPlayfield = true;
 		tail->Transporter = &transport;
+		tail->Keep_Hidden_Update(TechnoClass::HiddenRole::Passenger);
 		if (type->OpenTopped) transport.EnteredOpenTopped(tail);
 		++Quantity;
 		if (!tail->Next) break;
@@ -108,6 +133,7 @@ void CargoClass::Attach_Team(FootClass &transport, FootClass *head)
 	CargoHold = head;
 	RosterChanged();
 	if (gunner) transport.ReceiveGunner(tail);
+	transport.Sync_Passengers();
 }
 #endif
 

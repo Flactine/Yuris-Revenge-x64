@@ -61,7 +61,7 @@
 
 ## 第三阶段的公共接口
 
-[操作表](../tools/port_api_plan.tsv)中除 W01～W14 外的 49 个入口已有本地 ABI 定义。按发布方分为宿主 7 个、万花镜 7 个、Phobos 35 个。这里的 49 项包含 HUD 的样式、输入和选项数据，X143 控件框架仍独立待做。移植清单继续按玩法验收，不能根据入口存在批量改成完成。
+[操作表](../tools/port_api_plan.tsv)中除 W01～W14 外的 49 个入口已有本地 ABI 定义。按发布方分为宿主 7 个、万花镜 7 个、Phobos 35 个。这里的 49 项包含 HUD 的样式、输入和选项数据，另有 W01～W14 已由宿主提供[通用控件 SDK](YRPP-X64-AUDIT.md)，X143 的 Phobos 界面和行为仍待接入。移植清单继续按玩法验收，不能根据入口存在批量改成完成。
 
 | 发布方 | 公开定义与读取时机 | 使用边界 |
 |---|---|---|
@@ -117,6 +117,8 @@ x64 战役 LS640BkgdName、LS800BkgdName 及遭遇战 File.LoadScreen 可指定�
 P02、P03 仅先处理本地显示。任何改变模拟结果的部分都依赖 P04。每个新增持久字段先审查存档格式和布局版本，按仓库规范拒绝旧版和未知版。新联机规则同步核对协议版本、插件特性标识和配置摘要。不得把 DLL 地址、本地 UI 配置或瞬时对象句柄写入同步数据。
 
 ## P04 第一批 · 离线类型规则与短期引用
+
+- [S4–S9 本地试验](YRPP-X64-ECS-PLAN.md#s4s9-首轮联调)复用既有读取表、模拟队列及对象观察数据流。两个测试 DLL 以同一格的混合对象对照普通目标筛选。Phobos 的中立位保留独立语义。普通 DLL 的目标选择与移动提交未改变。
 
 - S3/S4 主线 SDK。[旧源码使用盘点](YRPP-X64-S3.md)及[通用工具](YRPP-X64-ECS-PLAN.md#s4-通用工具)已验证。`Phobos.TeamChrono` ABI 1 的 `plan` 内部改用本地 [CoordStruct](game/extensions/yrpp_coord.hpp) 计算 XY 距离，保留到格坐标的浮点偏移。倒计时和目标过滤仅有 SDK 用例，未改变玩法。没有新增服务或跨插件调用。
 - S1 仅测试。宿主在 [yr.techno.reader ABI 1](game/extensions/techno_ref_api.h) 末尾追加可选 `read_foot`。Phobos-x64 与 Telescope-x64 各自的 [SDK 样例](game/extensions/yrpp_read.hpp) 在 connect 中取表、disconnect 中丢弃回调。旧宿主仍可读基础快照。实际放置和移动仍走原路径。[验证方式与范围](YRPP-X64-ECS-PLAN.md#s1-只读样例)。
@@ -210,7 +212,7 @@ ctest --preset v145-x64 -R '^(yr_phobos_check|yr_extension_check)$'
 发布产物位于 `build/v145-x64/modern/game/Release`，分别为 `gamemd_x64.exe` 和 `Phobos-x64.dll`。启动脚本仅向子进程传递引擎路径、插件路径、游戏数据目录和 FFmpeg 搜索路径。加入 `-CheckOnly` 可仅核对路径。下面用现有 WoD 路径做检查。实机运行时建议使用独立的游戏数据副本，改为副本路径并去掉 `-CheckOnly`。
 
 ```powershell
-.\tools\start-phobos-x64.ps1 -GameDir 'D:\CnC：War of Dawn vR1.0.0' -CheckOnly
+.\tools\start-phobos-x64.ps1 -GameDir $env:YR_GAME_DIR -CheckOnly
 ```
 
 手动接入其他启动器时将进程变量 `YR_X64_EXTENSION` 设为 DLL 的本地绝对路径，`YR_X64_GAME_DIR` 指向游戏数据目录。可用 -CompanionPaths 指定附加模块，或直接设置进程变量 YR_X64_EXTENSIONS，以分号分隔本地绝对路径。附加模块失败会撤销本组并重试主 DLL。启动脚本将日志写入 Release 目录的 `phobos-startup.log`，检查 `Phobos-x64 P01: sidebar extension ready (ABI 2)` 及 `Native extension loaded`。未指定插件时沿用原有显示。旧 V1 宿主无法使用这个 V2 插件。启动脚本的 -PluginPath 可指定独立构建的 DLL。勿替换原版游戏目录的 32 位 DLL。

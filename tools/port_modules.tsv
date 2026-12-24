@@ -1,0 +1,42 @@
+# 模块	现有引擎定位文件（空格分隔）	默认方案号	优先按功能号归类（允许跨行，取代默认）
+小队脚本与招募	src/team.cpp modern/game/extensions/team_orders.cpp modern/game/extensions/team_load.cpp	A01 A02 A03 A09	A008 A016 A050 A051 A082 A083 A086 A087 A091 X086 X090
+AI触发与战术调度	src/aitrig.cpp modern/game/extensions/ai_conditions.cpp src/house.cpp	A05 A07 A08	X088 X095 X165
+AI基地与生产规划	src/house.cpp modern/game/ai_placement.h modern/game/production_admission.inc modern/game/expansion.inc src/team.cpp src/unit.cpp	A06	A002 A003 A010 D150 F122 X092 X096 X145 X146 X171
+任务与目标选择	src/techno.cpp src/foot.cpp src/mission.cpp	A04 P06	D263 D414 F123 F135 F189 N065 N178 X019 X023
+地图事件与变量	src/tevent.cpp src/taction.cpp modern/game/extensions/map_events.cpp	A10	A078 A079 A080 A081 A088 A090 D265 K10.8
+扩展服务与变量桥接	modern/game/extensions/extension_host.cpp modern/game/extensions/simulation_bridge.cpp	B04 B05 B06 B07 B08	I005 I006 I007 I012
+生产线与工厂出口	modern/game/extensions/production_lines.cpp modern/game/extensions/line_job.cpp src/factory.cpp modern/game/extensions/production_rules.inc modern/game/extensions/upgrade_work.inc modern/game/extensions/upgrade_cards.inc modern/game/extensions/counter_runtime.cpp src/building.cpp	P14 K03	K5.3 X096 X171 X039 U064
+建造资格与放置	modern/game/extensions/placing.cpp modern/game/extensions/placement_forms.inc modern/game/extensions/build_limits.cpp src/display.cpp src/sidebar.cpp	P15 P16 P17 K14	D419 F146 K4.2 N024 N076 U035 X043 X044 X120 X160
+施工与建造核心	modern/game/extensions/core_delivery.cpp src/building.cpp	K22	K5.4
+建筑供电与设施	src/building.cpp modern/game/building_index.cpp	P12 P13	D136 D330 N023 N080 X013
+矿物与经济	modern/game/ares_income.cpp src/unit.cpp src/house.cpp src/building.cpp	-	F011 F027 F061 F152 F154 F155 F160 K10.4 N117 X017 X149
+计数器与资源结算	modern/game/extensions/counter_runtime.cpp modern/game/extensions/counter_slots.inc	K06 K11	K10.1 K10.13 K10.8
+任务超武与协议	modern/game/extensions/mission_actions.cpp modern/game/extensions/protocol_panel.inc	K01 K04 K12	K12.1 K13.3
+超武与增援	src/super.cpp modern/game/ares_sw.cpp src/reinf.cpp	P24 P18 K23	F118 N036 N054 N055 N058 N060 N061
+护盾与装甲	modern/game/extensions/shields.inc modern/game/ares_armor.cpp src/object.cpp	P01 P02 P04	A074 K2.6
+附加效果	modern/game/extensions/attach_runtime.inc modern/game/extensions/effect_commands.inc	P03 B01 B02 B03 K25	A077 K9.1 K13.3
+单位生命周期与换型	src/techno.cpp modern/game/extensions/unit_spawn.cpp	P07 P25 K08	D003 D409 F076 F167 K7.1 K7.5 N026 N030 N127 X010
+心控与所属方	src/capturemanager.cpp src/house.cpp	K10 P30	F184 K10.14 N099 N112
+乘员、吊运与驻军	modern/game/extensions/garrison_runtime.inc src/cargo.cpp src/aircraft.cpp	K07 K09 K15 P09	D412 F059 F114 F188 K4.1 K10.13 K7.5 X031 X089 X122
+移动与寻路	src/foot.cpp src/unit.cpp src/findpath.cpp src/drive.cpp	P08 K16 K17	D175 F133 K4.3 K7.2 N017 X045 X136 X166 X167
+钻地运动	src/tunnel.cpp src/unit.cpp	-	F134 X047 X048
+空军与机场	src/aircraft.cpp modern/game/extensions/airport.cpp modern/game/extensions/airport_exit.cpp	-	F021 F032 F033 F035 F036 F037 F051 F107 K7.3 N182 X027 X049
+悬浮与特殊运动	src/hover.cpp src/jumpjet.cpp src/rocket.cpp src/teleport.cpp	-	D410 F020 F088 F103 F125 F126 N123 N129 X024 X050 X051 X052
+子机与甲板	src/spawnmanager.cpp	P11	X057
+选武器与弹药	src/techno.cpp modern/game/extensions/weapon_behavior.inc	P10 K05	D037 D094 D107 D222 K10.9 N086 N093 U034 X028 X118
+武器发射与射程	src/techno.cpp src/weapon.cpp	P19	N118 N136 N175 N182
+抛射体与弹道	src/bullet.cpp src/bullettype.cpp	P05 P22 P23	F084 F090 X079
+命中与伤害	src/combat.cpp src/object.cpp src/bullet.cpp modern/game/extensions/observation_runtime.inc	P20 P21	D120 F179 N119
+地图对象与资源生长	src/cell.cpp src/terrain.cpp src/overlay.cpp src/tiberium.cpp	P27 P28 P29	F143 F147 N003 N017 N180
+视野与雷达	src/fog.cpp src/radar.cpp modern/game/ares_radar_jam.cpp	K13 P26 V14	D112 X009 X013 X134
+模型与单位绘制	src/techno.cpp src/unit.cpp src/building.cpp src/vox.cpp	V01	D045 D046 D201 D264 F078 N128 X127
+动画与残骸	src/anim.cpp src/vanim.cpp	V02	D090 D251 D286 D339 F040 F042 F156 N008
+粒子与射线	src/particle.cpp src/partsys.cpp src/laser.cpp src/ebolt.cpp	V03 V04	A084 D176 N009
+光照与天气	src/tactical.cpp modern/game/extensions/environment_runtime.inc	V06 K20	F008 F174 X069
+音效与语音	src/voc.cpp src/theme.cpp	V05	M007 N029
+血条与状态显示	modern/game/extensions/extension_ui.cpp src/techno.cpp	K21	K2.6 U003 U005 X112 X128 X144
+侧栏与提示	modern/game/extensions/yard_ui.cpp src/sidebar.cpp modern/game/extensions/tooltip_ui.cpp	V09 V10 V11 V12 K24	K3.7 U062 U064
+界面与绘制	src/display.cpp modern/game/extensions/extension_ui.cpp src/tactical.cpp	V07 V13 W01 W02 W03 W04 W05 W06 W07 W08 W09 W10 W11 W12 W13 W14	D151 D160 K3.4 M015 M016 U058
+输入与选择	src/keyboard.cpp src/uicmnds.cpp src/display.cpp	V08 K18	K1.3 K4.3 U001 U061 U065 X123
+简报与战役	src/campaign.cpp src/scenario.cpp	K19	A011 A012 A013 A014 A015 A089 D040 D102 D314
+调试、配置与存档	src/saveload.cpp src/ini.cpp src/options.cpp	A11	D372 D380 F013 M002 M009 M010 M011 M013 M014 U031 U041 U059 X142

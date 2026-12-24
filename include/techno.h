@@ -127,7 +127,15 @@ class TechnoClass : public RadioClass
 		YR_OBJECT_LINK(BuildingLightClass, MobileLight);
 		bool InitialPayloadApplied;
 		bool CrateCloakable;
+		enum class HiddenRole : unsigned char { None, Occupier, Passenger, Launch };
+		HiddenRole HiddenTick;
+		void Keep_Hidden_Update(HiddenRole role);
+		bool Hidden_Fire_Blocked() const {
+			return IsInLimbo && !InOpenToppedTransport &&
+				(HiddenTick==HiddenRole::Passenger || HiddenTick==HiddenRole::Launch);
+		}
 		struct CounterLedger* CounterData;
+		int AutoDeathSince, AutoDeathType;
 		int SpawnParent, SpawnSlot, SpawnDelay, SpawnRounds;
 		unsigned long long SpawnMask;
 		int SquadHead, SquadNext, SquadPlan;
@@ -282,6 +290,10 @@ class TechnoClass : public RadioClass
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		HouseClass *HijackerHouse;
+		HouseClass *PassengerOriginalHouse;
+		void Sync_Passengers(FootClass * first = nullptr, int count = -1);
+		void Restore_Passenger_Owner();
+		void Transfer_Passenger_Owner(HouseClass * next);
 		int HijackerHealth;
 		float HijackerVeterancy;
 #endif
@@ -748,7 +760,12 @@ class TechnoClass : public RadioClass
 		int Get_Sight_Bonus(Coord const & coord);
 		int Elevation_Distance(AbstractClass const * target) const;
 		int Elevation_Range_Bonus(AbstractClass const * target) const;
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool In_Move_Range(AbstractClass* target,int which,int extra) const;
+		bool In_Weapon_Range(Coord const & coord, AbstractClass * target, WeaponTypeClass * weapon,int extra=0) const;
+#else
 		bool In_Weapon_Range(Coord const & coord, AbstractClass * target, WeaponTypeClass * weapon) const;
+#endif
 		static void Remove_Target(AbstractClass * target);
 		bool Has_Ability(AbilityType ability) const;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

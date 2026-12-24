@@ -79,7 +79,7 @@ int main(int argc, char** argv)
         GameActive = false;
         return Main_Loop() && Frame == 0 ? 0 : 1;
     }
-    if (variant != "first" && variant != "relocated" && variant != "credits" && variant != "batches") return 2;
+    if (variant != "first" && variant != "relocated" && variant != "credits" && variant != "replay-win" && variant != "batches") return 2;
 
     // Force different addresses even if Windows reuses the image's ASLR base.
     const std::uintptr_t base = variant == "relocated" ? UINT64_C(0x200000000) : UINT64_C(0x100000000);
@@ -112,7 +112,13 @@ int main(int argc, char** argv)
         scenario.RandomNumber = Seed;
         Random2Class control(Seed);
         const auto rng = scenario.RandomNumber.Diagnostic_State_Hash();
-        GameTrace::Capture_Frame();
+        if (variant == "replay-win") {
+            PlayerWins = true;
+            const auto beforeCleanup = GameTrace::Outcome();
+            PlayerWins = false;
+            GameTrace::Capture_Frame(beforeCleanup);
+            if (PlayerWins) return 1;
+        } else GameTrace::Capture_Frame();
         if (variant == "batches") {
             for (Frame = 1; Frame <= 3075; ++Frame) {
                 GameTrace::Capture_Frame();

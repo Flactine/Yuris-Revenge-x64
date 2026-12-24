@@ -76,6 +76,14 @@ struct GroupFixture {
         Verify(factory.Set(b,h,false) && h.FUN_0050B370(&d) && !Blocked(h,b,false),
             "ninth slot reserved in queue without blocking promotion");
         Verify(!h.FUN_0050B370(&c),"map can opt one product out of the default queue rule");
+        auto* paid=factory.Get_Object();
+        GameExtensions::BuildLimits::Reconcile(h);
+        Verify(factory.Total(&b)==1,"exact shared cap preserves the waiting order");
+        h.UQuantity.Increment(d.HeapID);
+        GameExtensions::BuildLimits::Reconcile(h);
+        Verify(!factory.Total(&b) && factory.Get_Object()==paid,"ownership change trims only the excess backlog");
+        h.UQuantity.Decrement(d.HeapID);
+        Verify(factory.Set(b,h,false),"restored capacity accepts a new reservation");
         Verify(factory.Remove_From_Queue(&b) && !h.FUN_0050B370(&d),"cancellation frees shared slot");
         h.UQuantity.Increment(d.HeapID);
         Verify(h.Can_Build(&b,true,false)==-1 && Blocked(h,b,false),"native build eligibility at shared cap");

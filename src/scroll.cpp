@@ -7,7 +7,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
 #include "game/extensions/mouse_control.h"
+#include "game/extensions/client_presentation.h"
+#include "game/extensions/group_order.h"
 #include "game/extensions/heading.h"
+#include "game/extensions/unit_runtime.h"
 #include "game/client_options.h"
 #endif
 #include "scroll.h"
@@ -225,7 +228,11 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 
 	if (CurrentObject.Count()) {
 		if (object != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			action = GameExtensions::GroupOrder::Hover(object);
+#else
 			action = Best_Selected_Object(NULL, object)->What_Action(object, false);
+#endif
 		} else {
 			action = Best_Selected_Object(&cell, NULL)->What_Action(cell, check_fog, false);
 		}
@@ -578,13 +585,21 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 	bool shadow;
 	Point2D point;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// This gesture never starts native capture. Consume only its matching
+	// release so the planner cannot also select, connect or delete a node.
+	static bool deploymentPress=false;
+	if (message==WM_LBUTTONDOWN || message==WM_CAPTURECHANGED) deploymentPress=false;
+	if (message==WM_LBUTTONUP && deploymentPress) {
+		deploymentPress=false;
+		return;
+	}
 	if (GameExtensions::Heading::Forming()) {
 		if (message==WM_CAPTURECHANGED || message==WM_LBUTTONUP || message==WM_RBUTTONUP) {
 			const auto p=MAKEPOINTS(lParam);
 			const Point2D pos(p.x-TacticalRect.X,p.y-TacticalRect.Y);
 			if (message==WM_CAPTURECHANGED || !Resolve_Point(pos,cell,coord,object,fog,shadow))
 				GameExtensions::Heading::Cancel();
-			else GameExtensions::Heading::EndFormation(cell);
+			else GameExtensions::Heading::EndFormation(cell,p.x,p.y);
 			IsMouseDown=false;
 			if (message!=WM_CAPTURECHANGED) ReleaseCapture();
 		}
@@ -594,7 +609,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		(wParam&(MK_LBUTTON|MK_RBUTTON))==(MK_LBUTTON|MK_RBUTTON)) {
 		const auto p=MAKEPOINTS(lParam);
 		const Point2D pos(p.x-TacticalRect.X,p.y-TacticalRect.Y);
-		if (Resolve_Point(pos,cell,coord,object,fog,shadow) && GameExtensions::Heading::BeginFormation(cell)) {
+		if (Resolve_Point(pos,cell,coord,object,fog,shadow) && GameExtensions::Heading::BeginFormation(cell,p.x,p.y)) {
 			BASECLASS::Abort_Drag_Select();
 			IsMouseDown=true;
 			SetCapture(MainWindow);
@@ -610,6 +625,14 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			point.Y = pts.y - TacticalRect.Y;
 
 			if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!IsMouseDown && Keyboard && Keyboard->Down(KN_D) && Planning_Active() &&
+					!Map.IsRepairMode && !Map.IsSellMode && !Map.IsPowerMode && !Map.PlaceBeaconMode &&
+					!Map.PendingObject && Map.IsTargettingMode==SUPER_NONE && GameExtensions::Units::ClickDeployment(cell)) {
+					deploymentPress=true;
+					return;
+				}
+#endif
 				if (!Planning_Left_Press(point) && IsMouseDown == false) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					ActionType action = What_Action(cell, object, true);
@@ -665,7 +688,8 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 					ObjectClass* clicked = object;
 					if (custom && Modern_Right_Click_Orders() && action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT
 						&& (action != ACTION_NONE || CurrentObject.Count())) {
-						Unselect_All();
+						if (GameExtensions::Client::Visual(YR_UI_CLEAR,1,1,action,CurrentObject.Count()))
+							Unselect_All();
 						action = ACTION_NONE;
 						// Native ACTION_NONE would immediately reselect the cancelled target.
 						object = nullptr;

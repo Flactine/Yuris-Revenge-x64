@@ -27,6 +27,7 @@
 #include "msglist.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "subtitle.h"
+#include "game/spawn.h"
 #if defined(YR_X64_DX11)
 #include "display/game_movie.h"
 #endif
@@ -214,13 +215,28 @@ void Play_Movie(VQType vq, ThemeType theme, bool clrscrn_after, bool stretch, bo
 // FUNCTION: GAMEMD 0x005BF2B0
 void __fastcall Play_Ingame_Movie(char const * name, bool loop)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!name || !*name || !SidebarSurface) return;
+	// Decoding and availability of movie files are local. A local movie
+	// must never hold a network simulation or change replay timing.
+	const auto* lobby=YR::Spawn::Current();
+	const bool offline=!Session.Play && (!lobby || lobby->mode!=YR::Spawn::Mode::Network) &&
+		(Session.Type==GAME_NORMAL || Session.Type==GAME_SKIRMISH);
+	{
+#else
 	if (Session.Type == GAME_NORMAL) {
+#endif
 		MovieHandle * movie = OwnerDraw_InitMovieHandle(name, SidebarSurface, NULL);
 		if (movie != NULL) {
 			movie->SetPosition(Map.RadHeight - 3, Map.RadOffX - 1);
 			movie->InitSubtitles(Ingame_Movie_Subtitle);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			movie->State=loop && offline;
+			if (!IngameVQ.Add(movie)) delete movie;
+#else
 			movie->State = loop;
 			IngameVQ.Add(movie);
+#endif
 		}
 	}
 }
@@ -246,6 +262,9 @@ void __fastcall Ingame_Movie_Subtitle(void * data)
 void __fastcall Play_Ingame_Movie(VQType vq, bool loop)
 {
 	if (vq >= 0 && vq < Movies.Count()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Play_Ingame_Movie(Movies[vq],loop);
+#else
 		char const * name = Movies[vq];
 		if (Session.Type == GAME_NORMAL) {
 			MovieHandle * movie = OwnerDraw_InitMovieHandle(name, SidebarSurface, NULL);
@@ -256,6 +275,7 @@ void __fastcall Play_Ingame_Movie(VQType vq, bool loop)
 				IngameVQ.Add(movie);
 			}
 		}
+#endif
 	}
 }
 

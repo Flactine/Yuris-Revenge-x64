@@ -65,6 +65,9 @@ class GScreenClass : public IGameMap
 		virtual void Mouse_Small(bool wsmall) = 0;
 
 		static GadgetClass * Buttons;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool DirtyOnly() const { return DrawFlags==GS_REDRAW_DIRTY; }
+#endif
 
 		int ScreenX;
 		int ScreenY;

@@ -2,6 +2,14 @@
 #include "yrpp_timer.hpp"
 
 void CheckYRppTimer() {
+    using YRpp::ReviewState;
+    Verify(YRpp::ElapsedFrames(8,UINT32_MAX-11) == 20 &&
+        YRpp::FrameDeadline(INT32_MAX,INT32_MAX) == 4294967294LL &&
+        YRpp::FrameDeadline(0,-1) == -1, "S4 unsigned stamp wrap and wide ROF deadline");
+    Verify(YRpp::ReviewAt(19,20,1200) == ReviewState::Waiting &&
+        YRpp::ReviewAt(20,20,1200) == ReviewState::Due &&
+        YRpp::ReviewAt(1199,1199,1200) == ReviewState::Due &&
+        YRpp::ReviewAt(1200,1219,1200) == ReviewState::Finished, "S4 deadline precedes review");
     YRpp::TimerStruct timer;
     Verify(timer.Expired(0) && !timer.Completed(0) && !timer.HasStarted(0), "timer default inactive");
     timer.Start(10, 100);

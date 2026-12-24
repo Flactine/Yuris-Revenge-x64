@@ -7,13 +7,26 @@
 #include <cstring>
 #include <vector>
 class Coord;
+class Cell;
 class TechnoClass;
 class UnitClass;
 struct WeaponDataStruct;
 
+namespace GameExtensions::RuleViews { bool ExtendedUpgrade(const char*); }
 namespace GameExtensions::Units {
-// The former table ended after handoff. Use its complete prefix only,
+// Earlier tables ended after handoff or universal. Use complete slots only,
 // never a truncated pointer. Revoke the copy on a service epoch change.
+inline void CopyLegacyPolicy(YR_UnitPolicyV1& dest,const YR_UnitPolicyV1* source,size_t registered)
+{
+	dest={};
+	constexpr auto minimum=offsetof(YR_UnitPolicyV1,dive);
+	constexpr auto prior=offsetof(YR_UnitPolicyV1,plan);
+	if (!source || registered<minimum || source->struct_size<minimum) return;
+	constexpr auto planned=offsetof(YR_UnitPolicyV1,roster);
+	const auto n=registered>=planned && source->struct_size>=planned ? planned : registered>=prior && source->struct_size>=prior ? prior : minimum;
+	std::memcpy(&dest,source,n);
+	dest.struct_size=uint32_t(n);
+}
 inline const YR_UnitPolicyV1* Policy()
 {
 	if (auto* full=Lookup<YR_UnitPolicyV1>(YR_UNIT_POLICY_SERVICE,1)) return full;
@@ -22,12 +35,21 @@ inline const YR_UnitPolicyV1* Policy()
 	auto& module=GameModule();
 	if (module.ServiceRevision()!=epoch) {
 		epoch=module.ServiceRevision();
-		legacy={};
 		constexpr auto bytes=offsetof(YR_UnitPolicyV1,dive);
+		constexpr auto prior=offsetof(YR_UnitPolicyV1,plan);
 		auto* p=static_cast<const YR_UnitPolicyV1*>(module.FindService(YR_UNIT_POLICY_SERVICE,1,bytes));
-		if (p && p->struct_size>=bytes) std::memcpy(&legacy,p,bytes);
+		constexpr auto planned=offsetof(YR_UnitPolicyV1,roster);
+		const auto registered=p && module.FindService(YR_UNIT_POLICY_SERVICE,1,planned)==p ? planned : p && module.FindService(YR_UNIT_POLICY_SERVICE,1,prior)==p ? prior : bytes;
+		CopyLegacyPolicy(legacy,p,registered);
 	}
 	return legacy.struct_size ? &legacy : nullptr;
+}
+inline const YR_RosterPolicyV1* Roster() {
+    if (!RulesActive()) return nullptr;
+    const auto* p=Policy();
+    const auto* r=p && p->struct_size>=sizeof(*p) ? p->roster : nullptr;
+    return r && r->struct_size>=sizeof(*r) && r->contest && r->independent &&
+        r->command && r->admit && r->prefer && r->scan ? r : nullptr;
 }
 struct LiftState { bool fire=true; double speed=1.; };
 struct SlingOptions {
@@ -55,11 +77,12 @@ int PayloadSlot(const TechnoClass&);
 const WeaponDataStruct* PayloadWeapon(const TechnoClass&);
 LiftState LiftRules(const UnitClass& carrier);
 bool CanPlanDeployment(const TechnoClass& actor);
+bool ClickDeployment(const Cell& cell);
 const TechnoClass* DeploymentSelection(bool foundation);
 inline bool Universal(const char* name)
 {
 	const auto* api=Units::Policy();
-	return api && api->universal && RulesActive() && api->universal(name);
+	return (api && api->universal && RulesActive() && api->universal(name)) || RuleViews::ExtendedUpgrade(name);
 }
 void Handoff(TechnoClass& firer,TechnoClass& target,int mode);
 inline int WaypointDuration()

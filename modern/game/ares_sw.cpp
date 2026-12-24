@@ -3,6 +3,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_sw.h"
+#include "extensions/yrpp_b_native.h"
+#include "extensions/yrpp_b2_followup_access.h"
 #include "extensions/rules_session.h"
 #include "extensions/counter_runtime.h"
 #include "extensions/phase3_rules.h"
@@ -271,6 +273,8 @@ bool Available(SuperClass const &sw)
     auto &owner = *sw.House;
     if (owner.IsDefeated || (!sw.Class->UseChargeDrain && cfg.Shots >= 0 && sw.ShotsFired >= cfg.Shots) ||
         !(owner.Is_Human_Player() ? cfg.Player : cfg.AI)) return false;
+    if (GameExtensions::Battle::Enabled(YR_B_SW_ELIGIBLE) &&
+        !GameExtensions::Battle::Launch(sw,0,0,false,YR_B_SW_ELIGIBLE,1)) return false;
     int country = owner.Class->HeapID;
     if ((cfg.Required.Count() && !cfg.Required.Is_In_List(country)) || cfg.Forbidden.Is_In_List(country)) return false;
     if (auto aux = sw.Class->AuxBuilding; aux && !owner.Has_Building_Prerequisite(aux->HeapID)) return false;
@@ -436,7 +440,7 @@ struct CursorSources {
 static CursorSources cursor;
 void ResetHover() { cursor.Reset(); }
 
-static bool Ranged(SuperClass const &sw, Cell const &cell, Coverage *coverage = nullptr, bool preview = false)
+static bool Ranged(SuperClass const &sw, Cell const &cell, Coverage *coverage = nullptr, bool preview = false, unsigned skip=0)
 {
     auto &cfg = sw.Class->SW;
     if (sw.Class->Type != SUPER_EMPULSE && (cfg.MinRange > 0 || cfg.MaxRange >= 0)) {
@@ -453,8 +457,8 @@ static bool Ranged(SuperClass const &sw, Cell const &cell, Coverage *coverage = 
         if (!found) return false;
     }
     if (sw.Class->Type == SUPER_EMPULSE && !AresPowers::CanPulse(sw,cell)) return false;
-    bool need = cfg.AnyDesignator || cfg.Designators.Any();
-    bool blocked = cfg.AnyInhibitor || cfg.Inhibitors.Any();
+    bool need = !(skip&YR_B_IGNORE_DESIGNATORS) && (cfg.AnyDesignator || cfg.Designators.Any());
+    bool blocked = !(skip&YR_B_IGNORE_INHIBITORS) && (cfg.AnyInhibitor || cfg.Inhibitors.Any());
     if (!need && !blocked) return true;
     const bool filtered = preview && !cfg.AnyDesignator && !cfg.AnyInhibitor;
     if (preview) {
@@ -595,6 +599,27 @@ static bool Pick(SuperClass &sw, Cell &target)
     auto valid = [&](Cell const &point) {
         return Map.In_Radar(point) && Eligible(sw,point,true,nullptr) && Ranged(sw,point,&coverage);
     };
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (GameExtensions::Battle::Enabled(YR_B_SW_PICK)) {
+        int x=-1,y=-1;
+        // Reuse this selection's coverage and its exact predicate. EMPulse
+        // can require a nested weapon-policy dispatch, forbidden in SW_PICK.
+        auto probe=[](void* context,int cx,int cy) {
+            const Cell point(cx,cy);
+            return Map.Is_Valid(point) && (*static_cast<decltype(valid)*>(context))(point);
+        };
+        const int choice=sw.Class->Type==SUPER_EMPULSE
+            ? GameExtensions::Battle::PickSuper(sw,x,y)
+            : GameExtensions::Battle::PickSuper(sw,x,y,&valid,probe);
+        if (choice<0) return false;
+        if (choice>0) {
+            const Cell proposal(x,y);
+            if (!Map.Is_Valid(proposal) || !valid(proposal)) return false;
+            target=proposal;
+            return true;
+        }
+    }
+#endif
     auto &owner = *sw.House;
     auto &cfg = sw.Class->SW;
     int mode = ModeOf(*sw.Class);
@@ -876,7 +901,7 @@ static void Activated(SuperClass &sw, Cell const &cell)
 namespace YR::Common::SuperWeapons {
 // Trigger actions 505/506 can use a configured but ungranted weapon. Never
 // grant it temporarily or send an order through the player/AI purchase path.
-Result Engine::ExecuteMapStrike(SuperClass &action, Cell const &cell)
+static Result ApplyStrike(SuperClass &action, Cell const &cell, SuperClass*& committed)
 {
     using namespace AresSW;
     if (!YR::Common::OnSimulationThread() || !action.Class || !action.House ||
@@ -888,7 +913,8 @@ Result Engine::ExecuteMapStrike(SuperClass &action, Cell const &cell)
         return Result::Rejected;
     const bool warp = kind == SUPER_CHRONO_WARP;
     auto* source = warp ? AresPowers::ChronoSource(action) : &action;
-    if (!source || source->Firing || source->DeliveryFrame >= 0) return Result::Rejected;
+    if (!source || source->Firing || source->DeliveryFrame >= 0 ||
+        GameExtensions::Battle::SuperBlocked(*source)) return Result::Rejected;
     auto& sw = *source;
     struct Guard {
         SuperClass& source;
@@ -904,6 +930,9 @@ Result Engine::ExecuteMapStrike(SuperClass &action, Cell const &cell)
         if (!ScheduleDelivery(sw, cell)) return Result::Rejected;
     } else if (!Execute(action, cell, false)) return Result::Rejected;
     if (warp) sw.House->ChronoSourceIndex = -1;
+    GameExtensions::Counters::ApplySuperLinks(sw);
+    committed=&sw;
+    GameExtensions::Battle::SuperPlan(sw,cell.X,cell.Y,true,false);
     GameExtensions::Phase3Rules::ApplyLimboKill(*sw.House,*sw.Class);
     Visual(sw, cell);
     Notify(sw, AresSW::Launch);
@@ -913,14 +942,32 @@ Result Engine::ExecuteMapStrike(SuperClass &action, Cell const &cell)
     return deferred ? Result::Deferred : Result::Activated;
 }
 
-Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player, bool automatic)
+namespace Engine {
+static Result CheckedStrike(SuperClass& action,Cell const& cell,bool follow) {
+    SuperClass* committed=nullptr;
+    const auto result=ApplyStrike(action,cell,committed);
+    if (committed) {
+        if (follow) GameExtensions::Battle::Successors(action,cell.X,cell.Y,true);
+        GameExtensions::Battle::SuperPlan(*committed,cell.X,cell.Y,true,true);
+    }
+    return result;
+}
+Result ExecuteMapStrike(SuperClass& action,Cell const& cell) {
+    return CheckedStrike(action,cell,false);
+}
+static Result CheckedOrder(SuperClass &action, Cell const &target, bool player, bool automatic,
+                           unsigned skip,int* reason)
 {
     using namespace AresSW;
     Cell cell = target;
+    SuperClass* committed=nullptr;
+    Cell planCell=CELL_NONE;
+    auto execute=[&]() -> Result {
     const bool save = GameExtensions::IsSaveAction(*action.Class);
     bool warp = !save && action.Class->Type == SUPER_CHRONO_WARP;
     auto source = warp ? AresPowers::ChronoSource(action) : &action;
-    if (!source || source->Firing || !Held(*source) || source->IsSuspended) return Result::Rejected;
+    if (!source || source->Firing || !Held(*source) || source->IsSuspended ||
+        GameExtensions::Battle::SuperBlocked(*source)) return Result::Rejected;
     auto &sw = *source;
     auto &cfg = sw.Class->SW;
     if (!automatic && cfg.Auto && !cfg.Manual) return Result::Rejected;
@@ -929,7 +976,11 @@ Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player,
         return End(sw) ? Result::Ended : Result::Rejected;
     }
     const bool manualSave = save && sw.House->Is_Human_Player() && !automatic;
-    if ((!manualSave && !Ready(sw)) || !SWAPI::Available(sw)) return Result::Rejected;
+    const bool ready=Ready(sw);
+    const int saveFlags=manualSave ? (GameExtensions::B2::Choose(YR_B2_MANUAL_SAVE,
+        sw.Class->HeapID,ready,sw.IsOneTime,sw.House->HeapID,sw.IsOneTime ? 1 : 3,0,3)
+        & (sw.IsOneTime ? 1 : 3)) : 0;
+    if ((!(saveFlags&1) && !ready) || !SWAPI::Available(sw)) return Result::Rejected;
     if (!Affordable(sw)) {
         if (player) Notify(sw,NoFunds);
         return Result::Rejected;
@@ -940,7 +991,7 @@ Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player,
     if (save) {
         if ((!sw.House->Is_Human_Player() && !cfg.AI) ||
             !GameExtensions::MissionActions::RequestSuperSave()) return Result::Rejected;
-        if (manualSave && !sw.IsOneTime) {
+        if (saveFlags&2) {
             struct SaveGuard {
                 SuperClass& source;
                 ~SaveGuard() { source.Firing=false; }
@@ -948,6 +999,9 @@ Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player,
             sw.Firing=true;
             if (GameExtensions::Counters::Active(YR_CT_SUPER))
                 GameExtensions::Counters::Run(YR_CT_SUPER,sw.House,sw.Class->Name(),nullptr,nullptr,1);
+            GameExtensions::Counters::ApplySuperLinks(sw);
+            committed=&sw;
+            GameExtensions::Battle::SuperPlan(sw,-1,-1,false,false);
             GameExtensions::Phase3Rules::ApplyLimboKill(*sw.House,*sw.Class);
             return Result::Activated;
         }
@@ -966,7 +1020,16 @@ Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player,
     bool noCell = custom || save || battery || firestorm || sw.Class->Type == SUPER_HUNTER_SEEKER ||
         (sw.Class->Type == SUPER_EMPULSE && sw.Class->Powers.Self) ||
         ((sw.Class->Type == SUPER_PSYCHIC_REVEAL || sw.Class->Type == SUPER_SONAR_PULSE) && cfg.Radius == -1);
-    if (!noCell && (!Map.In_Radar(cell) || (!pick && !Target(action,cell,!sw.House->Is_Human_Player())))) return Result::Rejected;
+    if (!save && !GameExtensions::Battle::Launch(action,cell.X,cell.Y,automatic,YR_B_LAUNCH_CHECK,1)) {
+        if (reason) *reason=YR_B_SW_VETO;
+        return Result::Rejected;
+    }
+    if (!noCell && (!Map.In_Radar(cell) || (!pick && (skip ?
+        !Eligible(action,cell,!sw.House->Is_Human_Player(),nullptr) || !Ranged(action,cell,nullptr,false,skip) :
+        !Target(action,cell,!sw.House->Is_Human_Player()))))) {
+        if (reason) *reason=YR_B_SW_TARGET;
+        return Result::Rejected;
+    }
     struct Guard {
         SuperClass &Source;
         ~Guard() { Source.Firing = false; }
@@ -1024,6 +1087,11 @@ Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player,
         }
         if (!save) GameExtensions::Counters::RestoreQueuedUse(sw);
     }
+    GameExtensions::Counters::ApplySuperLinks(sw);
+    committed=&sw;
+    if (!noCell && cell!=CELL_NONE) planCell=cell;
+    GameExtensions::Battle::SuperPlan(sw,planCell==CELL_NONE ? -1 : planCell.X,
+        planCell==CELL_NONE ? -1 : planCell.Y,false,false);
     GameExtensions::Phase3Rules::ApplyLimboKill(*sw.House,*sw.Class);
     if (save) return Result::Activated;
     Visual(sw,cell);
@@ -1035,8 +1103,32 @@ Result Engine::ExecuteOrder(SuperClass &action, Cell const &target, bool player,
             if (Houses[i]) Houses[i]->FUN_004FAF00(&sw,&cell);
     Announce(sw,cell,true);
     return deferred ? Result::Deferred : Result::Activated;
+    };
+    const auto result=execute();
+    GameExtensions::Battle::Launch(action,cell.X,cell.Y,automatic,YR_B_LAUNCH_RESULT,int(result));
+    if (result==Result::Activated || result==Result::Deferred) {
+        GameExtensions::Battle::Launch(action,cell.X,cell.Y,automatic,YR_B_LAUNCH,1);
+        GameExtensions::Battle::Successors(action,cell.X,cell.Y,false);
+        if (committed) GameExtensions::Battle::SuperPlan(*committed,planCell==CELL_NONE ? -1 : planCell.X,
+            planCell==CELL_NONE ? -1 : planCell.Y,false,true);
+    }
+    return result;
 }
-
+Result ExecuteOrder(SuperClass &sw,Cell const& cell,bool player,bool automatic) {
+    return CheckedOrder(sw,cell,player,automatic,0,nullptr);
+}
+}
+}
+int GameExtensions::Battle::SubmitSuper(SuperClass& sw,int x,int y,unsigned flags,bool effectOnly) noexcept {
+    const Cell cell(x,y);
+    if (effectOnly) {
+        if (!Map.In_Radar(cell) || !Map.Is_Valid(cell) ||
+            !AresSW::Ranged(sw,cell,nullptr,false,flags)) return YR_B_SW_TARGET;
+        const auto result=SWAPI::Engine::CheckedStrike(sw,cell,true);
+        return result!=SWAPI::Result::Rejected ? 1 : YR_B_SW_REJECT;
+    }
+    int reason=YR_B_SW_REJECT;
+    return SWAPI::Engine::CheckedOrder(sw,cell,false,false,flags,&reason)!=SWAPI::Result::Rejected ? 1 : reason;
 }
 namespace AresSW {
 bool Fire(SuperClass &sw, Cell const &cell, bool player)
@@ -1045,7 +1137,7 @@ bool Fire(SuperClass &sw, Cell const &cell, bool player)
 }
 bool AutoFire(SuperClass &sw)
 {
-    if (Frame < sw.NextAuto) return false;
+    if (Frame < sw.NextAuto || GameExtensions::Battle::SuperBlocked(sw)) return false;
     if (SWAPI::Engine::ExecuteOrder(sw,CELL_NONE,false,true) != SWAPI::Result::Rejected) return true;
     sw.NextAuto = Frame + 15;
     return false;

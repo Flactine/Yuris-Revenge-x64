@@ -174,6 +174,7 @@ static void CheckCommonWorld(HouseClass& owner) {
         Orders::Assign({}, {}, Orders::Slot::Destination) == CommandResult::WrongPhase, "orders gated during initialization");
     start.Commit();
     UnitTypeClass base("CW_BASE"), next("CW_NEXT");
+    base.MaxSpeed = next.MaxSpeed = MPHType(24);
     base.MaxStrength = next.MaxStrength = 100;
     Actor other;
     other.Class = &base;

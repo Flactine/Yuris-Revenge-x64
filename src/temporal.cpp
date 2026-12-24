@@ -33,7 +33,33 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "warhead.h"
 #include "game/ares_triggers.h"
+#include "animtype.h"
 #include "game/extensions/techno_policy.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/yrpp_b_native.h"
+
+bool GameExtensions::Modules::WarpOutOfRange(const TechnoClass& owner,const TechnoClass& target) noexcept
+{
+	const bool passenger=owner.InOpenToppedTransport;
+	const auto key=passenger ? YR_PARAM_OPEN_WARP_CELLS : YR_PARAM_KEEP_WARP_CELLS;
+	const TechnoClass* source=&owner;
+	int cells=Rule->OpenToppedWarpDistance;
+	bool applied=false;
+	if (Interested(key)) {
+		const TechnoClass* carrier=passenger ? owner.Transporter : nullptr;
+		if (!passenger || (carrier && carrier->IsActive && !carrier->IsInLimbo && !carrier->DestructionSettled)) {
+			if (carrier) source=carrier;
+			cells=Parameter(*source,key,cells,0,INT_MAX,&applied);
+		}
+	}
+	// Without an explicit override, only passengers have a native range gate.
+	if (!applied) {
+		if (!passenger) return false;
+		source=&owner;
+	}
+	return source->Center_Coord().Distance_To(target.Center_Coord()) > int64_t(cells)*CELL_LEPTON;
+}
+
 static WarheadTypeClass const * Temporal_Warhead(TechnoClass const * owner)
 {
 	if (!owner) return nullptr;
@@ -180,8 +206,13 @@ void TemporalClass::AI(void)
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Owner && Target && (Owner->InOpenToppedTransport || GameExtensions::Modules::Interested(YR_PARAM_KEEP_WARP_CELLS))) {
+		if (GameExtensions::Modules::WarpOutOfRange(*Owner,*Target)) {
+#else
 	if (Owner != NULL && Owner->InOpenToppedTransport && Target != NULL) {
 		if (Owner->Center_Coord().Distance_To(Target->Center_Coord()) > (Rule->OpenToppedWarpDistance << 8)) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			TechnoClass* target = Target;
 #endif
@@ -227,8 +258,13 @@ void TemporalClass::AI(void)
 		if (weapon && weapon->AbductorTemporal && Owner &&
 			(AresTriggers::Abduct(*Target, *Owner, *weapon, true) || !Target)) return;
 		const auto *wh = Temporal_Warhead(Owner);
-		const auto *anim = wh && wh->TemporalWarpAway ? wh->TemporalWarpAway : Rule->WarpAway;
-		if (anim) new AnimClass(anim, Coord(Target->Position), 0, 1, ShapeFlags_Type(0x600), 0, false);
+		const auto effect=GameExtensions::Modules::WarpEffect(*Target,YR_WARP_AWAY);
+		const auto *anim = effect.animation>=0 ? AnimTypes[effect.animation] :
+			(wh && wh->TemporalWarpAway ? wh->TemporalWarpAway : Rule->WarpAway);
+		if (anim) {
+			auto* created=new AnimClass(anim, Coord(Target->Position), 0, 1, ShapeFlags_Type(0x600), 0, false);
+			if (created && effect.animation>=0) created->Owner=Target->House;
+		}
 #else
 		new AnimClass(Rule->WarpAway, Coord(Target->Position), 0, 1, ShapeFlags_Type(0x600), 0, false);
 #endif
@@ -309,6 +345,8 @@ int TemporalClass::GetWarpPerStep(int helpercount)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto *weapon = Active_Weapon();
 	WarpPerStep = weapon && weapon->Attack > 0 ? weapon->Attack : 0;
+	if (WarpPerStep && Target && GameExtensions::Battle::Enabled(YR_B_TEMPORAL_STEP))
+		WarpPerStep=GameExtensions::Battle::TemporalStep(*Owner,*Target,*weapon,WeaponSlot,WarpPerStep);
 	return helpers > INT_MAX - WarpPerStep ? INT_MAX : WarpPerStep + helpers;
 #else
 	WarpPerStep = Owner->Get_Class_Weapon_Data(Owner->What_Weapon_Should_I_Use(NULL))->Weapon->Attack;

@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/battle_scene.h"
+#include <bit>
+#endif
 extern const float DAT_007EAAE0;
 #include "audlist.h"
 #include "audmem.h"
@@ -234,6 +238,10 @@ void * VocClass::PlayGlobal(int voc, float volume, int panning, AudioController 
 	if (!DAT_008464AC) {
 		return NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(voc)<unsigned(VocArray.Count()) && GameExtensions::Battle::Enabled(YR_B_SOUND))
+		voc=GameExtensions::Battle::Scene(YR_B_SOUND,0,-1,voc,{},{},voc,0,VocArray.Count()-1);
+#endif
 
 	VocClass * type = NULL;
 	if (voc >= 0 && voc < VocArray.Count()) {
@@ -250,7 +258,11 @@ void * VocClass::PlayGlobal(int voc, float volume, int panning, AudioController 
 	}
 
 	if (type != NULL) {
-		unsigned level = (unsigned)(volume * 16384.0f);
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (GameExtensions::Battle::Enabled(YR_B_AUDIO))
+            volume=GameExtensions::Battle::Scene(YR_B_AUDIO,0,-1,voc,{},{panning},int(volume*16384),0,16384)/16384.0f;
+#endif
+        unsigned level = (unsigned)(volume * 16384.0f);
 		if (level >= 0x4000) {
 			level = 0x4000;
 		}
@@ -275,6 +287,10 @@ void * VocClass::PlayAt(int voc, Coord const & coord, AudioController * controll
 	if (!DAT_008464AC) {
 		return NULL;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(voc)<unsigned(VocArray.Count()) && GameExtensions::Battle::Enabled(YR_B_SOUND))
+		voc=GameExtensions::Battle::Scene(YR_B_SOUND,1,-1,voc,{coord.X,coord.Y,coord.Z},{},voc,0,VocArray.Count()-1);
+#endif
 
 	AudioEvent * event = NULL;
 	VocClass * type = NULL;
@@ -293,7 +309,11 @@ void * VocClass::PlayAt(int voc, Coord const & coord, AudioController * controll
 	if (type != NULL) {
 		int panning;
 		float volume = Volume_At(coord, &panning, type);
-		if (volume > 0.0f) {
+		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (GameExtensions::Battle::Enabled(YR_B_AUDIO))
+            volume=GameExtensions::Battle::Scene(YR_B_AUDIO,1,-1,voc,{coord.X,coord.Y,coord.Z},{panning},int(volume*16384),0,16384)/16384.0f;
+#endif
+        if (volume > 0.0f) {
 			unsigned level = (unsigned)(volume * 16384.0f);
 			if (level >= 0x4000) {
 				level = 0x4000;
@@ -781,3 +801,59 @@ void __fastcall FUN_007518C0(bool enabled)
 // ??_G?$VectorClass@PAVVocClass@@@@UAEPAXI@Z
 // SYNTHETIC: GAMEMD 0x00751BE0
 // ??_G?$DynamicVectorClass@PAVVocClass@@@@UAEPAXI@Z
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace GameExtensions::Battle {
+namespace {
+struct Voice { AudioController ctl{}; uint64_t owner{},id{}; };
+Voice voices[64];
+uint64_t occupied,voiceSerial;
+void DropVoice(unsigned i) noexcept {
+    occupied&=~(uint64_t(1)<<i);
+    voices[i].ctl.Stop();
+    voices[i].id=voices[i].owner=0;
+}
+void StopVoices() {
+    // Only active slots require cleanup at a scenario/unload boundary.
+    while (occupied) DropVoice(std::countr_zero(occupied));
+}
+}
+int32_t __cdecl Audio(uint32_t op,int voc,YR_BPointV1 p,int volume,uint64_t* handle) noexcept {
+    const auto owner=LocalProvider();
+    if (!owner || !handle) return 0;
+    if (op==YR_B_AUDIO_PLAY || op==YR_B_AUDIO_PLAY_AT) {
+        if (unsigned(voc)>=unsigned(VocArray.Count()) || !VocArray[voc] ||
+            unsigned(volume)>16384 || voiceSerial==(UINT64_MAX>>6)) return 0;
+        if (op==YR_B_AUDIO_PLAY_AT && (unsigned(p.x)>=MAP_CELL_W*CELL_LEPTON ||
+            unsigned(p.y)>=MAP_CELL_H*CELL_LEPTON || p.z< -32767 || p.z>32767)) return 0;
+        if (occupied==UINT64_MAX) {
+            // Only reclaim finished voices under pressure. No per-frame polling.
+            for (unsigned i=0;i<64;++i) if (!voices[i].ctl.GetEvent()) { DropVoice(i); break; }
+            if (occupied==UINT64_MAX) return 0;
+        }
+        const unsigned i=std::countr_one(occupied);
+        auto& v=voices[i];
+        v.ctl.Init();
+        if (op==YR_B_AUDIO_PLAY_AT) {
+            if (!VocClass::PlayAt(voc,Coord(p.x,p.y,p.z),&v.ctl)) return 0;
+            if (auto* event=v.ctl.GetEvent()) AudioController::AdjustAudioEventVolume(event,volume);
+        } else if (!VocClass::PlayGlobal(voc,volume/16384.0f,0,&v.ctl)) return 0;
+        occupied|=uint64_t(1)<<i;
+        AudioCleanup()=StopVoices;
+        v.owner=owner;
+        *handle=v.id=(++voiceSerial<<6)|i;
+        return 1;
+    }
+    const unsigned i=*handle&63;
+    auto& v=voices[i];
+    if (owner!=v.owner || v.id!=*handle) return 0;
+    if (op==YR_B_AUDIO_STOP) { DropVoice(i); *handle=0; return 1; }
+    auto* event=v.ctl.GetEvent();
+    if (!event) { DropVoice(i); *handle=0; return 0; }
+    if (op==YR_B_AUDIO_LIVE) return 1;
+    if (op!=YR_B_AUDIO_VOLUME || unsigned(volume)>16384) return 0;
+    AudioController::AdjustAudioEventVolume(event,volume);
+    return 1;
+}
+}
+#endif

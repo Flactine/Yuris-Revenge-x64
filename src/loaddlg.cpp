@@ -137,6 +137,20 @@ LoadOptionsClass::~LoadOptionsClass(void)
 	Files.Clear();
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/save_preview_panel.h"
+static void RefreshPreview(HWND dialog,HWND list)
+{
+	if (!list) return;
+	const int row=ListBox_GetCurSel(list);
+	if (auto* panel=SavePreview::Panel::Active(dialog,row)) {
+		const auto item=row==LB_ERR ? LB_ERR : ListBox_GetItemData(list,row);
+		const auto* entry=item==LB_ERR ? nullptr : reinterpret_cast<FileEntryClass*>(item);
+		panel->Select(entry && entry->Valid ? entry->Filename : nullptr);
+	}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005587F0
 bool LoadOptionsClass::Load(void)
 {
@@ -270,6 +284,7 @@ LRESULT CALLBACK LoadOptionsClass::Load_Dialog_Proc(HWND window, UINT message, W
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (message==WM_MOVE) SavePreview::Panel::Moved(window);
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -287,6 +302,10 @@ LRESULT CALLBACK LoadOptionsClass::Load_Dialog_Proc(HWND window, UINT message, W
 				return(On_WM_MOVING(window, wparam, lparam));
 
 			case WM_COMMAND:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (LOWORD(wparam)==0x525 && HIWORD(wparam)==LBN_SELCHANGE)
+					RefreshPreview(window,reinterpret_cast<HWND>(lparam));
+#endif
 				Load_Dialog_On_WM_COMMAND(window, LOWORD(wparam), lparam, HIWORD(wparam));
 				break;
 
@@ -309,6 +328,7 @@ LRESULT CALLBACK LoadOptionsClass::Save_Dialog_Proc(HWND window, UINT message, W
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (message==WM_MOVE) SavePreview::Panel::Moved(window);
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
 #else
@@ -326,6 +346,10 @@ LRESULT CALLBACK LoadOptionsClass::Save_Dialog_Proc(HWND window, UINT message, W
 				return(On_WM_MOVING(window, wparam, lparam));
 
 			case WM_COMMAND:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (LOWORD(wparam)==0x527 && HIWORD(wparam)==LBN_SELCHANGE)
+					RefreshPreview(window,reinterpret_cast<HWND>(lparam));
+#endif
 				Save_Dialog_On_WM_COMMAND(window, LOWORD(wparam), lparam, HIWORD(wparam));
 				break;
 
@@ -393,6 +417,9 @@ bool LoadOptionsClass::Dialog(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	NativeSave::WaitForAutoSave();
+	const bool preview=Style!=WWDELETE && !_stricmp(Extension,"SAV");
+	SavePreview::MenuFrame framePreview(preview && Style==SAVE);
+	SavePreview::Panel panel;
 #endif
 	HWND dialog = 0;
 	HWND list = 0;
@@ -474,6 +501,12 @@ bool LoadOptionsClass::Dialog(void)
 		}
 
 		OwnerDraw::Display_Dialog(dialog);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (preview && list) {
+			panel.Open(dialog,Style==SAVE);
+			RefreshPreview(dialog,list);
+		}
+#endif
 
 		do {
 			while (State == STATE_PENDING) {
@@ -498,6 +531,10 @@ bool LoadOptionsClass::Dialog(void)
 
 					switch (Style) {
 						case LOAD: {
+							#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							// A double click on an incompatible row must never report a load.
+							if (entry->Old) { State = STATE_PENDING; break; }
+#endif
 							if (!entry->Old) {
 								DiskID old_disk = CD::Get_Current_Disk(60);
 								CD::Set_Required_Disk(entry->Num == -1 ? DISK_ANY : (DiskID)Campaigns[entry->Num]->CDNumber);
@@ -512,7 +549,9 @@ bool LoadOptionsClass::Dialog(void)
 										MouseCursor->Show_Mouse();
 										ShowWindow(dialog, SW_SHOW);
 										WWMessageBox().Process(StringTable::LoadString("TXT_ERROR_LOADING_GAME", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x226), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\LoadDlg.CPP", 0x226), NULL, NULL);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 										ShowWindow(dialog, SW_HIDE);
+#endif
 										State = STATE_PENDING;
 									}
 								}
@@ -637,6 +676,9 @@ bool LoadOptionsClass::Dialog(void)
 			}
 		} while (State == STATE_PENDING);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		panel.Close();
+#endif
 		Clear_List();
 
 		UI::EndDialog(dialog);
@@ -920,7 +962,10 @@ bool LoadOptionsClass::Save_File(const char * file_name, const wchar_t * descr)
 bool LoadOptionsClass::Delete_File(const char * file_name)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	return DeleteFileW(YR::Unicode::Wide(YR::Spawn::SavePath(file_name)).c_str()) != FALSE;
+	const auto path=YR::Unicode::Wide(YR::Spawn::SavePath(file_name));
+	if (!DeleteFileW(path.c_str())) return false;
+	if (!_stricmp(Extension,"SAV")) SavePreview::Publish(path,{});
+	return true;
 #else
 	if (DeleteFile(file_name) == TRUE) {
 		return(true);

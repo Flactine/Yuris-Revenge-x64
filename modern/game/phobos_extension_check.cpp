@@ -141,14 +141,40 @@ void testProtocolGrid()
 #include "simulation_bridge_check.inc"
 #include "factory_overlay_check.inc"
 #include "yrpp_read_check.inc"
+#include "phase6_host_check.inc"
 
+// Optional fixture diagnostics. Keep the original exception and exit code.
+static LONG CALLBACK TraceAccess(EXCEPTION_POINTERS* info) {
+    const auto* record=info->ExceptionRecord;
+    if (record->ExceptionCode!=EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+    static bool entered=false;
+    if (entered) return EXCEPTION_CONTINUE_SEARCH;
+    entered=true;
+    auto report=[](void* pc) {
+        HMODULE image{};
+        char path[MAX_PATH]{};
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,static_cast<const char*>(pc),&image) &&
+            GetModuleFileNameA(image,path,MAX_PATH))
+            std::fprintf(stderr,"frame %s +%llx\n",path,uintptr_t(pc)-uintptr_t(image));
+    };
+    std::fprintf(stderr,"access %llu at %llx\n",record->ExceptionInformation[0],record->ExceptionInformation[1]);
+    report(record->ExceptionAddress);
+    void* stack[28]{};
+    const auto count=CaptureStackBackTrace(0,28,stack,nullptr);
+    for (unsigned i=0;i<count;++i) report(stack[i]);
+    std::fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
 int wmain(int argc, wchar_t** argv)
 {
+    if (std::getenv("YR_P6_DIAG")) AddVectoredExceptionHandler(1,TraceAccess);
     CheckPcxBackdrop();
     CheckLimboKillPlan();
     testProtocolGrid();
     const bool yrpp = argc == 4 && !std::wcscmp(argv[1], L"--yrpp-s1");
-    Verify(yrpp || argc == 2 || argc == 3, "expected DLL and optional WoD uimd.ini");
+    const bool phase6=argc==4 && !std::wcscmp(argv[1],L"--phase6");
+    Verify(phase6 || yrpp || argc == 2 || argc == 3, "expected DLL and optional WoD uimd.ini");
     std::string text = "[Sidebar]\nCreditsIndicator.MaxStep=60\nPowerDelta.Show=yes\n"
         "PowerDelta.ConditionYellow=75%\nPowerDelta.ConditionRed=100%\nWeedsCounter.Show=no\nHarvesterCounter.Show=yes\nProducingProgress.Show=yes\n";
     if (argc == 3) {
@@ -179,6 +205,11 @@ int wmain(int argc, wchar_t** argv)
     credits.AI(false);
     Verify(credits.Current == 143, "no plugin uses native credit step");
     auto& module = GameExtensions::GameModule();
+    if (phase6) {
+        const bool passed=OfficialMatrix(player,config,argv[2],argv[3]);
+        RuleINI=nullptr;
+        return passed ? 0 : 1;
+    }
     if (yrpp) {
         YRppCheck::Run(player, argv[2], argv[3]);
         RuleINI = nullptr;
@@ -365,6 +396,8 @@ int wmain(int argc, wchar_t** argv)
         "simulation API published");
     Verify(module.FindService(YR_EFFECT_COMMANDS_SERVICE,1,sizeof(YR_EffectCommandsV1)) == SimulationBridge::Effects() &&
         module.FindService(YR_SCENARIO_VARIABLES_SERVICE,1,sizeof(YR_ScenarioVariablesV1)) == SimulationBridge::Variables() &&
+        module.FindService(YR_SCENARIO_VARIABLES_SERVICE,1,sizeof(YR_ScenarioUpsertV1)) == SimulationBridge::Variables() &&
+        !module.FindService(YR_SCENARIO_VARIABLES_SERVICE,1,sizeof(YR_ScenarioUpsertV1)+1) &&
         module.FindService(YR_TECHNO_READER_SERVICE,1,offsetof(YR_TechnoReaderV1,read_effect_summary)) == TechnoRefs::Reader() &&
         !module.FindService(YR_TECHNO_READER_SERVICE,1,sizeof(YR_TechnoReaderV1)+1),
         "scenario commands and compatible techno reader prefix published");

@@ -13,7 +13,7 @@ void Check(const PhobosSiteSelectionV1& api) {
     // Enumerate the four real kinds, three independent exclusion reasons,
     // destination, active motion, positive speed and locomotor intent.
     // The exclusion facts are synthetic normalized inputs. They do not
-    // imply the host implements x86 child or CanBeBuiltOn semantics.
+    // test the host child or CanBeBuiltOn checks that precede selection.
     unsigned differences=0;
     for (unsigned group=0;group<16;++group) {
         Row legacy[32]{};

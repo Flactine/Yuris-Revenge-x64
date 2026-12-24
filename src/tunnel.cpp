@@ -31,6 +31,56 @@
 #include <new.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "techtype.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/attach_runtime.h"
+#include "game/extensions/observation_runtime.h"
+#include "game/extensions/unit_runtime.h"
+#include "unit.h"
+
+// The native locomotor's throttle is normally zero underground. Use a
+// local base, never swap a shared type speed or write the actor's throttle.
+static int Tunnel_Step(FootClass& actor,unsigned baseKey,unsigned finalKey,int native)
+{
+	using namespace GameExtensions::Modules;
+	const bool travel=baseKey==YR_PARAM_TUNNEL_BASE;
+	const int limit=travel ? 32767 : 32768;
+	if (Interested(baseKey)) {
+		bool applied;
+		const int base=Parameter(actor,baseKey,travel ? 19 : 0,travel ? 0 : 1,limit,&applied);
+		if (applied) {
+			double scaled=base * actor.House->Speed_Multiplier(actor.TClass) *
+				actor.SpeedBias * actor.Effects.Speed * GameExtensions::PhobosSpeed(actor);
+			if (travel) scaled=scaled>0 ? int((std::min)(scaled,double(INT_MAX))) : 0;
+			if (actor.Has_Ability(ABILITY_FASTER)) scaled*=Rule->VeteranSpeed;
+			if (actor.Fetch_RTTI()==RTTI_UNIT) {
+				const auto& unit=static_cast<const UnitClass&>(actor);
+				if (travel && unit.Flagged!=HOUSE_NONE) scaled*=0.5;
+				if (!travel && unit.LiftedUnit>=0) scaled*=GameExtensions::Units::LiftRules(unit).speed;
+			}
+			native=scaled>0 && !GameExtensions::ObservationFrozen(actor) ?
+				int((std::min)(scaled,double(limit))) : 0;
+		}
+	}
+	return Interested(finalKey) ? Parameter(actor,finalKey,native,1,limit) : native;
+}
+
+static inline int Tunnel_Value(const FootClass& actor,unsigned key,int native,int low,int high)
+{
+	return GameExtensions::Modules::Interested(key) ?
+		GameExtensions::Modules::Parameter(actor,key,native,low,high) : native;
+}
+// A layer is already serialized and removed on Limbo. Only migrate
+// submitted units on a real transition, never on movement within a layer.
+static void Refresh_Tunnel_Layer(FootClass& unit, LayerType expected)
+{
+	if (unit.Layer != LAYER_NONE && unit.Layer != expected && unit.IsActive &&
+		!unit.IsInLimbo && unit.In_Which_Layer() == expected) Map.Submit(&unit);
+}
+
+static inline int Tunnel_Depth(const FootClass& actor)
+{
+	return Tunnel_Value(actor,YR_PARAM_TUNNEL_Z,-CELL_LEPTON,-32768,-1);
+}
 
 static void Play_Dig_Effects(FootClass &unit, bool entering, bool animate)
 {
@@ -123,6 +173,9 @@ void STDMETHODCALLTYPE TunnelLocomotionClass::Move_To(CoordStruct to)
 			if (State != STATE_DUG_IN && State != STATE_PRE_DIG_OUT && State != STATE_PRE_DIG_IN && State != STATE_DIGGING_OUT && State != STATE_DIGGING_IN) {
 				LinkedTo->Mark(MARK_UP);
 				State = STATE_DIGGING;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				Refresh_Tunnel_Layer(*LinkedTo,LAYER_UNDERGROUND);
+#endif
 			}
 		}
 		if (State == STATE_IDLE) {
@@ -213,9 +266,16 @@ boolean STDMETHODCALLTYPE TunnelLocomotionClass::Process(void)
 				break;
 
 			case STATE_DUG_IN:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (hgt == Tunnel_Depth(*LinkedTo)) {
+#else
 				if (hgt == -CELL_LEPTON) {
+#endif
 					LinkedTo->Mark(MARK_UP);
 					State = STATE_DIGGING;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Refresh_Tunnel_Layer(*LinkedTo,LAYER_UNDERGROUND);
+#endif
 				} else {
 					ProcessDugIn();
 				}
@@ -275,7 +335,13 @@ void TunnelLocomotionClass::ProcessPreDigIn(void)
 		if (dir != LinkedTo->PrimaryFacing.Current()) {
 			Do_Turn((DirStruct &)dir);
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const double ticks=LinkedTo->TClass->ROT>0 && Rule->TunnelSpeed>0 ?
+				64.0 / LinkedTo->TClass->ROT / Rule->TunnelSpeed : 0;
+			DigTimer=Tunnel_Value(*LinkedTo,YR_PARAM_DIG_START_TICKS,int((std::min)(ticks,double(INT_MAX))),0,INT_MAX);
+#else
 			DigTimer = ((64.0 / LinkedTo->TClass->ROT) / Rule->TunnelSpeed);
+#endif
 			State = STATE_DIGGING_IN;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			Play_Dig_Effects(*LinkedTo, true, true);
@@ -318,7 +384,11 @@ void TunnelLocomotionClass::ProcessDugIn(void)
 {
 	Coord coord = LinkedTo->PositionCoord;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int mheight = Tunnel_Depth(*LinkedTo);
+#else
 	int mheight = -CELL_LEPTON;
+#endif
 
 	if (coord.Z > mheight) {
 
@@ -326,6 +396,9 @@ void TunnelLocomotionClass::ProcessDugIn(void)
 		if (speed <= 5) {
 			speed = 5;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		speed=Tunnel_Step(*LinkedTo,YR_PARAM_DIG_DOWN_BASE,YR_PARAM_DIG_DOWN,speed);
+#endif
 		coord.Z -= speed;
 		if (coord.Z < mheight) {
 			coord.Z = mheight;
@@ -335,6 +408,9 @@ void TunnelLocomotionClass::ProcessDugIn(void)
 	} else {
 		LinkedTo->Mark(MARK_UP);
 		State = STATE_DIGGING;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Refresh_Tunnel_Layer(*LinkedTo,LAYER_UNDERGROUND);
+#endif
 	}
 }
 
@@ -347,9 +423,17 @@ void TunnelLocomotionClass::ProcessDigging(void)
 	}
 #endif
 	Coord coord = LinkedTo->PositionCoord;
-	if (Point2D(DestinationCoord.X, DestinationCoord.Y).Distance_To(Point2D(coord.X, coord.Y)) < 20) {
+	int step=19;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	step=Tunnel_Step(*LinkedTo,YR_PARAM_TUNNEL_BASE,YR_PARAM_TUNNEL_STEP,step);
+#endif
+	if (Point2D(DestinationCoord.X, DestinationCoord.Y).Distance_To(Point2D(coord.X, coord.Y)) < step+1) {
 		coord = DestinationCoord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		coord.Z = Tunnel_Depth(*LinkedTo);
+#else
 		coord.Z = -CELL_LEPTON;
+#endif
 		if (LinkedTo->Can_Enter_Cell(&Map[Coord(LinkedTo->PositionCoord)]) &&
 		    Map.In_Local_Radar(Coord(LinkedTo->PositionCoord))) {
 			Cell cell = LinkedTo->PositionCell;
@@ -373,14 +457,20 @@ void TunnelLocomotionClass::ProcessDigging(void)
 #endif
 			}
 			State = STATE_PRE_DIG_OUT;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Refresh_Tunnel_Layer(*LinkedTo,LAYER_GROUND);
+#endif
 			LinkedTo->Mark(MARK_DOWN);
 			IsUnderground = false;
 		}
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!step) return;
+#endif
 		Point2D delta(DestinationCoord.X - coord.X, DestinationCoord.Y - coord.Y);
 		DirType dir = DirType(fastmath::atan2((double)-delta.Y, (double)delta.X));
 		int z = coord.Z;
-		Point2D next = Move_Point(Point2D(coord.X, coord.Y), dir, 19);
+		Point2D next = Move_Point(Point2D(coord.X, coord.Y), dir, step);
 		coord = Coord(next, z);
 	}
 	LinkedTo->PositionCoord = coord;
@@ -400,6 +490,9 @@ void TunnelLocomotionClass::ProcessPreDigOut(void)
 		if (speed <= 5) {
 			speed = 5;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		speed=Tunnel_Step(*LinkedTo,YR_PARAM_DIG_UP_BASE,YR_PARAM_DIG_UP,speed);
+#endif
 		coord.Z += speed;
 		if (coord.Z > mheight) {
 			coord.Z = mheight;
@@ -416,7 +509,12 @@ void TunnelLocomotionClass::ProcessPreDigOut(void)
 		}
 	} else {
 		LinkedTo->Look();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		DigTimer=Tunnel_Value(*LinkedTo,YR_PARAM_DIG_END_TICKS,
+			LinkedTo->TClass->ROT>0 ? int(64.0 / LinkedTo->TClass->ROT) : 0,0,INT_MAX);
+#else
 		DigTimer = int(64.0 / LinkedTo->TClass->ROT);
+#endif
 		LinkedTo->Set_Speed(0);
 		State = STATE_DIGGING_OUT;
 	}

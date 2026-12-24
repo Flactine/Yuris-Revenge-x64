@@ -96,14 +96,23 @@ int __fastcall Play_Taunt(char taunt);
 #include "game/extensions/extension_ui.h"
 #include "game/extensions/environment_runtime.h"
 #include "game/extensions/control_session.h"
+#include "game/extensions/map_rules.h"
 #include "index.h"
 #include "stringtable.h"
 #include "game/engine_commands.h"
 #include "game/performance_hud.h"
 #include "game_exit.h"
 #include "game/extensions/extension_host.h"
+#include "game/extensions/yrpp_a.h"
+#include "game/extensions/yrpp_b_commands.h"
+#include "game/extensions/yrpp_b2_ui.inc"
+#include "game/extensions/client_presentation.h"
+#include "game/extensions/local_chat.h"
+#include "game/extensions/battle_orders.h"
 #include "game/extensions/mission_actions.h"
 #include "game/engine_scenario.h"
+#include "ccini.h"
+extern CCINIClass RA2MDINI;
 void Trace_Startup(char const * stage, HRESULT result);
 #endif
 
@@ -318,6 +327,7 @@ bool __fastcall Main_Loop_End(void)
 		Lock_Scenario_Input();
 		if (PlayerWins || PlayerLoses) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::MapRules::ExportVariables(true);
 			GameExtensions::Control::FinishRecords(PlayerWins);
 #endif
 			if (ToolTips != NULL) {
@@ -1083,9 +1093,15 @@ bool Main_Loop(void)
 #else
 		Options.GameSpeed = 2;
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		FrameTimer = GameExtensions::Modules::LocalDelay(2);
+	} else {
+		FrameTimer = GameExtensions::Modules::LocalDelay(Options.GameSpeed);
+#else
 		FrameTimer = 2;
 	} else {
 		FrameTimer = Options.GameSpeed;
+#endif
 	}
 
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
@@ -1218,6 +1234,9 @@ bool Main_Loop(void)
 					hold.Sample(queued, !queued && Keyboard->Down(KeyNumType(hold.key)));
 				}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			GameExtensions::Modules::LocalHover(nullptr);
+#endif
 			Map.Input(input, x, y);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			input_part.Next(FrameCost::InputKeys);
@@ -1258,7 +1277,7 @@ bool Main_Loop(void)
 #endif
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!replay || replay_view.DrawThisTick())
+			if (replay ? replay_view.DrawThisTick() : !GameExtensions::Battle::SkipPresentation())
 #endif
 			{
 #if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1287,6 +1306,16 @@ bool Main_Loop(void)
 	drag_select_aborted = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Leave input, painting and dialog dispatch live while sim ticks are held.
+	if (!replay && GameExtensions::Modules::LocalHold()) {
+		FrameCost::Finish();
+		YR::PerfHud::Pause();
+		Windows_Message_Handler();
+		Call_Back();
+		Sleep(10);
+		DAT_00ABCD58 = false;
+		return !GameActive;
+	}
 	if (!replay && YR::Spawn::Replay::Active()) YR::Spawn::Replay::View();
 	if (!replay && (Session.Record || Session.Play)) {
 #else
@@ -1307,13 +1336,25 @@ bool Main_Loop(void)
 	sort_cost.Stop();
 	if (GameExtensions::MissionActions::SavePending()) Mission_Save();
 	if (const auto* request = YR::Spawn::Current(); request && !replay) Client_Autosave(*request);
-	if (!replay && Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved && !YR::Spawn::SaveLoadDisabled()) {
+	if (!replay && GameExtensions::MissionActions::InitialSave(RA2MDINI,ScenarioClass::WasGameSaved)) {
 #else
 	if (Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved) {
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		FrameCost::Timer save_cost(FrameCost::AutoSave);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		wchar_t description[56];
+		char name[sizeof(Scen->ScenarioName)+4];
+		strcpy_s(name,Scen->ScenarioName);
+		const auto slash = strrchr(name,'/');
+		const auto backslash = strrchr(name,'\\');
+		if (auto* dot = strrchr(name,'.'); dot && (!slash || slash < dot) && (!backslash || backslash < dot))
+			*dot = 0;
+		strcat_s(name,".sav");
+		swprintf_s(description,L"[%.53ls]",Scen->UINameLoaded);
+		Save_Game(name,description,0);
+#else
 		wchar_t description[56];
 		char name[261];
 		ScenarioClass::WasGameSaved = true;
@@ -1326,6 +1367,7 @@ bool Main_Loop(void)
 		strcat(name, ".sav");
 		swprintf(description, L"[%s]", Scen->UINameLoaded);
 		Save_Game(name, description, 0);
+#endif
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1335,6 +1377,7 @@ bool Main_Loop(void)
 	{
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		YR::Common::Engine::SimulationBatch batch;
+		GameExtensions::Modules::Tick();
 #endif
 #ifdef YR_PATH_BENCHMARK
 		PathBench::Traffic::Timer traffic_timer;
@@ -1342,8 +1385,10 @@ bool Main_Loop(void)
 		Logic.AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (GameExtensions::Environment::scheduled) GameExtensions::Environment::Tick();
+		GameExtensions::Battle::MusicTick();
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Modules::AfterLogic();
 		YR::Common::Engine::DrainCaptures();
 #endif
 	}
@@ -1407,6 +1452,9 @@ bool Main_Loop(void)
 #endif
 	Queue_AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Playback cleanup clears the simulated win/loss flags before the trace
+	// is written. Keep the actual outcome for diagnostics only.
+	const auto replayOutcome=replay ? GameTrace::Outcome() : UINT32_MAX;
 	if (replay) YR::Spawn::Replay::CompleteFrame();
 	else if (YR::Spawn::Replay::Active()) YR::Spawn::Replay::EndFrame(Frame);
 	tail_cost.Next(FrameCost::PlanningCleanup);
@@ -1420,7 +1468,7 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	tail_cost.Stop();
 	FrameCost::EndWork();
-	GameTrace::Capture_Frame();
+	GameTrace::Capture_Frame(replayOutcome);
 	if (replay && !GameActive) {
 		DAT_00ABCD58 = false;
 		return true;
@@ -1498,6 +1546,10 @@ void Keyboard_Process(KeyNumType & input)
 	if (UserInputLocked && (input & (WWKEY_BTN_BIT | KN_RLSE_BIT | 0xff)) == (KN_ESC | KN_RLSE_BIT))
 		return;
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if ((input & (KN_RLSE_BIT|WWKEY_BTN_BIT))==KN_RLSE_BIT)
+        GameExtensions::Battle::ReleaseKey(unsigned(input & ~(WWKEY_SHIFT_BIT|WWKEY_ALT_BIT|WWKEY_CTRL_BIT|WWKEY_VK_BIT|KN_RLSE_BIT)));
+#endif
 	Message_Input(input);
 	if (input == KN_NONE) {
 		return;
@@ -1513,6 +1565,12 @@ void Keyboard_Process(KeyNumType & input)
 		cmd = HotkeyCommands[key];
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (!cmd && GameInFocus && !UserInputLocked && !(input & (WWKEY_RLS_BIT|WWKEY_BTN_BIT)) &&
+        (GameExtensions::Modules::LocalKey(unsigned(plain),unsigned(key ^ plain)) ||
+         GameExtensions::Modules::Input(unsigned(plain),unsigned(key ^ plain)) ||
+         GameExtensions::Battle::LocalKey(unsigned(plain),unsigned(key ^ plain)))) return;
+#endif
 	if (cmd != NULL && (!UserInputLocked || wcsicmp(cmd->Get_Category(), L"Debug") == 0)) {
 		if (cmd->ExtraTriggerCondition(input)) {
 			cmd->Execute(input);
@@ -1709,6 +1767,23 @@ void Message_Input(KeyNumType &input)
 	wchar_t rest[224];
 	wchar_t txt[224];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static GameExtensions::Client::LocalDraft draft;
+	const bool localChat = (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) &&
+		PlayerPtr && Rule && !YR::Spawn::Replay::Active() && !YR::Spawn::Replay::Playing() && !UserInputLocked;
+	if (draft.open) {
+		const auto revision = GameExtensions::GameModule().ServiceRevision();
+		const auto generation = YR::Common::Scenario().generation;
+		const bool allowed = localChat && draft.epoch == revision && draft.generation == generation &&
+			(!(input || *IMEResultString) || GameExtensions::Battle::LocalUI::Flag(YR_B_UI_CHAT));
+		if (draft.CancelIfExpired(Session.Messages, allowed, revision, generation)) {
+			IMEResultString[0] = 0;
+			input = KN_NONE;
+			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			return;
+		}
+	}
+#endif
 	int len = wcslen(IMEResultString);
 	if (len) {
 		KeyNumType key = KN_NONE;
@@ -1722,6 +1797,41 @@ void Message_Input(KeyNumType &input)
 		return;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Local chat shares the edit control, never the network send path.
+	if (localChat) {
+		const auto style = TextPrintType(TPF_6PT_GRAD | TPF_USE_GRAD_PAL | TPF_FULLSHADOW);
+		const int key = input & 0xff;
+		if (!Session.Messages.Is_Edit()) {
+			if (!(input & (WWKEY_RLS_BIT | WWKEY_BTN_BIT)) &&
+				(key == VK_RETURN || key == VK_HOME || key == VK_END || key == VK_OEM_5) &&
+				GameExtensions::Battle::LocalUI::Flag(YR_B_UI_CHAT) &&
+				GameExtensions::Client::Visual(YR_UI_CHAT_OPEN,1,1,key)) {
+				_snwprintf_s(txt, 224, _TRUNCATE, L"%.40ls: ", PlayerPtr->UIName);
+				if (Session.Messages.Add_Edit(PlayerPtr->Scheme, style, txt, 0, -1)) {
+					draft = {GameExtensions::GameModule().ServiceRevision(), YR::Common::Scenario().generation, true};
+					Session.Messages.EnableOverflow = true;
+					input = KN_NONE;
+					Map.Flag_To_Redraw();
+				}
+				return;
+			}
+		} else if (draft.open) {
+			const int result = Session.Messages.Input(input, 0);
+			draft.open = Session.Messages.Is_Edit() != 0;
+			if (result == 3 || result == 4) {
+				const auto* body = result == 3 ? Session.Messages.Get_Edit_Buf() : Session.Messages.Get_Overflow_Buf();
+				wchar_t localName[41]{};
+				wcsncpy_s(localName, PlayerPtr->UIName, _TRUNCATE);
+				if (body && *body) Session.Messages.Add_Message(localName, Session.PrefColor, body,
+					PlayerPtr->Scheme, style, int(Rule->MessageDelay * TICKS_PER_MINUTE), true);
+				Session.Messages.Clear_Overflow_Buf();
+			}
+			if (result) Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			return;
+		}
+	}
+#endif
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && !Session.Messages.Is_Edit()) {
 		if (input & 0x8000) {
 			return;

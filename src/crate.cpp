@@ -15,6 +15,8 @@
 #include "cell.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/terrain_refresh.h"
+#include "globals.h"
+#include "overtype.h"
 #endif
 #include "overlay.h"
 #include "rules.h"
@@ -87,11 +89,27 @@ bool CrateClass::Put_Crate(Cell & cell)
 		CellClass * cellptr = &Map[cell];
 
 		if (cellptr->Overlay == OVERLAY_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Overlay::Mark can reject the placement. Never start a timer or
+			// overwrite the cell's data unless the requested image landed.
+			const auto* image = cellptr->Land_Type() == LAND_WATER ? Rule->WaterCrateImg : Rule->WoodCrateImg;
+			if (!image || !image->IsCrate || unsigned(image->HeapID) >= unsigned(OverlayTypes.Count()) ||
+				OverlayTypes[image->HeapID] != image || cellptr->Ramp > 4 || cellptr->Cell_Terrain(false)) {
+				ScenarioInit = old;
+				return false;
+			}
+			new OverlayClass(image, cell);
+			if (cellptr->Overlay != image->HeapID) {
+				ScenarioInit = old;
+				return false;
+			}
+#else
 			if (Map[cell].Land_Type() == LAND_WATER) {
 				new OverlayClass(Rule->WaterCrateImg, cell);
 			} else {
 				new OverlayClass(Rule->WoodCrateImg, cell);
 			}
+#endif
 
 			Rect rect = Union(cellptr->Overlay_Render_Rect(), cellptr->Overlay_Shadow_Render_Rect());
 			Point2D pt = TacticalRect.Top_Left();

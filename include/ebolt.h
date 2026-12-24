@@ -4,6 +4,9 @@
 
 #include "coord.h"
 #include "vector.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/techno_ref_api.h"
+#endif
 
 class TechnoClass;
 
@@ -20,6 +23,12 @@ class EBolt
 		bool AlternateColor;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int Colors[3];
+		// Presentation only. The array owns the bolt, never the firing unit.
+		int SplitDepth=8, HiddenStrands=0, FollowMode=0;
+		YR_TechnoRefV1 FollowSource{};
+		int SourceType=-1, SourceHouse=-1, SourceWeapon=-1;
+		void TrackSource(TechnoClass const& source,int slot);
+		void RefreshSource();
 #endif
 
 		EBolt(void);

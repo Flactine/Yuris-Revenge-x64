@@ -22,6 +22,9 @@
 #include "factory_overlay.h"
 #include "health_bar.h"
 #include "engineer_alert.h"
+#include "client_binding.h"
+#include "client_presentation.h"
+#include "optional_policies.h"
 #include "engineer_rules.h"
 #include "infantry.h"
 #include "infatype.h"
@@ -66,6 +69,7 @@ int32_t __cdecl Read(void* context, uint32_t source, const char* section, const 
     buffer[0] = 0;
     auto* ini = source == YR_INI_UI ? &UIMDINI : source == YR_INI_PLAYER ? &RA2MDINI :
         source == YR_INI_RULES ? RuleINI : source == YR_INI_ART ? &ArtINI :
+        source == YR_INI_AI ? &AIINI :
         source == YR_INI_MAP ? ConfigView::Map(context) : nullptr;
     if (!ini) return 0;
     // Find_Entry keys its one-section cache by caller address. Neither
@@ -146,6 +150,17 @@ struct EngineerSight {
         *this = {};
         const auto* api = Lookup<YR_EngineerRulesV1>(YR_ENGINEER_RULES_SERVICE, 1);
         if (!api || !api->configure_type || !api->resolve) return;
+        YR_AlertPlanV1 alert{};
+        if (Client::Alert(Policies::Tail<YR_EngineerAlertV1>(YR_ENGINEER_RULES_SERVICE),
+                          config,ConfigEntryExists,alert)) {
+            if (!alert.voice[0]) return;
+            voice=Vox_From_Name(alert.voice);
+            if (voice>=0) {
+                interval=unsigned(alert.interval);
+                revision=GameModule().ServiceRevision();
+                return;
+            }
+        }
         constexpr auto section = "AudioVisual";
         constexpr auto key = "EngineerDetected.EVA";
         auto* map = ConfigView::Map(config.context);
@@ -215,7 +230,7 @@ void RebuildMiners(const HouseClass& player)
     }
 }
 
-bool Working(const TechnoClass& t)
+bool LegacyWorking(const TechnoClass& t)
 {
     if (!t.IsActive || t.Strength <= 0 || t.IsInLimbo || t.TemporalTargetingMe ||
         t.IsBeingWarpedOut() || t.Deactivated || t.IsUnderEMP()) return false;
@@ -257,7 +272,37 @@ bool Working(const TechnoClass& t)
     }
     return false;
 }
+
+bool Working(const TechnoClass& t)
+{
+    const bool legacy=LegacyWorking(t);
+    const auto* api=Client::LayoutPolicy();
+    if (!api || !api->working || !t.IsActive || t.Strength<=0 || t.IsInLimbo ||
+        t.IsBeingWarpedOut() || !t.House || t.House!=PlayerPtr || !t.TClass) return legacy;
+    uint32_t flags=0;
+    if (t.IsUnderEMP()) flags|=YR_WORK_EMP;
+    if (t.Deactivated) flags|=YR_WORK_DISABLED;
+    if (t.TemporalTargetingMe) flags|=YR_WORK_TEMPORAL;
+    if (t.SlaveManager && t.SlaveManager->State!=0) flags|=YR_WORK_SLAVES;
+    if (t.HasAnyLink()) flags|=YR_WORK_LINKED;
+    if (t.Fetch_RTTI()==RTTI_BUILDING) {
+        flags|=YR_WORK_BUILDING;
+        if (t.IsPowerOnline()) flags|=YR_WORK_POWERED;
+    } else if (t.Fetch_RTTI()==RTTI_UNIT) {
+        const auto& u=static_cast<const UnitClass&>(t);
+        if (u.Storage.Get_Total_Amount()>0) flags|=YR_WORK_LOADED;
+        if (u.Locomotion && u.Locomotion->Is_Moving()) flags|=YR_WORK_MOVING;
+        if (u.ArchiveTarget) flags|=YR_WORK_RETURNING;
+        if (u.IsUseless) flags|=YR_WORK_USELESS;
+    }
+    return Client::WorkingChoice(*api,t.TClass->Name(),int(t.Get_Mission()),flags,legacy);
+}
 } // namespace
+
+bool HarvestingNow(const TechnoClass& t) noexcept
+{
+    return t.TClass && t.House && Working(t);
+}
 
 int EngineerAlert(const InfantryClass& infantry)
 {
@@ -300,18 +345,23 @@ ConfigView::ConfigView(CCINIClass* map, const char* sideName)
 
 void ConfigureScenarioDisplay(CCINIClass* map)
 {
+    Client::current={};
     const auto* service = Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1);
     const auto* selection = Lookup<YR_SelectionV1>(YR_SELECTION_SERVICE, 1);
     const auto* health = Lookup<YR_HealthBarV1>(YR_HEALTH_BAR_SERVICE, 1);
     if ((!service || !service->configure) && (!selection || !selection->configure_type) &&
         (!health || !health->configure_type) && !CameoOrder::Available() && !Tips::Available() &&
-        !Yard::Available() && !Yard::FactoryTabsAvailable() && !FactoryOverlay::Available() && !HaveRulesServices()) return;
+        !Yard::Available() && !Yard::FactoryTabsAvailable() && !FactoryOverlay::Available() && !HaveRulesServices() &&
+        !Policies::Tail<YR_ClientHudV1>("Kaleidoscope.HUD")) return;
     const auto* defaults = PlayerPtr && PlayerPtr->Class ? PlayerPtr->Side_Defaults() : nullptr;
     const auto config = ConfigView(map, defaults ? defaults->Name() : "");
-    const auto diagnostics=FrameCost::Local::Read(service && service->configure ? &config : nullptr);
+    Client::current.Bind(GameModule().ServiceRevision(),Policies::Tail<YR_ClientHudV1>("Kaleidoscope.HUD"),config);
+    const auto* logging=Client::current.Get(GameModule().ServiceRevision(),YR_CLIENT_LOG);
+    const auto diagnostics=FrameCost::Local::Read((service && service->configure) || logging ? &config : nullptr,
+        logging ? &logging->logging : nullptr);
     const auto* policy=diagnostics.detail ? Lookup<PhobosTechnoPolicyV1>(PH_TECHNO_POLICY_SERVICE,1) : nullptr;
     FrameCost::Local::Configure(diagnostics,nullptr,
-        diagnostics.detail ? reinterpret_cast<const void*>(service->configure) : nullptr,
+        diagnostics.detail && service ? reinterpret_cast<const void*>(service->configure) : nullptr,
         policy ? reinterpret_cast<const void*>(policy->configure_type) : nullptr);
     sightings.configure(config);
     if (service && service->configure) service->configure(service->state, &config);
@@ -362,6 +412,7 @@ void ConfigureScenarioDisplay(CCINIClass* map)
 
 void ClearScenarioDisplay()
 {
+    Client::current={};
     FrameCost::Local::Configure({});
     sightings = {};
     EndRules();
@@ -380,7 +431,8 @@ void RestoreScenarioDisplay(const char* name)
 {
     if (!Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1) &&
         !CameoOrder::Available() && !Tips::Available() && !Yard::Available() &&
-        !Yard::FactoryTabsAvailable() && !FactoryOverlay::Available() && !HaveRulesServices()) return;
+        !Yard::FactoryTabsAvailable() && !FactoryOverlay::Available() && !HaveRulesServices() &&
+        !Policies::Tail<YR_ClientHudV1>("Kaleidoscope.HUD")) return;
     // Rebuild derived configuration after object fixups. Open the map only once.
     if (name && *name) {
         CCFileClass file(name);
