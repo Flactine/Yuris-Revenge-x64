@@ -8925,7 +8925,22 @@ int TechnoClass::Get_Z_Adjust(void) const
 	static int _techno_zadj_ramp1 = -1;
 	static int _techno_zadj_ramp2 = -1;
 	static int _techno_zadj_rock = 3;
-	int z = -TacticalMap->Z_Lepton_To_Pixel(Get_Height());
+	int visualHeight = Get_Height();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI == RTTI_UNIT) {
+		const auto & unit = static_cast<const UnitClass &>(*this);
+		// The map writes water depth at the surface. Keep the projected
+		// screen position underwater, but depth-test the translucent hull
+		// against the surface, without changing the depth buffer itself.
+		// Combine leptons before rounding (the tactical projection has a
+		// discontinuity at 728). Sinking retains its own waterline clip.
+		if (unit.DiveDepth > 0 && unit.Class && unit.Class->Underwater &&
+				!IsSinking && !IsOnBridge && !IsInTransport && !IsFalling && !IsCrashing) {
+			visualHeight += unit.DiveDepth;
+		}
+	}
+#endif
+	int z = -TacticalMap->Z_Lepton_To_Pixel(visualHeight);
 	int zadjust2 = z;
 	int zadjust = z;
 	Cell cell = PositionCell;

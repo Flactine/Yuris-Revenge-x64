@@ -157,7 +157,9 @@ struct Vehicle : UnitClass {
         Cloak = UNCLOAKED;
     }
 
-    int Get_Z_Adjust() const override { return -50; }
+    int Get_Z_Adjust() const override {
+        return Class && Class->Underwater ? TechnoClass::Get_Z_Adjust() : -50;
+    }
 };
 
 bool Load_Part(VoxelDataStruct& part, const char* vxl, const char* hva)
@@ -1923,6 +1925,7 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
 
 int main(int argc, char** argv)
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc != 3) return 2;
     const bool lowPower = !std::strcmp(argv[1], "power-saving");
     if (!lowPower && std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware")) return 2;
@@ -2074,6 +2077,49 @@ int main(int argc, char** argv)
     Pixels unshadowed, clipped, shadowed;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, unshadowed)
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {13, 37}, Rect(3, 4, 80, 64), clipped)) return 1;
+    // Equal screen anchors isolate the depth test from the expected Y motion.
+    // The two absolute heights straddle the projection's 728-lepton boundary.
+    {
+        const auto old = unit.PositionCoord;
+        const auto id = old.As_Cell();
+        auto& entry = Map.Array[id.X + id.Y * MAP_CELL_W];
+        auto* previous = entry;
+        CellClass water;
+        entry = &water;
+        water.Set_CellID(id);
+        water.IsMapped = true;
+        type.Underwater = true;
+        unit.PositionCoord = Coord(old.X, old.Y, 832);
+        // A diagonal heading takes the flat-ground path without consulting
+        // art for adjacent tiles. This fixture supplies only the water cell.
+        const auto facing = unit.PrimaryFacing.Current();
+        unit.PrimaryFacing.Set(DirType(DIR_NE << 8));
+        const auto surfaceZ = unit.Get_Z_Adjust();
+        Pixels hull, below;
+        const auto drawHull = [&](Pixels& out) {
+            return Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43,38}, Area, out);
+        };
+        const bool surfaced = drawHull(hull);
+        unit.PositionCoord = Coord(old.X, old.Y, 688);
+        unit.DiveDepth = 144;
+        const bool diving = unit.Get_Z_Adjust()==surfaceZ && unit.Get_Height()==688 &&
+            drawHull(below) && below==hull;
+        unit.IsSinking = true;
+        const bool sinking = unit.Get_Z_Adjust()!=surfaceZ;
+        unit.IsSinking = false;
+        unit.DiveDepth = 0;
+        const bool cleared = unit.Get_Z_Adjust()!=surfaceZ;
+        unit.PositionCoord = old;
+        type.Underwater = false;
+        unit.PrimaryFacing.Set(facing);
+        entry = previous;
+        if (!surfaced || !diving || !sinking || !cleared) {
+            std::fprintf(stderr,"Dive draw depth failed: surface=%d dive=%d sink=%d reset=%d\n",
+                surfaced,diving,sinking,cleared);
+            return 1;
+        }
+        std::printf("PASS %s: dive water surface depth, unchanged world Z, sinking and reset, RGB565/Z and replays.\n",argv[1]);
+    }
     localLights.Configure(true, 1);
     localLights.Begin(42);
     localLights.Add({78,30,20,78,30,20,140,0xffdd99u,1.5f});
