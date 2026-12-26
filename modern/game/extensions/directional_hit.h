@@ -20,6 +20,14 @@ struct Shot {
     bool reflected{};
     int attacker{}; // direct weapon owner at the synchronous impact boundary
     bool intercepted{};
+    double firepower=-1.; // shot-time multiplier; negative means no projectile snapshot
+    // Synchronous deferred critical impact art. Native slots only, never a
+    // provider pointer. This Shot is stack state, not saved object layout.
+    static constexpr unsigned CritCapacity=32;
+    mutable unsigned critCount{};
+    // Entries below critCount are initialized on commit; untouched shots do
+    // not clear a 256-byte buffer. Neither buffer enters save data or CRC.
+    mutable int critAnimations[CritCapacity],critGroups[CritCapacity];
 };
 int Bearing(double dx,double dy);
 struct DamageResult {
@@ -33,7 +41,7 @@ DamageResult Apply(const Shot*,TechnoClass&,const WarheadTypeClass*,int damage,i
 struct Explosion {
     inline static thread_local const Shot* pending{};
     const Shot* previous;
-    explicit Explosion(const Shot& shot) : previous(pending) { pending=shot.incoming>=0 || shot.weapon || shot.intercepted ? &shot : nullptr; }
+    explicit Explosion(const Shot& shot) : previous(pending) { pending=shot.incoming>=0 || shot.weapon || shot.intercepted || shot.firepower>=0. ? &shot : nullptr; }
     ~Explosion() { pending=previous; }
     static const Shot* Take() { auto* result=pending; pending=nullptr; return result; }
 };

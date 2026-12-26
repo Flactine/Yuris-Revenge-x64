@@ -156,7 +156,7 @@ const YR_DispatchV1* DispatchService() {
 template<bool Keys>
 void __cdecl VisitSection(void* context,uint32_t source,const char* section,YR_EntryVisitV1 visit,void* data) {
     auto* ini = source == YR_INI_MAP ? ConfigView::Map(context) :
-        source == YR_INI_RULES ? RuleINI : nullptr;
+        source == YR_INI_RULES ? RuleINI : source == YR_INI_ART ? &ArtINI : nullptr;
     if (!ini || !section || !visit) return;
     ini->Reset();
     if (auto* bucket = ini->Find_Section(section))
@@ -257,7 +257,9 @@ struct CounterView {
         return result;
     }
     static void __cdecl Keys(void* raw,uint32_t src,const char* sec,YR_EntryVisitV1 visit,void* user) {
-        if (!Shared(src) || !visit) return;
+        // ART is available only through an active synchronized provider, just
+        // like Read. Player settings, AI and other local sources stay closed.
+        if ((!Shared(src) && !(synced && src==YR_INI_ART)) || !visit) return;
         // Restrict the shared registry to explicit opt-ins. Old names can
         // refer to unrelated rules in the two private catalogues.
         if (static_cast<CounterView*>(raw)->effects && sec &&

@@ -17,7 +17,8 @@ class AnimAttachmentIndex {
     std::unordered_map<Owner*, Group> groups;
     // Resolve loop handles even before scenario publication and after swizzle.
     // Animations are not registered in the unit/terrain TargetTracker.
-    std::unordered_map<int,Anim*> ids;
+    struct Entry { Anim* anim; int x=0,y=0; };
+    std::unordered_map<int,Entry> ids;
     bool loading = false;
 
 public:
@@ -40,12 +41,30 @@ public:
     Anim* Find(int id) const {
         if (id<=0) return nullptr;
         const auto it=ids.find(id);
-        return it==ids.end() ? nullptr : it->second;
+        return it==ids.end() ? nullptr : it->second.anim;
+    }
+
+    // Presentation-only instance offsets share the attachment lifetime.
+    // Loading, detaching and destruction discard them with the ID entry.
+    bool SetOffset(int id,int x,int y) {
+        const auto it=ids.find(id);
+        if (it==ids.end()) return false;
+        it->second.x=x;it->second.y=y;
+        return true;
+    }
+    bool Offset(int id,int& x,int& y) const {
+        const auto it=ids.find(id);
+        if (it==ids.end()) return false;
+        x=it->second.x;y=it->second.y;
+        return x!=0 || y!=0;
     }
 
     void Add(Anim* anim) {
         if (loading || !anim->OwnerObject || anim->Fetch_ID() == -2) return;
-        if (anim->Fetch_ID()>0) ids.insert_or_assign(anim->Fetch_ID(),anim);
+        if (anim->Fetch_ID()>0) {
+            auto [entry,inserted]=ids.try_emplace(anim->Fetch_ID(),Entry{anim});
+            if (!inserted && entry->second.anim!=anim) entry->second=Entry{anim};
+        }
         auto [it, inserted] = groups.try_emplace(anim->OwnerObject, Group{anim, {}});
         if (!inserted) it->second.more.push_back(anim);
     }
@@ -53,7 +72,7 @@ public:
     void Remove(Anim* anim) {
         if (loading) return;
         const auto found=ids.find(anim->Fetch_ID());
-        if (found!=ids.end() && found->second==anim) ids.erase(found);
+        if (found!=ids.end() && found->second.anim==anim) ids.erase(found);
         if (!anim->OwnerObject) return;
         const auto it = groups.find(anim->OwnerObject);
         if (it == groups.end()) return;

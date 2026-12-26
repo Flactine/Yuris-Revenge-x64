@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/attach_runtime.h"
 #include "game/common_counts.h"
 #include "game/common_scenario.h"
 #include <map>
@@ -428,6 +429,13 @@ void BulletClass::Construct(BulletTypeClass const *type, AbstractClass *target, 
 	Flow={};
 	Flow.air=target && target->In_Air();
 	Flow.firepower=payback ? GameExtensions::Battle::PayloadFactor(*payback) : 1.;
+	Flow.critFirepower=1.;
+	// A noncritical parent may produce a critical airburst child. Snapshot
+	// all parents only when a configured detonation crit needs this factor.
+	if (payback && (GameExtensions::Battle::ActiveCriticalModes()&4)) {
+		const double value=GameExtensions::PhobosFirepower(*payback);
+		if (std::isfinite(value) && value>=0.) Flow.critFirepower=value;
+	}
 #endif
 	TarCom = target;
 	MaxSpeed = max_speed;
@@ -1872,6 +1880,13 @@ static int SingleImpact(AbstractClass* target,Coord at,int snap,int damage,const
 	TechnoClass* source,HouseClass* house,const GameExtensions::Directional::Shot& shot)
 {
 	auto* obj=As_Object(target);
+	GameExtensions::Battle::BlastDraws draws;
+	if (GameExtensions::Battle::MayDetonateCritical(*wh)) {
+		const YR::Common::Combat::Engine::Identity criticalTarget(obj),criticalSource(source);
+		GameExtensions::Battle::BeginCriticalBlast(draws,{at.X,at.Y,at.Z},source,house,*wh,damage,&shot);
+		if (source && !criticalSource.Matches(source)) source=nullptr;
+		if (obj && !criticalTarget.Matches(obj)) return 1;
+	}
 	if (!obj || !obj->IsActive || !obj->IsDown || obj->IsInLimbo || obj->Strength<=0 ||
 		Scen->Special.IsInert) return 1;
 	int64_t reach=snap;
@@ -1894,7 +1909,6 @@ static int SingleImpact(AbstractClass* target,Coord at,int snap,int damage,const
 		GameExtensions::Battle::TargetTiming(YR_B_AT_DETONATION,*victim,source,house,*wh,
 			damage,0,{at.X,at.Y,at.Z});
 	if (victim && GameExtensions::Battle::Enabled(YR_B_TRIGGER_PLAN)) {
-		GameExtensions::Battle::BlastDraws draws;
 		const YR::Common::Combat::Engine::Identity receiver(victim),attacker(source);
 		if (GameExtensions::Battle::TriggerHit(draws,*victim,source,house,*wh,damage,0,&shot)) {
 			if (!receiver.Matches(victim) || !victim->IsActive || victim->IsInLimbo || victim->Strength<=0) return 0;
@@ -2001,6 +2015,9 @@ void BulletClass::Detonate(Coord const & coord)
 #endif
 	int result = 1;
 	bool nullified = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Directional::Shot criticalShot;
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool shakeX = Warhead->ShakeXlo || Warhead->ShakeXhi;
@@ -2236,8 +2253,9 @@ void BulletClass::Detonate(Coord const & coord)
 			AresDefence::HitOccupant(*this, *static_cast<BuildingClass *>(TarCom), damage, Payback, house))
 			result = 1;
 		else {
-			GameExtensions::Directional::Shot shot;
+			auto& shot=criticalShot;
 			shot.intercepted=Flow.intercepted;
+			shot.firepower=Flow.critFirepower;
 			if (GameExtensions::Counters::Active(YR_CT_REBATE) && WeaponType && WeaponType->WarheadPtr==Warhead) {
 				shot.weapon=WeaponType;
 				shot.reflected=ReflectedShot;
@@ -2304,7 +2322,15 @@ void BulletClass::Detonate(Coord const & coord)
 	if (!nullified) art.Query(*this,YR_B_HIT_ART,coord,land,surfaceShip);
 	if (Class->IsInvisible && (art.mode==YR_B_ART_KEEP || art.low<0))
 		blast=Coord_Scatter(blast,CELL_LEPTON/8,false);
-	const auto* anim=art.mode==YR_B_ART_KEEP ? Combat_Anim(Strength,Warhead,land,PositionCoord) : nullptr;
+	bool criticalArt=false;
+	if (!nullified && criticalShot.critCount>0) {
+		// Match Combat_Anim's splash branch exactly. A bridge, a high impact
+		// or a nonconventional warhead still uses the critical AnimList.
+		const bool splash=land==LAND_WATER && Warhead->IsConventional && !Map[PositionCoord].IsUnderBridge &&
+			PositionCoord.Z<Map.Get_Height_GL(PositionCoord)+LEVEL_LEPTON_H*2;
+		criticalArt=!splash;
+	}
+	const auto* anim=art.mode==YR_B_ART_KEEP && !criticalArt ? Combat_Anim(Strength,Warhead,land,PositionCoord) : nullptr;
 #else
 	AnimTypeClass const * anim = Combat_Anim(Strength, Warhead, land, PositionCoord);
 #endif
@@ -2346,7 +2372,8 @@ void BulletClass::Detonate(Coord const & coord)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!detonating.Matches(this) || !IsActive) return;
-	art.DrawImpact(*this,coord,blast,IsBright);
+    if (criticalArt) GameExtensions::Battle::CriticalImpactArt(criticalShot,{blast.X,blast.Y,blast.Z},Payback,Firing_Owner(),*Warhead,Strength,IsBright,art.Depth(blast));
+	else art.DrawImpact(*this,coord,blast,IsBright);
 	if (!detonating.Matches(this) || !IsActive) return;
 	if (Warhead->MaxDebris>0) {
 		ImpactDebris(*this,coord,land);
@@ -2416,6 +2443,7 @@ void BulletClass::Detonate(Coord const & coord)
 		child->FiringOwnerID=FiringOwnerID;
 		child->Set_Weapon_Type(weapon);
 		child->Flow.firepower=Flow.firepower;
+		child->Flow.critFirepower=Flow.critFirepower;
 		const Coord endpoint=target ? target->Center_Coord() : aim;
 		Coord start=origin;
 		if (Class->IsAirburst && burst.atTarget && target) {
@@ -2864,7 +2892,7 @@ void BulletClass::Compute_CRC(CRCEngine& crc) const
         if (it!=shotContacts.end()) for (auto contact:it->second) {crc(contact.id);crc(contact.ticks);}
     }
     crc(Flow.interceptArmor);crc(Flow.muzzle);crc(Flow.active);crc(Flow.pass);crc(Flow.fire);crc(Flow.cycles);crc(Flow.left);crc(Flow.group);
-	crc(Flow.damage);crc(Flow.retry);crc(Flow.age);crc(int(Flow.air));crc(int(Flow.lost));crc(int(Flow.turned));crc(Flow.firepower);crc(Flow.barriers);crc(int(Flow.intercepted));
+	crc(Flow.damage);crc(Flow.retry);crc(Flow.age);crc(int(Flow.air));crc(int(Flow.lost));crc(int(Flow.turned));crc(Flow.firepower);crc(Flow.critFirepower);crc(Flow.barriers);crc(int(Flow.intercepted));
     crc(Flow.facingX);crc(Flow.facingY);crc(Flow.facingZ);
 	if (ReturnMode) { crc(int(ReturnMode)); crc(Payback ? Payback->Fetch_ID() : -1); }
 }
@@ -2880,7 +2908,8 @@ HRESULT STDMETHODCALLTYPE BulletClass::Load(IStream * stream)
 		// House objects are not necessarily restored yet. Reject malformed
 		// encodings now and check identity after swizzling on resolution.
 		if (!RestoreTravel(*this,stream) || ImpactClipped>1) return Swizzler.Fail(STG_E_INVALIDHEADER);
-        if (!std::isfinite(Flow.facingX) || !std::isfinite(Flow.facingY) || !std::isfinite(Flow.facingZ) ||
+        if (!std::isfinite(Flow.critFirepower) || Flow.critFirepower<0. ||
+            !std::isfinite(Flow.facingX) || !std::isfinite(Flow.facingY) || !std::isfinite(Flow.facingZ) ||
             std::abs(Flow.facingX)>1.000001 || std::abs(Flow.facingY)>1.000001 || std::abs(Flow.facingZ)>1.000001)
             return Swizzler.Fail(STG_E_INVALIDHEADER);
 		if (ReturnMode && (!(ReturnMode&1) || ReturnMode>7 || !Payback)) {
@@ -2908,6 +2937,9 @@ HRESULT STDMETHODCALLTYPE BulletClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x0046AFB0
 HRESULT STDMETHODCALLTYPE BulletClass::Save(IStream * stream, BOOL cleardirty)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!std::isfinite(Flow.critFirepower) || Flow.critFirepower<0.) return STG_E_INVALIDHEADER;
+#endif
 	const HRESULT result=BASECLASS::Save(stream, cleardirty);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
     if (SUCCEEDED(result) && Flow.impacts) {

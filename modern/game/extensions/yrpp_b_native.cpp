@@ -30,6 +30,7 @@
 #include "_surface.h"
 #include "_convert.h"
 #include "yrpp_b_native.h"
+#include "attach_shp.h"
 #include "economic_visual_api.h"
 #include "rule_views.h"
 #include "shield_break.h"
@@ -913,7 +914,15 @@ int32_t __cdecl SampleMotion(YR_BPointV1 flh,uint32_t flags,YR_BMotionSampleV1* 
         if (Map.Is_Valid(unit->PositionCoord.As_Cell()))
             s.sensed=YR::Common::Coverage::Sensed(Map[unit->PositionCoord],PlayerPtr->HeapID);
     } else s.shrouded=s.fog=1;
-    *out=s;
+    if (out->struct_size>=sizeof(YR_BMotionColorV1)) {
+        int rgb=-1;
+        if (unit->House) {
+            const auto& c=unit->House->LaserColor;
+            rgb=(c.Get_Red()<<16)|(c.Get_Green()<<8)|c.Get_Blue();
+        }
+        s.struct_size=sizeof(YR_BMotionColorV1);
+        *reinterpret_cast<YR_BMotionColorV1*>(out)={s,rgb};
+    } else *out=s;
     return 1;
 }
 }
@@ -1659,8 +1668,18 @@ bool FinishGrind(const YR_BEventV1& e) noexcept {
 #include "yrpp_b_tactics.inc"
 #include "stance_runtime.inc"
 #include "bounce_runtime.inc"
+namespace {
+int32_t __cdecl CritChance(const YR_TechnoRefV1* ref,int32_t warhead,double chance,double* out) noexcept {
+    if (!out || !std::isfinite(chance) || !InCallback() || !YR::Common::OnSimulationThread()) return 0;
+    auto* firer=Live(ref);
+    const auto* wh=unsigned(warhead)<unsigned(Warheads.Count()) ? Warheads[warhead] : nullptr;
+    if (!firer || !wh) return 0;
+    *out=PhobosCritChance(*firer,wh->Name(),chance);
+    return 1;
+}
+}
 const YR_BOperationsV1* Operations() noexcept {
-    static constexpr YR_BOrderedLayersV1 ops{{sizeof(ops),Deliver,Revoke,ResolveSeat,Attach,DetonateAttached,Actor,SuperAction,Payload,Projectile,BindKey,View,Sight,Attachment,AttachFrom,Layer,Waypoint,Audio,Production,Surface,AttachmentState,BombInfo,ShortenFuse,Candidate,ViewState,FactoryInfo,Asset,SetFirerOwner,Line,DetachFrom,Tactics,Direct,TargetFacts,Parent,Grid,Endpoint,Caption,Approach,StampOwner,Magazine,SetAmmo,DetonateNow,Prerequisite,HarvestCell,OverrideTarget,Members,InterceptOrder,ShieldView,StepView,FieldHit,AirSample,RefreshLight,ProjectileLink,SetLayer},LayerOrder::Read};
-    return &ops.base;
+    static constexpr YR_BCritOperationsV1 ops{{{sizeof(ops),Deliver,Revoke,ResolveSeat,Attach,DetonateAttached,Actor,SuperAction,Payload,Projectile,BindKey,View,Sight,Attachment,AttachFrom,Layer,Waypoint,Audio,Production,Surface,AttachmentState,BombInfo,ShortenFuse,Candidate,ViewState,FactoryInfo,Asset,SetFirerOwner,Line,DetachFrom,Tactics,Direct,TargetFacts,Parent,Grid,Endpoint,Caption,Approach,StampOwner,Magazine,SetAmmo,DetonateNow,Prerequisite,HarvestCell,OverrideTarget,Members,InterceptOrder,ShieldView,StepView,FieldHit,AirSample,RefreshLight,ProjectileLink,SetLayer},LayerOrder::Read},CritChance,RegisterCriticalRule,CriticalContext};
+    return &ops.base.base;
 }
 }

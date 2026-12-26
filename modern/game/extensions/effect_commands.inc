@@ -47,7 +47,7 @@ static int EditLayers(TechnoClass& receiver,TechnoClass& source,const WeaponType
             return YR_SIM_REJECTED;
         }
         YR_AttachItemV1 row{a.id,a.duration,edit.flags&YR_B_DELAY ? a.initial : 0,a.delay,a.recreate};
-        if (Insert(staged,*r,a.duration,source.Fetch_ID(),0,origin,&row,&options,
+        if (Insert(receiver,staged,*r,a.duration,source.Fetch_ID(),0,origin,&row,&options,
                    source.House ? source.House->Fetch_ID() : 0,kind)) ++accepted;
     }
     if (staged.effects.size()>1048576) return YR_SIM_REJECTED;
@@ -131,7 +131,7 @@ void Battle::EndingLayers(const TechnoClass& unit) noexcept
     for (const auto& item:p->effects)
         if (item.applied && !Expired(item)) changes.Add(item,YR_B_DEATH_LAYER);
     changes.Publish(const_cast<TechnoClass&>(unit),*p,*api);
-    FireExpireShots(const_cast<TechnoClass&>(unit),p,changes);
+    FireExpireShots(const_cast<TechnoClass&>(unit),p,changes,true);
 }
 int ActivePhobosTypes(const TechnoClass& unit) noexcept
 {
@@ -184,7 +184,7 @@ int CommandAttachWithOptions(TechnoClass& unit,TechnoClass* source,const YR_Effe
                 return -1;
             }
             const YR_AttachItemV1 item{row.id,row.duration,hasDelay ? row.initial : 0,row.delay,row.recreate};
-            if (Insert(staged,*rule,row.duration,source ? source->Fetch_ID() : 0,
+            if (Insert(unit,staged,*rule,row.duration,source ? source->Fetch_ID() : 0,
                        row.self_owned ? Innate : 0,origin,&item,flags ? &opts : nullptr,houseId,kind)) ++applied;
         }
         if (staged.effects.size()>1048576) return -1;
@@ -211,7 +211,21 @@ int ReadBattleLayer(const TechnoClass& unit,int index,YR_BLayerV1* out) noexcept
             info.base.struct_size=sizeof(info);
             try { Obs::PAE::Inspect(const_cast<TechnoClass&>(unit),p->effects[index],info); }
             catch (...) { return 0; }
-            *reinterpret_cast<YR_BLayerInfoV1*>(out)=info;
+            // Old readers advertise exactly the prefix they own. Projection
+            // is read-only even when a status icon asks about a cooldown.
+            if (out->struct_size>=sizeof(YR_BLayerArmorV1)) {
+                const auto& item=p->effects[index];
+                const int known=info.state==YR_B_LIVE_LAYER;
+                const int remaining=known ? int(std::clamp<int64_t>(item.armorReady-Frame,0,INT_MAX)) : 0;
+                YR_BLayerArmorV1 timing{info,known,remaining};
+                if (out->struct_size>=sizeof(YR_BLayerIdentityV1)) {
+                    timing.base.base.struct_size=sizeof(YR_BLayerIdentityV1);
+                    *reinterpret_cast<YR_BLayerIdentityV1*>(out)={timing,item.serial};
+                } else {
+                    timing.base.base.struct_size=sizeof(timing);
+                    *reinterpret_cast<YR_BLayerArmorV1*>(out)=timing;
+                }
+            } else *reinterpret_cast<YR_BLayerInfoV1*>(out)=info;
             return 1;
         }
     }
@@ -326,7 +340,7 @@ int CommandTransfer(TechnoClass& from,TechnoClass& to) noexcept
             if (Expired(row)) continue;
             const auto* rule=Definition(*api,row.id);
             if (!rule || !rule->limit) return -1;
-            if (!CanTransferEffect(*rule,row,type->Name())) continue;
+            if (!CanTransferEffect(*rule,row,type->Name()) || !RecipientAllowed(to,*rule)) continue;
             auto [it,fresh]=remaining.try_emplace(row.id);
             if (fresh) {
                 it->second=rule->limit<0 ? 1048576 : rule->limit;

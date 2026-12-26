@@ -398,9 +398,13 @@ int wmain(int argc,wchar_t** argv) {
 #include "yrpp_b2_details_check.inc"
     CHECK(!module.FindService(YR_B_EVENTS_SERVICE,2,sizeof(YR_BEventsV1)));
     const auto* layerOrder=static_cast<const YR_BOrderedLayersV1*>(module.FindService(YR_B_OPERATIONS_SERVICE,1,sizeof(YR_BOrderedLayersV1)));
-    CHECK(layerOrder && layerOrder->ordered_layer && layerOrder->base.struct_size==sizeof(*layerOrder) &&
+    CHECK(layerOrder && layerOrder->ordered_layer && layerOrder->base.struct_size>=sizeof(*layerOrder) &&
         module.FindService(YR_B_OPERATIONS_SERVICE,1,sizeof(YR_BOperationsV1))==layerOrder);
-    CHECK(!module.FindService(YR_B_OPERATIONS_SERVICE,1,sizeof(*layerOrder)+1));
+    const auto* critOps=static_cast<const YR_BCritOperationsV1*>(module.FindService(
+        YR_B_OPERATIONS_SERVICE,1,sizeof(YR_BCritOperationsV1)));
+    CHECK(critOps && &critOps->base==layerOrder && critOps->crit_chance && critOps->set_critical_rule &&
+        critOps->critical_context && layerOrder->base.struct_size==sizeof(*critOps));
+    CHECK(!module.FindService(YR_B_OPERATIONS_SERVICE,1,sizeof(*critOps)+1));
     {
         using GameExtensions::Counters::Reached;
         YR_ThresholdPolicyV1 threshold{};

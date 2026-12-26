@@ -30,6 +30,7 @@
 #include "game/ares_drop.h"
 #include "game/engine_combat.h"
 #include "game/extensions/techno_policy.h"
+#include "game/extensions/attach_runtime.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/environment_runtime.h"
 #include "game/extensions/shields.h"
@@ -1098,7 +1099,7 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			const auto change = YR::Common::Combat::Engine::Heal(*this, 0u - unsigned(damage), maxstrength);
 			if (!change.Delta()) return RESULT_NONE;
-			GameExtensions::CreditHealthChange(source,*this,oldstrength);
+			if (!GameExtensions::CreditHealthChange(source,*this,oldstrength)) return RESULT_ALREADY_DESTROYED;
 #else
 			Strength -= damage;
 			if (Strength > maxstrength) {
@@ -1126,8 +1127,9 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 				damage = oldstrength;
 			}
 		}
-		if (!forced && Is_Techno() && warhead && oldstrength > 0 && damage >= oldstrength &&
-			GameExtensions::WarheadPolicy::SuppressKill(warhead)) {
+		if (!forced && Is_Techno() && oldstrength > 0 && damage >= oldstrength &&
+			((warhead && GameExtensions::WarheadPolicy::SuppressKill(warhead)) ||
+			 GameExtensions::PhobosUnkillable(*static_cast<TechnoClass*>(this)))) {
 			// Keep the victim alive with the minimum positive health.
 			damage = oldstrength - 1;
 		}
@@ -1173,7 +1175,7 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 		int pretag_strength = Strength;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Settle before a trigger can change ownership, heal or remove either endpoint.
-		GameExtensions::CreditHealthChange(source,*this,oldstrength);
+		if (!GameExtensions::CreditDamage(source,*this,oldstrength,warhead,killer)) return RESULT_ALREADY_DESTROYED;
 		const YR::Common::Combat::Engine::Identity subject(Tag || !Strength ? this : nullptr);
 		const YR::Common::Combat::Engine::Identity attacker(Tag ? source : nullptr);
 		auto valid = [&]() {

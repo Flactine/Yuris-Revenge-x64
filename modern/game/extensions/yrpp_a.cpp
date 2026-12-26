@@ -130,6 +130,7 @@ struct LocalClock {
 LocalClock localClock;
 int bindingType=-1;
 Slot* bindingProvider{};
+uint64_t criticalRuleProvider{}; // only during the exact configure callback, including reset
 struct CargoWatch {
     void* user;
     YR_CargoWatchV1 callback;
@@ -753,11 +754,16 @@ bool Lifecycle(Module::Stage stage) noexcept {
                 watching && !hub.connecting && !restoring && !ReadOnlyScope::Active() &&
                 Approved();
         };
+        criticalRuleAdmission=[](uint64_t provider) noexcept {
+            return N::OnSimulationThread() && provider && criticalRuleProvider==provider;
+        };
         break;
     case Module::Stage::CanStop:
         return N::OnSimulationThread() && !hub.busy && !ReadOnlyScope::Active() && !Battle::InCallback();
     case Module::Stage::Stopping:
         terrainAdmission=nullptr;
+        criticalRuleAdmission=nullptr;
+        criticalRuleProvider=0;
         missionActive=scatterActive=animationPlacementActive=false;
         Battle::EnableSimulation(false);
         if (watching) N::StopObservingScenario(30,Scenario);
@@ -1862,7 +1868,9 @@ void Configure(const YR_SidebarConfigV2* cfg,int32_t kind,int32_t index,const ch
         bindingType=current;
         bindingProvider=cfg ? &s : nullptr;
         P::binding=cfg!=nullptr;
+        criticalRuleProvider=key;
         s.api.configure(s.api.user,cfg,kind,index,name);
+        criticalRuleProvider=0;
         P::binding=false;
         bindingProvider=nullptr;
         bindingType=-1;

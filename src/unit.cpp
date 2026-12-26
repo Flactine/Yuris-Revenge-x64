@@ -18,6 +18,9 @@
 #include "game/extensions/yrpp_b2_rally.inc"
 #include "game/extensions/yrpp_b_commands.h"
 #include "game/extensions/yrpp_a_part_shadow.h"
+#include "game/extensions/attach_shp.h"
+#include "bsurface.h"
+#include <optional>
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rule_views.h"
@@ -3216,6 +3219,31 @@ void UnitClass::Per_Cell_Process(PCPType why)
 }
 
 // FUNCTION: GAMEMD 0x0073B0B0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static Rect AE_SHP_Bounds(const UnitClass& unit,Rect native)
+{
+	const double factor=GameExtensions::PhobosSHPBoundsScale(unit);
+	if (factor==1.) return native;
+	const auto* image=static_cast<const ShapeSet*>(unit.Get_Image_Data());
+	if (!image) return native;
+	const double scale=GameExtensions::Battle::Picture(YR_B_SHP,&unit,0,1000,factor).scale*.001;
+	if (scale<=1.) return native;
+	const double w=std::ceil(image->Get_Width()*scale),h=std::ceil(image->Get_Height()*scale);
+	if (w<=0 || h<=0 || w>65535 || h>65535) return native;
+	Point2D point;
+	TacticalMap->Coord_To_Pixel(unit.Render_Coord(),point);
+	const Rect scaled(point.X-int(w)/2,point.Y-int(h)/2,int(w),int(h));
+	return native.Width<=0 || native.Height<=0 ? scaled : Union(native,scaled);
+}
+Rect UnitClass::Get_Visual_Rect(void) const
+{
+	return AE_SHP_Bounds(*this,ObjectClass::Get_Visual_Rect());
+}
+Rect UnitClass::Get_Render_Rect(void)
+{
+	return AE_SHP_Bounds(*this,ObjectClass::Get_Render_Rect());
+}
+#endif
 bool UnitClass::Render(Rect & rect, bool forced, bool extras_only) const
 {
 	if (IsTethered) {
@@ -3326,30 +3354,65 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 	}
 	ConvertClass * converter = ColorSchemes[House->Scheme]->Converter;
 	Blitter const * blitter = converter->Blitter_From_Flags(ShapeFlags_Type(flags));
-	Rect rect(UnitCompositeDirtyRect.X + drawpoint.X - 128,
-		UnitCompositeDirtyRect.Y + drawpoint.Y - 128,
-		UnitCompositeDirtyRect.Width, UnitCompositeDirtyRect.Height);
+	Surface* compositeSource=LogicalSurface;
+	Rect compositeRect=UnitCompositeDirtyRect;
+	int compositeCenterX=128,compositeCenterY=128;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	std::optional<BSurface> scaledComposite;
+	// SHP turrets share the native 256x256 indexed compositor. Scale its final
+	// occupied block instead of enlarging individual parts inside that canvas.
+	// Sampling visits only output pixels, reads original rows by stride and
+	// reuses the existing scratch; the view itself owns no pixel allocation.
+	if (TerrainPalette && !Class->IsVoxel && compositeRect.Width>0 && compositeRect.Height>0) {
+		const double factor=GameExtensions::PhobosSHPScale(*this);
+		if (factor!=1.) {
+			const auto nativeRect=compositeRect;
+			const auto sourceBounds=LogicalSurface->Get_Rect();
+			// The dirty union can exceed the source after other optional art
+			// modifiers; never lock outside the actual compositor allocation.
+			compositeRect=Intersect(compositeRect,sourceBounds);
+			if (compositeRect.Width>0 && compositeRect.Height>0) {
+				GameExtensions::Battle::ScaleScope scope;
+				scope.set(LogicalSurface,GameExtensions::Battle::Picture(YR_B_SHP,this,0,brightness,factor).scale,true);
+				const void* pixels=LogicalSurface->Lock(compositeRect.Top_Left());
+				const auto* original=pixels;
+				int width=LogicalSurface->Get_Width(),height=LogicalSurface->Get_Height();
+				if (GameExtensions::Battle::ScaleScope::active(LogicalSurface))
+					GameExtensions::Battle::ScaleScope::sample(false,pixels,compositeRect,width,height,LogicalSurface->Stride());
+				LogicalSurface->Unlock();
+				if (pixels && pixels!=original) {
+					scaledComposite.emplace(compositeRect.Width,compositeRect.Height,1,const_cast<void*>(pixels));
+					compositeSource=&*scaledComposite;
+					compositeCenterX=width/2;compositeCenterY=height/2;
+				} else compositeRect=nativeRect;
+			} else compositeRect=nativeRect;
+		}
+	}
+#endif
+	Rect rect(compositeRect.X+drawpoint.X-compositeCenterX,
+		compositeRect.Y+drawpoint.Y-compositeCenterY,compositeRect.Width,compositeRect.Height);
+	Rect sourceDirty=compositeSource==LogicalSurface ? compositeRect : Rect(0,0,compositeRect.Width,compositeRect.Height);
 #if defined(YR_X64_DX11)
 	if (auto* pass=GameExtensions::Battle::Marker::ArtPass::active; pass && pass->actor==this)
 		pass->include(rect.X,rect.Width,Class->IsVoxel);
 #endif
-	if (fudge && UnitCompositeDirtyRect.Height > 16) {
-		Rect source_rect = UnitCompositeDirtyRect;
-		rect.Height = UnitCompositeDirtyRect.Height - 16;
+	if (fudge && compositeRect.Height > 16) {
+		Rect source_rect=sourceDirty;
+		rect.Height=compositeRect.Height-16;
 		source_rect.Height = rect.Height;
-		Bit_Blit(*surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, *blitter, Get_Z_Adjust() - 5, ZGRAD_GROUND, brightness, tint, predoffset);
+		Bit_Blit(*surface,cliprect,rect,*compositeSource,compositeSource->Get_Rect(),source_rect,*blitter,Get_Z_Adjust()-5,ZGRAD_GROUND,brightness,tint,predoffset);
 		rect.Y += rect.Height;
 		source_rect.Y += rect.Height;
 		rect.Height = 16;
 		source_rect.Height = 16;
-		Bit_Blit(*surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), source_rect, *blitter, Get_Z_Adjust(), ZGRAD_90DEG, brightness, tint, predoffset);
+		Bit_Blit(*surface,cliprect,rect,*compositeSource,compositeSource->Get_Rect(),source_rect,*blitter,Get_Z_Adjust(),ZGRAD_90DEG,brightness,tint,predoffset);
 	} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const auto gradient = YR::Display::HullGradient(*this);
 #else
 		const auto gradient = Get_Z_Gradient();
 #endif
-		Bit_Blit(*surface, cliprect, rect, *LogicalSurface, LogicalSurface->Get_Rect(), UnitCompositeDirtyRect, *blitter, Get_Z_Adjust(), gradient, brightness, tint, predoffset);
+		Bit_Blit(*surface,cliprect,rect,*compositeSource,compositeSource->Get_Rect(),sourceDirty,*blitter,Get_Z_Adjust(),gradient,brightness,tint,predoffset);
 	}
 }
 
@@ -4007,6 +4070,8 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto* shapefile = static_cast<const ShapeSet*>(art == Class ? Get_Image_Data() : art->Get_Image_Data());
 	if (!shapefile || shapefile->Get_Count() <= 0) return;
+	const double aeSHPScale=GameExtensions::PhobosSHPScale(*this);
+	const bool aeSHPGeometry=aeSHPScale!=1.;
 	// A terrain disguise is already the final SHP. Never composite the real turret over it.
 	if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true) && GetDisguise(true) != Class) {
 		Draw_Object(shapefile, 0, xdrawpoint, xcliprect, DIR_N, 256, 0, Get_Z_Gradient(), false, brightness, 0, NULL, 0, Point2D(0, 0), SHAPE_NORMAL);
@@ -4068,13 +4133,14 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			if (Class->JumpJet) drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
 			GameExtensions::Battle::ShapePart part(2);
 			GameExtensions::Battle::ScaleScope scale;
-			if (GameExtensions::Battle::Enabled(YR_B_SHP)) {
-				const auto opt=GameExtensions::Battle::Picture(YR_B_SHP,this,shapenum+shapefile->Get_Count()/2,brightness);
-				scale.set(shapefile,opt.scale);
+			const bool composite=TerrainPalette && aeSHPGeometry;
+			if (!composite && (aeSHPGeometry || GameExtensions::Battle::Enabled(YR_B_SHP))) {
+				const auto opt=GameExtensions::Battle::Picture(YR_B_SHP,this,shapenum+shapefile->Get_Count()/2,brightness,aeSHPScale);
+				scale.set(shapefile,opt.scale,aeSHPGeometry);
 			}
 #if defined(YR_X64_DX11)
 			const bool flying=YR::Display::Jumpjet_Caster(*this);
-			if (!(!turret && YR::Display::sunLight.shadows && !IsInTransport && (flying || !HeightAGL) && Cloak==UNCLOAKED &&
+			if (!(!aeSHPGeometry && !turret && YR::Display::sunLight.shadows && !IsInTransport && (flying || !HeightAGL) && Cloak==UNCLOAKED &&
 				Visual_Character()==VISUAL_NORMAL && !Map[Center_Coord().As_Cell()].Is_Shrouded() &&
 				!IsBeingWarpedOut() && !IsWarpingIn() && !IsDisguised() &&
 				YR::Display::Draw_Mobile_Shadow(*LogicalSurface,xcliprect,xdrawpoint,Get_Z_Adjust()-2,
@@ -4086,8 +4152,10 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 				Draw_Shape(*LogicalSurface,*NormalDrawer,shapefile,shapenum+shapefile->Get_Count()/2,drawpoint,xcliprect,flags,NULL,Get_Z_Adjust()-2);
 				if (turret) {
 					GameExtensions::Battle::ScaleScope turretScale;
-					if (GameExtensions::Battle::Enabled(YR_B_SHP))
-						turretScale.set(turret,GameExtensions::Battle::Picture(YR_B_SHP,this,int(facing)+32,brightness).scale);
+					if (!composite && (aeSHPGeometry || GameExtensions::Battle::Enabled(YR_B_SHP))) {
+						const auto opt=GameExtensions::Battle::Picture(YR_B_SHP,this,int(facing)+32,brightness,aeSHPScale);
+						turretScale.set(turret,opt.scale,aeSHPGeometry);
+					}
 					Draw_Shape(*LogicalSurface,*NormalDrawer,turret,int(facing)+32,drawpoint,xcliprect,flags,NULL,Get_Z_Adjust()-2);
 				}
 			}

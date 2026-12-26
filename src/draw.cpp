@@ -62,20 +62,42 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 		x -= width / 2;
 		y -= height / 2;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// AE unit scaling alone opts into geometry before viewport/shroud culling.
+	// Other existing ScaleScope callers keep their established placement.
+	const bool activeScale=!z_shapefile && GameExtensions::Battle::ScaleScope::active(shapefile);
+	const bool accurateScale=activeScale && GameExtensions::Battle::ScaleScope::accurate(shapefile);
+	const int nativeWidth=width,nativeHeight=height;
+#endif
 
 #if defined(YR_X64_DX11)
 	// The actual frame can be much smaller than its centered SHP canvas.
 	// Clip before GetPixels and before allocating an optional Z surface.
-	const int left = x + rect.X, top = y + rect.Y;
-	if (!YR::Display::FrameInView(left, top, rect.Width, rect.Height, bounds.Width, bounds.Height)) return;
+	auto cullRect=rect;
+	int cullX=x,cullY=y;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (accurateScale) {
+		int cullWidth=width,cullHeight=height;
+		if (GameExtensions::Battle::ScaleScope::geometry(cullRect,cullWidth,cullHeight) && (flags&SHAPE_CENTER)) {
+			cullX+=width/2-cullWidth/2;cullY+=height/2-cullHeight/2;
+		}
+	}
+#endif
+	const int left=cullX+cullRect.X,top=cullY+cullRect.Y;
+	if (!YR::Display::FrameInView(left,top,cullRect.Width,cullRect.Height,bounds.Width,bounds.Height)) return;
 	if (YR::Display::ShroudCullScope::sprite && (flags & SHAPE_ALPHA) &&
 		!(flags & (SHAPE_DARKEN | SHAPE_ZWRITE | SHAPE_PREDATOR)) && !tint_color && !z_shapefile &&
-		YR::Display::Fully_Shrouded(Intersect(bounds, Rect(bounds.X + left, bounds.Y + top, rect.Width, rect.Height)))) return;
+		YR::Display::Fully_Shrouded(Intersect(bounds,Rect(bounds.X+left,bounds.Y+top,cullRect.Width,cullRect.Height)))) return;
 #endif
 	void const * buffer = shp->GetPixels(shapenum);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!z_shapefile && GameExtensions::Battle::ScaleScope::active(shapefile))
+	if (activeScale)
 		GameExtensions::Battle::ScaleScope::sample(shp->HasCompression(shapenum),buffer,rect,width,height);
+	if (accurateScale && (flags&SHAPE_CENTER)) {
+		// sample can fail safely and retain native dimensions. Correct from
+		// those actually used rather than assuming the preflight succeeded.
+		x+=nativeWidth/2-width/2;y+=nativeHeight/2-height/2;
+	}
 #endif
 	BSurface const shape(rect.Width, rect.Height, 1, (void *)buffer);
 

@@ -153,6 +153,7 @@ class BulletClass : public ObjectClass
 			int active,pass,fire,cycles,left,group,damage,retry,age,barriers,muzzle; // slot + 1 for native shots
 			bool air,lost,turned,intercepted;
 			double firepower;
+			double critFirepower; // full shot-time multiplier, including veterancy
             double facingX,facingY,facingZ; // presentation vector, updated on logic ticks
 		} Flow;
 		bool Advance_Flight_Rules(bool terminal=false);

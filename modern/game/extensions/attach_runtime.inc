@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included in GameExtensions::Obs. The host owns all instance data. Phobos
 // lends definitions for a synchronous call; never store provider pointers.
-#include "yrpp_target.hpp"
 namespace PAE {
 using Catalog=YR_AttachEffectV1;
 using Binding=YR_AttachBindingV1;
@@ -9,7 +8,7 @@ using RuleData=YR_AttachRuleV1;
 using State=Book::Phobos;
 using Instance=Book::Attached;
 constexpr uint32_t Innate=0x20000000u,Passenger=0x30000000u,Low=0x10000000u;
-constexpr uint32_t Dynamic=YR_B_WATCH_LAYER|YR_AE_MOVING|YR_AE_STILL|YR_AE_AMMO|YR_AE_HEALTH|YR_AE_DRAIN|YR_AE_SELL|YR_AE_INVOKER_DIE;
+constexpr uint32_t Dynamic=(1u<<25)|YR_B_WATCH_LAYER|YR_AE_MOVING|YR_AE_STILL|YR_AE_AMMO|YR_AE_HEALTH|YR_AE_DRAIN|YR_AE_SELL|YR_AE_INVOKER_DIE;
 constexpr uint32_t Power=1u<<24;
 static uint64_t rulesEpoch=1;
 // Candidates are deduplicated by recipient, never pointers or DLL leases.
@@ -119,11 +118,13 @@ static void PublishLayers(TechnoClass& u,State& p,TechnoClass* from=nullptr) noe
     Battle::Reduce(event,0,0);
 }
 static bool Expired(const Instance& e) { return e.end && e.end<=Frame; }
-static bool Insert(State& p,const RuleData& r,int duration,int source,uint32_t channel,int origin,
+#include "attach_modifiers.inc"
+#include "attach_crit.inc"
+static bool Insert(TechnoClass& receiver,State& p,const RuleData& r,int duration,int source,uint32_t channel,int origin,
                    const YR_AttachItemV1* item=nullptr,const Binding* behavior=nullptr,
                    int houseId=0,uint32_t sourceKind=0,bool providerList=false) {
     if (!duration) duration=r.duration;
-    if (!duration || !r.limit) return false;
+    if (!duration || !r.limit || !RecipientAllowed(receiver,r)) return false;
     const auto* shared=Unified(r);
     if (shared) {
         if (const auto* k=ObservationCatalog(); k && k->rule(r.name)) {
@@ -186,7 +187,9 @@ static bool Insert(State& p,const RuleData& r,int duration,int source,uint32_t c
             if (e.channel==Passenger || std::strcmp(e.id,r.name) || Expired(e) ||
                 (shared && e.channel!=channel && (channel>=Low || e.channel>=Low)) ||
                 (r.cumulative && behavior && behavior->same_source && !sameSource(e))) continue;
-            e.duration=duration;
+            const int ticks=Lifetime(receiver,r,duration,source,houseId,false,e.armorReady);
+            if (!ticks) continue;
+            e.duration=ticks;
             if (const auto* art=AnimationRule(r); art && art->reset_on_reapply) e.resetAnimation=1;
             // Refreshing an active lease must not replay its activation.
             const auto applied=e.applied,view=e.viewIndex;
@@ -200,7 +203,15 @@ static bool Insert(State& p,const RuleData& r,int duration,int source,uint32_t c
     if (full && !shortest) return false;
     const bool reuse=full || refreshOnly;
     if (!reuse && (LayerOrder::Watermark()==UINT64_MAX || (shared && p.effects.size()>=1048576))) return false;
+    int64_t ready=0;
+    duration=Lifetime(receiver,r,duration,source,houseId,!reuse,ready);
+    if (!duration) return false;
     auto& e=reuse ? *shortest : p.effects.emplace_back();
+    if (!reuse) {
+        e.armorReady=ready;
+        if (!count && r.cumulative && r.struct_size>=sizeof(YR_AttachLifecycleRuleV1) &&
+            reinterpret_cast<const YR_AttachLifecycleRuleV1&>(r).cumulative_animation_count) e.cumulativeVisual=1;
+    }
     if (!reuse) strcpy_s(e.id,r.name);
     e.invoker=source;
     e.origin=origin;
@@ -304,7 +315,7 @@ struct Changes {
                     strcpy_s(name,reply.next_layer);
                     const auto* r=Definition(api,name);
                     if (!death && u.IsActive && u.Strength>0 && r && p.effects.size()<1048576 &&
-                        Insert(p,*r,reply.dy,layer.invoker_id,0,layer.origin_id,nullptr,nullptr,
+                        Insert(u,p,*r,reply.dy,layer.invoker_id,0,layer.origin_id,nullptr,nullptr,
                             layer.house_id,layer.source_kind)) c.successor=1;
                 }
                 if (reply.dx) {
@@ -337,44 +348,43 @@ struct Changes {
 // configured with CumulativeOnlyOnce fires only when no lease survives
 // this pass; the death edge skips that check like the original. Nested
 // damage may destroy the recipient, so every shot revalidates the actor.
-static void FireExpireShots(TechnoClass& u,State* p,Changes& changes) noexcept {
+static void FireExpireShots(TechnoClass& u,State* p,Changes& changes,bool dying=false) noexcept {
     if (changes.shots.empty()) return;
     try {
+        const YR::Common::Combat::Engine::Identity recipient(&u);
         std::vector<const YR_AttachExpireWeaponRuleV1*> fired;
         for (const auto& shot:changes.shots) {
             const auto& w=*shot.rule;
             if (!w.expire_weapon || !*w.expire_weapon) continue;
-            if (w.cumulative_only_once) {
+            const auto& base=w.base.base.base.base.base.prefix.prefix.prefix.base;
+            if (base.cumulative && w.cumulative_only_once) {
                 if (std::find(fired.begin(),fired.end(),&w)!=fired.end()) continue;
-                if (p && w.base.base.base.base.base.prefix.prefix.prefix.base.name) {
-                    const auto it=p->active.find(w.base.base.base.base.base.prefix.prefix.prefix.base.name);
+                if (!dying && p && base.name) {
+                    const auto it=p->active.find(base.name);
                     if (it!=p->active.end() && it->second) continue;
                 }
                 try { fired.push_back(&w); } catch (...) { return; }
             }
             TechnoClass* firer=nullptr;
-            int houseId=shot.house;
+            HouseClass* owner=nullptr;
             if (w.use_invoker_as_owner) {
-                firer=LayerInvoker(shot.invoker,shot.house);
+                firer=LayerInvoker(shot.invoker,0);
+                owner=firer ? firer->House : GrantHouse(shot.house);
             } else {
-                // The recipient is the firing owner; on the death edge the
-                // recorded grant house cannot replace its own house.
-                if (u.House) houseId=u.House->Fetch_Heap_ID();
+                owner=u.House;
                 if (u.IsActive && u.Strength>0 && !u.DestructionSettled) firer=&u;
             }
-            if (!firer && unsigned(houseId)>=unsigned(Houses.Count())) continue;
-            const int index=GameExtensions::Counters::FindWeapon(w.expire_weapon);
-            if (index<0 || unsigned(index)>=unsigned(Weapons.Count())) continue;
-            auto* gun=Weapons[index];
+            if (!owner) continue;
+            auto* gun=Battle::ReactionWeapon(w.expire_weapon);
             if (!gun || !gun->Bullet || !gun->WarheadPtr) continue;
             auto* bullet=Create_Bullet(gun->Bullet,&u,firer,gun->Attack,gun->WarheadPtr,gun->MaxSpeed,gun->IsBright);
             if (!bullet) continue;
             bullet->Set_Weapon_Type(gun);
-            if (!firer) { bullet->FiringOwnerSlot=houseId; bullet->FiringOwnerID=houseId; }
+            if (!firer) { bullet->FiringOwnerSlot=owner->Fetch_Heap_ID(); bullet->FiringOwnerID=owner->Fetch_ID(); }
             bullet->Limbo();
             bullet->Detonate(u.Get_Coord());
             bullet->Release();
-            if (p && (TargetTracker[u.Fetch_ID()]!=&u || !u.IsActive || u.IsInLimbo || u.Strength<=0)) break;
+            if (!recipient.Matches(&u) || !u.IsActive || u.IsInLimbo || (p && Find(u)!=p)) break;
         }
     } catch (...) {}
     changes.shots.clear();
@@ -410,36 +420,38 @@ static bool Erase(State& p,const char* name,uint32_t channel,Changes& changes,bo
     p.publishLayers|=changed;
     return changed;
 }
-static bool Discard(TechnoClass& u,Instance& e,const RuleData& r,uint32_t event,int damageHouse=0) {
+#include "attach_discard.inc"
+static bool Discard(TechnoClass& u,Instance& e,const RuleData& r,uint32_t event,
+                    HouseClass* damageHouse=nullptr,bool preview=true,bool zeroSpeed=false) {
     const unsigned flags=r.discard;
-    if (!flags || e.channel==Passenger) return false;
+    const auto* extra=DiscardLifecycle(r);
+    if (e.channel==Passenger || (!flags && !(extra && extra->discard_extra))) return false;
     if ((flags&event&YR_AE_ENTRY)!=0) return true;
     if ((flags&event&YR_AE_FIRE)!=0 && ++e.shots>=r.fire_count) return true;
     if ((flags&event&YR_AE_DAMAGE)!=0) {
         // The original compares the damaging house against the recipient's
-        // owner. Zero is the unset default and never counts.
+        // owner. Explicit none does not count damage from any house.
         if (r.struct_size>=sizeof(YR_AttachDamageRuleV1)) {
             const auto mask=reinterpret_cast<const YR_AttachDamageRuleV1&>(r).damage_house&15u;
-            const auto* from=unsigned(damageHouse)<unsigned(Houses.Count()) ? Houses[damageHouse] : nullptr;
-            const YRpp::HouseTargetFacts facts{u.House && from && u.House==from,
-                from && from->Class && from->Class->IsMultiplayPassive,
-                u.House && from && u.House->Is_Ally(from)};
-            if (!YRpp::CanTargetHouse(YRpp::AffectedHouse(mask),facts)) return false;
-        }
-        if (++e.hits>=r.damage_count) return true;
+            if (HouseAllowed(mask,u.House,damageHouse) && ++e.hits>=r.damage_count) return true;
+        } else if (++e.hits>=r.damage_count) return true;
     }
+    const bool checkMotion=(flags&(YR_AE_MOVING|YR_AE_STILL)) || (extra && (extra->discard_extra&YR_AE_HARVESTING));
+    const int motion=checkMotion ? ExtraMovementDiscard(u,r,zeroSpeed) : 0;
+    if (motion>0) return motion==1;
     if ((flags&YR_AE_INVOKER_DIE) && e.invoker>0) {
         const auto* node=TargetTracker.Find_Index(e.invoker);
         if (!node || !node->Data || !node->Data->Is_Techno() || static_cast<TechnoClass*>(node->Data)->Strength<=0) return true;
     }
     if ((flags&YR_AE_DRAIN) && u.DrainingMe) return true;
-    if ((flags&YR_AE_SELL) && u.Fetch_RTTI()==RTTI_BUILDING && u.CurrentMission==MISSION_DECONSTRUCTION) return true;
+    if ((flags&YR_AE_SELL) && ExtraSellingDiscard(u,r)) return true;
     if ((flags&YR_AE_AMMO) && (r.ammo_min<0 || u.Ammo>=r.ammo_min) && (r.ammo_max<0 || u.Ammo<=r.ammo_max)) return true;
     if ((flags&YR_AE_HEALTH) && u.TClass && u.TClass->MaxStrength>0) {
         const double hp=double(u.Strength)/u.TClass->MaxStrength;
         if ((r.health_min<0 || hp>r.health_min) && (r.health_max<0 || hp<=r.health_max)) return true;
     }
-    if ((flags&(YR_AE_MOVING|YR_AE_STILL)) && u.Is_Foot()) {
+    if (extra && extra->discard_extra && ExtraDiscard(u,e,r,event,preview)) return true;
+    if (motion<0 && u.Is_Foot()) {
         auto* foot=static_cast<FootClass*>(&u);
         bool moving=foot->Locomotion && foot->Locomotion->Is_Moving_Now();
         if (flags&(moving?YR_AE_MOVING:YR_AE_STILL)) return true;
@@ -588,32 +600,18 @@ static int Truncate(double value) {
     if (!std::isfinite(value)) return value<0 ? INT_MIN : INT_MAX;
     return int((std::clamp)(value,double(INT_MIN),double(INT_MAX)));
 }
-static void Visual(TechnoClass& u,Instance& e,const RuleData& rule,bool active) {
-    const auto* art=AnimationRule(rule);
-    if (!art || !art->animation || !*art->animation || strnlen(art->animation,128)>=128) {
-        EndAttached(e); return;
-    }
-    const bool temporal=u.TemporalTargetingMe!=nullptr;
-    if (e.resetAnimation) EndAttached(e);
-    if (!active || u.IsInLimbo || u.Strength<=0 || u.DestructionSettled) {
-        EndAttached(e); return;
-    }
-    auto* anim=AttachedAnimation(e.animation);
-    if (anim && (anim->OwnerObject!=&u || anim->TimeToDie)) {attachedVisuals.erase(e.animation);e.animation=0;anim=nullptr;}
-    if (temporal && art->temporal_action==1) { EndAttached(e); return; }
-    if (!anim) {
-        attachedVisuals.erase(e.animation);
-        e.animation=EvadeVisual(u,art->animation,true);
-        anim=AttachedAnimation(e.animation);
-    }
-    if (!anim) return;
-    attachedVisuals.insert(e.animation);
-    anim->Invisible=temporal && art->temporal_action==1;
-    anim->Paused=temporal && (art->temporal_action==3 || art->temporal_action==4);
-    anim->UnderTemporal=temporal && (art->temporal_action==2 || art->temporal_action==4);
+#include "attach_visual.inc"
+#include "attach_shp.inc"
+static bool VisualChanged(const TechnoClass& u,const State& p) noexcept {
+    return p.hasAnimation && (p.visualTemporal!=(u.TemporalTargetingMe!=nullptr) ||
+        p.visualCloak!=bool(u.Cloak==CLOAKED || u.Cloak==CLOAKING) ||
+        p.visualHidden!=bool(u.IsInLimbo || u.IsInTransport || u.Layer==LAYER_UNDERGROUND) ||
+        p.visualOwnerId!=(u.House ? u.House->Fetch_ID() : 0));
 }
-static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,bool notify=false,bool preview=false,Changes* incoming=nullptr,int damageHouse=0) {
-    if (!(p.hasAnimation && p.visualTemporal!=(u.TemporalTargetingMe!=nullptr)) && !p.dirty && p.inputs.rules==rulesEpoch && (!p.previewed || preview) &&
+#include "attach_range.inc"
+static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,bool notify=false,bool preview=false,Changes* incoming=nullptr,HouseClass* damageHouse=nullptr,HouseClass* nextOwner=nullptr) {
+    if (p.rebuilding) return;
+    if (!nextOwner && !VisualChanged(u,p) && !p.dirty && p.inputs.rules==rulesEpoch && (!p.previewed || preview) &&
         p.due>Frame && !(p.watch&(event|Dynamic|Power))) return;
 #ifdef YR_ECS_EFFECT_PROBE
     YR::ECS::EffectsProbe::Rebuilt(p.effects.size());
@@ -621,9 +619,26 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
     if ((p.due>0 && p.due<=Frame) || (p.inputs.rules && p.inputs.rules!=rulesEpoch))
         p.publishLayers=true;
     p.dirty=true; // Retry if a definition or cache allocation throws.
-    p.hasAnimation=false;
-    if (!preview) p.visualTemporal=u.TemporalTargetingMe!=nullptr;
+    struct Rebuilding {
+        State* recipient;
+        explicit Rebuilding(State& p):recipient(&p) { p.rebuilding=true; }
+        void Release() { if (recipient) recipient->rebuilding=false; recipient=nullptr; }
+        ~Rebuilding() { Release(); }
+    } scope(p);
+    p.checkedRange=INT_MIN;
+    const bool zeroSpeed=p.factors.speed<=0.;
+    if (!preview) {
+        VisualBegin(p);
+        p.hasAnimation=false;
+        p.visualTemporal=u.TemporalTargetingMe!=nullptr;
+        p.visualCloak=u.Cloak==CLOAKED || u.Cloak==CLOAKING;
+        p.visualHidden=u.IsInLimbo || u.IsInTransport || u.Layer==LAYER_UNDERGROUND;
+        p.visualOwnerId=u.House ? u.House->Fetch_ID() : 0;
+    }
+    p.critEffects.clear();p.rangeEffects.clear();p.armorEffects.clear();
+    p.defenseEffects.clear();p.vampireEffects.clear();
     Changes local;
+    VisualStarts starts;
     auto& changes=incoming ? *incoming : local;
     p.factors={};
     p.watch=0;
@@ -655,6 +670,10 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
         if (t.visible&4) add(2);
         if (t.visible==15) add(3);
     };
+    SHPFold shpFold;
+    const bool foldSHP=SHPSupported(u) && !preview;
+    p.readCursor=0;
+    uint32_t cursor=0;
     const auto evaluate=[&](Instance& e) {
         const auto* r=Definition(api,e.id);
         if (!r) { p.publishLayers=true; if (!preview) EndAttached(e); return true; }
@@ -664,10 +683,12 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
             if (e.delay<0) return true;
             Schedule(e,e.delay);
         }
-        if (e.start>Frame) { if (!preview) EndAttached(e); p.due=(std::min)(p.due,e.start); return false; }
+        const bool captured=nextOwner && e.channel!=Passenger &&
+            DiscardOnOwnerChange(u,nextOwner,*r,Units::restoringPassenger==&u);
+        if (!captured && e.start>Frame) { if (!preview) EndAttached(e); p.due=(std::min)(p.due,e.start); return false; }
         // Reuse the committed lease walk. Lookups and previews must not
         // advance a DLL counter, trigger a removal or change a due time.
-        if (Discard(u,e,*r,event) ||
+        if (captured || Discard(u,e,*r,event,damageHouse,preview,zeroSpeed) ||
             (!preview && (r->discard&YR_B_WATCH_LAYER) && LayerDiscard(u,e,event))) {
             p.publishLayers=true;
             if (!preview) { changes.Add(e,YR_B_DISCARD_LAYER); EndAttached(e); }
@@ -677,15 +698,14 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
             return false;
         }
         if (e.end) p.due=(std::min)(p.due,e.end);
-        p.watch|=r->discard;
+        p.watch|=r->discard|ExtraWatch(*r);
         if (r->powered && !(p.watch&Power)) {
             p.watch|=Power;
             const bool offline=YR::ECS::EffectInputs::Offline(u);
             p.publishLayers|=offline!=p.inputs.offline;
             p.inputs.offline=offline;
         }
-        if (const auto* art=AnimationRule(*r); art && art->animation && *art->animation) p.hasAnimation=true;
-        if (!preview) Visual(u,e,*r,!(r->powered && p.inputs.offline));
+        if (!preview) IndexVisual(u,p,e,*r,cursor,!(r->powered && p.inputs.offline));
         if (r->powered && p.inputs.offline) return false;
         if (!e.applied && !preview) {
             if (u.Tag && !notify) pending=true;
@@ -726,7 +746,20 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
         }
         f.speed=Scale(f.speed,r->speed);
         f.firepower=Scale(f.firepower,r->firepower);
-        f.armor=Scale(f.armor,r->armor);
+        if (foldSHP) shpFold.Add(*r);
+        const auto* m=Modifiers(*r);
+        if (Restricted(*r,m)) p.armorEffects.push_back(cursor);
+        else f.armor=Scale(f.armor,r->armor);
+        if (m) {
+            f.forceDecloak|=m->force_decloak!=0;
+            if (m->range_multiplier!=1. || m->range_extra!=0.) p.rangeEffects.push_back(cursor);
+        }
+        if (const auto* c=CombatRule(*r)) {
+            if (CritModifier(*r)) p.critEffects.push_back(cursor);
+            if (c->reflect_enabled || c->revenge_weapon) p.defenseEffects.push_back(cursor);
+            if (c->vampire_enabled) p.vampireEffects.push_back(cursor);
+            f.unkillable|=c->unkillable!=0;
+        }
         f.rof=Scale(f.rof,r->rof);
         const double gain=plans && plans->experience ? plans->experience(r->name,f.experience,r->experience) : -1.;
         f.experience=gain>=0 && std::isfinite(gain) ? gain : Scale(f.experience,r->experience);
@@ -738,8 +771,19 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
         // One local copy per lease while deriving the visible factors.
         // Reading cannot expire a lease, consume a delay, alter Arm or
         // claim a 606 activation. A later update commits the real list.
-        for (auto item:p.effects) evaluate(item);
-    } else std::erase_if(p.effects,evaluate);
+        for (auto item:p.effects) { evaluate(item); p.readCursor=++cursor; }
+    } else {
+        // Only survivors advance the destination cursor. Indices in a preview
+        // are instead relative to the untouched, uncompressed source vector.
+        std::erase_if(p.effects,[&](Instance& item) {
+            const bool remove=evaluate(item);
+            ++p.readCursor;
+            if (remove) return true;
+            ++cursor;
+            return false;
+        });
+        VisualBatch(u,p,api,starts);
+    }
     for (const auto& tint:stacked) shade(*tint.rule,*tint.count);
     p.previewed=preview || pending;
     p.inputs.ammo=u.Ammo;
@@ -747,11 +791,21 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
     p.inputs.maximum=u.TClass ? u.TClass->MaxStrength : 0;
     p.inputs.rules=rulesEpoch;
     p.dirty=false;
+    // No state reference may be retained across triggers or a detonation.
+    scope.Release();
     if (!preview) {
+        PublishSHP(u,p,shpFold);
         LayerOrder::Commit(u,p);
         changes.Publish(u,p,api);
-        FireExpireShots(u,&p,changes);
+        if (!changes.shots.empty()) {
+            const YR::Common::Combat::Engine::Identity receiver(&u);
+            FireExpireShots(u,&p,changes);
+            if (!receiver.Matches(&u) || !u.IsActive || u.IsInLimbo || u.Strength<=0 || Find(u)!=&p) return;
+        }
         PublishLayers(u,p);
+        // No lease, index or group is borrowed here. A nested hit can
+        // immediately rebuild the same book and retire the remaining art.
+        if (!starts.Flush(u)) return;
     }
     // Raise only after compaction and publication of active names. Each
     // activation can advance a persistent trigger. Actions may destroy the
@@ -759,6 +813,7 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
     if (raised && MapEvents::Available()) {
         const YR::Common::Combat::Engine::Identity recipient(&u);
         auto* tag=u.Tag;
+        if (!tag) return;
         while (u.IsActive && u.Strength>0 && u.Tag==tag) {
             tag->Spring(TEventType(MapEvents::EffectAttached),&u);
             if (!--raised) break;
@@ -770,10 +825,11 @@ static const Book::Factors& Stats(const TechnoClass& u) noexcept {
     static const Book::Factors neutral;
     auto* p=Find(u);
     if (!p || u.DestructionSettled) return neutral;
+    if (p->rebuilding) return p->factors;
     const auto* api=Api();
     if (!api) return neutral;
     if (p->dirty || p->inputs.rules!=rulesEpoch || p->due<=Frame ||
-        (!p->views.empty() && p->watch && p->inputs.Changed(u,p->watch,(p->watch&Power)!=0))) {
+        (p->watch && p->inputs.Changed(u,p->watch,(p->watch&Power)!=0))) {
         try { Rebuild(const_cast<TechnoClass&>(u),*p,*api,0,false,true); }
         catch (...) { return neutral; }
     }
@@ -791,13 +847,18 @@ static bool Has(const TechnoClass& u,const char* name) noexcept {
 static bool Apply(TechnoClass& u,const char* name,int duration,TechnoClass* source,uint32_t channel) noexcept {
     auto* api=Api();
     const auto* r=api ? Definition(*api,name) : nullptr;
-    if (!r || !u.IsActive || u.Strength<=0 || !u.TClass || !TypeEligible(*r,u.TClass->Name())) return false;
+    if (!r || !u.IsActive || u.Strength<=0 || !u.TClass) return false;
     try {
         auto& p=Need(u);
+        const int sourceId=source ? source->Fetch_ID() : 0;
+        const int ownerId=source && source->House ? source->House->Fetch_ID() : 0;
+        const YR::Common::Combat::Engine::Identity receiver(p.effects.empty() ? nullptr : &u);
         Rebuild(u,p,*api);
-        bool ok=Insert(p,*r,duration,source ? source->Fetch_ID() : 0,channel,0,nullptr,nullptr,
-            Unified(*r) && source && source->House ? source->House->Fetch_ID() : 0,
-            Unified(*r) && source ? YR_B_ORIGIN_TECHNO : 0);
+        // Expiry can detonate before insertion. Keep only the granting
+        // identity and never reuse a removed recipient or book.
+        if (!receiver.Matches(&u) || !u.IsActive || u.Strength<=0 || u.DestructionSettled || Find(u)!=&p) return false;
+        bool ok=Insert(u,p,*r,duration,sourceId,channel,0,nullptr,nullptr,
+            ownerId,sourceId ? YR_B_ORIGIN_TECHNO : 0);
         Rebuild(u,p,*api,0,true);
         return ok;
     } catch (...) { return false; }
@@ -834,7 +895,7 @@ static void Health(TechnoClass& u,State& p,const Catalog& api,const YR_Observati
         const bool below=unsigned(choice)<=1 ? choice!=0 : int64_t(u.Strength)*100<int64_t(p.maximum)*level.threshold;
         if (below && !status) {
             const auto* r=Definition(api,level.effect);
-            if (r && Insert(p,*r,0,u.Fetch_ID(),Low+i,0)) status=level.repeat ? 1 : 3;
+            if (r && Insert(u,p,*r,0,u.Fetch_ID(),Low+i,0)) status=level.repeat ? 1 : 3;
         } else if (!below && (status&1) && level.remove_on_recover) {
             Erase(p,level.effect,Low+i,changes);
             status&=2;
@@ -847,12 +908,11 @@ static void AddList(TechnoClass& u,const Catalog& api,const Binding& b,int invok
     for (uint32_t i=0;i<b.add.count;++i) {
         const auto& e=b.add.items[i];
         if (auto* r=Definition(api,e.name)) {
-            if (!u.TClass || !TypeEligible(*r,u.TClass->Name())) continue;
             if (kind==YR_B_ORIGIN_WARHEAD && u.IsIronCurtained()) {
                 if (r->struct_size<sizeof(YR_AttachTintRuleV1) ||
                     !(reinterpret_cast<const YR_AttachTintRuleV1*>(r)->penetrates&(u.ForceShielded?2u:1u))) continue;
             }
-            Insert(p,*r,e.duration,invoker,channel,origin,&e,&b,houseId,kind,true);
+            Insert(u,p,*r,e.duration,invoker,channel,origin,&e,&b,houseId,kind,true);
         }
     }
 }
@@ -872,12 +932,11 @@ static void Seed(TechnoClass& u,bool notify=true) noexcept {
                 // type. Observation thresholds re-evaluate below and stay.
                 // Passenger grants survive; others need eligibility plus an
                 // allowed transfer or an explicit re-attach on the new type.
-                const auto* type=u.TClass->Name();
                 std::erase_if(live.effects,[&](Instance& e){
                     if (e.channel>=Low && e.channel<Innate) return false;
                     const auto* r=Definition(*api,e.id);
                     if (!r) return false;
-                    if (!TypeEligible(*r,type) || !(e.channel==Passenger ||
+                    if (!RecipientAllowed(u,*r) || !(e.channel==Passenger ||
                         TransferAllowed(*r,e) || BindingContains(b,e.id))) {
                         EndAttached(e);
                         return true;
@@ -888,7 +947,7 @@ static void Seed(TechnoClass& u,bool notify=true) noexcept {
                 live.publishLayers=live.dirty=true;
             }
             live.seeded=kind;
-            if (b) AddList(u,*api,*b,u.Fetch_ID(),kind,Innate);
+            if (b) AddList(u,*api,*b,u.Fetch_ID(),kind,Innate,u.House ? u.House->Fetch_ID() : 0,YR_B_ORIGIN_TECHNO);
         }
         Changes changes;
         Health(u,live,*api,levels,changes);
@@ -899,12 +958,12 @@ static void Seed(TechnoClass& u,bool notify=true) noexcept {
 // threshold crossing or explicit event still goes through the original path.
 static bool Sleeping(const TechnoClass& u,const State& p) {
     constexpr auto poll=Dynamic & ~(YR_AE_AMMO|YR_AE_HEALTH);
-    if ((p.hasAnimation && p.visualTemporal!=(u.TemporalTargetingMe!=nullptr)) || p.dirty || p.previewed || p.due<=Frame || p.inputs.rules!=rulesEpoch ||
+    if (VisualChanged(u,p) || p.dirty || p.previewed || p.due<=Frame || p.inputs.rules!=rulesEpoch ||
         (p.watch&poll) || !p.seeded || p.seeded!=u.TClass->Fetch_ID()) return false;
     if (!p.low.empty() && (p.health!=u.Strength || p.maximum!=u.TClass->MaxStrength)) return false;
     return !p.inputs.Changed(u,p.watch,(p.watch&Power)!=0);
 }
-static void Update(TechnoClass& u,unsigned event=0,int damageHouse=0) noexcept {
+static void Update(TechnoClass& u,unsigned event=0,HouseClass* damageHouse=nullptr) noexcept {
     auto* p=Find(u);
     if (!p || !u.TClass) return;
 #ifdef YR_ECS_EFFECT_PROBE
@@ -915,6 +974,7 @@ static void Update(TechnoClass& u,unsigned event=0,int damageHouse=0) noexcept {
 #else
     constexpr bool cache=true;
 #endif
+    if (!event && SHPAnimating(u)) u.Mark(MARK_CHANGE);
     if (cache && !event && Sleeping(u,*p)) return;
     auto* api=Api();
     if (!api) return;
@@ -973,7 +1033,7 @@ static bool Grant(TechnoClass& u,const Def& obs,int source,int duration,int adju
     const auto channel=source==-1 ? Innate : source ? Passenger : 0u;
     const int invoker=source>0 ? source : source==-1 ? u.Fetch_ID() : attacker ? attacker->Fetch_ID() : 0;
     if (!owner && attacker) owner=attacker->House;
-    const bool ok=Insert(p,*r,duration,invoker,channel,wh ? wh->Fetch_ID() : invoker,nullptr,nullptr,
+    const bool ok=Insert(u,p,*r,duration,invoker,channel,wh ? wh->Fetch_ID() : invoker,nullptr,nullptr,
         owner ? owner->Fetch_ID() : 0,wh ? YR_B_ORIGIN_WARHEAD : YR_B_ORIGIN_TECHNO);
     if (ok && channel==Passenger) Rebuild(u,p,*a);
     return ok;
@@ -987,16 +1047,23 @@ static const YR_AttachCumulativeRemoveV1* CumulativeRemove(const Binding& b) noe
     const auto ok=[](const int32_t* p,uint32_t n) {return !n || (p && n<=4096);};
     return ok(t->remove_min,t->remove_min_count) && ok(t->remove_max,t->remove_max_count) ? t : nullptr;
 }
-static void Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass* source,int damage,HouseClass* owner=nullptr) noexcept {
+static bool Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass*& source,HouseClass* owner) noexcept {
     auto* api=Api();
-    if (!api || !wh || !u.IsActive || u.IsInLimbo || u.Strength<=0) return;
+    if (!api || !wh || !u.IsActive || u.IsInLimbo || u.Strength<=0) return true;
     try {
-        // The damaging house resolves before the iron curtain branch, so
-        // filtered discard counting sees every received hit.
-        const auto damageHouse=owner ? owner->Fetch_ID() :
-            source && source->House ? source->House->Fetch_ID() : 0;
-        if (damage>0) Update(u,YR_AE_DAMAGE,damageHouse);
+        // Receipt counters and reflected damage run after an actual hull loss.
         auto* b=Bound(*api,wh->Name(),YR_AE_WARHEAD);
+        const auto* k=ObservationCatalog();
+        const auto* s=k && k->enabled() ? Source(*Policy(),wh->Name(),true) : nullptr;
+        if (!b && (!s || !s->attach.ids)) return true;
+        // The first effect can start a chain reaction even without an
+        // existing book or map tag. Guard actual bindings, not every hit.
+        const YR::Common::Combat::Engine::Identity recipient(&u),attacker(source);
+        const auto valid=[&] {
+            if (!recipient.Matches(&u) || !u.IsActive || u.Strength<=0 || u.DestructionSettled) return false;
+            if (source && !attacker.Matches(source)) source=nullptr;
+            return true;
+        };
         if (u.IsIronCurtained()) {
             // A penetrating effect does not grant penetration to adjacent
             // effects, removals, direct damage or the legacy observer.
@@ -1006,20 +1073,22 @@ static void Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass* source,in
                     owner ? owner->Fetch_ID() : 0,YR_B_ORIGIN_WARHEAD);
                 if (auto* p=Find(u);p && p->dirty) Rebuild(u,*p,*api,0,true);
             }
-            return;
+            return valid();
         }
         bool observed=false;
-        if (const auto* k=ObservationCatalog(); k && k->enabled()) {
+        if (s && s->attach.ids) {
             const auto* policy=Policy();
-            const auto* s=Source(*policy,wh->Name(),true);
-            if (s && s->attach.ids) for (uint32_t i=0;i<s->attach.count;++i) {
+            for (uint32_t i=0;i<s->attach.count;++i) {
                 const auto* def=RuleAt(*policy,s->attach.ids[i]);
-                if (def && k->rule(def->name)) observed|=Grant(u,*def,0,s->duration,s->adjust,source,wh,owner);
+                if (def && k->rule(def->name)) {
+                    observed|=Grant(u,*def,0,s->duration,s->adjust,source,wh,owner);
+                    if (s->adjust && !valid()) return false;
+                }
             }
         }
         if (!b) {
             if (auto* p=Find(u); p && p->dirty && observed) Rebuild(u,*p,*api,0,true);
-            return;
+            return valid();
         }
         Changes changes;
         if (auto* p=Find(u); p && b->remove.items) {
@@ -1036,7 +1105,8 @@ static void Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass* source,in
         AddList(u,*api,*b,source ? source->Fetch_ID() : 0,wh->Fetch_ID(),0,
             owner ? owner->Fetch_ID() : 0,YR_B_ORIGIN_WARHEAD);
         if (auto* p=Find(u)) Rebuild(u,*p,*api,0,true,false,&changes);
-    } catch (...) {}
+        return valid();
+    } catch (...) { return true; }
 }
 // Optional weapon-condition tail. The original walks the recipient's own
 // lease vector per fired shot; each vector is bounded by per-effect limits,
@@ -1071,7 +1141,7 @@ static bool LeaseSelected(const WeaponEnv& env,const Instance& e,unsigned houses
     if (check && env.firer && env.firer->House) {
         auto* holder=e.invoker ? LayerInvoker(e.invoker,0) : nullptr;
         const auto* house=holder && holder->House ? holder->House :
-            unsigned(e.sourceHouseId)<unsigned(Houses.Count()) ? Houses[e.sourceHouseId] : nullptr;
+            GrantHouse(e.sourceHouseId);
         if (!house) return false;
         const YRpp::HouseTargetFacts facts{env.firer->House==house,
             house->Class && house->Class->IsMultiplayPassive,env.firer->House->Is_Ally(house)};
@@ -1193,8 +1263,8 @@ static void Passengers(TechnoClass& u) noexcept {
         for (auto [b,id,house]:providers) {
             auto& p=Need(u);
             for (uint32_t i=0;i<b->passenger.count;++i)
-                if (auto* r=Definition(*api,b->passenger.items[i].name); r && u.TClass && TypeEligible(*r,u.TClass->Name()))
-                    Insert(p,*r,-1,id,Passenger,id,nullptr,nullptr,house,YR_B_ORIGIN_TECHNO);
+                if (auto* r=Definition(*api,b->passenger.items[i].name); r && u.TClass)
+                    Insert(u,p,*r,-1,id,Passenger,id,nullptr,nullptr,house,YR_B_ORIGIN_TECHNO);
         }
         if (auto* p=Find(u)) Rebuild(u,*p,*api,0,true,false,&changes);
     } catch (...) {}
@@ -1206,10 +1276,16 @@ static void OwnerChange(TechnoClass& u,HouseClass* next) noexcept {
     auto* api=Api();
     if (!api || !next || !next->Class || !u.IsActive || u.Strength<=0 || !u.House || u.House==next) return;
     try {
+        if (auto* current=Find(u); current && !current->effects.empty()) {
+            const YR::Common::Combat::Engine::Identity before(&u);
+            Rebuild(u,*current,*api,0,true,false,nullptr,nullptr,next);
+            if (!before.Matches(&u) || !u.IsActive || u.Strength<=0 || u.DestructionSettled) return;
+        }
         auto* b=Bound(*api,next->Class->Name(),YR_AE_HOUSE);
         if (!b || !b->add.count) return;
         AddList(u,*api,*b,u.Fetch_ID(),u.Fetch_ID(),0,next->Fetch_ID(),YR_B_ORIGIN_TECHNO);
         if (auto* p=Find(u);p && p->dirty) Rebuild(u,*p,*api,0,true);
     } catch (...) {}
 }
+#include "attach_combat.inc"
 }

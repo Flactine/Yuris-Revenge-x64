@@ -6,10 +6,13 @@
 #include <cstring>
 #include <cstddef>
 #include <unordered_map>
+#include <vector>
 
 namespace GameExtensions::Battle {
 namespace {
 constexpr unsigned Capacity=16;
+unsigned criticalListener=Capacity;
+uint64_t criticalListenerHandle{};
 struct Listener {
     uint64_t key,handle;
     YR_BCallbackV1 function;
@@ -42,6 +45,23 @@ uint64_t serial,firstProvider,connectionStart;
 // Parallel to RULE_LAYER only. Do not enlarge every event listener.
 struct LayerValues { uint32_t mask; int32_t values[4]; };
 LayerValues layerValues[Capacity]{};
+// Only TRIGGER_PLAN uses these derived rule declarations. Per-provider
+// vectors permit O(1) aggregate queries without scanning listeners on damage.
+std::vector<uint8_t> criticalRules[Capacity];
+struct CriticalCount {uint16_t detonate{},receive{},firepower{};};
+std::vector<CriticalCount> criticalCounts;
+unsigned criticalDetonateRules{},criticalReceiveRules{},criticalFirepowerRules{};
+void ClearCriticalRules(unsigned slot) {
+    const auto& rules=criticalRules[slot];
+    // Configuration/disconnect only. Every nonzero prior declaration must
+    // be withdrawn once; no per-frame or damage-time maintenance walk.
+    for (size_t i=0;i<rules.size();++i) {
+        if (rules[i]&1) {--criticalCounts[i].detonate;--criticalDetonateRules;}
+        if (rules[i]&2) {--criticalCounts[i].receive;--criticalReceiveRules;}
+        if (rules[i]&4) {--criticalCounts[i].firepower;--criticalFirepowerRules;}
+    }
+    criticalRules[slot].clear();
+}
 bool mixedProviders;
 bool connecting,simulation,viewInput;
 unsigned busy; // stage during dispatch, zero outside a callback
@@ -76,8 +96,10 @@ uint64_t AddListener(uint32_t stage,int32_t priority,uint64_t key,YR_BCallbackV1
     for (unsigned i=list.count;i>pos;--i) {
         list.listeners[i]=list.listeners[i-1];
         if (stage==YR_B_RULE_LAYER) layerValues[i]=layerValues[i-1];
+        if (stage==YR_B_TRIGGER_PLAN) criticalRules[i]=std::move(criticalRules[i-1]);
     }
     if (stage==YR_B_RULE_LAYER) layerValues[pos]={};
+    if (stage==YR_B_TRIGGER_PLAN) criticalRules[pos].clear();
     const uint64_t handle=(++serial<<StageBits)|stage;
     list.listeners[pos]={key,handle,fn,ctx,priority,code,modifiers,details,direct};
     ++list.count;
@@ -96,11 +118,14 @@ int32_t __cdecl Unsubscribe(uint64_t handle) noexcept {
     auto& list=channels[stage];
     // Disconnect only. Erase and compact this channel, releasing both borrows.
     for (unsigned i=0;i<list.count;++i) if (list.listeners[i].handle==handle) {
+        if (stage==YR_B_TRIGGER_PLAN) ClearCriticalRules(i);
         for (++i;i<list.count;++i) {
             list.listeners[i-1]=list.listeners[i];
             if (stage==YR_B_RULE_LAYER) layerValues[i-1]=layerValues[i];
+            if (stage==YR_B_TRIGGER_PLAN) criticalRules[i-1]=std::move(criticalRules[i]);
         }
         if (stage==YR_B_RULE_LAYER) layerValues[list.count-1]={};
+        if (stage==YR_B_TRIGGER_PLAN) criticalRules[list.count-1].clear();
         list.listeners[--list.count]={};
         return 1;
     }
@@ -192,6 +217,8 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
     // other stages, allocate a snapshot or scan world objects here.
     for (unsigned i=0;i<list.count;++i) {
         const auto& listener=list.listeners[i];
+        if (input.stage==YR_B_TRIGGER_PLAN &&
+            (input.data.trigger_plan.flags&(YR_B_CRIT_BEGIN|YR_B_CRIT_ONLY|YR_B_CRIT_RECEIVE)) && criticalRules[i].empty()) continue;
         if (input.stage==YR_B_KEY_RELEASE && listener.key!=held.provider) continue;
         if (listener.keyCode && (listener.keyCode!=input.data.input.key ||
             listener.modifiers!=input.data.input.modifiers)) continue;
@@ -221,6 +248,7 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
             if (event.data.pulse.next) event.data.pulse.next(event.data.pulse.context,nullptr);
         }
         int32_t rc;
+        if (input.stage==YR_B_TRIGGER_PLAN) {criticalListener=i;criticalListenerHandle=listener.handle;}
         if (viewInput || input.stage==YR_B_VISIBLE_ART || input.stage==YR_B_RENDER || input.stage==YR_B_MARKER ||
             input.stage==YR_B_UNDERLAY) localProvider=listener.key;
         try { rc=listener.function(listener.context,&event,&reply); }
@@ -695,6 +723,15 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                         !reply.count || reply.count>YR_B_MAX_ACTIONS || !reply.actions) break;
                 }
                 if (!reply.actions) continue;
+                if (blast && (input.data.trigger_plan.flags&YR_B_CRIT_BEGIN)) {
+                    const auto& context=reply.actions[reply.count-1];
+                    if (context.struct_size==sizeof(context) && context.action==YR_B_CRIT_CONTEXT && !std::isnan(context.vx)) {
+                        const auto bit=1u<<i,pair=3u<<(2*i);
+                        auto& entry=blast->slots[i];
+                        if (((blast->used&pair) || (blast->chances&bit)) && entry.handle!=listener.handle) blast->used&=~pair;
+                        entry.handle=listener.handle;entry.chance=context.vx;blast->chances|=bit;
+                    }
+                }
             } else if (input.stage==YR_B_ORDNANCE) {
                 if (!reply.actions || !reply.count || reply.count>YR_B_MAX_ACTIONS) continue;
             } else if (input.stage==YR_B_KEY) {
@@ -762,6 +799,7 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
             (input.stage==YR_B_PULSE_SLOT && reply.value==YR_B_PULSE_DENY)) break;
     }
     localProvider=0;
+    criticalListener=Capacity;criticalListenerHandle=0;
     viewInput=false;
     busy=0;
     if (cancelHeld && input.stage!=YR_B_KEY_RELEASE) {
@@ -813,6 +851,35 @@ int32_t __cdecl SetLayer(uint64_t handle,int32_t kind,int32_t value) noexcept {
     }
     return 0;
 }
+int32_t __cdecl SetCriticalRule(uint64_t handle,int32_t warhead,uint32_t modes) noexcept {
+    if (busy || (handle&UINT16_MAX)!=YR_B_TRIGGER_PLAN || warhead< -1 || warhead>=65536 || modes>7 ||
+        (warhead==-1 && modes)) return 0;
+    const auto& list=channels[YR_B_TRIGGER_PLAN];
+    // Configuration only, at most 16 listeners. Runtime queries read the
+    // accumulated counts directly and never revisit this channel.
+    for (unsigned slot=0;slot<list.count;++slot) if (list.listeners[slot].handle==handle) {
+        if (!Modules::CriticalRulesAllowed(list.listeners[slot].key) && !(warhead==-1 && !simulation)) return 0;
+        if (warhead==-1) {ClearCriticalRules(slot);return 1;}
+        auto& rules=criticalRules[slot];
+        const size_t n=size_t(warhead)+1;
+        if (!modes && rules.size()<n) return 1;
+        try {
+            if (criticalCounts.size()<n) criticalCounts.resize(n);
+            if (rules.size()<n) rules.resize(n);
+        } catch (...) {return 0;}
+        auto& count=criticalCounts[warhead];const auto old=rules[warhead];
+        if ((old&1)!=(modes&1)) {if (modes&1) {++count.detonate;++criticalDetonateRules;} else {--count.detonate;--criticalDetonateRules;}}
+        if ((old&2)!=(modes&2)) {if (modes&2) {++count.receive;++criticalReceiveRules;} else {--count.receive;--criticalReceiveRules;}}
+        if ((old&4)!=(modes&4)) {if (modes&4) {++count.firepower;++criticalFirepowerRules;} else {--count.firepower;--criticalFirepowerRules;}}
+        rules[warhead]=uint8_t(modes);return 1;
+    }
+    return 0;
+}
+uint32_t CriticalModes(int32_t warhead) noexcept {
+    if (unsigned(warhead)>=criticalCounts.size()) return 0;
+    const auto& c=criticalCounts[warhead];return (c.detonate ? 1u : 0u)|(c.receive ? 2u : 0u)|(c.firepower ? 4u : 0u);
+}
+uint32_t ActiveCriticalModes() noexcept {return (criticalDetonateRules ? 1u : 0u)|(criticalReceiveRules ? 2u : 0u)|(criticalFirepowerRules ? 4u : 0u);}
 int RuleLayer(int kind,int previous,int parsed,int type) noexcept {
     if (!channels[YR_B_RULE_LAYER].count || uint32_t(kind)-1>=4) return parsed;
     auto e=Event(YR_B_RULE_LAYER,parsed);
@@ -877,6 +944,9 @@ void Disconnect() noexcept {
     // Unload barrier, once per module set. Retire all borrowed callbacks
     // including partial connections; never reset serial across reloads.
     if (channels[YR_B_RULE_LAYER].count) std::memset(layerValues,0,sizeof(layerValues));
+    for (auto& rules:criticalRules) std::vector<uint8_t>{}.swap(rules);
+    std::vector<CriticalCount>{}.swap(criticalCounts);
+    criticalDetonateRules=criticalReceiveRules=criticalFirepowerRules=0;
     for (auto& list:channels) if (list.count) list={};
 }
 uint64_t SimulationManifest() noexcept {
@@ -903,11 +973,22 @@ uint64_t SimulationManifest() noexcept {
                 feed(uint32_t(v.values[0])); feed(uint32_t(v.values[1]));
                 feed(uint32_t(v.values[2])); feed(uint32_t(v.values[3]));
             }
+            if (stage==YR_B_TRIGGER_PLAN && !criticalRules[i].empty()) {
+                feed(0x43524954);feed(criticalRules[i].size());
+                for (uint8_t mode:criticalRules[i]) feed(mode);
+            }
         }
     }
     return total ? (digest ? digest : 1) : 0;
 }
 bool InCallback() noexcept { return busy; }
+bool InTriggerCallback() noexcept { return busy==YR_B_TRIGGER_PLAN; }
+bool CapturedCriticalChance(const BlastDraws& blast,double& chance) noexcept {
+    if (!InTriggerCallback() || criticalListener>=Capacity || !(blast.chances&(1u<<criticalListener))) return false;
+    const auto& entry=blast.slots[criticalListener];
+    if (entry.handle!=criticalListenerHandle) return false;
+    chance=entry.chance;return true;
+}
 bool InSimulationCallback() noexcept { return busy && simulation && !Local(busy); }
 bool InView() noexcept { return viewInput; }
 bool InVoice() noexcept { return busy==YR_B_VOICE; }

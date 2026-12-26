@@ -7,6 +7,14 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "_map.h"
 #include "mouse.h"
+#include "_rules.h"
+#include "rules.h"
+#include "globals.h"
+#include "game/extensions/bolt_trails_api.h"
+#include "game/extensions/optional_policies.h"
+#include <algorithm>
+#include <cmath>
+namespace { void DrawAttachedBeams(double inverseRate); }
 #endif
 #include "_surface.h"
 #include "geometry.h"
@@ -96,6 +104,9 @@ void RadBeam::Update_All(void)
 		drop = count * excess;
 	drop /= active;
 	double inverse_rate = 1.0 / rate;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DrawAttachedBeams(inverse_rate);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	for (int i = total - 1; i >= 0; --i) {
 #else
@@ -265,6 +276,85 @@ void RadBeam::Draw_Line(Coord const & from, Coord const & to, short color)
 		LogicalSurface->Draw_Depth_Shaded_Line(TacticalRect, p1, p2, color, d1, d2, false);
 	}
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+struct BeamBudget { int step, lines; };
+static bool TrailPointVisible(const Coord& p)
+{
+	if (!Map.In_Radar(p) || !Map.Is_Valid(p.As_Cell())) return false;
+	const int level=p.Z/LEVEL_LEPTON_H;
+	const int shift=(level>>1)+(level&1);
+	const int x=(p.X>>8)-shift, y=(p.Y>>8)-shift;
+	if (unsigned(x)>=MAP_CELL_W || unsigned(y)>=MAP_CELL_H || !Map.Is_Valid(Cell(x,y))) return false;
+	if ((level&1) && (x+1>=MAP_CELL_W || y+1>=MAP_CELL_H || !Map.Is_Valid(Cell(x+1,y+1)))) return false;
+	return !Map.Is_Shrouded(p) && !Map.Is_Fogged(p);
+}
+// Retained AE segments are already timed by the provider. A stack-local beam
+// borrows the native wave, tint, clipping and depth path without entering
+// RadBeamArray. Rendering cannot tick an object or consume synchronized RNG.
+int32_t __cdecl DrawAttachedSegment(void* ctx,const YR_RadTrailV1* data)
+{
+	auto& budget=*static_cast<BeamBudget*>(ctx);
+	if (!data || data->struct_size<sizeof(*data) || budget.lines<=0) return 0;
+	const auto& v=*data;
+	if (v.period<1 || v.period>4096 || unsigned(v.age)>=unsigned(v.period) ||
+		!std::isfinite(v.amplitude) || v.amplitude<0. || v.amplitude>4096. ||
+		v.rgb< -1 || v.rgb>0xffffff || v.z< -65536 || v.z>524288 || v.tz< -65536 || v.tz>524288 ||
+		unsigned(v.x)>=MAP_CELL_W*CELL_LEPTON || unsigned(v.tx)>=MAP_CELL_W*CELL_LEPTON ||
+		unsigned(v.y)>=MAP_CELL_H*CELL_LEPTON || unsigned(v.ty)>=MAP_CELL_H*CELL_LEPTON) return 1;
+	const Coord start(v.x,v.y,v.z), end(v.tx,v.ty,v.tz);
+	// The native beam uses signed 32-bit squared length. Reject teleport
+	// jumps before that calculation, and never bridge an unseen endpoint.
+	if (std::abs(v.x-v.tx)>8192 || std::abs(v.y-v.ty)>8192 || std::abs(v.z-v.tz)>8192 ||
+		!TrailPointVisible(start) || !TrailPointVisible(end)) return 1;
+	Point2D a,b;
+	TacticalMap->Coord_To_Pixel(start,a);
+	TacticalMap->Coord_To_Pixel(end,b);
+	Rect bounds=TacticalRect;
+	if (!Clip_Line_To_Rect(a,b,bounds)) return 1;
+	RadBeam beam(1);
+	beam.Set_Source(start);
+	beam.Set_Target(end);
+	beam.Set_Period(v.period);
+	beam.Set_Amplitude(v.amplitude);
+	beam.Frame=v.age;
+	beam.Set_Color(v.rgb<0 ? Rule->RadColor : RGBClass(v.rgb>>16,(v.rgb>>8)&255,v.rgb&255));
+	beam.FUN_006599C0();
+	if (!(beam.Length>0.)) return 1;
+	const auto rgb=[](const RGBClass& c) {
+		return short(DSurface::Build_Hicolor_Pixel(c.Get_Red(),c.Get_Green(),c.Get_Blue()));
+	};
+	if (v.amplitude==0. || beam.Length<budget.step*2) {
+		// Both the native segment count and amplitude are divisors. Keep
+		// zero-amplitude and very short trails as a single straight stroke.
+		beam.Draw_Line(start,end,rgb(beam.Color));
+		return --budget.lines>0;
+	}
+	beam.Set_Segment_Length(budget.step);
+	beam.FUN_00659A30();
+	bool visible=true;
+	for (beam.Segment=0;beam.Segment<beam.SegmentCount && budget.lines>0;++beam.Segment) {
+		--budget.lines;
+		beam.FUN_00659AC0();
+		if (beam.Segment+1==beam.SegmentCount) beam.PointB=end;
+		const bool next=TrailPointVisible(beam.PointB);
+		if (visible && next) beam.Draw_Line(beam.PointA,beam.PointB,rgb(beam.Tint));
+		visible=next;
+	}
+	return budget.lines>0;
+}
+void DrawAttachedBeams(double inverseRate)
+{
+	const auto* api=GameExtensions::Policies::Tail<YR_BeamTrailsV1>(YR_BOLT_TRAILS_SERVICE);
+	if (!api || api->base.struct_size<sizeof(*api) || !api->base.context || !api->visit_beams ||
+		!TacticalMap || !LogicalSurface || !Rule) return;
+	const int step=std::isfinite(inverseRate) ? int(std::clamp(inverseRate,1.,10.)*10.) : 100;
+	BeamBudget budget{step,4096};
+	api->visit_beams(api->base.context,Frame,&budget,DrawAttachedSegment);
+}
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00659650
 bool RadBeam::FUN_00659650(void)

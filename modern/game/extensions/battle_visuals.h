@@ -17,20 +17,24 @@ class ScaleScope final {
     ScaleScope* previous{};
     const void* image{};
     int scale{};
+    bool accurateGeometry{}; // opt-in AE unit SHP path only
 public:
     ScaleScope()=default;
     ScaleScope(const ScaleScope&)=delete;
     ScaleScope& operator=(const ScaleScope&)=delete;
     ~ScaleScope() { if (image) current=previous; }
-    void set(const void* shape,int factor) noexcept {
+    void set(const void* shape,int factor,bool accurate=false) noexcept {
         if (!shape || factor<1 || factor==1000 || factor>8000 || image) return;
         previous=current;
         current=this;
         image=shape;
         scale=factor;
+        accurateGeometry=accurate;
     }
     static bool active(const void* shape) noexcept { return current && current->image==shape; }
-    static void sample(bool,const void*&,TRect<int>&,int&,int&) noexcept;
+    static bool accurate(const void* shape) noexcept { return active(shape) && current->accurateGeometry; }
+    static bool geometry(TRect<int>&,int&,int&) noexcept;
+    static void sample(bool,const void*&,TRect<int>&,int&,int&,int sourceStride=0) noexcept;
     void bounds(TRect<int>& dirty,const TRect<int>& frame,int x,int y,int width,int height) const noexcept;
 };
 }

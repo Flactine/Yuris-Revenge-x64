@@ -73,8 +73,8 @@ typedef struct YR_AttachTintRuleV1 {
 } YR_AttachTintRuleV1;
 // Optional ABI 1 damage tail. Received-damage discard counting compares the
 // damaging house against the recipient's owner with this visibility bitmask:
-// owner 1, allies 2, enemies 4, neutral 8, all 15. Zero never counts, which
-// is the original's unset default.
+// owner 1, allies 2, enemies 4, neutral 8, all 15 (default). Explicit
+// none is zero. Legacy providers can still pass zero to disable counting.
 typedef struct YR_AttachDamageRuleV1 {
     YR_AttachTintRuleV1 base;
     uint32_t damage_house;
@@ -95,6 +95,107 @@ typedef struct YR_AttachExpireWeaponRuleV1 {
     uint32_t trigger_on;
     int32_t cumulative_only_once,use_invoker_as_owner;
 } YR_AttachExpireWeaponRuleV1;
+// Optional ABI 1 combat tail, appended after ExpireWeapon. All names and
+// lists are borrowed for this query. A missing tail disables these features.
+// House masks: owner 1, allies 2, enemies 4, neutral 8; all 15.
+// Reflect/vampire multipliers are finite signed values, matching Mix.
+// Target masks match Mix: land 1, water 2, empty 4, infantry 8, units 16,
+// buildings 32, aircraft 64; all 255. Override presence is separate from zero.
+typedef struct YR_AttachCombatRuleV1 {
+    YR_AttachExpireWeaponRuleV1 base;
+    const char* revenge_weapon;
+    uint32_t revenge_houses;
+    int32_t revenge_use_invoker;
+    int32_t reflect_enabled,reflect_detonate,reflect_delay,reflect_override,reflect_has_override,reflect_use_invoker;
+    const char* reflect_warhead;
+    double reflect_multiplier,reflect_chance;
+    uint32_t reflect_houses;
+    int32_t vampire_enabled,vampire_detonate,vampire_delay,vampire_override,vampire_has_override,vampire_use_invoker;
+    const char* vampire_warhead;
+    double vampire_multiplier,vampire_chance;
+    uint32_t vampire_houses,vampire_targets;
+    double crit_multiplier,crit_extra_chance;
+    uint32_t crit_allow_count,crit_deny_count;
+    const char* const* crit_allow;
+    const char* const* crit_deny;
+    int32_t unkillable;
+} YR_AttachCombatRuleV1;
+// Optional ABI 1 conditional armor, application and actual weapon-range tail.
+// Extra range is in cells. Chance is clamped to [0,1], multipliers are finite
+// nonnegative for crit/range; extra crit chance and additive range may be signed.
+typedef struct YR_AttachModifiersRuleV1 {
+    YR_AttachCombatRuleV1 base;
+    uint32_t armor_allow_count,armor_deny_count;
+    const char* const* armor_allow;
+    const char* const* armor_deny;
+    double armor_chance;
+    int32_t armor_delay;
+    uint32_t armor_houses;
+    uint32_t armor_hit_anim_count;
+    const char* const* armor_hit_anims;
+    uint32_t affects_targets;
+    int32_t force_decloak,duration_firepower,duration_target_armor;
+    double range_multiplier,range_extra;
+    uint32_t range_allow_count,range_deny_count;
+    const char* const* range_allow;
+    const char* const* range_deny;
+} YR_AttachModifiersRuleV1;
+
+// Optional ABI 1 lifecycle/visual tail. New discard bits are independent
+// from YR_AttachRuleV1.discard, whose historical values never change.
+enum { YR_AE_IN_RANGE=1, YR_AE_OUT_OF_RANGE=2, YR_AE_UNDEPLOYING=4,
+       YR_AE_HARVESTING=8, YR_AE_MISSION=16, YR_AE_LAND=32,
+       YR_AE_SEQUENCE=64, YR_AE_OWNER_CHANGE=128 };
+typedef struct YR_AttachDrawOffsetV1 {
+    int32_t dx,dy;
+    uint32_t required_count;
+    const char* const* required;
+} YR_AttachDrawOffsetV1;
+typedef struct YR_AttachLifecycleRuleV1 {
+    YR_AttachModifiersRuleV1 base;
+    uint32_t discard_extra;
+    // Public mission IDs 0..31 match the ordered names Sleep, Attack, Move,
+    // QMove, Retreat, Guard, Sticky, Enter, Capture, Eaten, Harvest, Area Guard,
+    // Return, Stop, Ambush, Hunt, Unload, Sabotage, Construction, Selling,
+    // Repair, Rescue, Missile, Harmless, Open, Patrol, Paradrop Approach,
+    // Paradrop Overfly, Wait, Attack Move, Spyplane Approach, Spyplane Overfly.
+    uint32_t mission_count,ai_mission_count,sequence_count;
+    const int32_t* missions;
+    const int32_t* ai_missions;
+    const int32_t* sequences;
+    // Sequence IDs are the documented RA2 infantry sequence order 0..41.
+    // Land bits 0..11: Clear,Road,Water,Rock,Wall,Tiberium,Beach,Rough,Ice,
+    // Railroad,Tunnel,Weeds. No host enum or object layout crosses the ABI.
+    uint32_t land_types;
+    int32_t ai_missions_set,sequence_immediate,move_by_destination,harvesting_stationary;
+    int32_t has_range_override;
+    double range_override_cells;
+    int32_t owner_human_to_computer,owner_computer_to_human,owner_ignore_revert;
+    // Same action IDs as temporal_action: none0 hides1 temporal2 paused3 pausedtemporal4.
+    int32_t animation_offline_action,animation_use_invoker;
+    uint32_t cumulative_animation_count;
+    const char* const* cumulative_animations;
+    int32_t cumulative_restart,cumulative_increment;
+    uint32_t animation_hide_count;
+    const char* const* animation_hide;
+    uint32_t draw_offset_count;
+    const YR_AttachDrawOffsetV1* draw_offsets;
+    // Canonical registered art [LaserTrailTypes] name; null disables the trail.
+    const char* laser_trail_name;
+    double shp_scale_multiplier;
+    int32_t shp_scale_transition;
+} YR_AttachLifecycleRuleV1;
+
+// Optional ABI 1 animation visibility tail. Older lifecycle packages keep
+// their exact size; missing policy defaults to DetachOnCloak=yes (Mix).
+// The cumulative policy array follows cumulative_animations without expansion.
+typedef struct YR_AttachAnimationVisibilityRuleV1 {
+    YR_AttachLifecycleRuleV1 base;
+    int32_t animation_detach_on_cloak;
+    uint32_t cumulative_detach_count;
+    const int32_t* cumulative_detach_on_cloak;
+} YR_AttachAnimationVisibilityRuleV1;
+
 typedef struct YR_AttachItemV1 {
     const char* name;
     int32_t duration,initial,delay,recreate;
@@ -139,6 +240,25 @@ typedef struct YR_AttachCumulativeRemoveV1 {
     const int32_t* remove_min;
     const int32_t* remove_max;
 } YR_AttachCumulativeRemoveV1;
+// Optional ABI 1 warhead response binding, after the cumulative-removal
+// prefix. response_set records actual INI presence, including empty/none and
+// explicit false. A missing tail/key retains the host's preexisting branch.
+// Empty and omitted filter lists both mean suppress all when enabled (Mix);
+// Groups preserves literal none/<none> names, as Mix ParseStringList does.
+// presence bits distinguish an explicit clear from an unconfigured filter.
+enum { YR_AE_RESPONSE_REVENGE=1,YR_AE_RESPONSE_REFLECT=2,
+       YR_AE_RESPONSE_REVENGE_TYPES=4,YR_AE_RESPONSE_REFLECT_TYPES=8,
+       YR_AE_RESPONSE_REFLECT_GROUPS=16 };
+typedef struct YR_AttachResponseBindingV1 {
+    YR_AttachCumulativeRemoveV1 base;
+    uint32_t response_set;
+    int32_t suppress_revenge,suppress_reflect;
+    uint32_t revenge_type_count,reflect_type_count,reflect_group_count;
+    const char* const* revenge_types; // Weapon IDs
+    const char* const* reflect_types; // AE IDs
+    const char* const* reflect_groups; // any matching AE group
+} YR_AttachResponseBindingV1;
+
 typedef struct YR_AttachEffectV1 {
     uint32_t struct_size;
     void (__cdecl *reset)(void);

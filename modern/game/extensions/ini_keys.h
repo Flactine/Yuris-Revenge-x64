@@ -9,7 +9,9 @@ extern "C" {
 typedef void (__cdecl *YR_EntryVisitV1)(void*,const char* text);
 typedef void (__cdecl *YR_ListEntriesV1)(void*,uint32_t,const char*,YR_EntryVisitV1,void*);
 // Host service. Only during scenario configuration with the current
-// YR_SidebarConfigV2.context. RULES and MAP are separate, never merged.
+// YR_SidebarConfigV2.context. RULES, MAP and ART are separate, never merged.
+// Shared simulation wrappers expose ART only for a synchronized provider;
+// unsupported or local-only sources still produce no visits.
 // Visit each stored key (including preserved empty overrides) in section
 // order. Missing sources/sections produce no calls. Text and context are
 // borrowed; copy the key before returning. No writes, reentry or exceptions.

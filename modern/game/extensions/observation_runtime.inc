@@ -10,9 +10,11 @@
 #include "unit_spawn.h"
 #include "phase3_rules.h"
 #include "attach_runtime.h"
+#include "attach_shp.h"
 #include "map_events.h"
 #include "scenario_commands_api.h"
 #include "yrpp_state.hpp"
+#include "yrpp_target.hpp"
 #include <string_view>
 #include "attach_effect.h"
 #include "game/ecs/effect_inputs.h"
@@ -49,17 +51,35 @@ struct ObservationBook {
         uint32_t sourceKind{};
         uint64_t serial{};
         int32_t animation{},resetAnimation{};
+        int64_t reflectReady{},vampireReady{},armorReady{};
+        int32_t lastDiscardSequence=-1,cumulativeVisual{};
     };
     struct Shade { unsigned short color{}; int64_t delta{}; };
     struct Factors {
         Shade shades[4]{}; // owner, ally, enemy, unrestricted observer
         double speed=1.,firepower=1.,armor=1.,rof=1.,experience=1.;
-        bool cloak=false,blocked=false,frozen=false;
+        bool cloak=false,blocked=false,frozen=false,unkillable=false,forceDecloak=false;
     };
     struct Slot;
+    struct VisualGroup {
+        uint64_t stamp{};
+        uint32_t holder=UINT32_MAX,candidate=UINT32_MAX;
+        int64_t remaining{};
+        bool present=false;
+    };
     struct Phobos {
+        std::vector<uint32_t> visualEffects;
+        std::map<std::string,VisualGroup,std::less<>> visualGroups;
+        uint64_t visualEpoch{};
+        int visualOwnerId{};
+        bool visualHidden{},visualCloak{},rebuilding{};
+        int checkedRange=INT_MIN;
+        uint32_t readCursor{};
+        GameExtensions::AttachSHPTween shp{};
         std::vector<Slot*> views; // derived, owned by the same book's stable slot map
         std::vector<Attached> effects;
+        // Derived indices, never serialized. Rebuilt with the existing active pass.
+        std::vector<uint32_t> critEffects,rangeEffects,armorEffects,defenseEffects,vampireEffects;
         std::vector<uint64_t> published; // derived, recipient order only
         std::vector<uint8_t> low;
         std::map<std::string,int,std::less<>> active;
@@ -181,6 +201,7 @@ namespace GameExtensions {
 namespace LayerOrder {
 void Forget(TechnoClass&) noexcept;
 void Commit(TechnoClass&,ObservationBook::Phobos&,TechnoClass* from=nullptr) noexcept;
+unsigned CurrentSlot(const TechnoClass&,uint64_t) noexcept;
 }
 namespace Counters { void TraceLedger(std::FILE*,const TechnoClass&); }
 namespace Obs {
@@ -257,17 +278,51 @@ static unsigned LaserOptions(const YR_BeamRulesDataV1& r) noexcept {
     return mode;
 }
 static std::map<std::string,int,Compare> animationIDs;
-static int EvadeVisual(TechnoClass& unit,const char* name,bool loop=false)
+// Start may synchronously detonate a resource and erase/reallocate the very
+// leases that requested this art. Finish the local fold before starting it.
+// Keep only attachment IDs and expected types, never a lease or live anim.
+struct VisualStarts {
+    struct Entry { int id;const AnimTypeClass* type; };
+    Entry first{};
+    std::vector<Entry> rest;
+    void Queue(AnimClass& anim) {
+        const Entry entry{anim.Fetch_ID(),anim.Type};
+        // The ordinary AI tick is a fallback if staging runs out of memory.
+        anim.LoopDelay=1;
+        if (!first.id) first=entry;
+        else rest.push_back(entry);
+    }
+    bool Flush(TechnoClass& unit,TechnoClass** source=nullptr) const {
+        if (!first.id) return true;
+        const YR::Common::Combat::Engine::Identity receiver(&unit),attacker(source ? *source : nullptr);
+        const auto start=[&](const Entry& entry) {
+            auto* anim=YR::Visuals::Attached(entry.id);
+            if (!anim || anim->OwnerObject!=&unit || anim->TimeToDie || anim->Type!=entry.type ||
+                anim->LoopDelay!=1) return true;
+            anim->LoopDelay=0;
+            anim->Start();
+            if (!receiver.Matches(&unit) || !unit.IsActive || unit.DestructionSettled ||
+                unit.IsInLimbo || unit.Strength<=0) return false;
+            if (source && *source && !attacker.Matches(*source)) *source=nullptr;
+            return true;
+        };
+        if (!start(first)) return false;
+        for (const auto& entry:rest) if (!start(entry)) return false;
+        return true;
+    }
+};
+static int EvadeVisual(TechnoClass& unit,const char* name,bool loop=false,VisualStarts* starts=nullptr)
 {
     if (!name || !*name || unit.IsInLimbo || !unit.IsActive || unit.Strength<=0) return 0;
     auto found=animationIDs.find(name);
     if (found==animationIDs.end()) found=animationIDs.emplace(name,int(AnimTypeClass::From_Name(name))).first;
     if (unsigned(found->second)>=unsigned(AnimTypes.Count()) || !AnimTypes[found->second]) return 0;
-    auto* anim=new AnimClass(AnimTypes[found->second],unit.Center_Coord());
+    auto* anim=new AnimClass(AnimTypes[found->second],unit.Center_Coord(),starts ? 1 : 0);
     if (!anim) return 0;
     if (loop) anim->RemainingIterations=UCHAR_MAX;
     anim->Owner=unit.House;
     anim->Attach_To(&unit);
+    if (starts) starts->Queue(*anim);
     return anim->Fetch_ID();
 }
 static std::set<int> attachedVisuals; // owning IDs only; reset never scans all technos
@@ -1708,7 +1763,9 @@ static bool ValidAttached(const Book::Attached& item) noexcept
         item.start>=0 && item.end>=0 && item.duration &&
         (item.duration<0 ? !item.end : item.end-item.start==item.duration) &&
         item.applied<=1 && item.shots>=0 && item.hits>=0 && item.viewIndex<=1048576 &&
-        item.sourceHouseId>=0 && item.sourceKind<=9 && item.animation>=0 && unsigned(item.resetAnimation)<=1;
+        item.sourceHouseId>=0 && item.sourceKind<=9 && item.animation>=0 && unsigned(item.resetAnimation)<=1 &&
+        item.reflectReady>=0 && item.vampireReady>=0 && item.armorReady>=0 &&
+        item.lastDiscardSequence>=-1 && item.lastDiscardSequence<=41 && unsigned(item.cumulativeVisual)<=1;
 }
 
 static uint32_t BookTag(const Book* b,uint32_t count)
@@ -1727,7 +1784,7 @@ HRESULT Save(const TechnoClass& unit,IStream* stream)
         ULONG n=0;
         return SUCCEEDED(stream->Write(&value,sizeof(value),&n)) && n==sizeof(value);
     };
-    const uint32_t attachedVersion=2;
+    const uint32_t attachedVersion=3;
     if (!put(attachedVersion)) return STG_E_WRITEFAULT;
     const uint32_t tag=BookTag(b,count);
     if (count>65535 || !put(tag)) return STG_E_WRITEFAULT;
@@ -1742,6 +1799,7 @@ HRESULT Save(const TechnoClass& unit,IStream* stream)
         const uint32_t layers=uint32_t(p.effects.size()),levels=uint32_t(p.low.size());
         if (p.seeded<0 || layers>1048576 || levels>65535 || !put(layers) || !put(levels) || !put(p.seeded))
             return STG_E_WRITEFAULT;
+        if (!p.shp.Valid() || !put(p.shp)) return STG_E_WRITEFAULT;
         if (!::YRpp::SaveRecords(p.effects,1048576,[&](const auto& item) {
             return ValidAttached(item) && put(item);
         })) return STG_E_WRITEFAULT;
@@ -1788,7 +1846,7 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
         return SUCCEEDED(stream->Read(&value,sizeof(value),&n)) && n==sizeof(value);
     };
     uint32_t attachedVersion=0;
-    if (!get(attachedVersion) || attachedVersion!=2) return STG_E_INVALIDHEADER;
+    if (!get(attachedVersion) || attachedVersion!=3) return STG_E_INVALIDHEADER;
     uint32_t tag=0,seeded=0;
     if (unit.Observations || !get(tag) || tag>=67108864u) return STG_E_INVALIDHEADER;
     if (!tag) return S_OK;
@@ -1807,6 +1865,7 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
             if (!::YRpp::ExtensionSlot(b->ph).Restore([&](Book::Phobos& p) {
                 uint32_t layers,levels;
                 if (!get(layers) || !get(levels) || !get(p.seeded) || p.seeded<0 || levels>65535) return false;
+                if (!get(p.shp) || !p.shp.Valid()) return false;
                 if (!::YRpp::LoadRecords(p.effects,layers,1048576,[&](auto& rows) {
                     Book::Attached item{};
                     if (!get(item) || !ValidAttached(item) || !LayerOrder::AcceptSerial(item.serial)) return false;
@@ -1926,6 +1985,7 @@ static void CRC(const Book& b,CRCEngine& crc)
     if (b.charge.phase) crc(&b.charge,sizeof(b.charge));
     if (b.ph) {
         crc(b.ph->seeded);
+        crc(&b.ph->shp,sizeof(b.ph->shp));
         for (const auto& item:b.ph->effects) crc(&item,sizeof(item));
         for (auto status:b.ph->low) crc(int(status));
     }
@@ -1980,6 +2040,21 @@ void PhobosTint(const TechnoClass& unit,unsigned view,unsigned short& color,int&
     const auto& shade=p->factors.shades[view];
     color|=shade.color;
     delta=int(std::clamp<int64_t>(int64_t(delta)+shade.delta,-4000,4000));
+}
+double PhobosSHPBoundsScale(const TechnoClass& unit) noexcept { return Obs::PAE::SHPBoundsScale(unit); }
+double PhobosSHPScale(const TechnoClass& unit) noexcept { return Obs::PAE::SHPScale(unit); }
+bool PhobosSHPAnimating(const TechnoClass& unit) noexcept { return Obs::PAE::SHPAnimating(unit); }
+double PhobosFirepower(const TechnoClass& unit) noexcept {
+    // Legacy weapon getters take non-const objects. This is the same read-only
+    // fold used for duration scaling; no armor timer or randomness is consumed.
+    const double value=Obs::PAE::Firepower(const_cast<TechnoClass&>(unit));
+    return std::isfinite(value) && value>=0. ? value : 1.;
+}
+double PhobosCritChance(const TechnoClass& unit,const char* warhead,double base) noexcept {
+    return Obs::PAE::CritChance(unit,warhead,base);
+}
+bool PhobosUnkillable(const TechnoClass& unit) noexcept {
+    return Obs::PAE::Stats(unit).unkillable;
 }
 double PhobosSpeed(const TechnoClass& unit) noexcept { return Obs::PAE::Stats(unit).speed; }
 double PhobosROF(const TechnoClass& unit) noexcept { return Obs::PAE::Stats(unit).rof; }
@@ -2093,6 +2168,8 @@ void ResetObservationWeapons() noexcept {
         anim->TimeToDie=true; anim->Invisible=true; anim->RemainingIterations=1;
     }
     Obs::attachedVisuals.clear();
+    Obs::PAE::grantHouses.clear();
+    Obs::PAE::grantHouseCount=-1;
     Obs::PAE::deaths.clear();
     ++Obs::PAE::rulesEpoch;
     Beams::Reset();

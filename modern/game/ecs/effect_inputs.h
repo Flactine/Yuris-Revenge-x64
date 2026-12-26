@@ -15,7 +15,7 @@ struct EffectInputs {
     bool offline{};
 
     static bool Offline(const TechnoClass& u) {
-        return u.Deactivated || u.IsUnderEMP() || (u.House && u.House->Power < u.House->Drain) ||
+        return u.Deactivated || u.IsUnderEMP() ||
             (u.Fetch_RTTI() == RTTI_BUILDING && !u.IsPowerOnline());
     }
 

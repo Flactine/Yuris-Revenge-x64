@@ -80,9 +80,11 @@ void CheckTrajectory() {
     std::puts("trajectory bounded draws and listener isolation OK");
 }
 }
+#include "yrpp_crit_protocol_check.inc"
 int wmain(int argc,wchar_t** argv) {
     CHECK(argc==3);
     CheckTrajectory();
+    CheckCriticalProtocol();
     auto p=Service();
     {
         auto choose=[](void*,const YR_BEventV1* e,YR_BReplyV1* r)->int32_t {

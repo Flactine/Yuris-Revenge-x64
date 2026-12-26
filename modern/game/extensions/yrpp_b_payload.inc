@@ -1,5 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 namespace {
+// Match Mix's per-original-warhead InApplyCrit guard. Only a committed
+// critical payload permits another critical decision through read scope.
+// A linked stack avoids allocation; scanning this bounded call chain is
+// necessary to stop A->B->A while allowing A->B. Native damage still occurs.
+struct CriticalApplyScope {
+    inline static thread_local const CriticalApplyScope* current{};
+    const CriticalApplyScope* previous;
+    int warhead,depth;
+    explicit CriticalApplyScope(int id) : previous(current),warhead(id),depth(previous ? previous->depth+1 : 1) {current=this;}
+    ~CriticalApplyScope() {current=previous;}
+    static bool Contains(int id) {
+        for (auto* p=current;p;p=p->previous) if (p->warhead==id) return true;
+        return false;
+    }
+};
+struct CriticalReadScope {
+    inline static thread_local const CriticalReadScope* current{};
+    const CriticalReadScope* previous;
+    const BlastDraws* blast;
+    const YR_BEventV1* event;
+    CriticalReadScope(const BlastDraws* value,const YR_BEventV1* input) : previous(current),blast(value),event(input) {current=this;}
+    ~CriticalReadScope() {current=previous;}
+};
+int32_t __cdecl CriticalContext(int32_t field,double* result) noexcept {
+    const auto* current=CriticalReadScope::current;
+    if (!result || !InTriggerCallback() || !current || !current->event) return 0;
+    if (!field) {
+        if (!current->blast) return 0;
+        return CapturedCriticalChance(*current->blast,*result) ? 1 : 0;
+    }
+    if (field!=1 || !current->event->actor.registration) return 0;
+    const TechnoClass* source=nullptr;
+    const int status=TechnoRefs::ResolveRef(&current->event->actor,YR_TECHNO_ANY_TYPE,source);
+    if (!source || (status!=YR_TECHNO_OK && status!=YR_TECHNO_LIMBO) || !source->House) return 0;
+    const double value=PhobosFirepower(*source);
+    if (!std::isfinite(value) || value<0.) return 0;
+    *result=value;return 1;
+}
 struct NameLess {
     using is_transparent=void;
     bool operator()(std::string_view a,std::string_view b) const noexcept {
@@ -162,6 +200,15 @@ int32_t __cdecl Asset(uint64_t generation,int32_t kind,const char* name,int32_t 
     } catch (...) {}
     return -1;
 }
+int CriticalOrdinal(const WarheadTypeClass& wh) noexcept {
+    try {return AssetOrdinal(assets[YR_TYPE_WARHEAD],Warheads,YR::Common::Scenario().generation,YR_TYPE_WARHEAD,nullptr,wh.Fetch_ID());}
+    catch (...) {return -1;}
+}
+int32_t __cdecl RegisterCriticalRule(uint64_t subscription,int32_t warhead,uint32_t modes) noexcept {
+    if (warhead>=0 && (unsigned(warhead)>=unsigned(Warheads.Count()) || !Warheads[warhead])) return 0;
+    if (warhead>=0 && modes && CriticalOrdinal(*Warheads[warhead])!=warhead) return 0;
+    return SetCriticalRule(subscription,warhead,modes);
+}
 bool WorldPoint(YR_BPointV1 p) noexcept {
     return unsigned(p.x)<MAP_CELL_W*CELL_LEPTON && unsigned(p.y)<MAP_CELL_H*CELL_LEPTON &&
         p.z>=-32767 && p.z<=32767 && Map.Is_Valid(Coord(p.x,p.y,p.z).As_Cell());
@@ -322,13 +369,14 @@ int32_t __cdecl DetonateNow(uint64_t token,const YR_BPayloadV1* in,int32_t proje
     const auto* wh=Warheads[in->index];
     return DetonateResolved(in,actor,target,type,wh,nullptr);
 }
-int DetonateResolved(const YR_BPayloadV1* in,TechnoClass* actor,AbstractClass* target,
-    const BulletTypeClass* type,const WarheadTypeClass* wh,WeaponTypeClass* weapon) noexcept {
-    if (!type || !wh || type->Cluster!=1 || type->IsAirburst || type->Splits || type->ShrapnelWeapon)
-        return YR_SIM_REJECTED;
+// Engine-owned, already resolved payloads use native Bullet_Explodes(true).
+// Keep the capability restrictions on untrusted public SDK calls below.
+int NativeBurst(const YR_BPayloadV1* in,TechnoClass* actor,AbstractClass* target,
+    const BulletTypeClass* type,const WarheadTypeClass* wh,WeaponTypeClass* weapon,bool bright) noexcept {
+    if (!type || !wh) return YR_SIM_REJECTED;
     ReadOnlyScope guard;
     const Coord point(in->position.x,in->position.y,in->position.z);
-    auto* shot=Create_Bullet(type,target,actor,in->damage,wh,100,wh->IsBright);
+    auto* shot=Create_Bullet(type,target,actor,in->damage,wh,100,bright);
     if (!shot) return YR_SIM_REJECTED;
     shot->FiringOwnerSlot=actor ? actor->House->HeapID : in->owner.slot;
     shot->FiringOwnerID=actor ? actor->House->Fetch_ID() : in->owner.id;
@@ -341,6 +389,12 @@ int DetonateResolved(const YR_BPayloadV1* in,TechnoClass* actor,AbstractClass* t
     shot->Bullet_Explodes(true);
     shot->Release();
     return YR_SIM_SAMPLED;
+}
+int DetonateResolved(const YR_BPayloadV1* in,TechnoClass* actor,AbstractClass* target,
+    const BulletTypeClass* type,const WarheadTypeClass* wh,WeaponTypeClass* weapon) noexcept {
+    if (!type || !wh || type->Cluster!=1 || type->IsAirburst || type->Splits || type->ShrapnelWeapon)
+        return YR_SIM_REJECTED;
+    return NativeBurst(in,actor,target,type,wh,weapon,wh->IsBright);
 }
 int32_t __cdecl FieldHit(uint64_t token,const YR_BFieldHitV1* in,int32_t* result) noexcept {
     if (!SimulationBridge::Authorized(token)) return YR_SIM_DENIED;
@@ -605,6 +659,35 @@ int ApplyPayload(const YR_BPayloadV1* in,int32_t* result,const YR_BEventV1* even
 }
 }
 
+const WarheadTypeClass* ReactionWarhead(const char* name) noexcept {
+    if (!name || !*name) return Rule ? Rule->C4Warhead : nullptr;
+    const int i=Asset(YR::Common::Scenario().generation,YR_TYPE_WARHEAD,name,-1);
+    return unsigned(i)<unsigned(Warheads.Count()) ? Warheads[i] : nullptr;
+}
+WeaponTypeClass* ReactionWeapon(const char* name) noexcept {
+    if (!name || !*name) return nullptr;
+    const int i=Asset(YR::Common::Scenario().generation,YR_TYPE_WEAPON,name,-1);
+    return unsigned(i)<unsigned(Weapons.Count()) ? Weapons[i] : nullptr;
+}
+bool ReactionBurst(TechnoClass& target,TechnoClass* firer,HouseClass& owner,int amount,
+                   const WarheadTypeClass& wh,WeaponTypeClass* weapon) noexcept {
+    if (!target.IsActive || target.IsInLimbo || target.Strength<=0 || target.DestructionSettled ||
+        (firer && !firer->House) || amount==INT_MIN) return false;
+    const auto at=target.As_Coord();
+    YR_BPayloadV1 row{};
+    row.position={at.X,at.Y,at.Z};
+    row.owner={owner.Fetch_Heap_ID(),owner.Fetch_ID(),YR::Common::Scenario().generation};
+    row.damage=amount;
+    if (!WorldPoint(row.position)) return false;
+    auto* projectile=weapon ? weapon->Bullet : nullptr;
+    if (!weapon) {
+        const int i=PrepareDefaultProjectile();
+        if (unsigned(i)>=unsigned(BulletTypes.Count())) return false;
+        projectile=BulletTypes[i];
+    }
+    return NativeBurst(&row,firer,&target,projectile,&wh,weapon,
+        weapon ? weapon->IsBright : wh.IsBright)==YR_SIM_SAMPLED;
+}
 bool EmitShieldWeapon(TechnoClass& u,const char* name) noexcept {
     if (ReadOnlyScope::Active() || !u.House || !u.IsActive || u.IsInLimbo || u.Strength<=0 ||
         u.DestructionSettled || !name || !*name) return false;
@@ -912,6 +995,11 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
         const auto& item=choice.actions[i];
         if (item.struct_size!=sizeof(item) || (pulse && item.action!=YR_B_DIRECT) || (volley &&
             item.action!=YR_B_SPAWN_SHOT && item.action!=YR_B_SPAWN_POINT)) return false;
+        if (event.stage==YR_B_TRIGGER_PLAN && (event.data.trigger_plan.flags&YR_B_CRIT_ONLY) &&
+            !(item.action&YR_B_CRITICAL) && item.action!=YR_B_CRIT_CONTEXT && item.action!=YR_B_CRIT_ANIM && item.action!=YR_B_CHANCE_ANIM)
+            return false;
+        if (event.stage==YR_B_TRIGGER_PLAN && (event.data.trigger_plan.flags&YR_B_CRIT_BEGIN) &&
+            item.action!=YR_B_CRIT_CONTEXT && item.action!=YR_B_CHANCE_ANIM) return false;
         pending[i]=item;
     }
     const bool launch=event.stage==YR_B_TRIGGER_PLAN && event.kind==YR_B_AFTER_SUPER;
@@ -926,10 +1014,15 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
     const bool alreadyActive=blast && blast->chanceArt,alreadyCritical=blast && blast->critArt;
     for (unsigned i=0;i<choice.count;++i) {
         const auto& item=pending[i];
+        if (item.action==YR_B_CRIT_CONTEXT) {
+            if (!blast || !(event.data.trigger_plan.flags&YR_B_CRIT_BEGIN) || std::isnan(item.vx)) return false;
+            if (i+1!=choice.count) return false;
+            blast->critEnabled|=item.vx>0.;continue;
+        }
         if (item.action==YR_B_CRIT_ANIM || item.action==YR_B_CHANCE_ANIM) {
             if (!blast || event.stage!=YR_B_TRIGGER_PLAN || event.kind!=YR_B_BEFORE_HIT ||
-                unsigned(item.distance)>choice.count-i || unsigned(item.damage)>1) return false;
-            const bool active=item.action==YR_B_CHANCE_ANIM,perTarget=item.damage!=0;
+                unsigned(item.distance)>choice.count-i || unsigned(item.damage)>2) return false;
+            const bool active=item.action==YR_B_CHANCE_ANIM,perTarget=item.damage==1,band=item.damage==2;
             const unsigned size=item.distance>0 ? item.distance : 1;
             for (unsigned j=1;j<size;++j)
                 if (pending[i+j].action!=item.action || pending[i+j].damage!=item.damage ||
@@ -938,13 +1031,25 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
             i+=size-1;
             if (!perTarget && (active ? alreadyActive : alreadyCritical)) continue;
             if (!perTarget) (active ? blast->chanceArt : blast->critArt)=true;
-            const int slot=pending[first+(size>1 ? Random_Pick(0,int(size)-1) : 0)].index;
+            if (!active && !perTarget && blast->shot) {
+                auto& shot=*blast->shot;
+                if (shot.critCount+size>Directional::Shot::CritCapacity) return false;
+                for (unsigned j=0;j<size;++j) {
+                    shot.critAnimations[shot.critCount]=pending[first+j].index;
+                    shot.critGroups[shot.critCount++]=band ? -pending[first+j].distance : pending[first+j].distance;
+                }
+                continue;
+            }
+            const auto damage=event.data.trigger_plan.damage;
+            const unsigned selected=band ? (damage<0 ? size-1 : (std::min)(size-1,unsigned(damage)/25u)) :
+                size>1 ? unsigned(Random_Pick(0,int(size)-1)) : 0u;
+            const int slot=pending[first+selected].index;
             const auto pos=!perTarget && blast->positioned ? blast->center : event.position;
             auto* owner=House(event.owner);
-            if (!WorldPoint(pos) || !owner || unsigned(slot)>=unsigned(AnimTypes.Count()) || !AnimTypes[slot]) continue;
+            if (!WorldPoint(pos) || unsigned(slot)>=unsigned(AnimTypes.Count()) || !AnimTypes[slot]) continue;
             if (auto* anim=new AnimClass(AnimTypes[slot],Coord(pos.x,pos.y,pos.z))) {
                 if (anim->IsInLimbo) anim->Release();
-                else anim->Owner=owner;
+                else {anim->Owner=owner;BindInvoker(*anim,Live(&event.actor),owner);}
             }
             continue;
         }
@@ -960,7 +1065,14 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
         }
         auto& info=receipt.data.ordnance;
         info.ordinal=int(i);
-        info.status=launch ? SuperPayload(pending[i],event,provider,&info.result,int(i)) :
+        if (pending[i].action&YR_B_CRITICAL) {
+            auto row=pending[i];row.action&=~YR_B_CRITICAL;
+            if (!trigger || event.kind!=YR_B_BEFORE_HIT ||
+                (row.action!=YR_B_DIRECT && row.action!=YR_B_SPLASH && row.action!=YR_B_FULL_WARHEAD) ||
+                (CriticalApplyScope::current && CriticalApplyScope::current->depth>=32)) return false;
+            CriticalApplyScope guard(event.data.trigger_plan.warhead);
+            info.status=ApplyPayload(&row,&info.result,&event,int(i));
+        } else info.status=launch ? SuperPayload(pending[i],event,provider,&info.result,int(i)) :
             ApplyPayload(&pending[i],&info.result,&event,int(i));
         if (Enabled(receipt.stage)) Reduce(receipt);
     }
@@ -969,9 +1081,15 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
 
 #include "yrpp_b_extra_warheads.inc"
 static_assert(sizeof(YR_BEventV1{}.data.trigger_plan)<=sizeof(YR_BFlightV1));
+static_assert(sizeof(YR_BCriticalPlanV1)<=sizeof(YR_BFlightV1));
+using LegacyTriggerPlan=decltype(YR_BEventV1{}.data.trigger_plan);
+static_assert(offsetof(YR_BCriticalPlanV1,firepower)==sizeof(LegacyTriggerPlan));
+static_assert(offsetof(YR_BCriticalPlanV1,samples)==offsetof(LegacyTriggerPlan,samples) &&
+    offsetof(YR_BCriticalPlanV1,victim_owner)==offsetof(LegacyTriggerPlan,victim_owner) &&
+    offsetof(YR_BCriticalPlanV1,incoming)==offsetof(LegacyTriggerPlan,incoming));
 bool Trigger(const YR_BEventV1& batch,const char* weapon,const char* warhead,YR_BHouseV1 victim,
     unsigned flags,BlastDraws* blast,int distance,int incoming) noexcept {
-    if ((!Enabled(YR_B_TRIGGER_PLAN) && !Enabled(YR_B_EXTRA_WARHEADS)) || (ReadOnlyScope::Active() && batch.kind!=YR_B_AFTER_SUPER) ||
+    if ((!Enabled(YR_B_TRIGGER_PLAN) && !Enabled(YR_B_EXTRA_WARHEADS)) || (ReadOnlyScope::Active() && !CriticalApplyScope::current && batch.kind!=YR_B_AFTER_SUPER) ||
         !YR::Common::OnSimulationThread() ||
         YR::Common::Scenario().phase!=YR::Common::Phase::Running) return false;
     auto e=batch;
@@ -979,13 +1097,51 @@ bool Trigger(const YR_BEventV1& batch,const char* weapon,const char* warhead,YR_
     if (e.kind==YR_B_IMPACT) e.kind=YR_B_AFTER_IMPACT;
     const auto& o=batch.data.ordnance;
     e.data.trigger_plan={o.weapon,o.warhead,o.damage,flags,0,nullptr,weapon,warhead,victim,distance,incoming};
+    if (blast && blast->shot && blast->shot->firepower>=0. && std::isfinite(blast->shot->firepower) && !(flags&YR_B_CRIT_RECEIVE)) {
+        e.data.trigger_plan.flags|=YR_B_CRIT_FIREPOWER;
+        e.data.critical_plan.firepower=blast->shot->firepower;
+    }
     double (*draw)()=nullptr;
     if (Scen && Scen->RandomNumber.Valid_State() && !Scen->RandomNumber.unknown_00)
         draw=[] { return Random_Double(0.,1.); };
+    const CriticalReadScope context(blast,&e);
     const auto choice=Enabled(YR_B_TRIGGER_PLAN) ? ChooseTrigger(e,draw,blast) : YR_BReplyV1{};
     const bool applied=choice.count && CommitBatch(e,choice,blast);
     const bool extras=e.kind==YR_B_AFTER_IMPACT && RunExtraWarheads(e,draw);
     return applied || extras;
+}
+bool BeginCriticalBlast(BlastDraws& draws,YR_BPointV1 at,const TechnoClass* actor,const HouseClass* house,
+    const WarheadTypeClass& wh,int damage,const Directional::Shot* shot) noexcept {
+    draws.center=at;draws.positioned=true;draws.shot=shot;
+    if (!MayDetonateCritical(wh) || !Enabled(YR_B_TRIGGER_PLAN) || (ReadOnlyScope::Active() && !CriticalApplyScope::current)) return false;
+    auto e=Native(YR_B_TRIGGER_PLAN,0,house ? house : actor ? actor->House : nullptr,actor);
+    e.owner.generation=YR::Common::Scenario().generation;
+    e.kind=YR_B_BEFORE_HIT;e.position=at;
+    e.data.ordnance.weapon=shot && shot->weapon ? shot->weapon->Fetch_ID() : -1;
+    e.data.ordnance.warhead=wh.Fetch_ID();e.data.ordnance.damage=damage;
+    unsigned flags=YR_B_CRIT_BEGIN|YR_B_CRIT_PROTOCOL;
+    if (CriticalApplyScope::current) flags|=YR_B_CRIT_ONLY;
+    if (CriticalApplyScope::Contains(wh.Fetch_ID())) flags|=YR_B_CRIT_IN_APPLY;
+    Trigger(e,shot && shot->weapon ? shot->weapon->Name() : nullptr,wh.Name(),{},flags,&draws);
+    return draws.critEnabled;
+}
+bool CriticalImpactArt(const Directional::Shot& shot,YR_BPointV1 at,const TechnoClass* actor,const HouseClass* house,
+    const WarheadTypeClass& wh,int damage,bool bright,int zAdjust,bool splash) noexcept {
+    if (!shot.critCount || splash || !WorldPoint(at)) return false;
+    for (unsigned i=0;i<shot.critCount;) {
+        const bool band=shot.critGroups[i]<0;
+        const unsigned count=band ? unsigned(-shot.critGroups[i]) : shot.critGroups[i]>0 ? unsigned(shot.critGroups[i]) : 1u;
+        if (count>shot.critCount-i) return false;
+        const unsigned selected=i+(band ? (damage<0 ? count-1 : (std::min)(count-1,unsigned(damage)/25u)) :
+            count>1 ? unsigned(Random_Pick(0,int(count)-1)) : 0u);
+        const int slot=shot.critAnimations[selected];i+=count;
+        if (unsigned(slot)>=unsigned(AnimTypes.Count()) || !AnimTypes[slot]) continue;
+        if (auto* anim=new AnimClass(AnimTypes[slot],Coord(at.x,at.y,at.z),0,1,ShapeFlags_Type(0x2600),zAdjust)) {
+            if (anim->IsInLimbo) anim->Release();
+            else {anim->Owner=const_cast<HouseClass*>(house);BindInvoker(*anim,const_cast<TechnoClass*>(actor),const_cast<HouseClass*>(house));Mark_Bright_Anim(anim,&wh,bright);}
+        }
+    }
+    return true;
 }
 namespace {
 // Only the roster-checked reader accepts limbo. Never broaden Live(),
@@ -1100,30 +1256,55 @@ bool HitSeats(YR_BEventV1 e,const WarheadTypeClass& wh,YR_BHouseV1 carrierOwner,
 }
 bool TriggerHit(BlastDraws& draws,const TechnoClass& victim,const TechnoClass* actor,const HouseClass* house,
     const WarheadTypeClass& wh,int damage,int distance,const Directional::Shot* shot) noexcept {
-    if (ReadOnlyScope::Active() || !victim.IsActive || victim.IsInLimbo || victim.Strength<=0 ||
+    if ((ReadOnlyScope::Active() && !CriticalApplyScope::current) || !victim.IsActive || victim.IsInLimbo || victim.Strength<=0 ||
         victim.DestructionSettled || !victim.House) return false;
     const auto* weapon=shot ? shot->weapon : nullptr;
     auto e=Native(YR_B_TRIGGER_PLAN,0,house ? house : actor ? actor->House : nullptr,actor,&victim);
     if (!e.target.registration) return false;
     const auto at=victim.As_Coord();
     e.kind=YR_B_BEFORE_HIT;
+    e.owner.generation=YR::Common::Scenario().generation;
     e.position={at.X,at.Y,at.Z};
     e.data.ordnance.weapon=weapon ? weapon->Fetch_ID() : -1;
     e.data.ordnance.warhead=wh.Fetch_ID();
     e.data.ordnance.damage=damage;
     const auto original=HouseKey(victim.House);
     const bool seats=damage && victim.Cargo.How_Many() && Enabled(YR_B_SEAT_HIT);
-    unsigned flags=shot && shot->intercepted ? YR_B_CRIT_INTERCEPTED : 0;
+    unsigned flags=YR_B_CRIT_PROTOCOL | (shot && shot->intercepted ? YR_B_CRIT_INTERCEPTED : 0);
+    if (CriticalApplyScope::current) flags|=YR_B_CRIT_ONLY;
+    if (CriticalApplyScope::Contains(wh.Fetch_ID())) flags|=YR_B_CRIT_IN_APPLY;
+    draws.shot=shot;
     if (victim.IsStrange()) flags|=YR_B_CRIT_STRANGE;
     if (Shield::BlocksCritical(victim)) flags|=YR_B_CRIT_SHIELDED;
     if (const auto* cell=victim.Get_Cell_Ptr()) {
         flags|=YR_B_CRIT_SURFACE;
-        if (!victim.IsOnBridge && cell->Land_Type()==LAND_WATER) flags|=YR_B_CRIT_WATER;
+        if (cell->Land_Type()==LAND_WATER) flags|=YR_B_CRIT_WATER;
     }
     const bool applied=Trigger(e,weapon ? weapon->Name() : nullptr,wh.Name(),original,flags,
         &draws,distance,shot ? shot->incoming : -1);
     return (seats && HitSeats(e,wh,original,distance)) || applied;
 }
+bool DirectCriticalHit(const TechnoClass& victim,const TechnoClass* actor,const HouseClass* house,
+    const WarheadTypeClass& wh,int damage,int distance) noexcept {
+    if (!damage || !MayReceiveCritical(wh) || !Enabled(YR_B_TRIGGER_PLAN) || !victim.IsActive || victim.IsInLimbo || victim.Strength<=0 ||
+        victim.DestructionSettled || !victim.House || (ReadOnlyScope::Active() && !CriticalApplyScope::current)) return false;
+    auto e=Native(YR_B_TRIGGER_PLAN,0,actor ? actor->House : house,actor,&victim);
+    e.owner.generation=YR::Common::Scenario().generation;
+    const auto at=victim.As_Coord();e.position={at.X,at.Y,at.Z};e.kind=YR_B_BEFORE_HIT;
+    e.data.ordnance.weapon=-1;e.data.ordnance.warhead=wh.Fetch_ID();e.data.ordnance.damage=damage;
+    unsigned flags=YR_B_CRIT_PROTOCOL|YR_B_CRIT_ONLY|YR_B_CRIT_RECEIVE;
+    if (CriticalApplyScope::Contains(wh.Fetch_ID())) flags|=YR_B_CRIT_IN_APPLY;
+    if (victim.IsStrange()) flags|=YR_B_CRIT_STRANGE;
+    if (Shield::BlocksCritical(victim)) flags|=YR_B_CRIT_SHIELDED;
+    if (const auto* cell=victim.Get_Cell_Ptr()) {
+        flags|=YR_B_CRIT_SURFACE;
+        if (cell->Land_Type()==LAND_WATER) flags|=YR_B_CRIT_WATER;
+    }
+    BlastDraws draws;draws.center=e.position;draws.positioned=true;
+    return Trigger(e,nullptr,wh.Name(),HouseKey(victim.House),flags,&draws,distance);
+}
+bool MayReceiveCritical(const WarheadTypeClass& wh) noexcept {return (ActiveCriticalModes()&2) && (CriticalModes(CriticalOrdinal(wh))&2);}
+bool MayDetonateCritical(const WarheadTypeClass& wh) noexcept {return (ActiveCriticalModes()&1) && (CriticalModes(CriticalOrdinal(wh))&1);}
 void CombatTrigger(int kind,const TechnoClass* actor,const AbstractClass* target,
     const WeaponTypeClass* weapon,const WarheadTypeClass* wh,int damage,bool forced,const HouseClass* owner) noexcept {
     if (!Enabled(YR_B_TRIGGER_PLAN) || ReadOnlyScope::Active() || (!actor && !target)) return;
@@ -2069,7 +2250,6 @@ bool CellPulse(AnimClass* a) noexcept {
 
 void Kill(const TechnoClass* victim,const TechnoClass* actor,const HouseClass* owner,bool captured) noexcept {
     if (!victim || !victim->TClass) return;
-    if (!captured && Enabled(YR_B_LAYER_CHANGE)) EndingLayers(*victim);
     const bool report=Enabled(YR_B_KILL);
     const bool local=PlayerPtr && Enabled(YR_B_LOCAL_LOSS);
     if (!report && !local) return;

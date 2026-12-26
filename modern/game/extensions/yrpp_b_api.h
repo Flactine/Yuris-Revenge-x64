@@ -1113,12 +1113,22 @@ typedef struct YR_BPictureV1 { int32_t frame,brightness,dx,dy,scale,visible,imag
 // leptons. Height fields are valid for shadow events with ALTITUDE.
 // cruise is the native jumpjet, flight or rules cruise baseline.
 enum { YR_B_ALTITUDE=1,YR_B_AIRCRAFT_ART=2,YR_B_JET_ART=4,
-       YR_B_SELECTED_ART=8,YR_B_HOVER_ART=16,YR_B_VOXEL_ART=32 };
+       YR_B_SELECTED_ART=8,YR_B_HOVER_ART=16,YR_B_VOXEL_ART=32,YR_B_SHP_AE=64 };
 typedef struct YR_BPictureViewV1 {
     YR_BPictureV1 base;
     uint32_t size,flags;
     int32_t altitude,cruise,category,rank;
 } YR_BPictureViewV1;
+// SHP only, when size covers this view and YR_B_SHP_AE is set. Reuses
+// the two shadow-only altitude words, leaving event size/alignment intact.
+// vx is the final scale in thousandths, after ART * effect and ART cap.
+// PASS retains the host effect. No other stage consumes this view.
+typedef struct YR_BSHPViewV1 {
+    YR_BPictureV1 base;
+    uint32_t size,flags;
+    double effect;
+    int32_t category,rank;
+} YR_BSHPViewV1;
 // UNIT_ART is local to the visible vehicle or aircraft body. kind is
 // YR_TECHNO_UNIT or YR_TECHNO_AIRCRAFT. water excludes bridges. Read
 // private effects by actor only during this call. The host does not
@@ -1360,10 +1370,19 @@ enum { YR_B_DIRECT=1,YR_B_SPLASH=2,YR_B_SPAWN_SHOT=3,YR_B_SPAWN_POINT=4,
     YR_B_RESET_GATTLING=12,
     // BEFORE_HIT only. Contiguous choices with distance=N, N-1,...1
     // select one animation. Zero means create this entry unconditionally.
-    YR_B_CRIT_ANIM=13, YR_B_CHANCE_ANIM=14 };
+    // CRIT_ANIM damage: 0 impact, 1 affected target, 2 impact damage/25
+    // band (full Crit protocol only). CHANCE_ANIM uses impact position.
+    // CRIT_CONTEXT must end a BEGIN batch; vx is the captured effective probability.
+    YR_B_CRIT_ANIM=13, YR_B_CHANCE_ANIM=14, YR_B_CRIT_CONTEXT=15 };
 enum { YR_B_CRIT_SURFACE=0x10000, YR_B_CRIT_WATER=0x20000,
-       YR_B_CRIT_STRANGE=0x40000, YR_B_CRIT_INTERCEPTED=0x80000, YR_B_CRIT_SHIELDED=0x100000 };
-enum { YR_B_AT_PROVIDER=256 };
+       YR_B_CRIT_STRANGE=0x40000, YR_B_CRIT_INTERCEPTED=0x80000, YR_B_CRIT_SHIELDED=0x100000,
+       YR_B_CRIT_BEGIN=0x200000, YR_B_CRIT_FIREPOWER=0x400000,
+       YR_B_CRIT_ONLY=0x800000, YR_B_CRIT_IN_APPLY=0x1000000,
+       YR_B_CRIT_PROTOCOL=0x2000000, YR_B_CRIT_RECEIVE=0x4000000 };
+// CRITICAL marks only DIRECT/SPLASH/FULL_WARHEAD returned by BEFORE_HIT.
+// It negotiates the per-original-warhead recursion guard; ordinary payloads
+// retain their existing nonrecursive behavior.
+enum { YR_B_AT_PROVIDER=256, YR_B_CRITICAL=512 };
 enum { YR_B_AFTER_SHOT=5,YR_B_AFTER_KILL,YR_B_AFTER_IMPACT,YR_B_AFTER_HIT,
     // First eligible hit per victim in a blast, before native damage.
     // position=victim, trigger_plan.distance=impact distance. With
@@ -1395,6 +1414,18 @@ typedef struct YR_BParentV1 {
     int32_t instance,phase,ordinal;
     YR_BPointV1 destination;
 } YR_BParentV1;
+// Negotiated full-crit input view. This is a union sibling of trigger_plan,
+// never an extension of that existing member. Its complete old prefix keeps
+// all offsets; FIREPOWER authorizes reading the shot-time multiplier.
+typedef struct YR_BCriticalPlanV1 {
+    int32_t weapon,warhead,damage;
+    uint32_t flags,count;
+    const double* samples;
+    const char *weapon_name,*warhead_name;
+    YR_BHouseV1 victim_owner;
+    int32_t distance,incoming;
+    double firepower;
+} YR_BCriticalPlanV1;
 typedef struct YR_BPayloadV1 {
     uint32_t struct_size,action;
     YR_TechnoRefV1 source,target; // zero source allowed; DIRECT requires target
@@ -1627,6 +1658,12 @@ typedef struct YR_BLayerArmorV1 {
     YR_BLayerInfoV1 base;
     int32_t known,remaining;
 } YR_BLayerArmorV1;
+// Optional effect_layer output for identity-sensitive visuals. Zero means
+// unknown. Refresh/transfer keep the serial, a replacement starts a new one.
+typedef struct YR_BLayerIdentityV1 {
+    YR_BLayerArmorV1 base;
+    uint64_t serial;
+} YR_BLayerIdentityV1;
 enum { YR_B_INDEX_ADD=1,YR_B_INDEX_REMOVE,YR_B_INDEX_MOVE };
 // Stable within a scenario and its saves. Creation order includes inactive
 // and waiting layers. Refresh and transfer retain serial. A new instance
@@ -1718,6 +1755,12 @@ typedef struct YR_BMotionSampleV1 {
     YR_BPointV1 point;
     int32_t underground,drop_pod,observer,allied,sensed,shrouded,fog;
 } YR_BMotionSampleV1;
+// Optional local-presentation sample. Never supplied to a simulation motion
+// plan. Advertise the full byte count and verify it before using house_rgb.
+typedef struct YR_BMotionColorV1 {
+    YR_BMotionSampleV1 base;
+    int32_t house_rgb; // 0xRRGGBB or -1 if no color is available
+} YR_BMotionColorV1;
 typedef struct YR_BMotionV1 {
     const char* name;
     int32_t removed,mission,moving_order,cloaked,uncloaking,selected,hovered;
@@ -2081,6 +2124,7 @@ typedef struct YR_BEventV1 {
         struct { int32_t site_type,slot,weapon,self,linked; } cannon; // kind=YR_B_PULSE_*
         YR_BPictureV1 picture; // VOXEL..SPRITE
         YR_BPictureViewV1 picture_view;
+        YR_BSHPViewV1 shp_view;
         YR_BUnitArtV1 unit_art;
         YR_BBadgeInputV1 badge;
         // SEQUENCE_RATE: accepted Do_Action only, after wet/air mapping.
@@ -2089,6 +2133,7 @@ typedef struct YR_BEventV1 {
         // 1 raw, 2 normalize by synchronized game speed. PASS preserves both.
         struct { int32_t normalized,game_speed,frames; } sequence_rate;
         YR_BOrdnanceV1 ordnance;
+        YR_BCriticalPlanV1 critical_plan;
         YR_BWorldHitV1 world_hit;
         struct {
             int32_t weapon,warhead,damage; // Fetch_ID or -1, signed amount
@@ -2619,6 +2664,28 @@ typedef struct YR_BOrderedLayersV1 {
     YR_BOperationsV1 base;
     int32_t (__cdecl *ordered_layer)(int32_t ordinal,YR_BLayerRecordV1* out);
 } YR_BOrderedLayersV1;
+// Optional ABI 1 full Crit protocol, after ordered layers so old tail offsets remain stable.
+// Querying this complete registered prefix also negotiates BEGIN, critical_plan,
+// CRITICAL payloads and deferred impact art defined above.
+// Synchronized battle callback only. Resolve the current firer's active AE
+// leases for this original warhead after veteran chance scaling. No RNG or
+// mutation; result = base * product(max(multiplier,0)) + sum(extraChance).
+// Values are intentionally not clamped to [0,1]. Returns 1 on success; 0
+// leaves output unchanged. Missing/short tail preserves the original chance.
+typedef struct YR_BCritOperationsV1 {
+    YR_BOrderedLayersV1 base;
+    int32_t (__cdecl *crit_chance)(const YR_TechnoRefV1* firer,int32_t warhead,
+        double base_chance,double* result);
+    // Configure only, bound to this TRIGGER_PLAN subscription. Modes 1:
+    // detonation, 2: ReceiveDamage, 4: needs shot firepower snapshots; zero clears a type. warhead=-1 clears
+    // this subscription's previous catalog on reset. Unsubscribe revokes it.
+    int32_t (__cdecl *set_critical_rule)(uint64_t subscription,int32_t warhead,uint32_t modes);
+    // Current synchronous TRIGGER_PLAN callback only. Returns the chance
+    // captured at this blast's BEGIN (field 0), or the current event source's
+    // complete firepower multiplier (field 1). 0 leaves output unchanged.
+    int32_t (__cdecl *critical_context)(int32_t field,double* result);
+} YR_BCritOperationsV1;
+
 #pragma pack(pop)
 #ifdef __cplusplus
 }

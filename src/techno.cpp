@@ -2720,6 +2720,7 @@ bool TechnoClass::In_Weapon_Range(Coord const & coord, AbstractClass * target, W
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	range=GameExtensions::Battle::FireGeometry::Reach(*this,*weapon,target,range);
+	range=GameExtensions::Obs::PAE::Range(*this,*weapon,range);
 	range=GameExtensions::Battle::RearmRange(*this,*weapon,target,range,false);
 	// Never edit the shared weapon, even temporarily. Leave space for map bonuses.
 	if (extra) range=int(std::clamp<int64_t>(int64_t(range)+extra,0,INT_MAX/2));
@@ -4721,6 +4722,7 @@ void TechnoClass::Cloaking_AI(bool)
 // Ares 3.0p1 new/cloak. Loss of self-cloak can still leave generator coverage.
 bool TechnoClass::Can_Cloak(bool allowGenerator) const
 {
+	if (Observations && GameExtensions::Obs::PAE::Stats(*this).forceDecloak) return false;
 	const bool active = !DriverKilled && !Deactivated && (Is_Allowed_To_Recloak() || Has_Ability(ABILITY_CLOAK)) && AresOperator::Operated(*this);
 	if (!active && !allowGenerator) return false;
 	const auto * type = Techno_Type_Class();
@@ -5871,7 +5873,7 @@ int TechnoClass::Estimate_Damage(TechnoClass * target, WeaponTypeClass const * w
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		damage = GameExtensions::Obs::PAE::Truncate((double)damage / (target->House->GetArmorMultiplier(Techno_Type_Class()) *
-			target->ArmorBias * target->Effects.Armor * GameExtensions::Obs::PAE::Stats(*target).armor));
+			target->ArmorBias * target->Effects.Armor * GameExtensions::Obs::PAE::Armor(*target,weapon->WarheadPtr,House,GameExtensions::Obs::PAE::ArmorQuery::Estimate)));
 #else
 		damage = (int)((double)damage / (target->House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
 #endif
@@ -7488,6 +7490,7 @@ int TechnoClass::Weapon_Range(int which) const
 		int range = weapon->Range;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		range=GameExtensions::Battle::FireGeometry::Reach(*this,*weapon,nullptr,range);
+		range=GameExtensions::Obs::PAE::Range(*this,*weapon,range);
 		if (range!=-512) range=GameExtensions::Battle::RearmRange(*this,*weapon,nullptr,range,false);
 #endif
 		if (Techno_Type_Class()->OpenTopped) {
@@ -7874,12 +7877,14 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	if (relative) damage = warhead->Relative_Damage(*this, damage);
 	GameExtensions::Obs::ShieldHit pendingEvade;
 	if (!GameExtensions::Obs::Hit(*this,warhead,damage,raw_hit,source,house,forced,no_crew,pendingEvade)) return RESULT_NONE;
-	if (Tag && IsActive && Strength>0) {
+	if (warhead && damage && GameExtensions::Battle::MayReceiveCritical(*warhead)) {
 		const YR::Common::Combat::Engine::Identity recipient(this), attacker(source);
-		GameExtensions::Obs::PAE::Hit(*this,warhead,source,damage,house);
-		if (!recipient.Matches(this) || !IsActive || Strength<=0) return RESULT_ALREADY_DESTROYED;
-		if (!attacker.Matches(source)) source=nullptr;
-	} else GameExtensions::Obs::PAE::Hit(*this,warhead,source,damage,house);
+		if (GameExtensions::Battle::DirectCriticalHit(*this,source,house,*warhead,damage,distance)) {
+			if (!recipient.Matches(this) || !IsActive || IsInLimbo || Strength<=0) return RESULT_ALREADY_DESTROYED;
+			if (source && !attacker.Matches(source)) source=nullptr;
+		}
+	}
+	if (!GameExtensions::Obs::PAE::Hit(*this,warhead,source,house)) return RESULT_ALREADY_DESTROYED;
 	const int protection=!forced && IsIronCurtained()
 		? GameExtensions::Battle::Protection(*this,warhead,source,house,damage,true) : 0;
 	if (protection<0 && negative) { damage=0; return RESULT_NONE; }
@@ -7902,8 +7907,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	if (!forced && !negative) {
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Obs::VisualStarts armorStarts;
 		damage = GameExtensions::Obs::PAE::Truncate((double)damage / (House->GetArmorMultiplier(Techno_Type_Class()) *
-			ArmorBias * Effects.Armor * GameExtensions::Obs::PAE::Stats(*this).armor));
+			ArmorBias * Effects.Armor * GameExtensions::Obs::PAE::Armor(*this,warhead,source && source->House ? source->House : house,
+				GameExtensions::Obs::PAE::ArmorQuery::Impact,&armorStarts)));
+		if (!armorStarts.Flush(*this,&source)) return RESULT_ALREADY_DESTROYED;
 #else
 		damage = (int)((double)damage / (House->GetArmorMultiplier(Techno_Type_Class()) * ArmorBias));
 #endif
@@ -8191,6 +8199,11 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 					warhead,beforeHit,forced,house);
 				if (!dying.Matches(this)) return RESULT_ALREADY_DESTROYED;
 				if (source && !hitSource.Matches(source)) source=nullptr;
+			}
+			if (beforeHit>0 && source && Observations) {
+				if (!hitSource.Matches(source)) source=nullptr;
+				if (!GameExtensions::Obs::PAE::Responses::Revenge(*this,source,warhead))
+					return RESULT_ALREADY_DESTROYED;
 			}
 			GameExtensions::Units::OnDestroyed(*this);
 			if (Cargo.Is_Something_Attached() &&
@@ -8509,12 +8522,8 @@ static bool Growth(TechnoClass& unit, unsigned reason, double amount, const Hous
 	unit.Veterancy.Experience = float(result);
 	return true;
 }
-void CreditHealthChange(TechnoClass* source, ObjectClass& target, int before)
+static void CreditChange(TechnoClass* source, ObjectClass& target, int before)
 {
-	if (target.Is_Techno() && before!=target.Strength && target.Strength>0) {
-		auto& unit=static_cast<TechnoClass&>(target);
-		if (unit.Observations) Obs::PAE::Update(unit);
-	}
 	if (!source || source == &target || !source->IsActive || before == target.Strength ||
 		!target.Is_Techno()) return;
 	const auto* owner = static_cast<TechnoClass&>(target).House;
@@ -8522,6 +8531,27 @@ void CreditHealthChange(TechnoClass* source, ObjectClass& target, int before)
 	const double delta = double(before) - (std::max)(0,target.Strength);
 	if (delta>0 && before>0) Obs::Contribution(static_cast<TechnoClass&>(target),*source);
 	if (delta) Growth(*source,delta > 0 ? YR_XP_DAMAGE : YR_XP_REPAIR,std::abs(delta),owner);
+}
+bool CreditHealthChange(TechnoClass* source, ObjectClass& target, int before)
+{
+	CreditChange(source,target,before);
+	if (target.Is_Techno() && before!=target.Strength && target.Strength>0) {
+		auto& unit=static_cast<TechnoClass&>(target);
+		if (Obs::PAE::Find(unit)) {
+			const YR::Common::Combat::Engine::Identity id(&unit);
+			Obs::PAE::Update(unit);
+			return id.Matches(&unit) && unit.IsActive && unit.Strength>0 && !unit.DestructionSettled;
+		}
+	}
+	return true;
+}
+bool CreditDamage(TechnoClass*& source,ObjectClass& target,int before,const WarheadTypeClass* wh,HouseClass* house)
+{
+	CreditChange(source,target,before);
+	if (!target.Is_Techno() || before<=target.Strength) return true;
+	auto& unit=static_cast<TechnoClass&>(target);
+	if (!unit.Observations && !(source && source->Observations)) return true;
+	return Obs::PAE::Responses::Received(unit,source,wh,house,before-(std::max)(0,target.Strength));
 }
 }
 // Ares 3.0p1, new/customizableveterancy. A proxy changes the XP recipient,
@@ -8624,6 +8654,19 @@ static bool DestructionTriggers(TechnoClass& victim, TechnoClass*& attacker, Hou
 	if ((attacker || credited) && !spring(TEVENT_DESTROYED)) return false;
 	return spring(TEVENT_DESTROYED_ANY) && spring(TEVENT_DESTROYED_ANY_X);
 }
+// ExpireWeapon.Death does not require a layer change subscriber. Its native
+// explosion can remove the killer before scoring and local loss reporting.
+static bool EndDeathEffects(TechnoClass& victim,TechnoClass*& attacker)
+{
+	const auto* p=GameExtensions::Obs::PAE::Find(victim);
+	if (!p || p->effects.empty()) return true;
+	const YR::Common::Combat::Engine::Identity target(&victim),source(attacker);
+	GameExtensions::Battle::EndingLayers(victim);
+	if (!target.Matches(&victim)) return false;
+	if (attacker && (!source.Matches(attacker) || !attacker->IsActive || attacker->Strength<=0))
+		attacker=nullptr;
+	return true;
+}
 #endif
 
 // FUNCTION: GAMEMD 0x00702D40
@@ -8637,7 +8680,9 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
         GameExtensions::Control::ConfirmedDeath(*this,destroyer?destroyer->House:nullptr,destroyer);
     }
 	if (GameExtensions::Modules::claimed) GameExtensions::Modules::ForgetClaims(Fetch_ID());
-	GameExtensions::Battle::Kill(this,destroyer,destroyer ? destroyer->House : nullptr,captureLoss);
+	auto* const credited=destroyer ? destroyer->House : nullptr;
+	if (!captureLoss && !EndDeathEffects(*this,destroyer)) return;
+	GameExtensions::Battle::Kill(this,destroyer,credited,captureLoss);
 	const bool reportLoss=House && GameExtensions::Counters::Active(YR_CT_LOSS) &&
 		(!captureLoss || GameExtensions::Battle::UnitRule(YR_B_RULE_COUNTER_EVENT,*this,destroyer,0,0,1,1));
 	if (captureLoss && GameTrace::effectEvents)
@@ -8651,7 +8696,7 @@ void TechnoClass::RegisterDestruction(TechnoClass * destroyer)
 	int total_recorded = 0;
 	int points = Techno_Type_Class()->Cost_Of(House);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Tag && !DestructionTriggers(*this, destroyer, nullptr)) return;
+	if (Tag && !DestructionTriggers(*this, destroyer, credited)) return;
 	if (!captureLoss) GameExtensions::DropCrate::OnDeath(*this);
 #else
 	if (IsActive && Tag && destroyer) Tag->Spring(TEVENT_ATTACKED, this);
@@ -8772,6 +8817,8 @@ void TechnoClass::Record_The_Kill(HouseClass * source)
 	GameExtensions::AchievementCombat::Died(*this);
 	GameExtensions::Control::ConfirmedDeath(*this,source);
 	if (GameExtensions::Modules::claimed) GameExtensions::Modules::ForgetClaims(Fetch_ID());
+	TechnoClass* noAttacker = nullptr;
+	if (!EndDeathEffects(*this,noAttacker)) return;
 	GameExtensions::Battle::Kill(this,nullptr,source,false);
 	if (House && GameExtensions::Counters::Active(YR_CT_LOSS))
 		GameExtensions::Counters::Run(YR_CT_LOSS,House,TClass->Name(),this,nullptr,TClass->Cost_Of(House),source);
@@ -8779,7 +8826,6 @@ void TechnoClass::Record_The_Kill(HouseClass * source)
 	int total_recorded = 0;
 	int points = Techno_Type_Class()->Cost_Of(House);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	TechnoClass* noAttacker = nullptr;
 	if (Tag && !DestructionTriggers(*this, noAttacker, source)) return;
 	GameExtensions::DropCrate::OnDeath(*this);
 #else
@@ -9743,10 +9789,15 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 		flags = ShapeFlags_Type(flags & ~negflags);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		GameExtensions::Battle::ScaleScope scaleScope;
+		const double aeScale=RTTI==RTTI_UNIT && !zshapefile ? GameExtensions::PhobosSHPScale(*this) : 1.;
+		// TerrainPalette bodies and turrets share one indexed compositor.
+		// Its outer pass applies the complete scale exactly once.
+		const bool composite=aeScale!=1. && static_cast<const UnitClass*>(this)->TerrainPalette;
+		int nativeScale=GameExtensions::ComposePhobosSHPScale(1000,aeScale);
 		const bool aircraftBody=RTTI==RTTI_AIRCRAFT && GameExtensions::Battle::Enabled(YR_B_UNIT_ART) &&
 			Techno_Type_Class() && shapefile==Techno_Type_Class()->Get_Image_Data();
 		if (shapefile && (aircraftBody || GameExtensions::Battle::Enabled(YR_B_SHP))) {
-			const auto opt=GameExtensions::Battle::Picture(YR_B_SHP,this,shapenum,brightness);
+			const auto opt=GameExtensions::Battle::Picture(YR_B_SHP,this,shapenum,brightness,aeScale);
 			if (!opt.visible) return;
 			if (aircraftBody && !zshapefile && visual==VISUAL_NORMAL && IsClearlyVisibleTo(PlayerPtr)) {
 				if (auto* image=GameExtensions::Battle::UnitArt(*this,false,opt.frame)) {
@@ -9775,11 +9826,12 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 				converter=ColorSchemes[opt.palette-1]->Converter;
 			if (opt.frame>=0 && opt.frame<shapefile->Get_Count() &&
 				(!shadow || opt.frame+shapefile->Get_Count()/2<shapefile->Get_Count())) shapenum=opt.frame;
-			if (!zshapefile) scaleScope.set(shapefile,opt.scale);
+			nativeScale=opt.scale;
 			drawpoint.X+=opt.dx;
 			drawpoint.Y+=opt.dy;
 			brightness=opt.brightness;
 		}
+		if (!zshapefile && !composite) scaleScope.set(shapefile,nativeScale,aeScale!=1.);
 #endif
 
 		if (RTTI == RTTI_UNIT && ((UnitClass const *)this)->TerrainPalette) {
@@ -9836,7 +9888,7 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 		if (shadow && YR::Display::sunLight.shadows && (RTTI==RTTI_INFANTRY || mobile) &&
 			visual==VISUAL_NORMAL && !shrouded && Cloak==UNCLOAKED && !IsInTransport && (flying || !HeightAGL) &&
 			!IsBeingWarpedOut() && !IsWarpingIn() && !IsDisguised() &&
-			YR::Display::Draw_Mobile_Shadow(*LogicalSurface,rect,drawpoint,-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height()),
+			aeScale==1. && YR::Display::Draw_Mobile_Shadow(*LogicalSurface,rect,drawpoint,-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height()),
 				shapefile,shapenum,RTTI==RTTI_INFANTRY,-1,flying ? mobile : nullptr))
 			shadow=false;
 		const bool body = RTTI == RTTI_BUILDING && shapefile != static_cast<BuildingClass const *>(this)->Class->BibShape;

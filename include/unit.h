@@ -122,6 +122,8 @@ class UnitClass : public FootClass
 		virtual bool Render(Rect &, bool forced, bool extras_only) const override;
 		virtual void Draw_It(Point2D const & point, Rect const & cliprect) const override;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		virtual Rect Get_Visual_Rect(void) const override;
+		virtual Rect Get_Render_Rect(void) override;
 		virtual void Unit_Draw_Voxel(Point2D xyoff, Rect rect, int intensity, WORD tint, UnitTypeClass * drawclass);
 		virtual void Unit_Draw_Shape(Point2D xyoff, Rect rect, int intensity, int tint, UnitTypeClass * art);
 #else

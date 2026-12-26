@@ -14,6 +14,9 @@ static bool ShapeGeometry(int scale,Rect& rect,int& width,int& height) noexcept 
     rect=Rect(adjust(rect.X),adjust(rect.Y),w,h);
     return true;
 }
+bool ScaleScope::geometry(Rect& rect,int& width,int& height) noexcept {
+    return current && current->accurateGeometry && ShapeGeometry(current->scale,rect,width,height);
+}
 void ScaleScope::bounds(Rect& dirty,const Rect& frame,int x,int y,int width,int height) const noexcept {
     if (!image) return;
     auto scaled=frame;
@@ -24,8 +27,9 @@ void ScaleScope::bounds(Rect& dirty,const Rect& frame,int x,int y,int width,int 
     // falls back to the unscaled frame in the subsequent Draw_Shape.
     dirty=Union(dirty,scaled);
 }
-void ScaleScope::sample(bool rle,const void*& pixels,Rect& rect,int& width,int& height) noexcept {
+void ScaleScope::sample(bool rle,const void*& pixels,Rect& rect,int& width,int& height,int sourceStride) noexcept {
     if (!current || !pixels) return;
+    if (!rle && sourceStride>0 && sourceStride<rect.Width) return;
     Rect scaled=rect;
     int canvasWidth=width,canvasHeight=height;
     if (!ShapeGeometry(current->scale,scaled,canvasWidth,canvasHeight)) return;
@@ -77,7 +81,7 @@ void ScaleScope::sample(bool rle,const void*& pixels,Rect& rect,int& width,int& 
                 decoded=sy;
             }
             input=row;
-        } else input+=sy*rect.Width;
+        } else input+=sy*(sourceStride>0 ? sourceStride : rect.Width);
         auto* start=dst;
         if (rle) dst+=2;
         int gap=0;

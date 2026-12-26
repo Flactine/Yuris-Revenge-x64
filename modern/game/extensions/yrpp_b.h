@@ -3,6 +3,7 @@
 #include "stance_api.h"
 #include "yrpp_b_api.h"
 #include "bounce_api.h"
+namespace GameExtensions::Directional { struct Shot; }
 
 namespace GameExtensions::Battle {
 const YR_BEventsV1* Service() noexcept;
@@ -12,6 +13,10 @@ const YR_BBounceV1* BounceService() noexcept;
 // Once at the end of fresh scenario type registration. Loads restore the vector.
 int PrepareDefaultProjectile() noexcept;
 int32_t __cdecl SetLayer(uint64_t subscription,int32_t kind,int32_t value) noexcept;
+int32_t __cdecl SetCriticalRule(uint64_t subscription,int32_t warhead,uint32_t modes) noexcept;
+uint32_t CriticalModes(int32_t warhead) noexcept;
+uint32_t ActiveCriticalModes() noexcept;
+bool InTriggerCallback() noexcept;
 int RuleLayer(int kind,int previous,int parsed,int type=-1) noexcept;
 void Connecting(bool) noexcept;
 void EnableSimulation(bool) noexcept;
@@ -43,13 +48,17 @@ YR_BReplyV1 ChooseBudget(const YR_BEventV1&) noexcept;
 struct BlastDraws {
     // Stable channel order throughout a synchronous impact. The handle
     // also distinguishes a new connection reusing the listener's index.
-    struct Entry { uint64_t handle; double value[2]; };
+    struct Entry { uint64_t handle; double value[2],chance; };
     Entry slots[16];
     uint32_t used=0;
+    uint32_t chances=0;
     bool chanceArt=false,critArt=false;
+    bool critEnabled=false;
     YR_BPointV1 center{};
     bool positioned=false;
+    const Directional::Shot* shot{}; // borrowed for this synchronous explosion only
 };
+bool CapturedCriticalChance(const BlastDraws&,double&) noexcept;
 YR_BReplyV1 ChooseTrigger(const YR_BEventV1&,double (*sample)(),BlastDraws*,int (*ranged)(int,int)=nullptr) noexcept;
 bool ChooseMapChange(const YR_BEventV1&,double (*sample)(),YR_BMapChangeV1&) noexcept;
 YR_BReplyV1 ChooseSuccessors(const YR_BEventV1&,double (*sample)()) noexcept;

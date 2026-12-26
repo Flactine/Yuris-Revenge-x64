@@ -186,6 +186,18 @@ bool Trigger(const YR_BEventV1&,const char* weapon,const char* warhead,YR_BHouse
     unsigned flags=0,BlastDraws* blast=nullptr,int distance=0,int incoming=-1) noexcept;
 bool TriggerHit(BlastDraws&,const TechnoClass&,const TechnoClass*,const HouseClass*,
     const WarheadTypeClass&,int damage,int distance,const Directional::Shot*) noexcept;
+bool BeginCriticalBlast(BlastDraws&,YR_BPointV1,const TechnoClass*,const HouseClass*,
+    const WarheadTypeClass&,int damage,const Directional::Shot*) noexcept;
+// Resolve through the battle registry. These are host-only immediate operations.
+const WarheadTypeClass* ReactionWarhead(const char*) noexcept;
+WeaponTypeClass* ReactionWeapon(const char*) noexcept;
+bool ReactionBurst(TechnoClass&,TechnoClass*,HouseClass&,int,const WarheadTypeClass&,WeaponTypeClass*) noexcept;
+bool DirectCriticalHit(const TechnoClass&,const TechnoClass*,const HouseClass*,
+    const WarheadTypeClass&,int damage,int distance) noexcept;
+bool MayReceiveCritical(const WarheadTypeClass&) noexcept;
+bool MayDetonateCritical(const WarheadTypeClass&) noexcept;
+bool CriticalImpactArt(const Directional::Shot&,YR_BPointV1,const TechnoClass*,const HouseClass*,
+    const WarheadTypeClass&,int damage,bool bright,int zAdjust,bool splash=false) noexcept;
 void CombatTrigger(int kind,const TechnoClass*,const AbstractClass*,const WeaponTypeClass*,
     const WarheadTypeClass*,int damage,bool forced=false,const HouseClass* owner=nullptr) noexcept;
 bool Provokes(int,const ObjectClass&,const AbstractClass*,const WarheadTypeClass*) noexcept;
@@ -330,7 +342,7 @@ struct ShadowSelection {
     int Read(const TechnoClass*,int,int,int) noexcept;
 };
 int ShadowLayers(const TechnoClass*,int,int,int,int*,int*,int) noexcept;
-YR_BPictureV1 Picture(unsigned,const TechnoClass*,int,int) noexcept;
+YR_BPictureV1 Picture(unsigned,const TechnoClass*,int,int,double effect=1.) noexcept;
 TechnoTypeClass* UnitArt(const TechnoClass&,bool water,int frame=-1) noexcept;
 int DefaultVisual(const TechnoClass&) noexcept;
 bool ExtraShadow(int kind,int type,const char* name) noexcept;

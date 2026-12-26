@@ -35,7 +35,7 @@ void FinalizeRules(const YR_SidebarConfigV2&);
 bool HaveSuperActions();
 void ConfigureSuperAction(const YR_SidebarConfigV2&, const SuperWeaponTypeClass&);
 bool IsSaveAction(const SuperWeaponTypeClass&);
-void CreditHealthChange(TechnoClass* source,ObjectClass& target,int oldHealth);
+bool CreditHealthChange(TechnoClass* source,ObjectClass& target,int oldHealth);
 bool RecruitAliases(const HouseClass*);
 bool SameRecruit(const TechnoTypeClass*, const TechnoTypeClass*);
 void EndRules();

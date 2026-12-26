@@ -26,7 +26,7 @@ namespace SaveFormat {
 // Offline upgrade batches persist sampled state and pending catalog bits.
 // Delayed weapon rounds retain both original houses.
 // Campaign trigger owners and typed house operands retain their exact identity.
-inline constexpr int Version = 94; // Armor declarations separate from resolved warhead values.
+inline constexpr int Version = 95; // Independent attach-effect reaction clocks and lifecycle state.
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -108,7 +108,8 @@ inline constexpr int Version = 94; // Armor declarations separate from resolved 
 // Ground vehicle parking dispatch, independent of formation facing.
 // Independent incoming airstrike links and shared target chains.
 // Warhead armor slots persist declared damage and targeting flags.
-inline constexpr unsigned int Layout = 0x6400008D;
+// Persist per-lease combat and discard state.
+inline constexpr unsigned int Layout = 0x6400008E;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

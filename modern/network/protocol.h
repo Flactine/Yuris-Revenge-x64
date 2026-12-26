@@ -33,7 +33,8 @@ namespace NetworkProtocol {
 // AA: building rally opt-in and vertical Jumpjet launches at airport exits.
 // AF: country-specific protocol selections and attached animation lifetimes.
 // B0: apply registered armor precedence to inherited damage and targeting.
-inline constexpr std::int32_t Version = 0x640700B0;
+// B1: per-layer damage reactions, conditional modifiers and discard edges.
+inline constexpr std::int32_t Version = 0x640700B1;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

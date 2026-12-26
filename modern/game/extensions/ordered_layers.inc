@@ -112,6 +112,13 @@ void Clear() noexcept {
     valid=true;
     restoring=false;
 }
+// Nested combat may remove an earlier lease and compact its recipient's
+// rows. Only consult the existing rank index when the cached slot moved.
+unsigned CurrentSlot(const TechnoClass& u,uint64_t serial) noexcept {
+    if (!serial || !valid || restoring) return UINT_MAX;
+    const auto* row=ranks.find(serial);
+    return row && row->owner==u.Fetch_ID() && row->kind==u.Fetch_RTTI() ? row->slot : UINT_MAX;
+}
 void BeginRestore(uint64_t high) noexcept {
     Clear();
     restoring=true;

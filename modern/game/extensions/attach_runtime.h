@@ -2,6 +2,9 @@
 #pragma once
 #include <stdint.h>
 class TechnoClass;
+class HouseClass;
+class WarheadTypeClass;
+class ObjectClass;
 struct YR_EffectItemV1;
 namespace GameExtensions {
 int CommandAttach(TechnoClass&,TechnoClass*,const YR_EffectItemV1*,uint32_t) noexcept;
@@ -17,6 +20,11 @@ bool RemovePhobosEffect(TechnoClass&,const char* id,uint32_t channel=0) noexcept
 bool HasPhobosEffect(const TechnoClass&,const char* id) noexcept;
 // Consume derived state only. Drawing never updates a lease or dispatches events.
 void PhobosTint(const TechnoClass&,unsigned view,unsigned short& color,int& delta) noexcept;
+double PhobosFirepower(const TechnoClass&) noexcept;
+double PhobosCritChance(const TechnoClass&,const char* warhead,double base) noexcept;
+bool PhobosUnkillable(const TechnoClass&) noexcept;
+// Called once with actual hull loss, before any trigger can change either endpoint.
+bool CreditDamage(TechnoClass*&,ObjectClass&,int,const WarheadTypeClass*,HouseClass*);
 double PhobosSpeed(const TechnoClass&) noexcept;
 double PhobosROF(const TechnoClass&) noexcept;
 }

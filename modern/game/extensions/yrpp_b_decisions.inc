@@ -549,13 +549,21 @@ TechnoTypeClass* UnitArt(const TechnoClass& t,bool water,int frame) noexcept {
     if (auto* alt=resolve(unsigned(r.value)-1)) return alt;
     return r.count ? resolve(r.count-1) : nullptr;
 }
-YR_BPictureV1 Picture(unsigned stage,const TechnoClass* t,int frame,int brightness) noexcept {
+YR_BPictureV1 Picture(unsigned stage,const TechnoClass* t,int frame,int brightness,double effect) noexcept {
+    static_assert(sizeof(YR_BSHPViewV1)==sizeof(YR_BPictureViewV1) &&
+        offsetof(YR_BSHPViewV1,effect)==offsetof(YR_BPictureViewV1,altitude));
     YR_BPictureV1 p{frame,brightness,0,0,1000,1};
+    const bool scaled=stage==YR_B_SHP && effect!=1. && std::isfinite(effect) && effect>0.;
+    if (scaled) p.scale=ComposePhobosSHPScale(1000,effect);
     if (!Enabled(stage) || !t) return p;
     auto e=Native(stage,frame,t->House,t);
     Viewer(p,t->House,t);
     if (stage==YR_B_SHP) e.kind=ShapePart::Get();
     PictureView(e,*t,p);
+    if (scaled) {
+        const auto& v=e.data.picture_view;
+        e.data.shp_view={v.base,sizeof(YR_BSHPViewV1),v.flags|YR_B_SHP_AE,effect,v.category,v.rank};
+    }
     e.type_index=t->TClass ? t->TClass->Fetch_Heap_ID() : -1;
     const auto r=Decide(e);
     if (r.value<0) p.visible=0;

@@ -18,6 +18,7 @@
 #include <vector>
 #include "game/extensions/yrpp_a.h"
 #include "voc.h"
+#include <climits>
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/anim_attachment.h"
@@ -127,6 +128,50 @@ AnimClass* YR::Visuals::Attached(int id) noexcept
 {
 	auto* anim=AnimAttachments.Find(id);
 	return anim && anim->IsActive && anim->OwnerObject && anim->Fetch_ID()==id ? anim : nullptr;
+}
+
+bool YR::Visuals::SetAttachedOffset(int id,int x,int y) noexcept
+{
+	auto* anim=Attached(id);
+	if (!anim) return false;
+	int priorX=0,priorY=0;
+	AnimAttachments.Offset(id,priorX,priorY);
+	if (priorX==x && priorY==y) return true;
+	anim->Mark(MARK_CHANGE);
+	return AnimAttachments.SetOffset(id,x,y);
+}
+
+bool YR::Visuals::PrepareAttachedType(int id,const AnimTypeClass* requested,bool restart) noexcept
+{
+	auto* anim=Attached(id);
+	if (!anim || !anim->Type || !requested || anim->TimeToDie) return false;
+	if (anim->Type==requested) return true;
+	auto* next=const_cast<AnimTypeClass*>(requested);
+	if (next->End<0) {
+		const auto* image=static_cast<const ShapeSet*>(next->Get_Image_Data());
+		if (!image) return false;
+		next->End=image->Get_Count()/(next->Shadow ? 2 : 1);
+	}
+	if (next->End<=0) return false;
+	if (next->LoopEnd<0) next->LoopEnd=next->End;
+	const double fraction=anim->Type->End>0 ?
+		double(anim->Animation.Fetch_Stage())/anim->Type->End : 0.;
+	int rate=next->Rate;
+	if ((next->RandomRate.Min || next->RandomRate.Max) && next->RandomRate.Min<=next->RandomRate.Max)
+		rate=Random_Pick(next->RandomRate.Min,next->RandomRate.Max);
+	if (next->Normalized) rate=Options.Normalize_Delay(rate);
+	anim->Mark(MARK_CHANGE);
+	anim->Type=next;
+	anim->Accum=0.;
+	anim->UnableToContinue=false;
+	anim->Reverse=next->Reverse;
+	anim->Animation.Set_Rate(rate);
+	anim->Animation.Set_Step(next->Reverse ? -1 : 1);
+	anim->Animation.Set_Stage(restart ? (next->Reverse ? next->End : next->Start) :
+		int((std::clamp)(next->End*fraction,0.,double(next->End))));
+	// Preserve the remaining loop count. The caller stages Start on restart
+	// after the effect book is stable, since it can cause an explosion.
+	return Attached(id)==anim;
 }
 
 void Clear_Anim_Attachments()
@@ -546,9 +591,22 @@ int AnimClass::Sort_Y(void) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 bool GameExtensions::Battle::ExtendFrame(const ObjectClass& obj,int x,int y) noexcept
 {
-	if (!Enabled(YR_B_EXTEND_FRAME) || obj.Fetch_RTTI()!=RTTI_ANIM) return false;
+	if (obj.Fetch_RTTI()!=RTTI_ANIM) return false;
 	const auto& a=static_cast<const AnimClass&>(obj);
 	if (!a.Type) return false;
+	int dx=0,dy=0;
+	if (a.OwnerObject && AnimAttachments.Offset(a.Fetch_ID(),dx,dy)) {
+		const auto* image=static_cast<const ShapeSet*>(a.Type->Get_Image_Data());
+		if (image) {
+			const int64_t px=int64_t(x)+dx,py=int64_t(y)+dy+a.Type->YDrawOffset;
+			// The native coordinate cull knows only the owner's anchor. Keep
+			// offset images whose bounds can reach the viewport in this pass.
+			if (px+image->Get_Width()>=TacticalRect.X && px-image->Get_Width()<=int64_t(TacticalRect.X)+TacticalRect.Width &&
+				py+image->Get_Height()>=TacticalRect.Y && py-image->Get_Height()<=int64_t(TacticalRect.Y)+TacticalRect.Height)
+				return true;
+		}
+	}
+	if (!Enabled(YR_B_EXTEND_FRAME)) return false;
 	auto e=Native(YR_B_EXTEND_FRAME,0,a.Owner,a.OwnerObject,a.AnimationInvoker);
 	e.instance=a.Fetch_ID();
 	e.type_index=a.Type->Fetch_Heap_ID();
@@ -757,6 +815,16 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 	if (draw.value==2) return;
 #endif
 	Point2D point=inputPoint;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int attachedX=0,attachedY=0;
+	if (OwnerObject && AnimAttachments.Offset(Fetch_ID(),attachedX,attachedY)) {
+		const int64_t x=int64_t(point.X)+attachedX,y=int64_t(point.Y)+attachedY;
+		// Such offsets cannot intersect any supported viewport and must not
+		// overflow the native rasterizer's subsequent point arithmetic.
+		if (x<INT_MIN/2 || x>INT_MAX/2 || y<INT_MIN/2 || y>INT_MAX/2) return;
+		point.X=int(x);point.Y=int(y);
+	}
+#endif
 	if (Game::bDirect3DIsUseable && DepthBuffer != NULL && Is_Type_Named("RING1")) {
 		int elapsed = Animation.Fetch_Stage() * Animation.Fetch_Rate() - Animation.Timer.Value();
 		int rate = Animation.Fetch_Rate();
@@ -929,7 +997,8 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 				if (r.value<shapefile->Get_Count()/(Type->Shadow ? 2 : 1)) shapenum=r.value;
 				paletteOverride=GameExtensions::Battle::SpritePalette(r,paletteOverride);
 				if (paletteOverride) convert=paletteOverride;
-				point.X+=AnimBracketX(*this,cliprect.X,point.X,r.dx); point.Y+=AnimBracketY(*this,cliprect.Y,point.Y,r.dy);
+				point.X+=AnimBracketX(*this,cliprect.X,point.X-attachedX,r.dx);
+				point.Y+=AnimBracketY(*this,cliprect.Y,point.Y-attachedY,r.dy);
 				bScale.set(shapefile,int(r.vx));
 				if (r.vy) brightness=int(r.vy)-1;
 			}
@@ -1679,7 +1748,8 @@ void AnimClass::Start(void)
 	}
 
 	if (!IsInert && Type->TiberiumChainReaction) {
-		CellClass * cptr = &Map[Center_Coord()];
+		const auto reactionCenter=Center_Coord();
+		CellClass * cptr = &Map[reactionCenter];
 		TiberiumType tib = cptr->Tiberium_Type_Here();
 
 		if (tib != TIBERIUM_NONE) {
@@ -1698,7 +1768,9 @@ void AnimClass::Start(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			const auto *warhead = tiberium->ExplosionWarhead ? tiberium->ExplosionWarhead : Rule->C4Warhead;
-			if (warhead) Explosion_Damage(PositionCoord, tiberium->HasExplosionDamage ?
+			// Attached anims store a relative PositionCoord. Damage must
+			// use the same world coordinate as the resource consumed above.
+			if (warhead) Explosion_Damage(reactionCenter, tiberium->HasExplosionDamage ?
 				tiberium->ExplosionDamage : Rule->TiberiumExplosionDamage, nullptr, warhead, false, nullptr);
 #else
 			Explosion_Damage(PositionCoord, Rule->TiberiumExplosionDamage, NULL, Rule->C4Warhead, false, NULL);

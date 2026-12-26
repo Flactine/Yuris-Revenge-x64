@@ -436,6 +436,12 @@ int __fastcall Explosion_Damage(
 	GameExtensions::Battle::BlastDraws hitDraws;
 	hitDraws.center={coord.X,coord.Y,coord.Z};
 	hitDraws.positioned=true;
+	bool critical=false;
+	if (GameExtensions::Battle::MayDetonateCritical(*warhead)) {
+		const YR::Common::Combat::Engine::Identity criticalSource(source);
+		critical=GameExtensions::Battle::BeginCriticalBlast(hitDraws,{coord.X,coord.Y,coord.Z},source,house,*warhead,strength,projectile);
+		if (source && !criticalSource.Matches(source)) source=nullptr;
+	}
 	const bool release=GameExtensions::Battle::Enabled(YR_B_HIT_RELEASE) || GameExtensions::Battle::Enabled(YR_B_HIT_CHANGE);
 	bool areaAmmo=false;
 	if (!fieldMode && warhead->SpreadFactor>0 && GameExtensions::Battle::Enabled(YR_B_SPREAD_AMMO) &&
@@ -449,7 +455,7 @@ int __fastcall Explosion_Damage(
 		areaAmmo=Reduce(ask,0,1)!=0;
 	}
 	const bool fracture=GameExtensions::Shield::ProbesBreak(*warhead);
-	const bool onlyBreak=!ordinary && !areaAmmo;
+	const bool onlyBreak=!ordinary && !areaAmmo && !critical;
 	if (onlyBreak && !fracture) return fieldHit ? 0 : 1;
 #else
 	if (!strength || Scen->Special.IsInert || warhead == 0) {
