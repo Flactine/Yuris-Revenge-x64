@@ -4,7 +4,8 @@ param([string]$BuildDir="$PSScriptRoot/../../build/yrpp-sdk/parallel/B/build/gam
 $ErrorActionPreference='Stop'
 $build=(Resolve-Path $BuildDir).Path
 $root=(Resolve-Path "$PSScriptRoot/../..").Path
-$out="$root/build/yrpp-sdk/parallel/B/build"
+$out="$build/yrpp-b-native"
+New-Item -ItemType Directory -Force -Path $out | Out-Null
 $game=$PSScriptRoot
 $ext="$game/extensions"
 . "$game/x64_regression_dependencies.ps1"
@@ -27,15 +28,16 @@ try {
     $flags=@('/nologo','/O2','/MD','/EHsc','/DNDEBUG','/std:c++20','/utf-8','/W3')
     New-Item -ItemType Directory -Force sdk | Out-Null
     Copy-Item "$ext/factory_bars.h","$ext/yrpp_b2_pipeline.h","$ext/extension.h","$ext/yrpp_b_api.h","$ext/techno_ref_api.h","$ext/simulation_api.h","$ext/scenario_commands_api.h","$ext/yrpp_a_api.h","$ext/yrpp_a_actions_api.h","$ext/yrpp_a_refs_api.h","$ext/attach_effect.h","$ext/ini_keys.h" sdk
-Copy-Item "$ext/observation_policy.h","$ext/experience_growth.h","$ext/production_gate.h" sdk
-Copy-Item "$ext/queue_policy.h","$ext/phase3_rules_api.h","$ext/phobos_rule_views.h","$ext/shield_policy.h","$ext/placing_api.h","$ext/ai_conditions_api.h","$ext/companion_ui.h","$ext/selected_display_api.h","$ext/techno_policy_api.h","$ext/yrpp_building.h" sdk
+    Copy-Item "$ext/observation_policy.h","$ext/experience_growth.h","$ext/production_gate.h" sdk
+    Copy-Item "$ext/queue_policy.h","$ext/phase3_rules_api.h","$ext/weather_config.h","$ext/phobos_rule_views.h","$ext/shield_policy.h","$ext/placing_api.h","$ext/ai_conditions_api.h","$ext/companion_ui.h","$ext/selected_display_api.h","$ext/techno_policy_api.h","$ext/yrpp_building.h" sdk
     & cl.exe @flags /DYR_B_PROBE_REFS /Isdk /LD "$game/yrpp_b_native_peer.cpp" /Fe:b_native_peer.dll
     if ($LASTEXITCODE) {throw 'native peer compile'}
     $imports=& dumpbin.exe /nologo /imports b_native_peer.dll
     if ($LASTEXITCODE -or $imports -match '^\s*(peer[12]|phobos|kaleidoscope|gamemd_x64)\.(dll|exe)\s*$') {throw 'peer import'}
     & cl.exe @flags /c /Zc:strictStrings- /DWIN32 /DYR_MODERN_BUILD /DYR_X64_DX11 /DNO_BLOWFISH_DLL /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /wd4267 "/I$build/legacy-headers" "/I$root/modern" "/I$ext" "$game/yrpp_b_native_check.cpp"
     if ($LASTEXITCODE) {throw 'native fixture compile'}
-    $rsp=@('/NOLOGO /SUBSYSTEM:CONSOLE /OUT:yrpp_b_native_check.exe','yrpp_b_native_check.obj',('"'+$build+'/Release/yr_modern_core.lib"'))
+    # The large native matrix constructs many test types in one stack frame.
+    $rsp=@('/NOLOGO /SUBSYSTEM:CONSOLE /STACK:8388608 /OUT:yrpp_b_native_check.exe','yrpp_b_native_check.obj',('"'+$build+'/Release/yr_modern_core.lib"'))
     $rsp+=$objects | ForEach-Object { '"'+$_.FullName+'"' }
     $rsp+=$deps.Libraries
     [IO.File]::WriteAllLines("$out/yrpp_b_native.rsp",[string[]]$rsp,[Text.Encoding]::Unicode)

@@ -42,7 +42,7 @@ static const PH_TypePlanRulesV1 typePlans=[] {
             out->drop=19;
             out->drop_end=-1;
         }
-        if (!std::strcmp(name,"B1_SHORT")) --out->struct_size;
+        if (!std::strcmp(name,"B1_SHORT")) out->struct_size=sizeof(*out)-1; // below the base, even if an optional tail fits
         return std::strcmp(name,"B1_FAIL") ? 1 : -1;
     };
     p.share=[](int a,int b) { return int(a!=b); };

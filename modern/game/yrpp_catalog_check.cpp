@@ -20,14 +20,15 @@ struct Registry {
     const char* id{};
     const void* value{};
     uint32_t bytes{},requested{};
+    uint32_t serviceVersion=1;
     static const void* __cdecl Find(void* ctx,const char* name,uint32_t version,uint32_t size) {
         auto& r=*static_cast<Registry*>(ctx);
         r.requested=size;
-        return version==1 && r.id && !std::strcmp(r.id,name) && size<=r.bytes ? r.value : nullptr;
+        return version==r.serviceVersion && r.id && !std::strcmp(r.id,name) && size<=r.bytes ? r.value : nullptr;
     }
     static int32_t __cdecl Put(void* ctx,const char* name,uint32_t version,const void* value,uint32_t size) {
         auto& r=*static_cast<Registry*>(ctx);
-        if (version!=1 || r.value) return 1;
+        if (version!=r.serviceVersion || r.value) return 1;
         r.id=name; r.value=value; r.bytes=size;
         return 0;
     }
@@ -59,17 +60,23 @@ template<class T> void CheckTable(const char* name) {
     T table{};
     Prepare(table);
     Registry r;
+    r.serviceVersion=C::version;
     auto api=r.Api();
     Verify(!S::Find<T>(&api) && !S::Find<T>(nullptr),name);
     if constexpr (C::role==S::Role::Extension) {
         Verify(S::Publish(&api,table) && !S::Publish(&api,table) && !std::strcmp(name,r.id) &&
                r.bytes==sizeof(T) && r.value==&table,name);
-    } else r={name,&table,sizeof(T)};
+    } else r={name,&table,sizeof(T),0,C::version};
     if constexpr (C::role==S::Role::Settlement) {
         Verify(!S::Find<T>(&api),name);
         return;
     }
     Verify(S::Find<T>(&api)==&table && r.requested==sizeof(T),name);
+    // The registry stays ABI 1 even when the service is ABI 2. A provider
+    // publishing only the other version must never satisfy this contract.
+    r.serviceVersion=C::version==1 ? 2 : 1;
+    Verify(!S::Find<T>(&api),name);
+    r.serviceVersion=C::version;
     --r.bytes;
     Verify(!S::Find<T>(&api),name);
     ++r.bytes;
@@ -87,7 +94,7 @@ template<class T> void CheckTable(const char* name) {
     if constexpr (C::sized) {
         --Prefix(table).struct_size;
         Verify(!S::Find<T>(&api),name);
-        r={};
+        r={}; r.serviceVersion=C::version;
         if constexpr (C::role==S::Role::Extension) Verify(!S::Publish(&api,table),name);
     }
 }
@@ -105,14 +112,14 @@ template<auto Field> void CheckSlot(const char* label) {
     static_assert(need<=sizeof(T));
     T table{};
     Prepare(table);
-    Registry r{C::id,&table,need};
+    Registry r{C::id,&table,need,0,C::version};
     auto api=r.Api();
     ++members;
     Verify(!S::Callback<Field>(&api),label);
     table.*Field=&Stub<F>::Call;
     if constexpr (C::role==S::Role::Settlement) {
         Verify(!S::Callback<Field>(&api),label);
-        r={};
+        r={}; r.serviceVersion=C::version;
         Verify(!S::PublishSettlement(&api,YR_SETTLEMENT_SERVICE,table) &&
                !S::PublishSettlement(&api,YR_SETTLEMENT_PROVIDER_PREFIX,table) &&
                S::PublishSettlement(&api,YR_SETTLEMENT_PROVIDER_PREFIX "example",table),label);
@@ -131,6 +138,8 @@ template<auto Field> void CheckSlot(const char* label) {
 }
 }
 int main() {
+    static_assert(S::Contract<PhobosAIFieldV1>::version==2 &&
+                  S::Contract<PhobosTeamDecisionsV1>::version==2);
 #define YRPP_TABLE(Type,Id,Role,Root,Sized,Versioned) CheckTable<Type>(Id);
 #define YRPP_MEMBER(Type,Field) CheckSlot<&Type::Field>(#Type "." #Field);
 #include <yrpp_contracts.inc>

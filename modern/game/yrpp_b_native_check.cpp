@@ -2824,12 +2824,16 @@ int wmain(int argc,wchar_t** argv) {
                     const ObjectClass* candidate=nullptr;
                     int threatScore=0;
                     const auto scans=probe->timing(117);
+                    B::BelowTargets(patrol,THREAT_AREA,0,512,false,false,candidate,threatScore);
+                    CHECK(!candidate && !threatScore && probe->timing(117)==scans); // no armed slot
+                    guard.Weapons[0].Weapon=&gun;
                     B::BelowTargets(patrol,THREAT_VEHICLES,0,512,false,false,candidate,threatScore);
                     CHECK(!candidate && !threatScore && probe->timing(117)==scans);
                     B::BelowTargets(patrol,THREAT_AREA,0,512,false,false,candidate,threatScore);
                     CHECK(!candidate && !threatScore && probe->timing(117)==scans+1);
                     B::BelowTargets(patrol,THREAT_RANGE,0,512,false,false,candidate,threatScore);
                     CHECK(!candidate && !threatScore && probe->timing(117)==scans+2);
+                    guard.Weapons[0].Weapon=nullptr;
                     buried.Locomotion=savedTunnel;
                     CHECK(B::BelowAllowed(patrol,buried,&gun));
                     sensors=original;

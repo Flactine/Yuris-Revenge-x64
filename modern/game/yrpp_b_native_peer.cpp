@@ -960,7 +960,7 @@ int32_t __cdecl Receive(void*,const YR_BEventV1* e,YR_BReplyV1* r) {
         if (e->data.alert.building && e->data.alert.damage==9 && e->kind==1) stats.calls[PROBE_ALERT]|=4;
         return YR_B_PASS;
     case YR_B_SPRITE:
-        if (e->kind==YR_B_GROUND && e->data.picture.maximum==80 && !e->position.z) {
+        if (e->kind==YR_B_GROUND && e->data.picture.maximum==80 && e->position.z==2 && e->data.picture.image==16) {
             r->value=e->data.picture.health<=40 ? 3+e->original : e->original;
             return YR_B_STOP;
         }
@@ -1109,7 +1109,7 @@ int32_t __cdecl Receive(void*,const YR_BEventV1* e,YR_BReplyV1* r) {
                 e->data.rolls.samples[3]<0 || e->data.rolls.samples[3]>1) ++stats.calls[PROBE_CHAIN_ERROR];
             planRows[0]={deliveryType,YR_B_PLAN_STORE,17};
             planRows[1]={deliveryType,YR_B_PLAN_STORE,18};
-            planRows[2]={deliveryType,YR_B_PLAN_STORE,-1};
+            planRows[2]={deliveryType,YR_B_PLAN_STORE,-2}; // -1 is now a valid ungrouped delivery
             planRows[3]={1,YR_B_PLAN_ADJUST,YR_B_GRANT_ONCE};
         } else if (e->kind==YR_B_PLAN_AFTER) {
             if (stats.calls[PROBE_BUDGET_SUCCESS]!=2) ++stats.calls[PROBE_CHAIN_ERROR];
@@ -1678,7 +1678,7 @@ int32_t __cdecl Receive(void*,const YR_BEventV1* e,YR_BReplyV1* r) {
         if (p.at(YR_TECHNO_AIRCRAFT,p.aircraft,&row) || p.at(YR_TECHNO_UNIT,-1,&row)) break;
         if (!std::strcmp(p.name,"B_CHILD") && e->kind==YR_B_PICK_ELIGIBLE) {
             if (e->struct_size<offsetof(YR_BEventV1,data.pick.eligible)+sizeof(p.eligible) ||
-                !p.eligible || p.eligible(-1,0)!=0 || p.eligible(512,0)!=0 ||
+                !p.eligible || p.eligible(-1,0)!=0 || p.eligible(INT32_MAX,0)!=0 ||
                 p.eligible(11,10)!=0 || p.eligible(10,10)!=1) break;
             r->value=1; r->dx=10; r->dy=10;
             return YR_B_STOP;
@@ -1980,7 +1980,7 @@ int32_t __cdecl Receive(void*,const YR_BEventV1* e,YR_BReplyV1* r) {
     case YR_B_SEARCH: {
         const auto& s=e->data.search;
         if (!s.type_name || std::strcmp(s.type_name,"B_SEARCH")) return YR_B_PASS;
-        if (e->kind==YR_B_SEARCH_RANGE) {
+        if (e->kind==YR_B_SEARCH_RANGE || (e->kind==YR_B_SEARCH_RANGE_RAW && s.distance>=0)) {
             r->value=e->instance==0 ? 640 : e->instance==1 ? 5120 : INT32_MAX;
         } else if (e->kind==YR_B_SEARCH_ZONE) {
             r->value=s.zone==60001 ? 1 : s.zone==60002 ? 0 : s.zone==60003 ? 2 :
@@ -1988,9 +1988,10 @@ int32_t __cdecl Receive(void*,const YR_BEventV1* e,YR_BReplyV1* r) {
         } else if (e->kind==YR_B_SEARCH_REQUEST) {
             if (s.configured!=512) return YR_B_PASS;
             r->value=7;
-        } else if (e->kind==YR_B_SEARCH_BONUS) {
+        } else if (e->kind==YR_B_SEARCH_BONUS || e->kind==YR_B_SEARCH_BONUS_REAL) {
             if (s.in_range!=1 || s.reverse_slot!=0 || s.reverse_error || s.distance<=0) return YR_B_PASS;
-            r->value=317;
+            if (e->kind==YR_B_SEARCH_BONUS_REAL) { r->value=1; r->vx=s.native_score+317; }
+            else r->value=317;
         } else if (e->kind==YR_B_SEARCH_FINAL) {
             if (!e->target.registration || s.slot!=0 || !s.weapon_name) break;
             if (e->original==19) r->value=-1;
