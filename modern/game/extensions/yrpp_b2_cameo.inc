@@ -36,16 +36,24 @@ inline Art Read(int layer,const HouseClass* owner,int type,int id,bool grey,bool
     e.kind=layer;
     e.instance=type;
     e.type_index=id;
-    e.position={grey,locked,0};
+    // shape_file and palette_file alias the same ABI 1 reply slot.
+    // z=1 opts layer 2..4 into a second, palette-only query (kind 6).
+    e.position={grey,locked,int(layer>=2 && layer<=4)};
     const auto r=Decide(e);
     if (r.value!=1 || !r.shape_file || r.count>INT32_MAX) return {};
     auto art=FromFile(r.shape_file,r.count);
     if (!*art.name) return {};
-    if (r.palette_file && *r.palette_file) {
-        const size_t bytes=strnlen_s(r.palette_file,sizeof(art.palette));
-        if (bytes<5 || bytes>=sizeof(art.palette) || std::strpbrk(r.palette_file,"/\\:*?\"<>|") ||
-            _stricmp(r.palette_file+bytes-4,".pal")) return {};
-        std::memcpy(art.palette,r.palette_file,bytes);
+    if (r.dx==1 && e.position.z) {
+        if (art.pcx) return {};
+        // FromFile has already copied the first borrowed result.
+        e.kind=6;
+        e.position.z=layer;
+        const auto palette=Decide(e);
+        if (palette.value!=1 || !palette.palette_file || palette.count) return {};
+        const size_t bytes=strnlen_s(palette.palette_file,sizeof(art.palette));
+        if (bytes<5 || bytes>=sizeof(art.palette) || std::strpbrk(palette.palette_file,"/\\:*?\"<>|\r\n\t") ||
+            _stricmp(palette.palette_file+bytes-4,".pal")) return {};
+        std::memcpy(art.palette,palette.palette_file,bytes);
     }
     return art;
 }

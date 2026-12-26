@@ -9,7 +9,10 @@
     CHECK(!C22::Read(1,nullptr,774,2,true,true).name[0]);
     CHECK(!C22::Read(2,nullptr,774,0,false,false).name[0]);
     CHECK(!C22::Read(3,nullptr,774,0,false,false).name[0]);
-    CHECK(C22::Read(4,nullptr,774,7,false,false).frame==7);
+    const auto overlay=C22::Read(4,nullptr,774,7,false,false);
+    CHECK(overlay.frame==7 && !std::strcmp(overlay.name,"layer.shp") && !std::strcmp(overlay.palette,"test.pal"));
+    CHECK(!C22::Read(4,nullptr,774,8,false,false).name[0]);
+    CHECK(C22::Read(4,nullptr,774,3,false,false).frame==3 && !missing.palette[0]);
     CHECK(!C22::Read(4,nullptr,774,-1,false,false).name[0]);
     CHECK(!C22::Read(0,nullptr,775,0,false,false).name[0]);
 }

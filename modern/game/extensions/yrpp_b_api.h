@@ -82,8 +82,11 @@ enum {
     // flag. Never infer these from client assets. Older hosts set -1.
     YR_B_TARGET_TIMING,
     YR_B_SPECIAL_RULE, YR_B_POD_RULE,
-    // Local icon override. Kind 0 missing icon, 1..4 overlay. Return 1,
-    // shape_file borrowed until next callback, count=zero-based frame.
+    // Local icon override. Kind 0 missing icon, 1..4 overlay, 5 selection.
+    // Return 1, shape_file borrowed until the next callback, count=frame.
+    // Layers 2..4 with position.z=1 accept dx=1 for a separate palette
+    // query: kind 6, position.z=original layer, same type, owner and flags.
+    // Return palette_file (basename.pal), count=0. Never write both aliases.
     YR_B_CAMEO,
     // Once per eligible explosion with burrowed candidates. Same input
     // as BLAST_SHAPE. 0 skips, 1 uses xyz distance, 2 uses xy distance.
