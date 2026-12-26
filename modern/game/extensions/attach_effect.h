@@ -77,6 +77,12 @@ typedef struct YR_AttachDamageRuleV1 {
     YR_AttachTintRuleV1 base;
     uint32_t damage_house;
 } YR_AttachDamageRuleV1;
+// Optional ABI 1 conversion tail. transfer_convert: -1 inherits the
+// AllowTransfer chain, 0 never, 1 allow on type conversion.
+typedef struct YR_AttachConvertRuleV1 {
+    YR_AttachDamageRuleV1 base;
+    int32_t transfer_convert;
+} YR_AttachConvertRuleV1;
 typedef struct YR_AttachItemV1 {
     const char* name;
     int32_t duration,initial,delay,recreate;

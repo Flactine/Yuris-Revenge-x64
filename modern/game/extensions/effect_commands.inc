@@ -77,9 +77,15 @@ static int EditLayers(TechnoClass& receiver,TechnoClass& source,const WeaponType
         // Preview only if needed for final stack counts. Running trigger
         // actions inside Fire_At could invalidate the firing object.
         if (!changes.rows.empty()) Rebuild(receiver,staged,*api,0,false,true);
+        // Event-only reconciliation: all allocations precede the commit.
+        // Staging may remove a lease, but previews never retire live art.
+        std::set<int> retainedArt;
+        for (const auto& item:staged.effects) if (item.animation) retainedArt.insert(item.animation);
         auto& live=prior ? *prior : Need(receiver);
         live.effects.swap(staged.effects);
         live.publishLayers=live.dirty=true;
+        for (auto& item:staged.effects)
+            if (item.animation && !retainedArt.contains(item.animation)) Obs::EndAttached(item);
         if (!changes.rows.empty()) {
             live.active.swap(staged.active);
             changes.Publish(receiver,live,*api);
@@ -299,13 +305,7 @@ static bool CanTransferEffect(const YR_AttachRuleV1& rule,const Obs::PAE::Instan
     if (rule.struct_size<sizeof(YR_AttachTransferRuleV1)) return layer.channel<Low;
     const auto& ext=*reinterpret_cast<const YR_AttachTransferRuleV1*>(&rule);
     if (!ext.transfer || (ext.transfer<0 && layer.channel==Innate)) return false;
-    if ((ext.allow_count && !ext.allow) || (ext.deny_count && !ext.deny)) return false;
-    // Only on transfer. These are the effect's explicit type filters.
-    for (uint32_t i=0;i<ext.deny_count;++i)
-        if (!ext.deny[i] || !_stricmp(target,ext.deny[i])) return false;
-    for (uint32_t i=0;i<ext.allow_count;++i)
-        if (ext.allow[i] && !_stricmp(target,ext.allow[i])) return true;
-    return !ext.allow_count;
+    return TypeEligible(rule,target);
 }
 int CommandTransfer(TechnoClass& from,TechnoClass& to) noexcept
 {
@@ -353,10 +353,15 @@ int CommandTransfer(TechnoClass& from,TechnoClass& to) noexcept
         // All allocations have succeeded. Copy lease records verbatim, then
         // compact only the source. Passenger bindings never migrate.
         size_t next=0;
-        std::erase_if(source->effects,[&](const Instance& row) {
+        std::erase_if(source->effects,[&](Instance& row) {
             if (next==selected.size() || &row!=&source->effects[selected[next]]) return false;
             ++next;
             destination.effects.push_back(row);
+            // Ownership changes at this edge. Recreate under the recipient;
+            // a saved native animation ID must never be borrowed by two units.
+            Obs::EndAttached(row);
+            destination.effects.back().animation=0;
+            destination.effects.back().resetAnimation=0;
             return true;
         });
         source->publishLayers=destination.publishLayers=true;

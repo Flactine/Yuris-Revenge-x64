@@ -58,6 +58,39 @@ static const Binding* Bound(const Catalog& a,const char* id,unsigned kind) {
     if (!b && id) if (const auto* k=ObservationCatalog(); k && k!=&a) b=k->binding(id,kind);
     return b && b->struct_size>=sizeof(*b) ? b : nullptr;
 }
+// Mix CreateAndAttach: AffectTypes/IgnoreTypes gate every attachment
+// against the recipient's type. Names are canonical registry IDs.
+static bool TypeEligible(const RuleData& r,const char* target) noexcept {
+    if (!target || r.struct_size<sizeof(YR_AttachTransferRuleV1)) return true;
+    const auto& ext=*reinterpret_cast<const YR_AttachTransferRuleV1*>(&r);
+    if ((ext.allow_count && !ext.allow) || (ext.deny_count && !ext.deny)) return false;
+    for (uint32_t i=0;i<ext.deny_count;++i)
+        if (!ext.deny[i] || !_stricmp(target,ext.deny[i])) return false;
+    for (uint32_t i=0;i<ext.allow_count;++i)
+        if (ext.allow[i] && !_stricmp(target,ext.allow[i])) return true;
+    return !ext.allow_count;
+}
+// Mix AllowTransfer: unset inherits !selfOwned, so innate leases never move.
+// AllowTransfer.Convert overrides the whole chain on a type conversion.
+static bool TransferAllowed(const RuleData& r,const Instance& e) noexcept {
+    int t=e.channel<Low;
+    if (r.struct_size>=sizeof(YR_AttachTransferRuleV1)) {
+        const auto& ext=*reinterpret_cast<const YR_AttachTransferRuleV1*>(&r);
+        t=ext.transfer>=0 ? ext.transfer : (e.channel==Innate ? 0 : 1);
+    }
+    if (r.struct_size>=sizeof(YR_AttachConvertRuleV1)) {
+        const auto& conv=*reinterpret_cast<const YR_AttachConvertRuleV1*>(&r);
+        if (conv.transfer_convert>=0) t=conv.transfer_convert;
+    }
+    return t!=0;
+}
+// A conversion keeps a lease the new type explicitly re-attaches.
+static bool BindingContains(const Binding* b,const char* name) noexcept {
+    if (!b || !b->add.count || !b->add.items || !name) return false;
+    for (uint32_t i=0;i<b->add.count;++i)
+        if (b->add.items[i].name && !_stricmp(b->add.items[i].name,name)) return true;
+    return false;
+}
 static State* Find(const TechnoClass& u) { return u.Observations ? u.Observations->ph.get() : nullptr; }
 static State& Need(TechnoClass& u) {
     return ::YRpp::ExtensionSlot(Ensure(u).ph).Ensure();
@@ -692,7 +725,7 @@ static bool Has(const TechnoClass& u,const char* name) noexcept {
 static bool Apply(TechnoClass& u,const char* name,int duration,TechnoClass* source,uint32_t channel) noexcept {
     auto* api=Api();
     const auto* r=api ? Definition(*api,name) : nullptr;
-    if (!r || !u.IsActive || u.Strength<=0) return false;
+    if (!r || !u.IsActive || u.Strength<=0 || !u.TClass || !TypeEligible(*r,u.TClass->Name())) return false;
     try {
         auto& p=Need(u);
         Rebuild(u,p,*api);
@@ -748,6 +781,7 @@ static void AddList(TechnoClass& u,const Catalog& api,const Binding& b,int invok
     for (uint32_t i=0;i<b.add.count;++i) {
         const auto& e=b.add.items[i];
         if (auto* r=Definition(api,e.name)) {
+            if (!u.TClass || !TypeEligible(*r,u.TClass->Name())) continue;
             if (kind==YR_B_ORIGIN_WARHEAD && u.IsIronCurtained()) {
                 if (r->struct_size<sizeof(YR_AttachTintRuleV1) ||
                     !(reinterpret_cast<const YR_AttachTintRuleV1*>(r)->penetrates&(u.ForceShielded?2u:1u))) continue;
@@ -768,7 +802,22 @@ static void Seed(TechnoClass& u,bool notify=true) noexcept {
         const int kind=u.TClass->Fetch_ID();
         if (live.seeded!=kind || !live.seeded) {
             if (live.seeded) {
-                std::erase_if(live.effects,[](Instance& e){if (e.channel!=Innate && !(e.channel>=Low && e.channel<Innate)) return false; EndAttached(e); return true;});
+                // Mix OnTypeChanged: re-validate every lease against the new
+                // type. Observation thresholds re-evaluate below and stay.
+                // Passenger grants survive; others need eligibility plus an
+                // allowed transfer or an explicit re-attach on the new type.
+                const auto* type=u.TClass->Name();
+                std::erase_if(live.effects,[&](Instance& e){
+                    if (e.channel>=Low && e.channel<Innate) return false;
+                    const auto* r=Definition(*api,e.id);
+                    if (!r) return false;
+                    if (!TypeEligible(*r,type) || !(e.channel==Passenger ||
+                        TransferAllowed(*r,e) || BindingContains(b,e.id))) {
+                        EndAttached(e);
+                        return true;
+                    }
+                    return false;
+                });
                 live.low.clear();
                 live.publishLayers=live.dirty=true;
             }
@@ -1078,7 +1127,8 @@ static void Passengers(TechnoClass& u) noexcept {
         for (auto [b,id,house]:providers) {
             auto& p=Need(u);
             for (uint32_t i=0;i<b->passenger.count;++i)
-                if (auto* r=Definition(*api,b->passenger.items[i].name)) Insert(p,*r,-1,id,Passenger,id,nullptr,nullptr,house,YR_B_ORIGIN_TECHNO);
+                if (auto* r=Definition(*api,b->passenger.items[i].name); r && u.TClass && TypeEligible(*r,u.TClass->Name()))
+                    Insert(p,*r,-1,id,Passenger,id,nullptr,nullptr,house,YR_B_ORIGIN_TECHNO);
         }
         if (auto* p=Find(u)) Rebuild(u,*p,*api,0,true,false,&changes);
     } catch (...) {}
