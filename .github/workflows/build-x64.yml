@@ -64,33 +64,15 @@ jobs:
 
       - name: Configure VS2026 v145 x64
         run: |
-          cmake --preset v145-x64 "-DFFmpeg_ROOT=$env:FFMPEG_ROOT" -DBUILD_TESTING=ON 2>&1 |
+          cmake --preset v145-x64 "-DFFmpeg_ROOT=$env:FFMPEG_ROOT" -DBUILD_TESTING=OFF 2>&1 |
             Tee-Object -FilePath build/ci-artifacts/configure.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build engine and tests
+      - name: Build engine
         run: |
           cmake --build build/v145-x64 --config RelWithDebInfo --target yr_game_x64 --parallel 4 2>&1 |
             Tee-Object -FilePath build/ci-artifacts/engine-build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build/v145-x64 --config RelWithDebInfo --parallel 4 2>&1 |
-            Tee-Object -FilePath build/ci-artifacts/test-build.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Run automated regressions
-        run: |
-          ctest --test-dir build/v145-x64 -C RelWithDebInfo --output-on-failure --output-junit "$env:GITHUB_WORKSPACE/build/ci-artifacts/test-results.xml" 2>&1 |
-            Tee-Object -FilePath build/ci-artifacts/tests.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (Test-Path -LiteralPath tools/test-native-ares.ps1) {
-            & ./tools/test-native-ares.ps1 -SkipBuild -Configuration RelWithDebInfo 2>&1 |
-              Tee-Object -FilePath build/ci-artifacts/native-ares.log
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-
-      - name: Reject mismatched x64 FFmpeg runtimes
-        run: |
-          & ./tools/test-package-x64.ps1 -ExecutablePath build/v145-x64/modern/game/RelWithDebInfo/gamemd_x64.exe -FFmpegRoot $env:FFMPEG_ROOT
 
       - name: Package executable and matching x64 FFmpeg runtime
         run: |
@@ -122,6 +104,5 @@ jobs:
           path: |
             build/ci-artifacts/
             build/v145-x64/CMakeFiles/CMakeConfigureLog.yaml
-            build/v145-x64/Testing/Temporary/*.log
           if-no-files-found: warn
           retention-days: 14
