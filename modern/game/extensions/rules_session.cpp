@@ -13,6 +13,7 @@
 #include "heading.h"
 #include "phase3_rules.h"
 #include "rule_views.h"
+#include "selected_display.h"
 #include "placement_forms.h"
 #include "environment_runtime.h"
 #include "water_art.h"
@@ -444,6 +445,11 @@ static void BindEffects(const YR_SidebarConfigV2& config,const char* id,unsigned
     if (const auto* a=ObservationCatalog(); a && a->enabled() &&
         (!full || !full->enabled() || !full->binding(id,kind))) a->bind(&config,HasEntry,id,kind);
 }
+// Country grants publish only through the provider's AttachOnOwnerChange
+// gate, so binding every house type stays cheap.
+void ConfigureRuleHouse(const YR_SidebarConfigV2& config, const HouseTypeClass& type) {
+    BindEffects(config,type.Name(),YR_AE_HOUSE);
+}
 static const YR_InterceptorV1* Interceptors() {
     auto* a=Lookup<YR_InterceptorV1>(YR_INTERCEPTOR_SERVICE,1);
     return a && a->reset && a->configure && a->weapon ? a : nullptr;
@@ -507,6 +513,7 @@ bool IsSaveAction(const SuperWeaponTypeClass& type) {
     return !saveActions.empty() && RulesActive() && saveActions.contains(&type);
 }
 bool BeginRules(const YR_SidebarConfigV2& config) {
+    SelectedDisplay::UniqueClear();
     sharedEffects={};
     synced=nullptr;
     counterRevision=0;
@@ -606,6 +613,7 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
     }
     Phase3Rules::Type(config,HasEntry,type);
     RuleViews::BindType(config,type);
+    SelectedDisplay::UniqueBind(config,type);
     // Physical plant discounts must work with Phobos alone.
     if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
         Counters::BindFactoryPlant(static_cast<const BuildingTypeClass&>(type),config);
@@ -764,6 +772,7 @@ bool SameRecruit(const TechnoTypeClass* a, const TechnoTypeClass* b) {
     return Battle::RecruitMatch(a,b,same);
 }
 void EndRules() {
+    SelectedDisplay::UniqueClear();
     sharedEffects={};
     synced=nullptr;
     counterRevision=0;
@@ -831,6 +840,7 @@ bool KeepEmptyRule(const char* key) {
 
 namespace Site {
 bool Enabled(const HouseClass& h,const BuildingTypeClass& t) {
+    if (const auto* view=RuleViews::Type(&t);view && view->limbo_build) return false;
     if (!siteEnabled || !RulesActive() || !h.Class || t.IsWall || t.IsFirestormWall ||
         t.ToOverlay || t.PowersUpBuilding[0] || Units::Universal(t.Name())) return false;
     if (h.Is_Human_Player()) return Sites()->enabled(int(h.Class->Side),t.HeapID);

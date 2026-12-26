@@ -7539,6 +7539,7 @@ bool TechnoClass::Captured(HouseClass * newowner, bool announce)
             ReleaseOwnerReservations(*this);
         }
 		GameExtensions::Units::DeathOwner(*this,newowner);
+		GameExtensions::Obs::PAE::OwnerChange(*this,newowner);
 #endif
 		House = newowner;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -7668,6 +7669,7 @@ void TechnoClass::Set_Owner(HouseClass * newowner)
             ReleaseOwnerReservations(*this);
         }
 	GameExtensions::Units::DeathOwner(*this,newowner);
+	GameExtensions::Obs::PAE::OwnerChange(*this,newowner);
 #endif
 	House = newowner;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

@@ -3,6 +3,7 @@
 #include <cstdint>
 class HouseClass;
 class TechnoTypeClass;
+class HouseTypeClass;
 class SuperWeaponTypeClass;
 class ObjectClass;
 class TechnoClass;
@@ -29,6 +30,7 @@ bool QueueBuildings() noexcept;
 bool HaveRulesServices();
 bool BeginRules(const YR_SidebarConfigV2&);
 void ConfigureRuleType(const YR_SidebarConfigV2&, const TechnoTypeClass&);
+void ConfigureRuleHouse(const YR_SidebarConfigV2&, const HouseTypeClass&);
 void FinalizeRules(const YR_SidebarConfigV2&);
 bool HaveSuperActions();
 void ConfigureSuperAction(const YR_SidebarConfigV2&, const SuperWeaponTypeClass&);

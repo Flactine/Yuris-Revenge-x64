@@ -11,7 +11,9 @@ extern "C" {
 // Results belong to the provider until begin, disconnect or unload. No native
 // object pointers cross the boundary. Type names are canonical registry IDs.
 typedef int32_t (__cdecl *YR_AttachHasV1)(void*,uint32_t,const char*,const char*);
-enum { YR_AE_UNIT=0,YR_AE_WARHEAD=1,YR_AE_WEAPON=2 };
+enum { YR_AE_UNIT=0,YR_AE_WARHEAD=1,YR_AE_WEAPON=2,
+       // House-type grants published only when AttachOnOwnerChange is on.
+       YR_AE_HOUSE=3 };
 enum { YR_AE_ENTRY=1,YR_AE_MOVING=2,YR_AE_STILL=4,YR_AE_DRAIN=8,YR_AE_FIRE=16,YR_AE_DAMAGE=32,
        YR_AE_INVOKER_DIE=64,YR_AE_SELL=128,YR_AE_AMMO=256,YR_AE_HEALTH=512 };
 typedef struct YR_AttachRuleV1 {

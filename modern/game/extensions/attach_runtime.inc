@@ -1133,4 +1133,17 @@ static void Passengers(TechnoClass& u) noexcept {
         if (auto* p=Find(u)) Rebuild(u,*p,*api,0,true,false,&changes);
     } catch (...) {}
 }
+// Mix HouseTypeExt AttachEffects.AttachOnOwnerChange: a techno captured by
+// a new owner receives that country's grants once, sourced from itself.
+// The provider publishes the binding only for an open gate.
+static void OwnerChange(TechnoClass& u,HouseClass* next) noexcept {
+    auto* api=Api();
+    if (!api || !next || !next->Class || !u.IsActive || u.Strength<=0 || !u.House || u.House==next) return;
+    try {
+        auto* b=Bound(*api,next->Class->Name(),YR_AE_HOUSE);
+        if (!b || !b->add.count) return;
+        AddList(u,*api,*b,u.Fetch_ID(),u.Fetch_ID(),0,next->Fetch_ID(),YR_B_ORIGIN_TECHNO);
+        if (auto* p=Find(u);p && p->dirty) Rebuild(u,*p,*api,0,true);
+    } catch (...) {}
+}
 }

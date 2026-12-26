@@ -16,6 +16,9 @@
 #include "extension_host.h"
 #include "service_lookup.h"
 #include "rules_session.h"
+#include "voxel_lighting.h"
+#include "cameo_fallback.h"
+#include "../debug_log.h"
 #include "scenario_display.h"
 #include "techno_policy_api.h"
 #include "../performance_options.h"
@@ -343,6 +346,27 @@ ConfigView::ConfigView(CCINIClass* map, const char* sideName)
     if (map) context=&source;
 }
 
+static void ConfigurePortraits(const ConfigView& config)
+{
+    namespace Cards = Battle::Cameo;
+    // Cache only basenames for this scenario. The rules are also available
+    // when the optional per-card callback is absent or cannot be reentered.
+    const auto query=[&](int type,const char* key) {
+        auto art=Cards::Read(5,nullptr,type,0,false,false);
+        if (*art.name) return art;
+        char name[66]{};
+        if (!config.read(config.context,YR_INI_MAP,"AudioVisual",key,name,sizeof name))
+            config.read(config.context,YR_INI_RULES,"AudioVisual",key,name,sizeof name);
+        if (!_stricmp(name,"XXICON.SHP")) return Cards::Art{};
+        return Cards::FromFile(name);
+    };
+    Cards::portraits={GameModule().ServiceRevision(),query(RTTI_NONE,"MissingCameo"),
+        query(RTTI_UNITTYPE,"SelectedVehicleMissingPCX"),query(RTTI_INFANTRYTYPE,"SelectedInfantryMissingPCX"),
+        query(RTTI_AIRCRAFTTYPE,"SelectedAircraftMissingPCX"),query(RTTI_BUILDINGTYPE,"SelectedBuildingMissingPCX")};
+    if (YR::DebugLog::enabled)
+        YR::DebugLog::Write("cameo: missing=%s building=%s",Cards::portraits.global.name,Cards::portraits.building.name);
+}
+
 void ConfigureScenarioDisplay(CCINIClass* map)
 {
     Client::current={};
@@ -396,7 +420,13 @@ void ConfigureScenarioDisplay(CCINIClass* map)
                 health->configure_type(health->state, &config, type->Name());
         }
     }
+    if (rules) {
+        for (int i = 0; i < HouseTypes.Count(); ++i)
+            if (const auto* type = HouseTypes[i]) ConfigureRuleHouse(config, *type);
+    }
     if (rules) FinalizeRules(config);
+    Battle::ArtView::ConfigureVoxelLighting(true);
+    ConfigurePortraits(config);
     const bool actions = HaveSuperActions();
     const bool heading=Heading::Begin();
     if (heading) Heading::ConfigureFormation(config);
@@ -412,6 +442,8 @@ void ConfigureScenarioDisplay(CCINIClass* map)
 
 void ClearScenarioDisplay()
 {
+    Battle::Cameo::portraits={};
+    Battle::ArtView::ConfigureVoxelLighting(false);
     Client::current={};
     FrameCost::Local::Configure({});
     sightings = {};
