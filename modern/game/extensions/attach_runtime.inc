@@ -241,8 +241,24 @@ static TechnoClass* LayerInvoker(int id,int house) noexcept {
 // changed leases: erase_if can relocate the original rows before dispatch.
 struct Changes {
     struct Row { YR_BLayerV1 layer; unsigned reason; };
+    // Mix AddExpireWeaponParams. ExpireWeapon rules are collected at the
+    // removal edge and fired after compaction, so nested damage never
+    // reorders a lease. Rule pointers are borrowed from the catalog for
+    // this rebuild only.
+    struct Shot { const YR_AttachExpireWeaponRuleV1* rule; int invoker; int house; };
     std::vector<Row> rows;
+    std::vector<Shot> shots;
     void Add(const Instance& item,unsigned reason) noexcept {
+        if (reason!=YR_B_ACTIVATE_LAYER) {
+            if (const auto* a=Api(); a && a->enabled()) {
+                const auto* r=Definition(*a,item.id);
+                if (r && r->struct_size>=sizeof(YR_AttachExpireWeaponRuleV1)) {
+                    const auto& t=*reinterpret_cast<const YR_AttachExpireWeaponRuleV1*>(r);
+                    if (t.expire_weapon && *t.expire_weapon && (t.trigger_on&(1u<<reason)))
+                        try { shots.push_back({&t,item.invoker,item.sourceHouseId}); } catch (...) {}
+                }
+            }
+        }
         if (!Battle::Enabled(YR_B_LAYER_CHANGE)) return;
         try { rows.push_back({Snapshot(item,0),reason}); } catch (...) {}
     }
@@ -314,6 +330,55 @@ struct Changes {
         } catch (...) {}
     }
 };
+// Mix DetonateAt(info.Weapon, recipient coords, info.Invoker,
+// info.InvokerHouse, recipient). UseInvokerAsOwner fires with the lease
+// invoker, falling back to the recorded house once the invoker is gone;
+// otherwise the recipient itself is the firing owner. A stacking type
+// configured with CumulativeOnlyOnce fires only when no lease survives
+// this pass; the death edge skips that check like the original. Nested
+// damage may destroy the recipient, so every shot revalidates the actor.
+static void FireExpireShots(TechnoClass& u,State* p,Changes& changes) noexcept {
+    if (changes.shots.empty()) return;
+    try {
+        std::vector<const YR_AttachExpireWeaponRuleV1*> fired;
+        for (const auto& shot:changes.shots) {
+            const auto& w=*shot.rule;
+            if (!w.expire_weapon || !*w.expire_weapon) continue;
+            if (w.cumulative_only_once) {
+                if (std::find(fired.begin(),fired.end(),&w)!=fired.end()) continue;
+                if (p && w.base.base.base.base.base.prefix.prefix.prefix.base.name) {
+                    const auto it=p->active.find(w.base.base.base.base.base.prefix.prefix.prefix.base.name);
+                    if (it!=p->active.end() && it->second) continue;
+                }
+                try { fired.push_back(&w); } catch (...) { return; }
+            }
+            TechnoClass* firer=nullptr;
+            int houseId=shot.house;
+            if (w.use_invoker_as_owner) {
+                firer=LayerInvoker(shot.invoker,shot.house);
+            } else {
+                // The recipient is the firing owner; on the death edge the
+                // recorded grant house cannot replace its own house.
+                if (u.House) houseId=u.House->Fetch_Heap_ID();
+                if (u.IsActive && u.Strength>0 && !u.DestructionSettled) firer=&u;
+            }
+            if (!firer && unsigned(houseId)>=unsigned(Houses.Count())) continue;
+            const int index=GameExtensions::Counters::FindWeapon(w.expire_weapon);
+            if (index<0 || unsigned(index)>=unsigned(Weapons.Count())) continue;
+            auto* gun=Weapons[index];
+            if (!gun || !gun->Bullet || !gun->WarheadPtr) continue;
+            auto* bullet=Create_Bullet(gun->Bullet,&u,firer,gun->Attack,gun->WarheadPtr,gun->MaxSpeed,gun->IsBright);
+            if (!bullet) continue;
+            bullet->Set_Weapon_Type(gun);
+            if (!firer) { bullet->FiringOwnerSlot=houseId; bullet->FiringOwnerID=houseId; }
+            bullet->Limbo();
+            bullet->Detonate(u.Get_Coord());
+            bullet->Release();
+            if (p && (TargetTracker[u.Fetch_ID()]!=&u || !u.IsActive || u.IsInLimbo || u.Strength<=0)) break;
+        }
+    } catch (...) {}
+    changes.shots.clear();
+}
 static bool Erase(State& p,const char* name,uint32_t channel,Changes& changes,bool spent=false,
     const Catalog* api=nullptr,uint32_t minimum=0,uint32_t maximum=0) {
     if (!name || !*name) return false;
@@ -685,6 +750,7 @@ static void Rebuild(TechnoClass& u,State& p,const Catalog& api,uint32_t event=0,
     if (!preview) {
         LayerOrder::Commit(u,p);
         changes.Publish(u,p,api);
+        FireExpireShots(u,&p,changes);
         PublishLayers(u,p);
     }
     // Raise only after compaction and publication of active names. Each

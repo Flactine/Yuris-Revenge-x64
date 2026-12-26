@@ -85,6 +85,16 @@ typedef struct YR_AttachConvertRuleV1 {
     YR_AttachDamageRuleV1 base;
     int32_t transfer_convert;
 } YR_AttachConvertRuleV1;
+// Optional ABI 1 expire-weapon tail. trigger_on reuses the host layer
+// bits: expire 4, discard 8, remove 16, death 32. Zero disables every
+// trigger, a missing tail keeps the original expire-only default. The
+// weapon name is borrowed for this synchronous query only.
+typedef struct YR_AttachExpireWeaponRuleV1 {
+    YR_AttachConvertRuleV1 base;
+    const char* expire_weapon;
+    uint32_t trigger_on;
+    int32_t cumulative_only_once,use_invoker_as_owner;
+} YR_AttachExpireWeaponRuleV1;
 typedef struct YR_AttachItemV1 {
     const char* name;
     int32_t duration,initial,delay,recreate;

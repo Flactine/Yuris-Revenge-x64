@@ -131,6 +131,7 @@ void Battle::EndingLayers(const TechnoClass& unit) noexcept
     for (const auto& item:p->effects)
         if (item.applied && !Expired(item)) changes.Add(item,YR_B_DEATH_LAYER);
     changes.Publish(const_cast<TechnoClass&>(unit),*p,*api);
+    FireExpireShots(const_cast<TechnoClass&>(unit),p,changes);
 }
 int ActivePhobosTypes(const TechnoClass& unit) noexcept
 {
