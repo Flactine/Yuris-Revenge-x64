@@ -144,7 +144,7 @@ class SDKTest(unittest.TestCase):
                 stop = text.index(end, start)
                 (root / name).write_text(text[start:stop], encoding="utf8")
             fragment("fire_query.inc", "modern/game/extensions/yrpp_b_native.cpp",
-                     "bool FireOwner(", "bool FireOwner(", "bool SkipBurstCharge(")
+                     "int FireOwner(", "int FireOwner(", "bool SkipBurstCharge(")
             fragment("fire_commit.inc", "src/techno.cpp", "if (anim) GameExtensions::Battle::BindInvoker(*anim,this);",
                      "if (anim) GameExtensions::Battle::BindInvoker", "if (anim && count && unsigned(which)")
             fragment("intel_commit.inc", "src/building.cpp", "void BuildingClass::DrawInfoTipAndSpiedSelection(",

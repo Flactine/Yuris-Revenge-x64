@@ -5,9 +5,11 @@
 #include <cstddef>
 
 YR_CounterPolicyV1 Provider(uint32_t, bool);
-YR_WorldRulesV1 World(bool);
+YR_WorldRulesV1 World(unsigned);
 static_assert(sizeof(void*) == 8 && sizeof(YR_CounterSlotsV1)==32 && sizeof(YR_SeatPolicyV1)==40);
-static_assert(offsetof(YR_ScenarioRulesDataV1,keep_defenses)==128 && sizeof(YR_ScenarioRulesDataV1)==144);
+static_assert(offsetof(YR_ScenarioRulesDataV1,keep_defenses)==128 &&
+    offsetof(YR_ScenarioRulesDataV1,fire_sale_delay)==144 &&
+    offsetof(YR_ScenarioRulesDataV1,gather_mcv)==148 && sizeof(YR_ScenarioRulesDataV1)==152);
 
 static int Consume(const YR_CounterPolicyV1* p, int used=0) {
     if (!p || p->struct_size < sizeof(*p) || !p->slots) return -1;
@@ -45,16 +47,19 @@ int main() {
     assert(Consume(&p)==-1 && Consume(nullptr)==-1);
 
     struct Guard { YR_ScenarioRulesDataV1 data; unsigned char extra[16]; };
-    for (bool legacy : {true,false}) for (unsigned n=0;n<=160;++n) {
+    for (unsigned writer : {128u,144u,152u}) for (unsigned n=0;n<=sizeof(Guard);++n) {
         Guard g;
         std::memset(&g,0xa5,sizeof(g));
-        assert(World(legacy).scenario(nullptr,&g.data,n)==(n>=128));
-        const unsigned fields=legacy || n<128 ? 0 : n>=144 ? 4 : (n-128)/4;
+        assert(World(writer).scenario(nullptr,&g.data,n)==(n>=128));
+        const unsigned capacity=n<writer ? n : writer;
+        const unsigned fields=capacity<128 ? 0 : (capacity-128)/4;
         if (n>=128) assert(g.data.present==(((1u<<fields)-1)<<8));
         if (fields>0) assert(g.data.keep_defenses==1);
         if (fields>1) assert(g.data.keep_infantry==0);
         if (fields>2) assert(g.data.keep_units==1);
         if (fields>3) assert(g.data.keep_aircraft==0);
+        if (fields>4) assert(g.data.fire_sale_delay==87);
+        if (fields>5) assert(g.data.gather_mcv==1);
         for (unsigned i=n>=128 ? 128+4*fields : 0;i<sizeof(g);++i)
             assert(reinterpret_cast<const unsigned char*>(&g)[i]==0xa5);
     }

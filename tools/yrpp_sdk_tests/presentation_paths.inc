@@ -16,6 +16,14 @@ struct Art {
 struct Anim {
     Side* Owner{};
     bool viaInfantry{},bound{};
+    int policy=-1;
+    bool remap{};
+    void Set_Firing_Owner(Side* h, int kind, bool tint) {
+        assert(bound && !Owner);
+        Owner=h;
+        policy=kind;
+        remap=tint;
+    }
     void Set_Infantry_Owner(Side* h,void*,Side* original,bool capture) {
         assert(h==original && !capture);
         Owner=h;
@@ -133,6 +141,17 @@ static void CheckPresentationPaths() {
         reply=2;
         gun.fire(&regular,&art,&weapon);
         assert(!regular.Owner);
+        expectedKind=2;
+        for (bool tint:{false,true}) {
+            Art source{tint};
+            Anim assigned{};
+            reply=32 | (tint ? 16 : 0) | 5;
+            const int prior=queries;
+            gun.fire(&assigned,&source,&weapon);
+            assert(assigned.Owner==&player && !assigned.viaInfantry && assigned.policy==5);
+            assert(assigned.remap==tint && queries==prior+1);
+        }
+        expectedKind=1;
     }
     YR_ClientPresentationV1 service{sizeof(service),[](int32_t,const char*) {
         ++requests; return choice;

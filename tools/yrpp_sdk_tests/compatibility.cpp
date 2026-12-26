@@ -160,7 +160,8 @@ int main() {
     static_assert(YR_B_LAYER_INDEX==YR_B_LAYER_PUBLISHED+1 && YR_B_BAR_LOCAL==YR_B_LAYER_INDEX+1);
     static_assert(YR_B_VISIBLE_ART==YR_B_BAR_LOCAL+1 && YR_B_CLUSTER_RANGE==YR_B_VISIBLE_ART+1 && YR_B_GRIND_RESULT==YR_B_CLUSTER_RANGE+1 &&
         YR_B_AIRBURST_FX==YR_B_GRIND_RESULT+1 && YR_B_ANIM_POLICY==YR_B_AIRBURST_FX+1 &&
-        YR_B_LIMIT==YR_B_ANIM_POLICY+1);
+        YR_B_FLIGHT_RULES==YR_B_ANIM_POLICY+1 && YR_B_EXTRA_WARHEADS==YR_B_FLIGHT_RULES+1 &&
+        YR_B_EXTRA_THREAT==YR_B_EXTRA_WARHEADS+1 && YR_B_LIMIT==YR_B_EXTRA_THREAT+1);
     static_assert(YR_MODULE_STATE==2097152 && YR_MODULE_STATE_TOTAL==33554432);
     static_assert(YR_MOVE_AMPHIBIOUS_UNLOAD==13 && YR_MOVE_BUILDING_ENTER==14 &&
         YR_MOVE_BUILDING_EXIT==15 && YR_SEAT_RELATION_VALID==32 && YR_SEAT_PASSIVE==64);
@@ -241,6 +242,9 @@ int main() {
     }
     static_assert(sizeof(YR_BOperationsV1)==432 && sizeof(YR_BOrderedLayersV1)==440);
     static_assert(offsetof(YR_BOrderedLayersV1,ordered_layer)==sizeof(YR_BOperationsV1));
+    static_assert(offsetof(YR_BCritOperationsV1,crit_chance)==sizeof(YR_BOrderedLayersV1));
+    static_assert(offsetof(YR_BCritOperationsV1,set_critical_rule)==448 &&
+        offsetof(YR_BCritOperationsV1,critical_context)==456 && sizeof(YR_BCritOperationsV1)==464);
     static_assert(offsetof(YR_BTargetDetailsV1,verses_nonzero)==sizeof(YR_BTargetFactsV1));
     static_assert(offsetof(YR_BTargetDetailsV1,base)==0);
     {
@@ -274,6 +278,34 @@ int main() {
         assert(!query()(1,&row) && !query()(-2,&row));
         svc.context=nullptr;
         assert(!query());
+    }
+    {
+        struct Host { YR_BCritOperationsV1 table{}; uint32_t published{}; } host;
+        YR_ServicesV1 svc{sizeof(svc),1,&host,nullptr,
+            [](void* ctx,const char* id,uint32_t version,uint32_t need)->const void* {
+                const auto* h=static_cast<const Host*>(ctx);
+                return h && version==1 && !std::strcmp(id,YR_B_OPERATIONS_SERVICE) &&
+                    need<=h->published ? &h->table : nullptr;
+            }};
+        auto context=[&]{return Callback<&YR_BCritOperationsV1::critical_context>(&svc);};
+        auto& bytes=host.table.base.base.struct_size;
+        host.published=bytes=sizeof(host.table);
+        assert(!context());
+        host.table.critical_context=[](int32_t field,double* out)->int32_t {
+            if (!out || field!=0) return 0;
+            *out=0.375;
+            return 1;
+        };
+        bytes=sizeof(YR_BOrderedLayersV1);
+        assert(Find<YR_BOrderedLayersV1>(&svc) && !context());
+        bytes=sizeof(host.table);
+        --host.published;
+        assert(!context());
+        ++host.published;
+        double chance=0.;
+        assert(context() && context()(0,&chance)==1 && chance==0.375);
+        svc.context=nullptr;
+        assert(!context());
     }
     static_assert(offsetof(PH_ShieldCarrierV1,inherit)==sizeof(PH_ShieldPlansV1));
     static_assert(sizeof(PH_ShieldCarrierV1)==56);

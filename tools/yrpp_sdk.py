@@ -223,12 +223,19 @@ PREVIOUS = {
 # Digests of changed headers in the released kits. A digest only authorizes
 # replacement of the same file name, never arbitrary local changes.
 KIT_HISTORY = {
-    "yrpp_c.h": ["953073704018c4defb1e4b627381e5bcc2dd8c9a8d3ef6913cc482d710896702"],
+    "tooltip_api.h": ["4c01b397a54ef72c282ec16667ce1f5e910b9e1d8794dd2a8e0f2aa6cd8a4485"],
+    "techno_ref_api.h": ["59879689ed74d61f3f53ed462d6824b09daae777a5b33e681c420f1053922951"],
+    "ini_keys.h": ["d52206e083da0b86e89a06b6f8ccfddbd2e4810c989f88d2b3cfccc8c7911e91"],
+    "counter_policy.h": ["9a97b589988c8b521541e9fb0a06c2813beeddb1093a5e15a4b942911ebf1e2b"],
+    "client_plans.h": ["0971888960d83fd3da1c0f3a234b0a98022fdcf7b6d309ab00faaac318a54ce4"],
+    "achievement.h": ["c709aa218484fc5b24079bdffdfc93311ac7da272be9789d4c2b5924a99547bc"],
+    "yrpp_c.h": ["85d35fc31ada6597c4cfaa61042233fae619b16698f3fb36cbfa99d730487eec", "953073704018c4defb1e4b627381e5bcc2dd8c9a8d3ef6913cc482d710896702"],
     "yrpp_building.h": ["43efcd6c677828d1a579565145a1ff696b2eb73fa63b47f4b282cdf5ea800c33"],
     "scenario_commands_api.h": ["5fe4af9b0aaf63dee6993b2ad1bd2e0f6acb942a30351938e0c25af31d8748f5"],
     "yrpp_a_api.h": ["4bbbfd473cbbba2aa3b45b2355233c7248d41cd44c015f328c67d83304dab234"],
     "counter_slots.h": ["d9e94c7f9fb661b51b3c4f491056ae2a5f8fc34f9b8a6da11d9346539e281440"],
     "attach_effect.h": [
+        "e4eeac626cf393b579961f1385c2faf25ee191645aad48228dbf916a77319715",
         "f4fef540ef61d73e3db7ba9e7d83389a5ebdad5de105ffab991d786054b52080",
         "004a0416b010699919eeec0333de29a366d054db9aca433622eb8dd298a0000d",
         "157e2cd157af5babde7c9afca637fe000cb60ed1085e77cdb175ab7e4f95dace"
@@ -246,11 +253,13 @@ KIT_HISTORY = {
         "66b6b820177f69618820b7e92de915791b706d2613430e9876a7bbd88832840e"
     ],
     "phase3_rules_api.h": [
+        "47f73c2acedd3b448d452e7a1e9e3d3eaaf476703fa39ab635128163adb81ead",
         "8d5e8146650f18d3649d88473cc9d1a882afb0160261d5d9f8c3d48aed6129a7",
         "694bf507661fd6baf90a8d78556cca7e77b8243b8ff823be4847ed00053cf8b3",
         "7a0f18b6ff67b6715c822a48715ff5aa82852ae9e34bd09aed0e5775c037db44"
     ],
     "phobos_rule_views.h": [
+        "18fb513c5612301a3388a5e43e4aed4ab9f0b5a65000388b96a2011ad2b03033",
         "7afd031973d6b59218671a8d8dde5ced862d98d61b08c0f124b8f4cdb71cc274",
         "c152f1e9566cc099eb89fefa6a921a8e029eefa07b7696808cff3d05fc03d1f0",
         "ee75b352da9cfc5137792ac37facfca377568b68a39a75f82606e58260ba7189",
@@ -265,6 +274,7 @@ KIT_HISTORY = {
         "96a1c1058618854aea837e135f9b04c3ee2f6e5922bea249e6d277ea500fd42b"
     ],
     "yrpp_a_actions_api.h": [
+        "9ed18ce29c687adebf33530be5e2ac176180ab885f105d7dee38f3c7a690a967",
         "da2aa1d9591eff0ddd8f14ed8e8589eab78b4245f97c28eed97b8d23f770e633",
         "e3a0f0f87324ce2d67678f8f50c2e994d76da92850c1a4f7c0e6ce21c60a29d6",
         "f3cde7132c99235d8e08d90601c9bbd24aae812381ddaa93cbea73e1a4960d37",
@@ -289,6 +299,8 @@ KIT_HISTORY = {
     ],
     "directional.h": ["3f7612b787cfd1ccd0145e51c52d857e7b1196a3da59bc6f600fe1951d01e7f5"],
     "yrpp_b_api.h": [
+        "16fce5559db91ccd1a135f4835c6f90552ff659cc18fc9db78ac0888dc5d7f38",
+        "6aef581b994f84052db0c02f4fb7f090a35bfcc5f8ad3bb0dd76167a93394e41",
         "b3adb8a4b434a7fc8c27dc70fc55dae2364ab2242a76c94b96b31c5b761ab631",
         "1fb503bbde50fc7de667c77915e9636734d569c53ba14f98bb73e40832a105f0",
         "14418d01e06020421e81b324dc0777de0ebf578d15d0c644d613ed16c9db6094",
@@ -311,10 +323,12 @@ KIT_HISTORY = {
         "43f613e190589315b2e803a0245959cc6df17562cbde57272d4c3b6d98e543af"
     ],
     "yrpp_catalog.hpp": [
+        "d0b0ff9b6b4a40f18f0d1d6ed5fc409824d06c9f1fb6e6a2c2571a49d2ea412a",
         "8332810fe63607d1ef562635e15a35ee5ab5d0ac7950bded568ed7568e9d59ae",
         "ed2b35972b9b4a589faaa413c0921d242352953e766d91cf2df4806b39a27bc6"
     ],
     "yrpp_contracts.inc": [
+        "8b44e7851bf7899c61f55fb3c461a292c74ff670d3a3a7136c314fb7e0c2408d",
         "e2c314d6612a6e30d2ec27d54ec04eb7d3159007a57273c48d7dcac0e47f0a0c",
         "9895758560f42b62a560d7be4846a53543a24b33768d4a934acebcd0cf44b429",
         "2ce9ab3c4de4ddf5a400717dd5a330ca80650800e336bcc9ad599e2f1d322110",

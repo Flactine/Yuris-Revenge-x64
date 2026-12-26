@@ -33,20 +33,24 @@ YR_CounterPolicyV1 Provider(uint32_t size, bool valid) {
     return table;
 }
 
-// Model both the old writer and a tail-aware writer. Never partially
-// publish a boolean or set its presence bit before the value fits.
-template<bool legacy>
+// The original, KeepAlive and current writers must each fit all four
+// bytes before publishing any optional field and its presence bit.
+template<unsigned capacity>
 static int32_t __cdecl Scenario(const YR_RuleSourceV1*, YR_ScenarioRulesDataV1* out, uint32_t bytes) {
     if (!out || bytes < 128) return 0;
     std::memset(out,0,128);
-    if constexpr (!legacy) {
+    if constexpr (capacity>=144) {
         if (bytes >= 132) { out->keep_defenses=1; out->present |= YR_SCENARIO_KEEP_DEFENSES; }
         if (bytes >= 136) { out->keep_infantry=0; out->present |= YR_SCENARIO_KEEP_INFANTRY; }
         if (bytes >= 140) { out->keep_units=1; out->present |= YR_SCENARIO_KEEP_UNITS; }
         if (bytes >= 144) { out->keep_aircraft=0; out->present |= YR_SCENARIO_KEEP_AIRCRAFT; }
     }
+    if constexpr (capacity>=152) {
+        if (bytes >= 148) { out->fire_sale_delay=87; out->present |= YR_SCENARIO_FIRE_SALE_DELAY; }
+        if (bytes >= 152) { out->gather_mcv=1; out->present |= YR_SCENARIO_GATHER_MCV; }
+    }
     return 1;
 }
-YR_WorldRulesV1 World(bool legacy) {
-    return {sizeof(YR_WorldRulesV1),1,legacy ? Scenario<true> : Scenario<false>};
+YR_WorldRulesV1 World(unsigned bytes) {
+    return {sizeof(YR_WorldRulesV1),1,bytes==128 ? Scenario<128> : bytes==144 ? Scenario<144> : Scenario<152>};
 }

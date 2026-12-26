@@ -2648,7 +2648,7 @@ typedef struct YR_BOperationsV1 {
     // registered and advertised prefix. On success target is a current bullet
     // reference or zero, multiplier is the native damage factor (256 = unity).
     // Failure leaves both outputs unchanged. Never retain a resolved pointer.
-    int32_t (__cdecl *projectile_link)(const YR_ObjectRefV1* key,YR_ObjectRefV1* target,int32_t* multiplier);
+    int32_t (__cdecl *projectile_link)(const struct YR_ObjectRefV1* key,struct YR_ObjectRefV1* target,int32_t* multiplier);
     // Optional connect-only declaration. Subscribe to RULE_LAYER first.
     // One immutable value per kind per subscription, included in the
     // simulation manifest. Returns 1 on success. Unsubscribe retires all.
