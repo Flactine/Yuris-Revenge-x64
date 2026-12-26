@@ -158,13 +158,15 @@ bool GameExtensions::Battle::AllowFlash(unsigned kind,const WarheadTypeClass* wh
 }
 bool GameExtensions::Battle::AllowAlpha(const ObjectClass& obj) noexcept
 {
-    if (!Enabled(YR_B_ALPHA)) return true;
     const bool particle=obj.Fetch_RTTI()==RTTI_PARTICLE;
     if (!particle && obj.Fetch_RTTI()!=RTTI_PARTICLESYSTEM) return true;
     const auto* type=obj.Class_Of();
     if (!type) return true;
     const auto* system=particle ? static_cast<const ParticleClass&>(obj).System :
         &static_cast<const ParticleSystemClass&>(obj);
+    const auto* origin=particleOrigin && system && system->Class==particleOrigin->Particle ? particleOrigin : nullptr;
+    if (!RuleViews::AllowParticleAlpha(particle ? type->Name() : nullptr,origin ? origin->Name() : nullptr,Options.DetailLevel)) return false;
+    if (!Enabled(YR_B_ALPHA)) return true;
     auto e=Native(YR_B_ALPHA,1,system ? system->OwnerHouse : nullptr,system ? system->Source_Object() : nullptr);
     e.kind=particle ? YR_B_PARTICLE : YR_B_SYSTEM;
     e.instance=obj.Fetch_ID();
@@ -432,6 +434,8 @@ int __fastcall Explosion_Damage(
 	const bool timing=GameExtensions::Battle::Enabled(YR_B_TARGET_TIMING);
 	const bool triggerHit=GameExtensions::Battle::Enabled(YR_B_TRIGGER_PLAN);
 	GameExtensions::Battle::BlastDraws hitDraws;
+	hitDraws.center={coord.X,coord.Y,coord.Z};
+	hitDraws.positioned=true;
 	const bool release=GameExtensions::Battle::Enabled(YR_B_HIT_RELEASE) || GameExtensions::Battle::Enabled(YR_B_HIT_CHANGE);
 	bool areaAmmo=false;
 	if (!fieldMode && warhead->SpreadFactor>0 && GameExtensions::Battle::Enabled(YR_B_SPREAD_AMMO) &&

@@ -10,6 +10,7 @@
 class AircraftClass;
 class AircraftTypeClass;
 class TechnoClass;
+class WarheadTypeClass;
 
 enum SpawnNodeStatus {
 	SPAWN_IDLE = 0,
@@ -74,6 +75,9 @@ class SpawnManagerClass : public AbstractClass
 		void ResetTarget(void);
 		int CountLaunchingSpawns(void);
 		int CountAliveSpawns(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		WarheadTypeClass const* Ground_Acquisition_Warhead(TechnoClass const* target=nullptr) const;
+#endif
 		int CountDockedSpawns(void);
 };
 

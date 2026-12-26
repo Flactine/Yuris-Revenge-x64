@@ -2,6 +2,10 @@
 #include "always.h"
 #include "geometry.h"
 #include "rule_views.h"
+#include "pip_spacing.h"
+#include "game/distribution.h"
+#include "selection_visuals.h"
+#include "scheme.h"
 #include "shields.h"
 #include "rules_session.h"
 #include "game/spawn.h"
@@ -20,6 +24,7 @@ extern CCINIClass RA2MDINI;
 #include "game/building_index.h"
 #include "infantry.h"
 #include <map>
+#include <algorithm>
 #include "voc.h"
 #include "unittype.h"
 #include "placement_forms.h"
@@ -47,6 +52,8 @@ extern CCINIClass RA2MDINI;
 #include "houstype.h"
 #include "aircraft.h"
 #include "airctype.h"
+#include "side.h"
+#include "theme.h"
 #include <unordered_set>
 extern CCINIClass ArtINI;
 #include "globals.h"
@@ -100,6 +107,7 @@ struct Layers {
         return read(map,read(RuleINI,fallback));
     }
 };
+#include "selection_visuals_bind.inc"
 struct FactorySite {
     int direction=-1,bib=2,rows=2;
     BuildingTypeClass::AnimDataType roof{};
@@ -161,8 +169,13 @@ struct Session {
     std::array<std::unordered_map<const BuildingTypeClass*,BuildingTypeClass::AnimDataType>,BUILDING_UPGRADE_MAX> upgradeArt;
     uint64_t revision{};
     std::unordered_map<const TechnoTypeClass*,TypeView> types;
+    std::unordered_map<const TechnoTypeClass*,InterceptGuard> guards;
     std::unordered_map<int32_t,WeaponView> weapons;
     std::unordered_map<std::string,ImpactView> impacts;
+    std::unordered_map<std::string,bool> alphaParticles,alphaWarheads;
+    bool alphaDefault{},hideAlphaFlash{};
+    int alphaDetail{},briefingTheme=-1;
+    std::vector<int> briefingSideThemes;
     std::unordered_map<std::string,AttachmentView> attachments;
     std::unordered_map<std::string,DefenseView> shields;
     TriggerView trigger{};
@@ -240,6 +253,9 @@ const typename Map::mapped_type* Find(const Map& map,Key key) {
 
 #include "building_binding.inc"
 void Clear() {
+    PipSpacing::Reset();
+    Distribution::mode={};
+    SelectionVisuals::config={};
     if (session.policy && session.revision==GameModule().ServiceRevision()) session.policy->reset();
     session={};
 }
@@ -368,6 +384,47 @@ void Begin(const YR_SidebarConfigV2& cfg,YR_ListEntriesV1 list) {
     }
     const Layers general{ConfigView::Map(cfg.context),"General"};
     const Layers art{general.map,"AudioVisual"};
+    BindVisualDefaults(art);
+    PipSpacing::Bind(RuleINI,general.map);
+    const Layers controls{general.map,"GlobalControls"};
+    auto& dist=Distribution::mode;
+    dist={};
+    if (controls.flag("AllowDistributionCommand",false)) {
+        dist.enabled=true;
+        dist.allies=controls.flag("AllowDistributionCommand.AffectsAllies",true);
+        dist.enemies=controls.flag("AllowDistributionCommand.AffectsEnemies",true);
+        dist.wheel=controls.flag("AllowDistributionCommand.SpreadModeScroll",true);
+        dist.changeSpread=controls.flag("AllowDistributionCommand.SpreadMode",true);
+        dist.changeFilter=controls.flag("AllowDistributionCommand.FilterMode",true);
+        dist.spread=std::clamp(RA2MDINI.Get_Int("Phobos","DefaultDistributionSpreadMode",2),0,3);
+        dist.filter=std::clamp(RA2MDINI.Get_Int("Phobos","DefaultDistributionFilterMode",2),0,3);
+        for (const auto* layer : {static_cast<const CCINIClass*>(RuleINI),general.map}) {
+            if (!layer) continue;
+            dist.start=layer->Get_VocType("AudioVisual","StartDistributionModeSound",VocType(dist.start));
+            dist.end=layer->Get_VocType("AudioVisual","EndDistributionModeSound",VocType(dist.end));
+            dist.add=layer->Get_VocType("AudioVisual","AddDistributionModeCommandSound",VocType(dist.add));
+        }
+    }
+    session.briefingTheme=general.map ? int(general.map->Get_ThemeType("Basic","BriefingTheme",THEME_NONE)) : -1;
+    // One configuration pass, bounded by side types; no live-frame scan.
+    session.briefingSideThemes.resize(Sides.Count(),-1);
+    for (int i=0;i<Sides.Count();++i) if (Sides[i]) {
+        const char* name=Sides[i]->Name();
+        auto theme=RuleINI ? RuleINI->Get_ThemeType(name,"BriefingTheme",THEME_NONE) : THEME_NONE;
+        if (general.map) theme=general.map->Get_ThemeType(name,"BriefingTheme",theme);
+        session.briefingSideThemes[i]=int(theme);
+    }
+    session.alphaDetail=std::max(0,art.integer("LightFlashAlphaImageDetailLevel",0));
+    session.alphaDefault=art.flag("WarheadParticleAlphaImageIsLightFlash",false);
+    session.hideAlphaFlash=RA2MDINI.Get_Bool("Phobos","HideLightFlashEffects",false);
+    // No particle/warhead bind callback supplies these flags. Resolve only
+    // registered type names once per rules generation; spawn queries are O(1).
+    Registered(cfg,list,"Particles",session.alphaParticles,[&](const char* name,bool& value) {
+        value=Layers{general.map,name}.flag("AlphaImage.IsLightFlash",false);return value;
+    });
+    Registered(cfg,list,"Warheads",session.alphaWarheads,[&](const char* name,bool& value) {
+        value=Layers{general.map,name}.flag("Particle.AlphaImageIsLightFlash",session.alphaDefault);return true;
+    });
     static std::uint64_t previewRevision{};
     if (plannedDisplay ? display.enhancer_preview!=0 : (art.flag("ShowPowerPlantEnhancerRange",true) &&
         RA2MDINI.Get_Bool("Phobos","ShowPowerPlantEnhancerRange",false)))
@@ -436,18 +493,67 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
     bool any=false;
     const Layers local{ConfigView::Map(cfg.context),name};
     const auto kind=type.Fetch_RTTI();
+    BindMemberStyle(local,type);
+    // Only interceptor types take a slot. The existing service selects the
+    // weapon for actual fire, using the same zero-based index.
+    session.guards.erase(&type);
+    if (local.flag("Interceptor",false)) {
+        InterceptGuard g;
+        g.weapon=local.integer("Interceptor.Weapon",0);
+        g.delay=(std::max)(1,local.integer("Interceptor.TargetingDelay",1));
+        constexpr auto cylinder="Interceptor.GuardRange.IsCylindrical";
+        g.cylindrical=local.flag(cylinder,Layers{local.map,"CombatDamage"}.flag(cylinder,false));
+        const auto ranges=[&](int* slots,const char* rookie,const char* veteran,const char* elite) {
+            const double base=local.real(rookie,0.);
+            const double middle=local.real(veteran,base);
+            const auto leptons=[](double cells) {return int(std::clamp(cells,0.,2048.)*CELL_LEPTON);};
+            slots[0]=leptons(base);
+            slots[1]=leptons(middle);
+            slots[2]=leptons(local.real(elite,middle));
+        };
+        ranges(g.range,"Interceptor.GuardRange","Interceptor.VeteranGuardRange","Interceptor.EliteGuardRange");
+        ranges(g.minimum,"Interceptor.MinimumGuardRange","Interceptor.VeteranMinimumGuardRange","Interceptor.EliteMinimumGuardRange");
+        for (const CCINIClass* layer : {static_cast<const CCINIClass*>(RuleINI),local.map}) {
+            char text[256]{};
+            if (!layer || !layer->Get_String(name,"Interceptor.CanTargetHouses","",text,sizeof(text))) continue;
+            char* context=nullptr;
+            int mask=0;
+            for (auto* token=strtok_s(text,", \t",&context);token;token=strtok_s(nullptr,", \t",&context)) {
+                if (!_stricmp(token,"All")) mask|=7;
+                else if (!_stricmp(token,"Owner") || !_stricmp(token,"Self")) mask|=1;
+                else if (!_stricmp(token,"Allies") || !_stricmp(token,"Ally")) mask|=2;
+                else if (!_stricmp(token,"Team")) mask|=3;
+                else if (!_stricmp(token,"Enemies") || !_stricmp(token,"Enemy")) mask|=4;
+                else if (_stricmp(token,"None")) {mask=-1;break;}
+            }
+            if (mask>=0) g.houses=mask;
+        }
+        if (g.houses && unsigned(g.weapon)<TechnoTypeClass::MAX_WEAPONS)
+            session.guards.emplace(&type,g);
+    }
+    // Resolve presentation-only country and sound names once per type bind.
+    const auto bindPresentation=[&](const CCINIClass* ini) {
+        if (!ini) return;
+        out.cameo_required_houses=uint32_t(ini->Get_Owners(name,"Cameo.RequiredHouses",int(out.cameo_required_houses)));
+        out.voice_enter_aggressive=int(ini->Get_VocType(name,"VoiceEnterAggressiveStance",VocType(out.voice_enter_aggressive)));
+        out.voice_exit_aggressive=int(ini->Get_VocType(name,"VoiceExitAggressiveStance",VocType(out.voice_exit_aggressive)));
+    };
+    bindPresentation(RuleINI);bindPresentation(local.map);
+    any=out.cameo_required_houses!=~0u || out.voice_enter_aggressive>=0 || out.voice_exit_aggressive>=0;
     if (session.policy) {
         const auto src=Source(local.map);
         if (kind==RTTI_BUILDINGTYPE) BindFactory(src,static_cast<const BuildingTypeClass&>(type));
         if (kind==RTTI_AIRCRAFTTYPE) {
             out.landing_dir=session.policy->product(&src,name,1,0);
-            any=out.landing_dir!=INT_MIN;
+            any|=out.landing_dir!=INT_MIN;
         } else if (kind==RTTI_UNITTYPE || kind==RTTI_INFANTRYTYPE) {
             out.roof=session.policy->product(&src,name,0,type.JumpJet || type.BalloonHover);
-            any=out.roof>=0;
+            any|=out.roof>=0;
         }
     }
-    PH_TypePlanV1 plan{sizeof(plan)};
+    PH_DeployArtPlanV1 deployment{};
+    auto& plan=deployment.base;
+    plan.struct_size=sizeof(deployment);
     if (session.type_plan) {
         const Source src(local.map);
         const auto family=kind==RTTI_UNITTYPE ? YR_TECHNO_UNIT : kind==RTTI_INFANTRYTYPE ?
@@ -463,6 +569,31 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
         any=true;
         return true;
     };
+    if (kind==RTTI_UNITTYPE && plan.present && deployment.deploy_art_present==1 &&
+        unsigned(deployment.keep_visible|deployment.reverse_undeploy|deployment.use_unit_drawer)<=1 &&
+        std::memchr(deployment.deploying_anims,0,sizeof(deployment.deploying_anims))) {
+        out.deploy_art=true;
+        out.deploy_keep_visible=deployment.keep_visible!=0;
+        out.deploy_reverse=deployment.reverse_undeploy!=0;
+        out.deploy_unit_drawer=deployment.use_unit_drawer!=0;
+        any=true;
+        // One rules bind, configured animation names only. Direction lookups
+        // later use one vector slot, without scanning types or live objects.
+        std::string_view names=deployment.deploying_anims;
+        constexpr char separators[]=", \t\r\n";
+        while (!names.empty()) {
+            const auto begin=names.find_first_not_of(separators);
+            if (begin==names.npos) break;
+            names.remove_prefix(begin);
+            const auto end=names.find_first_of(separators);
+            const auto id=AnimTypeClass::From_Name(std::string(names.substr(0,end)).c_str());
+            auto* animation=unsigned(id)<unsigned(AnimTypes.Count()) ? AnimTypes[id] : nullptr;
+            if (!animation) {out.deploying_anims.clear();break;}
+            out.deploying_anims.push_back(animation);
+            if (end==names.npos) break;
+            names.remove_prefix(end+1);
+        }
+    }
     if (kind==RTTI_UNITTYPE && (session.movement_rules || plan.present)) {
         auto& a=out.ammoDeploy;
         if (supplied(PH_PLAN_AMMO,plan.auto_min>=-1 && plan.auto_max>=-1 &&
@@ -612,6 +743,16 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
         if (out.facility_rules.present) any=true;
     }
     BindGrid(type,local);
+    if (type.SpawnsNumber>0) {
+        Point2D step(0,0);
+        const bool fromRules=PipSpacing::Read(RuleINI,name,"SpawnsPipSize",step);
+        if (PipSpacing::Read(ConfigView::Map(cfg.context),name,"SpawnsPipSize",step) || fromRules) {
+            out.spawn_step=true;
+            out.spawn_step_x=step.X;
+            out.spawn_step_y=step.Y;
+            any=true;
+        }
+    }
     const auto offset=[](const auto& text,int& x,int& y) {
         const auto* end=static_cast<const char*>(std::memchr(text,0,sizeof(text)));
         const char* at=text;
@@ -630,6 +771,14 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
     };
     if (out.facility_rules.present & (1u<<9))
         offset(out.facility_rules.engineer_progress_offset,out.capture_x,out.capture_y);
+    if (kind==RTTI_BUILDINGTYPE && local.flag("HasSecondaryRallyPoint",false)) {
+        out.secondary_rally=true;
+        any=true;
+    }
+    if (kind==RTTI_BUILDINGTYPE && local.flag("JustHasRallyPoint",false)) {
+        out.just_has_rally_point=true;
+        any=true;
+    }
     if (kind==RTTI_BUILDINGTYPE && session.factory_rules &&
         ReadBuilding(cfg,static_cast<const BuildingTypeClass&>(type),local,out.factory_rules)) {
         any=true;
@@ -637,10 +786,14 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
             out.has_exit=offset(out.factory_rules.barracks_exit_cell,out.exit_x,out.exit_y);
     }
     if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE && session.placement_rules) {
-        PH_DeployViewV1 view{};
+        PH_DeployPlacementV1 placement{};
+        auto& view=placement.base;
         auto& forms=view.base;
-        if (session.placement_rules(&cfg,name,&forms.base,sizeof(view))==1 && forms.base.present) {
+        if (session.placement_rules(&cfg,name,&forms.base,sizeof(placement))==1 && forms.base.present) {
             out.placement_rules=forms.base;
+            out.can_build_under_units=(forms.base.present&(1u<<9)) && placement.can_build_under_units==1;
+            out.limbo_build=(forms.base.present&(1u<<10)) && placement.limbo_build==1;
+            out.limbo_build_id=(forms.base.present&(1u<<11)) ? placement.limbo_build_id : -1;
             any=true;
             const auto& b=static_cast<const BuildingTypeClass&>(type);
             if (session.policy && (forms.base.present & 8) && forms.extra && !b.IsCanPlaceAnywhere) {
@@ -692,10 +845,38 @@ void BindType(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type) {
     if (Read(session.visibility_rules,cfg,name,out.visibility_rules)) any=true;
     if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE && Read(session.relation_rules,cfg,name,out.relation_rules)) any=true;
     if (session.entry_style) {
-        PH_EntryFiltersV1 style{};
-        if (session.entry_style(&cfg,name,&style.base,sizeof(style))==1 && style.base.present) {
+        PH_EntryCameoV1 cameoStyle{};
+        auto& style=cameoStyle.filters;
+        if (session.entry_style(&cfg,name,&style.base,sizeof(cameoStyle))==1 && style.base.present) {
             any=true;
             out.entry_style=style.base;
+            if (style.base.present&32) {
+                out.cameo_always=cameoStyle.always_exist!=0;
+                out.cameo_count=cameoStyle.should_count==UINT32_MAX ?
+                    type.Fetch_RTTI()!=RTTI_BUILDINGTYPE || static_cast<const BuildingTypeClass&>(type).BuildCat!=5 ||
+                    type.BuildLimit!=INT_MAX : cameoStyle.should_count!=0;
+                out.cameo_statistics=cameoStyle.statistics!=0;
+                const auto resolve=[&](const char* names,auto& list) {
+                    std::string_view text=names;
+                    while (!text.empty()) {
+                        const auto end=text.find_first_of(", \t\r\n");
+                        const auto name=text.substr(0,end);
+                        if (!name.empty()) {
+                            const auto* obj=ObjectTypeClass::From_Name(std::string(name).c_str());
+                            if (obj && (obj->Fetch_RTTI()==RTTI_UNITTYPE || obj->Fetch_RTTI()==RTTI_INFANTRYTYPE ||
+                                obj->Fetch_RTTI()==RTTI_AIRCRAFTTYPE || obj->Fetch_RTTI()==RTTI_BUILDINGTYPE)) {
+                                const auto* t=static_cast<const TechnoTypeClass*>(obj);
+                                if (std::find(list.begin(),list.end(),t)==list.end()) list.push_back(t);
+                            }
+                        }
+                        if (end==text.npos) break;
+                        text.remove_prefix(end+1);
+                    }
+                };
+                resolve(cameoStyle.override_types,out.cameo_overrides);
+                resolve(cameoStyle.count_types,out.cameo_alternatives);
+                resolve(cameoStyle.count_water_types,out.cameo_alternatives);
+            }
             out.low_deploy=(style.base.present&4) && style.low_deploy;
             out.high_deploy=(style.base.present&8) && style.high_deploy;
             session.haveDeployPriority|=out.low_deploy || out.high_deploy;
@@ -858,6 +1039,20 @@ bool AllowWheel(const PH_InputOptionsV1& r,bool tactical,bool forceMove,bool for
            !(forceAttack && (r.present&4u) && !r.hold_ctrl) &&
            !(forceSelect && (r.present&8u) && !r.hold_shift);
 }
+int BriefingTheme(int side) {
+    if (!Active()) return -1;
+    return session.briefingTheme>=0 ? session.briefingTheme :
+        unsigned(side)<session.briefingSideThemes.size() ? session.briefingSideThemes[side] : -1;
+}
+bool AllowParticleAlpha(const char* particle,const char* warhead,int detail) {
+    if (!Active()) return true;
+    bool flash=false;
+    if (warhead) {
+        const auto it=session.alphaWarheads.find(warhead);
+        flash=it==session.alphaWarheads.end() ? session.alphaDefault : it->second;
+    } else if (particle) flash=session.alphaParticles.contains(particle);
+    return !flash || (!session.hideAlphaFlash && detail>=session.alphaDetail);
+}
 int SelectionFlash() {
     const auto* o=Options();
     if (!o || !o->show_selection_flash || !(o->display_options.present&1u)) return 0;
@@ -874,6 +1069,9 @@ void BindWeapon(const YR_SidebarConfigV2& cfg,const char* name,int32_t id) {
 void BindImpact(const YR_SidebarConfigV2& cfg,const char* name) {
     if (!HaveImpacts() || !name) return;
     ImpactView out{};
+    const Layers local{ConfigView::Map(cfg.context),name};
+    out.above=std::clamp(local.real("AffectsAbovePercent",0.),0.,1.);
+    out.below=std::clamp(local.real("AffectsBelowPercent",1.),0.,1.);
     const bool damage=Read(session.damage_rules,cfg,name,out.damage_rules);
     const bool impact=Read(session.impact_rules,cfg,name,out.impact_rules);
     if (session.impact_rules || session.research) {
@@ -885,13 +1083,26 @@ void BindImpact(const YR_SidebarConfigV2& cfg,const char* name) {
         else if (session.impact_rules && Layers{ConfigView::Map(cfg.context),name}.flag("ReverseEngineer",false))
             out.reverse=PH_RESEARCH_ATTACKER_OR_HOUSE;
     }
-    if (damage || impact || out.reverse || out.electric!=1) session.impacts.insert_or_assign(name,out);
+    if (damage || impact || out.reverse || out.electric!=1 || out.above!=0. || out.below!=1.)
+        session.impacts.insert_or_assign(name,out);
+    else session.impacts.erase(name);
 }
 bool ReadTrigger(const YR_SidebarConfigV2& cfg,const char* section,TriggerView& out) {
     out={};
     return Active() && Read(session.trigger_rules,cfg,section,out.trigger_rules);
 }
+const InterceptGuard* Interceptor(const TechnoTypeClass* type) {
+    return session.guards.empty() ? nullptr : Find(session.guards,type);
+}
 const TypeView* Type(const TechnoTypeClass* type) { return Find(session.types,type); }
+bool HasSecondaryRallyPoint(const BuildingTypeClass* type) {
+    const auto* view=Type(type);
+    return view && view->secondary_rally;
+}
+bool JustHasRallyPoint(const BuildingTypeClass* type) {
+    const auto* view=Type(type);
+    return view && view->just_has_rally_point;
+}
 const WeaponView* Weapon(int32_t index) { return Find(session.weapons,index); }
 const ImpactView* Impact(const char* name) { return name ? Find(session.impacts,name) : nullptr; }
 const AttachmentView* Attachment(const char* name) { return name ? Find(session.attachments,name) : nullptr; }

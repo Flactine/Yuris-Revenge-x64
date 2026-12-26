@@ -121,6 +121,12 @@ class CellClass : public AbstractClass
 		unsigned char OverlayData;
 
 		unsigned char SmudgeData;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // Persistent generation frame and fade stage; intrusive links are rebuilt on load.
+        int SmudgeFadeInterval, SmudgeFadeAt;
+        unsigned char SmudgeFadeStage;
+        CellClass *SmudgeFadePrevious, *SmudgeFadeNext;
+#endif
 
 		char ShadowFrame;
 		char FogFrame;

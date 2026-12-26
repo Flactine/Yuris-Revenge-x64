@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "ai_conditions.h"
+#include "team_decisions_runtime.h"
 #include "ai_conditions_api.h"
 #include "yrpp_b2_access.h"
 #include "b2_p5_access.h"
@@ -396,6 +397,7 @@ bool Matches(const NativeSave::PolicyBlock& block) {
 
 uint64_t Configure(CCINIClass* map, NativeSave::PolicyBlock* snapshot) {
     Clear();
+    TeamDecisions::Configure(map,snapshot!=nullptr);
     std::vector<uint32_t> routes;
     if (snapshot) {
         // Matches verified the loaded indices before committing this scenario.
@@ -459,6 +461,7 @@ uint64_t Configure(CCINIClass* map, NativeSave::PolicyBlock* snapshot) {
         word(g.minimum);
         word(g.maximum);
     }
+    const auto teams=TeamDecisions::Digest();word(uint32_t(teams));word(uint32_t(teams>>32));
     return hash;
 }
 } // namespace GameExtensions::AIConditions

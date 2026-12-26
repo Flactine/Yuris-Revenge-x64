@@ -325,6 +325,9 @@ bool __fastcall Main_Loop_End(void)
 #endif
 		++Session.Suspended;
 		Lock_Scenario_Input();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!PlayerWins && !PlayerLoses) GameExtensions::Control::AbortRecords(PlayerRestarts);
+#endif
 		if (PlayerWins || PlayerLoses) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			GameExtensions::MapRules::ExportVariables(true);

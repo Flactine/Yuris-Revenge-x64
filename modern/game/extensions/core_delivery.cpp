@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "core_delivery.h"
+#include "rule_views.h"
 #include "yrpp_b2_followup_access.h"
 #include "placement_forms.h"
 #include "core_flight.h"
@@ -286,6 +287,12 @@ struct Job {
             bars.values[lane].insert(value);
     }
     static void update(FactoryClass& f) {
+        // Detached orders have no native sidebar link to report a changed stage.
+        if (f.LineProbe==deployment && f.House==PlayerPtr && GameActive && !ScenarioInit) {
+            if (auto* obj=f.Get_Object(); obj && obj->TClass)
+                Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(RTTI_BUILDINGTYPE,
+                    obj->TClass->Fetch_Heap_ID(),obj->TClass->Naval));
+        }
         if (f.CoreProducerID<0) return;
         auto it=producers.find(f.CoreProducerID);
         if (it==producers.end()) return;
@@ -328,6 +335,7 @@ struct Job {
         if (!obj || !f.House || obj->Fetch_RTTI()!=RTTI_BUILDING || !obj->IsInLimbo ||
             yard==f.House->Is_Human_Player()) return false;
         auto* t=static_cast<BuildingClass*>(obj)->Class;
+        if (const auto* view=RuleViews::Type(t);view && view->limbo_build) return false;
         YR_CorePlanV1 cfg{};
         YR_CoreTimingV1 timing{};
         int32_t first=1;
@@ -455,6 +463,7 @@ struct Job {
         if (it==active.end()) return;
         const auto pos=it->second.orders.find(f.Fetch_ID());
         if (pos==it->second.orders.end() || pos->second.order!=&f) return;
+        if (f.LineProbe==deployment) refresh(f.House);
         release(f);
         unhold(pos->second);
         unlink(pos->second);
@@ -1045,6 +1054,7 @@ OrderState InspectOrder(const FactoryClass& f) { return Job::inspect(f); }
 bool NeedsPlacement(const FactoryClass& f) { return f.Get_Object() && Job::needsPlacement(f); }
 bool Blocked(const HouseClass& h,const TechnoTypeClass& t,const TechnoClass* producer) {
     if (t.Fetch_RTTI()!=RTTI_BUILDINGTYPE) return false;
+    if (const auto* view=RuleViews::Type(&t);view && view->limbo_build) return false;
     Job::bindHolds(h);
     return holds.contains(lane(h,static_cast<const BuildingTypeClass&>(t),producer));
 }
@@ -1153,6 +1163,10 @@ void Tick(HouseClass& h) {
         delete trip.order; // destructor unlinks from both indexes
         if (last) return;
     }
+}
+bool UsesCarrier(HouseClass& h,const TechnoTypeClass& t) {
+    YR_CorePlanV1 cfg{};
+    return plan(h,t,cfg) && carrier(cfg);
 }
 static int limit(HouseClass& h,const TechnoTypeClass& t) {
     YR_CorePlanV1 cfg{};

@@ -14,7 +14,7 @@ namespace YR::Common::HouseSync {
 // values or stable IDs, never UI selections, local viewer or addresses.
 // Revisit the handshake revision for changed deterministic rules or wire
 // layouts. Existing events use the same exact build gate as spawn and LAN.
-static_assert(NetworkProtocol::Version == 0x640700A3);
+static_assert(NetworkProtocol::Version == 0x640700B0);
 namespace Detail {
 // A root can have a gift countdown and a roster at once. Fold both halves
 // of its occupancy mask and stable links, excluding the cosmetic marker.
@@ -60,6 +60,7 @@ inline unsigned TechnoWord(const TechnoClass& object) {
     }
     word ^= SpawnWord(object);
     word ^= unsigned(object.Strength) * 0xc2b2ae35u;
+    word ^= unsigned(object.StanceOverride)*0x9e3779b9u ^ unsigned(object.StanceActive)*0x85ebca6bu;
     return word ^ (unsigned(kind) * 0x9e3779b9u) ^ (object.DestructionSettled ? 0x85ebca6bu : 0u);
 }
 }

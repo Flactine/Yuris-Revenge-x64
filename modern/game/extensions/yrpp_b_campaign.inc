@@ -67,6 +67,7 @@ int MapSeat(const char* name) noexcept {
 namespace {
 CCINIClass* loadingIni;
 const char* loadingSection;
+int missionBriefingTheme=-1;
 int32_t __cdecl ReadSetting(int scope,const char* key,char* out,uint32_t capacity) noexcept {
     if (!loadingIni || !InCallback() || unsigned(scope)>1 || !key || !*key || strnlen(key,96)>=96 ||
         !out || !capacity || capacity>4096) return 0;
@@ -83,6 +84,7 @@ template<size_t N> void CopyAssetName(char (&dest)[N],const char* text) noexcept
 }
 void LoadSettings(ScenarioClass& s,CCINIClass& ini,const char* mission) noexcept {
     if (!mission || !Enabled(YR_B_LOAD_SETTINGS) || Session.Type!=GAME_NORMAL) return;
+    missionBriefingTheme=int(ini.Get_ThemeType(mission,"BriefingTheme",THEME_NONE));
     loadingIni=&ini;
     loadingSection=mission;
     auto choose=[&](int width,int& x,int& y,auto& background) {
@@ -102,3 +104,5 @@ void LoadSettings(ScenarioClass& s,CCINIClass& ini,const char* mission) noexcept
     loadingIni=nullptr;
     loadingSection=nullptr;
 }
+
+int BriefingMusic() noexcept { return missionBriefingTheme; }

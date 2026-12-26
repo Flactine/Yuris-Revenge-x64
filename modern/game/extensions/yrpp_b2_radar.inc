@@ -4,6 +4,7 @@
 #include "houstype.h"
 #include "session.h"
 #include "observer_sight.h"
+#include "selection_visuals.h"
 
 namespace GameExtensions::Battle::RadarStyle {
 inline int Read(int kind,int viewer,const HouseClass* owner,const AbstractClass* actor,
@@ -31,9 +32,17 @@ inline int Viewer(int local) noexcept {
     return ObserverCards::viewed>=0 ? ObserverCards::viewed : local;
 }
 inline int Ink(const HouseClass* visible,int viewer) noexcept {
+    const auto& ui=SelectionVisuals::config;
+    if (ui.unified && ui.radar && visible && visible->Class)
+        return ui.ink[SelectionVisuals::Relation(visible,viewer)];
     return visible ? Read(YR_B_UI_RADAR,viewer,visible,nullptr,-1,0xffffff) : -1;
 }
 inline int Scheme(const HouseClass* visible,int viewer,int count) noexcept {
+    const auto& ui=SelectionVisuals::config;
+    if (ui.unified && visible && visible->Class) {
+        const int scheme=ui.schemes[SelectionVisuals::Relation(visible,viewer)];
+        return unsigned(scheme)<unsigned(count) ? scheme : visible->Scheme;
+    }
     return visible && count>0 ? Read(YR_B_UI_REMAP,viewer,visible,nullptr,-1,count-1) : -1;
 }
 }

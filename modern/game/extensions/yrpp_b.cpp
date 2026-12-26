@@ -196,6 +196,7 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
         if (listener.keyCode && (listener.keyCode!=input.data.input.key ||
             listener.modifiers!=input.data.input.modifiers)) continue;
         auto event=input;
+        if (input.stage==YR_B_EXTRA_THREAT && result.value==1) event.data.search.native_score=result.vx;
         if (ranged) event.original|=YR_B_HAS_RANGED;
         if (input.stage==YR_B_RULE_LAYER) {
             const auto slot=uint32_t(input.kind)-1;
@@ -204,7 +205,9 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
         }
         if (input.stage==YR_B_UNDERLAY || (input.stage==YR_B_MARKER && (!listener.markerDetails ||
             !(input.data.marker.flags&YR_B_MARKER_DETAILS)))) {
-            event.data.marker.flags&=~uint32_t(YR_B_MARKER_DETAILS);
+            event.data.marker.flags&=~uint32_t(YR_B_MARKER_DETAILS|YR_B_MARKER_SPRITES);
+            event.data.marker.sprites=nullptr;
+            event.data.marker.brackets=nullptr;
             event.data.marker.measure=nullptr;
             event.data.marker.portrait=nullptr;
         }
@@ -263,6 +266,21 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                     (spy && reply.count) || (input.kind==YR_B_RUN_FIRST && reply.dx!=1)) continue;
                 result=reply;
                 break;
+            }
+            if (input.stage==YR_B_EXTRA_THREAT) {
+                if (reply.value==1 && std::isfinite(reply.vx) && reply.vx>=INT_MIN && reply.vx<=INT_MAX)
+                    result=reply;
+                continue;
+            }
+            if (input.stage==YR_B_SEARCH && input.kind==YR_B_SEARCH_BONUS_REAL) {
+                if (reply.value==1 && std::isfinite(reply.vx) && reply.vx>=INT_MIN && reply.vx<=INT_MAX) {
+                    result=reply;break;
+                }
+                continue;
+            }
+            if (input.stage==YR_B_EXTRA_WARHEADS) {
+                if (reply.value==1 && reply.extra_warheads) { result=reply;break; }
+                continue;
             }
             if (input.stage==YR_B_FOLLOW_ROUTE) {
                 if ((reply.value==1 && reply.target.registration) || reply.value==2) { result=reply; break; }
@@ -323,6 +341,13 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                     float(p.climb)<=0.f || float(p.crash)<=0.f || float(p.accel)<=0.f) continue;
                 result=reply;
                 break;
+            }
+            if (input.stage==YR_B_FLIGHT_RULES) {
+                if (reply.value==1 && reply.flight_rules && reply.flight_rules->struct_size>=sizeof(YR_BFlightRulesV1)) {
+                    result=reply;
+                    break;
+                }
+                continue;
             }
             if (input.stage==YR_B_SW_PICK) {
                 if (reply.value==-1 || reply.value==1) { result=reply; break; }
@@ -452,7 +477,8 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                     if (rc!=YR_B_STOP || reply.struct_size<sizeof(reply)) break;
                 }
                 const bool validKind=reply.value==YR_B_MANAGED || (input.stage==YR_B_PATH ?
-                    (reply.value==YR_B_SEGMENT || reply.value==YR_B_END_SEGMENT) : reply.value==YR_B_VELOCITY || reply.value==YR_B_MANAGED_ORIGIN);
+                    (reply.value==YR_B_SEGMENT || reply.value==YR_B_END_SEGMENT ||
+                     (reply.value==YR_B_MANAGED_ORIGIN && reply.vx==0. && reply.vy==0. && reply.vz==0.)) : reply.value==YR_B_VELOCITY || reply.value==YR_B_MANAGED_ORIGIN);
                 if (!validKind || !ValidVelocity(reply.vx) || !ValidVelocity(reply.vy) || !ValidVelocity(reply.vz)) {
                     if (requested) break;
                     continue;
@@ -687,6 +713,8 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                     if (slot==releases.count) continue;
                     held={listener.key,input.data.input.key,input.data.input.modifiers};
                 }
+            } else if (input.stage==YR_B_CRUMBLE && input.data.scene.flags==2) {
+                if(reply.count!=0x43524d31u || reply.value<=0 || reply.value>input.data.scene.frame/2)continue;
             } else if (input.stage==YR_B_BRIEFING) {
                 if (unsigned(reply.value)>1 || reply.dx< -4096 || reply.dx>4096 ||
                     reply.dy< -4096 || reply.dy>4096) continue;
@@ -716,6 +744,19 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
             !YR_BarFillValid(reply.value,input.data.bar_local.length)) continue;
         if (input.stage==YR_B_CHUTE && reply.value<0 && reply.value!=YR_B_CHUTE_NO_ART) continue;
         if (input.stage==YR_B_RULE_LAYER && reply.value!=layerValues[i].values[uint32_t(input.kind)-1]) continue;
+        if (input.stage==YR_B_SPLIT_TARGETS) {
+            // Keep the scalar channel's priority/STOP semantics and take all
+            // options from the winning provider only. Old providers set value alone.
+            result.count=0;
+            if (reply.value && (reply.count&YR_B_SPLIT_OPTIONS) && !(reply.count&~7u) &&
+                unsigned(reply.dx)<=524288 && reply.dy>=-1 && reply.dy<=2048 &&
+                reply.vx>=0. && reply.vx<=1.) {
+                result.count=reply.count;
+                result.dx=reply.dx;
+                result.dy=reply.dy;
+                result.vx=reply.vx;
+            }
+        }
         result.value=reply.value;
         if (input.stage==YR_B_SW_BLOCK ? reply.value!=0 : rc==YR_B_STOP || input.stage==YR_B_FIELD_EMIT ||
             (input.stage==YR_B_PULSE_SLOT && reply.value==YR_B_PULSE_DENY)) break;
@@ -850,6 +891,7 @@ uint64_t SimulationManifest() noexcept {
         if (Local(stage) || !c.count) continue;
         feed(stage);
         feed(c.count);
+        if (stage==YR_B_SPLIT_TARGETS) feed(1); // Extended split selection changes simulation RNG.
         total+=c.count;
         for (unsigned i=0;i<c.count;++i) {
             feed(uint32_t(c.listeners[i].priority));
@@ -927,6 +969,12 @@ YR_BReplyV1 DecideTrajectory(const YR_BEventV1& e,double (*sample)(),int (*range
     return Dispatch<true>(e,0,0,sample,nullptr,nullptr,nullptr,sample ? ranged : nullptr);
 }
 YR_BReplyV1 Decide(const YR_BEventV1& e) noexcept {
+    if(e.stage==YR_B_CRUMBLE && e.data.scene.flags==2)return Dispatch<true>(e,0,0);
+    if (e.stage==YR_B_EXTRA_THREAT) return Dispatch<true>(e,0,0);
+    if (e.stage==YR_B_SEARCH && e.kind==YR_B_SEARCH_BONUS_REAL) return Dispatch<true>(e,0,0);
+    if (e.stage==YR_B_EXTRA_WARHEADS && !e.kind) return Dispatch<true>(e,0,0);
+    if (e.stage==YR_B_FLIGHT_RULES) return Dispatch<true>(e,0,0);
+    if (e.stage==YR_B_SPLIT_TARGETS) return Dispatch<false>(e,0,2);
     if (e.stage==YR_B_AIR_DRAW && e.kind==8) return Dispatch<true>(e,0,0);
     if (e.stage==YR_B_HARVEST_QUOTE || e.stage==YR_B_AIR_RUN || e.stage==YR_B_FOLLOW_ROUTE || e.stage==YR_B_SHIELD_PROFILE || e.stage==YR_B_AIR_SPAWN || e.stage==YR_B_DISPLACE || e.stage==YR_B_FIELD_LIGHT || e.stage==YR_B_FALL_TARGETS || e.stage==YR_B_SHIELD_PLAN || e.stage==YR_B_AIR_EDGE || e.stage==YR_B_DEATH_LOADOUT ||
         e.stage==YR_B_SW_PICK || e.stage==YR_B_JET_PROFILE ||

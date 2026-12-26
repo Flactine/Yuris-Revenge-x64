@@ -10,8 +10,10 @@ class WarheadTypeClass;
 namespace AresArmor {
 enum : unsigned char { Force = 1, Retaliate = 2, Passive = 4, All = 7, Damage = 8 };
 struct Entry {
-    double Value;
-    unsigned char Flags, Overrides;
+    // Never turn a resolved value into an explicit override on the next
+    // INI layer. A later registered parent can mask an earlier declaration.
+    double Value, DeclaredValue;
+    unsigned char Flags, Overrides, DeclaredFlags;
     bool operator==(Entry const &) const = default;
 };
 

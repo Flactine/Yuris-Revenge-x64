@@ -7,6 +7,8 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/campaign_refs.h"
+#include "builtype.h"
+#include <string_view>
 #endif
 #include "geometry.h"
 
@@ -217,8 +219,37 @@ bool ScriptTypeClass::Read_INI(CCINIClass & ini)
 			if (ini.Get_String(Name(), entry, "", buf, sizeof(buf)) > 0) {
 				tmission.Fill_In(buf);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (const char *operand = strchr(buf, ','))
-					tmission.Data.Value = CampaignRefs::Script(ini, tmission.Mission, operand + 1, tmission.Data.Value);
+                bool shortTarget=false;
+                if (const char* operand=strchr(buf, ',')) {
+                    const int action=int(tmission.Mission);
+                    if (action==46 || action==47 || action==56 || action==58) {
+                        std::string_view text(operand+1);
+                        const auto comma=text.find(',');
+                        auto name=text.substr(0,comma);
+                        while (!name.empty() && (name.front()==' ' || name.front()=='\t')) name.remove_prefix(1);
+                        while (!name.empty() && (name.back()==' ' || name.back()=='\t')) name.remove_suffix(1);
+                        char id[128]{};
+                        if (!name.empty() && name.size()<sizeof(id)) {
+                            memcpy(id,name.data(),name.size());
+                            const int type=int(BuildingTypeClass::From_Name(id));
+                            if (type>=0 && type<BuildingTypes.Count() && type<=0xffff) {
+                                int offset=0x20000;
+                                if (comma!=text.npos) {
+                                    auto mode=text.substr(comma+1);
+                                    while (!mode.empty() && (mode.front()==' ' || mode.front()=='\t')) mode.remove_prefix(1);
+                                    while (!mode.empty() && (mode.back()==' ' || mode.back()=='\t')) mode.remove_suffix(1);
+                                    const auto equal=[&](const char* value) {return mode.size()==strlen(value) && !_strnicmp(mode.data(),value,mode.size());};
+                                    if (equal("low")) offset=0;
+                                    else if (equal("hight") || equal("high")) offset=0x10000;
+                                    else if (equal("far")) offset=0x30000;
+                                }
+                                tmission.Data.Value=offset+type;
+                                shortTarget=true;
+                            }
+                        }
+                    }
+                    if (!shortTarget) tmission.Data.Value=CampaignRefs::Script(ini,tmission.Mission,operand+1,tmission.Data.Value);
+                }
 #endif
 				if (MissionCount < MAX_TEAM_MISSIONS) {
 					MissionList[MissionCount] = tmission;

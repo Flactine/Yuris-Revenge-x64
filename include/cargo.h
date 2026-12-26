@@ -27,7 +27,7 @@ class CargoClass {
 		bool TransferTo(CargoClass & destination);
 		FootClass * Detach_Operator(TechnoTypeClass const &host);
 		bool TryUnload(FootClass &host, FootClass &rider, CellClass &cell, bool deck);
-		bool ConsumeSeat(TechnoClass &host, FootClass &rider, bool credit, double factor, int suppression);
+		bool ConsumeSeat(TechnoClass &host, FootClass &rider, bool credit, double factor, int suppression, int* refundValue=nullptr);
 #endif
 
 		CargoClass(void) : Quantity(0), CargoHold(0) {};

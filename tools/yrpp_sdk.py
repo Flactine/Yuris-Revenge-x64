@@ -11,6 +11,10 @@ import api_index
 ROOT = api_index.ROOT
 EXT = ROOT / api_index.EXT
 SHORT = {"selected_display_api.h", "sw_sidebar_api.h", "cameo_order_api.h"}
+# The two providers keep their V1 table names, but only ABI 2 writes the
+# complete settings output. Keep rejecting new service versions until reviewed.
+ABI2 = {"Phobos.AIField": ("PhobosAIFieldV1", "ai_field_api.h"),
+        "Phobos.TeamDecisions": ("PhobosTeamDecisionsV1", "team_decisions_api.h")}
 UNSIZED = {"PhobosSelectedV1", "PhobosSWBarV1"}
 CATALOG = "yrpp_catalog.hpp"
 CONTRACTS = "yrpp_contracts.inc"
@@ -28,7 +32,12 @@ def schema(entries, services):
     files, seen, lines = set(), set(), []
     for row in services.values():
         name = row["id"]
-        if row["version"] != 1:
+        if name in ABI2:
+            table, header = ABI2[name]
+            if (row["version"] != 2 or row["tables"] != [table] or
+                    Path(declarations[table].path).name != header or row["role"] != "宿主查询"):
+                raise ValueError(f"review changed output ABI for {name}")
+        elif row["version"] != 1:
             raise ValueError(f"review new ABI for {name}")
         if row["role"] not in {"宿主发布", "宿主查询"} or not row["tables"]:
             raise ValueError(f"review service direction or tables for {name}")
@@ -68,14 +77,17 @@ def schema(entries, services):
 
 
 def catalogue(files):
+    versions = "".join(f"template<> inline constexpr uint32_t RegistryVersion<{table}> = 2;\n"
+                       for table, header in ABI2.values() if header in files)
     return (WARNING + '#pragma once\n#include "yrpp_sdk.hpp"\n#include "yrpp_bind.hpp"\n'
             + "".join(f'#include "{name}"\n' for name in sorted(files)) + r'''
 namespace YRpp::Services {
-#define YRPP_TABLE(Type, Key, Source, Root, Sized, Versioned) \
+template<class T> inline constexpr uint32_t RegistryVersion = 1;
+''' + versions + r'''#define YRPP_TABLE(Type, Key, Source, Root, Sized, Versioned) \
     template<> struct Contract<Type> { \
         using Prefix=Root; \
         static constexpr const char* id=Key; \
-        static constexpr uint32_t version=1; \
+        static constexpr uint32_t version=RegistryVersion<Type>; \
         static constexpr Role role=Role::Source; \
         static constexpr bool sized=Sized, versioned=Versioned; \
     };

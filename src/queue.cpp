@@ -542,7 +542,7 @@ bool ValidPayload(const EventClass& order, bool networkReplay,uint32_t (&sequenc
 		return ValidObject(d.Target.Whom);
 	case EventClass::PLAN_NODE_DELETE:
 		return d.Target.Whom.Is_Valid() && ValidTarget(d.Target.Whom);
-	case EventClass::PLAN_CONNECT: case EventClass::ARCHIVE:
+	case EventClass::PLAN_CONNECT: case EventClass::ARCHIVE: case EventClass::SECONDARY_RALLY:
 		return ValidObject(d.NavCom.Whom) && ValidTarget(d.NavCom.Where);
 	case EventClass::MEGAMISSION: {
 		const auto& m = d.MegaMission;

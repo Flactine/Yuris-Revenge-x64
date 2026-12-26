@@ -5,6 +5,7 @@
 #include "production_admission.h"
 #include "extensions/airport_exit.h"
 #include "extensions/core_delivery.h"
+#include "extensions/site.h"
 #include "extensions/upgrade_work.h"
 #include "engine_production.h"
 #include "globals.h"
@@ -223,6 +224,21 @@ FactoryClass *ProductFactory(TechnoClass const &product) {
     auto it = byProduct.find(&product);
     return it != byProduct.end() ? it->second : nullptr;
 }
+// Dispatch releases the clickable lane. Only inspect concurrent orders for
+// this owner and icon, using the same index maintained on conversion/load.
+// The most advanced landed site wins. No borrowed factory survives drawing.
+int DeploymentStage(HouseClass const &owner, TechnoTypeClass const &type) {
+    int best=-1;
+    auto it=products.lower_bound({&owner,&type,0});
+    for (; it!=products.end() && std::get<0>(it->first)==&owner && std::get<1>(it->first)==&type; ++it) {
+        auto* f=it->second;
+        if (!GameExtensions::Core::Delivery(*f)) continue;
+        const int step=GameExtensions::Core::DeliveryStage(*f);
+        if (step>best && step<FactoryClass::STEP_COUNT && GameExtensions::Site::SidebarClock(f))
+            best=step;
+    }
+    return best;
+}
 void VisitProgress(HouseClass const &owner, void (*visit)(TechnoTypeClass const &, int)) {
     int pluginStage=-1;
     if (const auto* type=GameExtensions::UpgradeWork::DefenseProduct(owner,&pluginStage);
@@ -236,6 +252,7 @@ void VisitProgress(HouseClass const &owner, void (*visit)(TechnoTypeClass const 
         auto &factory = *it->second;
         const auto *item = factory.Get_Object();
         if (!item || !item->TClass || item->House != &owner || factory.Is_Suspended()) continue;
+        if (GameExtensions::Site::Waiting(&factory)) continue;
         const int stage = GameExtensions::Core::Delivery(factory)
             ? GameExtensions::Core::DeliveryStage(factory) : factory.Completion();
         if (stage >= 0 && stage < FactoryClass::STEP_COUNT) visit(*item->TClass, stage);
@@ -252,11 +269,8 @@ void ReserveAircraft(const HouseClass& owner,ProductionAdmission::Docks& docks) 
     for (;it!=products.end() && std::get<0>(it->first)==&owner;++it) {
         if (!std::get<1>(it->first)) continue;
         const auto& r=records.at(it->second);
-        if (r.product && r.product->IsInLimbo && r.type->Fetch_RTTI()==RTTI_AIRCRAFTTYPE)
-            docks.Reserve(*static_cast<const AircraftTypeClass*>(r.type),1);
-        if (r.waiting) for (const auto& [type,count]:*r.waiting)
-            if (type->Fetch_RTTI()==RTTI_AIRCRAFTTYPE)
-                docks.Reserve(*static_cast<const AircraftTypeClass*>(type),count);
+        if (r.product && r.product->IsInLimbo && r.type) docks.Reserve(*r.type,1);
+        if (r.waiting) for (const auto& [type,count]:*r.waiting) if (type) docks.Reserve(*type,count);
     }
 }
 

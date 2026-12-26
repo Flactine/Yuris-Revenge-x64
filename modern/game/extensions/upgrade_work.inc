@@ -38,11 +38,11 @@ const Spec* Source(const BuildingClass& host)
     auto it=specs.find(host.Class);
     return it!=specs.end() && (it->second.manual || it->second.explicitAI) ? &it->second : nullptr;
 }
-bool CanInstall(BuildingClass& host,Type part)
+bool CanInstall(BuildingClass& host,Type part,bool includeQueued=false)
 {
     const auto cfg=specs.find(part);
     return cfg!=specs.end() && host.Can_Upgrade(part,host.House) &&
-        host.House->Check_Build_Options(part,false,false,true,false,false,cfg->second.ignoreLevel)>0;
+        host.House->Check_Build_Options(part,false,includeQueued,true,false,false,cfg->second.ignoreLevel)>0;
 }
 int Quote(BuildingClass& host,Type part)
 {
@@ -136,6 +136,12 @@ void Finalize()
 bool Hidden(int id)
 {
     return enabled && RulesActive() && hidden.contains(id) && unsigned(id)<unsigned(BuildingTypes.Count());
+}
+bool CardBuildable(BuildingClass& host,const BuildingTypeClass& part)
+{
+    // Match BuildingPlugin::Buildable for display. A job occupying the
+    // queue must not by itself darken the progress indicator.
+    return CanInstall(host,&part,true);
 }
 Row Options(const BuildingClass& host)
 {

@@ -11,6 +11,7 @@ class AnimTypeClass;
 class ObjectTypeClass;
 class SuperWeaponTypeClass;
 class WeaponTypeClass;
+class WarheadTypeClass;
 class HouseClass;
 
 namespace GameExtensions::Phase3Rules {
@@ -30,6 +31,8 @@ void Weapon(const YR_SidebarConfigV2&, YR_EntryExistsV1, const char* name, int32
 // present bit. Null means use native behaviour, including during disconnect.
 // Never hold a result over reload, service revision change or Clear().
 const YR_TrajectoryDataV1* Trajectory(const BulletTypeClass*);
+struct BoundTravel : YR_ProjectileTravelV1 { WarheadTypeClass* impactWarhead{}; };
+const BoundTravel* Travel(const BulletTypeClass*);
 const YR_ProjectilePayloadDataV1* Payload(const BulletTypeClass*);
 const YR_SuperDeliveryDataV1* Delivery(const SuperWeaponTypeClass*);
 const YR_LimboKillDataV1* LimboKill(const SuperWeaponTypeClass*);
@@ -41,12 +44,16 @@ const YR_OverlayRulesDataV1* Overlay(const OverlayTypeClass*);
 const YR_BaseRulesDataV1* Base();
 int NodeRange(bool campaign);
 int SiegeThreshold();
+bool BaseOption(uint32_t bit);
 const YR_TaskBudgetDataV1* Budget();
 const YR_SupportRulesDataV1* Support();
 const YR_TechnoArtDataV1* Art(const TechnoTypeClass*);
 const YR_AnimationRulesDataV1* Animation(const AnimTypeClass*);
+int DefaultAnimScheme();
+int UnownedAnimScheme(const AnimTypeClass*,const HouseClass* invoker);
 const YR_ParticleRulesDataV1* Particle(const ObjectTypeClass*);
 const YR_BeamRulesDataV1* Beam(int32_t index);
+int LaserDepth(const WeaponTypeClass*,int64_t buildingOffset);
 int BoltDepth(const WeaponTypeClass*,int64_t buildingOffset);
 const YR_AudioRulesDataV1* Audio(const TechnoTypeClass*);
 const YR_SceneRulesDataV1* Scene();

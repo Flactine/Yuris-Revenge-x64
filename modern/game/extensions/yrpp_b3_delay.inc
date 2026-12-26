@@ -12,6 +12,16 @@
 #include "_map.h"
 #include "map.h"
 namespace GameExtensions::Battle::PreFire {
+// An actual native firing entry owns lane 0; direct Fire_At calls own lane 1.
+// Different slots in the same entry still mean a real weapon switch and reset.
+struct NativeAction {
+    const TechnoClass* actor;const NativeAction* previous;
+    static inline thread_local const NativeAction* current=nullptr;
+    explicit NativeAction(const TechnoClass& u) : actor(&u),previous(current) {current=this;}
+    ~NativeAction() {current=previous;}
+    static bool Matches(const TechnoClass& u) {return current && current->actor==&u;}
+};
+inline int Channel(const TechnoClass& u,int stage) {return stage==3 && !NativeAction::Matches(u) ? 1:0;}
 // The provider owns timing and save/restore through the module reference
 // service. This scope only identifies a launch already checked by Firing_AI.
 struct Launch {
@@ -57,7 +67,23 @@ inline void Retarget(TechnoClass& u) {
     if (!Enabled(YR_B_PRE_FIRE)) return;
     auto e=Native(YR_B_PRE_FIRE,0,u.House,&u,u.TarCom);
     e.instance=u.Fetch_ID();
-    ReleaseOwned(u,e,Ask(e,3,0,0,INT_MAX));
+    // Separate native sequence and direct-shot clocks; each owns its own art.
+    for (int channel=0;channel<2;++channel) {
+        e.data.scene.flags=channel<<16;
+        ReleaseOwned(u,e,Ask(e,3,0,0,INT_MAX));
+    }
+}
+inline bool Pending(const TechnoClass& u,const AbstractClass* target,int slot,int stage) {
+    if (!Enabled(YR_B_PRE_FIRE) || !target || target!=u.TarCom || !u.House ||
+        unsigned(slot)>=TechnoTypeClass::MAX_WEAPONS || !u.Is_Valid_Weapon_Index(slot)) return false;
+    const auto* data=u.Get_Class_Weapon_Data(slot);const auto* w=data ? data->Weapon : nullptr;
+    if (!w) return false;
+    auto e=Native(YR_B_PRE_FIRE,0,u.House,&u,target);
+    e.type_index=w->Fetch_ID();e.instance=u.Fetch_ID();
+    e.data.scene.frame=u.BurstIndex;e.data.scene.resource=slot;
+    e.data.scene.flags=(u.Transporter ? 1:0)|(u.InOpenToppedTransport ? 2:0)|(Channel(u,stage)<<16);
+    const auto pos=target->Center_Coord();e.position={pos.X,pos.Y,pos.Z};
+    return Ask(e,14,0,0,1)!=0;
 }
 inline int Gate(TechnoClass& u,AbstractClass* target,int slot,int stage) {
     if (!Enabled(YR_B_PRE_FIRE) || !target || !u.House || !u.IsActive || u.IsInLimbo ||
@@ -70,16 +96,21 @@ inline int Gate(TechnoClass& u,AbstractClass* target,int slot,int stage) {
     e.instance=u.Fetch_ID();
     e.type_index=w->Fetch_ID();
     const auto p=target->Center_Coord();
-    e.position={p.X,p.Y,p.Z};
+    const YR_BPointV1 aim{p.X,p.Y,p.Z};
+    e.position=aim;
     auto& s=e.data.scene;
     s.type_name=w->Name();
     s.frame=u.BurstIndex;
     s.resource=slot;
     s.layer=u.Fetch_RTTI();
-    s.flags=(u.Transporter ? 1 : 0)|(u.InOpenToppedTransport ? 2 : 0);
+    s.flags=(u.Transporter ? 1 : 0)|(u.InOpenToppedTransport ? 2 : 0)|(Channel(u,stage)<<16);
     s.facing=u.PrimaryFacing.Current().As_Int()&65535;
     s.brightness=u.Turret_Facing().As_Int()&65535;
     s.observer=stage;
+    // Retire only this action lane before binding a different weapon/aim.
+    const int facing=s.facing,brightness=s.brightness,layer=s.layer,observer=s.observer;
+    ReleaseOwned(u,e,Ask(e,16,0,0,INT_MAX));
+    e.instance=u.Fetch_ID();s.facing=facing;s.brightness=brightness;s.layer=layer;s.observer=observer;
     const int decision=Ask(e,1,0,0,4);
     if (!decision) return 0;
     if (decision==3) {
@@ -128,6 +159,13 @@ inline int Gate(TechnoClass& u,AbstractClass* target,int slot,int stage) {
                     Ask(e,8,0,0,0);
                 }
             }
+        }
+        // A zero duration is already complete on this tick. Do not invent a
+        // mandatory extra frame after creating optional startup art.
+        e.position=aim;
+        if (Ask(e,15,0,0,1)) {
+            ReleaseOwned(u,e,Ask(e,2,0,0,INT_MAX));
+            return 0;
         }
         return 2;
     }

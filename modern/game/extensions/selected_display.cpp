@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "selected_display.h"
+#include "rule_views.h"
 #include "yrpp_b2_details.inc"
 #include "techno_ref.h"
 #include "infantry.h"
@@ -10,6 +11,8 @@
 #include <cmath>
 #include "selected_display_api.h"
 #include "shields.h"
+#include "attach_runtime.h"
+#include "foot.h"
 #include "extension_ui.h"
 #include "game/extensions/yard_ui.h"
 #include "game/extensions/client_presentation.h"
@@ -21,6 +24,7 @@
 #include "production_lines.h"
 #include "game/common_house.h"
 #include "game/ares_ui.h"
+#include "game/extensions/cameo_fallback.h"
 #include "ccini.h"
 #include "_rules.h"
 #include "rules.h"
@@ -34,6 +38,8 @@
 #include "scenario.h"
 #include "side.h"
 #include "globals.h"
+#include "map.h"
+#include "_map.h"
 #include "session.h"
 #include "dialog.h"
 #include "dsurface.h"
@@ -49,6 +55,8 @@
 #include <unordered_map>
 #include <string_view>
 #include <cwchar>
+
+void __fastcall Unselect_All(void);
 
 namespace FPSCounter {
 extern unsigned CurrentFrameRate, TotalFramesElapsed, TotalTimeElapsed;
@@ -133,7 +141,7 @@ struct GroupEqual {
 };
 
 struct SkinArt {
-    Art bottom, toggle, main;
+    Art bottom, toggle, main, buff;
     std::unique_ptr<BSurface> panel, emblem;
     ConvertClass* palette{};
 };
@@ -228,6 +236,18 @@ void Load(const PhobosSelectedV1& api, int skin, uint64_t generation)
     ui.main.Load(target.main,1,253,79);
     if (!ui.main.image) ui.main.Load(base.main,1,253,79);
     ui.protocol.Load(base.protocol,3,80,21);
+    const auto buff=[&](const char* side) {
+        char file[128]{};
+        for (const auto layer:{YR_INI_RULES,YR_INI_MAP}) {
+            char token[128]{};
+            const auto n=cfg.read(cfg.context,layer,side,"SelectedInfo.Buff",token,sizeof(token));
+            if (n>0 && n<int(sizeof(token))-1 && !token[n] && !std::memchr(token,0,n)) strcpy_s(file,token);
+        }
+        if (*file && !std::strchr(file,'.') && std::strlen(file)<sizeof(file)-5) strcat_s(file,".shp");
+        ui.buff.Load(file,15,32,32);
+    };
+    if (skin>=0 && skin<Sides.Count() && Sides[skin]) buff(Sides[skin]->Name());
+    if (!ui.buff.image) buff(Sides[home]->Name());
     ui.palette = AresUI::Palette(target.palette,AresUI::Palette(base.palette,AnimDrawer));
     ui.protocolPalette = AresUI::Palette(base.protocolPalette,ui.palette);
     ui.panel = Picture(target.panel,253,440,100);
@@ -321,13 +341,16 @@ bool Cameo(Surface& dst, TechnoClass& t, const TechnoTypeClass& type, const Type
 {
     const bool veteran = Friendly(t) && (t.Veterancy.Is_Veteran() || t.Veterancy.Is_Elite());
     const Rect box(x,y,60,48);
-    if (auto* image = details.icon ? details.icon : type.Icon.Image(veteran)) {
+    const auto icon=GameExtensions::Battle::Cameo::Resolve(details.icon ? details.icon : type.Icon.Image(veteran),
+        static_cast<const ShapeSet*>(veteran && type.AltCameoData ? type.AltCameoData : type.CameoData),
+        PlayerPtr,type.Fetch_RTTI(),type.Fetch_Heap_ID(),true);
+    if (auto* image = icon.picture) {
         dst.Blit_From(box, *image, image->Get_Rect(), false, true);
     } else {
-        auto* art = static_cast<const ShapeSet*>(veteran && type.AltCameoData ? type.AltCameoData : type.CameoData);
+        auto* art = icon.shape;
         auto* drawer = AresUI::Palette(type.Icon.palette, CameoDrawer);
         if (art && drawer && art->Get_Count())
-            Draw_Shape(dst, *drawer, art, 0, Point2D(0,0), box, SHAPE_WIN_REL);
+            Draw_Shape(dst, *drawer, art, icon.frame, Point2D(0,0), box, SHAPE_WIN_REL);
         else {
             if (rejectMissing) return false;
             dst.Fill_Rect(box, Color(0x14243d));
@@ -569,6 +592,23 @@ void Single(Surface& dst, const PhobosSelectedV1& api, int y, bool skin)
     const auto& details = Details(api,*type);
     const auto& d = details.config;
     Cameo(dst,*t,*type,details,6,y+5);
+    if (ui.buff.image && Friendly(*t) && t->House && Rule) {
+        double multiplier{};int base=15;
+        if (t->Is_Foot()) {
+            const auto& foot=*static_cast<const FootClass*>(t);
+            multiplier=foot.SpeedBias*t->Effects.Speed*PhobosSpeed(*t)*t->House->Speed_Multiplier(t->TClass)*
+                (t->Has_Ability(ABILITY_FASTER) ? Rule->VeteranSpeed:1.);
+            base=10;
+        } else {
+            const double rof=t->Effects.ROF*PhobosROF(*t)*t->House->ROFBias*
+                (t->Has_Ability(ABILITY_ROF) ? Rule->VeteranROF:1.);
+            multiplier=rof!=0. ? 1./rof:0.;
+        }
+        const int frame=base+(multiplier>1.+1.e-10 ? (multiplier>2. ? 4:3):
+            multiplier<1.-1.e-10 ? (multiplier<.5 ? 2:1):0);
+        if (std::isfinite(multiplier) && frame<ui.buff.image->Get_Count())
+            ui.buff.Paint(dst,ui.palette,frame,179+ui.layout.extra,y+39,ui.edge,&ui.previous.buff,ui.previous.palette);
+    }
     Text(dst,type->UIName,70,y+5,106+ui.layout.extra);
     const auto upper = Measure(*t,*type,d.fields.upper.value,d.upperIndex);
     const auto below = d.fields.below.value == d.fields.upper.value && d.belowIndex == d.upperIndex
@@ -720,6 +760,97 @@ void Filter(const PhobosSelectedV1& api, int n, bool include, bool shift)
 }
 } // namespace
 
+#include "unique_column.inc"
+
+namespace {
+namespace PendingUnique {
+using namespace UniqueColumn;
+struct Item { unsigned long long order; Ref ref; };
+std::vector<Item> pending;
+bool failed{};
+void Reset() noexcept {
+    std::vector<Item>().swap(pending);
+    failed=false;
+}
+void Publish() noexcept {
+    // FinishRestore is in link order. Sort only locally owned candidates
+    // by the restored Techno order. No live objects or borrowed pointers.
+    if (!failed && Start(30)) {
+        try {
+            std::sort(pending.begin(),pending.end(),[](const Item& a,const Item& b) {
+                return a.order<b.order;
+            });
+            for (const auto& item:pending) Update(item.ref);
+        } catch (...) { Clear(); }
+    }
+    Reset();
+}
+}
+void UniqueSession(const YR::Common::ScenarioNotice& n) noexcept
+{
+    using Event=YR::Common::ScenarioEvent;
+    if (n.event==Event::Clearing || n.event==Event::RestoreFailed) {
+        PendingUnique::Reset();
+        UniqueColumn::Clear();
+    } else if (n.event==Event::Restored) PendingUnique::Publish();
+    else if (n.event==Event::Ready) {
+        PendingUnique::Reset();
+        if (UniqueColumn::Start(30)) {
+            // Once at initial ready only: initial scenario objects precede the local index.
+            // Restore uses the resolved link candidates above, and ordinary frames never scan.
+            for (int i=0;i<Technos.Count();++i) if (Technos[i])
+                UniqueColumn::Update(TechnoRefs::Make(*Technos[i]));
+        }
+    }
+}
+bool UniqueSubscribe() noexcept {
+    static bool attached=false;
+    if (!attached) attached=YR::Common::ObserveScenario(30,UniqueSession);
+    return attached;
+}
+}
+
+// Called only from the resolved branch of FinishRestore. Do not publish
+// Created or call Reference in Loading. Validate the registration again
+// through the normal Update/ResolveRef path after Restored.
+void UniqueRestoring(const TechnoClass& object,unsigned long long order) noexcept {
+    namespace N=YR::Common;
+    const auto state=N::Scenario();
+    if (state.phase!=N::Phase::Loading || !state.generation || !order ||
+        PendingUnique::failed || !object.House || !object.House->Is_Player_Control() ||
+        !UniqueColumn::cards.types.contains(object.Techno_Type_Class())) return;
+    const int id=object.Fetch_ID();
+    const auto* node=id>0 ? TargetTracker.Find_Index(id) : nullptr;
+    if (!node || node->Data!=&object || !node->Registration) return;
+    const auto ref=TechnoRefs::Make(N::TechnoRef{state.generation,id,object.Fetch_RTTI(),node->Registration});
+    if (!ref.registration || !UniqueSubscribe()) return;
+    try { PendingUnique::pending.push_back({order,ref}); }
+    catch (...) { PendingUnique::Reset(); PendingUnique::failed=true; }
+}
+
+void UniqueConverted(const TechnoClass& object) noexcept {
+    if (!UniqueColumn::Live()) return;
+    try { UniqueColumn::Update(TechnoRefs::Make(object)); }
+    catch (...) { UniqueColumn::Clear(); }
+}
+
+void UniqueClear() { UniqueColumn::Clear(); }
+void UniqueBind(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type)
+{
+    // Register a host callback, never a DLL address. Local bank only.
+    UniqueColumn::Bind(cfg,type);
+    if (!UniqueColumn::cards.types.empty() && !UniqueSubscribe()) UniqueColumn::Clear();
+}
+void UniqueDraw(unsigned slot)
+{
+    UniqueColumn::cards.count=0;
+    if (!UniqueColumn::cards.generation || !Scen || Scen->IsInputLocked) return;
+    if (auto* screen=HudSurface()) {
+        const Rect area=UniqueColumn::Render(*screen,HudWidth(),HudHeight(),SeparateHud());
+        if (area.Is_Valid()) PublishHud(area.X,area.Y,area.Width,area.Height,slot);
+    }
+}
+
 bool Experience(TechnoClass& unit,int& current,int& maximum)
 {
     if (!Rule || !unit.House || !PlayerPtr || !unit.IsActive || unit.IsInLimbo ||
@@ -823,6 +954,19 @@ void CancelInput() { ui.hovered = ui.pressed = ui.button = 0; }
 
 bool Input(int x, int y, int action, bool shift, bool)
 {
+    if (Scen && !Scen->IsInputLocked && PlayerPtr) {
+        const auto intent=UniqueColumn::Hit(x,y);
+        if (intent.target.registration) {
+            if (action==1) {
+                if (intent.center) Map.Center_Map();
+                else if (const auto* owned=UniqueColumn::Owned(intent.target)) {
+                    if (!shift) Unselect_All();
+                    const_cast<TechnoClass*>(owned)->Select();
+                }
+            }
+            return true;
+        }
+    }
     if (!Scen || Scen->IsInputLocked || !PlayerPtr || ui.layout.width <= 0 ||
         ui.revision != ServiceRevision() || ui.configRevision != GameModule().DisplayRevision()) return false;
     auto* api = API();
@@ -866,6 +1010,8 @@ bool Input(int x, int y, int action, bool shift, bool)
 }
 } // namespace GameExtensions::SelectedDisplay
 
+#include "selection_visuals.inc"
+
 // These readers share the selected panel's validation, gauges and artwork.
 // The engine API predates const-qualified presentation queries. Only call
 // the read-only branches and never expose the underlying object to a DLL.
@@ -876,6 +1022,20 @@ int32_t __cdecl ReadMetric(int32_t kind,int32_t index,int32_t* current,int32_t* 
         !scope->Take(LocalProvider(),false)) return 0;
     try {
         auto& t=const_cast<TechnoClass&>(scope->actor);
+        // The marker already exposes this visible actor's ordinary health.
+        // Index 1 requests its apparent health without exposing a type pointer.
+        if (kind==PH_VALUE_HP && index==1 && t.TClass && t.TClass->MaxStrength>0) {
+            int cap=t.TClass->MaxStrength;
+            if (PlayerPtr && t.House && t.Disguised && t.Disguise && !t.House->Is_Ally(PlayerPtr)) {
+                const auto rtti=t.Disguise->Fetch_RTTI();
+                if (rtti==RTTI_UNITTYPE || rtti==RTTI_INFANTRYTYPE || rtti==RTTI_AIRCRAFTTYPE || rtti==RTTI_BUILDINGTYPE)
+                    cap=static_cast<const TechnoTypeClass*>(t.Disguise)->MaxStrength;
+            }
+            if (cap<=0) return 0;
+            *current=int((int64_t(t.Strength)*cap)/t.TClass->MaxStrength);
+            *maximum=cap;
+            return 1;
+        }
         if (!PlayerPtr || !t.House || !SelectedDisplay::Friendly(t)) return 0;
         const auto* type=t.Techno_Type_Class();
         if (!type) return 0;

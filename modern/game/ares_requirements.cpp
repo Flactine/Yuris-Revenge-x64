@@ -2,6 +2,7 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
 #include "extensions/rules_session.h"
+#include "extensions/rule_views.h"
 #include "extensions/unit_runtime.h"
 #include "extensions/counter_runtime.h"
 #include "extensions/airport.h"
@@ -276,6 +277,35 @@ bool SpyVeteran(HouseClass const &owner, TechnoTypeClass const &type)
     }
 }
 
+TechnoTypeClass const *PickVirtualBoon(HouseClass &owner, BuildingTypeClass const &type)
+{
+    if (!type.SecretLab || !owner.Class || owner.Class->IsMultiplayPassive) return nullptr;
+    if (type.SecretInfantry) return type.SecretInfantry;
+    if (type.SecretUnit) return type.SecretUnit;
+    if (type.SecretBuilding) return type.SecretBuilding;
+    const auto &cfg=type.Intelligence;
+    TechnoTypeClass const *selected=nullptr;
+    const unsigned country = Bit(owner.Class->House);
+    // One pass per assignment. Reservoir sampling avoids a scratch list or a second buildability test.
+    int choices = 0;
+    auto consider = [&](auto const &pool) {
+        for (int i = 0; i < pool.Count(); ++i) {
+            TechnoTypeClass const *boon = pool[i];
+            if (!boon || !(boon->Requirements.LabRequired & country) ||
+                (boon->Requirements.LabForbidden & country) || owner.Check_Build_Options(boon, false, true, true) > 0) continue;
+            if (++choices == 1 || Scen->RandomNumber(1, choices) == 1)
+                selected = boon;
+        }
+    };
+    if (cfg.CustomBoons) consider(cfg.Boons);
+    else {
+        consider(Rule->SecretInfantry);
+        consider(Rule->SecretUnits);
+        consider(Rule->SecretBuildings);
+    }
+    return selected;
+}
+
 void PickBoon(BuildingClass &building, bool captured)
 {
     auto *owner = building.House;
@@ -287,24 +317,7 @@ void PickBoon(BuildingClass &building, bool captured)
     building.BoonPicked = true;
     building.SecretProduction = nullptr;
     BuildingIndex::Synchronize(&building);
-    const unsigned country = Bit(owner->Class->House);
-    // One pass per assignment. Reservoir sampling avoids a scratch list or a second buildability test.
-    int choices = 0;
-    auto consider = [&](auto const &pool) {
-        for (int i = 0; i < pool.Count(); ++i) {
-            TechnoTypeClass const *boon = pool[i];
-            if (!boon || !(boon->Requirements.LabRequired & country) ||
-                (boon->Requirements.LabForbidden & country) || owner->Check_Build_Options(boon, false, true, true) > 0) continue;
-            if (++choices == 1 || Scen->RandomNumber(1, choices) == 1)
-                building.SecretProduction = const_cast<TechnoTypeClass *>(boon);
-        }
-    };
-    if (cfg.CustomBoons) consider(cfg.Boons);
-    else {
-        consider(Rule->SecretInfantry);
-        consider(Rule->SecretUnits);
-        consider(Rule->SecretBuildings);
-    }
+    building.SecretProduction = const_cast<TechnoTypeClass *>(PickVirtualBoon(*owner, *type));
     BuildingIndex::Synchronize(&building);
 }
 
@@ -565,7 +578,7 @@ Producer FindProducer(HouseClass &owner, TechnoTypeClass const &type, FactoryUse
             factory->Mission == MISSION_DECONSTRUCTION || factory->MissionQueue == MISSION_DECONSTRUCTION ||
             GameExtensions::Lines::Replaces(*factory,type) ||
             (!owner.IsHuman && !(factory->Class->Get_Ownable() & ownable)) ||
-            !GameExtensions::Airport::Allows(*factory->Class,type) || !AresFactories::Allows(*factory->Class, type)) continue;
+            !GameExtensions::Airport::Allows(*factory,type) || !AresFactories::Allows(*factory->Class, type)) continue;
         if (use == FactoryUse::Sidebar) {
             if (!factory->IsOn || factory->EMPLockRemaining) continue;
             // Forced mode only checks the house-wide owned or lifetime cap.
@@ -577,11 +590,22 @@ Producer FindProducer(HouseClass &owner, TechnoTypeClass const &type, FactoryUse
     return {site, site ? Reason::Allowed : Reason::NoFactory};
 }
 
+bool CameoPreview(HouseClass& owner,TechnoTypeClass const& type) {
+    const auto* rule=GameExtensions::RuleViews::Type(&type);
+    if (!rule || !rule->cameo_always || owner.Check_Build_Options(&type,false,true,false,true)<=0) return false;
+    if (owner.Class && unsigned(owner.Class->House)<32 &&
+        (rule->cameo_required_houses & type.Get_Ownable() & (1u<<unsigned(owner.Class->House)))) return true;
+    // Only explicit override types, resolved once at bind; each ownership count is O(1).
+    for (const auto* other:rule->cameo_overrides) if (YR::Common::TriggerCount(owner,*other)>0) return true;
+    return false;
+}
 Reason Visible(HouseClass &owner, TechnoTypeClass const &type)
 {
     const auto producer = FindProducer(owner, type, FactoryUse::Visibility);
     // The sidebar keeps a capped item visible, including an order in progress.
-    return producer.Site ? Build(*producer.Site->House, type, true) : producer.Status;
+    if (!producer.Site) return producer.Status;
+    const auto result=Build(*producer.Site->House,type,true);
+    return result==Reason::Restricted && CameoPreview(owner,type) ? Reason::Allowed:result;
 }
 
 Reason Sidebar(HouseClass &owner, TechnoTypeClass const &type, bool buildingBusy)

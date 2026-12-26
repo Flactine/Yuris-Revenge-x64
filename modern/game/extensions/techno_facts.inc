@@ -72,6 +72,8 @@ int32_t __cdecl ReadCondition(const YR_TechnoRefV1* ref,int32_t expected,YR_Acto
     if (result!=YR_TECHNO_OK) return result;
     uint32_t flags=0;
     if (actor->Cloak==CLOAKED) flags|=YR_CONDITION_CLOAKED;
+    if (actor->Cloak==UNCLOAKED) flags|=YR_CONDITION_UNCLOAKED;
+    if (actor->IsDisguised()) flags|=YR_CONDITION_DISGUISED;
     if (actor->Deactivated) flags|=YR_CONDITION_DEACTIVATED;
     if (actor->IsUnderEMP()) flags|=YR_CONDITION_EMP;
     if (actor->IsIronCurtained()) flags|=YR_CONDITION_INVULNERABLE;
@@ -92,11 +94,13 @@ int32_t __cdecl ReadLink(const YR_TechnoRefV1* ref,int32_t relation,YR_ActorLink
     if (!out) return YR_TECHNO_INVALID;
     *out={};
     const TechnoClass* actor{};
-    const auto result=Living(ref,YR_TECHNO_ANY_TYPE,actor);
-    if (result!=YR_TECHNO_OK) return result;
+    const auto result=ResolveRef(ref,YR_TECHNO_ANY_TYPE,actor);
+    if (result!=YR_TECHNO_OK && result!=YR_TECHNO_LIMBO) return result;
+    if (!(OfflineSession() || Modules::Coordinated())) return YR_TECHNO_WRONG_PHASE;
     const TechnoClass* linked{};
     switch (relation) {
         case YR_LINK_TRANSPORTER: linked=actor->Transporter; break;
+        case YR_LINK_ATTACHMENT_PARENT: linked=Units::Parts::Parent(*actor); break;
         case YR_LINK_CONTROLLER: linked=actor->MindControlledBy; break;
         case YR_LINK_SPAWN_OWNER: linked=actor->SpawnOwner; break;
         case YR_LINK_FIRST_PASSENGER: linked=actor->Cargo.Attached_Object(); break;

@@ -144,6 +144,16 @@ JumpjetLocomotionClass * JumpjetLocomotionClass::From(ILocomotion * motion)
 		? static_cast<JumpjetLocomotionClass *>(motion) : nullptr;
 }
 
+// No rally order: the selected exit is already occupied by this unit.
+// Start the regular flight state machine without a second landing search
+// or a synthetic navigation target. BalloonHover decides how the trip ends.
+void JumpjetLocomotionClass::Take_Off_Here()
+{
+	if (!LinkedTo || CurrentState != GROUNDED || IsMoving) return;
+	HeadToCoord = LinkedTo->PositionCoord;
+	IsMoving = true;
+}
+
 void JumpjetLocomotionClass::Cancel_Deploy_Landing()
 {
 	if (CurrentState != DESCENDING) return;
@@ -210,6 +220,12 @@ boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 			if (!LinkedTo->IsAttackedByLocomotor || (position.X == center.X && position.Y == center.Y)) {
 				FlightLevel = -5;
 				CurrentState = CRASHING;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                // Match Mix: override once on entering the crash state, leaving
+                // the locomotor's normal facing interpolation and save intact.
+                if (LinkedTo->TClass->JumpjetRotateOnCrash && LinkedTo->TClass->JumpjetCrashROT>=0)
+                    Facing.Set_ROT(LinkedTo->TClass->JumpjetCrashROT);
+#endif
 				if (LinkedTo->Fetch_RTTI() == RTTI_INFANTRY) ((InfantryClass *)LinkedTo)->Do_Action((DoType)34, false, false);
 			} else HeadToCoord = center;
 		}
@@ -474,9 +490,15 @@ void JumpjetLocomotionClass::Process_Ascent(void)
 		limit = FlightLevel / 4;
 	}
 	if (height > limit) {
-		TargetSpeed = Speed;
-		DirType dir;
-		Facing.Set_Desired(Direction_To(dir, LinkedTo->PositionCoord, HeadToCoord));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A vertical takeoff must not accelerate away from its own cell.
+		if (Point2D(LinkedTo->PositionCoord) != Point2D(HeadToCoord))
+#endif
+		{
+			TargetSpeed = Speed;
+			DirType dir;
+			Facing.Set_Desired(Direction_To(dir, LinkedTo->PositionCoord, HeadToCoord));
+		}
 
 		TechnoClass * contact = LinkedTo->FUN_0065AD30(0);
 		if (contact != NULL && contact->Fetch_RTTI() == RTTI_BUILDING) {
@@ -733,7 +755,8 @@ void JumpjetLocomotionClass::Process_Descent(void)
 	FootClass * foot = LinkedTo;
 	if (foot != NULL && foot->Fetch_RTTI() == RTTI_UNIT && ((UnitClass *)foot)->Class->IsSimpleDeployer && !LinkedTo->IsAttackedByLocomotor) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (foot->TClass->DeployingAnim) {
+		const auto* deployArt=GameExtensions::RuleViews::Type(foot->TClass);
+		if (foot->TClass->DeployingAnim || (deployArt && !deployArt->deploying_anims.empty())) {
 			const DirType face(static_cast<Dir256>(foot->TClass->Deploy_Direction(Rule->DeployDir)));
 			if (Facing.Desired() != face) Facing.Set_Desired(face);
 		}

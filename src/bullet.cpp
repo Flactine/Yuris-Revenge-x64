@@ -8,6 +8,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
 #include "game/common_counts.h"
+#include "game/common_scenario.h"
+#include <map>
+namespace { void ForgetMarginal(int id); }
 #include <cstring>
 #include "game/extensions/phase3_rules.h"
 #endif
@@ -41,6 +44,7 @@
 #include "game/extensions/sea_coverage.h"
 #include <cmath>
 #include <algorithm>
+#include <unordered_set>
 #include "game/extensions/environment_runtime.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -390,7 +394,7 @@ BulletClass::BulletClass(void) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	, Range(100000)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, MissileIndex(-1), ReflectedShot(false), ImpactClipped(0)
+	, Flow{}, MissileIndex(-1), ReflectedShot(false), AntiUndergroundShot(false), ImpactClipped(0)
 #endif
 #endif
 {
@@ -404,6 +408,10 @@ BulletClass::BulletClass(void) :
 	Bullets.Add(this);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/bullet_capacity.inc"
+#endif
+
 // FUNCTION: GAMEMD 0x004664C0
 void BulletClass::Construct(BulletTypeClass const *type, AbstractClass *target, TechnoClass *payback, int strength, WarheadTypeClass const *warhead, int max_speed, bool bright)
 {
@@ -413,6 +421,13 @@ void BulletClass::Construct(BulletTypeClass const *type, AbstractClass *target, 
 	FiringOwnerSlot=FiringOwnerID=-1;
 	ReturnMode=0;
 	ImpactClipped=0;
+	AntiUndergroundShot=false;
+    // Parasite launch can reconstruct an already counted projectile in place.
+    RetireTravel(*this);
+    if (Flow.interceptArmor) ForgetMarginal(ID);
+	Flow={};
+	Flow.air=target && target->In_Air();
+	Flow.firepower=payback ? GameExtensions::Battle::PayloadFactor(*payback) : 1.;
 #endif
 	TarCom = target;
 	MaxSpeed = max_speed;
@@ -436,6 +451,8 @@ void BulletClass::Construct(BulletTypeClass const *type, AbstractClass *target, 
 BulletClass::~BulletClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RetireTravel(*this);
+	if (Flow.interceptArmor) ForgetMarginal(ID);
 	if (Parachute) {
 		Parachute->RemainingIterations=0;
 		Parachute=nullptr;
@@ -490,7 +507,7 @@ void FUN_0053AB70(void);
 
 static inline int Coord_Dist(Coord const & a, Coord const & b);
 
-static inline Coord Ballistic_Move(TVelocity3D<double> & position, TVelocity3D<double> & velocity, double gravity, double elasticity, double max_velocity, TechnoClass * payback, ImpactType & impact, bool & forced)
+static inline Coord Ballistic_Move(TVelocity3D<double> & position, TVelocity3D<double> & velocity, double gravity, double elasticity, double max_velocity, TechnoClass * payback, ImpactType & impact, bool & forced, bool ignoreGround=false)
 {
 	velocity.Z -= gravity;
 	if (max_velocity > 0.0) {
@@ -502,6 +519,7 @@ static inline Coord Ballistic_Move(TVelocity3D<double> & position, TVelocity3D<d
 	Coord old_coord(position.X, position.Y, position.Z);
 	position += velocity;
 	Coord new_coord(position.X, position.Y, position.Z);
+	if (ignoreGround) return new_coord;
 	int height = Map.Get_Height_GL(new_coord);
 	int bridge_height = height + BRIDGE_LEPTON_HEIGHT;
 	CellClass * cellptr = &Map[new_coord];
@@ -597,6 +615,15 @@ static inline void Set_Horizontal_Velocity(TVelocity3D<double> & velocity,
 	velocity.Y = y;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_b3_special.inc"
+#include "game/extensions/rule_views.h"
+#include "game/extensions/observation_runtime.h"
+#include "game/extensions/bullet_flow.inc"
+#include "game/extensions/interceptor_guard.inc"
+#include "game/extensions/bullet_proximity.inc"
+#endif
+
 // FUNCTION: GAMEMD 0x004666E0
 void BulletClass::AI(void)
 {
@@ -666,6 +693,7 @@ void BulletClass::AI(void)
 
 	ImpactType impact = IMPACT_NONE;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Advance_Flight_Rules()) return;
 	if (GameExtensions::Battle::Enabled(YR_B_FLIGHT)) {
 		const auto decision=ProjectileEvent(YR_B_FLIGHT,ID,Class,Firing_Owner(),Payback,TarCom,
 			PositionCoord,TargetCoords,Velocity,WeaponType,Warhead,Strength,MaxSpeed);
@@ -712,12 +740,23 @@ void BulletClass::AI(void)
 			Velocity.X,Velocity.Y,Velocity.Z,Range,Strength,MaxSpeed};
 		const auto r=DecideTrajectory(e,Scen ? +[] { return Random_Double(0.,1.); } : nullptr,
 			Scen ? +[](int lo,int hi)->int { return Scen->RandomNumber(lo,hi); } : nullptr);
-		if ((r.value==YR_B_SEGMENT || r.value==YR_B_MANAGED ||
+		const bool reset=r.value==YR_B_MANAGED_ORIGIN;
+		if ((reset || r.value==YR_B_SEGMENT || r.value==YR_B_MANAGED ||
 			(r.value==YR_B_END_SEGMENT && Warhead)) && FlightPoint(r,coord)) {
+			if (!Flow.turned && Flow.active>0 && (reset || (Velocity.Z>=0. && r.vz<0.))) {
+				const YR::Common::Combat::Engine::Identity before(this);
+				TurningArt(*this);
+				if (!before.Matches(this) || !IsActive || IsInLimbo) return;
+			}
+			if (reset) {
+				Mark();
+				PositionCoord=coord;
+				LastMapCoords=coord.As_Cell();
+			}
 			Velocity.X=r.vx; Velocity.Y=r.vy; Velocity.Z=r.vz;
 			customSegment=true;
 			endSegment=r.value==YR_B_END_SEGMENT;
-			managedSegment=endSegment || r.value==YR_B_MANAGED;
+			managedSegment=reset || endSegment || r.value==YR_B_MANAGED;
 		}
 	}
 	if (!customSegment)
@@ -785,12 +824,24 @@ void BulletClass::AI(void)
 		} else {
 			is_aircraft = false;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (AntiUndergroundShot && TarCom && TarCom->Is_Techno()) target_coord=static_cast<TechnoClass*>(TarCom)->Get_Coord();
+		distance = Projectile_Motion(coord, velocity, target_coord, DirType((Dir256)(IsLaunching == false ? rot : 0)),
+			AntiUndergroundShot || bool(is_aircraft), Class->IsAirburst, Class->IsVeryHigh, !AntiUndergroundShot && Class->Level);
+#else
 		distance = Projectile_Motion(coord, velocity, target_coord, DirType((Dir256)(IsLaunching == false ? rot : 0)), (bool &)is_aircraft, Class->IsAirburst, Class->IsVeryHigh, Class->Level);
+#endif
 		CellClass * cellptr = &Map[coord];
 		TVelocity3D<double> new_velocity = velocity;
 		Velocity = new_velocity;
 		double half_speed = Velocity.Magnitude() * 0.5;
-		if (distance <= half_speed || HeightAGL <= 0) {
+		if (distance <= half_speed ||
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			(!AntiUndergroundShot && HeightAGL <= 0)
+#else
+			HeightAGL <= 0
+#endif
+		) {
 			forced = true;
 			impact = IMPACT_NORMAL;
 			if (HeightAGL > 0 && !Class->IsAirburst && target_coord != COORD_NONE) {
@@ -822,7 +873,11 @@ void BulletClass::AI(void)
 				}
 			}
 		}
-		if (impact == IMPACT_NONE && (cellptr->IsUnderBridge || Map[old_coord].IsUnderBridge)) {
+		if (impact == IMPACT_NONE &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			!AntiUndergroundShot &&
+#endif
+			(cellptr->IsUnderBridge || Map[old_coord].IsUnderBridge)) {
 			int ground = Map.Get_Height_GL(coord);
 			int bridge_height = ground + BRIDGE_LEPTON_HEIGHT;
 			if (coord.Z > bridge_height && old_coord.Z < bridge_height) {
@@ -868,13 +923,21 @@ void BulletClass::AI(void)
 			if (coord.Z > Class->DetonationAltitude) {
 				impact = IMPACT_NORMAL;
 				forced = true;
-			} else if (HeightAGL < 0) {
+			} else if (HeightAGL < 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !AntiUndergroundShot
+#endif
+			) {
 				impact = IMPACT_NORMAL;
 				forced = true;
 			} else {
 				int ground = Map.Get_Height_GL(coord);
 				int bridge_height = ground + BRIDGE_LEPTON_HEIGHT;
-				if (Map[coord].IsUnderBridge || Map[old_coord].IsUnderBridge) {
+				if (
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					!AntiUndergroundShot &&
+#endif
+					(Map[coord].IsUnderBridge || Map[old_coord].IsUnderBridge)) {
 					if (coord.Z >= bridge_height) {
 						if (old_coord.Z < bridge_height) {
 							impact = IMPACT_NORMAL;
@@ -887,16 +950,28 @@ void BulletClass::AI(void)
 				}
 			}
 		} else {
-			coord = Ballistic_Move(position, velocity, gravity, Class->Elasticity, 0.0, Payback, impact, forced);
+			coord = Ballistic_Move(position, velocity, gravity, Class->Elasticity, 0.0, Payback, impact, forced
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				,AntiUndergroundShot
+#endif
+			);
 		}
 
 		Cell cell = coord.As_Cell();
 		Cell target_cell = TargetCoords.As_Cell();
-		if (cell == target_cell && !Class->Vertical && HeightAGL < LEVEL_LEPTON_H * 2) {
+		if (cell == target_cell && !Class->Vertical && HeightAGL < LEVEL_LEPTON_H * 2
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& (!AntiUndergroundShot || Coord_Dist(coord,TargetCoords)<=(std::max)(32,int(Velocity.Magnitude())))
+#endif
+		) {
 			impact = IMPACT_NORMAL;
 			forced = true;
 			collided = true;
-		} else {
+		} else
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!AntiUndergroundShot)
+#endif
+		{
 			CellClass * cellptr = &Map[cell];
 			CellClass * target_cellptr = &Map[target_cell];
 			BuildingClass * building = cellptr->Cell_Building();
@@ -964,6 +1039,11 @@ void BulletClass::AI(void)
 		forced=true;
 		collided=false;
 	}
+	TechnoClass* proximityObstacle=nullptr;
+	if ((customSegment || Flow.impacts) && !dropping && impact!=IMPACT_EDGE && !Class->IsInvisible && ClipFlight(*this,coord,proximityObstacle)) {
+		clipped=forced=true;
+		collided=false;
+	}
 	// An impact or an exhausted range would skip the ordinary obstacle check.
 	// Check intermediate cells as well when a fast shot crosses more than one.
 	if (Class->SubjectToBuildings && !Class->IsInvisible && impact != IMPACT_EDGE) {
@@ -1007,7 +1087,8 @@ void BulletClass::AI(void)
 	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (impact!=IMPACT_EDGE && GameExtensions::Battle::Enabled(YR_B_ORDNANCE)) {
+	if (Flow.impacts && impact!=IMPACT_EDGE && !TravelContacts(*this,coord,forced,collided,clipped,proximityObstacle)) return;
+    if (impact!=IMPACT_EDGE && GameExtensions::Battle::Enabled(YR_B_ORDNANCE)) {
 		const YR::Common::Combat::Engine::Identity moving(this);
 		GameExtensions::Battle::Ordnance(OrdnanceEvent(YR_B_TRAVEL,ID,Class->Fetch_ID(),Firing_Owner(),Payback,TarCom,
 			PositionCoord,coord,TargetCoords,WeaponType,Warhead,Strength,Range,int(impact),forced,exhausted));
@@ -1056,7 +1137,9 @@ void BulletClass::AI(void)
 				e.position={coord.X,coord.Y,coord.Z};
 				e.data.path={{start.X,start.Y,start.Z},{TargetCoords.X,TargetCoords.Y,TargetCoords.Z},
 					Velocity.X,Velocity.Y,Velocity.Z,Range,Strength,MaxSpeed,int(impact),forced,exhausted};
+				const YR::Common::Combat::Engine::Identity pathResultIdentity(this);
 				Reduce(e);
+				if (!pathResultIdentity.Matches(this) || !IsActive || IsInLimbo) return;
 			} else
 #endif
 				PositionCoord = coord;
@@ -1155,6 +1238,9 @@ void BulletClass::AI(void)
 		}
 	}
 	LastMapCoords = coord.As_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    UpdateBulletFacing(*this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00468000
@@ -1163,7 +1249,12 @@ int BulletClass::Shape_Number(void) const
 	int shapenum = 0;
 
 	if (!Class->NoRotate) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        const auto facing=BulletFacing(*this);
+        shapenum = TechnoClass::BodyShape[DirType(fastmath::atan2(-facing.Y, facing.X)).As_Dir32()];
+#else
 		shapenum = TechnoClass::BodyShape[DirType(fastmath::atan2(-Velocity.Y, Velocity.X)).As_Dir32()];
+#endif
 	}
 
 	if (Class->AnimLow || Class->AnimHigh) {
@@ -1190,8 +1281,14 @@ void BulletClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) con
 
 	if (Class->IsVoxel) {
 		Matrix3D matrix(true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        const auto facing=BulletFacing(*this);
+        matrix.Rotate_Z(facing.Get_Yaw().As_Radian32());
+        matrix.Rotate_Y(-facing.Get_Pitch().As_Radian32());
+#else
 		matrix.Rotate_Z(Velocity.Get_Yaw().As_Radian32());
 		matrix.Rotate_Y(-Velocity.Get_Pitch().As_Radian32());
+#endif
 		Draw_Voxel(Class->Voxel, Get_Isometric_View_Matrix() * matrix, point, cliprect, 0, SHAPE_ALPHA, NORMAL_LIGHT);
 
 	} else {
@@ -1268,6 +1365,7 @@ void BulletClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) con
 void BulletClass::LoseTarget(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Flow.lost=true;
 	if (Class && GameExtensions::Battle::Enabled(YR_B_LOST))
 		ProjectileEvent(YR_B_LOST,ID,Class,Firing_Owner(),Payback,TarCom,
 			PositionCoord,TargetCoords,Velocity,WeaponType,Warhead,Strength,MaxSpeed);
@@ -1333,8 +1431,11 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x00468670
 bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & velocity)
 {
-	if (BASECLASS::Unlimbo(coord)) {
-		Velocity = velocity;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (!BeginTravel(*this)) return false;
+#endif
+    if (BASECLASS::Unlimbo(coord)) {
+        Velocity = velocity;
 		SourceCoords = coord;
 		LastMapCoords = SourceCoords.As_Cell();
 		Map.Remove(this);
@@ -1348,16 +1449,19 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool managedLaunch=false;
 		if (GameExtensions::Battle::Enabled(YR_B_INITIAL)) {
+			const auto proposed=BombardAim(*this,tcoord);
 			const auto r=ProjectileEvent(YR_B_INITIAL,ID,Class,Firing_Owner(),Payback,TarCom,
-				coord,tcoord,Velocity,WeaponType,Warhead,Strength,MaxSpeed);
+				coord,proposed,Velocity,WeaponType,Warhead,Strength,MaxSpeed);
 			managedLaunch=r.value==YR_B_MANAGED;
             Coord start;
             if (r.value==YR_B_MANAGED_ORIGIN && FlightPoint(r,start)) {
                 PositionCoord=start;
                 LastMapCoords=start.As_Cell();
                 managedLaunch=true;
+                TurningArt(*this);
             }
 			if (managedLaunch || r.value==YR_B_VELOCITY) {
+				TargetCoords=tcoord=proposed;
 				Velocity.X=r.vx; Velocity.Y=r.vy; Velocity.Z=r.vz;
 			}
 		}
@@ -1396,7 +1500,7 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 			HouseClass * house = Payback != NULL ? Payback->House : NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			house=Firing_Owner();
-			if (ClipRay(*this,coord,tcoord,true)) {
+			if (!AntiUndergroundShot && ClipRay(*this,coord,tcoord,true)) {
 				Assign_Target(&Map[tcoord]);
 				TargetCoords=tcoord;
 			}
@@ -1413,7 +1517,11 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 				return false;
 #endif
 			} else {
-				CellClass * obstacle = TrajectoryHelper::FindFirstObstacle(coord, tcoord, Class, house);
+				CellClass * obstacle =
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					AntiUndergroundShot ? nullptr :
+#endif
+					TrajectoryHelper::FindFirstObstacle(coord, tcoord, Class, house);
 				if (obstacle != NULL) {
 					PositionCoord = obstacle->Center_Coord();
 				} else {
@@ -1470,8 +1578,9 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 					auto* chute=new AnimClass(type,PositionCoord,0,1,ShapeFlags_Type(0x600));
 					if (chute && !chute->IsInLimbo) {
 						chute->Owner=Firing_Owner();
-						if (type->ShouldUseCellDrawer && chute->Owner) {
-							const int scheme=chute->Owner->Scheme;
+						if (type->ShouldUseCellDrawer) {
+							const int scheme=chute->Owner ? chute->Owner->Scheme :
+								GameExtensions::Phase3Rules::DefaultAnimScheme();
 							if (unsigned(scheme)<unsigned(ColorSchemes.Count()) && ColorSchemes[scheme])
 								chute->LightConvert=ColorSchemes[scheme]->Converter;
 						}
@@ -1482,6 +1591,7 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 					} else if (chute) chute->Delete_Me();
 				}
 			}
+            UpdateBulletFacing(*this,true);
 			if (GameExtensions::Battle::Enabled(YR_B_CREATE))
 				ProjectileEvent(YR_B_CREATE,ID,Class,Firing_Owner(),Payback,TarCom,
 					PositionCoord,TargetCoords,Velocity,WeaponType,Warhead,Strength,MaxSpeed);
@@ -1489,7 +1599,10 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 		}
 		return(true);
 	}
-	return(false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    RetireTravel(*this);
+#endif
+    return(false);
 }
 
 // FUNCTION: GAMEMD 0x00468B90
@@ -1504,7 +1617,11 @@ bool BulletClass::Is_Forced_To_Explode(Coord & coord) const
 	coord = PositionCoord;
 	CellClass * cell = &Map[coord];
 
-	if (Class->SubjectToCliffs || Class->SubjectToWalls) {
+	if ((Class->SubjectToCliffs || Class->SubjectToWalls)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !AntiUndergroundShot
+#endif
+	) {
 		CellClass * source = &Map[SourceCoords];
 		CellClass * target = &Map[TargetCoords];
 		CellClass * current = &Map[LastMapCoords];
@@ -1517,18 +1634,30 @@ bool BulletClass::Is_Forced_To_Explode(Coord & coord) const
 		}
 	}
 
-	if (HeightAGL <= -LEVEL_LEPTON_H * 4) {
+	if (HeightAGL <= -LEVEL_LEPTON_H * 4
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !AntiUndergroundShot
+#endif
+	) {
 		return(true);
 	}
 
-	if (TarCom != NULL && Class->FlakScatter) {
+	if (TarCom != NULL && Class->FlakScatter
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !AntiUndergroundShot
+#endif
+	) {
 		Coord pos = PositionCoord;
 		if (pos.Z < TarCom->As_Coord().Z && HeightAGL < 0) {
 			return(true);
 		}
 	}
 
-	if (Class->Level && cell->On_Ground()) {
+	if (Class->Level && cell->On_Ground()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		&& !AntiUndergroundShot
+#endif
+	) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		using namespace GameExtensions::Battle;
 		if (!Enabled(YR_B_OBSTACLE)) return(true);
@@ -1561,6 +1690,7 @@ static inline int Coord_Dist(Coord const & a, Coord const & b)
 void BulletClass::Bullet_Explodes(bool forced)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Flow.active>=0 && Advance_Flight_Rules(true)) return;
 	if (Parachute) {
 		Parachute->RemainingIterations=0;
 		Parachute=nullptr;
@@ -1787,9 +1917,6 @@ static int SingleImpact(AbstractClass* target,Coord at,int snap,int damage,const
 	return blocked ? 2 : 0;
 }
 #endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#include "game/extensions/yrpp_b3_special.inc"
-#endif
 void BulletClass::Detonate(Coord const & coord)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1805,6 +1932,7 @@ void BulletClass::Detonate(Coord const & coord)
 				// Keep the original fuse, source, launch range and target.
 				if (weapon && weapon->WarheadPtr && !weapon->LimboLaunch && !weapon->Spawner &&
 					(!replace || (weapon->Bullet && weapon->Bullet->Scalable==incoming->Class->Scalable))) {
+					incoming->Flow.intercepted=true;
 					incoming->WeaponType=weapon;
 					incoming->Warhead=const_cast<WarheadTypeClass*>(weapon->WarheadPtr);
 					incoming->IsBright=weapon->IsBright;
@@ -1971,7 +2099,11 @@ void BulletClass::Detonate(Coord const & coord)
 		}
 	} else if (Warhead->Temporal) {
 		if (Payback != NULL && TarCom != NULL) {
-			if (!(TarCom->AbstractFlags & 4) || As_Foot(TarCom)->In_Which_Layer() == LAYER_GROUND) {
+			if (!(TarCom->AbstractFlags & 4) || As_Foot(TarCom)->In_Which_Layer() == LAYER_GROUND
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				|| (AntiUndergroundShot && As_Foot(TarCom)->In_Which_Layer()==LAYER_UNDERGROUND)
+#endif
+			) {
 				TechnoClass * techno = (TechnoClass *)TarCom;
 				if (techno != NULL) {
 					if (!(techno->AbstractFlags & 1)) {
@@ -2105,6 +2237,7 @@ void BulletClass::Detonate(Coord const & coord)
 			result = 1;
 		else {
 			GameExtensions::Directional::Shot shot;
+			shot.intercepted=Flow.intercepted;
 			if (GameExtensions::Counters::Active(YR_CT_REBATE) && WeaponType && WeaponType->WarheadPtr==Warhead) {
 				shot.weapon=WeaponType;
 				shot.reflected=ReflectedShot;
@@ -2258,6 +2391,9 @@ void BulletClass::Detonate(Coord const & coord)
 		if (GameExtensions::Battle::Volley(e)) return;
 	}
 	const Cell center = aim.As_Cell();
+	YR_BFlightRulesV1 burst{};
+	if (const auto* v=FlightProfile(*this)) burst=*v;
+	int radial=0;
 	const int parentType=GameExtensions::Battle::Enabled(YR_B_AIRBURST_FX) ? Class->Fetch_ID() : -1;
 	auto launch = [&](AbstractClass *target) {
 		if (GameExtensions::Battle::Enabled(YR_B_CHILD)) {
@@ -2272,38 +2408,58 @@ void BulletClass::Detonate(Coord const & coord)
 			e.data.flight.weapon_name=weapon->Name();
 			if (!GameExtensions::Battle::Reduce(e,0,1)) return;
 		}
-		auto *child = Create_Bullet(weapon->Bullet, target, Payback, weapon->Attack,
+		const int damage=burst.firepower ? FlowDamage(weapon->Attack,Flow.firepower) : weapon->Attack;
+		auto *child = Create_Bullet(weapon->Bullet, target, Payback, damage,
 			weapon->WarheadPtr, weapon->MaxSpeed, weapon->IsBright);
 		if (!child) return;
 		child->FiringOwnerSlot=FiringOwnerSlot;
 		child->FiringOwnerID=FiringOwnerID;
 		child->Set_Weapon_Type(weapon);
-		const DirType yaw((Dir256)(Random_Pick(0, 31) * 8));
-		const TVelocity3D<double> velocity(yaw, DirType(DIR_S), weapon->MaxSpeed);
+		child->Flow.firepower=Flow.firepower;
 		const Coord endpoint=target ? target->Center_Coord() : aim;
-		if (!child->Unlimbo(origin, velocity)) child->Release();
+		Coord start=origin;
+		if (Class->IsAirburst && burst.atTarget && target) {
+			start=target->As_Coord();
+			if (burst.skipHeight) start.Z=origin.Z;
+		}
+		if (burst.maximum>0) start=Coord_Scatter(start,Random_Pick(burst.minimum,burst.maximum),false);
+		TVelocity3D<double> velocity;
+		const double dx=double(endpoint.X)-start.X,dy=double(endpoint.Y)-start.Y,dz=double(endpoint.Z)-start.Z;
+		if (weapon->Bullet->IsArcing) {
+			const double dist=std::sqrt(dx*dx+dy*dy);
+			const double g=(std::max)(0.,double(Rule->Gravity));
+			const double speed=(weapon->IsLobber || dist<dz ? .45 : dz>0. ? .68 : 1.)*std::sqrt(dist*g*1.2);
+			const double k=dist>1e-10 ? speed/dist : 0.;
+			velocity.X=dx*k;velocity.Y=dy*k;
+			velocity.Z=k>1e-10 ? dz*k+g/(2.*k) : speed;
+		} else if (burst.head) {
+			const double len=std::sqrt(dx*dx+dy*dy+dz*dz);
+			const double k=len>0. ? double(weapon->MaxSpeed)/len : 0.;
+			velocity.X=dx*k;velocity.Y=dy*k;velocity.Z=dz*k;
+		} else {
+			const DirType yaw((Dir256)(Random_Pick(0, 31) * 8));
+			velocity=TVelocity3D<double>(yaw,DirType(DIR_S),weapon->MaxSpeed);
+		}
+		if (burst.segments>0) {
+			const double speed=std::sqrt(velocity.X*velocity.X+velocity.Y*velocity.Y);
+			const double angle=::Direction(origin,aim).As_Radian32()+3.141592653589793*(double(radial)/burst.segments-.5);
+			radial=(radial+1)%burst.segments;
+			velocity.X=std::cos(angle)*speed;velocity.Y=-std::sin(angle)*speed;
+		}
+		if (!child->Unlimbo(start, velocity)) child->Release();
 		else {
-			GameExtensions::Beams::ArcShot(weapon,origin,endpoint);
+			GameExtensions::Beams::ArcShot(weapon,start,endpoint);
 			if (parentType>=0 || GameExtensions::Battle::Enabled(YR_B_SECONDARY))
 				GameExtensions::Battle::SecondaryEffects(*child,YR_B_AIRBURST_CHILD,parentType);
 		}
 	};
-	if (!Class->Splits) {
-		AresFlight::AirburstCells(center, Class->AirburstSpread, [&](Cell cell) {
-			if (Map.Is_Valid(cell)) launch(&Map[cell]);
-		});
-		return;
-	}
-
 	const int cluster = Class->Cluster;
-	if (cluster <= 0) return;
-	AresFlight::Candidates candidates;
 	const auto *source = Firing_Owner();
-	bool air=weapon->Bullet->IsAntiAircraft;
-	bool ground=true;
-	if ((!TarCom || Class->RetargetAccuracy<1.0) && GameExtensions::Battle::Enabled(YR_B_SPLIT_TARGETS)) {
+	const bool policy=GameExtensions::Battle::Enabled(YR_B_SPLIT_TARGETS);
+	auto query = [&](int kind, AbstractClass* candidate) {
 		using namespace GameExtensions::Battle;
-		auto plan=Native(YR_B_SPLIT_TARGETS,0,source,Payback,TarCom);
+		auto plan=Native(YR_B_SPLIT_TARGETS,kind==YR_B_SPLIT_FILTER,source,Payback,candidate);
+		plan.kind=kind;
 		plan.instance=ID;
 		plan.type_index=Class->Fetch_ID();
 		plan.position={aim.X,aim.Y,aim.Z};
@@ -2311,55 +2467,155 @@ void BulletClass::Detonate(Coord const & coord)
 		plan.data.flight.warhead=weapon->WarheadPtr->Fetch_ID();
 		plan.data.flight.projectile_name=Class->Name();
 		plan.data.flight.weapon_name=weapon->Name();
-		const int mode=Reduce(plan,0,2);
+		return plan;
+	};
+	if (!Class->Splits) {
+		int pattern=0;
+		if (policy) {
+			const auto reply=GameExtensions::Battle::Decide(query(YR_B_SPLIT_CELLS,TarCom));
+			if (reply.count==YR_B_SPLIT_OPTIONS) pattern=reply.value;
+		}
+		if (!pattern) {
+			AresFlight::AirburstCells(center, Class->AirburstSpread, [&](Cell cell) {
+				if (Map.Is_Valid(cell)) launch(&Map[cell]);
+			});
+			return;
+		}
+		if (cluster<=0) return;
+		std::vector<Cell> cells;
+		AresFlight::AirburstCells(center, Class->AirburstSpread, [&](Cell cell) {
+			if (Map.Is_Valid(cell)) cells.push_back(cell);
+		});
+		const int n=int(cells.size());
+		if (!n) return;
+		if (pattern==1) {
+			// Order by distance, then row and column for reproducible ties.
+			auto distance=[&](Cell c) {
+				const int x=c.X-center.X,y=c.Y-center.Y;
+				return x*x+y*y;
+			};
+			std::sort(cells.begin(),cells.end(),[&](Cell a,Cell b) {
+				const int da=distance(a),db=distance(b);
+				if (da!=db) return da<db;
+				return a.Y==b.Y ? a.X<b.X : a.Y<b.Y;
+			});
+			for (int i=0;i<cluster;++i) {
+				const int index=cluster==1 ? 0 : int((int64_t(i)*(n-1)+(cluster-1)/2)/(cluster-1));
+				launch(&Map[cells[index]]);
+			}
+		} else {
+			// Partial shuffle, one draw per child. Restart only after
+			// exhausting the footprint, even when Cluster exceeds its size.
+			for (int i=0;i<cluster;++i) {
+				const int slot=i%n;
+				std::swap(cells[slot],cells[Random_Pick(slot,n-1)]);
+				launch(&Map[cells[slot]]);
+			}
+		}
+		return;
+	}
+	if (cluster<=0) return;
+	AresFlight::Candidates candidates;
+	bool air=weapon->Bullet->IsAntiAircraft;
+	bool ground=true;
+	int radius=2*CELL_LEPTON, cellRange=3;
+	bool extended=false, cylindrical=false, repeat=false, weaponTargeting=false;
+	double acceptSelf=0.5;
+	if ((!TarCom || Class->RetargetAccuracy<1.0) && policy) {
+		const auto reply=GameExtensions::Battle::Decide(query(-1,TarCom));
+		const int mode=reply.value;
+		if (reply.count&YR_B_SPLIT_OPTIONS) {
+			extended=true;
+			weaponTargeting=mode==2;
+			radius=reply.dx;
+			cellRange=reply.dy;
+			cylindrical=(reply.count&YR_B_SPLIT_CYLINDRICAL)!=0;
+			repeat=(reply.count&YR_B_SPLIT_REPEAT)!=0;
+			acceptSelf=reply.vx;
+		}
 		if (mode==1) air=Class->IsAntiAircraft;
 		if (mode==2 && air) {
 			const auto* data=GameExtensions::Phase3Rules::Payload(weapon->Bullet);
 			ground=!data || !(data->present&YR_PAYLOAD_AA_ONLY);
 		}
 	}
-	auto consider = [&](TechnoClass *unit, bool airborne) {
+	// A building can occupy multiple cells. Use membership only, never hash
+	// iteration, so the first qualifying cell fixes the candidate order.
+	std::unordered_set<TechnoClass*> buildings;
+	auto consider = [&](TechnoClass *unit, bool airborne, Cell cell) {
 		if (!unit || !unit->IsActive || !unit->IsDown || unit->IsInLimbo || unit->Strength <= 0 ||
 			(!Class->RetargetSelf && unit == Payback) || unit->In_Air() != airborne ||
-			aim.Distance_To(unit->Get_Coord()) > 2 * CELL_LEPTON ||
-			!weapon->WarheadPtr->Affects_House(source, unit->House)) return;
+			(extended && unit->IsSinking) ||
+			(!weaponTargeting && !weapon->WarheadPtr->Affects_House(source, unit->House))) return;
+		if (extended) {
+			const bool building=unit->Fetch_RTTI()==RTTI_BUILDING;
+			if (building && static_cast<BuildingClass*>(unit)->Class->IsInvisibleInGame) return;
+			const auto at=building ? Map[cell].Center_Coord() : unit->Get_Coord();
+			const double dx=double(at.X)-aim.X,dy=double(at.Y)-aim.Y,dz=cylindrical ? 0. : double(aim.Z)-at.Z;
+			const bool direct=building && cell==center;
+			const double reach=direct ? radius+LEVEL_LEPTON_H :
+				airborne && unit->Fetch_RTTI()==RTTI_AIRCRAFT ? radius*2 : radius;
+			if ((!direct || dz>LEVEL_LEPTON_H) && dx*dx+dy*dy+dz*dz>reach*reach) return;
+			if (building && !buildings.insert(unit).second) return;
+		} else if (aim.Distance_To(unit->Get_Coord())>radius) return;
+		if (weaponTargeting) {
+			const auto* type=unit->Class_Of();
+			if (!type || !type->IsLegalTarget) return;
+			int armor=int(type->Armor);
+			GameExtensions::Shield::TargetArmor(*unit,*weapon->WarheadPtr,armor);
+			const auto versus=weapon->WarheadPtr->Versus(ArmorType(armor));
+			if (!std::isfinite(versus) || versus==0. ||
+				!GameExtensions::Battle::SplitEffectsAllow(Payback,unit,*weapon) ||
+				!GameExtensions::Battle::Reduce(query(YR_B_SPLIT_FILTER,unit),0,1)) return;
+		}
 		candidates.Add(unit);
 	};
 	if (!TarCom || Class->RetargetAccuracy < 1.0) {
-		// Only the occupied cell at a building's origin contributes. The two
-		// decks and the aircraft tracker are disjoint by altitude.
+		// Keep the old origin-only traversal for scalar providers. Allow for
+		// subcell offsets in the broad phase, then test exact lepton distance.
 		auto inspect = [&](Cell cell, ObjectClass *object) {
 			for (; object; object = object->Next)
-				if (object->Get_Cell() == cell) consider(As_Techno(object), false);
+				if (object->Get_Cell()==cell || (extended && object->Fetch_RTTI()==RTTI_BUILDING))
+					consider(As_Techno(object),false,cell);
 		};
-		if (ground) AresFlight::AirburstCells(center, 3.0, [&](Cell cell) {
+		const double cells=double(radius)/CELL_LEPTON;
+		if (ground) AresFlight::AirburstCells(center, extended ? cells+1.415 : 3.0, [&](Cell cell) {
 			if (!Map.Is_Valid(cell)) return;
 			inspect(cell, Map[cell].Cell_Occupier());
 			inspect(cell, Map[cell].Cell_Bridge_Occupier());
 		});
 		if (air) {
-			const int lo = AircraftTracker.GetVectorIndex(Cell(center.X - 2, center.Y - 2));
-			const int hi = AircraftTracker.GetVectorIndex(Cell(center.X + 2, center.Y + 2));
+			const int extent=extended ? int(std::ceil(2*cells)) : 2;
+			const int lo = AircraftTracker.GetVectorIndex(Cell(center.X - extent, center.Y - extent));
+			const int hi = AircraftTracker.GetVectorIndex(Cell(center.X + extent, center.Y + extent));
 			for (int y = lo / 20; y <= hi / 20; ++y) {
 				for (int x = lo % 20; x <= hi % 20; ++x) {
 					auto &bin = AircraftTracker.TrackerVectors[x + y * 20];
-					for (int j = 0; j < bin.Count(); ++j) consider(bin[j], true);
+					for (int j = 0; j < bin.Count(); ++j) consider(bin[j],true,center);
 				}
 			}
 		}
 	}
-	int available = (std::max)(cluster, candidates.Count());
+	const bool cycle=repeat && candidates.Count()>0;
+	int available = cellRange<0 || cycle ? candidates.Count() : (std::max)(cluster, candidates.Count());
+	int cursor=cycle ? Random_Pick(0,available-1) : 0;
 	for (int i = 0; i < cluster; ++i) {
 		auto *target = TarCom;
 		if (!target || Class->RetargetAccuracy <= 0.0 || Random_Double(0.0, 1.0) > Class->RetargetAccuracy) {
-			int pick = Random_Pick(0, available - 1);
-			if (Payback && candidates.Get(pick) == Payback && Random_Double(0.0, 1.0) > 0.5)
-				pick = Random_Pick(0, available - 1);
-			target = candidates.Take(pick);
-			--available;
+			if (!available) continue;
+			int pick = cycle ? cursor : Random_Pick(0, available - 1);
+			if (Payback && candidates.Get(pick) == Payback && Random_Double(0.0, 1.0) > acceptSelf)
+				pick = cycle ? (pick+1)%available : Random_Pick(0, available - 1);
+			if (cycle) {
+				target=candidates.Get(pick);
+				cursor=(pick+1)%available;
+			} else {
+				target=candidates.Take(pick);
+				--available;
+			}
 			if (!target) {
-				const int dx = Random_Pick(-3, 3);
-				Cell cell(center.X + dx, center.Y + Random_Pick(-3, 3));
+				const int dx = Random_Pick(-cellRange,cellRange);
+				Cell cell(center.X + dx, center.Y + Random_Pick(-cellRange,cellRange));
 				if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H || !Map.Is_Valid(cell))
 					cell = center;
 				if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H || !Map.Is_Valid(cell)) continue;
@@ -2419,8 +2675,14 @@ void BulletClass::Shrapnel(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto* occupant=Get_Cell_Ptr()->Cell_Occupier();
 	const bool ground=!occupant || occupant->Fetch_RTTI()==RTTI_BUILDING;
-	if (!GameExtensions::Battle::Scene(YR_B_SHRAPNEL,YR_B_PROJECTILE,ID,Class->Fetch_ID(),
-			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},{count,occupant ? int(occupant->Fetch_RTTI()) : -1},!ground,0,1)) {
+    const int fragmentPolicy=GameExtensions::Battle::Scene(YR_B_SHRAPNEL,YR_B_PROJECTILE,ID,Class->Fetch_ID(),
+            {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},{count,occupant ? int(occupant->Fetch_RTTI()) : -1},!ground,0,3);
+    // A multi-cell building can occur repeatedly in this local cell search.
+    // Track only successfully emitted building hits for this one impact;
+    // no world collection walk or state retained across frames.
+    std::unordered_set<ObjectClass*> hitBuildings;
+    const bool uniqueBuildings=(fragmentPolicy&2)!=0;
+    if (!(fragmentPolicy&1)) {
 #else
 	if (Get_Cell_Ptr()->Cell_Occupier() == NULL ||
 		Get_Cell_Ptr()->Cell_Occupier()->Fetch_RTTI() == RTTI_BUILDING) {
@@ -2453,6 +2715,9 @@ void BulletClass::Shrapnel(void)
 			ObjectClass * object = cellptr->Cell_Occupier();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!object || object==Payback || !object->IsActive || object->IsInLimbo) continue;
+            const bool building=object->Fetch_RTTI()==RTTI_BUILDING;
+            if (building && ((occupant && occupant->Fetch_RTTI()==RTTI_BUILDING && object==occupant) ||
+                (uniqueBuildings && hitBuildings.contains(object)))) continue;
 			bool allowed=Payback && Payback->House && !Payback->House->Is_Ally(object);
 			if (GameExtensions::Battle::Enabled(YR_B_FRAGMENT)) {
 				using namespace GameExtensions::Battle;
@@ -2477,6 +2742,9 @@ void BulletClass::Shrapnel(void)
 #endif
 				BulletClass * bullet = Create_Bullet(type, object, Payback,
 					weapon->Attack, weapon->WarheadPtr, weapon->MaxSpeed, weapon->IsBright);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (!bullet) continue;
+#endif
 				if (bullet != NULL) {
 					velocity.Set(0, 0, 0);
 					velocity.Set_Yaw(::Direction(PositionCoord, object->Center_Coord()));
@@ -2488,6 +2756,7 @@ void BulletClass::Shrapnel(void)
 					bullet->FiringOwnerSlot=FiringOwnerSlot;
 					bullet->FiringOwnerID=FiringOwnerID;
 					if (!bullet->Unlimbo(PositionCoord, velocity)) { bullet->Release(); continue; }
+                    if (building && uniqueBuildings) hitBuildings.insert(object);
 					GameExtensions::Beams::ArcShot(weapon,PositionCoord,end);
 					if (GameExtensions::Battle::Enabled(YR_B_SECONDARY) &&
 						GameExtensions::Battle::SecondaryEffects(*bullet,YR_B_FRAGMENT_CHILD)) {
@@ -2588,6 +2857,15 @@ void BulletClass::Compute_CRC(CRCEngine& crc) const
 	crc(FiringOwnerSlot);
 	crc(FiringOwnerID);
 	crc(int(ImpactClipped));
+	crc(AntiUndergroundShot);
+	crc(Flow.quotaOwner);crc(Flow.quotaType);crc(Flow.impacts);crc(Flow.proximityDamage);
+    if (Flow.impacts) {
+        const auto it=shotContacts.find(this);
+        if (it!=shotContacts.end()) for (auto contact:it->second) {crc(contact.id);crc(contact.ticks);}
+    }
+    crc(Flow.interceptArmor);crc(Flow.muzzle);crc(Flow.active);crc(Flow.pass);crc(Flow.fire);crc(Flow.cycles);crc(Flow.left);crc(Flow.group);
+	crc(Flow.damage);crc(Flow.retry);crc(Flow.age);crc(int(Flow.air));crc(int(Flow.lost));crc(int(Flow.turned));crc(Flow.firepower);crc(Flow.barriers);crc(int(Flow.intercepted));
+    crc(Flow.facingX);crc(Flow.facingY);crc(Flow.facingZ);
 	if (ReturnMode) { crc(int(ReturnMode)); crc(Payback ? Payback->Fetch_ID() : -1); }
 }
 #endif
@@ -2601,7 +2879,10 @@ HRESULT STDMETHODCALLTYPE BulletClass::Load(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// House objects are not necessarily restored yet. Reject malformed
 		// encodings now and check identity after swizzling on resolution.
-		if (ImpactClipped>1) return Swizzler.Fail(STG_E_INVALIDHEADER);
+		if (!RestoreTravel(*this,stream) || ImpactClipped>1) return Swizzler.Fail(STG_E_INVALIDHEADER);
+        if (!std::isfinite(Flow.facingX) || !std::isfinite(Flow.facingY) || !std::isfinite(Flow.facingZ) ||
+            std::abs(Flow.facingX)>1.000001 || std::abs(Flow.facingY)>1.000001 || std::abs(Flow.facingZ)>1.000001)
+            return Swizzler.Fail(STG_E_INVALIDHEADER);
 		if (ReturnMode && (!(ReturnMode&1) || ReturnMode>7 || !Payback)) {
 			ReturnMode=0;
 			YR_RAW_LINK(Payback)=nullptr;
@@ -2627,7 +2908,18 @@ HRESULT STDMETHODCALLTYPE BulletClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x0046AFB0
 HRESULT STDMETHODCALLTYPE BulletClass::Save(IStream * stream, BOOL cleardirty)
 {
-	return(BASECLASS::Save(stream, cleardirty));
+	const HRESULT result=BASECLASS::Save(stream, cleardirty);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (SUCCEEDED(result) && Flow.impacts) {
+        const auto it=shotContacts.find(this);
+        const ULONG count=it==shotContacts.end() ? 0 : ULONG(it->second.size());
+        ULONG wrote=0;
+        if (count>1048576 || stream->Write(&count,sizeof(count),&wrote)!=S_OK || wrote!=sizeof(count)) return STG_E_WRITEFAULT;
+        const ULONG bytes=count*sizeof(Contact);
+        if (count && (stream->Write(it->second.data(),bytes,&wrote)!=S_OK || wrote!=bytes)) return STG_E_WRITEFAULT;
+    }
+#endif
+    return result;
 }
 
 // FUNCTION: GAMEMD 0x0046AFD0
@@ -2755,6 +3047,9 @@ void BulletClass::Set_Weapon_Type(WeaponTypeClass * weapon)
 	WeaponType = weapon;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Range = weapon ? weapon->Effects.ProjectileRange : 100000;
+	AntiUndergroundShot=weapon && Payback && TarCom && TarCom->Is_Foot() &&
+		static_cast<FootClass*>(TarCom)->Layer==LAYER_UNDERGROUND &&
+		GameExtensions::Battle::BelowAllowed(*Payback,*static_cast<FootClass*>(TarCom),weapon);
 #endif
 }
 

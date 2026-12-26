@@ -7,6 +7,9 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/battle_scene.h"
+#include "game/extensions/achievement_combat.h"
+#include "unit.h"
+#include "unittype.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rule_views.h"
@@ -749,6 +752,15 @@ void ParasiteClass::TryInfect(FootClass * target)
 	Owner->Locomotion->Force_Track(-1, position);
 	target->ParasiteEatingMe = Owner;
 	Victim = target;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (GameExtensions::AchievementCombat::Local(Owner->House) && Owner->Techno_Type_Class() &&
+        GameExtensions::Control::EventTypeInGroup("DroneTypes",Owner->Techno_Type_Class()->Name()) &&
+        target->Fetch_RTTI()==RTTI_UNIT && GameExtensions::AchievementCombat::Enemy(PlayerPtr,target->House)) {
+        const auto* type=static_cast<UnitClass*>(target)->Class;
+        if (type && (type->Harvester || type->Weeder))
+            GameExtensions::Control::AddEventFlag("DroneInfections");
+    }
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062AB40

@@ -7,6 +7,7 @@
 #include "logic.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "goptions.h"
+#include "game/extensions/smudge_fade.h"
 #endif
 #include "_bench.h"
 #include "_map.h"
@@ -211,6 +212,8 @@ void LogicClass::AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	YR::RestoreSimulationFP();
+    const bool fadeFog=Scen && Scen->Special.IsFogOfWar;
+    GameExtensions::SmudgeFade::Tick(fadeFog && Session.Type!=GAME_NORMAL && Session.Type!=GAME_SKIRMISH,fadeFog);
 	FrameCost::Timer logic_cost(FrameCost::Logic);
 	GameExtensions::RuleViews::CheckOccupation();
 	GameExtensions::Heading::IssueFormation();

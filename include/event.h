@@ -81,6 +81,7 @@ class EventClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			TOGGLE_POWER,
 			MODULE_INPUT,
+			SECONDARY_RALLY,
 #endif
 
 			LAST_EVENT,

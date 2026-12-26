@@ -113,6 +113,10 @@ static constexpr bool IsVariableComparison(int event)
 bool TEventClass::operator () (TEventType event, HouseClass const * house, ObjectClass const * object, CDTimerClass<FrameTimerClass> & timer, bool & tripped, TechnoClass * source)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// In particular an unknown "building does not exist" must not succeed.
+	if (Data.Value == CampaignRefs::Invalid && (Event == TEVENT_BUILD || Event == TEVENT_BUILD_UNIT ||
+		Event == TEVENT_BUILD_INFANTRY || Event == TEVENT_BUILD_AIRCRAFT ||
+		Event == TEVENT_BUILDING_EXISTS || Event == 54 || Event == 57)) return false;
 	if (GameExtensions::Battle::Enabled(YR_B_CONDITION)) {
 		auto e=GameExtensions::Battle::Native(YR_B_CONDITION,-1,house,source,object);
 		e.instance=ID;
@@ -485,8 +489,14 @@ void TEventClass::Read_INI(void)
 	char * text = strtok(NULL, ",");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	int val = text ? atoi(text) : 0;
-	if ((code == 0 || code == 2) && Event_Needs(Event) == NEED_HOUSE)
-		val = CampaignRefs::Event(Event, text, val);
+	if (code == 0 || code == 2) {
+		switch (Event_Needs(Event)) {
+			case NEED_HOUSE: case NEED_STRUCTURE: case NEED_UNIT: case NEED_INFANTRY: case NEED_AIRCRAFT:
+				val = CampaignRefs::Event(Event, text, val);
+				break;
+			default: break;
+		}
+	}
 #else
 	int val = atoi(text);
 #endif

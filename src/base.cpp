@@ -18,6 +18,9 @@
 #include "cell.h"
 #include "ccini.h"
 #include "house.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "factory.h"
+#endif
 #include "session.h"
 #include "overtype.h"
 #include "swizzle.h"
@@ -26,6 +29,9 @@
 #include "game/extensions/tech_routes.h"
 #include "game/production_admission.h"
 #include "game/extensions/core_delivery.h"
+#include "game/extensions/rule_views.h"
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/rules_session.h"
 #include "game/extensions/phase3_rules.h"
 #include "game/cell_spread.h"
 #endif
@@ -103,6 +109,12 @@ BaseClass::BaseClass(void) :
 // FUNCTION: GAMEMD 0x0042E780
 bool BaseClass::Is_Built(int index) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const int virtualType=Nodes[index].Type;
+    if (House && GameExtensions::RulesActive() && unsigned(virtualType)<unsigned(BuildingTypes.Count()) && BuildingTypes[virtualType])
+        if (const auto* view=GameExtensions::RuleViews::Type(BuildingTypes[virtualType]); view && view->limbo_build)
+            return Nodes[index].Placed && GameExtensions::Counters::VirtualCount(*House,virtualType)>0;
+#endif
 	if (Get_Building(index) != NULL) {
 		return(true);
 	}
@@ -242,13 +254,20 @@ int BaseClass::Next_Buildable_Index(StructType type)
 		// Skip disallowed scripted or pre-existing nodes without deleting
 		// their placements or excluding the negative control markers.
 		const auto id=Nodes[i].Type;
+        const auto* virtualView=House && GameExtensions::RulesActive() && unsigned(id)<unsigned(BuildingTypes.Count()) && BuildingTypes[id] ?
+            GameExtensions::RuleViews::Type(BuildingTypes[id]) : nullptr;
+        const bool virtualBuild=virtualView && virtualView->limbo_build;
 		if (type==STRUCT_NONE && Nodes[i].DeferredUntil && House && ProductionAdmission::Enabled()) {
 			if (int(unsigned(Frame)-unsigned(Nodes[i].DeferredUntil))<0 &&
 			    House->Buildings.Count()==Nodes[i].Roster) continue;
 			Nodes[i].DeferredUntil=0;
 		}
-		if (type==STRUCT_NONE && House && House->Primary_ForDefenses && id>=0 &&
-			ProductionAdmission::DefenseReserved(*House,id)) continue;
+        if (Nodes[i].DefenseOrder && House) {
+            auto* order=House->Primary_ForDefenses;
+            if (!order || order->Fetch_ID()!=Nodes[i].DefenseOrder || !ProductionAdmission::DefenseReserved(*House,id))
+                Nodes[i].DefenseOrder=0;
+            else if (type==STRUCT_NONE) continue;
+        }
 		// A dispatched carrier holds precisely this node until insertion.
 		// Do not clear its coordinates or block a second node of the same type.
 		if (House && Nodes[i].Placed && id>=0 &&
@@ -263,7 +282,7 @@ int BaseClass::Next_Buildable_Index(StructType type)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
         // A completed site or a generated node without coordinates must never
         // become a new build request because of a distance constraint.
-        if (!built && House && unsigned(id)<unsigned(BuildingTypes.Count()) &&
+        if (!built && !virtualBuild && House && unsigned(id)<unsigned(BuildingTypes.Count()) &&
             Nodes[i].CellID!=CELL_NONE && BuildingTypes[id]) {
             const int limit=GameExtensions::Phase3Rules::NodeRange(Session.Type==GAME_NORMAL);
             if (limit>=0) {
@@ -517,6 +536,8 @@ void BaseClass::Compute_CRC(CRCEngine & crc) const
 		crc(Nodes[i].CellID.Y);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Nodes[i].Anchor>=0) crc(Nodes[i].Anchor);
+        if (Nodes[i].DefenseOrder) crc(Nodes[i].DefenseOrder);
+        crc(static_cast<int>(Nodes[i].TemporaryWave));crc(static_cast<int>(Nodes[i].TemporaryWave>>32));
 		if (Nodes[i].DeferredUntil) { crc(Nodes[i].DeferredUntil); crc(Nodes[i].Roster); }
 #endif
 	}
@@ -546,6 +567,12 @@ void BaseClass::Mark_Node_Placed(BuildingClass const * obj)
 	if (node != NULL) {
 		node->Placed = true;
 		node->Attempts = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (node->TemporaryWave) {
+            GameExtensions::AIField::Placed(*const_cast<BuildingClass*>(obj),node->TemporaryWave);
+            Nodes.Delete_Index(Nodes.ID(node));
+        }
+#endif
 	}
 }
 

@@ -5,8 +5,12 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/control_session.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
 #include "game/yrpp_module_protocol.h"
+#include "game/extensions/rule_views.h"
 #include "game/extensions/placing.h"
 #include "game/extensions/yrpp_b_native.h"
 #include "temporal.h"
@@ -492,7 +496,7 @@ void EventClass::Execute(void)
 		GameExtensions::ModuleProtocol::Receive(wire,ID,true);
 		return;
 	}
-	if ((Type == POWERON || Type == POWEROFF || Type == TOGGLE_POWER ||
+	if ((Type == POWERON || Type == POWEROFF || Type == TOGGLE_POWER || Type == SECONDARY_RALLY ||
 		Type==MEGAMISSION || Type==MEGAMISSION_F) && unsigned(ID)>=unsigned(Houses.Count())) return;
 #endif
 	HouseClass * house = Houses[ID];
@@ -545,7 +549,22 @@ void EventClass::Execute(void)
 			break;
 
 #endif
-		case ARCHIVE:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        case SECONDARY_RALLY: {
+            static_assert(sizeof(Data.NavCom)==EventLength[SECONDARY_RALLY]);
+            auto* actor=OrderActor(Data.NavCom.Whom);
+            if (!actor || actor->Fetch_RTTI()!=RTTI_BUILDING || actor->House!=house ||
+                !actor->IsActive || actor->IsInLimbo || actor->Strength<=0 ||
+                actor->CurrentMission==MISSION_DECONSTRUCTION) break;
+            auto* site=static_cast<BuildingClass*>(actor);
+            if (!GameExtensions::RuleViews::HasSecondaryRallyPoint(site->Class)) break;
+            auto* dest=Data.NavCom.Where.As_Abstract();
+            if (dest && (dest->Fetch_RTTI()==RTTI_CELL || dest->Is_Techno()) &&
+                Map.In_Radar(dest->Center_Coord())) site->SecondaryRally=dest;
+            break;
+        }
+#endif
+        case ARCHIVE:
 			techno = OrderActor(Data.NavCom.Whom);
 			Planning_Clear_Techno(techno, NULL);
 			if (techno && techno->IsActive
@@ -557,14 +576,21 @@ void EventClass::Execute(void)
 			}
 			break;
 
-		case ALLY:
+		case ALLY: {
 			hptr = Houses[Data.General.Value];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            const bool achievementWasAlly=house->Is_Ally(hptr);
+#endif
 			if (house->Is_Ally(hptr)) {
 				house->Make_Enemy((HousesType)Data.General.Value, true);
 			} else {
 				house->Make_Ally((HousesType)Data.General.Value, true);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            if(hptr) GameExtensions::Control::Diplomacy(*house,*hptr,achievementWasAlly);
+#endif
 			break;
+        }
 
 		case ALL_CHEER:
 			if (house != NULL) {
@@ -683,10 +709,19 @@ void EventClass::Execute(void)
 				command=&shared.emplace(*this);
 				Shared::ClearStamp(command->Data.MegaMission);
 			}
-			if (house==PlayerPtr && Type==MEGAMISSION && !Data.MegaMission.IsPlanningEvent) {
-				auto* site=Data.MegaMission.Whom.As_Building();
-				if (site && GameExtensions::Garrison::Order(*site,house,Data.MegaMission.Mission,
-					Data.MegaMission.Target.As_Abstract())) break;
+			// Every peer dispatches the issuer's garrison command. The local
+			// viewer may be an observer or control a different set of seats.
+			if (house && Type==MEGAMISSION && !Data.MegaMission.IsPlanningEvent) {
+				const auto& order=Data.MegaMission;
+				auto* site=order.Whom.As_Building();
+				if (site && GameExtensions::Garrison::Order(*site,house,order.Mission,
+					order.Target.As_Abstract())) break;
+			} else if (house && Type==MEGAMISSION_F && (Data.MegaMission_F.Mission==MISSION_ATTACK ||
+				Data.MegaMission_F.Mission==MISSION_STOP || Data.MegaMission_F.Mission==MISSION_GUARD)) {
+				const auto& order=Data.MegaMission_F;
+				auto* site=order.Whom.As_Building();
+				if (site && GameExtensions::Garrison::Order(*site,house,order.Mission,
+					order.Target.As_Abstract())) break;
 			}
 #endif
 			techno = OrderActor(Data.MegaMission.Whom);
@@ -873,7 +908,7 @@ void EventClass::Execute(void)
 					if (timeout>0) {
 						const Cell goal=static_cast<CellClass*>(dest)->CellID;
 						if (techno->Fetch_RTTI()==RTTI_INFANTRY) static_cast<InfantryClass*>(techno)->Plan_Deploy(goal,timeout);
-						else static_cast<UnitClass*>(techno)->Plan_Deploy(goal,timeout);
+						else static_cast<UnitClass*>(techno)->Plan_Deploy(goal,timeout,false,true);
 					}
 #else
 					techno->Assign_Target(target);
@@ -898,6 +933,8 @@ void EventClass::Execute(void)
 		case IDLE:
 			techno = OrderActor(Data.Target.Whom);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (house && techno && techno->Fetch_RTTI()==RTTI_BUILDING &&
+				GameExtensions::Garrison::Order(*static_cast<BuildingClass*>(techno),house,MISSION_STOP,nullptr)) break;
 			if (BlockLiftOrder(techno) || ReturnFromOrbit(techno)) break;
 			if (techno && techno->Is_Foot()) static_cast<FootClass*>(techno)->ClearFormation();
 			Group_Move_Order(techno,house,nullptr);
@@ -1274,5 +1311,6 @@ char const * EventClass::EventNames[LAST_EVENT] = {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	"TOGGLE_POWER",
 	"MODULE_INPUT",
+	"SECONDARY_RALLY",
 #endif
 };

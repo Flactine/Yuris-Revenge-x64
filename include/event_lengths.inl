@@ -14,4 +14,5 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	9, // TOGGLE_POWER
 	104, // MODULE_INPUT (canonical provider, sender, sequence and bounded bytes)
+	10, // SECONDARY_RALLY (two packed xTargetClass values)
 #endif

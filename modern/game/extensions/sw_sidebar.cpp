@@ -10,6 +10,7 @@
 #include "extension_host.h"
 #include "game/common_draw.h"
 #include "game/ares_ui.h"
+#include "game/extensions/cameo_fallback.h"
 #include "game/ares_sw.h"
 #include "_convert.h"
 #include "_command.h"
@@ -119,6 +120,7 @@ struct Local {
     int previousSkin = -1;
     std::vector<PhobosSWItemV1> slots;
     std::vector<Column> columns;
+    std::vector<unsigned char> routed;
     int fireColumn{};
     // Slot identities are checked again after layout, scroll or owner changes.
     std::unique_ptr<YR::Display::SidebarPulse[]> flashes;
@@ -126,6 +128,8 @@ struct Local {
     uint64_t flashRevision{};
     Rect panel{0,0,0,0}, toggle{0,0,0,0};
 } state;
+// Survives a skin/provider reset until the native strip has reconciled.
+bool routingChanged{};
 
 const char* SideName(int index)
 {
@@ -200,6 +204,7 @@ void Rebuild()
     s.dirty = false;
     s.pressed = false;
     s.lastCount = PlayerPtr->SuperWeapon.Count();
+    routingChanged |= !s.slots.empty();
     s.slots.clear();
     s.columns.clear();
     s.toggle.Set(0,0,0,0);
@@ -218,10 +223,17 @@ void Rebuild()
     const int count = s.api->layout(&s.options, s.width, s.height, s.slots.data(), int(s.slots.size()));
     if (unsigned(count) > s.slots.size()) s.slots.clear();
     else s.slots.resize(count);
-    for (auto& item : s.slots) item.name = nullptr;
+    // Only claim items that actually fit. Keep the native backing entries
+    // for overflow and service loss. Folding the bar does not change ownership.
+    routingChanged |= !s.slots.empty();
+    s.routed.assign(s.lastCount, 0);
+    for (auto& item : s.slots) {
+        item.name = nullptr;
+        if (unsigned(item.index) < s.routed.size()) s.routed[item.index] = 1;
+    }
 }
 
-bool Prepare()
+bool Prepare(bool routingOnly = false)
 {
     if (!Scen || !PlayerPtr || !PlayerPtr->Class || PlayerPtr->IsDefeated || Scen->IsInputLocked)
         return false;
@@ -230,6 +242,7 @@ bool Prepare()
     const int side = Scen->PlayerSideIndex;
     if (s.revision != revision || s.generation != generation || s.configRevision != GameModule().DisplayRevision() || s.owner != PlayerPtr ||
         s.country != PlayerPtr->Class || s.side != side) {
+        routingChanged |= !s.slots.empty();
         s = {};
         s.revision = revision;
         s.configRevision = GameModule().DisplayRevision();
@@ -254,6 +267,7 @@ bool Prepare()
         Rebuild();
     }
     if (s.slots.empty()) return false;
+    if (routingOnly) return true;
     const int skin = YardSkin(side);
     const int from = Yard::Source(skin);
     if (from >= 0 && s.skin != from && (s.skin != skin || s.previousSkin != from)) Skin(from);
@@ -298,17 +312,19 @@ void Button(Surface& surface, const PhobosSWItemV1& item, int color, int hover,
     const Point2D at(item.x, item.y);
     const Rect box(item.x, item.y, 60, 48);
     YR::Common::LocalCanvas canvas(&surface, Rect(0, 0, item.x + 60, item.y + 48));
-    if (auto* image = type->Icon.Image(false))
+    const auto icon=GameExtensions::Battle::Cameo::Resolve(type->Icon.Image(false),type->CameoData,
+        PlayerPtr,type->Fetch_RTTI(),type->Fetch_Heap_ID());
+    if (auto* image = icon.picture)
         surface.Blit_From(box, *image, image->Get_Rect(), false, true);
-    else if (auto* cameo = type->CameoData)
-        canvas.Image(AresUI::Palette(type->Icon.palette, CameoDrawer), cameo, 0, at, SHAPE_WIN_REL);
+    else if (auto* cameo = icon.shape)
+        canvas.Image(AresUI::Palette(type->Icon.palette, CameoDrawer), cameo, icon.frame, at, SHAPE_WIN_REL);
     else {
         canvas.Fill(box, DSurface::Build_Hicolor_Pixel(28, 30, 42));
         canvas.Text(type->UIName, Point2D(item.x + 30, item.y + 18), color, TextPrintType(0x142));
     }
     if (sw->Is_Ready() && !sw->CanFire())
         canvas.Image(SidebarDrawer, Effect(false), 0, at, ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_DARKEN));
-    const bool ready = !sw->IsSuspended &&
+    const bool ready = !sw->Is_Suspended() &&
         (type->UseChargeDrain ? sw->ChargeDrainState == SuperClass::READY : sw->Is_Ready());
     const auto* key = ready && state.options.fire_keys && item.column == state.fireColumn ? FireLabel(item.row) : nullptr;
     if (auto* text = key ? key : sw->NameReadiness())
@@ -462,7 +478,20 @@ void RegisterCommands()
 }
 
 void Changed() { state.dirty = true; }
-void Reset() { state = {}; }
+void Reset() { routingChanged |= !state.slots.empty(); state = {}; }
+
+bool SyncRouting()
+{
+    Prepare(true);
+    const bool changed = routingChanged;
+    routingChanged = false;
+    return changed;
+}
+
+bool Routed(int index)
+{
+    return state.owner == PlayerPtr && unsigned(index) < state.routed.size() && state.routed[index];
+}
 
 void Draw()
 {

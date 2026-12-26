@@ -358,7 +358,7 @@ void TActionClass::Read_INI(void)
 					if (*src) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						// Never resolve a truncated save label, scenario name or banner type.
-						if ((Action == 500 || Action == 18020 || Action == 18030 || Action == 611 || Action == 800 || Action == 801) && strlen(src) >= sizeof(Text)) break;
+						if ((Action == 500 || Action == 18020 || (Action == 18030 || Action == 18031 || Action == 18032) || Action == 611 || Action == 800 || Action == 801) && strlen(src) >= sizeof(Text)) break;
 #endif
 						strncpy(Text, src, 0x1f);
 						Text[0x1f] = 0;
@@ -634,6 +634,12 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 		case 18030:
 			GameExtensions::Control::Record(Text,TriggerRect.X,TriggerRect.Width);
 			return true; // Profile failures must never interrupt simulation.
+		case 18031:
+			GameExtensions::Control::SetRecordFlag(Text,TriggerRect.X,TriggerRect.Y);
+			return true;
+		case 18032:
+			GameExtensions::Control::SetOutcomeTag(Text,TriggerRect.X);
+			return true;
 		case YR_YARD_MAP_ACTION:
 			GameExtensions::Yard::MapAction(TriggerRect.X);
 			return true; // Local UI availability must never affect trigger completion.
@@ -2310,7 +2316,7 @@ int TActionClass::GetMode(TActionType action)
 		case 606: case 607: case 608: case 609: case 610:
 		case 505: case 506: case 510: case 512: case 513: case 600: case 802: return NEED_NUMBER;
 		case 511: return 0x2d;
-		case 500: case 611: case 800: case 801: case 18030: return 0x27;
+		case 500: case 611: case 800: case 801: case 18030: case 18031: case 18032: return 0x27;
 		case 146: return 0x2e;
 		case 147: return 0xd;
 		case 148: case 149: return 0xa;
@@ -2472,7 +2478,7 @@ void TActionClass::Compute_CRC(CRCEngine & crc) const
 		crc(static_cast<const char*>(TechnoID));
 		crc(EffectLocation);
 	}
-	if (Action == 500 || Action == 18020 || Action == 18030 || Action == 611 || Action == 800 || Action == 801) crc(Text);
+	if (Action == 500 || Action == 18020 || (Action == 18030 || Action == 18031 || Action == 18032) || Action == 611 || Action == 800 || Action == 801) crc(Text);
 	if (Action == 600) crc(TriggerRect.X);
 	if (Action == 18020 || Action == 800 || Action == 801 || Action == 513 || (Action >= 501 && Action <= 506) || (Action >= 606 && Action <= 610)) {
 		crc(TriggerRect.X);

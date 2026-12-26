@@ -29,6 +29,7 @@ struct SpyLab {
     void CRC(CRCEngine &crc) const;
     int StolenMoney(int available) const;
 };
+TechnoTypeClass const *PickVirtualBoon(HouseClass &, BuildingTypeClass const &);
 void PickBoon(BuildingClass &building, bool captured);
 bool SpyVeteran(HouseClass const &owner, TechnoTypeClass const &type);
 struct Group {

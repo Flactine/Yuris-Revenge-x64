@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/achievement_combat.h"
+#endif
 #include "geometry.h"
 #include "capmgr.h"
 #include "_rules.h"
@@ -313,6 +316,7 @@ void CaptureManagerClass::HandleOverload(void)
 	const YR::Common::Combat::Engine::Identity identity(controller);
 	OverloadPipState=10;
 	OverloadDeathSoundPlayed=true;
+    const GameExtensions::AchievementCombat::Overload achievementOverload(controller);
 	controller->Take_Damage(damage,0,Rule->C4Warhead,NULL,false,false,NULL);
 	if (sound>=0) VocClass::PlayAt(sound,position,NULL);
 	// Each requested system consumes its own native random pair and spawn.

@@ -17,12 +17,16 @@
 #include "cell.h"
 #include "mouse.h"
 #include "ilocos.h"
+#include "jumpjet.h"
 #include <map>
+#include <unordered_set>
+#include <vector>
 #include <climits>
 namespace GameExtensions::AirportExit {
 namespace {
 // Immutable type configuration; no world-object scan or per-frame allocation.
 std::map<const TechnoTypeClass*,Coord> offsets;
+std::map<const BuildingTypeClass*,std::vector<Cell>> perimeters;
 std::map<const TechnoTypeClass*,UnitTypeClass*> proxies;
 std::map<const TechnoTypeClass*,int> distances;
 const PhobosAirportExitV1* Service() {
@@ -33,6 +37,7 @@ const PhobosAirportExitV1* Service() {
 bool Available() { return Service()!=nullptr; }
 void Clear() {
     offsets.clear();
+    perimeters.clear();
     distances.clear();
     proxies.clear();
     ProductionIndex::InvalidatePads();
@@ -51,6 +56,8 @@ bool DistanceFromTarget(const TechnoTypeClass* type,int& leptons) {
 }
 void Configure(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type,YR_EntryExistsV1 has) {
     offsets.erase(&type);
+    if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
+        perimeters.erase(static_cast<const BuildingTypeClass*>(&type));
     const auto* p=Service();
     if (type.Fetch_RTTI()==RTTI_AIRCRAFTTYPE) {
         distances.erase(&type);
@@ -99,6 +106,59 @@ int ReleaseProxy(BuildingClass& site,TechnoClass& product,const TechnoTypeClass&
         Proxy(&order)!=product.Techno_Type_Class()) return 1;
     return Place(site,product,&order);
 }
+// Custom foundations can have a non-null, empty ExitList. Their bounding
+// box also misses recessed cells. On the first blocked exit per type, derive
+// the four-neighbour perimeter from actual foundation tiles in Phobos order.
+// The set is only for membership. Its iteration order never affects play.
+// Reconfiguration/load clears these relative offsets. Never cache occupancy.
+static const std::vector<Cell>& Perimeter(const BuildingTypeClass& type) {
+    auto [it,inserted]=perimeters.try_emplace(&type);
+    auto& result=it->second;
+    if (!inserted) return result;
+    const auto* cells=type.Occupy_List(false);
+    if (!cells) return result;
+    const Cell adjacent[]={Cell(0,1),Cell(1,0),Cell(0,-1),Cell(-1,0)};
+    auto key=[](Cell c) { return (uint32_t(uint16_t(c.Y))<<16) | uint16_t(c.X); };
+    std::unordered_set<uint32_t> seen;
+    for (auto* p=cells; *p!=REFRESH_EOL; ++p) seen.insert(key(*p));
+    for (auto* p=cells; *p!=REFRESH_EOL; ++p) {
+        for (auto d:adjacent) {
+            const Cell offset=*p+d;
+            if (seen.insert(key(offset)).second) result.push_back(offset);
+        }
+    }
+    return result;
+}
+
+static bool Open(Cell cell) {
+    if (unsigned(cell.X)>=MAP_CELL_W || unsigned(cell.Y)>=MAP_CELL_H ||
+        !Map.Is_Valid(cell) || !Map.In_Local_Radar(cell,false)) return false;
+    auto& tile=Map[cell];
+    return !tile.Jumpjet && !tile.Cell_Building();
+}
+
+static bool Alternate(BuildingClass& site,TechnoClass& product,Cell tried) {
+    auto place=[&](Cell at) {
+        if (at==CELL_NONE || at==tried || !Open(at)) return false;
+        auto& tile=Map[at];
+        if (product.Can_Enter_Cell(&tile,FACING_NONE,-1,nullptr,false)!=MOVE_OK) return false;
+        auto pos=tile.Center_Coord();
+        if (tile.IsUnderBridge && tile.IsBridgeTraversable) pos.Z+=BRIDGE_LEPTON_HEIGHT;
+        return product.Unlimbo(pos,DIR_E);
+    };
+    const Cell preferred=site.Find_Exit_Cell(&product,CELL_NONE);
+    if (place(preferred)) return true;
+    // Retry only on a paid exit attempt. Every adjacent tile may be blocked
+    // independently. Stop at the first success, without scanning the map.
+    const Cell origin=site.Get_Cell();
+    for (auto delta:Perimeter(*site.Class)) {
+        if (!product.IsInLimbo) return false;
+        const Cell at=origin+delta;
+        if (at!=preferred && place(at)) return true;
+    }
+    return false;
+}
+
 static int Place(BuildingClass& site,TechnoClass& product,const TechnoTypeClass* order) {
     const auto* type=product.Techno_Type_Class();
     if (!type) return 1;
@@ -117,21 +177,20 @@ static int Place(BuildingClass& site,TechnoClass& product,const TechnoTypeClass*
     auto add=[](int a,int b) { const auto v=int64_t(a)+b; return int(v<INT_MIN ? INT_MIN : v>INT_MAX ? INT_MAX : v); };
     Coord exit(add(base.X,offset.X),add(base.Y,offset.Y),add(base.Z,offset.Z));
     const Cell cell=exit.As_Cell();
-    if (unsigned(cell.X)>=MAP_CELL_W || unsigned(cell.Y)>=MAP_CELL_H ||
-        !Map.Is_Valid(cell) || !Map.In_Local_Radar(cell,false)) return 1;
-    if (!product.Unlimbo(exit,DIR_E)) {
-        // Reuse the native exit-list / footprint search only after a blocked
-        // configured position. No persistent world-object index is needed.
-        const Cell alternate=site.Find_Exit_Cell(&product,CELL_NONE);
-        if (alternate==CELL_NONE || !Map.Is_Valid(alternate) || !Map.In_Local_Radar(alternate,false)) return 1;
-        auto coord=Map[alternate].Center_Coord();
-        if (Map[alternate].IsUnderBridge && Map[alternate].IsBridgeTraversable) coord.Z+=BRIDGE_LEPTON_HEIGHT;
-        if (!product.Unlimbo(coord,DIR_E)) return 1;
+    if (!Open(cell) || !product.Unlimbo(exit,DIR_E)) {
+        if (!product.IsInLimbo || !Alternate(site,product,cell)) return 1;
     }
+    auto& unit=static_cast<UnitClass&>(product);
     if (site.ArchiveTarget) {
-        product.Assign_Destination(site.ArchiveTarget);
-        product.QueueMission(MISSION_MOVE,true);
-    } else product.QueueMission(MISSION_GUARD,true);
+        unit.Assign_Destination(site.ArchiveTarget);
+        if (unit.Locomotion && unit.Locomotion->Is_Moving()) {
+            unit.QueueMission(MISSION_MOVE,true);
+            return 2;
+        }
+    }
+    // No rally, or a rejected destination. Do not leave a hover unit grounded.
+    unit.QueueMission(MISSION_GUARD,true);
+    if (auto* jet=JumpjetLocomotionClass::From(unit.Locomotion)) jet->Take_Off_Here();
     return 2;
 }
 }

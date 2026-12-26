@@ -60,10 +60,18 @@ bool NativeSite(const BuildingTypeClass& site) {
 // The stock aircraft pass cannot see UnitTypes. Visit just the opted-in
 // products, in registry order, on the existing buildables invalidation.
 void AddIcons(BuildingClass& b) {
-    if (!NativeSite(*b.Class)) return;
+    if (!b.ActuallyPlacedOnMap || !NativeSite(*b.Class)) return;
     for (auto* p:ordered)
         if (Allows(*b.Class,*p) && AresFactories::Allows(*b.Class,*p) && b.House->Can_Build(p,false,true))
             Map.Add(RTTI_UNITTYPE,p->Fetch_Heap_ID());
+}
+// A placed foundation may already be indexed and powered. Grand_Opening
+// publishes the usable airport. Check the actual candidate rather than a
+// house-wide count, which may include an entirely different airport.
+bool Allows(const BuildingClass& site,const TechnoTypeClass& p) {
+    if (p.Fetch_RTTI()==RTTI_UNITTYPE && site.Class->ToBuild==RTTI_AIRCRAFTTYPE &&
+        !site.ActuallyPlacedOnMap) return false;
+    return Allows(*site.Class,p);
 }
 bool Allows(const BuildingTypeClass& site,const TechnoTypeClass& p) {
     if (Restricted(p)) {

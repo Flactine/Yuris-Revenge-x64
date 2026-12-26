@@ -11,8 +11,8 @@ Ares 3.0p1 的旧地图把不少参数写成运行时数组下标。调换注册
 ReferenceProfile=YR
 ```
 
-- 省略时，引擎按地图内容识别已收录的 14 张 YR 原版战役，其他地图保持原有数字语义。编辑过的地图或不同发行版可显式指定。写 `Native` 保留当前 MOD 的数字含义。
-- `YR` 和 `RA2` 分别使用含和不含 YuriCountry 的原版国家顺序，再按出现顺序追加地图自有的不同国家。`[Countries]` 左侧的键不参与排序。原版 RA2 地图需手动指定。
+- 省略时，引擎按地图内容识别已收录的 27 个 RA2 1.006 战役文件（含训练关）和 14 张 YR 原版战役，其他地图保持原有数字语义。编辑过的地图或不同发行版可显式指定。写 `Native` 保留当前 MOD 的数字含义。
+- `YR` 和 `RA2` 分别使用含和不含 YuriCountry 的原版国家顺序，再按出现顺序追加地图自有的不同国家。`[Countries]` 左侧的键不参与排序。若修改过原版地图，请在该节显式填写来源版本，以免地图内容变化后无法自动识别。
 - 可以自定义配置名，按下面的 `CountrySlots` 显式填写需要转换的旧下标。不要把单人兼容表用于遭遇战或联机。
 - 地图的 `[Houses]`、`[Basic] Player=`、`Allies=` 仍使用原来的所属方名称。保留各所属方，按需替换其 `Country=` 及地图国家的 `ParentCountry=`。两个国家映射到同一个 MOD 国家后，两支部队仍可分别下令。
 
@@ -33,11 +33,21 @@ OilExplosion=MyExplosionWeapon
 17=MyDebris
 [YR.SuperWeapons]
 2=MySpecial
+[YR.Buildings]
+GAPOWR=MyPlant
+[YR.Units]
+MTNK=MyTank
+[YR.Infantry]
+E1=MyGI
+[YR.Aircraft]
+ORCA=MyJet
 ```
 
 `Countries` 按原国家 ID 指定目标国家。`Houses` 在旧称呼出现歧义时直接指定地图所属方，示例要求存在 BlueForce。`CountrySlots` 把旧国家下标指向原国家名或显式所属方。旧称呼优先按原国家解析，找不到国家实例时再尝试同名所属方。显式写法不使用这项回退。
 
-素材表可按旧下标指定 ID，也可替换已经解析出的 ID。YR 内置动画 254、480、483 分别指向 WAKE2、ARRWNW、ARRWSE，武器 13、50 分别指向 OilExplosion、120mmE。其他未配置的素材数字保持当前数组下标含义。没有按左侧注册键重排任何全局数组。
+两个原版配置分别内置动画、武器、Voxel 动画、超级武器、建筑、载具、步兵和飞机的注册顺序。例如 RA2 的武器 13 指向 FlakWeapon，YR 的武器 13 指向 OilExplosion。原版动作 41 播放 ARRWSE 时，RA2 填 479，YR 填 483。
+
+如果 MOD 删除或改名了目标素材，可以在对应素材节填写旧下标到新 ID 或原 ID 到新 ID 的映射。数字映射优先于内置表，所得 ID 再应用一次名称映射。原版表范围内已知的 ID 在 MOD 中不存在时跳过该引用，避免误用同一位置的其他素材。对于前四种素材，两种表都未覆盖的数字仍沿用当前数组下标。对于后四种类型，超出原版范围的编号按地图追加的类型解析，仍找不到时跳过。自定义配置只使用自己的映射。
 
 新地图可以直接在原参数位置使用下列写法，无须启用旧表。保留原动作编号、参数类型码和其他字段。
 
@@ -48,6 +58,10 @@ OilExplosion=MyExplosionWeapon
 | 动作 42 引爆 | `@Weapon:OilExplosion`，由武器提供弹头和伤害 |
 | 动作 43 | `@VoxelAnim:MyDebris` |
 | 动作 33、34、129、132 至 134 | `@SuperWeapon:MySpecial` |
+| 事件 19、32、57（建造、存在、不存在） | `@Building:GAPOWR` |
+| 事件 20、21、22（生产载具、步兵、飞机） | `@Unit:MTNK`、`@Infantry:E1`、`@Aircraft:ORCA` |
+| 事件 54 的伪装步兵类型 | `@Infantry:E1` |
+| 地图脚本 46、47、56、58（攻击、移动、超时空、前往友军建筑） | `@Building:GAPOWR\|2` |
 | 动作 125、131 的建筑 ID 字段 | `@Building:GAPOWR`，也可沿用原来的裸 ID |
 
 例如，下面的触发动作在路径点 A 播放动画，在 B 引爆武器。编辑器若只接受数字，可保留原地图并在兼容表中映射。
@@ -58,6 +72,43 @@ MyTrigger=2,41,0,@Anim:ARRWSE,0,0,0,0,A,42,0,@Weapon:OilExplosion,0,0,0,0,B
 ```
 
 国家对应多个所属方时优先使用 `@House:`。无法解析的显式所属方和素材索引不会当成编号 0。使用 `-LOG` 时可在 `Debug/debug.log` 搜索 `campaign:`。保留“受到某方攻击”事件原有的所属方编号，以及 -1、8997 和玩家槽等特殊值。
+
+地图小队脚本的播放动画指令还支持显式保留循环次数。例如 `0=51,@Anim:ARRWSE|3` 会将 3 写入原脚本参数的高 16 位。省略时为 0，可填 0 至 65535。触发动作 41 仍按原动作格式填写。
+
+建筑脚本用竖线保留目标选择方式。省略或填 0 选择威胁最小的目标，1 为威胁最大，2 为最近，3 为最远。例如下面两行分别检测电厂是否存在、攻击最近的电厂。
+
+~~~ini
+[Events]
+MyTrigger=1,32,0,@Building:GAPOWR
+[MyScript]
+0=46,@Building:GAPOWR|2
+~~~
+
+原版编号按原始注册表取 ID，再按当前 MOD 查找。地图自己的 [BuildingTypes]、[VehicleTypes]、[InfantryTypes]、[AircraftTypes] 在对应原表末尾顺序追加，重复 ID 不占新位置。YR 盟军首关的 CAPOWR01 至 CAPOWR08 对应 402 至 409。目标类型缺失时，相关事件保持不成立，包括事件 57，脚本跳过该步。
+
+上述四个映射节仅处理相应的事件和脚本参数。地图预放对象、建筑升级、TaskForce 成员及动作 125、131 的原有 ID 仍需直接在地图中修改。
+
+### 与数字编辑器交换地图
+
+在仓库根目录运行以下命令。第一条生成 x64 具名副本，第二条生成便于 FA2sp 编辑的数字副本。把 `RA2` 换成 `YR` 可使用尤里的复仇原版表。
+
+```powershell
+python tools/campaign_refs.py mission.map --profile RA2 --to ids --out mission_x64.map
+python tools/campaign_refs.py mission_x64.map --profile RA2 --to numbers --out mission_editor.map
+```
+
+省略 `--out` 只检查，不写文件。输出路径必须不存在。工具转换上述四类原版素材动作、事件 19 至 22、32、54、57 和脚本 46、47、51、56、58，不改所属方、路径点或其他动作参数。转换后自动补上来源配置并移除失效的旧 Digest 数值，保留其他内容的字节编码。它不读取 MOD 自定义别名。前四类素材在原版表外的扩展、自定义 ID 和数字覆盖建议保留数字源图。地图追加的建筑、载具、步兵和飞机可以双向转换。
+
+### 只读排查战役引用
+
+~~~powershell
+python tools/check_campaign.py mission.map --profile YR
+python tools/check_campaign.py a.map b.map --profile RA2 --rules rulesmd.ini --rules ruleslist.ini --ai aimd.ini --compat CampaignCompatibility.ini
+~~~
+
+工具按文件、行号、节名和键报告预放对象、建筑升级、小队成员、所属方歧义、类型编号、脚本和触发链接等问题。返回码 0 表示未发现问题，1 表示有待核对的引用，2 表示输入错误。只读取明文，不展开 MIX 或 INI 包含指令。
+
+默认用来源版本的八张表检查。指定 --rules 后，用提供的文件中四类单位注册列表的并集检查目标 ID，务必提供完整列表。脚本和触发中的动画、武器、Voxel 动画与超武只检查源编号与参数格式，无法推断 MOD 隐式注册项。可重复传入 --ai 补充全局小队、脚本和编队表。报告不判断触发是否会执行，也不自动修改地图。
 
 ## 直线激光的颜色和粗细
 

@@ -40,18 +40,22 @@ bool CanCover(const ObjectClass* o) {
     const auto* view=Type(static_cast<const TechnoClass*>(o)->Techno_Type_Class());
     return view && view->placement_rules.can_be_built_on;
 }
-bool CoveredTile(const CellClass& cell,const TechnoClass* ignore,unsigned& flags) {
-    if (!session.coverTerrain && !session.coverTechno) return false;
+bool CoveredTile(const CellClass& cell,const TechnoClass* ignore,unsigned& flags,const BuildingTypeClass* building) {
+    const auto* view=Type(building);
+    const bool under=view && view->can_build_under_units;
+    if (!under && !session.coverTerrain && !session.coverTechno) return false;
     bool covered=false;
     unsigned released=0;
     // Multiple foot units may share a cell. All real blockers have to opt in.
     // Do not clear another mover's reservation or inspect the other deck.
     for (auto* o=cell.OccupierPtr;o;o=o->Next) {
         if (o!=ignore) {
-            if (!CanCover(o)) return false;
+            const bool mobile=under && (o->RTTI==RTTI_UNIT || o->RTTI==RTTI_INFANTRY || o->RTTI==RTTI_AIRCRAFT);
+            if (!mobile && !CanCover(o)) return false;
             covered=true;
         }
         if (o->RTTI==RTTI_UNIT) released|=32;
+        else if (under && o->RTTI==RTTI_AIRCRAFT) released|=32;
         else if (o->RTTI==RTTI_INFANTRY) released|=1u<<CellClass::Spot_Index(o->Get_Coord());
         else if (o->RTTI==RTTI_TERRAIN && !PassableTerrain(o)) {
             const auto* t=static_cast<const TerrainClass*>(o)->Class;

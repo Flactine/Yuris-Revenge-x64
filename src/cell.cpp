@@ -6,6 +6,13 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/smudge_fade.h"
+#endif
+#include <cmath>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/phase3_rules.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/yrpp_a_claims.h"
 #include "game/extensions/unit_hull.h"
@@ -30,6 +37,7 @@
 #include "game/extensions/placing.h"
 #include "game/extensions/rule_views.h"
 #include "game/extensions/yrpp_a.h"
+#include "game/extensions/unit_parts.h"
 #include "game/extensions/construction_cover.h"
 #include <climits>
 #include <cstdint>
@@ -215,6 +223,9 @@ LEPTON CellClass::Get_Height(Point2D const & point) const
 // FUNCTION: GAMEMD 0x0047BB60
 CellClass::~CellClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::SmudgeFade::Remove(*this);
+#endif
 	if (FoggedObjects) {
 		delete FoggedObjects;
 		FoggedObjects = NULL;
@@ -270,6 +281,10 @@ CellClass::CellClass(void) :
 	OverlayData(0),
 	Smudge(SMUDGE_NONE),
 	SmudgeData(0),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    SmudgeFadeInterval(0), SmudgeFadeAt(0), SmudgeFadeStage(0),
+    SmudgeFadePrevious(nullptr), SmudgeFadeNext(nullptr),
+#endif
 	Owner(HOUSE_NONE),
 	InfType(HOUSE_NONE),
 	BridgeInfType(HOUSE_NONE),
@@ -388,6 +403,9 @@ int CellClass::Preview_Cell_Color(unsigned char & unknown, bool terrainonly) con
 
 #include "msanim.h"
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/selection_visuals.h"
+#endif
 // FUNCTION: GAMEMD 0x0047C060
 void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 {
@@ -450,6 +468,13 @@ void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 	}
 
 	tile:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto& ui=GameExtensions::SelectionVisuals::config; ui.radar) {
+		const auto rgb=ui.terrain[Is_Tile_Cliff() ? 2 : Is_Tile_Water() ? 1 : 0];
+		lowcolor=highcolor=RGBClass(rgb>>16,(rgb>>8)&255,rgb&255);
+		return;
+	}
+#endif
 	int tile = 0;
 	if (ITType != ISOTILE_NONE) {
 		if (itype->NumTileTypesInSet > 1) {
@@ -609,7 +634,7 @@ bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, Hous
     // cell chain or change synchronized occupation/reservation bits.
     unsigned occupancy = Flag.Composite;
     auto cell_object = [&]() -> ObjectClass * {
-        if (what && OccupierPtr && GameExtensions::RuleViews::CoveredTile(*this,ignore,occupancy)) return nullptr;
+        if (what && OccupierPtr && GameExtensions::RuleViews::CoveredTile(*this,ignore,occupancy,what)) return nullptr;
         auto *object = Cell_Object(Point2D(0, 0), false);
         if (!ignore || ignore->RTTI != RTTI_UNIT || object != ignore) return object;
         if (ignore->Occupies_Cells() && !ignore->IsOnBridge && ignore->PositionCell == CellID)
@@ -1589,7 +1614,13 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 			if (const auto* style=GameExtensions::RuleViews::GridStyle()) {
 				const int alpha=style->alpha==75 ? SHAPE_TRANSLUCENT75 : style->alpha==50 ? SHAPE_TRANSLUCENT50 :
 					style->alpha==25 ? SHAPE_TRANSLUCENT25 : 0;
-				flags=ShapeFlags_Type(flags|alpha);
+				// The translucent blitters do not all honor the complementary
+				// alpha tests. Paint the grid once under the preview, keeping
+				// the placement verdict for both tactical passes.
+				if (alpha || style->preview) {
+					if (zeroalpha) return ok;
+					flags=ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER|alpha);
+				}
 				if (ok && style->expand && !IsFoundationCopyHere && DisplayClass::PlacementShapes)
 					validFrame=style->Frame(Land==LAND_WATER,vacate,GameExtensions::BuildRange::Direct(CellID.X,CellID.Y),
 						((ShapeSet*)DisplayClass::PlacementShapes)->Get_Count());
@@ -2723,7 +2754,7 @@ void CellClass::Incoming_Traffic(TechnoClass* requester,bool bridge,bool path)
 			if (u->Fetch_RTTI()==RTTI_UNIT && ((u->PositionCoord.X&255)!=128 || (u->PositionCoord.Y&255)!=128 ||
 				(u->TarCom && !u->NavCom && !u->Techno_Type_Class()->IsTurretEquipped))) continue;
 		}
-		if (GameExtensions::Modules::scatterActive) {
+		if (GameExtensions::Modules::scatterActive || GameExtensions::Units::Parts::Linked(*u)) {
 			bool occupies=false;
 			if (auto* parent=GameExtensions::Modules::ScatterParent(*u,occupies)) {
 				if (parent==requester || parent->In_Air() || !parent->Is_Foot() || ((factory || path) && !occupies)) continue;
@@ -2777,7 +2808,7 @@ void CellClass::Incoming(Coord const & threat, bool forced, bool nokidding, bool
 		auto* receiver=objs[i];
 		bool occupies=false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (techno && GameExtensions::Modules::scatterActive) {
+		if (techno && (GameExtensions::Modules::scatterActive || GameExtensions::Units::Parts::Linked(*techno))) {
 			if (auto* parent=GameExtensions::Modules::ScatterParent(*techno,occupies)) {
 				// An incoming ground occupation cannot cancel an airborne mission.
 				if (parent->In_Air()) continue;
@@ -3588,10 +3619,16 @@ bool CellClass::Can_Tiberium_Germinate(TiberiumClass const * tiberium) const
 HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::SmudgeFade::Remove(*this);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ShroudChanges::state.Invalidate();
 	FOGGED_OBJECT_LIST * const previous_fogged_objects = FoggedObjects;
 #endif
 	HRESULT result = BASECLASS::Load(stream);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    SmudgeFadePrevious=SmudgeFadeNext=nullptr;
+#endif
 	if (SUCCEEDED(result)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const bool has_fogged_objects = FoggedObjects != NULL;
@@ -3666,6 +3703,9 @@ HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 		}
 
 		result = S_OK;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        GameExtensions::SmudgeFade::Restore(*this);
+#endif
 	}
 	return(result);
 }
@@ -3916,6 +3956,8 @@ void CellClass::Init_Light(int & intensity, int & ambient, int & brightness, int
 		ambient = 0;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        const auto* scene=GameExtensions::Phase3Rules::Scene();
+        const bool lightFix=scene && (scene->present&YR_SCENE_LIGHT_FIX) && scene->light_fix;
 		const Coord cc = CellID.As_Coord();
 		LocalLighting::Active.ForEach(cc.X, cc.Y, [&](LightSourceClass const* light) {
 			if (Options.DetailLevel >= light->DetailLevel && light->Visibility != 0) {
@@ -3933,9 +3975,13 @@ void CellClass::Init_Light(int & intensity, int & ambient, int & brightness, int
 					double fdx = (int)dx;
 					dy = cc.Y - ((Coord)light->Position).Y;
 					double fdy = (int)dy;
-					unsigned int dist = (unsigned int)fastmath::sqrt(fdx * fdx + fdy * fdy);
+					const double precise_distance=fastmath::sqrt(fdx * fdx + fdy * fdy);
+                    unsigned int dist = (unsigned int)precise_distance;
 					if (dist <= visibility) {
-						int num = (NORMAL_LIGHT * visibility - NORMAL_LIGHT * dist) / visibility;
+                        int num = (NORMAL_LIGHT * visibility - NORMAL_LIGHT * dist) / visibility;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                        if (lightFix) num=int((NORMAL_LIGHT*(double(visibility)-precise_distance))/visibility+0.5);
+#endif
 						ambient += (num * light->Intensity) / NORMAL_LIGHT;
 						red_tint += (num * light->RedTint) / NORMAL_LIGHT;
 						green_tint += (num * light->GreenTint) / NORMAL_LIGHT;

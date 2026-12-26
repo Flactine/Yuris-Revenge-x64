@@ -15,5 +15,8 @@ bool CanGrantEffect(const char* id,int duration) noexcept;
 bool ApplyPhobosEffect(TechnoClass&,const char* id,int duration=0,TechnoClass* source=nullptr,uint32_t channel=0) noexcept;
 bool RemovePhobosEffect(TechnoClass&,const char* id,uint32_t channel=0) noexcept;
 bool HasPhobosEffect(const TechnoClass&,const char* id) noexcept;
+// Consume derived state only. Drawing never updates a lease or dispatches events.
+void PhobosTint(const TechnoClass&,unsigned view,unsigned short& color,int& delta) noexcept;
 double PhobosSpeed(const TechnoClass&) noexcept;
+double PhobosROF(const TechnoClass&) noexcept;
 }

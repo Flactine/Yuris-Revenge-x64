@@ -9,6 +9,14 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/distribution.h"
+#include "game/hotkey_settings.h"
+#include "voc.h"
+#include "cast.h"
+#include "techtype.h"
+#include "builtype.h"
+#include "houstype.h"
+#include <unordered_set>
 #include <bit>
 #include "infantry.h"
 #include "unit.h"
@@ -733,6 +741,9 @@ void DisplayClass::Mark_Foundation_Copy(Cell const & pos, bool on)
 // FUNCTION: GAMEMD 0x004A9700
 void DisplayClass::AI(KeyNumType & input, Point2D const & xy)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Distribution::Poll();
+#endif
 	BASECLASS::AI(input, xy);
 }
 
@@ -3704,6 +3715,8 @@ HRESULT DisplayClass::Save(IStream * stream)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/group_cells.inc"
 #include "game/yrpp_b2_click.inc"
+#include "game/cell_spread.h"
+#include "game/distribution.inc"
 #endif
 
 // FUNCTION: GAMEMD 0x004AE750
@@ -3722,7 +3735,8 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 		PlayerPtr->Fetch_Waypoint_Data(waypoint, waypoint_path, waypoint_id);
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (GameExtensions::GroupOrder::Dispatch(object,action,waypoint_path,waypoint_id)) return;
+	GameExtensions::Distribution::Orders split(object,action);
+	if (!split.Active() && GameExtensions::GroupOrder::Dispatch(object,action,waypoint_path,waypoint_id)) return;
 #endif
 	for (index = 0; index < CurrentObject.Count(); index++) {
 		selected = CurrentObject[index];
@@ -3741,9 +3755,13 @@ void DisplayClass::Active_Click(ObjectClass * object, Cell cell, ActionType acti
 		for (index = 0; index < CurrentObject.Count(); index++) {
 			selected = CurrentObject[index];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			const auto nativeAction=selected->What_Action(object);
-			if (!distribute || !GameExtensions::Battle::Intent::Click(selected,object,nativeAction,action,index))
-				selected->Active_Click_With(nativeAction,object,false);
+			if (auto* assigned=split.Pick(selected)) {
+				selected->Active_Click_With(action,assigned,false);
+			} else {
+				const auto nativeAction=selected->What_Action(object);
+				if (!distribute || !GameExtensions::Battle::Intent::Click(selected,object,nativeAction,action,index))
+					selected->Active_Click_With(nativeAction,object,false);
+			}
 #else
 			CurrentObject[index]->Active_Click_With(selected->What_Action(object), object, false);
 #endif

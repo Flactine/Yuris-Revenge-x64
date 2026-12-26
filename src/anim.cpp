@@ -8,6 +8,10 @@
 #include <cstring>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
+#include "unit.h"
+#include "game/extensions/yrpp_b3_air.inc"
+#include "game/extensions/phase3_rules.h"
+#include "game/extensions/shields.h"
 #include "game/ares_ui.h"
 #include "ccini.h"
 #include "builtype.h"
@@ -116,7 +120,14 @@ inline AnimClass::AnimClass(NoInitClass const & x) : BASECLASS(x), Animation(x),
 // _$E2
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/attached_visual.h"
 static AnimAttachmentIndex<ObjectClass, AnimClass> AnimAttachments;
+
+AnimClass* YR::Visuals::Attached(int id) noexcept
+{
+	auto* anim=AnimAttachments.Find(id);
+	return anim && anim->IsActive && anim->OwnerObject && anim->Fetch_ID()==id ? anim : nullptr;
+}
 
 void Clear_Anim_Attachments()
 {
@@ -219,7 +230,7 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	Invisible(false),
 	PowerOff(false)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, AnchorMode(0), YR_RAW_LINK(AnimationInvoker)(nullptr)
+	, AnchorMode(0), FiringOwnerResolved(false), YR_RAW_LINK(AnimationInvoker)(nullptr)
 #endif
 {
 	PaletteName[0] = 0;
@@ -393,7 +404,7 @@ AnimClass::AnimClass(void) :
 	Invisible(false),
 	PowerOff(false)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, AnchorMode(0), YR_RAW_LINK(AnimationInvoker)(nullptr)
+	, AnchorMode(0), FiringOwnerResolved(false), YR_RAW_LINK(AnimationInvoker)(nullptr)
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -677,6 +688,64 @@ static int AnimBracketX(const AnimClass& anim, int clipX, int originX, int fallb
 	const auto dx = x - originX;
 	return dx >= -4096 && dx <= 4096 && x >= INT32_MIN && x <= INT32_MAX ? int(dx) : fallback;
 }
+static int AnimBracketY(const AnimClass& anim,int clipY,int originY,int fallback) noexcept
+{
+    if (!anim.OwnerObject || !anim.OwnerObject->Is_Techno() || !TacticalMap) return fallback;
+    const int index=anim.Type->Fetch_Heap_ID();
+    if (unsigned(index)>=unsigned(AnimTypes.Count()) || AnimTypes[index]!=anim.Type) return fallback;
+    const auto key=GameExtensions::Battle::Ref(anim.OwnerObject);
+    if (!key.registration || !key.generation || unsigned(key.kind)>YR_TECHNO_BUILDING) return fallback;
+    struct Entry {uint64_t generation{},revision{};int adjust{},building{};bool enabled{},invert{};};
+    static std::vector<Entry> slots;
+    if (size_t(index)>=slots.size()) {
+        try {slots.resize(AnimTypes.Count());} catch (...) {return fallback;}
+    }
+    auto& rule=slots[index];
+    const auto revision=AresUI::AssetRevision();
+    if (rule.generation!=key.generation || rule.revision!=revision) {
+        const char* section=anim.Type->Name();
+        Entry next{key.generation,revision};
+        next.enabled=ArtINI.Get_Bool(section,"YDrawOffset.ApplyBracketHeight",false);
+        if (next.enabled) {
+            next.invert=ArtINI.Get_Bool(section,"YDrawOffset.InvertBracketShift",false);
+            next.adjust=ArtINI.Get_Int(section,"YDrawOffset.BracketAdjust",0);
+            next.building=ArtINI.Get_Int(section,"YDrawOffset.BracketAdjust.Buildings",next.adjust);
+        }
+        rule=next;
+    }
+    if (!rule.enabled) return fallback;
+    const auto* parent=static_cast<const TechnoClass*>(anim.OwnerObject);
+    Point2D pos;
+    if (!TacticalMap->Coord_To_Pixel(parent->Get_Coord(),pos)) return fallback;
+    int64_t y=int64_t(pos.Y)+TacticalRect.Y-clipY;
+    bool moved=false;
+    if (key.kind==YR_TECHNO_BUILDING) {
+        const auto* type=static_cast<const BuildingClass*>(parent)->Class;
+        if (!type) return fallback;
+        if ((type->ZHeight>=0 && !rule.invert) || (type->ZHeight<0 && rule.invert)) {
+            const int height=type->Height(false);
+            if (height<=0 || height>256) return fallback;
+            const auto box=type->Lepton_Dimensions();
+            const auto fix=TacticalMap->Coord_To_Pixel_Absolute(Coord(-box.X/2,box.Y/2,box.Z));
+            y+=int64_t(fix.Y)+4-2*(height*7+height/2)+rule.building;
+            moved=true;
+        }
+    } else {
+        const auto* type=parent->Techno_Type_Class();
+        if (!type) return fallback;
+        const int delta=type->PixelSelectionBracketDelta;
+        if ((delta<=0 && !rule.invert) || (delta>0 && rule.invert)) {
+            y+=int64_t(-28)+int(key.kind==YR_TECHNO_INFANTRY)+delta+rule.adjust;
+            moved=true;
+        }
+    }
+    int64_t dy=moved ? y-originY : fallback;
+    GameExtensions::Shield::Sample shield{};
+    if (GameExtensions::Shield::Read(*parent,shield) &&
+        ((shield.offset<=0 && !rule.invert) || (shield.offset>0 && rule.invert))) dy+=int64_t(shield.offset)-3;
+    return dy>=-4096 && dy<=4096 ? int(dy) : fallback;
+}
+
 #endif
 
 // FUNCTION: GAMEMD 0x00422CA0
@@ -832,8 +901,21 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 			}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Type->UseNormalLight && OwnerObject && OwnerObject->Fetch_RTTI()==RTTI_UNIT) {
+				const auto* unit=static_cast<const UnitClass*>(OwnerObject);
+				if (unit->DeployAnim==this)
+					brightness=GameExtensions::Battle::AirArt::JumpjetLight(*unit,brightness,unit->HeightAGL,0,true);
+			}
 			if (Type->CustomPalette[0]) convert = AresUI::Palette(Type->CustomPalette, convert);
 			ConvertClass* paletteOverride=GameExtensions::Battle::AnimPalette(draw);
+			// Default remap is a fallback for the ordinary AltPalette path.
+			// Preserve explicit art palettes, cell lighting and particle tint.
+			if (Type->AltPalette && !Owner && !paletteOverride && !Type->IsVeins &&
+				!UseCellLightConvert && !LightConvert && !Type->CustomPalette[0]) {
+				const int scheme=GameExtensions::Phase3Rules::UnownedAnimScheme(Type,
+					AnimationInvoker ? AnimationInvoker->House : nullptr);
+				if (scheme>=0) paletteOverride=ColorSchemes[scheme]->Converter;
+			}
 			if (paletteOverride) convert=paletteOverride;
 			GameExtensions::Battle::ScaleScope bScale;
 			if (GameExtensions::Battle::Enabled(YR_B_SPRITE)) {
@@ -847,7 +929,7 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 				if (r.value<shapefile->Get_Count()/(Type->Shadow ? 2 : 1)) shapenum=r.value;
 				paletteOverride=GameExtensions::Battle::SpritePalette(r,paletteOverride);
 				if (paletteOverride) convert=paletteOverride;
-				point.X+=AnimBracketX(*this,cliprect.X,point.X,r.dx); point.Y+=r.dy;
+				point.X+=AnimBracketX(*this,cliprect.X,point.X,r.dx); point.Y+=AnimBracketY(*this,cliprect.Y,point.Y,r.dy);
 				bScale.set(shapefile,int(r.vx));
 				if (r.vy) brightness=int(r.vy)-1;
 			}
@@ -1058,6 +1140,12 @@ BounceResultType AnimClass::Bounce_AI(void)
 void AnimClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Released loops can be paused or ping-pong forever at the endpoints.
+	// Retire in the normal animation tick, outside the effect's lease update.
+	if (TimeToDie && Invisible && RemainingIterations==1) {
+		Delete_Me();
+		return;
+	}
 	if (Type && GameExtensions::Battle::Enabled(YR_B_UPDATE))
 		GameExtensions::Battle::Life(YR_B_UPDATE,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
 			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},OwnerObject,Owner);
@@ -1837,7 +1925,7 @@ void AnimClass::Compute_CRC(CRCEngine & crc) const
 		crc(OwnerObject->Fetch_ID());
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	crc(int(AnchorMode));
+	crc(int(AnchorMode));crc(FiringOwnerResolved);
 	crc(AnimationInvoker ? AnimationInvoker->Fetch_ID() : -1);
 #endif
 	crc((int)unknown_D0);

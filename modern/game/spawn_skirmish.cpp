@@ -17,7 +17,7 @@
 #include "rules.h"
 #include "session.h"
 #include "scenario.h"
-#include "game/spawn_colors.h"
+#include "scheme.h"
 #include <windows.h>
 
 namespace Game { extern int ObserverMode; }
@@ -163,18 +163,19 @@ bool RestoreLocalPlayer(const Config& config)
     wcsncpy_s(node->Name, config.name, _TRUNCATE);
     wcsncpy_s(PlayerPtr->UIName, node->Name, _TRUNCATE);
     node->Set_Country(PlayerPtr->Class->HeapID);
-    // A local save owns the shaded scheme. Confirm its inverse with the
-    // bound provider before falling back to the original menu search.
-    const int scheme = PlayerPtr->Scheme;
-    int color = scheme / 2;
-    if (DAT_00AC1198 == PlayerPtr && BoundSpawnScheme(0) >= 0) {
-        // Preserve the native local seat marker even if LightGrey is also a
-        // valid ordinary color. The explicit observer flag remains decisive.
-        color = AresUI::PlayerColors.Count;
-    } else if (scheme < 1 || !(scheme & 1) || BoundSpawnScheme(color) != scheme) {
-        color = 0;
-        while (color < AresUI::PlayerColors.Count && Session.Color_Index_To_Scheme(color) != scheme)
-            ++color;
+    // Recover a named slot even when a mod reorders or aliases its schemes.
+    const int scheme=PlayerPtr->Scheme;
+    const auto& palette=AresUI::PlayerColors;
+    int color=0;
+    if (DAT_00AC1198==PlayerPtr) color=palette.Count;
+    else if (unsigned(scheme)<unsigned(ColorSchemes.Count()) && ColorSchemes[scheme]) {
+        const char* name=ColorSchemes[scheme]->Name;
+        for (int i=0; name && i<palette.Count; ++i) {
+            if (!_stricmp(name,palette.Slots[i].Scheme) && Session.Color_Index_To_Scheme(i)==scheme) {
+                color=i;
+                break;
+            }
+        }
     }
     node->Set_Color(color);
     node->Set_Start(PlayerPtr->StartingPoint);
@@ -185,22 +186,6 @@ bool RestoreLocalPlayer(const Config& config)
     Session.NumPlayers = 1;
     Session.MasterPlayerID = node->Player.ID;
     return true;
-}
-
-// Before the first configuration there is no provider reply. Only a plain
-// local game may provision a rules-defined pair. The final check is mandatory.
-static bool ProvisionalSpawnColor(const Config& config, int color)
-{
-    if (!PlainSpawnLobby(&config) || !GameExtensions::Battle::Enabled(YR_B_UI_OPTION) ||
-        !RuleINI) return false;
-    // INIClass::Get_Bool only checks one character and does not accept "on".
-    const auto* flag = RuleINI->Find_Entry("General", "SkirmishUnlimitedColors");
-    const char* value = flag ? flag->Value : nullptr;
-    if (!value || (_stricmp(value, "true") && _stricmp(value, "yes") &&
-        _stricmp(value, "on") && strcmp(value, "1"))) return false;
-    const int entries = RuleINI->Entry_Count("Colors");
-    return entries > 0 && entries <= 4096 && unsigned(color) < unsigned(entries) &&
-        ColorSchemes.Count() == 2 * entries;
 }
 
 bool PrepareSkirmish(Config& config)
@@ -237,7 +222,7 @@ bool PrepareSkirmish(Config& config)
     CCFileClass uiFile("UIMD.INI");
     if (uiFile.Is_Available() && ui.Load(uiFile, false, false))
         ui.Load_Includes("UIMD.INI");
-    AresUI::PlayerColors.Read(ui);
+    AresUI::ConfigurePlayerColors(ui, RuleINI);
     Rule->Do_HouseTypes(*RuleINI);
     Rule->Do_Sides(*RuleINI);
     for (int i = 0; i < HouseTypes.Count(); ++i)
@@ -251,8 +236,7 @@ bool PrepareSkirmish(Config& config)
         if (network && (slot.country < 0 || slot.color < 0 ||
             (i < humans && unsigned(config.players[i].house) >= unsigned(humans))))
             return Fail(L"Invalid network player slot.");
-        if ((network || !slot.spectator) && slot.color >= 0 && !AresUI::PlayerColors.Valid(slot.color) &&
-            !ProvisionalSpawnColor(config, slot.color))
+        if ((network || !slot.spectator) && slot.color >= 0 && !AresUI::PlayerColors.Valid(slot.color))
             return Fail(L"A requested player color is unavailable.");
         if (slot.spectator) {
             if (i >= humans) return Fail(L"A computer player cannot be an observer.");

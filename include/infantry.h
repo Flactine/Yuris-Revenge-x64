@@ -50,6 +50,7 @@ class InfantryClass : public FootClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int AutoDeployCell, AutoDeployOwner;
 		unsigned AutoDeployDeadline;
+		unsigned DeployMs,DeploySample;
 		// NavCom owns the actual reference and is restored by the native loader.
 		// IDs only validate the two parties during a timed entry.
 		int CaptureFrames, CaptureBegan, CaptureBy, CaptureSite, CaptureFrom;

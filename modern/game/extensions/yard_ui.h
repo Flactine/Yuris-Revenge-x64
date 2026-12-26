@@ -20,6 +20,7 @@ void Configure(const YR_SidebarConfigV2* config);
 const YR::Display::ModularSidebar& Layout();
 const YR::Display::SidebarFlash* Effects();
 uint64_t SettingsRevision();
+bool ExternalPlatformMenu();
 void Brighten(Surface& dst, const Rect& region, double factor);
 void Building(const BuildingClass& yard, bool primary);
 void Lost(const BuildingClass& yard) noexcept;

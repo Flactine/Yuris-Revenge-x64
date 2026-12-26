@@ -81,6 +81,26 @@ typedef struct YR_AchievementSessionV1 {
     // 1 accepted, 0 for an unknown kind. One call per rules load.
     int32_t (__cdecl *session)(uint32_t type);
 } YR_AchievementSessionV1;
+// Optional ABI 1 tail. Only value data crosses the boundary. Snapshot strings
+// and flags are borrowed until return. Flags/tag and frozen result are owned
+// and persisted by the host; no extension object address is saved.
+enum { YR_ACH_COUNT_ALLIES=1, YR_ACH_COUNT_NEUTRAL=2, YR_ACH_EVENT_RULES=4 };
+typedef struct YR_AchievementFlagV1 { const char* id; int64_t value; } YR_AchievementFlagV1;
+typedef struct YR_AchievementSnapshotV1 {
+    uint32_t struct_size,match[4],sequence,session,result,phase;
+    int64_t frames,unit_kills,building_kills,unit_losses,building_losses,kill_value,cash,net_cash,points,score;
+    int32_t parameter,has_score;
+    const char* outcome_tag;
+    uint32_t flag_count;
+    const YR_AchievementFlagV1* flags;
+} YR_AchievementSnapshotV1;
+// result: 0 running,1 win,2 loss,3 abort,4 restart. phase: 0 End,1 Score,2 Event.
+typedef struct YR_AchievementOutcomeV1 {
+    YR_AchievementSessionV1 base;
+    uint32_t (__cdecl *options)(void);
+    int32_t (__cdecl *outcome)(const YR_AchievementSnapshotV1*);
+    int32_t (__cdecl *record_context)(const char*,const YR_AchievementSnapshotV1*);
+} YR_AchievementOutcomeV1;
 #ifdef __cplusplus
 namespace YRpp::Client {
 inline YR_SpawnMetricV1 SpawnMetric(const YR_AchievementMetricV1* api,YR_SpawnMetricV1 fallback) {

@@ -34,6 +34,7 @@
 #include "game/battlefield_camera.h"
 #include "display/battle_presentation.h"
 #include "game/ares_ui.h"
+#include "game/extensions/cameo_fallback.h"
 #include "factory.h"
 #include "conquer.h"
 #include "draw.h"
@@ -49,7 +50,10 @@
 #include <memory>
 #undef DrawText
 
+extern bool GameInFocus;
+#include "session.h"
 #include "protocol_panel.inc"
+#include "platform_menu.inc"
 #include "line_cards.inc"
 #include "upgrade_cards.inc"
 #include "observer_sidebar.inc"
@@ -70,7 +74,7 @@ const KaleidoscopeHudV1* Companion()
     if (auto* peer = Presentation::Companion(hud)) return peer;
     return Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD", 1);
 }
-enum class Panel { None, Selected, Special, Lines, Observer, Choices, Upgrade, Widget };
+enum class Panel { None, Selected, Special, Lines, Observer, Choices, Upgrade, Widget, Platform };
 Panel captured[2]{};
 bool Visible()
 {
@@ -244,11 +248,12 @@ void DrawBalances() {
 #include "controls_hud.inc"
 void DrawUI()
 {
-    YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot));
+    YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot) | (1u<<BattleLayer::UniqueSlot));
     UpgradeCards::Hide();
     Banners::Draw();
     if (!Visible()) { CancelUIInput(); ObserverCards::Hide(); LineCards::Reset(); return; }
     SWBar::Draw();
+    SelectedDisplay::UniqueDraw(BattleLayer::UniqueSlot);
     SelectedDisplay::Draw();
     // Local production controls and spectator cards share one HUD slot.
     if (ObserverCards::Draw()) { DrawWidgets(); return; }
@@ -257,6 +262,7 @@ void DrawUI()
     LineCards::Draw();
     Choices::Draw();
     DrawWidgets();
+    PlatformMenu::Draw();
 }
 void CancelUIInput()
 {
@@ -270,11 +276,12 @@ void ResetUI()
     UpgradeCards::Hide();
     CancelUIInput();
     Choices::Reset();
+    PlatformMenu::Close();
     SelectedDisplay::Reset();
     SWBar::Reset();
     ObserverCards::Hide();
     LineCards::Reset();
-    YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot) | (1u<<6) | (1u<<8) | (1u<<9));
+    YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot) | (1u<<BattleLayer::UniqueSlot) | (1u<<6) | (1u<<8) | (1u<<9));
 }
 void SelectionChanged() {
     UpgradeCards::Hide();
@@ -286,7 +293,7 @@ void SupersChanged() { SWBar::Changed(); }
 
 bool UIWheel(int x, int y, bool up)
 {
-    return UIInteractive() && (Battle::Labels::Pointer(x,y,up ? 1 : -1) || WidgetInput(x,y,0) || Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) || LineCards::Wheel(x,y,up) ||
+    return UIInteractive() && (PlatformMenuOpen() || Battle::Labels::Pointer(x,y,up ? 1 : -1) || WidgetInput(x,y,0) || Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) || LineCards::Wheel(x,y,up) ||
         SelectedDisplay::Input(x, y, up ? 5 : 6, false, false) || SWBar::Hit(x, y));
 }
 bool UIInput(unsigned key, int x, int y)
@@ -295,6 +302,7 @@ bool UIInput(unsigned key, int x, int y)
     if (key && code != KN_LMOUSE && code != KN_RMOUSE) return false;
     if (!UIInteractive()) { CancelUIInput(); return false; }
     if (!key) {
+        if (PlatformMenu::Pointer(x,y,0)) return true;
         Battle::Labels::Pointer(x,y,0);
         if (WidgetInput(x,y,0) || Choices::Hit(x,y) || ObserverCards::Hit(x,y) || UpgradeCards::Hit(x,y)) return true;
         const bool selected = SelectedDisplay::Input(x,y,0,false,false);
@@ -311,7 +319,8 @@ bool UIInput(unsigned key, int x, int y)
         if (panel == Panel::Special) SWBar::Mouse(x,y,i+1,false);
         return panel != Panel::None;
     }
-    if (WidgetInput(x,y,i+1)) owner=Panel::Widget;
+    if (PlatformMenu::Pointer(x,y,i+1)) owner=Panel::Platform;
+    else if (WidgetInput(x,y,i+1)) owner=Panel::Widget;
     else if (Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
     else if (ObserverCards::Mouse(x,y,i == 0)) owner = Panel::Observer;
     else if (LineCards::Mouse(x,y,i == 0)) owner = Panel::Lines;

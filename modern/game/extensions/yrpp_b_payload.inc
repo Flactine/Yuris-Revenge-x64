@@ -891,7 +891,7 @@ int SuperPayload(YR_BPayloadV1 row,const YR_BEventV1& e,YR_TechnoRefV1 provider,
 // No general command token
 // escapes to a callback. The registered decision is applied after read scope,
 // independently of the module tick. Never recurse from an executing command.
-static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice) noexcept {
+static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,BlastDraws* blast=nullptr) noexcept {
     if (!choice.count) return true;
     const bool volley=event.stage==YR_B_VOLLEY;
     const bool pulse=event.stage==YR_B_CELL_PULSE && event.kind==YR_B_ANIM_TICK &&
@@ -923,7 +923,31 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice) noex
         if (!sw || !sw->Class || sw->House!=h || sw->Fetch_ID()!=event.instance || !sw->Firing) return false;
         provider=LaunchSource(*sw,Coord(event.position.x,event.position.y,event.position.z).As_Cell());
     }
+    const bool alreadyActive=blast && blast->chanceArt,alreadyCritical=blast && blast->critArt;
     for (unsigned i=0;i<choice.count;++i) {
+        const auto& item=pending[i];
+        if (item.action==YR_B_CRIT_ANIM || item.action==YR_B_CHANCE_ANIM) {
+            if (!blast || event.stage!=YR_B_TRIGGER_PLAN || event.kind!=YR_B_BEFORE_HIT ||
+                unsigned(item.distance)>choice.count-i || unsigned(item.damage)>1) return false;
+            const bool active=item.action==YR_B_CHANCE_ANIM,perTarget=item.damage!=0;
+            const unsigned size=item.distance>0 ? item.distance : 1;
+            for (unsigned j=1;j<size;++j)
+                if (pending[i+j].action!=item.action || pending[i+j].damage!=item.damage ||
+                    pending[i+j].distance!=int(size-j)) return false;
+            const unsigned first=i;
+            i+=size-1;
+            if (!perTarget && (active ? alreadyActive : alreadyCritical)) continue;
+            if (!perTarget) (active ? blast->chanceArt : blast->critArt)=true;
+            const int slot=pending[first+(size>1 ? Random_Pick(0,int(size)-1) : 0)].index;
+            const auto pos=!perTarget && blast->positioned ? blast->center : event.position;
+            auto* owner=House(event.owner);
+            if (!WorldPoint(pos) || !owner || unsigned(slot)>=unsigned(AnimTypes.Count()) || !AnimTypes[slot]) continue;
+            if (auto* anim=new AnimClass(AnimTypes[slot],Coord(pos.x,pos.y,pos.z))) {
+                if (anim->IsInLimbo) anim->Release();
+                else anim->Owner=owner;
+            }
+            continue;
+        }
         auto receipt=event;
         if (launch) receipt.actor=provider;
         const bool trigger=event.stage==YR_B_TRIGGER_PLAN;
@@ -943,10 +967,11 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice) noex
     return true;
 }
 
+#include "yrpp_b_extra_warheads.inc"
 static_assert(sizeof(YR_BEventV1{}.data.trigger_plan)<=sizeof(YR_BFlightV1));
 bool Trigger(const YR_BEventV1& batch,const char* weapon,const char* warhead,YR_BHouseV1 victim,
     unsigned flags,BlastDraws* blast,int distance,int incoming) noexcept {
-    if (!Enabled(YR_B_TRIGGER_PLAN) || (ReadOnlyScope::Active() && batch.kind!=YR_B_AFTER_SUPER) ||
+    if ((!Enabled(YR_B_TRIGGER_PLAN) && !Enabled(YR_B_EXTRA_WARHEADS)) || (ReadOnlyScope::Active() && batch.kind!=YR_B_AFTER_SUPER) ||
         !YR::Common::OnSimulationThread() ||
         YR::Common::Scenario().phase!=YR::Common::Phase::Running) return false;
     auto e=batch;
@@ -957,8 +982,10 @@ bool Trigger(const YR_BEventV1& batch,const char* weapon,const char* warhead,YR_
     double (*draw)()=nullptr;
     if (Scen && Scen->RandomNumber.Valid_State() && !Scen->RandomNumber.unknown_00)
         draw=[] { return Random_Double(0.,1.); };
-    const auto choice=ChooseTrigger(e,draw,blast);
-    return choice.count && CommitBatch(e,choice);
+    const auto choice=Enabled(YR_B_TRIGGER_PLAN) ? ChooseTrigger(e,draw,blast) : YR_BReplyV1{};
+    const bool applied=choice.count && CommitBatch(e,choice,blast);
+    const bool extras=e.kind==YR_B_AFTER_IMPACT && RunExtraWarheads(e,draw);
+    return applied || extras;
 }
 namespace {
 // Only the roster-checked reader accepts limbo. Never broaden Live(),
@@ -1086,7 +1113,14 @@ bool TriggerHit(BlastDraws& draws,const TechnoClass& victim,const TechnoClass* a
     e.data.ordnance.damage=damage;
     const auto original=HouseKey(victim.House);
     const bool seats=damage && victim.Cargo.How_Many() && Enabled(YR_B_SEAT_HIT);
-    const bool applied=Trigger(e,weapon ? weapon->Name() : nullptr,wh.Name(),original,0,
+    unsigned flags=shot && shot->intercepted ? YR_B_CRIT_INTERCEPTED : 0;
+    if (victim.IsStrange()) flags|=YR_B_CRIT_STRANGE;
+    if (Shield::BlocksCritical(victim)) flags|=YR_B_CRIT_SHIELDED;
+    if (const auto* cell=victim.Get_Cell_Ptr()) {
+        flags|=YR_B_CRIT_SURFACE;
+        if (!victim.IsOnBridge && cell->Land_Type()==LAND_WATER) flags|=YR_B_CRIT_WATER;
+    }
+    const bool applied=Trigger(e,weapon ? weapon->Name() : nullptr,wh.Name(),original,flags,
         &draws,distance,shot ? shot->incoming : -1);
     return (seats && HitSeats(e,wh,original,distance)) || applied;
 }
@@ -1145,7 +1179,7 @@ int32_t __cdecl WorldAt(uint32_t kind,int32_t index,YR_TechnoRefV1* out) noexcep
     case YR_TECHNO_AIRCRAFT: return get(Aircraft);
     case YR_TECHNO_BUILDING: return get(Buildings);
     case YR_TECHNO_INFANTRY: return get(Infantry);
-    case YR_TECHNO_UNIT: return get(Units);
+    case YR_TECHNO_UNIT: return get(::Units);
     default: return 0;
     }
 }
@@ -1720,7 +1754,7 @@ int PickSuper(const SuperClass& sw,int& x,int& y,void* context,
     auto e=Native(YR_B_SW_PICK,0,sw.House);
     e.instance=sw.Fetch_ID();
     e.type_index=sw.Class->Fetch_Heap_ID();
-    e.data.pick={sw.Class->Name(),Aircraft.Count(),Buildings.Count(),Infantry.Count(),Units.Count(),WorldAt};
+    e.data.pick={sw.Class->Name(),Aircraft.Count(),Buildings.Count(),Infantry.Count(),::Units.Count(),WorldAt};
     PickQuery query{context,probe};
     if (context && probe) {
         e.kind=YR_B_PICK_ELIGIBLE;
@@ -1905,7 +1939,7 @@ bool WorldHit(const BulletClass& origin,YR_BPointV1 point) noexcept {
     if (damage<=INT32_MIN || damage>INT32_MAX) return false;
     e.data.world_hit={origin.Warhead->Name(),origin.Warhead->Fetch_ID(),
         origin.WeaponType ? origin.WeaponType->Fetch_ID() : -1,int(damage),Aircraft.Count(),
-        Buildings.Count(),Infantry.Count(),Units.Count(),Technos.Count(),WorldAt};
+        Buildings.Count(),Infantry.Count(),::Units.Count(),Technos.Count(),WorldAt};
     readingWorld=true;
     const auto choice=Decide(e);
     readingWorld=false;

@@ -23,6 +23,7 @@
 #include "_tactica.h"
 #include "bsurface.h"
 #include "builtype.h"
+#include "building.h"
 #include "cell.h"
 #include "convert.h"
 #include "dbgprint.h"
@@ -1685,7 +1686,13 @@ void RadarClass::Plot_Radar_Pixel(Point2D const & point)
 		if (candidate->Techno_Type_Class()->IsStealthy && !PlayerPtr->Is_Ally(candidate)) continue;
 #endif
 		if (candidate->Techno_Type_Class()->IsInsignificant && !candidate->Techno_Type_Class()->IsRadarVisible &&
-		    (candidate->House == NULL || candidate->House->Class->IsMultiplayPassive)) continue;
+		    (candidate->House == NULL || candidate->House->Class->IsMultiplayPassive)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!GameExtensions::SelectionVisuals::config.radar || !candidate->House ||
+			    candidate->Fetch_RTTI()!=RTTI_BUILDING || !static_cast<BuildingClass*>(candidate)->Class->CanBeOccupied)
+#endif
+				continue;
+		}
 
 		techno = candidate;
 		break;
@@ -1793,6 +1800,14 @@ void RadarClass::Render_Tracked_Objects(void)
 					color = translator[color];
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (GameExtensions::SelectionVisuals::config.unified && PlayerPtr) {
+					namespace Style=GameExtensions::Battle::RadarStyle;
+					const auto* owner=tech->IsDisguised() ? tech->GetDisguiseHouse(false) : tech->House;
+					const int ink=Style::Ink(owner,Style::Viewer(PlayerPtr->HeapID));
+					if (ink>=0) color=DSurface::Build_Hicolor_Pixel(ink>>16,(ink>>8)&255,ink&255);
+				}
+#endif
 				RadarSurface->Put_Pixel(track->Position, color);
 			}
 		}

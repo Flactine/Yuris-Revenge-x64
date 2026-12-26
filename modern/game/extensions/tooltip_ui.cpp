@@ -351,7 +351,13 @@ bool Compose(const PhobosTooltipV1& api, const TechnoTypeClass* type, int index,
         }
         wchar_t next[4096];
         next[0] = 0;
-        api.format(&opt,&v,next,4096);
+        const auto* shots=static_cast<const PhobosShotsTipsV1*>(
+            GameModule().FindService("Phobos.Tooltips",1,sizeof(PhobosShotsTipsV1)));
+        if (sw && shots && shots->base.base.struct_size>=sizeof(*shots) && shots->format_shots) {
+            const auto cfg=ConfigView(nullptr,"");
+            const int total=sw->Class->SW.Shots;
+            shots->format_shots(&cfg,&opt,&v,total-sw->ShotsFired,total,next,4096);
+        } else api.format(&opt,&v,next,4096);
         next[4095] = 0;
         if (opt.enabled) Battle::Tip::Append(next,PlayerPtr,type ? type->Fetch_RTTI() : RTTI_SPECIAL,
             type ? type->Fetch_Heap_ID() : index,selected,v.locked!=0);

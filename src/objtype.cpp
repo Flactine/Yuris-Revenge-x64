@@ -283,7 +283,7 @@ static bool Producer_Matches(BuildingClass const& b, HouseClass const& house, Ob
 	int kind, int ownable, TechnoTypeClass const* airportProduct, bool needsPower, bool legal)
 {
 	return !b.IsInLimbo && b.Class->ToBuild==kind &&
-		(!airportProduct || GameExtensions::Airport::Allows(*b.Class,*airportProduct)) &&
+		(!airportProduct || GameExtensions::Airport::Allows(b,*airportProduct)) &&
 		(!needsPower || (b.IsOn && !b.EMPLockRemaining)) &&
 		b.Mission!=MISSION_DECONSTRUCTION && b.MissionQueue!=MISSION_DECONSTRUCTION &&
 		(!legal || b.House->Can_Build(&type,true,true)>0) &&
@@ -896,6 +896,25 @@ void ObjectTypeClass::Fetch_Normal_Image(void)
 		if (!ImageData)
 #endif
 			ImageData = FileSystem::LoadFile(fullname, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Projectile art sections can share an SHP but have distinct trails
+		// and palettes. Keep the original section, prefer a literal asset,
+		// then try Image and its base art section once, never recurse.
+		if (!ImageData && !IsVoxel && Fetch_RTTI()==RTTI_BULLETTYPE) {
+			char names[2][26]{};
+			const char* section=Graphic_Name();
+			for (auto& name:names) {
+				const auto* next=GameExtensions::Battle::Image::Stem(ArtINI,section,true,name);
+				if (next!=name || !_stricmp(next,Graphic_Name())) break;
+				char alt[260];
+				_makepath(alt,nullptr,nullptr,next,IsTheater ? Theaters[Scen->Theater].Suffix : ".SHP");
+				if (!IsTheater && IsNewTheater) FUN_005F96B0(alt,Scen->Theater);
+				ImageData=FileSystem::LoadFile(alt,false);
+				if (ImageData) break;
+				section=next;
+			}
+		}
+#endif
 		if (ImageData == NULL) {
 			FUN_005F9710(fullname);
 			ImageData = FileSystem::LoadFile(fullname, false);

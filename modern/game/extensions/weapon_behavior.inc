@@ -221,7 +221,7 @@ void Update(LaserDrawClass* beam) noexcept
         ? static_cast<ObjectClass*>(target)->Target_Coord() : target->Center_Coord())+t.impactOffset;
     beam->Set_Stage(0);
 }
-static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weapon,int slot,LaserDrawClass* beam,const WeaponShot* shot)
+static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weapon,int slot,LaserDrawClass* beam,const WeaponShot* shot,const Coord& visualOffset)
 {
     const auto* info=Obs::Behavior(weapon);
     if (!beam || !target || !weapon || !actor.TClass) return;
@@ -254,6 +254,7 @@ static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weap
         shot ? shot->Burst : actor.BurstIndex,mode,actor.TClass->Fetch_ID(),sustained,(style&Obs::MoveTarget)!=0};
     if (shot && shot->Scattered) t.impactOffset=shot->Impact-(t.aimAtObject && (target->AbstractFlags&2)
         ? static_cast<ObjectClass*>(target)->Target_Coord() : target->Center_Coord());
+    t.impactOffset=t.impactOffset+visualOffset;
     if (!t.shooter.registration) return;
     if (mode&style&Obs::MoveMuzzle) {
         const auto origin=Muzzle(actor,t);

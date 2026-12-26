@@ -32,6 +32,7 @@ int LocalDelay(int native) noexcept;
 void LocalHover(const TechnoClass*) noexcept;
 bool LocalKey(uint32_t key,uint32_t modifiers) noexcept;
 bool LocalHold() noexcept;
+bool LocalViewer() noexcept;
 inline bool parasiteActive{};
 int32_t __cdecl BindParasite(const YR_ParasiteV1*) noexcept;
 YR_ParasiteV1 ParasiteFor(const TechnoTypeClass&,const WarheadTypeClass&) noexcept;

@@ -447,10 +447,13 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	Attack(),
 	Enemy(HOUSE_NONE),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    AIJobs{}, AIReactive{}, AIForward{}, YR_RAW_LINK(AIPredictedThreat)(nullptr), YR_RAW_LINK(AIAttacker)(nullptr), YR_RAW_LINK(AIVictim)(nullptr),
 	ScriptEnemyOverride(-1),
 	MapForcedEnemy(-1),
 	MapRadarMode(0),
 	MapTeamDelay(-1),
+	EndgameSaleStart(-1),
+	AISpawnOrigin(CELL_NONE),
 #endif
 	AngerNodes(),
 	ScoutNodes(),
@@ -508,6 +511,9 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	PowerSurplus(0)
 {
 	int index;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    AIJobs.map_frame=-1;
+#endif
 
 	UINameString = DAT_00889F64;
 	UIName[0] = L'\0';
@@ -1049,6 +1055,12 @@ FactoryClass ** HouseClass::AI_Production_Slot(RTTIType type, bool naval)
 
 void HouseClass::Release_AI_Production(FactoryClass const * order)
 {
+    if (order && Primary_ForDefenses==order) {
+        // Retirement is infrequent; clear only this lane's numeric reverse
+        // links before the factory ID can be reused. No per-frame scan.
+        for (int i=0;i<Base.Nodes.Count();++i)
+            if (Base.Nodes[i].DefenseOrder==order->Fetch_ID()) Base.Nodes[i].DefenseOrder=0;
+    }
 	for (auto & active : AIProduction) {
 		if (active == order) {
 			active = nullptr;
@@ -1204,7 +1216,7 @@ int HouseClass::Check_Build_Options(ObjectTypeClass const *type, bool forced, bo
 #endif
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (SecretLabs.Count() && BuildingIndex::HasBoon(this, ttype)) goto classify;
+		if (BuildingIndex::HasBoon(this, ttype) || GameExtensions::Counters::VirtualBoon(*this,*ttype)) goto classify;
 #else
 		for (int lab = 0; lab < SecretLabs.Count(); lab++) {
 			if (SecretLabs[lab]->FUN_00459840() == ttype) goto classify;
@@ -1901,8 +1913,10 @@ void HouseClass::AI()
 		if (Session.Type==GAME_SKIRMISH) GameExtensions::Battle::Rally::Update(*this);
 		if (GameExtensions::Battle::Enabled(YR_B_BUDGET))
             GameExtensions::Battle::Plan(YR_B_BUDGET,this,{-1,0,0,0,-1,-1},0,0,INT32_MAX);
-        if (Primary_ForDefenses) ProductionAdmission::AdvanceDefense(*this);
-		if (Planner.demand) ProductionAdmission::AdvanceExpansion(*this);
+        GameExtensions::AIField::HouseTick(*this);
+        GameExtensions::AIField::FrontlineTick(*this);
+        ProductionAdmission::AdvanceDefense(*this);
+		if (Planner.demand || GameExtensions::AIField::ForwardActive(*this)) ProductionAdmission::AdvanceExpansion(*this);
 #endif
 		int mode = ProductionMode;
 		if (mode == 0 || Session.Type == 0) {
@@ -2548,6 +2562,7 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (auto* product = resume ? nullptr : Line_Product(type, id, naval)) {
+        if (!ProductionAdmission::FinalDock(*this,*product)) return PROD_CANT;
 		const auto result = GameExtensions::Lines::SharedCommand(*this, *product,
 			GameExtensions::Lines::Action::Order);
 		if (result >= 0) return result ? PROD_OK : PROD_CANT;
@@ -3093,10 +3108,6 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 					if (!site && tech->Fetch_RTTI()==RTTI_BUILDING &&
 					GameExtensions::Placing::Wait(*this,*static_cast<BuildingClass*>(tech),id,pos))
 						return false;
-#endif
-					builder->Transmit_Message(RADIO_HELLO, tech);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					GameExtensions::Site::ReadyPlacement ready(site ? nullptr : factory);
 					// Bind a fresh object of the chosen type. Keep the original
 					// factory clock, balance and lane alive until insertion succeeds.
 					TechnoClass* original=nullptr;
@@ -3107,7 +3118,6 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 							auto* next=static_cast<BuildingClass*>(form->Create_One_Of(this));
 							if (!next || !GameExtensions::Lines::ReplacePlacement(*this,main.Fetch_ID(),next->Fetch_ID())) {
 								GameExtensions::Placing::Discard(next);
-								builder->Transmit_Message(RADIO_OVER_OUT);
 								return false;
 							}
 							next->PurchasePrice=tech->PurchasePrice;
@@ -3116,7 +3126,12 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 							ProductionIndex::ProductChanged(*factory);
 						}
 					}
+					// Reveal can run inside Unlimbo, before Enter_Idle_Mode queues
+					// construction. Link the final form, never the discarded shell.
+					GameExtensions::Site::ReadyPlacement ready(site ? nullptr : factory,
+						tech->Fetch_RTTI()==RTTI_BUILDING ? static_cast<BuildingClass*>(tech) : nullptr);
 #endif
+					builder->Transmit_Message(RADIO_HELLO, tech);
 					if (tech->Unlimbo(Coord(pos), DIR_N)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (directSite) {
@@ -3186,6 +3201,7 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 					} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (original) {
+							if (builder->ContainsLink(tech)) builder->Transmit_Message(RADIO_OVER_OUT,tech);
 							GameExtensions::Lines::ReplacePlacement(*this,tech->Fetch_ID(),original->Fetch_ID());
 							factory->Object=original;
 							ProductionIndex::ProductChanged(*factory);
@@ -3226,7 +3242,11 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 							Map.CurrentBuildingTypeCopy = 0;
 						}
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (builder->ContainsLink(tech)) builder->Transmit_Message(RADIO_OVER_OUT,tech);
+#else
 					builder->Transmit_Message(RADIO_OVER_OUT);
+#endif
 				}
 			}
 		}
@@ -3377,6 +3397,11 @@ void HouseClass::Clobber_All(void)
 // FUNCTION: GAMEMD 0x004FB9B0
 void HouseClass::Detach(AbstractClass const * pointer, bool removed)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (AIPredictedThreat==pointer) AIPredictedThreat=nullptr;
+    if (AIAttacker==pointer) AIAttacker=nullptr;
+    if (AIVictim==pointer) AIVictim=nullptr;
+#endif
 	if (ToCapture == pointer)
 		ToCapture = 0;
 
@@ -3395,6 +3420,7 @@ void HouseClass::Detach(AbstractClass const * pointer, bool removed)
 		if (rosters & ConYards.Roster) {
 			ConYards.RemoveAll(site);
 			ProductionAdmission::LostYard(*this,site->Fetch_ID());
+			Bias_Base_Spawn();
 		}
 		if (rosters & Buildings.Roster) Buildings.RemoveAll(site);
 		if (rosters & UnitRepairStations.Roster) UnitRepairStations.RemoveAll(site);
@@ -4234,6 +4260,9 @@ void HouseClass::Recalc_Center(void)
 			Radius = 2 * CELL_LEPTON_W;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Bias_Base_Spawn();
+#endif
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4323,7 +4352,12 @@ int HouseClass::Expert_AI(void)
 		// AIFireSale applies only to the last stand. AI_Fire_Sale handles critical sales separately.
 		const auto* scenario=GameExtensions::Phase3Rules::Scenario();
 		const bool allowSale=!scenario || !(scenario->present & YR_SCENARIO_FIRE_SALE) || scenario->fire_sale!=0;
-		if (allowSale && GameExtensions::Battle::HouseDecision(YR_B_SALE,this,true)) Fire_Sale();
+		const int delay=scenario && (scenario->present&YR_SCENARIO_FIRE_SALE_DELAY) ? scenario->fire_sale_delay : 0;
+		if (allowSale) {
+			if (EndgameSaleStart<0) EndgameSaleStart=Frame;
+			if ((delay<=0 || unsigned(Frame)-unsigned(EndgameSaleStart)>=unsigned(delay)) &&
+				GameExtensions::Battle::HouseDecision(YR_B_SALE,this,true)) Fire_Sale();
+		}
 		if (GameExtensions::Battle::Advice::Policy(YR_B_ECON_HUNT,this)) All_To_Hunt();
 #else
 		Fire_Sale();
@@ -4677,6 +4711,11 @@ int HouseClass::AI_Building(void)
 		if (node->Type == STOP) return(TICKS_PER_SECOND);
 		BuildingTypeClass * b = BuildingTypes[node->Type];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (b->IsConstructionYard && GameExtensions::Phase3Rules::BaseOption(YR_BASE_RULES_FORBID_YARD)) {
+			node->Placed=true;
+			node->Attempts=0;
+			return 1;
+		}
 		const auto* siteRules=GameExtensions::RuleViews::SiteFor(b);
 		const long long demand=siteRules && siteRules->customAI ? -1LL*siteRules->aiPower : b->Drain;
 		if (demand > GameExtensions::RuleViews::AIMargin(*this) && !Rule->BuildConst.Is_In_List(b) && demand > 0
@@ -4728,7 +4767,9 @@ int HouseClass::AI_Building(void)
 			}
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (b->BuildCat==5 && ProductionAdmission::TryDefense(*this,node->Type)) return TICKS_PER_SECOND;
+        const auto* virtualView=GameExtensions::RuleViews::Type(b);
+		if (b->BuildCat==5 && !(virtualView && virtualView->limbo_build) &&
+            ProductionAdmission::TryDefense(*this,node->Type,Base.Nodes.ID(node))) return TICKS_PER_SECOND;
 #endif
 		BuildStructure = node->Type;
 	}
@@ -5806,6 +5847,9 @@ void HouseClass::Adjust_Power(int adjust)
 	bool waslost = Power < Drain;
 
 	Power += adjust;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::Control::EventPower(*this);
+#endif
 	Update_Spied_Power_Plants();
 
 	bool islost = Power < Drain;
@@ -5855,6 +5899,9 @@ void HouseClass::Adjust_Drain(int adjust)
 	bool waslost = Power < Drain;
 
 	Drain += adjust;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::Control::EventPower(*this);
+#endif
 	Update_Spied_Power_Plants();
 
 	bool islost = Power < Drain;
@@ -6340,6 +6387,27 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    for (const auto& a:AIJobs.offers) {
+        crc(int(a.id));crc(int(a.id>>32));crc(a.key);crc(a.started);crc(a.seen);
+        crc(a.cost);crc(a.startup);crc(a.recovery);crc(a.air);crc(a.checked);
+    }
+    crc(int(AIJobs.expansionTask));crc(int(AIJobs.expansionTask>>32));
+    crc(int(AIJobs.repairTask));crc(int(AIJobs.repairTask>>32));
+    crc(AIJobs.expansionType);crc(AIJobs.vehicleCost);crc(AIJobs.startup);crc(AIJobs.repairTarget);
+    for (int i=0;i<3;++i) {crc(AIJobs.hits[i]);crc(AIJobs.recent[i]);crc(AIJobs.coverage[i]);crc(AIJobs.survey[i]);}
+    crc(AIJobs.sampled);
+    crc(AIJobs.map_cursor);crc(AIJobs.map_water);crc(AIJobs.map_land);crc(AIJobs.map_frame);
+    crc(static_cast<int>(AIJobs.next));crc(static_cast<int>(AIJobs.next>>32));
+    GameExtensions::AIField::ForwardCRC(*this,crc);
+    GameExtensions::Counters::VirtualCRC(*this,crc);
+    crc(AIReactive.frame);crc(AIReactive.last_threat);crc(AIReactive.under_attack_until);crc(AIReactive.distance);
+    crc(AIReactive.site_cursor);crc(AIReactive.anchor_x);crc(AIReactive.anchor_y);
+    if (AIPredictedThreat) crc(AIPredictedThreat->Fetch_ID());
+    crc(AIJobs.incident_frame);crc(AIJobs.protect_x);crc(AIJobs.protect_y);crc(AIJobs.garrison_cursor);
+    crc(AIJobs.garrison_frame);crc(AIJobs.assault_epoch);crc(AIJobs.assault_cursor);crc(AIJobs.assault_count);
+    crc(static_cast<int>(AIJobs.temp_wave));crc(static_cast<int>(AIJobs.temp_wave>>32));
+    crc(AIJobs.temp_product);crc(AIJobs.temp_type);crc(AIJobs.temp_ready);crc(AIJobs.temp_next);crc(AIJobs.temp_spacing_used);
+    if (AIAttacker) crc(AIAttacker->Fetch_ID());if (AIVictim) crc(AIVictim->Fetch_ID());
 	crc(static_cast<int>(PermanentPlans));
 	if (DefensePluginHost>=0) crc(DefensePluginHost);
 	if (Planner.generated) {
@@ -6422,6 +6490,8 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 	crc(MapForcedEnemy);
 	crc(MapRadarMode);
 	crc(MapTeamDelay);
+	crc(EndgameSaleStart);
+	crc(AISpawnOrigin.X);crc(AISpawnOrigin.Y);
 #endif
 	Base.Compute_CRC(crc);
 }
@@ -6545,12 +6615,21 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 		Swizzle_Pointer(&Primary_Unused1);
 		Swizzle_Pointer(&Primary_Unused2);
 		Swizzle_Pointer(&Primary_Unused3);
+        Swizzle_Pointer(&YR_RAW_LINK(AIPredictedThreat));
+        Swizzle_Pointer(&YR_RAW_LINK(AIAttacker));
+        Swizzle_Pointer(&YR_RAW_LINK(AIVictim));
 		Swizzle_Pointer(&Primary_ForDefenses);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (unsigned(Planner.generated)>1 || unsigned(Planner.demand)>unsigned(BuildingTypes.Count()) ||
 		    unsigned(Planner.order)>unsigned(UnitTypes.Count()) || Expansion.vehicle<0 || Expansion.step< -1 || Expansion.step>1024 ||
 		    unsigned(Expansion.origin)>MAP_CELL_W*MAP_CELL_H || unsigned(Expansion.preferred)>MAP_CELL_W*MAP_CELL_H ||
 		    unsigned(Expansion.team)>1) return Swizzler.Fail(STG_E_INVALIDHEADER);
+		if (unsigned(AIForward.phase)>3 || AIForward.vehicle<0 ||
+		    unsigned(AIForward.preferred)>MAP_CELL_W*MAP_CELL_H ||
+		    unsigned(AIForward.last_cell)>MAP_CELL_W*MAP_CELL_H ||
+		    (AIForward.phase && (unsigned(AIForward.enemy)>=32 ||
+		        !Map.Is_Valid(Cell(AIForward.origin_x,AIForward.origin_y)) ||
+		        !Map.Is_Valid(Cell(AIForward.goal_x,AIForward.goal_y))))) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		for (auto & order : AIProduction) Swizzle_Pointer(&order);
 #endif
 		Swizzle_Pointer(&YR_RAW_LINK(ToCapture));
@@ -6568,7 +6647,9 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 		if (FAILED(result)) return Swizzler.Fail(result);
 		if (FAILED(result = GameExtensions::Counters::Load(stream, CounterData))) return Swizzler.Fail(result);
 		if (FAILED(result = GameExtensions::ObserverCards::Load(stream,HeapID))) return Swizzler.Fail(result);
-		if (!ShotPowerSchedule::Valid(*this)) return Swizzler.Fail(STG_E_INVALIDHEADER);
+		if (AIJobs.map_cursor<0 || AIJobs.map_cursor>MAP_CELL_W*MAP_CELL_H || AIJobs.map_water<0 ||
+            AIJobs.map_land<0 || int64_t(AIJobs.map_water)+AIJobs.map_land>AIJobs.map_cursor) return Swizzler.Fail(STG_E_INVALIDHEADER);
+        if (!ShotPowerSchedule::Valid(*this)) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		// Anger and scout records each contain a house reference, so queue
 		// those slots only once the final storage addresses are known.
 		auto records = [&](auto &nodes) {
@@ -6602,7 +6683,8 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 		if (FAILED(result = Read_Exact(stream, &hasaigen, sizeof(hasaigen)))) return Swizzler.Fail(result);
 		if (ScriptEnemyOverride < -1 || ScriptEnemyOverride > 1 ||
 			MapForcedEnemy < -2 || MapForcedEnemy >= 32 || MapForcedEnemy == HeapID ||
-			unsigned(MapRadarMode) > 3 || MapTeamDelay < -1)
+			unsigned(MapRadarMode) > 3 || MapTeamDelay < -1 || EndgameSaleStart < -1 ||
+			(AISpawnOrigin!=CELL_NONE && !Map.Is_Valid(AISpawnOrigin)))
 			return Swizzler.Fail(STG_E_INVALIDHEADER);
 		if (hasaigen != 0 && hasaigen != 1) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		if (hasaigen) {
@@ -7914,6 +7996,9 @@ Cell HouseClass::Where_To_Place_Building(BuildingTypeClass *buildingtype, int (*
 		if (!buildingtype->IsCloakGenerator) {
 #endif
 			score = func(*this, cell, i, context);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            score=GameExtensions::AIField::RefineryScore(*this,*buildingtype,cell,score);
+#endif
 		} else {
 			score = i + 1000 * (FUN_0050DF30() - Coord(cell)).Length();
 		}
@@ -11092,9 +11177,39 @@ void HouseClass::FUN_0050DFF0(void)
 }
 
 // FUNCTION: GAMEMD 0x0050E000
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool HouseClass::Bias_Base_Spawn()
+{
+	if (Is_Human_Player() || Session.Type==GAME_NORMAL || ConYards.Count()<=1 ||
+		AISpawnOrigin==CELL_NONE || !Map.Is_Valid(AISpawnOrigin) ||
+		!GameExtensions::Phase3Rules::BaseOption(YR_BASE_RULES_SPAWN_BIAS)) return false;
+	Cell closest=CELL_NONE;
+	int distance=131072;
+	// Ownership/placement/removal events only. The specialized yard roster is
+	// the complete candidate set; maintaining every possible spawn-distance
+	// ordering would cost more than this infrequent deterministic selection.
+	for (int i=0;i<ConYards.Count();++i) {
+		const auto* yard=ConYards[i];
+		if (!yard || yard->House!=this || !yard->IsActive || yard->IsInLimbo || yard->Strength<=0) continue;
+		const auto at=yard->PositionCell;
+		const int dx=int(at.X)-AISpawnOrigin.X,dy=int(at.Y)-AISpawnOrigin.Y;
+		const int d=dx*dx+dy*dy;
+		if (d<distance) {distance=d;closest=at;}
+	}
+	if (closest==CELL_NONE) return false;
+	BaseSpawnCell=closest;
+	Base.PlacementCenter=closest;
+	return true;
+}
+void HouseClass::Set_Base_Spawn_Cell(Cell cell,bool initial)
+#else
 void HouseClass::Set_Base_Spawn_Cell(Cell cell)
+#endif
 {
 	BaseSpawnCell = cell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (initial) AISpawnOrigin=cell;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0050E010

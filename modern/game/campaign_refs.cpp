@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/campaign_refs.h"
+#include "game/campaign_stock.h"
 #include "game/debug_log.h"
 #include "geometry.h"
 #include "globals.h"
@@ -12,20 +13,32 @@
 #include "trigtype.h"
 #include "tevent.h"
 #include "animtype.h"
+#include "airctype.h"
+#include "builtype.h"
+#include "infatype.h"
+#include "unittype.h"
 #include "suprtype.h"
 #include "vanimtype.h"
 #include "weapon.h"
 #include "tmission.h"
 #include "tmission.hh"
+#include <charconv>
 #include <cstring>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace CampaignRefs {
 using Text = std::string;
 using Index = std::unordered_map<Text, int>;
 static thread_local Table *active;
+
+static const char *SkipSpace(const char *s)
+{
+    if (s) while (*s == ' ' || *s == '\t') ++s;
+    return s;
+}
 
 static Text Key(Text s)
 {
@@ -43,18 +56,6 @@ static Text Read(CCINIClass& ini, const char *section, const char *key)
     Text value = entry->Value;
     const auto begin = value.find_first_not_of(" \t");
     return begin == Text::npos ? Text{} : value.substr(begin, value.find_last_not_of(" \t") - begin + 1);
-}
-
-static bool OriginalYR(unsigned id)
-{
-    // CCINIClass::Get_Unique_ID, computed from the parsed mission, never its filename.
-    switch (id) {
-    case 0x72875b51: case 0x828a62af: case 0x38147917: case 0x23dc2b17:
-    case 0xdcc3040d: case 0xd914abba: case 0xbd9a3a65: case 0x56455477:
-    case 0x5bdb269d: case 0xb18d8ac0: case 0x31ac9379: case 0x36401179:
-    case 0xbb240c3b: case 0xa44584b5: return true;
-    default: return false;
-    }
 }
 
 static int Reject(const char *kind, const char *token)
@@ -75,10 +76,12 @@ struct Table {
     CCINIClass local;
     CCINIClass& config;
     Text profile;
+    const Stock::Registry *stock = nullptr;
     std::vector<Text> countries;
     std::unordered_map<Text, Text> origins;
     Index names, original, mapped;
     std::unordered_map<Text, Index> assets;
+    std::unordered_map<Text, std::vector<Text>> extensions;
 
     Text Option(const char *group, const Text& name)
     {
@@ -90,7 +93,7 @@ struct Table {
         map(ini), config(overrides ? *overrides : local)
     {
         profile = Read(ini, "Basic", "ReferenceProfile");
-        if (profile.empty() && OriginalYR(unsigned(ini.Get_Unique_ID()))) profile = "YR";
+        if (profile.empty()) profile = Stock::Detect(unsigned(ini.Get_Unique_ID()));
         if (profile.empty() || Key(profile) == "native") {
             profile.clear();
             return;
@@ -100,13 +103,9 @@ struct Table {
             if (file.Is_Available()) local.Load(file, false);
         }
         YR::DebugLog::Write("campaign: reference profile %s", profile.c_str());
-        const bool yr = Key(profile) == "yr";
-        if (yr || Key(profile) == "ra2") {
-            countries = {"Americans","Alliance","French","Germans","British",
-                "Africans","Arabs","Confederation","Russians"};
-            if (yr) countries.emplace_back("YuriCountry");
-            countries.insert(countries.end(), {"GDI","Nod","Neutral","Special"});
-        }
+        if (Key(profile) == "yr") stock = &Stock::YR;
+        if (Key(profile) == "ra2") stock = &Stock::RA2;
+        if (stock) countries.assign(stock->countries.begin(), stock->countries.end());
         // A map's countries append to its ORIGINAL registry. Local keys
         // frequently restart at zero. Registering an existing ID adds no slot.
         Index known;
@@ -192,8 +191,29 @@ struct Table {
         return Reject("country slot", text);
     }
 
+    // Source slots beyond the stock list are local declarations, in map
+    // order. The destination registry may have a different prefix length.
+    Text MapSlot(const char *section, Stock::IDs base, size_t offset)
+    {
+        auto [it, first] = extensions.try_emplace(section);
+        auto& names = it->second;
+        if (first) {
+            if (auto *block = map.Find_Section(section)) {
+                std::unordered_set<Text> known;
+                known.reserve(base.size());
+                for (const auto *id : base) known.emplace(Key(id));
+                for (auto *e = block->EntryList.First(); e && e->Is_Valid(); e = e->Next()) {
+                    if (e->Value && *e->Value && known.emplace(Key(e->Value)).second)
+                        names.emplace_back(e->Value);
+                }
+            }
+        }
+        return offset < names.size() ? names[offset] : Text{};
+    }
+
     template<class List>
-    int Asset(const char *kind, const char *group, const char *text, int native, List& list)
+    int Asset(const char *kind, const char *group, const char *text, int native, List& list, Stock::IDs Stock::Registry::*category,
+        const char *section = nullptr)
     {
         Text name;
         if (*text == '@') {
@@ -203,14 +223,12 @@ struct Table {
         } else {
             if (native < 0 || profile.empty()) return native;
             name = Option(group, std::to_string(native));
-            if (name.empty() && Key(profile) == "yr") {
-                if (!strcmp(group, "Weapons")) {
-                    if (native == 13) name = "OilExplosion";
-                    if (native == 50) name = "120mmE";
-                } else if (!strcmp(group, "Animations")) {
-                    if (native == 483) name = "ARRWSE";
-                    if (native == 480) name = "ARRWNW";
-                    if (native == 254) name = "WAKE2";
+            if (name.empty() && stock) {
+                const auto ids = stock->*category;
+                if (unsigned(native) < ids.size()) name = ids[native];
+                else if (section) {
+                    name = MapSlot(section, ids, size_t(native) - ids.size());
+                    if (name.empty()) return Reject(kind, text);
                 }
             }
             if (name.empty()) return native;
@@ -261,6 +279,7 @@ HouseClass *Owner(const TriggerTypeClass& type)
 bool Trigger(CCINIClass& ini, TriggerTypeClass& type, const char *token)
 {
     type.CampaignOwner = -1;
+    token = SkipSpace(token);
     if (!active || &ini != &active->map || !token || !_stricmp(token, "<none>")) return false;
     if (active->profile.empty() && *token != '@') return false;
     type.CampaignOwner = active->Named(token, true);
@@ -300,22 +319,59 @@ static bool HouseAction(int id)
 
 int Action(int action, const char *token, int native)
 {
+    token = SkipSpace(token);
     if (!active) return token && *token == '@' ? Invalid : native;
     if (!token) return Invalid;
     if (HouseAction(action)) return active->HouseOperand(token, native);
     switch (action) {
-    case 41: return active->Asset("Anim", "Animations", token, native, AnimTypes);
-    case 42: return active->Asset("Weapon", "Weapons", token, native, Weapons);
-    case 43: return active->Asset("VoxelAnim", "VoxelAnims", token, native, VoxelAnimTypes);
+    case 41: return active->Asset("Anim", "Animations", token, native, AnimTypes, &Stock::Registry::animations);
+    case 42: return active->Asset("Weapon", "Weapons", token, native, Weapons, &Stock::Registry::weapons);
+    case 43: return active->Asset("VoxelAnim", "VoxelAnims", token, native, VoxelAnimTypes, &Stock::Registry::voxelAnims);
     case 33: case 34: case 129: case 132: case 133: case 134:
-        return active->Asset("SuperWeapon", "SuperWeapons", token, native, SuperWeaponTypes);
+        return active->Asset("SuperWeapon", "SuperWeapons", token, native, SuperWeaponTypes, &Stock::Registry::superWeapons);
     default: return *token == '@' ? Reject("action operand", token) : native;
     }
 }
 
+// atoi and the legacy script reader both turn a mistyped ID into slot zero.
+static bool ValidIndexToken(const char *token)
+{
+    if (*token == '@' || active->profile.empty()) return true;
+    const auto *end = token + strlen(token);
+    if (*token == '+') ++token;
+    int value;
+    const auto result = std::from_chars(token, end, value);
+    return result.ec == std::errc{} && !*SkipSpace(result.ptr);
+}
+
+static int TypeIndex(const char *kind, const char *group, const char *section, const char *token, int native,
+    auto& types, Stock::IDs Stock::Registry::*category)
+{
+    if (!ValidIndexToken(token)) return Reject(kind, token);
+    const int id = active->Asset(kind, group, token, native, types, category, section);
+    if (id == Invalid) return Invalid;
+    return unsigned(id) < unsigned(types.Count()) && types[id] ? id : Reject(kind, token);
+}
+
+static int BuildingIndex(const char *token, int native)
+{
+    return TypeIndex("Building", "Buildings", "BuildingTypes", token, native, BuildingTypes, &Stock::Registry::buildings);
+}
+
 int Event(int event, const char *token, int native)
 {
+    token = SkipSpace(token);
     if (!active || !token) return token && *token == '@' ? Invalid : native;
+    switch (event) {
+    case TEVENT_BUILD: case TEVENT_BUILDING_EXISTS: case 57:
+        return BuildingIndex(token, native);
+    case TEVENT_BUILD_UNIT:
+        return TypeIndex("Unit", "Units", "VehicleTypes", token, native, UnitTypes, &Stock::Registry::units);
+    case TEVENT_BUILD_INFANTRY: case 54:
+        return TypeIndex("Infantry", "Infantry", "InfantryTypes", token, native, InfantryTypes, &Stock::Registry::infantry);
+    case TEVENT_BUILD_AIRCRAFT:
+        return TypeIndex("Aircraft", "Aircraft", "AircraftTypes", token, native, AircraftTypes, &Stock::Registry::aircraft);
+    }
     // Attacked By compares the live house index, unlike country-based events.
     if (event == TEVENT_ATTACKED_BY && *token != '@') return IsSlot(native) ? Invalid : native;
     return active->HouseOperand(token, native);
@@ -323,6 +379,7 @@ int Event(int event, const char *token, int native)
 
 const char *Building(const char *token)
 {
+    token = SkipSpace(token);
     if (!token || *token != '@') return token;
     if (!active || _strnicmp(token, "@Building:", 10) || !token[10] || strlen(token+10) >= 24) {
         Reject("building", token);
@@ -333,13 +390,36 @@ const char *Building(const char *token)
 
 int Script(CCINIClass& ini, int mission, const char *token, int native)
 {
-    if (!active || &active->map != &ini) return native;
+    if (!active || &active->map != &ini || !token) return native;
+    token = SkipSpace(token);
     if (mission == TMISSION_CHANGE_HOUSE) return active->HouseOperand(token, native);
-    if (mission == TMISSION_PLAY_ANIM) {
-        const int id = active->Asset("Anim", "Animations", token, native & 0xffff, AnimTypes);
-        // Animation and loop count share one word.
-        return (native & ~0xffff) | (unsigned(id) < 65535 ? id : 0xffff);
+    const bool animation = mission == TMISSION_PLAY_ANIM;
+    if (!animation && mission != TMISSION_ATTACK_BUILDING_WITH_PROPERTY &&
+        mission != TMISSION_MOVETO_BUILDING_WITH_PROPERTY && mission != 56 && mission != 58)
+        return native;
+
+    // Only the low word is a registry slot. Keep the original high word
+    // (animation repeat count or building target property) intact.
+    unsigned high = unsigned(native) >> 16;
+    Text name;
+    if (*token == '@') {
+        if (const char *sep = strchr(token, '|')) {
+            const auto *end = token + strlen(token);
+            const auto result = std::from_chars(sep + 1, end, high);
+            if (result.ec != std::errc{} || result.ptr != end || high > 65535) {
+                Reject(animation ? "animation loop count" : "building target property", token);
+                return 0xffff;
+            }
+            name.assign(token, sep);
+            token = name.c_str();
+        }
     }
-    return native;
+    if (!animation && high >= TPROPERTY_COUNT) {
+        Reject("building target property", token);
+        return 0xffff;
+    }
+    const int id = animation ? active->Asset("Anim", "Animations", token, native & 0xffff,
+        AnimTypes, &Stock::Registry::animations) : BuildingIndex(token, native & 0xffff);
+    return int((high << 16) | (unsigned(id) < 65535 ? unsigned(id) : 0xffffu));
 }
 }

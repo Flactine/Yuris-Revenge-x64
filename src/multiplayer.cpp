@@ -511,6 +511,14 @@ Cell * MultiplayerGameMode::AssignStartingPositionsToHouse(Cell * result, int ho
 }
 
 // FUNCTION: GAMEMD 0x005D6BE0
+static void Initial_Base_Cell(HouseClass& house,const Cell& cell)
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	house.Set_Base_Spawn_Cell(cell,true);
+#else
+	house.Set_Base_Spawn_Cell(cell);
+#endif
+}
 bool MultiplayerGameMode::StartingPositionsToHouseBaseCells(char unused)
 {
 	DynamicVectorClass<Cell> cells = Build_Start_Waypoint_List(unused);
@@ -519,7 +527,7 @@ bool MultiplayerGameMode::StartingPositionsToHouseBaseCells(char unused)
 		if (!house->Class->IsMultiplayPassive) {
 			int point = house->StartingPoint;
 			if (point != -2) {
-				house->Set_Base_Spawn_Cell(cells[point]);
+				Initial_Base_Cell(*house,cells[point]);
 				Scen->HouseIndices[point] = i;
 			}
 		}
@@ -555,13 +563,13 @@ bool MultiplayerGameMode::StartingPositionsToHouseBaseCells2(bool arg)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (client_starts && spawn->Observer(i)) {
 				// A camera anchor only. Do not reserve a waypoint or consume RNG.
-				if (cells.Count()) house->Set_Base_Spawn_Cell(cells[0]);
+				if (cells.Count()) Initial_Base_Cell(*house,cells[0]);
 				continue;
 			}
 			// Final assignment rebuilds the houses. Restore explicit starts even
 			// when several players shared one entry in HouseIndices during preview.
 			if (client_starts && house->StartingPoint >= 0) {
-				house->Set_Base_Spawn_Cell(cells[house->StartingPoint]);
+				Initial_Base_Cell(*house,cells[house->StartingPoint]);
 				continue;
 			}
 #endif
@@ -577,9 +585,9 @@ bool MultiplayerGameMode::StartingPositionsToHouseBaseCells2(bool arg)
 				FUN_004068E0("Assigning Starting Points for house %d (%s)\n", i, type->Name());
 				Cell cell;
 				Cell chosen = *AssignStartingPositionsToHouse(&cell, i, &cells, used);
-				house->Set_Base_Spawn_Cell(chosen);
+				Initial_Base_Cell(*house,chosen);
 			} else {
-				house->Set_Base_Spawn_Cell(cells[point]);
+				Initial_Base_Cell(*house,cells[point]);
 			}
 		}
 	}

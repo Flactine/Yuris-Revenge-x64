@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "yrpp_b_native.h"
+#include "selection_art.h"
 
 namespace AresUI { bool AllowLocalArt(const char*,const char*); }
 namespace GameExtensions::Battle::Marker {
@@ -27,7 +28,8 @@ struct ArtPass {
     const TechnoClass* actor;
     ArtPass* prior;
     int x,y;
-    YR_BVisibleArtV1 art{sizeof(art)};
+    YR_BSelectionArtV1 selection{{sizeof(selection)}};
+    YR_BVisibleArtV1& art=selection.base;
     static inline ArtPass* active{};
     ArtPass(const TechnoClass* t,int px,int py) noexcept : actor(t),prior(active),x(px),y(py) {
         if (actor) active=this;

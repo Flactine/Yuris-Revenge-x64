@@ -11,7 +11,7 @@
 namespace GameExtensions::HiddenDelivery {
 // A retry must never observe a partially published hidden grant.
 template<class Ledger>
-bool Grant(Ledger& book,int type,int group,int output,int drain) noexcept {
+bool Grant(Ledger& book,int type,int group,int output,int drain,int boonKind=-1,int boonType=-1) noexcept {
     try {
         char aggregate[64],item[64];
         sprintf_s(aggregate,"$Virtual:%d",type);
@@ -45,7 +45,7 @@ bool Grant(Ledger& book,int type,int group,int output,int drain) noexcept {
             };
             const auto total=prepare(aggregate),part=prepare(item);
             const auto grid=powered ? prepare("$HiddenGrid") : book.entries.end();
-            if (!book.hiddenOrder->Add(type,group)) {
+            if (!book.hiddenOrder->Add(type,group,1,boonKind,boonType)) {
                 while (added) book.entries.erase(inserted[--added]);
                 return false;
             }

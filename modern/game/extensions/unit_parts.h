@@ -5,6 +5,7 @@ class TechnoClass;
 class FootClass;
 namespace GameExtensions::Units::Parts {
 bool Linked(const TechnoClass&);
+TechnoClass* Parent(const TechnoClass&);
 bool Occupies(const TechnoClass&);
 bool Targetable(const TechnoClass&);
 bool Transparent(const TechnoClass&);

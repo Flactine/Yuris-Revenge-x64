@@ -11,9 +11,11 @@ struct YR_BShieldV1;
 namespace GameExtensions::Shield {
 struct Sample { int points,maximum,offset; YR_HealthBarStyleV1 style; };
 extern bool enabled;
+bool BlocksCritical(const TechnoClass&) noexcept;
 // Register an armor source before the per-type binding pass.
 void RequireArmor(const char* name);
 void Tick(TechnoClass&);
+void Release(TechnoClass&);
 void Convert(const TechnoClass&,TechnoClass&,const TechnoTypeClass&);
 inline int ConvertPoints(int hp,int oldMaximum,int newMaximum) {
     if (hp<=0 || oldMaximum<=0 || newMaximum<=0) return 0;

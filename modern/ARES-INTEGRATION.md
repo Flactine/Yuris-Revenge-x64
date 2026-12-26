@@ -192,7 +192,9 @@ v145 x64 `RelWithDebInfo` 构建、35 项 CTest、三组共 299 项原生断言�
 ### 3.3 第二批护甲、范围伤害和隐形
 
 - 对照 3.0p1 的 `new/additionalarmortypesandverses`、`warheads` 下的 `general`、`cellspread`、`damageair`、`relativedamage`、`culling`、`disableweapons`、`flash`、`sonar`、`unitlost`，以及 `weapons/damage` 和 `cloak` 下的对应页面。Antares 的 `Hooks.Verses`、`Hooks.Damage` 和 `Hooks.CellSpread` 用于核实入口。
-- [护甲](game/armor_check.inc) 在规则层按名称建立稳定编号，支持前向引用、继承、分层覆盖和三个独立的目标选择标志。读取时建立父项顺序，消除循环引用，每个弹头仅解析本节并物化各护甲槽。伤害、选武器、威胁估算和索敌按编号直接取值。存档只保留定义和覆盖结果，加载时验证并重建名称索引。
+- [护甲](game/armor_check.inc) 在规则层按名称建立稳定编号，支持前向引用、继承、分层覆盖和三个独立的目标选择标志。父项先算，同一继承链内的显式值按注册编号较大者优先，倍率和三个开关分别比较。未显式配置的开关由最终倍率的 0%、1%、2% 规则决定。普通弹头只读本节，声明 `$Inherits` 时以显式栈访问可达父节各一次，按首次深度优先命中的顺序覆盖，避免逐护甲逐键查询整个继承图。每次规则层变更或读档只按父序解析一次各弹头的护甲槽，临时为每项保存四个来源编号。伤害、选武器、威胁估算和索敌按编号直接取值。存档格式 94、布局 0x6400008D 保存声明值和生效值，读档按声明重算。联机与回放协议 0x640700B0。
+  - 例如按 `A=flak`、`B=A`、`C=B` 注册，`Versus.A=10%` 传给 B 和 C。若改为先注册 B 再注册 A，同时设置 `Versus.B=0%`、`Versus.B.PassiveAcquire=yes`，A 的 10% 仍胜出，B 的主动索敌设置保留。地图把 B 改挂到其他父级时，B 自己的 0% 可重新生效。
+  - 启用 `-LOG` 后可在规则读取阶段搜索 `armor:`，核查未知名称、无效数字、环路和允许主动索敌的零倍率。后者也可以是有意配置的免疫。
 - [相对伤害和处决](game/relative_check.inc) 在受击时依据对象类别及命中前生命计算。缺少来源时采用新兵阈值，有机载具优先归入步兵。处决只在需要概率判定时消耗同步随机数。
 - [范围伤害](game/area_damage_check.inc) 保留前十圈次序，从第十一圈起按格距计算每行的边界，避免旧表漏格、重复和越界。大范围按地图数组的最大格距封顶。爆炸和弹片仅检查半径覆盖的候选格，空中对象从相交的分区读取。必须逐格处理地形、墙和占用链。前 12 次命中使用栈空间，超出后用连续数组。仅配置正数命中上限时按对象保留最近命中，单次上限直接比较，多次上限用有界堆。按候选出现顺序结算，哈希表顺序不参与同步逻辑。
 - 受击入口处理敌我过滤、零伤害效果、禁止散开、提示音与临时效果。声呐及禁用开火复用帧计时器。[隐形](game/cloak_check.inc) 处理单位阶段、声音、停止移动、部署、供电及发生器高度，用地格掩码判断盟友覆盖。隐藏时保留寄生关系，对象移除时才断开。
@@ -407,7 +409,8 @@ VS 2026 v145 x64 RelWithDebInfo 构建通过，合并 DX11 至 6024f412 后通�
 - 建筑隧道按所属方和 `TunnelTypes` 网络共享乘员。网络的 `Passengers` 按人数计，`MaxSize` 限制单个乘员尺寸，入口还遵守显式的 `SizeLimit`。出入复用吸收和释放路径。入口移除时剩余入口接管乘员，最后一个入口依出售或销毁路径处理乘员。
 - `Gunner=yes` 支持 `WeaponTurretIndexX` 和 `WeaponUINameX`。配置编号从 1 起，`IFVMode` 从 0 起。覆盖旧映射、精英模式、界面名称和扩展表读写。上限见 [MOD 迁移指南](MOD-MIGRATION.md)。
 - `RadarJamRadius` 按格计算三维距离，针对敌方雷达和间谍卫星。维护多个干扰源的重叠关系，处理所属方、联盟、断电和位置变化。
-- `uimd.ini` 的 `[Colors]` 支持 8 至 16 个玩家色位和观察者。接入 `SlotX.DisplayColor`、`SlotX.ColorScheme`、`SlotX.Tooltip`，包括大厅选择、随机分配和对局颜色映射。
+- 默认保留 Ares 的 8 至 16 个玩家色位和独立观察者色。开启 `rulesmd.ini` 的 `[General] SkirmishUnlimitedColors=yes` 后，引擎按规则 `[Colors]` 的注册顺序生成色位，`uimd.ini` 的 `[Colors] Count` 可指定展示数量。第 17 项起与前 16 项使用相同的 `SlotN.ColorScheme`、`SlotN.DisplayColor`、`SlotN.Tooltip`，显式配置优先。超出注册表和原 16 个位置的附加别名需连续填写 `SlotN.ColorScheme`。
+- 例如在规则中注册 32 种颜色后，设置 `Count=32` 和 `Slot17.ColorScheme=Gold` 可将第 17 项指定为 Gold。客户端 `Color=16` 对应第 17 项。随机按色位去重，重复指定同一方案会出现同色。联机双方须使用相同的色位顺序和方案名，菜单色块与提示可本地化。
 - `[GlobalControls]DebugKeysEnabled` 默认开启，控制地图快照、类型及 AI 触发权重导出、AI 基地计划导出和 AI 接管。两个导出命令用 `-LOG` 或日志热键开启 `Debug\debug.log` 输出。热键只控制导出，性能采样随启动参数开启。只有带 `-AI-CONTROL` 启动才注册接管命令，限制为非观察、非回放的离线战役或遭遇战。
 
 性能与生命周期

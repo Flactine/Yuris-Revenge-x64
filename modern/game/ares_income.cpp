@@ -2,6 +2,7 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
 #include "extensions/counter_runtime.h"
+#include "extensions/control_session.h"
 #include "extensions/yrpp_b2_economy.inc"
 #include "extensions/yrpp_b2_settled.inc"
 #include "geometry.h"
@@ -88,6 +89,8 @@ int Date(int delay)
 void Adjust(HouseClass &owner, BuildingClass &b, long long delta)
 {
     const int actual = AdjustCredits(owner, delta);
+    if(actual>0 && GameExtensions::Control::EventTypeInGroup("OilTypes",b.Class->Name()))
+        GameExtensions::Control::EventIncome(owner,"OilIncome",actual);
     if (b.Class->ProduceCashDisplay)
         b.Cash.Pending = Clamp(static_cast<long long>(b.Cash.Pending) + actual);
 }
@@ -281,6 +284,7 @@ void Deposit(HouseClass &owner, TechnoClass const &destination, float amount, in
             const unsigned gain = unsigned(after) - unsigned(before);
             if (GameExtensions::Counters::Active(YR_CT_HARVEST))
                 GameExtensions::Counters::Run(YR_CT_HARVEST,&owner,nullptr,nullptr,nullptr,gain);
+            GameExtensions::Control::EventIncome(owner,"MiningIncome",gain);
             owner.HarvestedCredits += gain < UINT_MAX - owner.HarvestedCredits
                 ? gain : UINT_MAX - owner.HarvestedCredits;
         }

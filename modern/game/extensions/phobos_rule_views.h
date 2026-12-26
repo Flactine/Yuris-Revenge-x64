@@ -201,6 +201,13 @@ typedef struct PH_DeployViewV1 {
     char direction_shape[128]; // bit 7
     char direction_palette[128]; // bit 8
 } PH_DeployViewV1;
+// Optional placement output tail. Underlying mobile objects remain alive.
+typedef struct PH_DeployPlacementV1 {
+    PH_DeployViewV1 base;
+    uint32_t can_build_under_units; // bit 9
+    uint32_t limbo_build; // bit 10: complete into the native hidden-delivery ledger
+    int32_t limbo_build_id; // bit 11, -1 default; also the LimboKill group
+} PH_DeployPlacementV1;
 
 // P19
 typedef struct PH_FireRulesV1 {
@@ -308,6 +315,12 @@ typedef struct PH_EntryFiltersV1 {
     uint32_t high_deploy; // bit 3  HighDeployPriority
     char forbid[4096];    // bit 4  DeployForbidTypes
 } PH_EntryFiltersV1;
+// Optional bounded cameo continuation; base flags 5..7.
+typedef struct PH_EntryCameoV1 {
+    PH_EntryFiltersV1 filters;
+    uint32_t always_exist,should_count,statistics;
+    char override_types[1024],count_types[1024],count_water_types[1024];
+} PH_EntryCameoV1;
 
 typedef struct PhobosShieldRulesV1 {
     YR_ShieldPolicyV1 base;
@@ -369,6 +382,25 @@ typedef struct PH_ShieldSignedV1 {
     PH_ShieldArtV1 base;
     int32_t (__cdecl *bind_signed)(const YR_SidebarConfigV2*,const char* type,YR_ShieldRuleV1*);
 } PH_ShieldSignedV1;
+
+// Optional offline shield configuration tail. All returned strings/arrays
+// remain borrowed until the next provider call. No native pointers or runtime writes.
+typedef struct PH_ShieldEditV1 {
+    const char* const* attach;
+    const char* const* remove;
+    uint32_t attach_count,remove_count;
+    int32_t remove_all,replace_only,replace_nonrespawning,inherit_state,minimum_delay;
+} PH_ShieldEditV1;
+typedef struct PH_ShieldIdleV1 {
+    char animation[128];
+    int32_t temporal_action; // 0 none, 1 hides, 2 temporal, 3 paused, 4 pausedtemporal
+} PH_ShieldIdleV1;
+typedef struct PH_ShieldRuntimeV1 {
+    PH_ShieldSignedV1 base;
+    int32_t (__cdecl *edit)(const YR_SidebarConfigV2*,const char*,PH_ShieldEditV1*);
+    int32_t (__cdecl *named)(const YR_SidebarConfigV2*,const char*,YR_ShieldRuleV1*);
+    int32_t (__cdecl *idle)(const YR_SidebarConfigV2*,const char*,PH_ShieldIdleV1*);
+} PH_ShieldRuntimeV1;
 
 typedef struct PhobosSiteRulesV1 {
     PhobosPlacingAutoV1 base;
@@ -440,6 +472,13 @@ typedef struct PH_TypePlanV1 {
     int32_t check_path,block_buildings,custom_land;
     uint32_t blocked_land; // native land ordinals, zero explicitly allows all
 } PH_TypePlanV1;
+// Optional type_plan output tail. The base layout remains ABI 1 compatible.
+typedef struct PH_DeployArtPlanV1 {
+    PH_TypePlanV1 base;
+    uint32_t deploy_art_present;
+    int32_t keep_visible,reverse_undeploy,use_unit_drawer;
+    char deploying_anims[4096];
+} PH_DeployArtPlanV1;
 typedef struct PH_DisplayPlanV1 {
     uint32_t struct_size;
     int32_t flash_frames,enhancer_preview;

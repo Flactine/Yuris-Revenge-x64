@@ -27,7 +27,7 @@ class BaseNodeClass
 		BaseNodeClass(StructType building, Cell const & cell) : Type(building), CellID(cell), Placed(false), Attempts(0) {};
 		BaseNodeClass(BaseNodeClass const & node) : Type(node.Type), CellID(node.CellID), Placed(node.Placed), Attempts(node.Attempts)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			, Anchor(node.Anchor), DeferredUntil(node.DeferredUntil), Roster(node.Roster)
+			, Anchor(node.Anchor), DeferredUntil(node.DeferredUntil), Roster(node.Roster), DefenseOrder(node.DefenseOrder), TemporaryWave(node.TemporaryWave)
 #endif
 		{};
 		bool operator == (BaseNodeClass const & node);
@@ -45,6 +45,8 @@ class BaseNodeClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int Anchor=-1; // producing expansion yard, never a process address
 		int DeferredUntil=0, Roster=0;
+        unsigned long long TemporaryWave=0;
+        int DefenseOrder=0; // exact owning factory ID; survives node insertions/save
 #endif
 };
 

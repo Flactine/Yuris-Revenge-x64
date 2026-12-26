@@ -16,6 +16,14 @@
 #include "animtype.h"
 #include "techno.h"
 #include "techtype.h"
+#include "building.h"
+#include "builtype.h"
+#include "unittype.h"
+#include "infatype.h"
+#include "airctype.h"
+#include "game/common_lifetime.h"
+#include <set>
+#include <sstream>
 #include <objbase.h>
 #include <cstring>
 #include <vector>
@@ -38,7 +46,13 @@
 #include "session.h"
 #include "scenario.h"
 #include "ccini.h"
+#include "xstraw.h"
+#include <memory>
 #include "conquer.h"
+#include "counter_runtime.h"
+#include <map>
+#include <array>
+#include <cstddef>
 
 namespace GameExtensions::LooseAssets {
 static int ResolveAsset(const char* path,void* dst,int capacity) noexcept
@@ -192,6 +206,13 @@ struct ReverseKey final : CommandClass {
     const wchar_t* Get_Description() const override { return Get_Display_Name(); }
     void Execute(int) const override { AdvancedDrive::Selection(); }
 };
+struct PlatformKey final : CommandClass {
+    const char* Get_Unique_Name() const override {return "Toggle Platform Menu";}
+    const wchar_t* Get_Category() const override {return AresCSF::CommandText("TXT_CONTROL",L"Control",L"\u63a7\u5236");}
+    const wchar_t* Get_Display_Name() const override {return AresCSF::CommandText("TXT_TOGGLE_PLATFORM_MENU",L"Toggle Platform Menu",L"\u5207\u6362\u5e73\u53f0\u83dc\u5355");}
+    const wchar_t* Get_Description() const override {return Get_Display_Name();}
+    void Execute(int) const override {TogglePlatformMenu();}
+};
 struct Key final : CommandClass {
     int id;
     const char* name;
@@ -213,6 +234,77 @@ struct PendingRecord {
 };
 std::vector<PendingRecord> queued;
 constexpr uint32_t maxQueued=4096;
+struct ResultState {
+    YR_AchievementSnapshotV1 value{}; // only scalar prefix is serialized below
+    char tag[32]{};
+    std::map<std::string,int64_t,std::less<>> flags;
+    bool frozen{};
+    int32_t owner=-1;
+} resultState;
+bool recordsReady{};
+uint64_t recordsRevision{};
+const YR_AchievementOutcomeV1* OutcomeAPI() {
+    return recordsReady && recordsRevision==GameModule().ServiceRevision() && ProfileOwner() && resultState.owner==int(ProfileOwner()->HeapID) && RulesActive() && !Session.MultiplayerObserver ? Policies::Tail<YR_AchievementOutcomeV1>(YR_ACHIEVEMENT_SERVICE) : nullptr;
+}
+bool RecordID(const char* id) {
+    if (!id || !*id || strnlen(id,32)>=32 || !strcmp(id,".") || !strcmp(id,"..")) return false;
+    for (const char* c=id;*c;++c) if (!((*c>='a' && *c<='z') || (*c>='A' && *c<='Z') || (*c>='0' && *c<='9') || *c=='_' || *c=='.' || *c=='-')) return false;
+    return true;
+}
+YR_AchievementSnapshotV1 CaptureResult(HouseClass& h) {
+    auto value=resultState.value;
+    value.struct_size=sizeof(value);
+    std::memcpy(value.match,h.LocalRecords.Match,sizeof value.match);
+    value.session=Session.Type==GAME_NORMAL?YR_SESSION_CAMPAIGN:Session.Type==GAME_SKIRMISH?YR_SESSION_SKIRMISH:YR_SESSION_MULTIPLAYER;
+    if (!resultState.frozen) {
+        if (PlayerPtr && (PlayerPtr->DebugControl.Active || PlayerPtr->LocalControl.Mode)) resultState.flags["DebugMode"]=1;
+        value.frames=Frame;value.cash=h.Available_Money();value.net_cash=Counters::NetCash(h);value.points=h.PointTotal;
+    }
+    return value;
+}
+std::vector<YR_AchievementFlagV1> BindResult(YR_AchievementSnapshotV1& value) {
+    std::vector<YR_AchievementFlagV1> flags;flags.reserve(resultState.flags.size());
+    for (const auto& [id,n]:resultState.flags) flags.push_back({id.c_str(),n});
+    value.outcome_tag=resultState.tag;value.flag_count=uint32_t(flags.size());value.flags=flags.data();
+    return flags;
+}
+void NotifyResult(unsigned phase) {
+    const auto* api=OutcomeAPI();auto* h=ProfileOwner();
+    if (!api || !api->outcome || !h || YR::Spawn::IsInitialObserver(h) ||
+        (phase==2 && (!api->options || !(api->options()&YR_ACH_EVENT_RULES)))) return;
+    auto value=CaptureResult(*h);value.phase=phase;
+    const auto flags=BindResult(value);
+    if (!api->outcome(&value)) YR::DebugLog::Message("Achievement outcome was not saved.\n");
+}
+long SaveResult(IStream* stream) {
+    ULONG bytes{};
+    constexpr ULONG prefix=offsetof(YR_AchievementSnapshotV1,outcome_tag);
+    const uint32_t frozen=resultState.frozen,count=uint32_t(resultState.flags.size());
+    const auto write=[&](const void* p,ULONG n) {return stream->Write(p,n,&bytes)==S_OK && bytes==n;};
+    if (!write(&resultState.value,prefix) || !write(resultState.tag,sizeof resultState.tag) ||
+        !write(&frozen,sizeof frozen) || !write(&resultState.owner,sizeof resultState.owner) || !write(&count,sizeof count)) return STG_E_WRITEFAULT;
+    for (const auto& [id,n]:resultState.flags) {
+        char key[32]{};strcpy_s(key,id.c_str());
+        if (!write(key,sizeof key) || !write(&n,sizeof n)) return STG_E_WRITEFAULT;
+    }
+    return S_OK;
+}
+long LoadResult(IStream* stream) {
+    ResultState pending;ULONG bytes{};uint32_t frozen{},count{};
+    constexpr ULONG prefix=offsetof(YR_AchievementSnapshotV1,outcome_tag);
+    const auto read=[&](void* p,ULONG n) {return stream->Read(p,n,&bytes)==S_OK && bytes==n;};
+    if (!read(&pending.value,prefix) || !read(pending.tag,sizeof pending.tag) || !memchr(pending.tag,0,sizeof pending.tag) ||
+        (*pending.tag && !RecordID(pending.tag)) || !read(&frozen,sizeof frozen) || frozen>1 || !read(&pending.owner,sizeof pending.owner) || pending.owner< -1 || pending.owner>255 || !read(&count,sizeof count) || count>65536 ||
+        pending.value.result>4 || pending.value.session>YR_SESSION_SKIRMISH || pending.value.frames<0 ||
+        pending.value.unit_kills<0 || pending.value.building_kills<0 || pending.value.unit_losses<0 || pending.value.building_losses<0 || pending.value.kill_value<0 ||
+        (frozen && !pending.value.result)) return STG_E_INVALIDHEADER;
+    for (uint32_t i=0;i<count;++i) {
+        char key[32]{};int64_t n{};
+        if (!read(key,sizeof key) || !memchr(key,0,sizeof key) || !RecordID(key) || !read(&n,sizeof n) ||
+            !pending.flags.emplace(key,n).second) return STG_E_INVALIDHEADER;
+    }
+    pending.frozen=frozen!=0;resultState=std::move(pending);return S_OK;
+}
 const YR_AchievementTimingV1* Timing(const YR_AchievementV1* api)
 {
     if (!api) return nullptr;
@@ -223,24 +315,25 @@ const YR_AchievementTimingV1* Timing(const YR_AchievementV1* api)
 }
 long SaveRecords(IStream* s)
 {
+    if (TrackingEvents()) resultState.flags["SaveUsed"]=1;
     const uint32_t n=uint32_t(queued.size());
     ULONG bytes{};
     if (!s || s->Write(&n,sizeof n,&bytes)!=S_OK || bytes!=sizeof n) return STG_E_WRITEFAULT;
     const ULONG size=ULONG(n*sizeof(PendingRecord));
     if (size && (s->Write(queued.data(),size,&bytes)!=S_OK || bytes!=size)) return STG_E_WRITEFAULT;
-    return S_OK;
+    return SaveResult(s);
 }
 long LoadRecords(IStream* s)
 {
     queued.clear();
+    resultState={};
     uint32_t n{};
     ULONG bytes{};
     if (!s || s->Read(&n,sizeof n,&bytes)!=S_OK || bytes!=sizeof n || n>maxQueued) return STG_E_INVALIDHEADER;
-    if (!n) return S_OK;
     try {
         std::vector<PendingRecord> pending(n);
         const ULONG size=ULONG(n*sizeof(PendingRecord));
-        if (s->Read(pending.data(),size,&bytes)!=S_OK || bytes!=size) return STG_E_INVALIDHEADER;
+        if (size && (s->Read(pending.data(),size,&bytes)!=S_OK || bytes!=size)) return STG_E_INVALIDHEADER;
         uint32_t previous=0;
         // Validate the saved requests before publishing any of them.
         for (const auto& row:pending) {
@@ -248,13 +341,22 @@ long LoadRecords(IStream* s)
                 row.when>YR_RECORD_END || row.sequence<=previous) return STG_E_INVALIDHEADER;
             previous=row.sequence;
         }
+        const auto loaded=LoadResult(s);if (loaded!=S_OK) return loaded;
+        resultState.flags["SaveUsed"]=1;
         queued.swap(pending);
         return S_OK;
     } catch (...) { return E_OUTOFMEMORY; }
 }
 void FinishRecords(bool won)
 {
-    if (queued.empty()) return;
+    if (!resultState.frozen) {
+        if (auto* h=ProfileOwner();h && OutcomeAPI()) {
+            resultState.value=CaptureResult(*h);resultState.value.result=won?1:2;
+            resultState.value.outcome_tag=nullptr;resultState.value.flags=nullptr;resultState.value.flag_count=0;
+            resultState.frozen=true;
+            NotifyResult(0);
+        }
+    }
     std::vector<PendingRecord> pending;
     pending.swap(queued);
     if (!RulesActive() || Session.MultiplayerObserver) return;
@@ -271,7 +373,12 @@ void FinishRecords(bool won)
             (op.when!=YR_RECORD_END && op.when!=(won ? YR_RECORD_WIN : YR_RECORD_LOSS))) continue;
         snapshot.sequence=op.sequence;
         snapshot.parameter=op.parameter;
-        if (!api->finish(op.id,&snapshot,h->PointTotal,h->UnitsLost,h->BuildingsLost,won))
+        auto context=CaptureResult(*h);context.sequence=op.sequence;context.parameter=op.parameter;
+        const auto flags=BindResult(context);
+        const auto* extended=OutcomeAPI();
+        const bool saved=extended && extended->record_context ? extended->record_context(op.id,&context)!=0 :
+            api->finish(op.id,&snapshot,h->PointTotal,h->UnitsLost,h->BuildingsLost,won)!=0;
+        if (!saved)
             YR::DebugLog::Message("Achievement result was not saved.\n");
     }
 }
@@ -308,16 +415,24 @@ int Observe(const YR_AchievementBattleV1& sink,uint32_t bit,const HouseClass& ho
     return sink.challenge(&event);
 }
 }
+namespace {
+void EventProduced(const TechnoClass&,const HouseClass*);
+void EventEnemyKilled(const TechnoClass&,const TechnoClass&);
+}
 void Produced(const TechnoClass& unit,const HouseClass* producer)
 {
+    EventProduced(unit,producer);
     const auto kind=unit.Fetch_RTTI();
     const auto bit=kind==RTTI_AIRCRAFT ? YR_CHALLENGE_WING : kind==RTTI_UNIT ? YR_CHALLENGE_TANK : 0;
     const auto* sink=Challenges(bit);
     if (!sink || !producer || producer!=ProfileOwner()) return;
-    Observe(*sink,bit,*producer,unit,unit.Fetch_ID(),1);
+    if (Observe(*sink,bit,*producer,unit,unit.Fetch_ID(),1)!=0 && !resultState.frozen) {
+        NotifyResult(2);
+    }
 }
 void EnemyKilled(const TechnoClass& victim,const TechnoClass& attacker)
 {
+    EventEnemyKilled(victim,attacker);
     const auto* sink=Challenges(YR_CHALLENGE_HERO);
     if (!sink || victim.Fetch_RTTI()==RTTI_BUILDING || !victim.House ||
         !victim.House->Class || victim.House->Class->IsMultiplayPassive) return;
@@ -327,7 +442,10 @@ void EnemyKilled(const TechnoClass& victim,const TechnoClass& attacker)
     // kill's direct parent links, with the same four-level limit as the mod.
     const TechnoClass* source=&attacker;
     for (int depth=0;source && depth<4;++depth) {
-        if (Observe(*sink,YR_CHALLENGE_HERO,*home,*source,victim.Fetch_ID(),1)!=0) return;
+        if (Observe(*sink,YR_CHALLENGE_HERO,*home,*source,victim.Fetch_ID(),1)!=0) {
+            if (!resultState.frozen) NotifyResult(2);
+            return;
+        }
         if (source->SpawnOwner==source) break;
         source=source->SpawnOwner;
     }
@@ -338,19 +456,27 @@ void ObserveBuffs(const TechnoClass& unit,int count)
     if (!sink || observedBuffPeak<0 || count<=observedBuffPeak || unit.Fetch_RTTI()==RTTI_BUILDING ||
         !unit.IsActive || unit.IsInLimbo || unit.Strength<=0 || !unit.House || unit.House!=ProfileOwner()) return;
     const auto result=Observe(*sink,YR_CHALLENGE_BUFFS,*unit.House,unit,unit.Fetch_ID(),count);
+    if (!resultState.frozen) resultState.flags["MaxBuffTypes"]=(std::max)(resultState.flags["MaxBuffTypes"],int64_t(count));
+    NotifyResult(2);
     // Do not retry profile I/O each tick on a failed write. Match the legacy
     // ten-type challenge cutoff. The profile's Max operation owns the record.
     if (result<0 || count>=10) observedBuffPeak=-1;
     else observedBuffPeak=count;
 }
+// Event state uses the existing persisted Flags map; no private DLL layout.
+#include "achievement_events.inc"
+
+#include "campaign_records.inc"
+
 void ConfigureRecords(const YR_SidebarConfigV2* cfg)
 {
+    recordsReady=false;recordsRevision=0;
     challenges=0;
     challengeEpoch=0;
     observedBuffPeak=-1;
     spawnRevision=0;
     spawnMetric={};
-    if (!cfg) queued.clear();
+    if (!cfg) {queued.clear();resultState={};eventProfile={};}
     const auto* api=Lookup<YR_AchievementV1>(YR_ACHIEVEMENT_SERVICE,1);
     if (!api || !api->configure || !api->accept || !api->record) return;
     auto* h=ProfileOwner();
@@ -365,7 +491,17 @@ void ConfigureRecords(const YR_SidebarConfigV2* cfg)
         session->session(Session.Type==GAME_NORMAL ? uint32_t(YR_SESSION_CAMPAIGN) :
             Session.Type==GAME_SKIRMISH ? uint32_t(YR_SESSION_SKIRMISH) : uint32_t(YR_SESSION_MULTIPLAYER));
     }
-    if (!api->configure(cfg,IniKeys()->keys)) return;
+    // Only this synchronous configuration call sees client campaign overrides.
+    CampaignRecords records(*cfg);
+    if (!records.Load()) {
+        api->configure(nullptr,nullptr);
+        YR::DebugLog::Message("Achievement campaign rules could not be read. Recording disabled.\n");
+        return;
+    }
+    cfg=&records.view;
+    if (!api->configure(cfg,CampaignRecords::Visit)) return;
+    if (resultState.owner>=0 && resultState.owner!=int(h->HeapID)) {api->configure(nullptr,nullptr);return;}
+    recordsReady=true;recordsRevision=GameModule().ServiceRevision();
     const auto* battle=Policies::Tail<YR_AchievementBattleV1>(YR_ACHIEVEMENT_SERVICE);
     if (battle && &battle->base.base.base.base.base==api && battle->challenge && battle->challenge_mask) {
         challenges=battle->challenge_mask();
@@ -380,10 +516,35 @@ void ConfigureRecords(const YR_SidebarConfigV2* cfg)
         if (spawnMetric.id[0] && spawn->base.timing(spawnMetric.id))
             spawnRevision=GameModule().ServiceRevision();
     }
+    ConfigureEventProfile(cfg);
     // Allocate the local receipt namespace before any save can be made.
     // Loading that save again must not apply the same Add operation twice.
     auto& identity=h->LocalRecords.Match;
     if (identity[0]|identity[1]|identity[2]|identity[3]) return;
+    resultState.owner=h->HeapID;
+    // One bounded house-roster pass per fresh local match. Save/load keeps
+    // these context facts in ResultState; no per-tick world-object scans.
+    int participants=0,allies=0,humanAllies=0,enemyAI=0,hardAI=0;
+    for (int i=0;i<Houses.Count();++i) {
+        const auto* other=Houses[i];
+        if (!other || !other->Class || other->Class->IsMultiplayPassive || YR::Spawn::IsInitialObserver(other) || other->IsDefeated) continue;
+        ++participants;if (other==h) continue;
+        if (h->Is_Ally(other)) {++allies;if (other->IsHuman) ++humanAllies;}
+        else if (!other->IsHuman) {++enemyAI;if (int(other->AI_Difficulty())==2) ++hardAI;}
+    }
+    auto& flags=resultState.flags;
+    flags["Participants"]=(std::max)(1,participants);flags["Allies"]=allies;flags["HumanAllies"]=humanAllies;
+    flags["EnemyAI"]=enemyAI;flags["HardEnemyAI"]=hardAI;flags["Side"]=h->Class->Side;
+    flags["IsCampaign"]=Session.Type==GAME_NORMAL;
+    flags["HouseIndex"]=int(h->HeapID);
+    flags["DebugMode"]=PlayerPtr->DebugControl.Active || (RuleINI && RuleINI->Get_Bool("General","TestMode.Enabled",false));
+    for (const char* key:{"CampaignMission","CampaignHard","ChallengeSettings","AllRandomAI","HellAI","SmartAI"}) {
+        char field[64]{},text[64]{};std::snprintf(field,sizeof field,"Context.%s",key);
+        if (!cfg->read(cfg->context,YR_INI_MAP,"AchievementSystem",field,text,sizeof text))
+            cfg->read(cfg->context,YR_INI_RULES,"AchievementSystem",field,text,sizeof text);
+        char* end=nullptr;const auto n=_strtoi64(text,&end,10);if (end && !*end) flags[key]=n;
+    }
+    StartEventProfile(*h);
     GUID guid{};
     static_assert(sizeof(identity)==sizeof(guid));
     if (SUCCEEDED(CoCreateGuid(&guid))) std::memcpy(identity,&guid,sizeof guid);
@@ -404,6 +565,9 @@ void PlanSpawn(const AnimClass& anim,const TechnoClass* source,int owner)
     if (!SpawnRecords() || !anim.Type || !source || !source->TClass) return;
     auto* h=ProfileOwner();
     if (!h || source->House!=h || owner!=h->HeapID) return;
+    if (TrackingEvents() && EventTypeInGroup("GhostAnimations",anim.Type->IniName) &&
+        EventTypeInGroup("SoulCitizenTypes",source->Techno_Type_Class()->IniName))
+        resultState.flags["SoulAnim."+std::to_string(anim.Fetch_ID())]=1;
     Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_SOURCE,SpawnKey(anim),
         h->HeapID,h->HeapID,h->HeapID,anim.Type->IniName,source->Techno_Type_Class()->IniName});
 }
@@ -416,12 +580,19 @@ void SpawnPlaced(int animation,const TechnoClass& result)
     if (!SpawnRecords() || animation<0 || !result.TClass) return;
     auto* h=ProfileOwner();
     if (!h || result.House!=h) return;
-    if (Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_LANDED,uint64_t(uint32_t(animation))+1,
-        h->HeapID,h->HeapID,-1,result.Techno_Type_Class()->IniName,nullptr}))
+    const auto key="SoulAnim."+std::to_string(animation);
+    const bool restored=TrackingEvents() && ReadEventFlag(key.c_str()) && EventTypeInGroup("GhostTypes",result.Techno_Type_Class()->IniName);
+    const bool observed=Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_LANDED,uint64_t(uint32_t(animation))+1,
+        h->HeapID,h->HeapID,-1,result.Techno_Type_Class()->IniName,nullptr})!=0;
+    if (restored || observed) {
+        resultState.flags.erase(key);
+        AddEventFlag("SoulGhosts");
         Record(spawnMetric.id,h->HeapID,spawnMetric.parameter);
+    }
 }
 void ReleaseSpawn(const AnimClass& anim)
 {
+    resultState.flags.erase("SoulAnim."+std::to_string(anim.Fetch_ID()));
     if (SpawnRecords()) Policies::ObserveSpawn({sizeof(YR_SpawnObservationV1),YR_SPAWN_RELEASE,
         SpawnKey(anim),-1,-1,-1,nullptr,nullptr});
 }
@@ -453,12 +624,61 @@ void Record(const char* id,int owner,int parameter)
     event.frames=Frame;
     event.cash=h->Available_Money();
     const auto* extended=Policies::Tail<YR_AchievementStatsV1>(YR_ACHIEVEMENT_SERVICE);
-    const auto ok=extended && extended->record_stats ?
-        extended->record_stats(id,&event,h->PointTotal,h->UnitsLost,h->BuildingsLost) : api->record(id,&event);
+    auto context=CaptureResult(*h);context.sequence=event.sequence;context.parameter=parameter;
+    const auto flags=BindResult(context);const auto* contextual=OutcomeAPI();
+    const auto ok=contextual && contextual->record_context ? contextual->record_context(id,&context) :
+        extended && extended->record_stats ? extended->record_stats(id,&event,h->PointTotal,h->UnitsLost,h->BuildingsLost) : api->record(id,&event);
     if (!ok) YR::DebugLog::Message("Achievement record was not saved.\n");
+}
+void AbortRecords(bool restarted) {
+    if (!resultState.frozen) {
+        if (auto* h=ProfileOwner();h && OutcomeAPI()) {
+            resultState.value=CaptureResult(*h);resultState.value.result=restarted?4:3;
+            resultState.value.outcome_tag=nullptr;resultState.value.flags=nullptr;resultState.value.flag_count=0;
+            resultState.frozen=true;NotifyResult(0);
+        }
+    }
+    queued.clear();
+}
+void ScoreRecords(const HouseClass& house,int score) {
+    if (&house!=ProfileOwner() || !resultState.frozen || !resultState.value.result) return;
+    resultState.value.score=score;resultState.value.has_score=1;NotifyResult(1);
+}
+void SetRecordFlag(const char* id,int owner,int64_t value) {
+    auto* h=ProfileOwner();
+    if (!h || !OutcomeAPI() || resultState.frozen || !RecordID(id) ||
+        (owner!=-1 && owner!=h->HeapID) || YR::Spawn::IsInitialObserver(h)) return;
+    if (resultState.flags.size()>=65536 && !resultState.flags.contains(id)) return;
+    resultState.flags[id]=value;NotifyResult(2);
+}
+void SetOutcomeTag(const char* id,int owner) {
+    auto* h=ProfileOwner();
+    if (!h || !OutcomeAPI() || resultState.frozen || !RecordID(id) ||
+        (owner!=-1 && owner!=h->HeapID) || YR::Spawn::IsInitialObserver(h)) return;
+    strcpy_s(resultState.tag,id);NotifyResult(2);
+}
+void ConfirmedDeath(const TechnoClass& victim,const HouseClass* killer,const TechnoClass* attacker) {
+    EventDeath(victim,killer,attacker);
+    const auto* api=OutcomeAPI();auto* h=ProfileOwner();
+    if (!api || !h || resultState.frozen || !victim.House || YR::Spawn::IsInitialObserver(h)) return;
+    auto& value=resultState.value;
+    const bool building=victim.Fetch_RTTI()==RTTI_BUILDING;
+    if (victim.House==h) ++(building?value.building_losses:value.unit_losses);
+    const uint32_t options=api->options?api->options():0;
+    if (killer==h && killer!=victim.House && victim.House->Class &&
+        (victim.House->Class->IsMultiplayPassive ? (options&YR_ACH_COUNT_NEUTRAL)!=0 :
+            (options&YR_ACH_COUNT_ALLIES)!=0 || !h->Is_Ally(victim.House))) {
+        ++(building?value.building_kills:value.unit_kills);
+        if (victim.TClass) value.kill_value+=(std::max)(0,victim.TClass->Cost_Of(victim.House));
+    }
+    // Only registered Event rules are evaluated on a confirmed local outcome,
+    // never a per-frame scan. All profile results remain outside simulation.
+    if (victim.House==h || killer==h) NotifyResult(2);
 }
 void Register()
 {
+    SubscribeEventProfile();
+    AllCommands.Add(new PlatformKey);
     if (!Policy()) return;
     AllCommands.Add(new ReverseKey);
     AllCommands.Add(new Key(YR_TEST_TOGGLE,"Toggle Test Mode",L"Toggle Test Mode",L"\u5207\u6362\u6d4b\u8bd5\u6a21\u5f0f"));
@@ -545,6 +765,7 @@ bool Validate()
 }
 void Defeated(HouseClass& defeated)
 {
+    EventDefeated(defeated);
     if (!PlayerPtr || !PlayerPtr->LocalControl.Mode || Session.Type!=GAME_SKIRMISH) return;
     auto* home=At(PlayerPtr->LocalControl.Home);
     if (home && (&defeated==home || &defeated==PlayerPtr)) Switch(*home,YR_CONTROL_OFF);

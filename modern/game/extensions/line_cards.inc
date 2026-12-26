@@ -92,13 +92,15 @@ void Draw()
         const Rect box(x,y,Width,48);
         const auto& type = *card.product;
         dst->Fill_Rect(box,Color(0x14243d));
-        if (auto* image = type.Icon.Image(false)) {
+        const auto fallback=GameExtensions::Battle::Cameo::Resolve(type.Icon.Image(false),
+            static_cast<const ShapeSet*>(type.CameoData),PlayerPtr,type.Fetch_RTTI(),type.Fetch_Heap_ID());
+        if (auto* image = fallback.picture) {
             dst->Blit_From(box,*image,image->Get_Rect(),false,true);
         } else {
-            auto* art = static_cast<const ShapeSet*>(type.CameoData);
+            auto* art = fallback.shape;
             auto* palette = AresUI::Palette(type.Icon.palette,CameoDrawer);
             if (art && palette && art->Get_Count())
-                Draw_Shape(*dst,*palette,art,0,Point2D(0,0),box,SHAPE_WIN_REL);
+                Draw_Shape(*dst,*palette,art,fallback.frame,Point2D(0,0),box,SHAPE_WIN_REL);
             else {
                 const Point2D at(1,14);
                 Simple_Text_Print_Wide(type.UIName,dst,&box,&at,Color(0xffffff),TBLACK,

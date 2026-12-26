@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "counter_runtime.h"
+#include "base.h"
 #include "yrpp_world_override_access.h"
 #include "yrpp_b_native.h"
 #include "rule_views.h"
@@ -21,6 +22,7 @@
 #include "foot.h"
 #include "infantry.h"
 #include "infatype.h"
+#include "airctype.h"
 #include "capmgr.h"
 #include <set>
 #include <vector>
@@ -53,6 +55,8 @@
 #include "hidden_delivery.h"
 #include "hidden_production.h"
 #include "game/building_index.h"
+#include "game/ares_requirements.h"
+#include "crc.h"
 #include "techno_policy.h"
 #include "building.h"
 #include "builtype.h"
@@ -65,6 +69,7 @@
 #include "tiberium.h"
 #include <cmath>
 #include <charconv>
+#include <optional>
 #include <map>
 #include <string>
 #include <cstring>
@@ -137,6 +142,23 @@ void GameExtensions::Garrison::Mark(TechnoClass& u,int target,unsigned deadline,
     u.CounterData->entries["$Garrison"]={double(target),deadline,building};
 }
 namespace GameExtensions::Counters {
+// A snapshot reads only this house's registered loan slots, never world objects.
+// Each outstanding contract has to contribute its current unpaid principal.
+int64_t NetCash(const HouseClass& house) {
+    int64_t cash=const_cast<HouseClass&>(house).Available_Money();
+    if (!house.CounterData) return cash;
+    const auto& entries=house.CounterData->entries;
+    const auto meta=entries.find("$Loans");
+    if (meta==entries.end() || meta->second.extra<=0 || meta->second.extra>4096) return cash;
+    for (int i=0;i<meta->second.extra;++i) {
+        char key[32]{};std::snprintf(key,sizeof key,"$Loan:%d",i);
+        const auto found=entries.find(key);
+        if (found==entries.end() || !std::isfinite(found->second.value) || found->second.value<0 || found->second.value>INT_MAX) continue;
+        const auto debt=int64_t(found->second.value);
+        cash=cash<INT64_MIN+debt?INT64_MIN:cash-debt;
+    }
+    return cash;
+}
 void TraceLedger(std::FILE* file,const TechnoClass& u)
 {
     if (!u.CounterData) return;
@@ -670,7 +692,7 @@ int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration
     // path. A missing base or suspension is transient for passive delivery.
     if (kind==YR_CT_ACTIVATE && (sw->Class->PreClick || sw->Class->UseChargeDrain ||
         sw->Class->Type==SUPER_CHRONO_SPHERE || sw->Class->Type==SUPER_CHRONO_WARP)) return 0;
-    if (duration>=0 && ((sw->Firing && kind!=YR_CT_GRANT) || sw->IsSuspended)) return 0;
+    if (duration>=0 && ((sw->Firing && kind!=YR_CT_GRANT) || sw->Is_Suspended())) return 0;
     const int cap=sw->Class->UseChargeDrain ? -1 : sw->Class->SW.Shots;
     if (cap>=0 && sw->ShotsFired>=cap) return 0;
     if (kind==YR_CT_PERMANENT) {
@@ -1447,8 +1469,23 @@ unsigned VirtualFactoryPlans(const HouseClass& owner,RTTIType type,bool naval) {
     return !owner.IsDefeated && RulesActive() && unsigned(country)<32 && b && b->hiddenProduction &&
         b->hiddenProduction->Plans(type,naval) ? 1u<<country : 0u;
 }
+bool VirtualBoon(const HouseClass& owner,const TechnoTypeClass& type) {
+    const auto* b=owner.CounterData;
+    return b && b->hiddenOrder && b->hiddenOrder->boons.contains({int(type.Fetch_RTTI()),type.Fetch_Heap_ID()});
+}
+void VirtualCRC(const HouseClass& owner,CRCEngine& crc) {
+    const auto* b=owner.CounterData;
+    const auto* order=b ? b->hiddenOrder.get() : nullptr;
+    crc(order ? int(order->size) : 0);
+    // CRC runs only: order and individual boons affect which grant LimboKill removes.
+    // Derived boon counts are rebuilt by Add in the existing one-time load pass.
+    if (order) for (const auto& [group,runs]:order->groups) for (const auto& run:runs) {
+        crc(run.type); crc(run.group); crc(run.count);
+        crc(run.boonKind); crc(run.boonType); crc(run.target);
+    }
+}
 int GrantVirtual(HouseClass& h,int type,int group) {
-    if (!RulesActive() || h.IsDefeated || group<0 || unsigned(type)>=unsigned(BuildingTypes.Count()) ||
+    if (!RulesActive() || h.IsDefeated || unsigned(type)>=unsigned(BuildingTypes.Count()) ||
         !BuildingTypes[type]) return 0;
     try {
         if (VirtualLimitReached(h,*BuildingTypes[type])) return 1;
@@ -1456,7 +1493,19 @@ int GrantVirtual(HouseClass& h,int type,int group) {
         auto* definition=BuildingTypes[type];
         h.CounterData->prepareVirtual(*definition);
         if (definition->FactoryPlant) h.CounterData->hiddenProduction->specific.resize(priceBuckets.size());
-        if (!HiddenDelivery::Grant(*h.CounterData,type,group,definition->Power,definition->Drain)) return 0;
+        // Sampling is part of publication. A failed allocation must retry with
+        // the same scenario RNG, rather than silently reroll the hidden lab.
+        struct RandomGrant {
+            std::optional<Random2Class> before;
+            bool committed{};
+            explicit RandomGrant(bool lab) { if (lab && Scen) before.emplace(Scen->RandomNumber); }
+            ~RandomGrant() { if (before && !committed) Scen->RandomNumber=*before; }
+        } randomGrant(definition->SecretLab);
+        const auto* boon=AresRequirements::PickVirtualBoon(h,*definition);
+        const int boonKind=boon ? int(boon->Fetch_RTTI()) : -1;
+        const int boonType=boon ? boon->Fetch_Heap_ID() : -1;
+        if (!HiddenDelivery::Grant(*h.CounterData,type,group,definition->Power,definition->Drain,boonKind,boonType)) return 0;
+        randomGrant.committed=true;
         if (h.CounterData->hiddenProduction)
             ChangeSupport(*h.CounterData->hiddenProduction,*definition,1);
         if (definition->FactoryPlant) UpdateDiscounts(h,*h.CounterData);
@@ -1468,16 +1517,18 @@ int GrantVirtual(HouseClass& h,int type,int group) {
         return 1;
     } catch (...) {return 0;}
 }
-int RevokeVirtual(HouseClass& owner,int type,int group,int amount) {
+int RevokeVirtual(HouseClass& owner,int type,int group,int amount,bool newest) {
     auto* b=owner.CounterData;
-    if (!b || amount<=0 || group<0 || unsigned(type)>=unsigned(BuildingTypes.Count()) || !BuildingTypes[type]) return 0;
+    if (!b || amount<=0 || unsigned(type)>=unsigned(BuildingTypes.Count()) || !BuildingTypes[type]) return 0;
     char totalKey[64],groupKey[64];
     sprintf_s(totalKey,"$Virtual:%d",type);
     sprintf_s(groupKey,"$Limbo:%d:%d",type,group);
     auto total=b->entries.find(totalKey),part=b->entries.find(groupKey);
     if (total==b->entries.end() || part==b->entries.end() || total->second.extra<=0 || part->second.extra<=0) return 0;
     if (!b->hiddenOrder) return 0;
-    const int removed=b->hiddenOrder->Remove(type,group,(std::min)({amount,total->second.extra,part->second.extra}));
+    const int requested=(std::min)({amount,total->second.extra,part->second.extra});
+    const int removed=newest ? b->hiddenOrder->RemoveNewest(type,group,requested) :
+        b->hiddenOrder->Remove(type,group,requested);
     if (!removed) return 0;
     const auto& definition=*BuildingTypes[type];
     if (b->hiddenProduction) ChangeSupport(*b->hiddenProduction,definition,-removed);
@@ -1517,6 +1568,13 @@ int RevokeVirtual(HouseClass& owner,int type,int group,int amount) {
     }
     if (definition.FactoryPlant && b->hiddenProduction) UpdateDiscounts(owner,*b);
     if (definition.IsRadar || definition.SpySat) owner.RecalcRadar=true;
+    // Explicit removal only. Match the native LimboBuild ID before
+    // reopening this owner's nodes. No global building or per-frame scan.
+    if (const auto* view=RuleViews::Type(&definition); view && view->limbo_build && view->limbo_build_id==group)
+        for (int i=0;i<owner.Base.Nodes.Count();++i) {
+            auto& node=owner.Base.Nodes[i];
+            if (node.Type==type) {node.Placed=false;node.Attempts=0;}
+        }
     owner.RecalcPower=owner.IsRecalcNeeded=true;
     owner.Production_Status_Changed();
     return removed;
@@ -1524,7 +1582,7 @@ int RevokeVirtual(HouseClass& owner,int type,int group,int amount) {
 
 int RevokeVirtualGroup(HouseClass& owner,int group,int amount) {
     auto* b=owner.CounterData;
-    if (!b || !b->hiddenOrder || group<0 || amount<=0) return 0;
+    if (!b || !b->hiddenOrder || amount<=0) return 0;
     int removed=0;
     // Explicit kill events only, this group's oldest runs; RevokeVirtual owns
     // all count, production, power and provider invalidation. No map scan.
@@ -1682,7 +1740,7 @@ long Load(IStream* stream,CounterLedger*& book) noexcept {
                 const auto first=std::from_chars(r.key+7,end,type);
                 if (first.ec!=std::errc{} || first.ptr==end || *first.ptr!=':' || type<0) return STG_E_INVALIDHEADER;
                 const auto last=std::from_chars(first.ptr+1,end,group);
-                if (last.ec!=std::errc{} || last.ptr!=end || group<0 || r.value.extra<=0 ||
+                if (last.ec!=std::errc{} || last.ptr!=end || r.value.extra<=0 ||
                     r.value.frame || r.value.value) return STG_E_INVALIDHEADER;
                 char canonical[64];
                 sprintf_s(canonical,"$Limbo:%d:%d",type,group);
@@ -1747,14 +1805,25 @@ long Load(IStream* stream,CounterLedger*& book) noexcept {
             if (stream->Read(&total,sizeof(total),&n)!=S_OK || n!=sizeof(total) || !total || total>limit)
                 return STG_E_INVALIDHEADER;
             temp.hiddenOrder=std::make_unique<HiddenDelivery::Order>();
-            int previousGroup=-1;
+            int previousGroup=INT_MIN;
             for (uint32_t i=0;i<total;++i) {
                 HiddenDelivery::DeliveryRun run{};
                 if (stream->Read(&run,sizeof(run),&n)!=S_OK || n!=sizeof(run) || run.type<0 ||
-                    run.group<previousGroup || run.count<=0) return STG_E_INVALIDHEADER;
+                    run.group<previousGroup || run.count<=0 || run.target!=-1 ||
+                    ((run.boonKind==-1) != (run.boonType==-1)) ||
+                    (run.boonKind!=-1 && run.boonKind!=RTTI_INFANTRYTYPE &&
+                     run.boonKind!=RTTI_UNITTYPE && run.boonKind!=RTTI_BUILDINGTYPE && run.boonKind!=RTTI_AIRCRAFTTYPE) ||
+                    (run.boonKind!=-1 && run.boonType<0)) return STG_E_INVALIDHEADER;
+                const int boonCount=run.boonKind==RTTI_INFANTRYTYPE ? InfantryTypes.Count() :
+                    run.boonKind==RTTI_UNITTYPE ? UnitTypes.Count() :
+                    run.boonKind==RTTI_BUILDINGTYPE ? BuildingTypes.Count() :
+                    run.boonKind==RTTI_AIRCRAFTTYPE ? AircraftTypes.Count() : 0;
+                if (unsigned(run.type)>=unsigned(BuildingTypes.Count()) || !BuildingTypes[run.type] ||
+                    (run.boonKind!=-1 && (!BuildingTypes[run.type]->SecretLab ||
+                        unsigned(run.boonType)>=unsigned(boonCount)))) return STG_E_INVALIDHEADER;
                 const auto remaining=remainingDeliveries.find({run.type,run.group});
                 if (remaining==remainingDeliveries.end() || remaining->second<run.count ||
-                    !temp.hiddenOrder->Add(run.type,run.group,run.count)) return STG_E_INVALIDHEADER;
+                    !temp.hiddenOrder->Add(run.type,run.group,run.count,run.boonKind,run.boonType)) return STG_E_INVALIDHEADER;
                 remaining->second-=run.count;
                 if (!remaining->second) remainingDeliveries.erase(remaining);
                 previousGroup=run.group;

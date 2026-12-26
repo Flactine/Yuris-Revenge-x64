@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ares_slot_colors.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
 #include "game/yrpp_b2_input.inc"
 #endif
@@ -155,7 +158,8 @@ namespace OwnerDraw {
 			struct {
 				int reservedE8[3];
 				HWND dropdown;
-				int reservedF8[6];
+				int reservedF8[5];
+				int playerSwatches;
 				int itemColors[50];
 			} ComboBox;
 
@@ -212,6 +216,19 @@ namespace OwnerDraw {
 		int field_138;
 		int animState;
 
+		int ComboItemColor(HWND combo, int index) const
+		{
+			if (index < 0) return -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Rows are filtered by seat. Use the actual slot ID, including the
+			// observer, rather than a second, fixed-size copy of the palette.
+			if (ComboBox.playerSwatches) {
+				const int id = int(SendMessage(combo, CB_GETITEMDATA, index, 0));
+				return id >= 0 && id <= AresUI::PlayerColors.Count ? int(AresUI::PlayerColors[id]) : -1;
+			}
+#endif
+			return index < 50 ? ComboBox.itemColors[index] : -1;
+		}
 		WinData(void);
 		WinData(WinData const & that);
 		~WinData(void)
@@ -1770,6 +1787,13 @@ static int PCXInitialized;
 // FUNCTION: GAMEMD 0x006040B0
 char const * __fastcall OwnerDraw::GetTooltipStringLabel(HWND window, HWND control)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (GetDlgCtrlID(control)==0x5ae) {
+        auto* key=static_cast<const char*>(GetPropA(window,"YR.MessageBox.StatusKey"));
+        if (key && *key) return key;
+    }
+#endif
+
 	int type = FUN_0060D320(window);
 	int id = GetDlgCtrlID(control);
 	if (id == 0) return NULL;
@@ -8740,13 +8764,14 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 		break;
 
 	case OD_SETCOLOR:
-		if ((unsigned int)wparam <= 50) {
+		if (wparam < 50) {
 			data->ComboBox.itemColors[wparam] = lparam;
 		}
 		break;
 
 	case 0x4DD:
-		data->UseItemColorOverrides = (lparam == 1);
+		data->ComboBox.playerSwatches = (lparam == 2);
+		data->UseItemColorOverrides = (lparam == 1 || data->ComboBox.playerSwatches);
 		break;
 
 	case 0x4F1:
@@ -8925,10 +8950,11 @@ LRESULT CALLBACK OwnerDraw::ComboBoxHandler(HWND window, UINT message, WPARAM wp
 				text_color = OD_CONTROL_COLOR(ComboDisabled, OwnerDraw::DisabledTextColor);
 			}
 
-			if (data->UseItemColorOverrides && sel >= 0 && sel < 50 && data->ComboBox.itemColors[sel] >= 0) {
+			const int swatch = data->ComboItemColor(window, sel);
+			if (data->UseItemColorOverrides && swatch >= 0) {
 				Rect fill = text_area;
 				FUN_0072A9E0(&fill, 2);
-				text_color = data->ComboBox.itemColors[sel];
+				text_color = swatch;
 #if defined(YR_X64_DX11)
 				if (paint) paint->Fill(YR::Display::Menu_Rect(fill), ODColorToHiColor(text_color));
 				else
@@ -13342,8 +13368,9 @@ LRESULT CALLBACK OwnerDraw::ComboDropWindowHandler(HWND window, UINT message, WP
 			if (master && master->disabled) {
 				text_color = OwnerDraw::AltComboTextColor;
 			}
-			if (index < 50 && master && master->ComboBox.itemColors[index] >= 0) {
-				text_color = master->ComboBox.itemColors[index];
+			const int swatch = master ? master->ComboItemColor(DAT_00AC48D0, index) : -1;
+			if (swatch >= 0) {
+				text_color = swatch;
 				if (master->UseItemColorOverrides) {
 					Rect fill2;
 					fill2.X = row.X;

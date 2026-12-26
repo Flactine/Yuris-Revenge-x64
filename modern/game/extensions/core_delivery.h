@@ -30,6 +30,7 @@ bool Darken(HouseClass&,const TechnoTypeClass&);
 void ResetRules();
 void BindEffects(const YR_SidebarConfigV2&,const BuildingTypeClass&,YR_EntryExistsV1);
 std::uint64_t RuleRevision();
+bool UsesCarrier(HouseClass&,const TechnoTypeClass&);
 bool Limited(HouseClass&,const TechnoTypeClass&);
 void Released(FactoryClass&);
 void Forget(const HouseClass&);

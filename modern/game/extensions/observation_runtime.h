@@ -4,6 +4,7 @@
 class TechnoClass;
 class BulletClass;
 namespace ObjectLinks {
+bool HasIncomingShot(const BulletClass&);
 void RedirectIncoming(TechnoClass&,BulletClass&);
 }
 struct YR_SidebarConfigV2;

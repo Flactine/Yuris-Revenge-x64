@@ -131,6 +131,12 @@ typedef struct YR_ProtocolStatusV1 {
     uint64_t used;
     int32_t cooldown_total;
 } YR_ProtocolStatusV1;
+/* Optional visual assets. Borrowed through the current synchronous PANEL call.
+   Older providers leave the host's zero-initialized pointers untouched. */
+typedef struct YR_ProtocolSkinV1 {
+    YR_ProtocolStatusV1 base;
+    const char *main_background, *bottom_background, *palette;
+} YR_ProtocolSkinV1;
 // QUOTE is read-only. The sink and borrowed strings expire at return.
 typedef struct YR_CounterQuoteV1 {
     uint32_t struct_size;

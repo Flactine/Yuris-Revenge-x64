@@ -246,6 +246,25 @@ bool AnimTypeClass::Makes_Infantry() const
     return anim->MakeInfantry >= 0 && anim->MakeInfantry < Rule->AnimToInfantry.Count();
 }
 
+// X082: the firing animation has no victim. Resolve explicit spawn owners
+// before its first draw/expiry, while leaving attachment/world position alone.
+void AnimClass::Set_Firing_Owner(HouseClass* firer,int kind,bool remap)
+{
+    using Kind=WarheadTypeClass::DriverHouse;
+    switch (kind) {
+        case 0:case 1:case 2:Owner=firer;break;
+        case 3:Owner=AresStatus::Recipient(Kind::Civilian);break;
+        case 4:Owner=AresStatus::Recipient(Kind::Special);break;
+        case 5:Owner=AresStatus::Recipient(Kind::Neutral);break;
+        case 6:Owner=Houses.Count() ? Houses[Random_Pick(0,Houses.Count()-1)] : nullptr;break;
+        default:return;
+    }
+    FiringOwnerResolved=Owner!=nullptr;
+    if (remap && Owner && !Owner->IsDefeated && int(Owner->Scheme)>=0 &&
+        int(Owner->Scheme)<ColorSchemes.Count() && ColorSchemes[Owner->Scheme])
+        LightConvert=ColorSchemes[Owner->Scheme]->Converter;
+}
+
 void AnimClass::Set_Infantry_Owner(HouseClass *killer, HouseClass *victim, HouseClass *invoker, bool remap)
 {
     using Choice = AnimTypeClass::InfantryOwner;

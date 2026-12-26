@@ -6,7 +6,11 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/achievement_combat.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/battle_orders.h"
+#include "game/extensions/garrison_runtime.h"
 #include "game/extensions/yrpp_b_commands.h"
 #include "game/extensions/yrpp_b_native.h"
 #endif
@@ -41,6 +45,7 @@
 #include "_rect.h"
 #include "game/extensions/engineer_alert.h"
 #include "game/extensions/unit_runtime.h"
+#include "game/extensions/deployment_clock.h"
 #include "game/extensions/observation_runtime.h"
 #include "game/extensions/counter_runtime.h"
 #include "game/extensions/control_session.h"
@@ -290,7 +295,7 @@ InfantryClass::InfantryClass(InfantryTypeClass const * type, HouseClass * house)
 #endif
 	unknown_int_6E8(2)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, AutoDeployCell(0), AutoDeployOwner(-1), AutoDeployDeadline(0)
+	, AutoDeployCell(0), AutoDeployOwner(-1), AutoDeployDeadline(0), DeployMs(0), DeploySample(0)
 	, CaptureFrames(0), CaptureBegan(0), CaptureBy(-1), CaptureSite(-1), CaptureFrom(-1)
 #endif
 {
@@ -884,6 +889,9 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			brightness += Rule->ExtraInfantryLight;
 
 			int height = HeightAGL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			brightness=GameExtensions::Battle::AirArt::JumpjetLight(*this,brightness,height,Rule->ExtraInfantryLight);
+#endif
 			CellClass *cellptr = &Map[(Coord const &)PositionCoord];
 
 			if (cellptr->IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
@@ -1274,9 +1282,17 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 							return;
 						}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                        const auto repairOwner=House;const auto previousOwner=tech->House;
+                        const auto repairType=tech->Class;const int beforeRepair=tech->Strength,repairID=tech->Fetch_ID();
+#endif
 						if (!GameExtensions::TechnoPolicy::EngineerRenovate(*tech,Class)) {
 							tech->Renovate();
 						}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                        if(TargetTracker[repairID]==tech && tech->Strength>beforeRepair && beforeRepair>0 && int64_t(beforeRepair)*10<repairType->MaxStrength)
+                            GameExtensions::Control::EngineerEntered(repairOwner,previousOwner,repairType,false,true,false);
+#endif
 					} else {
 						bool iscapturable = false;
 						if (tech->Fetch_RTTI() == RTTI_BUILDING) {
@@ -1317,7 +1333,14 @@ void InfantryClass::Per_Cell_Process(PCPType why)
 							if (Tag && Tag->Is_To_Inherit()) {
 								tech->Attach_Tag(Tag);
 							}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                            auto* previousOwner=tech->House;
+                            const bool missingBase=GameExtensions::Control::EventBaseMissing();
+                            const bool captureSucceeded=tech->Captured(House, true);
+                            GameExtensions::Control::EngineerEntered(House,previousOwner,tech->Class,captureSucceeded,false,missingBase);
+#else
 							tech->Captured(House, true);
+#endif
 							tech->EnteredByInfType = Class->HeapID;
 							tech->GotHijacked();
 						}
@@ -1939,13 +1962,14 @@ void InfantryClass::Plan_Deploy(Cell dest,unsigned duration)
 	AutoDeployCell=dest.Y*MAP_CELL_W+dest.X+1;
 	AutoDeployOwner=House->Fetch_ID();
 	AutoDeployDeadline=unsigned(Frame)+duration;
+	GameExtensions::Units::StartWaypointClock(*this,duration);
 }
 void InfantryClass::Check_Planned_Deploy()
 {
 	const int index=AutoDeployCell-1;
 	if (!House || House->Fetch_ID()!=AutoDeployOwner ||
 		(!GameExtensions::RulesActive() && !GameExtensions::Modules::Active()) ||
-		!GameExtensions::Units::CanPlanDeployment(*this) || DeployExpired(unsigned(Frame),AutoDeployDeadline) ||
+		!GameExtensions::Units::CanPlanDeployment(*this) || GameExtensions::Units::ExpiredWaypoint(*this,DeployExpired(unsigned(Frame),AutoDeployDeadline)) ||
 		index<0 || index>=Map.Array.Length() || !Map.Array[index] || (NavCom && NavCom!=Map.Array[index]) ||
 		(MissionQueue!=MISSION_NONE && MissionQueue!=MISSION_MOVE) ||
 		(CurrentMission!=MISSION_MOVE && MissionQueue!=MISSION_MOVE && CurrentMission!=MISSION_NONE &&
@@ -4186,7 +4210,11 @@ deployed:
 				Class->DoControls[Doing].Count,false) : GameExtensions::Battle::FiringSequence{};
 		if (plan.launch>=0) firestage=plan.launch;
 #endif
-		if (IsFiring && Animation.Fetch_Stage() == firestage) {
+		if ((IsFiring && Animation.Fetch_Stage()==firestage)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| (Animation.Fetch_Stage()>=firestage && GameExtensions::Battle::PreFire::Pending(*this,TarCom,primary,2))
+#endif
+		) {
 			primary = What_Weapon_Should_I_Use(TarCom);
 			if (Can_Fire(TarCom, primary, true) == FIRE_OK) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4599,7 +4627,8 @@ HRESULT STDMETHODCALLTYPE InfantryClass::Load(IStream * stream)
 	if (SUCCEEDED(result) && (CaptureFrames<0 || (CaptureFrames &&
 		(CaptureBegan<0 || CaptureBy<0 || CaptureSite<0 || CaptureFrom<0))))
 		return Swizzler.Fail(STG_E_INVALIDHEADER);
-	if (SUCCEEDED(result) && (unsigned(AutoDeployCell)>MAP_CELL_W*MAP_CELL_H ||
+	if (SUCCEEDED(result)) DeploySample=DeployMs ? GetTickCount() : 0;
+	if (SUCCEEDED(result) && (DeployMs>300000 || unsigned(AutoDeployCell)>MAP_CELL_W*MAP_CELL_H ||
 		(AutoDeployCell && AutoDeployOwner<0))) return Swizzler.Fail(STG_E_INVALIDHEADER);
 	return FAILED(result) ? result : NativeSave::RegisterLoadedTechno(*this);
 #else
@@ -4969,6 +4998,9 @@ int InfantryClass::Deploy_Or_Stop(void)
 // FUNCTION: GAMEMD 0x00522600
 int InfantryClass::IronCurtain(int duration, HouseClass * source, bool force_shield)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::AchievementCombat::Curtain::Target(duration,force_shield);
+#endif
 	int damage = Class->MaxStrength;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int mode=GameExtensions::Battle::Special::Organic(*this,source,duration,force_shield);
@@ -5118,7 +5150,10 @@ void InfantryClass::FUN_00522910(BuildingClass * building)
 		Limbo();
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (building->Occupants.Add(this)) Keep_Hidden_Update(HiddenRole::Occupier);
+		if (building->Occupants.Add(this)) {
+			Keep_Hidden_Update(HiddenRole::Occupier);
+			GameExtensions::Garrison::Joined(*building,*this);
+		}
 #else
 		building->Occupants.Add(this);
 #endif

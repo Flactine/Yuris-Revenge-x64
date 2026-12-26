@@ -20,17 +20,22 @@
     auto stale3=event3;
     ++stale3.actor.generation;
     CHECK(!W3::Plan(stale3,request3,flags3));
-    CHECK(W3::Plan(event3,request3,flags3) && request3.strength==31 && flags3==5);
-    CHECK(request3.owner.id==player.Fetch_ID() && request3.type.index==scrap.Fetch_Heap_ID() &&
-        request3.facing==123 && request3.offset_x==7 && request3.offset_y==-9);
-    CHECK(!W3::Plan(event3,request3,flags3));
+    // Preparation now consumes the provider choice into a native persistent
+    // snapshot. Delayed Limbo must never ask the provider to choose again.
+    CHECK(lost.WreckPrepared && lost.WreckPlan[11] && lost.WreckPlan[4]==31 && lost.WreckPlan[5]==5);
+    CHECK(lost.WreckPlan[0]==YR_TECHNO_UNIT && lost.WreckPlan[1]==scrap.Fetch_Heap_ID() &&
+        lost.WreckPlan[3]==player.Fetch_ID() && lost.WreckPlan[9]==0x7b00 &&
+        lost.WreckPlan[6]==origin.X+7 && lost.WreckPlan[7]==origin.Y-9 && lost.WreckPlan[8]==origin.Z);
+    CHECK(!W3::Plan(event3,request3,flags3) && lost.WreckPlan[11]);
     CHECK(!W3::KeepInactive(lost));
     lost.Deactivated=true;
+    CHECK(!W3::KeepInactive(lost));
+    lost.IsWreckage=true;
     CHECK(W3::KeepInactive(lost));
     lost.IsInLimbo=true;
     CHECK(!W3::KeepInactive(lost));
     lost.Deactivated=false;
     YR_TechnoRefV1 empty3=event3.actor;
-    request3.strength=0;
+    request3.struct_size=0;
     CHECK(B::PlaceWreck(request3,&empty3)!=1 && !empty3.registration);
 }

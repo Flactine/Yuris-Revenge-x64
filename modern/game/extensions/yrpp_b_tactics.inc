@@ -22,12 +22,19 @@ bool FollowRoute(FootClass& unit) noexcept {
     e.position={end.X,end.Y,end.Z};
     e.type_index=unit.TClass->Fetch_Heap_ID();
     e.data.route={unit.TClass->Name(),{pos.X,pos.Y,pos.Z},int(unit.CurrentMission),int(unit.MissionQueue),
-        unit.CaptureManager && unit.CaptureManager->CannotControlAnyMore(),int(unit.In_Air()),int(goal->Fetch_RTTI())};
+        unit.CaptureManager && unit.CaptureManager->CannotControlAnyMore(),int(unit.In_Air()),int(goal->Fetch_RTTI()),unit.Threat_Range(2)};
+    auto* const savedDestination=unit.MegaDestination;
+    auto* const savedTarget=unit.MegaTarget;
     const auto r=Decide(e);
+    if (unit.CurrentMission!=e.data.route.mission || unit.MissionQueue!=e.data.route.queued ||
+        unit.MegaDestination!=savedDestination || unit.MegaTarget!=savedTarget) return true;
     if (!r.value) return false;
     auto* leader=r.value==1 ? Live(&r.target) : nullptr;
     auto valid=[&]() {
         return Live(&e.actor)==&unit && House(e.owner)==unit.House && unit.MegaMissionIsAttackMove() &&
+            unit.IsActive && !unit.IsInLimbo && !unit.DestructionSettled && unit.Strength>0 &&
+            !unit.Deactivated && !unit.DriverKilled && !unit.IsInTransport &&
+            unit.MegaDestination==savedDestination && unit.MegaTarget==savedTarget &&
             (unit.MegaDestination ? unit.MegaDestination : unit.MegaTarget)==goal &&
             (!technoGoal || Live(&e.target)==goal) &&
             // Assign_Destination queries the moving destination's Head_To_Coord.
@@ -41,7 +48,8 @@ bool FollowRoute(FootClass& unit) noexcept {
     };
     bool committed=false;
     if (valid()) {
-        AbstractClass* next=leader ? static_cast<AbstractClass*>(leader) : goal;
+        AbstractClass* next=leader ? static_cast<AbstractClass*>(leader) :
+            (savedTarget ? savedTarget : savedDestination);
         unit.Assign_Destination(next,false);
         if (valid() && unit.NavCom==next) {
             if (leader) {
@@ -50,6 +58,8 @@ bool FollowRoute(FootClass& unit) noexcept {
             }
             if (valid() && (!leader || (unit.ArchiveTarget==leader &&
                 (unit.MissionQueue==MISSION_GUARD_AREA || unit.CurrentMission==MISSION_GUARD_AREA)))) {
+                if (leader) static_cast<FootClass*>(leader)->AttackMoveFollowerPressure+=
+                    unit.Fetch_RTTI()==RTTI_INFANTRY ? 1 : 3;
                 unit.ClearMegaMissionData();
                 committed=true;
             }
@@ -291,7 +301,11 @@ int32_t __cdecl Tactics(const YR_TechnoRefV1* actor,const YR_TechnoRefV1* target
                 row.detail.base.struct_size=sizeof(YR_BRouteFactsV1);
                 const YR_BRouteFactsV1 facts{row,int(f->MegaMissionIsAttackMove()),int(f->In_Air()),
                     f->TClass->Fetch_Heap_ID(),{pos.X,pos.Y,pos.Z}};
-                std::memcpy(out,&facts,sizeof(facts));
+                if (out->struct_size>=sizeof(YR_BRoutePressureV1)) {
+                    YR_BRoutePressureV1 pressure{facts,f->AttackMoveFollowerPressure};
+                    pressure.base.base.detail.base.struct_size=sizeof(pressure);
+                    std::memcpy(out,&pressure,sizeof(pressure));
+                } else std::memcpy(out,&facts,sizeof(facts));
             } else std::memcpy(out,&row,sizeof(row));
         } else std::memcpy(out,&full,sizeof(full));
     } else *out=q;
@@ -489,5 +503,9 @@ void Colorize(const TechnoClass& t,int kind,bool shrouded,int& brightness,unsign
         viewer.player_slot,viewer.owner_slot,viewer.allied};
     const auto r=Decide(e);
     tint=static_cast<unsigned short>(r.value);
-    if (r.dx) brightness=int(std::clamp<int64_t>(int64_t(brightness)+r.dx,0,4000));
+    int delta=r.dx;
+    const unsigned view=viewer.observer || viewer.player_slot<0 || viewer.owner_slot<0 ? 3 :
+        viewer.player_slot==viewer.owner_slot ? 0 : viewer.allied ? 1 : 2;
+    GameExtensions::PhobosTint(t,view,tint,delta);
+    if (delta) brightness=int(std::clamp<int64_t>(int64_t(brightness)+delta,0,4000));
 }

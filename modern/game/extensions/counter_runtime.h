@@ -4,6 +4,7 @@ struct YR_MissionPageV1;
 namespace GameExtensions::Counters { bool MissionPage(YR_MissionPageV1&); }
 #include "counter_policy.h"
 #include "rtti.hh"
+class CRCEngine;
 class ObjectClass;
 class BuildingClass;
 class UnitClass;
@@ -34,6 +35,7 @@ struct BlastLocation {
 inline uint32_t mask{};
 const YR_CounterPolicyV1* Policy();
 void Reset();
+int64_t NetCash(const HouseClass&);
 void DispatchChoice(HouseClass& owner);
 bool Inspect(const TechnoClass&,const char* key,YR_CounterValueV1& out);
 void DrawBars(const TechnoClass&,void*,YR_CounterPaintV1);
@@ -59,6 +61,8 @@ void UpdatePending(TechnoClass&);
 enum class OreRun { Native, Waiting, Retry, Return, MineHere, NoOre };
 OreRun LoadFromStation(UnitClass&,int radius,bool weighted);
 int Permission(const HouseClass&,const TechnoTypeClass&);
+bool VirtualBoon(const HouseClass&,const TechnoTypeClass&);
+void VirtualCRC(const HouseClass&,CRCEngine&);
 int VirtualCount(const HouseClass&,int type);
 bool VirtualLimitReached(const HouseClass&,const TechnoTypeClass&);
 int SpeedFactories(const HouseClass&,RTTIType,bool naval);
@@ -73,7 +77,7 @@ void PlantRosterChanged(HouseClass&);
 void BindFactoryPlant(const BuildingTypeClass&,const YR_SidebarConfigV2&);
 float ProductionCost(const HouseClass&,const TechnoTypeClass&,float native);
 unsigned VirtualFactoryPlans(const HouseClass&,RTTIType,bool naval);
-int RevokeVirtual(HouseClass&,int type,int group,int amount);
+int RevokeVirtual(HouseClass&,int type,int group,int amount,bool newest=false);
 int GrantVirtual(HouseClass&,int type,int group);
 int RevokeVirtualGroup(HouseClass&,int group,int amount);
 void VirtualBudget(const HouseClass&,long long& supply,long long& load);

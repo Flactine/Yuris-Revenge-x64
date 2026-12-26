@@ -1,35 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "game/extensions/yrpp_b2_labels.inc"
-#include "scheme.h"
 #include "game/ares_slot_colors.h"
-#include "game/spawn_playback.h"
-#include "game/spawn_replay.h"
-#include <cstring>
+#include <cstdint>
 
 namespace YR::Spawn {
-inline bool PlainSpawnLobby(const Config* lobby)
+// The map seed and numeric roster cannot distinguish two UIMD remappings.
+// Bind the ordered scheme names once at connection, excluding translations
+// and the menu-only RGB swatches. Separate names with a zero byte.
+inline std::uint64_t ColorSignature()
 {
-    return lobby && lobby->mode == Mode::Skirmish && lobby->playerCount == 1 &&
-        !lobby->forceMultiplayer && Session.Type == GAME_SKIRMISH &&
-        !Session.Record && !Session.Play && !lobby->recordReplay && !lobby->replayFile[0] &&
-        !Replay::Playing() && !Replay::Active();
-}
-
-// Only accept a positive reply for this exact ordered pair. A menu fallback
-// can have the same numeric value, so do not use it as evidence on restore.
-inline int BoundSpawnScheme(int color)
-{
-    const int size = ColorSchemes.Count();
-    if (color < 0 || color >= size / 2 || (size & 1)) return -1;
-    const int scheme = GameExtensions::Battle::Labels::Scheme(color, size);
-    if (scheme != color * 2 + 1) return -1;
-    const auto* base = ColorSchemes[scheme - 1];
-    const auto* shade = ColorSchemes[scheme];
-    if (!base || !shade || base->ID != scheme || shade->ID != scheme + 1 ||
-        base->IntensityLevels != 1 || shade->IntensityLevels != 53 || !shade->Converter ||
-        !base->Name || !*base->Name || !shade->Name || _stricmp(base->Name, shade->Name))
-        return -1;
-    return scheme;
+    std::uint64_t hash=14695981039346656037ULL;
+    auto add=[&](const char* name) {
+        do {
+            unsigned char c=*name;
+            if (c>='A' && c<='Z') c+='a'-'A';
+            hash=(hash^c)*1099511628211ULL;
+        } while (*name++);
+    };
+    const auto& palette=AresUI::PlayerColors;
+    for (int i=0; i<palette.Count; ++i) add(palette.Slots[i].Scheme);
+    add(palette.Observer.Scheme);
+    return hash;
 }
 }

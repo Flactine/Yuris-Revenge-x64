@@ -97,6 +97,8 @@ AITriggerTypeClass::AITriggerTypeClass(const char *name) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	RawTriggerLevel = 0;
 	ConditionGate = {};
+    ScheduleRules={-1,0,-1,0};
+    for (auto& cooldown:ScheduleCooldown) cooldown=0;
 #endif
 	memset(Params.Data, 0, sizeof(Params.Data));
 
@@ -154,6 +156,10 @@ HRESULT STDMETHODCALLTYPE AITriggerTypeClass::Save(IStream * stream, BOOL cleard
 void AITriggerTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    crc(ScheduleRules.group);crc(ScheduleRules.priority);crc(ScheduleRules.maximum);crc(ScheduleRules.timeout);crc(ScheduleRules.map_roles);
+    for (const auto cooldown:ScheduleCooldown) if (cooldown) crc(cooldown);
+#endif
 
 	crc(Type);
 	crc(Scope);
@@ -819,6 +825,8 @@ bool AITriggerTypeClass::Read_INI(CCINIClass & ini)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		RawTriggerLevel = GameExtensions::AIConditions::RawLevel(tok);
 		ConditionGate = {};
+    ScheduleRules={-1,0,-1,0};
+    for (auto& cooldown:ScheduleCooldown) cooldown=0;
 #endif
 		TechLevelNeeded = 0;
 		tok = strtok(NULL, ",");

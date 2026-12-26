@@ -54,6 +54,9 @@ namespace FPSCounter { extern unsigned CurrentFrameRate; }
 #include "fog.h"
 #include "font.h"
 #include "foot.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/sea_coverage.h"
+#endif
 #include "globals.h"
 #include "house.h"
 #include "incdec.h"
@@ -136,6 +139,9 @@ namespace FPSCounter { extern unsigned CurrentFrameRate; }
 #include <vector>
 #endif
 #include <wchar.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/local_scene.inc"
+#endif
 
 Tactical * TacticalMap;
 
@@ -1417,7 +1423,11 @@ int32_t __cdecl BattleProject(YR_BPointV1 p,YR_BPointV1* out) noexcept {
 		p.z< -32767 || p.z>32767) return 0;
 	Point2D point;
 	if (!TacticalMap->Coord_To_Pixel(Coord(p.x,p.y,p.z),point)) return 0;
-	*out={point.X,point.Y,0};
+	// Projected z is a local visibility bit. Legacy hosts return zero.
+	const auto cell=Coord(p.x,p.y,p.z).As_Cell();
+	const bool visible=PlayerPtr && Map.In_Radar(cell) && !Map[cell].Is_Shrouded() &&
+		!Map.Is_Fogged(Map[cell].Center_Coord());
+	*out={point.X,point.Y,visible ? 1 : 0};
 	return 1;
 }
 int32_t BattleArt(const YR_BStampV1* rows,uint32_t n,ConvertClass* remap) noexcept {
@@ -1874,6 +1884,7 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #endif
 		Draw_Radial_Indicators();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::LocalScene::Draw();
 		AresBounty::Draw(*this);
 		GameExtensions::Lines::DrawGroup(*this);
 #endif
@@ -4414,13 +4425,18 @@ void Tactical::Draw_Rally_Points(bool inshroud)
 		ObjectClass * object = CurrentObject[index];
 		if (object->Fetch_RTTI() == RTTI_BUILDING && object->IsActive && object->IsSelected) {
 			BuildingClass * building = (BuildingClass *)object;
-			if (building->House == PlayerPtr && building->Is_Move_Override() &&
-				building->ArchiveTarget != NULL) {
+            if (building->House != PlayerPtr) continue;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            if (building->CurrentMission==MISSION_DECONSTRUCTION) continue;
+#endif
+            auto draw=[&](AbstractClass* target,bool secondary) {
+                if (!target) return;
 				Coord center = building->Center_Coord();
 				Point2D start;
 				Coord_To_Pixel(center, start);
 				start += Point2D(TacticalRect.X, TacticalRect.Y);
-				Coord rally = building->ArchiveTarget->Center_Coord();
+				Coord rally = target->Center_Coord();
+                if (!Map.Is_Valid(rally.As_Cell())) return;
 				rally.Z = Map.Get_Height_GL(rally);
 				if (Map[rally].IsUnderBridge) {
 					rally.Z += BRIDGE_LEPTON_HEIGHT;
@@ -4434,7 +4450,7 @@ void Tactical::Draw_Rally_Points(bool inshroud)
 				if (Clip_Line_To_Rect(start, end, TacticalRect)) {
 					LogicalSurface->Draw_Masked_Dashed_Line(start, end, shadow, _pattern, phase, inshroud);
 				}
-				RGBClass & rgb = building->House->RemapColorRGB;
+				RGBClass rgb = secondary ? RGBClass(255,255,255) : building->House->RemapColorRGB;
 				int color = DSurface::Build_Hicolor_Pixel(rgb);
 				start.Y--;
 				end.Y--;
@@ -4446,9 +4462,14 @@ void Tactical::Draw_Rally_Points(bool inshroud)
 				if (Clip_Line_To_Rect(start, end, TacticalRect)) {
 					LogicalSurface->Draw_Masked_Dashed_Line(start, end, color, _pattern, phase, inshroud);
 				}
-			}
-		}
-	}
+            };
+            if (building->Is_Move_Override()) draw(building->ArchiveTarget,false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            if (building->SecondaryRally && GameExtensions::RuleViews::HasSecondaryRallyPoint(building->Class))
+                draw(building->SecondaryRally,true);
+#endif
+        }
+    }
 }
 
 static bool WaypointLinePattern[16] = {

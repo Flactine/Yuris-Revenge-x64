@@ -178,6 +178,7 @@ BattleView Battlefield_View() noexcept;
 bool Battlefield_Active() noexcept;
 bool Battlefield_Fixed() noexcept;
 void Toggle_Floating_Radar() noexcept;
+bool Select_Overlay_State(int state) noexcept;
 void Show_Overlay_Tab() noexcept;
 bool Select_Overlay_Category(int page, bool cycle = false) noexcept;
 void Change_Build_Grid(bool toggleQuick) noexcept;

@@ -12,5 +12,6 @@ RTTIType Kind(const TechnoTypeClass&);
 bool Native(const TechnoTypeClass&);
 bool Restricted(const TechnoTypeClass&);
 bool Allows(const BuildingTypeClass&,const TechnoTypeClass&);
+bool Allows(const BuildingClass&,const TechnoTypeClass&);
 bool NativeSite(const BuildingTypeClass&);
 }

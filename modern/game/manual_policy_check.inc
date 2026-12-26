@@ -13,6 +13,12 @@
 #include "warhead.h"
 #include "weapon.h"
 #include "_weapon.h"
+#include "laser.h"
+#include "bsurface.h"
+#include "_surface.h"
+#include "game/extensions/yrpp_b3_air.inc"
+#include "scheme.h"
+extern CCINIClass ArtINI;
 #include "event.h"
 #include "queue.h"
 
@@ -1416,9 +1422,76 @@ static void CheckWarheadPolicy()
     RuleINI = original;
 }
 
+static void CheckGatherPalette()
+{
+    using GameExtensions::Battle::AirArt::GatherPalette;
+    AnimTypeClass ore("P6_ORE");
+    BSurface surface(1,1,2);
+    auto* saved=VisibleSurface;
+    VisibleSurface=&surface;
+    Verify(!GatherPalette(ore,nullptr),"gather without palette retains native drawer");
+    char temp[MAX_PATH]{};
+    const auto n=GetTempPathA(MAX_PATH,temp);
+    Verify(n && n<MAX_PATH && _snprintf_s(ore.CustomPalette,sizeof(ore.CustomPalette),_TRUNCATE,
+        "%syr-ore-%lu-%llu.pal",temp,GetCurrentProcessId(),GetTickCount64())>0,"ore test path");
+    const auto file=CreateFileA(ore.CustomPalette,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    Verify(file!=INVALID_HANDLE_VALUE,"create temporary gathering palette");
+    unsigned char colors[768]{};
+    colors[3]=63;
+    DWORD written{};
+    const bool ok=WriteFile(file,colors,sizeof(colors),&written,nullptr) && written==sizeof(colors);
+    CloseHandle(file);
+    auto* custom=GatherPalette(ore,nullptr);
+    const bool removed=DeleteFileA(ore.CustomPalette);
+    Verify(ok && removed && custom && GatherPalette(ore,nullptr)==custom,"gather uses animation palette cache");
+    AnimTypeClass missing("P6_ORE_MISSING");
+    strcpy_s(missing.CustomPalette,"P6_MISSING_ORE_TEST.PAL");
+    Verify(GatherPalette(missing,custom)==custom,"missing gathering palette keeps caller's drawer");
+    AresUI::RebindTheaterPalettes();
+    Verify(!GatherPalette(ore,nullptr),"gather retains no borrowed drawer across theater reset");
+    VisibleSurface=saved;
+}
+
+static void CheckAnimRemap(HouseClass& player)
+{
+    using namespace GameExtensions;
+    CCINIClass rules,map;
+    auto* saved=RuleINI;
+    RuleINI=&rules;
+    const int base=ColorSchemes.Count(), previous=player.Scheme;
+    ColorScheme a,b,c,d;
+    a.Name=_strdup("P6_A"); b.Name=_strdup("P6_A"); b.IntensityLevels=53;
+    c.Name=_strdup("P6_B"); d.Name=_strdup("P6_B"); d.IntensityLevels=53;
+    player.Scheme=base+1;
+    AnimTypeClass lit("P6_LIT"),plain("P6_PLAIN");
+    lit.AltPalette=plain.AltPalette=true;
+    rules.Put_String("AudioVisual","AnimRemapDefaultColorScheme","P6_A");
+    rules.Put_String("AudioVisual","AnimRemapUseInvokerFallback","yes");
+    map.Put_String("AudioVisual","AnimRemapDefaultColorScheme","P6_B");
+    ArtINI.Put_String(lit.Name(),"AltPalette.ApplyLighting","yes");
+    ArtINI.Put_String(plain.Name(),"AltPalette.UseInvokerFallback","no");
+    ConfigureScenarioDisplay(&map);
+    Verify(Phase3Rules::DefaultAnimScheme()==base+2 &&
+        Phase3Rules::UnownedAnimScheme(&lit,nullptr)==base+3 &&
+        Phase3Rules::UnownedAnimScheme(&lit,&player)==base+1 &&
+        Phase3Rules::UnownedAnimScheme(&plain,&player)==base+2,
+        "unowned animation uses map scheme, invoker opt-out and lit pair");
+    ClearScenarioDisplay();
+    Verify(Phase3Rules::DefaultAnimScheme()==-1 &&
+        Phase3Rules::UnownedAnimScheme(&lit,&player)==-1,"clearing releases animation scheme rules");
+    ConfigureScenarioDisplay(nullptr);
+    Verify(Phase3Rules::DefaultAnimScheme()==base,"map scheme does not leak into next scenario");
+    ClearScenarioDisplay();
+    ArtINI.Clear(lit.Name());
+    ArtINI.Clear(plain.Name());
+    player.Scheme=previous;
+    RuleINI=saved;
+}
+
 static void CheckWeaponPolicy()
 {
     using namespace GameExtensions;
+    CheckGatherPalette();
     CCINIClass rules;
     auto* original = RuleINI;
     RuleINI = &rules;
@@ -1427,7 +1500,19 @@ static void CheckWeaponPolicy()
     UnitTypeClass carrier("P4_WEAPON_CARRIER");
     noDelay.Burst = 3;
     rules.Put_String(noDelay.Name(), "Burst.NoDelay", "yes");
+    rules.Put_String("AudioVisual","LaserZAdjust","-36");
+    rules.Put_String(noDelay.Name(),"LaserZAdjust","0");
+    WeaponTypeClass positive("P6_POS"),extreme("P6_EXTREME");
+    rules.Put_String(positive.Name(),"LaserZAdjust","4096");
+    rules.Put_String(extreme.Name(),"LaserZAdjust","-2147483648");
     ConfigureScenarioDisplay(nullptr);
+    Verify(Phase3Rules::LaserDepth(&ordinary,-12)==-48 &&
+        Phase3Rules::LaserDepth(&ordinary,12)==-36 &&
+        Phase3Rules::LaserDepth(&noDelay,-12)==-12 &&
+        Phase3Rules::LaserDepth(&positive,-12)==4084 &&
+        Phase3Rules::LaserDepth(&extreme,-12)==-12 &&
+        Phase3Rules::LaserDepth(nullptr,-12)==-12,
+        "laser applies global depth after building clamp with explicit zero override");
     Verify(WeaponPolicy::Available(), "weapon policy capability is published");
     Verify(WeaponPolicy::BurstNoDelay(&noDelay) &&
         !WeaponPolicy::BurstNoDelay(&ordinary),
@@ -1459,6 +1544,14 @@ static void CheckWeaponPolicy()
     };
     Shooter full;
     full.data.Weapon = &noDelay;
+    ordinary.IsHouseColor=false;
+    {
+        const Coord start(64,80,32);
+        auto* beam=full.CreateLaser(&full,0,&ordinary,start);
+        Verify(beam && beam->ZAdjust==-36 && beam->Start==start,
+            "stationary laser receives depth once without moving the muzzle");
+        delete beam;
+    }
     full.BurstIndex = 1;
     TechnoPolicy::FireBurstNoDelay(full, nullptr, 0);
     Verify(full.fires == 2 && full.BurstIndex == 0 && full.Arm.Value() == 22,
@@ -1532,6 +1625,7 @@ static void CheckWeaponPolicy()
     YR::Recording::Reset();
     ClearScenarioDisplay();
     Verify(!WeaponPolicy::BurstNoDelay(&noDelay), "clearing rules releases weapon policy lookup");
+    Verify(Phase3Rules::LaserDepth(&ordinary,-12)==-12,"clearing rules drops laser depth");
     {
         NativeSave::PolicyRestore restoring(loaded);
         ConfigureScenarioDisplay(nullptr);
@@ -1544,6 +1638,7 @@ static void CheckWeaponPolicy()
     rules.Clear();
     ConfigureScenarioDisplay(nullptr);
     const auto plain = TechnoRules();
+    Verify(Phase3Rules::LaserDepth(&ordinary,-12)==-12,"laser adjustment does not leak into the next scenario");
     Verify(!WeaponPolicy::BurstNoDelay(&noDelay) &&
         !(plain.features & PH_BURST_NO_DELAY), "ordinary weapons leave the policy feature clear");
     NativeSave::PolicyBlock savedPlain;

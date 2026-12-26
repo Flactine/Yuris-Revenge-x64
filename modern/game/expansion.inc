@@ -125,12 +125,15 @@ bool PlanExpansion(UnitClass& u,bool scripted)
         !u.House || u.House->Is_Human_Player() || !u.House->IsStarted || u.House->IsDefeated ||
         !u.House->ConYards.Count() || !u.IsActive || u.IsInLimbo || !u.Strength || u.IsInTransport ||
         u.IsDeactivated() || Session.Type!=GAME_SKIRMISH || !Enabled()) return false;
+    const bool forward=!scripted && GameExtensions::AIField::ForwardActive(*u.House);
+    const YR_BaseRulesDataV1 fallback{};
     const auto* p=GameExtensions::Phase3Rules::Base();
-    if (!p || !(p->present&YR_BASE_RULES_PLANNER) || !p->planner ||
-        ((p->present&YR_BASE_RULES_EXPAND) && !p->expand)) return false;
+    if ((!p || !(p->present&YR_BASE_RULES_PLANNER) || !p->planner) && !forward) return false;
+    if (!p) p=&fallback;
+    if ((p->present&YR_BASE_RULES_EXPAND) && !p->expand) return false;
     auto& s=u.House->Expansion;
     auto& planner=u.House->Planner;
-    if (!scripted && (!planner.demand || !Adaptive(*u.House))) return false;
+    if (!scripted && !forward && (!planner.demand || !Adaptive(*u.House))) return false;
     if (s.vehicle && (Frame<s.last || std::int64_t(Frame)-s.last>90)) s={};
     if (s.vehicle && s.vehicle!=u.Fetch_ID()) return false;
     // A script can replace this vehicle's marker without changing its ID.
@@ -176,9 +179,11 @@ bool PlanExpansion(UnitClass& u,bool scripted)
         if (s.next && int(unsigned(Frame)-unsigned(s.next))<0) return false;
         auto* yard=u.House->ConYards[0];
         if (!yard || !Map.In_Radar(yard->Get_Cell())) return false;
-        const int validated=planner.order==u.Class->HeapID+1 ? s.preferred : 0;
+        const int validated=planner.order==u.Class->HeapID+1 ? s.preferred :
+            forward ? u.House->AIForward.preferred:0;
         planner.order=0;
-        s={u.Fetch_ID(),validated ? 1024 : 0,pack(yard->Get_Cell()),validated,0,Frame,int(scripted)};
+        const Cell origin=forward ? GameExtensions::AIField::ForwardOrigin(*u.House,yard->Get_Cell()):yard->Get_Cell();
+        s={u.Fetch_ID(),validated ? 1024 : 0,pack(origin),validated,0,Frame,int(scripted)};
     }
     s.last=Frame;
     const int budget=(p->present&YR_BASE_RULES_EXPANSION_BUDGET) ? p->expansion_budget : 16;
@@ -187,7 +192,7 @@ bool PlanExpansion(UnitClass& u,bool scripted)
     for (int i=0;i<4 && s.step<1024;++i) {
         if (!TakeProbe(Frame,budget)) return true;
         const auto cell=ProbeCell(unpack(s.origin),s.step++);
-        if (!SupportsYard(u,cell)) continue;
+        if (!SupportsYard(u,cell) || (forward && !GameExtensions::AIField::ForwardSiteAllowed(*u.House,cell))) continue;
         int ore=0;
         for (const auto delta:{Cell(-5,0),Cell(5,0),Cell(0,5),Cell(0,-5)}) {
             const Cell at=cell+delta;
@@ -202,12 +207,14 @@ bool PlanExpansion(UnitClass& u,bool scripted)
     if (!s.preferred) { pause(); return false; }
     if (!TakeProbe(Frame,budget)) return true;
     auto target=unpack(s.preferred);
-    if (!SupportsYard(u,target)) { pause(); return false; }
+    if (!SupportsYard(u,target) || (forward && !GameExtensions::AIField::ForwardSiteAllowed(*u.House,target))) { pause(); return false; }
+    if (forward) GameExtensions::AIField::ForwardSite(*u.House,target);
     u.Plan_Deploy(target,unsigned(stall));
     planner.lastCell=pack(u.Get_Cell());
     planner.lastProgress=Frame;
     if (!u.AutoDeployCell) { pause(); return false; }
     s.step=-1;
+    if (forward) GameExtensions::AIField::ForwardStarted(u);
     u.Assign_Destination(&Map[target],true);
     u.QueueMission(MISSION_MOVE,false);
     return true;
@@ -266,7 +273,8 @@ void AdvanceExpansion(HouseClass& h)
 {
     auto& p=h.Planner;
     auto& s=h.Expansion;
-    if (!p.demand || !Adaptive(h) || !MayExpand() || !h.ConYards.Count()) return;
+    const bool forward=GameExtensions::AIField::ForwardActive(h);
+    if ((!p.demand && !forward) || (!Adaptive(h) && !forward) || (!MayExpand() && !forward) || !h.ConYards.Count()) return;
     if (s.vehicle) {
         if (Frame>=s.last && std::int64_t(Frame)-s.last<=90) return;
         s={};
@@ -279,8 +287,8 @@ void AdvanceExpansion(HouseClass& h)
     };
     // Recheck the exact original demand before spending. A temporarily
     // blocked site may already have recovered while another order ran.
-    const auto* target=BuildingTypes[p.demand-1];
-    if (!target || !h.Base.Next_Buildable(target->HeapID)) { p.demand=0; pause(); return; }
+    const auto* target=unsigned(p.demand-1)<unsigned(BuildingTypes.Count()) ? BuildingTypes[p.demand-1]:nullptr;
+    if (!forward && (!target || !h.Base.Next_Buildable(target->HeapID))) { p.demand=0; pause(); return; }
     const auto* unit=h.Get_First_Ownable(Rule->BaseUnit);
     if (!unit || unit->Naval || !unit->DeploysInto || !unit->DeploysInto->IsConstructionYard) { pause(); return; }
     if (p.order) {
@@ -331,14 +339,18 @@ void AdvanceExpansion(HouseClass& h)
         if (Map.In_Radar(at) && (zone=Map.Get_Cell_Zone(&at,unit->MZone,false))>=0) break;
     }
     if (zone<0) { pause(); return; }
-    const auto anchor=h.ConYards[0]->Get_Cell();
+    const auto anchor=forward ? GameExtensions::AIField::ForwardOrigin(h,h.ConYards[0]->Get_Cell()):h.ConYards[0]->Get_Cell();
     for (int i=0;i<16 && s.step<1024;++i) {
         if (!TakeProbe(Frame,Budget())) return;
         const auto at=ProbeCell(anchor,s.step++);
-        if (!Supports(h,*unit,zone,at)) continue;
+        if (!Supports(h,*unit,zone,at) || (forward && !GameExtensions::AIField::ForwardSiteAllowed(h,at))) continue;
+        if (!GameExtensions::AIField::PlanningBudget(h,(std::max)(0,unit->Cost_Of(&h)),
+            (power ? (std::max)(0,power->Cost_Of(&h)):0)+(refinery ? (std::max)(0,refinery->Cost_Of(&h)):0))) return;
         s.preferred=1+at.Y*MAP_CELL_W+at.X;
+        if (forward) GameExtensions::AIField::ForwardSite(h,at);
         p.order=unit->HeapID+1; p.stage=-1; p.lastProgress=Frame; p.lastCell=-1;
         h.BuildUnit=unit->HeapID;
+        GameExtensions::AIField::Receipt(h,2,true);
         return;
     }
     if (s.step>=1024) pause();

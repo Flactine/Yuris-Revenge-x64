@@ -7,6 +7,10 @@
 #include "ftimer.h"
 #include "iloco.h"
 #include "team.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/ai_field_runtime.h"
+#include "game/extensions/ai_defense_prediction.h"
+#endif
 #include "techno.h"
 
 class UnitClass;
@@ -65,7 +69,17 @@ class FootClass : public TechnoClass
 		Cell LastPathingCell;
 		Cell LastAdjacencyCell;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        GameExtensions::AIField::JobState AIJob;
+        GameExtensions::AIField::DeploymentState AIDeployment;
+        GameExtensions::AIField::DeploymentMotion AIDeployMotion;
+        YR_OBJECT_LINK(ObjectClass, AIDeployNext);
+        GameExtensions::AIField::SupportMemberState AISupport;
+        YR_OBJECT_LINK(AbstractClass, AISupportTarget);
+        YR_OBJECT_LINK(AbstractClass, AISupportDestination);
+        GameExtensions::AIField::DefenseMotion AIDefenseMotion;
+        YR_OBJECT_LINK(TechnoClass, AITaskTarget);
 		int ActiveSensorCell;
+		int AttackMoveFollowerPressure; // decays on this unit's own simulation tick
 		FactoryClass * MobileFactory;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

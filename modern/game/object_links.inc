@@ -6,6 +6,8 @@
 #include "blight.h"
 #include "builtype.h"
 #include "game/transport_restore.h"
+#include "game/extensions/selected_display.h"
+#include "game/extensions/water_art.h"
 #include "bullet.h"
 #include "game/extensions/observation_runtime.h"
 #include "bullettype.h"
@@ -181,7 +183,14 @@ void FinishRestore(bool resolved) {
         r->factoryOwned = false;
         r->loading = !resolved;
         r->rebuildLists = resolved;
-        if (resolved) r->Queue(registry.dirty);
+        if (resolved) {
+            if (const auto* t=dynamic_cast<const TechnoClass*>(r->object)) {
+                GameExtensions::SelectedDisplay::UniqueRestoring(*t,r->order);
+                if (const auto* b=dynamic_cast<const BuildingClass*>(t);b && b->IsActive && !b->IsInLimbo &&
+                    GameExtensions::WaterArt::active) GameExtensions::WaterArt::Change(*b,b->Get_Cell(),false);
+            }
+            r->Queue(registry.dirty);
+        }
     }
 }
 }
@@ -393,6 +402,23 @@ void Restoring(AbstractClass* receiver, bool factoryOwned) {
     Swizzler.FinishObjectLinks = FinishRestore;
 }
 
+bool HasIncomingShot(const BulletClass& target)
+{
+    auto& registry=State();
+    registry.Flush();
+    const auto key=reinterpret_cast<std::uintptr_t>(static_cast<const AbstractClass*>(&target));
+    // Inspect just this round's subscribers. Unrelated links (e.g. a
+    // projectile used as an animation owner) do not reserve the target.
+    for (auto it=registry.incoming.lower_bound({key,0});
+         it!=registry.incoming.end() && it->first.first==key;++it) {
+        auto* o=it->second.object;
+        if (!o || o->Fetch_RTTI()!=RTTI_BULLET) continue;
+        auto* shot=static_cast<BulletClass*>(o);
+        if (shot->IsActive && !shot->IsInLimbo && shot->TarCom==&target) return true;
+    }
+    return false;
+}
+
 void RedirectIncoming(TechnoClass& victim,BulletClass& flare)
 {
     auto& registry=State();
@@ -516,6 +542,8 @@ void FootClass::Collect_Object_Links(Collector& links) const
     links.Link(SuspendedNavCom);
     links.Link(HeldSpeedDestination);
     links.Link(HeldSpeedTarget);
+    links.Link(AITaskTarget);
+    links.Link(AISupportTarget);links.Link(AISupportDestination);links.Link(AIDeployNext);
     links.Link(MegaDestination);
     links.Link(MegaTarget);
     links.Link(Member);
@@ -539,6 +567,9 @@ void UnitClass::Collect_Object_Links(Collector& links) const
 
 void HouseClass::Collect_Object_Links(Collector& links) const
 {
+    links.Link(AIPredictedThreat);
+    links.Link(AIAttacker);
+    links.Link(AIVictim);
     links.Link(ToCapture);
     links.Entries(ConYards);
     links.Entries(Buildings);
@@ -561,6 +592,7 @@ void TeamClass::Collect_Object_Links(Collector& links) const
     links.Link(Zone);
     links.Link(MissionTarget);
     links.Link(RaidObjective);
+    links.Link(AISupportTarget);links.Link(AISupportMission);links.Link(AISupportThreat);
     links.Link(UnusedPtr1);
 }
 
@@ -621,6 +653,7 @@ void TechnoClass::Collect_Object_Links(Collector& links) const
 void BuildingClass::Collect_Object_Links(Collector& links) const
 {
     TechnoClass::Collect_Object_Links(links);
+    links.Link(SecondaryRally);
     links.Link(WhomToRepay);
     links.Link(AnimToTrack);
     links.Link(PrismSupportTarget);

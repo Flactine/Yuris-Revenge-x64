@@ -243,6 +243,7 @@ bool LineCheck(FactoryClass& f,HouseClass& h,const TechnoTypeClass& t,bool resum
     return false;
 }
 void LineChange(FactoryClass& f,int reason) noexcept {
+    AIField::FactoryChanged(f,reason);
     if (!Enabled(YR_B_LINE_CHANGE)) return;
     auto e=Native(YR_B_LINE_CHANGE,0);
     e.instance=f.Fetch_ID();
@@ -356,6 +357,7 @@ void Offer::Finish(FactoryClass* f) noexcept {
 }
 Offer::~Offer() { if (pending) Finish(nullptr); }
 bool AllowSite(const HouseClass& h,const BuildingTypeClass& type,const Cell& site) noexcept {
+    if (!AIField::AllowedSite(h,type,site)) return false;
     if (!Enabled(YR_B_SITE_CHECK) || h.Is_Human_Player() || h.Is_Player_Control() ||
         !h.IsStarted || h.IsDefeated || Session.Type==GAME_NORMAL) return true;
     auto e=Native(YR_B_SITE_CHECK,1,&h);

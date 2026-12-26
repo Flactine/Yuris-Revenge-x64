@@ -88,6 +88,8 @@ enum {
     // Once per eligible explosion with burrowed candidates. Same input
     // as BLAST_SHAPE. 0 skips, 1 uses xyz distance, 2 uses xy distance.
     YR_B_BLAST_DEPTH,
+    // PRE_FIRE: flags bit 16 is direct-shot lane 1, explicit native action is
+    // lane 0. kind 14 pending, 15 complete, 16 retire a changed binding.
     YR_B_ROTATION, YR_B_MOUNT_DRAW, YR_B_PRE_FIRE,
     // PROTECTION: kind 1 iron curtain, 2 force shield. hit_policy supplies
     // warhead, amount and victim. instance 0 impact, 1 receive. Return
@@ -289,6 +291,7 @@ enum {
     // PASS retains legacy pricing. No extra purifier or rounding on SET.
     // FIRE_OWNER: unowned building fire animation. kind=Makes_Infantry,
     // type_index=weapon ID, scene.type_name=animation. SET 1 uses firer.
+    // FIRE_OWNER kind 2: SET 32|owner-kind(0..6)|remap(16), CreateUnit takes precedence.
     YR_B_INFANTRY_LOAD,YR_B_HARVEST_QUOTE,YR_B_FIRE_OWNER,
     YR_B_UNIT_RULE,
     // Same non-null target requested again. No change to native orders.
@@ -347,6 +350,13 @@ enum {
     // BY_INVOKER handles attribution instead of the old ANIM_HIT query.
     // A filtered tick bypasses ANIM_DAMAGE too. Zero preserves both paths.
     YR_B_ANIM_POLICY,
+    YR_B_FLIGHT_RULES,
+    // Per-impact extra-warhead program. kind=0 borrows a bounded plan;
+    // kind=1 checks current target filters, trigger_plan.distance=row ordinal.
+    // Host interleaves native RNG, filter queries and child detonations.
+    YR_B_EXTRA_WARHEADS,
+    // Chained final floating-point threat, after native and Phobos bonuses.
+    YR_B_EXTRA_THREAT,
     YR_B_LIMIT
 };
 enum { YR_B_ANIM_ONCE=1, YR_B_ANIM_POWER=2, YR_B_ANIM_BY_INVOKER=4 };
@@ -369,7 +379,9 @@ enum { YR_B_CHUTE_NO_ART=-3 };
 enum {
     YR_B_TARGET_BUILDING_FACTS=256,
     YR_B_TARGET_STRANGE=512,
-    YR_B_TARGET_CAN_C4=1024
+    YR_B_TARGET_CAN_C4=1024,
+    // SPECIAL_RULE 7: exact live ground/deck facts; EMPTY is a cell target.
+    YR_B_TARGET_SURFACE_FACTS=2048,YR_B_TARGET_WATER=4096,YR_B_TARGET_EMPTY=8192
 };
 // AIR_DRAW 3/4 harvesting only: with flags bit 0, observer contains
 // TotalFramesWalked. Add to tick as uint32_t modulo 2^32 before reducing.
@@ -553,7 +565,7 @@ enum { YR_B_ECON_REPAIR=1,YR_B_ECON_RESCAN,YR_B_ECON_REFINERY,YR_B_ECON_STORAGE,
 // (-1 silent or valid sound index). SETTLED is a synchronous notification.
 // original=actual credit delta or shield loss; type_index=ore slot, -1,
 // or warhead. actor=station/victim, target=incoming unit/attacker.
-enum { YR_B_SETTLED_ORE=1,YR_B_SETTLED_GRIND,YR_B_SETTLED_SHIELD };
+enum { YR_B_SETTLED_ORE=1,YR_B_SETTLED_GRIND,YR_B_SETTLED_SHIELD,YR_B_SETTLED_REPAIR };
 // DEFEND/STATION/CAPTURE_SELL/ANGER/HUNT start at 1. SET 0 vetoes.
 // HUNT is independent of SALE and carries only the acting house.
 // target is the threat or candidate station. ANGER has no actor,
@@ -610,6 +622,15 @@ enum { YR_B_BURST_FIRED=1,YR_B_BURST_SWITCH,YR_B_BURST_IDLE,YR_B_SKIP_CHARGE };
 // flight.weapon and weapon_name identify the weapon. SET 1 with dx,dy
 // in leptons (-4096..4096). Use only local randomness. Does not move aim.
 enum { YR_B_END_LASER=1,YR_B_END_BOLT,YR_B_END_BEAM };
+// SPLIT_TARGETS kind=-1: optional SET reply. Without OPTIONS only value is used.
+// dx = radius in leptons (0..524288), dy = fallback cell range (-1 disables,
+// 0..2048), vx = probability of accepting the shooter (0..1). count = flags.
+// No target selection or simulation RNG in the provider.
+enum { YR_B_SPLIT_OPTIONS=1, YR_B_SPLIT_CYLINDRICAL=2, YR_B_SPLIT_REPEAT=4 };
+// CELLS is non-split airburst. SET count=OPTIONS, value 1 evenly spaced
+// or 2 random Cluster cells. Without OPTIONS launch at every valid cell.
+// FILTER checks one candidate with the child weapon. SET 0 vetoes.
+enum { YR_B_SPLIT_CELLS=1, YR_B_SPLIT_FILTER=2 };
 // PULSE_SLOT is a pure, repeatable query (including cursor previews).
 // actor/instance = site/ref ID, owner = launching house, type_index = super,
 // position = cell, target = current cell occupant if available. Return a
@@ -1023,6 +1044,8 @@ typedef struct YR_BSceneV1 {
     int32_t frame,layer,palette,facing,resource,brightness,observer,flags;
     const char* type_name; // Borrowed particle INI name; these types have no numeric ID.
 } YR_BSceneV1;
+// RECRUIT kind=1: action.waypoint is a team catalog ordinal; kind=0
+// has no type identity. This reuses an otherwise absent waypoint.
 typedef struct YR_BActionV1 {
     int32_t space,number,parameter,waypoint,format,first;
 } YR_BActionV1;
@@ -1182,7 +1205,8 @@ typedef struct YR_BSuccessorV1 { int32_t index,action,flags; } YR_BSuccessorV1;
 // SW_PLAN original>=0 with CAN_READY_NEW allows GRANT_ONCE|READY_NEW.
 // Only a newly granted slot becomes ready. Existing grants are unchanged.
 // Never combine READY_NEW with another charge action or use on STORE.
-enum { YR_B_CAN_READY_NEW=1,YR_B_READY_NEW=16 };
+// CAN_UNGROUPED allows -1 for an untagged delivery, distinct from group zero.
+enum { YR_B_CAN_READY_NEW=1,YR_B_CAN_UNGROUPED=2,YR_B_READY_NEW=16 };
 // PLAN_RESULT data.successor has a zero-based ordinal and per-row status:
 // STORE -> GRANTED / AT_LIMIT / 0, ADJUST -> 1 or negative YR_* reason.
 // Invalid requests never fire a weapon. Rows live until the next callback.
@@ -1279,7 +1303,7 @@ typedef struct YR_BPathV1 {
 // Explicit barriers, map limits and fuel still apply. End from FLIGHT.
 // A virtual shot must not additionally request INSTANT.
 enum { YR_B_SEGMENT=5, YR_B_PIERCE=6, YR_B_NO_OWNER=7, YR_B_MANAGED=8,
-    // INITIAL only. As MANAGED, plus absolute start dx/dy, count as signed
+    // INITIAL or a stationary PATH turn. Absolute start dx/dy, count as signed
     // z. Keeps original muzzle as path.source. Invalid start falls back.
     YR_B_MANAGED_ORIGIN=9,
     // FLIGHT only. Replace the target with a map cell, preserving an exact
@@ -1330,7 +1354,12 @@ enum { YR_B_DIRECT=1,YR_B_SPLASH=2,YR_B_SPAWN_SHOT=3,YR_B_SPAWN_POINT=4,
     // AFTER_SHOT only. source=original live firer, owner=original house.
     // Explicitly reset the native weapon stage and decay counter after
     // a successful shot. Leave target, index, damage and distance zero.
-    YR_B_RESET_GATTLING=12 };
+    YR_B_RESET_GATTLING=12,
+    // BEFORE_HIT only. Contiguous choices with distance=N, N-1,...1
+    // select one animation. Zero means create this entry unconditionally.
+    YR_B_CRIT_ANIM=13, YR_B_CHANCE_ANIM=14 };
+enum { YR_B_CRIT_SURFACE=0x10000, YR_B_CRIT_WATER=0x20000,
+       YR_B_CRIT_STRANGE=0x40000, YR_B_CRIT_INTERCEPTED=0x80000, YR_B_CRIT_SHIELDED=0x100000 };
 enum { YR_B_AT_PROVIDER=256 };
 enum { YR_B_AFTER_SHOT=5,YR_B_AFTER_KILL,YR_B_AFTER_IMPACT,YR_B_AFTER_HIT,
     // First eligible hit per victim in a blast, before native damage.
@@ -1346,7 +1375,12 @@ enum { YR_B_AFTER_SHOT=5,YR_B_AFTER_KILL,YR_B_AFTER_IMPACT,YR_B_AFTER_HIT,
     YR_B_AFTER_SUPER };
 enum { YR_B_FROM_TRANSPORT=1,YR_B_FORCED_HIT=2 };
 enum { YR_B_RESPONSE_RETALIATE=1,YR_B_RESPONSE_TAG,YR_B_RESPONSE_BASE,YR_B_RESPONSE_ALERT };
-enum { YR_B_SEARCH_RANGE=1,YR_B_SEARCH_ZONE,YR_B_SEARCH_REQUEST,YR_B_SEARCH_BONUS,YR_B_SEARCH_FINAL };
+enum { YR_B_SEARCH_RANGE=1,YR_B_SEARCH_ZONE,YR_B_SEARCH_REQUEST,YR_B_SEARCH_BONUS,YR_B_SEARCH_FINAL,
+    // RANGE_RAW: distance is the unclamped effective weapon range (leptons).
+    YR_B_SEARCH_RANGE_RAW,
+    // BONUS_REAL: native_score is the current double score; instance is
+    // distance to last target in leptons, or -1. Reply value=1, vx=full score.
+    YR_B_SEARCH_BONUS_REAL };
 enum { YR_B_CONTROL_LINK=1,YR_B_CONTROL_MOVE,YR_B_CONTROL_UNLINK,
     YR_B_CONTROL_ACQUIRE,YR_B_CONTROL_RETURN_FIRE,YR_B_CONTROL_RESET,YR_B_CONTROL_LOST };
 enum { YR_B_BUDGET_FULL=1,YR_B_BUDGET_PROBE,YR_B_BUDGET_COMMIT,YR_B_BUDGET_TRANSFER };
@@ -1714,7 +1748,7 @@ typedef struct YR_BRenderV1 {
 // Per provider and pass, up to 128 primitives and 65536 blended pixels.
 enum { YR_B_MARKER_BEFORE=1,YR_B_MARKER_AFTER };
 enum { YR_B_MARKER_SELECTED=1,YR_B_MARKER_HOVER=2,YR_B_MARKER_NATIVE=4,
-    YR_B_MARKER_OBSERVER=8,YR_B_MARKER_ALLY=16,YR_B_MARKER_OWN=32,YR_B_MARKER_DETAILS=64 };
+    YR_B_MARKER_OBSERVER=8,YR_B_MARKER_ALLY=16,YR_B_MARKER_OWN=32,YR_B_MARKER_DETAILS=64,YR_B_MARKER_BOUNDS=128 };
 // To opt into the optional tail, subscribe to YR_B_MARKER_WITH_DETAILS.
 // On an older host a zero handle allows retrying plain YR_B_MARKER.
 // Both deliver YR_B_MARKER. Check DETAILS and each callback before use.
@@ -1767,12 +1801,27 @@ typedef struct YR_BVisibleArtV1 {
     // palette. Neither side retains pointers past this callback.
     int32_t (__cdecl *stamp)(const YR_BLocalShapeV1*);
 } YR_BVisibleArtV1;
+// Optional presentation only. One complete run, ordered frame indices, or
+// a normalized single frame (0..10000). Names and arrays are borrowed.
+enum { YR_B_MARKER_SPRITES=256, YR_B_MARKER_GLYPHS=21 };
+typedef struct YR_BMarkerRunV1 {
+    uint32_t struct_size, count;
+    char image[64],palette[64];
+    int32_t x,y,step_x,step_y,align,above,ratio;
+    int32_t frames[YR_B_MARKER_GLYPHS];
+} YR_BMarkerRunV1;
 typedef struct YR_BMarkerV1 {
     const YR_BRenderV1* render;
     uint32_t flags;
     int32_t strength,maximum,offset;
     YR_BMeasureV1 measure;
     YR_BPortraitV1 portrait;
+    // Optional tail, valid only with BOUNDS. Native selection prism in tactical pixels.
+    int32_t left,top,right,bottom;
+    // Only when SPRITES is set during AFTER. Building bracket points are
+    // top, left top, left bottom, bottom, right bottom, right top.
+    int32_t (__cdecl *sprites)(const YR_BMarkerRunV1*);
+    const YR_BPointV1* brackets; // Six borrowed points, buildings only.
 } YR_BMarkerV1;
 enum { YR_B_AI_QUERY=0,YR_B_AI_START,YR_B_AI_RESUME,YR_B_AI_PAUSE,YR_B_AI_CANCEL,
        YR_B_AI_PLACE,YR_B_AI_NODE,YR_B_AI_ATTEMPTS,YR_B_AI_PREPARED,YR_B_AI_SELL };
@@ -1920,6 +1969,7 @@ typedef struct YR_BEventV1 {
             const char* type_name;
             YR_BPointV1 origin;
             int32_t mission,queued,full_control,airborne,goal_kind;
+            int32_t range; // effective native guard range, leptons; positive on new hosts
         } route;
         struct {
             const char *type_name,*weapon_name;
@@ -2050,7 +2100,11 @@ typedef struct YR_BEventV1 {
             int32_t mission,configured,slot,reverse_slot;
             int32_t bearing,primary,secondary,distance;
             int32_t in_range,reverse_error; // -1 not queried, -2 unarmed
-            int32_t zone,target_zone,turret,building;
+            union {
+                struct { int32_t zone,target_zone; };
+                double native_score; // BONUS_REAL only; same ABI bytes
+            };
+            int32_t turret,building;
         } search;
         struct {
             YR_TechnoRefV1 previous;
@@ -2126,11 +2180,45 @@ typedef struct YR_BLandingV1 {
     const int32_t* wakes;
     const int32_t* splashes;
 } YR_BLandingV1;
+// FLIGHT_RULES: optional, read-only profile by projectile type_index.
+// Borrowed until next callback, no pointers or catalog ordinals saved in shots.
+// Segment counts and timers are simulation ticks. Distances are leptons.
+enum { YR_B_FLOW_MAX=32 };
+typedef struct YR_BFlightRulesV1 {
+    uint32_t struct_size;
+    int32_t pass,local,warhead,damage,delay,initial;
+    double attenuation,edge;
+    int32_t radius,interval,lost,houses,sync,silent;
+    int32_t cycles,start,range,separate,suicide,force,fromFirer;
+    int32_t weapons,groups;
+    int32_t weapon[YR_B_FLOW_MAX],burst[YR_B_FLOW_MAX],count[YR_B_FLOW_MAX],wait[YR_B_FLOW_MAX];
+    int32_t atTarget,skipHeight,head,segments,minimum,maximum,firepower;
+    int32_t turnCount,turnAnim[YR_B_FLOW_MAX];
+    int32_t barriers,retarget,location,tendency,holistic,marginal,repeat,face;
+    YR_BPointV1 offset;
+    // Bombard launch corrections. Lead is bounded in simulation frames.
+    YR_BPointV1 aim_offset,rotation_axis;
+    int32_t bombard,lead,lead_max,mirror,inaccurate;
+    double height,fall,gravity,fan;
+    int32_t interceptable,house_mask[YR_B_FLOW_MAX];
+    char armor[96];
+} YR_BFlightRulesV1;
+
+typedef struct YR_BExtraRowV1 { int32_t warhead,damage,full; double chance; } YR_BExtraRowV1;
+typedef struct YR_BExtraPlanV1 {
+    uint32_t struct_size,rows,weight_rows,rolls;
+    const YR_BExtraRowV1* entries; // rows 1..32; chance=-1 skips the draw
+    const uint32_t* weights; // row-major weight_rows * rows, 0..INT32_MAX
+    const double* roll_chances; // rolls 0..32; empty means one weighted roll
+    int32_t projectile; // host dummy projectile for full detonations
+} YR_BExtraPlanV1;
 typedef struct YR_BReplyV1 {
     uint32_t struct_size;
     int32_t value;
     double vx,vy,vz; // FLIGHT: VELOCITY only
     union {
+        const YR_BFlightRulesV1* flight_rules;
+        const YR_BExtraPlanV1* extra_warheads;
         const YR_TechnoRefV1* selection; // KEY: valid until next callback
         const YR_BPayloadV1* actions; // ORDNANCE: same lifetime
         const YR_BRangeV1* ranges; // INITIAL/PATH: same lifetime
@@ -2179,6 +2267,36 @@ typedef struct YR_BEventsV1 {
     int32_t (__cdecl *decode_seat)(int32_t encoded,int32_t* slot);
     int32_t (__cdecl *waypoint_id)(const char* letters,uint32_t length,int32_t* index);
 } YR_BEventsV1;
+
+// I006. Obtain yr.b.events v1 from the service registry. Register during
+// connect and unsubscribe during disconnect. The provider owns the binding
+// and context until unsubscribe. Borrowed refs, pure simulation callbacks.
+// Each provider sees the prior result, ordered by priority then provider key.
+typedef double (__cdecl *YR_CalculateExtraThreatV1)(void*,const YR_TechnoRefV1*,
+    const YR_TechnoRefV1*,double);
+typedef struct YR_ExtraThreatBindingV1 {
+    uint32_t struct_size;
+    YR_CalculateExtraThreatV1 calculate;
+    void* context;
+} YR_ExtraThreatBindingV1;
+static inline int32_t __cdecl YR_ExtraThreatDispatch(void* opaque,const YR_BEventV1* event,YR_BReplyV1* reply) {
+    const YR_ExtraThreatBindingV1* b=(const YR_ExtraThreatBindingV1*)opaque;
+    if (!b || b->struct_size<sizeof(*b) || !b->calculate || !event || event->struct_size<sizeof(*event) ||
+        event->stage!=YR_B_EXTRA_THREAT || !reply || reply->struct_size<sizeof(*reply)) return YR_B_PASS;
+    reply->vx=b->calculate(b->context,&event->actor,&event->target,event->data.search.native_score);
+    reply->value=1;
+    return YR_B_SET;
+}
+static inline uint64_t RegisterCalculateExtraThreatCallback(const YR_BEventsV1* events,
+    int32_t priority,uint64_t provider,YR_ExtraThreatBindingV1* binding) {
+    if (!events || events->struct_size<sizeof(*events) || !events->subscribe || !events->unsubscribe ||
+        !binding || binding->struct_size<sizeof(*binding) || !binding->calculate) return 0;
+    return events->subscribe(YR_B_EXTRA_THREAT,priority,provider,YR_ExtraThreatDispatch,binding);
+}
+static inline int32_t UnregisterCalculateExtraThreatCallback(const YR_BEventsV1* events,uint64_t handle) {
+    return events && events->struct_size>=sizeof(*events) && events->unsubscribe &&
+        handle ? events->unsubscribe(handle) : 0;
+}
 enum { YR_B_GRANTED=1, YR_B_AT_LIMIT=2 };
 enum { YR_B_VOC_TYPE=100 };
 // One AI actor, no enumeration. Optional probes depend on a live target.
@@ -2226,6 +2344,10 @@ typedef struct YR_BRouteFactsV1 {
     int32_t attack_move,airborne,type_index;
     YR_BPointV1 origin;
 } YR_BRouteFactsV1;
+typedef struct YR_BRoutePressureV1 {
+    YR_BRouteFactsV1 base;
+    int32_t pressure;
+} YR_BRoutePressureV1;
 // Single candidate facts for a simulated projectile, in world leptons.
 // Target position is the native origin, not the center of its footprint.
 // weapon_index=-1 if the shot has no weapon. warhead_index is mandatory.
@@ -2498,3 +2620,15 @@ typedef struct YR_BOrderedLayersV1 {
 #ifdef __cplusplus
 }
 #endif
+
+// Wreck rules (DELIVERY): 10 returns candidate count after water/air and
+// SuppressWreckage gates; scene.resource is the native warhead ID. Host samples
+// scene.palette exactly once, then 12/13 return replacement kind/type ordinal,
+// 16 returns signed HP (original=max strength), 17 flags: inactive=1, mark-up=2,
+// exchange locomotor=4. 21 selects owner: 0 victim, 1 killer (victim fallback),
+// 4 civilian side, 5 Special, 6 Neutral. 22 returns ActivateWreckage on nonzero
+// received damage. The host persists the copied plan and wreck flag, never a
+// provider reference. 11 and 18 remain optional notifications; no provider
+// state is required. A consumed wall or upgrade yields no live target.
+// SMUDGE_STAMP kind=8 returns SmudgeUpdateTime ticks; the
+// host persists generation frame/stage and owns synchronized removal after 4 stages.

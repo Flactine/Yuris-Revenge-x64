@@ -21,6 +21,7 @@ namespace Game { extern int ObserverMode; }
 #include "game/spysat_cells.h"
 #include "game/map_pack.h"
 #include "game/extensions/techno_policy.h"
+#include "game/extensions/phase3_rules.h"
 #include <array>
 #include "game/ares_firestorm.h"
 #endif
@@ -11695,8 +11696,24 @@ Coord MapClass::Firestorm_On_Path(Coord const & from, Coord const & to, HouseCla
 }
 
 // FUNCTION: GAMEMD 0x00588570
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool AI_Wall_Node(const HouseClass& owner,const BuildingTypeClass& type,const Cell& at)
+{
+	// A cell can hold several planned types (including upgrades). The normal
+	// Get_Node(cell) returns only the first and cannot decide this predicate.
+	for (int i=0;i<owner.Base.Nodes.Count();++i) {
+		const auto& node=owner.Base.Nodes[i];
+		if (node.Type==type.HeapID && node.CellID==at) return true;
+	}
+	return false;
+}
+#endif
 void MapClass::Place_Firestorm_Wall(Cell const & cell, HouseClass * owner, BuildingTypeClass * type)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool nodesOnly=owner && !owner->Is_Human_Player() &&
+		GameExtensions::Phase3Rules::BaseOption(YR_BASE_RULES_NODE_WALLS);
+#endif
 	for (FacingType dir = FACING_FIRST; dir < FACING_COUNT; dir = FacingType(dir + FACING_90)) {
 
 		Cell current_cell = cell;
@@ -11710,6 +11727,13 @@ void MapClass::Place_Firestorm_Wall(Cell const & cell, HouseClass * owner, Build
 				if (distance > 0) {
 					Cell place_cell = (Cell)Adjacent_Cell(cell, dir);
 					for (int i = 0; i < distance; i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Only on wall expansion, bounded by ThreatRange.
+						if (nodesOnly && !AI_Wall_Node(*owner,*type,place_cell)) {
+							place_cell=(Cell)Adjacent_Cell(place_cell,dir);
+							continue;
+						}
+#endif
 						ObjectClass * building = type->Create_One_Of(owner);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (!building) break;
@@ -11736,6 +11760,10 @@ void MapClass::Place_Firestorm_Wall(Cell const & cell, HouseClass * owner, Build
 // FUNCTION: GAMEMD 0x00588750
 void MapClass::Place_Wall(Cell const & cell, HouseClass * owner, BuildingTypeClass * type)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool nodesOnly=owner && !owner->Is_Human_Player() &&
+		GameExtensions::Phase3Rules::BaseOption(YR_BASE_RULES_NODE_WALLS);
+#endif
 	OverlayTypeClass const * overtype = type->ToOverlay;
 	if (overtype == NULL) {
 		return;
@@ -11754,6 +11782,12 @@ void MapClass::Place_Wall(Cell const & cell, HouseClass * owner, BuildingTypeCla
 				if (distance > 0) {
 					Cell place_cell = (Cell)Adjacent_Cell(cell, dir);
 					for (int i = 0; i < distance; i++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (nodesOnly && !AI_Wall_Node(*owner,*type,place_cell)) {
+							place_cell=(Cell)Adjacent_Cell(place_cell,dir);
+							continue;
+						}
+#endif
 						ObjectClass * building = type->Create_One_Of(owner);
 						building->Unlimbo(place_cell);
 						place_cell = (Cell)Adjacent_Cell((Cell)place_cell, dir);

@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included once in rules_session.cpp.
 #include "shields.h"
+#include "game/attached_visual.h"
 #include "battle_visuals.h"
 #include "scenario.h"
 #include "yrpp_b_api.h"
 #include "combat.h"
 #include "weapon.h"
+#include "anim.h"
+#include "animtype.h"
 #include "warhead.h"
 #include <map>
 #include <string>
 #include <set>
+#include <vector>
 #ifdef YR_ECS_SHIELD_PROBE
 #include "game/ecs/shield_probe.h"
 #endif
@@ -22,7 +26,9 @@ struct Profile {
     int armor=-1;
     const int* inherited=nullptr;
     int Armor() const noexcept { return inherited && *inherited>=0 ? *inherited : armor; }
-    bool powered{};
+    bool powered{},critImmune{};
+    PH_ShieldIdleV1 idle{};
+    mutable int idleType=-2;
 };
 struct CaseLess {
     using is_transparent=void;
@@ -38,7 +44,11 @@ struct Filter {
 struct Policy {
     Filter pierce,shatter;
     int32_t cookie{};
-    bool supplied{},fracture{};
+    bool supplied{},fracture{},edits{};
+    std::vector<int> attach;
+    std::map<std::string,int,CaseLess> remove;
+    bool removeAll{},replaceOnly{},replaceNonrespawning{},inheritState{};
+    int minimumDelay{};
     int Resolve(const char* shield) const {
         if (supplied) {
             const auto* p=Policies::Tail<PH_ShieldPlansV1>(YR_SHIELD_POLICY_SERVICE);
@@ -63,6 +73,8 @@ std::unordered_map<int,Profile> profiles;
 // resolves its saved name again after the current bind pass.
 std::map<std::string,int,CaseLess> namedProfiles;
 bool reading{},haveBreaks{};
+int nextNamed=-1;
+std::set<int> idleVisuals;
 int Key(const TechnoTypeClass& t) {
     return 1+int(t.Fetch_RTTI())+256*int(t.Fetch_Heap_ID());
 }
@@ -72,7 +84,8 @@ const auto* Api() {
 }
 const Profile* Find(int id) {
     const auto it=profiles.find(id);
-    if (it==profiles.end() || id<=0) return nullptr;
+    if (it==profiles.end() || !id) return nullptr;
+    if (id<0) return &it->second;
     // A type can leave a registry and its old slot can be reused in
     // the same rules session. Check only the originating type's slot.
     const int index=(id-1)/256;
@@ -89,6 +102,7 @@ const Profile* Find(int id) {
     return valid ? &it->second : nullptr;
 }
 int Effective(const TechnoClass& u,int key,bool* rebound=nullptr) {
+    if (u.ShieldOverride) key=u.ShieldOverride==INT_MIN ? 0 : u.ShieldOverride;
     // Nested inspection by a damage/recovery callback must observe the
     // committed state without a second provider dispatch.
     if (Battle::InCallback()) return u.ShieldProfile ? u.ShieldProfile : key;
@@ -110,46 +124,165 @@ bool Bound(const TechnoClass& u,int key,const Profile* p,bool rebound) {
     const auto* prior=Find(u.ShieldProfile);
     return prior && !_stricmp(prior->rule.name,p->rule.name);
 }
+static void EndIdle(TechnoClass& u) {
+    idleVisuals.erase(u.ShieldAnimation);
+    if (auto* anim=YR::Visuals::Attached(u.ShieldAnimation)) {
+        if (anim->OwnerObject==&u) {
+            anim->TimeToDie=true; anim->Invisible=true; anim->RemainingIterations=1;
+        }
+    }
+    u.ShieldAnimation=0;
+}
+static void Idle(TechnoClass& u,const Profile* p) {
+    const bool temporal=u.TemporalTargetingMe!=nullptr;
+    if (!p || !u.ShieldPoints || OfflineShield(u,*p) || u.IsInLimbo ||
+        !u.IsActive || u.Strength<=0 || (temporal && p->idle.temporal_action==1) ||
+        !*p->idle.animation || !_stricmp(p->idle.animation,"none")) { EndIdle(u); return; }
+    auto* anim=YR::Visuals::Attached(u.ShieldAnimation);
+    if (anim && (anim->OwnerObject!=&u || anim->TimeToDie)) anim=nullptr;
+    if (!anim) {
+        idleVisuals.erase(u.ShieldAnimation);
+        if (p->idleType==-2) p->idleType=int(AnimTypeClass::From_Name(p->idle.animation));
+        if (unsigned(p->idleType)>=unsigned(AnimTypes.Count()) || !AnimTypes[p->idleType]) {u.ShieldAnimation=0;return;}
+        anim=new AnimClass(AnimTypes[p->idleType],u.Center_Coord());
+        if (!anim) return;
+        anim->RemainingIterations=UCHAR_MAX;
+        anim->Owner=u.House;
+        anim->Attach_To(&u);
+        u.ShieldAnimation=anim->Fetch_ID();
+    }
+    idleVisuals.insert(u.ShieldAnimation);
+    anim->Paused=temporal && (p->idle.temporal_action==3 || p->idle.temporal_action==4);
+    anim->UnderTemporal=temporal && (p->idle.temporal_action==2 || p->idle.temporal_action==4);
+}
 const Profile* Update(TechnoClass& u,int key,bool rebound=false) {
     const auto* p=Find(key);
     if (u.ShieldProfile!=key) {
         const bool same=Bound(u,key,p,rebound);
         u.ShieldProfile=key;
         if (same) return p;
+        EndIdle(u);
+        u.ShieldTemporalAt=u.TemporalTargetingMe ? Frame : -1;
+        u.ShieldBrokenAt=-1;
         u.ShieldPoints=0;
         u.ShieldDue=0;
         if (p) {
             u.ShieldPoints=p->rule.initial;
+            if (!u.ShieldPoints) u.ShieldBrokenAt=Frame;
             Schedule(p->rule,Frame,u.ShieldPoints,u.ShieldDue);
         }
     }
     return p;
 }
-}
+ }
+void Release(TechnoClass& u) { EndIdle(u); }
 bool enabled{};
 void RequireArmor(const char* name) {
     if (reading && name && *name && strnlen(name,128)<128) requestedArmor.try_emplace(name,-1);
 }
+static void ClearVisuals() {
+    // Session/disconnect only: release exactly the indexed shield animations.
+    for (int id:idleVisuals) {
+        if (auto* anim=YR::Visuals::Attached(id)) {
+            anim->TimeToDie=true;anim->Invisible=true;anim->RemainingIterations=1;
+        }
+    }
+    idleVisuals.clear();
+}
 void Clear() {
+    ClearVisuals();
     namedProfiles.clear();
     overrides.clear();
     profiles.clear();
     requestedArmor.clear();
     enabled=reading=haveBreaks=false;
+    nextNamed=-1;
     if (auto* p=Api()) p->begin(nullptr,nullptr);
 }
 void Begin(const YR_SidebarConfigV2& cfg,YR_ListEntriesV1 values) {
+    ClearVisuals();
     namedProfiles.clear();
     overrides.clear();
     profiles.clear();
     requestedArmor.clear();
     enabled=haveBreaks=false;
+    nextNamed=-1;
     auto* p=Api();
     reading=p && p->begin(&cfg,values);
 }
+static void IdleProfile(const YR_SidebarConfigV2& cfg,Profile& data) {
+    const auto* api=Policies::Tail<PH_ShieldRuntimeV1>(YR_SHIELD_POLICY_SERVICE);
+    if (api && api->idle) {
+        PH_ShieldIdleV1 idle{};
+        if (api->idle(&cfg,data.rule.name,&idle)==1 && memchr(idle.animation,0,sizeof idle.animation) &&
+            unsigned(idle.temporal_action)<=4) data.idle=idle;
+    }
+}
+static int NamedProfile(const YR_SidebarConfigV2& cfg,const char* name) {
+    if (!name || !*name || strnlen(name,128)>=128) return 0;
+    if (auto i=namedProfiles.find(name);i!=namedProfiles.end()) return i->second;
+    const auto* api=Policies::Tail<PH_ShieldRuntimeV1>(YR_SHIELD_POLICY_SERVICE);
+    if (!api || !api->named || nextNamed==INT_MIN) return 0;
+    Profile data;
+    auto& r=data.rule;
+    if (api->named(&cfg,name,&r)!=1 || !memchr(r.name,0,sizeof r.name) || _stricmp(r.name,name) ||
+        r.maximum<=0 || unsigned(r.initial)>unsigned(r.maximum) || r.respawn<0 ||
+        unsigned(r.pass)>1000 || unsigned(r.absorb)>1000 || r.offset< -128 || r.offset>128) return 0;
+    // Match the original bind prefix: signed recovery remains the separate
+    // signed-shield negotiation and cannot leak through this optional tail.
+    r.heal=(std::max)(0,r.heal);
+    if (const auto* v=RuleViews::Defense(name)) {
+        const auto& d=v->bind_defense;
+        data.powered=d.powered!=0;
+        if (!d.inherit_armor_from_techno && *d.armor && memchr(d.armor,0,sizeof d.armor))
+            data.armor=int(Armor_From_Name(d.armor));
+        if ((d.present&32) && *d.inherit_from && memchr(d.inherit_from,0,sizeof d.inherit_from)) {
+            const auto i=requestedArmor.find(d.inherit_from);
+            if (i!=requestedArmor.end()) data.inherited=&i->second;
+        }
+    }
+    char immune[24]{};
+    if (cfg.read && (cfg.read(cfg.context,YR_INI_MAP,name,"ImmuneToCrit",immune,sizeof immune) ||
+        cfg.read(cfg.context,YR_INI_RULES,name,"ImmuneToCrit",immune,sizeof immune)))
+        data.critImmune=*immune && std::strchr("1yYtT",*immune);
+    IdleProfile(cfg,data);
+    const int key=nextNamed--;
+    profiles.emplace(key,data);
+    enabled=true;
+    namedProfiles.emplace(name,key);
+    return key;
+}
+static void LoadEdits(const YR_SidebarConfigV2& cfg,const char* name,Policy& policy) {
+    const auto* api=Policies::Tail<PH_ShieldRuntimeV1>(YR_SHIELD_POLICY_SERVICE);
+    PH_ShieldEditV1 edit{};
+    if (!api || !api->edit || api->edit(&cfg,name,&edit)!=1 || edit.attach_count>256 || edit.remove_count>256 ||
+        (edit.attach_count && !edit.attach) || (edit.remove_count && !edit.remove)) return;
+    // Configuration only: the ordered remove index selects its paired attach
+    // once per hit; no list walk or global object query occurs during combat.
+    std::vector<std::string> attached;
+    attached.reserve(edit.attach_count);
+    for (uint32_t i=0;i<edit.attach_count;++i) {
+        const auto* id=edit.attach[i];
+        if (!id || !*id || strnlen(id,128)>=128) return;
+        attached.emplace_back(id);
+    }
+    for (uint32_t i=0;i<edit.remove_count;++i) {
+        const auto* id=edit.remove[i];
+        if (id && *id && strnlen(id,128)<128) policy.remove.try_emplace(id,int(i));
+    }
+    policy.removeAll=edit.remove_all!=0;
+    policy.replaceOnly=edit.replace_only!=0;
+    policy.replaceNonrespawning=edit.replace_nonrespawning!=0;
+    policy.inheritState=edit.inherit_state!=0;
+    policy.minimumDelay=(std::max)(0,edit.minimum_delay);
+    for (const auto& id:attached) policy.attach.push_back(NamedProfile(cfg,id.c_str()));
+    policy.edits=policy.removeAll || !policy.remove.empty() || !policy.attach.empty();
+    haveBreaks|=policy.edits;
+}
 void Warhead(const YR_SidebarConfigV2& cfg,const char* name) {
-    if (!enabled || !cfg.read || !name) return;
+    if (!reading || !cfg.read || !name) return;
     Policy policy;
+    LoadEdits(cfg,name,policy);
     const auto* p=Policies::Tail<PH_ShieldPlansV1>(YR_SHIELD_POLICY_SERVICE);
     if (p && p->warhead && p->impact && p->warhead(&cfg,name,&policy.cookie)==1) {
         policy.supplied=true;
@@ -177,8 +310,12 @@ void Warhead(const YR_SidebarConfigV2& cfg,const char* name) {
     };
     load(policy.pierce,"Shield.Penetrate","Shield.Penetrate.Types");
     load(policy.shatter,"Shield.Break","Shield.Break.Types");
-    if (policy.pierce.enabled || policy.shatter.enabled) overrides.insert_or_assign(name,std::move(policy));
+    if (policy.edits || policy.pierce.enabled || policy.shatter.enabled) overrides.insert_or_assign(name,std::move(policy));
     else if (auto i=overrides.find(name);i!=overrides.end()) overrides.erase(i);
+}
+bool BlocksCritical(const TechnoClass& u) noexcept {
+    const auto* p=u.ShieldPoints>0 ? Find(u.ShieldProfile) : nullptr;
+    return p && p->critImmune && !OfflineShield(u,*p);
 }
 void Bind(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& t) {
     if (!reading) return;
@@ -192,6 +329,10 @@ void Bind(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& t) {
     if (!p || !p->bind(&cfg,t.Name(),&r) || !r.name[0] || !memchr(r.name,0,sizeof r.name) ||
         r.maximum<=0 || unsigned(r.initial)>unsigned(r.maximum) || r.heal<0 || r.respawn<0 ||
         unsigned(r.pass)>1000 || unsigned(r.absorb)>1000 || r.offset < -128 || r.offset>128) return;
+    char immune[24]{};
+    if (cfg.read && (cfg.read(cfg.context,YR_INI_MAP,r.name,"ImmuneToCrit",immune,sizeof immune) ||
+        cfg.read(cfg.context,YR_INI_RULES,r.name,"ImmuneToCrit",immune,sizeof immune)))
+        data.critImmune=*immune && std::strchr("1yYtT",*immune);
     if (const auto* v=RuleViews::Defense(r.name)) {
         const auto& d=v->bind_defense;
         data.powered=d.powered!=0;
@@ -216,6 +357,7 @@ void Bind(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& t) {
         if (!ext->shield || !ext->shield(&cfg,t.Name(),r.name,&b) || b.length<2 || b.length>62 ||
             unsigned(b.rows)>5 || !memchr(b.board,0,sizeof b.board)) b={};
     }
+    IdleProfile(cfg,data);
     data.carrierId=t.Fetch_ID();
     profiles.insert_or_assign(Key(t),data);
     auto [it,added]=namedProfiles.try_emplace(r.name,Key(t));
@@ -227,7 +369,8 @@ void Bind(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& t) {
 }
 void Convert(const TechnoClass& source,TechnoClass& result,const TechnoTypeClass& previous) {
     if (!RulesActive() || !result.Techno_Type_Class()) return;
-    const int before=Battle::Enabled(YR_B_SHIELD_PROFILE) ? source.ShieldProfile : Key(previous);
+    result.ShieldOverride=source.ShieldOverride;
+    const int before=source.ShieldOverride || Battle::Enabled(YR_B_SHIELD_PROFILE) ? source.ShieldProfile : Key(previous);
     const int after=Effective(result,Key(*result.Techno_Type_Class()));
     const auto* old=Find(before);
     const auto* next=Find(after);
@@ -235,6 +378,8 @@ void Convert(const TechnoClass& source,TechnoClass& result,const TechnoTypeClass
     const int hp=ConvertPoints(source.ShieldPoints,old->rule.maximum,next->rule.maximum);
     const int due=source.ShieldDue;
     result.ShieldProfile=after;
+    result.ShieldBrokenAt=source.ShieldBrokenAt;
+    result.ShieldTemporalAt=source.ShieldTemporalAt;
     result.ShieldPoints=hp;
     Schedule(next->rule,Frame,hp,result.ShieldDue);
     if (result.ShieldDue && due && ! _stricmp(old->rule.name,next->rule.name))
@@ -247,6 +392,8 @@ static void Commit(TechnoClass& u,const WarheadTypeClass* wh,int raw,int distanc
         Battle::ShieldPlan(kind,u,wh,raw,distance,hp,due,hit);
     u.ShieldPoints=hp;
     u.ShieldDue=due;
+    if (old>0 && hp<=0) { u.ShieldBrokenAt=Frame; EndIdle(u); }
+    else if (hp>0) u.ShieldBrokenAt=-1;
     if ((old!=hp || oldDue!=due) && Battle::Enabled(YR_B_SHIELD_COMMITTED))
         Battle::ShieldCommitted(kind,u,wh,raw,distance,old,oldDue,hit);
 }
@@ -255,7 +402,7 @@ static void Commit(TechnoClass& u,const WarheadTypeClass* wh,int raw,int distanc
 bool ProbesBreak(const WarheadTypeClass& wh) {
     if (!enabled || !haveBreaks || !RulesActive() || ReadOnlyScope::Active()) return false;
     const auto it=overrides.find(wh.Name());
-    return it!=overrides.end() && it->second.fracture;
+    return it!=overrides.end() && (it->second.fracture || it->second.edits);
 }
 static bool BreakChoice(int stage,const WarheadTypeClass* wh,const Profile& p,char (&weapon)[128]) {
     if (!RulesActive() || ReadOnlyScope::Active()) return false;
@@ -298,9 +445,41 @@ int BreakArt(const TechnoClass& u,const WarheadTypeClass* wh) {
 void BrokenWeapon(const TechnoClass& u,const WarheadTypeClass* wh,char (&weapon)[128]) {
     if (const auto* p=Find(u.ShieldProfile)) BreakChoice(PH_SHIELD_BROKEN,wh,*p,weapon);
 }
+static void EditShield(TechnoClass& u,const Policy& policy) {
+    if (!policy.edits || !u.TClass) return;
+    const int key=Effective(u,Key(*u.TClass));
+    const auto* old=Update(u,key);
+    int removedIndex=-1;
+    const int previous=old ? u.ShieldPoints : 0,maximum=old ? old->rule.maximum : 0;
+    if (old) {
+        if (const auto i=policy.remove.find(old->rule.name);i!=policy.remove.end()) removedIndex=i->second;
+        if (removedIndex>=0 || policy.removeAll) {
+            EndIdle(u);
+            u.ShieldOverride=INT_MIN;
+            u.ShieldProfile=u.ShieldPoints=u.ShieldDue=0;
+            old=nullptr;
+        }
+    }
+    if (policy.attach.empty()) return;
+    int selected=0;
+    if (!policy.replaceOnly || policy.removeAll) selected=policy.attach.front();
+    if (policy.replaceOnly && removedIndex>=0)
+        selected=policy.attach[(std::min)(size_t(removedIndex),policy.attach.size()-1)];
+    const auto* next=Find(selected);
+    if (!next || (old && !(policy.replaceNonrespawning && !u.ShieldPoints && !old->rule.respawn &&
+        u.ShieldBrokenAt>=0 && int64_t(Frame)-u.ShieldBrokenAt>=policy.minimumDelay))) return;
+    EndIdle(u);
+    u.ShieldOverride=u.ShieldProfile=selected;
+    u.ShieldTemporalAt=u.TemporalTargetingMe ? Frame : -1;
+    u.ShieldPoints=policy.replaceOnly && policy.inheritState && maximum>0 ?
+        int(int64_t(previous)*next->rule.maximum/maximum) : next->rule.initial;
+    u.ShieldBrokenAt=u.ShieldPoints ? -1 : Frame;
+    Schedule(next->rule,Frame,u.ShieldPoints,u.ShieldDue);
+}
 bool DetonationBreak(TechnoClass& u,TechnoClass*& source,const WarheadTypeClass& wh,int raw,int distance) {
     if (!enabled || !RulesActive() || !u.IsActive || u.IsInLimbo || u.Strength<=0 ||
         u.DestructionSettled || !u.TClass || ReadOnlyScope::Active()) return false;
+    if (const auto policy=overrides.find(wh.Name());policy!=overrides.end()) EditShield(u,policy->second);
     bool rebound=false;
     const int key=Effective(u,Key(*u.TClass),&rebound);
     const auto* p=Find(key);
@@ -322,19 +501,29 @@ void Tick(TechnoClass& u) {
 #ifdef YR_ECS_SHIELD_PROBE
     YR::ECS::Probe::Call observation(u, false);
 #endif
-    if (u.IsInLimbo || u.Strength<=0 || !RulesActive()) return;
+    if (u.IsInLimbo || u.Strength<=0 || !RulesActive()) { EndIdle(u); return; }
+    const bool temporal=u.TemporalTargetingMe!=nullptr;
+    if (temporal && u.ShieldTemporalAt<0) u.ShieldTemporalAt=Frame;
+    if (!temporal && u.ShieldTemporalAt>=0) {
+        if (u.ShieldDue>0) u.ShieldDue=int((std::min)(int64_t(INT_MAX),int64_t(u.ShieldDue)+Frame-u.ShieldTemporalAt));
+        u.ShieldTemporalAt=-1;
+    }
     const auto* t=u.Techno_Type_Class();
     if (!t) return;
     bool rebound=false;
     const int key=Effective(u,Key(*t),&rebound);
-    // Without a selector, no lookup is needed on an unchanged type
-    // until its next timer. Presentation never calls Update.
-    if (u.ShieldProfile==key && (!u.ShieldDue || u.ShieldDue>Frame)) return;
-    if (auto* p=Update(u,key,rebound);p && u.ShieldDue>0 && u.ShieldDue<=Frame && !OfflineShield(u,*p)) {
+    // Idle art requires only this profile and its tracker ID. Unchanged
+    // recovery clocks still sleep; presentation never calls Update.
+    if (u.ShieldProfile==key && (temporal || !u.ShieldDue || u.ShieldDue>Frame)) {
+        Idle(u,Find(key)); return;
+    }
+    const auto* p=Update(u,key,rebound);
+    if (p && !temporal && u.ShieldDue>0 && u.ShieldDue<=Frame && !OfflineShield(u,*p)) {
         int hp=u.ShieldPoints,due=u.ShieldDue,hull=0;
         Recover(p->rule,Frame,hp,due);
         Commit(u,nullptr,0,0,hp,due,hull);
     }
+    Idle(u,p);
 }
 bool Damage(TechnoClass& u,int& hit,int raw,int distance,const WarheadTypeClass* warhead) {
 #ifdef YR_ECS_SHIELD_PROBE
@@ -344,7 +533,7 @@ bool Damage(TechnoClass& u,int& hit,int raw,int distance,const WarheadTypeClass*
     bool rebound=false;
     const int key=Effective(u,Key(*u.Techno_Type_Class()),&rebound);
     const auto* p=Update(u,key,rebound);
-    if (!p || !u.ShieldPoints || !warhead || OfflineShield(u,*p)) return false;
+    if (!p || !u.ShieldPoints || !warhead || u.TemporalTargetingMe || OfflineShield(u,*p)) return false;
     bool shatter=false;
     if (!overrides.empty()) {
         const auto it=overrides.find(warhead->Name());

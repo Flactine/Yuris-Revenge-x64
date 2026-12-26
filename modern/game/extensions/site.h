@@ -12,9 +12,14 @@ namespace GameExtensions::Site {
 // Unlimbo. Exclude only that transaction, including nested callbacks.
 struct ReadyPlacement {
     inline static thread_local FactoryClass* current{};
+    inline static thread_local const BuildingClass* product{};
     FactoryClass* previous=current;
-    explicit ReadyPlacement(FactoryClass* f) { if (f) current=f; }
-    ~ReadyPlacement() { current=previous; }
+    const BuildingClass* previousProduct=product;
+    ReadyPlacement(FactoryClass* f,const BuildingClass* placed) {
+        if (f) current=f;
+        product=f ? placed : nullptr;
+    }
+    ~ReadyPlacement() { product=previousProduct; current=previous; }
 };
 // The lane is unlinked before deleting a cancelled product. Keep the
 // unpaid foundation recognizable throughout the synchronous destructor.

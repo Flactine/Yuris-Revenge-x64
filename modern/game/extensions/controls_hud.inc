@@ -17,6 +17,7 @@ bool CheckControlSkin(const YR_ControlSkinV1& skin)
 }
 bool UIShortcut(unsigned key)
 {
+    if (PlatformMenuKey(key)) return true;
     auto* s=GameModule().Widgets();
     return s && !s->Empty() && UIInteractive() && s->Shortcut(VisibleRect.Width,HudHeight(),key);
 }

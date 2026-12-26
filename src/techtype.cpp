@@ -466,7 +466,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	JumpjetNoWobbles(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
     JumpjetDeviation(Rule ? Rule->JumpjetWobbleDeviation : 40),
-    ExplicitTypeKeys(0), JumpjetRotateOnCrash(true),
+    ExplicitTypeKeys(0), JumpjetRotateOnCrash(true), JumpjetCrashROT(-1),
 #else
 	JumpjetDeviation(40),
 #endif
@@ -1075,6 +1075,7 @@ void TechnoTypeClass::Read_Jumpjet_Controls(CCINIClass const &ini)
     bind(6,"WobblesPerSecond","JumpjetWobbles",JumpjetWobbles,0.f,65535.f);
     bind(7,"NoWobbles","JumpjetNoWobbles",JumpjetNoWobbles);
     bind(8,"WobbleDeviation","JumpjetDeviation",JumpjetDeviation,0,INT_MAX/2);
+    if (local) YR::Config::ReadValue(ini,IniName,"CrashROT",JumpjetCrashROT,-1,255);
     const int previous=int(JumpjetRotateOnCrash) | ((ExplicitTypeKeys&(1u<<9)) ? 2 : 0);
     int rotation{};
     if (GameExtensions::RuleViews::LayerOption(ini,PH_LAYER_ROTATION,previous,rotation,IniName)) {
@@ -2188,7 +2189,7 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
     crc(DefaultToGuardArea); crc(LeptonMindControlOffset); crc(MindControlRingOffset);
     crc(int(ExplicitTypeKeys)); crc(JumpjetTurnRate); crc(JumpjetSpeed);
     crc(JumpjetClimb); crc(JumpjetCrash); crc(JumpjetHeight); crc(JumpjetAccel);
-    crc(JumpjetWobbles); crc(JumpjetNoWobbles); crc(JumpjetDeviation); crc(JumpjetRotateOnCrash);
+    crc(JumpjetWobbles); crc(JumpjetNoWobbles); crc(JumpjetDeviation); crc(JumpjetRotateOnCrash); crc(JumpjetCrashROT);
 #endif
 	crc(SlowdownDistance);
 	crc(DeaccelerationFactor);

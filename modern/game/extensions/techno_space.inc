@@ -28,7 +28,7 @@ int32_t __cdecl ReadRelation(const YR_TechnoRefV1* observer, const YR_TechnoRefV
     const TechnoClass *a{}, *b{};
     const auto first = ResolveRef(observer, YR_TECHNO_ANY_TYPE, a);
     if (first != YR_TECHNO_OK) return first;
-    if (!OfflineSession()) return YR_TECHNO_WRONG_PHASE;
+    if (!(OfflineSession() || Modules::Coordinated())) return YR_TECHNO_WRONG_PHASE;
     if (observer == subject) b = a;
     else {
         const auto second = ResolveRef(subject, YR_TECHNO_ANY_TYPE, b);

@@ -10,6 +10,9 @@ uint64_t ServiceRevision();
 int YardSkin(int fallback);
 bool ProtocolStatus(int* points, int* progress);
 bool OpenProtocol();
+bool TogglePlatformMenu();
+bool PlatformMenuOpen();
+bool PlatformMenuKey(unsigned key);
 
 Surface* HudSurface();
 int HudWidth();

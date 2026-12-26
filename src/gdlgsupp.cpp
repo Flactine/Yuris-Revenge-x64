@@ -477,7 +477,11 @@ void __fastcall FUN_004E45A0(HWND dialog, int id)
 	HWND item = GetDlgItem(dialog, id);
 	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	SendMessage(item, CB_RESETCONTENT, 0, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SendMessage(item, 0x4dd, 0, 2);
+#else
 	SendMessage(item, 0x4dd, 0, 1);
+#endif
 	SendMessage(item, 0x4de, 0, 9);
 	int index = SendMessage(item, 0x4c2, 0, (LPARAM)StringTable::LoadString("GUI:RandomAsSymbols", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x20a));
 	SendMessage(item, CB_SETITEMDATA, index, -2);
@@ -491,7 +495,6 @@ void __fastcall FUN_004E45A0(HWND dialog, int id)
 		bool mine = AresUI::LobbyColors.Selected(owner) == i;
 		if (mine || !AresUI::LobbyColors.Taken(i)) {
 			index = SendMessage(item, 0x4c2, 0, (LPARAM)L" ");
-			SendMessage(item, 0x498, index, AresUI::PlayerColors[i]);
 #else
 	for (int i = 0; i < 8; i++) {
 		bool mine = DAT_008B4038[i].Owner == owner;
@@ -519,12 +522,15 @@ void __fastcall FUN_004E4770(HWND dialog, int id)
 	HWND item = GetDlgItem(dialog, id);
 	bool was_hidden = !ShowWindow(item, SW_HIDE);
 	SendMessage(item, CB_RESETCONTENT, 0, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	SendMessage(item, 0x4dd, 0, 2);
+#else
 	SendMessage(item, 0x4dd, 0, 1);
+#endif
 	SendMessage(item, 0x4de, 0, 9);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int index = SendMessage(item, 0x4c2, 0, (LPARAM)L" ");
 	SendMessage(item, CB_SETITEMDATA, index, AresUI::PlayerColors.Count);
-	SendMessage(item, 0x498, index, AresUI::PlayerColors.Observer.Display);
 #else
 	int index = SendMessage(item, 0x4c2, 0, (LPARAM)StringTable::LoadString("GUI:RandomAsSymbols", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x237));
 	SendMessage(item, CB_SETITEMDATA, index, -2);

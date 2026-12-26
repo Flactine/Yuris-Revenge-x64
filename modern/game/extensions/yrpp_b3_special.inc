@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "yrpp_b_native.h"
+#include "combat_policy_api.h"
 #include "weapon.h"
 #include "warhead.h"
 #include "_warhead.h"
 #include "techno.h"
 #include "techtype.h"
 #include "house.h"
+#include "cell.h"
 #include "mission.hh"
 namespace GameExtensions::Battle::Special {
 // Capture can nest through attached effects. Never leak the previous
@@ -42,7 +44,14 @@ inline int RuleValue(const TechnoClass& u,int kind,int original,int low,int high
     s.layer=target ? target->Fetch_RTTI() : u.Fetch_RTTI();
     s.frame=slot;
     s.flags=flags|(u.House && u.House->IsHuman ? 2 : 0);
-    if (kind==5) s.flags|=AirTargetFlags(target);
+    if (kind==5 || kind==7) s.flags|=AirTargetFlags(target);
+    if (kind==7 && target) {
+        const auto* techno=target->Is_Techno() ? static_cast<const TechnoClass*>(target) : nullptr;
+        const auto* cell=techno ? techno->Get_Cell_Ptr() :
+            target->Fetch_RTTI()==RTTI_CELL ? static_cast<const CellClass*>(target) : nullptr;
+        if (cell) s.flags|=YR_B_TARGET_SURFACE_FACTS | ((!(techno && techno->IsOnBridge) && cell->Land_Type()==LAND_WATER) ? YR_B_TARGET_WATER : 0);
+        if (!techno && cell) s.flags|=YR_B_TARGET_EMPTY;
+    }
     s.facing=u.BurstIndex;
     s.palette=weapon && weapon->WarheadPtr ? weapon->WarheadPtr->Fetch_ID() : -1;
     return Reduce(e,low,high);

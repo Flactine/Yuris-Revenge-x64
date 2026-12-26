@@ -3,6 +3,11 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/ai_field_runtime.h"
+#include "game/extensions/ai_defense_prediction.h"
+#include "game/extensions/ai_frontline.h"
+#endif
 
 #include "_house.h"
 #include "base.h"
@@ -438,10 +443,19 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 
 		HousesType Enemy;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        GameExtensions::AIField::HouseState AIJobs;
+        GameExtensions::AIField::ReactiveState AIReactive;
+        GameExtensions::AIField::FrontlineState AIForward;
+        YR_OBJECT_LINK(TechnoClass, AIPredictedThreat);
+        YR_OBJECT_LINK(TechnoClass, AIAttacker);
+        YR_OBJECT_LINK(TechnoClass, AIVictim);
 		int ScriptEnemyOverride;
 		int MapForcedEnemy; // -2 none, -1 automatic, otherwise a house slot
 		int MapRadarMode;
 		int MapTeamDelay;
+		int EndgameSaleStart; // -1 until the first last-stand AI update; saved image
+		Cell AISpawnOrigin; // exact initial multiplayer waypoint assignment
+		bool Bias_Base_Spawn(); // event-only construction-yard selection
 		void Reconsider_Enemy();
 		void Set_Map_Team_Delay(int frames);
 		int Team_Delay_Remaining() const { return TeamTime.Value(); }
@@ -684,7 +698,11 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		TechnoTypeClass const * Suggest_New_Object(RTTIType objectype, bool kennel=false) const;
 		BuildingTypeClass const * Suggest_New_Building(void) const;
 		void Recalc_Center(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Set_Base_Spawn_Cell(Cell cell,bool initial=false);
+#else
 		void Set_Base_Spawn_Cell(Cell cell);
+#endif
 		void FUN_0050C210(void);
 		bool Does_Enemy_Building_Exist(StructType) const;
 		void Harvested(int tiberium, TiberiumType slot);

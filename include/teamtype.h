@@ -78,6 +78,9 @@ class TeamTypeClass : public AbstractTypeClass
 		void Flash(int);
 
 		int HeapID;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        int Retarget;
+#endif
 
 		int Group;
 

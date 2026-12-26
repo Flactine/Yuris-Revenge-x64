@@ -43,6 +43,7 @@ class BuildingClass : public TechnoClass
 
 		FactoryClass * Factory;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR_OBJECT_LINK(AbstractClass, SecondaryRally);
 		FactoryClass * IndependentFactory;
 		FactoryClass * IndependentInfantry;
 		FactoryClass * IndependentAircraft;
@@ -159,6 +160,10 @@ class BuildingClass : public TechnoClass
 		bool IsCharged;
 		bool IsCaptured;
 		bool ActuallyPlacedOnMap;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        unsigned long long AITemporaryWave;
+        int AITemporaryOwner,AITemporaryThreat,AITemporarySale;
+#endif
 		bool HasOpened;
 		bool IsDamagedAnims;
 		bool IsFogged;

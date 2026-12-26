@@ -99,7 +99,11 @@ struct BattleHud {
     static constexpr unsigned UpgradeSlot = SidebarBalanceSlot + 1;
     static constexpr unsigned ControlSlot = UpgradeSlot + 1;
     static constexpr unsigned LightingSlot = ControlSlot + 1;
-    static constexpr unsigned Capacity = LightingSlot + 1;
+    static constexpr unsigned UniqueSlot = LightingSlot + 1;
+    static constexpr unsigned PlatformSlot = UniqueSlot + 1;
+    static constexpr unsigned PlatformSubSlot = PlatformSlot + 1;
+    static constexpr unsigned Capacity = PlatformSubSlot + 1;
+    static_assert(Capacity <= 32);
     Layer layers[Capacity]{};
     unsigned mask{};
     // Native diagnostic overlays must not activate zoom or remap input.

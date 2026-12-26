@@ -14,5 +14,5 @@ class WWMessageBox
 	public:
 		WWMessageBox(wchar_t const * caption = L" ") {Caption = caption;}
 
-		int Process(wchar_t const * msg, wchar_t const * b1txt, wchar_t const * b2txt, wchar_t const * b3txt, bool preserve = false);
+		int Process(wchar_t const * msg, wchar_t const * b1txt, wchar_t const * b2txt, wchar_t const * b3txt, bool preserve = false, char const * status_key = nullptr);
 };

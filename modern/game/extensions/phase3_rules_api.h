@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "weather_config.h"
 #include "extension.h"
 
 #ifdef __cplusplus
@@ -100,6 +101,16 @@ typedef struct YR_ProjectilePayloadDataV1 {
     double retarget_radius; // RetargetRadius
     char retarget_houses[512]; // RetargetHouses
 } YR_ProjectilePayloadDataV1;
+// Optional payload tail. The existing callback receives &base and the full
+// writable byte count. Providers must still serve callers with only the base.
+typedef struct YR_ProjectileTravelV1 {
+    YR_ProjectilePayloadDataV1 base;
+    uint32_t travel_bytes;
+    int32_t capacity, impacts, radius, damage;
+    int32_t direct, medial, allies, flight, sphere, vehicles, buildings;
+    double attenuation, edge;
+    char warhead[96];
+} YR_ProjectileTravelV1;
 
 enum {
     YR_DELIVERY_USE_WEEDS = 1u << 0,
@@ -148,6 +159,8 @@ enum {
     YR_SCENARIO_KEEP_INFANTRY = 1u << 9,
     YR_SCENARIO_KEEP_UNITS = 1u << 10,
     YR_SCENARIO_KEEP_AIRCRAFT = 1u << 11,
+    YR_SCENARIO_FIRE_SALE_DELAY = 1u << 12,
+    YR_SCENARIO_GATHER_MCV = 1u << 13,
 };
 typedef struct YR_ScenarioRulesDataV1 {
     uint32_t present;
@@ -162,6 +175,7 @@ typedef struct YR_ScenarioRulesDataV1 {
     // Optional 32-bit booleans after the original 128-byte prefix. Publish
     // only fields fully inside the caller's capacity. Absent preserves native.
     int32_t keep_defenses,keep_infantry,keep_units,keep_aircraft;
+    int32_t fire_sale_delay,gather_mcv; // optional: frames; GatherWhenMCVDeploy boolean
 } YR_ScenarioRulesDataV1;
 
 enum {
@@ -228,10 +242,13 @@ typedef struct YR_BaseRulesDataV1 {
     int32_t dock_gate; // AI.AircraftDockGate
 } YR_BaseRulesDataV1;
 // Optional base_rules output extension. Both names belong to [AI].
-enum { YR_BASE_RULES_SELL_HEALTH=1u<<11, YR_BASE_RULES_ASSISTED=1u<<12 };
+enum { YR_BASE_RULES_SELL_HEALTH=1u<<11, YR_BASE_RULES_ASSISTED=1u<<12,
+    YR_BASE_RULES_SPAWN_BIAS=1u<<13, YR_BASE_RULES_FORBID_YARD=1u<<14,
+    YR_BASE_RULES_NODE_WALLS=1u<<15, YR_BASE_RULES_CLEAN_WALL=1u<<16 };
 typedef struct YR_BaseSiegeRulesV1 {
     YR_BaseRulesDataV1 base;
     int32_t assisted, sell_health_percent;
+    int32_t spawn_bias,forbid_yard,node_walls,clean_wall; // optional [AI] booleans
 } YR_BaseSiegeRulesV1;
 
 enum {
@@ -396,6 +413,9 @@ enum {
     YR_SCENE_CLOUD_MODE = 1u << 10,
     YR_SCENE_RAIN_SOUND = 1u << 11,
     YR_SCENE_SNOW_SOUND = 1u << 12,
+    YR_SCENE_GAME_TIME = 1u << 13,
+    YR_SCENE_WEATHER_CONFIG = 1u << 14,
+    YR_SCENE_WEATHER_DETAIL = 1u << 15,
 };
 typedef struct YR_SceneRulesDataV1 {
     uint32_t present;
@@ -412,6 +432,12 @@ typedef struct YR_SceneRulesDataV1 {
     int32_t cloud_mode; // CloudMode
     char rain_sound[96]; // RainSound
     char snow_sound[96]; // SnowSound
+    int32_t game_time,game_time_opacity; // optional tail, GAME_TIME
+    int32_t rain_volume,snow_volume,rain_sound_enable,snow_sound_enable;
+    int32_t cloud_opacity,thunder_flash,thunder_bolt,thunder_volume,thunder_min,thunder_max;
+    uint32_t rain_color,snow_color,thunder_color;
+    char thunder_sound[512]; // comma separated sound.ini entries; local selection only
+    YR_WeatherDetailV1 weather;
 } YR_SceneRulesDataV1;
 
 #define YR_PROJECTILE_RULES_SERVICE "yr.projectile.rules"

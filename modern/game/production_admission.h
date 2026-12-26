@@ -7,6 +7,8 @@
 class CCINIClass;
 class AircraftClass;
 class AircraftTypeClass;
+class FootClass;
+class TechnoTypeClass;
 class BuildingClass;
 class BuildingTypeClass;
 class HouseClass;
@@ -19,8 +21,9 @@ int AutoBuildingGap(const BuildingTypeClass&);
 namespace ProductionAdmission {
 bool AutoPlace(FactoryClass&,bool independent);
 bool Enabled();
+bool FinalDock(const HouseClass&,const TechnoTypeClass&);
 bool DefenseReserved(const HouseClass& house,int type);
-bool TryDefense(HouseClass& owner,int type);
+bool TryDefense(HouseClass& owner,int type,int ordinal=-1);
 void AdvanceDefense(HouseClass& owner);
 bool StartExpansion(BuildingClass& yard);
 bool PlanExpansion(UnitClass&,bool scripted);
@@ -37,20 +40,22 @@ bool AutoDeployAllowed();
 class Docks {
     struct Pool {
         std::int64_t capacity{};
-        std::vector<const AircraftTypeClass*> assigned;
+        std::vector<const TechnoTypeClass*> assigned;
         unsigned visited{};
     };
     std::map<int,Pool> pools;
-    std::map<int,int> demand;
+    struct Demand {const TechnoTypeClass* type{};int count{};};
+    std::map<std::uint64_t,Demand> demand;
     unsigned attempt{};
-    bool prepared{};
-    bool Assign(const AircraftTypeClass& type,bool reserve);
+    bool prepared{},observedUnits{};
+    bool Assign(const TechnoTypeClass& type,bool reserve);
 public:
     void Observe(const AircraftClass&);
-    void Reserve(const AircraftTypeClass&,int count);
+    void Reserve(const TechnoTypeClass&,int count);
+    void Observe(const FootClass&);
     void Add(const BuildingClass&);
-    bool Accept(const AircraftTypeClass&);
-    bool Allows(const HouseClass&,const AircraftTypeClass&);
+    bool Accept(const TechnoTypeClass&);
+    bool Allows(const HouseClass&,const TechnoTypeClass&);
 };
 }
 namespace ProductionIndex {

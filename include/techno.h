@@ -164,6 +164,11 @@ class TechnoClass : public RadioClass
 		CDTimerClass<FrameTimerClass> IdleTimer;
 		CDTimerClass<FrameTimerClass> RadarFlashTimer;
 		CDTimerClass<FrameTimerClass> TargetingTimer;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Coord ExtraThreatLastPoint;
+		uint32_t ExtraThreatLostTick;
+		bool ExtraThreatLastValid,ExtraThreatLastEmpty;
+#endif
 		CDTimerClass<FrameTimerClass> IronCurtainTimer;
 		CDTimerClass<FrameTimerClass> IronTintTimer;
 		int IronTintStage;
@@ -331,6 +336,10 @@ class TechnoClass : public RadioClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool BountyAwarded;
 		bool DestructionSettled;
+        bool IsWreckage, WreckPrepared;
+        // Chosen once on lethal damage; survives delayed death and save/load.
+        int WreckPlan[12]; // kind,type,owner slot/id,health,flags,x/y/z,primary/secondary,pending
+        unsigned char StanceOverride,StanceActive; // synchronized, saved with native object
 		signed char DropCrateOverride; // -2 inherit type, -1 disable, 0..18 powerup
 		bool DriverKilled;
 		bool SurvivorsDone;
@@ -339,6 +348,7 @@ class TechnoClass : public RadioClass
 		AresEffects::List Effects;
 		ObservationBook* Observations; // Preserve during derived NoInit placement construction.
 		int ShieldProfile, ShieldPoints, ShieldDue;
+        int ShieldOverride, ShieldAnimation, ShieldTemporalAt, ShieldBrokenAt;
 #endif
 
 		bool IsSinking;

@@ -64,7 +64,8 @@ class MouseClass: public ScrollClass
 		static AresCursor Stock_Cursor(int index);
 		static bool MiniBlocked;
 		static bool Use_Custom(AresCursor const &cursor, bool miniMode, bool setDefault = true);
-		bool Is_Coasting_Cursor() const { return CurrentMouseShape >= 61 && CurrentMouseShape <= 69; }
+		// Ares overrides share physical slot 86. The default retains the logical ID.
+		bool Is_Coasting_Cursor() const { return NormalMouseShape >= 61 && NormalMouseShape <= 69; }
 #else
 		static MouseStruct MouseControl[86];
 #endif

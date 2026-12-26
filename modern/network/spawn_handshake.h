@@ -107,6 +107,10 @@ public:
             local.settings = (local.settings ^ word) * 1099511628211ULL;
     }
 
+    // Bind numeric slots to the same scheme names before deriving the match key.
+    void BindColors(std::uint64_t palette) noexcept {
+        local.settings=(local.settings ^ palette)*1099511628211ULL;
+    }
     // Fold the canonical provider manifest into both barriers. No process
     // pointers, load positions, local shortcuts or presentation channels.
     void BindModules(std::uint64_t manifest) noexcept {

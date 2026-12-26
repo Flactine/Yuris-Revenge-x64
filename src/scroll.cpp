@@ -968,14 +968,8 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					break;
 			}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			MouseType dragCursor = MOUSE_NORMAL;
-			if (posx || posy) {
-				const auto facing = Facing_Between_Points(Point2D(0,0),Point2D(posx,posy));
-				int distance = 1;
-				dragCursor = GameInput::ScrollCursor(facing,Map.Scroll_Map(facing,distance,false));
-			}
-#else
+			// Only during a captured drag. Four non-moving probes distinguish
+			// the interior, every edge and every corner even after recentering.
 			int index = 0;
 			for (int direction = FACING_FIRST; direction < FACING_COUNT; direction += FACING_90) {
 				int dist = 1;
@@ -983,7 +977,6 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 					index |= 1 << (direction / 2);
 				}
 			}
-#endif
 
 			if (posx > 0) {
 				Map.Scroll_Map(FACING_E, distx, true);
@@ -997,7 +990,7 @@ void ScrollClass::Scroll_Coast(Point2D const & point)
 			}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			Set_Default_Mouse(dragCursor, false);
+			Set_Default_Mouse(GameInput::CoastCursor(index), false);
 #else
 			MouseType const MOUSE_SCROLL_COASTING = (MouseType)61;
 			MouseType const MOUSE_SCROLL_COASTING_N = (MouseType)62;

@@ -26,7 +26,7 @@ namespace SaveFormat {
 // Offline upgrade batches persist sampled state and pending catalog bits.
 // Delayed weapon rounds retain both original houses.
 // Campaign trigger owners and typed house operands retain their exact identity.
-inline constexpr int Version = 88; // AE observation clocks identify their owning layer.
+inline constexpr int Version = 94; // Armor declarations separate from resolved warhead values.
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -107,7 +107,8 @@ inline constexpr int Version = 88; // AE observation clocks identify their ownin
 // Unified AE stores a serial link in each per-recipient observation lease.
 // Ground vehicle parking dispatch, independent of formation facing.
 // Independent incoming airstrike links and shared target chains.
-inline constexpr unsigned int Layout = 0x64000087;
+// Warhead armor slots persist declared damage and targeting flags.
+inline constexpr unsigned int Layout = 0x6400008D;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

@@ -10,6 +10,7 @@
 #include "tmission.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/team_flow.h"
+#include "game/extensions/ai_field_runtime.h"
 #include "game/extensions/team_combat.h"
 #include "game/extensions/team_raid.h"
 class BuildingClass;
@@ -112,6 +113,13 @@ class TeamClass : public AbstractClass
 		GameExtensions::TeamCombat::State Combat;
 		YR_OBJECT_LINK(BuildingClass, RaidObjective);
 		GameExtensions::TeamRaid::State Raid;
+        int ScheduleOrigin,ScheduleCancelling,ReviewFrame,ReviewChanged,ReviewCursor,ReviewHold;
+        int PatrolCell,PatrolArgument,PatrolReview,AssaultEpoch;
+        GameExtensions::AIField::TeamSupportState AISupport;
+        GameExtensions::TeamCombat::State AISupportCombat;
+        YR_OBJECT_LINK(AbstractClass, AISupportTarget);
+        YR_OBJECT_LINK(AbstractClass, AISupportMission);
+        YR_OBJECT_LINK(TechnoClass, AISupportThreat);
 #endif
 
 		TeamClass(TeamTypeClass const * team=0, HouseClass * owner=0, void * = NULL);

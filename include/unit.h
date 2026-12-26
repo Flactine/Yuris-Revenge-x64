@@ -25,6 +25,7 @@ class UnitClass : public FootClass
 		int SeekerIndex, SeekerRetry;
 		int AutoDeployCell, AutoDeployOwner;
 		unsigned AutoDeployDeadline;
+		unsigned DeployMs,DeploySample;
 		int LiftRequest, LiftedUnit;
 		int DiveDepth, SurfaceDelay, DiveDirection;
 		int BoardingRider;
@@ -40,7 +41,7 @@ class UnitClass : public FootClass
 		bool Can_Lift_Unit(const UnitClass&) const;
 		bool Can_Lift_Unit(const AircraftClass&) const;
 		void Update_Dive();
-		void Plan_Deploy(Cell destination, unsigned duration, bool siteOnly=false);
+		void Plan_Deploy(Cell destination, unsigned duration, bool siteOnly=false, bool playerWaypoint=false);
 		void Check_Planned_Deploy();
 #endif
 		bool IsDumping;
@@ -51,6 +52,9 @@ class UnitClass : public FootClass
 		EBolt * ElectricBolt;
 		bool Deployed;
 		bool Deploying;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool DeployAmmoApplied; // exactly one write per completed deploy/undeploy
+#endif
 		bool Undeploying;
 		int NonPassengerCount;
 		wchar_t ToolTipText[256];

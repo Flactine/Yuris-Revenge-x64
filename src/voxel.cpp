@@ -12,6 +12,11 @@
 #include "objtype.h"
 #include "quat.h"
 #include "ramp.hh"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/voxel_lighting.h"
+#include "game/extensions/yrpp_b3_art.inc"
+static Vector3 nativeVoxelLight(0,0,0);
+#endif
 
 // SYNTHETIC: GAMEMD 0x00754910 SYMBOL
 // _$E2
@@ -95,6 +100,9 @@ void Set_Voxel_Light_Angle(float angle)
 	mtx.Rotate_Y(angle);
 	VoxelLightSource = mtx * Vector3(-0.707106f, -0.707106f, 0);
 	VoxelShadowLightVector = Vector3(-6 * VoxelLightSource.X, 0, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	nativeVoxelLight = VoxelLightSource;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00754CB0
@@ -328,6 +336,31 @@ void __fastcall Game_DestroyVoxelCaches(void)
 {
 	ObjectTypeClass::Clear_Voxel_Indexes();
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace GameExtensions::Battle::ArtView {
+bool fixedLighting{};
+void ConfigureVoxelLighting(bool useRules)
+{
+	// Keep the native light and shadow vector independent. Only a custom
+	// world-space light needs the original 0xB44318 view transform.
+	auto light = nativeVoxelLight;
+	if (useRules) {
+		bool supplied = false;
+		const auto world = Direction(nativeVoxelLight, &supplied);
+		if (supplied) light = IsometricViewMatrix * world;
+	}
+	const bool fixed = useRules && FixedVoxelLighting();
+	if (fixedLighting == fixed && VoxelLightSource.X == light.X &&
+		VoxelLightSource.Y == light.Y && VoxelLightSource.Z == light.Z) return;
+	VoxelLightSource = light;
+	fixedLighting = fixed;
+	// Both legacy bitmap indices and DX11 pose entries contain baked
+	// normal shades. Invalidate them together only on a lighting change.
+	Game_DestroyVoxelCaches();
+}
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00755C60
 Matrix3D Get_Bounce_Matrix(FacingType facing)

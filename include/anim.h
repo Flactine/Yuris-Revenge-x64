@@ -71,6 +71,7 @@ class AnimClass : public ObjectClass
 		bool BloomFromBright;
 		bool BloomFromCombat;
 		unsigned char AnchorMode;
+		bool FiringOwnerResolved;
 		YR_OBJECT_LINK(TechnoClass, AnimationInvoker);
 #endif
 
@@ -134,6 +135,7 @@ class AnimClass : public ObjectClass
 		void FUN_00424CA0(HouseClass * house);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		void Set_Infantry_Owner(HouseClass *killer, HouseClass *victim, HouseClass *invoker, bool remap);
+		void Set_Firing_Owner(HouseClass*,int kind,bool remap);
 #endif
 
 		virtual BounceResultType Bounce_AI(void);

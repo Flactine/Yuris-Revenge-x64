@@ -178,10 +178,12 @@ void Card(Surface& dst,int x,int y,Inventory::Stack stack)
     const Rect box(x,y,60,48);
     YR::Common::LocalCanvas canvas(&dst,box);
     canvas.Fill(box,0x18e3);
-    if (auto* picture = type.Icon.Image(false)) {
+    const auto fallback=GameExtensions::Battle::Cameo::Resolve(type.Icon.Image(false),
+        static_cast<const ShapeSet*>(type.CameoData),PlayerPtr,type.Fetch_RTTI(),type.Fetch_Heap_ID());
+    if (auto* picture = fallback.picture) {
         dst.Blit_From(box,*picture,picture->Get_Rect(),false,true);
     } else if (!canvas.Image(AresUI::Palette(type.Icon.palette,CameoDrawer),
-        static_cast<const ShapeSet*>(type.CameoData),0,Point2D(0,0))) {
+        fallback.shape,fallback.frame,Point2D(0,0))) {
         canvas.Text(type.UIName,Point2D(1,14),0xffff,TextPrintType(0x42));
     }
     const int stage = state.definitions[stack.type].clock.Read(state.epoch);

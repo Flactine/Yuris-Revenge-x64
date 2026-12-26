@@ -5,6 +5,12 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/achievement_combat.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/ai_task_diagnostics.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/rule_views.h"
 #include "persistence/load_reference.h"
@@ -82,6 +88,7 @@
 #include "game/engine_lifetime.h"
 #include "game/engine_combat.h"
 #include "game/common_space.h"
+#include "game/common_orders.h"
 #include "game/extensions/yrpp_a_spawn.h"
 #include "game/extensions/yrpp_a.h"
 #endif
@@ -261,6 +268,8 @@ FootClass::FootClass(HouseClass * house) :
 	IsInitiated(false),
 	IsNewNavCom(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    AIJob{}, AIDeployment{}, AIDeployMotion{}, YR_RAW_LINK(AIDeployNext)(nullptr), AISupport{}, YR_RAW_LINK(AISupportTarget)(nullptr), YR_RAW_LINK(AISupportDestination)(nullptr), AIDefenseMotion{}, YR_RAW_LINK(AITaskTarget)(nullptr),
+	AttackMoveFollowerPressure(0),
 	RecruitRow(-1), FormationSlot(0), YieldDeadline(0), FormationFacing(0), FormationOwner(-1), Parking{},
 #endif
 	IsPlanningToLook(false),
@@ -335,6 +344,9 @@ FootClass::FootClass(HouseClass * house) :
 	IsAttackedByLocomotor(false),
 	IsLetGoByLocomotor(false)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    AIJob.assault_epoch=-1;
+#endif
 	Path[0] = FACING_NONE;
 	MoveSoundAudioController.Init();
 	Feet.Add(this);
@@ -359,6 +371,8 @@ FootClass::FootClass(NoInitClass const & x) :
 FootClass::~FootClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (AIJob.id) GameExtensions::AIField::Diagnostics::Record(this,3,17,AIJob.target);
+    GameExtensions::AIField::Retire(*this);
 	EndPursuit(*this);
 	// Destruction is also safe if the caller did not send an invalidation first.
 	GameExtensions::Lines::Remove(*this);
@@ -2663,6 +2677,13 @@ void FootClass::Detach(AbstractClass const * target, bool all)
 	int index;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (target==AIDeployNext) {AIDeployNext=nullptr;AIDeployment.occupant=0;}
+    if (target==AISupportTarget) AISupportTarget=nullptr;
+    if (target==AISupportDestination) AISupportDestination=nullptr;
+    if (target==AITaskTarget) {
+        GameExtensions::AIField::Diagnostics::Record(this,3,16,AIJob.target);
+        GameExtensions::AIField::Retire(*this);
+    }
 	if (target == TarCom) EndPursuit(*this);
 #endif
 	BASECLASS::Detach(target, all);
@@ -3156,6 +3177,7 @@ void FootClass::AI(void)
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Update_Speed_Hold();
+	if (AttackMoveFollowerPressure>0) --AttackMoveFollowerPressure;
 	const bool beganFalling=IsFalling;
 	FrameCost::Timer techno_cost(FrameCost::UnitTechno, FrameCost::active && RTTI == RTTI_UNIT);
 #endif
@@ -3165,6 +3187,9 @@ void FootClass::AI(void)
 #endif
 
 	if (IsActive) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        GameExtensions::AIField::FootTick(*this);
+#endif
 		IsIdle = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3583,6 +3608,15 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 #endif
 		unknown_5A0 = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (AIJob.kind<0 || AIJob.kind>4 || AIJob.cursor<0 || (AIJob.kind==0)!=(AIJob.id==0) ||
+            unsigned(AIDefenseMotion.valid)>1 || AIDefenseMotion.elapsed<0) return Swizzler.Fail(STG_E_INVALIDHEADER);
+        Swizzle_Pointer(&YR_RAW_LINK(AITaskTarget));
+        Swizzle_Pointer(&YR_RAW_LINK(AIDeployNext));Swizzle_Pointer(&YR_RAW_LINK(AISupportTarget));Swizzle_Pointer(&YR_RAW_LINK(AISupportDestination));
+        if (unsigned(AIDeployMotion.valid)>1 || unsigned(AIDeployMotion.air)>1 || unsigned(AIDeployment.active)>1 || AIDeployment.radius<0 || AIDeployment.radius>32 ||
+            AIDeployment.cursor<0 || AIDeployment.cursor>4225 || unsigned(AIDeployment.occupant)>1 ||
+            AIDeployment.enemy<0 || AISupport.team< -1 ||
+            (AISupport.team && (AISupport.mission<MISSION_NONE || AISupport.mission>=MISSION_COUNT ||
+            AISupport.queue<MISSION_NONE || AISupport.queue>=MISSION_COUNT))) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		Swizzle_Pointer(&MobileFactory);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3800,7 +3834,21 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 	crc(ThreatAvoidanceCoefficient);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    crc(static_cast<int>(AIJob.id));crc(static_cast<int>(AIJob.id>>32));
+    crc(AIJob.kind);crc(AIJob.owner);crc(AIJob.started);crc(AIJob.progress);crc(AIJob.target);
+    crc(AIJob.home_x);crc(AIJob.home_y);crc(AIJob.protect_x);crc(AIJob.protect_y);crc(AIJob.cursor);
+    crc(AIJob.last_x);crc(AIJob.last_y);crc(AIJob.assault_epoch);
+    if(AIDeployNext) crc(AIDeployNext->Fetch_ID());
+    crc(AIDeployMotion.x);crc(AIDeployMotion.y);crc(AIDeployMotion.z);crc(AIDeployMotion.owner);crc(AIDeployMotion.air);crc(AIDeployMotion.valid);
+    crc(AIDeployment.active);crc(AIDeployment.x);crc(AIDeployment.y);crc(AIDeployment.z);crc(AIDeployment.weapon);
+    crc(AIDeployment.radius);crc(AIDeployment.cursor);crc(AIDeployment.occupant);crc(AIDeployment.enemy);crc(AIDeployment.started);
+    crc(AISupport.team);crc(AISupport.owner);crc(AISupport.mission);crc(AISupport.queue);
+    if(AISupportTarget) crc(AISupportTarget->Fetch_ID());if(AISupportDestination) crc(AISupportDestination->Fetch_ID());
+    crc(AIDefenseMotion.x);crc(AIDefenseMotion.y);crc(AIDefenseMotion.frame);crc(AIDefenseMotion.dx);
+    crc(AIDefenseMotion.dy);crc(AIDefenseMotion.elapsed);crc(AIDefenseMotion.valid);
+    if (AITaskTarget) crc(AITaskTarget->Fetch_ID());
 	crc(ActiveSensorCell);
+	crc(AttackMoveFollowerPressure);
 	if (Is_Yielding()) crc(int(YieldDeadline));
 	if (HasParkingOrder()) {
 		crc(int(Parking.origin));
@@ -5009,6 +5057,9 @@ void FootClass::RemoveSensorsAt(Cell cell)
 #endif
 int FootClass::IronCurtain(int duration, HouseClass * source, bool force_shield)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::AchievementCombat::Curtain::Target(duration,force_shield);
+#endif
 	if (Techno_Type_Class()->Organic) {
 		int damage = Techno_Type_Class()->MaxStrength;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -5273,6 +5324,21 @@ bool FootClass::ContinueMegaMission(void)
 {
 	bool result = true;
 	HasAttackMoveTarget = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	using YR::Common::Combat::Engine::Identity;
+	const Identity self(this);
+	auto* goal=MegaDestination ? MegaDestination : MegaTarget;
+	const auto mission=MegaDestination ? MISSION_MOVE : MISSION_ATTACK;
+	if (goal) {
+		if (!YR::Common::Orders::Accepts(*this,mission)) return false;
+		QueueMission(mission,true);
+		if (!self.Matches(this) || !IsActive || IsInLimbo || Strength<=0 ||
+			!MegaMissionIsAttackMove() || (MegaDestination ? MegaDestination : MegaTarget)!=goal ||
+			(MissionQueue!=mission && CurrentMission!=mission)) return false;
+		if (mission==MISSION_MOVE) Assign_Destination(goal,true); else Assign_Target(goal);
+		return self.Matches(this);
+	}
+#endif
 	if (MegaDestination) {
 		QueueMission(MISSION_MOVE, true);
 		Assign_Destination(MegaDestination, true);
@@ -5290,7 +5356,30 @@ bool FootClass::ContinueMegaMission(void)
 void FootClass::UpdateAttackMove(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Refresh interrupted attack-move orders, except an explicit simple deploy.
+	if (!MegaMissionIsAttackMove()) return;
+	if (CurrentMission!=MISSION_MOVE && CurrentMission!=MISSION_ATTACK) {
+		if (CurrentMission==MISSION_UNLOAD && RTTI==RTTI_UNIT &&
+			static_cast<UnitClass*>(this)->Class->IsSimpleDeployer) return;
+		ContinueMegaMission();
+		return;
+	}
+	if (!MegaDestination && !MegaTarget) { ClearMegaMissionData(); return; }
 	if (GameExtensions::Battle::FollowRoute(*this)) return;
+    // Refresh only an unarmed incidental target, on the existing targeting
+    // timer. The indexed native threat search remains the sole selector.
+    if (TarCom && TarCom!=MegaTarget && TarCom->Is_Techno() &&
+        !static_cast<TechnoClass*>(TarCom)->Is_Weapon_Equipped() && PrimaryWeapon &&
+        GameExtensions::Battle::Special::RuleValue(*this,YR_B_COMBAT_ATTACK_MOVE_REFRESH,0,0,1)) {
+        auto* next=Greatest_Threat(THREAT_RANGE,Coord(Position),false);
+        if (next && next->Is_Techno() &&
+            static_cast<TechnoClass*>(next)->Techno_Type_Class()!=static_cast<TechnoClass*>(TarCom)->Techno_Type_Class() &&
+            (!SecondaryWeapon || !SecondaryWeapon->NeverUse || SecondaryWeapon->Range<=PrimaryWeapon->Range)) {
+            TarCom=nullptr;
+            HasAttackMoveTarget=false;
+            GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(*this);
+        }
+    }
 #endif
 	if (MegaDestination) {
 		if (HasAttackMoveTarget) {

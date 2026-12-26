@@ -172,7 +172,8 @@ int32_t __cdecl Transport(uint64_t token,const YR_TransportRequestV1* req) {
             details->suppression_ticks<0 || details->credit_kill>1)) return YR_SIM_BAD_ARGUMENT;
         return h->Cargo.ConsumeSeat(*h,*static_cast<FootClass*>(r),
             details ? details->credit_kill!=0 : req->action==YR_CARGO_CONSUME_CREDIT,
-            details ? details->factor : 0., details ? details->suppression_ticks : 0) ? 1 : YR_SIM_REJECTED;
+            details ? details->factor : 0., details ? details->suppression_ticks : 0,
+            settle && req->struct_size>=sizeof(YR_CargoReceiptV1) ? reinterpret_cast<const YR_CargoReceiptV1*>(req)->refund : nullptr) ? 1 : YR_SIM_REJECTED;
     }
     if (req->action==YR_CARGO_RELOAD) return ReloadSeat(h,r,req->carrier,req->member);
     if (req->carrier.kind==YR_TECHNO_BUILDING) {

@@ -22,6 +22,7 @@
 #include "weapon.h"
 
 #include <math.h>
+#include <algorithm>
 
 extern char DAT_00889F64[];
 
@@ -112,6 +113,8 @@ BulletTypeClass::BulletTypeClass(char const * name) :
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	CustomPalette[0] = 0;
+    TrajectoryFacingOnPlane = false;
+    TrajectoryFacing=TrajectoryBulletROT=0;
 #endif
 	Create_ID();
 
@@ -161,6 +164,14 @@ bool BulletTypeClass::Read_INI(CCINIClass & ini)
 		SubjectToWalls = ini.Get_Bool(Name(), "SubjectToWalls", SubjectToWalls);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		SubjectToBuildings = ini.Get_Bool(Name(), "SubjectToBuildings", SubjectToBuildings);
+        TrajectoryFacingOnPlane = ini.Get_Bool(Name(), "Trajectory.BulletFacingOnPlane", TrajectoryFacingOnPlane);
+        TrajectoryBulletROT=ini.Get_Int(Name(),"Trajectory.BulletROT",TrajectoryBulletROT);
+        char bulletFacing[48]{};
+        if (ini.Get_String(Name(),"Trajectory.BulletFacing","",bulletFacing,sizeof(bulletFacing))) {
+            static const char* const modes[]={"Velocity","Spin","Stable","Target","Destination","FirerBody","FirerTurret"};
+            // Seven fixed names, once per type INI read.
+            for (int mode=0;mode<7;++mode) if (!_stricmp(bulletFacing,modes[mode])) {TrajectoryFacing=mode;break;}
+        }
 		SubjectToTrenches = ini.Get_Bool(Name(), "SubjectToTrenches", SubjectToTrenches);
 		SolidLevel = ini.Get_Int(Name(), "SolidLevel", SolidLevel);
 		Splits = ini.Get_Bool(Name(), "Splits", Splits);
@@ -272,7 +283,8 @@ void BulletTypeClass::Compute_CRC(CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(SubjectToBuildings); crc(SubjectToTrenches); crc(SolidLevel);
 	crc(Splits); crc(RetargetSelf); crc(int(AroundTarget)); crc(RetargetAccuracy); crc(AirburstSpread);
-	crc(BallisticScatterMin); crc(BallisticScatterMax);
+	crc(BallisticScatterMin); crc(BallisticScatterMax); crc(TrajectoryFacingOnPlane);
+    crc(TrajectoryFacing);crc(TrajectoryBulletROT);
 #endif
 	crc(IsAirburst);
 	crc(IsShadow);
@@ -306,6 +318,9 @@ HRESULT STDMETHODCALLTYPE BulletTypeClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) BulletTypeClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (unsigned(TrajectoryFacing)>6) return Swizzler.Fail(STG_E_INVALIDHEADER);
+#endif
 
 		Fetch_Voxel_Image();
 		Fetch_Normal_Image();

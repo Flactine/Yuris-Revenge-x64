@@ -27,6 +27,8 @@ struct LineRetirement {
 }
 #include "game/engine_production.h"
 #include "game/extensions/rules_session.h"
+#include "game/extensions/rule_views.h"
+#include "base.h"
 #include "game/extensions/counter_runtime.h"
 #include "game/extensions/control_session.h"
 #include "game/extensions/site.h"
@@ -90,7 +92,7 @@ namespace ProductionAPI = YR::Common::Production;
 FactoryClass::FactoryClass(void) :
 	BASECLASS(),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	ModuleProvider(0),
+	ModuleProvider(0), AITaskID(0), AITaskStarted(0),
 #endif
 	Production(),
 	QueuedObjects(),
@@ -182,6 +184,36 @@ TechnoClass* Income_Origin(FactoryClass& queue, HouseClass& owner, TechnoClass& 
 bool FactoryClass::Redeem_Production(TechnoClass* producer)
 {
 	if (!House || !Object || !Has_Completed()) return false;
+	const auto* finishedType=Object->Techno_Type_Class();
+    const auto* placement=finishedType ? GameExtensions::RuleViews::Type(finishedType) : nullptr;
+    if (GameExtensions::RulesActive() && Object->Fetch_RTTI()==RTTI_BUILDING &&
+        placement && placement->limbo_build) {
+        // Complete the paid native product exactly once. No map placement,
+        // fake building or later sidebar Place packet is required.
+        if (!Object->IsInLimbo) return true;
+        auto* owner=House;
+        const int type=finishedType->Fetch_Heap_ID(),group=placement->limbo_build_id;
+        const int before=GameExtensions::Counters::VirtualCount(*owner,type);
+        if (!GameExtensions::Counters::GrantVirtual(*owner,type,group)) return true;
+        const bool granted=GameExtensions::Counters::VirtualCount(*owner,type)>before;
+        int ignored=0;
+        if (!Cancel_Current(ignored,true) || Object) {
+            if (granted) GameExtensions::Counters::RevokeVirtual(*owner,type,group,1,true);
+            return true;
+        }
+        if (!owner->Is_Human_Player() && GameExtensions::Counters::VirtualCount(*owner,type)>0) {
+            // Completion only: find the pending node of this one type. A
+            // reverse index would cost storage/maintenance for every node.
+            if (auto* node=owner->Base.FUN_0042F340(static_cast<const BuildingTypeClass*>(finishedType))) {
+                node->Placed=true; node->Attempts=0;
+            }
+        }
+        if (GameExtensions::Counters::Active(YR_CT_PRODUCED))
+            GameExtensions::Counters::Run(YR_CT_PRODUCED,owner,finishedType->Name(),nullptr,nullptr,1);
+        if (!LineInterval && owner==PlayerPtr) Map.Abandon_Production(finishedType->Fetch_RTTI(),type,this);
+        Resume_Queue();
+        return true;
+    }
 	const auto* order = Cash_Order(Object);
 	if (!order || order->amount < 0) return false;
 	const int amount = order->amount;
@@ -315,6 +347,9 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 {
 	bool single = object.Fetch_RTTI() == RTTI_BUILDINGTYPE;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // Hidden completion bypasses Unlimbo, as Mix CreateLimboBuilding does.
+    // SecretLab boons live in the per-delivery ledger; Universal parts remain
+    // independent owned buildings with no installed target or occupied slot.
 	// AI yards and independent producers can reach Set without a sidebar order.
 	if (single && house.DefensePluginHost>=0 && static_cast<const BuildingTypeClass&>(object).BuildCat==5 &&
 		GameExtensions::UpgradeWork::DefenseReserved(house)) return false;
@@ -714,6 +749,7 @@ void FactoryClass::Compute_CRC(CRCEngine &crc) const
 	BASECLASS::Compute_CRC(crc);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    crc(static_cast<int>(AITaskID));crc(static_cast<int>(AITaskID>>32));crc(AITaskStarted);
 	if (ModuleProvider) {
 		crc(static_cast<int>(ModuleProvider));
 		crc(static_cast<int>(ModuleProvider>>32));
@@ -1012,7 +1048,7 @@ Delivery Orders::Deliver(FactoryClass &f)
             kind = type->PowersUpBuilding[0] || GameExtensions::Units::Universal(type->Name())
                 ? Delivery::Upgrade : Delivery::Building;
         }
-        if (kind==Delivery::Mobile) GameExtensions::Control::Produced(*f.Object,f.House);
+        if (kind==Delivery::Mobile || kind==Delivery::Building) GameExtensions::Control::Produced(*f.Object,f.House);
         if (GameExtensions::Counters::Active(YR_CT_PRODUCED) && f.Object->Techno_Type_Class())
             GameExtensions::Counters::Run(YR_CT_PRODUCED,f.House,f.Object->Techno_Type_Class()->Name(),f.Object,nullptr,1);
         if (!f.ModuleProvider && f.House && (!Rule->AllowParallelAIQueues || !f.House->Is_Human_Player())) f.House->Release_AI_Production(&f);

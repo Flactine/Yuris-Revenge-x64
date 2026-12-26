@@ -156,6 +156,7 @@ Coord Position(const TechnoClass& host,const Spec& s,DirType dir) {
 }
 bool Filter() { return !live.empty(); }
 bool Low(const TechnoClass& o) { const auto* s=RuleFor(o); return s && s->low; }
+TechnoClass* Parent(const TechnoClass& o) { TechnoClass* p{}; return RuleFor(o,&p) ? p : nullptr; }
 bool Linked(const TechnoClass& o) { auto* state=Find(o); return state && state->parent>=0; }
 bool Occupies(const TechnoClass& o) { auto* s=RuleFor(o); return !s || s->occupies; }
 bool Targetable(const TechnoClass& o) { auto* s=RuleFor(o); return !s || s->targetable; }

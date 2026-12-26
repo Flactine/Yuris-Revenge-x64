@@ -2,9 +2,23 @@
 #include "always.h"
 #include "geometry.h"
 #include "team_combat.h"
+#include "shields.h"
+#include "bullettype.h"
+#include "team_decisions_runtime.h"
+#include "service_lookup.h"
+#include "unit_hull.h"
+#include "unittype.h"
+#include "unit.h"
+#include "ai_ini.h"
+#include "aitrig.h"
+#include "session.h"
+#include "factory.h"
+#include "weapon.h"
+#include "warhead.h"
 #include "team_combat_api.h"
 #include "team_combat_orders.h"
 #include "team_masks.h"
+#include "yrpp_b_native.h"
 #include "yrpp_b2_access.h"
 #include "yrpp_b2_team.h"
 #include <cmath>
@@ -271,3 +285,7 @@ void Checksum(const TeamClass& team,CRCEngine& crc)
     if (s.active && team.MissionTarget) crc(team.MissionTarget->Fetch_ID());
 }
 }
+
+#include "ai_team_runtime.inc"
+
+#include "ai_field_runtime.inc"

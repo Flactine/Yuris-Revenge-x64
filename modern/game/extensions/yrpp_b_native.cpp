@@ -30,6 +30,8 @@
 #include "_surface.h"
 #include "_convert.h"
 #include "yrpp_b_native.h"
+#include "economic_visual_api.h"
+#include "rule_views.h"
 #include "shield_break.h"
 #include "ordered_layers.h"
 #include "shields.h"
@@ -81,6 +83,7 @@
 #include "super.h"
 #include "suprtype.h"
 #include "yrpp_a_refs.h"
+#include "attach_runtime.h"
 #include "bullet.h"
 #include "bullettype.h"
 #include "_warhead.h"
@@ -114,6 +117,7 @@
 #include "power_enhancer.h"
 #include "game/building_index.h"
 #include "yrpp_a.h"
+#include "unit_parts.h"
 #include "yrpp_b3_delivery.inc"
 #include <cmath>
 #include <cstring>
@@ -352,13 +356,16 @@ int InfantrySeats(const TechnoClass& t,int room) noexcept {
     e.data.scene.type_name=t.TClass->Name();
     return Reduce(e,0,room);
 }
-bool FireOwner(const TechnoClass& t,int weapon,const char* animation,bool infantry) noexcept {
+int FireOwner(const TechnoClass& t,int weapon,const char* animation,bool infantry) noexcept {
     if (!Enabled(YR_B_FIRE_OWNER)) return false;
     auto e=Native(YR_B_FIRE_OWNER,0,t.House,&t,nullptr);
-    e.kind=infantry;
+    e.kind=2;
     e.type_index=weapon;
-    e.data.scene.type_name=animation;
-    return Reduce(e,0,1)==1;
+    e.data.scene.type_name=animation;e.data.scene.flags=infantry;
+    const int policy=Reduce(e,0,63);
+    if (policy&32) return policy;
+    e.kind=infantry;
+    return Reduce(e,0,1);
 }
 bool SkipBurstCharge(const BuildingClass& t,int slot) noexcept {
     if (!BurstActor(t) || !t.TarCom || unsigned(slot)>=TechnoTypeClass::MAX_WEAPONS) return false;
@@ -1228,11 +1235,13 @@ int Scene(uint32_t stage,int kind,int id,int type,YR_BPointV1 point,
     e.data.scene=context;
     return Reduce(e,low,high);
 }
-int Team(uint32_t stage,int team,int number,int parameter,bool first,const TechnoClass* member,int value) noexcept {
+int Team(uint32_t stage,int team,int number,int parameter,bool first,const TechnoClass* member,int value,int teamType) noexcept {
     if (!Enabled(stage)) return value;
     auto e=Native(stage,value,member ? member->House : nullptr,member);
     e.instance=team;
-    e.data.action={YR_B_SCRIPT_ID,number,parameter,-1,NewINIFormat,int(first)};
+    e.data.action={YR_B_SCRIPT_ID,number,parameter,teamType,NewINIFormat,int(first)};
+    // RECRUIT kind 1 carries a team catalog ordinal, never an instance/row.
+    if (stage==YR_B_RECRUIT && teamType>=0) e.kind=1;
     return Reduce(e,0,1);
 }
 namespace {
@@ -1546,6 +1555,8 @@ YR_BReplyV1 Sprite(int kind,int id,int type,int frame,int x,int y,int brightness
             const auto& tree=*static_cast<const TerrainClass*>(parent);
             e.data.picture.health=tree.Strength;
             e.data.picture.maximum=tree.Class ? tree.Class->MaxStrength : 0;
+            const auto* image=static_cast<const ShapeSet*>(tree.Get_Image_Data());
+            if (image) { e.position.z|=2; e.data.picture.image=image->Get_Count(); }
         }
     }
     return Decide(e);
@@ -1646,6 +1657,8 @@ bool FinishGrind(const YR_BEventV1& e) noexcept {
 #include "yrpp_b_production.inc"
 #include "yrpp_b_scale.inc"
 #include "yrpp_b_tactics.inc"
+#include "stance_runtime.inc"
+#include "bounce_runtime.inc"
 const YR_BOperationsV1* Operations() noexcept {
     static constexpr YR_BOrderedLayersV1 ops{{sizeof(ops),Deliver,Revoke,ResolveSeat,Attach,DetonateAttached,Actor,SuperAction,Payload,Projectile,BindKey,View,Sight,Attachment,AttachFrom,Layer,Waypoint,Audio,Production,Surface,AttachmentState,BombInfo,ShortenFuse,Candidate,ViewState,FactoryInfo,Asset,SetFirerOwner,Line,DetachFrom,Tactics,Direct,TargetFacts,Parent,Grid,Endpoint,Caption,Approach,StampOwner,Magazine,SetAmmo,DetonateNow,Prerequisite,HarvestCell,OverrideTarget,Members,InterceptOrder,ShieldView,StepView,FieldHit,AirSample,RefreshLight,ProjectileLink,SetLayer},LayerOrder::Read};
     return &ops.base;

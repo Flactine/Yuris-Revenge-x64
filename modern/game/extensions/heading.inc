@@ -2,6 +2,7 @@
 // Included from control_session.cpp. Input drafts never enter saved state.
 #include "heading.h"
 #include "game/frame_trace.h"
+#include "gesture_pixels.h"
 #include "yrpp_b3_policy.inc"
 #include "formation_tint.h"
 #include "formation_pose.h"
@@ -310,7 +311,7 @@ struct LineOrder {
     int ids[256]{};
     Cell start{0,0},end{0,0};
     bool drawing{},enabled{},dirty{},custom{},layoutReady{};
-    int startX{},startY{},cursorX{},cursorY{},pixels{};
+    int startX{},startY{},cursorX{},cursorY{},rawX{},rawY{},pixels{};
     unsigned long long registrations[256]{};
     YR_FormationSlotV1 slots[256]{};
     Cell Position(int lane) const {
@@ -411,7 +412,9 @@ bool BeginFormation(const Cell& start,int x,int y)
     line.count=line.issued=0;
     line.owner=PlayerPtr->HeapID;
     line.start=line.end=start;
-    line.startX=line.cursorX=x;line.startY=line.cursorY=y;
+    line.cursorX=x;line.cursorY=y;
+    GesturePixels::read(x,y);
+    line.startX=line.rawX=x;line.startY=line.rawY=y;
     SnapshotFormation();
     line.drawing=line.count>0;
     return line.drawing;
@@ -423,10 +426,13 @@ void MoveFormationPointer(int x,int y)
     // A sampled hardware cursor can be a frame behind or in a different space.
     line.cursorX=x;
     line.cursorY=y;
+    GesturePixels::read(x,y);
+    line.rawX=x;line.rawY=y;
 }
 bool EndFormation(const Cell& end,int x,int y)
 {
     if (!line.drawing) return false;
+    GesturePixels::read(x,y);
     if (!PlayerPtr || line.owner!=int(PlayerPtr->HeapID) || !RulesActive() ||
         !FormationDrag(x-line.startX,y-line.startY) || end==line.start || !Map.In_Radar(end)) line.count=0;
     else LayoutFormation(end,x,y);
@@ -493,8 +499,7 @@ void Guide(int x,int y)
     if (line.drawing && TacticalMap && CompositeSurface && RulesActive()) {
         x=line.cursorX;
         y=line.cursorY;
-        if (!FormationDrag(x-line.startX,y-line.startY)) return;
-        const int screenX=x,screenY=y;
+        if (!FormationDrag(line.rawX-line.startX,line.rawY-line.startY)) return;
 #if defined(YR_X64_DX11)
         if (!YR::Display::Battlefield_Contains(x,y)) return;
         YR::Display::Battlefield_To_Render(x,y);
@@ -502,7 +507,7 @@ void Guide(int x,int y)
         // Pixel_To_Cell subtracts the tactical origin, just as on release.
         const auto dest=TacticalMap->Pixel_To_Cell(Point2D(x,y));
         if (dest==line.start || !Map.In_Radar(dest)) return;
-        LayoutFormation(dest,screenX,screenY);
+        LayoutFormation(dest,line.rawX,line.rawY);
         const int face=dest==line.start ? 0 : (DirType().Direction(line.start.As_Coord(),dest.As_Coord()).As_Int()+1024)&0xf800;
         const int vx=dest.X-line.start.X,vy=dest.Y-line.start.Y;
         const double length=(std::max)(1.,std::hypot(2.*(vx-vy),double(vx+vy)));

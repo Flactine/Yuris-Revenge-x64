@@ -44,6 +44,7 @@ class CRCEngine;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/ai_conditions.h"
+#include "game/extensions/team_decisions_api.h"
 namespace YR::Tests { struct AIReachability; }
 #endif
 class AITriggerTypeClass : public AbstractTypeClass
@@ -89,6 +90,8 @@ class AITriggerTypeClass : public AbstractTypeClass
 		void Set_Second_TeamType(TeamTypeClass *team);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        PH_ScheduleRulesV1 ScheduleRules;
+        int ScheduleCooldown[32];
 		const GameExtensions::AIConditions::Binding& Condition_Binding() const { return ConditionGate; }
 		void Adjust_Script_Weight(double delta) {
 			CurWeight += delta;

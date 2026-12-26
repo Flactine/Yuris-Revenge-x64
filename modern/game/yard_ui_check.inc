@@ -166,7 +166,8 @@ static void CheckControlAndResources(HouseClass& player)
             forward==-80 && lateral==4 && height==25,"sling FLH commits only complete triples");
         int x=-1,y=-1,probes=0;
         const auto blocked=[&](int a,int b){++probes;return false;};
-        Verify(!Lift::PickRelease(511,511,blocked,x,y) && probes==16 && x==-1 && y==-1 &&
+        constexpr int lastCell=MapLimits::Pitch-1;
+        Verify(!Lift::PickRelease(lastCell,lastCell,blocked,x,y) && probes==16 && x==-1 && y==-1 &&
             !Lift::PickRelease(-1,7,blocked,x,y) && probes==16,"blocked edge release stays inside the grid");
         Verify(Lift::PickRelease(8,8,[](int a,int b){return b==7 || a==9;},x,y) &&
             x==8 && y==7,"release prefers adjacent cardinal cells with stable ties");

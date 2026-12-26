@@ -4,6 +4,9 @@
 #include "ares_ui_colors.h"
 #include <cstdio>
 #include <cstring>
+#include <vector>
+
+class CCINIClass;
 
 namespace AresUI {
 constexpr unsigned MenuRGB(unsigned red, unsigned green, unsigned blue)
@@ -12,7 +15,7 @@ constexpr unsigned MenuRGB(unsigned red, unsigned green, unsigned blue)
 }
 
 struct SlotColors {
-    static constexpr int Limit = 16;
+    static constexpr int LegacyLimit = 16;
     int Count = 8;
     struct Entry {
         unsigned Display;
@@ -21,7 +24,7 @@ struct SlotColors {
         int SchemeIndex = -1;
         unsigned Revision = 0;
     };
-    Entry Slots[Limit] = {
+    std::vector<Entry> Slots = {
         { MenuRGB(221,226,13), "Gold", "STT:PlayerColorGold" },
         { MenuRGB(255,25,25), "DarkRed", "STT:PlayerColorRed" },
         { MenuRGB(42,116,226), "DarkBlue", "STT:PlayerColorBlue" },
@@ -57,7 +60,13 @@ struct SlotColors {
         *this = SlotColors{};
         if (!ini.Is_Present("Colors")) return;
         const int n = ini.Get_Int("Colors", "Count", 8);
-        Count = n < 8 ? 8 : n > Limit ? Limit : n;
+        Count = n < 8 ? 8 : n > LegacyLimit ? LegacyLimit : n;
+        ReadOverrides(ini);
+    }
+
+    template<class Ini>
+    void ReadOverrides(Ini const& ini)
+    {
         // Copy out of the short-lived front-end INI. No INI/CSF pointers retained.
         auto read = [&](Entry& entry, char const *prefix) {
             char key[48];
@@ -75,7 +84,7 @@ struct SlotColors {
             text("Tooltip", entry.Tooltip);
         };
         for (int i = 0; i < Count; ++i) {
-            char name[16];
+            char name[32];
             std::snprintf(name, sizeof(name), "Slot%d", i + 1);
             read(Slots[i], name);
         }
@@ -91,14 +100,18 @@ inline unsigned SchemeRevision = 1;
 // stored plus one so releasing a color never requires searching other combos.
 struct ColorSelection {
     int ByPlayer[8] = {};
-    int ByColor[SlotColors::Limit] = {};
+    std::vector<int> ByColor;
 
     int Selected(int player) const { return unsigned(player) < 8 ? ByPlayer[player] - 1 : -1; }
-    bool Taken(int color) const { return PlayerColors.Valid(color) && ByColor[color] != 0; }
+    bool Taken(int color) const { return PlayerColors.Valid(color) && size_t(color)<ByColor.size() && ByColor[color] != 0; }
 
     void Assign(int player, int color)
     {
         if (unsigned(player) >= 8) return;
+        if (ByColor.size()!=size_t(PlayerColors.Count)) {
+            ByColor.assign(PlayerColors.Count,0);
+            for (auto& slot : ByPlayer) slot=0;
+        }
         if (ByPlayer[player]) ByColor[ByPlayer[player] - 1] = 0;
         ByPlayer[player] = 0;
         if (PlayerColors.Valid(color) && !Taken(color)) {
@@ -109,4 +122,5 @@ struct ColorSelection {
 };
 
 inline ColorSelection LobbyColors;
+void ConfigurePlayerColors(const CCINIClass& ui, const CCINIClass* rules);
 }

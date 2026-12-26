@@ -10,6 +10,7 @@
 #endif
 #include "geometry.h"
 #include "weapon.h"
+#include "warhead.h"
 #include "animtype.h"
 #include "anim.h"
 #include "cell.h"
@@ -860,6 +861,9 @@ void SpawnManagerClass::UnlinkPointer(AbstractClass * ptr)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/spawn_acquisition.inc"
+#endif
 // FUNCTION: GAMEMD 0x006B7D30
 int SpawnManagerClass::CountAliveSpawns(void)
 {

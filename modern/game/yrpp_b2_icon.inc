@@ -18,7 +18,8 @@ if (index<BuildableCount && GameExtensions::Battle::Enabled(YR_B_CAMEO)) {
             const auto* image=static_cast<const ShapeSet*>(AresUI::Shape(art.name));
             if (!image || !CameoDrawer || image->Get_Width()!=60 || image->Get_Height()!=48 ||
                 art.frame>=image->Get_Count()) return;
-            Draw_Shape(*target,*CameoDrawer,image,art.frame,Point2D(x,y),rect,SHAPE_WIN_REL);
+            auto* palette=*art.palette ? AresUI::Palette(art.palette,CameoDrawer):CameoDrawer;
+            if (palette) Draw_Shape(*target,*palette,image,art.frame,Point2D(x,y),rect,SHAPE_WIN_REL);
         }
     };
     if (darken) {
@@ -26,4 +27,22 @@ if (index<BuildableCount && GameExtensions::Battle::Enabled(YR_B_CAMEO)) {
         drawLayer(2);
     } else if (entry.BuildableType==RTTI_BUILDINGTYPE) drawLayer(3);
     if (entry.BuildableType==RTTI_BUILDINGTYPE) drawLayer(4);
+}
+
+if (obj && obj->Fetch_RTTI()==RTTI_BUILDINGTYPE && PlayerPtr) {
+    const auto* style=GameExtensions::RuleViews::Type(obj);
+    if (style && style->cameo_statistics && style->cameo_count) {
+        int count=0;
+        if (style->cameo_alternatives.empty()) count=YR::Common::TriggerCount(*PlayerPtr,*obj);
+        else for (const auto* form:style->cameo_alternatives) {
+            const int value=YR::Common::TriggerCount(*PlayerPtr,*form);
+            count=value>INT_MAX-count ? INT_MAX:count+value;
+        }
+        if (count>0) {
+            wchar_t label[24]{};swprintf_s(label,L"%d",count);
+            const Point2D at(x+2,y+1);
+            Simple_Text_Print_Wide(label,target,&text_clip,&at,DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C),0,
+                TextPrintType(TPF_8POINT|TPF_FULLSHADOW),1);
+        }
+    }
 }

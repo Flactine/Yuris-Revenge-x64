@@ -1,0 +1,15 @@
+﻿编号,功能,第三轮进度,说明与边界,主要入口
+I006,额外威胁值回调,接入,新增独立注册及注销入口。每个回调收到前一个有效评分，空订阅不构造事件。,modern/game/extensions/yrpp_b_api.h
+U023,乘员图标,接入,单选己方或盟友运输单位、驻军建筑时按类型合并人数，观察者也可见。支持行数、覆盖、偏移、自定义 SHP、PCX 和色盘。,modern/game/extensions/selection_visuals.inc
+U040,图标开关,接入,可重绑 Toggle Cameos，读取 ShowCameo.Enable。类型显式关闭或常显优先。,modern/game/hotkey_settings.cpp
+X109,统一雷达和单位颜色,接入,区分己方、盟友、敌人和中立，考虑伪装和观察视角。雷达地形、单位标色和单位重映射分别判断。,modern/game/extensions/yrpp_b2_radar.inc
+X125,弹坑渐隐,接入,SmudgeUpdateTime 驱动四阶段移除，CPU 和 GPU 共用阶段。单机迷雾格暂缓，到期后揭露先推进一层。联机迷雾整体暂停。,modern/game/extensions/smudge_fade.h
+N045,导弹弹道,接入,巡航高度、沿地形飞行、障碍预测、同步预瞄散布及 UniqueCurve 发射、下降和滑翔阶段。,Phobos-x64/src/missile_path.h
+N047,抛物线弹道,接入,补高速扫线和悬崖侧壁。Mix 的 ParabolaTrajectory.cpp 在首次命中后退出，每次只反弹一次。,Phobos-x64/src/parabola_path.h
+K6.1,建筑自动处置,接入,移除工程师和敌近武器探测的 40 格截断，按实际范围判断。,src/building.cpp
+K8.8,热诱弹,接入,原生生成器成功派遣计消耗。自毁按原生语义处理。没有弹体不重定向。LimboLaunch 返回弹体并核对发射者身份后再处理。,modern/game/extensions/observation_runtime.inc
+K13.1,协议点数面板,接入,读取背景 Main、Bottom、Palette，支持 PCX 和 SHP 首帧。素材缺失时保留色块。,modern/game/extensions/protocol_panel.inc
+N024,后台建造,部分,LimboBuildID 支持有符号 32 位全范围，墙、覆盖物、Tile 和原生升级按独立虚拟所有权记账。仍不支持 SecretLab 独立抽奖和 Universal 插件的目标状态。,src/factory.cpp
+X005,残骸系统,部分,已接死亡快照、归属、血量、水空限制、停用、移动器换绑及存档。不能独立生成的墙、覆盖物转换、升级建筑和非正血量仍被拒绝。,modern/game/extensions/yrpp_b3_wreck.inc
+K3.1,模块化侧边栏,部分,把手和 Toggle Platform Menu 可开关菜单，支持数字键、Esc、侧栏状态、协议及缩放。外部菜单皮肤尚未接入，仍由引擎绘制。,modern/game/extensions/platform_menu.inc
+K12.4,成就与持久记录,部分,支持 End、Score、Event、Flag、Total、OutcomeTag、18031/18032 和冻结结局读写。外交、永久占厂等自动事件及客户端战役规则注入仍不全。,modern/game/extensions/control_session.cpp

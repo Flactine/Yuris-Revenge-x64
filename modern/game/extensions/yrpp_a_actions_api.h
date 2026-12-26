@@ -330,7 +330,7 @@ typedef struct YR_AnimationEndV1 {
 // never ordinary place/spawn. A host draw follows successful preflight.
 // All facts are borrowed during plan/receipt. No replay of a failed claim.
 enum { YR_ANIM_CAN_RANDOM=1, YR_ANIM_VICTIM=2, YR_ANIM_INVOKER=4,
-       YR_ANIM_KILLER=8, YR_ANIM_CIVILIAN=16, YR_ANIM_DEATH_DIR=32,
+       YR_ANIM_KILLER=8, YR_ANIM_CIVILIAN=16, YR_ANIM_DEATH_DIR=32, YR_ANIM_OWNER_RESOLVED=64,
        YR_ANIM_RANDOM_FACING=256 };
 typedef struct YR_AnimationOriginV1 {
     YR_AnimationEndV1 base;

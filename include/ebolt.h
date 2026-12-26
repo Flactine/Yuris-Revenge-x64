@@ -21,6 +21,7 @@ class EBolt
 		int WeaponSlot;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool LeftMuzzle = false;
+        bool TrailSegment = false;
 #endif
 		int Lifetime;
 		bool AlternateColor;

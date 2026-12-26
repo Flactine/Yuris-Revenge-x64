@@ -16,6 +16,7 @@
 #include "game/extensions/rules_session.h"
 #include "game/extensions/map_rules.h"
 #include "game/extensions/team_orders.h"
+#include "game/extensions/team_decisions_runtime.h"
 #include "game/extensions/unit_hull.h"
 #include "game/extensions/lift_action.h"
 #include "game/engine_combat.h"
@@ -259,6 +260,9 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	Combat = {};
 	YR_RAW_LINK(RaidObjective) = nullptr;
 	Raid = {};
+    ScheduleOrigin=-1;ScheduleCancelling=0;ReviewFrame=ReviewChanged=Frame;ReviewCursor=ReviewHold=0;
+    PatrolCell=0;PatrolArgument=0;PatrolReview=Frame;AssaultEpoch=-1;
+    AISupport={};AISupportCombat={};YR_RAW_LINK(AISupportTarget)=nullptr;YR_RAW_LINK(AISupportMission)=nullptr;YR_RAW_LINK(AISupportThreat)=nullptr;
 #endif
 	Teams.Add(this);
 	AbstractTypePtrTracker.Add(this);
@@ -285,6 +289,7 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 		}
 		Script = new ScriptClass(Class->Script);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        GameExtensions::TeamDecisions::Created(*this);
 		GameExtensions::Battle::Schedule::Notify(*this,YR_B_SCHED_CREATED,
 			GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH);
 #endif
@@ -295,6 +300,8 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 TeamClass::~TeamClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::AIField::TeamRetire(*this);
+    GameExtensions::TeamDecisions::Ended(*this);
 	GameExtensions::Battle::Schedule::Notify(*this,YR_B_SCHED_ENDED,
 		GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH);
 	GameExtensions::TeamFlow::Clear(Flow);
@@ -417,6 +424,9 @@ void TeamClass::AI(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (GameExtensions::AIField::TeamTick(*this)) return;
+    if (GameExtensions::TeamDecisions::Update(*this)) return;
+    if (GameExtensions::TeamDecisions::Review(*this)) return;
 	if (GameExtensions::Battle::Schedule::Notify(*this,YR_B_SCHED_UPDATE,
 		GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH)) return;
 #endif
@@ -1043,6 +1053,10 @@ bool TeamClass::Remove(FootClass * obj, int typeindex, bool flag)
 		return(true);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::AIField::TeamMemberLeft(*obj,*this);
+#endif
+
 	if (obj->Tag == Tag) {
 		HouseClass *hptr = obj->House;
 		if (hptr != NULL && !hptr->Is_Human_Player()) {
@@ -1094,7 +1108,7 @@ bool TeamClass::Remove(FootClass * obj, int typeindex, bool flag)
             GameExtensions::Battle::Team(YR_B_LEAVE,ID,-1,typeindex,false,obj,1);
             if (GameExtensions::Battle::Enabled(YR_B_RECRUIT))
                 obj->IsAutocreateRecruitable=GameExtensions::Battle::Team(YR_B_RECRUIT,ID,-1,typeindex,
-                    false,obj,obj->IsAutocreateRecruitable)!=0;
+                    false,obj,obj->IsAutocreateRecruitable,Class ? Class->Fetch_Heap_ID() : -1)!=0;
 #endif
 			continue;
 		}
@@ -1317,6 +1331,9 @@ void TeamClass::Detach(AbstractClass const * target, bool all)
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (RaidObjective == target) RaidObjective = nullptr;
+    if (AISupportTarget==target) AISupportTarget=nullptr;
+    if (AISupportMission==target) AISupportMission=nullptr;
+    if (AISupportThreat==target) AISupportThreat=nullptr;
 #endif
 	if (MissionTarget == target) {
 		MissionTarget = NULL;
@@ -1553,6 +1570,9 @@ bool TeamClass::Coordinate_Regroup(void)
 {
 	FootClass * unit = Member;
 	bool retval = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::TeamDecisions::Area strayArea;
+#endif
 
 	while (unit != NULL) {
 		Coordinate_Conscript(unit);
@@ -1560,7 +1580,12 @@ bool TeamClass::Coordinate_Regroup(void)
 		if (_Is_It_Playing(unit)) {
 			TeamMissionType action = Script->Get_Current_Mission().Mission;
 			int stray = (action == (TeamMissionType)0x36 || action == (TeamMissionType)0x35) ? Rule->RelaxedStray : Rule->StrayDistance;
-			if (unit->Distance(Zone) > stray) {
+            bool close=unit->Distance(Zone)<=stray;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            if (!close && Zone && Zone->Fetch_RTTI()==RTTI_CELL)
+                close=GameExtensions::TeamDecisions::Close(*unit,static_cast<CellClass*>(Zone),stray,false,strayArea);
+#endif
+			if (!close) {
 				if (unit->Mission == MISSION_GUARD_AREA && unit->TarCom != NULL) {
 					goto hold;
 				}
@@ -1595,6 +1620,9 @@ void TeamClass::Coordinate_Move(void)
 	bool found = false;
 
 	if (unit == NULL) return;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::TeamDecisions::Area strayArea;
+#endif
 
 	if (Target == NULL) {
 		Target = MissionTarget;
@@ -1625,6 +1653,8 @@ void TeamClass::Coordinate_Move(void)
 
 					int dist = unit->Distance(Target);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (dist>stray && Target && Target->Fetch_RTTI()==RTTI_CELL &&
+            GameExtensions::TeamDecisions::Close(*unit,static_cast<CellClass*>(Target),stray,true,strayArea)) dist=stray;
 		if (dist>stray && stray>0 && Target && Target->Fetch_RTTI()==RTTI_CELL) {
 			const YR_PlanItemV1 item{1,Fetch_ID(),unit->Fetch_ID(),dist,stray,0,nullptr};
 			const int answer=GameExtensions::Pipeline::Ask(GameExtensions::Pipeline::Get(),YR_PLAN_RALLY,&item,1,0,2,-1);
@@ -1837,8 +1867,14 @@ HRESULT STDMETHODCALLTYPE TeamClass::Load(IStream * stream)
 		Swizzle_Pointer(&YR_RAW_LINK(UnusedPtr1));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&YR_RAW_LINK(RaidObjective));
+        Swizzle_Pointer(&YR_RAW_LINK(AISupportTarget));Swizzle_Pointer(&YR_RAW_LINK(AISupportMission));
+        Swizzle_Pointer(&YR_RAW_LINK(AISupportThreat));
+        if (unsigned(AISupport.active)>1 || unsigned(AISupport.returning)>1 || AISupport.timeout<0 ||
+            unsigned(AISupport.next)>1 || unsigned(AISupport.not_assigned)>1 || unsigned(AISupport.moving)>1) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		// A counted member consumes one row. Check the six persisted
 		// counters once per load, before resolving the membership chain.
+        if (ScheduleOrigin< -1 || unsigned(ScheduleCancelling)>1 || ReviewCursor<0 || unsigned(ReviewHold)>1 ||
+            PatrolCell<0 || PatrolCell>MAP_CELL_W*MAP_CELL_H) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		if (Total<0) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		int remaining=Total;
 		for (int charged:Quantity) {
@@ -1846,7 +1882,8 @@ HRESULT STDMETHODCALLTYPE TeamClass::Load(IStream * stream)
 			remaining-=charged;
 		}
 		if (!GameExtensions::TeamRaid::Valid(Raid)) return Swizzler.Fail(STG_E_INVALIDHEADER);
-		if (!GameExtensions::TeamCombat::Valid(Combat)) return Swizzler.Fail(STG_E_INVALIDHEADER);
+		if (!GameExtensions::TeamCombat::Valid(AISupportCombat)) return Swizzler.Fail(STG_E_INVALIDHEADER);
+        if (!GameExtensions::TeamCombat::Valid(Combat)) return Swizzler.Fail(STG_E_INVALIDHEADER);
 		if (FAILED(result = GameExtensions::TeamFlow::Load(Flow,stream))) return Swizzler.Fail(result);
 #endif
 
@@ -1901,6 +1938,15 @@ void TeamClass::Compute_CRC(CRCEngine & crc) const
 	GameExtensions::TeamFlow::Checksum(*this,crc);
 	GameExtensions::TeamCombat::Checksum(*this,crc);
 	GameExtensions::TeamRaid::Checksum(*this,crc);
+    crc(ScheduleOrigin);crc(ScheduleCancelling);crc(ReviewFrame);crc(ReviewChanged);crc(ReviewCursor);crc(ReviewHold);
+    crc(PatrolCell);crc(PatrolArgument);crc(PatrolReview);crc(AssaultEpoch);
+    crc(AISupportCombat.retries);crc(AISupportCombat.distance);crc(AISupportCombat.reward);crc(int(AISupportCombat.retryStart));
+    crc(int(AISupportCombat.mode));crc(int(AISupportCombat.waiting));crc(int(AISupportCombat.killed));crc(int(AISupportCombat.active));
+    crc(AISupport.active);crc(AISupport.owner);crc(AISupport.started);crc(AISupport.home_x);crc(AISupport.home_y);
+    crc(AISupport.protect_x);crc(AISupport.protect_y);crc(AISupport.script);crc(AISupport.line);crc(AISupport.timeout);
+    crc(AISupport.next);crc(AISupport.not_assigned);crc(AISupport.moving);crc(AISupport.returning);crc(AISupport.return_started);
+    if(AISupportTarget) crc(AISupportTarget->Fetch_ID());if(AISupportMission) crc(AISupportMission->Fetch_ID());
+    if(AISupportThreat) crc(AISupportThreat->Fetch_ID());
 #endif
 	crc((int)TimeOut);
 	crc((int)SuspendTimer);
@@ -2123,7 +2169,8 @@ void TeamClass::TMission_PATROL(TeamMissionClass * mission, bool first_time)
 {
 	CellClass * trgt = (CellClass *)Scen->Get_Waypoint_Target(mission->Data.Value);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    const int patrol=GameExtensions::Battle::Patrol(this,mission->Data.Value,first_time,trgt);
+    int patrol=GameExtensions::Battle::Patrol(this,mission->Data.Value,first_time,trgt);
+    if (!patrol) patrol=GameExtensions::TeamDecisions::Patrol(*this,mission->Data.Value,trgt);
     if (patrol==2) {
         IsNextMission=true;
         return;
@@ -2751,9 +2798,22 @@ void TeamClass::TMission_LOAD_TRUCK(TeamMissionClass * mission, bool)
 	IsNextMission = true;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool ValidBuildingMission(const TeamMissionClass *mission)
+{
+	if (!mission) return false;
+	const unsigned id = mission->Data.Type;
+	return id != 0xffff && id < unsigned(BuildingTypes.Count()) && BuildingTypes[id] &&
+		unsigned(mission->Data.Prop) < TPROPERTY_COUNT;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006EE310
 void TeamClass::TMission_ATTACK_BUILDING_WITH_PROPERTY(TeamMissionClass * mission, bool first_time)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!ValidBuildingMission(mission)) { IsNextMission = true; return; }
+#endif
 	if (first_time && MissionTarget == NULL) {
 		FootClass *unit = Member;
 		if (unit != NULL) {
@@ -2784,6 +2844,9 @@ void TeamClass::TMission_ATTACK_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 // FUNCTION: GAMEMD 0x006EE3F0
 void TeamClass::TMission_MOVETO_BUILDING_WITH_PROPERTY(TeamMissionClass * mission, bool)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!ValidBuildingMission(mission)) { IsNextMission = true; return; }
+#endif
 	if (MissionTarget == NULL) {
 		FootClass *unit = Member;
 		if (unit != NULL) {
@@ -2823,6 +2886,9 @@ void TeamClass::TMission_MOVETO_BUILDING_WITH_PROPERTY(TeamMissionClass * missio
 // FUNCTION: GAMEMD 0x006EE5C0
 void TeamClass::TMission_MOVETO_FRIENDLY_BUILDING_WITH_PROPERTY(TeamMissionClass * mission, bool first_time)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!ValidBuildingMission(mission)) { IsNextMission = true; return; }
+#endif
 	if (first_time && MissionTarget == NULL) {
 		FootClass * unit = Member;
 		if (unit != NULL) {
@@ -3365,6 +3431,9 @@ void TeamClass::TMission_IRON_CURTAIN(TeamMissionClass * mission, bool)
 // FUNCTION: GAMEMD 0x006EFE60
 void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!ValidBuildingMission(mission)) { IsNextMission = true; return; }
+#endif
 	FootClass * leader = Fetch_A_Leader();
 	if (leader == NULL) {
 		IsNextMission = true;
@@ -3396,8 +3465,7 @@ void TeamClass::TMission_CHRONO_BUILDING(TeamMissionClass * mission, bool)
 				TargetPropertyType prop = TargetPropertyType((unsigned short)mission->Data.Prop);
 				int type = mission->Data.Type;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (unsigned(type)>=unsigned(BuildingTypes.Count()) || !BuildingTypes[type] ||
-					(house->Enemy!=HOUSE_NONE && unsigned(house->Enemy)>=unsigned(Houses.Count()))) {
+				if (house->Enemy!=HOUSE_NONE && unsigned(house->Enemy)>=unsigned(Houses.Count())) {
 					IsNextMission=true;
 					return;
 				}

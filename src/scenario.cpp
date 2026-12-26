@@ -8,6 +8,8 @@
 #include "game/extensions/yrpp_a_bridges.h"
 #include "game/extensions/yrpp_a.h"
 #include "game/extensions/yrpp_b.h"
+#include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/rule_views.h"
 #include "game/yrpp_module_protocol.h"
 #include "game/campaign_refs.h"
 #endif
@@ -136,7 +138,6 @@ void Clear_Anim_Attachments();
 #include "rules.h"
 #include "scheme.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#include "game/spawn_colors.h"
 #endif
 #include "score.h"
 #include "script.h"
@@ -716,8 +717,19 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 	transition.Commit();
 	if (Scen->BriefingText[0] && !Session.Play && !YR::Spawn::Replay::Playing() &&
 		GameExtensions::Battle::Campaign(Scen,2,0,YR::Spawn::Replay::navigation.restarting)) {
-		WWMessageBox().Process(Scen->BriefingText,
-			StringTable::LoadString("TXT_OK",nullptr,"Scenario.cpp",__LINE__),nullptr,nullptr,false);
+        extern CCINIClass UIMDINI;
+        int briefingTheme=GameExtensions::Battle::BriefingMusic();
+        if (briefingTheme<0) briefingTheme=GameExtensions::RuleViews::BriefingTheme(Scen->PlayerSideIndex);
+        if (briefingTheme>=0) {Theme.Stop(true);Theme.Queue_Song(ThemeType(briefingTheme));}
+        char label[128]{},status[128]{};
+        UIMDINI.Get_String("UISettings","ShowBriefingResumeButtonLabel","GUI:Resume",label,sizeof(label));
+        UIMDINI.Get_String("UISettings","ShowBriefingResumeButtonStatusLabel","STT:BriefingButtonReturn",status,sizeof(status));
+        WWMessageBox().Process(Scen->BriefingText,
+            StringTable::LoadString(label,nullptr,"Scenario.cpp",__LINE__),nullptr,nullptr,false,status);
+        if (briefingTheme>=0) {
+            Theme.Stop(true);
+            if (Scen->TransitTheme!=THEME_NONE) Theme.Queue_Song(Scen->TransitTheme);
+        }
 	}
 #endif
 
@@ -2170,104 +2182,6 @@ static const YR::Spawn::Config* SpawnRoster()
 
 extern HouseClass* DAT_00AC1198;
 
-// The first assignment is for loading. RulesClass::Initialize deletes
-// those houses. Snapshot only the final local roster after Scen->Read_INI.
-// No borrowed objects survive the call or enter the save.
-namespace {
-struct InitialSpawnColors {
-	struct Entry { int heap, id, color, original; };
-	Entry seats[8];
-	int count = 0;
-	unsigned required = 0;
-
-	void Remember(const HouseClass& house, int color)
-	{
-		if (count < 8 && (color >= 0 || color == -2))
-			seats[count++] = {int(house.HeapID), house.Fetch_ID(), color, house.Scheme};
-	}
-
-	void Capture()
-	{
-		const auto* lobby = SpawnRoster();
-		if (!YR::Spawn::PlainSpawnLobby(lobby) || unsigned(lobby->aiPlayers) > 7) return;
-		for (int i = 0; i <= lobby->aiPlayers; ++i) {
-			const auto& slot = lobby->slots[i];
-			if (!slot.spectator && slot.color >= AresUI::PlayerColors.Count)
-				required |= 1u << i;
-		}
-		if (Session.Players.Count() != 1 || Houses.Count() <= lobby->aiPlayers) return;
-		const auto* player = Session.Players[0];
-		if (!player || player->Player.ID != 0 || !PlayerPtr || PlayerPtr != Houses[0] ||
-			!PlayerPtr->IsHuman || PlayerPtr->HeapID != 0) return;
-		if (player->Slot.SpectatorFlag != -1 && !lobby->slots[0].spectator)
-			Remember(*PlayerPtr, player->Player.Color);
-		else if (player->Slot.SpectatorFlag == -1 &&
-			lobby->slots[0].spectator && DAT_00AC1198 == PlayerPtr)
-			Remember(*PlayerPtr, -2);
-
-		// Spawn uses contiguous Multi2..Multi8 for AI after the local seat.
-		// Capture the resolved choice, not the launcher's random sentinel.
-		const auto& ai = Session.Options.AISlots;
-		for (int i = 1; i <= lobby->aiPlayers; ++i) {
-			const auto* house = Houses[i];
-			if (house && !house->IsHuman && house->HeapID == i && house->Class &&
-				ai.Countries[i] >= 0 && ai.Colors[i] >= 0 && house->Class->HeapID == ai.Countries[i])
-				Remember(*house, ai.Colors[i]);
-		}
-	}
-
-	int Scheme(const Entry& seat) const
-	{
-		if (seat.color != -2) return YR::Spawn::BoundSpawnScheme(seat.color);
-		// The observer has no directory index. Ask whether ordered colors
-		// are active, then use the named observer shade, never Count.
-		if (YR::Spawn::BoundSpawnScheme(0) < 0) return -1;
-		const int grey = Fetch_Scheme_Index_By_Name("LightGrey", 53);
-		return grey >= 0 && grey < ColorSchemes.Count() && ColorSchemes[grey] &&
-			ColorSchemes[grey]->Converter ? grey : -1;
-	}
-
-	bool Apply()
-	{
-		// Check every provisioned slot before touching any house. Seats were
-		// captured from the final roster, not from the loading-screen houses.
-		const auto* lobby = SpawnRoster();
-		if (!YR::Spawn::PlainSpawnLobby(lobby)) return required == 0;
-		unsigned unresolved = required;
-		int selected[8];
-		for (int i = 0; i < count; ++i) {
-			const auto& seat = seats[i];
-			selected[i] = -1;
-			if (unsigned(seat.heap) >= unsigned(Houses.Count()) || unsigned(seat.heap) >= 8) continue;
-			auto* house = Houses[seat.heap];
-			if (!house || house->HeapID != seat.heap || house->Fetch_ID() != seat.id ||
-				house->Scheme != seat.original || (house == DAT_00AC1198) != (seat.color == -2)) continue;
-			const int scheme = Scheme(seat);
-			if (scheme < 0) continue;
-			const unsigned bit = 1u << seat.heap;
-			if (unresolved & bit) {
-				if (seat.color != lobby->slots[seat.heap].color || !RuleINI) return false;
-				const auto* name = RuleINI->Get_Entry("Colors", seat.color);
-				if (!name || _stricmp(name, ColorSchemes[scheme]->Name)) return false;
-				unresolved &= ~bit;
-			}
-			if (scheme != seat.original) selected[i] = scheme;
-		}
-		if (unresolved) return false;
-		for (int i = 0; i < count; ++i) {
-			if (selected[i] < 0) continue;
-			auto* house = Houses[seats[i].heap];
-			house->Scheme = selected[i];
-			house->FUN_0050B840();
-			house->Update_Laser_Color();
-		}
-		count = 0;
-		required = 0;
-		return true;
-	}
-};
-}
-
 static wchar_t const* SpawnAIName(int difficulty)
 {
 	// CnCNet names opponents by their lobby setting, before CompEasyBonus
@@ -2680,10 +2594,6 @@ again:
 		ScenarioInit--;
 		return(false);
 	}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	InitialSpawnColors spawnColors;
-	spawnColors.Capture();
-#endif
 
 	Session.Update_Progress(58);
 
@@ -2882,11 +2792,7 @@ again:
 	Clear_Radar_Events();
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// The initial radar pass consumes House.Scheme and RemapColorRGB too.
-	// Keep one pass, after binding only for a pending local roster.
-	const bool lateRadar = !preview && (spawnColors.required ||
-		(spawnColors.count && GameExtensions::Battle::Enabled(YR_B_UI_OPTION)));
-	if (!lateRadar) Map.Complete_Radar_Refresh();
+	Map.Complete_Radar_Refresh();
 	if (!preview) {
 		if (GameExtensions::Modules::NetworkState() && GameExtensions::Battle::PrepareDefaultProjectile()<0)
 			return YR::Spawn::Fail(L"Failed to register the default module projectile.");
@@ -2897,11 +2803,6 @@ again:
 			return YR::Spawn::Fail(L"Replay simulation module settings do not match the loaded rules.");
 		loading.Publish();
 		if (Session.Play && !YR::Recording::FinishPlayback(GameExtensions::TechnoRules())) return false;
-		if (!spawnColors.Apply()) {
-			GameExtensions::ClearScenarioDisplay();
-			return YR::Spawn::Fail(L"A requested player color is unavailable.");
-		}
-		if (lateRadar) Map.Complete_Radar_Refresh();
 	}
 #else
 	Map.Complete_Radar_Refresh();
@@ -3018,7 +2919,7 @@ void Assign_Houses(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// A real seat may use the same number as the local observer sentinel.
-		const bool watching = YR::Spawn::PlainSpawnLobby(spawn) && player->Slot.SpectatorFlag == -1;
+		const bool watching = player->Slot.SpectatorFlag == -1;
 		housep->Scheme = Session.Color_Index_To_Scheme(watching ? -2 : player->Player.Color);
 #else
 		housep->Scheme = Session.Color_Index_To_Scheme(player->Player.Color);

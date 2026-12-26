@@ -36,7 +36,6 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "houstype.h"
 #include "game/ares_slot_colors.h"
-#include "game/extensions/yrpp_b2_labels.inc"
 #include "game/spawn.h"
 #include "game/spawn_progress.h"
 #include "scheme.h"
@@ -1293,10 +1292,6 @@ int SessionClass::Color_Index_To_Scheme(int id)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto &colors = AresUI::PlayerColors;
-	if (Type==GAME_SKIRMISH) {
-		const int scheme=GameExtensions::Battle::Labels::Scheme(id,ColorSchemes.Count());
-		if (scheme>=0 && scheme<ColorSchemes.Count() && ColorSchemes[scheme]) return scheme;
-	}
 	auto &entry = colors.Valid(id) ? colors.Slots[id] : colors.Observer;
 	if (entry.Revision != AresUI::SchemeRevision) {
 		// Request the shaded scheme itself. An unshaded twin is not
@@ -1811,19 +1806,24 @@ int SessionClass::Random_Color(void)
 	// Snapshot the session once per random assignment. Its pending human and
 	// AI choices can differ from the lobby, particularly during replay.
 	const int count = AresUI::PlayerColors.Count;
-	unsigned available = (1u << count) - 1;
+	std::vector<unsigned char> used(count);
+	int available = count;
 	auto reserve = [&](int id) {
-		if (unsigned(id) < unsigned(count)) available &= ~(1u << id);
+		if (unsigned(id) < unsigned(count) && !used[id]) { used[id]=1; --available; }
 	};
 	for (int i = 0; i < Players.Count(); ++i)
 		if (Players[i]) reserve(Players[i]->Get_Color_Or_Random());
 	for (int i = 0; i < 8; ++i) reserve(Options.AISlots.Colors[i]);
 	if (!available) return 0;
-	if (!Scen || Scen->RandomNumber.unknown_00) return std::countr_zero(available);
+	if (!Scen || Scen->RandomNumber.unknown_00) {
+		int first=0;
+		while (used[first]) ++first;
+		return first;
+	}
 	// Keep the game's draw sequence and never pick the observer.
 	for (;;) {
 		int color = Scen->RandomNumber(0, count - 1);
-		if (available & (1u << color)) return color;
+		if (!used[color]) return color;
 	}
 #else
 	int color;

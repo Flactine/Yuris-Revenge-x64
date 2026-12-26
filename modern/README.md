@@ -93,7 +93,9 @@ To return to a default build in the same build tree, reconfigure with
 The x64 file wrapper resolves `CreateFile2` once and uses `CreateFileW`
 when the entry point is missing or flags cannot be mapped safely. File
 errors never trigger a second open. Window sizing uses system metrics
-without per-monitor APIs. At initialization and device recovery only, DXGI
+without per-monitor APIs. The MSVC link.exe post-build step checks the final
+image for mandatory imports of newer DPI APIs even with tests disabled.
+At initialization and device recovery only, DXGI
 tries at most two flip modes before using a windowed discard chain.
 An actual creation attempt is needed because the factory interface alone
 does not guarantee support for either mode on the selected device.
@@ -255,11 +257,13 @@ absent. An unconfigured installation remains off, with 0.35 opacity and 1x
 speed ready for the enable switch. High visual detail and GPU rendering
 remain required, and temporarily lowering quality preserves requested values.
 
-Right-button drag scrolling selects the same full-size eight-direction
-Scroll/NoScroll cursor family as edge scrolling, based on the actual drag
-direction after any configured reversal. Release, capture cancellation and
-focus loss restore the normal full-size cursor. Legacy x86 coasting artwork
-and input behavior are unchanged.
+Right-button drag scrolling uses full-size Ares `[MouseCursors]` entries.
+The interior uses `Scroll`. From the north edge clockwise, the edges and
+corners use `ScrollESW`, `ScrollSW`, `ScrollNSW`, `ScrollNW`, `ScrollNEW`,
+`ScrollNE`, `ScrollNES` and `ScrollES`. The suffix lists available directions.
+Default frames are 385 through 393 with centered hotspots. Edge scrolling
+still uses `Move` and `NoMove`. Release, capture cancellation and focus loss
+restore the normal full-size cursor. Legacy x86 input is unchanged.
 
 Ground units use the same Shadows, Opacity and five-minute sun direction as
 buildings. SHP casters scale projected height by 1.75. VXL casters extend
@@ -570,8 +574,8 @@ downscale checks. These are offscreen regressions, not a live MOD screenshot.
   oversized content can downscale. Retain the policy through software replay
   and device restoration without changing ordinary menu/movie scaling.
 - Separate cloud enablement, opacity and drift speed, including retained GPU
-  animation. Restore stock eight-direction Scroll/NoScroll cursor artwork and
-  the right-drag vector, boundary and focus handling.
+  animation. Keep edge-scroll artwork separate from right-drag cursors and
+  restore the normal pointer when the game loses focus.
 
 Validation for this update: canonical `yr_game_x64` Release build and final
 embedded-shader/DPI receipt; 14 selected engine/embedded-rendering CTests;

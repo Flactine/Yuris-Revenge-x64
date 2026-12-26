@@ -6,6 +6,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/achievement_combat.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/battle_orders.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -21,6 +24,7 @@
 #include "game/ares_drop.h"
 #include "game/ares_firestorm.h"
 #include "game/ares_sw.h"
+#include "game/ares_powers.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/phase3_rules.h"
 #include "game/extensions/yrpp_b2_build.h"
@@ -116,6 +120,7 @@ SuperClass::SuperClass(void) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ShotsFired(0), VirtualFrame(-1), VirtualLeft(0), NextAuto(0), NextDrain(0), DeliveryFrame(-1),
 	DeliveryX(0), DeliveryY(0), WasGranted(false), Firing(false),
+	EMPPulsePending(0), EMPPulseHolds(0), EMPPulseResume(false),
 #endif
 	Class(NULL),
 	House(NULL),
@@ -143,6 +148,7 @@ SuperClass::SuperClass(SuperWeaponTypeClass * type, HouseClass * owner) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ShotsFired(0), VirtualFrame(-1), VirtualLeft(0), NextAuto(0), NextDrain(0), DeliveryFrame(-1),
 	DeliveryX(0), DeliveryY(0), WasGranted(false), Firing(false),
+	EMPPulsePending(0), EMPPulseHolds(0), EMPPulseResume(false),
 #endif
 	Class(type),
 	House(owner),
@@ -172,6 +178,9 @@ SuperClass::SuperClass(SuperWeaponTypeClass * type, HouseClass * owner) :
 // SuperClass::~SuperClass
 SuperClass::~SuperClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameActive) AresPowers::CancelPulses(*this);
+#endif
 	DetachAnimation();
 	ShowTimers.Delete(this);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -208,6 +217,19 @@ void SuperClass::CreateChronoAnim(Coord coords)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+struct PulseChargeGuard {
+	SuperClass& sw;
+	explicit PulseChargeGuard(SuperClass& value) : sw(value) {}
+	~PulseChargeGuard() {
+		if (sw.EMPPulseHolds>0 && sw.Control.Is_Active()) {
+			sw.EMPPulseResume=true;sw.Control.Stop();
+		}
+	}
+};
+}
+#endif
 // FUNCTION: GAMEMD 0x006CB4D0
 bool SuperClass::SetOnHold(bool on)
 {
@@ -216,6 +238,9 @@ bool SuperClass::SetOnHold(bool on)
 		if (on) AresSW::Stop(*this);
 #endif
 		if (!on && !Class->IsManualControl) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (EMPPulseHolds>0) EMPPulseResume=true; else
+#endif
 			Control.Start();
 		} else {
 			Control.Stop();
@@ -253,6 +278,9 @@ bool GameExtensions::Battle::AllowCharge(SuperClass& sw) noexcept { return !Weed
 // FUNCTION: GAMEMD 0x006CB560
 bool SuperClass::Grant(bool oneTime, bool announce, bool onHold)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PulseChargeGuard pulseCharge(*this);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!Class->UseChargeDrain && Class->SW.Shots >= 0 && ShotsFired >= Class->SW.Shots) return false;
 	if (!oneTime && !AresSW::Available(*this)) return false;
@@ -305,10 +333,11 @@ bool SuperClass::Grant(bool oneTime, bool announce, bool onHold)
 }
 
 // FUNCTION: GAMEMD 0x006CB7B0
-bool SuperClass::Lose(void)
+bool SuperClass::Lose(bool committedPulse)
 {
 	if (IsPresent) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!committedPulse) AresPowers::CancelPulses(*this);
 		YR::Common::SuperWeapons::Engine::CancelSelection(*this);
 		if (Class->SW.Virtual && !IsOneTime && !Class->UseChargeDrain) {
 			VirtualFrame = Frame;
@@ -345,8 +374,11 @@ static inline int Charge_Time(SuperClass const * super)
 // FUNCTION: GAMEMD 0x006CB830
 bool SuperClass::StopPreclickAnim(bool isPlayer)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PulseChargeGuard pulseCharge(*this);
+#endif
 	DetachAnimation();
-	if (IsPresent && !IsReady && (!IsSuspended || Class->PreClick)) {
+	if (IsPresent && !IsReady && (!Is_Suspended() || Class->PreClick)) {
 		OldStage = -1;
 		Control.Start();
 		Control = GetRechargeTime();
@@ -400,7 +432,7 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 	if (!Class->PostClick) IsReady = false;
 	if (IsOneTime) {
 		IsOneTime = false;
-		return(Lose());
+		return(Lose(true));
 	}
 	if (Class->IsManualControl) {
 		Control = Charge_Time(this);
@@ -419,6 +451,7 @@ bool SuperClass::Discharged(bool player, Cell const & cell)
 bool SuperClass::AI(bool player)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (EMPPulseHolds>0) { if (Control.Is_Active()) EMPPulseResume=true; Control.Stop(); return false; }
 	if (AresSW::Tick(*this)) return true;
 #endif
 	if (SpecialSoundDuration > 0) SpecialSoundDuration--;
@@ -435,7 +468,7 @@ bool SuperClass::AI(bool player)
 		Animation->Invisible = true;
 		Animation->StartSoundAudioController.End();
 	}
-	if (IsPresent && (!IsReady || Class->UseChargeDrain) && !IsSuspended) {
+	if (IsPresent && (!IsReady || Class->UseChargeDrain) && !Is_Suspended()) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Class->UseChargeDrain) {
 			if (ChargeDrainState == READY) return false;
@@ -590,6 +623,9 @@ void SuperClass::Impatient_Click(void) const
 // FUNCTION: GAMEMD 0x006CC080
 void SuperClass::Forced_Charge(bool player)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PulseChargeGuard pulseCharge(*this);
+#endif
 	if (IsPresent) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Class->UseChargeDrain) {
@@ -657,6 +693,9 @@ void SuperClass::Forced_Charge(bool player)
 void SuperClass::SetCharge(int percentage)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PulseChargeGuard pulseCharge(*this);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (WeedRules(Class).amount) return;
 #endif
 	if (IsPresent && percentage >= 0 && percentage <= 100) {
@@ -692,12 +731,18 @@ int SuperClass::GetRechargeTime(void)
 // FUNCTION: GAMEMD 0x006CC280
 void SuperClass::SetRechargeTime(int time)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PulseChargeGuard pulseCharge(*this);
+#endif
 	CustomChargeTime = time;
 }
 
 // FUNCTION: GAMEMD 0x006CC290
 void SuperClass::ResetRechargeTime(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PulseChargeGuard pulseCharge(*this);
+#endif
 	CustomChargeTime = -1;
 }
 
@@ -712,14 +757,14 @@ bool SuperClass::Is_Powered(void) const
 wchar_t const * SuperClass::NameReadiness(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	int index = IsSuspended ? 0 : Class->UseChargeDrain && ChargeDrainState == FIRESTORM_ON ? 3 :
+	int index = Is_Suspended() ? 0 : Class->UseChargeDrain && ChargeDrainState == FIRESTORM_ON ? 3 :
 		IsReady ? 1 : Class->UseChargeDrain && ChargeDrainState == CHARGING ? 2 : 4;
 	auto label = Class->SW.Overlay[index];
 	if (*label) return StringTable::LoadString(label, NULL, __FILE__, __LINE__);
 	if (index == 1 && Class->Type == SUPER_HUNTER_SEEKER)
 		return StringTable::LoadString("TXT_RELEASE", NULL, __FILE__, __LINE__);
 #endif
-	if (!IsSuspended) {
+	if (!Is_Suspended()) {
 		if (Class->UseChargeDrain) {
 			switch (ChargeDrainState) {
 				case CHARGING:
@@ -751,15 +796,15 @@ char SuperClass::CanFire(void) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (IsPresent && GameExtensions::Battle::SuperBlocked(*this)) return false;
 	if (IsPresent && GameExtensions::IsSaveAction(*Class) && House->Is_Human_Player())
-		return !IsSuspended && (!Class->SW.Auto || Class->SW.Manual) && AresSW::Affordable(*this);
+		return !Is_Suspended() && (!Class->SW.Auto || Class->SW.Manual) && AresSW::Affordable(*this);
 	if (!IsPresent || !AresSW::Affordable(*this) || (Class->SW.Auto && !Class->SW.Manual) ||
 		DeliveryFrame >= 0 || (ChargeDrainState == FIRESTORM_ON ? Class->SWUnstoppable :
 			(Class->SW.UseAI && !AresSW::ConstraintsMet(*this)))) return false;
-	if (Class->Type == SUPER_FIRESTORM) return IsPresent && !IsSuspended &&
+	if (Class->Type == SUPER_FIRESTORM) return IsPresent && !Is_Suspended() &&
 		((ChargeDrainState == READY && !House->FirestormDefenseActivated) ||
 		 (ChargeDrainState == FIRESTORM_ON && !Class->SWUnstoppable));
 #endif
-	if (!IsSuspended) {
+	if (!Is_Suspended()) {
 		if (Class->UseChargeDrain) {
 			bool b = ChargeDrainState != CHARGING;
 			return(b);
@@ -796,6 +841,10 @@ static inline void Ready_Voice(char const * name)
 // FUNCTION: GAMEMD 0x006CC390
 void SuperClass::Launch(Cell const & cell, bool player)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const GameExtensions::AchievementCombat::Curtain achievementCurtain(
+        Class && Class->Type==SUPER_IRON_CURTAIN && Is_Ready() && GameExtensions::AchievementCombat::Local(House));
+#endif
 	switch (Class->Type) {
 		case SUPER_CHRONO_SPHERE:
 			if (Is_Ready()) {
@@ -1267,6 +1316,8 @@ HRESULT STDMETHODCALLTYPE SuperClass::Load(IStream * stream)
 		new (this) SuperClass(NoInitClass());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Firing = false;
+		if (EMPPulsePending<0 || EMPPulseHolds<0 || EMPPulsePending>65536 || EMPPulseHolds>65536)
+			return STG_E_INVALIDHEADER;
 #endif
 		if (Animation != NULL) AnimPtrTracker.Add(this);
 		Swizzle_Pointer(&Class);
@@ -1309,6 +1360,7 @@ void SuperClass::Compute_CRC(CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(ShotsFired); crc(VirtualFrame); crc(VirtualLeft); crc(NextAuto); crc(NextDrain);
 	crc(DeliveryFrame); crc(DeliveryX); crc(DeliveryY); crc(WasGranted);
+	crc(EMPPulsePending);crc(EMPPulseHolds);crc(EMPPulseResume);
 #endif
 	crc(OldStage);
 	crc(ChargeDrainState);
@@ -1323,6 +1375,9 @@ void SuperClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x006CE0B0
 void SuperClass::Reset(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PulseChargeGuard pulseCharge(*this);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	YR::Common::SuperWeapons::Engine::CancelSelection(*this);
 	if (Class->UseChargeDrain) {
@@ -1341,7 +1396,7 @@ void SuperClass::Reset(void)
 // FUNCTION: GAMEMD 0x006CE1A0
 bool SuperClass::ShouldFlashTab(void) const
 {
-	if (IsSuspended) goto done;
+	if (Is_Suspended()) goto done;
 	if (Class->UseChargeDrain) {
 		if (ChargeDrainState == CHARGING) goto done;
 	} else {

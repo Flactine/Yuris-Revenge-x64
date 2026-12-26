@@ -262,10 +262,10 @@ void ModemGuest::InitDialog(void)
 	if (control) {
 		ComboBox_ResetContent(control);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		SendMessage(control, 0x4dd, 0, 1);
+		SendMessage(control, 0x4dd, 0, 2);
 		for (int i = 0; i < AresUI::PlayerColors.Count; ++i) {
 			OwnerDraw::Append_Wide_Combo_Item(control, L" ");
-			SendMessage(control, OD_SETCOLOR, i, PlayerColorTable[i]);
+			SendMessage(control, CB_SETITEMDATA, i, i);
 		}
 		Session.PrefColor = AresUI::PlayerColors.Valid(Session.Color) ? Session.Color : 0;
 #else

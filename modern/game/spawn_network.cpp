@@ -4,6 +4,7 @@
 #include "game/yrpp_module_protocol.h"
 #include "game/extensions/yrpp_a.h"
 #include "game/spawn_save.h"
+#include "game/spawn_colors.h"
 #include "game/client_options.h"
 #include "persistence/network_save.h"
 #include "goptions.h"
@@ -318,6 +319,7 @@ bool StartNetwork(Config& config)
     if (match.Failed()) return Fail(L"Invalid network roster.");
     GameExtensions::ModuleProtocol::network=0;
     match.BindModules(GameExtensions::ModuleProtocol::Declared());
+    match.BindColors(ColorSignature());
     config.networkKey = match.MatchKey();
     if (config.saveGame[0]) {
         NativeSave::NetworkLoad load{{config.networkKey, unsigned(config.players[0].house), 0, 0, 0},

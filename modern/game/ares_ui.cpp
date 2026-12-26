@@ -4,6 +4,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_ui.h"
+#include "ares_slot_colors.h"
+#include "hsv.h"
+#include "rgb.h"
 #include "text_icon.h"
 #include "display/game_menu.h"
 #include "globals.h"
@@ -30,6 +33,55 @@
 #include <string>
 
 namespace AresUI {
+void ConfigurePlayerColors(const CCINIClass& ui, const CCINIClass* rules)
+{
+    LobbyColors = {};
+    auto& colors = PlayerColors;
+    const auto* section = rules ? rules->Find_Section("Colors") : nullptr;
+    const auto* flag = rules ? rules->Find_Entry("General","SkirmishUnlimitedColors") : nullptr;
+    const char* value = flag ? flag->Value : nullptr;
+    if (!section || !value || (_stricmp(value,"yes") && _stricmp(value,"true") &&
+                              _stricmp(value,"on") && std::strcmp(value,"1"))) {
+        colors.Read(ui);
+        return;
+    }
+
+    // Build once per lobby from the effective registry, before assigning any
+    // house. UIMD may expose a subset or name additional aliases. Do not
+    // allocate a huge vector from a stray Count without backing definitions.
+    colors = SlotColors{};
+    const int registered = section->EntryIndex.Count();
+    const int requested = ui.Get_Int("Colors", "Count", registered);
+    int capacity = (std::max)(SlotColors::LegacyLimit, registered);
+    while (capacity < requested) {
+        char key[48];
+        sprintf_s(key, "Slot%d.ColorScheme", capacity+1);
+        if (!ui.Is_Present("Colors",key)) break;
+        ++capacity;
+    }
+    colors.Count = std::clamp(requested, 8, capacity);
+    colors.Slots.resize(colors.Count, colors.Observer);
+    auto* item = section->EntryList.First();
+    for (int i=0; i<colors.Count; ++i) {
+        auto& entry = colors.Slots[i];
+        char key[48];
+        sprintf_s(key, "Slot%d.ColorScheme", i+1);
+        char name[sizeof(entry.Scheme)+1]{};
+        const int length = ui.Get_String("Colors",key,"",name,sizeof(name));
+        const char* scheme = length>0 && size_t(length)<sizeof(entry.Scheme) ? name :
+            item && item->Is_Valid() ? item->Entry : nullptr;
+        if (item && item->Is_Valid()) item=item->Next();
+        if (!scheme || !*scheme || std::strlen(scheme)>=sizeof(entry.Scheme)) continue;
+        strcpy_s(entry.Scheme, scheme);
+        _snprintf_s(entry.Tooltip, _TRUNCATE, "NOSTR:%s", scheme);
+        if (rules->Is_Present("Colors",scheme)) {
+            const RGBClass rgb = rules->Get_HSVClass("Colors",scheme,HSVClass(0,0,0));
+            entry.Display = MenuRGB(rgb.Get_Red(),rgb.Get_Green(),rgb.Get_Blue());
+        }
+    }
+    colors.ReadOverrides(ui);
+}
+
 namespace {
 struct Reader {
 	const CCINIClass& ini;

@@ -5,6 +5,19 @@ int32_t __cdecl HarvestCell(uint64_t token,YR_BHarvestV1* io) noexcept {
     if (!io || io->struct_size<sizeof(*io) || unsigned(io->x)>=MAP_CELL_W ||
         unsigned(io->y)>=MAP_CELL_H || unsigned(io->ore)>=unsigned(Tiberiums.Count()) ||
         io->levels<0 || !std::isfinite(io->multiplier)) return YR_SIM_BAD_ARGUMENT;
+    int32_t animations[256]{};
+    uint32_t animationCount=0;
+    bool animMove=false;
+    if (io->struct_size>=sizeof(YR_HarvestArtV1)) {
+        const auto& art=*reinterpret_cast<const YR_HarvestArtV1*>(io);
+        if (art.count>256 || art.move>1 || (art.count && !art.animations)) return YR_SIM_BAD_ARGUMENT;
+        animationCount=art.count;animMove=art.move!=0;
+        for (unsigned i=0;i<animationCount;++i) {
+            const int index=art.animations[i];
+            if (index< -1 || (index>=0 && (index>=AnimTypes.Count() || !AnimTypes[index]))) return YR_SIM_BAD_ARGUMENT;
+            animations[i]=index;
+        }
+    }
     auto* unit=Live(&io->actor);
     auto* owner=House(io->owner);
     if (!unit || !owner || unit->House!=owner || !unit->IsActive || unit->IsInLimbo ||
@@ -50,5 +63,26 @@ int32_t __cdecl HarvestCell(uint64_t token,YR_BHarvestV1* io) noexcept {
     const int posted=YR::Common::Economy::Engine::SettleCredits(*owner,cash).actual;
     io->taken=levels;
     io->credits=posted;
+    // Animation choice is part of the synchronized harvest transaction.
+    // Never gate native construction or scenario RNG on the local viewer.
+    if (levels>0 && animationCount && Live(&io->actor)==unit && unit->House==owner) {
+        unsigned choice=0;
+        if (animationCount==8) choice=((unit->PrimaryFacing.Current().As_Dir256()/32)+1)&7;
+        else if (animationCount>1 && Scen && Scen->RandomNumber.Valid_State() && !Scen->RandomNumber.unknown_00)
+            choice=unsigned(Scen->RandomNumber(0,int(animationCount)-1));
+        else if (animationCount>1) return YR_SIM_SAMPLED;
+        const int index=animations[choice];
+        if (index>=0) {
+            const Coord at=unit->Get_Coord();
+            auto* animation=new AnimClass(AnimTypes[index],at);
+            if (animation) {
+                if (animation->IsInLimbo) animation->Release();
+                else {
+                    animation->Owner=owner;
+                    if (animMove && Live(&io->actor)==unit) animation->Attach_To(unit);
+                }
+            }
+        }
+    }
     return YR_SIM_SAMPLED;
 }

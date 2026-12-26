@@ -15,6 +15,9 @@ bool Hit(int x, int y);
 bool Mouse(int x, int y, int button, bool down);
 void Reset();
 void Changed();
+// Synchronize the native strip filter with the last capacity-limited layout.
+bool SyncRouting();
+bool Routed(int index);
 
 // Native command and shared artwork accessors in sidebar.cpp.
 void Activate(int spc);

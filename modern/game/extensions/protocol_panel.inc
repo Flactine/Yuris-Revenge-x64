@@ -33,6 +33,26 @@ void Label(Surface& dst,Box b,int y,const wchar_t* label,int color) {
     Simple_Text_Print_Wide(label,&dst,&area,&pt,Color(color),TBLACK,
         TextPrintType(TPF_8POINT|TPF_FULLSHADOW|TPF_CENTER),1);
 }
+// One native image lookup per configured layer, no object or registry scan.
+void Background(Surface& dst,Box b,const char* name,const char* palette,bool bottom) {
+    if (!name || !*name || strnlen(name,64)>=64 || std::strpbrk(name,"/\\:*?\"<>|")) return;
+    const auto* ext=std::strrchr(name,'.');
+    if (!ext) return;
+    const Rect clip(b.x,b.y,b.w,b.h);
+    if (!_stricmp(ext,".pcx")) {
+        auto* image=AresUI::Picture(name);
+        if (!image || image->Get_Width()<=0 || image->Get_Height()<=0) return;
+        const int w=(std::min)(b.w,image->Get_Width()),h=(std::min)(b.h,image->Get_Height());
+        dst.Blit_From(Rect(b.x,b.y+(bottom?b.h-h:0),w,h),*image,
+            Rect(0,bottom?image->Get_Height()-h:0,w,h),false,true);
+    } else if (!_stricmp(ext,".shp")) {
+        if (palette && *palette && (strnlen(palette,64)>=64 || std::strpbrk(palette,"/\\:*?\"<>|"))) return;
+        auto* shape=static_cast<const ShapeSet*>(AresUI::Shape(name));
+        auto* pal=AresUI::Palette(palette?palette:"",CameoDrawer);
+        if (!shape || !pal || shape->Get_Count()<=0) return;
+        Draw_Shape(dst,*pal,shape,0,Point2D(0,bottom?b.h-shape->Get_Height():0),clip,SHAPE_WIN_REL);
+    }
+}
 const wchar_t* Local(const char* key,const wchar_t* fallback) {
     if (!key || !*key) return fallback;
     const auto* text=StringTable::LoadString(key,nullptr,__FILE__,__LINE__);
@@ -99,7 +119,10 @@ void Draw() {
     if (s.owner!=int(PlayerPtr->HeapID) || s.revision!=ServiceRevision()) {
         Reset();s.owner=PlayerPtr->HeapID;s.revision=ServiceRevision();
     }
-    YR_ProtocolStatusV1 status{{{sizeof(status)},1,0},0,0};
+    YR_ProtocolSkinV1 skin{};
+    auto& status=skin.base;
+    status.base.base.struct_size=sizeof(skin);
+    status.base.draw=1;
     auto& snapshot=status.base;
     auto& view=snapshot.base;
     if (!Read(view) || !view.button) {Reset();return;}
@@ -130,6 +153,8 @@ void Draw() {
         view.capacity=g.cols*g.rows;
         view.rows=rows;
         if (!Read(view)) {Reset();return;}
+        Background(*dst,g.body,skin.main_background,skin.palette,false);
+        Background(*dst,g.body,skin.bottom_background,skin.palette,true);
         Box title=g.body;title.w-=g.close.w;
         swprintf_s(label,L"%.36ls   %d",Local(view.title,L"\u534f\u8bae"),view.points);
         Label(*dst,title,5,label,0xffd77a);
@@ -159,11 +184,42 @@ void Draw() {
             const bool armed=s.armed==view.first+i;
             if (hover==i) dst->Draw_Rect(Rect(b.x-1,b.y-1,b.w+2,b.h+2),Color(0xffd77a));
             Fill(*dst,b,armed?0x74542a:card.enabled?0x225464:0x263646);
+            // Only the currently visible bounded rows. A single reusable scratch
+            // surface scales SHP art; all resource ownership remains with AresUI.
+            bool iconDrawn=false;
+            if (row.icon && *row.icon && strnlen(row.icon,64)<64 &&
+                !std::strpbrk(row.icon,"/\\:*?\"<>|")) {
+                const char* ext=std::strrchr(row.icon,'.');
+                const int side=(std::min)(32,b.h-4);
+                const Rect into(b.x+2,b.y+(b.h-side)/2,side,side);
+                if (side>0 && ext && !_stricmp(ext,".pcx")) {
+                    if (auto* icon=AresUI::Picture(row.icon);icon && icon->Get_Width()>0 && icon->Get_Height()>0) {
+                        const int scale=(std::max)(icon->Get_Width(),icon->Get_Height());
+                        const int iw=(std::max)(1,icon->Get_Width()*side/scale),ih=(std::max)(1,icon->Get_Height()*side/scale);
+                        dst->Blit_From(Rect(into.X+(side-iw)/2,into.Y+(side-ih)/2,iw,ih),*icon,icon->Get_Rect(),false,true);
+                        iconDrawn=true;
+                    }
+                } else if (side>0 && ext && !_stricmp(ext,".shp")) {
+                    const auto* icon=static_cast<const ShapeSet*>(AresUI::Shape(row.icon));
+                    if (icon && CameoDrawer && icon->Get_Count()>0 && icon->Get_Width()>0 && icon->Get_Height()>0 &&
+                        icon->Get_Width()<=128 && icon->Get_Height()<=128) {
+                        static BSurface scratch(128,128,2);
+                        scratch.Fill(Color(armed?0x74542a:card.enabled?0x225464:0x263646));
+                        Draw_Shape(scratch,*CameoDrawer,icon,0,Point2D(0,0),scratch.Get_Rect(),SHAPE_WIN_REL);
+                        const int scale=(std::max)(icon->Get_Width(),icon->Get_Height());
+                        const int iw=(std::max)(1,icon->Get_Width()*side/scale),ih=(std::max)(1,icon->Get_Height()*side/scale);
+                        dst->Blit_From(Rect(into.X+(side-iw)/2,into.Y+(side-ih)/2,iw,ih),scratch,
+                            Rect(0,0,icon->Get_Width(),icon->Get_Height()),false,true);
+                        iconDrawn=true;
+                    }
+                }
+            }
+            Box textBox=b;if (iconDrawn) {textBox.x+=36;textBox.w-=36;}
             swprintf_s(label,L"%hs",card.id);
-            Label(*dst,b,2,armed?L"\u518d\u6b21\u70b9\u51fb\u786e\u8ba4":Local(row.title,label),card.enabled?0xffedbd:0x99adbc);
+            Label(*dst,textBox,2,armed?L"\u518d\u6b21\u70b9\u51fb\u786e\u8ba4":Local(row.title,label),card.enabled?0xffedbd:0x99adbc);
             if (status.used&(uint64_t(1)<<i)) swprintf_s(label,L"\u5df2\u4f7f\u7528");
             else swprintf_s(label,L"%d/%d  %d\u70b9  $%d",row.level,row.levels,row.points,row.cash);
-            Label(*dst,b,b.h-19,label,card.enabled?0xd0f3ff:0x93a7b5);
+            Label(*dst,textBox,b.h-19,label,card.enabled?0xd0f3ff:0x93a7b5);
         }
     }
     PublishHud(region.x,region.y,region.w,region.h,slot);

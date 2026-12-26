@@ -43,6 +43,7 @@ bool DefenseReserved(HouseClass&);
 void Tick(BuildingClass&);
 void Cancel(BuildingClass&,bool refund);
 struct Row { int x{},y{},count{}; };
+bool CardBuildable(BuildingClass&,const BuildingTypeClass&);
 Row Options(const BuildingClass&);
 const BuildingTypeClass* Option(const BuildingClass&,int);
 bool Choose(BuildingClass&,int,bool);

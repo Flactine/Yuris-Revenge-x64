@@ -171,22 +171,27 @@ static LONG CALLBACK TraceAccess(EXCEPTION_POINTERS* info) {
 }
 int wmain(int argc, wchar_t** argv)
 {
+    // Edge scrolling still uses the independent directional Move/NoMove family.
     const Point2D directions[]={{0,-100},{100,-100},{100,0},{100,100},
         {0,100},{-100,100},{-100,0},{-100,-100}};
     for (int direction=FACING_FIRST;direction<FACING_COUNT;++direction) {
-        const auto facing=FacingType(direction);
-        Verify(Facing_Between_Points(Point2D(0,0),directions[direction])==facing,
-            "right drag screen vector preserves Scroll direction");
-        const auto scroll=GameInput::ScrollCursor(facing,true);
-        const auto blocked=GameInput::ScrollCursor(facing,false);
-        Verify(int(scroll)==int(MOUSE_N)+direction && int(blocked)==int(MOUSE_NO_N)+direction,
-            "right drag uses directional Scroll and NoScroll cursors");
-        Verify(MouseClass::Stock_Cursor(int(scroll)).Mini<0,
-            "directional scroll cursor never selects radar artwork");
-        Verify(MouseClass::Stock_Cursor(int(scroll)).Frame==direction+2 &&
-            MouseClass::Stock_Cursor(int(blocked)).Frame==direction+10,"Scroll cursor stock frame bindings");
+        Verify(Facing_Between_Points(Point2D(0,0),directions[direction])==FacingType(direction),
+            "screen vector preserves edge scroll direction");
+        Verify(MouseClass::Stock_Cursor(int(MOUSE_N)+direction).Frame==direction+2 &&
+            MouseClass::Stock_Cursor(int(MOUSE_NO_N)+direction).Frame==direction+10,
+            "edge scroll cursor stock frame bindings");
     }
-    Verify(GameInput::ScrollCursor(FACING_NONE,true)==MOUSE_NORMAL,"neutral drag cursor");
+    // All four-edge combinations, including small maps with opposing edges.
+    constexpr int coastFrames[] = {385,386,388,387,390,385,389,385,
+                                   392,393,385,385,391,385,385,385};
+    for (unsigned blocked=0;blocked<16;++blocked) {
+        const auto cursor=GameInput::CoastCursor(blocked);
+        const auto shape=MouseClass::Stock_Cursor(int(cursor));
+        Verify(int(cursor)==61+coastFrames[blocked]-385 && shape.Frame==coastFrames[blocked],
+            "right drag selects Scroll by available map directions");
+        Verify(shape.Mini==-1 && shape.MiniCount==-1 && shape.Count==1 && shape.Rate==0 &&
+            shape.X==12345 && shape.Y==12345,"stock coasting artwork is full-size and centered");
+    }
     if (std::getenv("YR_P6_DIAG")) AddVectoredExceptionHandler(1,TraceAccess);
     CheckPcxBackdrop();
     CheckLimboKillPlan();
@@ -399,6 +404,7 @@ int wmain(int argc, wchar_t** argv)
     CheckCrateRerollPolicy();
     CheckBerzerkPolicy();
     CheckWarheadPolicy();
+    CheckAnimRemap(player);
     CheckWeaponPolicy();
     CheckTimerPolicy();
     CheckBuildingWaypointsPolicy(player);

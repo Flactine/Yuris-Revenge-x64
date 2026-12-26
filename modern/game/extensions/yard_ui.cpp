@@ -341,6 +341,8 @@ const YR::Display::ModularSidebar& Layout()
     return Effects() ? layout : disabled;
 }
 uint64_t SettingsRevision() { return settingsRevision; }
+static bool externalPlatformMenu{};
+bool ExternalPlatformMenu() { return externalPlatformMenu && Effects(); }
 
 void Brighten(Surface& dst, const Rect& region, double factor)
 {
@@ -376,6 +378,8 @@ void Configure(const YR_SidebarConfigV2* config)
     pendingRevision = 0;
     ++settingsRevision;
     hudRevision = 0;
+    const auto* menu=Policies::Tail<YR_PlatformClientV1>("Kaleidoscope.HUD");
+    externalPlatformMenu=config && menu && menu->external_menu && menu->external_menu(config)==1;
     const auto* hud = Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD",1);
     const auto* plan=Client::current.Get(GameModule().ServiceRevision(),YR_CLIENT_SIDEBAR);
     if (plan && config && Scen && PlayerPtr && !Session.MultiplayerObserver) {

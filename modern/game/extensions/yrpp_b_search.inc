@@ -92,6 +92,8 @@ int Rescan(TechnoClass& actor,int reason) noexcept {
         area ? THREAT_AREA : THREAT_RANGE);
     if (!SameOrderActor(snapshot,actor)) return 0;
     actor.ShouldLoseTargetNow=found;
+    // A failed reactive scan must not leave an old delayed acquisition clock.
+    if (reason==YR_B_SCAN_DAMAGED && !found && !actor.TarCom) actor.TargetingTimer=0;
     return int(found);
 }
 bool ReleaseDepleted(TechnoClass& actor,AbstractClass* focus,const WeaponTypeClass& gun) noexcept {
@@ -174,8 +176,17 @@ bool BelowAllowed(const TechnoClass& actor,const TechnoClass& target,const Weapo
 void BelowTargets(TechnoClass& scanner,int method,int mask,int range,bool onlyEnemy,bool controlled,
     const ObjectClass*& best,int& score) noexcept {
     auto& layer=DisplayClass::Layer[LAYER_UNDERGROUND];
-    if (!layer.Count() || ReadOnlyScope::Active() || !(method&(THREAT_RANGE|THREAT_AREA)) ||
-        !OrderRule(YR_B_POLICY_SCAN_BELOW,scanner,0,nullptr,nullptr,method)) return;
+    if (!layer.Count() || ReadOnlyScope::Active() || !(method&(THREAT_RANGE|THREAT_AREA))) return;
+    const int active=scanner.TClass->HasMultipleTurrets() && !scanner.TClass->IsGattling ?
+        (scanner.CurrentWeaponNumber<0 ? 0 : scanner.CurrentWeaponNumber) :
+        scanner.TClass->IsGattling ? scanner.CurrentGattlingStage*2 : 0;
+    const auto armed=[&](int slot) {
+        if (unsigned(slot)>=TechnoTypeClass::MAX_WEAPONS || !scanner.Is_Valid_Weapon_Index(slot)) return false;
+        const auto* data=scanner.Get_Class_Weapon_Data(slot);
+        return data && data->Weapon && OrderRule(YR_B_POLICY_SCAN_BELOW,scanner,0,nullptr,data->Weapon,method);
+    };
+    if (!armed(active) && ((scanner.TClass->HasMultipleTurrets() && !scanner.TClass->IsGattling) ||
+        !armed(active+1))) return;
     mask|=(1<<RTTI_INFANTRY)|(1<<RTTI_UNIT)|(1<<RTTI_AIRCRAFT);
     // Repair weapons use native ally qualification even without AttackFriendlies.
     const bool nativeAlly=scanner.Berzerk || controlled || scanner.Combat_Damage(-1)<0;
@@ -214,10 +225,11 @@ static YR_BEventV1 SearchEvent(const TechnoClass& a,const TechnoClass* t,const W
     s.slot=s.reverse_slot=s.in_range=s.reverse_error=s.zone=s.target_zone=-1;
     return e;
 }
-int SearchRange(const TechnoClass& a,int control,int native) noexcept {
+int SearchRange(const TechnoClass& a,int control,int native,int dynamic) noexcept {
     if (!Enabled(YR_B_SEARCH) || !a.TClass || unsigned(control)>2) return native;
     auto e=SearchEvent(a,nullptr,nullptr,YR_B_SEARCH_RANGE,native);
     e.instance=control;
+    if (dynamic>=0) { e.kind=YR_B_SEARCH_RANGE_RAW; e.data.search.distance=dynamic; }
     return e.actor.registration ? Reduce(e,0,MAP_CELL_W*CELL_LEPTON) : native;
 }
 bool SearchZone(const TechnoClass& a,const TechnoClass& t,const WeaponTypeClass* w,int zone,int candidate) noexcept {
@@ -266,4 +278,40 @@ int SearchScore(const TechnoClass& a,const TechnoClass& t,const WeaponTypeClass*
     if (flags&4) s.in_range=w && slot>=0 && a.In_Range(const_cast<TechnoClass*>(&t),slot);
     e.kind=YR_B_SEARCH_BONUS;
     return Reduce(e,-INT_MAX,INT_MAX);
+}
+
+static double ConfiguredSearchBonus(const TechnoClass& a,const TechnoClass& t,const WeaponTypeClass* w,
+    int slot,int reverse,double base) noexcept {
+    if (!Enabled(YR_B_SEARCH) || !a.TClass || !t.TClass) return base;
+    auto e=SearchEvent(a,&t,w,YR_B_SEARCH_REQUEST,0);
+    if (!e.actor.registration || !e.target.registration) return base;
+    auto& q=e.data.search;
+    q.slot=slot;q.reverse_slot=reverse;q.turret=a.Is_Turret_Equipped();
+    q.building=t.Fetch_RTTI()==RTTI_BUILDING;
+    const int flags=Reduce(e,0,7);
+    if (!flags) return base;
+    const auto point=t.Center_Coord();e.position={point.X,point.Y,point.Z};
+    q.bearing=a.Direction(point).As_Int()&65535;
+    q.primary=a.PrimaryFacing.Current().As_Int()&65535;
+    q.secondary=a.SecondaryFacing.Current().As_Int()&65535;
+    q.distance=a.Center_Coord().Distance_To(point);
+    if (flags&2) q.reverse_error=reverse<0 ? -2 : int(t.Can_Fire(const_cast<TechnoClass*>(&a),reverse,true));
+    if (flags&4) q.in_range=w && slot>=0 && a.In_Range(const_cast<TechnoClass*>(&t),slot);
+    e.kind=YR_B_SEARCH_BONUS_REAL;
+    e.instance=a.ExtraThreatLastValid ? t.Get_Coord().Distance_To(a.ExtraThreatLastPoint) : -1;
+    q.native_score=base;
+    const auto reply=Decide(e);
+    if (reply.value==1 && std::isfinite(reply.vx)) return reply.vx;
+    return std::clamp(base+SearchScore(a,t,w,slot,reverse,0,false),double(INT_MIN),double(INT_MAX));
+}
+
+double SearchBonus(const TechnoClass& a,const TechnoClass& t,const WeaponTypeClass* w,
+    int slot,int reverse,double base) noexcept {
+    const double score=ConfiguredSearchBonus(a,t,w,slot,reverse,base);
+    if (!Enabled(YR_B_EXTRA_THREAT) || !a.TClass || !t.TClass) return score;
+    auto e=Native(YR_B_EXTRA_THREAT,0,a.House,&a,&t);
+    if (!e.actor.registration || !e.target.registration) return score;
+    e.data.search.native_score=score;
+    const auto reply=Decide(e);
+    return reply.value==1 ? reply.vx : score;
 }

@@ -497,6 +497,8 @@ static Rect Brief_Rect(void)
 #include "game/loading_background.h"
 #include "display/game_display.h"
 #include "game/yrpp_b2_page.inc"
+#include "game/loading_notes.h"
+extern HWND MainWindow;
 #include "globals.h"
 #include "houstype.h"
 namespace GameExtensions::Battle { const wchar_t* ExistingLabel(const char*); }
@@ -607,8 +609,75 @@ struct PageLayer {
 	}
 };
 
-// A single page is active. Only the animated overlay outlives Draw().
+// The page owns copies. No scenario INI, CSF or extension pointers survive Draw.
 std::unique_ptr<PageLayer> campaignBar;
+struct Notes {
+    std::vector<std::wstring> texts;
+    Rect panel{0,0,0,0};
+    unsigned short ink{};
+    size_t current{};
+    ULONGLONG interval{}, deadline{};
+    UINT_PTR timer{};
+    bool presenting{};
+    void clear() {
+        if (timer) KillTimer(nullptr,timer);
+        *this=Notes{};
+    }
+    void advance() {
+        current=(current+1)%texts.size();
+        deadline=GetTickCount64()+interval;
+    }
+    void draw(Surface& target) const {
+        if (texts.empty() || !BitFont::Instance) return;
+        auto box=[&](const Rect& area,int color) {
+            if (auto* page=YR::Display::PageCapture::For(&target)) YR::Display::Page_Box(*page,area,color);
+            else target.Fill_Rect(target.Get_Rect(),area,color);
+        };
+        box(panel,ink);
+        box(Rect(panel.X+1,panel.Y+1,panel.Width-2,panel.Height-2),0);
+        wchar_t text[512]{};
+        wcsncpy_s(text,texts[current].c_str(),_TRUNCATE);
+        auto* second=wcschr(text,L'\n');
+        if (second) *second++=0;
+        Rect row(panel.X+4,panel.Y+8,panel.Width-8,15);
+        auto line=[&](wchar_t* value) {
+            value[wcscspn(value,L"\r\n")]=0;
+            FUN_00554280(value,&target,&row,ink,1); // BitText center, independently per line
+        };
+        line(text);
+        if (panel.Height==51 && second && *second) {row.Y+=20;line(second);}
+    }
+} notes;
+bool ActiveNotes() {
+    return notes.texts.size()>1 && Progress.Callback && Progress.Callback==LoadProgressMgr::Instance &&
+        !Progress.Has_Dialog() && Progress.IsActive && Progress.Buffer;
+}
+void PresentNotes() {
+    if (notes.presenting || YR::Display::PageCapture::current) return;
+    notes.presenting=true;
+    Progress.Display_Progress();
+    notes.presenting=false;
+}
+void CALLBACK NoteTimer(HWND,UINT,UINT_PTR timer,DWORD) {
+    if (timer==notes.timer && ActiveNotes() && GetTickCount64()>=notes.deadline) PresentNotes();
+}
+}
+bool YR::LoadingNotes::Click(bool pressed) {
+    if (!ActiveNotes()) return false;
+    if (pressed) {notes.advance();PresentNotes();}
+    return true;
+}
+void YR::LoadingNotes::Overlay(Surface& target) {
+    if (!ActiveNotes()) return;
+    // Some load stages report progress without running the normal input pump.
+    // Drain only the main window's left clicks, never gameplay or network events.
+    MSG msg{};
+    for (int i=0;MainWindow && i<16 && PeekMessage(&msg,MainWindow,WM_LBUTTONDOWN,WM_LBUTTONDBLCLK,PM_REMOVE);++i) {
+        if (msg.message==WM_QUIT) {PostQuitMessage(int(msg.wParam));break;}
+        if (msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK) notes.advance();
+    }
+    if (notes.interval && GetTickCount64()>=notes.deadline) notes.advance();
+    notes.draw(target);
 }
 
 bool LoadProgressMgr::Apply_Bar_Art(Surface& target, SHPStruct*& shape, ConvertClass*& drawer, Rect& rect)
@@ -631,6 +700,7 @@ void LoadProgressMgr::Draw(void)
 {
 	bool low_res = (VideoModeWidth == DAT_007F5BE0);
 #if defined(YR_X64_DX11)
+	notes.clear();
 	campaignBar.reset();
 	YR::Display::Set_Loading_Presentation(true);
 	// A scenario preview can be followed by a second Draw on the same manager.
@@ -672,8 +742,6 @@ void LoadProgressMgr::Draw(void)
 		const auto staged = LocalUI::RequestNote(config,id,observer,Session.Type == GAME_NORMAL,
 			LoadBarSHPRect.Width,LoadBarSHPRect.Height);
 		if (!staged.lines) return;
-		const auto* text = ExistingLabel(staged.key);
-		if (!text || !*text || wcsnlen(text,512) >= 512) return;
 		const int width = (std::min)(staged.width,LoadBarSHPRect.Width);
 		const int height = staged.lines == 2 ? 51 : 31;
 		const int inset=GameExtensions::Client::Visual(YR_UI_NOTE_INSET,5,
@@ -683,20 +751,25 @@ void LoadProgressMgr::Draw(void)
 		if (panel.X < 0 || panel.Y < 0 || panel.X+width > rect.Width || panel.Y+height > rect.Height) return;
 		const int rgb=GameExtensions::Client::Visual(YR_UI_NOTE_RGB,0xffffff,0xffffff,staged.lines,width);
 		const auto white = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(rgb>>16,(rgb>>8)&255,rgb&255));
-		if (auto* page = PageCapture::For(ProgressSurface)) Page_Box(*page,panel,white);
-		else ProgressSurface->Fill_Rect(rect,panel,white);
-		fill(Rect(panel.X+1,panel.Y+1,width-2,height-2));
-		wchar_t message[512]{};
-		wcsncpy_s(message,text,_TRUNCATE);
-		auto* second = wcschr(message,L'\n');
-		if (second) *second++ = 0;
-		Rect row(panel.X+4,panel.Y+8,width-8,15);
-		FUN_00554280(message,ProgressSurface,&row,white,2);
-		if (staged.lines == 2 && second && *second) {
-			if (auto* end = wcschr(second,L'\n')) *end = 0;
-			row.Y += 20;
-			FUN_00554280(second,ProgressSurface,&row,white,2);
-		}
+		notes.panel=panel;
+		notes.ink=white;
+		auto add=[](const char* key) {
+			const auto* text=ExistingLabel(key);
+			if (text && *text && wcsnlen(text,512)<512) notes.texts.emplace_back(text);
+		};
+		try {
+			add(staged.key);
+			for (const auto& key:staged.next) add(key.c_str());
+		} catch (...) { notes.clear();return; }
+		if (notes.texts.empty()) return;
+		notes.draw(*ProgressSurface);
+		if (notes.texts.size()<2 || Progress.Callback!=this) return;
+		int seconds=RuleINI ? RuleINI->Get_Int("General","TipBarInterval",3) : 3;
+		if (map) seconds=map->Get_Int("Basic","TipBarInterval",seconds);
+		if (seconds<0) seconds=3;
+		notes.interval=1000ULL*seconds;
+		notes.deadline=GetTickCount64()+notes.interval;
+		if (seconds) notes.timer=SetTimer(nullptr,0,100,NoteTimer);
 	};
 #else
 	ProgressSurface->Fill_Rect(rect, rect, color);
@@ -1011,6 +1084,7 @@ void LoadProgressMgr::FUN_00554350(Surface * target)
 void LoadProgressMgr::FUN_00554370(void)
 {
 #if defined(YR_X64_DX11)
+	notes.clear();
 	campaignBar.reset();
 	YR::Display::Set_Loading_Presentation(false);
 	if (YR::Display::Loading_Page()) YR::Display::Close_Game_Page();

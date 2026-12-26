@@ -19,6 +19,7 @@ struct Shot {
     int incoming{-1};
     bool reflected{};
     int attacker{}; // direct weapon owner at the synchronous impact boundary
+    bool intercepted{};
 };
 int Bearing(double dx,double dy);
 struct DamageResult {
@@ -32,7 +33,7 @@ DamageResult Apply(const Shot*,TechnoClass&,const WarheadTypeClass*,int damage,i
 struct Explosion {
     inline static thread_local const Shot* pending{};
     const Shot* previous;
-    explicit Explosion(const Shot& shot) : previous(pending) { pending=shot.incoming>=0 || shot.weapon ? &shot : nullptr; }
+    explicit Explosion(const Shot& shot) : previous(pending) { pending=shot.incoming>=0 || shot.weapon || shot.intercepted ? &shot : nullptr; }
     ~Explosion() { pending=previous; }
     static const Shot* Take() { auto* result=pending; pending=nullptr; return result; }
 };

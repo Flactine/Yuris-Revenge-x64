@@ -16,7 +16,9 @@ inline int Dispatch(YR_BEventV1& event,const YR_BRenderV1& canvas,int phase) noe
     event.data.marker.render=nullptr;
     event.data.marker.measure=nullptr;
     event.data.marker.portrait=nullptr;
-    event.data.marker.flags&=~uint32_t(YR_B_MARKER_DETAILS);
+    event.data.marker.sprites=nullptr;
+    event.data.marker.brackets=nullptr;
+    event.data.marker.flags&=~uint32_t(YR_B_MARKER_DETAILS|YR_B_MARKER_SPRITES);
     return phase==YR_B_MARKER_BEFORE ? mask : 0;
 }
 int Paint(const TechnoClass&,int x,int y,bool native,int phase) noexcept;

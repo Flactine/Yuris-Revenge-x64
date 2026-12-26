@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_armor.h"
+#include "game/debug_log.h"
 #include "_rules.h"
 #include "ccini.h"
 #include "globals.h"
@@ -13,6 +14,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <string>
+#include <string_view>
+#include <unordered_set>
 
 namespace AresArmor {
 namespace {
@@ -101,13 +105,19 @@ void Overrides(WarheadTypeClass &wh, INIClass::INISection const &section)
         std::memcpy(key, name, length);
         key[length] = 0;
         const int id = Lookup(key);
-        if (id < 0) continue;
-        Entry *custom = id < ARMOR_COUNT ? nullptr : &wh.CustomVerses[id - ARMOR_COUNT];
-        if (!bit) {
-            if (custom && Number(p->Value, custom->Value)) custom->Overrides |= Damage;
+        if (id < 0) {
+            if (YR::DebugLog::enabled)
+                YR::DebugLog::Write("armor: [%s] unknown %s", section.Section, p->Entry);
             continue;
         }
-        auto &flags = custom ? custom->Flags : wh.ArmorFlags[id];
+        Entry *custom = id < ARMOR_COUNT ? nullptr : &wh.CustomVerses[id - ARMOR_COUNT];
+        if (!bit) {
+            if (custom && Number(p->Value, custom->DeclaredValue)) custom->Overrides |= Damage;
+            else if (custom && YR::DebugLog::enabled)
+                YR::DebugLog::Write("armor: [%s] invalid %s=%s", section.Section, p->Entry, p->Value);
+            continue;
+        }
+        auto &flags = custom ? custom->DeclaredFlags : wh.ArmorFlags[id];
         auto &mask = custom ? custom->Overrides : wh.ArmorOverrides[id];
         switch (*p->Value) {
         case 'Y': case 'y': case 'T': case 't': case '1': flags |= bit; break;
@@ -115,6 +125,101 @@ void Overrides(WarheadTypeClass &wh, INIClass::INISection const &section)
         default: continue;
         }
         mask |= bit;
+    }
+}
+
+void ReadOverrides(WarheadTypeClass &wh, CCINIClass const &ini, INIClass::INISection const &section)
+{
+    // Ordinary [child]:[parent] is already flattened by INIClass. $Inherits
+    // is lazy: the physical entries alone do not contain the parent's Versus.*.
+    if (!section.Find_Entry("$Inherits")) {
+        Overrides(wh, section);
+        return;
+    }
+    using Section = INIClass::INISection;
+    std::vector<Section const *> ordered;
+    std::vector<Section const *> stack{&section};
+    std::unordered_set<Section const *> seen;
+    while (!stack.empty()) {
+        auto *current = stack.back();
+        stack.pop_back();
+        if (!seen.insert(current).second) continue;
+        ordered.push_back(current);
+        auto *parents = current->Find_Entry("$Inherits");
+        if (!parents || !parents->Value) continue;
+        // Match Find_Entry's first-parent depth-first precedence, including
+        // shared ancestors and cycles. Push siblings from right to left.
+        std::string_view names(parents->Value);
+        while (!names.empty()) {
+            const auto comma = names.rfind(',');
+            auto name = names.substr(comma == names.npos ? 0 : comma + 1);
+            names = comma == names.npos ? std::string_view{} : names.substr(0, comma);
+            const auto first = name.find_first_not_of(" \t");
+            if (first == name.npos) continue;
+            name = name.substr(first, name.find_last_not_of(" \t") - first + 1);
+            if (auto *parent = ini.Find_Section(std::string(name).c_str())) stack.push_back(parent);
+        }
+    }
+    for (auto it = ordered.rbegin(); it != ordered.rend(); ++it) Overrides(wh, **it);
+}
+
+// Dependency order determines when a result is available. Registration ID
+// determines which explicit declaration wins, separately for each property.
+// Only the path to this armor contributes, never a sibling's overrides.
+void Resolve(WarheadTypeClass &wh, Registry const &registry)
+{
+    struct Sources {
+        int damage = -1;
+        int flags[3] = {-1, -1, -1};
+    };
+    auto &values = wh.CustomVerses;
+    std::vector<Sources> sources(values.Count());
+    for (int i = 0; i < values.Count(); ++i) {
+        const int id = registry.Order[i];
+        const auto &def = registry.Types[id];
+        auto &slot = values[id];
+        auto &origin = sources[id];
+        unsigned char flags = 0;
+        if (def.Parent >= ARMOR_COUNT) {
+            const int parent = def.Parent - ARMOR_COUNT;
+            origin = sources[parent];
+            slot.Value = values[parent].Value;
+            flags = values[parent].Flags;
+        } else if (def.Parent >= 0) {
+            slot.Value = wh.Modifier[def.Parent];
+            flags = wh.ArmorFlags[def.Parent];
+            for (int j = 0; j < 3; ++j)
+                if (wh.ArmorOverrides[def.Parent] & (1 << j)) origin.flags[j] = def.Parent;
+        } else {
+            slot.Value = def.Value;
+        }
+
+        const int rank = ARMOR_COUNT + id;
+        if ((slot.Overrides & Damage) && rank > origin.damage) {
+            slot.Value = slot.DeclaredValue;
+            origin.damage = rank;
+        }
+        // 0/1/2% supply defaults only. Inherited explicit targeting choices
+        // survive changing the damage percentage, independently of each other.
+        const auto defaults = Defaults(slot.Value);
+        for (int j = 0; j < 3; ++j) {
+            const auto bit = 1 << j;
+            if ((slot.Overrides & bit) && rank > origin.flags[j]) {
+                origin.flags[j] = rank;
+                flags = (flags & ~bit) | (slot.DeclaredFlags & bit);
+            } else if (origin.flags[j] < 0) {
+                flags = (flags & ~bit) | (defaults & bit);
+            }
+        }
+        slot.Flags = flags;
+        // A legal Ares immunity can still allow automatic targeting. Report
+        // the winning source at ingestion, never on each hit or target scan.
+        if (YR::DebugLog::enabled && slot.Value == 0 && (flags & Passive)) {
+            const char *source = origin.damage >= ARMOR_COUNT
+                ? registry.Types[origin.damage - ARMOR_COUNT].Name : "base";
+            YR::DebugLog::Write("armor: [%s] %s damage=0 source=%s PassiveAcquire=yes",
+                wh.Name(), def.Name, source);
+        }
     }
 }
 }
@@ -177,6 +282,8 @@ void Registry::Read(CCINIClass const &ini)
         auto &def = Types[id - ARMOR_COUNT];
         if (Number(p->Value, def.Value)) def.Parent = -1;
         else if (const int parent = Find(p->Value); parent >= 0) def.Parent = parent;
+        else if (YR::DebugLog::enabled)
+            YR::DebugLog::Write("armor: %s unknown parent or ratio '%s'", def.Name, p->Value);
     }
     Sort(false);
 }
@@ -201,6 +308,9 @@ bool Registry::Sort(bool loading)
             if (loading) return false;
             // A malformed cycle has no base. Break the closing edge at 100%.
             auto &last = Types[path.back()];
+            if (YR::DebugLog::enabled)
+                YR::DebugLog::Write("armor: cycle at %s -> %s, using 100%%",
+                    last.Name, Types[j].Name);
             last.Parent = -1;
             last.Value = 1;
         }
@@ -271,30 +381,13 @@ void Read(WarheadTypeClass &wh, CCINIClass const *ini)
                 Number(token, wh.Modifier[i]);
             }
         }
-        if (auto *section = ini->Find_Section(wh.Name())) Overrides(wh, *section);
+        if (auto *section = ini->Find_Section(wh.Name())) ReadOverrides(wh, *ini, *section);
         for (int i = 0; i < ARMOR_COUNT; ++i) {
             const auto mask = wh.ArmorOverrides[i];
             wh.ArmorFlags[i] = (wh.ArmorFlags[i] & mask) | (Defaults(wh.Modifier[i]) & ~mask);
         }
     }
-    // Only rule ingestion walks the ordered definitions. Gameplay reads one slot.
-    for (int i = 0; i < count; ++i) {
-        const int id = Rule->ArmorTypes.Order[i];
-        const auto &def = Rule->ArmorTypes.Types[id];
-        auto &slot = values[id];
-        const auto mask = slot.Overrides;
-        unsigned char flags;
-        if (mask & Damage) flags = Defaults(slot.Value);
-        else if (def.Parent < 0) {
-            slot.Value = def.Value;
-            flags = Defaults(slot.Value);
-        } else {
-            const auto base = static_cast<ArmorType>(def.Parent);
-            slot.Value = wh.Versus(base);
-            flags = wh.Versus_Flags(base);
-        }
-        slot.Flags = (slot.Flags & mask) | (flags & ~mask);
-    }
+    if (count) Resolve(wh, Rule->ArmorTypes);
 }
 
 HRESULT Load(WarheadTypeClass &wh, IStream *stream)
@@ -308,11 +401,17 @@ HRESULT Load(WarheadTypeClass &wh, IStream *stream)
     if (FAILED(result)) return result;
     for (int i = 0; i < values.Count(); ++i) {
         auto const &slot = values[i];
-        if (!std::isfinite(slot.Value) || slot.Flags > All || slot.Overrides > (All | Damage)) {
+        if (!std::isfinite(slot.Value) || !std::isfinite(slot.DeclaredValue) ||
+            slot.Flags > All || (slot.DeclaredFlags & ~(slot.Overrides & All)) || slot.Overrides > (All | Damage)) {
             values.Clear();
             return STG_E_INVALIDHEADER;
         }
     }
+    // Rebuild using the same sources as a fresh game, never trust a stale
+    // inherited value from the stream. No pointers survive a rules reload.
+    try {
+        if (values.Count()) Resolve(wh, Rule->ArmorTypes);
+    } catch (std::bad_alloc const &) { values.Clear(); return E_OUTOFMEMORY; }
     return S_OK;
 }
 }

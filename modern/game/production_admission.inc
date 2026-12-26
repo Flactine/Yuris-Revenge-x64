@@ -7,10 +7,19 @@ bool Enabled()
 {
     return GameExtensions::RulesActive() && GameExtensions::TechnoPolicy::Available();
 }
-static bool NeedsDock(const AircraftTypeClass& type)
+// A virtual aircraft reserves the actual output type's return requirement.
+// A jumpjet with no airport-bound return contract is explicitly a sortie;
+// a native-airport unit with an explicit Dock list shares the same pools.
+static const TechnoTypeClass* DockType(const TechnoTypeClass& requested)
 {
-    return type.IsAirportBound && type.Dock.Count()>0 && !GameExtensions::AirportExit::Proxy(&type);
+    const TechnoTypeClass* type=&requested;
+    if (const auto* proxy=GameExtensions::AirportExit::Proxy(type)) type=proxy;
+    if (!type->Dock.Count()) return nullptr;
+    if (type->Fetch_RTTI()==RTTI_AIRCRAFTTYPE)
+        return static_cast<const AircraftTypeClass*>(type)->IsAirportBound ? type:nullptr;
+    return type->Fetch_RTTI()==RTTI_UNITTYPE && GameExtensions::Airport::Native(*type) ? type:nullptr;
 }
+static bool NeedsDock(const TechnoTypeClass& type) {return DockType(type)!=nullptr;}
 void Docks::Add(const BuildingClass& site)
 {
     if (!site.Class || site.Class->NumberOfDocks<=0 || site.Strength<=0 || !site.IsActive ||
@@ -18,16 +27,21 @@ void Docks::Add(const BuildingClass& site)
         site.Get_Mission()==MISSION_DECONSTRUCTION) return;
     pools[site.Class->HeapID].capacity+=site.Class->NumberOfDocks;
 }
-void Docks::Reserve(const AircraftTypeClass& type,int count)
+void Docks::Reserve(const TechnoTypeClass& requested,int count)
 {
-    if (count>0 && NeedsDock(type)) demand[type.HeapID]+=count;
+    const auto* type=DockType(requested);
+    if (count<=0 || !type) return;
+    const uint64_t key=(uint64_t(unsigned(type->Fetch_Heap_ID()))<<8)|unsigned(type->Fetch_RTTI());
+    auto& entry=demand[key];entry.type=type;
+    entry.count=int((std::min)(int64_t(INT_MAX),int64_t(entry.count)+count));
 }
-void Docks::Observe(const AircraftClass& plane)
+void Docks::Observe(const FootClass& unit)
 {
-    if (plane.IsActive && plane.Strength>0 && !plane.IsInLimbo &&
-        !plane.IsALoaner && !plane.Airstrike && plane.Class) Reserve(*plane.Class,1);
+    if (unit.IsActive && unit.Strength>0 && !unit.IsInLimbo && !unit.IsALoaner && !unit.Airstrike && unit.TClass)
+        Reserve(*unit.TClass,1);
 }
-bool Docks::Assign(const AircraftTypeClass& type,bool reserve)
+void Docks::Observe(const AircraftClass& plane) {Observe(static_cast<const FootClass&>(plane));}
+bool Docks::Assign(const TechnoTypeClass& type,bool reserve)
 {
     // A flexible A/B aircraft may be moved to B to leave room for an A-only
     // aircraft. Search only compatible pools, each at most once per request.
@@ -52,32 +66,62 @@ bool Docks::Assign(const AircraftTypeClass& type,bool reserve)
     }
     return false;
 }
-bool Docks::Accept(const AircraftTypeClass& type)
+bool Docks::Accept(const TechnoTypeClass& requested)
 {
-    if (!NeedsDock(type)) return true;
+    const auto* effective=DockType(requested);
+    if (!effective) return true;
+    const auto& type=*effective;
     if (!prepared) {
         prepared=true;
         // Aggregate by stable type index. Storage grows with actual demand,
         // never an untrusted NumberOfDocks or a large waiting-list count.
-        for (const auto& [id,n]:demand) {
-            if (unsigned(id)>=unsigned(AircraftTypes.Count()) || !AircraftTypes[id]) continue;
-            for (int i=0;i<n;++i) {
+        for (const auto& [key,entry]:demand) {
+            if (!entry.type) continue;
+            for (int i=0;i<entry.count;++i) {
                 ++attempt;
-                if (!Assign(*AircraftTypes[id],true)) break;
+                if (!Assign(*entry.type,true)) break;
             }
         }
     }
     ++attempt;
     return Assign(type,false);
 }
-bool Docks::Allows(const HouseClass& owner,const AircraftTypeClass& type)
+bool Docks::Allows(const HouseClass& owner,const TechnoTypeClass& type)
 {
     if (!NeedsDock(type)) return true;
     if (!prepared) {
+        if (!observedUnits) {
+            observedUnits=true;
+            // Admission only: virtual return-capable units have no existing
+            // per-owner flight index. Read their real world/loaner state once.
+            for (int i=0;i<Units.Count();++i) if (Units[i] && Units[i]->House==&owner) Observe(*Units[i]);
+        }
         BuildingIndex::AvailableDocks(owner,*this);
         ProductionIndex::ReserveAircraft(owner,*this);
     }
     return Accept(type);
+}
+
+bool FinalDock(const HouseClass& owner,const TechnoTypeClass& type)
+{
+    const auto* policy=GameExtensions::Phase3Rules::Base();
+    if (owner.Is_Human_Player() || !Enabled() || !NeedsDock(type) ||
+        (policy && (policy->present&YR_BASE_RULES_DOCK_GATE) && !policy->dock_gate)) return true;
+    // A native restart of the exact suspended product retains its original
+    // reservation, including when that product has already become a proxy.
+    const auto* existing=owner.Factory_Producing_This(&type);
+    if (!existing) existing=owner.Fetch_Factory(type.Fetch_RTTI(),type.Naval,0);
+    if (const auto* f=existing; f && f->Is_Suspended()) {
+        const auto* product=f->Get_Object();
+        if (product && product->IsInLimbo && product->House==&owner &&
+            (product->TClass==&type || GameExtensions::AirportExit::Proxy(&type)==product->TClass)) return true;
+    }
+    Docks docks;
+    // Final start transaction only. Native ownership counters omit some
+    // unscored/temporary classes and cannot distinguish loaners. No existing
+    // per-owner live-aircraft index exposes this return requirement.
+    for (int i=0;i<Aircraft.Count();++i) if (Aircraft[i] && Aircraft[i]->House==&owner) docks.Observe(*Aircraft[i]);
+    return docks.Allows(owner,type);
 }
 
 #include "expansion.inc"
@@ -91,8 +135,10 @@ bool StartExpansion(BuildingClass& yard)
     if (!owner || !owner->IsStarted || owner->ConYards.Count()<2 || !owner->Base.Nodes.Count() ||
         owner->Is_Human_Player() || Session.Type==GAME_NORMAL || !Enabled()) return false;
     const auto* policy=GameExtensions::Phase3Rules::Base();
-    if (!policy || !(policy->present&YR_BASE_RULES_PLANNER) || !policy->planner) return false;
+    const bool forward=GameExtensions::AIField::ForwardActive(*owner);
+    if ((!policy || !(policy->present&YR_BASE_RULES_PLANNER) || !policy->planner) && !forward) return false;
     auto& h=*owner;
+    if (forward) GameExtensions::AIField::ForwardPlaced(yard);
     h.Expansion={};
     const int requested=h.Planner.demand-1;
     h.Planner.demand=h.Planner.order=0;
@@ -180,6 +226,13 @@ bool StartExpansion(BuildingClass& yard)
         if (ore) schedule(refinery);
     }
     schedule(cheapest(h.Base_Defenses(),true));
+    if (forward) {
+        // An outpost needs local reinforcement infrastructure even when the
+        // original base already owns the same factories.
+        schedule(cheapest(Rule->BuildBarracks,false));
+        if (count<4) schedule(cheapest(Rule->BuildWeapons,false));
+        return true;
+    }
     if ((!h.InfantryFactories && schedule(cheapest(Rule->BuildBarracks,false))) ||
         (!h.UnitFactories && schedule(cheapest(Rule->BuildWeapons,false))) ||
         (!h.AircraftFactories && schedule(cheapest(Rule->BuildHelipad,false)))) return true;
@@ -196,33 +249,77 @@ bool DefenseReserved(const HouseClass& h,int type)
     return product && product->House==&h && product->Fetch_RTTI()==RTTI_BUILDING &&
         product->TClass && product->TClass->Fetch_Heap_ID()==type;
 }
-bool TryDefense(HouseClass& h,int type)
+bool TryDefense(HouseClass& h,int type,int ordinal)
 {
     if (h.Is_Human_Player() || !h.IsStarted || h.IsDefeated ||
         unsigned(type)>=unsigned(BuildingTypes.Count())) return false;
     const auto* part=BuildingTypes[type];
     if (!part || part->BuildCat!=5) return false;
+    if (!GameExtensions::AIField::AllowBuilding(h,*part)) return true;
     // A veto consumes this candidate even without a separate defense queue.
     // Returning false would let the caller issue the same BuildStructure order.
     const YR_BPlanV1 plan{-1,0,0,0,YR_TECHNO_BUILDING,type,1};
     if (!GameExtensions::Battle::Plan(YR_B_PRODUCTION,&h,plan,1,0,1)) return true;
-    if (!Enabled() || part->IsWall || part->ToOverlay ||
+    if (!Enabled() || (part->ToOverlay && !part->IsWall) ||
         *part->PowersUpBuilding || GameExtensions::Units::Universal(part->Name()) ||
         GameExtensions::Site::Enabled(h,*part) || GameExtensions::Core::Limited(h,*part)) return false;
     if (h.Primary_ForDefenses || ProductionIndex::DefenseBusy(h)) return true;
     const int balance=h.Available_Money();
     if (!GameExtensions::B2::Choose(YR_B2_DEFENSE_FUNDS,h.HeapID,type,balance,0,balance>10) ||
         h.Can_Build(part,false,false)<=0) return false;
+    if (ordinal<0) ordinal=h.Base.Next_Buildable_Index(StructType(type));
+    if (unsigned(ordinal)>=unsigned(h.Base.Nodes.Count()) || h.Base.Nodes[ordinal].Type!=type) return false;
+    const auto identity=h.Base.Nodes[ordinal];
+    const int nodeCount=h.Base.Nodes.Count();
     // Use the native primary combat queue. The order, payment, refund and
     // producer references already participate in normal save and teardown.
     const auto result=h.Begin_Production(RTTI_BUILDINGTYPE,type,part->Naval,false);
     GameExtensions::Battle::Plan(YR_B_ORDER_RESULT,&h,plan,int(result),int(result),int(result));
+    if (result==PROD_OK && DefenseReserved(h,type)) {
+        if (h.Base.Nodes.Count()==nodeCount && h.Base.Nodes[ordinal].Type==identity.Type &&
+            h.Base.Nodes[ordinal].CellID==identity.CellID && h.Base.Nodes[ordinal].Attempts==identity.Attempts &&
+            h.Base.Nodes[ordinal].Placed==identity.Placed && !h.Base.Nodes[ordinal].DefenseOrder)
+            h.Base.Nodes[ordinal].DefenseOrder=h.Primary_ForDefenses->Fetch_ID();
+        else h.Abandon_Production(RTTI_BUILDINGTYPE,type,part->Naval,true);
+    }
     return result==PROD_OK;
 }
 void AdvanceDefense(HouseClass& h)
 {
+    if (!Enabled() || h.Is_Human_Player()) return;
     auto* factory=h.Primary_ForDefenses;
-    if (!factory || !Enabled() || h.Is_Human_Player()) return;
+    if (!factory) {
+        if (!h.Planner.generated || !h.IsStarted || h.IsDefeated || !h.ConYards.Count() ||
+            Session.Type!=GAME_SKIRMISH || ((unsigned(Frame)+unsigned(h.HeapID))&7u)) return;
+        // Review a rotating bounded window once per eight frames. A full
+        // collection query would duplicate the ordinary planner every tick.
+        int count=h.Base.Nodes.Count();
+        // STOP is semantic, not a candidate. This infrequent prefix check
+        // prevents a rotating window from crossing a scripted plan boundary.
+        for (int i=0;i<count;++i) if (h.Base.Nodes[i].Type==-2) {count=i;break;}
+        if (!count) return;
+        const int start=int((unsigned(Frame)/8u+unsigned(h.HeapID))%unsigned(count));
+        for (int n=0;n<(std::min)(count,16);++n) {
+            const int ordinal=(start+n)%count;
+            auto& node=h.Base.Nodes[ordinal];
+            if (node.Type<0) continue;
+            node.DefenseOrder=0; // lane is empty; retire any stale loaded claim
+            const int id=int(node.Type);
+            if (unsigned(id)>=unsigned(BuildingTypes.Count())) continue;
+            const auto* t=BuildingTypes[id];
+            if (!t || t->BuildCat!=5 || t->Naval || node.DefenseOrder ||
+                h.Base.Is_Built(ordinal) || h.BuildStructure==id ||
+                (node.DeferredUntil && int(unsigned(Frame)-unsigned(node.DeferredUntil))<0 &&
+                    node.Roster==h.Buildings.Count()) ||
+                GameExtensions::Core::ReservedNode(h,id,node.CellID) ||
+                !GameExtensions::TechRoutes::Allows(h,*t) || h.Can_Build(t,false,false)<=0) continue;
+            TryDefense(h,id,ordinal);
+            // A callback can edit the native plan even after a veto. Resume
+            // from a fresh bounded window on the next scheduled review.
+            return;
+        }
+        return;
+    }
     auto* product=factory->Get_Object();
     if (!product || !product->IsInLimbo || product->Fetch_RTTI()!=RTTI_BUILDING || product->House!=&h) return;
     auto* item=static_cast<BuildingClass*>(product);
@@ -233,9 +330,20 @@ void AdvanceDefense(HouseClass& h)
     if (!factory->Has_Completed() || GameExtensions::Placing::Waiting(*item)) return;
     // Resolve the plan again after a load or base change. Never keep a node
     // pointer over a placement, which can reallocate or remove base nodes.
-    auto* node=h.Base.Next_Buildable(type->HeapID);
+    BaseNodeClass* node=nullptr;
+    // Find only this factory's exact reservation; equal adjacent types are
+    // independent orders. The marker moves with the native saved node.
+    for (int i=0;i<h.Base.Nodes.Count();++i) {
+        auto& candidate=h.Base.Nodes[i];
+        if (candidate.DefenseOrder==factory->Fetch_ID() && candidate.Type==type->HeapID) {
+            node=&candidate; break;
+        }
+    }
     if (!node) { cancel(); return; }
     Cell cell=node->CellID;
+    if (node->TemporaryWave) {
+        if (!GameExtensions::AIField::DefensePlacement(h,*type,cell)) return;
+    }
     if (cell==CELL_NONE || cell==Cell(-1,-1) || !Map.In_Radar(cell) || !type->Legal_Placement(cell,&h))
         cell=h.Where_To_Place_Building(type,HouseClass::Base_Cell_Weight_By_Distance,-1);
     else if (!GameExtensions::Battle::ProposeSite(h,*type,cell) &&
@@ -246,7 +354,11 @@ void AdvanceDefense(HouseClass& h)
         if (h.Place_Object(RTTI_BUILDING,type->HeapID,type->Naval,cell)) return;
         if (h.Primary_ForDefenses!=factory || factory->Get_Object()!=product || GameExtensions::Placing::Waiting(*item)) return;
     }
-    node=h.Base.Next_Buildable(type->HeapID);
+    node=nullptr;
+    for (int i=0;i<h.Base.Nodes.Count();++i) {
+        auto& candidate=h.Base.Nodes[i];
+        if (candidate.DefenseOrder==factory->Fetch_ID() && candidate.Type==type->HeapID) {node=&candidate;break;}
+    }
     if (!node || h.Base.FailedToPlaceNode(node)>Rule->MaximumBuildingPlacementFailures) cancel();
 }
 }

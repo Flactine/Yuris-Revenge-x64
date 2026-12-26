@@ -32,6 +32,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "_surface.h"
 #include "ldprgmgr.h"
+#include "game/loading_notes.h"
 #include "scenario.h"
 #endif
 
@@ -684,6 +685,7 @@ void ProgressScreenClass::Display_Progress(Point2D xpt)
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #if defined(YR_X64_DX11)
+		if (Callback && HiddenSurface) YR::LoadingNotes::Overlay(*HiddenSurface);
 		if (capture.list) {
 			if (Show_Game_Page()) {
 				capture.list = nullptr;

@@ -367,8 +367,16 @@ bool Deliver(Config const &data, HouseClass &owner, Cell const &target)
         }
         auto obj = static_cast<TechnoClass *>(type->Create_One_Of(house));
         if (!obj) continue;
-        if (b) static_cast<BuildingClass *>(obj)->DeliveryNoBase = !data.BaseNormal;
-        obj->QueueMission(b ? MISSION_GUARD : house->Is_Human_Player() ? MISSION_GUARD_AREA : MISSION_HUNT, false);
+        if (b) {
+            auto& site = *static_cast<BuildingClass *>(obj);
+            site.DeliveryNoBase = !data.BaseNormal;
+            // Match the construction-enabled map action. Start before Unlimbo
+            // so entry callbacks see the construction mission, not a guard.
+            if (site.HasBuildupData && !b->ToOverlay && !b->IsWall) {
+                site.QueueMission(MISSION_CONSTRUCTION, false);
+                site.Commence();
+            } else site.QueueMission(MISSION_GUARD, false);
+        } else obj->QueueMission(house->Is_Human_Player() ? MISSION_GUARD_AREA : MISSION_HUNT, false);
         if (!obj->Unlimbo(pos, DIR_N)) {
             obj->Delete_Me();
             continue;

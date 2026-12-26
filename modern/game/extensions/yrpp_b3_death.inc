@@ -2,6 +2,7 @@
 #pragma once
 #include "yrpp_b_native.h"
 #include "yrpp_b3_policy.inc"
+#include "rule_views.h"
 #include "anim.h"
 #include "animtype.h"
 #include "vanim.h"
@@ -114,9 +115,26 @@ void Destroy(Unit& u) {
     Reduce(e,0,0);
 }
 template<class Unit>
+AnimTypeClass* DeploymentAnimation(const Unit& u) {
+    const auto* view=RuleViews::Type(u.Class);
+    if (!view || view->deploying_anims.empty()) return u.Class->DeployingAnim;
+    const auto& list=view->deploying_anims;
+    const unsigned n=unsigned(list.size());
+    // Mix accepts power-of-two directional lists (8..65536); other lengths
+    // deliberately use the first item. Match fixed-point facing rounding.
+    if (n<8 || n>65536 || (n&(n-1))) return list[0];
+    const unsigned facing=unsigned(u.PrimaryFacing.Current().As_Int())&65535;
+    const unsigned index=((facing*n+32768)/65536+n/8)&(n-1);
+    return list[index];
+}
+template<class Unit>
 int Playback(Unit& u,bool undo) {
-    if (!Enabled(YR_B_DEPLOY_ART) || !u.Class->DeployingAnim) return 0;
-    const auto& fx=*u.Class->DeployingAnim;
+    const auto* animation=DeploymentAnimation(u);
+    if (!animation) return 0;
+    const auto* view=RuleViews::Type(u.Class);
+    if (view && view->deploy_art) return undo && view->deploy_reverse ? 2 : 1;
+    if (!Enabled(YR_B_DEPLOY_ART)) return 0;
+    const auto& fx=*animation;
     auto e=Context(u,YR_B_DEPLOY_ART,undo ? 2 : 1,0);
     e.data.scene.resource=fx.Fetch_Heap_ID();
     e.data.scene.frame=fx.Rate;

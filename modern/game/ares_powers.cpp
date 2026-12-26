@@ -61,7 +61,7 @@ namespace AresPowers {
 int StormIndex = -1, DominatorIndex = -1, DominatorDelay = 0, FlashIndex = -1;
 Config::Config() :
     Power(0), PulseBall(-2), Delay(32), HunterType(-1), Payload(-2), TakeOff(-2), Warning(-2),
-    Source(-2), Destination(-2), Warp(-1), Self(false), Linked(false), RandomOnly(false),
+    Source(-2), Destination(-2), Warp(-1), Self(false), Linked(false), SuspendOthers(false), RandomOnly(false),
     Silo(true), Vehicle(true), KillOrganic(true), KillTeleporters(false), Iron(false),
     Unwarpable(true), Deploy(false), Blow(true), KillCargo(false), Duration(-2), Outage(-1),
     OutageHouse(4), HitDelay(INT_MIN), ScatterDelay(INT_MIN), ScatterCount(1), Separation(INT_MIN),
@@ -112,6 +112,7 @@ void Config::Read(CCINIClass &ini, SuperWeaponTypeClass &type)
     mask("EMPulse.Cannons", Cannons);
     flag("EMPulse.TargetSelf", Self);
     flag("EMPulse.Linked", Linked);
+    flag("EMPulse.SuspendOthers", SuspendOthers);
     anim("EMPulse.PulseBall", PulseBall);
     value("EMPulse.PulseDelay", Delay);
     if (type.Type == SUPER_EMPULSE && Self) type.Action = ACTION_NONE;
@@ -220,7 +221,7 @@ void Config::CRC(CRCEngine &crc) const
         for (int i = 0; i < l->Count(); ++i) crc((*l)[i]);
     }
     crc(Power); crc(PulseBall); crc(Delay); crc(HunterType); crc(Payload); crc(TakeOff); crc(Warning);
-    crc(Source); crc(Destination); crc(Warp); crc(Self); crc(Linked); crc(RandomOnly); crc(Silo);
+    crc(Source); crc(Destination); crc(Warp); crc(Self); crc(Linked); crc(SuspendOthers); crc(RandomOnly); crc(Silo);
     crc(Vehicle); crc(KillOrganic); crc(KillTeleporters); crc(Iron); crc(Unwarpable); crc(Deploy);
     crc(Blow); crc(KillCargo); crc(Duration); crc(Outage); crc(OutageHouse); crc(HitDelay);
     crc(ScatterDelay); crc(ScatterCount); crc(Separation); crc(PrintText); crc(DebrisMin); crc(DebrisMax);
@@ -295,6 +296,7 @@ bool CanPulse(SuperClass const &sw, Cell const &cell)
         if (Cannon(sw, buildings[i], cell, YR_B_PULSE_CANDIDATE, slot)) return true;
     return false;
 }
+#include "ares_pulse_suspend.inc"
 static bool Pulse(SuperClass &sw, Cell const &cell)
 {
     const auto &p = sw.Class->Powers;
@@ -324,6 +326,7 @@ static bool Pulse(SuperClass &sw, Cell const &cell)
         } else if (b->Class->IsEMPulseCannon) {
             b->PulseIndex = sw.Class->HeapID;
             b->PulseTarget = cell;
+            BeginPulse(sw);
             b->QueueMission(MISSION_MISSILE, false);
             if (b->MissionQueue!=MISSION_MISSILE || !b->Commence() || b->CurrentMission!=MISSION_MISSILE) {
                 GameExtensions::Battle::EndPulse(*b);

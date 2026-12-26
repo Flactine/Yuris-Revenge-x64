@@ -41,6 +41,7 @@
 #include "filesystem.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b3_art.inc"
+#include "game/extensions/smudge_fade.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x006B5050 SYMBOL
@@ -172,8 +173,10 @@ void SmudgeTypeClass::Draw_It(Point2D const & point, Rect const & cliprect, int 
 		const int style=GameExtensions::Battle::ArtView::Stamp(false,HeapID,Name(),cell.X,cell.Y,size);
 		if (style==4) return;
 		if (style&8) cellptr->Register_For_Redraw();
-		fade=(style&3)==1 ? SHAPE_TRANSLUCENT25 : (style&3)==2 ? SHAPE_TRANSLUCENT50 :
-			(style&3)==3 ? SHAPE_TRANSLUCENT75 : 0;
+		const int localFade=cellptr->SmudgeFadeStage<4 ? cellptr->SmudgeFadeStage : 0;
+        const int fadeStage=localFade ? localFade : (style&3);
+        fade=fadeStage==1 ? SHAPE_TRANSLUCENT25 : fadeStage==2 ? SHAPE_TRANSLUCENT50 :
+            fadeStage==3 ? SHAPE_TRANSLUCENT75 : 0;
 #endif
 #if defined(YR_X64_DX11)
 		if (YR::Display::Is_Sprite_Capture_Active(LogicalSurface)) {
@@ -392,6 +395,13 @@ void SmudgeTypeClass::Place(Cell const & origin) const
 			cell->SmudgeData = w + (h*Width);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			GameExtensions::Battle::ArtView::Stamp(true,HeapID,Name(),newcell.X,newcell.Y,cell->SmudgeData);
+            int interval=0;
+            if (GameExtensions::Battle::Enabled(YR_B_SMUDGE_STAMP)) {
+                auto e=GameExtensions::Battle::Native(YR_B_SMUDGE_STAMP,0);
+                e.kind=8;
+                interval=GameExtensions::Battle::Reduce(e,0,INT_MAX);
+            }
+            GameExtensions::SmudgeFade::Start(*cell,interval);
 #endif
 			cell->Register_For_Redraw();
 		}

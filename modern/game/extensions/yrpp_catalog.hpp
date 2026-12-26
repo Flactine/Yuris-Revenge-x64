@@ -6,9 +6,12 @@
 #include "achievement.h"
 #include "adjacency_api.h"
 #include "ai_conditions_api.h"
+#include "ai_field_api.h"
 #include "airport_exit.h"
 #include "attach_effect.h"
 #include "banner_api.h"
+#include "bolt_trails_api.h"
+#include "bounce_api.h"
 #include "brief.h"
 #include "build_limits_api.h"
 #include "build_speed.h"
@@ -68,6 +71,7 @@
 #include "shield_policy.h"
 #include "simulation_api.h"
 #include "site_policy.h"
+#include "stance_api.h"
 #include "strike_api.h"
 #include "super_action.h"
 #include "sw_sidebar_api.h"
@@ -75,6 +79,7 @@
 #include "tactical_zoom.h"
 #include "team_chrono_api.h"
 #include "team_combat_api.h"
+#include "team_decisions_api.h"
 #include "team_flow_api.h"
 #include "team_load_api.h"
 #include "team_orders_api.h"
@@ -98,11 +103,14 @@
 #include "yrpp_b_api.h"
 
 namespace YRpp::Services {
+template<class T> inline constexpr uint32_t RegistryVersion = 1;
+template<> inline constexpr uint32_t RegistryVersion<PhobosAIFieldV1> = 2;
+template<> inline constexpr uint32_t RegistryVersion<PhobosTeamDecisionsV1> = 2;
 #define YRPP_TABLE(Type, Key, Source, Root, Sized, Versioned) \
     template<> struct Contract<Type> { \
         using Prefix=Root; \
         static constexpr const char* id=Key; \
-        static constexpr uint32_t version=1; \
+        static constexpr uint32_t version=RegistryVersion<Type>; \
         static constexpr Role role=Role::Source; \
         static constexpr bool sized=Sized, versioned=Versioned; \
     };

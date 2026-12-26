@@ -25,6 +25,7 @@ FactoryClass *Gatherer(HouseClass const &owner);
 FactoryClass *ProductFactory(TechnoClass const &product);
 bool InProduction(TechnoClass const &product);
 // Read-only, synchronous observer UI. Do not mutate the order index from visit.
+int DeploymentStage(HouseClass const &, TechnoTypeClass const &);
 void VisitProgress(HouseClass const &owner, void (*visit)(TechnoTypeClass const &, int));
 void AdjustQueue(FactoryClass &factory, TechnoTypeClass const &type, int delta);
 int Waiting(FactoryClass const &factory, TechnoTypeClass const *type);

@@ -15,6 +15,9 @@ class AnimAttachmentIndex {
         std::vector<Anim*> more;
     };
     std::unordered_map<Owner*, Group> groups;
+    // Resolve loop handles even before scenario publication and after swizzle.
+    // Animations are not registered in the unit/terrain TargetTracker.
+    std::unordered_map<int,Anim*> ids;
     bool loading = false;
 
 public:
@@ -23,23 +26,35 @@ public:
         // rebuild to the existing post-load animation pass.
         if (!loading) {
             groups.clear();
+            ids.clear();
             loading = true;
         }
     }
 
     void Clear() {
         groups.clear();
+        ids.clear();
         loading = false;
+    }
+
+    Anim* Find(int id) const {
+        if (id<=0) return nullptr;
+        const auto it=ids.find(id);
+        return it==ids.end() ? nullptr : it->second;
     }
 
     void Add(Anim* anim) {
         if (loading || !anim->OwnerObject || anim->Fetch_ID() == -2) return;
+        if (anim->Fetch_ID()>0) ids.insert_or_assign(anim->Fetch_ID(),anim);
         auto [it, inserted] = groups.try_emplace(anim->OwnerObject, Group{anim, {}});
         if (!inserted) it->second.more.push_back(anim);
     }
 
     void Remove(Anim* anim) {
-        if (loading || !anim->OwnerObject) return;
+        if (loading) return;
+        const auto found=ids.find(anim->Fetch_ID());
+        if (found!=ids.end() && found->second==anim) ids.erase(found);
+        if (!anim->OwnerObject) return;
         const auto it = groups.find(anim->OwnerObject);
         if (it == groups.end()) return;
         auto& group = it->second;

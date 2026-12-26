@@ -7,6 +7,7 @@
 #include "choice_command.h"
 #include "counter_runtime.h"
 #include "yrpp_a_guard.h"
+#include "unit_parts.h"
 #include "service_lookup.h"
 #include "globals.h"
 #include "yrpp_a_spawn.h"
@@ -124,7 +125,7 @@ struct LocalClock {
     YR_TechnoRefV1 hover{};
     uint64_t revision{},generation{};
     int remaining{};
-    bool held{};
+    bool held{},viewer{};
 };
 LocalClock localClock;
 int bindingType=-1;
@@ -425,6 +426,10 @@ void AnimationPlacement(const AnimClass& effect) noexcept {
             facts.flags|=YR_ANIM_INVOKER;
         }
     }
+    if (effect.FiringOwnerResolved) {
+        event.struct_size=sizeof(facts);
+        facts.flags|=YR_ANIM_OWNER_RESOLVED|YR_ANIM_CAN_RANDOM;
+    }
     const auto center=Map[id].Center_Coord();
     const int deck=Map[id].IsBridgeTraversable && pos.Z>=center.Z+BRIDGE_CELL_HEIGHT*LEVEL_LEPTON_H;
     for (const auto& [key,s]:hub.slots) if (s.plan) {
@@ -460,6 +465,14 @@ int32_t __cdecl RegisterScatterParent(uint64_t key,YR_ScatterParentV1 callback) 
 }
 TechnoClass* ScatterParent(const TechnoClass& child,bool& occupies) noexcept {
     occupies=false;
+    if (N::OnSimulationThread() && !ReadOnlyScope::Active() && !N::Detail::localAccess &&
+        N::Scenario().phase==N::Phase::Running && child.IsActive && !child.IsInLimbo &&
+        !child.DestructionSettled) {
+        if (auto* parent=Units::Parts::Parent(child); parent && parent!=&child &&
+            parent->IsActive && !parent->IsInLimbo && !parent->DestructionSettled && parent->Strength>0) {
+            occupies=Units::Parts::Occupies(child);return parent;
+        }
+    }
     if (!N::OnSimulationThread() || !scatterActive || !hub.enabled || !Approved() ||
         ReadOnlyScope::Active() || N::Detail::localAccess || N::Scenario().phase!=N::Phase::Running ||
         !child.IsActive || child.IsInLimbo || child.DestructionSettled) return nullptr;
@@ -822,6 +835,7 @@ bool LocalKey(uint32_t key,uint32_t modifiers) noexcept {
         return true;
     }
     if (!api->inspect || (result!=YR_LOCAL_INSPECT && result!=YR_LOCAL_TOOL)) return false;
+    if(result==YR_LOCAL_TOOL) localClock.viewer=!localClock.viewer;
     const TechnoClass* t=nullptr;
     const bool hover=request==result && localClock.hover.registration &&
         TechnoRefs::ResolveRef(&localClock.hover,-1,t)==YR_TECHNO_OK;
@@ -838,6 +852,8 @@ bool LocalKey(uint32_t key,uint32_t modifiers) noexcept {
         int(t->CurrentMission),pos.X,pos.Y,pos.Z,Frame,hover};
     return api->inspect(result,&view)==1;
 }
+
+bool LocalViewer() noexcept {return LocalProvider() && localClock.viewer;}
 
 bool LocalHold() noexcept {
     if (!localClock.held) return false;

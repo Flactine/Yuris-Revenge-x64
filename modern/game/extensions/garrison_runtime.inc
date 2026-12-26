@@ -74,10 +74,32 @@ bool Controls(const BuildingClass& site,const HouseClass* issuer)
     }
     return false;
 }
+// Explicit orders have no scan deadline. Object IDs are positive and
+// ground cells negative, so zero with this deadline means hold fire.
+static bool Held(const YR_CounterValueV1& state)
+{
+    return state.frame==UINT32_MAX && state.value==0;
+}
+void Joined(BuildingClass& site,TechnoClass& incoming)
+{
+    if (!RulesActive() || !incoming.House) return;
+    // Only on entry, consult this site's seats for the issuing house's
+    // existing hold. Never inherit a stale order from an earlier visit.
+    for (int i=0;i<site.Occupants.Count();++i) {
+        auto* other=site.Occupants[i];
+        if (!other || other==&incoming || other->House!=incoming.House) continue;
+        YR_CounterValueV1 state{};
+        if (Counters::Inspect(*other,"$Garrison",state) && state.extra==site.Fetch_ID() && Held(state)) {
+            Mark(incoming,0,UINT32_MAX,site.Fetch_ID());
+            return;
+        }
+    }
+    if (incoming.CounterData) Mark(incoming,0,0,0);
+}
 bool Order(BuildingClass& site,HouseClass* issuer,int mission,AbstractClass* target)
 {
     if (!site.IsActive || site.IsInLimbo || site.Strength<=0 || site.EMPLockRemaining ||
-        (mission!=MISSION_UNLOAD && mission!=MISSION_ATTACK && mission!=MISSION_GUARD) ||
+        (mission!=MISSION_STOP && mission!=MISSION_UNLOAD && mission!=MISSION_ATTACK && mission!=MISSION_GUARD) ||
         !Controls(site,issuer)) return false;
     if (mission==MISSION_UNLOAD) {
         site.Evacuate_Garrison(issuer);
@@ -111,7 +133,7 @@ bool Order(BuildingClass& site,HouseClass* issuer,int mission,AbstractClass* tar
         auto* member=site.Occupants[i];
         if (member && member->House==issuer)
             Mark(*member,key,
-                mission==MISSION_ATTACK ? UINT32_MAX : 0,site.Fetch_ID());
+                mission==MISSION_GUARD ? 0u : UINT32_MAX,site.Fetch_ID());
     }
     return true;
 }
@@ -135,6 +157,7 @@ static bool Fire(BuildingClass& site)
         if (!member || !member->Class || !member->House || !member->IsActive || member->Strength<=0) continue;
         YR_CounterValueV1 state{};
         if (!Counters::Inspect(*member,"$Garrison",state) || state.extra!=site.Fetch_ID()) state={};
+        if (Held(state)) continue;
         if (int(member->Arm)>0) {
             if (state.value>0 && state.value<=INT_MAX) claimed.insert(int(state.value));
             continue;
@@ -186,8 +209,23 @@ static bool Fire(BuildingClass& site)
         }
         if (!dest) continue;
         claimed.insert(dest->Fetch_ID());
+        // Like Garrison::FireScope, bind this seat's aim only during the
+        // shot. Fire_At passes dest to the bullet but Predict_Target_Coord,
+        // Fire_Direction and the damage estimate read the shooter's TarCom.
+        auto* prior=site.TarCom;
+        auto* oldObject=As_Object(prior);
+        const YR::Common::Combat::Engine::Identity saved(oldObject);
+        site.TarCom=dest;
         site.Fire_At(dest,0);
-        if (!identity.Matches(&site) || !site.IsActive || site.Strength<=0 || site.IsInLimbo) return false;
+        if (!identity.Matches(&site)) return false;
+        // A synchronous impact may remove either target or issue a new
+        // command. Never restore a freed/reused object or overwrite a redirect.
+        if (prior!=dest && (site.TarCom==dest || !site.TarCom)) {
+            if (oldObject && (!saved.registration || !saved.Matches(oldObject) ||
+                !oldObject->IsActive || oldObject->IsInLimbo)) prior=nullptr;
+            site.TarCom=prior;
+        }
+        if (!site.IsActive || site.Strength<=0 || site.IsInLimbo) return false;
         if (site.Occupants.Count()!=count || site.Occupants[i]!=member) break;
         member->Arm=site.Arm;
         member->BurstIndex=site.BurstIndex;

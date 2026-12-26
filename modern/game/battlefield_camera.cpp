@@ -1,3 +1,4 @@
+#include "extensions/extension_ui.h"
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/battlefield_camera.h"
@@ -561,6 +562,16 @@ void Battlefield_Zoom_Command(ZoomKey key) noexcept
         delta, key == ZoomKey::Reset, true);
 }
 
+bool Select_Overlay_State(int state) noexcept
+{
+    if (unsigned(state)>2 || forcedWide || forcedRadar || Debug_Map || UserInputLocked ||
+        !Map.IsSidebarActive || Map.Is_Playing_Movie() || !GameExtensions::Yard::Layout().overlay) return false;
+    visibility={};
+    visibility.state=static_cast<SidebarVisibility::State>(state);
+    visibility.keyboard=true;
+    return true;
+}
+
 void Toggle_Floating_Radar() noexcept
 {
     if (forcedWide || Debug_Map || UserInputLocked || !Map.IsSidebarActive || Map.Is_Playing_Movie()) return;
@@ -662,7 +673,7 @@ bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcep
     }
     if (release && gripPressed) {
         Cancel_Grid_Control();
-        if (floatingRadar.Grip(x,y)) Show_Overlay_Tab();
+        if (floatingRadar.Grip(x,y) && !GameExtensions::TogglePlatformMenu()) Show_Overlay_Tab();
         return true;
     }
     if (!release && !forcedWide && !UserInputLocked && floatingRadar.Grip(x,y)) {
@@ -943,7 +954,7 @@ static void ApplyModularSidebar()
     forcedRadar = layout.radarOnly && !PlayerPtr->BuildingFactories && !PlayerPtr->UnitFactories &&
         !PlayerPtr->InfantryFactories && !PlayerPtr->AircraftFactories && !PlayerPtr->NumShipyards;
     if (layout.autoHide && Floating_Radar() && !drawer.Active()) {
-        const bool blocked = !GameInFocus || SpecialDialog || UserInputLocked || !MouseCursor ||
+        const bool blocked = !GameInFocus || SpecialDialog || UserInputLocked || !MouseCursor || GameExtensions::PlatformMenuOpen() ||
             forcedRadar || (visibility.state == SidebarVisibility::Open &&
                 (!buildGrid.columns || buildGrid.top + buildGrid.height >= camera.screenHeight)) ||
             quickBar.drag >= 0 || Map.PendingObject || Map.Is_Playing_Movie() ||

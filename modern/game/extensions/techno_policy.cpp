@@ -40,6 +40,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "yrpp_b3_delay.inc"
 namespace GameExtensions {
 namespace {
 struct Entry {
@@ -939,6 +940,7 @@ bool TechnoPolicy::CloningPowerRequired(const TechnoTypeClass* type) noexcept
 
 void TechnoPolicy::FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target, int which)
 {
+    const Battle::PreFire::NativeAction action(shooter);
     const auto* data = (rules.summary.features & PH_BURST_NO_DELAY)
         ? shooter.Get_Class_Weapon_Data(which) : nullptr;
     const auto* weapon = data ? data->Weapon : nullptr;

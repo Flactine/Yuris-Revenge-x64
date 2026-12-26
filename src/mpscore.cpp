@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/control_session.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_data.h"
 #include "game/ares_ui.h"
 #include "theme.h"
@@ -222,6 +225,7 @@ void MP_Tally_Scores(void)
 			Session.Score[score_index].Score[0] = score + score / 2 + Scen->RandomNumber(score / 2, score);
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Control::ScoreRecords(*hptr,Session.Score[score_index].Score[0]);
 		YR::Score::Log(Session.Score[score_index], Session.Score[score_index].Wins > 0 ? "Winner" : "Loser");
 #else
 		FUN_004068E0("%hs: %s\n Scheme: %d\n Lost = %d\n Kills = %d\n Built = %d\n Score = %d\n",

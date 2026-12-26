@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "stance_api.h"
 #include "yrpp_b_api.h"
+#include "bounce_api.h"
 
 namespace GameExtensions::Battle {
 const YR_BEventsV1* Service() noexcept;
 const YR_BOperationsV1* Operations() noexcept;
+const YR_StanceV1* StanceService() noexcept;
+const YR_BBounceV1* BounceService() noexcept;
 // Once at the end of fresh scenario type registration. Loads restore the vector.
 int PrepareDefaultProjectile() noexcept;
 int32_t __cdecl SetLayer(uint64_t subscription,int32_t kind,int32_t value) noexcept;
@@ -42,6 +46,9 @@ struct BlastDraws {
     struct Entry { uint64_t handle; double value[2]; };
     Entry slots[16];
     uint32_t used=0;
+    bool chanceArt=false,critArt=false;
+    YR_BPointV1 center{};
+    bool positioned=false;
 };
 YR_BReplyV1 ChooseTrigger(const YR_BEventV1&,double (*sample)(),BlastDraws*,int (*ranged)(int,int)=nullptr) noexcept;
 bool ChooseMapChange(const YR_BEventV1&,double (*sample)(),YR_BMapChangeV1&) noexcept;

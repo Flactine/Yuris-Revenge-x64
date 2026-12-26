@@ -147,8 +147,20 @@ class BulletClass : public ObjectClass
 
 		int Range;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		struct FlightState {
+			int quotaOwner,quotaType,impacts,proximityDamage;
+            int interceptArmor; // 0 excluded, -1 unarmored, otherwise armor + 1
+			int active,pass,fire,cycles,left,group,damage,retry,age,barriers,muzzle; // slot + 1 for native shots
+			bool air,lost,turned,intercepted;
+			double firepower;
+            double facingX,facingY,facingZ; // presentation vector, updated on logic ticks
+		} Flow;
+		bool Advance_Flight_Rules(bool terminal=false);
+        static BulletClass* Interception_Target(TechnoClass&);
+        static bool At_Capacity(const TechnoClass&, const BulletTypeClass*);
 		int MissileIndex;
 		bool ReflectedShot;
+		bool AntiUndergroundShot; // launch-authorized AU target; persisted independently of Flow
 		unsigned char ImpactClipped; // Also preserved while waiting for a pre-impact animation.
 #endif
 

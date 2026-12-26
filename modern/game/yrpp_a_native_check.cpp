@@ -15,6 +15,7 @@
 #include "_map.h"
 #include "map.h"
 #include "cell.h"
+#include "overtype.h"
 #include "logic.h"
 #include "_logic.h"
 #include "globals.h"
@@ -261,9 +262,11 @@ struct Vehicle final : UnitClass {
 // Keep the real category, tracker and factory dispatch. Substitute map mutation
 // so each failure can be checked without terrain or a running pathfinder.
 template<class Base> struct PlacementActor : Base {
+    bool consume{};
     bool Unlimbo(const Coord& pos,Dir256 facing) override {
         placedCoord=pos;
         placedFacing=int(facing);
+        if (place && consume) { this->Delete_Me(); return true; }
         this->IsInLimbo=!place;
         return place;
     }
@@ -316,7 +319,7 @@ struct BlastWitness final : UnitClass {
 template<class Type,class Base> struct PlacementType final : Type {
     BuildingClass* yard{};
     BuildingClass* Who_Can_Build_Me(bool,bool,bool,HouseClass*) const override { return yard; }
-    bool legal=true;
+    bool legal=true,consume=false;
     HouseClass* wrong{};
     PlacementType(const char* name) : Type(name) { this->MaxStrength=100; }
     bool Legal_Placement(const Cell& cell,HouseClass* house) const override {
@@ -324,6 +327,7 @@ template<class Type,class Base> struct PlacementType final : Type {
     }
     ObjectClass* Create_One_Of(HouseClass* house) const override {
         auto* obj=new PlacementActor<Base>;
+        obj->consume=consume;
         obj->Class=const_cast<PlacementType*>(this);
         obj->House=wrong ? wrong : house;
         obj->Strength=50;
@@ -3257,11 +3261,20 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 ++wreck.owner.id;
                 CHECK(drop()==YR_SIM_EXPIRED && !out.registration && deleted==prior);
                 --wreck.owner.id;
-                wreck.strength=0;
-                CHECK(drop()==YR_SIM_BAD_ARGUMENT && !out.registration && deleted==prior);
+                for (int health : {0,-7}) {
+                    wreck.strength=health;
+                    CHECK(drop()==1 && out.registration);
+                    auto* deadNode=TargetTracker.Find_Index(out.id);
+                    CHECK(deadNode && deadNode->Registration==out.registration);
+                    auto* deadWreck=static_cast<TechnoClass*>(deadNode->Data);
+                    CHECK(deadWreck->Strength==health && deadWreck->EstimatedHealth==health);
+                    CHECK(world->manifest(&out,-1,&manifest)==YR_SIM_EXPIRED);
+                    deadWreck->Delete_Me();
+                }
+                const int healthDeleted=deleted;
                 wreck.strength=31;
                 place=false;
-                CHECK(drop()==YR_SIM_REJECTED && !out.registration && deleted==prior+1);
+                CHECK(drop()==YR_SIM_REJECTED && !out.registration && deleted==healthDeleted+1);
                 place=true;
                 CHECK(drop()==1 && out.registration && placedFacing==123);
                 auto* node=TargetTracker.Find_Index(out.id);
@@ -3270,6 +3283,36 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 CHECK(placedUnit->Strength==31 && placedUnit->House==&player && placedUnit->Class==&product);
                 placedUnit->Delete_Me();
                 CHECK(world->manifest(&out,-1,&manifest)==YR_SIM_EXPIRED);
+                // Live firestorm/ToOverlay buildings retain a reference;
+                // native upgrade/wall success consumes it. Exercise identity
+                // expiry without touching freed storage after Unlimbo.
+                wreck.type={ref.generation,YR_TECHNO_BUILDING,factory.Fetch_Heap_ID()};
+                wreck.offset_x=wreck.offset_y=0;
+                factory.OccupyList=footprint;
+                factory.IsFirestormWall=true;
+                CHECK(drop()==1 && out.registration);
+                static_cast<TechnoClass*>(TargetTracker.Find_Index(out.id)->Data)->Delete_Me();
+                factory.IsFirestormWall=false;
+                OverlayTypeClass wreckWall("A_WRECK_WALL");
+                wreckWall.IsWall=true;
+                factory.ToOverlay=&wreckWall;
+                CHECK(drop()==1 && out.registration);
+                static_cast<TechnoClass*>(TargetTracker.Find_Index(out.id)->Data)->Delete_Me();
+                factory.IsWall=true;
+                factory.consume=true;
+                CHECK(drop()==1 && !out.registration);
+                factory.consume=false;
+                factory.IsWall=false;
+                factory.ToOverlay=nullptr;
+                factory.PowersUpBuilding[0]='X';
+                factory.PowersUpBuilding[1]=0;
+                factory.consume=true;
+                CHECK(drop()==1 && !out.registration);
+                place=false;
+                CHECK(drop()==YR_SIM_REJECTED && !out.registration);
+                factory.consume=false;
+                factory.PowersUpBuilding[0]=0;
+                factory.OccupyList=previous;
                 place=previousPlace;
             }
             {

@@ -492,10 +492,16 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			brightness = Scen->NormalLighting.LevelLight;
 		}
 
-		brightness *= (HeightAGL / (2 * LEVEL_LEPTON_H));
+		const int altitudeLevelLight=brightness;
+		const int altitude=HeightAGL;
+		brightness *= (altitude / (2 * LEVEL_LEPTON_H));
 		int newbrightness = brightness + Map[coord].Brightness + Rule->ExtraAircraftLight;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (HeightAGL>0) newbrightness=GameExtensions::Battle::AirArt::Draw(*this,2,newbrightness,brightness);
+		// Keep legacy rounding as the no-provider fallback only.
+		if (altitude>0 && GameExtensions::Battle::Enabled(YR_B_AIR_DRAW))
+			newbrightness=GameExtensions::Battle::AirArt::Query(*this,nullptr,YR_B_AIR_DRAW,2,newbrightness,
+				0,4096,LEVEL_LEPTON_H,0,GameExtensions::Battle::AirArt::AircraftLevel(altitudeLevelLight),
+				Map[coord].Brightness+Rule->ExtraAircraftLight,altitude);
 #endif
 
 #if defined(YR_X64_DX11)

@@ -15,7 +15,7 @@ struct Config {
     AresFactories::Mask Overpower, Online, Cannons, Launchers;
     TypeList<int> Sounds, Clouds, Bolts, Debris;
     int Power, PulseBall, Delay, HunterType, Payload, TakeOff, Warning, Source, Destination, Warp;
-    bool Self, Linked, RandomOnly, Silo, Vehicle, KillOrganic, KillTeleporters, Iron, Unwarpable, Deploy, Blow, KillCargo;
+    bool Self, Linked, SuspendOthers, RandomOnly, Silo, Vehicle, KillOrganic, KillTeleporters, Iron, Unwarpable, Deploy, Blow, KillCargo;
     int Duration, Outage, OutageHouse, HitDelay, ScatterDelay, ScatterCount, Separation, PrintText;
     int DebrisMin, DebrisMax, CloudHeight, Explosion;
     unsigned CustomLists;
@@ -35,6 +35,9 @@ struct Config {
 bool Handles(SuperWeaponTypeClass const &type);
 bool Launch(SuperClass &sw, Cell const &cell, bool player);
 bool CanPulse(SuperClass const &sw, Cell const &cell);
+void BeginPulse(SuperClass&);
+void FinishPulse(BuildingClass&,int index);
+void CancelPulses(SuperClass&);
 void Battery(SuperClass &sw, bool on);
 int WarpIndex(SuperWeaponTypeClass const &type);
 SuperClass *ChronoSource(SuperClass const &warp);

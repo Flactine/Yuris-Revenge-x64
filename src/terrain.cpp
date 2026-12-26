@@ -120,6 +120,19 @@ int Crumble_First(const TerrainClass& tree,const ShapeSet* art)
     if (!art || !GameExtensions::Battle::Enabled(YR_B_CRUMBLE)) return -1;
     return Terrain_Event(tree,YR_B_CRUMBLE,art->Get_Count(),1,art->Get_Count()/2-1);
 }
+int Crumble_Length(const TerrainClass& tree,const ShapeSet* art,int first)
+{
+    using namespace GameExtensions::Battle;
+    auto event=Native(YR_B_CRUMBLE,-1);
+    event.kind=YR_B_GROUND;event.instance=tree.Fetch_ID();event.type_index=tree.Class->Fetch_Heap_ID();
+    const auto& p=tree.PositionCoord;event.position={p.X,p.Y,p.Z};
+    event.data.scene={art->Get_Count()};event.data.scene.flags=2;
+    const auto reply=Decide(event);
+    // Old providers interpret unknown flags as the starting frame. Only the
+    // explicit CRM1 duration marker negotiates the new existing-event query.
+    if(reply.count==0x43524d31u && reply.value>0 && reply.value<=art->Get_Count()/2)return reply.value;
+    return art->Get_Count()/2-first;
+}
 bool Begin_Crumble(TerrainClass& tree)
 {
     if (!tree.IsActive || !GameExtensions::Battle::Enabled(YR_B_CRUMBLE)) return false;
@@ -379,7 +392,7 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (IsCrumbling) {
 			const int first=Crumble_First(*this,shapedata);
-			if (first>0 && unsigned(Fetch_Stage())<unsigned(shapedata->Get_Count()/2-first))
+			if (first>0 && unsigned(Fetch_Stage())<unsigned(Crumble_Length(*this,shapedata,first)))
 				shapenum=first+Fetch_Stage();
 		}
 		if (GameExtensions::Battle::Enabled(YR_B_DRAW))
@@ -634,7 +647,7 @@ void TerrainClass::AI(void)
 			const auto* image=static_cast<const ShapeSet*>(Class->Get_Image_Data());
 			const int first=Crumble_First(*this,image);
 			if (first>0) {
-				if (unsigned(Fetch_Stage())<unsigned(image->Get_Count()/2-first)) {
+				if (unsigned(Fetch_Stage())<unsigned(Crumble_Length(*this,image,first))) {
 					Mark(MARK_CHANGE);
 					return;
 				}

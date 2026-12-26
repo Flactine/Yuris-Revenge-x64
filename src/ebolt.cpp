@@ -8,6 +8,8 @@
 #include "_map.h"
 #include "mouse.h"
 #include "game/extensions/battle_scene.h"
+#include "game/extensions/bolt_trails_api.h"
+#include "game/extensions/service_lookup.h"
 #endif
 #include "globals.h"
 #include "geometry.h"
@@ -149,18 +151,32 @@ void EBolt::Draw_Bolt(Coord start, Coord end, int color)
 	bool first = true;
 	int depth = 0;
 
-	int length = start.Distance_To(end);
+	// Preserve ordinary weapon RNG. A locally culled trail must never
+    // advance the simulation RNG or become dependent on repaint frequency.
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    uint32_t seed=uint32_t(start.X)*2654435761u ^ uint32_t(start.Y)*2246822519u ^ uint32_t(Random);
+    auto local=[&](int lo,int hi) {
+        seed=seed*1664525u+1013904223u;
+        return lo+int((uint64_t(seed)*uint32_t(hi-lo+1))>>32);
+    };
+    auto jitter=[&](int lo,int hi)->int {return TrailSegment ? local(lo,hi) : Sim_Random_Pick(lo,hi);};
+    auto smallJitter=[&](int lo,int hi)->int {return TrailSegment ? local(lo,hi) : NonCriticalRandomNumber(lo,hi);};
+#else
+    auto jitter=[](int lo,int hi){return Sim_Random_Pick(lo,hi);};
+    auto smallJitter=[](int lo,int hi){return NonCriticalRandomNumber(lo,hi);};
+#endif
+    int length = start.Distance_To(end);
 	if (length != 0) {
 		int threshold = (length * 102) >> 8;
 		int deviation = (length * 23) >> 8;
 		int start_z = unknown_18;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (GameExtensions::Battle::Enabled(YR_B_BEAM))
+		if (!TrailSegment && GameExtensions::Battle::Enabled(YR_B_BEAM))
 			start_z=GameExtensions::Battle::Scene(YR_B_BEAM,1,-1,-1,
 				{start.X,start.Y,start.Z},{},start_z,-4096,4096);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		const int arcs=GameExtensions::Battle::Scene(YR_B_ARCS,1,-1,WeaponSlot,
+		const int arcs=TrailSegment ? 3 : GameExtensions::Battle::Scene(YR_B_ARCS,1,-1,WeaponSlot,
 			{start.X,start.Y,start.Z},{Lifetime,0,0,0,0,0,0,int(AlternateColor)},3,0,3);
 #endif
 		BoltSegment * seg = stack;
@@ -191,25 +207,25 @@ void EBolt::Draw_Bolt(Coord start, Coord end, int color)
 					}
 				}
 				if (length <= 128) {
-					mids[0].X += NonCriticalRandomNumber(-1, 1) * deviation * 2;
-					mids[0].Y += NonCriticalRandomNumber(-1, 1) * deviation * 2;
-					mids[0].Z += NonCriticalRandomNumber(-1, 1) * deviation * 2;
+					mids[0].X += smallJitter(-1, 1) * deviation * 2;
+					mids[0].Y += smallJitter(-1, 1) * deviation * 2;
+					mids[0].Z += smallJitter(-1, 1) * deviation * 2;
 				} else {
-					mids[0].X += Sim_Random_Pick(-deviation, deviation);
-					mids[0].Y += Sim_Random_Pick(-deviation, deviation);
-					mids[0].Z += Sim_Random_Pick(-deviation, deviation);
+					mids[0].X += jitter(-deviation, deviation);
+					mids[0].Y += jitter(-deviation, deviation);
+					mids[0].Z += jitter(-deviation, deviation);
 				}
 				if (length > threshold) {
 					for (int n = 1; n < 3; n++) {
-						mids[n].X = mids[0].X + (Sim_Random_Pick(-deviation, deviation) >> 1);
-						mids[n].Y = mids[0].Y + (Sim_Random_Pick(-deviation, deviation) >> 1);
-						mids[n].Z = mids[0].Z + (Sim_Random_Pick(-deviation, deviation) >> 1);
+						mids[n].X = mids[0].X + (jitter(-deviation, deviation) >> 1);
+						mids[n].Y = mids[0].Y + (jitter(-deviation, deviation) >> 1);
+						mids[n].Z = mids[0].Z + (jitter(-deviation, deviation) >> 1);
 					}
 				} else {
 					for (int n2 = 1; n2 < 3; n2++) {
-						mids[n2].X += Sim_Random_Pick(-deviation, deviation);
-						mids[n2].Y += Sim_Random_Pick(-deviation, deviation);
-						mids[n2].Z += Sim_Random_Pick(-deviation, deviation);
+						mids[n2].X += jitter(-deviation, deviation);
+						mids[n2].Y += jitter(-deviation, deviation);
+						mids[n2].Z += jitter(-deviation, deviation);
 					}
 				}
 				length >>= 1;
@@ -287,9 +303,56 @@ void EBolt::Draw(void)
 	Lifetime >>= 1;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+// Synchronous and presentation-only. No EBoltArray ownership or weapon
+// callbacks. The DLL expires the segment by logic tick, including offscreen.
+int32_t __cdecl DrawTrailSegment(void* context,const YR_BoltTrailV1* v)
+{
+    auto& left=*static_cast<int*>(context);
+    if (!v || v->struct_size<sizeof(*v) || !left) return 0;
+    if (unsigned(v->age)>30 || v->plots<1 || v->plots>32 || unsigned(v->hidden)>7 ||
+        v->z_adjust < -4096 || v->z_adjust>4096 || v->z < -65536 || v->z>524288 ||
+        v->tz < -65536 || v->tz>524288 || unsigned(v->x)>=MAP_CELL_W*CELL_LEPTON ||
+        unsigned(v->tx)>=MAP_CELL_W*CELL_LEPTON || unsigned(v->y)>=MAP_CELL_H*CELL_LEPTON ||
+        unsigned(v->ty)>=MAP_CELL_H*CELL_LEPTON) return 1;
+    const Coord a(v->x,v->y,v->z),b(v->tx,v->ty,v->tz);
+    if (!Map.In_Radar(a) || !Map.In_Radar(b) || Map.Is_Shrouded(a) || Map.Is_Shrouded(b) ||
+        Map.Is_Fogged(a) || Map.Is_Fogged(b)) return 1;
+    Point2D start,end;
+    TacticalMap->Coord_To_Pixel(a,start);
+    TacticalMap->Coord_To_Pixel(b,end);
+    if (!Clip_Line_To_Rect(start,end,TacticalRect)) return 1;
+    EBolt bolt;
+    bolt.TrailSegment=true;
+    bolt.HiddenStrands=v->hidden;
+    bolt.AlternateColor=v->alternate!=0;
+    bolt.unknown_18=unsigned(v->z_adjust);
+    for (int i=0;i<3;++i) {
+        const int rgb=v->rgb[i];
+        if (unsigned(rgb)<=0xffffff)
+            bolt.Colors[i]=DSurface::Build_Hicolor_Pixel(rgb>>16,(rgb>>8)&255,rgb&255);
+    }
+    YR::Display::BloomEmissionScope emission(YR::Display::bloomSettings.electric);
+    for (int plot=0;plot<v->plots && left>0;++plot,--left) {
+        bolt.Random=v->age+plot;
+        bolt.Draw_Bolt(a,b,bolt.AlternateColor ? 5 : 10);
+    }
+    return left>0;
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004C2830
 void EBolt::FUN_004C2830(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (const auto* trails=GameExtensions::Lookup<YR_BoltTrailsV1>(YR_BOLT_TRAILS_SERVICE,1);
+        trails && trails->context && trails->visit && TacticalMap && CompositeSurface && NormalDrawer) {
+        int budget=4096;
+        trails->visit(trails->context,Frame,&budget,DrawTrailSegment);
+    }
+#endif
 	for (int i = EBoltArray.Count() - 1; i >= 0; i--) {
 		EBolt * bolt = EBoltArray[i];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

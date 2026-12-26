@@ -44,6 +44,7 @@ class JumpjetLocomotionClass : public LocomotionClass, public IPiggyback
 		static JumpjetLocomotionClass * From(ILocomotion * motion);
 		void Face_Target(DirType dir);
 		void Cancel_Deploy_Landing();
+		void Take_Off_Here();
 		DirType Body_Angle() const { return Facing.Current(); }
 		void Set_Body_Angle(DirType dir) { Facing.Set(dir); }
 #endif

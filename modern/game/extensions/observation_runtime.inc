@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included by techno.cpp after the native combat types.
 #include "observation_runtime.h"
+#include "game/attached_visual.h"
 #include "ordered_layers.h"
 #include "team.h"
 #include "techno_ref.h"
@@ -47,8 +48,11 @@ struct ObservationBook {
         int32_t sourceHouseId{};
         uint32_t sourceKind{};
         uint64_t serial{};
+        int32_t animation{},resetAnimation{};
     };
+    struct Shade { unsigned short color{}; int64_t delta{}; };
     struct Factors {
+        Shade shades[4]{}; // owner, ally, enemy, unrestricted observer
         double speed=1.,firepower=1.,armor=1.,rof=1.,experience=1.;
         bool cloak=false,blocked=false,frozen=false;
     };
@@ -66,6 +70,8 @@ struct ObservationBook {
         int32_t seeded{},health=-1,maximum=-1;
         uint32_t watch{};
         bool publishLayers=true; // derived, rebuilt on restore, never stored in a lease
+        bool visualTemporal=false; // derived; updated with the recipient
+        bool hasAnimation=false; // derived; only animated leases poll temporal state
         bool previewed=false; // derived cache only; the next simulation rebuild commits
         bool dirty=true;
     };
@@ -264,12 +270,24 @@ static int EvadeVisual(TechnoClass& unit,const char* name,bool loop=false)
     anim->Attach_To(&unit);
     return anim->Fetch_ID();
 }
+static std::set<int> attachedVisuals; // owning IDs only; reset never scans all technos
+static AnimClass* AttachedAnimation(int id) {
+    return YR::Visuals::Attached(id);
+}
+static void EndAttached(Book::Attached& item) {
+    attachedVisuals.erase(item.animation);
+    if (auto* anim=AttachedAnimation(item.animation)) {
+        anim->Invisible=true;
+        anim->TimeToDie=true;
+        anim->RemainingIterations=1;
+    }
+    item.animation=0;
+    item.resetAnimation=0;
+}
 static void EndIndicator(TechnoClass& unit,Book::Record& state)
 {
     if (!state.indicator) return;
-    const auto* node=TargetTracker.Find_Index(state.indicator);
-    if (node && node->Data && node->Data->Fetch_RTTI()==RTTI_ANIM) {
-        auto* anim=static_cast<AnimClass*>(node->Data);
+    if (auto* anim=AttachedAnimation(state.indicator)) {
         if (anim->OwnerObject==&unit) {
             anim->RemainingIterations=1;
             anim->Invisible=true;
@@ -368,6 +386,9 @@ static void RetireContributor(const TechnoClass& unit)
 }
 static void Clear(TechnoClass& unit)
 {
+    // Destruction visits only this recipient's leases, once, to retire owned art.
+    if (unit.Observations && unit.Observations->ph)
+        for (auto& item:unit.Observations->ph->effects) EndAttached(item);
     if (unit.Observations) for (auto& item:unit.Observations->slots) EndIndicator(unit,item.second.state);
     if (unit.Observations) LayerOrder::Forget(unit);
     if (unit.Observations) UnlinkHolders(*unit.Observations);
@@ -1318,20 +1339,29 @@ static void Flare(TechnoClass& attacker,AbstractClass* target)
     if (it==weaponIDs.end() || unsigned(it->second)>=unsigned(Weapons.Count())) return;
     auto* gun=Weapons[it->second];
     auto* original=victim.Get_Class_Weapon_Data(0);
-    if (!gun || !gun->Bullet || !gun->WarheadPtr || !original || gun->Spawner || gun->Suicide || gun->LimboLaunch) return;
+    // Borrow owns a copy of the slot. A suicide or limbo launch may remove
+    // the shooter during Fire_At, so never write the slot back to the source.
+    if (!original || !CanMount(victim,gun)) return;
     const auto ref=YR::Common::Reference(victim);
     const auto enemy=YR::Common::Reference(attacker);
     if (!ref.id || !enemy.id) return;
     auto& b=Ensure(victim);
     if (b.flare.left==-2) b.flare.left=data->flare_count;
     BulletClass* bullet=nullptr;
+    bool assignedSpawn=false;
     {
         Borrow scope(victim,0,*original,gun);
+        scope.extra=gun->Spawner || gun->Suicide || gun->LimboLaunch;
         bullet=victim.Fire_At(&attacker,0);
+        // Native suicide returns no projectile. Do not touch the retired
+        // source or consume a flare on a failed/blocked launch.
+        if (gun->Suicide) return;
+        assignedSpawn=scope.assignedSpawn;
     }
-    if (!bullet || YR::Common::Resolve(ref).object!=&victim || victim.Observations!=&b) return;
+    if (YR::Common::Resolve(ref).object!=&victim || victim.Observations!=&b || (!bullet && !assignedSpawn)) return;
     if (b.flare.left>0) --b.flare.left;
     b.flare.ready=int64_t(Frame)+data->flare_delay;
+    if (!bullet) return; // Successful native spawn target assignment, no decoy bullet.
     ObjectLinks::RedirectIncoming(victim,*bullet);
     if (YR::Common::Resolve(enemy).object!=&attacker || attacker.TarCom!=target) return;
     const YR::Common::Combat::Engine::Identity projectile(bullet);
@@ -1678,7 +1708,7 @@ static bool ValidAttached(const Book::Attached& item) noexcept
         item.start>=0 && item.end>=0 && item.duration &&
         (item.duration<0 ? !item.end : item.end-item.start==item.duration) &&
         item.applied<=1 && item.shots>=0 && item.hits>=0 && item.viewIndex<=1048576 &&
-        item.sourceHouseId>=0 && item.sourceKind<=9;
+        item.sourceHouseId>=0 && item.sourceKind<=9 && item.animation>=0 && unsigned(item.resetAnimation)<=1;
 }
 
 static uint32_t BookTag(const Book* b,uint32_t count)
@@ -1697,6 +1727,8 @@ HRESULT Save(const TechnoClass& unit,IStream* stream)
         ULONG n=0;
         return SUCCEEDED(stream->Write(&value,sizeof(value),&n)) && n==sizeof(value);
     };
+    const uint32_t attachedVersion=2;
+    if (!put(attachedVersion)) return STG_E_WRITEFAULT;
     const uint32_t tag=BookTag(b,count);
     if (count>65535 || !put(tag)) return STG_E_WRITEFAULT;
     if (!tag) return S_OK;
@@ -1755,6 +1787,8 @@ HRESULT Load(TechnoClass& unit,IStream* stream)
         ULONG n=0;
         return SUCCEEDED(stream->Read(&value,sizeof(value),&n)) && n==sizeof(value);
     };
+    uint32_t attachedVersion=0;
+    if (!get(attachedVersion) || attachedVersion!=2) return STG_E_INVALIDHEADER;
     uint32_t tag=0,seeded=0;
     if (unit.Observations || !get(tag) || tag>=67108864u) return STG_E_INVALIDHEADER;
     if (!tag) return S_OK;
@@ -1940,7 +1974,15 @@ bool HasPhobosEffect(const TechnoClass& unit,const char* name) noexcept
 {
     return Obs::PAE::Has(unit,name);
 }
+void PhobosTint(const TechnoClass& unit,unsigned view,unsigned short& color,int& delta) noexcept {
+    const auto* p=Obs::PAE::Find(unit);
+    if (!p || p->inputs.rules!=Obs::PAE::rulesEpoch || unit.DestructionSettled || view>=4) return;
+    const auto& shade=p->factors.shades[view];
+    color|=shade.color;
+    delta=int(std::clamp<int64_t>(int64_t(delta)+shade.delta,-4000,4000));
+}
 double PhobosSpeed(const TechnoClass& unit) noexcept { return Obs::PAE::Stats(unit).speed; }
+double PhobosROF(const TechnoClass& unit) noexcept { return Obs::PAE::Stats(unit).rof; }
 const VoxelDataStruct* ChargeModel(const TechnoClass& u) noexcept
 {
     if (!u.Observations || !u.Observations->charge.model || !u.TClass || u.Observations->charge.type!=u.TClass->Fetch_ID())
@@ -2045,6 +2087,12 @@ bool GiftMarked(TechnoClass& u) noexcept {
     return u.Observations && u.Observations->giftMarked && Obs::Policy();
 }
 void ResetObservationWeapons() noexcept {
+    // Disconnect/session reset retires only art created by AE. This indexed
+    // walk is required once to release borrowed presentation ownership.
+    for (int id:Obs::attachedVisuals) if (auto* anim=Obs::AttachedAnimation(id)) {
+        anim->TimeToDie=true; anim->Invisible=true; anim->RemainingIterations=1;
+    }
+    Obs::attachedVisuals.clear();
     Obs::PAE::deaths.clear();
     ++Obs::PAE::rulesEpoch;
     Beams::Reset();

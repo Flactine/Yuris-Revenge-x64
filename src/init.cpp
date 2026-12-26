@@ -1458,7 +1458,7 @@ bool Select_Game(bool )
 		if (ui.Is_Available() && settings.Load(ui, false, false)) settings.Load_Includes("UIMD.INI");
 		frontEnd.Read(settings);
 		AresUI::DialogColors.Read(settings);
-		AresUI::PlayerColors.Read(settings);
+		AresUI::ConfigurePlayerColors(settings, RuleINI);
 	}
 #endif
 
@@ -3891,6 +3891,9 @@ class CreateTeamCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            GameExtensions::Control::SetEventFlag("NumericGroupsUsed");
+#endif
 			Group_Assign(Team);
 		}
 
@@ -4094,6 +4097,9 @@ class SelectTeamCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            GameExtensions::Control::SetEventFlag("NumericGroupsUsed");
+#endif
 			FUN_007311C0(Team);
 		}
 
@@ -4127,6 +4133,9 @@ class AddTeamCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            GameExtensions::Control::SetEventFlag("NumericGroupsUsed");
+#endif
 			Group_Select_Members(Team);
 		}
 
@@ -4160,6 +4169,9 @@ class CenterTeamCommandClass : public CommandClass
 		}
 		virtual void Execute(int key) const
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            GameExtensions::Control::SetEventFlag("NumericGroupsUsed");
+#endif
 			Group_Reselect(Team);
 		}
 
@@ -5600,6 +5612,44 @@ void Init_Commands(void)
 		};
 		AllCommands.Add(new AutoPlaceCommand(false));
 		AllCommands.Add(new AutoPlaceCommand(true));
+        class YardPointCommand final : public CommandClass {
+            bool second;
+        public:
+            explicit YardPointCommand(bool other) : second(other) {}
+            const char* Get_Unique_Name() const override { return second ? "AssignSecondaryRallyPoint" : "AssignRallyPoint"; }
+            const wchar_t* Get_Category() const override {
+                return AresCSF::CommandText("TXT_CONTROL",L"Control",L"\u63a7\u5236");
+            }
+            const wchar_t* Get_Display_Name() const override {
+                return second ? AresCSF::CommandText("TXT_ASSIGN_2ND_RALLY_POINT",L"Assign second rally point",L"\u8bbe\u7f6e\u7b2c\u4e8c\u96c6\u7ed3\u70b9") :
+                    AresCSF::CommandText("TXT_ASSIGN_RALLY_POINT",L"Assign rally point",L"\u8bbe\u7f6e\u96c6\u7ed3\u70b9");
+            }
+            const wchar_t* Get_Description() const override { return Get_Display_Name(); }
+            void Execute(int) const override {
+                if (!PlayerPtr || !MouseCursor || !CurrentObject.Count() || !GameExtensions::RulesActive()) return;
+                Cell cell; Coord coord; ObjectClass* object=nullptr;
+                bool fog=false,shadow=false;
+                const auto point=MouseCursor->Get_Mouse_Point()-TacticalRect.Top_Left();
+                if (!Map.Resolve_Point(point,cell,coord,object,fog,shadow) || !Map.In_Radar(cell)) return;
+                AbstractClass* dest=!shadow && !fog && object && object->Is_Techno() ?
+                    static_cast<AbstractClass*>(object) : static_cast<AbstractClass*>(&Map[cell]);
+                bool added=false;
+                // Each selected factory owns an independent synced order.
+                for (int i=0;i<CurrentObject.Count();++i) {
+                    auto* o=CurrentObject[i];
+                    if (!o || !o->IsActive || o->IsInLimbo || o->Fetch_RTTI()!=RTTI_BUILDING) continue;
+                    auto* site=static_cast<BuildingClass*>(o);
+                    if (site->House!=PlayerPtr || (second ?
+                        !GameExtensions::RuleViews::HasSecondaryRallyPoint(site->Class) :
+                        !site->Is_Move_Override())) continue;
+                    if (OutList.Add(EventClass(PlayerPtr->HeapID,second ? EventClass::SECONDARY_RALLY : EventClass::ARCHIVE,
+                        TargetClass(site),TargetClass(dest)))) added=true;
+                }
+                if (added) VoxClass::Play("EVA_NewRallyPointEstablished",-1,-1);
+            }
+        };
+        AllCommands.Add(new YardPointCommand(false));
+        AllCommands.Add(new YardPointCommand(true));
 	}
 #endif
 

@@ -138,7 +138,7 @@ HouseClass* House(YR_BHouseV1 key) noexcept {
     return h && h->Fetch_ID()==key.id ? h : nullptr;
 }
 YR_BSuperV1 State(const SuperClass& s) noexcept {
-    return {sizeof(YR_BSuperV1),s.IsPresent,s.IsReady,s.IsSuspended,s.IsOneTime,s.Control.Value(),s.ShotsFired,
+    return {sizeof(YR_BSuperV1),s.IsPresent,s.IsReady,int(s.Is_Suspended()),s.IsOneTime,s.Control.Value(),s.ShotsFired,
         0,0,0,0,s.Class->SW.Shots,s.Class->SW.Amount,s.Class->SW.MinRange,s.Class->SW.MaxRange};
 }
 // Grant returns the old timer transition, not whether the slot became
@@ -195,7 +195,7 @@ int RunSuper(YR_BHouseV1 key,int32_t index,int32_t action,
         return 1;
     case YR_B_SW_FIRE:
         if (!inBounds) return YR_B_SW_TARGET;
-        if (s->IsSuspended) return YR_B_SW_SUSPENDED;
+        if (s->Is_Suspended()) return YR_B_SW_SUSPENDED;
         if (!YR::Common::SuperWeapons::Ready(*s)) return YR_B_SW_WAIT;
         if (!AresSW::Affordable(*s)) return YR_B_SW_COST;
         if (!YR::Common::SuperWeapons::Available(*s)) return YR_B_SW_CONSTRAINT;
@@ -220,7 +220,7 @@ int ApplyPlanRow(const YR_BEventV1& e,const YR_BSuccessorV1& row,bool after) noe
     if (!h || h->IsDefeated) return YR_SIM_EXPIRED;
     const auto i=row.index;
     if (!after) {
-        if (row.action!=YR_B_PLAN_STORE || row.flags<0 ||
+        if (row.action!=YR_B_PLAN_STORE || row.flags< -1 ||
             unsigned(i)>=unsigned(BuildingTypes.Count()) || !BuildingTypes[i]) return YR_SIM_BAD_ARGUMENT;
         return StoreBuilding(h,i,row.flags);
     }
@@ -280,7 +280,7 @@ void SuperPlan(const SuperClass& sw,int x,int y,bool direct,bool after) noexcept
         }
     }
     if (!Enabled(YR_B_SW_PLAN)) return;
-    auto e=Native(YR_B_SW_PLAN,YR_B_CAN_READY_NEW,sw.House);
+    auto e=Native(YR_B_SW_PLAN,YR_B_CAN_READY_NEW|YR_B_CAN_UNGROUPED,sw.House);
     e.instance=sw.Fetch_ID();
     e.type_index=sw.Class->Fetch_Heap_ID();
     e.kind=(direct ? YR_B_PLAN_DIRECT : 0)|(after ? YR_B_PLAN_AFTER : 0);
@@ -637,6 +637,7 @@ void Outcome(const HouseClass& h,bool won) noexcept {
     if (h.Is_Player_Control()) Notice(h,won ? YR_B_WIN : YR_B_LOSS,nullptr,0,0,false);
 }
 bool SuperBlocked(const SuperClass& sw) noexcept {
+    if (sw.EMPPulseHolds>0) return true;
     if (!Enabled(YR_B_SW_BLOCK) || !sw.Class || !sw.House) return false;
     auto e=Native(YR_B_SW_BLOCK,0,sw.House);
     e.instance=sw.Fetch_ID();
@@ -709,6 +710,7 @@ void EndPulse(BuildingClass& site,int status,int slot,const WeaponTypeClass* wea
     const Cell target=site.PulseTarget;
     site.PulseIndex=-1;
     site.PulseTarget=CELL_NONE;
+    AresPowers::FinishPulse(site,index);
     if (!Enabled(YR_B_PULSE_RESULT) || !site.Class || !site.House ||
         index>=SuperWeaponTypes.Count() || !SuperWeaponTypes[index]) return;
     auto e=PulseReceipt(site,*SuperWeaponTypes[index],target,slot,weapon);

@@ -67,6 +67,7 @@ struct AmmoDeploy {
 bool AutoAmmoDeploy();
 bool DeploymentAllowed(const UnitClass&,bool land);
 void CheckDeployAmmo(UnitClass&);
+void ApplyDeploymentAmmo(UnitClass&,int before,int delta);
 struct TypeView {
     AmmoDeploy ammoDeploy;
     uint32_t blockedLand{};
@@ -92,15 +93,26 @@ struct TypeView {
     PH_SpawnRulesV1 spawn_rules{};
     PH_FacilityRulesV1 facility_rules{};
     int capture_x{}, capture_y{};
-    bool has_exit{};
+    bool spawn_step{};
+    int spawn_step_x{}, spawn_step_y{};
+    bool has_exit{},just_has_rally_point{},secondary_rally{};
     int exit_x{}, exit_y{};
     PH_FactoryRulesV1 factory_rules{};
     PH_PlacementRulesV1 placement_rules{};
+    bool can_build_under_units{};
+    bool limbo_build{};
+    int limbo_build_id=-1;
+    bool deploy_art{},deploy_keep_visible{},deploy_reverse=true,deploy_unit_drawer=true;
+    std::vector<AnimTypeClass*> deploying_anims;
     BuildingTypeClass* deploy_land{};
     BuildingTypeClass* deploy_water{};
     PH_VisibilityRulesV1 visibility_rules{};
     PH_RelationRulesV1 relation_rules{};
     PH_EntryStyleV1 entry_style{};
+    bool cameo_always{},cameo_count=true,cameo_statistics{};
+    uint32_t cameo_required_houses=~0u;
+    int voice_enter_aggressive=-1,voice_exit_aggressive=-1;
+    std::vector<const TechnoTypeClass*> cameo_overrides,cameo_alternatives;
     bool low_deploy{},high_deploy{};
     std::vector<uint32_t> forbid;
 };
@@ -128,6 +140,8 @@ const BuildingOptions* BuildingPolicy(const BuildingTypeClass*);
 int AcademyFilter(const BuildingTypeClass*,int country,const TechnoTypeClass&);
 unsigned GateAxes(const BuildingTypeClass*);
 bool DirectRally();
+bool HasSecondaryRallyPoint(const BuildingTypeClass*);
+bool JustHasRallyPoint(const BuildingTypeClass*);
 int AirBarrierDelay();
 void WatchOccupation(const CellClass&);
 void CheckOccupation();
@@ -142,7 +156,14 @@ int BibDirection(const BuildingTypeClass*);
 int RowDirection(const BuildingTypeClass*);
 Cell FactoryDoor(const BuildingClass&,Cell fallback);
 bool AutoUpgrade(const BuildingTypeClass&);
+struct InterceptGuard {
+    int delay=1,weapon{},houses=4;
+    int range[3]{},minimum[3]{};
+    bool cylindrical{};
+};
+const InterceptGuard* Interceptor(const TechnoTypeClass*);
 struct ImpactView {
+    double above{},below=1.;
     int electric=1;
     int reverse{}; // PH_RESEARCH_*
     PH_DamageRulesV1 damage_rules{};
@@ -203,6 +224,8 @@ public:
     bool Allows(const TechnoTypeClass*) const;
 };
 int SelectionFlash();
+bool AllowParticleAlpha(const char* particle,const char* warhead,int detail);
+int BriefingTheme(int side);
 int ParadropDelay(const TechnoTypeClass*,bool loaded);
 bool CanDeployHarvester(const TechnoTypeClass*,bool dumping,bool carrying);
 bool KeepProtection(const TechnoTypeClass*, bool forceShield);

@@ -33,5 +33,12 @@ typedef struct PhobosCargoTipsV1 {
     PhobosTooltipV1 base;
     uint32_t (__cdecl *cargo)(const YR_SidebarConfigV2*, const char* type);
 } PhobosCargoTipsV1;
+// Optional ABI 1 tail. Counts are supplied by the host; configuration and
+// text pointers are borrowed for this synchronous presentation call only.
+typedef struct PhobosShotsTipsV1 {
+    PhobosCargoTipsV1 base;
+    void (__cdecl *format_shots)(const YR_SidebarConfigV2*, const PhobosTipOptions*,
+        const PhobosTipValues*, int32_t remaining, int32_t total, wchar_t*, uint32_t);
+} PhobosShotsTipsV1;
 #define PHOBOS_TOOLTIP_V1_BASE_SIZE offsetof(PhobosTooltipV1, blur_size)
 #pragma pack(pop)

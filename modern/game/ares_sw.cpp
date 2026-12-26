@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "always.h"
+#include "extensions/achievement_combat.h"
 #include "geometry.h"
 #include "ares_sw.h"
 #include "extensions/yrpp_b_native.h"
@@ -761,6 +762,8 @@ static bool AreaEffect(SuperClass &sw, Cell const &cell)
             sw.SpecialSoundLocation[0] = pos.X; sw.SpecialSoundLocation[1] = pos.Y; sw.SpecialSoundLocation[2] = pos.Z;
         }
     }
+    const GameExtensions::AchievementCombat::Curtain achievementCurtain(
+        type==SUPER_IRON_CURTAIN && GameExtensions::AchievementCombat::Local(sw.House));
     // Airborne objects aren't on ground chains. Iterating the unique registry
     // on actual launch also prevents multi-cell buildings taking several hits.
     for (int i = Technos.Count() - 1; i >= 0; --i) {
@@ -860,7 +863,7 @@ bool Engine::End(SuperClass &sw)
     sw.OldStage = -1;
     if (sw.Class->Type == SUPER_BATTERY) AresPowers::Battery(sw,false);
     AresSW::Announce(sw,sw.ChronoMapCoords,false);
-    if (sw.IsOneTime) { sw.IsOneTime = false; sw.Lose(); }
+    if (sw.IsOneTime) { sw.IsOneTime = false; sw.Lose(true); }
     GameExtensions::Counters::RestoreQueuedUse(sw);
     return true;
 }
@@ -966,7 +969,7 @@ static Result CheckedOrder(SuperClass &action, Cell const &target, bool player, 
     const bool save = GameExtensions::IsSaveAction(*action.Class);
     bool warp = !save && action.Class->Type == SUPER_CHRONO_WARP;
     auto source = warp ? AresPowers::ChronoSource(action) : &action;
-    if (!source || source->Firing || !Held(*source) || source->IsSuspended ||
+    if (!source || source->Firing || !Held(*source) || source->Is_Suspended() ||
         GameExtensions::Battle::SuperBlocked(*source)) return Result::Rejected;
     auto &sw = *source;
     auto &cfg = sw.Class->SW;
@@ -1149,7 +1152,7 @@ bool Tick(SuperClass &sw)
         Cell cell(sw.DeliveryX,sw.DeliveryY);
         if (!sw.House->IsDefeated && AresDelivery::Launch(sw,cell,sw.House == PlayerPtr)) Activated(sw,cell);
     }
-    if (!sw.IsPresent || sw.IsSuspended || !sw.Class) return false;
+    if (!sw.IsPresent || sw.Is_Suspended() || !sw.Class) return false;
     auto &cfg = sw.Class->SW;
     if (sw.ChargeDrainState == SuperClass::FIRESTORM_ON) {
         if (cfg.Drain && Frame >= sw.NextDrain && sw.Control.Value()) {

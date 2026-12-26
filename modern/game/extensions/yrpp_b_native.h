@@ -50,6 +50,7 @@ bool PointDestination(const BulletClass&,YR_BPointV1&) noexcept;
 bool Pitch(const BulletClass&,YR_BPointV1,YR_BPointV1,double&,double&,double&,bool) noexcept;
 bool Aim(const TechnoClass*,const AbstractClass*,int,const WeaponTypeClass*,bool) noexcept;
 int32_t __cdecl Caption(const char*,int32_t,int32_t,int32_t,int32_t,int32_t*,int32_t*) noexcept;
+bool SplitEffectsAllow(const TechnoClass*, AbstractClass*, const WeaponTypeClass&) noexcept;
 double PayloadFactor(const TechnoClass&) noexcept;
 bool Instant(BulletClass&) noexcept;
 int Spread(const TechnoClass&,const BulletClass&,int,int,int,int) noexcept;
@@ -106,7 +107,7 @@ int UnitRule(int kind,const TechnoClass& actor,const TechnoClass* target,int ori
     int low,int high,int a=0,int b=0,double x=0,double y=0) noexcept;
 bool PreventScatter(const TechnoClass& victim,const WarheadTypeClass* warhead) noexcept;
 int InfantrySeats(const TechnoClass&,int room) noexcept;
-bool FireOwner(const TechnoClass&,int weapon,const char* animation,bool infantry) noexcept;
+int FireOwner(const TechnoClass&,int weapon,const char* animation,bool infantry) noexcept;
 bool SkipBurstCharge(const BuildingClass&,int slot) noexcept;
 void BurstFired(const TechnoClass&,const WeaponTypeClass&,int slot,int burst) noexcept;
 bool RecountBurst(TechnoClass&,const WeaponTypeClass*,int slot,double rof) noexcept;
@@ -188,6 +189,8 @@ bool TriggerHit(BlastDraws&,const TechnoClass&,const TechnoClass*,const HouseCla
 void CombatTrigger(int kind,const TechnoClass*,const AbstractClass*,const WeaponTypeClass*,
     const WarheadTypeClass*,int damage,bool forced=false,const HouseClass* owner=nullptr) noexcept;
 bool Provokes(int,const ObjectClass&,const AbstractClass*,const WarheadTypeClass*) noexcept;
+bool AggressiveStance(const TechnoClass&) noexcept;
+int BriefingMusic() noexcept;
 int AutoStructure(const TechnoClass&,const TechnoClass&,const WeaponTypeClass*) noexcept;
 int OrderRule(int,const TechnoClass&,int original,const AbstractClass* focus=nullptr,
     const WeaponTypeClass* weapon=nullptr,int context=0) noexcept;
@@ -205,7 +208,7 @@ bool FriendlyWeapon(const TechnoClass&,const TechnoClass&,bool,bool,
 bool BelowAllowed(const TechnoClass&,const TechnoClass&,const WeaponTypeClass*) noexcept;
 void BelowTargets(TechnoClass&,int method,int mask,int range,bool onlyEnemy,bool controlled,
     const ObjectClass*&,int&) noexcept;
-int SearchRange(const TechnoClass&,int control,int native) noexcept;
+int SearchRange(const TechnoClass&,int control,int native,int dynamic=-1) noexcept;
 // -1 native, 0 blocked, 1 admitted, 2 must release oldest first.
 int ControlBudget(const TechnoClass&,const TechnoClass*,int kind) noexcept;
 class ControlNote {
@@ -218,6 +221,7 @@ public:
 bool ControlTarget(int kind,const TechnoClass&,const AbstractClass*) noexcept;
 bool ControlReset(const TechnoClass&,const TechnoTypeClass&,int limit,bool infinite) noexcept;
 bool SearchZone(const TechnoClass&,const TechnoClass&,const WeaponTypeClass*,int zone,int candidate) noexcept;
+double SearchBonus(const TechnoClass&,const TechnoClass&,const WeaponTypeClass*,int slot,int reverse,double base) noexcept;
 int SearchScore(const TechnoClass&,const TechnoClass&,const WeaponTypeClass*,int slot,int reverse,int base,bool final) noexcept;
 class ShapePart final {
     static inline thread_local int current{};
@@ -266,7 +270,7 @@ int Action(uint32_t stage,const HouseClass*,int type,int number,int parameter,
     int waypoint,int x,int y,int value) noexcept;
 void Life(uint32_t stage,int kind,int id,int type,YR_BPointV1 point,
     const AbstractClass* parent=nullptr,const HouseClass* owner=nullptr,int attachment=-1,const char* name=nullptr) noexcept;
-int Team(uint32_t stage,int team,int number,int parameter,bool first,const TechnoClass*,int value) noexcept;
+int Team(uint32_t stage,int team,int number,int parameter,bool first,const TechnoClass*,int value,int teamType=-1) noexcept;
 class UpgradeNode final {
     YR_BHouseV1 owner;
     int index=-1,type,x,y,attempts;

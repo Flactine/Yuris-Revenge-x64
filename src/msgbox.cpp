@@ -41,7 +41,7 @@ int FUN_00ABFC20;
 int FUN_00ABFC24;
 
 // FUNCTION: GAMEMD 0x005D3490
-int WWMessageBox::Process(wchar_t const * msg, wchar_t const * b1txt, wchar_t const * b2txt, wchar_t const * b3txt, bool preserve)
+int WWMessageBox::Process(wchar_t const * msg, wchar_t const * b1txt, wchar_t const * b2txt, wchar_t const * b3txt, bool preserve, char const * status_key)
 {
 	int retval = -1;
 	int numbuttons = 0;
@@ -92,6 +92,9 @@ int WWMessageBox::Process(wchar_t const * msg, wchar_t const * b1txt, wchar_t co
 			numbuttons = 3;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (status_key && *status_key) SetPropA(dialog,"YR.MessageBox.StatusKey",const_cast<char*>(status_key));
+#endif
 		OwnerDraw::Display_Dialog(dialog);
 
 		if (numbuttons > 0) {
@@ -110,6 +113,9 @@ int WWMessageBox::Process(wchar_t const * msg, wchar_t const * b1txt, wchar_t co
 			retval = 0;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        RemovePropA(dialog,"YR.MessageBox.StatusKey");
+#endif
 		UI::EndDialog(dialog);
 	}
 

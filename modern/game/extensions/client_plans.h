@@ -60,6 +60,26 @@ typedef struct YR_ClientFactoryV1 {
     int32_t (__cdecl *factory)(const YR_SidebarConfigV2*,const char* type,int32_t* value);
     int32_t (__cdecl *save_shot)(const YR_SidebarConfigV2*,YR_SaveShotPlanV1*,uint32_t);
 } YR_ClientFactoryV1;
+
+// Local presentation, optional tails on Kaleidoscope.HUD and Phobos.HUD.
+// The client elects the provider at configure time. The renderer only receives
+// geometry and returns a bounded layout. No renderer pointers cross the ABI.
+typedef struct YR_PlatformClientV1 {
+    YR_ClientHudV1 base;
+    int32_t (__cdecl *external_menu)(const YR_SidebarConfigV2*);
+} YR_PlatformClientV1;
+typedef struct YR_MenuLayoutV1 {
+    int32_t x,y,sub_x,sub_y,button,gap,row,width;
+    uint32_t edge,panel,normal,highlight,text,accent; // 0xRRGGBB
+    char icons[3][64]; // zero-terminated PCX names; empty uses text
+} YR_MenuLayoutV1;
+typedef struct YR_PlatformHudV1 {
+    YR_ClientFactoryV1 base;
+    // category -1 closed submenu, 0 sidebar, 1 protocols, 2 zoom.
+    // grip_x < 0 when the grip is not visible. All dimensions in HUD pixels.
+    int32_t (__cdecl *menu_layout)(int32_t width,int32_t height,int32_t grip_x,int32_t grip_y,
+        int32_t category,YR_MenuLayoutV1* out,uint32_t bytes);
+} YR_PlatformHudV1;
 // yr.control.policy. Only TEST_ENABLED and TAKE_ENABLED are writable.
 // Neither session permissions nor the decision itself are supplied here.
 typedef struct YR_ControlOptionsV1 {

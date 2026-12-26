@@ -23,6 +23,7 @@ bool ExitCell(int x,int y,int width,int height,Legal legal,int& outX,int& outY)
     return false;
 }
 inline const TechnoClass* firing=nullptr;
+void Joined(BuildingClass&,TechnoClass&);
 bool Independent(const BuildingClass&);
 bool Controls(const BuildingClass&,const HouseClass*);
 bool Order(BuildingClass&,HouseClass*,int mission,AbstractClass* target);

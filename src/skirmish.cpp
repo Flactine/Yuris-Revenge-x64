@@ -774,7 +774,7 @@ bool Skirmish_Mode_Dialog(std::optional<std::uint32_t> seed)
 			ui.Load_Includes("UIMD.INI");
 			context.allowMultiEngineer = ui.Get_Bool("UISettings", "AllowMultiEngineer", false);
 		}
-		AresUI::PlayerColors.Read(ui);
+		AresUI::ConfigurePlayerColors(ui, RuleINI);
 	}
 	int& result = context.result;
 #else

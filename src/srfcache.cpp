@@ -179,7 +179,13 @@ bool SurfaceCacheClass::CachePCX(char const *name, int bpp, int red_channel)
 	if (pcx == NULL) {
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Three-plane PCX already contains native hicolor pixels. Its palette
+	// is empty, so a second indexed conversion would turn flags black.
+	if (bpp == 2 && pcx->Bytes_Per_Pixel() == 1) {
+#else
 	if (bpp == 2) {
+#endif
 		unsigned short pal16[256];
 		for (i = 0; i < 256; i++) {
 			RGBClass &rgb = pal[i];

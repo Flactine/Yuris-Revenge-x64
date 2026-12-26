@@ -664,6 +664,7 @@ class TechnoTypeClass : public ObjectTypeClass
         // controls, 10..12 guard mode and the two mind control offsets.
         unsigned short ExplicitTypeKeys;
         bool JumpjetRotateOnCrash;
+        int JumpjetCrashROT; // -1 keeps the current locomotor turn rate
         void Read_Jumpjet_Controls(CCINIClass const &ini);
 #endif
 		bool JumpJet;

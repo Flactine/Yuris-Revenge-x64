@@ -26,7 +26,14 @@ namespace NetworkProtocol {
 // A0: combine counter exchange, orders, gift deadlines, burst ownership and transfer rules.
 // A1: opt-in counter events and shared settings in native replay manifests.
 // Parking dispatch, typed campaign references and sampled weapon impacts.
-inline constexpr std::int32_t Version = 0x640700A3;
+// A5: ground infantry receive a door destination even without a rally point.
+// A6: independent garrison shots use the issuing house's seat targets.
+// A8: named player slots, expanded random choices and ordered palette handshake.
+// A9: require completed airport producers and resolve blocked Jumpjet exits by footprint.
+// AA: building rally opt-in and vertical Jumpjet launches at airport exits.
+// AF: country-specific protocol selections and attached animation lifetimes.
+// B0: apply registered armor precedence to inherited damage and targeting.
+inline constexpr std::int32_t Version = 0x640700B0;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

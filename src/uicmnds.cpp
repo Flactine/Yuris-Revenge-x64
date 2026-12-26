@@ -87,6 +87,7 @@ extern bool AllowVoice;
 #include "game/extensions/yrpp_b2_widget.inc"
 #include "game/extensions/client_presentation.h"
 #include "game/extensions/yrpp_b2_share.inc"
+#include "game/extensions/garrison_runtime.h"
 #include "game/extensions/rules_session.h"
 extern bool UserInputLocked;
 #include "game/extensions/yrpp_b_commands.h"
@@ -340,6 +341,15 @@ void FUN_00730EA0(void)
 		for (int i = 0; i < count; i++) {
 			ObjectClass * object = CurrentObject[i];
 			#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A garrison can have controllable seats even if the building
+			// itself has no weapon. Keep Stop distinct from shared Guard.
+			if (object && object->Fetch_RTTI()==RTTI_BUILDING) {
+				auto* site=static_cast<BuildingClass*>(object);
+				if (GameExtensions::Garrison::Controls(*site,PlayerPtr) && GameExtensions::Garrison::Independent(*site)) {
+					if (!site->Berzerk && !site->ClickedEvent(EventClass::IDLE)) return;
+					continue;
+				}
+			}
 			if (GameExtensions::Battle::SharedOrders::Local(object)) {
 				if (!static_cast<TechnoClass*>(object)->Player_Assign_Mission(MISSION_GUARD,nullptr,nullptr,nullptr)) return;
 				continue;

@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/map_rules.h"
+#endif
 #include "mapsel.h"
 
 #include "addon.h"
@@ -113,6 +116,31 @@ const char * Map_Selection(ScenarioClass * scen)
 // FUNCTION: GAMEMD 0x005ADE20
 const char * Map_Select_Advance(ScenarioClass * scenario, const char * map_name)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (scenario && scenario->IsNoMapSel) {
+        // Mission-end only: names can occur in either bounded native flag
+        // table. No maintained runtime index is needed for this one query.
+        const auto positive=[](const auto& flags) {
+            for (const auto& flag:flags)
+                if (int(flag.Value)>0 && !strcmp(flag.VariableName,"<Alternate Next Scenario>")) return true;
+            return false;
+        };
+        const auto named=[](bool global) {
+            const int index=GameExtensions::MapRules::NamedIndex(global,"<Alternate Next Scenario>");
+            int value=0;return index>=0 && GameExtensions::MapRules::Get(global,index,value) && value>0;
+        };
+        int globalOne=0;GameExtensions::MapRules::Get(true,1,globalOne);
+        const bool alternate=*scenario->AltNextScenarioName &&
+            (globalOne>0 || int(scenario->GlobalFlags[1].Value)>0 || positive(scenario->LocalFlags) ||
+                positive(scenario->GlobalFlags) || named(false) || named(true));
+        const char* next=alternate ? scenario->AltNextScenarioName : scenario->NextScenarioName;
+        // SkipMapSelect accepts direct filenames, including maps absent from
+        // mapselmd.ini. An empty next mission terminates the campaign.
+        scenario->Stage=0;
+        scenario->Set_Scenario_Name(next);
+        return *scenario->ScenarioName ? scenario->ScenarioName : nullptr;
+    }
+#endif
 	if (MapSelect().Advance_Progression(scenario, map_name) == false) {
 		WWMessageBox().Process(StringTable::LoadString("MSG:UnableMapSelect", NULL, "D:\\ra2mdpost\\MapSel.CPP", 0x98), StringTable::LoadString("TXT_OK", NULL, "D:\\ra2mdpost\\MapSel.CPP", 0x98), NULL, NULL);
 		return(NULL);

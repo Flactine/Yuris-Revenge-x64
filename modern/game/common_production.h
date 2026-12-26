@@ -14,6 +14,7 @@ Reason Limit(HouseClass &, TechnoTypeClass const &);
 enum class FactoryUse { Visibility, Sidebar };
 struct Producer { BuildingClass const *Site; Reason Status; };
 Producer FindProducer(HouseClass &, TechnoTypeClass const &, FactoryUse);
+bool CameoPreview(HouseClass&,TechnoTypeClass const&);
 Reason Visible(HouseClass &, TechnoTypeClass const &);
 Reason Sidebar(HouseClass &, TechnoTypeClass const &, bool buildingBusy);
 

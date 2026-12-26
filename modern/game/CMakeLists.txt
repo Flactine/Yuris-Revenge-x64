@@ -174,6 +174,20 @@ option(YR_ZEP_BENCHMARK "Compile the offline ZEP and tank pose benchmark driver"
 if(YR_ZEP_BENCHMARK)
     target_compile_definitions(yr_game_x64 PRIVATE YR_ZEP_BENCHMARK)
 endif()
+# Check the player binary even in builds with tests disabled. An eager
+# import can abort the loader before WindowData can select its legacy path.
+if(MSVC)
+    set(yr_check_game_imports "${CMAKE_COMMAND}" "-DLINKER=${CMAKE_LINKER}"
+        "-DIMAGE=$<TARGET_FILE:yr_game_x64>" "-DMEDIA=$<BOOL:${FFmpeg_ROOT}>"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/check_game_imports.cmake")
+    get_filename_component(yr_linker_name "${CMAKE_LINKER}" NAME_WE)
+    string(TOLOWER "${yr_linker_name}" yr_linker_name)
+    if(yr_linker_name STREQUAL "link")
+        add_custom_command(TARGET yr_game_x64 POST_BUILD
+            COMMAND ${yr_check_game_imports}
+            COMMENT "Checking game startup imports for legacy Windows" VERBATIM)
+    endif()
+endif()
 add_custom_command(TARGET yr_game_x64 POST_BUILD
     COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
         -File "${PROJECT_SOURCE_DIR}/tools/verify-game-x64.ps1"
@@ -294,9 +308,7 @@ if(BUILD_TESTING)
     add_test(NAME yr_game_bloom_hardware COMMAND yr_game_bloom_check hardware)
     set_tests_properties(yr_game_bloom_hardware PROPERTIES SKIP_RETURN_CODE 77)
     if(MSVC)
-        add_test(NAME yr_game_imports_check
-            COMMAND "${CMAKE_COMMAND}" "-DLINKER=${CMAKE_LINKER}" "-DIMAGE=$<TARGET_FILE:yr_game_x64>"
-                "-DMEDIA=$<BOOL:${FFmpeg_ROOT}>" -P "${CMAKE_CURRENT_SOURCE_DIR}/check_game_imports.cmake")
+        add_test(NAME yr_game_imports_check COMMAND ${yr_check_game_imports})
     endif()
     add_test(NAME yr_regression_paths_check
         COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass

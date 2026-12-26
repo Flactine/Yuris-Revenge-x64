@@ -38,6 +38,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/yrpp_b2_schedule.inc"
+#include "game/extensions/team_decisions_runtime.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x006F0470 SYMBOL
@@ -135,6 +136,9 @@ TeamTypeClass::TeamTypeClass(char const * name) :
 	IsBaseDefense(false),
 	OnlyTargetHouseEnemy(false)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    Retarget=-1;
+#endif
 	TeamTypes.Add(this);
 
 	HeapID = TeamTypes.ID(this);
@@ -274,7 +278,9 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 			namespace Scheduler=GameExtensions::Battle::Schedule;
 			const bool scheduled=GameExtensions::Battle::Enabled(YR_B_SCHEDULE) &&
 				Scheduler::Eligible(house,GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH);
-			int priority=0;
+            const bool nativeScheduler=GameExtensions::TeamDecisions::ScheduleActive() &&
+                Scheduler::Eligible(house,GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH);
+            int priority=INT_MIN;
 #endif
 			for (i = 0; i < AITriggerTypes.Count(); i++) {
 				AITriggerTypeClass *trig = AITriggerTypes[i];
@@ -282,12 +288,13 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 					if (trig->ConditionMet(house, enemy, skip_base_defense) == true) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						// An ineligible override must not discard the other candidates.
-						if (Has_Pending_Trigger_Team(house, *trig)) continue;
+						if (!nativeScheduler && Has_Pending_Trigger_Team(house, *trig)) continue;
+                        if (nativeScheduler && !GameExtensions::TeamDecisions::Admit(*trig,*house)) continue;
 #endif
 						int weight = (int)trig->Get_Current_Weight();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
                         const bool adjust=GameExtensions::Battle::Enabled(YR_B_TRIGGER_WEIGHT);
-                        if (adjust || scheduled) {
+                        if (adjust || scheduled || nativeScheduler || GameExtensions::AIField::MapActive()) {
                             using namespace GameExtensions::Battle;
                             auto e=Native(YR_B_TRIGGER_WEIGHT,weight,house);
                             e.instance=i;
@@ -297,8 +304,11 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
                                 second ? second->Fetch_Heap_ID() : -1,enemy ? enemy->Fetch_ID() : -1};
                             // Reuse the original candidate pass and random draw. Never
                             // accumulate a policy weight past the distribution's range.
-                            const int adjusted=adjust ? Reduce(e,0,INT_MAX) : weight;
+                            const int adjusted=GameExtensions::AIField::MapWeight(*house,trig->ScheduleRules.map_roles,
+                                adjust ? Reduce(e,0,INT_MAX):weight);
                             if (adjusted==0) continue;
+                            if (nativeScheduler && !Scheduler::Admit(trigdist,priority,found_override,
+                                GameExtensions::TeamDecisions::Priority(*trig))) continue;
                             if (scheduled && adjusted>0 &&
                                 !Scheduler::Admit(trigdist,priority,found_override,
                                     Scheduler::Candidate(*trig,house,enemy,i,adjusted))) continue;
@@ -324,6 +334,7 @@ SUGGESTED_TEAM_LIST TeamTypeClass::Suggested_New_Team(HouseClass * house, bool)
 			AITriggerTypeClass *trig = trigdist.Sample();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (scheduled && trig) Scheduler::Candidate(*trig,house,enemy,-1,-1);
+            if (nativeScheduler && trig) GameExtensions::TeamDecisions::Picked(*trig,*house);
 #endif
 			if (trig != NULL) {
 				if (trig->Get_First_TeamType() != NULL) {
@@ -406,6 +417,9 @@ bool TeamTypeClass::Read_INI(CCINIClass & ini)
 {
 	ini.Reset();
 	if (BASECLASS::Read_INI(ini)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (ini.Is_Present(Name(),"AI.Retarget")) Retarget=ini.Get_Bool(Name(),"AI.Retarget",false);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (CampaignRefs::Team(ini, IniName, House)) {
 			idxHouse = -1;
@@ -653,6 +667,9 @@ HRESULT STDMETHODCALLTYPE TeamTypeClass::GetClassID(CLSID * retval)
 void TeamTypeClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    crc(Retarget);
+#endif
 	crc(Group);
 	crc(IsRecruiter);
 	crc(IsAutocreate);

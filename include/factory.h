@@ -92,6 +92,7 @@ class FactoryClass : public AbstractClass
 		void Bind_AI_Site() { LineProbe=AI_SITE_PROBE; }
 		// Nonzero only for a standalone DLL order. Preserved by NoInit.
 		unsigned long long ModuleProvider;
+        unsigned long long AITaskID;int AITaskStarted;
 #endif
 		char const * Name(void) {return("Factory");}
 

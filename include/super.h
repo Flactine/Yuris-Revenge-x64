@@ -50,7 +50,7 @@ class SuperClass : public AbstractClass
 		void Drop_Pods(Cell const & cell) const;
 		void Deactivate_Firestorm(int, bool player) const;
 		bool AI(bool player=false);
-		bool Lose(void);
+		bool Lose(bool committedPulse=false);
 		void SetReadiness(bool ready);
 		bool StopPreclickAnim(bool isPlayer);
 		int GetRechargeTime(void);
@@ -66,6 +66,13 @@ class SuperClass : public AbstractClass
 		bool ShouldDrawProgress(void) const;
 		void Reset(void);
 		bool ShouldFlashTab(void) const;
+		bool Is_Suspended(void) const {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return IsSuspended || EMPPulseHolds>0;
+#else
+			return IsSuspended;
+#endif
+		}
 		bool Is_Ready(void) const {return(IsReady);}
 		bool Is_Present(void) const {return(IsPresent);}
 		bool Is_One_Time(void) const {return(IsOneTime && IsPresent);}
@@ -82,6 +89,8 @@ class SuperClass : public AbstractClass
 		int ShotsFired, VirtualFrame, VirtualLeft, NextAuto, NextDrain, DeliveryFrame;
 		int DeliveryX, DeliveryY;
 		bool WasGranted, Firing;
+		int EMPPulsePending, EMPPulseHolds;
+		bool EMPPulseResume;
 #endif
 
 		SuperWeaponTypeClass *Class;

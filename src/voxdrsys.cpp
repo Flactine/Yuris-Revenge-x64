@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "voxdrsys.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/voxel_lighting.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "game/frame_cost.h"
 #endif
@@ -144,6 +147,9 @@ void VoxelDrawSystem::Precalculate_Light(VoxelLibrary * voxlib, int layer, int i
 	Matrix3D view_transform_inv = Matrix3D::Orthogonal_Inverse(view_transform);
 	Vector3 light_tr = light_transform_inv.Rotate_Vector(light);
 	Vector3 viewer_tr = view_transform_inv.Rotate_Vector(Vector3(0, 0, 1));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (GameExtensions::Battle::ArtView::fixedLighting) viewer_tr=Vector3(0,0,0);
+#endif
 	int normal_type = voxlib->Get_Layer_Info(layer, info).NormalType;
 	Precalculate_Normal_Lookup(light_tr, viewer_tr, specular_strength, normal_type);
 }

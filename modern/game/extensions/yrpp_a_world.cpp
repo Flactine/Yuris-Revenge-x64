@@ -3,6 +3,7 @@
 #include "geometry.h"
 #include "globals.h"
 #include "yrpp_a.h"
+#include "economic_visual_api.h"
 #include "yrpp_a_spawn.h"
 #include "unit_hull.h"
 #include "yrpp_a_loss.h"
@@ -96,8 +97,9 @@ static bool SeatValue(const TechnoClass& host,FootClass& rider,FootClass* parasi
     return thief==INFANTRY_NONE || (thief>=0 && thief<InfantryTypes.Count() && add(InfantryTypes[thief],rider.House,8));
 }
 
-bool CargoClass::ConsumeSeat(TechnoClass& host,FootClass& rider,bool credit,double factor,int suppression) {
+bool CargoClass::ConsumeSeat(TechnoClass& host,FootClass& rider,bool credit,double factor,int suppression,int* refundValue) {
     using YR::Common::Combat::Engine::Identity;
+    if (refundValue) *refundValue=0;
     if (this!=&host.Cargo || !rider.IsInLimbo || &host==&rider ||
         !host.Techno_Type_Class() || !rider.Techno_Type_Class()) return false;
     if (host.Fetch_RTTI()==RTTI_BUILDING) {
@@ -132,6 +134,7 @@ bool CargoClass::ConsumeSeat(TechnoClass& host,FootClass& rider,bool credit,doub
     rider.Transporter=nullptr;
     rider.IsInTransport=false;
     if (refund) owner->Refund_Money(refund);
+    if (refundValue) *refundValue=refund;
     RosterChanged(&rider);
     // From the splice onward, callbacks may destroy either participant.
     // A committed request must never be retried on a replacement identity.
@@ -526,7 +529,7 @@ int32_t __cdecl Convert(uint64_t token,const Ref* subject,YR_WorldTypeV1 type,Re
     *out=TechnoRefs::Make(*actor);
     return 1;
 }
-bool LegalSite(const BuildingTypeClass* site,HouseClass* h,Point p,const CellClass* tile) {
+bool LegalSite(const BuildingTypeClass* site,HouseClass* h,Point p,const CellClass* tile,bool wreck=false) {
     // A placement command can name a border cell even for place-anywhere
     // types. Native legality can skip map bounds, so check the exact
     // foundation once before any map indexing, allocation or side effect.
@@ -535,12 +538,12 @@ bool LegalSite(const BuildingTypeClass* site,HouseClass* h,Point p,const CellCla
     for (;*offset!=REFRESH_EOL;++offset) {
         if (!Tile({p.x+offset->X,p.y+offset->Y,0})) return false;
     }
-    return site->Legal_Placement(tile->CellID,h);
+    return wreck || site->Legal_Placement(tile->CellID,h);
 }
-int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false) {
+int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false,bool wreck=false) {
     if (!request || request->struct_size<sizeof(*request)) return YR_SIM_BAD_ARGUMENT;
     const auto [size,facing,type,owner,p,dx,dy,hp]=*request;
-    if (dx< -128 || dx>127 || dy< -128 || dy>127 || hp<0) return YR_SIM_BAD_ARGUMENT;
+    if (dx< -128 || dx>127 || dy< -128 || dy>127 || (!wreck && hp<0)) return YR_SIM_BAD_ARGUMENT;
     const bool roll=animation && facing==YR_ANIM_RANDOM_FACING;
     if (!out || (!roll && facing>255) || unsigned(owner.slot)>=unsigned(Houses.Count())) return YR_SIM_BAD_ARGUMENT;
     auto* t=Type(type);
@@ -549,21 +552,23 @@ int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false
     auto* tile=Tile(p);
     if (!tile || (p.layer && !tile->IsBridgeTraversable)) return YR_SIM_REJECTED;
     ReadOnlyScope guard;
-    if (hp && hp>t->MaxStrength) return YR_SIM_BAD_ARGUMENT;
+    if (!wreck && hp && hp>t->MaxStrength) return YR_SIM_BAD_ARGUMENT;
+    bool consumed=false;
     if (type.kind==YR_TECHNO_BUILDING) {
         const auto* site=static_cast<BuildingTypeClass*>(t);
+        consumed=site->IsWall || site->PowersUpBuilding[0] || Units::Universal(site->Name());
+        if (site->IsWall && !site->ToOverlay) return YR_SIM_REJECTED;
         // These paths consume the building and commit an overlay/upgrade.
         // They cannot satisfy the contract of returning a new live actor.
-        if (dx || dy || p.layer || site->IsWall || site->IsFirestormWall ||
-            (site->ToOverlay && site->ToOverlay->IsWall) || site->PowersUpBuilding[0] ||
-            Units::Universal(site->Name())) return YR_SIM_REJECTED;
-        if (!LegalSite(site,h,p,tile)) return YR_SIM_REJECTED;
+        if (dx || dy || p.layer || (!wreck && (consumed || site->IsFirestormWall ||
+            (site->ToOverlay && site->ToOverlay->IsWall)))) return YR_SIM_REJECTED;
+        if (!LegalSite(site,h,p,tile,wreck)) return YR_SIM_REJECTED;
     }
     Coord pos=tile->Center_Coord();
     pos.X+=dx;
     pos.Y+=dy;
     if (p.layer) pos.Z+=BRIDGE_CELL_HEIGHT*LEVEL_LEPTON_H;
-    if (type.kind==YR_TECHNO_INFANTRY) pos=tile->Closest_Free_Spot(pos,false,p.layer!=0);
+    if (!wreck && type.kind==YR_TECHNO_INFANTRY) pos=tile->Closest_Free_Spot(pos,false,p.layer!=0);
     if (pos==COORD_NONE) return YR_SIM_REJECTED;
     auto* obj=static_cast<TechnoClass*>(t->Create_One_Of(h));
     if (!obj) return YR_SIM_REJECTED;
@@ -571,10 +576,10 @@ int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false
         obj->Delete_Me();
         return YR_SIM_REJECTED;
     }
-    if (hp) obj->Strength=obj->EstimatedHealth=hp;
+    if (wreck || hp) obj->Strength=obj->EstimatedHealth=hp;
     obj->IsOnBridge=p.layer;
     const auto ref=TechnoRefs::Make(*obj);
-    if (!ref.registration || (obj->Is_Foot() &&
+    if (!ref.registration || (!wreck && obj->Is_Foot() &&
         obj->Can_Enter_Cell(tile,FACING_NONE,tile->Height+(p.layer?BRIDGE_CELL_HEIGHT:0))!=MOVE_OK)) {
         obj->Delete_Me();
         return YR_SIM_REJECTED;
@@ -583,8 +588,20 @@ int32_t PlaceChecked(const YR_PlacementV1* request,Ref* out,bool animation=false
     // Only the authorized animation path can draw, once, after validation
     // and occupancy checks. Normal place/spawn and wrecks require a facing.
     const auto direction=roll ? Random_Pick(0,255) : int(facing);
-    const bool placed=obj->Unlimbo(pos,static_cast<Dir256>(direction));
-    if (Actor(&ref)!=obj) {
+    // Native wrecks follow Mix's forced placement after their source leaves.
+    // Keep foundation bounds, supported object kinds and reference validation.
+    struct WreckPlacementScope {
+        bool active;
+        explicit WreckPlacementScope(bool value):active(value) {if (active) ++ScenarioInit;}
+        ~WreckPlacementScope() {if (active) --ScenarioInit;}
+    };
+    const YR::Common::Combat::Engine::Identity identity(obj);
+    bool placed=false;
+    {WreckPlacementScope force(wreck);placed=obj->Unlimbo(pos,static_cast<Dir256>(direction));}
+    // Native walls/upgrades consume their temporary actor. A committed result
+    // has no techno reference and must never receive pose/locomotor operations.
+    if (wreck && !identity.Matches(obj)) return placed && consumed ? 1 : YR_SIM_REJECTED;
+    if (!wreck && Actor(&ref)!=obj) {
         if (Actor(&ref,true)==obj) obj->Delete_Me();
         return placed ? YR_SIM_EXPIRED : YR_SIM_REJECTED;
     }
@@ -1099,8 +1116,8 @@ int32_t PlaceWreck(const YR_PlacementV1& request, YR_TechnoRefV1* out) noexcept 
     *out={};
     if (!Available() || !Active() || ReadOnlyScope::Active() ||
         N::Scenario().phase!=N::Phase::Running) return YR_SIM_DENIED;
-    if (request.struct_size<sizeof(request) || request.strength<=0) return YR_SIM_BAD_ARGUMENT;
-    return PlaceChecked(&request,out);
+    if (request.struct_size<sizeof(request)) return YR_SIM_BAD_ARGUMENT;
+    return PlaceChecked(&request,out,false,true);
 }
 const YR_WorldV1* World() noexcept {
     static constexpr YR_WorldV1 table{sizeof(table),Manifest,Board,Unload,Convert,Order,Spawn,Occupancy,

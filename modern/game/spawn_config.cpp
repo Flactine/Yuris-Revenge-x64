@@ -4,7 +4,6 @@
 #include "spawn.h"
 #include "client_options.h"
 #include "../unicode_text.h"
-#include "ares_slot_colors.h"
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -185,8 +184,7 @@ bool ReadNetwork(const Reader& read, Config& cfg)
 
     // The game always puts the local peer first. MultiN uses the rank of
     // the color instead. Compute ranks without sorting or moving peers.
-    static_assert(AresUI::SlotColors::Limit <= 32);
-    unsigned colors = 0;
+    int ranks[8]{};
     int countries[8], colorIDs[8], observers[8];
     for (int i = 0; i < cfg.playerCount; ++i) {
         auto& peer = cfg.players[i];
@@ -196,7 +194,7 @@ bool ReadNetwork(const Reader& read, Config& cfg)
         read.Number("Port", peer.port, 1, UINT16_MAX, section);
         countries[i] = colorIDs[i] = -1;
         read.Number("Side", countries[i], 0, INT_MAX, section);
-        read.Number("Color", colorIDs[i], 0, AresUI::SlotColors::Limit - 1, section);
+        read.Number("Color", colorIDs[i], 0, INT_MAX - 1, section);
         bool observer = false;
         observers[i] = read.Flag("IsSpectator", observer, section) ? int(observer) : -1;
         if (!peer.name[0]) read.Invalid(section, "Name");
@@ -206,12 +204,11 @@ bool ReadNetwork(const Reader& read, Config& cfg)
         if (i && !ReadAddress(read.Get("Ip", section), peer.ip, cfg.tunnelPort != 0))
             read.Invalid(section, "Ip");
         if (!read.error.empty()) return false;
-        const unsigned bit = 1u << colorIDs[i];
-        if (colors & bit) return reject(L"Each network player must have a different color.");
-        colors |= bit;
         // At startup only, at most 28 comparisons. A hash index for this
         // fixed roster would allocate more than the names and addresses.
         for (int j = 0; j < i; ++j) {
+            if (colorIDs[i] == colorIDs[j]) return reject(L"Each network player must have a different color.");
+            ++ranks[colorIDs[i] > colorIDs[j] ? i : j];
             const auto& other = cfg.players[j];
             if (!_wcsicmp(peer.name, other.name)) return reject(L"Duplicate network player name.");
             if (peer.port == other.port && (cfg.tunnelPort || !strcmp(peer.ip, other.ip)))
@@ -219,7 +216,7 @@ bool ReadNetwork(const Reader& read, Config& cfg)
         }
     }
     for (int i = 0; i < cfg.playerCount; ++i) {
-        const int house = std::popcount(colors & ((1u << colorIDs[i]) - 1));
+        const int house = ranks[i];
         cfg.players[i].house = house;
         auto& slot = cfg.slots[house];
         slot.color = colorIDs[i];
@@ -244,7 +241,6 @@ void ReadSlots(const Reader& read, Config& cfg)
     // entries can be Neutral and Special, not additional computer players.
     const int count = cfg.playerCount + cfg.aiPlayers;
     const bool network = cfg.mode == Mode::Network;
-    unsigned usedColors = 0;
     int participants = count;
     for (int i = 0; i < count; ++i) {
         char key[16], group[32];
@@ -259,10 +255,11 @@ void ReadSlots(const Reader& read, Config& cfg)
         read.Number(key, slot.handicapDifficulty, -1, 2, "HandicapDifficulty");
         if (network) {
             if (slot.country < 0) read.Invalid("HouseCountries", key);
-            if (unsigned(slot.color) >= AresUI::SlotColors::Limit || (usedColors & (1u << slot.color)))
-                read.Invalid("HouseColors", key);
+            // The actual palette is available only in PrepareSkirmish.
+            if (slot.color < 0 || slot.color == INT_MAX) read.Invalid("HouseColors", key);
+            for (int j=0; j<i; ++j)
+                if (slot.color == cfg.slots[j].color) read.Invalid("HouseColors", key);
             if (!read.error.empty()) return;
-            usedColors |= 1u << slot.color;
         }
         if (!network || i >= cfg.playerCount) read.Flag(key, slot.spectator, "IsSpectator");
         slot.startingCredits = cfg.credits;

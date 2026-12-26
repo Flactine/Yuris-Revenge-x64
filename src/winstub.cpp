@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/gesture_pixels.h"
 #include "game/extensions/yrpp_b_commands.h"
 #include "game/spawn_playback.h"
 #include "keyboard.h"
@@ -56,7 +57,9 @@ extern bool Isolated_Input_Playback();
 #include "display/game_dialog_viewport.h"
 #include "display/game_display.h"
 #include "game/battlefield_camera.h"
+#include "game/distribution.h"
 #include "game/client_options.h"
+#include "game/extensions/local_scene.h"
 #include "game/client_icons.h"
 #include "game/type_select.h"
 #include "game/spawn.h"
@@ -66,6 +69,7 @@ extern bool Isolated_Input_Playback();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "display/window_presentation.h"
 #include "display/chat_ime.h"
+#include "game/loading_notes.h"
 #include "game_exit.h"
 #include "resource_ids.h"
 #include "window_data.h"
@@ -254,6 +258,9 @@ static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM pos
 			logical.x < YR::Display::Battlefield_Screen_Left() + YR::Display::Battlefield_Screen_Width();
 	}
 	if (wheel) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (GameExtensions::Distribution::Scroll(GET_WHEEL_DELTA_WPARAM(keys))) return true;
+#endif
 		return YR::Display::Battlefield_Zoom_Input(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys), false,
 			(keys & MK_CONTROL) != 0);
 	}
@@ -342,6 +349,8 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #endif
 {
 #if defined(YR_X64_DX11)
+	if (hwnd==MainWindow && (message==WM_LBUTTONDOWN || message==WM_LBUTTONDBLCLK || message==WM_LBUTTONUP) &&
+		YR::LoadingNotes::Click(message!=WM_LBUTTONUP)) return 0;
 	if (hwnd == MainWindow && GameActive && ScenarioActive) {
 		// Windows may route hover and wheel messages to an inactive window.
 		// Reject them before either the HUD, map or keyboard queue sees them.
@@ -354,6 +363,22 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 	if (hwnd == MainWindow && GameCursor.On_Message(hwnd, message, wParam)) {
 		WindowPresentation::Update_Game_Cursor_Clip(hwnd, MouseCursor && MouseCursor->Is_Captured());
 	}
+    if(hwnd==MainWindow && (message==WM_KEYDOWN||message==WM_KEYUP||message==WM_KILLFOCUS)) {
+        static bool weatherKeys[256]{};
+        if(message==WM_KILLFOCUS) memset(weatherKeys,0,sizeof weatherKeys);
+        else if(wParam<256) {
+            auto& consumed=weatherKeys[wParam];
+            if(consumed && (message==WM_KEYUP || (lParam&(1L<<30)))) {
+                if(message==WM_KEYUP)consumed=false;
+                return 0;
+            }
+            if(message==WM_KEYDOWN && GameInFocus && GameActive && ScenarioActive && TacticalActive &&
+                !SpecialDialog && !WS_Top_Window() && !Game::IsMoviePlaying() && !Session.Messages.Is_Edit() && !UserInputLocked && !GetCapture() &&
+                GameExtensions::LocalScene::Key(unsigned(wParam),(GetKeyState(VK_CONTROL)&0x8000)!=0,(GetKeyState(VK_SHIFT)&0x8000)!=0,true,false)) {
+                consumed=true;Map.Flag_To_Redraw();return 0;
+            }
+        }
+    }
 	auto& lighting = YR::Display::lightingPanel;
 	if (hwnd == MainWindow && lighting.pending &&
 		(message == WM_CLOSE || message == WM_KILLFOCUS || message == WM_DESTROY))
@@ -449,6 +474,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 	LPARAM keyboard_position;
 	WindowPresentation::MappedPoint mouse{};
 	const POINTS client = MAKEPOINTS(lParam);
+	const GameExtensions::Heading::GesturePixels rawPoint(client.x,client.y,message>=WM_MOUSEMOVE && message<=WM_MBUTTONDBLCLK);
 	if (message >= WM_MOUSEMOVE && message <= WM_MBUTTONDBLCLK
 		&& WindowPresentation::GameWindow.Map_Client_Point(hwnd, {client.x, client.y}, mouse)) {
 		const bool press = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK

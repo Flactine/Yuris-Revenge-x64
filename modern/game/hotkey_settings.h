@@ -11,4 +11,5 @@ void Set_Default_Hotkey(const CommandClass* command,int key);
 int Default_Hotkey(const CommandClass* command);
 const CommandClass* Attack_Move_Modifier();
 bool Attack_Move_Held();
+bool Binding_Held(const CommandClass*);
 }

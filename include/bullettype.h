@@ -59,6 +59,8 @@ class BulletTypeClass : public ObjectTypeClass
 		bool IsAnimPalette;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AresUI::Name CustomPalette;
+        bool TrajectoryFacingOnPlane;
+        int TrajectoryFacing,TrajectoryBulletROT;
 #endif
 		bool FirersPalette;
 		int Cluster;

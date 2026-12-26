@@ -292,7 +292,7 @@ bool Start(TechnoClass& site, const TechnoTypeClass& type, double speed, bool bo
         auto& b=static_cast<BuildingClass&>(site);
         if (!b.Class) return false;
         if (type.Fetch_RTTI()!=RTTI_BUILDINGTYPE &&
-            (!HasDock(b,type) || Airport::Native(type) || !Airport::Allows(*b.Class,type))) return false;
+            (!HasDock(b,type) || Airport::Native(type) || !Airport::Allows(b,type))) return false;
     } else if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE || type.Naval || !Ground(type) || (site.Fetch_RTTI()!=RTTI_UNIT && site.Fetch_RTTI()!=RTTI_AIRCRAFT)) return false;
     auto slot = std::make_unique<FactoryClass>();
     Core::Admission admission(&site);

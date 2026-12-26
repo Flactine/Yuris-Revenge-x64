@@ -10,6 +10,7 @@
 #include "yrpp_space.hpp"
 #include "map_rules.h"
 #include "attach_runtime.h"
+#include "unit_parts.h"
 #include "rules_session.h"
 #include "extension.h"
 #include "airctype.h"

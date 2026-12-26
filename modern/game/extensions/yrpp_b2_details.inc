@@ -13,6 +13,7 @@ constexpr bool ContainsPortrait(int x,int y,int width,int height) noexcept {
 constexpr bool ValidMetric(int kind,int index) noexcept {
     if (index<0 || kind<PH_VALUE_HP || kind>YR_B_MARKER_SHIELD) return false;
     switch (kind) {
+    case PH_VALUE_HP: return index<=1; // index 1: apparent disguise health
     case PH_VALUE_STORAGE: return index<=4;
     case PH_VALUE_SPAWNS: case PH_VALUE_SUPER: case PH_VALUE_FACTORY: return index<=2;
     case PH_VALUE_SPAWN_TIMER: return true;

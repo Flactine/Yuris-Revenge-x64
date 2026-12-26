@@ -3,6 +3,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/selected_display.h"
 #include "game/extensions/sea_coverage.h"
 #include "game/extensions/water_art.h"
 #include "game/extensions/yrpp_a_claims.h"
@@ -39,6 +40,7 @@
 #include "capmgr.h"
 #include "game/engine_combat.h"
 #include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/rule_views.h"
 #include <memory>
 #endif
 #include "game/production_index.h"
@@ -203,6 +205,7 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
     if (GameExtensions::Modules::claimed) GameExtensions::Modules::ForgetClaims(object.Fetch_ID());
 #endif
     ProductionIndex::Converted(object);
+    GameExtensions::SelectedDisplay::UniqueConverted(object);
     AresSW::ResetHover();
     // Integer scaling avoids losing a point to floating-point roundoff.
     const auto scaled = static_cast<long long>(object.Strength) * to->MaxStrength / from->MaxStrength;
@@ -332,6 +335,7 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
             GameExtensions::Modules::CargoRetired(b.Fetch_ID());
         if (b.PluginOrder.batch || b.PluginOrder.delay>=0) GameExtensions::UpgradeWork::Cancel(b,false);
         ProductionIndex::Converted(b);
+        GameExtensions::SelectedDisplay::UniqueConverted(b);
         if (owned) owner.Tracking_Add(&b);
         owner.Tracking_Active_Add(&b,true);
         if (!old->BombSight && next.BombSight) BombListInstance.AddDetector(&b);
@@ -518,9 +522,17 @@ bool Ares_Convert_Script(TechnoClass &object)
 
 bool Ares_Convert_Deploy(UnitClass &unit)
 {
-    if (!unit.Deployed || !unit.Class || !unit.Class->IsSimpleDeployer || !Convert(unit, unit.Class->Conversion.Deploy, true)) return false;
-    unit.Deployed = false;
-    return true;
+    if (!unit.Deployed || !unit.Class || !unit.Class->IsSimpleDeployer || !unit.Class->Conversion.Deploy) return false;
+    const int before=unit.Ammo;
+    const auto* view=GameExtensions::RuleViews::Type(unit.Class);
+    const int delta=view ? view->ammoDeploy.delta : 0;
+    const bool apply=!unit.DeployAmmoApplied;
+    const YR::Common::Combat::Engine::Identity identity(&unit);
+    const bool converted=Convert(unit,unit.Class->Conversion.Deploy,true);
+    if (!identity.Matches(&unit)) return converted;
+    if (apply) GameExtensions::RuleViews::ApplyDeploymentAmmo(unit,before,delta);
+    if (converted) unit.Deployed=false;
+    return converted;
 }
 
 bool Ares_Convert_Terrain(FootClass &object)
