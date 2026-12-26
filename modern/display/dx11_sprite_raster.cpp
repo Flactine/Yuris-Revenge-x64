@@ -9,6 +9,7 @@
 #endif
 #include "raster_program.h"
 #include "display_program.h"
+#include "dx11_visible_world.h"
 #include "raster_bins.h"
 #include "dx11_effect_line.h"
 #include "gpu_path_trace.h"
@@ -125,7 +126,7 @@ cbuffer Batch : register(b0) {
     uint initializeScene;
     uint voxelBase;
     uint4 keepColor;
-    float bloomMaximum; float night; float2 bloomPadding;
+    float bloomMaximum; float night; uint worldEnd; float bloomPadding;
     uint terrainRows, terrainBytes, terrainTables, terrainReuse;
     uint4 terrainDirty[2];
 };
@@ -157,6 +158,12 @@ RWStructuredBuffer<uint> reflectionRows : register(u5);
 // Per receiver: original RGB565, 9-bit max alpha and 7-bit generation.
 // Span ownership already serializes overlapping writes, even across passes.
 RWStructuredBuffer<uint> sunPlane : register(u4);
+// Only active for an admitted display extension. Never infer world ownership
+// from a nonblack pixel or a plausible Z. Untagged base pixels stay protected.
+RWStructuredBuffer<uint> receivers : register(u7);
+void BlockReceiver(uint offset) {
+    if (worldEnd) receivers[offset] = 0u;
+}
 )"
 #include "dx11_bloom_color_shader.inc"
 #include "dx11_emission_shader.inc"
@@ -186,6 +193,7 @@ void Emission(uint offset, uint color, float strength, float transmission, bool 
     }
 }
 void BlockBloom(uint offset, float transmission) {
+    BlockReceiver(offset);
     if (nativePlanes & 16u) waterPlane[offset] = 0;
     if (nativePlanes & 8u) {
         float4 blocked = float4(0, 0, 0, 1);
@@ -344,7 +352,7 @@ uint Blend565(uint source, uint background, uint blendMode, uint mask) {
     return color & 65535u;
 }
 
-bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIndex, bool ordered,
+bool CompositePixel(Command command, uint id, uint offset, uint index, int z, uint warpIndex, bool ordered,
     uint reload, bool hidden, uint edgeAlpha, bool resolved = false) {
     if (index == 0u) return true;
     uint packed;
@@ -359,6 +367,7 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
     } else if (!resolved && z >= int(packed >> 16)) return true;
 
     uint color;
+    uint facadeHeight = 0u;
     uint emissionColor = 0;
     float emissionVisibility = 1;
     [branch] if (command.emission > 0 && (nativePlanes & 1u))
@@ -403,7 +412,11 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
         // light. Keep the authored emission and selection tint independent.
         [branch] if (command.lightStride) {
             uint y = warpIndex/uint(command.width);
-            uint gain = ReadByte(command.lightOffset + warpIndex + y*(command.lightStride-uint(command.width)));
+            uint step = 1u + (command.lightStride >> 31u);
+            uint at = command.lightOffset + y*(command.lightStride & 0x7fffffffu)
+                + (warpIndex-y*uint(command.width))*step;
+            uint gain = ReadByte(at);
+            [branch] if (step == 2u && (nativePlanes & 1024u)) facadeHeight = ReadByte(at + 1u);
             uint3 limit = uint3(31,63,31);
             uint3 rgb = (source >> uint3(11,5,0)) & limit;
             rgb = min(limit, (rgb*gain+64u)>>7u);
@@ -478,6 +491,19 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
             }
             waterPlane[offset] = tag;
         }
+        [branch] if (worldEnd && (command.mode != ShadowMode || id >= worldEnd)) {
+            // Only opaque winning bodies can replace a receiver. Transparent
+            // effects, HUD art and foreground sprites are not solid surfaces.
+            bool body = command.mode == 0u || command.mode == IndexedMode || command.mode == VoxelMode;
+            bool visible = id < worldEnd && body && !lightOnly && command.shadeOffset != 0xffffffffu;
+            [branch] if (visible) {
+                uint alpha = SceneAlpha(offset);
+                visible = alpha >= 127u && alpha < 256u;
+            }
+            uint sampleKind = facadeHeight ? 8u | (facadeHeight << 4u) : (command.mode == VoxelMode ? 7u : 6u);
+            receivers[offset] = visible ? sampleKind : 0u;
+            if (nativePlanes & 2048u) receivers[width*height + offset] = 0u;
+        }
         float transmission = command.mode == ShadowMode ? shadowTransmission :
             command.mode == Blend25Mode ? 0.25 : command.mode == Blend50Mode ? 0.5 : command.mode == Blend75Mode ? 0.75 : 0;
         bool building = command.emissionPaletteOffset != 0xffffffffu && (command.emissionPaletteOffset & 0x80000000u) != 0;
@@ -488,8 +514,8 @@ bool CompositePixel(Command command, uint offset, uint index, int z, uint warpIn
     return true;
 }
 
-bool Composite(Command command, uint offset, uint index, int z, uint warpIndex, bool ordered, uint reload) {
-    return CompositePixel(command, offset, index, z, warpIndex, ordered, reload, false, 0u);
+bool Composite(Command command, uint id, uint offset, uint index, int z, uint warpIndex, bool ordered, uint reload) {
+    return CompositePixel(command, id, offset, index, z, warpIndex, ordered, reload, false, 0u);
 }
 
 static const uint WaveMode = 1024u;
@@ -574,6 +600,7 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
             if (mask == 0u) continue;
             color = Brighten565(packed, mask, command.tint);
         }
+        if (command.mode == SpotlightMode || command.mode == SparkMode) BlockReceiver(offset);
         if (command.mode == SparkMode) {
             if (nativePlanes & 16u) waterPlane[offset] = 0;
             Emission(offset, color, command.emission, 0);
@@ -652,6 +679,15 @@ void Illuminate(Command cmd, uint column, uint y, uint offset) {
     // Reflect local light according to the surface colour. Saturating the
     // response preserves detail under overlapping explosions.
     float3 light = tint * (cmd.emission * falloff * falloff);
+    // Accumulate only the contribution already evaluated for this pixel.
+    // The worker owns the whole per-pixel command list. No light list,
+    // command bounds, source coordinates or hidden pixels cross the ABI.
+    [branch] if (nativePlanes & 2048u) {
+        uint i = width*height + offset;
+        uint3 prior = (receivers[i] >> uint3(20,10,0)) & 1023u;
+        uint3 sum = min(uint3(1023u,1023u,1023u), prior + uint3(light*256.0 + 0.5));
+        receivers[i] = (sum.r << 20) | (sum.g << 10) | sum.b;
+    }
     float3 lit = rgb + (1.0-rgb) * (0.12 + 0.88*rgb) * light / (1.0 + 0.55*light);
     uint3 outRGB = uint3(saturate(lit)*levels + 0.5);
     colorDepth[offset] = (packed & 0xffff0000u) | (outRGB.r << 11) | (outRGB.g << 5) | outRGB.b;
@@ -747,7 +783,7 @@ void RasterizeVehicles(uint3 thread : SV_DispatchThreadID) {
         bodyZ = z;
         break;
     }
-    if (sampleIndex) Composite(commands[body], offset, sampleIndex, bodyZ, 0, false, 2u);
+    if (sampleIndex) Composite(commands[body], body, offset, sampleIndex, bodyZ, 0, false, 2u);
     // Retain painter order and integer rounding for overlapping penumbrae.
     [loop] for (uint j = shadowBegin; j < shadowEnd; ++j) {
         Command cmd = commands[binIndices[j]];
@@ -765,7 +801,7 @@ void RasterizeVehicles(uint3 thread : SV_DispatchThreadID) {
         [branch] if (radius) index = SunVoxel(at,int(radius));
         else index = projected[at] & 255u;
 
-        if (index) Composite(cmd, offset, index, z, 0, false, 2u);
+        if (index) Composite(cmd, binIndices[j], offset, index, z, 0, false, 2u);
     }
 }
 
@@ -916,13 +952,14 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
         if (!indices[k]) continue;
 #ifdef SHP_BLEND
         uint offset = scanline + p.x + k;
+        BlockReceiver(offset);
         colorDepth[offset] = (depth[k] << 16) | colors[k];
         if (nativePlanes & 128u) sunPlane[offset] = 0u;
         if (nativePlanes & 16u) waterPlane[offset] = 0u;
 #else
         Command winner = commands[winners[k]];
         uint light = (p.y - uint(winner.y)) * uint(winner.width) + p.x + k - uint(winner.x);
-        CompositePixel(winner, scanline + p.x + k, indices[k], int(depth[k]), light, false, 2u, false, 0u, true);
+        CompositePixel(winner, winners[k], scanline + p.x + k, indices[k], int(depth[k]), light, false, 2u, false, 0u, true);
 #endif
     }
 }
@@ -949,7 +986,7 @@ uint TerrainTag(Command command, Row data, uint pixel, uint tile, bool isTerrain
     uint tag = coast ? (wet ? 0xc0008080u : 0x40000000u) : (material == 9u ? 0x80008080u : 0u);
     // Distinguish flat TMP from an occluding sprite (zero).
     // The low word must never match a reflected row.
-    if (!tag && (nativePlanes & 64u)) {
+    if (!tag && (nativePlanes & (64u | 256u))) {
         bool soil = !isTerrainExtra && (material == 0u || material == 13u || material == 14u);
         // A TMP edge advances two columns per scanline. Only
         // its outer eight columns can meet the filter below.
@@ -957,6 +994,22 @@ uint TerrainTag(Command command, Row data, uint pixel, uint tile, bool isTerrain
         tag = 0x20000000u | (soil ? 0x00010000u : 0u) | (edge ? 0x00020000u : 0u);
     }
     return tag;
+}
+
+// Match render_api.h. Reuse the compressed TMP history without adding a
+// second material cache. Extra dry tags must not change the native water view.
+void StoreTerrain(uint offset, uint alpha, uint tag, bool world, uint geometry) {
+    if (worldEnd) {
+        uint kind = (tag & 0x80000000u) ? ((tag & 0x40000000u) ? 5u : 4u) :
+            (tag & 0x40000000u) ? 3u : (tag & 0x20000000u) ? ((tag & 0x10000u) ? 2u : 1u) : 0u;
+        if ((nativePlanes & 512u) && kind) kind |= geometry & 0xfff0u;
+        receivers[offset] = world && alpha >= 127u && alpha < 256u ? kind : 0u;
+        if (nativePlanes & 2048u) receivers[width*height + offset] = 0u;
+    }
+    if (nativePlanes & 16u) {
+        if (!(nativePlanes & 64u) && (tag & 0x20000000u)) tag = 0u;
+        waterPlane[offset] = alpha ? tag : 0u;
+    }
 }
 
 // One viewport, 8 bytes per pixel. The key needs the native Z and resolved
@@ -1000,14 +1053,17 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
         uint2 old = terrainHistory[offset];
         [branch] if ((old.x & (0xffff00ffu | TerrainTransient)) == key && alpha < 256u) {
             colorDepth[offset] = (old.x & TerrainUntouched) ? packed : old.y;
-            if (nativePlanes & 16u)
-                waterPlane[offset] = alpha ? ExpandTerrainTag(old.x) : 0u;
+            // u1 is scratch outside the exclusive terrain dispatch. Its
+            // optional companion plane follows exactly the same dirty blocks.
+            uint recovered = 0u;
+            [branch] if (nativePlanes & 512u) recovered = warpSnapshot[offset];
+            if (nativePlanes & (16u | 256u)) StoreTerrain(offset, alpha, ExpandTerrainTag(old.x), true, recovered);
             return;
         }
     }
     bool stable = alpha < 256u;
     bool painted = false;
-    uint tag = 0u;
+    uint tag = 0u, geometry = 0u;
     uint2 bin = bins[(y / 8u) * binsX + x / 16u];
     for (uint i = 0; i < bin.y; ++i) {
         uint id = binIndices[bin.x + i];
@@ -1036,20 +1092,24 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
         uint z = (uint(cmd.baseZ) + depth) & 65535u;
         if (writesZ && z > (packed >> 16)) continue;
         if (cmd.voxelY == 0xffffffffu) {
-            if (!painted && (nativePlanes & 16u)) stable = false;
+            if (!painted && (nativePlanes & (16u | 256u))) stable = false;
             if ((packed & 65535u) != tile || (writesZ && z != (packed >> 16))) continue;
         } else {
             painted = true;
             packed = Terrain_Apply_Pixel(packed, tile, uint(cmd.baseZ), depth, writesZ);
         }
-        if (nativePlanes & 16u) tag = TerrainTag(cmd, data, pixel, tile, extra);
+        if (nativePlanes & (16u | 256u)) {
+            tag = TerrainTag(cmd, data, pixel, tile, extra);
+            geometry = extra ? 0u : cmd.lightOffset;
+        }
     }
     if (terrainReuse) {
         uint meta = key | PackTerrainTag(tag) | (painted ? 0u : TerrainUntouched);
         terrainHistory[offset] = uint2(stable ? meta : TerrainTransient, packed);
+        [branch] if (nativePlanes & 512u) warpSnapshot[offset] = geometry;
     }
     colorDepth[offset] = packed;
-    if (nativePlanes & 16u) waterPlane[offset] = alpha ? tag : 0u;
+    if (nativePlanes & (16u | 256u)) StoreTerrain(offset, alpha, tag, true, geometry);
 }
 
 void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
@@ -1125,6 +1185,7 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                         if (kind == 4u) color ^= 65535u;
                     }
                     if (kind == 5u) color = state & 65535u;
+                    BlockReceiver(scanline + column);
                     colorDepth[scanline + column] = (colorDepth[scanline + column] & 0xffff0000u) | color;
                 }
             } else if (direct) {
@@ -1166,10 +1227,10 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                     } else {
                         colorDepth[offset] = Terrain_Apply_Pixel(before, tile, uint(command.baseZ), depth, writesTerrainZ);
                     }
-                    [branch] if ((nativePlanes & 16u) &&
+                    [branch] if ((nativePlanes & (16u | 256u)) &&
                             (!writesTerrainZ || ((uint(command.baseZ) + depth) & 65535u) <= (before >> 16))) {
                         uint tag = TerrainTag(command, data, pixel, tile, isTerrainExtra);
-                        waterPlane[offset] = alpha ? tag : 0u;
+                        StoreTerrain(offset, alpha, tag, commandIndex < worldEnd, isTerrainExtra ? 0u : command.lightOffset);
                     }
                     if (!materialOnly) Emission(offset, 0, 0, 0);
                 }
@@ -1199,7 +1260,7 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                         int z = data.baseZ;
                         if (rawEffect && data.depthOffset != 0xffffffffu)
                             z -= int(ReadByte(data.depthOffset + column - x));
-                        if (!Composite(command, scanline + column, index, z,
+                        if (!Composite(command, commandIndex, scanline + column, index, z,
                             row * uint(command.width) + column - x, false, 2u)) return;
                     }
                 } else {
@@ -1236,7 +1297,7 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                                 z = command.baseZ - depth;
                             }
                             uint dest = column - cut;
-                            if (!Composite(command, scanline + dest, index, z,
+                            if (!Composite(command, commandIndex, scanline + dest, index, z,
                                 row * uint(command.width) + dest - x, false, 2u)) return;
                         }
                         ++column;
@@ -1342,7 +1403,7 @@ void OrderedRLE() {
                 }
                 bool hidden;
                 uint dest = OrderedAddress(cmd, origin, edge, x, y, hidden);
-                if (!CompositePixel(cmd, dest, index, z, dest + data.firstColumn, true, reload,
+                if (!CompositePixel(cmd, commandBegin, dest, index, z, dest + data.firstColumn, true, reload,
                         hidden, edge.w + 8u * dest + 4u)) return;
             }
             x += run;
@@ -1374,7 +1435,8 @@ struct BatchConstants {
     unsigned initializeScene;
     unsigned voxelBase;
     ScenePlaneRect keepColor;
-    float bloomMaximum, night, bloomPadding[2];
+    float bloomMaximum, night;
+    UINT worldEnd{}, bloomPadding{};
     UINT terrainRows{}, terrainBytes{}, terrainTables{}, terrainReuse{};
     UINT terrainDirty[8]{};
 };
@@ -2151,8 +2213,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 UINT(command.x + command.width), UINT(command.y + command.height)});
         if (command.lightStride && (ordered || command.voxelSlot!=SpriteRasterCommand::NoVoxel ||
             (command.mode!=SceneRasterMode::LitSprite && command.mode!=SceneRasterMode::IndexedSprite) ||
-            command.lightStride<unsigned(command.width) ||
-            command.lightOffset + std::uint64_t(command.height-1)*command.lightStride + command.width > byteCount))
+            command.Light_Pitch() < std::uint64_t(command.width) * command.Light_Step() ||
+            command.lightOffset + command.Light_Bytes() > byteCount))
             return false;
         const auto& kept = planes.keepColor;
         if (unsigned(command.y) < kept.bottom && unsigned(command.y + command.height) > kept.top &&
@@ -2562,7 +2624,8 @@ struct Dx11SpriteRaster::State {
         ComPtr<ID3D11UnorderedAccessView> output;
         UINT capacity = 0;
         bool ready = false;
-    } light, water, reflection, sun;
+    } light, water, reflection, sun, visible, overlay;
+    std::unique_ptr<Dx11VisibleWorld> extension;
     bool hasWaves{};
     struct TerrainKey {
         std::uint64_t stream{}, commands{};
@@ -2575,13 +2638,13 @@ struct Dx11SpriteRaster::State {
     // Compare the actual immutable prefixes then, never their borrowed pointers.
     struct TerrainView {
         TerrainKey key{};
-        AuxiliaryPlane plane;
+        AuxiliaryPlane plane, geometry;
         std::unique_ptr<unsigned char[]> snapshot;
         unsigned snapshotBytes{};
         std::uint64_t used{};
         bool refresh{};
 
-        unsigned Cost() const { return plane.capacity * 8u + snapshotBytes; }
+        unsigned Cost() const { return plane.capacity * 8u + geometry.capacity * 4u + snapshotBytes; }
 
         bool Matches(const SpriteRasterInput& input, const TerrainKey& next) const
         {
@@ -2656,6 +2719,15 @@ struct Dx11SpriteRaster::State {
 
     TerrainView* SelectTerrain(const SpriteRasterInput& input, TerrainKey next, BatchConstants& constants)
     {
+        const bool geometry = (next.material & 512u) != 0;
+        if (!geometry && (previousTerrain.material & 512u)) {
+            // Only on exit from a geometry pass, bounded by the eight LRU slots.
+            for (auto& entry : landscapes) if (entry.geometry.capacity) {
+                if (activeTerrain == &entry) activeTerrain = nullptr;
+                terrainBytesUsed -= entry.Cost();
+                entry = {};
+            }
+        }
         const bool settled = previousTerrain == next;
         previousTerrain = next;
         const unsigned pixels = next.width * next.height;
@@ -2704,13 +2776,15 @@ struct Dx11SpriteRaster::State {
         // Do not evict a settled view for every step of continuous scrolling.
         if (!settled) return nullptr;
         const unsigned snapshot = SnapshotBytes(input, next);
-        const unsigned cost = pixels * 8u + snapshot;
+        const unsigned cost = pixels * (geometry ? 12u : 8u) + snapshot;
+        if (cost > TerrainBudget) return nullptr;
         // When the byte budget fills before the slot limit, reuse the
         // victim's UAV instead of allocating another one for an empty slot.
         auto* slot = empty && terrainBytesUsed <= TerrainBudget - cost ? empty : oldest;
         activeTerrain = nullptr;
         terrainBytesUsed -= slot->Cost();
         if (slot->plane.capacity != pixels) slot->plane = {};
+        if (!geometry || slot->geometry.capacity != pixels) slot->geometry = {};
         slot->snapshot.reset();
         slot->snapshotBytes = 0;
         slot->used = 0;
@@ -2722,7 +2796,10 @@ struct Dx11SpriteRaster::State {
             terrainBytesUsed -= victim->Cost();
             *victim = {};
         }
-        if (!EnsurePlane(slot->plane, pixels, 8)) return nullptr;
+        if (!EnsurePlane(slot->plane, pixels, 8) || (geometry && !EnsurePlane(slot->geometry, pixels, 4))) {
+            *slot = {};
+            return nullptr; // No history. The raster still writes the current geometry directly.
+        }
         slot->key = next;
         slot->Remember(input, snapshot);
         terrainBytesUsed += slot->Cost();
@@ -3034,6 +3111,12 @@ struct Dx11SpriteRaster::State {
 Dx11SpriteRaster::Dx11SpriteRaster() = default;
 Dx11SpriteRaster::~Dx11SpriteRaster() = default;
 
+ID3D11ShaderResourceView* Dx11SpriteRaster::Extension_View() const noexcept
+{
+    return state && state->visible.ready && state->extension && state->extension->Current()
+        ? state->visible.view.Get() : nullptr;
+}
+
 ID3D11ShaderResourceView* Dx11SpriteRaster::Emission_View() const noexcept
 {
     return state && state->light.ready ? state->light.view.Get() : nullptr;
@@ -3076,6 +3159,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
 {
     if (state) {
         state->light.ready = state->water.ready = state->reflection.ready = false;
+        state->visible.ready = false;
         state->bloomVisibility.Reset();
     }
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -3233,6 +3317,42 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         bloomSettings.maxBrightness.load(std::memory_order_relaxed), 0, {}};
     const UINT pixels = input.width * input.height;
     constexpr UINT zero[4]{};
+    // Restrict both reads and writes to a verified, live tactical mapping.
+    // Keep the shader-facing buffer exact: a smaller next frame must never
+    // expose the unused tail of an older (possibly different player's) view.
+    const auto* render = input.render;
+    const auto& world = input.planes.world;
+    if (render && render->count && render->worldEnd && render->worldEnd <= input.commands.size() &&
+        terrainEnd <= render->worldEnd && !chrono && !input.planes.pausePixels && input.planes.color &&
+        !input.planes.pauseArea.Area() && world.right > world.left && world.bottom > world.top &&
+        world.right <= input.width && world.bottom <= input.height &&
+        render->frame.width == input.width && render->frame.height == input.height &&
+        render->frame.left == world.left && render->frame.top == world.top &&
+        render->frame.right == world.right && render->frame.bottom == world.bottom) {
+        if (!batch.extension) batch.extension.reset(new (std::nothrow) Dx11VisibleWorld);
+        if (batch.extension && batch.extension->Begin(device, *render)) {
+            // Optional second plane occupies the same u7 buffer. Its size
+            // depends only on the requested inputs, never on hidden lights.
+            const bool lights = (batch.extension->Inputs() & YR_RENDER_LOCAL_LIGHT) != 0;
+            const unsigned words = lights ? 2u * pixels : pixels;
+            if (batch.visible.capacity != words) batch.visible = {};
+            if (batch.overlay.capacity != pixels) batch.overlay = {};
+            if (words >= pixels && batch.EnsurePlane(batch.visible, words, 4) && batch.EnsurePlane(batch.overlay, pixels, 4)) {
+                constants.worldEnd = render->worldEnd;
+                constants.nativePlanes |= 256u;
+                if (batch.extension->Inputs() & YR_RENDER_TILE_GEOMETRY) constants.nativePlanes |= 512u;
+                if (batch.extension->Inputs() & YR_RENDER_BUILDING_HEIGHT) constants.nativePlanes |= 1024u;
+                if (lights) constants.nativePlanes |= 2048u;
+                if (!terrainEnd) context.ClearUnorderedAccessViewUint(batch.visible.output.Get(), zero);
+            } else {
+                batch.extension->AllocationFailed();
+            }
+        }
+    } else if (batch.extension) {
+        batch.extension.reset();
+        batch.visible = {};
+        batch.overlay = {};
+    }
     if (effects.sun) {
         const bool growing = batch.sun.capacity < pixels;
         if (!batch.EnsurePlane(batch.sun, pixels, 4)) return fail(RasterFailure::Allocation);
@@ -3294,12 +3414,13 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());
     context.CSSetShaderResources(0, ARRAYSIZE(views), views);
     context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
+    if (constants.worldEnd) context.CSSetUnorderedAccessViews(7, 1, batch.visible.output.GetAddressOf(), nullptr);
 
     ID3D11UnorderedAccessView* nullUav = nullptr;
     ID3D11ShaderResourceView* nullView = nullptr;
     const RECT full{0, 0, static_cast<LONG>(input.width), static_cast<LONG>(input.height)};
     const State::TerrainKey key{stream.id, stream.commandId, input.width, input.height, terrainEnd,
-        constants.nativePlanes & (16u | 64u), stream.rows, stream.words, stream.tables};
+        constants.nativePlanes & (16u | 64u | 256u | 512u), stream.rows, stream.words, stream.tables};
     auto* history = batch.SelectTerrain(input, key, constants);
 #ifndef YR_MODERN_BUILD
     if (terrainHistoryCheck) {
@@ -3314,6 +3435,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             constants.terrainBytes = stream.words * 4u;
             constants.terrainTables = stream.tables;
             context.CSSetUnorderedAccessViews(6, 1, history->plane.output.GetAddressOf(), nullptr);
+            if (history->geometry.capacity)
+                context.CSSetUnorderedAccessViews(1, 1, history->geometry.output.GetAddressOf(), nullptr);
             YR_VXL_ADD(terrain_replays, constants.terrainReuse >= 2u ? 1 : 0);
         }
         constants.commandEnd = terrainEnd;
@@ -3328,7 +3451,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         YR_VXL_ADD(terrain_dispatch,1);
         YR_VXL_ADD(terrain_draws,terrainEnd);
         context.Dispatch(constants.binsX, RoundUpGroups(input.height, GroupHeight), 1);
-        if (history) context.CSSetUnorderedAccessViews(6, 1, &nullUav, nullptr);
+        if (history) {
+            context.CSSetUnorderedAccessViews(6, 1, &nullUav, nullptr);
+            if (history->geometry.capacity) context.CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
+        }
         constants.initializeScene = 0;
     }
     const auto ordinary = [&](UINT first, UINT last, const RasterWork& work) {
@@ -3553,11 +3679,19 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     if (water) context.CSSetUnorderedAccessViews(3, 1, &nullUav, nullptr);
     if (effects.sun) context.CSSetUnorderedAccessViews(4, 1, &nullUav, nullptr);
     if (reflection) context.CSSetUnorderedAccessViews(5, 1, &nullUav, nullptr);
+    if (constants.worldEnd) context.CSSetUnorderedAccessViews(7, 1, &nullUav, nullptr);
     context.CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
 
-    if (FAILED(device.GetDeviceRemovedReason())) return fail(RasterFailure::DeviceRemoved);
+    if (complete && constants.worldEnd) {
+        batch.visible.ready = batch.extension->Execute(context, *render, batch.sceneView.Get(),
+            batch.visible.view.Get(), batch.visible.output.Get(), batch.overlay.view.Get(), batch.overlay.output.Get());
+    }
+    if (FAILED(device.GetDeviceRemovedReason())) {
+        batch.visible.ready = false;
+        return fail(RasterFailure::DeviceRemoved);
+    }
     if (!complete) return fail(RasterFailure::Projection);
     batch.emitters = effects.emitters;
     batch.light.ready = emission;

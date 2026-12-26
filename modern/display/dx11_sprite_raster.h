@@ -18,6 +18,7 @@ struct ID3D11ShaderResourceView;
 namespace YR::Display {
 
 struct RadarMap;
+struct RenderSubmission;
 
 enum class SceneRasterMode : unsigned {
     LitSprite = 0,
@@ -135,8 +136,21 @@ struct SpriteRasterCommand {
     }
     float emission = 0; // Linear-light energy multiplier; zero never emits.
     unsigned emissionPaletteOffset = NoShade;
-    // Optional YRD1 gain plane in the immutable sprite byte snapshot.
+    // Optional facade bytes. The high bit selects interleaved gain and
+    // height. The immutable stream and the 72-byte command stay shared
+    // between the CPU replay, the clipped publication and the GPU raster.
     unsigned lightOffset{}, lightStride{};
+    static constexpr unsigned PairedLight = 0x80000000u;
+    unsigned Light_Step() const { return (lightStride >> 31) + 1u; }
+    unsigned Light_Pitch() const { return lightStride & ~PairedLight; }
+    unsigned Light_Byte(unsigned column, unsigned row) const
+    {
+        return lightOffset + row * Light_Pitch() + column * Light_Step();
+    }
+    std::uint64_t Light_Bytes() const
+    {
+        return std::uint64_t(height - 1) * Light_Pitch() + std::uint64_t(width) * Light_Step();
+    }
     unsigned short Relight(unsigned short color, unsigned gain) const
     {
         const auto channel=[&](unsigned shift,unsigned limit) {
@@ -147,6 +161,13 @@ struct SpriteRasterCommand {
     }
     unsigned Emission_Table() const { return emissionPaletteOffset & ~BuildingEmission; }
 
+    // TMP commands have no facade. Keep their level/ramp in lightOffset
+    // with zero stride so retained and replayed commands have identical data.
+    static constexpr unsigned Tile_Geometry(int level, int ramp)
+    {
+        return unsigned(level) <= 63 && unsigned(ramp) <= 20 ?
+            0x8000u | (unsigned(level) << 9) | (unsigned(ramp) << 4) : 0;
+    }
     // Keep the low RGB565 tint zero for CPU replay of terrain.
     static constexpr unsigned Tile_Material(unsigned type) { return (type & 255u) << 16; }
 
@@ -415,6 +436,7 @@ struct SpriteRasterInput {
     const RadarMap* radar{}; // Borrowed from the immutable sidebar placement.
     ChronoView chrono{};
     WaterView water{};
+    const RenderSubmission* render{}; // Optional. Borrowed only through Render.
 };
 
 enum class RasterFailure : unsigned {
@@ -434,6 +456,9 @@ public:
         const SpriteRasterInput& input);
     ID3D11ShaderResourceView* Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
         const SpriteRasterInput& input, RasterFailure& failure);
+    // Optional display-only replacement. The native color/depth view is
+    // still authoritative for retained copies, replay and transitions.
+    ID3D11ShaderResourceView* Extension_View() const noexcept;
     // Structured uint2, packed RGBA16F (linear light and HUD occlusion).
     ID3D11ShaderResourceView* Emission_View() const noexcept;
     ScenePlaneRect Emission_Bounds() const noexcept;

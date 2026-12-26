@@ -64,6 +64,7 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_status.cpp
     ares_ui.cpp
     extensions/extension_sidebar.cpp
+    extensions/render_host.cpp
     extensions/rules_session.cpp
     extensions/phase3_rules.cpp
     extensions/rule_views.cpp
@@ -261,6 +262,9 @@ if(BUILD_TESTING)
         endforeach()
         set_tests_properties(yr_game_${name}_hardware PROPERTIES SKIP_RETURN_CODE 77)
     endfunction()
+    yr_add_scene_check(render_pass render_pass)
+    # d3dcompiler builds only the test provider. All host stages use the game's DXBC.
+    target_link_libraries(yr_game_render_pass_check PRIVATE d3dcompiler)
     yr_add_scene_check(raster water)
     yr_add_scene_check(loading presenter)
     target_sources(yr_game_loading_check PRIVATE ../display/dx11_presenter.cpp)
@@ -402,6 +406,16 @@ if(BUILD_TESTING)
     target_compile_definitions(yr_extension_short_table PRIVATE YR_EXTENSION_TEST_SHORT_TABLE)
     target_compile_definitions(yr_extension_rejected_start PRIVATE YR_EXTENSION_TEST_REJECT_START)
     target_compile_definitions(yr_extension_short_v2 PRIVATE YR_EXTENSION_TEST_SHORT_V2)
+    include("${PROJECT_SOURCE_DIR}/tools/yrpp_sdk_tests/render_probe.cmake")
+    yr_render_example("${CMAKE_CURRENT_SOURCE_DIR}/extensions"
+        yr_render_example_a yr_render_example_b yr_render_failed_connect)
+    target_compile_definitions(yr_render_example_b PRIVATE YR_RENDER_EXAMPLE_KEY=0x52454e4445523032ull)
+    target_compile_definitions(yr_render_failed_connect PRIVATE YR_RENDER_TEST_FAIL_CONNECT)
+    add_executable(yr_render_host_check extensions/render_host_check.cpp extensions/render_host.cpp)
+    target_link_libraries(yr_render_host_check PRIVATE yr_modern_core)
+    add_dependencies(yr_render_host_check yr_render_example_a yr_render_example_b yr_render_failed_connect)
+    add_test(NAME yr_render_host_check COMMAND yr_render_host_check
+        $<TARGET_FILE:yr_render_example_a> $<TARGET_FILE:yr_render_example_b> $<TARGET_FILE:yr_render_failed_connect>)
     add_executable(yr_extension_check extensions/extension_check.cpp)
     target_link_libraries(yr_extension_check PRIVATE yr_modern_core)
     add_dependencies(yr_extension_check yr_extension_sample yr_extension_short_table yr_extension_rejected_start yr_extension_short_v2)

@@ -2,6 +2,10 @@
 
 Phobos 与万花镜每项移植先按[移植工作规则](EXTENSION-PORTING.md)查现有能力。需要改公共入口时，按实际操作和公共定义两项核对[共享登记表](EXTENSION-WORK.md)。
 
+### 战场渲染扩展
+
+宿主提供 [`yr.render.device` 与 `yr.render.pass` ABI 1](RENDER-API.md)。在 [C 接口](game/extensions/render_api.h) 登记可选阶段，按 [HLSL 约定](game/extensions/render_pass.inc) 读取当前可见画面。场景、地块、建筑高度和局部光照随该阶段提供。扩展无需持有原生设备，也无需绑定其他 DLL。
+
 ### 万花镜第四阶段第七轮
 
 本轮 40 项沿用已发布的接口。没有新增公开函数、回调或服务版本。宿主内部使用的吊点索引、连发检查、隐藏建筑加成与生产预留均不向 DLL 暴露。见[接口归属](EXTENSION-WORK.md#第四阶段第七轮的接口归属)和[第七轮集成](PHOBOS-EXTENSION.md#第七轮集成与验收范围)。

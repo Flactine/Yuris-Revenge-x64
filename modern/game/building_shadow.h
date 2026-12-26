@@ -45,9 +45,11 @@ struct FactoryArt {
 };
 FactoryArt Factory_Art(const BuildingClass&);
 struct FacadeLight;
+struct FacadeSamples;
 struct FacadeView {
     const FacadeLight* map{};
     int left{}, top{};
+    const FacadeSamples* samples{};
 };
 inline thread_local FacadeView facade;
 struct FacadeScope {
@@ -58,7 +60,8 @@ struct FacadeScope {
     ~FacadeScope() { facade=saved; }
 };
 FacadeView Animation_Facade(const AnimClass*);
-FacadeView Building_Facade(const BuildingClass&, const void* image, int x, int y);
+FacadeView Building_Facade(const BuildingClass&, const void* image, int x, int y,
+    bool lighting = true, bool height = false);
 struct BuildingSilhouette;
 bool Read_Building_Silhouette(BuildingSilhouette&, SHPStruct*, int frame, int width, int height);
 bool Replaces_Building_Shadow(const BuildingClass&, const void* image, int frame);

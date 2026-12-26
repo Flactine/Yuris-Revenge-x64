@@ -151,6 +151,7 @@ def bundle():
     files, contracts = schema(entries, services)
     generated = {CATALOG: catalogue(files), CONTRACTS: contracts}
     data = dict(generated)
+    data["render_pass.inc"] = public_header("render_pass.inc")
     pending = files | {f.name for f in EXT.glob("yrpp*.hpp")} | {"yrpp_building.h", "extension.h"}
     while pending:
         name = pending.pop()
@@ -404,12 +405,14 @@ def archive(path, data, guide):
             if "sdk/" + include not in payload:
                 raise ValueError(f"missing dependency {include} in {name}")
     payload["SERVICES.md"] = guide
-    for sample in ("client_module.cpp", "client_loader.cpp", "abi_layout.cpp",
+    for sample in ("render_probe.cmake", "render_example.cpp", "render_example.hlsl",
+                   "client_module.cpp", "client_loader.cpp", "abi_layout.cpp",
                    "abi_c.c", "compare_layout.cmake"):
         payload["examples/" + sample] = (ROOT / "tools/yrpp_sdk_tests" / sample).read_text("utf-8-sig")
     for name, source in [("README.md", "modern/YRPP-X64-SDK.md"), ("COPYING.md", "COPYING.md"),
                          ("LICENSE", "LICENSE"), ("CMakeLists.txt", "tools/yrpp_sdk.cmake"),
                          ("YRPP-X64-EVENTS.md", "modern/YRPP-X64-EVENTS.md"),
+                         ("RENDER-API.md", "modern/RENDER-API.md"),
                          ("yrpp_catalog_check.cpp", "modern/game/yrpp_catalog_check.cpp")]:
         payload[name] = (ROOT / source).read_text("utf-8-sig")
     check_protocol((ROOT / "modern/network/protocol.h").read_text("utf-8-sig"), payload["README.md"])

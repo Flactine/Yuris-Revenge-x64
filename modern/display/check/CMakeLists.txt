@@ -89,6 +89,14 @@ add_test(NAME dx11_hdr_bloom_warp COMMAND yr_dx11_hdr_bloom_check warp)
 add_test(NAME dx11_hdr_bloom_hardware COMMAND yr_dx11_hdr_bloom_check hardware)
 set_tests_properties(dx11_hdr_bloom_hardware PROPERTIES SKIP_RETURN_CODE 77)
 
+add_executable(yr_dx11_render_pass_check dx11_render_pass_check.cpp
+    ../dx11_sprite_raster.cpp ../dx11_voxel_raster.cpp ../../spotlight_brighten.cpp)
+target_compile_features(yr_dx11_render_pass_check PRIVATE cxx_std_20)
+target_compile_definitions(yr_dx11_render_pass_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(yr_dx11_render_pass_check PRIVATE d3d11 dxgi d3dcompiler)
+add_test(NAME dx11_render_pass_warp COMMAND yr_dx11_render_pass_check warp)
+add_test(NAME dx11_render_pass_hardware COMMAND yr_dx11_render_pass_check hardware)
+set_tests_properties(dx11_render_pass_hardware PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(yr_dx11_water_check dx11_water_check.cpp
     ../dx11_frame_renderer.cpp ../dx11_sprite_raster.cpp ../dx11_voxel_raster.cpp ../../spotlight_brighten.cpp)
 target_compile_features(yr_dx11_water_check PRIVATE cxx_std_20)

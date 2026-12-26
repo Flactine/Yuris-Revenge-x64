@@ -221,6 +221,50 @@ private:
     }
 };
 
+// Optional interleaved stream for the fixed-width sprite command. The second
+// byte keeps YRD1's sentinel (0 = missing, 1 = true foundation height).
+// Each entry lives with one building type and its immutable scenario atlas.
+struct FacadeSamples {
+    int minutes = -2, width{}, height{}, x{}, y{};
+    float opacity{};
+    std::vector<unsigned char> pairs;
+
+    // Tall or wide landmarks can exceed the native relighting limit.
+    // Cap the optional stream at 1 MiB per type, including extra borders.
+    static constexpr bool Fits(int w, int h) noexcept
+    {
+        return w > 0 && h > 0 && w <= 2048 && h <= 2048 && w * h <= 512 * 1024;
+    }
+
+    bool Matches(const FacadeLight* map) const noexcept
+    {
+        return minutes == (map ? map->minutes : -1) && opacity == (map ? map->opacity : 0.f);
+    }
+
+    void Bake(BuildingDepth depth, const FacadeLight* map)
+    {
+        minutes = -2;
+        pairs.clear();
+        if (depth.pixels && Fits(depth.width, depth.height) &&
+            (!map || (map->x == depth.x && map->y == depth.y && map->width == depth.width &&
+            map->height == depth.height && map->gain.size() == size_t(depth.width * depth.height)))) {
+            x = depth.x;
+            y = depth.y;
+            width = depth.width;
+            height = depth.height;
+            const int base = depth.FoundationOffset();
+            pairs.resize(width * height * 2);
+            for (int i = 0; i < width * height; ++i) {
+                const int encoded = depth.pixels[i];
+                pairs[i * 2] = map ? map->gain[i] : 128;
+                pairs[i * 2 + 1] = encoded ? static_cast<unsigned char>((std::max)(1, encoded - base)) : 0;
+            }
+        }
+        opacity = map ? map->opacity : 0.f;
+        minutes = map ? map->minutes : -1;
+    }
+};
+
 struct BuildingProjection {
     int x{}, y{}, width{}, height{};
     std::vector<unsigned char> mask;

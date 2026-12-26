@@ -2,6 +2,10 @@
 
 用于原生 x64 扩展。VS2026 v145、C++20。解压后把 `sdk/` 加入包含目录，或在 CMake 中用 `add_subdirectory` 引入本包并链接头文件目标 `YRpp::SDK`。无需游戏源码、对方扩展、导入库或网络。宿主只通过公开 C ABI 和服务登记连接扩展。
 
+## 战场渲染
+
+[渲染 API](RENDER-API.md) 介绍 `yr.render.device` 和 `yr.render.pass` ABI 1。扩展可提交离线编译的计算着色器和每帧参数，读取经过可见性裁剪的颜色、表面类别、地块坡型与格高、建筑 YRD1 高度及局部受光。缺少服务或设备能力时保留原生显示。只读呈现不增加新的联机或存档字段。
+
 ## 当前宿主协议
 
 本次联机与原生回放使用 0x640700B1。宿主存档格式 95，布局 0x6400008E，附加效果子流版本 3。请新开对局。联机各端和录像只接受相同的协议与模拟配置，0x640700B0 及更早版本的录像不能在本版回放。存档需同时匹配当前格式和布局。
@@ -88,7 +92,7 @@ ctest --test-dir build -C Release --output-on-failure
 cmake -S . -B build -G "Visual Studio 18 2026" -A x64 -T v145 "-DCMAKE_CXX_COMPILER:FILEPATH=$((Get-Command cl.exe).Source)"
 ~~~
 
-独立包另提供 C11 入口 `sdk/yrpp_c.h`、逐文件 SHA256SUMS 和可执行的最小示例。两个示例 DLL 只用于验证服务生命周期，不要部署到游戏。使用 VS2026 x64 开发者 PowerShell 时，也可在解压目录用 Ninja 进行独立构建，避免编译器探测依赖调试符号服务器。
+独立包另提供 C11 入口 `sdk/yrpp_c.h`、逐文件 SHA256SUMS 和可执行的最小示例。三个示例 DLL 用于开发验收，请勿作为正式插件发布。渲染示例用 Windows SDK 中的 `fxc.exe` 离线编译，需要时通过 `-DYR_FXC=完整路径` 指定。使用 VS2026 x64 开发者 PowerShell 时，也可在解压目录用 Ninja 进行独立构建，避免编译器探测依赖调试符号服务器。
 
 ~~~powershell
 cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_TRY_COMPILE_CONFIGURATION=Release
@@ -97,6 +101,7 @@ ctest --test-dir out --output-on-failure
 ./out/abi_layout.exe > layout.tsv
 dumpbin /imports ./out/probe_hud.dll
 dumpbin /imports ./out/probe_factory.dll
+dumpbin /imports ./out/probe_render.dll
 ~~~
 
 `examples/client_module.cpp` 各编译一次，分别发布自己的表。在全部发布后才查询另一张表，断开清除借用。示例加载器检查单独加载、顺序、短表、旧前缀、重复启动、失败重试和断开再绑定。服务身份由 ID 与 ABI 决定。DLL 文件名只用于加载测试文件。

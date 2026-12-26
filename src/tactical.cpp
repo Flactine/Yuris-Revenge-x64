@@ -1539,6 +1539,8 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 	YR::Display::localLights.Begin(unsigned(Frame));
 	YR::Display::waterCamera = YR::Display::waterSettings.Camera(
 		TacPixelX - TacticalRect.X, TacPixelY - TacticalRect.Y, unsigned(Frame));
+	YR::Display::waterCamera.screenWidth = YR::Display::Battlefield_Screen_Width();
+	YR::Display::waterCamera.screenHeight = YR::Display::Battlefield_Screen_Height();
 	selectableGrowthFailed = false;
 #else
 	bool has_selectable_buildings = Contains_Selectable_Buildings(TacticalRect);

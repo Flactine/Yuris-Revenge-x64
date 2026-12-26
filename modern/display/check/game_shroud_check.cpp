@@ -22,6 +22,9 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "game/extensions/extension_host.h"
+#include "game/common_scenario.h"
+#include "display/render_pass.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -164,7 +167,7 @@ bool Check_Unlit_Copies()
 }
 
 bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context,
-    const Pixels& expected, unsigned revision)
+    const Pixels& expected, unsigned revision, bool extension = false)
 {
     SpriteLockScope lock(VisibleSurface);
     const auto* pixels = VisibleSurface->Lock();
@@ -172,11 +175,19 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
     auto* mask = published.shroud.Source();
     // Deliberately empty alpha damage on a switch back to CPU. The texture must still be restored.
     const NativeSceneChanges changes{revision, revision - 1, {}, {}, {}};
-    const SpriteRasterInput input{Width, Height, {}, {}, published.commands, published.rows,
+    SpriteRasterInput input{Width, Height, {}, {}, published.commands, published.rows,
         published.bytes, published.tables, {}, {pixels, static_cast<std::size_t>(VisibleSurface->Stride()),
         published.depth, mask ? std::span<const unsigned short>{} : published.alpha, changes, mask}};
+    if (extension) {
+        input.planes.world = published.World_Rect();
+        input.render = &published.render;
+    }
     auto* scene = raster.Render(device, context, input);
     VisibleSurface->Unlock();
+    if (extension) {
+        CHECK(scene);
+        scene = raster.Extension_View();
+    }
     CHECK(scene);
     // Only the off-screen regression reads GPU output. Check all RGB565 and depth words.
     ComPtr<ID3D11Resource> resource;
@@ -202,6 +213,75 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
     }
     context.Unmap(staging.Get(), 0);
     CHECK(ok);
+    return true;
+}
+
+// Optional end-to-end route through the actual game service publisher, DLL,
+// world copy, CPU/deferred shroud, embedded raster, revoke and native replay.
+bool Check_Render_Extension(ID3D11Device& device, ID3D11DeviceContext& context, bool warp)
+{
+    const auto* path = _wgetenv(L"YR_TEST_RENDER_DLL");
+    if (!path || !*path) return true;
+    auto& module = GameExtensions::GameModule();
+    if (const auto* error = module.Load(path)) {
+        std::fprintf(stderr, "Render sample: %s\n", error);
+        return false;
+    }
+    CHECK(prepareWorldPasses);
+    const auto oldState = YR::Common::Detail::current;
+    const auto oldCamera = waterCamera;
+    YR::Common::Detail::current = {51, YR::Common::Phase::Running, 0};
+    waterCamera = {123, -67, 0, 0, 0, false, 37};
+    waterCamera.screenWidth = 2*MaskWidth;
+    waterCamera.screenHeight = 2*MaskHeight;
+    RenderDevicePublication live;
+    live.Publish(true, warp);
+    Dx11SpriteRaster raster;
+    ABuffer reference(View);
+    Shape cover(127);
+    cover.pixels[7] = 45;
+    for (bool gpu : {false, true}) {
+        Clear_Batch();
+        batch.frameActive = false;
+        CHECK(CompositeSurface->Fill_Rect(Scene, Background) && VisibleSurface->Fill_Rect(Scene, Background));
+        batch.frameActive = true;
+        CHECK(DepthBuffer->Fill(0xffff) && AlphaBuffer->Fill(127) && reference.Fill(127));
+        Raster::DrawShroudFrame(reference, cover.file, 0, View.Top_Left(), View, Top);
+        {
+            auto capture = Capture_Shroud(AlphaBuffer, View, gpu);
+            CHECK(bool(capture) == gpu);
+            Raster::DrawShroudFrame(*AlphaBuffer, cover.file, 0, View.Top_Left(), View, Top);
+        }
+        CHECK(Publish_Plane(Scene, Scene, gpu));
+        const auto& render = published.render;
+        CHECK(render.count == 1 && render.worldEnd == 1 && render.frame.tick == 37 && render.frame.scenario == 51);
+        CHECK(render.frame.origin_x == 123 && render.frame.origin_y == -67 && render.frame.top == Top &&
+            render.frame.right == MaskWidth && render.frame.screen_width == 2*MaskWidth &&
+            render.frame.screen_height == 2*MaskHeight);
+        const auto native = Expected_Plane(reference);
+        auto expected = native;
+        for (unsigned y=Top; y<Top+12; ++y) for (unsigned x=0; x<MaskWidth; ++x) {
+            auto& pixel = expected[y*Width+x];
+            if ((pixel & 255u) < 127u) continue;
+            // The external SDK probe draws half-opacity cyan on visible terrain at tick 37.
+            const auto blend = [pixel](unsigned shift, unsigned mask, unsigned over) {
+                return (((pixel >> shift & mask) * 127 + over * 128 + 127) / 255) << shift;
+            };
+            pixel = 0xffff0000u | blend(11,31,0) | blend(5,63,63) | blend(0,31,31);
+        }
+        CHECK(Compare_GPU(raster,device,context,expected,gpu ? 2 : 1,true));
+        if (gpu) {
+            module.Stop();
+            CHECK(!prepareWorldPasses && !raster.Extension_View());
+        }
+        CHECK(Check_Replay(native,false));
+    }
+    Shroud_Reset(*AlphaBuffer, false);
+    Clear_Batch();
+    batch.frameActive = false;
+    waterCamera = oldCamera;
+    YR::Common::Detail::current = oldState;
+    std::puts("PASS external render DLL: game publication, CPU/GPU mask, composite, native replay and unload.");
     return true;
 }
 
@@ -745,7 +825,7 @@ int main(int argc, char** argv)
     ABuffer alpha(View);
     DepthBuffer = &depth;
     AlphaBuffer = &alpha;
-    const bool ok = Check(*device.Get(), *context.Get());
+    const bool ok = Check_Render_Extension(*device.Get(), *context.Get(), warp) && Check(*device.Get(), *context.Get());
     batch.frameActive = false;
     Clear_Batch();
     published.commands.clear();

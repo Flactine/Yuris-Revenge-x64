@@ -43,6 +43,9 @@ inline constexpr std::string_view MovieSource{MovieText.data(), MovieText.size()
 inline constexpr char RadarSource[] =
 #include "dx11_radar_program.inc"
 ;
+inline constexpr char VisibleWorldSource[] =
+#include "dx11_visible_world.inc"
+;
 inline constexpr char ShroudSource[] =
 #include "dx11_shroud_program.inc"
 ;

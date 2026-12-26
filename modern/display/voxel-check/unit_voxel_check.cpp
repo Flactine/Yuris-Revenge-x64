@@ -980,6 +980,8 @@ bool Check_Facade(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
     if (read!=atlas.size() || !field.pixels) return false;
     SHPReference art("NGCNST.SHP");
     FacadeLight map;
+    FacadeSamples samples;
+    bool paired = false;
     Pixels blank, expected, morning;
     auto draw=[&] {
         LogicalSurface->Fill_Rect(Area, Background);
@@ -988,17 +990,19 @@ bool Check_Facade(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
         if (!Read(*LogicalSurface,blank)) return false;
         batch.frameActive=true;
         SpriteBatchScope sprites(LogicalSurface);
-        FacadeScope light({&map,48+map.x,40+map.y});
+        FacadeScope light({&map,48+map.x,40+map.y,paired ? &samples : nullptr});
         Draw_Shape(*LogicalSurface,*NormalDrawer,reinterpret_cast<ShapeSet*>(&art),0,{48,40},Area,
             ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_ZGRAD|SHAPE_ZWRITE|SHAPE_ALPHA),
             nullptr,-4,ZGRAD_90DEG);
-        if (batch.pending.size()==1 && batch.pending.front().command.lightStride) return true;
+        if (batch.pending.size()==1 && batch.pending.front().command.lightStride &&
+            batch.pending.front().command.Light_Step() == (paired ? 2u : 1u)) return true;
         std::fprintf(stderr,"facade capture failed, loaded=%d commands=%zu mode=%d\n",
             art.Data!=nullptr,batch.pending.size(),batch.pending.empty() ? -1 : int(batch.pending.front().command.mode));
         return false;
     };
     for (int hour:{7,17}) {
         map.Bake(field,hour*60);
+        paired = false;
         if (!draw()) return false;
         Flush_Sprite_Batch();
         batch.frameActive=false;
@@ -1008,6 +1012,14 @@ bool Check_Facade(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
             std::fprintf(stderr,"facade replay failed at %d\n",hour);
             return false;
         }
+        // Changing to interleaved gain/YRD1 bytes must produce identical
+        // RGB and Z during the real SHP replay, both clipped and pending.
+        samples.Bake(field, &map);
+        paired = true;
+        if (!samples.Matches(&map) || !draw() || !Check_Submission(device,context,raster,blank,expected,0,true)) {
+            std::fprintf(stderr,"paired facade replay failed at %d\n",hour);
+            return false;
+        }
         if (hour==7) morning=expected;
     }
     unsigned changed=0;
@@ -1015,7 +1027,7 @@ bool Check_Facade(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sprite
         if ((expected[i]>>16)!=(morning[i]>>16)) return false;
         changed+=expected[i]!=morning[i];
     }
-    std::printf("NACNST facade: %u changed pixels in clipped SHP, identical Z\n",changed);
+    std::printf("NACNST facade: %u changed pixels in clipped SHP, identical Z and paired replay\n",changed);
     return changed>100;
 }
 

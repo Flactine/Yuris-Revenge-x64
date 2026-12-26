@@ -335,6 +335,7 @@ bool GameExtensions::Counters::ReturnShot(TechnoClass& unit,TechnoClass& attacke
 #include "display/dx11_voxel_raster.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/building_shadow.h"
+#include "display/render_pass.h"
 #include "display/lighting_controls.h"
 #include "game/world_voxel_projection.h"
 #include "game/voxel_shadow.h"
@@ -9892,10 +9893,13 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 				shapefile,shapenum,RTTI==RTTI_INFANTRY,-1,flying ? mobile : nullptr))
 			shadow=false;
 		const bool body = RTTI == RTTI_BUILDING && shapefile != static_cast<BuildingClass const *>(this)->Class->BibShape;
-		YR::Display::FacadeScope light(body && shadow && YR::Display::sunLight.shadows &&
+		const bool facadeLighting = shadow && YR::Display::sunLight.shadows;
+		const bool facadeHeight = body && (YR::Display::requestedRenderInputs & YR_RENDER_BUILDING_HEIGHT) &&
+			(YR::Display::RenderDevicePublication::Read().capabilities & YR_RENDER_BUILDING_HEIGHT);
+		YR::Display::FacadeScope light(body && (facadeLighting || facadeHeight) &&
 			!shrouded && visual==VISUAL_NORMAL ?
 			YR::Display::Building_Facade(*static_cast<const BuildingClass*>(this),shapefile,
-				drawpoint.X+rect.X,drawpoint.Y+rect.Y) : YR::Display::FacadeView{});
+				drawpoint.X+rect.X,drawpoint.Y+rect.Y,facadeLighting,facadeHeight) : YR::Display::FacadeView{});
 		if (body && shadow && !shrouded && visual == VISUAL_NORMAL &&
 			YR::Display::Replaces_Building_Shadow(*static_cast<const BuildingClass*>(this),shapefile,shapenum))
 			shadow = false;

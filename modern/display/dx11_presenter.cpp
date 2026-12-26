@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vxl_benchmark_gpu.h"
 #include "dx11_presenter.h"
+#include "render_pass.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #include "../game/frame_cost.h"
 #include "render_probe.h"
@@ -73,6 +74,7 @@ struct Dx11Presenter::State {
     Dx11FrameRenderer renderer;
     Dx11Cursor cursor;
     Dx11SpriteRaster spriteRaster;
+    RenderDevicePublication publication;
     Dx11Bloom bloomProcessor;
     ID3D11ShaderResourceView* bloom = nullptr;
     RECT bloomWorld{};
@@ -286,6 +288,7 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
         next->bloomProcessor.Initialize(*next->device.Get());
 #endif
     next->renderer.Allow_Upscale(allowUpscale);
+    next->publication.Publish(next->device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0, warp);
     state = std::move(next);
     return S_OK;
 }
@@ -478,8 +481,9 @@ HRESULT Dx11Presenter::Redraw()
     }
     if (state->scene) {
         const auto bloomSettings = Get_Bloom_Settings();
+        auto* composite = state->spriteRaster.Extension_View();
         if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
-                state->bufferWidth, state->bufferHeight, *state->scene, state->sceneWidth, state->sceneHeight,
+                state->bufferWidth, state->bufferHeight, composite ? *composite : *state->scene, state->sceneWidth, state->sceneHeight,
                 Frame_Layout(), bloomSettings.enabled ? state->bloom : nullptr, state->bloomWorld, bloomSettings.intensity,
                 state->spriteRaster.Emission_View(), bloomSettings.exposure, bloomSettings.debug,
                 state->spriteRaster.Bloom_Visibility_View(), state->spriteRaster.Water_View(), state->water,

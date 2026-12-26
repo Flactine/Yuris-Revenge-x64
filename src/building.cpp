@@ -1074,6 +1074,7 @@ struct BuildingPose : Pose {
 struct FacadeEntry {
 	FacadeLight light, future;
 	FacadeNormals normals;
+	FacadeSamples samples;
 };
 thread_local ShadowSchedule schedule;
 template<typename K,typename V,size_t N>
@@ -1246,11 +1247,25 @@ static FacadeView Facade_For(const BuildingTypeClass& type,int x,int y)
 	return {};
 }
 
-FacadeView Building_Facade(const BuildingClass& b,const void* image,int x,int y)
+FacadeView Building_Facade(const BuildingClass& b,const void* image,int x,int y,bool lighting,bool height)
 {
 	if (!image || b.IsFogged || Uses_Buildup(b) || b.Class->NoShadow ||
 		(image!=b.Class->ImageData && !Factory_Layer(b,image))) return {};
-	return Facade_For(*b.Class,x,y);
+	auto view = lighting ? Facade_For(*b.Class,x,y) : FacadeView{};
+	// Only the measured body shares the YRD1 canvas. Never assign its
+	// heights to moving doors, turrets, attached animations or missing art.
+	if (!height || image != b.Class->ImageData) return view;
+	try {
+		const auto found = facades.entries.find(b.Class);
+		auto& entry = found == facades.entries.end() ? facades.Insert(b.Class) : found->second;
+		auto& samples = entry.samples;
+		if (!samples.Matches(view.map)) {
+			FrameCost::Timer cost(FrameCost::FacadeBake);
+			samples.Bake(Depth_For(*b.Class), view.map);
+		}
+		if (!samples.pairs.empty()) return {view.map,x+samples.x,y+samples.y,&samples};
+	} catch (const std::bad_alloc&) {}
+	return view;
 }
 
 FacadeView Animation_Facade(const AnimClass* anim)

@@ -43,6 +43,7 @@ void DrawLaser(Command c, uint row, uint firstX, uint end, uint scanline) {
         const int k = (core*opacity + 128) >> 8;
         const int3 ink = inner*k + outer*(weight-k);
         const int3 rgb = (ExpandLine565(packed)*(256-weight) + ink + 128) >> 8;
+        BlockReceiver(offset);
         colorDepth[offset] = (packed & 0xffff0000u) | PackLine565(rgb);
         if (nativePlanes & 16u) waterPlane[offset] = 0;
         if (nativePlanes & 8u) {
@@ -103,6 +104,7 @@ void DrawDepthLine(Command c, uint row, uint firstX, uint end, uint scanline) {
                 color = v == 127 ? c.tint : PackLine565((ExpandLine565(c.tint) * v) >> 7);
             }
         }
+        BlockReceiver(offset);
         colorDepth[offset] = (c.depthWrite ? z << 16 : packed & 0xffff0000u) | color;
         if (nativePlanes & 16u) waterPlane[offset] = 0;
         if (c.mode == RgbMultiplyingLineMode) {
@@ -165,6 +167,8 @@ void RasterAntialias(uint3 thread : SV_DispatchThreadID) {
         const uint ca = AntialiasColor(steep ? a : b, c, cov, 256u - w);
         const uint cb = AntialiasColor(steep ? b : a, c, cov, w);
         const bool write = c.depthWrite != 0u;
+        BlockReceiver(primary);
+        BlockReceiver(neighbor);
         colorDepth[primary] = ((write && primary == offset) ? z << 16 : a & 0xffff0000u) | ca;
         colorDepth[neighbor] = (b & 0xffff0000u) | cb;
         if (nativePlanes & 16u) {

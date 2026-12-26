@@ -72,6 +72,7 @@ TERMS = {
     "team_load_api": "小队装载与运输机登机", "team_orders_api": "小队命令",
     "team_raid_api": "工程师突袭", "team_repair_api": "小队维修",
     "controls_api": "本地控件、布局、分页与输入",
+    "render_api": "本地 DX11 设备代次、可见战场合成与逐帧参数",
     "local_events_api": "离线只读场景、对象与地图通知",
     "scenario_commands_api": "受控效果操作与场景变量",
     "phase3_rules_api": "弹体、超武、世界、美术与 AI 规则",

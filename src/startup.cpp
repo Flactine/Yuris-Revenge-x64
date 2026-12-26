@@ -74,6 +74,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
 #include "game/extensions/extension_host.h"
+#include "game/extensions/render_host.h"
 #include "game/extensions/loose_asset_index.h"
 #include "game/extensions/archive_file.h"
 #include "game/extensions/techno_ref.h"
@@ -710,7 +711,11 @@ static void __cdecl Log_Native_Extension(void *, const char * message)
 
 static int32_t __cdecl Publish_Game_Services(const YR_ServicesV1* registry)
 {
-	return registry->publish(registry->context, YR_TECHNO_READER_SERVICE, 1,
+	return registry->publish(registry->context, YR_RENDER_DEVICE_SERVICE, 1,
+        GameExtensions::Rendering::Device(), sizeof(YR_RenderDeviceV1)) ||
+        registry->publish(registry->context, YR_RENDER_PASS_SERVICE, 1,
+            GameExtensions::Rendering::Passes(), sizeof(YR_RenderPassV1)) ||
+        registry->publish(registry->context, YR_TECHNO_READER_SERVICE, 1,
 		GameExtensions::TechnoRefs::Reader(), sizeof(YR_TechnoReaderV1)) ||
 		registry->publish(registry->context, YR_INI_KEYS_SERVICE, 1,
 			GameExtensions::IniKeys(), sizeof(YR_IniKeysV1)) ||
@@ -744,8 +749,13 @@ static int32_t __cdecl Publish_Game_Services(const YR_ServicesV1* registry)
 			GameExtensions::SimulationBridge::Service(), sizeof(YR_SimulationV1));
 }
 
+static bool Game_Extension_Lifecycle(GameExtensions::Module::Stage stage) noexcept
+{
+    return GameExtensions::Rendering::Lifecycle(stage) && GameExtensions::Modules::Lifecycle(stage);
+}
+
 static GameExtensions::Module Game_Extension(Log_Native_Extension, nullptr, Publish_Game_Services, GameExtensions::CheckControlSkin,
-	GameExtensions::SimulationBridge::WatchLocal, GameExtensions::Modules::Lifecycle);
+	GameExtensions::SimulationBridge::WatchLocal, Game_Extension_Lifecycle);
 
 GameExtensions::Module& GameExtensions::GameModule()
 {

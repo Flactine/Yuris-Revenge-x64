@@ -380,30 +380,36 @@ unsigned Store_Bytes(const void* pixels, unsigned size)
 // the bytes as well as the offset because the stream can rewind or compact.
 static void Bind_Facade(SpriteRasterCommand& c)
 {
-    const auto& map=*facade.map;
+    const auto* samples = facade.samples;
+    const auto& data = samples ? samples->pairs : facade.map->gain;
+    const int width = samples ? samples->width : facade.map->width;
+    const int height = samples ? samples->height : facade.map->height;
+    const unsigned step = samples ? 2u : 1u;
+    const unsigned flag = samples ? SpriteRasterCommand::PairedLight : 0u;
     const int u=c.x-facade.left, v=c.y-facade.top;
     const int left=(std::max)(0,-u), top=(std::max)(0,-v);
-    const int right=(std::min)(c.width,map.width-u), bottom=(std::min)(c.height,map.height-v);
-    if (right<=left || bottom<=top || c.width>512 || c.height>512) return;
+    const int right=(std::min)(c.width,width-u), bottom=(std::min)(c.height,height-v);
+    if (right<=left || bottom<=top) return;
+    if ((c.width>512 || c.height>512) && (facade.map || !samples || !FacadeSamples::Fits(c.width,c.height))) return;
     if (left==0 && top==0 && right==c.width && bottom==c.height) {
         static thread_local unsigned hints[256]{};
-        auto& hint=hints[(reinterpret_cast<std::uintptr_t>(&map)>>5)&255u];
-        const unsigned size=unsigned(map.gain.size());
+        auto& hint=hints[(reinterpret_cast<std::uintptr_t>(&data)>>5)&255u];
+        const unsigned size=unsigned(data.size());
         if (size_t(hint)+size>batch.bytes.size()*4 ||
-            std::memcmp(batch.bytes.data()+hint/4,map.gain.data(),size))
-            hint=Store_Bytes(map.gain.data(),size);
-        c.lightOffset=hint+v*map.width+u;
-        c.lightStride=map.width;
+            std::memcmp(batch.bytes.data()+hint/4,data.data(),size))
+            hint=Store_Bytes(data.data(),size);
+        c.lightOffset=hint+(v*width+u)*step;
+        c.lightStride=flag | (width*step);
     } else {
         // Cropped SHP borders and moving attachments may exceed the atlas.
-        // Copy just their overlap, with unity gain for unmeasured pixels.
+        // Unity gain, unknown height for unmeasured pixels.
         const auto first=batch.bytes.size();
-        batch.bytes.resize(first+(c.width*c.height+3)/4,0x80808080u);
+        batch.bytes.resize(first+(c.width*c.height*step+3)/4,samples ? 0x00800080u : 0x80808080u);
         auto* dst=reinterpret_cast<unsigned char*>(batch.bytes.data()+first);
         for (int j=top;j<bottom;++j)
-            std::memcpy(dst+j*c.width+left,map.gain.data()+(v+j)*map.width+(u+left),right-left);
+            std::memcpy(dst+(j*c.width+left)*step,data.data()+((v+j)*width+u+left)*step,(right-left)*step);
         c.lightOffset=unsigned(first*4);
-        c.lightStride=c.width;
+        c.lightStride=flag | (c.width*step);
     }
 }
 
@@ -1137,7 +1143,7 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
             if (command.lightStride) {
                 const auto source=batch.tables[command.paletteOffset+(batch.tables[command.shadeOffset+a]|index)];
                 dest[x]=command.Relight(static_cast<unsigned short>(source),
-                    bytes[command.lightOffset+y*command.lightStride+x]) | static_cast<unsigned short>(command.tint);
+                    bytes[command.Light_Byte(x,y)]) | static_cast<unsigned short>(command.tint);
             } else if (sun) dest[x]=MergeSun565(dest[x],command.tint,index,sun+x);
             else dest[x] = Resolve_Color(command, batch.tables, index, a, dest[x + distance]);
             if (copyPixels) copyPixels[stride * y + x] = dest[x];
@@ -1560,7 +1566,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
                         if (!flat && (equal ? z > depth[x] : z >= depth[x])) return;
                         const auto source=static_cast<unsigned short>(palette[shades[alpha[x]] | index]);
                         const auto lit=command.lightStride ? command.Relight(source,
-                            bytes[command.lightOffset+y*command.lightStride+x]) : source;
+                            bytes[command.Light_Byte(x,y)]) : source;
                         dest[x] = static_cast<unsigned short>(lit | command.tint);
                         if (command.depthWrite) depth[x] = static_cast<unsigned short>(z);
                     });
@@ -2152,6 +2158,7 @@ std::optional<Publication> Begin_Publication(Surface* dest, const Rect& destRect
         (std::min)(leading, history.publishedPrefix) : 0;
     if (dest == VisibleSurface) history.publishedPrefix = 0;
     published.chrono.reset();
+    published.render.Clear();
     published.commands.resize(reuse);
     published.voxels.clear();
     published.projections.clear();
@@ -2189,7 +2196,7 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
     published.water.cloudTime = cloudMotion.Seconds();
     const int minutes = (sunLight.enabled || sunLight.shadows) ? sunLight.ShadowMinutes() : 720;
     published.water.sunStrength = std::clamp((420.f - std::abs(minutes-720)) / 120.f, 0.f, 1.f);
-    if (surfaceSettings.Ground() || surfaceSettings.Clouds() > 0 || surfaceSettings.metal > 0) {
+    if (prepareWorldPasses || surfaceSettings.Ground() || surfaceSettings.Clouds() > 0 || surfaceSettings.metal > 0) {
         const auto ray = SunRay::At(minutes);
         published.water.rayX = ray.x;
         published.water.rayY = ray.y * 2.f;
@@ -2298,6 +2305,9 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
     unsigned firstSlot = 0;
     std::array<unsigned, VoxelPose::Buckets> slots{};
     bool lightsPending = localLights.count != 0 && DepthBuffer;
+    // The existing draw stream knows exactly where markers and foreground
+    // overlays start. Do not rescan commands or infer it from screen position.
+    unsigned worldEnd = UINT_MAX;
     const auto publishLights = [&] {
         lightsPending = false;
         if (!published.terrain) return;
@@ -2308,7 +2318,10 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
     for (const auto& pending : std::span(batch.pending).subspan(reuse)) {
         const Rect bounds = Bounds_On(pending, source);
         if (!Contains(sourceRect, bounds)) continue;
-        if (lightsPending && pending.afterWorld && !Is_Terrain(pending.command.mode)) publishLights();
+        if (pending.afterWorld && !Is_Terrain(pending.command.mode)) {
+            if (lightsPending) publishLights();
+            if (worldEnd == UINT_MAX) worldEnd = unsigned(published.commands.size());
+        }
         auto command = pending.command;
         command.x = bounds.X + destRect.X - sourceRect.X;
         command.y = bounds.Y + destRect.Y - sourceRect.Y;
@@ -2414,6 +2427,24 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
         }
     }
     if (lightsPending) publishLights();
+    published.render.worldEnd = (std::min)(worldEnd, unsigned(published.commands.size()));
+}
+
+void Publish_Render_Passes(PublishedScene& scene, const Rect& source, const Rect& dest)
+{
+    if (!prepareWorldPasses || !scene.render.worldEnd || !scene.terrain || scene.chrono ||
+        scene.outsideMapping || !scene.mapped.Is_Valid()) return;
+    const auto world = scene.World_Rect();
+    const auto& water = scene.water;
+    auto& frame = scene.render.frame;
+    frame = {sizeof(frame), water.tick, 0, RenderDevicePublication::Read(), scene.width, scene.height,
+        world.left, world.top, world.right, world.bottom, water.x + source.X - dest.X, water.y + source.Y - dest.Y,
+        water.screenWidth ? water.screenWidth : world.right - world.left,
+        water.screenHeight ? water.screenHeight : world.bottom - world.top,
+        unsigned((water.enabled ? YR_RENDER_WATER : 0) | (water.surface.Ground() ? YR_RENDER_GROUND : 0) |
+            (water.surface.Clouds() > 0 ? YR_RENDER_CLOUDS : 0) | (water.daylight ? YR_RENDER_DAYLIGHT : 0)),
+        water.daylight ? water.daylight : 0xffffffu, water.rayX, water.rayY, water.sunStrength, water.cloudTime};
+    prepareWorldPasses(scene.render);
 }
 
 void Publish_Overlays(const Rect& destRect, bool sidebar, PublishedScene& published)
@@ -2467,7 +2498,10 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
             stream.commandId = next;
         }
     }
-    if (dest == VisibleSurface) batch.terrain.publishedPrefix = plan->leading;
+    if (dest == VisibleSurface) {
+        batch.terrain.publishedPrefix = plan->leading;
+        if (prepareWorldPasses && (mapping.mask || mapping.alpha)) Publish_Render_Passes(published, sourceRect, destRect);
+    }
 }
 
 } // namespace
@@ -3133,7 +3167,7 @@ bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
     pending.alpha = Blit_Wrap_A_Buffer(Alpha_Row(pending.alpha, pending.alphaStride, top) + left);
     draw.x = kept.X;
     draw.Clip_Water_Profile(int(left), int(top));
-    if (draw.lightStride) draw.lightOffset+=top*draw.lightStride+left;
+    if (draw.lightStride) draw.lightOffset=draw.Light_Byte(left,top);
     draw.y = kept.Y;
     draw.width = kept.Width;
     draw.height = kept.Height;
@@ -3769,6 +3803,7 @@ static void Finish_Software_Repair()
         // omitted band still owns its old picture. Transfer the compact
         // stream without allocating or painting onto the underlying base.
         auto& art = published.bar->art;
+        published.render.Clear();
         published.worldCopy = art.bounds;
         published.commands = std::move(art.commands);
         published.rows = std::move(art.rows);
@@ -3919,7 +3954,7 @@ struct TerrainPacking {
                  (c.emissionPaletteOffset != SpriteRasterCommand::NoShade && !Mark_Table(b, c.Emission_Table())) ||
                  (c.shadeOffset != SpriteRasterCommand::NoShade && !Mark_Table(b, c.shadeOffset)))) return false;
             if (!spans) continue;
-            if (c.lightStride && !Mark(c.lightOffset,(c.height-1)*c.lightStride+c.width,size)) return false;
+            if (c.lightStride && !Mark(c.lightOffset,unsigned(c.Light_Bytes()),size)) return false;
             for (unsigned i = c.firstRow; i < c.firstRow + unsigned(c.height); ++i) {
                 if (rows[i]) continue; // Shared diamond rows have the same source ranges.
                 if (++live > H::MaxRows) return false;
@@ -4161,7 +4196,8 @@ HRESULT PublishedScene::Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView 
                 depthContent, World_Rect(), prefix, Kept_Color(),
                 hasPause ? pause.spare.get() : nullptr, hasPause ? Color_Box(pause.remaining) : ScenePlaneRect{}},
             commands.size() > hudStart ? sidebar.Radar() : nullptr,
-            chrono ? chrono->Resolve(presenter) : ChronoView{}, water};
+            chrono ? chrono->Resolve(presenter) : ChronoView{}, water,
+            render.count && !hasPause && !chrono && !outsideMapping ? &render : nullptr};
         return presenter.Submit_Sprite_Scene(input);
     };
     Prepare_Bar(presenter.Retains_Sprite_Scene());
@@ -4651,9 +4687,10 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
         const unsigned palette = Store_Table(draw.palette, draw.paletteSize);
         const auto mode = diamond ? (draw.zShape ? SceneRasterMode::TerrainDepth : SceneRasterMode::Terrain)
             : (draw.zShape ? SceneRasterMode::TerrainExtraDepth : SceneRasterMode::TerrainExtra);
-        const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
+        SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
             first, shade, palette, draw.baseZ, SpriteRasterCommand::Tile_Material(draw.tileType),
             mode, draw.zShape ? 1u : 0u};
+        if (diamond) command.lightOffset = SpriteRasterCommand::Tile_Geometry(draw.level, draw.ramp);
         batch.Queue({command, draw.dest, draw.destPixels, draw.pitch,
             draw.zShape ? draw.depth : nullptr, draw.depthStride, draw.alpha, draw.alphaStride});
         append.committed = true;
@@ -4958,7 +4995,7 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         }
         SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
             draw.baseZ, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
-        if (facade.map && !ordered && (draw.mode==SceneRasterMode::LitSprite ||
+        if ((facade.map || facade.samples) && !ordered && (draw.mode==SceneRasterMode::LitSprite ||
             draw.mode==SceneRasterMode::IndexedSprite)) Bind_Facade(command);
         if (draw.mode == SceneRasterMode::ShadowSprite && draw.indexStride)
             command.tint |= dynamicShadowOpacity << 16;

@@ -15,6 +15,7 @@
 #include "game/gpu_shroud.h"
 
 #include "display/dx11_sprite_raster.h"
+#include "display/render_pass.h"
 #include "display/bloom_settings.h"
 #include "game/gpu_depth_ring.h"
 #include "game/gpu_sprite_coverage.h"
@@ -637,6 +638,7 @@ struct PublishedScene {
     std::optional<CommandBar> bar;
     Rect worldCopy{0, 0, 0, 0};
     WaterView water{};
+    RenderSubmission render;
     // The base was copied but neither publication nor software repair completed.
     // Access resumes after a covering replacement. Never retain the live source.
     Rect incomplete{0, 0, 0, 0};
@@ -662,6 +664,7 @@ struct PublishedScene {
 
     void Clear_Commands() noexcept
     {
+        render.Clear();
         commands.clear();
         prefix.commands = 0;
         prefix.commandId = 0;

@@ -203,6 +203,7 @@ struct TerrainDraw {
     const unsigned short* palette;
     int paletteSize;
     unsigned tileType = 0;
+    int level = -1, ramp = -1;
 };
 
 bool Try_Queue_Terrain(const TerrainDraw& draw, const TerrainDiamond& diamond);

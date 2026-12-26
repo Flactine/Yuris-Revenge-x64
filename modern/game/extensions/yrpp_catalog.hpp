@@ -64,6 +64,7 @@
 #include "reactor_power.h"
 #include "recruit_identity.h"
 #include "refund.h"
+#include "render_api.h"
 #include "scenario_commands_api.h"
 #include "scenario_display.h"
 #include "selected_display_api.h"
