@@ -7,7 +7,9 @@ Alpha and depth buffers. The Win32 preset is for standalone comparison
 tests. Game-port changes target x64.
 
 See the [performance plan and frame-time diagnostics](PERFORMANCE.md) for x64 hot paths, coverage and limitations.
-The [RGB888 migration plan](RGB888-PLAN.md) describes proposed palette, blending and scene buffer changes and the RGB565 compatibility path.
+The [RGB888 renderer](RGB888-PLAN.md) reads `UseRGB888=yes` or `no` from `[AudioVisual]` in the active rules INI.
+Players can override either value in `ra2md.ini` under `[Video]` with the same key. Remove the player key to inherit the mod setting.
+The default is RGB565. Unsupported devices and outputs fall back to RGB565. Use `-LOG` to inspect `scene-color:` in `Debug/debug.log`.
 The [CPU parallelism review and plan](CPU-PARALLELISM.md) covers thread ownership, candidate workloads and validation against serial execution.
 The [native Phobos DLL plan](PHOBOS-EXTENSION.md) covers optional new features.
 The [Phobos fixes plan](PHOBOS-FIXES.md) tracks corrections and optimizations to existing YR and Ares behavior.

@@ -21,9 +21,11 @@ bool Try_Queue_Surface_Pixel(Surface& dest, const Point2D& point, unsigned short
 static bool Can_Snapshot_Surface(Surface& dest, const Surface& source)
 {
     // Pan swaps the tile and composite roles after copying their CPU bases.
-    // Only native memory surfaces have the synchronous lock contract here.
+    // Only native memory surfaces and live, engine-owned PCX snapshots
+    // have the synchronous lock contract. Unknown derived types stay rejected.
     return &source != TileSurface && Can_Queue_Surface_Write(dest) &&
-        (typeid(source) == typeid(DSurface) || typeid(source) == typeid(BSurface)) &&
+        (typeid(source) == typeid(DSurface) || typeid(source) == typeid(BSurface) ||
+            ::AresUI::HasPictureColors(source)) &&
         !source.Is_Direct_Draw() && source.Bytes_Per_Pixel() == 2;
 }
 
@@ -61,14 +63,16 @@ static void Append_Scaled_Rows(const HudShapeDraw& draw, SurfaceSampleStep step,
     // One descriptor per output line. Copy each sampled source span once,
     // even on enlarged images. The shader owns all horizontal addressing.
     const auto* src = draw.pixels;
-    unsigned offset = 0;
+    auto* high = draw.image888.pixels;
+    SpriteRasterRow row{};
     for (int y = 0; y < draw.dest.Height; ++y) {
         const unsigned rows = y ? step.Advance() : 0;
         if (!y || rows) {
             src += std::size_t(rows) * draw.sourceStride;
-            offset = Store_Bytes(src, size);
+            if (high) high += std::size_t(rows) * draw.image888.stride;
+            row = Store_Hud_Image_Row(src, size, high, Store_Bytes);
         }
-        batch.rows.push_back({offset, size, SpriteRasterRow::FlatDepth});
+        batch.rows.push_back(row);
     }
 }
 
@@ -96,7 +100,10 @@ static bool Queue_Surface_Image(Surface& dest, const Rect& target, const Surface
     Materialize(&source, &samples, "SurfaceCopy.source");
     const auto* pixels = static_cast<const unsigned char*>(source.Lock(samples.Top_Left()));
     if (!pixels) return false;
-    if (samples.Width == 1 && samples.Height == 1) {
+    const auto high = Borrow_Picture_Colors(source, samples, pixels, draw.sourceStride);
+    if (high.pixels && batch.bytes.size() + words + rows * samples.Width <= UINT_MAX / sizeof(unsigned))
+        draw.image888 = high;
+    if (!draw.image888.pixels && samples.Width == 1 && samples.Height == 1) {
         unsigned short color;
         std::memcpy(&color, pixels, sizeof(color));
         source.Unlock();

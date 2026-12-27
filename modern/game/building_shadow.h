@@ -6,6 +6,7 @@
 class AnimClass;
 class Matrix3D;
 class UnitClass;
+class TechnoClass;
 class TerrainClass;
 struct VoxelDataStruct;
 class BuildingClass;
@@ -79,7 +80,8 @@ bool Draw_Mobile_Shadow(Surface& surface, const Rect& clip, const Point2D& point
 bool Jumpjet_Caster(const UnitClass&);
 int Jumpjet_Shadow_Point(const UnitClass&,Point2D& point,int& adjust);
 bool Draw_Aircraft_Shadow(const VoxelDataStruct&,int frame,int key,const Matrix3D& pose,
-    const Rect& clip,Point2D groundPoint,int groundZ,int altitude);
+    const Rect& clip,Point2D groundPoint,int groundZ,int altitude,
+    const TechnoClass* actor=nullptr,int defaultLayer=0);
 void Begin_Building_Shadows();
 bool Animated_Shadow_Caster(const AnimClass&);
 bool Replaces_Animation_Shadow(const AnimClass*);

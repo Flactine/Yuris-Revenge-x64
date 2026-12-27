@@ -2,6 +2,7 @@
 #include "vxl_benchmark.h"
 #include "vxl_benchmark_gpu.h"
 #include "dx11_sprite_raster.h"
+#include "scene_color.h"
 #include "voxel_pose.h"
 #include "voxel_settings.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -147,6 +148,21 @@ StructuredBuffer<uint> sceneForWarp : register(t12);
 StructuredBuffer<uint> radarGround : register(t13);
 StructuredBuffer<uint> radarDots : register(t14);
 RWStructuredBuffer<uint> colorDepth : register(u0);
+#if defined(YR_INDEXED_888) || defined(YR_TERRAIN_888)
+StructuredBuffer<uint> source888 : register(t17);
+RWStructuredBuffer<uint> result888 : register(u7);
+#else
+// The v1 render pass uses packed color/Z. Only its 565 variant needs u7
+// for receiver metadata. High-color shaders own that slot exclusively.
+#define YR_WORLD_RECEIVERS
+RWStructuredBuffer<uint> receivers : register(u7);
+#endif
+#ifdef YR_INDEXED_888
+StructuredBuffer<uint> warpSamples888 : register(t18);
+// The terrain pass releases u6 before directional shadows use it.
+// The compatibility sunPlane already carries the max opacity and stamp.
+RWStructuredBuffer<uint> original888 : register(u6);
+#endif
 RWStructuredBuffer<uint> warpSnapshot : register(u1);
 RWStructuredBuffer<uint2> emissionPlane : register(u2);
 // Each pixel is owned by its ordinary raster thread. Bits 31/30 indicate
@@ -160,16 +176,21 @@ RWStructuredBuffer<uint> reflectionRows : register(u5);
 RWStructuredBuffer<uint> sunPlane : register(u4);
 // Only active for an admitted display extension. Never infer world ownership
 // from a nonblack pixel or a plausible Z. Untagged base pixels stay protected.
-RWStructuredBuffer<uint> receivers : register(u7);
 void BlockReceiver(uint offset) {
+#ifdef YR_WORLD_RECEIVERS
     if (worldEnd) receivers[offset] = 0u;
+#endif
 }
 )"
 #include "dx11_bloom_color_shader.inc"
 #include "dx11_emission_shader.inc"
 R"(
-float3 Emission565(uint color, float strength, bool building) {
+float3 EmissionEnergy(uint color, float strength, bool building, uint detailed) {
     float3 rgb = float3((color >> 11) & 31u, (color >> 5) & 63u, color & 31u) / float3(31, 63, 31);
+#ifdef YR_INDEXED_888
+    // Zero denotes a legacy-only light. Valid black is opaque 0xff000000.
+    if (detailed) rgb = float3((detailed >> uint3(16, 8, 0)) & 255u) / 255.0;
+#endif
     float3 radiance = BloomDecode(rgb);
     if (building) {
         strength *= smoothstep(0.55, 0.85, max(radiance.r, max(radiance.g, radiance.b)));
@@ -183,12 +204,12 @@ float3 Emission565(uint color, float strength, bool building) {
     }
     return BloomLimit(radiance * strength, bloomMaximum);
 }
-void Emission(uint offset, uint color, float strength, float transmission, bool building = false) {
+void Emission(uint offset, uint color, float strength, float transmission, bool building = false, uint detailed = 0u) {
     if (nativePlanes & 8u) {
         // An opaque overwrite has no dependency on the previous HDR pixel.
         float3 energy = 0;
         [branch] if (transmission > 0) energy = UnpackEmission(emissionPlane[offset]).rgb * transmission;
-        [branch] if (strength > 0) energy += Emission565(color, strength, building);
+        [branch] if (strength > 0) energy += EmissionEnergy(color, strength, building, detailed);
         emissionPlane[offset] = PackEmission(float4(energy, 0));
     }
 }
@@ -238,6 +259,9 @@ void DrawEllipse(Command command, uint row, uint first, uint limit, uint scanlin
         if (diff.x + ((lo - halfStep) >> 10) < 0 && diff.x + ((lo + halfStep) >> 10) >= 0) {
             const uint offset = scanline + column;
             colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
+#ifdef YR_INDEXED_888
+            result888[offset] = Promote565(command.tint);
+#endif
             BlockBloom(offset, 0);
         }
     }
@@ -284,6 +308,9 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
                 precise float3 rgb = a * (1.0f - phase) + b * phase;
                 const uint offset = scanline + left + i - skip;
                 colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | PackLine565(int3(clamp(rgb, 0.0f, 255.0f)));
+#ifdef YR_INDEXED_888
+                result888[offset] = OpaqueBGRA8(uint3(clamp(rgb, 0.0f, 255.0f)));
+#endif
                 BlockBloom(offset, 0);
             }
             phase += rate;
@@ -297,6 +324,9 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
     for (uint column = left; column < right; ++column) {
         const uint step = steep ? v : column - x;
         uint ink = command.tint;
+#ifdef YR_INDEXED_888
+        uint ink888 = Promote565(ink);
+#endif
         if (alarm) {
             if (step * 4u >= slope.rleSize) return;
             const float3 from = float3((command.shadeOffset >> uint3(16, 8, 0)) & 255u);
@@ -305,6 +335,9 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
             precise float3 gradient = from * (1.0f - t) + to * t;
             const uint3 rgb = uint3(clamp(gradient, 0.0f, 255.0f));
             ink = ((rgb.r >> 3u) << 11u) | ((rgb.g >> 2u) << 5u) | (rgb.b >> 3u);
+#ifdef YR_INDEXED_888
+            ink888 = OpaqueBGRA8(rgb);
+#endif
         } else {
             if ((command.shadeOffset & (1u << (step & 15u))) == 0u) continue;
             if (command.mode == MaskedLineMode) {
@@ -313,6 +346,9 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
         }
         const uint offset = scanline + column;
         colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | ink;
+#ifdef YR_INDEXED_888
+        result888[offset] = ink888;
+#endif
         BlockBloom(offset, 0);
     }
 }
@@ -368,13 +404,23 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
 
     uint color;
     uint facadeHeight = 0u;
-    uint emissionColor = 0;
+#ifdef YR_INDEXED_888
+    uint sample888 = 0u;
+#endif
+    uint emissionColor = 0, emission888 = 0u;
     float emissionVisibility = 1;
     [branch] if (command.emission > 0 && (nativePlanes & 1u))
         emissionVisibility = SceneAlpha(offset) > 0u ? 1 : 0;
     float shadowTransmission = 0.5;
     if (command.mode == ShadowMode) {
         color = ((packed & 65535u) >> 1) & command.tint;
+#ifdef YR_INDEXED_888
+        // Cropped ordered runs may address discarded edge slots that
+        // exist only in the legacy byte-alias scratch buffer.
+        uint receiver888 = 0u;
+        [branch] if (!hidden) receiver888 = result888[offset];
+        sample888 = MixScene8(0u, receiver888, 128u);
+#endif
         if (command.tint >> 16) {
             uint opacity = (min(256u,(command.tint >> 16)&511u)*index+127u)/255u;
             if (!opacity) return true;
@@ -388,11 +434,19 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
                     previous = alpha;
                     if (previous >= opacity) return true;
                     base = prior & 65535u;
+#ifdef YR_INDEXED_888
+                    receiver888 = original888[offset];
+                } else {
+                    original888[offset] = receiver888;
+#endif
                 }
                 sunPlane[offset] = base | (opacity << 16) | generation;
             }
             shadowTransmission = float(256u-opacity)/float(256u-previous);
             color = ShadeSun(base,opacity);
+#ifdef YR_INDEXED_888
+            sample888 = MixScene8(receiver888, 0u, opacity);
+#endif
         }
     } else {
         uint tableIndex = index;
@@ -406,6 +460,21 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
         }
         if (tableIndex >= tableCount - command.paletteOffset) return false;
         uint source = tables[command.paletteOffset + tableIndex];
+#ifdef YR_INDEXED_888
+        // HUD palettes are owned at the same offsets, even when captured
+        // independently and appended after the tactical draw list.
+        bool hud = command.shadeOffset == 0xffffffffu && command.baseZ == -1 && !command.depthWrite &&
+            (command.mode == 0u || command.mode == IndexedMode ||
+             (command.mode >= Blend25Mode && command.mode <= Blend75Mode));
+        sample888 = source888[command.paletteOffset + tableIndex];
+        // Snapshot emission before the facade gain or translucent blend.
+        // Buildings can have a separate neutral, ungraded lamp palette.
+        [branch] if (!hud && (nativePlanes & 8u) && command.emission > 0) {
+            emission888 = sample888;
+            [branch] if (command.emissionPaletteOffset != 0xffffffffu)
+                emission888 = source888[(command.emissionPaletteOffset & 0x7fffffffu) + index];
+        }
+#endif
         emissionColor = command.emissionPaletteOffset == 0xffffffffu ? source :
             tables[(command.emissionPaletteOffset & 0x7fffffffu) + index];
         // Only opaque samples that survived Z testing receive directional
@@ -421,6 +490,10 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
             uint3 rgb = (source >> uint3(11,5,0)) & limit;
             rgb = min(limit, (rgb*gain+64u)>>7u);
             source = (rgb.x<<11u) | (rgb.y<<5u) | rgb.z;
+#ifdef YR_INDEXED_888
+            uint3 detailed = UnpackBGRA8(sample888).rgb;
+            sample888 = OpaqueBGRA8(min(255u, (detailed * gain + 64u) >> 7u));
+#endif
         }
         uint blendMode = command.mode;
         uint background = packed & 65535u;
@@ -430,8 +503,27 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
         }
         if (blendMode >= Blend25Mode && blendMode <= Blend75Mode) {
             color = Blend565(source, background, blendMode, command.tint);
+#ifdef YR_INDEXED_888
+            uint behind = 0u;
+            // Ordered warp reads the live scene in token order. A regular
+            // warp uses its pre-dispatch snapshot, never the live output.
+            [branch] if (!hidden) {
+                [branch] if (command.mode >= Warp25Mode)
+                    behind = ordered ? result888[warpIndex] : warpSamples888[warpIndex];
+                else behind = result888[offset];
+            }
+            sample888 = MixScene8(sample888, behind, (blendMode - Blend25Mode + 1u) * 64u);
+#endif
         } else {
             color = source | (command.tint & 65535u);
+#ifdef YR_INDEXED_888
+            // OR the displayed mask into the full-precision source, never
+            // the reflection or wake metadata carried in the upper half.
+            if (command.tint & 65535u) {
+                sample888 |= Promote565(command.tint);
+                if (emission888) emission888 |= Promote565(command.tint);
+            }
+#endif
             emissionColor |= command.tint & 65535u;
         }
     }
@@ -451,6 +543,9 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
     else {
         if (!lightOnly) {
             colorDepth[offset] = nextDepth | (color & 65535u);
+#ifdef YR_INDEXED_888
+            result888[offset] = sample888;
+#endif
             if ((nativePlanes & 128u) && (command.mode != ShadowMode || !(command.tint >> 16)))
                 sunPlane[offset] = 0u;
         }
@@ -491,6 +586,7 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
             }
             waterPlane[offset] = tag;
         }
+#ifdef YR_WORLD_RECEIVERS
         [branch] if (worldEnd && (command.mode != ShadowMode || id >= worldEnd)) {
             // Only opaque winning bodies can replace a receiver. Transparent
             // effects, HUD art and foreground sprites are not solid surfaces.
@@ -504,10 +600,11 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
             receivers[offset] = visible ? sampleKind : 0u;
             if (nativePlanes & 2048u) receivers[width*height + offset] = 0u;
         }
+#endif
         float transmission = command.mode == ShadowMode ? shadowTransmission :
             command.mode == Blend25Mode ? 0.25 : command.mode == Blend50Mode ? 0.5 : command.mode == Blend75Mode ? 0.75 : 0;
         bool building = command.emissionPaletteOffset != 0xffffffffu && (command.emissionPaletteOffset & 0x80000000u) != 0;
-        Emission(offset, emissionColor, command.emission * emissionVisibility * (1 - transmission), transmission, building);
+        Emission(offset, emissionColor, command.emission * emissionVisibility * (1 - transmission), transmission, building, emission888);
         if (command.shadeOffset == 0xffffffffu && command.baseZ == -1 && command.depthWrite == 0u)
             BlockBloom(offset, 0);
     }
@@ -521,10 +618,14 @@ bool Composite(Command command, uint id, uint offset, uint index, int z, uint wa
 static const uint WaveMode = 1024u;
 static const uint RippleMode = 1025u;
 bool IsSceneEffect(uint mode) { return mode == WaveMode || mode == RippleMode; }
-uint CaptureEffect(Command cmd, uint2 pos);
+uint CaptureEffect(Command cmd, uint2 pos, out uint detailed);
 
 [numthreads(8, 8, 1)]
+#ifdef YR_INDEXED_888
+void CaptureWarp888(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+#else
 void CaptureWarp(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
+#endif
     const Command command = commands[commandBegin];
     if (command.mode < Warp25Mode) {
         // Cropped ordered RLE shares this UAV. One flat dispatch initializes
@@ -536,34 +637,75 @@ void CaptureWarp(uint3 thread : SV_DispatchThreadID, uint lane : SV_GroupIndex) 
     }
     const uint columns = uint(command.width);
     if (thread.x >= columns || thread.y >= uint(command.height)) return;
+    const uint dst = thread.y * columns + thread.x;
+    uint detailed;
     if (IsSceneEffect(command.mode)) {
-        warpSnapshot[thread.y * columns + thread.x] = CaptureEffect(command, thread.xy);
-        return;
+        warpSnapshot[dst] = CaptureEffect(command, thread.xy, detailed);
+    } else {
+        uint distance = rows[command.firstRow + thread.y].firstColumn;
+        uint offset = (uint(command.y) + thread.y) * width + uint(command.x) + thread.x + distance;
+        warpSnapshot[dst] = sceneForWarp[offset];
+#ifdef YR_INDEXED_888
+        detailed = result888[offset];
+#endif
     }
-    uint distance = rows[command.firstRow + thread.y].firstColumn;
-    uint offset = (uint(command.y) + thread.y) * width + uint(command.x) + thread.x + distance;
-    warpSnapshot[thread.y * columns + thread.x] = sceneForWarp[offset];
+#ifdef YR_INDEXED_888
+    // The 565/Z scene is read through t12 during capture, freeing u0 for
+    // the bounded full-color snapshot. Resolve reads it through t18.
+    colorDepth[dst] = detailed;
+#endif
 }
+
+#ifdef YR_INDEXED_888
+// UI masks use coverage / 255. Keep both endpoints exact, including
+// transparent text over scene colors which cannot be represented in 565.
+uint MixCoverage8(uint foreground, uint background, uint coverage) {
+    uint a = min(255u, coverage);
+    uint3 src = UnpackBGRA8(foreground).rgb;
+    uint3 dst = UnpackBGRA8(background).rgb;
+    return OpaqueBGRA8((src * a + dst * (255u - a) + 127u) / 255u);
+}
+uint Brighten8(uint pixel, uint mask, uint flags) {
+    bool dim = (flags & 1u) != 0u;
+    uint3 rgb = UnpackBGRA8(pixel).rgb;
+    uint3 scaled = min(255u, (rgb * (dim ? 256u - mask : 256u + mask)) >> 8u);
+    uint keep = dim ? 0u : flags;
+    return OpaqueBGRA8(uint3((keep & 2u) ? rgb.r : scaled.r,
+        (keep & 4u) ? rgb.g : scaled.g, (keep & 8u) ? rgb.b : scaled.b));
+}
+#endif
 
 void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint scanline) {
     const uint x = uint(command.x);
     for (uint column = max(x, firstX); column < end; ++column) {
         uint offset = scanline + column;
         uint packed = colorDepth[offset];
-        uint color;
+        uint color, spark888 = 0u;
         if (command.mode == SparkMode) {
             uint alpha = SceneAlpha(offset);
             if (alpha == 0u || command.baseZ >= int(packed >> 16)) continue;
             uint3 rgb = (command.tint >> uint3(16, 8, 0)) & 255u;
             if (alpha < 127u) rgb = (rgb * alpha) >> 7u;
             color = ((rgb.x >> 3u) << 11u) | ((rgb.y >> 2u) << 5u) | (rgb.z >> 3u);
+#ifdef YR_INDEXED_888
+            spark888 = OpaqueBGRA8(rgb);
+            result888[offset] = spark888;
+#endif
         } else if (command.mode == WhiteBlendMode) {
             uint3 limits = uint3(31, 63, 31);
             uint3 rgb = (packed >> uint3(11, 5, 0)) & limits;
             rgb += ((limits - rgb) * command.tint) >> 8;
             color = (rgb.r << 11) | (rgb.g << 5) | rgb.b;
+#ifdef YR_INDEXED_888
+            result888[offset] = MixScene8(result888[offset], 0xffffffffu, command.tint);
+#endif
         } else if (command.mode == SolidMode) {
             color = command.tint;
+#ifdef YR_INDEXED_888
+            uint ink888 = Promote565(color);
+            result888[offset] = command.shadeOffset ?
+                MixCoverage8(ink888, result888[offset], command.shadeOffset - 1u) : ink888;
+#endif
             if (command.shadeOffset != 0u) {
                 // The original RGB565 blend weights sum to 255, then divide by 256.
                 uint weight = command.shadeOffset - 1u;
@@ -576,6 +718,9 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
             uint3 masks = uint3(0xf800u, 0x07e0u, 0x001fu);
             uint3 result = (((packed & masks) * command.tint) >> 8u) & masks;
             color = result.x | result.y | result.z;
+#ifdef YR_INDEXED_888
+            result888[offset] = MixCoverage8(result888[offset], 0u, command.tint);
+#endif
         } else if (command.mode == HudImageMode) {
             uint sourceX = column - x;
             if (command.paletteOffset != 0u)
@@ -583,6 +728,11 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
             uint address = data.rleOffset + sourceX * 2u;
             color = ReadByte(address) | (ReadByte(address + 1u) << 8u);
             if (command.tint != 0u && color == 0u) continue;
+#ifdef YR_INDEXED_888
+            [branch] if (data.firstColumn)
+                result888[offset] = spriteBytes.Load(data.rleOffset + data.firstColumn + sourceX * 4u);
+            else result888[offset] = Promote565(color);
+#endif
         } else if (command.mode == GlyphAlphaMode) {
             uint a = ReadByte(data.rleOffset + column - x);
             if (!a) continue;
@@ -591,19 +741,28 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
             uint3 under = (packed >> shift) & mask;
             uint3 rgb = (ink * a + under * (255u - a) + 127u) / 255u;
             color = (rgb.x << 11u) | (rgb.y << 5u) | rgb.z;
+#ifdef YR_INDEXED_888
+            result888[offset] = MixCoverage8(Promote565(command.tint), result888[offset], a);
+#endif
         } else if (command.mode == GlyphMode) {
             uint bit = uint(data.leadSkip) + (column - x);
             if ((ReadByte(data.rleOffset + (bit >> 3u)) & (128u >> (bit & 7u))) == 0u) continue;
             color = command.tint;
+#ifdef YR_INDEXED_888
+            result888[offset] = Promote565(color);
+#endif
         } else {
             uint mask = ReadByte(data.rleOffset + (column - x));
             if (mask == 0u) continue;
             color = Brighten565(packed, mask, command.tint);
+#ifdef YR_INDEXED_888
+            result888[offset] = Brighten8(result888[offset], mask, command.tint);
+#endif
         }
         if (command.mode == SpotlightMode || command.mode == SparkMode) BlockReceiver(offset);
         if (command.mode == SparkMode) {
             if (nativePlanes & 16u) waterPlane[offset] = 0;
-            Emission(offset, color, command.emission, 0);
+            Emission(offset, color, command.emission, 0, false, spark888);
         }
         else if (command.mode == SolidMode || command.mode == HudImageMode || command.mode == GlyphMode)
             BlockBloom(offset, command.mode == SolidMode && command.shadeOffset ? (256.0 - command.shadeOffset) / 256.0 : 0);
@@ -679,6 +838,7 @@ void Illuminate(Command cmd, uint column, uint y, uint offset) {
     // Reflect local light according to the surface colour. Saturating the
     // response preserves detail under overlapping explosions.
     float3 light = tint * (cmd.emission * falloff * falloff);
+#ifdef YR_WORLD_RECEIVERS
     // Accumulate only the contribution already evaluated for this pixel.
     // The worker owns the whole per-pixel command list. No light list,
     // command bounds, source coordinates or hidden pixels cross the ABI.
@@ -688,9 +848,15 @@ void Illuminate(Command cmd, uint column, uint y, uint offset) {
         uint3 sum = min(uint3(1023u,1023u,1023u), prior + uint3(light*256.0 + 0.5));
         receivers[i] = (sum.r << 20) | (sum.g << 10) | sum.b;
     }
+#endif
     float3 lit = rgb + (1.0-rgb) * (0.12 + 0.88*rgb) * light / (1.0 + 0.55*light);
     uint3 outRGB = uint3(saturate(lit)*levels + 0.5);
     colorDepth[offset] = (packed & 0xffff0000u) | (outRGB.r << 11) | (outRGB.g << 5) | outRGB.b;
+#ifdef YR_INDEXED_888
+    float3 hi = float3(UnpackBGRA8(result888[offset]).rgb) / 255.0;
+    float3 lit8 = hi + (1.0-hi) * (0.12 + 0.88*hi) * light / (1.0 + 0.55*light);
+    result888[offset] = OpaqueBGRA8(uint3(saturate(lit8)*255.0 + 0.5));
+#endif
 }
 
 // Projected VXL retains its live HVA pose. Sample only this 256x256
@@ -713,7 +879,11 @@ uint SunVoxel(uint source, int radius) {
 // The first non-transparent sample in reverse order owns this pixel.
 // No later scene command can consult the sun accumulator.
 [numthreads(16, 8, 1)]
+#ifdef YR_INDEXED_888
+void RasterizeHud888(uint3 thread : SV_DispatchThreadID) {
+#else
 void RasterizeHud(uint3 thread : SV_DispatchThreadID) {
+#endif
     uint2 p = thread.xy + threadOrigin;
     if (p.x >= width || p.y >= height) return;
     uint2 bin = bins[(p.y / 8u) * binsX + p.x / 16u];
@@ -729,9 +899,16 @@ void RasterizeHud(uint3 thread : SV_DispatchThreadID) {
         if (cmd.mode == GlyphMode) {
             uint bit = uint(data.leadSkip) + local.x;
             if (!(ReadByte(data.rleOffset + (bit >> 3u)) & (128u >> (bit & 7u)))) continue;
+#ifdef YR_INDEXED_888
+            result888[offset] = Promote565(color);
+#endif
         } else {
             uint index = ReadByte(data.rleOffset + local.x);
             if (!index || data.baseZ >= int(colorDepth[offset] >> 16)) continue;
+#ifdef YR_INDEXED_888
+            uint rgb = source888[cmd.paletteOffset + index];
+            result888[offset] = (color & 65535u) ? rgb | Promote565(color) : rgb;
+#endif
             color |= tables[cmd.paletteOffset + index];
         }
         colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | (color & 65535u);
@@ -744,7 +921,12 @@ void RasterizeHud(uint3 thread : SV_DispatchThreadID) {
 // shadows that never change Z are admitted. A body replaces colour, sun,
 // water and emission. Reflection scatter is excluded by the CPU.
 [numthreads(16, 8, 1)]
+#ifdef YR_INDEXED_888
+void RasterizeVehicles888(uint3 thread : SV_DispatchThreadID) {
+#else
 void RasterizeVehicles(uint3 thread : SV_DispatchThreadID) {
+#endif
+
     uint2 p = thread.xy + threadOrigin;
     if (p.x >= width || p.y >= height) return;
     uint2 bin = bins[(p.y / 8u) * binsX + p.x / 16u];
@@ -849,9 +1031,19 @@ bool SeekSprite(Row data, uint x, uint keptBegin, out uint cursor, out uint deco
 // surviving layer in command order, with one final colour/Z store per lane.
 [numthreads(8, 8, 1)]
 #ifdef SHP_BLEND
+#ifdef YR_INDEXED_888
+void RasterizeBlends888(uint3 thread : SV_DispatchThreadID) {
+#else
 void RasterizeBlends(uint3 thread : SV_DispatchThreadID) {
+#endif
+
+#else
+#ifdef YR_INDEXED_888
+void RasterizeSprites888(uint3 thread : SV_DispatchThreadID) {
 #else
 void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
+#endif
+
 #endif
     uint2 p = thread.xy + threadOrigin;
     p.x *= 4u;
@@ -861,11 +1053,17 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
     uint2 bin = bins[(p.y / 8u) * binsX + p.x / 16u];
     uint4 depth = 0, winners = 0, indices = 0;
     uint4 colors = 0;
+#if defined(SHP_BLEND) && defined(YR_INDEXED_888)
+    uint4 highColors = 0;
+#endif
     [unroll] for (uint lane = 0; lane < 4u; ++lane) {
         if (p.x + lane < limit) {
             uint packed = colorDepth[scanline + p.x + lane];
             depth[lane] = packed >> 16;
             colors[lane] = packed & 65535u;
+#if defined(SHP_BLEND) && defined(YR_INDEXED_888)
+            highColors[lane] = result888[scanline + p.x + lane];
+#endif
         }
     }
 
@@ -932,12 +1130,22 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
                     if (lookup >= tableCount - cmd.paletteOffset) return;
                     uint source = tables[cmd.paletteOffset + lookup];
                     colors = visible ? Blend565(source, colors[lane], cmd.mode, cmd.tint) : colors;
+#ifdef YR_INDEXED_888
+                    uint sourceColor = source888[cmd.paletteOffset + lookup];
+                    highColors = visible ? MixScene8(sourceColor, highColors[lane],
+                        (cmd.mode - Blend25Mode + 1u) * 64u) : highColors;
+#endif
                     [branch] if (nativePlanes & 8u) {
                         float t = cmd.mode == Blend25Mode ? 0.25 : cmd.mode == Blend50Mode ? 0.5 : 0.75;
                         uint pal = cmd.emissionPaletteOffset;
                         uint glow = pal == 0xffffffffu ? source : tables[(pal & 0x7fffffffu) + index];
+                        uint highGlow = 0;
+#ifdef YR_INDEXED_888
+                        [branch] if (cmd.emission > 0)
+                            highGlow = pal == 0xffffffffu ? sourceColor : source888[(pal & 0x7fffffffu) + index];
+#endif
                         Emission(at, glow, alpha ? cmd.emission * (1 - t) : 0, t,
-                            pal != 0xffffffffu && (pal & 0x80000000u) != 0);
+                            pal != 0xffffffffu && (pal & 0x80000000u) != 0, highGlow);
                     }
                 }
 #else
@@ -954,6 +1162,9 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
         uint offset = scanline + p.x + k;
         BlockReceiver(offset);
         colorDepth[offset] = (depth[k] << 16) | colors[k];
+#ifdef YR_INDEXED_888
+        result888[offset] = highColors[k];
+#endif
         if (nativePlanes & 128u) sunPlane[offset] = 0u;
         if (nativePlanes & 16u) waterPlane[offset] = 0u;
 #else
@@ -974,6 +1185,18 @@ uint NativePixel(uint column, uint y, uint scanline) {
     else
         color = baseColor.Load(pos);
     return color | (depth << 16);
+}
+
+// CPU-resolved TMPs normally need exact RGB565 equality. A selection
+// overlay can also resolve a directional shadow on top of the water. Accept
+// exactly that recorded receiver and shade, never a similar-looking HUD edit.
+bool TerrainMatches(Row data, uint pixel, uint tile, uint packed) {
+    if ((packed & 65535u) == tile) return true;
+    if (data.leadSkip >= 0) return false;
+    uint previous = spriteBytes.Load((~uint(data.leadSkip) + pixel) * 4u);
+    uint opacity = previous >> 16;
+    return opacity && opacity <= 256u && (previous & 65535u) == tile &&
+        (packed & 65535u) == ShadeSun(tile, opacity);
 }
 
 uint TerrainTag(Command command, Row data, uint pixel, uint tile, bool isTerrainExtra) {
@@ -999,6 +1222,7 @@ uint TerrainTag(Command command, Row data, uint pixel, uint tile, bool isTerrain
 // Match render_api.h. Reuse the compressed TMP history without adding a
 // second material cache. Extra dry tags must not change the native water view.
 void StoreTerrain(uint offset, uint alpha, uint tag, bool world, uint geometry) {
+#ifdef YR_WORLD_RECEIVERS
     if (worldEnd) {
         uint kind = (tag & 0x80000000u) ? ((tag & 0x40000000u) ? 5u : 4u) :
             (tag & 0x40000000u) ? 3u : (tag & 0x20000000u) ? ((tag & 0x10000u) ? 2u : 1u) : 0u;
@@ -1006,16 +1230,29 @@ void StoreTerrain(uint offset, uint alpha, uint tag, bool world, uint geometry) 
         receivers[offset] = world && alpha >= 127u && alpha < 256u ? kind : 0u;
         if (nativePlanes & 2048u) receivers[width*height + offset] = 0u;
     }
+#endif
     if (nativePlanes & 16u) {
         if (!(nativePlanes & 64u) && (tag & 0x20000000u)) tag = 0u;
         waterPlane[offset] = alpha ? tag : 0u;
     }
 }
 
-// One viewport, 8 bytes per pixel. The key needs the native Z and resolved
-// alpha. Opaque TMP replaces RGB, an untouched pixel uses the current base,
-// and material-only tests against native RGB are never memoized.
+#ifndef YR_INDEXED_888
+// Opaque TMP replaces RGB. Untouched pixels read the current base. A
+// material-only test against native RGB is never memoized.
+#ifdef YR_TERRAIN_888
+// Cache the winning table address, not a copy of the resolved high color.
+// The active table supplies even a new tint with identical packed RGB565.
+RWStructuredBuffer<uint3> terrainHistory : register(u6);
+void FinishTerrain888(uint x, uint y, uint offset, uint packed, bool painted, uint address) {
+    if (painted) result888[offset] = source888[address];
+    else if (!(initializeScene & 2u) || x < keepColor.x || x >= keepColor.z ||
+            y < keepColor.y || y >= keepColor.w)
+        result888[offset] = Promote565(packed);
+}
+#else
 RWStructuredBuffer<uint2> terrainHistory : register(u6);
+#endif
 static const uint TerrainUntouched = 0x2000u;
 static const uint TerrainTransient = 0x4000u;
 
@@ -1034,7 +1271,12 @@ uint ExpandTerrainTag(uint meta) {
 // This full-frame dispatch initializes every material pixel, including
 // untouched and shrouded pixels. Emission is cleared separately.
 [numthreads(16, 8, 1)]
+#ifdef YR_TERRAIN_888
+void RasterizeTerrain888(uint3 thread : SV_DispatchThreadID) {
+    uint address = 0;
+#else
 void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
+#endif
     uint x = thread.x, y = thread.y;
     if (x >= width || y >= height) return;
     uint scanline = y * width;
@@ -1050,9 +1292,16 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
         replay = (terrainDirty[block >> 7u][(block >> 5u) & 3u] & (1u << (block & 31u))) == 0;
     }
     [branch] if (replay) {
+#ifdef YR_TERRAIN_888
+        uint3 old = terrainHistory[offset];
+#else
         uint2 old = terrainHistory[offset];
+#endif
         [branch] if ((old.x & (0xffff00ffu | TerrainTransient)) == key && alpha < 256u) {
             colorDepth[offset] = (old.x & TerrainUntouched) ? packed : old.y;
+#ifdef YR_TERRAIN_888
+            FinishTerrain888(x, y, offset, packed, !(old.x & TerrainUntouched), old.z);
+#endif
             // u1 is scratch outside the exclusive terrain dispatch. Its
             // optional companion plane follows exactly the same dirty blocks.
             uint recovered = 0u;
@@ -1093,10 +1342,13 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
         if (writesZ && z > (packed >> 16)) continue;
         if (cmd.voxelY == 0xffffffffu) {
             if (!painted && (nativePlanes & (16u | 256u))) stable = false;
-            if ((packed & 65535u) != tile || (writesZ && z != (packed >> 16))) continue;
+            if (!TerrainMatches(data, pixel, tile, packed) || (writesZ && z != (packed >> 16))) continue;
         } else {
             painted = true;
             packed = Terrain_Apply_Pixel(packed, tile, uint(cmd.baseZ), depth, writesZ);
+#ifdef YR_TERRAIN_888
+            address = cmd.paletteOffset + lookup;
+#endif
         }
         if (nativePlanes & (16u | 256u)) {
             tag = TerrainTag(cmd, data, pixel, tile, extra);
@@ -1105,12 +1357,21 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
     }
     if (terrainReuse) {
         uint meta = key | PackTerrainTag(tag) | (painted ? 0u : TerrainUntouched);
+#ifdef YR_TERRAIN_888
+        terrainHistory[offset] = uint3(stable ? meta : TerrainTransient, packed, address);
+#else
         terrainHistory[offset] = uint2(stable ? meta : TerrainTransient, packed);
+#endif
         [branch] if (nativePlanes & 512u) warpSnapshot[offset] = geometry;
     }
+#ifdef YR_TERRAIN_888
+    FinishTerrain888(x, y, offset, packed, painted, address);
+#endif
     colorDepth[offset] = packed;
     if (nativePlanes & (16u | 256u)) StoreTerrain(offset, alpha, tag, true, geometry);
 }
+
+#endif
 
 void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
     thread.xy += threadOrigin;
@@ -1121,11 +1382,35 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
     uint scanline = thread.y * width;
     // Each thread owns its entire span, even when its command bin is empty.
     // Restore the new frame under moving sprites before any depth tests.
+#ifdef YR_INDEXED_888
+    // Restore both formats in the same span. NativePixel sees the same
+    // dirty patches, scroll, depth ring and shroud as the compatible pass.
+    // A projection atlas switch continues the current scene. Re-expanding
+    // packed pixels at that boundary would lose earlier draws' low bits.
+    [branch] if (initializeScene != 0u) {
+        for (uint column = firstX; column < lastX; ++column) {
+            uint offset = scanline + column;
+            uint pixel;
+            [branch] if (nativePlanes & 1u) {
+                pixel = NativePixel(column, thread.y, scanline);
+                colorDepth[offset] = pixel;
+            } else {
+                pixel = colorDepth[offset];
+            }
+            // Bit 1 requires a successful high-color predecessor on this
+            // exact device and allocation. Only the external bar is retained.
+            bool retained = (initializeScene & 2u) && thread.y >= keepColor.y && thread.y < keepColor.w &&
+                column >= keepColor.x && column < keepColor.z;
+            if (!retained) result888[offset] = Promote565(pixel);
+        }
+    }
+#else
     if (!mixed && initializeScene != 0u) {
         for (uint column = firstX; column < lastX; ++column) {
             colorDepth[scanline + column] = NativePixel(column, thread.y, scanline);
         }
     }
+#endif
     // Subdivide pixel ownership, never the ordered list of draws per pixel.
     const uint2 bin = bins[(thread.y / 8u) * binsX + thread.x / (16u / spanWidth)];
     uint begin = 0u;
@@ -1169,7 +1454,11 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
             command.mode == PingPongGradientMode || depthLine)) {
             if (IsSceneEffect(command.mode)) {
                 for (uint col = max(firstX, x); col < end; ++col) {
-                    colorDepth[scanline + col] = warpSamples[row * uint(command.width) + col - x];
+                    uint sampleIndex = row * uint(command.width) + col - x;
+                    colorDepth[scanline + col] = warpSamples[sampleIndex];
+#ifdef YR_INDEXED_888
+                    result888[scanline + col] = warpSamples888[sampleIndex];
+#endif
                     BlockBloom(scanline + col, 0);
                 }
             } else if (command.mode == 0x403u) {
@@ -1177,16 +1466,20 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                     uint index = row * uint(command.width) + column - x;
                     uint state = radarDots[index];
                     uint kind = state >> 24u;
-                    uint color = radarGround[index];
-                    if (kind == 1u) color = (color >> 1u) & 0x7befu;
-                    if (kind == 2u) color = 0u;
-                    if (kind == 3u || kind == 4u) {
-                        color = ((state >> 8u) & 0xf800u) | ((state >> 5u) & 0x7e0u) | ((state >> 3u) & 31u);
-                        if (kind == 4u) color ^= 65535u;
-                    }
-                    if (kind == 5u) color = state & 65535u;
+                    // Ground and house samples have 8-bit channels. Fog is
+                    // a per-channel shift and flashing inverts the display
+                    // bits, both of which commute with the final 565 pack.
+                    uint rgb = (kind == 3u || kind == 4u) ? state & 0xffffffu : radarGround[index];
+                    if (kind == 1u) rgb = (rgb >> 1u) & 0x7f7f7fu;
+                    if (kind == 2u) rgb = 0u;
+                    if (kind == 4u) rgb ^= 0xffffffu;
+                    uint color = ((rgb >> 8u) & 0xf800u) | ((rgb >> 5u) & 0x7e0u) | ((rgb >> 3u) & 31u);
+                    if (kind == 5u) color = state & 65535u; // Explicit legacy ink.
                     BlockReceiver(scanline + column);
                     colorDepth[scanline + column] = (colorDepth[scanline + column] & 0xffff0000u) | color;
+#ifdef YR_INDEXED_888
+                    result888[scanline + column] = kind == 5u ? Promote565(color) : (0xff000000u | rgb);
+#endif
                 }
             } else if (direct) {
                 const Row directRow = rows[command.firstRow + (constantRect ? 0u : row)];
@@ -1222,10 +1515,14 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                     // detail. Reject later edits and never repaint the base.
                     bool materialOnly = command.voxelY == 0xffffffffu;
                     if (materialOnly) {
-                        if ((before & 65535u) != tile ||
+                        if (!TerrainMatches(data, pixel, tile, before) ||
                             (writesTerrainZ && ((uint(command.baseZ) + depth) & 65535u) != (before >> 16))) continue;
                     } else {
                         colorDepth[offset] = Terrain_Apply_Pixel(before, tile, uint(command.baseZ), depth, writesTerrainZ);
+#ifdef YR_INDEXED_888
+                        if (!writesTerrainZ || ((uint(command.baseZ) + depth) & 65535u) <= (before >> 16))
+                            result888[offset] = source888[command.paletteOffset + tableIndex];
+#endif
                     }
                     [branch] if ((nativePlanes & (16u | 256u)) &&
                             (!writesTerrainZ || ((uint(command.baseZ) + depth) & 65535u) <= (before >> 16))) {
@@ -1311,13 +1608,24 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
 [numthreads(8, 8, 1)]
 void Rasterize(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 16u); }
 
+#ifdef YR_INDEXED_888
+[numthreads(8, 8, 1)]
+void Rasterize888(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 16u); }
+[numthreads(8, 8, 1)]
+void RasterizeFine888(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 4u); }
+#endif
+
 [numthreads(8, 8, 1)]
 void RasterizeFine(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 4u); }
 
 // Keep interleaved SHP and voxel draws in painter order. Compile out
 // initialization, terrain, primitives and effects from the same decoder.
 [numthreads(8, 8, 1)]
+#ifdef YR_INDEXED_888
+void RasterizeMixed888(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 4u, true); }
+#else
 void RasterizeMixed(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 4u, true); }
+#endif
 )";
 
 constexpr char OrderedRleShader[] = R"(
@@ -1347,6 +1655,9 @@ uint OrderedByte(Command cmd, uint origin, uint4 edge, uint relative, uint saved
 // A store can change the very next token, run length, or signed sample.
 // Split only at row boundaries. Retain the original origin, extent and
 // signed sample stride so later dispatches see all earlier UAV stores.
+#ifdef YR_INDEXED_888
+#define OrderedRLE OrderedRLE888
+#endif
 [numthreads(1, 1, 1)]
 void OrderedRLE() {
     Command cmd = commands[commandBegin];
@@ -1842,7 +2153,7 @@ struct TerrainInput : InputBuffer {
     }
 
     template<class T>
-    void Upload(ID3D11DeviceContext& context, std::span<const T> values, std::uint64_t stream, unsigned count,
+    std::size_t Upload(ID3D11DeviceContext& context, std::span<const T> values, std::uint64_t stream, unsigned count,
         unsigned unchanged = 0)
     {
         const auto first = stream && id == stream ? (std::max)(unchanged, (std::min)(retained, count)) : 0;
@@ -1860,6 +2171,7 @@ struct TerrainInput : InputBuffer {
         }
         id = stream;
         retained = count;
+        return tail.size_bytes();
     }
 };
 
@@ -2086,7 +2398,7 @@ struct SceneEffectsUsed {
 };
 
 bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool& chrono, bool& orderedRle,
-    std::vector<OrderedBreak>& breaks, SceneEffectsUsed* effects = nullptr)
+    std::vector<OrderedBreak>& breaks, SceneEffectsUsed* effects = nullptr, ColorOutput888* colors = nullptr)
 {
     if (!input.width || !input.height
         || input.width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION
@@ -2158,6 +2470,40 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         const bool terrain = Is_Terrain(command.mode);
         if (&command < terrainEnd && !terrain) return false;
         const bool ordered = command.Ordered_RLE();
+        // Classify the optional full-color output in this existing validation
+        // pass. One incompatible command selects 565 for the entire batch.
+        if (colors && colors->status == ColorStatus888::Pending) {
+            const bool shadow = command.mode == SceneRasterMode::ShadowSprite;
+            const bool blend = Is_Blend(command.mode) || Is_Warp(command.mode);
+            const bool sprite = command.mode == SceneRasterMode::LitSprite ||
+                command.mode == SceneRasterMode::IndexedSprite || command.mode == SceneRasterMode::Voxel;
+            // The same word is a material tag, a legacy channel mask or an
+            // actual tint depending on the command. Reject unknown encodings.
+            const bool hud = Is_Hud_Art(command);
+            using Mode = SceneRasterMode;
+            const auto mode = command.mode;
+            const bool direct = mode == Mode::Solid || mode == Mode::HudShade || mode == Mode::HudImage ||
+                mode == Mode::GlyphMask || mode == Mode::GlyphAlpha || mode == Mode::WhiteBlend ||
+                mode == Mode::Spark || mode == Mode::Spotlight || mode == Mode::LocalLight ||
+                mode == Mode::WaterWake || mode == Mode::Radar || mode == Mode::RadarAlarm ||
+                mode == Mode::MaskedLine || mode == Mode::ParametricLine || mode == Mode::MidpointEllipse ||
+                mode == Mode::PingPongGradient || mode == Mode::Chrono || Is_Depth_Line(mode) || Is_Scene_Effect(mode);
+            const bool supported = terrain ? !(command.tint & ~SpriteRasterCommand::Tile_Material(255u)) :
+                shadow ? (command.tint == 0x7befu || (command.tint >> 16)) :
+                blend ? (command.tint & 65535u) == ((mode == Mode::Blend50 || mode == Mode::Warp50 ||
+                    mode == Mode::Warp50Unlit) ? 0x7befu : 0x39e7u) :
+                direct || sprite;
+            if (!supported) {
+                colors->status = ColorStatus888::UnsupportedBatch;
+            } else if (!shadow && !direct) {
+                const bool light = command.emission > 0 && command.emissionPaletteOffset != SpriteRasterCommand::NoShade;
+                if (!colors->tables.Covers((hud || command.Unlit()) ? SpriteRasterCommand::NoShade : command.shadeOffset,
+                        command.paletteOffset) ||
+                    (light && !colors->tables.Covers(SpriteRasterCommand::NoShade, command.Emission_Table())))
+                    colors->status = ColorStatus888::MissingTable;
+            }
+            if (colors->status != ColorStatus888::Pending) colors->rejectedMode = unsigned(command.mode);
+        }
         unsigned walkWidth = command.width, walkHeight = command.height, pitch = command.voxelX, hidden = 0;
         // Fold into the required command validation pass. Match the material
         // and mirror predicates in RasterSpan and CompositePixel.
@@ -2207,7 +2553,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             || static_cast<unsigned>(command.width) > input.width - command.x
             || static_cast<unsigned>(command.height) > input.height - command.y) return false;
         // Only after validating the extents. Local lights use emission
-        // as a gain for RGB565 only. Blockers cannot create HDR energy.
+        // as a gain for the base color only. Blockers cannot create HDR energy.
         if (effects && command.emission > 0 && command.mode != SceneRasterMode::LocalLight)
             effects->emitters.Include({UINT(command.x), UINT(command.y),
                 UINT(command.x + command.width), UINT(command.y + command.height)});
@@ -2253,6 +2599,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                     if (row.firstColumn >= static_cast<unsigned>(command.width)
                         || row.pixelCount > static_cast<unsigned>(command.width) - row.firstColumn
                         || row.rleOffset >= byteCount || row.pixelCount > byteCount - row.rleOffset
+                        || (row.leadSkip < 0 && (std::uint64_t(~row.leadSkip) + row.pixelCount) * 4 > byteCount)
                         || (depth && (row.depthOffset >= byteCount
                             || row.pixelCount > byteCount - row.depthOffset))) return false;
                 }
@@ -2273,6 +2620,10 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             for (const auto& row : commandRows) {
                 if (row.rleOffset > last || row.rleSize != size || row.leadSkip != 0 ||
                     row.depthOffset != SpriteRasterRow::FlatDepth) return false;
+                if (isImage && row.firstColumn) {
+                    const auto start = std::uint64_t(row.rleOffset) + row.firstColumn;
+                    if (row.firstColumn < size || (start & 3u) || start + 2ull * size > byteCount) return false;
+                }
             }
             continue;
         }
@@ -2489,12 +2840,21 @@ bool CompileSpriteProgram(const char* entry, ID3DBlob** code)
     std::string source;
     try {
         source = TerrainPixelHlsl;
+        if (!std::strcmp(entry, "RasterizeTerrain888")) source += "\n#define YR_TERRAIN_888 1\n";
+        if (!std::strcmp(entry, "Rasterize888") || !std::strcmp(entry, "RasterAntialias888") ||
+            !std::strcmp(entry, "RasterizeHud888") || !std::strcmp(entry, "RasterizeFine888") ||
+            !std::strcmp(entry, "RasterizeSprites888") || !std::strcmp(entry, "RasterizeVehicles888") ||
+            !std::strcmp(entry, "RasterizeBlends888") || !std::strcmp(entry, "RasterizeMixed888") ||
+            !std::strcmp(entry, "CaptureWarp888") || !std::strcmp(entry, "Chrono888") ||
+            !std::strcmp(entry, "OrderedRLE888"))
+            source += "\n#define YR_INDEXED_888 1\n";
         // FXC cannot flatten the blend UAV writes into the opaque winner loop.
-        if (!std::strcmp(entry, "RasterizeBlends")) source += "\n#define SHP_BLEND 1\n";
+        if (!std::strcmp(entry, "RasterizeBlends") || !std::strcmp(entry, "RasterizeBlends888"))
+            source += "\n#define SHP_BLEND 1\n";
         source += SpriteShader;
         source += SceneEffectShader;
-        if (!std::strcmp(entry, "OrderedRLE")) source += OrderedRleShader;
-        if (!std::strcmp(entry, "Chrono")) source += ChronoShader;
+        if (!std::strcmp(entry, "OrderedRLE") || !std::strcmp(entry, "OrderedRLE888")) source += OrderedRleShader;
+        if (!std::strcmp(entry, "Chrono") || !std::strcmp(entry, "Chrono888")) source += ChronoShader;
     } catch (const std::bad_alloc&) {
         return false;
     }
@@ -2567,17 +2927,18 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11ComputeShader> fineShader;
     ComPtr<ID3D11ComputeShader> terrainShader;
     bool triedTerrain{};
-    ComPtr<ID3D11ComputeShader> vehiclesShader;
-    bool triedVehicles{};
-    ComPtr<ID3D11ComputeShader> mixedShader;
-    bool triedMixed{};
+    struct OptionalPass {
+        ComPtr<ID3D11ComputeShader> shader;
+        bool tried{};
+    };
+    struct DensePasses {
+        OptionalPass vehicles, mixed, sprites, blends;
+    } dense[2];
     ComPtr<ID3D11ComputeShader> hudShader;
     bool triedHud{};
-    ComPtr<ID3D11ComputeShader> spritesShader;
-    bool triedSprites{};
-    ComPtr<ID3D11ComputeShader> blendsShader;
-    bool triedBlends{};
     bool triedFineShader = false;
+    ComPtr<ID3D11ComputeShader> indexedTerrain, indexedHud, indexedFine;
+    bool triedIndexedTerrain{}, triedIndexedHud{}, triedIndexedFine{};
     ComPtr<ID3D11ComputeShader> warpShader;
     ComPtr<ID3D11ComputeShader> antialiasShader;
     ComPtr<ID3D11ComputeShader> orderedRleShader;
@@ -2626,10 +2987,20 @@ struct Dx11SpriteRaster::State {
         bool ready = false;
     } light, water, reflection, sun, visible, overlay;
     std::unique_ptr<Dx11VisibleWorld> extension;
+    // The optional indexed pass shares all geometry, projection, Z, binning
+    // and the old output. No resources are created by an ordinary 565 draw.
+    AuxiliaryPlane indexedColor, indexedOriginal, indexedWarp;
+    TerrainInput indexedTables;
+    ComPtr<ID3D11ComputeShader> indexedShader, indexedAntialias, indexedCapture;
+    ComPtr<ID3D11ComputeShader> indexedChrono, indexedOrdered;
+    std::uint64_t indexedRevision{};
+    bool indexedComplete = false;
     bool hasWaves{};
     struct TerrainKey {
         std::uint64_t stream{}, commands{};
         UINT width{}, height{}, end{}, material{}, rows{}, words{}, tables{};
+        bool high{};
+        unsigned Stride() const { return high ? 12u : 8u; }
         bool operator==(const TerrainKey&) const = default;
     } previousTerrain;
 
@@ -2644,7 +3015,7 @@ struct Dx11SpriteRaster::State {
         std::uint64_t used{};
         bool refresh{};
 
-        unsigned Cost() const { return plane.capacity * 8u + geometry.capacity * 4u + snapshotBytes; }
+        unsigned Cost() const { return plane.capacity * key.Stride() + geometry.capacity * 4u + snapshotBytes; }
 
         bool Matches(const SpriteRasterInput& input, const TerrainKey& next) const
         {
@@ -2699,7 +3070,7 @@ struct Dx11SpriteRaster::State {
     static bool MarkAppendedBlocks(const SpriteRasterInput& input, const TerrainKey& old,
         const TerrainKey& next, BatchConstants& constants)
     {
-        if (old.stream != next.stream || old.commands != next.commands ||
+        if (old.high != next.high || old.stream != next.stream || old.commands != next.commands ||
             old.width != next.width || old.height != next.height || old.material != next.material ||
             old.end >= next.end || next.end - old.end > 256 ||
             old.rows > next.rows || old.words > next.words || old.tables > next.tables) return false;
@@ -2776,14 +3147,16 @@ struct Dx11SpriteRaster::State {
         // Do not evict a settled view for every step of continuous scrolling.
         if (!settled) return nullptr;
         const unsigned snapshot = SnapshotBytes(input, next);
-        const unsigned cost = pixels * (geometry ? 12u : 8u) + snapshot;
+        // Both layouts share the same eviction budget. A high-color slot
+        // also remembers the final immutable palette offset per pixel.
+        const unsigned cost = pixels * (next.Stride() + (geometry ? 4u : 0u)) + snapshot;
         if (cost > TerrainBudget) return nullptr;
         // When the byte budget fills before the slot limit, reuse the
         // victim's UAV instead of allocating another one for an empty slot.
         auto* slot = empty && terrainBytesUsed <= TerrainBudget - cost ? empty : oldest;
         activeTerrain = nullptr;
         terrainBytesUsed -= slot->Cost();
-        if (slot->plane.capacity != pixels) slot->plane = {};
+        if (slot->plane.capacity != pixels || slot->key.high != next.high) slot->plane = {};
         if (!geometry || slot->geometry.capacity != pixels) slot->geometry = {};
         slot->snapshot.reset();
         slot->snapshotBytes = 0;
@@ -2796,7 +3169,7 @@ struct Dx11SpriteRaster::State {
             terrainBytesUsed -= victim->Cost();
             *victim = {};
         }
-        if (!EnsurePlane(slot->plane, pixels, 8) || (geometry && !EnsurePlane(slot->geometry, pixels, 4))) {
+        if (!EnsurePlane(slot->plane, pixels, next.Stride()) || (geometry && !EnsurePlane(slot->geometry, pixels, 4))) {
             *slot = {};
             return nullptr; // No history. The raster still writes the current geometry directly.
         }
@@ -2830,6 +3203,68 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
+    void PrepareIndexed(ID3D11DeviceContext& context, ColorOutput888& colors, UINT pixels, bool directional,
+        const TerrainStreamPrefix& stream, UINT warpPixels, UINT frozenPixels, bool& retainColors)
+    {
+        const auto source = colors.tables.Colors();
+        const auto entries = static_cast<UINT>(source.size());
+        const auto discard = [&] {
+            retainColors = false;
+            indexedTables = {};
+            indexedColor = {};
+            indexedOriginal = {};
+            indexedWarp = {};
+            indexedRevision = 0;
+        };
+        // Clear larger retained buffers on a lower budget before attempting
+        // smaller replacements. Keep the compatible output live throughout.
+        const auto fits = [&](UINT plane, UINT tables, UINT shadows, UINT warp) {
+            return (std::size_t(plane) + tables + shadows + warp + frozenPixels) <= colors.byteBudget / sizeof(BGRA8);
+        };
+        const auto shadows = directional ? pixels : 0u;
+        if (!fits(pixels, entries, shadows, warpPixels)) {
+            discard();
+            colors.status = ColorStatus888::Budget;
+            return;
+        }
+        if (!indexedShader && !CreateRasterProgram<false>(*device.Get(), "Rasterize888", indexedShader.GetAddressOf())) {
+            colors.status = ColorStatus888::Shader;
+            return;
+        }
+        const auto capacity = NextCapacity(indexedTables.capacity, entries, UINT_MAX / sizeof(BGRA8));
+        if (!fits((std::max)(indexedColor.capacity, pixels), capacity,
+                (std::max)(indexedOriginal.capacity, shadows), (std::max)(indexedWarp.capacity, warpPixels))) discard();
+        if (!indexedTables.Reserve(*device.Get(), context, entries, sizeof(BGRA8), stream.id) ||
+            !EnsurePlane(indexedColor, pixels, sizeof(BGRA8)) ||
+            (directional && !EnsurePlane(indexedOriginal, pixels, sizeof(BGRA8))) ||
+            (warpPixels && !EnsurePlane(indexedWarp, warpPixels, sizeof(BGRA8)))) {
+            discard();
+            colors.status = ColorStatus888::Allocation;
+            return;
+        }
+        // The retained terrain stream is append-only in both table formats.
+        // Reuse exactly the immutable prefix. Foreground retints can change
+        // low bits without affecting any word of the corresponding 565 row.
+        const auto keep = (std::min)(stream.tables, entries);
+        if (indexedRevision != colors.tables.Revision()) {
+            colors.uploadedBytes = indexedTables.Upload(context, source, stream.id, keep);
+            indexedRevision = colors.tables.Revision();
+        } else {
+            indexedTables.id = stream.id;
+            indexedTables.retained = keep;
+        }
+#ifdef YR_ZEP_BENCHMARK
+        // Existing capacity metadata only. No D3D query or resource readback.
+        if (auto* sample = VxlBench::current) {
+            const auto entriesHeld = std::size_t(indexedTables.capacity) + indexedColor.capacity +
+                indexedOriginal.capacity + indexedWarp.capacity + frozenPixels;
+            sample->color_table_upload_bytes += colors.uploadedBytes;
+            sample->color_planes_peak_bytes = (std::max<unsigned long long>)(
+                sample->color_planes_peak_bytes, entriesHeld * sizeof(BGRA8));
+        }
+#endif
+    }
+
     bool Initialize(ID3D11Device& owner, ID3D11DeviceContext& context)
     {
         if (!CreateRasterProgram<false>(owner, "Rasterize", shader.GetAddressOf())) return false;
@@ -2844,6 +3279,35 @@ struct Dx11SpriteRaster::State {
             options.ClearView) context.QueryInterface(IID_PPV_ARGS(&clearContext));
         device = &owner;
         return true;
+    }
+
+    bool ValidFrozenColors(const ChronoView& input) const
+    {
+        // Validate the optional partner independently. An invalid partner
+        // never disables the original rotation or changes its packed bytes.
+        if (!input.rgb888 || input.rgb888 == input.source) return false;
+        ComPtr<ID3D11Device> owner;
+        input.rgb888->GetDevice(&owner);
+        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+        input.rgb888->GetDesc(&desc);
+        if (owner.Get() != device.Get() || desc.ViewDimension != D3D11_SRV_DIMENSION_BUFFER ||
+            desc.Format != DXGI_FORMAT_UNKNOWN || desc.Buffer.NumElements < input.width * input.height) return false;
+        ComPtr<ID3D11Resource> source;
+        input.rgb888->GetResource(&source);
+        ComPtr<ID3D11Buffer> buffer;
+        if (FAILED(source.As(&buffer))) return false;
+        D3D11_BUFFER_DESC info{};
+        buffer->GetDesc(&info);
+        if (info.StructureByteStride != sizeof(BGRA8)) return false;
+        // A second SRV of the same buffer can alias an output too.
+        const auto aliases = [&](ID3D11ShaderResourceView* other) {
+            if (!other) return false;
+            ComPtr<ID3D11Resource> target;
+            other->GetResource(&target);
+            return target.Get() == source.Get();
+        };
+        return !aliases(input.source) && !aliases(sceneView.Get()) && !aliases(indexedColor.view.Get()) &&
+            !aliases(indexedOriginal.view.Get()) && !aliases(indexedWarp.view.Get());
     }
 
     bool EnsureChrono(ID3D11DeviceContext& context, const ChronoView& input)
@@ -3155,8 +3619,24 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
 }
 
 ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
-    const SpriteRasterInput& input, RasterFailure& failure)
+    const SpriteRasterInput& input, RasterFailure& failure, ColorOutput888* colors)
 {
+    if (colors) {
+        colors->view = nullptr;
+        colors->uploadedBytes = 0;
+        colors->rejectedMode = ~0u;
+        // UploadColor already overlays the remaining ESC menu page on the
+        // native base. IsValid rejects overlap with the world or kept bar.
+        // Never extend the sidebar retention guarantee to an unknown world.
+        const auto& keep = input.planes.keepColor;
+        const auto& world = input.planes.world;
+        const bool sidebar = world.Area() && (keep.left >= world.right || keep.top >= world.bottom ||
+            keep.right <= world.left || keep.bottom <= world.top);
+        if (keep.Area() && !sidebar)
+            colors->status = ColorStatus888::UnsupportedBatch;
+        else colors->status = colors->tables.Matches(input.tables) ?
+            ColorStatus888::Pending : ColorStatus888::MissingTable;
+    }
     if (state) {
         state->light.ready = state->water.ready = state->reflection.ready = false;
         state->visible.ready = false;
@@ -3168,6 +3648,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     failure = RasterFailure::None;
     const auto fail = [&](RasterFailure reason) -> ID3D11ShaderResourceView* {
         failure = reason;
+        if (colors) colors->status = ColorStatus888::RenderFailed;
         return nullptr;
     };
     UINT warpPixels = 0;
@@ -3178,7 +3659,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     std::vector<OrderedBreak> breaks;
     if (device.GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0
         || context.GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return fail(RasterFailure::UnsupportedDevice);
-    if (!IsValid(input, warpPixels, hasAA, chrono, orderedRle, breaks, &effects)) return fail(RasterFailure::InvalidInput);
+    if (!IsValid(input, warpPixels, hasAA, chrono, orderedRle, breaks, &effects, colors)) return fail(RasterFailure::InvalidInput);
 
     ComPtr<ID3D11Device> contextDevice;
     context.GetDevice(contextDevice.GetAddressOf());
@@ -3196,6 +3677,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     if (input.planes.keepColor.Area() &&
         (batch.completedRevision != input.planes.changes.previousRevision ||
             !batch.baseColor.Matches(input.width, input.height))) return fail(RasterFailure::MissingOutput);
+    // A 565-only frame, failed dispatch or discarded allocation must
+    // not authorize reuse of an older BGRA8 result on a later resume.
+    bool retained888 = input.planes.keepColor.Area() && batch.indexedComplete;
+    batch.indexedComplete = false;
     batch.completedRevision = 0;
     YR_VXL_ADD(commands,input.commands.size());
     bool atlas = false;
@@ -3211,16 +3696,25 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     if (orderedRle && !batch.orderedRleShader &&
         !CreateRasterProgram<false>(device, "OrderedRLE", batch.orderedRleShader.GetAddressOf()))
         return fail(RasterFailure::Shader);
-    const bool split = orderedRle || chrono || hasAA || warpPixels || initial.count != input.voxels.size();
+    const bool specialPass = orderedRle || chrono;
+    const bool split = specialPass || warpPixels || hasAA || initial.count != input.voxels.size();
     // A split only pays for broad terrain coverage. Keep sparse updates,
     // non-native replays and shader-creation failures on the combined path.
     UINT terrainEnd = 0;
-    if (input.planes.color && effects.terrainEnd >= 4 && effects.terrainArea >= input.width * input.height / 2u) {
+    // Plan a split only if both paths can execute it. Optional color planes
+    // may still fail to allocate after the bin and stream ranges are fixed.
+    const bool combined888 = colors && colors->status == ColorStatus888::Pending;
+    if (input.planes.color && effects.terrainEnd >= 4 &&
+        effects.terrainArea >= input.width * input.height / 2u) {
         if (!batch.triedTerrain) {
             batch.triedTerrain = true;
             CreateRasterProgram<false>(device, "RasterizeTerrain", batch.terrainShader.GetAddressOf());
         }
-        if (batch.terrainShader) terrainEnd = effects.terrainEnd;
+        if (combined888 && !batch.triedIndexedTerrain) {
+            batch.triedIndexedTerrain = true;
+            CreateRasterProgram<false>(device, "RasterizeTerrain888", batch.indexedTerrain.GetAddressOf());
+        }
+        if (batch.terrainShader && (!combined888 || batch.indexedTerrain)) terrainEnd = effects.terrainEnd;
     }
     UINT count = static_cast<UINT>(input.commands.size());
     const auto& hud = effects.hud;
@@ -3230,7 +3724,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             batch.triedHud = true;
             CreateRasterProgram<false>(device, "RasterizeHud", batch.hudShader.GetAddressOf());
         }
-        if (batch.hudShader) count -= effects.hudCount;
+        if (combined888 && !batch.triedIndexedHud) {
+            batch.triedIndexedHud = true;
+            CreateRasterProgram<false>(device, "RasterizeHud888", batch.indexedHud.GetAddressOf());
+        }
+        if (batch.hudShader && (!combined888 || batch.indexedHud)) count -= effects.hudCount;
     }
     if (!batch.EnsureInputs(context, input, split, initial, atlas, terrainEnd, count)) return fail(RasterFailure::Inputs);
     if (!batch.EnsureWarpSnapshot(warpPixels)) return fail(RasterFailure::WarpSnapshot);
@@ -3338,6 +3836,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             if (batch.visible.capacity != words) batch.visible = {};
             if (batch.overlay.capacity != pixels) batch.overlay = {};
             if (words >= pixels && batch.EnsurePlane(batch.visible, words, 4) && batch.EnsurePlane(batch.overlay, pixels, 4)) {
+                // Reserve u7 only after an extension is admitted and both
+                // buffers exist. Other submissions remain eligible for RGB888.
+                if (colors && colors->status == ColorStatus888::Pending)
+                    colors->status = ColorStatus888::Composite;
                 constants.worldEnd = render->worldEnd;
                 constants.nativePlanes |= 256u;
                 if (batch.extension->Inputs() & YR_RENDER_TILE_GEOMETRY) constants.nativePlanes |= 512u;
@@ -3398,6 +3900,27 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         context.CSSetUnorderedAccessViews(2, 1, batch.light.output.GetAddressOf(), nullptr);
     }
 
+    // Allocate the compatibility targets first. Optional plane failure must
+    // never prevent submission of an otherwise complete RGB565 scene.
+    if (colors && colors->status == ColorStatus888::Pending) {
+        if (chrono && !batch.ValidFrozenColors(input.chrono))
+            colors->status = ColorStatus888::MissingTable;
+        else if (chrono && !batch.indexedChrono &&
+            !CreateRasterProgram<false>(device, "Chrono888", batch.indexedChrono.GetAddressOf()))
+            colors->status = ColorStatus888::Shader;
+        else if (orderedRle && !batch.indexedOrdered &&
+            !CreateRasterProgram<false>(device, "OrderedRLE888", batch.indexedOrdered.GetAddressOf()))
+            colors->status = ColorStatus888::Shader;
+        else if (hasAA && !batch.indexedAntialias &&
+            !CreateRasterProgram<false>(device, "RasterAntialias888", batch.indexedAntialias.GetAddressOf()))
+            colors->status = ColorStatus888::Shader;
+        else if (warpPixels && !batch.indexedCapture &&
+            !CreateRasterProgram<false>(device, "CaptureWarp888", batch.indexedCapture.GetAddressOf()))
+            colors->status = ColorStatus888::Shader;
+        else batch.PrepareIndexed(context, *colors, pixels, effects.sun, stream, warpPixels,
+            chrono ? input.chrono.width * input.chrono.height : 0u, retained888);
+    }
+    const bool indexed = colors && colors->status == ColorStatus888::Pending;
     ID3D11ShaderResourceView* views[] = {
         input.alpha.empty() ? nullptr : batch.alpha.srv.Get(), batch.commands.srv.Get(), batch.rows.srv.Get(),
         input.bytes.empty() ? nullptr : batch.bytes.srv.Get(),
@@ -3420,7 +3943,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     ID3D11ShaderResourceView* nullView = nullptr;
     const RECT full{0, 0, static_cast<LONG>(input.width), static_cast<LONG>(input.height)};
     const State::TerrainKey key{stream.id, stream.commandId, input.width, input.height, terrainEnd,
-        constants.nativePlanes & (16u | 64u | 256u | 512u), stream.rows, stream.words, stream.tables};
+        constants.nativePlanes & (16u | 64u | 256u | 512u), stream.rows, stream.words, stream.tables, indexed};
     auto* history = batch.SelectTerrain(input, key, constants);
 #ifndef YR_MODERN_BUILD
     if (terrainHistoryCheck) {
@@ -3429,6 +3952,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         terrainHistoryCheck(constants.terrainReuse, dirty, batch.terrainBytesUsed);
     }
 #endif
+    if (indexed) {
+        constants.initializeScene = retained888 ? 3u : 1u;
+        context.CSSetShaderResources(17, 1, batch.indexedTables.srv.GetAddressOf());
+        context.CSSetUnorderedAccessViews(7, 1, batch.indexedColor.output.GetAddressOf(), nullptr);
+    }
     if (terrainEnd) {
         if (history) {
             constants.terrainRows = stream.rows;
@@ -3440,7 +3968,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             YR_VXL_ADD(terrain_replays, constants.terrainReuse >= 2u ? 1 : 0);
         }
         constants.commandEnd = terrainEnd;
-        context.CSSetShader(batch.terrainShader.Get(), nullptr, 0);
+        context.CSSetShader(indexed ? batch.indexedTerrain.Get() : batch.terrainShader.Get(), nullptr, 0);
         context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
 #ifdef YR_ZEP_BENCHMARK
         VxlBench::StageScope timing(device,context,VxlBench::Stage::Terrain);
@@ -3461,15 +3989,18 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         if (first == last && !constants.initializeScene) return;
         const RECT& area = constants.initializeScene ? full : work.bounds;
         const bool fine = work.Fine(area);
-        if (fine && !batch.triedFineShader) {
-            batch.triedFineShader = true;
-            CreateRasterProgram<false>(device, "RasterizeFine", batch.fineShader.GetAddressOf());
+        auto& tried = indexed ? batch.triedIndexedFine : batch.triedFineShader;
+        auto& fineShader = indexed ? batch.indexedFine : batch.fineShader;
+        if (fine && !tried) {
+            tried = true;
+            CreateRasterProgram<false>(device, indexed ? "RasterizeFine888" : "RasterizeFine", fineShader.GetAddressOf());
         }
-        const bool useFine = fine && batch.fineShader;
+        const bool useFine = fine && fineShader;
 #ifndef YR_MODERN_BUILD
         if (spanCheck) spanCheck(useFine ? FineSpan : BinWidth);
 #endif
-        context.CSSetShader(useFine ? batch.fineShader.Get() : batch.shader.Get(), nullptr, 0);
+        context.CSSetShader(useFine ? fineShader.Get() :
+            (indexed ? batch.indexedShader.Get() : batch.shader.Get()), nullptr, 0);
         const UINT groupPixels = GroupWidth * (useFine ? FineSpan : BinWidth);
         const UINT groupX = area.left / groupPixels;
         const UINT groupY = area.top / GroupHeight;
@@ -3491,14 +4022,18 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     const auto dispatch = [&](UINT first, UINT last, const SceneWork& work) {
         const auto& run = work.best;
         if (!run.end) return ordinary(first, last, work);
-        auto& tried = run.blends ? batch.triedBlends : run.interleaved ? batch.triedMixed : run.sprites ? batch.triedSprites : batch.triedVehicles;
-        auto& shader = run.blends ? batch.blendsShader : run.interleaved ? batch.mixedShader : run.sprites ? batch.spritesShader : batch.vehiclesShader;
-        if (!tried) {
-            tried = true;
-            const char* name = run.blends ? "RasterizeBlends" : run.interleaved ? "RasterizeMixed" : run.sprites ? "RasterizeSprites" : "RasterizeVehicles";
-            CreateRasterProgram<false>(device, name, shader.GetAddressOf());
+        auto& passes = batch.dense[indexed];
+        auto& pass = run.blends ? passes.blends : run.interleaved ? passes.mixed :
+            run.sprites ? passes.sprites : passes.vehicles;
+        if (!pass.tried) {
+            pass.tried = true;
+            const char* name = run.blends ? (indexed ? "RasterizeBlends888" : "RasterizeBlends") :
+                run.interleaved ? (indexed ? "RasterizeMixed888" : "RasterizeMixed") :
+                run.sprites ? (indexed ? "RasterizeSprites888" : "RasterizeSprites") :
+                (indexed ? "RasterizeVehicles888" : "RasterizeVehicles");
+            CreateRasterProgram<false>(device, name, pass.shader.GetAddressOf());
         }
-        if (!shader) return ordinary(first, last, work);
+        if (!pass.shader) return ordinary(first, last, work);
         ordinary(first, run.begin, run.head);
         const RECT& area = run.area.bounds;
         const bool spans = run.sprites || run.interleaved;
@@ -3509,7 +4044,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         constants.commandEnd = run.end;
         constants.threadOrigin[0] = gx * threads;
         constants.threadOrigin[1] = gy * 8u;
-        context.CSSetShader(shader.Get(), nullptr, 0);
+        context.CSSetShader(pass.shader.Get(), nullptr, 0);
         context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
 #ifndef YR_MODERN_BUILD
         if (spanCheck) spanCheck(run.blends ? 6u : run.interleaved ? 3u : run.sprites ? 0u : 1u);
@@ -3532,6 +4067,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         ordinary(run.end, last, work.tail);
     };
     bool complete = true;
+    // The terrain pass released its history UAV at slot 6.
+    if (indexed && effects.sun)
+        context.CSSetUnorderedAccessViews(6, 1, batch.indexedOriginal.output.GetAddressOf(), nullptr);
     if (!split) {
         dispatch(terrainEnd, count, batch.trailing);
     } else {
@@ -3563,6 +4101,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                 // Atlas blocks alias the sprite rows, bytes, tables, bins
                 // and base planes. Restore the complete scene after a split.
                 context.CSSetShaderResources(0, ARRAYSIZE(views), views);
+                if (indexed) context.CSSetShaderResources(17, 1, batch.indexedTables.srv.GetAddressOf());
                 context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
                 first = i;
                 continue;
@@ -3589,7 +4128,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                 } else if (carry) {
                     context.CSSetUnorderedAccessViews(1, 1, batch.warpOutput.GetAddressOf(), nullptr);
                 }
-                context.CSSetShader(batch.orderedRleShader.Get(), nullptr, 0);
+                context.CSSetShader(indexed ? batch.indexedOrdered.Get() : batch.orderedRleShader.Get(), nullptr, 0);
                 for (UINT y = 0; y < rows;) {
                     constants.threadOrigin[0] = y;
                     y = cut != breaks.end() && cut->command == i ? (cut++)->row : rows;
@@ -3609,7 +4148,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                     std::abs(slope.baseZ) > slope.leadSkip;
                 constants.commandBegin = i;
                 context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
-                context.CSSetShader(batch.antialiasShader.Get(), nullptr, 0);
+                context.CSSetShader(indexed ? batch.indexedAntialias.Get() : batch.antialiasShader.Get(), nullptr, 0);
                 YR_VXL_ADD(effect_dispatch,1);
                 context.Dispatch(doubled ? 1u : RoundUpGroups(slope.leadSkip, 64), 1, 1);
                 first = i + 1;
@@ -3619,9 +4158,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                 YR_VXL_ADD(chrono_splits,1);
                 constants.commandBegin = i;
                 context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
-                context.CSSetShader(batch.chronoShader.Get(), nullptr, 0);
+                if (indexed) context.CSSetShaderResources(19, 1, &input.chrono.rgb888);
+                context.CSSetShader(indexed ? batch.indexedChrono.Get() : batch.chronoShader.Get(), nullptr, 0);
                 YR_VXL_ADD(effect_dispatch,1);
                 context.Dispatch(RoundUpGroups(command.width, GroupWidth), RoundUpGroups(command.height, GroupHeight), 1);
+                if (indexed) context.CSSetShaderResources(19, 1, &nullView);
                 first = i + 1;
                 continue;
             }
@@ -3634,7 +4175,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
             context.CSSetShaderResources(12, 1, batch.sceneView.GetAddressOf());
             context.CSSetUnorderedAccessViews(1, 1, batch.warpOutput.GetAddressOf(), nullptr);
-            context.CSSetShader(batch.warpShader.Get(), nullptr, 0);
+            if (indexed) context.CSSetUnorderedAccessViews(0, 1, batch.indexedWarp.output.GetAddressOf(), nullptr);
+            context.CSSetShader(indexed ? batch.indexedCapture.Get() : batch.warpShader.Get(), nullptr, 0);
             YR_VXL_ADD(effect_dispatch,1);
             {
 #ifdef YR_ZEP_BENCHMARK
@@ -3644,10 +4186,15 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             }
             context.CSSetUnorderedAccessViews(1, 1, &nullUav, nullptr);
             context.CSSetShaderResources(12, 1, &nullView);
+            if (indexed) {
+                context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
+                context.CSSetShaderResources(18, 1, batch.indexedWarp.view.GetAddressOf());
+            }
             context.CSSetShaderResources(11, 1, batch.warpInput.GetAddressOf());
             context.CSSetUnorderedAccessViews(0, 1, batch.colorDepthView.GetAddressOf(), nullptr);
             ordinary(i, i + 1, RasterWork{CommandRect(command)});
             context.CSSetShaderResources(11, 1, &nullView);
+            if (indexed) context.CSSetShaderResources(18, 1, &nullView);
             first = i + 1;
         }
         if (complete) dispatch(first, count, batch.trailing);
@@ -3659,7 +4206,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         constants.commandEnd = static_cast<UINT>(input.commands.size());
         constants.threadOrigin[0] = gx * BinWidth;
         constants.threadOrigin[1] = gy * GroupHeight;
-        context.CSSetShader(batch.hudShader.Get(), nullptr, 0);
+        context.CSSetShader(indexed ? batch.indexedHud.Get() : batch.hudShader.Get(), nullptr, 0);
         context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
 #ifndef YR_MODERN_BUILD
         if (spanCheck) spanCheck(5); // Terminal indexed HUD.
@@ -3672,6 +4219,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         context.Dispatch(RoundUpGroups(area.right, BinWidth) - gx, RoundUpGroups(area.bottom, GroupHeight) - gy, 1);
     }
 
+    if (indexed) {
+        context.CSSetUnorderedAccessViews(7, 1, &nullUav, nullptr);
+        if (effects.sun) context.CSSetUnorderedAccessViews(6, 1, &nullUav, nullptr);
+        context.CSSetShaderResources(17, 1, &nullView);
+    }
     ID3D11ShaderResourceView* nullViews[ARRAYSIZE(views)]{};
     ID3D11Buffer* nullBuffer = nullptr;
     context.CSSetUnorderedAccessViews(0, 1, &nullUav, nullptr);
@@ -3698,6 +4250,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     batch.water.ready = water;
     batch.hasWaves = waves;
     batch.reflection.ready = reflection;
+    if (indexed) {
+        batch.indexedComplete = input.planes.color != nullptr;
+        colors->view = batch.indexedColor.view.Get();
+        colors->status = ColorStatus888::Ready;
+    }
     if (input.planes.color) batch.completedRevision = input.planes.changes.revision;
     return batch.sceneView.Get();
 }

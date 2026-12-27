@@ -2,6 +2,7 @@
 #pragma once
 
 #include "display/dx11_effect_line.h"
+#include "display/pixel_color.h"
 #include "dsurface.h"
 #include <bit>
 
@@ -9,7 +10,32 @@ int __fastcall Brighten_Hicolor_Pixel(RGBClass const* rgb, int red, int green, i
 
 namespace YR::Display {
 
-inline unsigned short Antialias_Color(unsigned short before, const SpriteRasterCommand& c, int cov, int weight)
+// Lighting expands legacy channels with zero fill, unlike display output.
+// The queue normally requires 565; preserve DSurface's other layouts for
+// direct callers and software fallback rather than interpreting them as 565.
+inline bool Effect_Line_Is565()
+{
+    return DSurface::RedLeft == 3 && DSurface::RedRight == 11 &&
+        DSurface::GreenLeft == 2 && DSurface::GreenRight == 5 &&
+        DSurface::BlueLeft == 3 && DSurface::BlueRight == 0;
+}
+
+inline RGBClass Expand_Effect_Line_Color(unsigned short pixel, bool is565)
+{
+    if (is565) {
+        const auto rgb = RGB8::Expand565(pixel);
+        return RGBClass(rgb.r, rgb.g, rgb.b);
+    }
+    return DSurface::Deconstruct_Hicolor_Pixel(pixel);
+}
+
+inline unsigned short Pack_Effect_Line_Color(int red, int green, int blue, bool is565)
+{
+    return is565 ? PackLine565(red, green, blue)
+        : static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(red, green, blue));
+}
+
+inline unsigned short Antialias_Color(unsigned short before, const SpriteRasterCommand& c, int cov, int weight, bool is565)
 {
     const int index = int(double(weight) * std::bit_cast<float>(c.shadeOffset));
     const auto gradient = [](int i) {
@@ -17,21 +43,22 @@ inline unsigned short Antialias_Color(unsigned short before, const SpriteRasterC
         return 128 + ((t * t * t) >> 14);
     };
     const int ink = gradient(index), back = gradient(256 - index);
-    const auto rgb = DSurface::Deconstruct_Hicolor_Pixel(before);
+    const auto rgb = Expand_Effect_Line_Color(before, is565);
     const auto blend = [&](int old, unsigned bit, unsigned shift) {
         if (!(c.paletteOffset & bit)) return old;
         const int channel = (c.tint >> shift) & 255u;
         const int value = int(unsigned(cov) * (channel * ink + old * back)) >> 15;
         return (std::min)(255, value);
     };
-    return static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
-        blend(rgb.Get_Red(), 8, 16), blend(rgb.Get_Green(), 4, 8), blend(rgb.Get_Blue(), 2, 0)));
+    return Pack_Effect_Line_Color(
+        blend(rgb.Get_Red(), 8, 16), blend(rgb.Get_Green(), 4, 8), blend(rgb.Get_Blue(), 2, 0), is565);
 }
 
 template<class DepthAt, class AlphaAt>
 void Replay_Antialias_Line(const SpriteRasterCommand& c, const SpriteRasterRow& s,
     unsigned short* pixels, int pitch, DepthAt depthAt, AlphaAt alphaAt, unsigned short* copy, int copyPitch)
 {
+    const bool is565 = Effect_Line_Is565();
     const int d = s.leadSkip, dz = std::abs(s.baseZ);
     const bool steep = s.firstColumn <= s.pixelCount, up = c.paletteOffset & 1;
     const bool doubled = !steep && dz > d;
@@ -51,8 +78,8 @@ void Replay_Antialias_Line(const SpriteRasterCommand& c, const SpriteRasterRow& 
         auto& a = pixels[row * pitch + px];
         auto& b = pixels[ny * pitch + nx];
         const int w = t - (minor << 8);
-        const auto primary = Antialias_Color(steep ? a : b, c, cov, 256 - w);
-        b = Antialias_Color(steep ? b : a, c, cov, w);
+        const auto primary = Antialias_Color(steep ? a : b, c, cov, 256 - w, is565);
+        b = Antialias_Color(steep ? b : a, c, cov, w, is565);
         a = primary;
         if (copy) {
             copy[row * copyPitch + px] = a;
@@ -69,6 +96,7 @@ void Replay_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& slop
     unsigned short* pixels, int pitch, DepthAt depthAt, AlphaAt alphaAt,
     unsigned short* copy = nullptr, int copyPitch = 0)
 {
+    const bool is565 = Effect_Line_Is565();
     if (c.mode == SceneRasterMode::Laser) {
         // Same fixed-point coverage, depth and source-over as DrawLaser.
         const int radius = int(c.shadeOffset)*16, rim = 2 + (std::min)(7, int(c.shadeOffset)/3);
@@ -92,13 +120,13 @@ void Replay_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& slop
                 if (!weight) continue;
                 const int k = (core*opacity + 128) >> 8;
                 auto& pixel = pixels[y*pitch+x];
-                const auto back = DSurface::Deconstruct_Hicolor_Pixel(pixel);
+                const auto back = Expand_Effect_Line_Color(pixel, is565);
                 const auto blend = [&](int old, int shift) {
                     const int ink = int((c.tint >> shift) & 255)*k + int((slope.depthOffset >> shift) & 255)*(weight-k);
                     return (old*(256-weight) + ink + 128) >> 8;
                 };
-                pixel = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
-                    blend(back.Get_Red(),16), blend(back.Get_Green(),8), blend(back.Get_Blue(),0)));
+                pixel = Pack_Effect_Line_Color(
+                    blend(back.Get_Red(),16), blend(back.Get_Green(),8), blend(back.Get_Blue(),0), is565);
                 if (copy) copy[y*copyPitch+x] = pixel;
             }
         }
@@ -121,34 +149,34 @@ void Replay_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& slop
         if (z >= previous) continue;
         auto& pixel = pixels[row * pitch + x];
         if (c.mode == SceneRasterMode::DepthGlowLine) {
-            const auto rgb = DSurface::Deconstruct_Hicolor_Pixel(pixel);
+            const auto rgb = Expand_Effect_Line_Color(pixel, is565);
             const auto glow = [&](int channel) { return (std::min)(255, channel + ((int(c.tint) * channel) >> 8)); };
-            pixel = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
-                glow(rgb.Get_Red()), glow(rgb.Get_Green()), glow(rgb.Get_Blue())));
+            pixel = Pack_Effect_Line_Color(
+                glow(rgb.Get_Red()), glow(rgb.Get_Green()), glow(rgb.Get_Blue()), is565);
         } else if (c.mode == SceneRasterMode::RgbMultiplyingLine) {
             const int v = alphaAt(0, row);
-            const auto rgb = DSurface::Deconstruct_Hicolor_Pixel(pixel);
+            const auto rgb = Expand_Effect_Line_Color(pixel, is565);
             pixel = static_cast<unsigned short>(Brighten_Hicolor_Pixel(&rgb,
                 (int(c.tint >> 16) * v) >> 7, (int(c.tint & 65535u) * v) >> 7,
                 (int(slope.depthOffset) * v) >> 7));
         } else if (c.mode == SceneRasterMode::TrailLine) {
             const int v = alphaAt(x, row);
             if (!v) continue;
-            const auto rgb = DSurface::Deconstruct_Hicolor_Pixel(pixel);
+            const auto rgb = Expand_Effect_Line_Color(pixel, is565);
             const int fade = slope.depthOffset;
             const auto blend = [&](int old, int shift) {
                 const int ink = (c.tint >> shift) & 255u;
                 return (((old * (256 - fade)) >> 8) + ((ink * fade) >> 8)) * v >> 7;
             };
-            pixel = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
-                blend(rgb.Get_Red(), 16), blend(rgb.Get_Green(), 8), blend(rgb.Get_Blue(), 0)));
+            pixel = Pack_Effect_Line_Color(
+                blend(rgb.Get_Red(), 16), blend(rgb.Get_Green(), 8), blend(rgb.Get_Blue(), 0), is565);
         } else {
             const int v = alphaAt(x, row);
             if (!v) continue;
             const auto ink = static_cast<unsigned short>(c.tint);
-            const auto rgb = DSurface::Deconstruct_Hicolor_Pixel(ink);
-            pixel = v == 127 ? ink : static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(
-                rgb.Get_Red() * v >> 7, rgb.Get_Green() * v >> 7, rgb.Get_Blue() * v >> 7));
+            const auto rgb = Expand_Effect_Line_Color(ink, is565);
+            pixel = v == 127 ? ink : Pack_Effect_Line_Color(
+                rgb.Get_Red() * v >> 7, rgb.Get_Green() * v >> 7, rgb.Get_Blue() * v >> 7, is565);
         }
         if (copy) copy[row * copyPitch + x] = pixel;
         if (c.depthWrite) previous = z;

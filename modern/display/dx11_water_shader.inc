@@ -36,7 +36,7 @@ float3 WallNeighbor(int2 at, float3 fallback) {
         uint2 src = uint2(at.x, row - 1u);
         uint source = waterPlane[src.y * frameSize.x + src.x];
         if ((source >> 16) && !(source & 0xc0000000u) && (source & 65535u) == uint(at.y) + 1u)
-            return Unpack565(LoadPixel(src));
+            return UnpackFramePixel(LoadPixel(src));
     }
     return fallback;
 }
@@ -69,7 +69,7 @@ float3 ApplyWater(float3 base, float2 pixel, uint2 at, uint tag) {
                 uint source = waterPlane[src.y * frameSize.x + src.x];
                 if ((source & 65535u) == uint(sampleAt.y) + 1u && !(source & 0xc0000000u)) {
                     float fade = light * saturate(1 - (sampleAt.y - float(src.y)) / 448.0);
-                    float3 reflected = Unpack565(LoadPixel(src));
+                    float3 reflected = UnpackFramePixel(LoadPixel(src));
                     [branch] if (source >> 16) {
                         float d = float(source >> 16) - 1.0;
                         // Fade before the silhouette breaks up. Strong waves

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "dx11_cursor_view.h"
+#include "screenshot_frame.h"
 #include <windows.h>
 
 struct ID3D11Device;
@@ -11,6 +12,7 @@ namespace YR::Display {
 
 HRESULT Start_Game_Display(HWND window, int width, int height);
 void Stop_Game_Display() noexcept;
+void Refresh_Game_Color_Output(HWND window, bool modeChange);
 void Configure_Battle_Renderer(unsigned width,unsigned height);
 bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept;
 void Request_Game_Present() noexcept;
@@ -20,6 +22,9 @@ void Set_Loading_Presentation(bool active) noexcept;
 // Only valid inside the locked Read_Window_Frame callback.
 CursorView Get_Game_Cursor() noexcept;
 void Present_Game_Window(HWND window);
+// Explicit screenshot request: final client-size BGRA8, including HUD, excluding cursor.
+// A miss leaves the caller free to use the unchanged surface capture path.
+bool Capture_Game_Screenshot(HWND window, const ScreenshotConsumer& consume);
 bool Handle_Game_Present_Timer(HWND window, WPARAM timer);
 
 // Consumed by the first synchronous frame borrow only. Timer, nested and

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "pixel_color.h"
+#include <span>
 
 namespace YR::Display {
 
@@ -9,6 +11,7 @@ struct CursorView {
     unsigned width{}, height{};
     const unsigned char* indices{};
     const unsigned short* palette{};
+    std::span<const BGRA8> colors{}; // Complete source row only, no ownership beyond Draw.
 };
 
 } // namespace YR::Display

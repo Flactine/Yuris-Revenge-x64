@@ -27,7 +27,8 @@ static std::unique_ptr<Surface> ReadPlanarPicture(CCFileClass& file, const PCX_H
         return buffer[cursor++];
     };
     std::vector<unsigned char> planes(stride);
-    auto image = std::make_unique<BSurface>(width, height, 2);
+    PcxDetail::Snapshot* snapshot = nullptr;
+    auto image = PcxDetail::Create(width, height, snapshot, page);
     const int key = DSurface::Build_Hicolor_Pixel(255, 0, 255);
     for (int y = 0; y < height; ++y) {
         for (int offset = 0; offset < stride;) {
@@ -50,9 +51,15 @@ static std::unique_ptr<Surface> ReadPlanarPicture(CCFileClass& file, const PCX_H
             // Text icons use zero as the transparent pixel. Other consumers
             // apply their own color key to the original hicolor image.
             row[x] = static_cast<unsigned short>(icon ? (pixel == key ? 0 : (pixel ? pixel : 1)) : pixel);
+            if (snapshot) {
+                const auto at = std::size_t(y)*width+x;
+                snapshot->native[at] = row[x];
+                snapshot->colors[at] = YR::Display::BGRA8::Pack({planes[x],planes[pitch+x],planes[2*pitch+x]});
+            }
         }
         image->Unlock();
     }
     if (payload || cursor != end) return {};
+    if (snapshot) snapshot->sealed = true;
     return image;
 }

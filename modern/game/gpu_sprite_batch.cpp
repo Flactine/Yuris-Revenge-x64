@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/gpu_sprite_state.h"
+#include "palette_bank.h"
+#include "game/ares_pcx_colors.h"
 #include "game/gpu_row_snapshot.h"
 #include "game/gpu_alpha_surface.h"
 #include "game/water_impacts.h"
@@ -34,10 +36,18 @@ thread_local Batch batch;
 
 // Software materialization is demand driven. Keep rows only where the
 // pending scene actually replays sun shadows. Epochs avoid a frame sweep.
+static bool Water_Tile(const SpriteRasterCommand& command)
+{
+    if (!Is_Terrain(command.mode)) return false;
+    const auto material = command.tint >> 16;
+    return material >= 7 && material <= 10; // Water and mixed shore types in TerrainTag.
+}
+
 struct SunReplay {
     struct Row {
         std::vector<unsigned> values;
         unsigned long long epoch{};
+        unsigned left{};
     };
     std::vector<Row> rows;
     unsigned long long epoch=1;
@@ -52,10 +62,48 @@ struct SunReplay {
         try {
             if (rows.size()<=j) rows.resize(j+1);
             auto& row=rows[j];
-            if (row.epoch!=epoch) { row.values.clear(); row.epoch=epoch; }
+            if (row.epoch!=epoch) { row.values.clear(); row.epoch=epoch; row.left=unsigned(cmd.x); }
+            row.left=(std::min)(row.left,unsigned(cmd.x));
             if (row.values.size()<end) row.values.resize(end);
             return row.values.data()+cmd.x;
         } catch (const std::bad_alloc&) { return nullptr; }
+    }
+
+    bool Water_Active(const Surface* source) const
+    {
+        return source && target==source && waterCamera.enabled;
+    }
+
+    // Only materialized water spans need a second possible colour. Append
+    // their per-pixel receiver records to the transient publication, never
+    // to the retained TMP stream. The shader still validates colour and Z.
+    void Publish_Water(SpriteRasterCommand& cmd, const Rect& area, PublishedScene& scene) const
+    {
+        const auto first=scene.rows.size();
+        for (int y=0;y<cmd.height;++y) {
+            const auto j=unsigned(area.Y+y);
+            if (j>=rows.size() || rows[j].epoch!=epoch) continue;
+            const auto& sun=rows[j];
+            const auto& row=scene.rows[cmd.firstRow+y];
+            const auto start=unsigned(area.X)+row.firstColumn;
+            if (!row.pixelCount || start>=sun.values.size() || start+row.pixelCount<=sun.left) continue;
+            const auto n=(std::min)(std::size_t(row.pixelCount),sun.values.size()-start);
+            const auto* samples=sun.values.data()+start;
+            if (std::none_of(samples,samples+n,[](unsigned p) { return p>>16; })) continue;
+            const auto at=scene.bytes.size();
+            if (at+row.pixelCount>UINT_MAX/4) break;
+            if (scene.rows.size()==first) {
+                // The source rows can be shared by adjacent tiles. Clone
+                // only on the first overlap, before any vector invalidation.
+                scene.rows.resize(first+cmd.height);
+                std::copy_n(scene.rows.data()+cmd.firstRow,cmd.height,scene.rows.data()+first);
+            }
+            auto& copy=scene.rows[first+y];
+            scene.bytes.resize(at+copy.pixelCount);
+            std::copy_n(samples,n,scene.bytes.data()+at);
+            copy.leadSkip=~int(at);
+        }
+        if (scene.rows.size()!=first) cmd.firstRow=unsigned(first);
     }
 };
 thread_local SunReplay pendingSun, publishedSun;
@@ -308,6 +356,7 @@ void Clear_Batch(bool keepCleanBase = false)
     batch.rows.clear();
     batch.bytes.clear();
     batch.tables.clear();
+    batch.indexed.Reset();
     batch.lookups.clear();
 }
 
@@ -433,15 +482,24 @@ unsigned Store_Diamond(const void* pixels)
     return offset;
 }
 
-unsigned Store_Table(const unsigned short* values, int size)
+unsigned Store_Table(const unsigned short* values, int size, SceneColors888::Role role = SceneColors888::Role::Palette)
 {
+    using Role = SceneColors888::Role;
+    // A low-bit-only retint can leave every RGB565 entry unchanged. Capture
+    // its provenance before testing for reuse. Normal games take no lookup.
+    PaletteBank888::View high{};
+    if (auto* bank = PaletteBank888::Active()) {
+        if (role == Role::Palette || role == Role::Emission || role == Role::Hud) high = bank->Lookup(values, size);
+    } else {
+        role = Role::Legacy;
+    }
     // Retained rows own the table data. Addresses only narrow the candidates,
     // including when a palette was rebuilt in place between tactical passes.
     const auto key = reinterpret_cast<std::uintptr_t>(values);
     // Indices only. Recheck all identity and content after rollback, truncation
     // or clear. A collision must still find an older snapshot in the stream.
     const auto match = [&](const SpriteTables& lookup) {
-        return lookup.key == key && lookup.size == size &&
+        return lookup.key == key && lookup.size == size && lookup.role == role && lookup.revision == high.revision &&
             std::memcmp(lookup.values.data(), values, size * sizeof(*values)) == 0;
     };
     const auto count = batch.lookups.size();
@@ -463,8 +521,9 @@ unsigned Store_Table(const unsigned short* values, int size)
         }
     }
     const auto offset = static_cast<unsigned>(batch.tables.size());
-    batch.lookups.push_back({key, offset, size, {values, values + size}});
+    batch.lookups.push_back({key, offset, size, {values, values + size}, high.revision, role});
     batch.tables.insert(batch.tables.end(), values, values + size);
+    if (role != Role::Legacy) batch.indexed.Capture(batch.tables, offset, role, high.pixels);
     hint = static_cast<unsigned>(batch.lookups.size() - 1);
     return offset;
 }
@@ -1006,8 +1065,35 @@ void Replay_Blend_Row(const SpriteRasterCommand& c, const SpriteRasterRow& row,
     });
 }
 
+// A CPU access (e.g. a selection overlay) can resolve a whole ship before
+// publication. Keep the already projected, clipped indices for the water
+// pass. The sprite shader checks the final colour and Z before tagging, so a
+// later HUD edit cannot become the ship's reflection. No second VXL render.
+static unsigned Keep_Reflected_Rows(const SpriteRasterCommand& cmd, const unsigned char* pixels)
+{
+    const auto words = batch.bytes.size();
+    const auto rows = batch.rows.size();
+    const auto size = unsigned(cmd.width) * unsigned(cmd.height); // Clipped to the 256x256 atlas.
+    if (words > (UINT_MAX - size) / 4 || rows > UINT_MAX - unsigned(cmd.height)) return UINT_MAX;
+    try {
+        batch.bytes.resize(words + (size + 3) / 4);
+        batch.rows.resize(rows + cmd.height);
+    } catch (const std::bad_alloc&) {
+        batch.bytes.resize(words);
+        return UINT_MAX; // The completed CPU draw remains valid without a reflection.
+    }
+    auto* indices = reinterpret_cast<unsigned char*>(batch.bytes.data() + words);
+    for (int y = 0; y < cmd.height; ++y) {
+        const unsigned dest = unsigned(y * cmd.width);
+        std::memcpy(indices + dest, pixels + y * Dx11VoxelRaster::Width, cmd.width);
+        batch.rows[rows + y] = {unsigned(words * 4) + dest, unsigned(cmd.width), SpriteRasterRow::FlatDepth,
+            batch.rows[cmd.firstRow + y].baseZ};
+    }
+    return unsigned(rows);
+}
+
 void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, unsigned short* pixels, int pitch,
-    unsigned short* copyPixels, int stride)
+    unsigned short* copyPixels, int stride, unsigned* reflectedRow)
 {
     // A warp can sample from the next scanline beyond its write bounds.
     if (batch.base.deferred && Is_Warp(pending.command.mode) && batch.base.Tracks(pending.dest))
@@ -1152,9 +1238,10 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
                 sample ? row.baseZ - static_cast<signed char>(*sample) : incoming);
         });
     }
+    if (reflectedRow && voxel) *reflectedRow = Keep_Reflected_Rows(command, voxel);
 }
 
-bool Replay(const PendingDraw& pending)
+static bool Replay_Draw(const PendingDraw& pending, unsigned* reflectedRow)
 {
     if (pending.command.Light_Only()) return true;
     // Sprites already have a stable pixel span. Acquire all remaining targets
@@ -1176,10 +1263,15 @@ bool Replay(const PendingDraw& pending)
         return false;
     }
     Replay_Locked(pending, snapshot, pixels, (pending.destPixels ? pending.pitch : pending.dest->Stride()) / 2,
-        copy, copy ? pending.copy->Stride() / 2 : 0);
+        copy, copy ? pending.copy->Stride() / 2 : 0, reflectedRow);
     if (copy) pending.copy->Unlock();
     if (!pending.destPixels) pending.dest->Unlock();
     return true;
+}
+
+bool Replay(const PendingDraw& pending)
+{
+    return Replay_Draw(pending, nullptr);
 }
 
 // Conservative bounds, local to one access. No persistent spatial index
@@ -1399,18 +1491,35 @@ bool Replay_Selected(ReplayRange range, const char* reason)
     auto kept = all ? std::size_t{} : range.first;
     for (auto i = kept; i < count; ++i) {
         auto& pending = batch.pending[i];
-        if ((!all && !pending.replay) || pending.command.Light_Only()) {
+        auto& command = pending.command;
+        const bool mirror = (command.tint & 0x80000000u) && pending.dest == CompositeSurface &&
+            pending.depth && pending.alpha && !pending.copy && !command.Ordered_RLE() &&
+            (command.mode == SceneRasterMode::Voxel || command.mode == SceneRasterMode::IndexedSprite ||
+                command.mode == SceneRasterMode::LitSprite);
+        unsigned reflectedRow = UINT_MAX;
+        if ((!all && !pending.replay) || command.Light_Only()) {
             pending.replay = false;
             if (kept != i) batch.pending[kept] = std::move(pending);
             ++kept;
-        } else if (!Replay(pending)) {
+        } else if (!Replay_Draw(pending, mirror && pending.voxel ? &reflectedRow : nullptr)) {
             // Drop only completed draws. Keep the failed draw and the suffix
             // in submission order, unmarked for the next independent access.
             for (auto rest = i; rest < count; ++rest) batch.pending[rest].replay = false;
             batch.pending.erase(batch.pending.begin() + kept, batch.pending.begin() + i);
             return false;
-        } else if (Is_Terrain(pending.command.mode) && pending.dest==TileSurface && TileSurface &&
-                   surfaceSettings.Ground()) {
+        } else if (mirror && (!pending.voxel || reflectedRow != UINT_MAX)) {
+            if (pending.voxel) {
+                command.firstRow = reflectedRow;
+                command.mode = SceneRasterMode::IndexedSprite;
+                pending.voxel.reset();
+            }
+            command.voxelX = SpriteRasterCommand::MaterializedLight;
+            pending.replay = false;
+            if (kept != i) batch.pending[kept] = std::move(pending);
+            ++kept;
+        } else if (Is_Terrain(command.mode) && ((pending.dest==TileSurface && TileSurface && surfaceSettings.Ground()) ||
+                   (waterCamera.enabled && Water_Tile(command) &&
+                    (pending.dest==TileSurface || pending.dest==CompositeSurface)))) {
             // Wipe_Depth resolves whole intersecting diamonds before it
             // redraws only a subrectangle. Keep the original TMP samples
             // for the untouched fringe, with the normal history budget.
@@ -2152,8 +2261,10 @@ std::optional<Publication> Begin_Publication(Surface* dest, const Rect& destRect
     // Only leading terrain commands were already mapped, forwarded and
     // checked against this exact 1:1 visible copy. Never skip sprite planes.
     auto& history = batch.terrain;
+    // A temporary shadow reference must not be recovered from, or become
+    // part of, an immutable command prefix. The original TMP rows still reuse.
     const auto leading = dest == VisibleSurface && history.tile && source == history.composite && sourceRect == destRect &&
-        Contains(sourceRect, history.view) ? history.forwarded : 0;
+        Contains(sourceRect, history.view) ? history.Reusable_Commands(pendingSun.Water_Active(source)) : 0;
     const auto reuse = retained && published.worldCopy == destRect && published.prefix.id == history.id ?
         (std::min)(leading, history.publishedPrefix) : 0;
     if (dest == VisibleSurface) history.publishedPrefix = 0;
@@ -2288,6 +2399,11 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
     PublishSpriteRows(published.rows, batch.rows, prior, prefix);
     snapshot(published.bytes, batch.bytes, prior.words);
     snapshot(published.tables, batch.tables, prior.tables);
+    if (batch.tables.empty() && (requestRgb888 || PaletteBank888::Active())) batch.indexed.BindBase(batch.tables);
+    if (batch.indexed.Matches(batch.tables))
+        published.indexed.Publish(published.tables, batch.indexed, prior.tables);
+    else
+        published.indexed.Reset();
     published.prefix = prefix;
     if (reuse) FrameCost::Add(FrameCost::TerrainReused, unsigned(reuse));
     // Lights are collected through the end of tactical rendering (including
@@ -2315,6 +2431,7 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
             DepthBuffer->Get_Scroll() + DepthBuffer->Bounds.Y, published.World_Rect(), published.Kept_Color(),
             [&](const SpriteRasterCommand& cmd) { published.commands.push_back(cmd); });
     };
+    const bool sunOnWater = pendingSun.Water_Active(source);
     for (const auto& pending : std::span(batch.pending).subspan(reuse)) {
         const Rect bounds = Bounds_On(pending, source);
         if (!Contains(sourceRect, bounds)) continue;
@@ -2325,6 +2442,8 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
         auto command = pending.command;
         command.x = bounds.X + destRect.X - sourceRect.X;
         command.y = bounds.Y + destRect.Y - sourceRect.Y;
+        if (sunOnWater && command.Light_Only() && Water_Tile(command))
+            pendingSun.Publish_Water(command, bounds, published);
         if (pending.voxel) {
             const auto& pose = *pending.voxel;
             const auto& input = pose.projection;
@@ -2451,7 +2570,12 @@ void Publish_Overlays(const Rect& destRect, bool sidebar, PublishedScene& publis
 {
     if (published.commands.empty() && published.bar) published.Dispatch_Base(destRect.X, destRect.Y);
     published.hudStart = published.commands.size();
-    if (sidebar) sidebarCopy.Publish(published.commands, published.rows, published.bytes, published.tables);
+    if (sidebar) {
+        auto* high = (published.indexed.Revision() || requestRgb888 || PaletteBank888::Active())
+            ? &published.indexed : nullptr;
+        if (high && published.tables.empty()) high->BindBase(published.tables);
+        sidebarCopy.Publish(published.commands, published.rows, published.bytes, published.tables, high);
+    }
 }
 
 // The live destination is protected by the caller's mouse mutex. Frozen
@@ -2577,7 +2701,8 @@ bool Try_Retain_Sidebar_Button(Surface& target, const ConvertClass& convert, con
     const auto size = std::size_t(old.width) * old.height;
     const auto* prior = reinterpret_cast<const unsigned char*>(art.bytes.data()) + art.rows[old.firstRow].rleOffset;
     return size <= 2048 && !std::memcmp(prior, draw->pixels, size) &&
-        std::equal(draw->palette, draw->palette + 256, art.tables.data() + old.paletteOffset);
+        std::equal(draw->palette, draw->palette + 256, art.tables.data() + old.paletteOffset) &&
+        art.palette888.Matches_Row(old.paletteOffset,draw->palette);
 }
 
 bool Begin_Sidebar_Commands(Surface& target, bool retainPair)
@@ -3333,6 +3458,7 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
     batch.rows.resize(saved.rows);
     batch.bytes.resize(saved.bytes);
     batch.tables.resize(saved.tables);
+    batch.indexed.Trim(batch.tables);
     batch.lookups.resize(saved.lookups);
     // Every remaining draw owns a second destination from the previous blit.
     // Detach it before replacing the composite or touching either surface.
@@ -3809,6 +3935,7 @@ static void Finish_Software_Repair()
         published.rows = std::move(art.rows);
         published.bytes = std::move(art.bytes);
         published.tables = std::move(art.tables);
+        published.indexed.Reset();
         published.bar.reset();
         published.hudStart = published.commands.size();
         published.depth.clear();
@@ -3904,18 +4031,22 @@ struct TerrainPacking {
     void Move_Tables(Batch& b, unsigned size)
     {
         unsigned kept = 0;
+        const bool paired = b.indexed.Matches(b.tables);
+        if (!paired) b.indexed.Reset();
         for (unsigned i = 0; i < b.lookups.size(); ++i) {
             if (!palettes[i]) continue;
             auto& t = b.lookups[i];
             const auto next = palettes[i] - 1;
             if (next != t.offset) std::memmove(b.tables.data() + next, b.tables.data() + t.offset,
                 t.size * sizeof(unsigned));
+            if (paired) b.indexed.Relocate(next, t.offset, t.size);
             t.offset = next;
             if (kept != i) b.lookups[kept] = std::move(t);
             ++kept;
         }
         b.lookups.resize(kept);
         b.tables.resize(size);
+        if (paired) b.indexed.Trim(b.tables);
     }
 
     bool Mark(unsigned offset, unsigned length, std::size_t size)
@@ -4112,7 +4243,7 @@ void SpriteCopyScope::Commit()
     if (!background || expired) batch.terrain.Changed_From(0);
     // Count the uninterrupted prefix during the mandatory forwarding pass.
     // A later copy to any other destination revokes this proof.
-    std::size_t forwarded = 0;
+    std::size_t forwarded = 0, firstResolvedWater = SIZE_MAX;
     if (!batch.pending.empty()) batch.targets.Add(dest);
     for (auto& pending : batch.pending) {
         if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) {
@@ -4120,14 +4251,20 @@ void SpriteCopyScope::Commit()
             continue;
         }
         if (background && batch.terrain.tile && !batch.terrain.Mapped(pending)) batch.terrain.tile = nullptr;
-        if (background && &pending == batch.pending.data() + forwarded && Is_Terrain(pending.command.mode))
+        if (background && &pending == batch.pending.data() + forwarded && Is_Terrain(pending.command.mode)) {
+            // CPU sun replay cannot affect an ordinary TMP command. Record
+            // the first resolved water tile here, without a second scene scan.
+            if (firstResolvedWater == SIZE_MAX && pending.command.Light_Only() && Water_Tile(pending.command))
+                firstResolvedWater = forwarded;
             ++forwarded;
+        }
         pending.copy = dest;
         pending.copyX = pending.command.x + destRect.X - sourceRect.X;
         pending.copyY = pending.command.y + destRect.Y - sourceRect.Y;
     }
     if (background) {
         batch.terrain.forwarded = batch.terrain.tile ? forwarded : 0;
+        batch.terrain.firstResolvedWater = firstResolvedWater;
         batch.base.Begin(expired ? source : batch.terrain.tile, dest, sourceRect, expired);
     }
 }
@@ -4190,6 +4327,8 @@ HRESULT PublishedScene::Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView 
     const auto color = window.Input(frame, changes.color);
     const bool hasPause = pause.remaining.Is_Valid() && pause.owner == VisibleSurface;
     const auto submit = [&]() {
+        if (tables.empty() && (requestRgb888 || PaletteBank888::Active()) && !indexed.Matches(tables))
+            indexed.BindBase(tables);
         const SpriteRasterInput input{width, height, {}, {}, commands, rows, bytes, tables, projections,
             {color.pixels, color.pitch, depth,
                 mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(alpha), changes, mask,
@@ -4198,7 +4337,7 @@ HRESULT PublishedScene::Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView 
             commands.size() > hudStart ? sidebar.Radar() : nullptr,
             chrono ? chrono->Resolve(presenter) : ChronoView{}, water,
             render.count && !hasPause && !chrono && !outsideMapping ? &render : nullptr};
-        return presenter.Submit_Sprite_Scene(input);
+        return presenter.Submit_Sprite_Scene(input, indexed.Matches(tables) ? &indexed : nullptr);
     };
     Prepare_Bar(presenter.Retains_Sprite_Scene());
     const HRESULT result = submit();
@@ -4683,7 +4822,7 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
                     row.firstColumn, row.pixelCount});
             }
         }
-        const unsigned shade = Store_Table(draw.shadeTable, 256);
+        const unsigned shade = Store_Table(draw.shadeTable, 256, SceneColors888::Role::Shades);
         const unsigned palette = Store_Table(draw.palette, draw.paletteSize);
         const auto mode = diamond ? (draw.zShape ? SceneRasterMode::TerrainDepth : SceneRasterMode::Terrain)
             : (draw.zShape ? SceneRasterMode::TerrainExtraDepth : SceneRasterMode::TerrainExtra);
@@ -4990,7 +5129,7 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         unsigned palette = 0;
         if (draw.mode != SceneRasterMode::ShadowSprite) {
             if (draw.unlitBlend) shade = SpriteRasterCommand::NoShade;
-            else if (!Is_Unlit_Warp(draw.mode)) shade = Store_Table(draw.shadeTable, 256);
+            else if (!Is_Unlit_Warp(draw.mode)) shade = Store_Table(draw.shadeTable, 256, SceneColors888::Role::Shades);
             palette = Store_Table(draw.palette, draw.paletteSize);
         }
         SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
@@ -5002,7 +5141,7 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         if (bloomEmission > 0 && (draw.mode == SceneRasterMode::LitSprite ||
             draw.mode == SceneRasterMode::IndexedSprite || Is_Blend(draw.mode)))
             command.emissionPaletteOffset = Store_Table(bloomPalette ? bloomPalette :
-                draw.palette + ((draw.paletteSize / 256 - 1) / 2) * 256, 256) |
+                draw.palette + ((draw.paletteSize / 256 - 1) / 2) * 256, 256, SceneColors888::Role::Emission) |
                 (bloomBuilding ? SpriteRasterCommand::BuildingEmission : 0u);
         if constexpr (shared) {
             if (ordered) {
@@ -5652,7 +5791,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
             pushRow(y, baseZ);
             Advance_Row_Depth(draw, baseZ, zFraction);
         }
-        const auto shade = shadow ? 0 : Store_Table(draw.shadeTable, 256);
+        const auto shade = shadow ? 0 : Store_Table(draw.shadeTable, 256, SceneColors888::Role::Shades);
         const auto palette = shadow ? 0 : Store_Table(draw.palette, draw.paletteSize);
         const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height,
             append.firstRow, shade, palette, draw.baseZ,

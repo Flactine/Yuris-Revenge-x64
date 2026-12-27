@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // This variant links the engine's surfaces, queue and original trigonometric table.
-int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
+int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver, bool high = false)
 {
     constexpr int w = 321, h = 209, reserved = 32;
     SceneFormat::Set565();
@@ -132,7 +132,9 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
     const auto render = [&](Device& gpu) {
         allocationCount = uploadCount = 0;
         const auto view = published.chrono->Resolve(*gpu.device.Get(), *gpu.context.Get());
-        if (!view.source || published.chrono->Resolve(*gpu.device.Get(), *gpu.context.Get()).source != view.source)
+        const auto second = published.chrono->Resolve(*gpu.device.Get(), *gpu.context.Get());
+        if (!view.source || second.source != view.source || bool(view.rgb888) != high ||
+            second.rgb888 != view.rgb888 || view.rgb888 == view.source)
             return static_cast<ID3D11ShaderResourceView*>(nullptr);
         allocationCount = uploadCount = 0;
         auto input = reference.Native({});
@@ -143,7 +145,11 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
         input.planes.depth = published.depth;
         input.planes.alpha = published.alpha;
         input.chrono = view;
-        return raster.Render(*gpu.device.Get(), *gpu.context.Get(), input);
+        if (!high) return raster.Render(*gpu.device.Get(), *gpu.context.Get(), input);
+        RasterFailure failure{};
+        ColorOutput888 extra{published.indexed,ColorOutput888::DefaultBudget};
+        auto* packed = raster.Render_Checked(*gpu.device.Get(), *gpu.context.Get(), input, failure, &extra);
+        return extra.status == ColorStatus888::Ready && extra.view ? packed : nullptr;
     };
     auto* first = render(owner);
     if (!first || published.chrono->replayed) return Fail("chrono game", "first resolve");
@@ -153,7 +159,8 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver)
     // The presentation thread owns no capture TLS. It must still retire
     // the published view while retaining the software snapshot for retry.
     std::thread(Release_Sprite_Device).join();
-    if (!published.chrono || published.chrono->owner || published.chrono->view || published.chrono->replayed)
+    if (!published.chrono || published.chrono->owner || published.chrono->view || published.chrono->view888 ||
+        published.chrono->replayed)
         return Fail("chrono game", "device release lost the cut or retained its GPU view");
     auto* retry = render(replacement);
     if (!retry || published.chrono->replayed) return Fail("chrono game", "device recovery");

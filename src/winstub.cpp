@@ -661,7 +661,15 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			break;
 #endif
 
+#if defined(YR_X64_DX11)
+		case WM_DISPLAYCHANGE:
+			YR::Display::Refresh_Game_Color_Output(hwnd, true);
+			break;
+#endif
 		case WM_MOVE:
+#if defined(YR_X64_DX11)
+			YR::Display::Refresh_Game_Color_Output(hwnd, false);
+#endif
 			if (WindowedMode == true && MouseCursor != NULL) {
 				((WWMouseClass *)MouseCursor)->Calc_Confining_Rect();
 			}

@@ -185,6 +185,23 @@ class VxlBenchmarkTests(unittest.TestCase):
         frames[2]["present_start_us"] = -1
         self.assertEqual(bench.present_progress(frames, counters)["intervals"], 1)
 
+    def test_first_gap_retains_cold_present_without_changing_total_or_tail(self):
+        frames = [dict(tick=i, frame_us=16000, present_start_us=t)
+                  for i, t in enumerate((0, 305000, 321000, 337000), 1)]
+        ready = dict(present_battle=1, present_extra=0, prev_pending=0, prev_ready=1,
+                     older_pending=0, older_ready=1, present_call_us=3000)
+        rows = [dict(ready, present_call_us=285000), ready, ready, ready]
+        progress = bench.present_progress(frames, rows)
+        self.assertEqual(progress["first"]["gap_ms"], 305)
+        self.assertEqual(progress["first"]["present_call_ms"], 285)
+        self.assertEqual(progress["slowest"][0]["gap_ms"], 16)
+        self.assertEqual(bench.phase(frames)["display"]["worst_ms"], 305)
+        rows[0]["present_battle"] = 0
+        self.assertIsNone(bench.present_progress(frames, rows)["first"])
+        rows[0]["present_battle"] = 1
+        frames[0]["present_start_us"] = -1
+        self.assertIsNone(bench.present_progress(frames, rows)["first"])
+
     def test_reject_interrupted_capture(self):
         log = "engine: DX11 window focus lost (0x00000000)\nengine: DX11 window focus regained"
         with self.assertRaisesRegex(ValueError, "lost focus"):
@@ -267,6 +284,126 @@ class StandardBenchmarkTests(unittest.TestCase):
                         self.assertEqual([r[4] for r in units if r[0] == owner and r[1] == "ZEP"
                                           and int(r[3]) == 186 + i*28], list(map(str, range(189, 212, 2))))
 
+    def test_color_plan_and_launch_arguments(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("subprocess.run") as launch, \
+                mock.patch("sys.argv", ["bench-suite.py", "--output", tmp, "--compare-colors",
+                                        "--quality", "full", "--cases", "S2", "S4"]):
+            self.suite["main"]()
+            launch.assert_not_called()
+            folder, = Path(tmp).iterdir()
+            self.assertEqual({p.name for p in folder.iterdir()}, {
+                "plan.json", "S2-full-rgb565", "S2-full-rgb888", "S4-full-rgb565", "S4-full-rgb888"})
+            cases = json.loads((folder / "plan.json").read_text())
+            self.assertEqual(len(cases), 8)
+            self.assertEqual([row["color"] for row in cases], ["rgb565", "rgb888", "rgb888", "rgb565"] * 2)
+            self.assertEqual([row["sample"] for row in cases], [1, 2, 3, 4] * 2)
+            cmd = bench.game_command(folder)
+            self.assertEqual(cmd[1:], ["-SPAWN", "-LOG", "-WIN", "-NOLOGO"])
+            for case in cases:
+                path = folder / f"{case['case']}-full-{case['color']}" / "ra2md.ini"
+                cfg = configparser.ConfigParser()
+                cfg.read(path, encoding="ascii")
+                self.assertEqual(cfg.getboolean("Video", "UseRGB888"), case["color"] == "rgb888")
+
+    def test_color_override_is_optional_per_preset(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for quality in ("legacy", "off", "full"):
+                for mode in ("rgb888", "rgb565", None):
+                    args = SimpleNamespace(scene="combat", count=100, width=1920, height=1080,
+                                           quality=quality, color=mode, no_shadows=False)
+                    bench.write_scene(args, root)
+                    cfg = configparser.ConfigParser()
+                    cfg.read(root / "ra2md.ini", encoding="ascii")
+                    self.assertEqual(cfg.getboolean("Video", "UseRGB888", fallback=None),
+                                     None if mode is None else mode == "rgb888")
+                    self.assertEqual(cfg["Video"]["Renderer"], "GPU")
+                    self.assertEqual(bench.game_command(root)[1:], ["-SPAWN", "-LOG", "-WIN", "-NOLOGO"])
+
+    def test_color_fallback_logs_keep_device_diagnostics(self):
+        counters = dict(color_scene=1, color_high=0, color_software=0, color_table_upload_bytes=0,
+                        color_planes_peak_bytes=0)
+        startup = ("scene-color: requested=RGB888 fallback=RGB565 rules=no video=yes active=RGB565 "
+                   "reason=desktop_depth\n")
+        result = bench.color_stats("rgb888", [counters], startup)
+        self.assertEqual(result["status"], "fallback-only")
+        self.assertEqual(result["fallback_diagnostics"], ["desktop_depth"])
+        recovery = ("scene-color: requested=RGB888 fallback=RGB565 rules=yes video=inherit active=RGB888 reason=none\n"
+                    "scene-color: device active=RGB565 reason=software_device\n"
+                    "scene-color: device active=RGB888 reason=none\n")
+        result = bench.color_stats("rgb888", [counters, dict(counters, color_high=1)], recovery)
+        self.assertEqual(result["status"], "mixed")
+        self.assertEqual(result["fallback_diagnostics"], ["software_device"])
+
+    def test_color_coverage_and_comparisons(self):
+        def counters(high, software=0):
+            return dict(color_scene=1, color_high=high, color_software=software,
+                        color_table_upload_bytes=1024, color_planes_peak_bytes=4096)
+        def report(rows, request="rgb888"):
+            log = (f"scene-color: requested={request.upper()} fallback=RGB565\n"
+                   "scene-color: output=RGB565 reason=missing_table mode=7 high=0/1\n")
+            return bench.color_stats(request, rows, log)
+        high = report([counters(1)] * 4)
+        self.assertEqual(high["status"], "complete")
+        self.assertIsNone(high["video_local_peak_bytes"])
+        mem = report([dict(counters(1), video_local_samples=1, video_local_bytes=n) for n in (8, 7, 16, 5)])
+        self.assertEqual(mem["video_local_peak_bytes"], 16)
+        self.assertEqual(mem["video_local_samples"], 4)
+        self.assertIsNone(mem["video_shared_peak_bytes"])
+        self.assertEqual((high["table_upload_bytes"], high["planes_peak_bytes"]), (4096, 4096))
+        self.assertEqual(high["fallback_diagnostics"], ["missing_table mode=7"])
+        self.assertEqual(report([counters(0)])["status"], "fallback-only")
+        self.assertEqual(report([counters(1), counters(0)])["status"], "mixed")
+        self.assertEqual(report([counters(1, 1)])["high_pct"], 50)
+        self.assertEqual(report([counters(1)], "rgb565")["status"], "wrong-mode")
+        self.assertEqual(bench.color_stats("rgb888", [counters(1)], "")["status"], "wrong-mode")
+        for rows in ([], [{}], [counters(2)], [dict(counters(0), color_scene=0), counters(1)]):
+            self.assertEqual(report(rows)["status"], "missing-coverage")
+        cases = list(self.suite["matrix"](["S2"], 1, True, "full"))
+        summaries, results = [], []
+        for case, cost in zip(cases, [1, 4, 6, 3]):
+            summary = dict(status="finished", process=dict(gpu="test"),
+                           overall=dict(display=bench.stats([16667] * 120, "intervals")),
+                           vxl=dict(gpu=dict(scene_ms=cost, terrain_ms=cost/2, hud_ms=cost/4),
+                                    mean_per_tick=dict(terrain_draws=15, terrain_replays=.7, hud_dispatch=1)),
+                           color=high if case["color"] == "rgb888" else report([counters(0)], "rgb565"))
+            summaries.append(summary)
+            results.append(self.suite["result_row"](case, summary))
+        def compare():
+            return list(self.suite["comparisons"](results))
+        self.assertEqual(compare()[0]["gpu_terrain_ms"]["delta"], 1.5)
+        self.assertEqual(compare()[0]["gpu_hud_ms"]["delta"], 0.75)
+        self.assertEqual(compare()[0]["terrain_replays"]["rgb888"], .7)
+        self.assertEqual(compare()[0]["gpu_scene_ms"], dict(rgb565=2, rgb888=5, delta=3,
+                                                           baseline_spread=2, rgb888_spread=2))
+        results[1] = self.suite["result_row"](cases[1], summaries[0])
+        self.assertEqual(results[1]["status"], "incomplete")
+        self.assertEqual(compare(), [])
+        self.assertEqual(list(self.suite["comparisons"](results[:1])), [])
+
+    def test_color_repeats_mark_noise_and_keep_exchange_separate(self):
+        rows = []
+        for case, fps in zip(self.suite["matrix"](["S2"], 1, True, "full"), (33, 43, 26, 53)):
+            high = case["color"] == "rgb888"
+            data = dict(status="finished", process=dict(gpu="test"), first_tick_ms=320 if high else 35,
+                        presentation=dict(first=dict(gap_ms=305, present_call_ms=285)),
+                        overall=dict(display=dict(fps=fps, slowest_1pct_rate=12, p99_ms=40, over_50ms_pct=.2)),
+                        exchange=dict(display=dict(fps=fps-1, slowest_1pct_rate=24), gpu=dict(scene_ms=20)),
+                        vxl=dict(gpu=dict(scene_ms=19)),
+                        color=dict(status="complete", requested=case["color"], high=int(high), scene=1, software=0))
+            rows.append(self.suite["result_row"](case, data))
+        report, = self.suite["comparisons"](rows)
+        self.assertEqual(report["first_tick_ms"]["rgb888"], 320)
+        self.assertEqual(report["first_present_ms"]["rgb888"], 285)
+        self.assertEqual(report["first_gap_ms"]["rgb888"], 305)
+        self.assertEqual(report["fps"]["rgb888"], 34.5)
+        self.assertEqual(report["exchange_fps"]["rgb888"], 33.5)
+        self.assertEqual(report["exchange_low"]["rgb565"], 24)
+        self.assertEqual(report["exchange_gpu_scene_ms"]["rgb565"], 20)
+        self.assertEqual(report["within_spread"], ["fps", "exchange_fps"])
+        rows[1]["first_gap_ms"] = None
+        self.assertNotIn("first_gap_ms", next(self.suite["comparisons"](rows)))
+
     def test_inactive_scenes_rejected(self):
         base = [dict(tick=0, live=16, buildings=6, mobiles=16),
                 dict(tick=1200, placed=1, buildings=7, mobiles=19)]
@@ -303,6 +440,37 @@ class StandardBenchmarkTests(unittest.TestCase):
         self.assertEqual(row(cases[0], report)["status"], "incomplete")
         report["status"] = "FPS limit"
         self.assertEqual(row(cases[-1], report)["status"], "FPS limit")
+
+    def test_color_driver_aborts_on_unreported_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "ra2md.mix").touch()
+            driver = folder / "test.exe"
+            driver.write_bytes(b"flying_zeps")
+            digest = hashlib.sha256(driver.read_bytes()).hexdigest()
+            Path(str(driver) + ".verified.sha256").write_text(digest)
+            args = SimpleNamespace(exe=driver, game=folder, gpu="power-saving", expect_gpu="test")
+            sequence = []
+
+            def fake_driver(cmd, **kwargs):
+                color = cmd[cmd.index("--color")+1]
+                sequence.append(color)
+                out = Path(cmd[cmd.index("--output")+1]) / "simulated"
+                out.mkdir()
+                # Simulate a stale driver labelling a 565-only run as RGB888.
+                report = dict(status="finished", exe_sha256=digest, checkpoints=[dict(live=100)],
+                              overall=dict(display=bench.stats([16667]*100, "intervals")),
+                              process=dict(gpu="test"), vxl=dict(gpu=dict(scene_ms=1)),
+                              color=dict(requested=color, status="complete", scene=100, high=0, software=0))
+                (out / "summary.json").write_text(json.dumps(report))
+                return SimpleNamespace(returncode=0)
+
+            with mock.patch("subprocess.run", side_effect=fake_driver), self.assertRaisesRegex(SystemExit, "invalid"):
+                self.suite["run"](args, folder, self.suite["matrix"](["S2"], 1, True, "full"))
+            self.assertEqual(sequence, ["rgb565", "rgb888"])
+            self.assertEqual(json.loads((folder / "comparisons.json").read_text()), [])
+            with (folder / "results.csv").open(encoding="utf-8-sig") as stream:
+                self.assertEqual([r["status"] for r in csv.DictReader(stream)], ["within-target", "incomplete"])
 
     def test_changed_checkpoints_invalidate_all_rounds(self):
         with tempfile.TemporaryDirectory() as tmp:

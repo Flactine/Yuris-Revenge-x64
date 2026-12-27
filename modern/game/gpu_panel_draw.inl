@@ -90,8 +90,10 @@ bool Queue_Scene_Art(Surface& target, const HudShapeDraw& art)
     BatchAppend append;
     try {
         if (!Append_Hud_Shape_Rows(art, Store_Bytes, [](auto row) { batch.rows.push_back(row); })) return false;
+        // Store_Table captures the live converter's original RGB row for Hud,
+        // or its explicit displayed-565 fallback, before Draw_It may mutate it.
         const auto command = Hud_Shape_Command(art, append.firstRow, SpriteRasterCommand::NoShade,
-            Store_Table(art.palette, 256));
+            Store_Table(art.palette, 256, SceneColors888::Role::Hud));
         batch.Queue({command, &target, nullptr, 0, nullptr, 0, nullptr, 0});
         append.committed = true;
         return true;
@@ -126,6 +128,15 @@ bool Try_Queue_Cameo_Backdrop(Surface& target, Rect box)
         {box, nullptr, nullptr, 0, 0, 0, SceneRasterMode::HudShade, 255u - 0xafu});
 }
 
+// Borrow verified source rows only until the synchronous append. Clipping
+// changes the sampled width but never the stride of the owner's image.
+static ::AresUI::PictureColorsView Borrow_Picture_Colors(const Surface& image, const Rect& samples,
+    const unsigned char* pixels, int pitch)
+{
+    if (requestRgb888 && pitch > 0) return ::AresUI::BorrowPictureColors(image, samples, pixels, pitch);
+    return {};
+}
+
 bool Try_Queue_Panel_Image(Surface& target, const Surface& image, Rect dest, bool transparent)
 {
     if (!SidebarPanelScope::current || !Can_Queue_Sidebar(target) || &target == &image ||
@@ -136,8 +147,9 @@ bool Try_Queue_Panel_Image(Surface& target, const Surface& image, Rect dest, boo
         image.Get_Rect())) return false;
     const auto* pixels = static_cast<const unsigned char*>(image.Lock(src.Top_Left()));
     if (!pixels) return false;
+    const auto high = Borrow_Picture_Colors(image, src, pixels, image.Stride());
     const bool queued = Queue_Panel_Draw(target, {dest, pixels, nullptr, image.Stride(), 0, 0,
-        SceneRasterMode::HudImage, transparent ? 1u : 0u});
+        SceneRasterMode::HudImage, transparent ? 1u : 0u, high});
     image.Unlock();
     return queued;
 }

@@ -468,7 +468,7 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			Locomotion->Is_To_Have_Shadow() && Visual_Character()==VISUAL_NORMAL &&
 			!IsBeingWarpedOut() && !IsWarpingIn() && !Map[coord].Is_Shrouded() &&
 			YR::Display::Draw_Aircraft_Shadow(Class->Voxel,frame,poseKey,pose,cliprect,
-				shadow,receiverZ,Position.Z-receiverZ);
+				shadow,receiverZ,Position.Z-receiverZ,this,Class->ShadowIndex);
 		if (!projected)
 #endif
 		{

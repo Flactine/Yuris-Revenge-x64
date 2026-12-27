@@ -200,13 +200,16 @@ ShadowPoseCache ShadowPoses{};
 // One generation change retires all borrowed VXL spans without a sweep.
 static unsigned long long sunGeneration=1;
 static bool Add_Sun_Part(UnitVoxelProjection& projection,const VoxelDataStruct& model,int frame,
-	const Matrix3D& matrix,const Point2D& anchor,const Rect& atlas,int minutes,int key)
+	const Matrix3D& matrix,const Point2D& anchor,const Rect& atlas,int minutes,int key,
+	std::span<const VoxelLayerPose> selection)
 {
 	struct Slot {
 		unsigned long long generation{};
 		const VoxelLibrary* model{};
 		const MotionLibrary* motion{};
 		int frame{}, minutes{};
+		unsigned count{};
+		std::array<VoxelLayerPose,VoxelExtraLayers::Max+1> selection;
 		Matrix3D matrix;
 		CachedUnitVoxelPart part{};
 	};
@@ -218,7 +221,8 @@ static bool Add_Sun_Part(UnitVoxelProjection& projection,const VoxelDataStruct& 
 	const auto index=(reinterpret_cast<std::uintptr_t>(vox)>>4) ^ (unsigned(key)*2654435761u>>23) ^ unsigned(frame);
 	auto& slot=slots[index%slots.size()];
 	if (slot.generation!=sunGeneration || slot.model!=vox || slot.motion!=model.MotLib ||
-		slot.frame!=frame || slot.minutes!=minutes || std::memcmp(&matrix,&slot.matrix,sizeof(matrix))) {
+		slot.frame!=frame || slot.minutes!=minutes || std::memcmp(&matrix,&slot.matrix,sizeof(matrix)) ||
+		slot.count!=selection.size() || !std::equal(selection.begin(),selection.end(),slot.selection.begin())) {
 		const auto ray=SunRay::Vehicle(minutes);
 		const auto view=Get_Isometric_View_Matrix();
 		// The draw matrices already include the isometric camera. Replace
@@ -227,11 +231,11 @@ static bool Add_Sun_Part(UnitVoxelProjection& projection,const VoxelDataStruct& 
 		flat[0].Z=ray.x;
 		flat[1].Z=-ray.y;
 		const auto transform=flat*(Matrix3D::Orthogonal_Inverse(view)*matrix);
-		if (!Begin_Voxel_Part(*vox,*model.MotLib,frame,transform)) return false;
+		if (!Begin_Voxel_Part(*vox,*model.MotLib,frame,transform,selection)) return false;
 		SurfaceRegion region;
 		VoxelProjectionInput layer{};
 		VoxelExtraLayers extra{};
-		if (!Prepare_Unit_Voxel_Part(*vox,layer,extra,region,false)) return false;
+		if (!Prepare_Unit_Voxel_Part(*vox,layer,extra,region,false,unsigned(selection.size()))) return false;
 		layer.lighting=false;
 		layer.normalShades={};
 		layer.palette={};
@@ -241,10 +245,59 @@ static bool Add_Sun_Part(UnitVoxelProjection& projection,const VoxelDataStruct& 
 		slot.motion=model.MotLib;
 		slot.frame=frame;
 		slot.minutes=minutes;
+		slot.count=unsigned(selection.size());
+		std::copy(selection.begin(),selection.end(),slot.selection.begin());
 		slot.matrix=matrix;
 		slot.generation=sunGeneration;
 	}
 	return projection.Add(slot.part,anchor,atlas);
+}
+
+// Resolve the same decisions as Techno_Draw_Voxel_Shadow before projecting.
+// One combined cast preserves max coverage where the rotor crosses the hull.
+static bool Add_Sun_Model(UnitVoxelProjection& projection,const TechnoClass* actor,int part,int layer,
+	const VoxelDataStruct& model,int frame,int key,const Matrix3D& pose,Point2D anchor,const Rect& atlas)
+{
+	using namespace GameExtensions::Battle;
+	if (!model.VoxLib || !model.MotLib) return true;
+	if (model.VoxLib->Load_Failed() || model.MotLib->Load_Failed()) return false;
+	const int layers=(std::min)(int(model.VoxLib->Get_Layer_Count()),int(model.MotLib->Get_Layer_Count()));
+	const int frames=int(model.MotLib->Get_Frame_Count());
+	if (layers<=0 || frames<=0) return false;
+	int scale=1000;
+	std::array<VoxelLayerPose,VoxelExtraLayers::Max+1> samples;
+	unsigned count=0;
+	if (actor && !part) {
+		if (Enabled(YR_B_SHADOW)) {
+			const auto opt=GameExtensions::Battle::Picture(YR_B_SHADOW,actor,layer,NORMAL_LIGHT);
+			if (!opt.visible) return true;
+			if (unsigned(opt.frame)<unsigned(layers) && opt.frame!=layer) {
+				layer=opt.frame;
+				samples[count++]={unsigned(layer),frame};
+			}
+			anchor.X+=opt.dx;
+			anchor.Y+=opt.dy;
+			scale=opt.scale;
+		}
+		if (Enabled(YR_B_SHADOW_LAYERS)) {
+			ShadowSelection selected;
+			const int n=selected.Read(actor,layer,layers,frames);
+			if (n<0) return true; // An explicitly empty set suppresses the legacy cast too.
+			if (unsigned(n)>samples.size()) return false;
+			// Read validates unique indices and frames. Never retain extension storage.
+			if (n>0) {
+				count=unsigned(n);
+				for (unsigned i=0;i<count;++i)
+					samples[i]={unsigned(selected.layers[i]),selected.frames[i]<0 ? frame : selected.frames[i]};
+			}
+		}
+	} else if (actor && part && PartShadow(actor,part,layers,frames,layer,frame,&scale)) {
+		samples[count++]={unsigned(layer),frame};
+	}
+	Matrix3D matrix=pose;
+	if (scale!=1000) matrix.Scale(float(scale)*.001f);
+	return Add_Sun_Part(projection,model,frame,matrix,anchor,atlas,sunLight.ShadowMinutes(),key,
+		std::span(samples).first(count));
 }
 
 static bool Queue_Sun_Shadow(UnitVoxelProjection& projection,Surface& surface,const Rect& clip,
@@ -320,16 +373,16 @@ int Jumpjet_Shadow_Point(const UnitClass& unit,Point2D& point,int& adjust)
 }
 
 bool Draw_Aircraft_Shadow(const VoxelDataStruct& model,int frame,int key,const Matrix3D& pose,
-	const Rect& clip,Point2D groundPoint,int groundZ,int altitude)
+	const Rect& clip,Point2D groundPoint,int groundZ,int altitude,const TechnoClass* actor,int defaultLayer)
 {
 	if (!sunLight.shadows || !LogicalSurface || LogicalSurface!=CompositeSurface ||
 		!Is_Sprite_Capture_Active(LogicalSurface)) return false;
 	if (sunLight.opacity<=0) return true;
 	Offset_Air_Shadow(groundPoint,altitude);
 	UnitVoxelProjection shade(false);
-	return Add_Sun_Part(shade,model,frame,pose,{128,128},{0,0,256,256},sunLight.ShadowMinutes(),key) &&
-		Queue_Sun_Shadow(shade,*LogicalSurface,clip,groundPoint,
-			Air_Shadow_Adjust(Tactical::Z_Lepton_To_Pixel(groundZ),Tactical::Z_Lepton_To_Pixel(altitude)),altitude);
+	if (!Add_Sun_Model(shade,actor,0,defaultLayer,model,frame,key,pose,{128,128},{0,0,256,256})) return false;
+	return !shade.Bounds().Is_Valid() || Queue_Sun_Shadow(shade,*LogicalSurface,clip,groundPoint,
+		Air_Shadow_Adjust(Tactical::Z_Lepton_To_Pixel(groundZ),Tactical::Z_Lepton_To_Pixel(altitude)),altitude);
 }
 
 // Overflow transforms have shared ownership. Asset destructors in other
@@ -3483,7 +3536,6 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool pictureOverride=GameExtensions::Battle::Enabled(YR_B_VOXEL);
-	if (pictureOverride) key=-1;
 	const VoxelDataStruct *shadowTurret=nullptr, *shadowBarrel=nullptr;
 	int shadowTurretFrame=turretframe;
 #endif
@@ -3547,16 +3599,16 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		!IsInTransport && Cloak==UNCLOAKED && !partFlags &&
 		Locomotion->Is_To_Have_Shadow() && !IsDisguised() &&
 		!Map[Center_Coord().As_Cell()].Is_Shrouded();
-	// Direct projection skips TechnoClass::Draw_Voxel and its overrides.
-	bool canProject = canCapture && !pictureOverride && !rigLayout;
+	// Resolve subscribed pictures once. A pass-through provider must not
+	// disable the entire vehicle projection, its sun cast or reflection.
+	const bool canProject = canCapture && !rigLayout;
 	bool composited = false;
 
 	struct PartDraw {
-		const VoxelDataStruct* voxel;
-		int frame, key;
+		YR::Display::UnitVoxelPicture picture;
 		VoxelIndexClass* cache;
 		Rect clip;
-		Matrix3D matrix;
+		Matrix3D shadowMatrix;
 		ShapeFlags_Type flags;
 		bool reserved = false;
 	};
@@ -3570,11 +3622,18 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		// Roll back the entire draw before RLE insertion can clear another
 		// key. Only the failed vehicle's (at most three) parts are involved.
 		for (const auto& part : std::span(parts).first(partCount)) {
-			if (part.reserved) YR::Display::UnitVoxelPoses.Drop_Direct(*part.cache, part.key);
+			if (part.reserved) YR::Display::UnitVoxelPoses.Drop_Direct(*part.cache, part.picture.key);
 		}
-		for (const auto& part : std::span(parts).first(partCount)) {
-			Draw_A_VXL(*part.voxel, part.frame, part.key, part.cache, part.clip, drawpoint, part.matrix,
-				partBrightness, part.flags, 0);
+		for (auto& part : std::span(parts).first(partCount)) {
+			auto& pic=part.picture;
+			if (pictureOverride) {
+				YR::Display::UnitVoxelPictureScope replay(this,pic,true);
+				TechnoClass::Draw_Voxel(*pic.model,pic.frame,pic.key,part.cache,part.clip,pic.point,pic.matrix,
+					pic.brightness,0,part.flags);
+			} else {
+				Draw_A_VXL(*pic.model,pic.frame,pic.key,part.cache,part.clip,drawpoint,pic.matrix,
+					partBrightness,part.flags,0);
+			}
 		}
 	};
 	const auto draw_part = [&](const VoxelDataStruct& voxel, int partFrame, int partKey, VoxelIndexClass* cache,
@@ -3584,7 +3643,20 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (partKey!=-1 && (&voxel==&drawclass->Voxel || &voxel==&drawclass->SpawnAltVoxel))
 			partKey=YR::Display::Animated_Voxel_Key(poseKey,partFrame);
 		if (canProject) {
-			parts[partCount++] = {&voxel, partFrame, partKey, cache, partClip, matrix, flags};
+			auto& part=parts[partCount];
+			if (pictureOverride) {
+				YR::Display::UnitVoxelPictureScope capture(this,part.picture,false);
+				TechnoClass::Draw_Voxel(voxel,partFrame,partKey,cache,partClip,anchor,matrix,light,partTint,flags);
+				if (!part.picture.model) return;
+			} else {
+				part.picture={&voxel,partFrame,partKey,light,anchor,matrix};
+			}
+			part.cache=cache;
+			part.clip=partClip;
+			// Shadow scaling is a separate decision. Do not apply body scale twice.
+			part.shadowMatrix=matrix;
+			part.flags=flags;
+			++partCount;
 			return;
 		}
 		Draw_A_VXL(voxel, partFrame, partKey, cache, partClip, point, matrix, light, flags, partTint);
@@ -3594,12 +3666,14 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto* stage=drawclass==Class && Observations ? GameExtensions::ChargeModel(*this) : nullptr;
+	const bool spawnAlt=!stage && drawclass==Class && Class->NoSpawnAlt && SpawnManager &&
+		drawclass->SpawnAltVoxel.VoxLib && drawclass->SpawnAltVoxel.MotLib &&
+		drawclass->SpawnAltVoxel.MotLib->Get_Frame_Count()>0 && SpawnManager->CountDockedSpawns()==0;
 	if (stage) {
 		const int stageFrame=TotalFramesWalked % stage->MotLib->Get_Frame_Count();
 		// Never alias the native model's pose cache with a different mesh.
 		Draw_A_VXL(*stage,stageFrame,-1,&drawclass->VoxelIndex,rect,drawpoint,Get_Isometric_View_Matrix()*main_matrix,brightness,ShapeFlags_Type(0x2800),0);
-	} else if (drawclass == Class && Class->NoSpawnAlt && SpawnManager && drawclass->SpawnAltVoxel.VoxLib &&
-		drawclass->SpawnAltVoxel.MotLib && SpawnManager->CountDockedSpawns() == 0) {
+	} else if (spawnAlt) {
 		const int altFrame = TotalFramesWalked % drawclass->SpawnAltVoxel.MotLib->Get_Frame_Count();
 		Draw_A_VXL(drawclass->SpawnAltVoxel, altFrame, key, &drawclass->SpawnAltIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, ShapeFlags_Type(0x2800), 0);
 #else
@@ -3687,7 +3761,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		Matrix3D barrel_matrix;
 		if (turret_cached && (!has_barrel || barrel_cached)
 #if defined(YR_X64_DX11)
-			&& !sunCaster
+			&& !sunCaster && !pictureOverride
 #endif
 		) {
 #if defined(YR_X64_DX11)
@@ -3821,7 +3895,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	if (GameExtensions::Battle::Enabled(YR_B_COLORIZE))
 		GameExtensions::Battle::Colorize(*this,YR_B_COLOR_VEHICLE,Map[Center_Coord().As_Cell()].Is_Shrouded(),brightness,tint);
 	bool projected = false;
-	bool sunDrawn=false;
+	bool sunDrawn=sunCaster && canProject && pictureOverride && !partCount;
 	if (sunCaster && partCount) {
 		using namespace YR::Display;
 		sunDrawn=sunLight.opacity<=0;
@@ -3829,7 +3903,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			UnitVoxelProjection shade(false);
 			bool ready=true;
 			for (const auto& part:std::span(parts).first(partCount)) {
-				if (!Add_Sun_Part(shade,*part.voxel,part.frame,part.matrix,anchor,cliprect,sunLight.ShadowMinutes(),part.key)) {
+				const auto& pic=part.picture;
+				const int kind=part.cache==&drawclass->AuxVoxelIndex ? 1 : part.cache==&drawclass->AuxVoxel2Index ? 2 : 0;
+				if (!Add_Sun_Model(shade,this,kind,kind ? 0 : drawclass->ShadowIndex,*pic.model,pic.frame,pic.key,
+					part.shadowMatrix,anchor,cliprect)) {
 					ready=false;
 					break;
 				}
@@ -3839,7 +3916,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			Point2D cast=xdrawpoint;
 			int adjust=-4-TacticalMap->Z_Lepton_To_Pixel(Get_Height());
 			const int altitude=jumpjet ? Jumpjet_Shadow_Point(*this,cast,adjust) : 0;
-			if (ready) sunDrawn=Queue_Sun_Shadow(shade,*old_surface,xcliprect,cast,adjust,altitude,
+			if (ready) sunDrawn=!shade.Bounds().Is_Valid() || Queue_Sun_Shadow(shade,*old_surface,xcliprect,cast,adjust,altitude,
 				!jumpjet && !IsOnBridge && (tiltedHull || Map[Get_Coord()].Ramp));
 		}
 	}
@@ -3852,18 +3929,19 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			bool ready = true;
 			bool remap = false;
 			for (auto& part : std::span(parts).first(partCount)) {
-				const bool keyed = useCachedParts && part.cache && part.key != -1;
-				const auto* entry = keyed ? (*part.cache)[part.key] : nullptr;
-				const auto* model = part.voxel->VoxLib;
+				const auto& pic=part.picture;
+				const bool keyed = useCachedParts && part.cache && pic.key != -1;
+				const auto* entry = keyed ? (*part.cache)[pic.key] : nullptr;
+				const auto* model = pic.model->VoxLib;
 				auto& poses = YR::Display::UnitVoxelPoses;
 				const auto* cached = !keyed ? nullptr : entry ? poses.Find(*entry, model)
-					: poses.Find_Direct(*part.cache, part.key, model);
+					: poses.Find_Direct(*part.cache, pic.key, model);
 				if (entry || cached) {
-					ready = cached && projection.Add(*cached, anchor, cliprect);
-				} else if (model && part.voxel->MotLib) {
-					ready = projection.Add(*part.voxel, part.frame, part.matrix, anchor, cliprect);
+					ready = cached && projection.Add(*cached, pic.point, cliprect);
+				} else if (model && pic.model->MotLib) {
+					ready = projection.Add(*pic.model, pic.frame, pic.matrix, pic.point, cliprect);
 					if (ready && keyed) {
-						part.reserved = projection.Reserve_Last(*model, *part.cache, part.key, anchor);
+						part.reserved = projection.Reserve_Last(*model, *part.cache, pic.key, pic.point);
 						ready = part.reserved;
 					}
 					if (ready && partFlags) {
@@ -4009,9 +4087,10 @@ plain:
 			clippedBody ? &*clippedBody : nullptr);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (stage) {
-			const int layer=unsigned(drawclass->ShadowIndex)<stage->VoxLib->Get_Layer_Count() ? drawclass->ShadowIndex : 0;
-			Draw_Voxel_Shadow(*stage,layer,-1,&drawclass->ShadowVoxelIndex,xcliprect,shadow_drawpoint,
+		if (stage || spawnAlt) {
+			const auto& hull=stage ? *stage : drawclass->SpawnAltVoxel;
+			const int layer=unsigned(drawclass->ShadowIndex)<hull.VoxLib->Get_Layer_Count() ? drawclass->ShadowIndex : 0;
+			Draw_Voxel_Shadow(hull,layer,-1,&drawclass->ShadowVoxelIndex,xcliprect,shadow_drawpoint,
 				Get_Isometric_View_Matrix()*main_matrix,true,shadow_surface,Locomotion->Shadow_Point().X,
 				Locomotion->Shadow_Point().Y+(Get_Height_AGL()>0));
 		} else

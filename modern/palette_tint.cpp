@@ -13,6 +13,9 @@
 
 namespace {
 
+using YR::Display::RGB8;
+using YR::Display::BGRA8;
+
 struct Tint {
     int red;
     int green;
@@ -26,22 +29,22 @@ int MmxFactor(int factor)
 }
 
 template<bool Mmx>
-unsigned Scale(int component, int factor)
+std::uint8_t Scale(int component, int factor)
 {
     if constexpr (Mmx) {
         // The original unpacks each color as component << 4 before PMULHW,
         // then uses PACKUSWB to clamp the result to an unsigned byte.
-        return std::clamp((component * factor) >> 12, 0, 255);
+        return std::uint8_t(std::clamp((component * factor) >> 12, 0, 255));
     } else {
         // The scalar and CMOV paths use the low 32 product bits and clamp
         // the unsigned high word.
         const auto product = static_cast<std::uint32_t>(component) * static_cast<std::uint32_t>(factor);
-        return std::min(product >> 16, std::uint32_t{255});
+        return std::uint8_t(std::min(product >> 16, std::uint32_t{255}));
     }
 }
 
-template<int RedBits, int GreenBits, int BlueBits, bool Mmx>
-void WritePalette(const PaletteClass& palette, unsigned short* translator,
+template<int RedBits, int GreenBits, int BlueBits, bool Mmx, class Pixel>
+void WritePalette(const PaletteClass& palette, Pixel* translator,
     Tint tint, int intensity, const bool* mask)
 {
     if constexpr (Mmx) {
@@ -58,16 +61,18 @@ void WritePalette(const PaletteClass& palette, unsigned short* translator,
         }
     }
     const Tint untinted{intensity, intensity, intensity};
-    translator[0] = 0;
+    translator[0] = {};
 
     for (int i = 1; i < PaletteClass::COLOR_COUNT; ++i) {
         const auto& color = palette[i];
         const auto& factors = mask[i] ? tint : untinted;
-        const auto red = Scale<Mmx>(color.Get_Red(), factors.red) >> (8 - RedBits);
-        const auto green = Scale<Mmx>(color.Get_Green(), factors.green) >> (8 - GreenBits);
-        const auto blue = Scale<Mmx>(color.Get_Blue(), factors.blue) >> (8 - BlueBits);
-        translator[i] = static_cast<unsigned short>(
-            (red << (GreenBits + BlueBits)) | (green << BlueBits) | blue);
+        const RGB8 rgb{Scale<Mmx>(color.Get_Red(), factors.red),
+            Scale<Mmx>(color.Get_Green(), factors.green), Scale<Mmx>(color.Get_Blue(), factors.blue)};
+        if constexpr (RedBits == 8 && GreenBits == 8 && BlueBits == 8) {
+            translator[i] = BGRA8::Pack(rgb);
+        } else {
+            translator[i] = rgb.LegacyPixel<RedBits, GreenBits, BlueBits>();
+        }
     }
 }
 
@@ -103,4 +108,25 @@ void __cdecl Adjust_Color_565(void* palette, void* translator, int red, int gree
 void __cdecl Adjust_Color_655(void* palette, void* translator, int red, int green, int blue, int intensity, bool* mask)
 {
     AdjustColor<6, 5, 5>(palette, translator, {red, green, blue}, intensity, mask);
+}
+
+void YR::Display::TintRow888(const PaletteClass& palette, std::span<BGRA8, 256> row,
+    int red, int green, int blue, int intensity, std::span<const bool, 256> mask)
+{
+    // Negative light is dark. 255x already saturates every nonzero byte.
+    const auto factor = [](int value) { return std::clamp(value, 0, 255 * 65536); };
+    WritePalette<8, 8, 8, false>(palette, row.data(),
+        {factor(red), factor(green), factor(blue)}, factor(intensity), mask.data());
+}
+
+bool YR::Display::RemapRow888(const PaletteClass& palette, std::span<BGRA8, 256> row, int level, int levels)
+{
+    if (level < 0 || level >= levels) return false;
+    const int intensity = levels == 1 ? 65536 : int((std::int64_t(level) * 131072) / (levels - 1));
+    for (int i = 0; i < PaletteClass::COLOR_COUNT; ++i) {
+        const auto& c = palette[i];
+        row[i] = BGRA8::Pack({Scale<false>(c.Get_Red(), intensity),
+            Scale<false>(c.Get_Green(), intensity), Scale<false>(c.Get_Blue(), intensity)});
+    }
+    return true;
 }

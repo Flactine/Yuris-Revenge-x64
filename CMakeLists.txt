@@ -249,6 +249,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         modern/mouse_worker.cpp
         modern/palette_scale.cpp
         modern/palette_tint.cpp
+        modern/palette_bank.cpp
         modern/shroud_blit.cpp
         modern/spotlight_brighten.cpp
         modern/voxel_raster.cpp
@@ -329,6 +330,24 @@ if(BUILD_TESTING)
         add_executable(yr_spawn_process_check modern/game/spawn_process_check.cpp)
         target_link_libraries(yr_spawn_process_check PRIVATE yr_modern_core)
         add_test(NAME yr_spawn_process_check COMMAND yr_spawn_process_check)
+
+        add_executable(yr_pixel_color_check modern/display/check/pixel_color_check.cpp)
+        target_compile_features(yr_pixel_color_check PRIVATE cxx_std_20)
+        target_link_libraries(yr_pixel_color_check PRIVATE d3d11 d3dcompiler)
+        add_test(NAME yr_pixel_color_check COMMAND yr_pixel_color_check)
+
+        add_executable(yr_rgb888_layout_check modern/display/check/rgb888_layout_check.cpp
+            modern/display/check/rgb888_layout_probe.cpp modern/display/dx11_voxel_raster.cpp)
+        target_compile_definitions(yr_rgb888_layout_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+        target_link_libraries(yr_rgb888_layout_check PRIVATE yr_modern_core d3d11 d3dcompiler dxgi)
+        target_include_directories(yr_rgb888_layout_check PRIVATE "${legacy_headers}")
+        add_test(NAME yr_rgb888_layout_check COMMAND yr_rgb888_layout_check)
+        add_test(NAME yr_rgb888_layout_pair_only COMMAND yr_rgb888_layout_check --pair-only)
+
+        add_executable(yr_rgb888_shadow_check modern/display/check/rgb888_shadow_check.cpp)
+        target_compile_features(yr_rgb888_shadow_check PRIVATE cxx_std_20)
+        target_link_libraries(yr_rgb888_shadow_check PRIVATE d3d11 d3dcompiler dxgi)
+        add_test(NAME yr_rgb888_shadow_check COMMAND yr_rgb888_shadow_check)
 
         add_executable(yr_palette_tint_check modern/palette_tint_check.cpp)
         target_link_libraries(yr_palette_tint_check PRIVATE yr_modern_core)

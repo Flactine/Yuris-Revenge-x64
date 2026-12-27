@@ -26,6 +26,7 @@
 #include "geometry.h"
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
+#include "display/game_color_settings.h"
 #endif
 #include "_alpha.h"
 #include "_command.h"
@@ -1221,6 +1222,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			delete cfile;
 			return Finish_Startup(EXIT_FAILURE);
 		}
+		YR::Display::Prepare_Game_Colors(YR::Display::Video_Color_Override(RA2MDINI));
 #endif
 		for (;;) {
 			Windows_Message_Handler();

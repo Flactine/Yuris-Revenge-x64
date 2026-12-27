@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_sprite_raster.h"
 #include "../render_pass.h"
+#include "../scene_color.h"
 #include "../building_shadow.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -257,9 +258,9 @@ int main(int argc, char** argv)
     render.frame = {sizeof(YR_RenderFrameV1), 37, 1, live.Read(), w, h, 3, 4, w-6, h-1};
     render.count = 1;
     render.passes[0].program = program();
-    auto submit = [&](bool reject = false) {
+    auto submit = [&](bool reject = false, ColorOutput888* color = nullptr) {
         RasterFailure error{};
-        auto* native = raster.Render_Checked(*device.Get(), *context.Get(), input, error);
+        auto* native = raster.Render_Checked(*device.Get(), *context.Get(), input, error, color);
         if (reject && (native || error != RasterFailure::InvalidInput)) {
             std::fprintf(stderr, "invalid command accepted or wrong failure %u\n", unsigned(error));
             return std::vector<unsigned>{1};
@@ -283,6 +284,33 @@ int main(int argc, char** argv)
         CHECK(red[i] == expected);
     }
     CHECK(render.passes[0].program->status == YR_RENDER_SUBMITTED);
+    // Render ABI 1 and RGB888 use u7 for different data. Only an admitted
+    // pass can claim it. The next ordinary scene must recover its exact RGB.
+    SceneColors888 bank;
+    using Role = SceneColors888::Role;
+    const std::span<const unsigned> packed(tables);
+    std::vector<BGRA8> palette(512);
+    palette[1] = BGRA8::Pack({35, 66, 131});
+    bank.Capture(packed.first(256), 0, Role::Shades);
+    bank.Capture(packed.first(512), 256, Role::Palette, std::span(palette).first(256));
+    palette[1] = BGRA8::Pack({171, 86, 219});
+    bank.Capture(packed, 512, Role::Palette, palette);
+    ColorOutput888 color{bank, ColorOutput888::DefaultBudget};
+    CHECK(submit(false, &color) == native && visible() == red);
+    CHECK(color.status == ColorStatus888::Composite && !color.view);
+    --render.frame.left; // A stale submission must not force compatibility mode.
+    CHECK(submit(false, &color) == native && !raster.Extension_View());
+    CHECK(color.status == ColorStatus888::Ready && color.view);
+    const auto detailed = Read(*device.Get(), *context.Get(), color.view, w*h);
+    CHECK(detailed.size() == native.size() && detailed[8*w+10] == 0xff234283u);
+    ++render.frame.left;
+    CHECK(submit(false, &color) == native && visible() == red);
+    CHECK(color.status == ColorStatus888::Composite && !color.view);
+    input.render = nullptr;
+    CHECK(submit(false, &color) == native && !raster.Extension_View());
+    CHECK(color.status == ColorStatus888::Ready && color.view);
+    CHECK(Read(*device.Get(), *context.Get(), color.view, w*h) == detailed);
+    input.render = &render;
     // Test compressed terrain replay and switching from a dry to a wet frame.
     input.planes.terrain = {5, terrainRows, unsigned(bytes.size()), unsigned(tables.size()), 3, 1};
     render.passes[0].parameters.words[0] = 1;

@@ -7,6 +7,8 @@
 #if defined(YR_X64_DX11)
 #include "display/game_cursor_clip.h"
 #include "display/game_display.h"
+#include "palette_bank.h"
+#include "display/scene_color.h"
 #include "game/gpu_sprite_batch.h"
 #endif
 
@@ -159,9 +161,16 @@ YR::Display::CursorView YR::Display::Get_Game_Cursor() noexcept
 	const int frame = mouse->ImageFrameIndex;
 	const Rect bounds = mouse->Image->GetFrameBounds(frame);
 	if (!bounds.Is_Valid() || mouse->Image->HasCompression(frame)) return {};
-	return {bounds.X + mouse->MouseX - mouse->MouseXHot, bounds.Y + mouse->MouseY - mouse->MouseYHot,
+	const auto* palette = static_cast<const unsigned short*>(MouseDrawer->Get_Translate_Table());
+	CursorView view{bounds.X + mouse->MouseX - mouse->MouseXHot, bounds.Y + mouse->MouseY - mouse->MouseYHot,
 		static_cast<unsigned>(bounds.Width), static_cast<unsigned>(bounds.Height),
-		mouse->Image->GetPixels(frame), static_cast<const unsigned short*>(MouseDrawer->Get_Translate_Table())};
+		mouse->Image->GetPixels(frame), palette};
+	// Only borrow from the active converter bank inside this locked draw.
+	// A paint without that bank still has the original 565 cursor.
+	if (requestRgb888) {
+		if (auto* bank = PaletteBank888::Active()) view.colors = bank->Lookup(palette, 256).pixels;
+	}
+	return view;
 }
 
 bool Read_Window_Frame(const WindowPresentation::FrameConsumer& consume)

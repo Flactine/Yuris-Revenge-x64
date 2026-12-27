@@ -155,6 +155,9 @@ def write_scene(args, root):
             "AIPlayers=7\nGameSpeed=1\nSeed=382\nContinueWithoutHumans=yes\nShortGame=yes\nUnitCount=8\nCredits=30000\n"
             "TechLevel=10\nCrates=no\nDisableSaveLoad=yes\nSkipScoreScreen=yes\n[SpawnLocations]\n" +
             "".join(f"Multi{i+1}={i}\n" for i in range(8)), encoding="ascii")
+    # Override the mod only inside the isolated benchmark copy.
+    mode = getattr(args, "color", None)
+    color = f"UseRGB888={'yes' if mode == 'rgb888' else 'no'}\n" if mode else ""
     quality = getattr(args, "quality", "legacy")
     if quality != "legacy":
         full = quality == "full"
@@ -165,13 +168,13 @@ def write_scene(args, root):
         video = "".join(f"{key}={toggle}\n" for key in effects)
         video += "".join(f"{key}={value if full else 0}\n" for key, value in strengths.items())
         (root / "ra2md.ini").write_text(
-            f"[Video]\nRenderer=GPU\nScreenWidth={args.width}\nScreenHeight={args.height}\nVideo.Windowed=yes\n"
+            f"[Video]\n{color}Renderer=GPU\nScreenWidth={args.width}\nScreenHeight={args.height}\nVideo.Windowed=yes\n"
             f"Daylight.Hour=10\nDaylight.Auto=no\n{video}[Options]\nDisableEdgeScrolling=yes\n"
             f"GameSpeed=1\nDetailLevel={2 if full else 0}\n", encoding="ascii")
         return
     shadows = "no" if args.no_shadows else "yes"
     (root / "ra2md.ini").write_text(f"""[Video]
-Renderer=GPU
+{color}Renderer=GPU
 ScreenWidth={args.width}
 ScreenHeight={args.height}
 Video.Windowed=yes
@@ -247,7 +250,13 @@ def present_progress(frames, counters):
             result["present_call_ms"] = row["present_call_us"] / 1000
             result["next_warp_splits"] = counters[i+1].get("warp_splits")
         return result
-    return dict(extra=extra, intervals=len(intervals),
+    # Keep the first interval separate from the steady queue probe. It can
+    # include one-time driver work, but still counts in overall.display.
+    first = None
+    if (counters[0]["present_battle"] == 1 and
+            0 <= frames[0]["present_start_us"] < frames[1]["present_start_us"]):
+        first = sample(frames[1]["present_start_us"] - frames[0]["present_start_us"], 0)
+    return dict(extra=extra, intervals=len(intervals), first=first,
                 slowest=[sample(us, i) for us, i in intervals[:math.ceil(len(intervals) / 100)]])
 
 
@@ -289,7 +298,8 @@ def vxl_stats(rows, first_tick=1):
         raise ValueError("Non-contiguous VXL ticks")
     total = {key: sum(row[key] for row in rows) for key in rows[0] if key != "tick"}
     dispatches = sum(n for key, n in total.items() if key.endswith("_dispatch"))
-    means = {key: round(n / len(rows), 3) for key, n in total.items() if not key.startswith("gpu_") and not key.endswith("_mask")}
+    means = {key: round(n / len(rows), 3) for key, n in total.items()
+             if not key.startswith(("gpu_", "video_")) and not key.endswith(("_mask", "_peak_bytes"))}
     means["dispatches"] = round(dispatches / len(rows), 3)
     rates = {}
     for cache in ("queue", "model", "pose"):
@@ -317,6 +327,49 @@ def vxl_stats(rows, first_tick=1):
                 model_upload_bytes=total["model_upload_bytes"])
 
 
+def color_stats(request, rows, log):
+    # Per-present counters, not the option or the throttled diagnostic lines,
+    # are the authority for whether the high-precision composite actually ran.
+    fields = ("color_scene", "color_high", "color_software", "color_table_upload_bytes", "color_planes_peak_bytes")
+    valid = bool(rows) and all(all(row.get(key, -1) >= 0 for key in fields) and
+                               row["color_high"] <= row["color_scene"] for row in rows)
+    sample = rows if valid else []
+    scene = sum(row["color_scene"] for row in sample)
+    software = sum(row["color_software"] for row in sample)
+    high = sum(row["color_high"] for row in sample)
+    total = scene + software
+    active = sum(bool(row["color_scene"] or row["color_software"]) for row in sample)
+    modes = set(re.findall(r"scene-color: requested=(RGB888|RGB565) fallback=RGB565\b", log))
+    clues = set(re.findall(r"scene-color: output=RGB565 reason=(\w+ mode=-?\d+)", log))
+    clues.update(reason for reason in re.findall(r"scene-color: [^\r\n]*active=RGB565 reason=(\w+)", log)
+                 if reason != "none")
+    if not valid or not total or active != len(rows):
+        status = "missing-coverage"
+    elif modes != {request.upper()} or (request == "rgb565" and high):
+        status = "wrong-mode"
+    elif request == "rgb888" and not high:
+        status = "fallback-only"
+    elif software or (request == "rgb888" and high < total):
+        status = "mixed"
+    else:
+        status = "complete"
+    memory = {}
+    for segment in ("local", "shared"):
+        prefix = "video_" + segment
+        observed = [row[prefix + "_bytes"] for row in sample if row.get(prefix + "_samples")]
+        memory[prefix + "_samples"] = len(observed)
+        memory[prefix + "_peak_bytes"] = max(observed, default=None)
+    return dict(requested=request, status=status, active_ticks=active, scene=scene, high=high,
+                software=software, high_pct=round(100 * high / total, 3) if total else None,
+                table_upload_bytes=sum(row["color_table_upload_bytes"] for row in sample),
+                planes_peak_bytes=max((row["color_planes_peak_bytes"] for row in sample), default=0),
+                fallback_diagnostics=sorted(clues), **memory)
+
+
+def game_command(root):
+    return [str(root / "gamemd_x64.exe"), "-SPAWN", "-LOG", "-WIN", "-NOLOGO"]
+
+
 def report(args, out, stopped=None):
     for name in ("debug.log", "zep-checkpoints.csv", "zep-frames.csv"):
         if not (out / name).exists():
@@ -341,6 +394,8 @@ def report(args, out, stopped=None):
                   presentation=present_progress(frames, counters))
     if args.scene == "combat":
         result["map_side"] = getattr(args, "map_side", 200)
+    if getattr(args, "color", None):
+        result["color"] = color_stats(args.color, counters, log)
     result["quality"] = args.quality
     result["overall"] = phase(frames)
     if args.scene == "zep":
@@ -446,6 +501,8 @@ def validate(args, result, counters, log):
         adapters = set(re.findall(r' gpu="([^"]+)"', log))
         if len(adapters) != 1 or args.expect_gpu.casefold() not in next(iter(adapters)).casefold():
             raise ValueError(f"Expected GPU {args.expect_gpu!r}, observed {sorted(adapters)}")
+    if getattr(args, "color", None) and result["color"]["status"] != "complete":
+        raise ValueError("Color path " + result["color"]["status"])
     if getattr(args, "quality", "legacy") != "legacy":
         validate_quality(args.quality, log)
     checkpoints = result["checkpoints"]
@@ -526,6 +583,8 @@ def main():
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--quality", choices=("legacy", "off", "full"), default="legacy")
+    parser.add_argument("--color", choices=("rgb565", "rgb888"),
+                        help="set [Video] UseRGB888 in the temporary ra2md.ini and verify actual composite coverage")
     parser.add_argument("--no-shadows", action="store_true")
     parser.add_argument("--uncompressed-effects", action="store_true",
                         help="disable battlefield effect compression only in the temporary game directory")
@@ -563,6 +622,8 @@ def main():
     binary = args.exe.read_bytes()
     if args.scene in ("base", "skirmish", "naval") and b"flying_zeps" not in binary:
         parser.error("rebuild with the current five-scene benchmark driver")
+    if args.color and (b"color_planes_peak_bytes" not in binary or b"UseRGB888" not in binary):
+        parser.error("rebuild with the INI color setting and color benchmark counters")
     if b"YR_ZEP_BENCH_SCENE" not in binary:
         parser.error("rebuild with -DYR_ZEP_BENCHMARK=ON")
     out = args.output.resolve() / f"{time.strftime('%Y%m%d-%H%M%S')}-{args.scene}-{args.count}-{os.getpid()}"
@@ -582,7 +643,7 @@ def main():
         env["YR_ZEP_BENCH_MIN_FPS"] = str(args.min_fps)
         stopped = None
         try:
-            subprocess.run([str(root / "gamemd_x64.exe"), "-SPAWN", "-LOG", "-WIN", "-NOLOGO"],
+            subprocess.run(game_command(root),
                            cwd=root, env=env, timeout=args.timeout, check=True)
         except subprocess.TimeoutExpired:
             stopped = "Timeout"

@@ -3,7 +3,9 @@
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [string]$MixDirectory
+    [string]$MixDirectory,
+    # Use the radar filter and sprite raster from a matching Release game build.
+    [switch]$UseGameShaders
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +19,7 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
     '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
     '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$build/legacy-headers",
     "/I$build/legacy-headers/vqalib", "/I$repo/src/resources", "/I$repo/modern")
+if ($UseGameShaders) { $flags += '/DYR_PRECOMPILED_RASTER' }
 & cl.exe @flags "/Fo$object" (Join-Path $PSScriptRoot 'sidebar_hud_check.cpp')
 if ($LASTEXITCODE) { throw 'Sidebar HUD fixture compilation failed.' }
 
@@ -27,6 +30,9 @@ $sources = @('modern/game/gpu_sprite_batch.cpp', 'src/shapebtn.cpp', 'src/draw.c
 if (Test-Path -LiteralPath "$repo/modern/game/gpu_shroud.cpp") {
     $sources += 'modern/game/gpu_shroud.cpp', 'modern/display/dx11_shroud_mask.cpp', 'modern/shroud_blit.cpp'
 }
+# The queue is a white-box fixture boundary. Keep the actual game shaders,
+# renderer and all other objects intact for same-source bytecode validation.
+if ($UseGameShaders) { $sources = @('modern/game/gpu_sprite_batch.cpp') }
 $updated = foreach ($source in $sources) {
     $file = Join-Path $output ([IO.Path]::GetFileNameWithoutExtension($source) + '.obj')
     & cl.exe @flags "/Fo$file" (Join-Path $repo $source) | Out-Host

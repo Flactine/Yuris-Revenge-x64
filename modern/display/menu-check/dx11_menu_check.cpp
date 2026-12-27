@@ -94,15 +94,21 @@ void ComparePixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Frame
             static_cast<const std::uint8_t*>(mapped.pData) + y * mapped.RowPitch);
         for (LONG x = 0; x < client.cx; ++x) {
             const auto mappedPoint = WindowPresentation::Map_Viewport_Point(viewport, logical, {x, y});
-            std::uint16_t expected = mappedPoint.inside ? BaseColor : 0;
+            unsigned expected = Rgba(mappedPoint.inside ? BaseColor : 0);
             const POINT p = mappedPoint.logical;
             if (mappedPoint.inside && (top != MenuPlane::Control || !Contains(occlusion[0], p))
                 && (top == MenuPlane::Tooltip || !Contains(occlusion[1], p))) {
-                expected = pixel(p);
+                const auto source = pixel(p);
+                if constexpr (std::is_same_v<std::remove_cv_t<decltype(source)>, BGRA8>) {
+                    const unsigned c = source.word;
+                    expected = (c & 0xff00ff00u) | ((c & 255u) << 16) | ((c >> 16) & 255u);
+                } else {
+                    expected = Rgba(static_cast<std::uint16_t>(source));
+                }
             }
-            if (row[x] != Rgba(expected)) {
+            if (row[x] != expected) {
                 std::fprintf(stderr, "%ld x %ld at (%ld,%ld), got %08x expected %08x\n",
-                    client.cx, client.cy, x, y, row[x], Rgba(expected));
+                    client.cx, client.cy, x, y, row[x], expected);
                 std::exit(2);
             }
         }
@@ -126,6 +132,62 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRender
         }
         return BaseColor;
     });
+}
+
+void TestMenuColors(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame, HWND dialog, HWND child)
+{
+    static std::array<BGRA8, 256> source{};
+    static std::array<std::uint16_t, 256> table{};
+    source.fill({0xff000000u});
+    source[1] = {0xff102808u};
+    source[2] = {0xff112909u};
+    for (unsigned i = 0; i < table.size(); ++i) table[i] = source[i].Color().LegacyPixel<5, 6, 5>();
+    const auto original = source;
+    const auto providers = uiColors888;
+    requestRgb888 = true;
+    uiColors888.palette = [](const void* key, std::size_t count) -> std::span<const BGRA8> {
+        if (key != table.data() || count != 256) return {};
+        return source;
+    };
+    constexpr RECT clear[2]{};
+    Dx11MenuLayer layer;
+    const BGRA8 background = BGRA8::Pack(RGB8::Display565(BaseColor));
+    Check(layer.Set_Decoration(context, dialog, child, Decoration, Decoded.data(), table.data()),
+        "high decoration");
+    MenuPaint list;
+    const auto first = list.CapturePalette(table.data());
+    Check(first == 1 && list.CapturePalette(table.data()) == first, "paint reuses same palette");
+    std::swap(source[1], source[2]);
+    const auto second = list.CapturePalette(table.data());
+    Check(second == 257 && list.colors888.size() == 512, "paint captures low-only changes");
+    const unsigned palette = list.Copy(table.data(), 512);
+    const unsigned indices = list.Copy(Decoded.data(), 5);
+    list.Append({{2, 3, 7, 4}, 8, indices, 5, indices - palette, first});
+    list.Append({{2, 4, 7, 5}, 8, indices, 5, indices - palette, second});
+    // A truncated reference must read from the original 565 palette.
+    list.Append({{2, 5, 7, 6}, 8, indices, 5, indices - palette, second + 1});
+    Check(layer.Set_Paint(context, dialog, child, list), "paint indexed menu colors");
+    list.Reset();
+    source.fill({0xffff00ffu});
+    Check(list.colors888.empty(), "menu reset");
+    ComparePixels(device, context, frame, layer, Logical, {27, 18}, dialog, clear, 1u | MenuPaintDrawn, [&](POINT p) {
+        if (Contains(Decoration, p)) {
+            const auto i = Decoded[(p.y - Decoration.top) * 5 + p.x - Decoration.left];
+            if (i) return original[i];
+        }
+        if (p.y >= 3 && p.x >= 2 && p.x < 7) {
+            const auto i = Decoded[p.x - 2];
+            if (i && p.y == 5) return BGRA8::Pack(RGB8::Display565(table[i]));
+            if (i) return original[p.y == 4 && i <= 2 ? 3 - i : i];
+        }
+        return background;
+    });
+    uiColors888 = providers;
+    Check(layer.Set_Decoration(context, dialog, child, Decoration, Decoded.data(), table.data()),
+        "missing palette resets decoration precision");
+    Check(layer.Set_Paint(context, dialog, child, list), "remove high paint");
+    Compare(device, context, frame, layer, Logical, dialog, clear, table, true, {}, false);
+    requestRgb888 = false;
 }
 
 void TestMenuPaintLifecycle(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& frame,
@@ -566,6 +628,7 @@ int main(int argc, char** argv)
     Compare(*device.Get(), *context.Get(), frame, layer, {14, 8}, settings, clear, palette, false, {}, false);
     layer.Remove(settings);
     Check(!layer.Owner() && !layer.Has_Grip(settings), "remove dialog");
+    TestMenuColors(*device.Get(), *context.Get(), frame, mainMenu, decoration);
     TestMenuPaintLifecycle(*device.Get(), *context.Get(), frame, settings, mainMenu);
     TestTracks(*device.Get(), *context.Get(), frame, settings, mainMenu);
     TestNumberedTracks(*device.Get(), *context.Get(), frame, settings, mainMenu);

@@ -42,7 +42,7 @@ struct SceneViewportConstants {
     UINT shift, panelWidth, panelHeight, passOption; // HUD backdrop opacity or world downsampling
     UINT imageX, imageY, imageWidth, imageHeight;
     POINT shake;
-    UINT padding[2];
+    UINT sceneColorFormat, padding;
 };
 
 static_assert(sizeof(SceneViewportConstants) == 128);
@@ -56,7 +56,7 @@ D3D11_VIEWPORT FitViewport(UINT width, UINT height, UINT sourceWidth, UINT sourc
 
 SceneViewportConstants PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
     UINT clientWidth, UINT clientHeight, UINT width, UINT height, const BattlePresentation& layout,
-    ID3D11Buffer* dimensions, ID3D11VertexShader* vertex, bool allowUpscale)
+    ID3D11Buffer* dimensions, ID3D11VertexShader* vertex, bool allowUpscale, bool bgra8 = false)
 {
     const bool battle = layout.Matches(width, height);
     const UINT logicalWidth = battle ? UINT(layout.logical.cx) : width;
@@ -99,6 +99,7 @@ SceneViewportConstants PrepareDraw(ID3D11DeviceContext& context, ID3D11RenderTar
         }
         constants.passOption = layout.smoothDownscale && constants.cropWidth * 2 >= constants.imageWidth * 3;
     }
+    constants.sceneColorFormat = bgra8 ? 1u : 0u;
     context.UpdateSubresource(dimensions, 0, nullptr, &constants, 0, 0);
     constexpr float black[] = {0.0f, 0.0f, 0.0f, 1.0f};
     // The scene and ordinary frame shaders cover the fitted triangle without discard.
@@ -298,15 +299,20 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     ID3D11ShaderResourceView* bloom, RECT bloomWorld, float bloomIntensity, ID3D11ShaderResourceView* emissionMask,
     float exposure, unsigned debug, ID3D11ShaderResourceView* visibility,
     ID3D11ShaderResourceView* water, WaterView camera, ID3D11ShaderResourceView* reflectionRows,
-    ScenePlaneRect bloomBounds) const
+    ScenePlaneRect bloomBounds, FrameSceneColor color) const
 {
     if (!spritePixelShader || !spriteDimensions || !clientWidth || !clientHeight
         || !sceneWidth || !sceneHeight) return false;
+    if (color != FrameSceneColor::RGB565 && color != FrameSceneColor::BGRA8) return false;
+    const bool bgra8 = color == FrameSceneColor::BGRA8;
+    // Both formats use the same postprocessing constants. Without b1 even
+    // neutral effects would read undefined state; leave the target untouched.
+    if (!bloomDimensions) return false;
 
     const bool aa = camera.surface.smaa && bloomWorld.right > bloomWorld.left && bloomWorld.bottom > bloomWorld.top
         && smaa.Prepare(context,clientWidth,clientHeight);
     const auto viewport = PrepareDraw(context, aa ? *smaa.scene.target.Get() : target, clientWidth, clientHeight,
-        sceneWidth, sceneHeight, layout, spriteDimensions.Get(), vertexShader.Get(), allowUpscale);
+        sceneWidth, sceneHeight, layout, spriteDimensions.Get(), vertexShader.Get(), allowUpscale, bgra8);
     // Ground relief also uses the material plane. Only actual water needs
     // the wave and reflection code. The general program covers either case.
     const bool dry = !water || !camera.enabled;

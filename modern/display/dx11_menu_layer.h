@@ -200,6 +200,22 @@ public:
             || !decoration.Upload(context, size, DXGI_FORMAT_R8_UINT, indices, size.cx)) return false;
         context.UpdateSubresource(palette.Get(), 0, nullptr, colors, 0, 0);
         Select(dialog);
+        const auto original = UiPalette888(colors);
+        decoration888 = false;
+        if (!original.empty()) {
+            if (!palette888) {
+                DevicePtr device;
+                context.GetDevice(device.GetAddressOf());
+                D3D11_BUFFER_DESC desc{};
+                desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+                desc.ByteWidth = 256 * sizeof(BGRA8);
+                device->CreateBuffer(&desc, nullptr, palette888.GetAddressOf());
+            }
+            if (palette888) {
+                context.UpdateSubresource(palette888.Get(), 0, nullptr, original.data(), 0, 0);
+                decoration888 = true;
+            }
+        }
         Store(0, window, rect, -1);
         return true;
     }
@@ -214,8 +230,9 @@ public:
         const SIZE extent{viewport.right - viewport.left, viewport.bottom - viewport.top};
         unsigned submitted = 0;
         context.PSSetShader(shader.Get(), nullptr, 0);
-        ID3D11Buffer* buffers[]{constants.Get(), palette.Get()};
-        context.PSSetConstantBuffers(0, 2, buffers);
+        const bool detailed = decoration888 && requestRgb888 && (visible & 1u);
+        ID3D11Buffer* buffers[]{constants.Get(), palette.Get(), detailed ? palette888.Get() : nullptr};
+        context.PSSetConstantBuffers(0, detailed ? 3 : 2, buffers);
         if (numberFont) {
             ID3D11ShaderResourceView* art[]{fieldLeft.view.Get(), fieldCenter.view.Get(),
                 fieldRight.view.Get(), digits.view.Get()};
@@ -234,7 +251,7 @@ public:
             const D3D11_VIEWPORT area{float(left), float(top), float(right - left), float(bottom - top), 0, 1};
             context.RSSetViewports(1, &area);
             const Constants data{logical, {viewport.left, viewport.top}, extent,
-                {item.rect.left, item.rect.top}, slot == 0, item.disabledAlpha, gripSize,
+                {item.rect.left, item.rect.top}, slot ? 0u : detailed ? 2u : 1u, item.disabledAlpha, gripSize,
                 {occlusion[0], occlusion[1]}, item.track, field, item.text};
             context.UpdateSubresource(constants.Get(), 0, nullptr, &data, 0, 0);
             ID3D11ShaderResourceView* views[]{slot == 0 ? decoration.view.Get() : grip.view.Get(), nullptr};
@@ -251,8 +268,8 @@ public:
         context.RSSetViewports(1, &restore);
         ID3D11ShaderResourceView* noViews[6]{};
         context.PSSetShaderResources(0, numberFont ? 6 : 2, noViews);
-        ID3D11Buffer* noBuffers[2]{};
-        context.PSSetConstantBuffers(0, 2, noBuffers);
+        ID3D11Buffer* noBuffers[3]{};
+        context.PSSetConstantBuffers(0, detailed ? 3 : 2, noBuffers);
         return submitted | paint.Draw(context, logical, viewport, occlusion);
     }
 
@@ -377,7 +394,8 @@ private:
     Image fieldLeft, fieldCenter, fieldRight, digits;
     Image grip, decoration;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
-    Microsoft::WRL::ComPtr<ID3D11Buffer> constants, palette;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> constants, palette, palette888;
+    bool decoration888{};
 };
 
 } // namespace YR::Display

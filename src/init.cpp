@@ -54,6 +54,9 @@
 #endif
 #if defined(YR_X64_DX11)
 #include "windlg.h"
+#include "display/game_color_settings.h"
+#include <memory>
+#include "display/game_display.h"
 #endif
 #include "_bench.h"
 #include "_command.h"
@@ -366,6 +369,7 @@ bool Init_Secondary_Mixfiles(void);
 void FUN_005312A0(void);
 void Init_Campaigns(void);
 bool Init_Bulk_Data(void);
+static CCINIClass *Select_Rules_INI();
 bool Init_Rules(void);
 unsigned __int64 DAT_00A8F788;
 void Init_Commands(void);
@@ -417,6 +421,14 @@ int Init_Game(int, char *[])
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Trace_Startup("Secondary MIX files initialized", S_OK);
+#if defined(YR_X64_DX11)
+	// All rule sources are mounted now. Select and parse once, before the
+	// startup page and renderer calibration, but apply gameplay rules later.
+	std::unique_ptr<CCINIClass> selectedRules(Select_Rules_INI());
+	if (!selectedRules) return -1;
+	YR::Display::Configure_Game_Colors(YR::Display::Rules_Color_Default(*selectedRules));
+	if (YR::Display::requestRgb888) YR::Display::Bind_Ui_Color_Sources888();
+#endif
 	Options.Load_Movie_List();
 #endif
 	DebugStringNoPrefix(" ...OK\n");
@@ -516,6 +528,9 @@ int Init_Game(int, char *[])
 		return -1;
 	}
 	FUN_004068E0("Init Rules\n");
+#if defined(YR_X64_DX11)
+	RuleINI = selectedRules.release();
+#endif
 	if (!Init_Rules()) {
 		FUN_004068E0("Failed to initialize Rules!\n");
 		return -1;
@@ -643,8 +658,25 @@ void Init_Campaigns(void)
 
 BOOL CALLBACK Rules_Choice_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
 
-// FUNCTION: GAMEMD 0x0052CD70
-bool Init_Rules(void)
+static bool Load_Art_INI()
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass art_file(YR::Spawn::Assets().art);
+#else
+	CCFileClass art_file("ARTMD.INI");
+#endif
+	if (!ArtINI.Load(art_file, false, false)) {
+		FUN_004068E0("Failed to load ARTMD.INI!\n");
+		return false;
+	}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ArtINI.Load_Includes(YR::Spawn::Assets().art);
+#endif
+	return true;
+}
+
+static CCINIClass *Select_Rules_INI()
 {
 	DynamicVectorClass<CCINIClass *> Rules;
 
@@ -702,33 +734,32 @@ bool Init_Rules(void)
 		Rules.Add_Head(rule);
 	}
 
-	if (Rules.Count() <= 0) {
-		return false;
+	if (Rules.Count() <= 0) return NULL;
+#if !defined(YR_X64_DX11)
+	if (!Load_Art_INI()) return NULL;
+#endif
+	int choice = 0;
+	if (Rules.Count() > 1) {
+		choice = DialogBoxParam(ProgramInstance, MAKEINTRESOURCE(147), MainWindow, (DLGPROC)Rules_Choice_Dialog_Proc, (LPARAM)&Rules);
+		if (choice < 0 || choice >= Rules.Count()) choice = 0;
 	}
+	CCINIClass *selected = Rules[choice];
+	// Dispose of the unselected INIs once, as in the original loader.
+	for (int index = 0; index < Rules.Count(); index++) {
+		if (Rules[index] != selected) delete Rules[index];
+	}
+	return selected;
+}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	CCFileClass art_file(YR::Spawn::Assets().art);
+// FUNCTION: GAMEMD 0x0052CD70
+bool Init_Rules(void)
+{
+#if defined(YR_X64_DX11)
+	if (!RuleINI || !Load_Art_INI()) return false;
 #else
-	CCFileClass art_file("ARTMD.INI");
+	RuleINI = Select_Rules_INI();
+	if (!RuleINI) return false;
 #endif
-	if (!ArtINI.Load(art_file, false, false)) {
-		FUN_004068E0("Failed to load ARTMD.INI!\n");
-		return false;
-	}
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	ArtINI.Load_Includes(YR::Spawn::Assets().art);
-#endif
-	if (Rules.Count() == 1) {
-		RuleINI = Rules[0];
-	} else {
-		int rules_choice = DialogBoxParam(ProgramInstance, MAKEINTRESOURCE(147), MainWindow, (DLGPROC)Rules_Choice_Dialog_Proc, (LPARAM)&Rules);
-		if (rules_choice == -1) {
-			rules_choice = 0;
-		}
-		RuleINI = Rules[rules_choice];
-	}
-
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	GameExtensions::LooseAssets::Configure(*RuleINI,true);
 #endif
@@ -767,12 +798,6 @@ bool Init_Rules(void)
 		GameExtensions::LooseAssets::Configure(lang_ini,false);
 #endif
 		Rule->Addition(lang_ini);
-	}
-
-	for (int index = 0; index < Rules.Count(); index++) {
-		if (Rules[index] != RuleINI) {
-			delete Rules[index];
-		}
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -5283,7 +5308,16 @@ class ScreenCaptureCommandClass : public CommandClass
 			if (!surface) return;
 			AresScreenshot::Image image;
 			if (MouseCursor) Hide_Mouse();
-			const bool captured = AresScreenshot::Capture(MainWindow, *surface, image);
+#if defined(YR_X64_DX11)
+            const auto preferred = +[](HWND window, AresScreenshot::Image& output) {
+                return YR::Display::Capture_Game_Screenshot(window, [&](const YR::Display::ScreenshotFrame& frame) {
+                    return AresScreenshot::CopyBGRA(output, frame.pixels, frame.width, frame.height, frame.pitch);
+                });
+            };
+            const bool captured = AresScreenshot::Capture(MainWindow, *surface, image, preferred);
+#else
+            const bool captured = AresScreenshot::Capture(MainWindow, *surface, image);
+#endif
 			if (MouseCursor) Show_Mouse();
 			if (!captured || !AresScreenshot::Submit(image)) DebugString("Screen capture failed.\n");
 #else

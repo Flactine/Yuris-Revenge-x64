@@ -2,7 +2,8 @@
 # Run in an x64 Visual Studio developer shell with matching Release game objects.
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$UseGameShaders
 )
 
 $ErrorActionPreference = 'Stop'
@@ -17,6 +18,7 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
     '/D_CRT_SECURE_NO_WARNINGS', '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-',
     "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$repo/modern")
 
+if ($UseGameShaders) { $flags += '/DYR_PRECOMPILED_RASTER' }
 Push-Location -LiteralPath $out
 try {
     # The fixture compiles the presenter, display recovery and scene queue in its
@@ -31,6 +33,7 @@ try {
     $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
         '/OUT:adapter_recovery_check.exe', 'adapter_recovery_check.obj', 'gpu_sprite_batch.obj', 'dx11_shroud_mask.obj', 'dx11_sprite_raster.obj') +
         $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+    if (!$UseGameShaders) { $arguments += 'd3dcompiler.lib' }
     $response = Join-Path $out 'adapter_recovery_link.rsp'
     [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
     & link.exe "@$response"

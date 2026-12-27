@@ -9,7 +9,7 @@ param(
     [switch]$UseGameShaders,
     [ValidateSet('battlefield_anim_check', 'terrain_sprite_check', 'game_cursor_check', 'airborne_sprite_check',
         'overlay_sprite_check', 'glyph_mask_check', 'indexed_sprite_check', 'fogged_sprite_check',
-        'large_map_check', 'game_shroud_check', 'primitive_line_check', 'dx11_scene_planes_check')]
+        'large_map_check', 'game_shroud_check', 'primitive_line_check', 'rgb888_palette_check', 'dx11_scene_planes_check')]
     [string]$Fixture = 'battlefield_anim_check'
 )
 
@@ -35,7 +35,11 @@ $replaced = @('tactical.obj', 'blit.obj')
 $extra = @()
 # Always replace the donor queue with one separately compiled production object.
 $updated = @('modern/game/gpu_sprite_batch', 'modern/display/dx11_sprite_raster')
-if ($Fixture -eq 'indexed_sprite_check') { $flags += '/DYR_SPRITE_OFFSCREEN_CHECK' }
+if ($Fixture -eq 'rgb888_palette_check') {
+    # Diagnostic layout shaders run offscreen only, never in the game image.
+    $updated += 'modern/display/check/rgb888_layout_probe'
+}
+if ($Fixture -in 'indexed_sprite_check', 'rgb888_palette_check') { $flags += '/DYR_SPRITE_OFFSCREEN_CHECK' }
 if ($Fixture -eq 'battlefield_anim_check') {
     $updated += 'src/building'
 }
@@ -90,7 +94,7 @@ $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO
     ('/OUT:"' + $exe + '"'), ('"' + $fixtureObject + '"'), ('"' + $tactical + '"'), ('"' + $blit + '"')) +
     $extra + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
 # Source-shader fixtures call D3DCompile. The precompiled game no longer imports it.
-if (!$UseGameShaders) { $arguments += 'd3dcompiler.lib' }
+if (!$UseGameShaders -or $Fixture -eq 'rgb888_palette_check') { $arguments += 'd3dcompiler.lib' }
 [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
 & link.exe "@$response"
 if ($LASTEXITCODE) { throw "$Fixture link failed." }

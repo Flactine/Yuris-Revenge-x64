@@ -2,6 +2,7 @@
 #pragma once
 
 #include "game_menu.h"
+#include "ui_colors.h"
 #include "game/vector_font.h"
 
 #include <algorithm>
@@ -24,6 +25,9 @@ struct PageCommands {
 
     std::vector<Op> ops;
     std::vector<unsigned> storage;
+    // Keep optional colors out of the legacy data upload. A large PCX must
+    // never push the original page past the D3D input buffer limit.
+    std::vector<BGRA8> storage888;
     std::vector<Run> runs;
     POINT origin{};
 
@@ -32,6 +36,7 @@ struct PageCommands {
         origin = {};
         ops.clear();
         storage.clear();
+        storage888.clear();
         runs.clear();
     }
 
@@ -46,16 +51,19 @@ struct PageCommands {
     }
 
     void Bitmap(int x, int y, int w, int h, const void* pixels, unsigned pitch, unsigned sw,
-        unsigned sh, unsigned key = 65536)
+        unsigned sh, unsigned key = 65536, std::span<const BGRA8> colors = {})
     {
         // A clipped image can start in the middle of a row. Its last
         // visible pixel may also be the last pixel in the source buffer.
-        if (w > 0 && h > 0 && sw && sh && sw <= pitch / 2)
-            Push({x, y, w, h, Image, key, Store(pixels, pitch * (sh - 1) + sw * 2), pitch, sw, sh});
+        if (w > 0 && h > 0 && sw && sh && sw <= pitch / 2) {
+            const auto offset = Store(pixels,pitch*(sh-1)+sw*2);
+            const auto high = colors.size() == std::size_t(sw)*sh ? StoreColors(colors) : 0;
+            Push({x,y,w,h,Image,key,offset,pitch,sw,sh,0,high});
+        }
     }
 
     bool Shape(int x, int y, int w, int h, int right, int bottom, const unsigned char* indices,
-        bool rle, const void* colors, int left = 0, int top = 0)
+        bool rle, const void* colors, int left = 0, int top = 0, std::span<const BGRA8> high = {})
     {
         const int width = (std::min)(w, right - x);
         const int height = (std::min)(h, bottom - y);
@@ -65,8 +73,9 @@ struct PageCommands {
         const unsigned offset = Store(rle ? nullptr : indices, w * h);
         if (rle && !Decode_Menu_Shp_Rows(indices, w, h,
             reinterpret_cast<unsigned char*>(storage.data()) + offset, true)) return false;
-        Push({x + dx, y + dy, width - dx, height - dy, Indexed, 0, offset + dy * w + dx,
-            unsigned(w), 0, 0, Store(colors, 512)});
+        const auto palette = Store(colors,512);
+        const auto precise = high.size() == 256 ? StoreColors(high) : 0u;
+        Push({x+dx,y+dy,width-dx,height-dy,Indexed,0,offset+dy*w+dx,unsigned(w),0,0,palette,precise});
         return true;
     }
 
@@ -87,7 +96,11 @@ struct PageCommands {
         for (int row = 0; row < h; ++row)
             std::memcpy(indices + row * w, bytes + op.offset + (y + row) * op.pitch + x, w);
         Box(field.left, field.top, w, h, 0);
-        Push({field.left, field.top, w, h, Indexed, 0, offset, unsigned(w), 0, 0, Store(bytes + op.palette, 512)});
+        const auto palette = Store(bytes+op.palette,512);
+        const auto precise = op.skip && op.skip - 1u <= art.storage888.size() &&
+            art.storage888.size() - (op.skip - 1u) >= 256
+            ? StoreColors({art.storage888.data() + (op.skip - 1u), 256}) : 0u;
+        Push({field.left,field.top,w,h,Indexed,0,offset,unsigned(w),0,0,palette,precise});
         return true;
     }
 
@@ -159,6 +172,21 @@ struct PageCommands {
     }
 
 private:
+    // Image/Indexed never used skip in the legacy decoder. Element index+1
+    // addresses only the optional stream and keeps the old Op layout.
+    unsigned StoreColors(std::span<const BGRA8> colors) noexcept
+    {
+        constexpr std::size_t limit = 32u * 1024 * 1024 / sizeof(BGRA8);
+        const auto first = storage888.size();
+        if (colors.empty() || first > limit || colors.size() > limit - first) return 0;
+        try {
+            storage888.insert(storage888.end(), colors.begin(), colors.end());
+            return unsigned(first) + 1u;
+        } catch (const std::bad_alloc&) {
+            return 0; // The original 565 rows have already been recorded.
+        }
+    }
+
     unsigned Store(const void* data, unsigned size)
     {
         const auto start = storage.size();

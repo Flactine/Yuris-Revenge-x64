@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_bloom_color_shader.inc"
+#include "dx11_color_shader.inc"
 R"(
 #ifdef DRY_SCENE
 #define SPRITE_SCENE 1
@@ -51,6 +52,7 @@ cbuffer FrameViewport : register(b0) {
     uint2 imageOrigin;
     uint2 imageSize;
     int2 shake;
+    uint sceneColorFormat; uint frameReserved;
 };
 // A sliding steel insert. Texture coordinates follow the leading rail, so
 // revealing another column never stretches the visible part of the plate.
@@ -91,12 +93,12 @@ uint LoadPixel(uint2 pixel) {
     return (uint)(frame.Load(int3(pixel, 0)) * 65535.0f + 0.5f);
 #endif
 }
-float3 Unpack565(uint color) {
-    uint red = (color >> 11) & 31u;
-    uint green = (color >> 5) & 63u;
-    uint blue = color & 31u;
-    return float3((red << 3) | (red >> 2), (green << 2) | (green >> 4),
-        (blue << 3) | (blue >> 2)) / 255.0f;
+// Keep ordinary frame/HUD programs and existing packed scene callers in 565.
+float3 UnpackFramePixel(uint pixel) {
+#ifdef SPRITE_SCENE
+    [branch] if (sceneColorFormat == 1u) return float3(UnpackBGRA8(pixel).rgb) / 255.0f;
+#endif
+    return Unpack565(pixel);
 }
 )"
 #include "dx11_water_shader.inc"
@@ -189,6 +191,16 @@ float3 CompositeBloom(float3 color, float2 pixel) {
 #endif
     return color;
 }
+float4 OutputScene(float3 color, float2 pixel) {
+    float3 composed = CompositeBloom(color, pixel);
+#ifdef SPRITE_SCENE
+    // Round only after all effects. Some hardware converts a near-half
+    // channel to the other neighbor during the final UNORM write.
+    [branch] if (sceneColorFormat == 1u)
+        composed = floor(saturate(composed) * 255.0f + 0.5f) / 255.0f;
+#endif
+    return float4(composed, 1.0f);
+}
 float4 PS(Vertex input) : SV_TARGET {
     // Match the exact pixel-center mapping used by UI cutouts and sprite
     // scenes. Hardware point samplers round differently near texel edges.
@@ -239,7 +251,7 @@ float4 PS(Vertex input) : SV_TARGET {
                     source = cropOrigin + ((p * 2u + 1u) * cropSize) / (imageSize * 2u);
                 if (any(source - outside / 2u >= sourceWorldSize - outside)) return float4(0, 0, 0, 1);
                 [branch] if (smoothDownscale) {
-                    // At most 2:1. Blend after unpacking RGB565 and keep all
+                    // At most 2:1. Blend after decoding the scene format; keep all
                     // taps within the map and crop, including odd black bars.
                     uint2 lo = max(cropOrigin, outside / 2u);
                     uint2 hi = min(cropOrigin + cropSize, sourceWorldSize - outside + outside / 2u) - 1u;
@@ -248,9 +260,9 @@ float4 PS(Vertex input) : SV_TARGET {
                     uint2 a = worldOrigin + uint2(pos);
                     uint2 b = min(a + 1u, worldOrigin + hi);
                     float2 f = frac(pos);
-                    float3 top = lerp(Unpack565(LoadPixel(a)), Unpack565(LoadPixel(uint2(b.x, a.y))), f.x);
-                    float3 bottom = lerp(Unpack565(LoadPixel(uint2(a.x, b.y))), Unpack565(LoadPixel(b)), f.x);
-                    return float4(CompositeBloom(lerp(top, bottom, f.y), float2(worldOrigin) + pos), 1.0f);
+                    float3 top = lerp(UnpackFramePixel(LoadPixel(a)), UnpackFramePixel(LoadPixel(uint2(b.x, a.y))), f.x);
+                    float3 bottom = lerp(UnpackFramePixel(LoadPixel(uint2(a.x, b.y))), UnpackFramePixel(LoadPixel(b)), f.x);
+                    return OutputScene(lerp(top, bottom, f.y), float2(worldOrigin) + pos);
                 }
                 pixel = worldOrigin + source;
             }
@@ -266,7 +278,7 @@ float4 PS(Vertex input) : SV_TARGET {
     // HUD texture dimensions come from worldSize, so frameSize.x is free.
     return float4(Unpack565(color), float(frameSize.x) / 1000.0f);
 #else
-    return float4(CompositeBloom(Unpack565(color), float2(pixel)), 1.0f);
+    return OutputScene(UnpackFramePixel(color), float2(pixel));
 #endif
 }
 )"

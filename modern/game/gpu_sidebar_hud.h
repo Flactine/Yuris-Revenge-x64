@@ -40,6 +40,7 @@ struct SidebarHudShapes {
     }
     SidebarPanelScope::Part part = SidebarPanelScope::Count;
     std::vector<unsigned> tables;
+    HudPalette888 palette888;
     std::vector<SpriteRasterCommand> commands;
     std::vector<SpriteRasterRow> rows;
     std::vector<unsigned> bytes;
@@ -50,9 +51,14 @@ struct SidebarHudShapes {
     unsigned Palette(const unsigned short* colors)
     {
         if (!colors) return 0;
-        if (tables.empty() || !std::equal(colors, colors + 256, tables.end() - 256))
-            tables.insert(tables.end(), colors, colors + 256);
-        return static_cast<unsigned>(tables.size() - 256);
+        palette888.Complete(tables);
+        const auto high = HudPalette888::Lookup(colors);
+        if (tables.empty() || !std::equal(colors,colors+256,tables.end()-256) ||
+            !palette888.Same_Last(colors,high)) {
+            palette888.Append(colors,high);
+            tables.insert(tables.end(),colors,colors+256);
+        }
+        return static_cast<unsigned>(tables.size()-256);
     }
 
     bool Append(const HudShapeDraw& draw, const SidebarHudShapes* replaceMeter = nullptr)
@@ -99,6 +105,7 @@ struct SidebarHudShapes {
         rows.resize(firstRow);
         bytes.resize(firstWord);
         tables.resize(firstTable);
+        palette888.Trim(firstTable);
         return false;
     }
 
@@ -123,13 +130,15 @@ struct SidebarHudShapes {
     }
 
     void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
-        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables) const
+        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables,
+        SceneColors888* high = nullptr) const
     {
         // Rebase once per publication since the preceding tactical packet can change size.
         const auto rowOffset = static_cast<unsigned>(outRows.size());
         const auto byteOffset = static_cast<unsigned>(outBytes.size() * sizeof(unsigned));
         const auto tableOffset = static_cast<unsigned>(tables.size());
         tables.insert(tables.end(), this->tables.begin(), this->tables.end());
+        if (high) high->AppendHud(tables,tableOffset,palette888.pixels);
         outBytes.insert(outBytes.end(), bytes.begin(), bytes.end());
         for (auto row : rows) {
             if (row.rleSize) row.rleOffset += byteOffset;
@@ -276,17 +285,18 @@ struct SidebarHudPass {
     }
 
     void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
-        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables) const
+        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables,
+        SceneColors888* high = nullptr) const
     {
         if (panels) {
             for (const auto& run : panels->runs)
-                if (run) run->Publish(shift, outCommands, outRows, outBytes, tables);
+                if (run) run->Publish(shift, outCommands, outRows, outBytes, tables, high);
         }
-        if (shapes) shapes->Publish(shift, outCommands, outRows, outBytes, tables);
+        if (shapes) shapes->Publish(shift, outCommands, outRows, outBytes, tables, high);
         if (shapes && shapes->buttonArt)
-            shapes->buttonArt->Publish(shift, outCommands, outRows, outBytes, tables);
-        if (header) header->Publish(shift, outCommands, outRows, outBytes, tables);
-        if (animation) animation->Publish(shift, outCommands, outRows, outBytes, tables);
+            shapes->buttonArt->Publish(shift, outCommands, outRows, outBytes, tables, high);
+        if (header) header->Publish(shift, outCommands, outRows, outBytes, tables, high);
+        if (animation) animation->Publish(shift, outCommands, outRows, outBytes, tables, high);
         if (gradients) gradients->Publish(shift + radarOrigin, outCommands, outRows);
         if (!view.Is_Valid()) return;
         // All solid edges share a single empty row, even after a nonempty tactical packet.
@@ -295,7 +305,7 @@ struct SidebarHudPass {
         if (map.Is_Valid()) {
             outCommands.push_back({map.X + shift.X, map.Y + shift.Y, map.Width, map.Height,
                 row, 0, 0, 0, 0, SceneRasterMode::Radar, 0});
-            if (overlays) overlays->Publish(shift + map.Top_Left(), outCommands, outRows, outBytes, tables);
+            if (overlays) overlays->Publish(shift + map.Top_Left(), outCommands, outRows, outBytes, tables, high);
         }
         View_Edges([&](const Rect& edge) {
             outCommands.push_back({edge.X + shift.X, edge.Y + shift.Y, edge.Width, edge.Height,
@@ -329,10 +339,10 @@ struct SidebarHudCopy {
     }
 
     void Publish(std::vector<SpriteRasterCommand>& commands, std::vector<SpriteRasterRow>& rows,
-        std::vector<unsigned>& bytes, std::vector<unsigned>& tables)
+        std::vector<unsigned>& bytes, std::vector<unsigned>& tables, SceneColors888* high = nullptr)
     {
         // A failed append leaves the placement pending for software recovery.
-        pass->Publish(shift, commands, rows, bytes, tables);
+        pass->Publish(shift, commands, rows, bytes, tables, high);
         pending = false;
     }
 

@@ -6,6 +6,10 @@ namespace YR::Display {
 inline constexpr char ChronoShader[] = R"(
 StructuredBuffer<uint> chronoSource : register(t15);
 StructuredBuffer<float> chronoSine : register(t16);
+#ifdef YR_INDEXED_888
+StructuredBuffer<uint> chronoSource888 : register(t19);
+#define Chrono Chrono888
+#endif
 
 // Match the individual binary32 operations in FUN_0053C0A0. Under _RC_CHOP
 // a nearest result that overshot in magnitude moves one ULP toward zero.
@@ -101,6 +105,11 @@ void Chrono(uint3 thread : SV_DispatchThreadID) {
     rgb += ((limit - rgb) * cmd.tint) >> 8u;
     uint offset = (uint(cmd.y) + thread.y) * width + uint(cmd.x) + thread.x;
     colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | (rgb.x << 11u) | (rgb.y << 5u) | rgb.z;
+#ifdef YR_INDEXED_888
+    // Both outputs use the identical rounded source coordinate. Never
+    // feed a previous rotation or the just-whitened 565 word back in.
+    result888[offset] = MixScene8(chronoSource888[src.y * uint(cmd.width) + src.x], 0xffffffffu, cmd.tint);
+#endif
     BlockBloom(offset, 0);
 }
 )";

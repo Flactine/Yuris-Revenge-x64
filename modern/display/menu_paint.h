@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "ui_colors.h"
 #include <windows.h>
 #include <cstdint>
 #include <cstring>
@@ -34,6 +35,10 @@ struct MenuPaint {
     static constexpr unsigned MaxQuads = 4096, MaxBytes = 2 * 1024 * 1024;
     std::vector<Quad> quads;
     std::vector<std::uint8_t> bytes;
+    // Quads with mode 8 may record one 1-based offset into this optional
+    // stream. The mask, handoff and software renderer still use bytes.
+    static constexpr std::size_t MaxColors = 256 * 256;
+    std::vector<BGRA8> colors888;
     bool failed = false;
     RECT dim{};
     int alpha = -1;
@@ -46,6 +51,7 @@ struct MenuPaint {
     {
         quads.clear();
         bytes.clear();
+        colors888.clear();
         failed = false;
         dim = {};
         alpha = -1;
@@ -130,6 +136,24 @@ struct MenuPaint {
         }
         const unsigned offset = base.offset + (bar.top - base.rect.top) * base.pitch + (bar.left - base.rect.left) * 2;
         Append({bar, 9, offset, base.pitch, base.first, color & 65535u, 0, 0, unsigned(selection)});
+    }
+
+    unsigned CapturePalette(const void* table)
+    {
+        const auto source = UiPalette888(table);
+        if (source.empty()) return 0;
+        // Consecutive frames normally share one converter. Compare one
+        // palette on capture to also detect a low-bit-only remap in place.
+        const auto count = colors888.size();
+        if (count >= 256 && !std::memcmp(colors888.data() + (count - 256), source.data(), source.size_bytes()))
+            return unsigned(count - 256) + 1;
+        if (count > MaxColors - 256) return 0;
+        try {
+            colors888.insert(colors888.end(), source.begin(), source.end());
+            return unsigned(count) + 1;
+        } catch (const std::bad_alloc&) {
+            return 0;
+        }
     }
 
     unsigned Copy(const void* data, unsigned size)

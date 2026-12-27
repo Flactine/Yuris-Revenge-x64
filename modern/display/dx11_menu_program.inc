@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "dx11_color_shader.inc"
 R"(
 Texture2D<uint> artwork : register(t0);
 Texture2D<uint> background : register(t1);
@@ -29,6 +30,7 @@ cbuffer MenuGeometry : register(b0) {
     int firstWidth, secondWidth;
 };
 cbuffer MenuPalette : register(b1) { uint4 colors[32]; };
+cbuffer MenuPalette888 : register(b2) { uint4 colors888[64]; };
 
 bool Inside(int2 pixel, int4 area) {
     return all(pixel >= area.xy) && all(pixel < area.zw);
@@ -119,6 +121,10 @@ float4 PS(float4 position : SV_POSITION) : SV_TARGET {
         color = artwork.Load(int3(pixel - topLeft, 0));
         if (indexed) {
             if (!color) discard;
+            [branch] if (indexed == 2u) {
+                uint original = colors888[color >> 2u][color & 3u];
+                return float4(float3(UnpackBGRA8(original).rgb) / 255.0f, 1.0f);
+            }
             uint pair = colors[color >> 3][(color >> 1) & 3u];
             color = (pair >> ((color & 1u) * 16u)) & 65535u;
         }

@@ -199,8 +199,14 @@ public:
         }
         auto it = batches.find(window);
         if (it == batches.end() && batches.size() >= 128) return false;
-        const UINT header = 24 + UINT(paint.quads.size() * sizeof(MenuPaint::Quad));
-        const UINT required = header + UINT(paint.bytes.size());
+        // Keep the original byte offsets relative to the data start. The
+        // additional word bounds color references across retained transitions.
+        constexpr UINT prefix = 7 * sizeof(UINT);
+        const UINT header = prefix + UINT(paint.quads.size() * sizeof(MenuPaint::Quad));
+        const auto count = requestRgb888 && paint.colors888.size() <= MenuPaint::MaxColors
+            ? UINT(paint.colors888.size()) : 0u;
+        const UINT body = header + count * sizeof(BGRA8);
+        const UINT required = body + UINT(paint.bytes.size());
         Batch fresh;
         auto& destination = it == batches.end() ? fresh : it->second;
         auto& upload = destination.capacity < required ? fresh : destination;
@@ -223,11 +229,14 @@ public:
         }
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (FAILED(context.Map(upload.data.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) return false;
-        *static_cast<UINT*>(mapped.pData) = header;
+        *static_cast<UINT*>(mapped.pData) = body;
         static_cast<UINT*>(mapped.pData)[1] = UINT(paint.alpha + 1);
         std::memcpy(static_cast<char*>(mapped.pData) + 8, &paint.dim, 16);
-        std::memcpy(static_cast<char*>(mapped.pData) + 24, paint.quads.data(), header - 24);
-        if (!paint.bytes.empty()) std::memcpy(static_cast<char*>(mapped.pData) + header, paint.bytes.data(), paint.bytes.size());
+        static_cast<UINT*>(mapped.pData)[6] = count;
+        auto* output = static_cast<char*>(mapped.pData);
+        std::memcpy(output + prefix, paint.quads.data(), header - prefix);
+        if (count) std::memcpy(output + header, paint.colors888.data(), count * sizeof(BGRA8));
+        if (!paint.bytes.empty()) std::memcpy(output + body, paint.bytes.data(), paint.bytes.size());
         context.Unmap(upload.data.Get(), 0);
         if (it == batches.end()) it = batches.try_emplace(window).first;
         else Unlink(it->second);

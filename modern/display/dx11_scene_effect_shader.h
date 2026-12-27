@@ -13,9 +13,14 @@ int WaveChannel(int input, int add, int scale, int strength) {
     return clamp(input + delta, 0, 255);
 }
 
-uint CaptureEffect(Command cmd, uint2 pos) {
+uint CaptureEffect(Command cmd, uint2 pos, out uint detailed) {
     uint offset = (cmd.y + pos.y) * width + cmd.x + pos.x;
     uint packed = sceneForWarp[offset];
+#ifdef YR_INDEXED_888
+    detailed = result888[offset];
+#else
+    detailed = 0u;
+#endif
     if (cmd.mode == RippleMode) {
         Row area = rows[cmd.firstRow];
         uint col = pos.x - area.firstColumn;
@@ -29,6 +34,9 @@ uint CaptureEffect(Command cmd, uint2 pos) {
         // Destination is clip-relative, the depth ring starts at logical X zero.
         if ((sceneForWarp[offset - area.firstColumn] >> 16) <= ((uint(cmd.baseZ) - pos.y) & 65535u))
             return packed;
+#ifdef YR_INDEXED_888
+        detailed = result888[offset + delta * width];
+#endif
         return (packed & 0xffff0000u) | (sceneForWarp[offset + delta * width] & 65535u);
     }
     Row span = rows[cmd.firstRow + pos.y];
@@ -57,9 +65,15 @@ uint CaptureEffect(Command cmd, uint2 pos) {
     if (cmd.paletteOffset != 0 && src.x >= cmd.width) { src.x -= cmd.width; ++src.y; }
     if (cmd.paletteOffset != 0 && src.x < 0) { src.x += cmd.width; --src.y; }
     src = clamp(src, int2(0,0), int2(cmd.width,cmd.height) - 1);
-    uint pixel = sceneForWarp[(cmd.y + src.y) * width + cmd.x + src.x];
+    uint source = (cmd.y + src.y) * width + cmd.x + src.x;
+    uint pixel = sceneForWarp[source];
     int3 add = asint(spriteBytes.Load3(data + 16u));
     int3 scale = asint(spriteBytes.Load3(data + 28u));
+#ifdef YR_INDEXED_888
+    int3 hi = int3(UnpackBGRA8(result888[source]).rgb);
+    detailed = OpaqueBGRA8(uint3(WaveChannel(hi.x, add.x, scale.x, strength),
+        WaveChannel(hi.y, add.y, scale.y, strength), WaveChannel(hi.z, add.z, scale.z, strength)));
+#endif
     int red = WaveChannel(int((pixel >> 8) & 248u), add.x, scale.x, strength);
     int green = WaveChannel(int((pixel >> 3) & 252u), add.y, scale.y, strength);
     int blue = WaveChannel(int((pixel << 3) & 248u), add.z, scale.z, strength);

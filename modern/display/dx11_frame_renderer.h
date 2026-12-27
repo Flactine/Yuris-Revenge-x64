@@ -13,6 +13,10 @@
 
 namespace YR::Display {
 
+// packedScene t0 stays a StructuredBuffer<uint>. BGRA8 stores 0xAARRGGBB;
+// the final scene is opaque, so its authored alpha is not blended again.
+enum class FrameSceneColor { RGB565, BGRA8 };
+
 class Dx11FrameRenderer {
 public:
     HRESULT Initialize(ID3D11Device& device);
@@ -22,6 +26,8 @@ public:
     void Allow_Upscale(bool allow) noexcept { allowUpscale = allow; }
     bool Draw(ID3D11DeviceContext& context, ID3D11RenderTargetView& target, UINT width, UINT height,
         const BattlePresentation& layout = {}) const;
+    // Both input formats share scaling and all scene postprocessing. Optional
+    // resources retain the same effect-specific fallback as the RGB565 path.
     bool Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         UINT clientWidth, UINT clientHeight, ID3D11ShaderResourceView& pixels,
         UINT sceneWidth, UINT sceneHeight, const BattlePresentation& layout = {},
@@ -29,7 +35,8 @@ public:
         ID3D11ShaderResourceView* emissionMask = nullptr, float exposure = 1, unsigned debug = 0,
         ID3D11ShaderResourceView* visibility = nullptr,
         ID3D11ShaderResourceView* water = nullptr, WaterView camera = {},
-        ID3D11ShaderResourceView* reflectionRows = nullptr, ScenePlaneRect bloomBounds = {}) const;
+        ID3D11ShaderResourceView* reflectionRows = nullptr, ScenePlaneRect bloomBounds = {},
+        FrameSceneColor color = FrameSceneColor::RGB565) const;
     HRESULT Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         UINT clientWidth, UINT clientHeight);
 

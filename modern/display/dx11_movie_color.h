@@ -38,6 +38,22 @@ uint Movie_RGB565_Full(uint y, uint u, uint v, uint2 p)
         ((-2819 * cb) >> 13) + ((-5850 * cr) >> 13),
         (14516 * cb) >> 13), p);
 }
+
+#ifdef MOVIE_RGB888
+// BT.601 with a single rounding after the matrix, before channel saturation.
+// Signed Q16 intermediates stay below 2^26 even outside the studio range.
+// Keep the four-phase dither confined to the legacy 565 conversion above.
+uint3 Movie_RGB888(uint y, uint u, uint v, bool full)
+{
+    const int cb = int(u) - 128;
+    const int cr = int(v) - 128;
+    const int luma = full ? int(y) * 65536 : (int(y) - 16) * 76309;
+    const int3 chroma = full
+        ? int3(91881 * cr, -22553 * cb - 46802 * cr, 116130 * cb)
+        : int3(104597 * cr, -25675 * cb - 53279 * cr, 132201 * cb);
+    return uint3(clamp((luma + chroma + 32768) >> 16, 0, 255));
+}
+#endif
 )";
 
 } // namespace YR::Display

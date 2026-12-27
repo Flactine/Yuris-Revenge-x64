@@ -14,6 +14,8 @@
 #include "game/gpu_sprite_batch.h"
 #include "game/frame_cost.h"
 #include "render_budget.h"
+#include "game_color_settings.h"
+#include "ui_colors.h"
 #include "game/debug_log.h"
 
 #include <atomic>
@@ -59,8 +61,13 @@ struct FullscreenMovie {
     }
 };
 
+struct ScreenshotRequest { const ScreenshotConsumer& consume; bool attempted = false, copied = false, completed = false; };
+
 struct GameDisplay {
     Dx11Presenter presenter;
+    GameColorSettings colors;
+    HMONITOR colorMonitor{};
+    ScreenshotRequest* screenshot = nullptr;
     Dx11MenuLayer menu;
     MenuMovie movie;
     FullscreenMovie fullscreen;
@@ -143,6 +150,40 @@ HRESULT Initialize_Presenter(Dx11Presenter& presenter, HWND window)
     return result;
 }
 
+// Inspect the actual D3D device and desktop output, not the legacy 16-bit
+// DSurface. Only called at startup, device recovery or an output change.
+ColorLimit Color_Support(GameDisplay& game)
+{
+    ID3D11Device* device{};
+    ID3D11DeviceContext* context{};
+    if (!game.presenter.Get_Device(device, context)) return ColorLimit::Software;
+    UINT support{};
+    const bool bgra = SUCCEEDED(device->CheckFormatSupport(DXGI_FORMAT_B8G8R8A8_UNORM, &support))
+        && (support & D3D11_FORMAT_SUPPORT_RENDER_TARGET);
+    game.colorMonitor = MonitorFromWindow(game.window, MONITOR_DEFAULTTONEAREST);
+    MONITORINFOEXW monitor{};
+    monitor.cbSize = sizeof monitor;
+    DEVMODEW mode{};
+    mode.dmSize = sizeof mode;
+    const bool known = game.colorMonitor && GetMonitorInfoW(game.colorMonitor, &monitor)
+        && EnumDisplaySettingsW(monitor.szDevice, ENUM_CURRENT_SETTINGS, &mode);
+    return Color_Capability(game.presenter.Uses_Warp(), device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0,
+        bgra, known ? mode.dmBitsPerPel : 0);
+}
+
+const char* Color_Reason(ColorLimit limit)
+{
+    switch (limit) {
+    case ColorLimit::Software: return "software_device";
+    case ColorLimit::FeatureLevel: return "feature_level";
+    case ColorLimit::Format: return "bgra_target";
+    case ColorLimit::Display: return "desktop_depth";
+    case ColorLimit::UnknownDisplay: return "unknown_display";
+    case ColorLimit::Palette: return "palette_bank";
+    default: return "none";
+    }
+}
+
 // Retryable device loss. Shutdown also drops logical state and stays separate.
 static void Release_Presentation_Resources(GameDisplay& game)
 {
@@ -170,6 +211,11 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     bool frameAllowUpscale = true;
     unsigned menuDrawn = 0;
     const auto draw = [&]() -> HRESULT {
+        // A retry after device loss cannot accept pixels from the failed draw.
+        if (game.screenshot) {
+            game.screenshot->copied = false;
+            game.screenshot->completed = false;
+        }
         logical = {};
         menuDrawn = 0;
         auto& screen = game.fullscreen;
@@ -225,7 +271,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         return;
                     }
                 }
-                result = game.presenter.Submit_Page(*game.page.View(), logical);
+                result = game.presenter.Submit_Page(*game.page.View(), logical, game.page.ColorView());
                 if (result == S_OK && !game.pageTraced) {
                     Trace_Startup(gamePage.type == PageType::Startup ? "DX11 startup page" :
                         gamePage.type == PageType::Credits ? "DX11 credits" : "DX11 loading page", S_OK);
@@ -327,6 +373,13 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         }
                     }
                 }
+                // This branch is idle for ordinary frames. Read only after all
+                // scene/HUD/menu layers, before the separate cursor overlay.
+                if (game.screenshot && !game.screenshot->attempted) {
+                    auto& request = *game.screenshot;
+                    request.attempted = true;
+                    request.copied = game.presenter.Capture_Screenshot(request.consume);
+                }
                 const HRESULT overlay = game.presenter.Draw_Cursor(Get_Game_Cursor(), logical);
                 if (Device_Lost(overlay)) result = overlay;
                 else if (FAILED(overlay) && overlay != game.lastCursorFailure) Trace_Startup("DX11 cursor failed", overlay);
@@ -375,6 +428,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         Trace_Gpu_Path("recovery", "initialize", 0, 0, result);
         if (game.window != window) return {};
         game.recovery.rebuild = FAILED(result);
+        if (result == S_OK) Refresh_Game_Color_Output(window, true);
         game.hardware.Schedule(GetTickCount64(), result == S_OK && game.presenter.Uses_Warp());
         const HWND menu = game.restoreMenu;
         if (result == S_OK) game.restoreMenu = nullptr;
@@ -448,6 +502,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         WindowPresentation::GameWindow.Allow_Upscale(window, frameAllowUpscale);
         game.allowUpscale = frameAllowUpscale;
     }
+    if (game.screenshot) game.screenshot->completed = result == S_OK && game.screenshot->copied;
     return logical;
 }
 
@@ -473,6 +528,34 @@ HRESULT Start_Game_Display(HWND window, int width, int height)
     const DWORD configured = GetEnvironmentVariableW(L"YR_X64_GPU_MENU", menu, 2);
     display.gpuMenu = configured == 0 || (configured == 1 && menu[0] == L'1');
     return S_OK;
+}
+
+void Prepare_Game_Colors(std::optional<bool> player)
+{
+    display.colors.Prepare(player);
+}
+
+void Configure_Game_Colors(bool rulesDefault)
+{
+    auto& colors = display.colors;
+    const auto device = colors.player.value_or(rulesDefault) ? Color_Support(display) : ColorLimit::None;
+    requestRgb888 = colors.Resolve(rulesDefault, device);
+    if (DebugLog::enabled) DebugLog::Write("scene-color: requested=%s fallback=RGB565 rules=%s video=%s active=%s reason=%s",
+        colors.requested ? "RGB888" : "RGB565", rulesDefault ? "yes" : "no",
+        colors.player ? (*colors.player ? "yes" : "no") : "inherit",
+        requestRgb888 ? "RGB888" : "RGB565", Color_Reason(colors.limit));
+}
+
+void Refresh_Game_Color_Output(HWND window, bool modeChange)
+{
+    auto& colors = display.colors;
+    if (!window || display.window != window || !colors.requested || !colors.palettes) return;
+    if (!modeChange && MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == display.colorMonitor) return;
+    const auto previous = colors.limit;
+    requestRgb888 = colors.Refresh(Color_Support(display));
+    if (DebugLog::enabled && colors.limit != previous)
+        DebugLog::Write("scene-color: device active=%s reason=%s",
+            requestRgb888 ? "RGB888" : "RGB565", Color_Reason(colors.limit));
 }
 
 void Register_Menu_Movie(BinkInfo* movie) noexcept
@@ -989,6 +1072,10 @@ void Stop_Game_Display() noexcept
     display.hardware = {};
     Release_Sprite_Device();
     display.presenter.Reset();
+    requestRgb888 = false;
+    uiColors888 = {};
+    display.colors.Reset();
+    display.colorMonitor = nullptr;
     display.window = nullptr;
     display.lastFailure = S_OK;
     display.lastCursorFailure = S_OK;
@@ -1030,6 +1117,19 @@ void Request_Cursor_Present() noexcept
     // A cursor-only update leaves the retained scene intact. Coalesce moves
     // until the next paint rather than competing with child control paints.
     framePending.store(true, std::memory_order_relaxed);
+}
+
+bool Capture_Game_Screenshot(HWND window, const ScreenshotConsumer& consume)
+{
+    if (!requestRgb888 || !consume || !window || display.window != window ||
+        display.screenshot || IsIconic(window) || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return false;
+    ScreenshotRequest request{consume};
+    struct Reset { GameDisplay& game; ~Reset() { game.screenshot = nullptr; } } reset{display};
+    display.screenshot = &request;
+    // Repaint through the normal source borrow and overlay ordering. No
+    // cached backbuffer read: it may contain a cursor or a prior swap image.
+    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN);
+    return request.completed;
 }
 
 void Present_Game_Window(HWND window)

@@ -24,6 +24,8 @@
 #include "isotype.h"
 #include "terrain/dx11_tile.h"
 #include "ship.h"
+#include "spawnmgr.h"
+#include "game/extensions/yrpp_b.h"
 #include "bullet.h"
 #include "bullettype.h"
 #include "jumpjet.h"
@@ -60,6 +62,8 @@
 #include "draw.h"
 #include "msanim.h"
 #include "display/lighting_controls.h"
+#include "display/scene_color.h"
+#include "palette_bank.h"
 
 #include <cstddef>
 #include <float.h>
@@ -1143,6 +1147,240 @@ bool Check_Shadow_Batch(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         Check_Submission(device, context, raster, blank, expected, 2);
 }
 
+// Exercise the same registrations as a model provider even when a particular
+// vehicle does not request any scale or pose override.
+struct ModelProvider {
+    uint64_t picture{}, layers{};
+    unsigned calls{}, shadowCalls{};
+    std::array<YR_BShadowLayerV1, 3> selected{};
+    unsigned count{};
+    static int32_t __cdecl Decide(void* ctx, const YR_BEventV1* event, YR_BReplyV1* reply) {
+        auto& provider = *static_cast<ModelProvider*>(ctx);
+        if (event->stage == YR_B_VOXEL) ++provider.calls;
+        if (event->stage != YR_B_SHADOW_LAYERS || !provider.count) return YR_B_PASS;
+        reply->value = 1;
+        ++provider.shadowCalls;
+        reply->layers = provider.selected.data();
+        reply->count = provider.count;
+        return YR_B_SET;
+    }
+    ModelProvider() {
+        namespace B = GameExtensions::Battle;
+        B::Connecting(true);
+        picture = B::Service()->subscribe(YR_B_VOXEL, 0, 13, Decide, this);
+        layers = B::Service()->subscribe(YR_B_SHADOW_LAYERS, 0, 13, Decide, this);
+        B::Connecting(false);
+    }
+    ~ModelProvider() {
+        const auto* service = GameExtensions::Battle::Service();
+        service->unsubscribe(layers);
+        service->unsubscribe(picture);
+    }
+};
+
+bool Read_Plane(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11ShaderResourceView* view, Pixels& out)
+{
+    if (!view) return false;
+    ComPtr<ID3D11Resource> resource;
+    view->GetResource(resource.GetAddressOf());
+    ComPtr<ID3D11Buffer> buffer, staging;
+    if (FAILED(resource.As(&buffer))) return false;
+    D3D11_BUFFER_DESC desc{};
+    buffer->GetDesc(&desc);
+    if (desc.ByteWidth < sizeof(out)) return false;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+    if (FAILED(device.CreateBuffer(&desc, nullptr, staging.GetAddressOf()))) return false;
+    context.CopyResource(staging.Get(), buffer.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+    std::memcpy(out.data(), mapped.pData, sizeof(out));
+    context.Unmap(staging.Get(), 0);
+    return true;
+}
+
+void Queue_Sea()
+{
+    // The CPU surface already contains this TMP. Keep its water classification
+    // through the same publication path as a real partially redrawn tile.
+    const unsigned shade = unsigned(batch.tables.size());
+    batch.tables.resize(shade + 256);
+    batch.indexed.Capture(batch.tables, shade, SceneColors888::Role::Shades);
+    batch.tables.resize(shade + 512);
+    batch.tables[shade + 257] = 0x18ec;
+    std::array<BGRA8, 256> waterColors{};
+    waterColors[1] = BGRA8::Pack(RGB8::Display565(0x18ec));
+    batch.indexed.Capture(batch.tables, shade + 256, SceneColors888::Role::Palette, waterColors);
+    const auto start = unsigned(batch.bytes.size()) * 4;
+    batch.bytes.insert(batch.bytes.end(), Width / 4, 0x01010101u);
+    SpriteRasterCommand tile{0, 0, Width, Height, unsigned(batch.rows.size()), shade, shade + 256,
+        60000, SpriteRasterCommand::Tile_Material(9), SceneRasterMode::Terrain, 0};
+    tile.voxelY = SpriteRasterCommand::MaterializedLight;
+    batch.rows.insert(batch.rows.end(), Height, {start, Width, SpriteRasterRow::FlatDepth, 60000, 0, 0, Width});
+    batch.Queue(PendingDraw{tile, LogicalSurface});
+}
+
+bool Reflected_Pixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Pixels& result)
+{
+    {
+        SpriteLockScope inspect(LogicalSurface);
+        SpriteCopyScope copy(VisibleSurface, Area, LogicalSurface, Area);
+        if (!VisibleSurface->Blit_From(Area, *LogicalSurface, Area)) return false;
+        copy.Commit();
+    }
+    Pixels base;
+    {
+        SpriteLockScope inspect(VisibleSurface);
+        if (!Read(*VisibleSurface, base)) return false;
+    }
+    std::vector<unsigned> alpha(Width * Height, 255);
+    SpriteRasterInput input{Width, Height, base, alpha, published.commands, published.rows, published.bytes,
+        published.tables, published.projections};
+    input.water = published.water;
+    RasterFailure why{};
+    Pixels water, mirror;
+    if (!raster.Render_Checked(device, context, input, why) ||
+        !Read_Plane(device, context, raster.Water_View(), water) ||
+        !Read_Plane(device, context, raster.Reflection_View(), mirror)) {
+        std::fprintf(stderr, "Water render failed %u commands=%zu\n", unsigned(why), published.commands.size());
+        return false;
+    }
+    // Verify the actual paired shader too. A successful bind alone can mean
+    // the device fell back to 565, so demand its independent colour view.
+    ColorOutput888 rgb{published.indexed, ColorOutput888::DefaultBudget};
+    Pixels highWater, highMirror;
+    if (!raster.Render_Checked(device, context, input, why, &rgb) ||
+        rgb.status != ColorStatus888::Ready || !rgb.view ||
+        !Read_Plane(device, context, raster.Water_View(), highWater) ||
+        !Read_Plane(device, context, raster.Reflection_View(), highMirror) ||
+        highWater != water || highMirror != mirror) {
+        std::fprintf(stderr, "Water RGB888 failed %u status=%u mode=%u\n",
+            unsigned(why), unsigned(rgb.status), rgb.rejectedMode);
+        return false;
+    }
+    // ApplyWater requires both a valid reflected row and its unoccluded source.
+    result.fill(0);
+    for (unsigned i = 0; i < mirror.size(); ++i) {
+        if (!mirror[i] || mirror[i] > Height) continue;
+        const auto source = water[(mirror[i] - 1) * Width + i % Width];
+        if ((water[i] & 0x80000000u) && !(source & 0xc0000000u) && (source & 65535u) == i / Width + 1)
+            result[i] = mirror[i];
+    }
+    return std::ranges::any_of(result, [](unsigned row) { return row != 0; });
+}
+
+bool Check_Missile_Ship(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, HouseClass& owner)
+{
+    auto type = std::make_unique<UnitTypeClass>("TESTDRED");
+    if (!Load_Part(type->Voxel, "DRED.VXL", "DRED.HVA") ||
+        !Load_Part(type->SpawnAltVoxel, "DREDWO.VXL", "DREDWO.HVA")) return false;
+    type->Naval = type->NoSpawnAlt = type->IsVoxel = true;
+    type->Speed = SPEED_FLOAT;
+    type->IsTurretEquipped = type->NoShadow = false;
+    SpawnManagerClass manager;
+    Vehicle unit(*type, owner);
+    unit.Locomotion = static_cast<ILocomotion*>(new ShipLocomotionClass);
+    unit.Locomotion->Link_To_Object(&unit);
+    auto* node = new SpawnManagerClass::SpawnControl{};
+    manager.SpawnedNodes.Add(node);
+    unit.SpawnManager = &manager;
+    const auto saved = sunLight;
+    auto& cell = Map[unit.Get_Cell()];
+    const bool mapped = cell.IsMapped;
+    cell.IsMapped = true;
+    sunLight.shadows = true;
+    sunLight.SetTime(10*60);
+    sunLight.opacity = .45f;
+    const auto savedWater = waterCamera;
+    waterCamera = {0, 0, 1, 1, 1, true};
+    bool ok = true;
+    Pixels docked{}, empty{};
+    constexpr int phases = 6;
+    for (int mode : {0, 1, 2}) {
+        std::optional<ModelProvider> provider;
+        if (mode) provider.emplace();
+        sunLight.shadows = mode != 2;
+        type->NoShadow = mode == 2;
+        for (int status : {SPAWN_IDLE, SPAWN_ATTACKING, SPAWN_IDLE}) {
+            node->Status = status;
+            auto& reference = status == SPAWN_IDLE ? docked : empty;
+            const auto* hull = status == SPAWN_IDLE ? type->Voxel.VoxLib : type->SpawnAltVoxel.VoxLib;
+            for (int phase = 0; phase < phases; ++phase) {
+                unit.IsSelected = phase != 0;
+                unit.Flashing.FlashCount = phase == 1 || phase == 2 ? 2 : 0;
+                LogicalSurface->Fill_Rect(Area, 0x18ec);
+                DepthBuffer->Fill(0xffff);
+                AlphaBuffer->Fill(255);
+                batch.frameActive = true;
+                Queue_Sea();
+                {
+                    WaterReflectionScope mirror(46);
+                    SpriteBatchScope sprites(LogicalSurface);
+                    unit.Unit_Draw_Voxel({48, 40}, Area, 1200, 0, type.get());
+                }
+                bool reflected = false, directional = false;
+                for (const auto& draw : batch.pending) {
+                    if (!draw.voxel || draw.voxel->projection.parts.empty()) continue;
+                    const auto& layer = draw.voxel->projection.parts.front().layer;
+                    if (layer.bytes.size() != unsigned(hull->Get_Data_Size())) ok = false;
+                    reflected |= draw.command.Can_Reflect() && (draw.command.tint & 0x80000000u);
+                    directional |= draw.command.mode == SceneRasterMode::ShadowSprite && (draw.command.tint >> 16);
+                }
+                if (phase >= 2) {
+                    const Rect hud{33, 16, 34, 8};
+                    if (!Materialize(LogicalSurface, &hud, "selected unit HUD") ||
+                        !batch.pending.back().command.Light_Only()) ok = false;
+                }
+                // Simulate an opaque CPU overlay on either end of one mirror
+                // pair after a HUD read. Its neighbours must still reflect.
+                auto expected = reference;
+                if (phase >= 4) {
+                    const auto hit = std::ranges::find_if(expected, [](unsigned row) { return row != 0; });
+                    if (hit == expected.end()) {
+                        ok = false;
+                    } else {
+                        const auto i = unsigned(hit - expected.begin());
+                        const auto y = phase == 4 ? *hit - 1 : i / Width;
+                        SpriteLockScope write(LogicalSurface);
+                        if (auto* pixels = static_cast<unsigned short*>(LogicalSurface->Lock())) {
+                            pixels[y * (LogicalSurface->Stride() / 2) + i % Width] ^= 0xffff;
+                            LogicalSurface->Unlock();
+                            *hit = 0;
+                        } else {
+                            ok = false;
+                        }
+                    }
+                }
+                Pixels current{};
+                if (!reflected || directional != sunLight.shadows || !Reflected_Pixels(device, context, raster, current))
+                    ok = false;
+                if (!mode && !phase && std::ranges::all_of(reference, [](unsigned row) { return !row; }))
+                    reference = expected = current;
+                if (expected != current) {
+                    std::fprintf(stderr, "DRED mode=%d docked=%d phase=%d rows=%zu expected=%zu\n", mode,
+                        manager.CountDockedSpawns(), phase, current.size() - std::ranges::count(current, 0u),
+                        expected.size() - std::ranges::count(expected, 0u));
+                    ok = false;
+                }
+                Flush_Sprite_Batch();
+                batch.frameActive = false;
+                Clear_Batch();
+            }
+        }
+        if (provider && (provider->calls != 3 * phases || !provider->picture || !provider->layers)) ok = false;
+    }
+    if (empty == docked) ok = false;
+    if (ok) std::printf("PASS DRED/DREDWO RGB565+RGB888 %zu/%zu reflected pixels, selection flash, HUD reads, source/receiver occlusion and rearm.\n",
+        docked.size() - std::ranges::count(docked, 0u), empty.size() - std::ranges::count(empty, 0u));
+    waterCamera = savedWater;
+    unit.SpawnManager = nullptr;
+    unit.IsSelected = false;
+    cell.IsMapped = mapped;
+    sunLight = saved;
+    return ok;
+}
+
 bool Check_Rocking_Ship(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
     HouseClass& owner, const char* vxl, const char* hva)
 {
@@ -2190,37 +2428,49 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
         const int frames=type.Voxel.MotLib->Get_Frame_Count();
         if (frames<2) { std::printf("FAIL SHAD HVA count %d\n",frames); return false; }
         for (bool aircraft:{false,true}) {
-            for (int frame:{0,1,frames}) {
-                jet.TotalFramesWalked=frame;
-                const auto draw=[&]() {
-                    LogicalSurface->Fill_Rect(Area,Background);
-                    DepthBuffer->Fill(0xffff);
-                    AlphaBuffer->Fill(255);
-                    if (!Read(*LogicalSurface,blank)) return false;
-                    batch.frameActive=true;
-                    SpriteBatchScope sprites(LogicalSurface);
-                    if (aircraft) {
-                        if (!Draw_Aircraft_Shadow(airType.Voxel,frame%frames,0,Get_Isometric_View_Matrix(),
-                            Area,{48,10},floor,altitude)) return false;
-                    } else {
-                        jet.Unit_Draw_Voxel({48,10-Tactical::Z_Lepton_To_Pixel(altitude)},Area,1200,0,&type);
+            ModelProvider provider;
+            if (!provider.picture || !provider.layers) return false;
+            // Exercise the unmodified pose, an explicit live layer list, a
+            // fixed HVA frame and a sparse list on the very same cached pose.
+            for (int mode : {0,1,2,3,1}) {
+                provider.count=mode==0 ? 0 : mode==3 ? 2 : 3;
+                provider.selected={{{0,0},{1,-1},{2,-1}}};
+                if (mode==2) provider.selected[1].frame=provider.selected[2].frame=0;
+                if (mode==3) provider.selected[1]={2,-1};
+                for (int frame:{0,1,frames}) {
+                    jet.TotalFramesWalked=frame;
+                    const auto draw=[&]() {
+                        LogicalSurface->Fill_Rect(Area,Background);
+                        DepthBuffer->Fill(0xffff);
+                        AlphaBuffer->Fill(255);
+                        if (!Read(*LogicalSurface,blank)) return false;
+                        batch.frameActive=true;
+                        SpriteBatchScope sprites(LogicalSurface);
+                        if (aircraft) {
+                            if (!Draw_Aircraft_Shadow(airType.Voxel,frame%frames,0,Get_Isometric_View_Matrix(),
+                                Area,{48,10},floor,altitude,&plane,airType.ShadowIndex)) return false;
+                        } else {
+                            jet.Unit_Draw_Voxel({48,10-Tactical::Z_Lepton_To_Pixel(altitude)},Area,1200,0,&type);
+                        }
+                        return batch.pending.size()==1 && batch.pending.front().voxel &&
+                            batch.pending.front().voxel->layerCount==(mode==3 ? 2u : 3u) &&
+                            (batch.pending.front().command.tint>>16) &&
+                            batch.pending.front().command.mode==SceneRasterMode::ShadowSprite;
+                    };
+                    if (!draw()) { std::printf("FAIL rotor queue %d %d %zu\n",aircraft,frame,batch.pending.size()); return false; }
+                    Flush_Sprite_Batch();
+                    batch.frameActive=false;
+                    Clear_Batch();
+                    if (!Read(*LogicalSurface,expected) || expected==blank || !draw() ||
+                        !Check_Submission(device,context,raster,blank,expected,1)) return false;
+                    if (!frame) *first=expected;
+                    else if (mode!=3 && (expected==*first)!=(frame==frames || mode==2)) {
+                        std::printf("FAIL rotor animation aircraft=%d frame=%d/%d mode=%d\n",aircraft,frame,frames,mode);
+                        return false;
                     }
-                    return batch.pending.size()==1 && batch.pending.front().voxel &&
-                        batch.pending.front().voxel->layerCount==3 &&
-                        batch.pending.front().command.mode==SceneRasterMode::ShadowSprite;
-                };
-                if (!draw()) { std::printf("FAIL rotor queue %d %d %zu\n",aircraft,frame,batch.pending.size()); return false; }
-                Flush_Sprite_Batch();
-                batch.frameActive=false;
-                Clear_Batch();
-                if (!Read(*LogicalSurface,expected) || expected==blank || !draw() ||
-                    !Check_Submission(device,context,raster,blank,expected,1)) return false;
-                if (!frame) *first=expected;
-                else if ((expected==*first)!=(frame==frames)) {
-                    std::printf("FAIL rotor animation aircraft=%d frame=%d/%d\n",aircraft,frame,frames);
-                    return false;
                 }
             }
+            if (provider.shadowCalls!=24) return false;
         }
         std::printf("PASS SHAD %d-frame HVA rotor shadow, isolated from hull, wrap and replay.\n",frames);
         cell.IsMapped=mapped;
@@ -2316,6 +2566,7 @@ int main(int argc, char** argv)
     TacticalRect = Area;
     tactical.TacPixelY = 17;
     ColorSetup::Set_RGB565();
+    PaletteBank888 paletteBank(64 * 1024 * 1024);
     std::unique_ptr<DSurface> target(DSurface::Create_Memory_Surface(Width, Height));
     std::unique_ptr<DSurface> visible(DSurface::Create_Memory_Surface(Width, Height));
     if (!target || !visible) return 1;
@@ -2589,6 +2840,10 @@ int main(int argc, char** argv)
     if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, unit)) return 1;
     if (!Check_Shadow_Batch(*device.Get(), *context.Get(), raster, unit)) {
         std::fputs("Repeated original shadow batch failed\n",stderr);
+        return 1;
+    }
+    if (!Check_Missile_Ship(*device.Get(), *context.Get(), raster, owner)) {
+        std::fputs("DRED flash or empty model failed\n",stderr);
         return 1;
     }
     if (!Check_Rocking_Ship(*device.Get(), *context.Get(), raster, owner, "DEST.VXL", "DEST.HVA") ||

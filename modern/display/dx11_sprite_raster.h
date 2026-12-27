@@ -18,6 +18,7 @@ struct ID3D11ShaderResourceView;
 namespace YR::Display {
 
 struct RadarMap;
+struct ColorOutput888;
 struct RenderSubmission;
 
 enum class SceneRasterMode : unsigned {
@@ -293,10 +294,13 @@ struct SpriteRasterRow {
     unsigned rleSize;
     unsigned depthOffset;
     int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
-    int leadSkip = 0; // Source pixels clipped from the left, or first glyph bit within a byte.
+    // Source clip or glyph bit. On a materialized TMP only, a negative
+    // value encodes ~wordOffset to the CPU sun receivers for this span.
+    int leadSkip = 0;
     // TMP span, Warp phase, Z cut, or byte extent of an ordered live-header
     // stream. In the latter case rleOffset and pixelCount name the first
     // mutable header and rleSize bounds the tokens consumed by a single row.
+    // HudImage uses a relative byte offset to an optional opaque BGRA8 row (0 means 565 only).
     unsigned firstColumn = 0;
     unsigned pixelCount = 0; // TMP or raw index count, or biased ordered input address.
 
@@ -420,6 +424,7 @@ struct ChronoView {
     ID3D11ShaderResourceView* source{}; // Packed color/depth, top down at the source width.
     std::span<const float> sine; // The engine's immutable 10240-entry table, uploaded once per device.
     unsigned width{}, height{};
+    ID3D11ShaderResourceView* rgb888{}; // Optional matching frozen BGRA8 pixels, never the live output.
 };
 
 struct SpriteRasterInput {
@@ -455,7 +460,7 @@ public:
     ID3D11ShaderResourceView* Render(ID3D11Device& device, ID3D11DeviceContext& context,
         const SpriteRasterInput& input);
     ID3D11ShaderResourceView* Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
-        const SpriteRasterInput& input, RasterFailure& failure);
+        const SpriteRasterInput& input, RasterFailure& failure, ColorOutput888* colors = nullptr);
     // Optional display-only replacement. The native color/depth view is
     // still authoritative for retained copies, replay and transitions.
     ID3D11ShaderResourceView* Extension_View() const noexcept;

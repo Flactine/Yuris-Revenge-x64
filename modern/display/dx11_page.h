@@ -98,7 +98,15 @@ public:
         // solid black artwork. No menu background copy is required.
         constexpr UINT clear[4]{65536, 65536, 65536, 65536};
         context.ClearUnorderedAccessViewUint(background.target.Get(), clear);
-        built = Draw(context, device, background, commands);
+        const bool high = requestRgb888 && EnsureColor(device,background888);
+        if (high) {
+            constexpr UINT zero[4]{};
+            context.ClearUnorderedAccessViewUint(background888.target.Get(),zero);
+        }
+        built = Draw(context,device,background,commands,high ? &background888 : nullptr);
+        backgroundReady = built && high;
+        overlayReady = false;
+        hasOverlay = false;
         return built;
     }
 
@@ -106,8 +114,12 @@ public:
     {
         background = {};
         composite = {};
+        background888 = {};
+        composite888 = {};
+        backgroundReady = overlayReady = false;
         ops = {};
         data = {};
+        art888 = {};
         size = {};
         built = hasOverlay = false;
     }
@@ -117,11 +129,15 @@ public:
         if (size.cx != page.size.cx || size.cy != page.size.cy || !background.target) return false;
         if (page.type == PageType::Credits) {
             if (!page.scroll) {
-                built = Draw(context, device, background, page.background);
+                const bool high = requestRgb888 && EnsureColor(device,background888);
+                built = Draw(context,device,background,page.background,high ? &background888 : nullptr);
+                backgroundReady = built && high;
+                overlayReady = false;
                 return built;
             }
-            if (!built || size.cy <= 66 || (!composite.buffer && !composite.Create(device, size.cx * size.cy))
-                || !Draw(context, device, composite, page.background)) return false;
+            if (!built || size.cy <= 66 || (!composite.buffer && !composite.Create(device,size.cx*size.cy))) return false;
+            const bool high = requestRgb888 && backgroundReady && EnsureColor(device,composite888);
+            if (!Draw(context,device,composite,page.background,high ? &composite888 : nullptr)) return false;
             // The original copies rows [34,h-32) to [32,h-34) after
             // painting the top band. The old bottom's first two rows
             // enter the middle without being dimmed a second time.
@@ -129,18 +145,31 @@ public:
             const D3D11_BOX rows{34 * pitch, 0, 0, (size.cy - 32) * pitch, 1, 1};
             context.CopySubresourceRegion(composite.buffer.Get(), 0, 32 * pitch, 0, 0,
                 background.buffer.Get(), 0, &rows);
+            if (high) {
+                context.CopySubresourceRegion(composite888.buffer.Get(),0,32*pitch,0,0,background888.buffer.Get(),0,&rows);
+                std::swap(composite888,background888);
+            }
+            // If an optional allocation failed, future scrolls cannot invent
+            // high precision history. A fresh credits background restores it.
+            backgroundReady = high;
             std::swap(composite, background);
             return true;
         }
         if (!built) {
-            if (!Draw(context, device, background, page.background)) return false;
+            const bool high = requestRgb888 && EnsureColor(device,background888);
+            if (!Draw(context,device,background,page.background,high ? &background888 : nullptr)) return false;
+            backgroundReady = high;
             built = true;
         }
         hasOverlay = !page.overlay.ops.empty();
         if (!hasOverlay) return true;
         if (!composite.buffer && !composite.Create(device, size.cx * size.cy)) return false;
         context.CopyResource(composite.buffer.Get(), background.buffer.Get());
-        return Draw(context, device, composite, page.overlay);
+        const bool high = requestRgb888 && backgroundReady && EnsureColor(device,composite888);
+        if (high) context.CopyResource(composite888.buffer.Get(),background888.buffer.Get());
+        const bool drawn = Draw(context,device,composite,page.overlay,high ? &composite888 : nullptr);
+        overlayReady = drawn && high;
+        return drawn;
     }
 
     ID3D11ShaderResourceView* View() const noexcept
@@ -148,27 +177,52 @@ public:
         return built ? (hasOverlay ? composite.view.Get() : background.view.Get()) : nullptr;
     }
 
+    // View() always remains the RGB565/65536 compatibility plane. Consumers
+    // must keep using it for transparency, or for a fallback/CPU readback.
+    ID3D11ShaderResourceView* ColorView() const noexcept
+    {
+        return built && requestRgb888 && (hasOverlay ? overlayReady : backgroundReady)
+            ? (hasOverlay ? composite888.view.Get() : background888.view.Get()) : nullptr;
+    }
+
 private:
-    bool Draw(ID3D11DeviceContext& context, ID3D11Device& device, Plane& plane, const PageCommands& list)
+    bool EnsureColor(ID3D11Device& device,Plane& plane)
+    {
+        if (plane.buffer) return true;
+        // Bound both retained page planes together to 64 MiB. Normal pages
+        // are 800x600 and a 3840x2160 background plus overlay still fits.
+        constexpr std::size_t maxPixels = 64u * 1024 * 1024 / (2 * sizeof(BGRA8));
+        if (std::size_t(size.cx) * size.cy > maxPixels) return false;
+        if (plane.Create(device,unsigned(size.cx)*unsigned(size.cy))) return true;
+        plane = {};
+        return false; // Optional high precision output never prevents old pages.
+    }
+    bool Draw(ID3D11DeviceContext& context, ID3D11Device& device, Plane& plane, const PageCommands& list,
+        Plane* precise = nullptr)
     {
         if (!ops.Upload(device, context, list.ops) || !data.Upload(device, context, list.storage)) return false;
-        ID3D11ShaderResourceView* sources[]{ops.view.Get(), data.view.Get()};
+        // A missing optional upload must not bind the previous page's data.
+        // 0 disables the second output, 1 promotes native art, n+1 bounds it.
+        const bool hasArt = precise && !list.storage888.empty() && art888.Upload(device, context, list.storage888);
+        const unsigned limit = hasArt ? unsigned(list.storage888.size()) + 1u : precise ? 1u : 0u;
+        ID3D11ShaderResourceView* sources[]{ops.view.Get(), data.view.Get(), hasArt ? art888.view.Get() : nullptr};
         context.CSSetShader(shader.Get(), nullptr, 0);
-        context.CSSetShaderResources(0, 2, sources);
+        context.CSSetShaderResources(0, 3, sources);
         context.CSSetConstantBuffers(0, 1, constants.GetAddressOf());
-        context.CSSetUnorderedAccessViews(0, 1, plane.target.GetAddressOf(), nullptr);
+        ID3D11UnorderedAccessView* targets[]{plane.target.Get(),precise ? precise->target.Get() : nullptr};
+        context.CSSetUnorderedAccessViews(0,2,targets,nullptr);
         // Ordered runs are necessary for transparency and for shades that
         // read the preceding result. The background executes once per device.
         for (const auto& run : list.runs) {
-            const unsigned args[]{unsigned(size.cx), unsigned(size.cy), run.first, 0};
+            const unsigned args[]{unsigned(size.cx),unsigned(size.cy),run.first,limit};
             context.UpdateSubresource(constants.Get(), 0, nullptr, args, 0, 0);
             context.Dispatch((run.width + 7) / 8, (run.height + 7) / 8, run.count);
         }
-        ID3D11UnorderedAccessView* none{};
-        ID3D11ShaderResourceView* empty[2]{};
+        ID3D11UnorderedAccessView* none[2]{};
+        ID3D11ShaderResourceView* empty[3]{};
         ID3D11Buffer* noBuffer{};
-        context.CSSetUnorderedAccessViews(0, 1, &none, nullptr);
-        context.CSSetShaderResources(0, 2, empty);
+        context.CSSetUnorderedAccessViews(0,2,none,nullptr);
+        context.CSSetShaderResources(0, 3, empty);
         context.CSSetConstantBuffers(0, 1, &noBuffer);
         context.CSSetShader(nullptr, nullptr, 0);
         return true;
@@ -177,7 +231,9 @@ private:
     SIZE size{};
     bool built{}, hasOverlay{};
     Plane background, composite;
-    Input ops, data;
+    Plane background888, composite888;
+    bool backgroundReady{},overlayReady{};
+    Input ops, data, art888;
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11Buffer> constants;
 };

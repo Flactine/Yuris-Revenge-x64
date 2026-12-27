@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "dx11_color_shader.inc"
 R"(
 Buffer<uint> src : register(t0);
 Texture2D<uint> released : register(t1);
@@ -16,7 +17,7 @@ struct Vertex {
 };
 Vertex VS(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Vertex o;
-    uint i = 6 + 12 * (instance + first);
+    uint i = 7 + 12 * (instance + first);
     o.bounds = int4(src[i], src[i+1], src[i+2], src[i+3]);
     o.image = uint4(src[i+4], src[0] + src[i+5], src[i+6], src[i+7]);
     o.style = uint4(src[i+8], src[i+9], src[i+10], src[i+11]);
@@ -93,6 +94,14 @@ float4 PS(Vertex v) : SV_TARGET {
         }
         uint index = ByteAt(v.image.y + q.y * v.image.z + q.x);
         if (!index) discard;
+        const uint count = src[6];
+        [branch] if (v.style.x && v.style.x <= count && count - v.style.x >= 255u) {
+            uint original = src[(src[0] >> 2) - count + v.style.x - 1u + index];
+            uint3 channels = UnpackBGRA8(original).rgb;
+            if (src[1] && Inside(p,int4(src[2],src[3],src[4],src[5])))
+                channels = (channels * (256u - src[1]) + 128u) >> 8;
+            return float4(float3(channels) / 255.0f, 1.0f);
+        }
         uint address = v.image.y - v.image.w + index * 2u;
         color = ByteAt(address) | (ByteAt(address + 1u) << 8);
     } else if (v.image.x == 4) {

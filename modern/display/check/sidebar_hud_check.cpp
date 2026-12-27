@@ -44,6 +44,7 @@
 #include <vector>
 
 #include "game/gpu_sprite_test.h"
+#include "palette_bank.h"
 
 extern const char Keys[];
 extern RGBClass DAT_00B0FA1C;
@@ -149,10 +150,19 @@ bool Read(DSurface& surface, std::span<unsigned> out)
 }
 
 bool Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
-    const SpriteRasterInput& input, std::span<const unsigned> expected)
+    const SpriteRasterInput& input, std::span<const unsigned> expected, ColorOutput888* colors = nullptr)
 {
-    auto* output = raster.Render(device, context, input);
+    RasterFailure why{};
+    auto* output = raster.Render_Checked(device, context, input, why, colors);
     if (!output) return false;
+    if (colors) {
+        if (colors->status != ColorStatus888::Ready || !colors->view) {
+            std::fprintf(stderr, "Missing RGB888 output: status=%u mode=%u\n",
+                unsigned(colors->status), colors->rejectedMode);
+            return false;
+        }
+        output = colors->view;
+    }
 
     // Only the test reads back rendered pixels.
     ComPtr<ID3D11Resource> resource;
@@ -1358,11 +1368,66 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
         Set_Bloom_Settings({true});
         const auto run = [&]() {
             std::vector<unsigned> base(w*h, 0xffff0000u), lighting(w*h, 127), contour(w*h);
+            // Independently decode one real frame with a reversible index
+            // palette on the old software surface. The subsequent GPU draw
+            // uses the actual PAL, including visible black and transparent 0.
+            const auto checkSource = [&](const char* name, const ShapeSet* shape, PaletteClass& art, int frame) {
+                Clear_Batch();
+                batch.frameActive = false;
+                PaletteClass ids(RGBClass(0, 0, 0));
+                for (unsigned i = 1; i < 256; ++i) ids[i] = RGBClass(i & 0xf8u, 0, (i & 7u) << 3);
+                ConvertClass idDrawer(ids, ids, mask, 1, false);
+                // Bright cyan distinguishes holes from every 6-bit source
+                // color, even an explicitly drawn black palette entry.
+                constexpr unsigned paper = 0x07ffu;
+                if (!mask.Fill(0) || !target.Fill(paper)) return false;
+                Draw_Shape(mask, idDrawer, shape, frame, {160,120}, bounds, ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER));
+                if (!Read(mask, contour)) return false;
+
+                // Test-only scan. Every pixel is needed to check holes, crop
+                // and palette lookup without trusting the GPU's RLE decoder.
+                unsigned visibleCount = 0, lowBits = 0;
+                for (auto& pixel : contour) {
+                    const auto index = ((pixel >> 8) & 0xf8u) | (pixel & 7u);
+                    pixel = index ? 0xff000000u : 0xff00ffffu;
+                    if (!index) continue;
+                    const auto& rgb = art[index];
+                    pixel |= (rgb.Get_Red() << 16) | (rgb.Get_Green() << 8) | rgb.Get_Blue();
+                    ++visibleCount;
+                    lowBits += (pixel & 0x070307u) != 0;
+                }
+                if (!visibleCount || !lowBits) return false;
+                PaletteBank888 bank(4 * 1024 * 1024);
+                ConvertClass real(art, art, target, 1, false);
+                depth.Fill(65535);
+                alpha.Fill(127);
+                batch.frameActive = true;
+                {
+                    SpriteLockScope lock(&target);
+                    SpriteBatchScope capture(&target);
+                    Draw_Shape(target, real, shape, frame, {160,120}, bounds,
+                        ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_ALPHA | SHAPE_ZGRAD),
+                        nullptr, -20, ZGRAD_90DEG, 1000);
+                }
+                std::vector<SpriteRasterCommand> commands;
+                for (const auto& p : batch.pending) commands.push_back(p.command);
+                const std::vector<unsigned> background(w * h, 0xffff0000u | paper);
+                const SpriteRasterInput input{w, h, background, lighting, commands, batch.rows, batch.bytes, batch.tables};
+                ColorOutput888 high{batch.indexed, 4 * 1024 * 1024};
+                const bool ok = !commands.empty() && Compare(device, context, raster, input, contour, &high);
+                Clear_Batch();
+                batch.frameActive = false;
+                if (ok) std::printf("PASS RGB888 %s frame %d: %u visible, %u with source low bits.\n",
+                    name, frame, visibleCount, lowBits);
+                else std::fprintf(stderr, "RGB888 source mismatch %s, %zu commands.\n", name, commands.size());
+                return ok;
+            };
             // Use the yard body's real lower bound for both the base and its
             // separately cropped crane. The wake must retain its own phase.
             const char* bodyName = CCFileClass("NTYARD.SHP").Is_Available() ? "NTYARD.SHP" : "NGYARD.SHP";
             const auto bodyArt = load(bodyName);
-            if (bodyArt.empty()) return false;
+            if (bodyArt.empty() || !checkSource(bodyName,
+                reinterpret_cast<const ShapeSet*>(bodyArt.data()), buildingSource, 0)) return false;
             buildingType->Size = BSIZE_44;
             buildingType->ZHeight = 10;
             buildingType->Naval = true;
@@ -1464,6 +1529,11 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
                 const bool body = name[0] == 'G' || name[0] == 'N';
                 const int frames = (std::min)(8, body ? shape->Get_Count() / 2 : shape->Get_Count());
                 if (frames <= 0) return false;
+                // Check both building bodies and a developed flame/explosion,
+                // not just the few seed pixels of the first animation frame.
+                if ((body || !std::strcmp(name, "FIRE01.SHP") || !std::strcmp(name, "S_BANG24.SHP")) &&
+                    !checkSource(name, shape, body ? buildingSource : source, body ? 0 : frames - 1))
+                    return false;
                 for (unsigned kind = 0; kind < (name[0] == 'S' ? 3u : 1u); ++kind) {
                 const float strength = body ? Building_Bloom_Emission(true, true) :
                     Animation_Bloom_Emission(-1, kind == 2, true, kind != 0);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "render_budget.h"
+#include "scene_color.h"
 #include "dx11_bloom.h"
 #include "dx11_voxel_raster.h"
 #include "dx11_frame_renderer.h"
@@ -19,6 +20,8 @@ constexpr unsigned W=640,H=360, Size=32, Count=112;
 // A small deterministic field, including a strip of water, opaque land
 // and overlapping animation masks. No game assets, RNG or surface locks.
 struct Field {
+    // Preserve the original 0x2210 and 0xff80 probe pixels on the 565 path.
+    static constexpr RGB8 land{35,65,131}, object{253,242,4};
     std::vector<unsigned short> base=std::vector<unsigned short>(W*H,0x4210);
     std::array<unsigned,W/4> bytes{};
     std::array<unsigned,768> tables{};
@@ -26,8 +29,8 @@ struct Field {
     std::vector<SpriteRasterCommand> commands;
     Field() {
         bytes.fill(0x01010101);
-        tables[257]=0x2210;
-        tables[513]=0xff80;
+        tables[257]=land.LegacyPixel<5,6,5>();
+        tables[513]=object.LegacyPixel<5,6,5>();
         rows.insert(rows.end(),H,{0,W/4,SpriteRasterRow::FlatDepth,10,0,0,W/4});
         rows.insert(rows.end(),H,{0,3*W/4,SpriteRasterRow::FlatDepth,10,0,0,3*W/4});
         rows.insert(rows.end(),Size,{0,Size,SpriteRasterRow::FlatDepth,20,0,0,Size});
@@ -41,6 +44,19 @@ struct Field {
             if (!(i%5)) c.Set_Water_Line(Size-1);
             commands.push_back(c);
         }
+    }
+    bool CaptureColors(SceneColors888& colors) const {
+        using Role=SceneColors888::Role;
+        // The synthetic map only uses index 1. Build both rows once, outside
+        // all query spans, with the same identity as the legacy input below.
+        const std::span<const unsigned> packed(tables);
+        colors.Capture(packed.first(256),0,Role::Shades);
+        std::array<BGRA8,256> row{};
+        row[1]=BGRA8::Pack(land);
+        colors.Capture(packed.first(512),256,Role::Palette,row);
+        row[1]=BGRA8::Pack(object);
+        colors.Capture(packed,512,Role::Palette,row);
+        return colors.Matches(packed) && colors.Covers(0,256) && colors.Covers(0,512);
     }
     void Select(Effect e) {
         commands.resize(Count+2);
@@ -144,8 +160,11 @@ struct VoxelField {
 };
 
 inline bool Measure(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& renderer,
-    Field& field, float scale, RenderProfile& out)
+    Field& field, float scale, RenderProfile& out, bool high)
 {
+    SceneColors888 colors;
+    if (high && !field.CaptureColors(colors)) return false;
+    ColorOutput888 output{colors,ColorOutput888::DefaultBudget};
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width=W; desc.Height=H;
     desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
@@ -183,13 +202,20 @@ inline bool Measure(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Fram
         settings.enabled=e==Effect::Bloom;
         Set_Bloom_Settings(settings);
         RasterFailure failure{};
-        auto* scene=raster.Render_Checked(device,context,input,failure);
+        auto* scene=raster.Render_Checked(device,context,input,failure,high ? &output : nullptr);
         if (!scene) return false;
+        // A fallback is fine during play, but its timing would poison the
+        // high-color cache. Discard the entire incomplete measurement.
+        if (high) {
+            if (output.status!=ColorStatus888::Ready || !output.view) return false;
+            scene=output.view;
+        }
         auto* emission=raster.Emission_View();
         auto* glow=emission ? bloom.Build(device,context,*emission,W,H,world,settings) : nullptr;
         if (settings.enabled && !glow) return false;
         const bool ok=renderer.Draw_Sprite_Scene(context,*view.Get(),W,H,*scene,W,H,{},glow,world,
-            settings.intensity,emission,settings.exposure,0,raster.Bloom_Visibility_View(),raster.Water_View(),water,raster.Reflection_View());
+            settings.intensity,emission,settings.exposure,0,raster.Bloom_Visibility_View(),raster.Water_View(),
+            water,raster.Reflection_View(),{},high ? FrameSceneColor::BGRA8 : FrameSceneColor::RGB565);
         context.OMSetRenderTargets(0,nullptr,nullptr);
         return ok;
     };
@@ -252,9 +278,19 @@ inline bool Measure(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Fram
 
 // Per-user, local estimates only. A cache miss never prevents game startup.
 struct Cache {
-    unsigned version=3, width{}, height{}, vendor{}, device{}, sub{}, driverLo{}, driverHi{};
+    // Keep the legacy record layout and filename. The two versions cannot
+    // validate each other even if the files are copied or renamed.
+    static constexpr unsigned HighVersion=4;
+    explicit Cache(bool high=false) : version(high ? HighVersion : 3u) {}
+    const wchar_t* FileName() const noexcept {
+        return version==HighVersion ? L"\\renderer888.bin" : L"\\renderer.bin";
+    }
+    unsigned version, width{}, height{}, vendor{}, device{}, sub{}, driverLo{}, driverHi{};
     int cpu[4]{};
     RenderProfile p{};
+    bool Matches(const Cache& other, bool gpu) const noexcept {
+        return !std::memcmp(this,&other,offsetof(Cache,p)) && other.Valid(gpu);
+    }
     bool Valid(bool gpu) const noexcept {
         const auto valid=[](float v){ return v>=0 && v<1000; };
         if (!(p.cpu>0) || !valid(p.cpu) || !valid(p.shadow) || !valid(p.gpu) || (gpu && !p.gpu)) return false;
@@ -276,7 +312,8 @@ inline bool Configure(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Fr
     state.Path(testGPU);
     if (!width || !height || width>16384 || height>16384) return false;
     try {
-        Cache info{};
+        const bool high=testGPU && requestRgb888;
+        Cache info(high);
         info.width=width; info.height=height;
         __cpuid(info.cpu,1);
         info.cpu[1]&=0x00ffffff; // Ignore the executing core's APIC id.
@@ -298,12 +335,12 @@ inline bool Configure(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Fr
             info.driverLo=driver.LowPart; info.driverHi=driver.HighPart;
             wcscat_s(path,L"\\YR-x64");
             CreateDirectoryW(path,nullptr);
-            wcscat_s(path,L"\\renderer.bin");
+            wcscat_s(path,info.FileName());
             FILE* file{};
             if (!_wfopen_s(&file,path,L"rb")) {
                 Cache old{};
                 hit=std::fread(&old,sizeof old,1,file)==1 &&
-                    !std::memcmp(&info,&old,offsetof(Cache,p)) && old.Valid(testGPU);
+                    info.Matches(old,testGPU);
                 if (hit) info.p=old.p;
                 std::fclose(file);
             }
@@ -312,7 +349,7 @@ inline bool Configure(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Fr
             const float scale=float(width)*float(height)/(W*H);
             Field field;
             field.Cpu(info.p,scale);
-            if (testGPU) Measure(device,context,renderer,field,scale,info.p);
+            if (testGPU) Measure(device,context,renderer,field,scale,info.p,high);
             if (disk && info.Valid(testGPU)) {
                 FILE* file{};
                 if (!_wfopen_s(&file,path,L"wb")) {

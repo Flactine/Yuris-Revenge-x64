@@ -36,6 +36,9 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "game/frozen_turret.h"
+#include "palette_bank.h"
+#include "rgb888_frame_test.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <array>
@@ -101,16 +104,8 @@ bool Copy(Surface* dest, Surface* source)
     return true;
 }
 
-bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& cpu)
+bool Read_GPU(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11ShaderResourceView* scene, Pixels& out)
 {
-    SpriteLockScope lock(VisibleSurface);
-    const auto* pixels = VisibleSurface->Lock();
-    if (!pixels) return false;
-    const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
-        published.rows, published.bytes, published.tables, {},
-        {pixels, static_cast<std::size_t>(VisibleSurface->Stride()), published.depth, published.alpha}};
-    auto* scene = raster.Render(device, context, input);
-    VisibleSurface->Unlock();
     if (!scene) return false;
     // Read back only this off-screen fixture's output to compare all RGB565 and Z values.
     ComPtr<ID3D11Resource> result;
@@ -126,10 +121,135 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
     context.CopyResource(staging.Get(), buffer.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
-    const bool equal = !std::memcmp(cpu.data(), mapped.pData, sizeof(cpu));
+    std::memcpy(out.data(), mapped.pData, sizeof(out));
     context.Unmap(staging.Get(), 0);
-    if (!equal) std::fprintf(stderr, "GPU RGB565/Z differs from the software draw.\n");
-    return equal;
+    return true;
+}
+
+// Verify provenance before publication relocates table offsets. This uses the
+// real converter bank, independently of the GPU's captured table resource.
+bool Check_Bank_Capture()
+{
+    auto* bank = PaletteBank888::Active();
+    if (!bank || !batch.indexed.Matches(batch.tables)) return false;
+    unsigned found = 0;
+    for (const auto& entry : batch.lookups) {
+        const auto source = bank->Lookup(reinterpret_cast<const void*>(entry.key), entry.size);
+        if (source.pixels.empty()) continue; // Integer shade rows are not palettes.
+        const auto capture = batch.indexed.Colors();
+        if (entry.offset > capture.size() || source.pixels.size() > capture.size() - entry.offset ||
+            std::memcmp(source.pixels.data(), capture.data() + entry.offset, source.pixels.size_bytes())) return false;
+        ++found;
+    }
+    return found != 0;
+}
+
+// Independent small CPU replay for the immutable ordinary fog commands. It
+// checks all pixels, signed Z, clip skips and shadow rounding, not just whether
+// the additional output view exists. These fixture-only scans cover 32x24.
+bool Reference_High(const SpriteRasterInput& in, Pixels& high)
+{
+    std::array<unsigned short, Width * Height> z{};
+    const auto* base = static_cast<const unsigned char*>(in.planes.color);
+    for (unsigned y = 0; y < Height; ++y) {
+        const auto* line = reinterpret_cast<const unsigned short*>(base + y * in.planes.pitch);
+        for (unsigned x = 0; x < Width; ++x) {
+            const unsigned p = y * Width + x;
+            high[p] = BGRA8::Pack(RGB8::Display565(line[x])).word;
+            z[p] = in.planes.depth.empty() ? 65535 : in.planes.depth[p];
+        }
+    }
+    const auto* bytes = reinterpret_cast<const unsigned char*>(in.bytes.data());
+    const auto colors = published.indexed.Colors();
+    for (const auto& cmd : in.commands) {
+        const bool indexed = cmd.mode == SceneRasterMode::IndexedSprite;
+        const bool shadow = cmd.mode == SceneRasterMode::ShadowSprite;
+        if ((!indexed && !shadow && cmd.mode != SceneRasterMode::LitSprite) || cmd.Ordered_RLE() ||
+            cmd.voxelSlot != SpriteRasterCommand::NoVoxel || cmd.Light_Only() || cmd.lightStride ||
+            (shadow && (cmd.tint >> 16))) return false;
+        for (int y = 0; y < cmd.height; ++y) {
+            const auto& row = in.rows[cmd.firstRow + y];
+            const auto paint = [&](int x, unsigned index, unsigned sample) {
+                if (!index) return true;
+                const unsigned p = (cmd.y + y) * Width + cmd.x + x;
+                const int depth = row.depthOffset == SpriteRasterRow::FlatDepth ? row.baseZ
+                    : cmd.baseZ - static_cast<signed char>(bytes[row.depthOffset + sample]);
+                if (depth >= int(z[p])) return true;
+                if (shadow) {
+                    unsigned result = 0xff000000u;
+                    for (unsigned shift : {0u, 8u, 16u})
+                        result |= ((((high[p] >> shift) & 255u) + 1u) / 2u) << shift;
+                    high[p] = result;
+                } else {
+                    const unsigned alpha = in.planes.alpha.empty() ? 127 : in.planes.alpha[p];
+                    if (alpha >= 256) return true;
+                    const unsigned shade = cmd.shadeOffset == SpriteRasterCommand::NoShade ? 0 : in.tables[cmd.shadeOffset + alpha];
+                    const auto at = cmd.paletteOffset + (index | shade);
+                    if (at >= colors.size()) return false;
+                    high[p] = colors[at].word;
+                    if (cmd.tint & 65535u) high[p] |= BGRA8::Pack(RGB8::Display565(static_cast<unsigned short>(cmd.tint))).word;
+                }
+                if (cmd.depthWrite) z[p] = static_cast<unsigned short>(depth);
+                return true;
+            };
+            if (indexed || (shadow && row.pixelCount)) {
+                for (int x = 0; x < cmd.width; ++x)
+                    if (!paint(x, bytes[row.rleOffset + x], unsigned(x))) return false;
+                continue;
+            }
+            unsigned cursor = 0;
+            int skip = row.leadSkip;
+            while (skip > 0 && cursor < row.rleSize) {
+                const unsigned index = bytes[row.rleOffset + cursor++];
+                if (index) --skip;
+                else { if (cursor == row.rleSize) return false; skip -= bytes[row.rleOffset + cursor++]; }
+            }
+            if (skip > 0) continue;
+            const int cut = row.depthOffset == SpriteRasterRow::FlatDepth ? 0 : int(row.firstColumn);
+            const int first = -skip - cut;
+            for (int x = first; x < cmd.width && cursor < row.rleSize;) {
+                const unsigned index = bytes[row.rleOffset + cursor++];
+                if (!index) {
+                    if (cursor == row.rleSize) return false;
+                    x += bytes[row.rleOffset + cursor++];
+                } else {
+                    if (x >= 0 && !paint(x, index, unsigned(x - first))) return false;
+                    ++x;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context, const Pixels& cpu,
+    bool frame = false, Pixels* precise = nullptr)
+{
+    SpriteLockScope lock(VisibleSurface);
+    const auto* pixels = VisibleSurface->Lock();
+    if (!pixels) return false;
+    const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
+        published.rows, published.bytes, published.tables, published.projections,
+        {pixels, static_cast<std::size_t>(VisibleSurface->Stride()), published.depth, published.alpha}};
+    Pixels old{}, paired{}, expected{}, high{};
+    bool ok = Read_GPU(device, context, raster.Render(device, context, input), old) && old == cpu;
+    if (ok) ok = published.indexed.Matches(published.tables) && Reference_High(input, expected);
+    RasterFailure why{};
+    ColorOutput888 output{published.indexed, 4 * 1024 * 1024};
+    auto* view = ok ? raster.Render_Checked(device, context, input, why, &output) : nullptr;
+    if (ok) ok = view && why == RasterFailure::None && output.status == ColorStatus888::Ready &&
+        Read_GPU(device, context, view, paired) && paired == cpu &&
+        Read_GPU(device, context, output.view, high) && high == expected;
+    if (ok && precise) *precise = high;
+    if (ok && frame) {
+        std::array<BGRA8, Width * Height> image;
+        for (unsigned i = 0; i < image.size(); ++i) image[i] = {expected[i]};
+        ok = FrameProbe888::CheckScene(device, context, *output.view, Width, Height, image);
+    }
+    VisibleSurface->Unlock();
+    if (!ok) std::fprintf(stderr, "Fog CPU/565/Z/RGB888 mismatch: failure=%u status=%u mode=%u.\n",
+        unsigned(why), unsigned(output.status), output.rejectedMode);
+    return ok;
 }
 
 bool Read_Composite(Pixels& frame)
@@ -248,6 +368,7 @@ bool Run(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& co
             if (bib && batch.pending[2].command.paletteOffset != body.paletteOffset) return false;
             const auto& last = batch.pending.back().command;
             if (attachment && (last.mode != SceneRasterMode::LitSprite || last.depthWrite)) return false;
+            if (!Check_Bank_Capture()) return false;
         }
         LogicalSurface = CompositeSurface;
         if (!Copy(LogicalSurface, TileSurface)) return false;
@@ -271,6 +392,74 @@ bool Run(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& co
     }
     return !dirty || ((cpu[8 * Width + 15] & 0xffffu) == Background && (cpu[10 * Width + 12] & 0xffffu) == Background);
 }
+
+bool Check_Frozen_Turret(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    // Frozen VXLs are owned index images, not a fresh scene projection. Use
+    // production Save/Load and Paint, including two parts and left clipping.
+    // This deliberately does not claim to test live VXL/HVA pose capture.
+    FrozenTurret original, frozen;
+    original.parts.push_back({Rect(-2, 0, 6, 2), -40, 1000, 0,
+        {1, 0, 2, 1, 2, 0, 2, 1, 0, 2, 0, 1}});
+    original.parts.push_back({Rect(0, 1, 4, 2), -40, 1000, 0,
+        {0, 2, 1, 0, 1, 0, 2, 1}});
+    ComPtr<IStream> stream;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || FAILED(original.Save(stream.Get())) ||
+        FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) || FAILED(frozen.Load(stream.Get()))) return false;
+    original.parts.clear();
+    stream.Reset(); // The rendered data must be owned by the loaded record.
+    PaletteClass art(RGBClass(0, 0, 0));
+    art[1] = RGBClass(16, 40, 8);
+    art[2] = RGBClass(17, 41, 9);
+    ConvertClass drawer(art, art, *TileSurface, 1, false);
+    auto* bank = PaletteBank888::Active();
+    if (!bank || drawer.Convert_Pixel(1) != drawer.Convert_Pixel(2)) return false;
+    const auto source = bank->Lookup(drawer.Get_Translate_Table(), 256);
+    if (source.pixels.size() != 256 || source.pixels[1].word != 0xff102808u ||
+        source.pixels[2].word != 0xff112909u) return false;
+    for (const auto anchor : {Point2D(14, 8), Point2D(-1, 8)}) {
+        Pixels cpu{}, high{};
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            batch.frameActive = false;
+            Clear_Batch();
+            published.commands.clear();
+            TileSurface->Fill_Rect(SceneRect, Background);
+            DepthBuffer->Fill(0xffff);
+            AlphaBuffer->Fill(127);
+            batch.frameActive = pass != 0;
+            LogicalSurface = TileSurface;
+            if (pass) {
+                // Tactical::Render_Fogged_Objects establishes the same tile scope.
+                SpriteBatchScope sprites(TileSurface);
+                frozen.Paint(drawer, anchor, SceneRect);
+            } else {
+                frozen.Paint(drawer, anchor, SceneRect);
+            }
+            if (pass) {
+                if (batch.pending.size() != 2 || !Check_Bank_Capture()) return false;
+                for (const auto& pending : batch.pending)
+                    if (pending.command.mode != SceneRasterMode::IndexedSprite || pending.command.depthWrite) return false;
+            }
+            LogicalSurface = CompositeSurface;
+            if (!Copy(LogicalSurface, TileSurface)) return false;
+            if (!pass) {
+                if (!Read_Composite(cpu)) return false;
+            } else {
+                if (!Copy(VisibleSurface, LogicalSurface) || !Compare_GPU(raster, device, context, cpu, true, &high)) return false;
+                unsigned a = 0, b = 0;
+                for (const auto pixel : high) { a += pixel == 0xff102808u; b += pixel == 0xff112909u; }
+                if (!a || !b) {
+                    std::fprintf(stderr, "Frozen turret lost independently known source low bits.\n");
+                    return false;
+                }
+            }
+        }
+    }
+    batch.frameActive = false;
+    Clear_Batch();
+    published.commands.clear();
+    return true;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -286,6 +475,9 @@ int main(int argc, char** argv)
 
     Map.MapClass::One_Time();
     ColorSetup::Set_RGB565();
+    // Start before every converter. Ordinary CPU and original GPU checks still
+    // run first; registration adds only render provenance for the paired pass.
+    PaletteBank888 paletteBank(64 * 1024 * 1024);
     RulesClass rules;
     Rule = &rules;
     static ScenarioClass scenario;
@@ -547,6 +739,7 @@ int main(int argc, char** argv)
             && Run(raster, *device.Get(), *context.Get(), tactical, cell, snapshot, true, false, true);
         if (!ok) std::fprintf(stderr, "Frozen depth fallback or preceding pixel check failed.\n");
     }
+    ok = ok && Check_Frozen_Turret(raster, *device.Get(), *context.Get());
     batch.frameActive = false;
     Clear_Batch();
     NormalDrawer = &drawer;
@@ -622,6 +815,6 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: Ordered overlapping fog clips, restored coverage, overlapping sight, fog projection, ore memory, ore drill lift and palette, building remaps, re-scouting, exact removal, masks, shifted depth clips, safe depth fallback, frozen sun tracking, RGB565 and Z on %s and replay.\n", argv[1]);
+    std::printf("PASS: Ordered overlapping fog clips, restored coverage, overlapping sight, fog projection, ore memory, ore drill lift and palette, building remaps, re-scouting, exact removal, masks, shifted depth clips, safe depth fallback, frozen sun tracking; bank provenance, paired RGB565/Z + RGB888 and saved frozen turret low bits/frame output on %s.\n", argv[1]);
     return 0;
 }

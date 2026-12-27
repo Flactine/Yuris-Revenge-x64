@@ -3,7 +3,7 @@
 
 #include "display_program.h"
 #include "../bink/video_planes.h"
-#include "dx11_movie_color.h"
+#include "scene_color.h"
 #include "window_viewport.h"
 #include "vqa_plane.h"
 
@@ -38,10 +38,11 @@ class Dx11MovieLayer {
 
     bool Initialize(ID3D11Device& device, int width, int height, UINT sourceFormat = 0)
     {
+        // Retain a compatible shader even when a movie starts in high color.
+        // An output change can happen with the same device and decoded frame.
         Programs::Code code;
-        if (FAILED(code.Load(Programs::MoviePS)) ||
-            FAILED(device.CreatePixelShader(code.data(), code.size(),
-                nullptr, shader.GetAddressOf()))) return false;
+        if (FAILED(code.Load(Programs::MoviePS)) || FAILED(device.CreatePixelShader(
+            code.data(), code.size(), nullptr, shader.GetAddressOf()))) return false;
         D3D11_BUFFER_DESC cb{};
         cb.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         cb.ByteWidth = sizeof(Geometry);
@@ -63,6 +64,21 @@ class Dx11MovieLayer {
         format = sourceFormat;
         destination = size = {width, height};
         return true;
+    }
+
+    ID3D11PixelShader* MovieShader(ID3D11DeviceContext& context) const
+    {
+        if (!requestRgb888) return shader.Get();
+        // A failed optional program falls back until the layer is recreated.
+        if (!tried888) {
+            tried888 = true;
+            Microsoft::WRL::ComPtr<ID3D11Device> device;
+            context.GetDevice(&device);
+            Programs::Code code;
+            if (FAILED(code.Load(Programs::Movie888PS)) || FAILED(device->CreatePixelShader(
+                code.data(), code.size(), nullptr, shader888.GetAddressOf()))) return shader.Get();
+        }
+        return shader888 ? shader888.Get() : shader.Get();
     }
 
     static LONG Edge(LONG edge, LONG display, LONG source)
@@ -173,7 +189,7 @@ public:
             UINT(overlay != nullptr), caption, {overlay ? (*overlay)[0] : RECT{}, overlay ? (*overlay)[1] : RECT{}}};
         context.UpdateSubresource(geometry.Get(), 0, nullptr, &data, 0, 0);
         ID3D11ShaderResourceView* sources[]{views[0].Get(), views[1].Get(), views[2].Get(), subtitleView.Get()};
-        context.PSSetShader(shader.Get(), nullptr, 0);
+        context.PSSetShader(MovieShader(context), nullptr, 0);
         context.PSSetConstantBuffers(0, 1, geometry.GetAddressOf());
         context.PSSetShaderResources(0, 4, sources);
         context.RSSetViewports(1, &area);
@@ -192,6 +208,8 @@ private:
     std::array<Texture, 3> planes;
     std::array<View, 3> views;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
+    mutable Microsoft::WRL::ComPtr<ID3D11PixelShader> shader888;
+    mutable bool tried888{};
     Microsoft::WRL::ComPtr<ID3D11Buffer> geometry;
     Texture subtitle;
     View subtitleView;

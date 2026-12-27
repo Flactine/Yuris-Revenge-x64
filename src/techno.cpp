@@ -10029,6 +10029,14 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & nativeVoxel, int frame, int
 	const auto* model=&nativeVoxel;
 	const bool aircraftBody=RTTI==RTTI_AIRCRAFT && GameExtensions::Battle::Enabled(YR_B_UNIT_ART) &&
 		Techno_Type_Class() && &nativeVoxel==&Techno_Type_Class()->Voxel;
+#if defined(YR_X64_DX11)
+	auto* request=indexedPart ? YR::Display::UnitVoxelPictureScope::Take(this) : nullptr;
+	if (request && request->replay) {
+		// The body and shadow already consumed the decision. Reuse it if
+		// this indexed part has to be drawn through the software atlas.
+		brightness=request->picture.brightness;
+	} else
+#endif
 	if (aircraftBody || GameExtensions::Battle::Enabled(YR_B_VOXEL)) {
 		const auto opt=GameExtensions::Battle::Picture(YR_B_VOXEL,this,frame,brightness);
 		if (!opt.visible) return;
@@ -10076,6 +10084,12 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & nativeVoxel, int frame, int
 		GameExtensions::Battle::Colorize(*this,YR_B_COLOR_VOXEL,Map[Center_Coord().As_Cell()].Is_Shrouded(),brightness,tint);
 	const auto& matrix=adjusted ? *adjusted : nativeMatrix;
 	const auto& voxeldata=*model;
+#if defined(YR_X64_DX11)
+	if (request && !request->replay) {
+		request->picture={model,frame,key,brightness,point,matrix};
+		return;
+	}
+#endif
 #else
 	const auto& voxeldata=nativeVoxel;
 	const auto& point=nativePoint;
@@ -10231,10 +10245,13 @@ void TechnoClass::Techno_Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, in
 				~RestoreShadow() { shadowMotionFrame=previous; nested=false; }
 			} restore{redisplay,shadowMotionFrame};
 			redisplay=true;
+			// -1 follows the live HVA frame, including rotors on a stationary jumpjet.
+			const unsigned liveFrame=Is_Foot() ?
+				unsigned(static_cast<const FootClass*>(this)->TotalFramesWalked)%unsigned(frames) : 0u;
 			// Each selected layer needs one draw with its own motion transform.
 			for (int i=0;i<n;++i) {
 				if (unsigned(selected[i])>=unsigned(layers) || motion[i]<-1 || motion[i]>=frames) continue;
-				shadowMotionFrame=motion[i]<0?0u:unsigned(motion[i]);
+				shadowMotionFrame=motion[i]<0?liveFrame:unsigned(motion[i]);
 				Techno_Draw_Voxel_Shadow(voxeldata,selected[i],-1,cache,cliprect,point,matrix,
 					false,surface,shadow_x,shadow_y);
 			}

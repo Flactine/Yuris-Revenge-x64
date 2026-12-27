@@ -185,7 +185,7 @@ inline bool Submit(Image &image)
     return writer.Submit(image, time, parallel) != Writer::Result::Failed;
 }
 
-inline bool Capture(HWND window, DSurface &surface, Image &image)
+inline bool Capture_Surface(HWND window, DSurface &surface, Image &image)
 {
     RECT client{};
     if (!window || IsIconic(window) || !GetClientRect(window, &client) ||
@@ -221,5 +221,32 @@ inline bool Capture(HWND window, DSurface &surface, Image &image)
     const bool copied = bytes == surface.Bytes_Per_Pixel() && image.Copy(src, surface.Stride());
     const Rect unchanged(0, 0, 0, 0);
     return surface.Unlock_Region(&unchanged) && copied;
+}
+
+// Shared screenshot selection: a failed preferred read must never retain a
+// partial/stale image or prevent the original surface fallback.
+template<class Preferred, class Fallback>
+inline bool CapturePreferred(Image& image, Preferred&& preferred, Fallback&& fallback)
+{
+    image.pixels.reset();
+    if (preferred(image) && image.pixels) return true;
+    image.pixels.reset();
+    return fallback(image);
+}
+
+inline bool CopyBGRA(Image& image, const void* pixels, unsigned width, unsigned height, std::size_t pitch)
+{
+    if (!pixels || width > INT_MAX || height > INT_MAX || pitch > INT_MAX) return false;
+    return image.Prepare(int(width), int(height), 4, 0xff0000, 0xff00, 0xff) && image.Copy(pixels, int(pitch));
+}
+
+using PreferredCapture = bool (*)(HWND, Image&);
+inline bool Capture(HWND window, DSurface& surface, Image& image, PreferredCapture preferred = nullptr)
+{
+    RECT client{};
+    if (!window || IsIconic(window) || !GetClientRect(window, &client) ||
+        client.right <= 0 || client.bottom <= 0) return false;
+    return CapturePreferred(image, [&](Image& output) { return preferred && preferred(window, output); },
+        [&](Image& output) { return Capture_Surface(window, surface, output); });
 }
 }

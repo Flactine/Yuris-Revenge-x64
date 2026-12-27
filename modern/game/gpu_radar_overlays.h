@@ -18,6 +18,7 @@ struct RadarOverlays {
     std::vector<SpriteRasterRow> rows;
     std::vector<unsigned> bytes;
     std::vector<unsigned short> palettes;
+    HudPalette888 palette888;
 
     void Clear()
     {
@@ -26,6 +27,7 @@ struct RadarOverlays {
         rows.clear();
         bytes.clear();
         palettes.clear();
+        palette888.Clear();
     }
 
     bool Append_Shape(const HudShapeDraw& draw)
@@ -42,8 +44,13 @@ struct RadarOverlays {
             if (draw.palette && Append_Hud_Shape_Rows(draw, store, [&](auto row) { rows.push_back(row); })) {
                 // Consecutive beacons of one player share a converter. Compare
                 // the actual table so changes made in place are also captured.
-                if (!firstColor || std::memcmp(draw.palette, palettes.data() + firstColor - 256, 512))
-                    palettes.insert(palettes.end(), draw.palette, draw.palette + 256);
+                palette888.Complete(palettes);
+                const auto high = HudPalette888::Lookup(draw.palette);
+                if (!firstColor || std::memcmp(draw.palette,palettes.data()+firstColor-256,512) ||
+                    !palette888.Same_Last(draw.palette,high)) {
+                    palette888.Append(draw.palette,high);
+                    palettes.insert(palettes.end(),draw.palette,draw.palette+256);
+                }
                 commands.push_back(Hud_Shape_Command(draw, firstRow, SpriteRasterCommand::NoShade,
                     static_cast<unsigned>(palettes.size()) - 256));
                 bounds = Hud_Union(bounds, draw.dest);
@@ -54,6 +61,7 @@ struct RadarOverlays {
         bytes.resize(firstWord);
         rows.resize(firstRow);
         palettes.resize(firstColor);
+        palette888.Trim(firstColor);
         return false;
     }
 
@@ -113,13 +121,15 @@ struct RadarOverlays {
     void Replay(unsigned short* dest, int pitch, Point2D origin = {0, 0}) const;
 
     void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
-        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables) const
+        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables,
+        SceneColors888* high = nullptr) const
     {
         // Only visible edges and SHP rows are relocated, once per publication.
         const auto first = static_cast<unsigned>(outRows.size());
         const auto offset = static_cast<unsigned>(outBytes.size()) * 4u;
         const auto tableOffset = static_cast<unsigned>(tables.size());
         tables.insert(tables.end(), palettes.begin(), palettes.end());
+        if (high) high->AppendHud(tables,tableOffset,palette888.pixels);
         outBytes.insert(outBytes.end(), bytes.begin(), bytes.end());
         for (auto row : rows) {
             row.rleOffset += offset;
@@ -153,6 +163,7 @@ struct RadarPanel : RadarOverlays {
         // a duplicate would resend all its rows on every subsequent present.
         return frame == next.frame && bounds == next.bounds &&
             commands.front().mode == next.commands.front().mode && palettes == next.palettes &&
+            palette888.Same(next.palette888) &&
             rows.size() == next.rows.size() && bytes == next.bytes &&
             !std::memcmp(rows.data(), next.rows.data(), rows.size() * sizeof(SpriteRasterRow));
     }
@@ -171,10 +182,11 @@ struct RadarPanel : RadarOverlays {
     }
 
     void Publish(const Point2D& shift, std::vector<SpriteRasterCommand>& outCommands,
-        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables) const
+        std::vector<SpriteRasterRow>& outRows, std::vector<unsigned>& outBytes, std::vector<unsigned>& tables,
+        SceneColors888* high = nullptr) const
     {
-        if (under) under->Publish(shift, outCommands, outRows, outBytes, tables);
-        RadarOverlays::Publish(shift, outCommands, outRows, outBytes, tables);
+        if (under) under->Publish(shift, outCommands, outRows, outBytes, tables, high);
+        RadarOverlays::Publish(shift, outCommands, outRows, outBytes, tables, high);
     }
 };
 

@@ -2,6 +2,7 @@
 #include "../dx11_frame_renderer.h"
 #include "../dx11_movie_layer.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -83,7 +84,8 @@ struct Source {
 };
 
 void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& base,
-    const Dx11MovieLayer& layer, const AVFrame* movie, SIZE client, POINT origin, const RECT (&cover)[2])
+    const Dx11MovieLayer& layer, const AVFrame* movie, SIZE client, POINT origin, const RECT (&cover)[2],
+    const unsigned* high = nullptr, bool roundedYuv = false)
 {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = client.cx;
@@ -117,15 +119,24 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRender
             + y * mapped.RowPitch);
         for (LONG x = 0; x < client.cx; ++x) {
             const auto point = WindowPresentation::Map_Viewport_Point(viewport, Logical, {x, y});
-            unsigned expected = point.inside ? Base : 0;
+            unsigned expected = Rgba(point.inside ? Base : 0);
+            bool allowRounding = false;
             const auto sx = point.logical.x - origin.x, sy = point.logical.y - origin.y;
             if (movie && point.inside && sx >= 0 && sx < Width && sy >= 0 && sy < Height
                 && !PtInRect(&cover[0], point.logical) && !PtInRect(&cover[1], point.logical)) {
-                expected = reinterpret_cast<const unsigned short*>(movie->data[0] + sy * movie->linesize[0])[sx];
+                expected = high ? high[sy * Width + sx]
+                                : Rgba(reinterpret_cast<const unsigned short*>(movie->data[0] + sy * movie->linesize[0])[sx]);
+                allowRounding = roundedYuv;
             }
-            if (row[x] != Rgba(expected)) {
+            if (row[x] != expected) {
+                if (allowRounding && (row[x] >> 24) == 255) {
+                    bool close = true;
+                    for (unsigned shift : {0, 8, 16})
+                        close &= std::abs(int((row[x] >> shift) & 255) - int((expected >> shift) & 255)) <= 1;
+                    if (close) continue;
+                }
                 std::fprintf(stderr, "%ldx%ld (%ld,%ld) source (%ld,%ld) got %08X expected %08X\n",
-                    client.cx, client.cy, x, y, sx, sy, row[x], Rgba(expected));
+                    client.cx, client.cy, x, y, sx, sy, row[x], expected);
                 std::exit(1);
             }
         }
@@ -136,6 +147,7 @@ void Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRender
 void Check_Vqa(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& base, AVFrame& reference)
 {
     constexpr int width = 119, height = 93, stride = 128;
+    std::vector<unsigned> rgba(requestRgb888 ? Width * Height : 0);
     std::vector<unsigned short> words(stride * height);
     std::vector<unsigned char> indices(stride * height);
     unsigned char palette[768]{};
@@ -171,13 +183,68 @@ void Check_Vqa(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRend
                 else if (format == Format::RGB555) {
                     dest[x] = ((word >> 10 & 31) << 11) | ((word >> 5 & 31) << 6) | (word & 31);
                 } else dest[x] = word;
+                if (requestRgb888) {
+                    auto& c = rgba[y * Width + x];
+                    c = Rgba(dest[x]);
+                    if (indexed) {
+                        const auto expand = [](unsigned n) { return (n << 2) | (n >> 4); };
+                        c = 0xff000000u | expand(rgb[0]) | (expand(rgb[1]) << 8) | (expand(rgb[2]) << 16);
+                        if (transparent && !indices[i]) c = Rgba(Base);
+                    } else if (format == Format::RGB555) {
+                        const auto g = (word >> 5) & 31u;
+                        c = (c & ~0xff00u) | (((g << 3) | (g >> 2)) << 8);
+                    }
+                    if (v == 49 && u > 40 && u < 43) c = Rgba(cue[u - 40]);
+                }
                 if (indexed && transparent && !indices[i]) dest[x] = Base;
                 if (v == 49 && u > 40 && u < 43) dest[x] = cue[u - 40];
             }
         }
-        Compare(device, context, base, layer, &reference, {1365, 769}, origin, Clear);
-        Compare(device, context, base, layer, &reference, {517, 481}, origin, Cover);
+        const auto* high = rgba.empty() ? nullptr : rgba.data();
+        Compare(device, context, base, layer, &reference, {1365, 769}, origin, Clear, high);
+        if (high && indexed) {
+            // A display change during a paused frame cannot depend on a fresh upload.
+            requestRgb888 = false;
+            Compare(device, context, base, layer, &reference, {517, 481}, origin, Cover);
+            requestRgb888 = true;
+        }
+        Compare(device, context, base, layer, &reference, {517, 481}, origin, Cover, high);
         transparent = true;
+    }
+}
+
+// Independent BT.601 reference. Only YUV conversion allows one channel LSB
+// for Q16 vs floating-point rounding. VQA, 565 and occlusion stay exact.
+void Check_Yuv888(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& base, Source& source)
+{
+    Dx11MovieLayer layer;
+    std::vector<unsigned> rgba(Width * Height);
+    for (bool full : {false, true}) {
+        const auto frame = source.Prepare(17 + full, 11 + full, full);
+        Check(layer.Upload(device, context, frame, {}), "RGB888 YUV frame");
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                const double luma = (frame.data[0][y * frame.pitch[0] + x] - (full ? 0 : 16)) * (full ? 1.0 : 255.0 / 219);
+                const auto chroma = [&](int i) {
+                    return (frame.data[i][y / 2 * frame.pitch[i] + x / 2] - 128) * (full ? 1.0 : 255.0 / 224);
+                };
+                const auto channel = [](double n) { return unsigned(std::clamp(n + 0.5, 0.0, 255.0)); };
+                const double red = 1.402 * chroma(2), blue = 1.772 * chroma(1);
+                const double green = -(0.299 * red + 0.114 * blue) / 0.587;
+                rgba[y * Width + x] = 0xff000000u | channel(luma + red) |
+                    (channel(luma + green) << 8) | (channel(luma + blue) << 16);
+            }
+        }
+        Compare(device, context, base, layer, source.rgb, Logical, {}, Clear, rgba.data(), true);
+        // Repeated serial must reuse the uploaded planes, including the range.
+        std::memset(source.yuv->data[0], 0, Height * frame.pitch[0]);
+        Check(layer.Upload(device, context, frame, {-37, -19}), "RGB888 retained YUV");
+        const unsigned short ink[]{0, 0x1234, 0xffff};
+        Check(layer.Set_Caption(device, context, {231, 89, 234, 90}, {3, 1}, ink, 6), "RGB888 cue");
+        rgba[89 * Width + 232] = Rgba(ink[1]);
+        rgba[89 * Width + 233] = Rgba(ink[2]);
+        Compare(device, context, base, layer, source.rgb, {1365, 769}, {-37, -19}, Cover, rgba.data(), true);
+        layer.Clear_Caption();
     }
 }
 
@@ -227,6 +294,10 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context)
         layer = {};
         Compare(device, context, base, layer, nullptr, {691, 395}, {}, Clear);
     }
+    requestRgb888 = true;
+    Check_Vqa(device, context, base, *source.rgb);
+    Check_Yuv888(device, context, base, source);
+    requestRgb888 = false;
 }
 } // namespace
 
@@ -242,6 +313,6 @@ int main(int argc, char** argv)
     if (hardware && FAILED(result)) return 77;
     Check(SUCCEEDED(result), "create device");
     Run(*device.Get(), *context.Get());
-    std::printf("PASS %s: BIK YUV420P, VQA indexed/RGB555/RGB565, captions, scaling, clipping and reset.\n", argv[1]);
+    std::printf("PASS %s: RGB565 + RGB888 BIK YUV420P (limited/full), VQA indexed/RGB555/RGB565, captions, scaling, clipping and reset.\n", argv[1]);
     return 0;
 }

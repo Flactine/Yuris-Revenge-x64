@@ -58,6 +58,7 @@ bool Freeze_Chrono(Surface& source, int reservedRows)
             image.depth.assign(count, 0xffff);
             image.alpha.assign(count, 127);
             image.Dispatch_Base(0, 0);
+            if (PaletteBank888::Active()) image.indexed.BindBase(image.tables);
         }
         image.surface = nullptr; // The temporary surface may be destroyed before presentation.
         const SpriteLockScope suppress(&source);

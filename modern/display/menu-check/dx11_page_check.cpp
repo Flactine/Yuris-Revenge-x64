@@ -18,6 +18,7 @@
 #include "ramfile.h"
 #include "srfcache.h"
 #include "game/gpu_page_art.h"
+#include "rgb888_page_check.h"
 #include "simd/planes.h"
 #include "display/battle_presentation.h"
 #include "game/loading_bar.h"
@@ -1621,14 +1622,16 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
 
 int main(int argc, char** argv)
 {
-    Check(argc == 3, "driver and MIX directory");
+    Check(argc == 2 || argc == 3,"driver [MIX directory]; omit MIX for isolated RGB888 page check");
     YR::Simd::Initialize("Auto");
     const bool hardware = std::strcmp(argv[1], "hardware") == 0;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const auto hr = D3D11CreateDevice(nullptr, hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP,
-        nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf());
+        nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,nullptr,0,D3D11_SDK_VERSION,device.GetAddressOf(),nullptr,context.GetAddressOf());
     if (hardware && FAILED(hr)) return 77;
     Check(SUCCEEDED(hr), "device");
+    if (argc == 2) return PageProbe888::CheckPages(*device.Get(),*context.Get()) ? 0 : 1;
+    Check(PageProbe888::CheckPages(*device.Get(),*context.Get()),"isolated RGB888 page check");
     Test(*device.Get(), *context.Get(), argv[2]);
 }

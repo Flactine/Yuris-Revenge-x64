@@ -4,6 +4,7 @@
 #include "render_pass.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #include "../game/frame_cost.h"
+#include "../game/debug_log.h"
 #include "render_probe.h"
 #include "../game/performance_hud.h"
 #include <chrono>
@@ -12,12 +13,15 @@
 #include "dx11_frame_renderer.h"
 #include "dx11_cursor.h"
 #include "dx11_sprite_raster.h"
+#include "scene_color.h"
+#include "screenshot_readback.h"
 #include "dx11_bloom.h"
 
 #include <dxgi1_6.h>
 
 #include <algorithm>
 #include <new>
+#include <optional>
 #include <utility>
 
 namespace YR::Display {
@@ -80,6 +84,31 @@ struct Dx11Presenter::State {
     RECT bloomWorld{};
     WaterView water{};
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    ColorStatus888 rasterColor = ColorStatus888::MissingTable;
+    unsigned blockedMode = ~0u;
+    unsigned colorSeen{}, colorSamples{}, highSamples{};
+    void ReportColor(ColorStatus888 reason) noexcept
+    {
+        if (!requestRgb888 || !DebugLog::enabled) return;
+        constexpr const char* names[] = {"pending", "indexed", "missing_table", "unsupported_batch",
+            "budget", "allocation", "shader", "render_failed", "composite", "software"};
+        static_assert(unsigned(ColorStatus888::Software)+1 == ARRAYSIZE(names));
+        const auto flag = 1u << unsigned(reason);
+        const bool high = reason == ColorStatus888::Ready;
+        if (reason != ColorStatus888::Software) {
+            ++colorSamples;
+            highSamples += high;
+        }
+        // First observation per cause and a periodic coverage count. Never
+        // write one line per frame when mixed scenes alternate formats.
+        if ((colorSeen & flag) && (reason == ColorStatus888::Software || colorSamples % 600)) return;
+        colorSeen |= flag;
+        DebugLog::Write("scene-color: output=%s reason=%s mode=%d high=%u/%u",
+            high ? "RGB888" : "RGB565", names[unsigned(reason)],
+            reason == ColorStatus888::UnsupportedBatch || reason == ColorStatus888::MissingTable ?
+                int(blockedMode) : -1, highSamples, colorSamples);
+    }
+
     // Profile one scene in 17 (coprime with the 8/120 tick groups). One
     // outstanding triplet per device. Never flush or wait for the GPU.
     ComPtr<ID3D11Query> disjoint, start, finish;
@@ -87,6 +116,27 @@ struct Dx11Presenter::State {
 #ifdef YR_ZEP_BENCHMARK
     VxlBench::ProjectionTiming projectionTiming;
     VxlBench::SubmissionProgress progress;
+    ComPtr<IDXGIAdapter3> memoryAdapter;
+    unsigned memoryPhase{};
+
+    void ObserveBenchmark()
+    {
+        const bool battle = PerfHud::presentation.drawing;
+        progress.Observe(*device.Get(), *context.Get(), battle);
+        // Per-process residency is sampled separately from reserved color
+        // capacities. Older DXGI and unsupported segments report no sample.
+        auto* sample = VxlBench::current;
+        if (!battle || !sample || !memoryAdapter || memoryPhase++ % 31) return;
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (SUCCEEDED(memoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
+            ++sample->video_local_samples;
+            sample->video_local_bytes = (std::max)(sample->video_local_bytes, info.CurrentUsage);
+        }
+        if (SUCCEEDED(memoryAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &info))) {
+            ++sample->video_shared_samples;
+            sample->video_shared_bytes = (std::max)(sample->video_shared_bytes, info.CurrentUsage);
+        }
+    }
 #endif
     bool reporting{}, profiling{};
     unsigned revision{};
@@ -162,6 +212,7 @@ struct Dx11Presenter::State {
     }
 #endif
     ID3D11ShaderResourceView* scene = nullptr;
+    ID3D11ShaderResourceView* scene888 = nullptr; // Borrowed for exactly the same lifetime as scene.
     UINT sceneWidth = 0;
     UINT sceneHeight = 0;
     UINT bufferWidth = 0;
@@ -227,6 +278,9 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
     ComPtr<IDXGIAdapter> adapter;
     result = dxgiDevice->GetAdapter(adapter.GetAddressOf());
     if (FAILED(result)) return result;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11) && defined(YR_ZEP_BENCHMARK)
+    adapter.As(&next->memoryAdapter);
+#endif
     ComPtr<IDXGIFactory1> factory;
     result = adapter->GetParent(IID_PPV_ARGS(factory.GetAddressOf()));
     if (FAILED(result)) return result;
@@ -321,11 +375,17 @@ HRESULT Dx11Presenter::Submit(Rgb565FrameView frame, FrameDamage damage)
     if (!state) return E_UNEXPECTED;
     const HRESULT result = state->renderer.Upload(*state->device.Get(), *state->context.Get(), frame, damage);
     if (FAILED(result)) return result;
-    state->scene = nullptr;
+    state->scene = state->scene888 = nullptr;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+#ifdef YR_ZEP_BENCHMARK
+    if (PerfHud::presentation.drawing) YR_VXL_ADD(color_software, 1);
+#endif
+    state->ReportColor(ColorStatus888::Software);
+#endif
     return Redraw();
 }
 
-HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
+HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene, const SceneColors888* colors)
 {
     if (!state) return E_UNEXPECTED;
     // A later software frame must include changes made during scene rendering.
@@ -335,7 +395,18 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene)
     FrameCost::Timer raster_cost(FrameCost::SceneRaster);
 #endif
     RasterFailure failure;
-    state->scene = state->spriteRaster.Render_Checked(*state->device.Get(), *state->context.Get(), scene, failure);
+    // Only opt-in batches attempt the extra plane. Bound allocations even if
+    // the texture dimensions pass D3D validation on a low-memory device.
+    std::optional<ColorOutput888> extra;
+    if (colors && requestRgb888) extra.emplace(ColorOutput888{*colors, ColorOutput888::DefaultBudget});
+    state->scene = state->spriteRaster.Render_Checked(*state->device.Get(), *state->context.Get(), scene, failure,
+        extra ? &*extra : nullptr);
+    state->scene888 = extra ? extra->view : nullptr;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    state->rasterColor = extra ? extra->status : ColorStatus888::MissingTable;
+    state->blockedMode = extra ? extra->rejectedMode : ~0u;
+    if (!state->scene) state->ReportColor(ColorStatus888::RenderFailed);
+#endif
     if (!state->scene) {
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
         raster_cost.Stop();
@@ -375,13 +446,20 @@ void Dx11Presenter::Allow_Upscale(bool allow) noexcept
     if (state) state->renderer.Allow_Upscale(allow);
 }
 
-HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical)
+HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical,
+    ID3D11ShaderResourceView* colors)
 {
     if (!state || !deferredPresent || !state->target) return E_UNEXPECTED;
     // The borrowed page draws only into the back buffer. Keep both the
     // RGB565 texture and the retained tactical scene intact under it.
-    if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
-            state->bufferWidth, state->bufferHeight, pixels, logical.cx, logical.cy)) return E_FAIL;
+    // A page is a UI surface: never attach the retained world's lights,
+    // water, SMAA or emission buffers. Retry its own compatible view.
+    const auto draw = [&](ID3D11ShaderResourceView& view, FrameSceneColor format) {
+        return state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
+            state->bufferWidth, state->bufferHeight, view, logical.cx, logical.cy,
+            {}, nullptr, {}, 0, nullptr, 1, 0, nullptr, nullptr, {}, nullptr, {}, format);
+    };
+    if (!(colors && requestRgb888 && draw(*colors, FrameSceneColor::BGRA8)) && !draw(pixels, FrameSceneColor::RGB565)) return E_FAIL;
     const HRESULT result = state->device->GetDeviceRemovedReason();
     *deferredPresent = SUCCEEDED(result);
     return result;
@@ -399,6 +477,16 @@ HRESULT Dx11Presenter::Draw_Battle_Hud()
     if (!state || !deferredPresent || !*deferredPresent || !state->target) return E_UNEXPECTED;
     return state->renderer.Draw_Battle_Hud(*state->device.Get(), *state->context.Get(), *state->target.Get(),
         state->bufferWidth, state->bufferHeight);
+}
+
+bool Dx11Presenter::Capture_Screenshot(const ScreenshotConsumer& consume)
+{
+    if (!state || !deferredPresent || !*deferredPresent || state->minimized || !state->target) return false;
+    ComPtr<ID3D11Resource> resource;
+    state->target->GetResource(resource.GetAddressOf());
+    ComPtr<ID3D11Texture2D> texture;
+    if (FAILED(resource.As(&texture))) return false;
+    return ReadScreenshotTexture(*state->device.Get(), *state->context.Get(), *texture.Get(), consume);
 }
 
 bool Dx11Presenter::Retains_Sprite_Scene() const noexcept
@@ -457,7 +545,7 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)
     if (FAILED(reason)) return reason;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #ifdef YR_ZEP_BENCHMARK
-    state->progress.Observe(*state->device.Get(), *state->context.Get(), PerfHud::presentation.drawing);
+    state->ObserveBenchmark();
 #endif
     FrameCost::Add(FrameCost::Presents);
     if (FrameCost::active && Uses_Warp()) FrameCost::Add(FrameCost::WarpPresents);
@@ -482,14 +570,32 @@ HRESULT Dx11Presenter::Redraw()
     if (state->scene) {
         const auto bloomSettings = Get_Bloom_Settings();
         auto* composite = state->spriteRaster.Extension_View();
-        if (!state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
-                state->bufferWidth, state->bufferHeight, composite ? *composite : *state->scene, state->sceneWidth, state->sceneHeight,
-                Frame_Layout(), bloomSettings.enabled ? state->bloom : nullptr, state->bloomWorld, bloomSettings.intensity,
+        // Effects can change while the scene is retained. The high-precision
+        // path declines unsupported composites before binding or clearing the
+        // target. In that case display this submission's complete 565 result.
+        const auto draw = [&](ID3D11ShaderResourceView& view, FrameSceneColor format) {
+            auto* bloom = bloomSettings.enabled ? state->bloom : nullptr;
+            return state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
+                state->bufferWidth, state->bufferHeight, view, state->sceneWidth, state->sceneHeight,
+                Frame_Layout(), bloom, state->bloomWorld,
+                bloom || format == FrameSceneColor::RGB565 ? bloomSettings.intensity : 0.f,
                 state->spriteRaster.Emission_View(), bloomSettings.exposure, bloomSettings.debug,
                 state->spriteRaster.Bloom_Visibility_View(), state->spriteRaster.Water_View(), state->water,
-                state->spriteRaster.Reflection_View(), state->bloomProcessor.Composite_Bounds())) {
-            return E_FAIL;
+                state->spriteRaster.Reflection_View(), state->bloomProcessor.Composite_Bounds(), format);
+        };
+        const bool high = !composite && state->scene888 && requestRgb888 && draw(*state->scene888, FrameSceneColor::BGRA8);
+        if (!high && !draw(composite ? *composite : *state->scene, FrameSceneColor::RGB565)) return E_FAIL;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+#ifdef YR_ZEP_BENCHMARK
+        // Count the view that survived composition. A requested mode or
+        // successful raster by itself does not prove the image reached it.
+        if (PerfHud::presentation.drawing) {
+            YR_VXL_ADD(color_scene, 1);
+            if (high) YR_VXL_ADD(color_high, 1);
         }
+#endif
+        state->ReportColor(state->scene888 && !high ? ColorStatus888::Composite : state->rasterColor);
+#endif
     } else if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),
                    state->bufferWidth, state->bufferHeight, Frame_Layout())) {
         return S_FALSE;
@@ -500,7 +606,7 @@ HRESULT Dx11Presenter::Redraw()
     }
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #ifdef YR_ZEP_BENCHMARK
-    state->progress.Observe(*state->device.Get(), *state->context.Get(), PerfHud::presentation.drawing);
+    state->ObserveBenchmark();
 #endif
     FrameCost::Add(FrameCost::Presents);
     if (FrameCost::active && Uses_Warp()) FrameCost::Add(FrameCost::WarpPresents);

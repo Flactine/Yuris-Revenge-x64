@@ -23,7 +23,7 @@ Coverage<SpriteRasterRow> Rect_Coverage(const Rect& area);
 Coverage<SpriteRasterRow> Coverage_On(const PendingDraw& pending, const Surface* surface);
 bool Acquire_Mouse_Mutex(void*& mutex, DWORD timeout);
 unsigned Store_Diamond(const void* pixels);
-unsigned Store_Table(const unsigned short* values, int size);
+unsigned Store_Table(const unsigned short* values, int size, SceneColors888::Role role = SceneColors888::Role::Palette);
 int Clear_Depth_Rows(RasterBufferAddress first, const Rect& planes);
 void Publish_Alpha(PublishedScene& scene, RasterBufferAddress first, const Rect& planes);
 bool Replay(const PendingDraw& pending);

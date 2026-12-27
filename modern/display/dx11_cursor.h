@@ -27,7 +27,7 @@ public:
             nullptr, shader.GetAddressOf());
         if (FAILED(result)) return result;
         D3D11_BUFFER_DESC desc{};
-        desc.ByteWidth = sizeof(Constants);
+        desc.ByteWidth = sizeof(Constants<unsigned short>);
         desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         return device.CreateBuffer(&desc, nullptr, constants.GetAddressOf());
     }
@@ -58,23 +58,28 @@ public:
         if (FAILED(result)) return result;
 
         // The caller can animate both buffers in place. Upload just this frame's tightly
-        // packed indices and the 512-byte palette, without retaining CPU pointers.
+        // packed indices and one palette row, without retaining CPU pointers.
         const D3D11_BOX region{0, 0, 0, cursor.width, cursor.height, 1};
         context.UpdateSubresource(texture.Get(), 0, &region, cursor.indices, cursor.width, 0);
-        Constants data;
-        data.logical = logical;
-        data.origin = {viewport.left, viewport.top};
-        data.extent = {width, height};
-        data.position = {cursor.x, cursor.y};
-        std::memcpy(data.palette, cursor.palette, sizeof(data.palette));
-        context.UpdateSubresource(constants.Get(), 0, nullptr, &data, 0, 0);
+        const bool high = cursor.colors.size() == 256 && Ensure_Colors(context);
+        const auto upload = [&]<typename Pixel>(const Pixel* row, ID3D11Buffer* buffer) {
+            Constants<Pixel> data;
+            data.logical = logical;
+            data.origin = {viewport.left, viewport.top};
+            data.extent = {width, height};
+            data.position = {cursor.x, cursor.y};
+            std::memcpy(data.palette, row, sizeof(data.palette));
+            context.UpdateSubresource(buffer, 0, nullptr, &data, 0, 0);
+        };
+        if (high) upload(cursor.colors.data(), constants888.Get());
+        else upload(cursor.palette, constants.Get());
 
         auto* output = &target;
         context.OMSetRenderTargets(1, &output, nullptr);
         const auto clipped = Viewport(area);
         context.RSSetViewports(1, &clipped);
-        context.PSSetShader(shader.Get(), nullptr, 0);
-        context.PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+        context.PSSetShader(high ? shader888.Get() : shader.Get(), nullptr, 0);
+        context.PSSetConstantBuffers(0, 1, high ? constants888.GetAddressOf() : constants.GetAddressOf());
         context.PSSetShaderResources(0, 1, view.GetAddressOf());
         YR_VXL_ADD(draws,1);
         context.Draw(3, 0);
@@ -126,14 +131,37 @@ private:
         return S_OK;
     }
 
+    // Optional objects are created once per device on the first draw with
+    // a real source row. A failed allocation leaves the legacy cursor usable.
+    bool Ensure_Colors(ID3D11DeviceContext& context)
+    {
+        if (tried888) return constants888 != nullptr;
+        tried888 = true;
+        Microsoft::WRL::ComPtr<ID3D11Device> device;
+        context.GetDevice(&device);
+        Programs::Code code;
+        if (FAILED(code.Load(Programs::Cursor888PS)) ||
+            FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &shader888))) return false;
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof(Constants<BGRA8>);
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        return SUCCEEDED(device->CreateBuffer(&desc, nullptr, &constants888));
+    }
+
+    template<class Pixel>
     struct Constants {
         SIZE logical;
         POINT origin;
         SIZE extent;
         POINT position;
-        unsigned short palette[256];
+        Pixel palette[256];
     };
-    static_assert(sizeof(Constants) == 32 + 512);
+    static_assert(sizeof(Constants<unsigned short>) == 32 + 512);
+    static_assert(sizeof(Constants<BGRA8>) == 32 + 1024);
+
+    bool tried888{};
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> shader888;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> constants888;
 
     Microsoft::WRL::ComPtr<ID3D11PixelShader> shader;
     Microsoft::WRL::ComPtr<ID3D11Buffer> constants;

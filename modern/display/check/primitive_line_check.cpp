@@ -14,6 +14,7 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "game/gpu_effect_line.h"
 #include "game/extensions/cone_raster.h"
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -520,14 +521,15 @@ bool Check_Effects(DSurface& target)
 
 template<class DrawEffects>
 bool Compare_Depth_Lines(ID3D11Device& device, ID3D11DeviceContext& context,
-    DSurface& target, Surface& visible, SceneRasterMode mode, DrawEffects draw, bool mixed = false)
+    DSurface& target, Surface& visible, SceneRasterMode mode, DrawEffects draw, bool mixed = false,
+    unsigned short background = Background, bool partialReplay = false)
 {
     Pixels expected, actual, depth, alpha, blank;
-    blank.fill(Background);
+    blank.fill(background);
     const auto reset = [&] {
         Clear_Batch();
         batch.frameActive = false;
-        if (!target.Fill_Rect(Area, Background) || !DepthBuffer->Fill(0xffff) || !AlphaBuffer->Fill(127)) return false;
+        if (!target.Fill_Rect(Area, background) || !DepthBuffer->Fill(0xffff) || !AlphaBuffer->Fill(127)) return false;
         for (int y = 0; y < Height; ++y) {
             auto* a = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({0, y}));
             auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0, y}));
@@ -577,10 +579,88 @@ bool Compare_Depth_Lines(ID3D11Device& device, ID3D11DeviceContext& context,
     if (!Check(!published.commands.empty(), "depth line not published") ||
         !Render(device, context, visible, expected, &alpha, 0, &depth) ||
         !Read(visible, actual) || !Check(actual == expected, "published depth line mismatch")) return false;
+    if (partialReplay) {
+        // Materialize a narrow intersecting region before the remaining blocks.
+        // The final full read checks that replay order, color and Z survive it.
+        const auto pending = batch.pending.size();
+        SpriteAccessScope first(&target, Rect(19, 11, 13, 19));
+        if (!Check(batch.pending.size() < pending, "partial beam access did not replay a block")) return false;
+    }
     Flush_Sprite_Batch();
     if (!Read(target, actual) || !Check(actual == expected, "pending depth line mismatch")) return false;
     readDepth(actual);
     return Check(actual == depth, "pending line Z mismatch");
+}
+
+// Independent legacy arithmetic pins the zero-fill contract even when CPU and
+// GPU share the same erroneous conversion. Exercise every word in each layout.
+bool Check_Effect_Color_Layouts()
+{
+    struct Layout { int rl, rr, gl, gr, bl, br; };
+    const Layout saved{DSurface::RedLeft, DSurface::RedRight, DSurface::GreenLeft,
+        DSurface::GreenRight, DSurface::BlueLeft, DSurface::BlueRight};
+    const auto set = [](Layout v) {
+        DSurface::RedLeft = v.rl; DSurface::RedRight = v.rr;
+        DSurface::GreenLeft = v.gl; DSurface::GreenRight = v.gr;
+        DSurface::BlueLeft = v.bl; DSurface::BlueRight = v.br;
+    };
+    bool ok = true;
+    for (const Layout v : {Layout{3,11,2,5,3,0}, Layout{3,10,3,5,3,0},
+        Layout{3,11,3,6,2,0}, Layout{2,10,3,5,3,0}}) {
+        set(v);
+        const bool is565 = Effect_Line_Is565();
+        for (unsigned word = 0; word < 65536; ++word) {
+            const auto rgb = Expand_Effect_Line_Color(static_cast<unsigned short>(word), is565);
+            if (rgb.Get_Red() != ((word >> v.rr << v.rl) & 255u) ||
+                rgb.Get_Green() != ((word >> v.gr << v.gl) & 255u) ||
+                rgb.Get_Blue() != ((word >> v.br << v.bl) & 255u)) {
+                std::fprintf(stderr, "effect expansion mismatch at %04x layout %d/%d/%d\n",
+                    word, v.rr, v.gr, v.br);
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) break;
+        // Trail/shaded alpha can exceed full brightness. Check packing before
+        // truncation, including carries into neighboring packed channels.
+        for (int red = 0; red <= 508; ++red) {
+            const int green = 508 - red, blue = (red * 3) % 509;
+            const auto expected = static_cast<unsigned short>(((red >> v.rl) << v.rr) |
+                ((green >> v.gl) << v.gr) | ((blue >> v.bl) << v.br));
+            if (Pack_Effect_Line_Color(red, green, blue, is565) != expected) {
+                std::fprintf(stderr, "effect pack mismatch at %d/%d/%d\n", red, green, blue);
+                ok = false;
+                break;
+            }
+        }
+        if (!ok) break;
+    }
+    set(saved);
+    return ok;
+}
+
+bool Check_Dark_Beams(ID3D11Device& device, ID3D11DeviceContext& context,
+    DSurface& target, Surface& visible)
+{
+    // Include one-bit dark channels, visible black and bright backgrounds.
+    // Alpha values above 127 also pin the trail's legacy overflowing pack.
+    for (unsigned short background : {0x0000, 0x0020, 0x0841, 0xffff}) {
+        if (!Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::Laser, [&] {
+            RGBClass ink(255, 249, 247);
+            Point2D trailStart(12,24), trailEnd(275,117);
+            Draw_Laser(target, Area, {8,20}, {279,113}, -23, 41, 4, 0x112909, 0x102808, .53f);
+            Draw_Laser(target, Area, {279,113}, {8,20}, 41, -23, 1, 0, 0x081004, .25f);
+            return target.Draw_Depth_Glow_Line(Area, {8,20}, {279,113}, 127, -23, 41, true)
+                && target.Draw_Trail_Line(Area, trailStart, trailEnd, ink, 149, -12, 23)
+                && target.Draw_Depth_Shaded_Line(Area, {14,26}, {277,119}, 0xffff, -32, 19, false)
+                && target.Draw_Depth_Antialiased_Line(Area, {18,28}, {270,121}, ink,
+                    -23, 41, true, true, false, true, .625f)
+                && target.DrawRGBMultiplyingLine(Area, {22,30}, {268,123}, RGBClass(17,41,9),
+                    .71f, -12, 23);
+        }, true, background, true)) return false;
+    }
+    std::puts("PASS dark/bright beam overlap, zero-fill color, alpha overflow and partial Z replay");
+    return true;
 }
 
 bool Check_Laser(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
@@ -1010,10 +1090,12 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     LogicalSurface = CompositeSurface = target.get();
     VisibleSurface = visible.get();
     GpuSweep gpu{device, context};
-    const bool ok = Compare_Frame(device, context, *target, *visible) && Check_Access(*target) &&
+    const bool ok = Check_Effect_Color_Layouts() && Compare_Frame(device, context, *target, *visible) &&
+        Check_Access(*target) &&
         Check_Local_Blit(*target) && Check_Replay_Selection(*target, *visible) &&
         Compare_Masked(device, context, *target, *visible) &&
         Check_Effects(*target) && Check_Laser(device, context, *target, *visible) &&
+        Check_Dark_Beams(device, context, *target, *visible) &&
         Check_Glow(device, context, *target, *visible) &&
         Check_Shaded(device, context, *target, *visible) && Check_Antialias(device, context, *target, *visible) &&
         Check_Left_Antialias(device, context, *target, *visible) &&

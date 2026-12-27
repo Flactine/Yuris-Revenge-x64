@@ -15,6 +15,7 @@
 #include "game/gpu_shroud.h"
 
 #include "display/dx11_sprite_raster.h"
+#include "display/scene_color.h"
 #include "display/render_pass.h"
 #include "display/bloom_settings.h"
 #include "game/gpu_depth_ring.h"
@@ -175,6 +176,8 @@ struct SpriteTables {
     unsigned offset;
     int size;
     std::vector<unsigned short> values;
+    std::uint64_t revision{};
+    SceneColors888::Role role{};
 };
 
 // DSurface calls Flush_Before_Surface_Access even before a memory surface is
@@ -522,6 +525,7 @@ struct Batch {
     std::vector<SpriteRasterRow> rows;
     std::vector<unsigned> bytes;
     std::vector<unsigned> tables;
+    SceneColors888 indexed;
     std::vector<SpriteTables> lookups;
 
     // Most frames write only tile and composite. A lock on a different
@@ -599,6 +603,7 @@ struct BatchAppend {
         batch.rows.resize(firstRow);
         batch.bytes.resize(bytesBefore);
         batch.tables.resize(tablesBefore);
+        batch.indexed.Trim(batch.tables);
         batch.lookups.resize(lookupsBefore);
     }
 };
@@ -646,6 +651,7 @@ struct PublishedScene {
     std::vector<SpriteRasterRow> rows;
     std::vector<unsigned> bytes;
     std::vector<unsigned> tables;
+    SceneColors888 indexed;
     std::vector<unsigned short> depth;
     std::vector<unsigned short> alpha;
     std::vector<unsigned short> fallback;
@@ -702,7 +708,11 @@ struct PublishedScene {
         rows.reserve(rows.size() + art.rows.size());
         bytes.reserve(bytes.size() + art.bytes.size());
         tables.reserve(tables.size() + art.tables.size());
-        art.Publish({0, 0}, commands, rows, bytes, tables);
+        // A retained bar already owns its colors. Presentation may run without
+        // the converter bank used by the thread that recorded the frame.
+        auto* high = (indexed.Revision() || requestRgb888 || PaletteBank888::Active()) ? &indexed : nullptr;
+        if (high && tables.empty()) high->BindBase(tables);
+        art.Publish({0, 0}, commands, rows, bytes, tables, high);
         std::rotate(commands.begin() + hudStart, commands.begin() + end, commands.end());
         hudStart += art.commands.size();
         bar->attached = true;
@@ -733,7 +743,7 @@ struct PublishedScene {
 struct FrozenScene {
     PublishedScene scene;
     ID3D11Device* owner = nullptr;
-    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view, view888;
     bool replayed = false;
 
     void Release_Device() noexcept;

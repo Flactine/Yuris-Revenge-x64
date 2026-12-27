@@ -13,6 +13,9 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <span>
+
+class TechnoClass;
 
 // Read only the active draw on the game thread, before the next Reset.
 extern VoxelRenderStruct VoxelRenderData[64];
@@ -28,27 +31,70 @@ struct CachedUnitVoxelPart {
     VoxelExtraLayers extra{};
 };
 
-inline bool Begin_Voxel_Part(VoxelLibrary& voxel, const MotionLibrary& motion, int frame, const Matrix3D& matrix)
+// The indexed unit pass needs the exact result of Draw_Voxel's extension
+// decision for projection. Consume this one-call scope before invoking any
+// provider, so even a nested draw of the same actor cannot use the request.
+struct UnitVoxelPicture {
+    const VoxelDataStruct* model{};
+    int frame{}, key{}, brightness{};
+    Point2D point;
+    Matrix3D matrix;
+};
+
+class UnitVoxelPictureScope {
+    inline static thread_local UnitVoxelPictureScope* pending{};
+    UnitVoxelPictureScope* previous;
+    const TechnoClass* actor;
+public:
+    UnitVoxelPicture& picture;
+    bool replay;
+    UnitVoxelPictureScope(const TechnoClass* owner, UnitVoxelPicture& result, bool resolved)
+        : previous(pending), actor(owner), picture(result), replay(resolved) { pending = this; }
+    ~UnitVoxelPictureScope() { pending = previous; }
+    UnitVoxelPictureScope(const UnitVoxelPictureScope&) = delete;
+    UnitVoxelPictureScope& operator=(const UnitVoxelPictureScope&) = delete;
+
+    static UnitVoxelPictureScope* Take(const TechnoClass* owner)
+    {
+        auto* request = pending;
+        if (!request || request->actor != owner) return nullptr;
+        pending = nullptr;
+        return request;
+    }
+};
+
+struct VoxelLayerPose {
+    unsigned layer;
+    int frame;
+    bool operator==(const VoxelLayerPose&) const = default;
+};
+
+inline bool Begin_Voxel_Part(VoxelLibrary& voxel, const MotionLibrary& motion, int frame, const Matrix3D& matrix,
+    std::span<const VoxelLayerPose> selection = {})
 {
     const auto layers = voxel.Get_Layer_Count();
-    if (voxel.Load_Failed() || !layers || layers > VoxelExtraLayers::Max + 1
+    const auto count = selection.empty() ? layers : unsigned(selection.size());
+    if (voxel.Load_Failed() || !layers || count > layers || count > VoxelExtraLayers::Max + 1
         || motion.Load_Failed() || motion.Get_Layer_Count() < static_cast<int>(layers)
         || motion.Get_Frame_Count() < 1) return false;
 
     VoxelDrawSystem::Begin_Dx11_Projection();
-    // Each uncached pose needs the HVA transform of every layer (at most
-    // 64) to compute the shared center and depth order before projection.
-    for (unsigned i = 0; i < layers; ++i) {
-        if (static_cast<unsigned>(voxel.Get_Layer(i).InfoIndex) >= voxel.Get_Layer_Info_Count()) return false;
-        VoxelDrawSystem::Prep_For_Object(&voxel, i, 0, VoxelCameraMatrix * (matrix * motion.Get_Layer_Matrix(i, frame)));
+    // Only participating layers (at most 64) contribute to the shared crop.
+    // Keep their actual VXL indices even for a sparse set of shadow layers.
+    for (unsigned i = 0; i < count; ++i) {
+        const auto [index, sample] = selection.empty() ? VoxelLayerPose{i, frame} : selection[i];
+        if (index >= layers || unsigned(voxel.Get_Layer(index).InfoIndex) >= voxel.Get_Layer_Info_Count()) return false;
+        VoxelDrawSystem::Prep_For_Object(&voxel, index, 0,
+            VoxelCameraMatrix * (matrix * motion.Get_Layer_Matrix(index, sample)));
     }
     return true;
 }
 
 inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionInput& layer,
-    VoxelExtraLayers& extra, SurfaceRegion& region, bool useDepth)
+    VoxelExtraLayers& extra, SurfaceRegion& region, bool useDepth, unsigned selected = 0)
 {
-    const auto count = model.Get_Layer_Count();
+    const auto count = selected ? selected : model.Get_Layer_Count();
+    if (count > model.Get_Layer_Count()) return false;
     if (count == 1 && !useDepth) {
         return VoxelRenderData[0].VoxLib == &model && VoxelDrawSystem::Prepare_Dx11_Projection(layer, region);
     }

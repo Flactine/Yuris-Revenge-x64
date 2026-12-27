@@ -88,7 +88,8 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer
             const auto u = std::int64_t(point.logical.x) - image.x, v = std::int64_t(point.logical.y) - image.y;
             if (point.inside && u >= 0 && v >= 0 && u < image.width && v < image.height) {
                 const unsigned index = image.indices[v * image.width + u];
-                if (index) expected = Color(image.palette[index]);
+                if (index) expected = image.colors.size() == 256 ?
+                    (image.colors[index].word | 0xff000000u) : Color(image.palette[index]);
             }
             if (row[x] != expected) {
                 std::fprintf(stderr, "%ldx%ld (%ld,%ld): expected %08X, got %08X\n",
@@ -139,6 +140,23 @@ int Run(D3D_DRIVER_TYPE driver, bool force10)
     indices[1] = 1;
     image.width = image.height = 16;
     if (!check(size, size, image) || !check({1001, 620}, {800, 600}, image)) return 1;
+    // Exercise every palette slot, including transparent index 0, visible
+    // black, matching packed words and an in-place low-bit-only mutation.
+    std::array<BGRA8, 256> colors;
+    for (unsigned i = 0; i < colors.size(); ++i) colors[i].word = 0xff000000u | (i * 65413u);
+    colors[0].word = 0xffff00ffu;
+    colors[1].word = 0xff102808u;
+    colors[2].word = 0xff112909u;
+    colors[3].word = 0xff000000u;
+    palette[1] = palette[2] = colors[1].Color().LegacyPixel<5, 6, 5>();
+    image.colors = colors;
+    if (!check(size,size,image) || !check({97,73},size,image)) return 1;
+    colors[1].word = 0xff132a0bu;
+    if (!check(size,size,image)) return 1;
+    image.colors = image.colors.first(255);
+    if (!check(size,size,image)) return 1;
+    image.colors = colors;
+    if (FAILED(cursor.Initialize(*device.Get())) || !check(size,size,image)) return 1;
     image.x = -7;
     image.y = -4;
     if (!check({93, 48}, size, image) || !check({13, 9}, size, image)) return 1;
@@ -153,7 +171,7 @@ int Run(D3D_DRIVER_TYPE driver, bool force10)
     if (!check({16, 12}, size, image)) return 1;
     image.x = image.y = 1;
     if (!check({16, 12}, size, image)) return 1;
-    std::printf("PASS: cursor FL %04X, palette, scaling, clipping, animation and hidden state\n",
+    std::printf("PASS: cursor FL %04X, 565/BGRA8 palettes, scaling, clipping, animation and hidden state\n",
         static_cast<unsigned>(device->GetFeatureLevel()));
     return 0;
 }

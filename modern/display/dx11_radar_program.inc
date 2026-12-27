@@ -40,6 +40,8 @@ void FilterRadar(uint3 tid : SV_DispatchThreadID) {
     // The legacy +0.5 is double precision. Compare the fractional part to
     // avoid rounding a value just below a half up during float addition.
     uint3 rgb = min(uint3(sum) + uint3(frac(sum) >= 0.5f), 255u);
-    ground[i] = ((rgb.r >> 3u) << 11u) | ((rgb.g >> 2u) << 5u) | (rgb.b >> 3u);
+    // Cache the filtered RGB triple in the existing word, like House/Flash.
+    // A later draw may select either output without rebuilding dirty tiles.
+    ground[i] = (rgb.r << 16u) | (rgb.g << 8u) | rgb.b;
 }
 )"

@@ -7,6 +7,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason = "e
 void FrozenScene::Release_Device() noexcept
 {
     view.Reset();
+    view888.Reset();
     owner = nullptr;
     scene.shroud.Release_Device();
 }
@@ -30,10 +31,16 @@ ChronoView FrozenScene::Resolve(ID3D11Device& device, ID3D11DeviceContext& conte
         // Only the resulting view must outlive this dispatch. Release
         // transient uploads, bins, UAVs and projection workspaces now.
         Dx11SpriteRaster raster;
-        view = raster.Render(device, context, input);
-        owner = &device;
+        // Both SRVs must refer to this one immutable cut, including after
+        // device replacement. A CPU-flattened cut has no source colors.
+        RasterFailure failure{};
+        ColorOutput888 extra{scene.indexed, ColorOutput888::DefaultBudget};
+        view = raster.Render_Checked(device, context, input, failure,
+            !replayed && scene.indexed.Matches(scene.tables) ? &extra : nullptr);
+        view888 = view ? extra.view : nullptr;
+        owner = view ? &device : nullptr;
     }
-    return {view.Get(), {sin_tab, 10240}, scene.width, scene.height};
+    return {view.Get(), {sin_tab, 10240}, scene.width, scene.height, view888.Get()};
 }
 
 const unsigned short* FrozenScene::Software()
@@ -52,6 +59,7 @@ const unsigned short* FrozenScene::Software()
         scene.rows[0] = {};
         scene.bytes.clear();
         scene.tables.clear();
+        scene.indexed.Reset();
         scene.depthContent = {0, 0, scene.width, scene.height};
         replayed = true;
     }

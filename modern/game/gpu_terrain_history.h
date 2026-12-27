@@ -36,6 +36,13 @@ struct TerrainHistory {
     };
     std::size_t initialCommands{};
     std::size_t forwarded{}, publishedPrefix{};
+    // Saved by the same tile -> composite pass as forwarded. Subsequent
+    // edits can only shorten that prefix until the next copy.
+    std::size_t firstResolvedWater = SIZE_MAX;
+    std::size_t Reusable_Commands(bool replayedSun) const noexcept
+    {
+        return replayedSun ? (std::min)(forwarded, firstResolvedWater) : forwarded;
+    }
 
     void Changed_From(std::size_t first)
     {

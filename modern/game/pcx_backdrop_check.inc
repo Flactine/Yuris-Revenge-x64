@@ -7,8 +7,11 @@
 #include <cstring>
 #include <vector>
 
+#include "pcx_colors_check.inc"
+
 static void CheckPcxBackdrop()
 {
+    CheckPcxColors();
     char temp[MAX_PATH]{}, file[MAX_PATH]{};
     const auto length = GetTempPathA(MAX_PATH, temp);
     Verify(length && length < MAX_PATH && _snprintf_s(file, MAX_PATH, _TRUNCATE,

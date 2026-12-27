@@ -13,7 +13,7 @@ namespace YR::Display {
 // many destinations in one batch (e.g. the static empty button rows).
 struct MenuShapeFrame {
     Rect bounds{};
-    unsigned palette{}, indices{};
+    unsigned palette{}, indices{}, palette888{};
     bool ready{};
 
     void Load(MenuPaint& paint, const SHPStruct* shape, ConvertClass* drawer, int frame,
@@ -44,6 +44,7 @@ struct MenuShapeFrame {
             return;
         }
         palette = paint.Copy(drawer->Get_Translate_Table(), 512);
+        palette888 = paint.CapturePalette(drawer->Get_Translate_Table());
         indices = unsigned(paint.bytes.size());
         const unsigned length = bounds.Width * bounds.Height;
         if (paint.failed || length > MenuPaint::MaxBytes - indices) {
@@ -68,7 +69,7 @@ struct MenuShapeFrame {
         RECT dst{};
         if (!IntersectRect(&dst, &source, &clip)) return;
         const unsigned offset = indices + (dst.top - y) * bounds.Width + (dst.left - x);
-        paint.Append({dst, 8, offset, unsigned(bounds.Width), offset - palette});
+        paint.Append({dst, 8, offset, unsigned(bounds.Width), offset - palette, palette888});
     }
 };
 

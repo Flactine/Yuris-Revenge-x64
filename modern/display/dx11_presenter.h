@@ -3,6 +3,7 @@
 
 #include <windows.h>
 #include "frame_damage.h"
+#include "screenshot_frame.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -24,6 +25,7 @@ struct Rgb565FrameView {
 };
 
 struct SpriteRasterInput;
+class SceneColors888;
 struct CursorView;
 
 enum class Dx11Driver {
@@ -53,11 +55,14 @@ public:
     HRESULT Submit(Rgb565FrameView frame, FrameDamage damage = FrameDamage::Full());
     // Only this failure permits resubmitting with the retained bar attached.
     static constexpr HRESULT MissingSpriteOutput = MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0x601);
-    HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene);
-    HRESULT Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical);
+    HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene, const SceneColors888* colors = nullptr);
+    HRESULT Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical,
+        ID3D11ShaderResourceView* colors = nullptr);
     // Overlay the borrowed cursor after a successful submission inside Draw_Then_Present.
     HRESULT Draw_Cursor(const CursorView& cursor, SIZE logical);
     HRESULT Draw_Battle_Hud();
+    // Only during a successful Draw_Then_Present draw, after overlays and before cursor.
+    bool Capture_Screenshot(const ScreenshotConsumer& consume);
     void Allow_Upscale(bool allow) noexcept;
     bool Retains_Sprite_Scene() const noexcept;
     void Update_Clouds(float time, float opacity) noexcept;

@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "palette_bank.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
@@ -3842,6 +3843,11 @@ void DisplayClass::Update_Waypoint_Color(int index)
 		const RGBClass rgb = WaypointPalette[i + offset];
 		table[i + 1] = DSurface::Build_Hicolor_Pixel(rgb.Get_Red(), rgb.Get_Green(), rgb.Get_Blue());
 	}
+#if defined(YR_X64_DX11)
+	if (auto* bank = YR::Display::PaletteBank888::Active()) {
+		bank->PatchFlat(table, 1, {&WaypointPalette[offset], 8});
+	}
+#endif
 }
 
 

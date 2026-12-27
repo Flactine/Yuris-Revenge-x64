@@ -2,6 +2,7 @@
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "game/ares_screenshot.h"
 #include "game/save_preview.h"
+#include "rgb888_screenshot_check.h"
 
 static void SavePreviewChecks()
 {
@@ -91,6 +92,8 @@ static void ScreenshotChecks()
     Check(image.Prepare(2, 2, 4, 0xff0000, 0xff00, 0xff) && image.Copy(rows, 8) &&
         image.header.info.biBitCount == 32 && !std::memcmp(image.pixels.get(), rows, 16),
         "tight 32-bit RGB rows retain native masks");
+
+    CheckScreenshotColors([](bool ok, const char* name) { Check(ok, name); });
 
     // Inspect the handoff without touching any real SCRN files. Only read
     // the worker's observations after draining or destroying the writer.

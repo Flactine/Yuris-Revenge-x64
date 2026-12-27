@@ -2,6 +2,11 @@
 #pragma once
 
 #include "display/dx11_sprite_raster.h"
+#include "display/scene_color.h"
+#include "palette_bank.h"
+#include <cstring>
+#include <vector>
+#include "ares_pcx_colors.h"
 #include "convert.h"
 #include "dsurface.h"
 #include "msanim.h"
@@ -26,6 +31,87 @@ inline Rect Hud_Union(Rect a, Rect b)
         (std::max)(a.Y + a.Height, b.Y + b.Height) - y};
 }
 
+// Modern immutable HUD palette companion. No legacy object/command layout
+// changes. Normal 565 play allocates nothing; active RGB888 capture copies
+// one 256-entry row while the existing legacy palette is being captured.
+struct HudPalette888 {
+    std::vector<BGRA8> pixels;
+    const unsigned short* lastKey{}; // Comparison only; never dereferenced.
+    std::uint64_t lastRevision{};
+
+    static PaletteBank888::View Lookup(const unsigned short* legacy)
+    {
+        auto* bank = PaletteBank888::Active();
+        return bank && legacy ? bank->Lookup(legacy, 256) : PaletteBank888::View{};
+    }
+    bool Same_Last(const unsigned short* legacy, PaletteBank888::View view)
+    {
+        if (view.pixels.size() != 256) return view.pixels.empty() && lastRevision == 0;
+        if (pixels.size() < 256) return false;
+        if (lastKey == legacy && lastRevision == view.revision) return true;
+        // Already necessary to compare a 256-entry legacy row. Only a new
+        // provenance/revision needs the matching full-color equality check.
+        const bool same = std::memcmp(pixels.data()+pixels.size()-256,view.pixels.data(),256*sizeof(BGRA8)) == 0;
+        if (same) { lastKey=legacy; lastRevision=view.revision; }
+        return same;
+    }
+    bool Matches_Row(unsigned offset,const unsigned short* legacy) const
+    {
+        if (!PaletteBank888::Active()) return true;
+        const auto view = Lookup(legacy);
+        if (pixels.empty()) return view.pixels.empty();
+        if (offset > pixels.size() || pixels.size()-offset < 256) return false;
+        if (view.pixels.size() == 256) {
+            if (offset+256 == pixels.size() && lastKey == legacy && lastRevision == view.revision) return true;
+            return std::memcmp(pixels.data()+offset,view.pixels.data(),256*sizeof(BGRA8)) == 0;
+        }
+        // A retained button already compares its exact 256 legacy colors.
+        // Missing provenance still needs this bounded full-color comparison,
+        // otherwise a previously captured source row could remain stale.
+        for (unsigned i=0;i<256;++i)
+            if (pixels[offset+i].word != BGRA8::Pack(RGB8::Display565(legacy[i])).word) return false;
+        return true;
+    }
+    void Append(const unsigned short* legacy, PaletteBank888::View view)
+    {
+        if (view.pixels.empty() && !PaletteBank888::Active() && pixels.empty()) return;
+        const auto first = pixels.size();
+        pixels.resize(first+256);
+        if (view.pixels.size() == 256) std::memcpy(pixels.data()+first,view.pixels.data(),256*sizeof(BGRA8));
+        else {
+            // Unknown/old HUD assets retain their original displayed colors;
+            // generate this fallback only when a new palette is appended.
+            for (unsigned i = 0; i < 256; ++i) pixels[first+i] = BGRA8::Pack(RGB8::Display565(legacy[i]));
+        }
+        lastKey = legacy;
+        lastRevision = view.pixels.size() == 256 ? view.revision : 0;
+    }
+    void Trim(std::size_t entries)
+    {
+        if (entries < pixels.size()) pixels.resize(entries);
+        lastKey = nullptr;
+        lastRevision = pixels.empty() ? 0 : ~std::uint64_t{};
+    }
+    void Clear() { pixels.clear(); lastKey=nullptr; lastRevision=0; }
+    bool Same(const HudPalette888& other) const
+    {
+        return pixels.size() == other.pixels.size() && (pixels.empty() ||
+            std::memcmp(pixels.data(),other.pixels.data(),pixels.size()*sizeof(BGRA8)) == 0);
+    }
+    template<class T> void Complete(const std::vector<T>& legacy)
+    {
+        if (!PaletteBank888::Active() && pixels.empty()) return;
+        const auto first = pixels.size();
+        if (first >= legacy.size()) return;
+        pixels.resize(legacy.size());
+        // Only an older, pre-opt-in HUD prefix needs promotion. Normal
+        // captures already have parallel lengths and do no extra traversal.
+        for (auto i = first; i < legacy.size(); ++i)
+            pixels[i] = BGRA8::Pack(RGB8::Display565(static_cast<unsigned short>(legacy[i])));
+        lastKey=nullptr; lastRevision=0;
+    }
+};
+
 struct HudShapeDraw {
     Rect dest;
     const unsigned char* pixels;
@@ -35,7 +121,22 @@ struct HudShapeDraw {
     int leadSkip;
     SceneRasterMode mode;
     unsigned tint;
+    // Borrowed only until the enclosing append has copied the visible rows.
+    ::AresUI::PictureColorsView image888{};
 };
+
+// The low stream remains addressable by the CPU replay and determines both
+// transparency and sampling phase. Relocate both halves together by storing
+// the second row's relative byte offset in the otherwise unused image field.
+template<class StoreBytes>
+SpriteRasterRow Store_Hud_Image_Row(const unsigned char* pixels, unsigned bytes, const BGRA8* high,
+    StoreBytes& store)
+{
+    const auto packed = store(pixels, bytes);
+    SpriteRasterRow row{packed, bytes, SpriteRasterRow::FlatDepth};
+    if (high) row.firstColumn = store(reinterpret_cast<const unsigned char*>(high), bytes * 2u) - packed;
+    return row;
+}
 
 // This describes the default color-only Draw_Shape call (no remap, Z shape,
 // world lighting, or color tint). Like Draw_Shape, the point is relative to
@@ -102,7 +203,13 @@ bool Append_Hud_Shape_Rows(const HudShapeDraw& draw, StoreBytes storeBytes, Appe
     for (int y = -draw.topSkip; y < draw.dest.Height; ++y) {
         if (draw.sourceStride) {
             auto width = static_cast<unsigned>(draw.dest.Width);
-            if (draw.mode == SceneRasterMode::HudImage) width *= 2;
+            if (draw.mode == SceneRasterMode::HudImage) {
+                const auto* high = draw.image888.pixels
+                    ? draw.image888.pixels + std::size_t(y) * draw.image888.stride : nullptr;
+                appendRow(Store_Hud_Image_Row(source, width * 2u, high, storeBytes));
+                if (y + 1 < draw.dest.Height) source += draw.sourceStride;
+                continue;
+            }
             if (draw.mode == SceneRasterMode::GlyphMask) width = (width + draw.leadSkip + 7) / 8;
             const bool raw = draw.mode == SceneRasterMode::ShadowSprite || Is_Blend(draw.mode);
             appendRow(SpriteRasterRow{storeBytes(source, width), width, SpriteRasterRow::FlatDepth,

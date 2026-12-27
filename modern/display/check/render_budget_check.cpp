@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../render_probe.h"
+#include <charconv>
+#include <cwchar>
 #include "../lighting_controls.h"
 #include "../../game/performance_hud.h"
 using namespace YR::Display;
@@ -119,20 +121,53 @@ int main(int argc,char** argv) {
     REQUIRE(bloomSettings.enabled && surfaceSettings.smaa);
     panel.Toggle();
     if (argc<2) return 0;
-    const bool warp=!strcmp(argv[1],"warp");
+    D3D_DRIVER_TYPE driver=D3D_DRIVER_TYPE_WARP;
+    RenderProbe::ComPtr<IDXGIAdapter> adapter;
+    if (argc==3 && !strcmp(argv[1],"--adapter")) {
+        unsigned index{};
+        const auto* end=argv[2]+std::strlen(argv[2]);
+        const auto parsed=std::from_chars(argv[2],end,index);
+        if (parsed.ec!=std::errc{} || parsed.ptr!=end) return 2;
+        RenderProbe::ComPtr<IDXGIFactory> factory;
+        DXGI_ADAPTER_DESC desc{};
+        if (FAILED(CreateDXGIFactory(IID_PPV_ARGS(&factory))) ||
+            FAILED(factory->EnumAdapters(index,&adapter)) || FAILED(adapter->GetDesc(&desc))) return 77;
+        std::printf("Adapter %u: %ls\n",index,desc.Description);
+        driver=D3D_DRIVER_TYPE_UNKNOWN;
+    } else if (argc==2 && !strcmp(argv[1],"hardware")) driver=D3D_DRIVER_TYPE_HARDWARE;
+    else if (argc!=2 || strcmp(argv[1],"warp")) return 2;
     RenderProbe::ComPtr<ID3D11Device> device;
     RenderProbe::ComPtr<ID3D11DeviceContext> context;
-    if (FAILED(D3D11CreateDevice(nullptr,warp? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,nullptr,
+    if (FAILED(D3D11CreateDevice(adapter.Get(),driver,nullptr,
         0,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context)) || device->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)
         return 77;
     Dx11FrameRenderer renderer;
     REQUIRE(SUCCEEDED(renderer.Initialize(*device.Get())));
     RenderProbe::Field field;
+    REQUIRE(field.tables[257]==0x2210 && field.tables[513]==0xff80);
+    SceneColors888 colors;
+    REQUIRE(field.CaptureColors(colors));
+    REQUIRE(colors.Colors()[257].Color()==RenderProbe::Field::land);
+    REQUIRE(colors.Colors()[513].Color()==RenderProbe::Field::object);
+    RenderProbe::Cache legacy(false), high(true);
+    REQUIRE(legacy.version!=high.version && std::wcscmp(legacy.FileName(),high.FileName())!=0);
+    high.p.cpu=high.p.gpu=1.f;
+    REQUIRE(high.Matches(high,true) && !legacy.Matches(high,true));
+    high.p.gpu=0.f;
+    REQUIRE(!high.Matches(high,true) && high.Matches(high,false));
     RenderProfile p;
     field.Cpu(p,9);
-    REQUIRE(RenderProbe::Measure(*device.Get(),*context.Get(),renderer,field,9,p));
+    REQUIRE(RenderProbe::Measure(*device.Get(),*context.Get(),renderer,field,9,p,false));
     REQUIRE(p.cpu>0 && p.gpu>0 && bloomSettings.enabled);
-    std::printf("CPU %.2f shadow %.2f GPU %.2f\n",p.cpu,p.shadow,p.gpu);
+    std::printf("565 GPU %.2f ms\n",p.gpu);
+    p.gpu=0;
+    field.tables[0]=1; // Invalid shade row. Do not accept a 565 timing for 888.
+    REQUIRE(!RenderProbe::Measure(*device.Get(),*context.Get(),renderer,field,9,p,true));
+    REQUIRE(!p.gpu && bloomSettings.enabled);
+    field.tables[0]=0;
+    REQUIRE(RenderProbe::Measure(*device.Get(),*context.Get(),renderer,field,9,p,true));
+    REQUIRE(p.cpu>0 && p.gpu>0 && bloomSettings.enabled);
+    std::printf("CPU %.2f shadow %.2f 888 GPU %.2f\n",p.cpu,p.shadow,p.gpu);
     for (auto cost:p.cost) std::printf(" %.3f",cost);
     return 0;
 }

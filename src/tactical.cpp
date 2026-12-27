@@ -126,6 +126,7 @@ namespace FPSCounter { extern unsigned CurrentFrameRate; }
 #endif
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "palette_bank.h"
 #include "game/battlefield_bounds.h"
 #include "game/gpu_sprite_batch.h"
 #include "display/water_settings.h"
@@ -4498,6 +4499,11 @@ void Tactical::Draw_Waypoints(bool inshroud)
 	unsigned short * table = (unsigned short *)MouseDrawer->Get_Translate_Table();
 	unsigned short saved_colors[8];
 	memcpy(saved_colors, table + 1, sizeof(saved_colors));
+#if defined(YR_X64_DX11)
+	auto* bank = YR::Display::PaletteBank888::Active();
+	RGBClass saved_rgb[8];
+	const bool restore_rgb = bank && bank->ReadFlat(table, 1, saved_rgb);
+#endif
 
 	static ShapeSet const * mouseshapes = NULL;
 	if (mouseshapes == NULL) {
@@ -4564,6 +4570,9 @@ void Tactical::Draw_Waypoints(bool inshroud)
 	} while (++path < PATH_COUNT);
 
 	memcpy(table + 1, saved_colors, sizeof(saved_colors));
+#if defined(YR_X64_DX11)
+	if (restore_rgb) bank->PatchFlat(table, 1, saved_rgb);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006DB210

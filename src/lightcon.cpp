@@ -8,6 +8,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/load_probe.h"
 #endif
+#if defined(YR_X64_DX11)
+#include "palette_bank.h"
+#endif
 #include "dsurface.h"
 #include "globals.h"
 #include "ion.h"
@@ -198,8 +201,16 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 
 		int level_count = IntensityLevels - 1;
 
+#if defined(YR_X64_DX11)
+		const YR::Display::LightRamp ramp{red_step, green_step, blue_step, IntensityLevels};
+		if (auto* bank = YR::Display::PaletteBank888::Active()) {
+			bank->Retint(translator, *ArtPalette, TintMask,
+				YR::Display::LightRamp::FromTint(red_tint, green_tint, blue_tint, NORMAL_LIGHT, IntensityLevels));
+		}
+#else
 		int max_level = MAX(30 * IntensityLevels / 200 - 1, 0);
 		max_level = MIN(max_level, level_count >> 1);
+#endif
 
 		int level = 0;
 
@@ -207,6 +218,9 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 
 			for (; level <= IntensityLevels - 1; level++) {
 
+#if defined(YR_X64_DX11)
+				const auto [interp_red, interp_green, interp_blue, interp_intensity] = ramp.At(level);
+#else
 				int interp_intensity;
 				int interp_red;
 				int interp_green;
@@ -227,7 +241,7 @@ void LightConvertClass::Apply_Tint(int red_tint, int green_tint, int blue_tint, 
 					interp_blue = blue_step;
 					interp_intensity = 0x10000;
 				}
-
+#endif
 				switch (DAT_00829D20) {
 					case COLORMODE_555:
 						Adjust_Color_555((void *)ArtPalette, translator, interp_red, interp_green, interp_blue, interp_intensity, TintMask);

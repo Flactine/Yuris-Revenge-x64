@@ -194,6 +194,8 @@ unsigned Ink(unsigned value)
     return 0xa000 | (value * 17);
 }
 
+unsigned Bgra(unsigned color);
+
 bool Publish(ABuffer& alpha)
 {
     CHECK(VisibleSurface->Fill_Rect(Area, Background) && alpha.Fill(127));
@@ -223,10 +225,20 @@ bool Publish(ABuffer& alpha)
     published.rows.assign(Height, {0, Width, SpriteRasterRow::FlatDepth, 10});
     published.bytes.assign((Width + 3) / 4, 0x01010101u);
     published.bytes[0] = 0x01010100u;
-    published.tables.resize(256 + 512);
+    // Full palette rows for the dual-adapter test. Use one distinguishable
+    // low bit so a stale high-color frame cannot pass as a WARP fallback.
+    const unsigned stride = requestRgb888 ? 256 : 2;
+    published.tables.resize(256 + stride * 256);
+    std::vector<BGRA8> high(requestRgb888 ? stride * 256 : 0);
     for (unsigned i = 0; i < 256; ++i) {
-        published.tables[i] = i * 2;
-        published.tables[256 + i * 2 + 1] = Ink(i);
+        published.tables[i] = i * stride;
+        published.tables[256 + i * stride + 1] = Ink(i);
+        if (!high.empty()) high[i * stride + 1].word = Bgra(Ink(i)) ^ 1u;
+    }
+    if (!high.empty()) {
+        published.indexed.Capture(std::span<const unsigned>(published.tables).first(256), 0, SceneColors888::Role::Shades);
+        published.indexed.Capture(published.tables, 256, SceneColors888::Role::Palette, high);
+        CHECK(published.indexed.Matches(published.tables));
     }
     return true;
 }
@@ -263,7 +275,8 @@ bool Compare(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11View& vie
         for (int x = 0; x < Width; ++x) {
             const auto value = Mask(x, y);
             const auto light = value == 0xfe ? 127u : value;
-            const auto expected = mask ? light : Bgra(!x || (x == 3 && y == 2) ? Background : Ink(light));
+            const bool covered = x && !(x == 3 && y == 2);
+            const auto expected = mask ? light : !covered ? Bgra(Background) : Bgra(Ink(light)) ^ unsigned(requestRgb888);
             if (row[x] != expected) {
                 std::fprintf(stderr, "%s %s (%d,%d) expected %08X actual %08X\n",
                     stage, mask ? "mask" : "scene", x, y, expected, row[x]);
@@ -395,6 +408,11 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
 {
     CHECK(SetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", "high-performance"));
     CHECK(Start_Game_Display(MainWindow, Width, Height) == S_OK);
+    Prepare_Game_Colors(std::nullopt);
+    Configure_Game_Colors(true);
+    CHECK(requestRgb888 && display.colors.limit == ColorLimit::None && PaletteBank888::Active());
+    Refresh_Game_Color_Output(MainWindow, true);
+    CHECK(requestRgb888);
     CHECK(Publish(alpha));
     CHECK(Frame("initial", &high, true));
     CHECK(Frame("retained", &high, false));
@@ -402,6 +420,7 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
     CHECK(SetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", "power-saving"));
     display.recovery.rebuild = true; // Application-requested replacement.
     CHECK(Frame("application-switch", &low, true));
+    CHECK(requestRgb888);
 
     CHECK(SetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", "high-performance"));
     injectReset = true;
@@ -410,6 +429,7 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
     fault = Fault::Hardware;
     injectReset = true;
     CHECK(Frame("injected-hardware-failure", nullptr, true));
+    CHECK(!requestRgb888 && display.colors.limit == ColorLimit::Software && PaletteBank888::Active());
     CHECK(rejectedHardware && !rejectedWarp && display.hardware.interval == 30000);
     const auto rejected = rejectedHardware;
     display.hardware.next = 1; // Advance only the fixture's deadline, not the clock.
@@ -423,6 +443,7 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
     CHECK(Handle_Game_Present_Timer(MainWindow, presentTimer));
     CHECK(display.recovery.rebuild && !display.hardware.next);
     CHECK(Frame("probe-restored", &low, true));
+    CHECK(requestRgb888 && display.colors.limit == ColorLimit::None);
 
     stage = "injected-all-failed";
     fault = Fault::All;
@@ -459,6 +480,8 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
     CHECK(Frame("retry-restored", &high, true));
     CHECK(display.recovery.delay == 250 && display.hardware.interval == 15000);
     CHECK(Frame("final-retained", &high, false));
+    CHECK(requestRgb888);
+    std::puts("PASS RGB888 hardware -> RGB565 WARP -> RGB888 hardware, retained scene checked pixel by pixel");
     return true;
 }
 } // namespace
@@ -508,6 +531,7 @@ int main(int argc, char** argv)
     if (loss != Removal::None) local = &test;
     const bool passed = local ? RunRemoval(loss, lowPower, expected, alpha) : Run(high, low, alpha);
     Stop_Game_Display();
+    if (requestRgb888 || PaletteBank888::Active()) return 1;
     local = nullptr;
     published.commands.clear();
     published.shroud.Reset();

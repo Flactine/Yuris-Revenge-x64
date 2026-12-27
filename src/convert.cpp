@@ -6,6 +6,9 @@
 #include "always.h"
 
 #include "convert.h"
+#if defined(YR_X64_DX11)
+#include "palette_bank.h"
+#endif
 
 #include "blitblit.h"
 #include "dsurface.h"
@@ -182,6 +185,14 @@ ConvertClass::ConvertClass(PaletteClass const & artpalette, PaletteClass const &
 	}
 
 	Drawers.Add(this);
+#if defined(YR_X64_DX11)
+	// Publish only after the legacy blitters and drawer registration succeeded.
+	if (BBP == 2) {
+		if (auto* bank = YR::Display::PaletteBank888::Active()) {
+			bank->Register(static_cast<unsigned short const *>(IntensityTranslator), IntensityLevels, artpalette, quick_init);
+		}
+	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0048EBF0
@@ -330,6 +341,13 @@ ConvertClass::~ConvertClass(void)
 {
 	Destroy_Blitters();
 
+#if defined(YR_X64_DX11)
+	if (BBP == 2) {
+		if (auto* bank = YR::Display::PaletteBank888::Active()) {
+			bank->Forget(static_cast<unsigned short const *>(IntensityTranslator));
+		}
+	}
+#endif
 	delete [] IntensityTranslator;
 	IntensityTranslator = NULL;
 
@@ -1054,6 +1072,9 @@ void ConvertClass::Reinitialize_Hicolor_Tables(int redleft, int redright, int gr
 		ConvertClass * converter = Drawers[i];
 		if (converter->Bytes_Per_Pixel() == 2) {
 			unsigned short * table = (unsigned short *)converter->IntensityTranslator;
+#if defined(YR_X64_DX11)
+			if (auto* bank = YR::Display::PaletteBank888::Active()) bank->Invalidate(table);
+#endif
 			for (int index = 0; index < 256; index++) {
 				unsigned short color = table[index];
 

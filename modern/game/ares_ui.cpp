@@ -4,6 +4,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_ui.h"
+#include "pcx_picture_owner.h"
 #include "ares_slot_colors.h"
 #include "hsv.h"
 #include "rgb.h"
@@ -425,13 +426,16 @@ static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false,
 	if (file.Read(bytes.data(), int(bytes.size())) != int(bytes.size())) return {};
 	const auto end = bytes.size() - trailer;
 	unsigned short colors[256];
+    YR::Display::BGRA8 original[256];
 	if (bytes[end] != 12) return {};
 	for (int i = 0; i < 256; ++i) {
 		const auto rgb = bytes.data() + end + 1 + 3*i;
 		colors[i] = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(rgb[0], rgb[1], rgb[2]));
+        if (YR::Display::requestRgb888) original[i] = YR::Display::BGRA8::Pack({rgb[0],rgb[1],rgb[2]});
 		if (icon) colors[i] = i ? (colors[i] ? colors[i] : 1) : 0;
 	}
-	auto image = std::make_unique<BSurface>(width, height, 2);
+    PcxDetail::Snapshot* snapshot = nullptr;
+    auto image = PcxDetail::Create(width, height, snapshot, page);
 	size_t pos = 0;
 	for (int y = 0; y < height; ++y) {
 		auto row = static_cast<unsigned short*>(image->Lock(Point2D(0, y)));
@@ -445,12 +449,21 @@ static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false,
 				if (!count || count > lineBytes - x || pos == end) break;
 				pixel = bytes[pos++];
 			}
-			if (x < width) std::fill_n(row + x, (std::min)(count, width - x), colors[pixel]);
+            if (x < width) {
+                const int visible = (std::min)(count,width-x);
+                std::fill_n(row+x,visible,colors[pixel]);
+                if (snapshot) {
+                    const auto at = std::size_t(y)*width+x;
+                    std::fill_n(snapshot->native.data()+at,visible,colors[pixel]);
+                    std::fill_n(snapshot->colors.data()+at,visible,original[pixel]);
+                }
+            }
 			x += count;
 		}
 		image->Unlock();
 		if (x != lineBytes) return {};
 	}
+    if (snapshot) snapshot->sealed = true;
 	return image;
 }
 
@@ -459,6 +472,18 @@ static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false,
 Surface* LoadPagePicture(const char* name)
 {
 	return ReadPicture(name, false, true).release();
+}
+
+bool HasPictureColors(const Surface& owner)
+{
+    const auto source = PcxDetail::Find(owner);
+    return source && source->sealed;
+}
+
+PictureColorsView BorrowPictureColors(const Surface& owner, const Rect& source, const void* current,
+    std::size_t pitchBytes)
+{
+    return PcxDetail::Borrow(owner, source, current, pitchBytes);
 }
 
 Surface* Picture(const char* name)
@@ -555,15 +580,36 @@ void LoadTextIcon(Icon& icon)
 	if (width == w && icon.height == h) {
 		icon.image = std::move(source);
 	} else {
-		auto scaled = std::make_shared<BSurface>(width, icon.height, 2);
+        const auto original = AresUI::PcxDetail::Find(*source);
+        AresUI::PcxDetail::Snapshot* snapshot = nullptr;
+        std::shared_ptr<BSurface> scaled;
+        if (original && original->sealed) scaled = AresUI::PcxDetail::Create(width,icon.height,snapshot);
+        else scaled = std::make_shared<BSurface>(width,icon.height,2);
 		auto src = static_cast<const unsigned short*>(source->Lock());
 		if (!src) return;
 		auto dest = static_cast<unsigned short*>(scaled->Lock());
 		if (dest) {
-			for (int y = 0; y < icon.height; ++y) {
-				auto row = src + (y * h / icon.height) * w;
-				for (int x = 0; x < width; ++x) *dest++ = row[x * w / width];
-			}
+            if (snapshot) {
+                bool intact = true;
+                for (int y = 0; y < icon.height; ++y) {
+                    const auto row = std::size_t(y*h/icon.height)*w;
+                    for (int x = 0; x < width; ++x) {
+                        const auto at = row+x*w/width;
+                        const auto pixel = src[at];
+                        *dest++ = pixel;
+                        const auto to = std::size_t(y)*width+x;
+                        snapshot->native[to] = pixel;
+                        snapshot->colors[to] = original->colors[at];
+                        intact = intact && pixel == original->native[at];
+                    }
+                }
+                snapshot->sealed = intact;
+            } else {
+                for (int y = 0; y < icon.height; ++y) {
+                    auto row = src + (y*h/icon.height)*w;
+                    for (int x = 0; x < width; ++x) *dest++ = row[x*w/width];
+                }
+            }
 			scaled->Unlock();
 			icon.image = std::move(scaled);
 		}

@@ -190,15 +190,15 @@ public:
             const D3D11_VIEWPORT area{float(vp.left + l), float(vp.top + t), float(w), float(h), 0, 1};
             context.RSSetViewports(1, &area);
             const Constants values{logical, {vp.left, vp.top}, extent, {r.left, r.top},
-                {cover[0], cover[1]}, UINT(r.right - r.left)};
+                {cover[0], cover[1]}, UINT(r.right - r.left),item.image.ColorView() ? 1u : 0u};
             context.UpdateSubresource(geometry.Get(), 0, nullptr, &values, 0, 0);
-            auto* input = item.image.View();
-            context.PSSetShaderResources(0, 1, &input);
+            ID3D11ShaderResourceView* input[]{item.image.View(),item.image.ColorView()};
+            context.PSSetShaderResources(0,2,input);
             context.Draw(3, 0);
             drawn |= 1ull << slot;
         }
-        ID3D11ShaderResourceView* empty{};
-        context.PSSetShaderResources(0, 1, &empty);
+        ID3D11ShaderResourceView* empty[2]{};
+        context.PSSetShaderResources(0,2,empty);
         ID3D11Buffer* none{};
         context.PSSetConstantBuffers(0, 1, &none);
         const D3D11_VIEWPORT restore{float(vp.left), float(vp.top), float(extent.cx), float(extent.cy), 0, 1};
@@ -224,7 +224,7 @@ private:
         SIZE extent;
         POINT position;
         RECT cover[2];
-        UINT width, pad[3];
+        UINT width,hasColors888,pad[2];
     };
     static_assert(sizeof(Constants) == 80);
     bool Initialize(ID3D11Device& device)

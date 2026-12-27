@@ -19,6 +19,7 @@
 extern Rect TacticalDimensions;
 #include "game/gpu_sprite_test.h"
 #include "game/gpu_chrono.h"
+#include "palette_bank.h"
 #include <thread>
 #include "game/gpu_depth_ring.h"
 #include "game/gpu_alpha_surface.h"
@@ -1630,6 +1631,11 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 #ifdef YR_MODERN_BUILD
     if (CheckPublication(owner) || CheckDepthRing(owner, driver) || CheckChronoGame(owner, driver) ||
         CheckRippleGame(owner) || CheckWaveGame(owner)) return 1;
+    {
+        PaletteBank888 bank(1024 * 1024);
+        if (CheckChronoGame(owner, driver, true)) return 1;
+        std::puts("PASS RGB888 native freeze, publication, same-frame reuse, device rebuild and CPU replay");
+    }
 #endif
     if (CheckDepthClear(owner) || CheckColorClear(owner) || CheckTerrainExtra(owner) || CheckAlphaSwitch(owner)) return 1;
     if (CheckScroll(owner) || CheckTerrainStream(owner)) return 1;
