@@ -4,6 +4,13 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 namespace YR::Display {
+// A fully copied frame is still valid if Present reports an occluded
+// window. Never accept a skipped draw, a failed copy or a device change.
+constexpr bool ScreenshotComplete(HRESULT status, bool copied) noexcept
+{
+    return copied && (status == S_OK || status == DXGI_STATUS_OCCLUDED);
+}
+
 // Screenshot-only: one staging allocation/copy/map per explicit request.
 // No retained GPU resource or borrowed pointer survives the callback.
 inline bool ReadScreenshotTexture(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11Texture2D& source,

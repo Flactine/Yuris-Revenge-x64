@@ -22,6 +22,7 @@
 #include "rgb888_scene_test.h"
 #include "rgb888_hud_palette_test.h"
 #include "../dx11_presenter.h"
+#include "../screenshot_readback.h"
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -562,6 +563,9 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     VERIFY_RGB(surface && CheckColorSettings(*surface) && CheckLifetime(*surface));
     Dx11Presenter inactive;
     VERIFY_RGB(!inactive.Capture_Screenshot([](const ScreenshotFrame&) { return true; }));
+    VERIFY_RGB(ScreenshotComplete(S_OK, true) && ScreenshotComplete(DXGI_STATUS_OCCLUDED, true));
+    VERIFY_RGB(!ScreenshotComplete(S_OK, false) && !ScreenshotComplete(DXGI_STATUS_OCCLUDED, false));
+    VERIFY_RGB(!ScreenshotComplete(S_FALSE, true) && !ScreenshotComplete(DXGI_ERROR_DEVICE_REMOVED, true));
     CheckScreenshotColors(Verify);
     CheckPcxColors();
     std::puts("PASS Ares indexed/planar PCX, text scaling, owner teardown, budget and screenshot fallback");

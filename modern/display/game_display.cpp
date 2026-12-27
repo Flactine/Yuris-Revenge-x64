@@ -5,6 +5,8 @@
 #include "battle_presentation.h"
 #include "device_recovery.h"
 #include "gpu_path_trace.h"
+#include "render_pass.h"
+#include "screenshot_readback.h"
 #include "dx11_menu_layer.h"
 #include "dx11_movie_layer.h"
 #include "dx11_radar_movie.h"
@@ -502,7 +504,10 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         WindowPresentation::GameWindow.Allow_Upscale(window, frameAllowUpscale);
         game.allowUpscale = frameAllowUpscale;
     }
-    if (game.screenshot) game.screenshot->completed = result == S_OK && game.screenshot->copied;
+    if (game.screenshot) {
+        game.screenshot->completed = ScreenshotComplete(result, game.screenshot->copied);
+        Trace_Gpu_Path("screenshot", game.screenshot->completed ? "composited" : "fallback", 0, 0, result);
+    }
     return logical;
 }
 
@@ -1121,7 +1126,9 @@ void Request_Cursor_Present() noexcept
 
 bool Capture_Game_Screenshot(HWND window, const ScreenshotConsumer& consume)
 {
-    if (!requestRgb888 || !consume || !window || display.window != window ||
+    // An RGB565 surface does not contain the extension composite either.
+    // Leave legacy screenshots alone when no render pass is registered.
+    if ((!requestRgb888 && !prepareWorldPasses) || !consume || !window || display.window != window ||
         display.screenshot || IsIconic(window) || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return false;
     ScreenshotRequest request{consume};
     struct Reset { GameDisplay& game; ~Reset() { game.screenshot = nullptr; } } reset{display};
