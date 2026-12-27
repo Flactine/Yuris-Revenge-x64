@@ -13,6 +13,7 @@ using Rect = TRect<int>;
 namespace YR::Display {
 
 struct TerrainDiamond;
+struct TileWaterMask;
 enum class SceneRasterMode : unsigned;
 
 #ifdef YR_SPRITE_OFFSCREEN_CHECK
@@ -204,6 +205,8 @@ struct TerrainDraw {
     int paletteSize;
     unsigned tileType = 0;
     int level = -1, ramp = -1;
+    const TileWaterMask* water = nullptr; // Borrowed only during queueing.
+    unsigned waterStart = 0; // Unclipped source offset of the first extra row.
 };
 
 bool Try_Queue_Terrain(const TerrainDraw& draw, const TerrainDiamond& diamond);

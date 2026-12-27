@@ -55,6 +55,8 @@ extern CCINIClass ArtINI;
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_shroud.h"
 #include "terrain/dx11_tile.h"
+#include "game/tile_water_cache.h"
+static YR::Display::TileWaterCache TileWater;
 #endif
 
 #ifdef YR_MODERN_BUILD
@@ -351,6 +353,9 @@ IsometricTileTypeClass::IsometricTileTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x00544A70
 IsometricTileTypeClass::~IsometricTileTypeClass(void)
 {
+#if defined(YR_X64_DX11)
+	TileWater.Forget(ImageData);
+#endif
 	Detach_This_From_All(this, true);
 
 	IsometricTileTypeClass * next = NextTileTypeInSet;
@@ -672,8 +677,14 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	char palname[32];
 	sprintf(palname, "ISO%s.PAL", Theaters[theater].Suffix);
 	CCFileClass palette(palname);
+#if defined(YR_X64_DX11)
+	const bool have_palette = palette.Is_Available() &&
+		palette.Read(&IsoTilePalette, sizeof(IsoTilePalette)) == sizeof(IsoTilePalette);
+	if (have_palette) {
+#else
 	if (palette.Is_Available()) {
 		palette.Read(&IsoTilePalette, sizeof(IsoTilePalette));
+#endif
 		unsigned char * color = (unsigned char *)IsoTilePalette;
 		for (i = 0; i < sizeof(PaletteClass); i++) {
 			*color <<= 2;
@@ -693,6 +704,13 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	ini.Load(inifile, false, false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Read_Tile_Sets(ini, theater, from_ccfile);
+#if defined(YR_X64_DX11)
+	if (have_palette && theater != THEATER_LUNAR) {
+		const auto* ocean = unsigned(WaterSet) < unsigned(IsometricTileTypes.Count()) ?
+			static_cast<const IsoTileSet*>(IsometricTileTypes[WaterSet]->Get_Image_Data()) : nullptr;
+		TileWater.Prepare(reinterpret_cast<const unsigned char*>(&IsoTilePalette), ocean);
+	}
+#endif
 }
 
 void IsometricTileTypeClass::Read_Tile_Sets(CCINIClass &ini, TheaterType theater, bool from_ccfile)
@@ -822,6 +840,9 @@ void IsometricTileTypeClass::Read_Tile_Sets(CCINIClass &ini, TheaterType theater
 	// fixup. Include the terminal probe so even the last set has an end bound.
 	std::vector<int> tile_bases;
 	tile_bases.reserve(256);
+#if defined(YR_X64_DX11)
+	TileWater.Reset();
+#endif
 #else
 	TileSetLookupCount = 0;
 #endif
@@ -909,6 +930,14 @@ void IsometricTileTypeClass::Read_Tile_Sets(CCINIClass &ini, TheaterType theater
 		char file_name[64];
 		ini.Get_String(section, "SetName", "No Name", set_name, sizeof(set_name));
 		ini.Get_String(section, "FileName", "TILE", file_name, sizeof(file_name));
+#if defined(YR_X64_DX11)
+		if (tiles_in_set > 0) {
+			const bool coastal = setid == _WaterSet || setid == _ShorePieces || setid == _WaterCliffs ||
+				setid == _WaterCaves || setid == _WaterfallEast || setid == _WaterfallWest ||
+				setid == _WaterfallNorth || setid == _WaterfallSouth;
+			TileWater.Register(heapid, coastal, file_name, set_name, theater == THEATER_SNOW);
+		}
+#endif
 		IsometricTileType _MarbleMadness = (IsometricTileType)ini.Get_Int(section, "MarbleMadness", ISOTILE_NONE);
 		IsometricTileType _NonMarbleMadness = (IsometricTileType)ini.Get_Int(section, "NonMarbleMadness", ISOTILE_NONE);
 		bool _Morphable = ini.Get_Bool(section, "Morphable", false);
@@ -1250,6 +1279,9 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 				if (!skipiteration && ptr->UseCount == 0 && (!isrand || !ptr->IsRequiredForRMG)) {
 					if (ptr->ImageData != NULL) {
 #ifdef YR_MODERN_BUILD
+#if defined(YR_X64_DX11)
+						TileWater.Forget(ptr->ImageData);
+#endif
 						delete [] (char *)ptr->ImageData;
 #else
 						delete [] (unsigned char *)ptr->ImageData;
@@ -1281,6 +1313,9 @@ int IsometricTileTypeClass::Load_Tile_Data(void)
 		return 0;
 	}
 	if (ImageAllocated) {
+#if defined(YR_X64_DX11)
+		TileWater.Forget(ImageData);
+#endif
 		delete [] static_cast<char const*>(ImageData);
 	}
 	const auto* tileset = reinterpret_cast<IsoTileSet const*>(data.get());
@@ -1780,7 +1815,11 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 				const bool ordinary = !fill && !depth_only && !fog &&
 					set->Width == ISO_DRAW_WIDTH && set->Height == ISO_DRAW_HEIGHT + 1;
 				YR::Display::TerrainCaptureGuard capture(surface, ordinary);
-				const auto terrain_draw = [&](const unsigned char* indices, const unsigned char* z_shape) {
+				// Foreign foundation overrides can supply a different ISO palette.
+				const auto* masks = capture && !art ?
+					TileWater.Resolve(TileSetBaseID, set, subtile, *record) : nullptr;
+				const auto terrain_draw = [&](const unsigned char* indices, const unsigned char* z_shape,
+						bool extra = false) {
 					const Point2D origin(lock_x, lock_y - TacticalRect.Y);
 					return YR::Display::TerrainDraw{
 						&surface, IsoDrawData.DestPtr, surface.Stride(), indices, z_shape,
@@ -1791,7 +1830,9 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 						static_cast<int>(AlphaBuffer->Get_Buffer_Width()),
 						z_shape ? static_cast<unsigned short>(IsoDrawData.BaseDepth) : 0,
 						IsoDrawData.LightRemap, IsoDrawData.PixelTranslate, drawer->IntensityLevels * 256,
-						unsigned(record->TileType), height, int(record->RampType)};
+						unsigned(record->TileType), height, int(record->RampType),
+						masks ? (extra ? &masks->extra : &masks->base) : nullptr,
+						extra ? unsigned(IsoDrawData.ClipTop) * record->ExtraWidth + IsoDrawData.ClipLeft : 0u};
 				};
 #endif
 				bool skip_extra = false;
@@ -2296,7 +2337,7 @@ void IsometricTileTypeClass::Draw_Tile(LightConvertClass * drawer, int subtile, 
 										IsoDrawData.ClipTop * record->ExtraWidth + IsoDrawData.ClipLeft
 									: nullptr;
 								if (capture && YR::Display::Try_Queue_Terrain_Extra(
-									terrain_draw(IsoDrawData.SrcPixel, extra_z), extraRect, record->ExtraWidth)) {
+									terrain_draw(IsoDrawData.SrcPixel, extra_z, true), extraRect, record->ExtraWidth)) {
 									surface.Unlock();
 									AlphaLightingRemapInit.Deinit(aremap);
 									return;

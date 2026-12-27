@@ -4,6 +4,7 @@
 #include "../display_program.h"
 #endif
 #include "../dx11_sprite_raster.h"
+#include "../../terrain/tile_water.h"
 #include "../lighting_controls.h"
 #include "../building_shadow.h"
 #include "../../game/water_animation.h"
@@ -27,6 +28,142 @@ using Microsoft::WRL::ComPtr;
 class AnimClass {};
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "Failed line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+// One color after lighting, two materials. Read the native auxiliary plane,
+// not the wave brightness, so a single misclassified texel fails the check.
+static int CheckCoast(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    using Source = TileWaterPalette::Source;
+    TileWaterPalette palette;
+    TileWaterPalette::Histogram histogram{};
+    std::array<unsigned char, 768> rgb{};
+    rgb[3] = 64; rgb[4] = 56; rgb[5] = 84; // Low green in temperate sea art.
+    rgb[6] = 160; rgb[7] = 140; rgb[8] = 108;
+    rgb[9] = 80; rgb[10] = 100; rgb[11] = 92; // Green water between sand and rocks.
+    rgb[12] = 28; rgb[13] = 36; rgb[14] = 40; // Also used on dry pavement.
+    histogram[1] = TerrainDiamondBytes;
+    palette.Reset(rgb.data(), histogram, TerrainDiamondBytes);
+    std::array<unsigned char, TerrainDiamondBytes> art;
+    art.fill(3);
+    CHECK(palette.Classify(art.data(), 60, 29, Source::Beach).kind == TileWaterMask::Littoral);
+    CHECK(palette.Classify(art.data(), 60, 29, Source::Bank).kind == TileWaterMask::Bank);
+    art.fill(4);
+    CHECK(palette.Classify(art.data(), 60, 29, Source::Pier).kind == TileWaterMask::Automatic);
+    art.fill(1);
+    CHECK(palette.Classify(art.data(), 60, 29, Source::Sea).kind == TileWaterMask::Automatic);
+    std::array<unsigned char, TerrainDiamondBytes> quayZ;
+    quayZ.fill(15);
+    CHECK(palette.Classify(art.data(), 60, 29, Source::Bank, quayZ.data()).kind == TileWaterMask::Littoral);
+    std::array<unsigned char, 64*9> z;
+    z.fill(8);
+    // Identical palette and opaque art. A vertical overhang above the
+    // quay must not reflect the sky, while a flat continuation should.
+    CHECK(palette.Classify(art.data(), 64, 9, Source::Extra, z.data(), -15).kind == TileWaterMask::Bank);
+    z.fill(15);
+    CHECK(palette.Classify(art.data(), 64, 9, Source::Extra, z.data(), -1).kind == TileWaterMask::Littoral);
+    for (unsigned i = 0; i < z.size(); ++i) z[i] = static_cast<unsigned char>(29 - i/64);
+    CHECK(palette.Classify(art.data(), 64, 9, Source::Extra, z.data()).kind == TileWaterMask::Littoral);
+    art.fill(2);
+    art[432] = 1; // Sparse matching pixels in a retaining wall aren't water.
+    CHECK(palette.Classify(art.data(), 60, 29, Source::Bank).kind == TileWaterMask::Bank);
+    std::fill_n(art.begin(), 100, 1);
+    CHECK(palette.Classify(art.data(), 60, 29, Source::OtherWater).kind == TileWaterMask::Automatic);
+    CHECK(palette.Classify(art.data(), 60, 29, Source::Sea).kind == TileWaterMask::Mixed);
+    std::fill_n(art.begin(), 420, 1);
+    const auto diamond = palette.Classify(art.data(), 60, 29, Source::Sea);
+    CHECK(diamond.kind == TileWaterMask::Mixed && diamond.words.size() == 29);
+    CHECK((diamond.words[10] & 1u) && !(diamond.words[20] & 1u));
+
+    constexpr unsigned w = 64, h = 9;
+    std::array<unsigned char, w*h> split;
+    for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x)
+        split[y*w+x] = x >= 11 && x < 45 ? 1 : 2;
+    const auto mask = palette.Classify(split.data(), w, h, Source::Extra);
+    CHECK(mask.kind == TileWaterMask::Mixed);
+    std::vector<unsigned> bytes(w/4, 0x01010101u), tables(512);
+    const unsigned first = unsigned(bytes.size()) * 32 + 5; // Cross non-aligned word boundaries.
+    bytes.resize((first + w*h + 31)/32);
+    for (unsigned i = 0; i < w*h; ++i)
+        if (mask.words[i/32] & (1u << (i%32))) bytes[(first+i)/32] |= 1u << ((first+i)%32);
+    tables[257] = 0xe1a0; // Warm light would fail a post-tint blue key.
+    std::vector<unsigned short> base(w*h, 0xe1a0), alpha(w*h, 127);
+    alpha[2*w+22] = 0;
+    std::vector<SpriteRasterRow> rows(h, {0,w,SpriteRasterRow::FlatDepth,0,0,0,w});
+    for (unsigned y = 0; y < h; ++y) rows[y].Bind_Water(first + y*w);
+    SpriteRasterCommand tile{0,0,w,h,0,0,256,0,
+        SpriteRasterCommand::Tile_Material(15, TileWaterMask::Mixed), SceneRasterMode::Terrain,0};
+    CHECK(tile.Water_Tile());
+    auto bank = tile;
+    bank.tint = SpriteRasterCommand::Tile_Material(15, TileWaterMask::Bank);
+    CHECK(bank.Water_Material() && !bank.Water_Tile());
+    std::vector<SpriteRasterCommand> commands(4, tile);
+    SpriteRasterInput input{w,h,{},{},commands,rows,bytes,tables};
+    input.planes.color = base.data();
+    input.planes.pitch = w*2;
+    input.planes.alpha = alpha;
+    input.planes.world = {0,0,w,h};
+    input.water.waves = 1;
+    input.water.enabled = true;
+    auto verify = [&]() -> int {
+        RasterFailure failure{};
+        CHECK(raster.Render_Checked(device, context, input, failure));
+        CHECK(raster.Has_Waves() && raster.Water_View());
+        ComPtr<ID3D11Resource> resource;
+        raster.Water_View()->GetResource(&resource);
+        ComPtr<ID3D11Buffer> plane, readback;
+        CHECK(SUCCEEDED(resource.As(&plane)));
+        D3D11_BUFFER_DESC desc{};
+        plane->GetDesc(&desc);
+        CHECK(desc.ByteWidth >= w*h*sizeof(unsigned));
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
+        CHECK(SUCCEEDED(device.CreateBuffer(&desc, nullptr, &readback)));
+        context.CopyResource(readback.Get(), plane.Get());
+        D3D11_MAPPED_SUBRESOURCE data{};
+        CHECK(SUCCEEDED(context.Map(readback.Get(),0,D3D11_MAP_READ,0,&data)));
+        std::array<unsigned,w*h> tags;
+        std::memcpy(tags.data(), data.pData, sizeof(tags));
+        context.Unmap(readback.Get(),0);
+        for (unsigned i = 0; i < w*h; ++i) {
+            const bool wet = i%w >= 11 && i%w < 45;
+            const bool transparent = input.commands.front().mode == SceneRasterMode::TerrainExtra && i%w == 16;
+            const bool edited = input.commands.front().Light_Only() && base[i] != 0xe1a0;
+            CHECK(tags[i] == (!alpha[i] || transparent || edited ? 0u : wet ? 0xc0008080u : 0x40000000u));
+        }
+        return 0;
+    };
+    input.commands = std::span(commands).first(1);
+    CHECK(verify() == 0); // General path, no other water commands in the frame.
+    commands[0].voxelY = SpriteRasterCommand::MaterializedLight;
+    base[4*w+19] = 0;
+    CHECK(verify() == 0);
+    commands[0].voxelY = 0;
+    commands[0].mode = SceneRasterMode::TerrainExtra;
+    bytes[4] &= ~255u;
+    CHECK(verify() == 0);
+    bytes[4] |= 1u;
+    commands[0] = tile;
+    input.commands = commands;
+    input.planes.terrain = {2501, h, unsigned(bytes.size()), unsigned(tables.size()), 4, 2501};
+    CHECK(verify() == 0 && verify() == 0 && verify() == 0); // Binned, cached and replayed.
+    {
+        // Disable and resume waves without discarding the retained artwork.
+        RasterFailure disabled{};
+        input.water.enabled = false;
+        CHECK(raster.Render_Checked(device, context, input, disabled) && !raster.Has_Waves());
+        input.water.enabled = true;
+        CHECK(verify() == 0);
+    }
+    input.planes.terrain = {};
+    // A proof for an unmasked row must never bypass checking its mask extent.
+    input.commands = std::span(commands).first(2);
+    commands[0].tint = SpriteRasterCommand::Tile_Material(9);
+    rows.back().Bind_Water(unsigned(bytes.size())*32 - (w-1));
+    RasterFailure failure{};
+    CHECK(!raster.Render_Checked(device,context,input,failure));
+    return 0;
+}
 
 int main(int argc, char** argv)
 {
@@ -203,6 +340,7 @@ int main(int argc, char** argv)
 #endif
     Dx11FrameRenderer renderer;
     Dx11SpriteRaster raster;
+    CHECK(CheckCoast(*device.Get(), *context.Get(), raster) == 0);
     CHECK(SUCCEEDED(renderer.Initialize(*device.Get())));
     constexpr unsigned w = 320, h = 352;
     constexpr RECT world{0, 0, w - 16, h};

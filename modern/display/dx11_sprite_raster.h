@@ -10,6 +10,7 @@
 #include "dx11_voxel_raster.h"
 #include "scene_plane_damage.h"
 #include "water_settings.h"
+#include "../terrain/dx11_tile.h"
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -174,8 +175,20 @@ struct SpriteRasterCommand {
         return unsigned(level) <= 63 && unsigned(ramp) <= 20 ?
             0x8000u | (unsigned(level) << 9) | (unsigned(ramp) << 4) : 0;
     }
-    // Keep the low RGB565 tint zero for CPU replay of terrain.
-    static constexpr unsigned Tile_Material(unsigned type) { return (type & 255u) << 16; }
+    // Keep the low RGB565 tint zero for CPU replay and bits 16..23 intact
+    // for the render API. Only TMP commands use bits 24..25 as a water mode.
+    static constexpr unsigned Tile_Material(unsigned type, TileWaterMask::Kind water = TileWaterMask::Automatic)
+    {
+        return ((type & 255u) << 16) | (unsigned(water) << 24);
+    }
+    bool Masked_Tile() const { return (tint >> 24) == TileWaterMask::Mixed; }
+    bool Water_Material() const
+    {
+        if (!Is_Terrain(mode)) return false;
+        const auto type = (tint >> 16) & 255u;
+        return (tint >> 24) || (type >= 7 && type <= 10);
+    }
+    bool Water_Tile() const { return Water_Material() && (tint >> 24) != TileWaterMask::Bank; }
 
     // Carry the animation phase through the ordinary clipped sprite queue.
     // RGB565 replay ignores these bits, including on translucent WAKE art.
@@ -298,7 +311,11 @@ struct SpriteRasterRow {
     unsigned rleOffset; // Byte offset for SHP RLE, a TMP span, or a light/text mask.
     unsigned rleSize;
     unsigned depthOffset;
-    int baseZ = 0; // Absolute row depth when depthOffset is FlatDepth.
+    // Terrain takes Z from the command. A mixed TMP uses this otherwise
+    // idle word for the first water bit of a span, including horizontal clips.
+    int baseZ = 0;
+    unsigned Water_Bit() const { return static_cast<unsigned>(~baseZ); }
+    void Bind_Water(unsigned bit) { baseZ = ~static_cast<int>(bit); }
     // Source clip or glyph bit. On a materialized TMP only, a negative
     // value encodes ~wordOffset to the CPU sun receivers for this span.
     int leadSkip = 0;

@@ -26,6 +26,7 @@
 #include "terrain.h"
 #include "game/gpu_sprite_test.h"
 #include "game/menu_blit.h"
+#include "game/tile_water_cache.h"
 #include "game/water_impacts.h"
 #include "display/local_lights.h"
 #include "display/water_settings.h"
@@ -137,6 +138,140 @@ struct Tile {
         extra.fill(4);
     }
 };
+
+bool Check_Coast_Masks()
+{
+    using Kind = TileWaterMask;
+    Tile ocean, quay;
+    ocean.record.TileType = 9;
+    quay.record.TileType = 15;
+    quay.record.IsHasExtraData = true;
+    quay.z.fill(15);
+    std::fill_n(quay.indices.begin(), 400, 4);
+    std::fill_n(quay.extra.begin(), 20, 1);
+    auto* sea = IsoTileSet::From_File_Data(&ocean, sizeof(ocean));
+    auto* art = IsoTileSet::From_File_Data(&quay, sizeof(quay));
+    CHECK(sea && art);
+    unsigned char palette[768]{};
+    palette[5] = 100;
+    palette[12] = 160;
+    TileWaterCache cache;
+    cache.Register(37, false, "WClifB", "Custom Name");
+    cache.Prepare(palette, sea);
+    CHECK(!cache.Resolve(9, art, 0, quay.record));
+    const auto* first = cache.Resolve(37, art, 0, quay.record);
+    CHECK(first && first->base.kind == Kind::Mixed && first->extra.kind == Kind::Mixed);
+    CHECK(cache.Resolve(37, art, 0, quay.record) == first);
+    CHECK(cache.Resolve(9, sea, 0, ocean.record)->base.kind == Kind::Automatic);
+    // Reload at the very same address. Never reuse the old variant or
+    // misinterpret the raised floor of a second theater as the old sea.
+    cache.Forget(art);
+    quay.indices.fill(1);
+    const auto* next = cache.Resolve(37, art, 0, quay.record);
+    CHECK(next && next->base.kind == Kind::Littoral);
+    cache.Forget(art);
+    quay.record.Height = 4;
+    const auto* upper = cache.Resolve(37, art, 0, quay.record);
+    CHECK(upper && upper->base.kind == Kind::Bank && upper->extra.kind == Kind::Bank);
+    cache.Reset();
+    cache.Register(9, false, "ovrpsb", "Wood Bridge");
+    // Same ID and deck color, different height. A raised deck never
+    // inherits the water from the supporting TMP record.
+    cache.Prepare(palette, sea);
+    CHECK(!cache.Resolve(9, art, 0, quay.record));
+    quay.record.Height = 0;
+    const auto* pier = cache.Resolve(9, art, 0, quay.record);
+    CHECK(pier && pier->base.kind == Kind::Littoral && pier->extra.kind == Kind::Bank);
+    cache.Forget(art);
+    quay.indices.fill(4);
+    std::fill_n(quay.indices.begin(), 100, 1);
+    CHECK(cache.Resolve(9, art, 0, quay.record)->base.kind == Kind::Automatic);
+    // Snow WCLIFX uses the very same blue on ice and sea. An ice
+    // patch alone is dry, while the same index among sea colors is wet.
+    cache.Reset();
+    palette[8] = 128;
+    std::fill_n(ocean.indices.begin(), 450, 2);
+    cache.Register(37, false, "WCLIFX", "", true);
+    cache.Prepare(palette, sea);
+    quay.indices.fill(1);
+    std::fill_n(quay.indices.begin(), 400, 2);
+    quay.indices[100] = 1;
+    const auto* ice = cache.Resolve(37, art, 0, quay.record);
+    CHECK(ice && ice->extra.kind == Kind::Bank && ice->base.kind == Kind::Mixed);
+    CHECK((ice->base.words[100/32] & (1u << (100%32))) != 0);
+    CHECK((ice->base.words[700/32] & (1u << (700%32))) == 0);
+    cache.Reset();
+    cache.Register(37, false, "WCLIFX", "", false);
+    cache.Prepare(palette, sea);
+    const auto* rock = cache.Resolve(37, art, 0, quay.record);
+    CHECK(rock && rock->base.kind == Kind::Littoral && rock->extra.kind == Kind::Mixed);
+    cache.Reset();
+    CHECK(!cache.Resolve(37, art, 0, quay.record));
+    cache.Prepare(palette, sea);
+    CHECK(!cache.Resolve(37, art, 0, quay.record));
+    return true;
+}
+
+// Optional checks against actual unmodified RA2.MIX. Do not copy art
+// into the fixture. Use ranges so palette dithering can vary by edition.
+bool Check_Stock_Coast(const char* pal, const char* sea, const char* name, int slot,
+    unsigned low, unsigned high, bool cliff, bool ice = false)
+{
+    auto read = [](const char* path, std::vector<unsigned char>& bytes) {
+        CCFileClass file(path);
+        CHECK(file.Is_Available());
+        const int length = file.Size();
+        CHECK(length > 0 && length <= 512*1024);
+        bytes.resize(length);
+        CHECK(file.Read(bytes.data(), length) == length);
+        return true;
+    };
+    std::vector<unsigned char> rgb, ref, data;
+    CHECK(read(pal, rgb) && rgb.size() == 768 && read(sea, ref) && read(name, data));
+    for (auto& v : rgb) v <<= 2;
+    const auto* ocean = IsoTileSet::From_File_Data(ref.data(), ref.size());
+    const auto* image = IsoTileSet::From_File_Data(data.data(), data.size());
+    CHECK(ocean && image && slot < image->Tile_Count());
+    TileWaterCache cache;
+    cache.Register(12, !cliff, name, "", ice);
+    cache.Prepare(rgb.data(), ocean);
+    const auto* r = image->Fetch_Record_Pointer_Unsafe(slot);
+    CHECK(r);
+    const auto* masks = cache.Resolve(12, image, slot, *r);
+    if (!high) {
+        // The visually similar pavement abutment and elevated deck
+        // must both stay out of the water pass.
+        CHECK(masks && masks->base.kind == TileWaterMask::Automatic);
+        const auto* deck = image->Fetch_Record_Pointer_Unsafe(3);
+        CHECK(deck && deck->Height && !cache.Resolve(12, image, 3, *deck));
+        return true;
+    }
+    CHECK(masks && masks->base.kind == TileWaterMask::Mixed);
+    unsigned count = 0;
+    for (unsigned i = 0; i < TerrainDiamondBytes; ++i)
+        count += (masks->base.words[i/32] >> (i%32)) & 1u;
+    std::printf("Coast %s:%d, %u wet texels.\n", name, slot, count);
+    CHECK(count >= low && count <= high);
+    if (cliff) {
+        // The near tip is below the deck, but the top has mixed color
+        // samples from the same palette and must never be wet.
+        const auto* top = image->Fetch_Record_Pointer_Unsafe(0);
+        CHECK(top && top->Height && cache.Resolve(12, image, 0, *top)->base.kind == TileWaterMask::Bank);
+        if (ice) {
+            CHECK(r->IsHasExtraData && masks->extra.kind == TileWaterMask::Bank);
+        } else if (slot == 2) {
+            // WCLIFF04. The extra on the next diamond contains sea too.
+            // Treating the entire overhang as dry leaves a sawtooth seam.
+            const auto* foot = image->Fetch_Record_Pointer_Unsafe(5);
+            CHECK(foot && foot->IsHasExtraData);
+            const auto& mask = cache.Resolve(12, image, 5, *foot)->extra;
+            CHECK(mask.kind == TileWaterMask::Mixed);
+            const auto at = 15u*foot->ExtraWidth + 6;
+            CHECK(mask.words[at/32] & (1u << (at%32)));
+        }
+    }
+    return true;
+}
 
 // Both forms place the same cropped frame five pixels left and eight below
 // the cell anchor. The left edge of the dirty rect bisects a transparent run.
@@ -342,6 +477,62 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     CHECK(tile.Put_Pixel({68,view.Y},0x5678));
     CHECK(tile.Get_Pixel({68,view.Y})==0x5678 && batch.pending.size()==2);
     surfaceSettings.relief=0;
+    // Shore mask data must survive an asset release, horizontal clip,
+    // and in-place forwarding of both shared rows and a cropped extra.
+    CHECK(start());
+    {
+        TerrainBatchScope terrain(&tile);
+        TerrainCaptureGuard capture(tile, true);
+        auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+        CHECK(pixels && capture);
+        batch.bytes.resize(512); // Retired prefix to compact away.
+        auto* a = reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({40, 0}));
+        TerrainDraw shore{&tile, pixels+40, tile.Stride(), art.data(), nullptr, nullptr, 0,
+            a, view.Width, 0, light, colors565, 256, 15};
+        TileWaterMask mask{TileWaterMask::Mixed};
+        shore.water = &mask;
+        CHECK(!Try_Queue_Terrain(shore, diamond) && batch.pending.empty());
+        mask.words.assign((TerrainDiamondBytes+31)/32, 0x55555555u);
+        CHECK(Try_Queue_Terrain(shore, diamond) && Try_Queue_Terrain(shore, diamond));
+        CHECK(batch.pending[0].command.firstRow == batch.pending[1].command.firstRow);
+        mask.words[13] ^= 1u << 4; // First pixel of the widest row (offset 420).
+        CHECK(Try_Queue_Terrain(shore, diamond));
+        CHECK(batch.pending[0].command.firstRow != batch.pending[2].command.firstRow);
+        shore.water = nullptr;
+        CHECK(Try_Queue_Terrain(shore, diamond));
+        CHECK(!batch.pending[3].command.Water_Tile() &&
+            batch.pending[3].command.firstRow != batch.pending[2].command.firstRow);
+        const unsigned char extra[]{0,2,1,1,0,0,0, 1,1,1,1};
+        shore.indices = extra;
+        shore.water = &mask;
+        shore.waterStart = 31;
+        mask.words = {0x80000000u, 0x00000142u};
+        CHECK(Try_Queue_Terrain_Extra(shore, {40,view.Y,4,2}, 7));
+        mask.words.pop_back();
+        CHECK(!Try_Queue_Terrain_Extra(shore, {40,view.Y,4,2}, 7));
+        CHECK(batch.pending.size() == 5 && tile.Unlock());
+    }
+    const auto verifyShore = [&]() {
+        const auto& same = batch.pending[0].command;
+        CHECK(same.Water_Tile() && same.Masked_Tile());
+        const auto bit = [](const SpriteRasterRow& r, unsigned x) {
+            const auto b = r.Water_Bit() + x;
+            return b/32 < batch.bytes.size() && (batch.bytes[b/32] & (1u << (b%32)));
+        };
+        auto middle = batch.rows[same.firstRow+14];
+        CHECK(bit(middle, 0) && !bit(batch.rows[batch.pending[2].command.firstRow+14], 0));
+        CHECK(Clip_Pan_Row(middle, same.mode, 13, 32) && middle.pixelCount == 32);
+        CHECK(!bit(middle, 0) && bit(middle, 31));
+        const auto first = batch.pending.back().command.firstRow;
+        CHECK(bit(batch.rows[first], 0) && !bit(batch.rows[first], 1) && bit(batch.rows[first], 2));
+        CHECK(bit(batch.rows[first+1], 0) && !bit(batch.rows[first+1], 1) && bit(batch.rows[first+1], 2));
+        return true;
+    };
+    CHECK(verifyShore() && draw(0, 0) && !Begin_Terrain_Frame(view, false));
+    const auto oldCoast = batch.terrain.id;
+    batch.bytes.resize(TerrainHistory::MaxWords+1);
+    CHECK(draw(0, 0) && batch.terrain.id != oldCoast && batch.bytes.size() < 512 && verifyShore());
+    std::puts("PASS mixed shore, cropped overhang, shared rows, mask lifetime, pan and repacking.");
     // A flat diamond paints index zero. The overlapping extra skips
     // zero, then a read-only shadow fails at equal Z on both surfaces.
     CHECK(start());
@@ -1959,6 +2150,27 @@ struct Fixture {
             }
         }
         MixFileClass conquer("CONQUER.MIX",&key), isogen("ISOGEN.MIX",&key), isotemp("ISOTEMP.MIX",&key);
+        {
+            MixFileClass isourb("ISOURB.MIX",&key);
+            // Green shallows, a type-9 beach and dry rocks above a ford.
+            CHECK(Check_Stock_Coast("ISOTEM.PAL","WATER01.TEM","SHORE04.TEM",1,480,615,false));
+            CHECK(Check_Stock_Coast("ISOTEM.PAL","WATER01.TEM","SHORE42.TEM",30,660,800,false));
+            CHECK(Check_Stock_Coast("ISOTEM.PAL","WATER01.TEM","SHORE42.TEM",33,235,395,false));
+            CHECK(Check_Stock_Coast("ISOTEM.PAL","WATER01.TEM","WBRDGE01.TEM",5,380,560,false));
+            CHECK(Check_Stock_Coast("ISOURB.PAL","WATER01.URB","OVRPS01.URB",1,0,0,false));
+            CHECK(Check_Stock_Coast("ISOURB.PAL","WATER01.URB","OVRPS02.URB",5,650,810,false));
+            CHECK(Check_Stock_Coast("ISOTEM.PAL","WATER01.TEM","WATER07.TEM",0,420,620,false));
+            CHECK(Check_Stock_Coast("ISOURB.PAL","WATER01.URB","WCLIFF04.URB",2,560,750,true));
+            CHECK(Check_Stock_Coast("ISOURB.PAL","WATER01.URB","WCLIFA03.URB",1,400,550,true));
+            // Ice cliffs are shipped in the expansion archive. The base
+            // RA2-only fixture must still work when it isn't installed.
+            const auto expansion = dir + "/RA2MD.MIX";
+            if (CCFileClass(expansion.c_str()).Is_Available()) {
+                MixFileClass snow("ISOSNOW.MIX",&key), md(expansion.c_str(),&key);
+                MixFileClass ice("ISOSNOMD.MIX",&key);
+                CHECK(Check_Stock_Coast("ISOSNO.PAL","WATER01.SNO","WCLIFX03.SNO",2,195,265,true,true));
+            }
+        }
         const auto* atlasName = _wgetenv(L"YR_TEST_BUILDING_DEPTH");
         if (atlasName) {
             FILE* source=_wfopen(atlasName,L"rb");
@@ -2145,7 +2357,7 @@ int main(int argc, char** argv)
     RulesClass rules;
     Rule = &rules;
     Tactical tactical;
-    if (!Check_Diamond_Storage() || !Check_Pending_Targets() || !Check_Initial_Background(*device.Get(), *context.Get()) ||
+    if (!Check_Diamond_Storage() || !Check_Coast_Masks() || !Check_Pending_Targets() || !Check_Initial_Background(*device.Get(), *context.Get()) ||
         !Check_Dense_Window(*device.Get(), *context.Get()) ||
         !Check_Background_Blit(800, {0, 16, 632, 568}) ||
         !Check_Background_Blit(641, {3, 16, 632, 568})) return 1;

@@ -54,8 +54,10 @@ float3 ApplyWater(float3 base, float2 pixel, uint2 at, uint tag) {
     float3 color = lerp(base, dot(base, float3(0.24, 0.64, 0.12)).xxx, 0.12 * saturate(waveStrength));
     [branch] if (tag & 0x40000000u) {
         float bank = 0.45 * BankNear(at, 1u) + 0.35 * BankNear(at, 3u) + 0.20 * BankNear(at, 6u);
-        float foam = smoothstep(0.38, 1.3, bank + 0.56 * swell.x + 0.38 * wind.x);
-        color += bank * light * waveStrength * (float3(0.012,0.085,0.066) + 0.13 * foam);
+        // A continuous coastline should catch passing crests, not trace
+        // every pixel of the mask with a permanent bright outline.
+        float foam = smoothstep(0.68, 1.32, 0.78 * bank + 0.90 * swell.x + 0.64 * wind.x + 0.28 * fine.x);
+        color += bank * light * waveStrength * (float3(0.008,0.046,0.040) + 0.115 * foam);
     }
     [branch] if (reflectionStrength > 0) {
         float2 distortion = slope * waveStrength * float2(2.6,1.5);

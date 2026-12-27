@@ -4,12 +4,21 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <vector>
 
 namespace YR::Display {
 
 inline constexpr int TerrainDiamondWidth = 60;
 inline constexpr int TerrainDiamondRows = 29;
 inline constexpr unsigned TerrainDiamondBytes = 900;
+
+// The TMP land code describes a whole cell for simulation. This independent
+// classification describes only the visible texels, in original source order.
+struct TileWaterMask {
+    enum Kind : unsigned { Automatic, Bank, Littoral, Mixed };
+    Kind kind = Automatic;
+    std::vector<unsigned> words;
+};
 
 struct TerrainRect {
     int x;

@@ -1256,8 +1256,18 @@ bool TerrainMatches(Row data, uint pixel, uint tile, uint packed) {
 }
 
 uint TerrainTag(Command command, Row data, uint pixel, uint tile, bool isTerrainExtra) {
-    // TMP land type, not a screen-wide colour key. Only mixed
-    // beach/cliff tiles need the additional shoreline test.
+    // Original TMP texels, before lighting, quantization, or shroud. A
+    // constant shore needs no bit lookup. Both raster paths share the tag.
+    uint water = command.tint >> 24;
+    [branch] if (water != 0u) {
+        bool sampleWater = water == 2u;
+        [branch] if (water == 3u) {
+            uint bit = ~uint(data.baseZ) + pixel;
+            sampleWater = (spriteBytes.Load((bit >> 5) * 4u) & (1u << (bit & 31u))) != 0u;
+        }
+        return sampleWater ? 0xc0008080u : 0x40000000u;
+    }
+    // Fallback for unregistered art, including foreign foundation palettes.
     uint r = (tile >> 11) & 31u, g = (tile >> 6) & 31u, b = tile & 31u;
     uint material = command.tint >> 16;
     bool coast = material == 10u || material == 7u || material == 8u || (isTerrainExtra && material == 9u);
@@ -1411,6 +1421,8 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
 #endif
         }
         if (nativePlanes & (16u | 256u)) {
+            if ((cmd.tint >> 24) == 3u)
+                stable = stable && ((~uint(data.baseZ) + pixel) >> 3) < terrainBytes;
             tag = TerrainTag(cmd, data, pixel, tile, extra);
             geometry = (extra ? 0u : cmd.lightOffset) | (cmd.tint & 0xff0000u);
         }
@@ -2512,7 +2524,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
     bool hasRadar = false;
     const auto byteCount = input.bytes.size_bytes();
     // A full TMP tile often reuses the same rows at many screen positions.
-    // Only the row checks below depend solely on this span, width and mode.
+    // Only the row checks below depend solely on this span, width and mask mode.
     // Never carry a proof across submissions, even for the same input address.
     const SpriteRasterCommand* checkedTerrain[64]{};
     const auto* terrainEnd = input.commands.data() + stream.commands;
@@ -2549,7 +2561,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 mode == Mode::WaterWake || mode == Mode::Radar || mode == Mode::RadarAlarm ||
                 mode == Mode::MaskedLine || mode == Mode::ParametricLine || mode == Mode::MidpointEllipse ||
                 mode == Mode::PingPongGradient || mode == Mode::Chrono || Is_Depth_Line(mode) || Is_Scene_Effect(mode);
-            const bool supported = terrain ? !(command.tint & ~SpriteRasterCommand::Tile_Material(255u)) :
+            const bool supported = terrain ? !(command.tint & ~SpriteRasterCommand::Tile_Material(255u, TileWaterMask::Mixed)) :
                 shadow ? (command.tint == 0x7befu || (command.tint >> 16)) :
                 blend ? (command.tint & 65535u) == ((mode == Mode::Blend50 || mode == Mode::Warp50 ||
                     mode == Mode::Warp50Unlit) ? 0x7befu : 0x39e7u) :
@@ -2575,8 +2587,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                     ++effects->terrainEnd;
                     effects->terrainArea += std::uint64_t(command.width) * command.height;
                 }
-                const unsigned material = command.tint >> 16;
-                if (material >= 7 && material <= 10) effects->wet = true;
+                if (command.Water_Tile()) effects->wet = true;
             } else if ((command.tint & 0x80000000u) && command.Can_Reflect()) effects->caster = true;
         }
         if (ordered) {
@@ -2653,13 +2664,16 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             if (terrain) {
                 auto& prior = checkedTerrain[command.firstRow % std::size(checkedTerrain)];
                 if (prior && prior->firstRow == command.firstRow && prior->height == command.height &&
-                    prior->width == command.width && prior->mode == command.mode) continue;
+                    prior->width == command.width && prior->mode == command.mode &&
+                    prior->Masked_Tile() == command.Masked_Tile()) continue;
                 const bool depth = Has_Terrain_Depth(command.mode);
                 for (const auto& row : commandRows) {
                     if (!row.pixelCount) continue;
                     if (row.firstColumn >= static_cast<unsigned>(command.width)
                         || row.pixelCount > static_cast<unsigned>(command.width) - row.firstColumn
                         || row.rleOffset >= byteCount || row.pixelCount > byteCount - row.rleOffset
+                        || (command.Masked_Tile() && (row.baseZ >= 0 ||
+                            std::uint64_t(row.Water_Bit()) + row.pixelCount > std::uint64_t(byteCount) * 8))
                         || (row.leadSkip < 0 && (std::uint64_t(~row.leadSkip) + row.pixelCount) * 4 > byteCount)
                         || (depth && (row.depthOffset >= byteCount
                             || row.pixelCount > byteCount - row.depthOffset))) return false;

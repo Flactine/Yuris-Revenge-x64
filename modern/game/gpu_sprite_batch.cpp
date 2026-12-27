@@ -37,13 +37,6 @@ thread_local Batch batch;
 
 // Software materialization is demand driven. Keep rows only where the
 // pending scene actually replays sun shadows. Epochs avoid a frame sweep.
-static bool Water_Tile(const SpriteRasterCommand& command)
-{
-    if (!Is_Terrain(command.mode)) return false;
-    const auto material = command.tint >> 16;
-    return material >= 7 && material <= 10; // Water and mixed shore types in TerrainTag.
-}
-
 struct SunReplay {
     struct Row {
         std::vector<unsigned> values;
@@ -468,20 +461,26 @@ static void Bind_Facade(SpriteRasterCommand& c)
 // the current append-only stream, never an asset pointer or another copy.
 // Bounds and exact bytes are checked on every hit, including after rollback,
 // in-place edits, history truncation and reuse of an address in another map.
-unsigned Store_Diamond(const void* pixels)
+template<unsigned Bytes>
+static unsigned Store_Diamond_Plane(const void* pixels)
 {
-    constexpr unsigned words = TerrainDiamondBytes / sizeof(unsigned);
-    static_assert(words * sizeof(unsigned) == TerrainDiamondBytes);
+    constexpr unsigned words = Bytes / sizeof(unsigned);
+    static_assert(words * sizeof(unsigned) == Bytes);
     static thread_local unsigned hints[4096]{};
     const auto key = static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(pixels) >> 2);
     auto& hint = hints[(key * 2654435769u) >> 20];
     const unsigned first = hint - 1;
     if (first < batch.bytes.size() && words <= batch.bytes.size() - first &&
-        std::memcmp(batch.bytes.data() + first, pixels, TerrainDiamondBytes) == 0)
+        std::memcmp(batch.bytes.data() + first, pixels, Bytes) == 0)
         return first * sizeof(unsigned);
-    const auto offset = Store_Bytes(pixels, TerrainDiamondBytes);
+    const auto offset = Store_Bytes(pixels, Bytes);
     hint = offset / sizeof(unsigned) + 1;
     return offset;
+}
+
+unsigned Store_Diamond(const void* pixels)
+{
+    return Store_Diamond_Plane<TerrainDiamondBytes>(pixels);
 }
 
 unsigned Store_Table(const unsigned short* values, int size, SceneColors888::Role role = SceneColors888::Role::Palette)
@@ -1520,7 +1519,7 @@ bool Replay_Selected(ReplayRange range, const char* reason)
             if (kept != i) batch.pending[kept] = std::move(pending);
             ++kept;
         } else if (Is_Terrain(command.mode) && ((pending.dest==TileSurface && TileSurface && surfaceSettings.Ground()) ||
-                   (waterCamera.enabled && Water_Tile(command) &&
+                   ((waterCamera.enabled || prepareWorldPasses) && command.Water_Material() &&
                     (pending.dest==TileSurface || pending.dest==CompositeSurface)))) {
             // Wipe_Depth resolves whole intersecting diamonds before it
             // redraws only a subrectangle. Keep the original TMP samples
@@ -2444,7 +2443,7 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
         auto command = pending.command;
         command.x = bounds.X + destRect.X - sourceRect.X;
         command.y = bounds.Y + destRect.Y - sourceRect.Y;
-        if (sunOnWater && command.Light_Only() && Water_Tile(command))
+        if (sunOnWater && command.Light_Only() && command.Water_Material())
             pendingSun.Publish_Water(command, bounds, published);
         if (pending.voxel) {
             const auto& pose = *pending.voxel;
@@ -3162,6 +3161,7 @@ bool Clip_Pan_Row(SpriteRasterRow& row, SceneRasterMode mode, unsigned left, uns
         if (start < end) {
             const unsigned skip = start - row.firstColumn;
             row.rleOffset += skip;
+            if (row.baseZ < 0) row.Bind_Water(row.Water_Bit() + skip);
             if (Has_Terrain_Depth(mode)) row.depthOffset += skip;
         }
         row.firstColumn = start < end ? start - left : 0;
@@ -4095,6 +4095,11 @@ struct TerrainPacking {
                 rows[i] = 1;
                 const auto& r = b.rows[i];
                 if (!Mark(r.rleOffset, r.rleSize, size)) return false;
+                if (terrain && c.Masked_Tile() && r.pixelCount) {
+                    const unsigned bit = r.Water_Bit();
+                    if (!Mark(bit / 8, ((bit & 7u) + r.pixelCount + 7) / 8, size)) return false;
+                    rows[i] = 2;
+                }
                 // A horizontal RLE cut retains the original Z start.
                 if (r.depthOffset != SpriteRasterRow::FlatDepth &&
                     !Mark(r.depthOffset, terrain ? r.pixelCount : r.firstColumn + c.width, size)) return false;
@@ -4138,6 +4143,10 @@ struct TerrainPacking {
             if (!rows[i]) continue;
             auto r = b.rows[i];
             r.rleOffset = remap(r.rleOffset);
+            if (rows[i] == 2) {
+                const unsigned bit = r.Water_Bit();
+                r.Bind_Water(remap(bit / 8) * 8 + (bit & 7u));
+            }
             if (r.depthOffset != SpriteRasterRow::FlatDepth) r.depthOffset = remap(r.depthOffset);
             rows[i] = next;
             b.rows[next++] = r;
@@ -4257,7 +4266,7 @@ void SpriteCopyScope::Commit()
         if (background && &pending == batch.pending.data() + forwarded && Is_Terrain(pending.command.mode)) {
             // CPU sun replay cannot affect an ordinary TMP command. Record
             // the first resolved water tile here, without a second scene scan.
-            if (firstResolvedWater == SIZE_MAX && pending.command.Light_Only() && Water_Tile(pending.command))
+            if (firstResolvedWater == SIZE_MAX && pending.command.Light_Only() && pending.command.Water_Material())
                 firstResolvedWater = forwarded;
             ++forwarded;
         }
@@ -4704,7 +4713,7 @@ bool Is_Sprite_Capture_Active(const Surface* surface)
 // spans they actually read, including both stream offsets. The hint may have
 // survived a pan, failed append, stream reset or an unrelated map.
 static bool Same_Diamond_Rows(unsigned first, const TerrainDiamond& diamond,
-    unsigned indices, unsigned depth)
+    unsigned indices, unsigned depth, unsigned water)
 {
     if (first >= batch.rows.size() || batch.rows.size() - first < TerrainDiamondRows) return false;
     for (unsigned y = 0; y < TerrainDiamondRows; ++y) {
@@ -4712,6 +4721,7 @@ static bool Same_Diamond_Rows(unsigned first, const TerrainDiamond& diamond,
         const auto& saved = batch.rows[first + y];
         if (saved.firstColumn != row.firstColumn || saved.pixelCount != row.pixelCount || saved.rleSize != row.pixelCount ||
             saved.rleOffset != indices + row.sourceOffset ||
+            (water == SpriteRasterRow::FlatDepth ? saved.baseZ < 0 : saved.Water_Bit() != water + row.sourceOffset) ||
             saved.depthOffset != (depth == SpriteRasterRow::FlatDepth ? depth : depth + row.sourceOffset))
             return false;
     }
@@ -4799,6 +4809,21 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
 
     BatchAppend append;
     try {
+        // Only split art needs storage. The bit stream travels in the same
+        // snapshot as the source indices, including replay and retained pans.
+        const auto water = draw.water ? draw.water->kind : TileWaterMask::Automatic;
+        unsigned firstBit = SpriteRasterRow::FlatDepth;
+        if (water == TileWaterMask::Mixed) {
+            constexpr unsigned maskBytes = ((TerrainDiamondBytes + 31) / 32) * sizeof(unsigned);
+            const auto& words = draw.water->words;
+            const auto needed = diamond ? TerrainDiamondBytes : std::uint64_t(draw.waterStart) +
+                std::uint64_t(area.Height - 1) * imageStride + area.Width;
+            if (needed > words.size() * 32ull || batch.bytes.size() + words.size() > (1u << 26))
+                return false;
+            const unsigned offset = diamond ? Store_Diamond_Plane<maskBytes>(words.data()) :
+                Store_Bytes(words.data(), unsigned(words.size() * sizeof(unsigned)));
+            firstBit = offset * 8 + (diamond ? 0 : draw.waterStart);
+        }
         const unsigned diamondIndices = diamond ? Store_Diamond(draw.indices) : 0;
         const unsigned diamondDepth = diamond && draw.zShape ? Store_Diamond(draw.zShape) : SpriteRasterRow::FlatDepth;
         unsigned first = append.firstRow;
@@ -4808,7 +4833,7 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
             area.Width == TerrainDiamondWidth && area.Height == TerrainDiamondRows) {
             static thread_local unsigned hints[4096]{};
             auto& hint = hints[((diamondIndices ^ (diamondDepth * 31u)) * 2654435769u) >> 20];
-            if (Same_Diamond_Rows(hint - 1, *diamond, diamondIndices, diamondDepth)) first = hint - 1;
+            if (Same_Diamond_Rows(hint - 1, *diamond, diamondIndices, diamondDepth, firstBit)) first = hint - 1;
             else hint = first + 1;
         }
         if (first == append.firstRow) {
@@ -4821,8 +4846,9 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
                 if (draw.zShape) {
                     depth = diamond ? diamondDepth + row.sourceOffset : Store_Bytes(draw.zShape + rowOffset, row.pixelCount);
                 }
-                batch.rows.push_back({indices, row.pixelCount, depth, draw.baseZ, 0,
-                    row.firstColumn, row.pixelCount});
+                batch.rows.push_back({indices, row.pixelCount, depth, 0, 0, row.firstColumn, row.pixelCount});
+                if (water == TileWaterMask::Mixed)
+                    batch.rows.back().Bind_Water(firstBit + (diamond ? row.sourceOffset : unsigned(rowOffset)));
             }
         }
         const unsigned shade = Store_Table(draw.shadeTable, 256, SceneColors888::Role::Shades);
@@ -4830,7 +4856,7 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
         const auto mode = diamond ? (draw.zShape ? SceneRasterMode::TerrainDepth : SceneRasterMode::Terrain)
             : (draw.zShape ? SceneRasterMode::TerrainExtraDepth : SceneRasterMode::TerrainExtra);
         SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
-            first, shade, palette, draw.baseZ, SpriteRasterCommand::Tile_Material(draw.tileType),
+            first, shade, palette, draw.baseZ, SpriteRasterCommand::Tile_Material(draw.tileType, water),
             mode, draw.zShape ? 1u : 0u};
         if (diamond) command.lightOffset = SpriteRasterCommand::Tile_Geometry(draw.level, draw.ramp);
         batch.Queue({command, draw.dest, draw.destPixels, draw.pitch,
