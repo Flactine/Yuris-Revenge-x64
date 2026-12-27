@@ -38,6 +38,7 @@ namespace { void ForgetMarginal(int id); }
 #include "voc.h"
 #include "game/extensions/slot_runtime.h"
 #include "game/extensions/directional_hit.h"
+#include "game/extensions/atmosphere.h"
 #include "game/extensions/techno_policy.h"
 #include "builtype.h"
 #include "game/extensions/counter_runtime.h"
@@ -2254,6 +2255,23 @@ void BulletClass::Detonate(Coord const & coord)
 			result = 1;
 		else {
 			auto& shot=criticalShot;
+#if defined(YR_X64_DX11)
+			if (!ReflectedShot && !Flow.intercepted && WeaponType && WeaponType->WarheadPtr==Warhead &&
+				GameExtensions::Rendering::KineticRound(WeaponType->Name())) {
+				// Record the incoming trajectory, not the shooter's current
+				// location. Invisible projectiles can have zero velocity.
+				const bool instant=Class && Class->IsInvisible;
+				const double vx=instant ? double(TargetCoords.X)-SourceCoords.X : Velocity.X;
+				const double vy=instant ? double(TargetCoords.Y)-SourceCoords.Y : Velocity.Y;
+				// A clipped round can still name its intended target behind
+				// a wall. Only tag contact at that actor (including a vehicle
+				// that intercepted the segment on entry into its cell).
+				const bool actor=TarCom && TarCom->Is_Techno();
+				const Coord contact=actor ? TarCom->Center_Coord() : coord;
+				if (actor ? (coord.As_Cell()==contact.As_Cell() || coord.Distance_To(contact)<=64) : !ImpactClipped)
+					shot.art={actor ? TarCom->Fetch_ID() : 0,float(vx-vy),float((vx+vy)*0.5),true};
+			}
+#endif
 			shot.intercepted=Flow.intercepted;
 			shot.firepower=Flow.critFirepower;
 			if (GameExtensions::Counters::Active(YR_CT_REBATE) && WeaponType && WeaponType->WarheadPtr==Warhead) {

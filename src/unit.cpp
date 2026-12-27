@@ -325,7 +325,7 @@ static bool Queue_Sun_Shadow(UnitVoxelProjection& projection,Surface& surface,co
 	// ground anchor. Only compensate those pixels, leaving the -4 bias
 	// and tests against nearer objects intact.
 	const auto receiver=ramp ? Ramp_Receiver(area,-adjust-4) : std::span<const unsigned char>{};
-	dynamicShadowOpacity=(std::max)(1u,unsigned(sunLight.opacity*256+0.5f)) | (unsigned(radius)<<9);
+	dynamicShadowOpacity=(std::max)(1u,unsigned(sunLight.ShadowOpacity()*256+0.5f)) | (unsigned(radius)<<9);
 	const bool queued=Queue_Voxel_Area(surface,area,area.Y+area.Height,source,projection.View(coverage.data()),
 		blitter,adjust,ZGRAD_GROUND,1000,0,-1,receiver);
 	dynamicShadowOpacity=0;

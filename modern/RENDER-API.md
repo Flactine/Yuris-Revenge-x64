@@ -20,6 +20,33 @@
 
 **信任边界**　仅加载可信原生 DLL 和已审查的离线程序。格式检查不会验证任意着色器的算法、执行时长或原生代码行为。不要在程序中使用未约定的资源槽、越界访问、跨线程写入或不受限的循环。宿主没有提供设备指针、交换链、游戏对象指针或直接呈现入口。
 
+### 可选的雪地建筑积雪
+
+调用方可把首成员为 `YR_RenderPassDescV1` 的 `YR_SeasonalRenderPassV1` 传给同一安装函数。下面的 `desc` 是已经填写好的普通描述符，`pass` 是 `yr.render.pass` 服务。
+
+```cpp
+const uint8_t rates[] = {0, 128, 255, 128};
+YR_SeasonalRenderPassV1 d{desc, 4, 1350, rates};
+d.pass.struct_size = sizeof(d);
+d.pass.inputs |= YR_RENDER_SEASONAL_ART;
+uint64_t handle = pass->install(&d.pass);
+if (!handle) handle = pass->install(&desc);
+```
+
+- 原描述符仍为 48 字节，扩展描述符在 x64 上为 64 字节。旧宿主可以拒绝扩展位，调用方应保留未修改的普通描述符用于重试。每次只接受一个积雪提供方。撤销后恢复原图。
+- `period` 为 1 至 65536，`rates` 指向同等数量的字节，至少一个非零。下标是场景逻辑帧对周期取余。宿主在安装时复制曲线，返回后不再借用数组。`full_ticks` 必须非零，表示按 255 强度到达满雪所需的逻辑帧数。示例曲线循环四帧，仅用于说明接口。
+- 该标志由游戏线程消耗，不增加 GPU 输入平面，不向扩展传递建筑身份、坐标或状态。按完工帧到当前帧的左闭右开区间求降雪量，停雪后保持，下一轮降雪继续。摄像机、暂停和重复绘制不改变进度。迷雾快照只用已观测的完工标记。
+- 仅雪地气候的运行期新建筑参与。成对的常温和雪地 SHP 逐帧分 64 步过渡，按图心对齐并保留调色板索引。预置建筑、没有标记的旧存档对象和无法匹配的帧保留原图。扩展负责停用自己的额外屋顶覆雪，避免对原图重复着色。
+
+### 天气面板、直射光和可见命中
+
+在 `YR_WeatherRenderPassV1` 的公共前缀设置完整的 `struct_size` 和 `YR_RENDER_WEATHER_PANEL`。x64 上普通、季节和天气描述符分别为 48、64、128 字节。每次限一个天气提供方。旧宿主拒绝可选位时可以重试季节或普通描述符。不得让旧描述符带有新请求位。
+
+- HUD 用 `YR_WeatherOptionsV1` 描述模式、开关、满雪帧数及可用掩码。`section` 限 1～31 个 ASCII 字母、数字、下划线或连字符。宿主复制节名。游戏线程先调用 `YR_WEATHER_PREVIEW` 获取所需输入和可选积雪曲线，校验并复制后再调用 `YR_WEATHER_APPLY` 提交。提供方不能在预览时改动现有设置。宿主只向 `ra2md.ini` 指定节写回玩家改动的字段。
+- 可选回调 `atmosphere` 在战场光照计算前给出直射光系数、雷暴标志、闪电逻辑帧和模拟距离。系数影响太阳、阴影及表面高光，游戏时钟不变。仅在 GPU 提交流程确认闪光后排入本地雷声。重置场景、撤销提供方和关闭雷声均不得补播历史事件。
+- 可选 `impact_bytecode` 与 `impact_bytes` 是一份 `cs_5_0` 着色器。`ricochet_weapons` 是逗号分隔的武器名表，总长最多 16383 字节。安装时宿主复制数据，建立不区分大小写的索引。命中只在可见且可识别的对象上采样。队列不持有对象指针。
+- 有事件时宿主给 `prepare` 的 `native_effects` 加上 `YR_RENDER_IMPACTS`，即使天气关闭，扩展仍可提交粒子。预处理阶段每个命中派发一组，`b3` 容纳 128 个 32 字节的 `YR_ImpactV1`。坐标是投影世界像素，减去 `YR_Origin` 得到本帧像素。着色器须对原点和落点分别检查 `YR_Visible`，使用 `InterlockedMax` 写入已清零的 ARGB 输出。主着色器只读取本线程的像素再合成，不能依赖相邻线程的写入顺序。
+
 ## 阶段与线程
 
 游戏线程在已进入运行阶段、战场范围和迷雾映射有效且存在地形的可见发布中准备参数。冻结切换、暂停快照、场景替换、菜单及未通过校验的路径保留原画面。缩放、侧栏和移动视口按当前发布的几何信息处理。一个模拟帧允许多次绘制，多个发布也可能只显示最后一次。程序不得据调用次数推进模拟。
@@ -115,6 +142,7 @@ ABI 版本、原先的结构体大小与 `t0` 的长度都不变。旧引擎会�
 | --- | --- |
 | 独立 SDK | 按 SDK 使用说明构建。`probe_render.dll` 仅用于诊断。`abi_match` 对照 C11 与 C++20 表布局 |
 | 模块和设备 | `yr_render_host_check` 验证缺失、短表、版本、双顺序、连接失败、回调限制、场景切换、读档拒绝、撤销及重新加载 |
+| 建筑积雪 | `yr_seasonal_frame_check` 验证独立画布对齐、逐像素单调过渡、RLE 溢出与坏帧回退。`yr_render_host_check` 验证安装、暂停、时序和撤销 |
 | HLSL 源码 | 单独配置 `modern/display/check`，构建 `yr_dx11_render_pass_check`，运行 `dx11_render_pass_warp` 和 `dx11_render_pass_hardware` |
 | 内嵌着色器 | 同一构建目录先构建 `yr_game_x64` 和 `yr_game_render_pass_check`，运行 `yr_game_render_pass_warp` 和 `yr_game_render_pass_hardware` |
 | 真实发布与回放 | 设置 `YR_TEST_RENDER_DLL` 指向本次构建的示例 DLL。使用 `modern/display/check/check_battlefield_anim.ps1 -UseGameShaders -Fixture game_shroud_check`，再运行 `dx11_scene_planes_check` |

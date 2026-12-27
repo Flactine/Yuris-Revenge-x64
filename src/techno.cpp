@@ -36,6 +36,7 @@
 #include "game/extensions/garrison_runtime.h"
 #include "game/extensions/environment_runtime.h"
 #include "game/extensions/directional_hit.h"
+#include "game/extensions/atmosphere.h"
 #include "game/extensions/unit_policy.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/sea_coverage.h"
@@ -7833,7 +7834,8 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 #endif
 	bool negative = damage < 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const auto* projectile=GameExtensions::Directional::Hit::Take(this,damage);
+	const GameExtensions::Directional::ImpactArt* impactArt=nullptr;
+	const auto* projectile=GameExtensions::Directional::Hit::Take(this,damage,&impactArt);
 	// Forced hits still respect recipient exclusions. AREA never applies receipt scaling.
 	const auto hitPolicy=warhead ? GameExtensions::Battle::HitPolicy(
 		forced ? YR_B_POLICY_AREA : YR_B_POLICY_RECEIVE,*this,source,house,*warhead,damage,distance,-1,projectile) : GameExtensions::Battle::HitDecision{};
@@ -7872,6 +7874,56 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		damage = 0;
 		return RESULT_NONE;
 	}
+#if defined(YR_X64_DX11)
+	// Snapshot visible art before a lethal hit can detach the target. Do
+	// not keep the target, its owner, firer or weapon in the render queue.
+	YR_ImpactV1 visibleHit{};
+	if (YR::Display::weatherPanel.owner && warhead && !forced && Strength>0 && damage>0 &&
+		source!=this && (source || impactArt) && !IsInLimbo && IsDown && !IsInTransport &&
+		TacticalMap && !GameExtensions::Obs::echo && Cloak==UNCLOAKED) {
+		const auto flags=YR::Display::weatherPanel.options.flags;
+		if (RTTI==RTTI_INFANTRY && (flags & YR_WEATHER_BLOOD)) {
+			const auto* type=static_cast<InfantryClass*>(this)->Class;
+			if (type && !type->IsCyborg && !type->NotHuman) visibleHit.kind=YR_IMPACT_BLOOD;
+		} else if ((RTTI==RTTI_UNIT || RTTI==RTTI_AIRCRAFT) && (flags & YR_WEATHER_RICOCHETS) &&
+			impactArt && impactArt->kinetic &&
+			(impactArt->target ? impactArt->target==Fetch_ID() : distance<=64) &&
+			Techno_Type_Class() && !Techno_Type_Class()->Organic) {
+			visibleHit.kind=YR_IMPACT_RICOCHET;
+		}
+		if (visibleHit.kind) {
+			const auto center=Center_Coord();
+			const auto cell=center.As_Cell();
+			Point2D pixel;
+			if (!Map.Is_Valid(cell) || Map[cell].Is_Shrouded() || Map[cell].Is_Fogged() ||
+				Visual_Character()!=VISUAL_NORMAL || !TacticalMap->Coord_To_Pixel(center,pixel) ||
+				unsigned(pixel.X)>=unsigned(TacticalRect.Width) || unsigned(pixel.Y)>=unsigned(TacticalRect.Height)) {
+				visibleHit.kind=0;
+			} else {
+				visibleHit.x=pixel.X+TacticalMap->TacPixelX;
+				visibleHit.y=pixel.Y+TacticalMap->TacPixelY-(RTTI==RTTI_INFANTRY ? 8 : 5);
+				visibleHit.tick=unsigned(Frame);
+				float dx=impactArt ? impactArt->dx : 0.f,dy=impactArt ? impactArt->dy : 0.f;
+				if (!(dx || dy) && source) {
+					const auto from=TacticalMap->Coord_To_Pixel_Absolute(source->Center_Coord());
+					dx=float(visibleHit.x-from.X);
+					dy=float(visibleHit.y-from.Y);
+				}
+				const float norm=std::sqrt(dx*dx+dy*dy);
+				if (norm>0.f && std::isfinite(norm)) {
+					visibleHit.dx=dx/norm;
+					visibleHit.dy=dy/norm;
+				}
+			}
+		}
+	}
+	// An armor impact survives mitigation (even zero HP loss). Do not
+	// scale the visible energy by the victim's Verses or remaining HP.
+	if (visibleHit.kind==YR_IMPACT_RICOCHET) {
+		visibleHit.intensity=(std::min)(255u,unsigned(damage));
+		GameExtensions::Rendering::EmitImpact(visibleHit);
+	}
+#endif
 	const bool relative = !forced && warhead && warhead->Uses_Relative_Damage();
 	damage=hitPolicy.Scale(damage);
 	const int raw_hit=damage;
@@ -8085,6 +8137,12 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (result == RESULT_ALREADY_DESTROYED) return result;
+#if defined(YR_X64_DX11)
+    if (visibleHit.kind==YR_IMPACT_BLOOD && Strength<beforeHit) {
+        visibleHit.intensity=(std::min)(255u,unsigned(beforeHit)-unsigned(Strength));
+        GameExtensions::Rendering::EmitImpact(visibleHit);
+    }
+#endif
     achievementHit.Complete(result,beforeHit,Strength);
 	if (source && !hitSource.Matches(source)) source = nullptr;
     if (GameExtensions::Battle::Enabled(YR_B_DAMAGED))

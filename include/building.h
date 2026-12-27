@@ -9,6 +9,7 @@
 #include "techno.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_income.h"
+#include "game/seasonal_stamp.h"
 #include "game/extensions/upgrade_work.h"
 #endif
 
@@ -82,6 +83,9 @@ class BuildingClass : public TechnoClass
 
 		AnimClass * DamageFireAnims[8];
 		bool RequiresDamageFires;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Display::CompletionStamp ArtCompletion;
+#endif
 
 		void Create_Damage_Fires(void);
 		void Remove_Damage_Fires(void);

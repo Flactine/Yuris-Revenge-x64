@@ -48,16 +48,31 @@ inline std::atomic<std::uint64_t> renderScenario{};
 // Only host memory crosses the publication mutex. The immediate context
 // never obtains an extension callback, borrowed DXBC pointer or user data.
 struct RenderProgram {
-    std::vector<unsigned char> dxbc;
+    std::vector<unsigned char> dxbc, impactDxbc;
+    // The game thread schedules sound only after the presenter has actually
+    // dispatched the corresponding flash. Tokens never reference game objects.
+    std::atomic<std::uint64_t> submittedFlash{};
     std::uint64_t handle{};
     unsigned inputs{}, cacheSlot{}; // Independent of transient per-frame draw order.
     std::atomic<bool> active{true};
     std::atomic<std::uint32_t> status{YR_RENDER_PENDING};
 };
 
+struct ImpactBatch {
+    std::array<YR_ImpactV1,YR_MAX_IMPACTS> events{};
+};
+static_assert(sizeof(YR_ImpactV1)==32 && sizeof(ImpactBatch)==4096);
+
 struct RenderDispatch {
     std::shared_ptr<RenderProgram> program;
     YR_RenderParametersV1 parameters;
+    // A live edit changes only future submissions. Never mutate the shared
+    // program while the presenter may still be reading an earlier frame.
+    unsigned inputs = ~0u;
+    std::uint64_t flash{};
+    std::shared_ptr<const ImpactBatch> impacts{};
+    unsigned impactCount{};
+    unsigned Inputs() const noexcept { return inputs == ~0u ? program->inputs : inputs; }
 };
 
 struct RenderSubmission {
@@ -67,7 +82,7 @@ struct RenderSubmission {
 
     void Clear() noexcept
     {
-        while (count) passes[--count].program.reset();
+        while (count) passes[--count] = {};
         worldEnd = 0;
     }
 };

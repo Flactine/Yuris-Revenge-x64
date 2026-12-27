@@ -17,6 +17,7 @@
 #include "shapeset.h"
 #if defined(YR_X64_DX11)
 #include "game/gpu_panel.h"
+#include "game/seasonal_art.h"
 #include "game/gpu_shroud.h"
 #include "game/view_cull.h"
 #include "display/bloom_settings.h"
@@ -56,6 +57,17 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	int x = point.X;
 	int y = point.Y;
 	Rect rect = shp->GetFrameBounds(shapenum);
+#if defined(YR_X64_DX11)
+	std::shared_ptr<const YR::Display::SeasonalFrame> seasonal;
+	if (YR::Display::SeasonalScope::current && !(flags & SHAPE_DARKEN) &&
+		!GameExtensions::Battle::ScaleScope::active(shapefile)) {
+		seasonal = YR::Display::SeasonalScope::current->Select(shapefile, *shp, shapenum);
+		if (seasonal) {
+			if (seasonal->rle.empty()) return;
+			rect = Rect(seasonal->left, seasonal->top, seasonal->width, seasonal->height);
+		}
+	}
+#endif
 	int width = shp->Get_Width();
 	int height = shp->Get_Height();
 	if (flags & SHAPE_CENTER) {
@@ -89,7 +101,11 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 		!(flags & (SHAPE_DARKEN | SHAPE_ZWRITE | SHAPE_PREDATOR)) && !tint_color && !z_shapefile &&
 		YR::Display::Fully_Shrouded(Intersect(bounds,Rect(bounds.X+left,bounds.Y+top,cullRect.Width,cullRect.Height)))) return;
 #endif
-	void const * buffer = shp->GetPixels(shapenum);
+	void const * buffer =
+#if defined(YR_X64_DX11)
+		seasonal ? seasonal->rle.data() :
+#endif
+		shp->GetPixels(shapenum);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (activeScale)
 		GameExtensions::Battle::ScaleScope::sample(shp->HasCompression(shapenum),buffer,rect,width,height);
@@ -147,7 +163,11 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 		flags = ShapeFlags_Type(flags | SHAPE_REMAP);
 	}
 
-	if (shp->HasCompression(shapenum)) {
+	if (
+#if defined(YR_X64_DX11)
+		seasonal ||
+#endif
+		shp->HasCompression(shapenum)) {
 		RLEBlitter const * blitter = convert.RLEBlitter_From_Flags(flags);
 		if (blitter != NULL) {
 			RLE_Blit(surface, bounds, Rect(x, y, rect.Width, rect.Height), shape, rect, rect, *blitter, height_offset, zgrad, intensity, 0, z_shape, zpoint, tint_color);

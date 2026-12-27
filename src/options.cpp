@@ -101,12 +101,18 @@ void Save_Lighting_Settings()
 {
 	// Patch the affected keys only. Keep the engine's copy current as later
 	// option and session saves serialize RA2MDINI again.
-	lightingPanel.SaveChanges(savedLighting,[](const char* key,const char* value) {
-		RA2MDINI.Put_String("Video",key,value);
+	// Use the same debounce for optional weather controls. The DLL never
+	// writes a second file or overwrites a newer copy of RA2MDINI.
+	const auto put=[](const char* section,const char* key,const char* value) {
+		RA2MDINI.Put_String(section,key,value);
 		if (YR::Spawn::secondaryInstance) return true;
-		if (WritePrivateProfileStringA("Video",key,value,".\\RA2MD.INI")) return true;
-		DebugString("Failed to save RA2MD.INI [Video] %s (error %lu)\n",key,GetLastError());
+		if (WritePrivateProfileStringA(section,key,value,".\\RA2MD.INI")) return true;
+		DebugString("Failed to save RA2MD.INI [%s] %s (error %lu)\n",section,key,GetLastError());
 		return false;
+	};
+	weatherPanel.SaveChanges(put);
+	lightingPanel.SaveChanges(savedLighting,[&](const char* key,const char* value) {
+		return put("Video",key,value);
 	});
 }
 }

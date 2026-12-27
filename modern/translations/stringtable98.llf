@@ -46,6 +46,42 @@ YRHUD:AO: 地形遮蔽
 YRHUD:Clouds: 云影
 YRHUD:CloudOpacity: 云影浓度
 YRHUD:CloudSpeed: 云影速度
+YRHUD:Weather: 天气
+YRHUD:WeatherMode: 天气模式
+YRHUD:Precipitation: 降雨和降雪
+YRHUD:Splashes: 雨滴水花
+YRHUD:Wetness: 地表湿润
+YRHUD:WetReflection: 湿面倒影
+YRHUD:SnowCover: 地面积雪
+YRHUD:BuildingSnow: 建筑积雪
+YRHUD:SnowFrames: 积雪帧数
+YRHUD:WeatherAuto: 自动天气
+YRHUD:Drizzle: 小雨
+YRHUD:RainMode: 普通雨
+YRHUD:Storm: 雷雨
+YRHUD:Lightning: 闪电
+YRHUD:Thunder: 雷声
+YRHUD:ThunderHint: 开启闪电后才会有雷声
+YRHUD:StormHint: 仅在雷雨期间生效
+YRHUD:Ricochets: 装甲跳弹
+YRHUD:Blood: 受击血滴
+YRHUD:AfterRain: 雨后
+YRHUD:Showcase: 快速演示
+YRHUD:Snowfall: 持续降雪
+YRHUD:WeatherMed: 需要中档及以上特效
+YRHUD:AutoHint: 根据地图气候自动切换天气
+YRHUD:WeatherOffHint: 天气已关闭，保留各项设置
+YRHUD:DemoHint: 每 240 个逻辑帧循环演示
+YRHUD:FixedHint: 当前使用固定天气
+YRHUD:WeatherLocked: 请检查渲染方式与特效档位
+YRHUD:FramesHint: 最大降雪强度下积满所需的逻辑帧
+YRHUD:RoofRequire: 建筑积雪需要开启降雪和地面积雪
+YRHUD:RoofHint: 仅影响雪地地图中新建的建筑
+YRHUD:WetRequire: 湿面倒影需要开启地表湿润
+YRHUD:WeatherHelp: 点击或滚动鼠标滚轮调整
+YRHUD:WeatherError: 天气更改未能生效
+YRHUD:WeatherSaveError: 无法保存到 ra2md.ini
+YRHUD:WeatherFile: 更改自动保存至 ra2md.ini
 YRHUD:Gloss: 载具光泽
 YRHUD:SMAA: 抗锯齿
 

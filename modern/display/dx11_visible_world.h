@@ -78,8 +78,9 @@ class Dx11VisibleWorld {
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
     struct Slot {
         std::shared_ptr<RenderProgram> program;
-        Ptr<ID3D11ComputeShader> shader;
+        Ptr<ID3D11ComputeShader> shader, impacts;
         unsigned dispatch{};
+        bool triedImpacts{};
     };
     std::array<Slot, YR_RENDER_MAX_PASSES> slots;
     std::array<unsigned, YR_RENDER_MAX_PASSES> order{};
@@ -92,7 +93,7 @@ class Dx11VisibleWorld {
             generation && generation == RenderDevicePublication::Read().generation;
     }
     Ptr<ID3D11ComputeShader> filter, shadow, stack, resolve;
-    Ptr<ID3D11Buffer> frame, parameters, layout;
+    Ptr<ID3D11Buffer> frame, parameters, layout, impactBuffer;
 
     static bool Load(ID3D11Device& device, const Programs::Program& code,
         Ptr<ID3D11ComputeShader>& shader)
@@ -144,9 +145,15 @@ public:
                 p->status = YR_RENDER_BAD_SHADER;
                 continue;
             }
+            // A missing optional particle shader never suppresses the world pass.
+            if (!p->impactDxbc.empty() && !slot.impacts && !slot.triedImpacts && input.passes[i].impactCount) {
+                slot.triedImpacts = true;
+                if (Constant(device,sizeof(ImpactBatch),impactBuffer))
+                    device.CreateComputeShader(p->impactDxbc.data(),p->impactDxbc.size(),nullptr,&slot.impacts);
+            }
             slot.dispatch = i;
             order[count++] = p->cacheSlot;
-            inputs |= p->inputs;
+            inputs |= input.passes[i].Inputs();
         }
         for (unsigned i = 0; i < slots.size(); ++i) {
             auto& slot = slots[i];
@@ -213,6 +220,23 @@ public:
             constexpr UINT zero[4]{};
             context.ClearUnorderedAccessViewUint(output, zero);
             context.UpdateSubresource(parameters.Get(), 0, nullptr, &pass.parameters, 0, 0);
+            if (slots[index].impacts && pass.impacts && pass.impactCount && pass.impactCount<=YR_MAX_IMPACTS) {
+                // Reuse the cleared output as a sparse overlay. The following
+                // dispatch reads only its own pixel. No screen-sized scratch
+                // target, sorting readback or per-particle CPU vertices.
+                auto* events=impactBuffer.Get();
+                auto* view=planes.view.Get();
+                context.UpdateSubresource(events,0,nullptr,pass.impacts.get(),0,0);
+                context.CSSetConstantBuffers(3,1,&events);
+                context.CSSetShaderResources(0,1,&view);
+                context.CSSetUnorderedAccessViews(0,1,&output,nullptr);
+                context.CSSetShader(slots[index].impacts.Get(),nullptr,0);
+                context.Dispatch(pass.impactCount,1,1);
+                events=nullptr;
+                ID3D11UnorderedAccessView* emptyOutput{};
+                context.CSSetConstantBuffers(3,1,&events);
+                context.CSSetUnorderedAccessViews(0,1,&emptyOutput,nullptr);
+            }
             dispatch(slots[index].shader.Get(), planes.view.Get(), planes.details.Get(), planes.high.Get(), output);
             const bool final = i + 1 == count;
             dispatch(final ? resolve.Get() : stack.Get(), final ? native : nullptr, ink, final ? native888 : nullptr, result);
@@ -221,7 +245,12 @@ public:
         ID3D11Buffer* empty[3]{};
         context.CSSetConstantBuffers(0, 3, empty);
         context.CSSetShader(nullptr, nullptr, 0);
-        return Current();
+        if (!Current()) return false;
+        for (unsigned i=0; i<count; ++i) {
+            const auto& pass=input.passes[slots[order[i]].dispatch];
+            if (pass.flash) pass.program->submittedFlash.store(pass.flash,std::memory_order_release);
+        }
+        return true;
     }
 };
 } // namespace YR::Display

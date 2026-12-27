@@ -33,6 +33,7 @@
 #include "game/water_animation.h"
 #include "game/view_cull.h"
 #include "game/building_shadow.h"
+#include "game/seasonal_art.h"
 #include "game/water_impacts.h"
 #endif
 #endif
@@ -1092,6 +1093,9 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 				}
 			}
 			const bool visible = waterCamera.enabled && !shrouded && !IsFogged && !Type->Tiled;
+			SeasonalScope season(IsBuildingAnim && !IsFogged && !shrouded && !Type->Tiled && shapefile == measuredImage
+				? (OwnerObject && OwnerObject->Fetch_RTTI() == RTTI_BUILDING
+					? static_cast<const BuildingClass*>(OwnerObject) : surfaceOwner) : nullptr, Type);
 			FacadeScope light(IsBuildingAnim && !shrouded && !IsFogged ?
 				Animation_Facade(this, surfaceOwner, point.X + cliprect.X, point.Y + cliprect.Y) : FacadeView{});
 			WaterReflectionScope reflection(visible && IsBuildingAnim && waterCamera.reflection > 0

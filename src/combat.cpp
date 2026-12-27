@@ -393,7 +393,8 @@ int __fastcall Explosion_Damage(
 	ObjectClass *object;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AreaDamage::Hits groups;
-	const auto* projectile=GameExtensions::Directional::Explosion::Take();
+	const GameExtensions::Directional::ImpactArt* impactArt=nullptr;
+	const auto* projectile=GameExtensions::Directional::Explosion::Take(&impactArt);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (warhead && GameExtensions::Battle::Enabled(YR_B_AREA))
 		strength=GameExtensions::Battle::Damage(YR_B_AREA,source,nullptr,house,strength,
@@ -964,7 +965,7 @@ int __fastcall Explosion_Damage(
 						hit = true;
 						if (affect && (strength || warhead->AllowZeroDamage)) {
 							int damage = amount;
-							GameExtensions::Directional::Hit bearing(projectile,object,damage);
+							GameExtensions::Directional::Hit bearing(projectile,object,damage,impactArt);
 							GameExtensions::Counters::BlastLocation center(object,warhead,coord.As_Cell().X,coord.As_Cell().Y);
 							const auto result = object->Take_Damage(damage, distance, warhead, source, false, false, house);
 							if (result == RESULT_DESTROYED || result == RESULT_ALREADY_DESTROYED || !groups[j].LiveTarget()) continue;
@@ -978,7 +979,7 @@ int __fastcall Explosion_Damage(
 					int damage = strength;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					GameExtensions::Directional::Hit bearing(projectile,object,damage);
+					GameExtensions::Directional::Hit bearing(projectile,object,damage,impactArt);
 					GameExtensions::Counters::BlastLocation center(object,warhead,coord.As_Cell().X,coord.As_Cell().Y);
 #endif
 					object->Take_Damage(

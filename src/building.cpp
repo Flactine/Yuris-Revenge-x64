@@ -70,6 +70,7 @@
 #include "building.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
+#include "game/common_scenario.h"
 #include "game/ares_radar_jam.h"
 #include "game/ares_firestorm.h"
 #include "game/ares_emp.h"
@@ -115,6 +116,7 @@
 #include "fog.h"
 #if defined(YR_X64_DX11)
 #include "game/frozen_turret.h"
+#include "game/seasonal_art.h"
 #endif
 #include "globals.h"
 #include "goptions.h"
@@ -418,6 +420,11 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	PsiWarnAnim(NULL),
 	PlacementDelay(0),
 	RequiresDamageFires(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Record construction independently of visibility and local graphics settings.
+	ArtCompletion(YR::Common::Scenario().phase == YR::Common::Phase::Running
+		? YR::Display::CompletionStamp::Pending() : YR::Display::CompletionStamp{}),
+#endif
 	LastSuperWeaponIndex(-1),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	PulseIndex(-1), PulseTarget(CELL_NONE), MissileTarget(CELL_NONE), BatteryOnline(false), BatteryOverpower(false),
@@ -1223,7 +1230,9 @@ static FacadeView Facade_For(const BuildingTypeClass& type,int x,int y)
 		auto& entry=found==facades.entries.end() ? facades.Insert(&type) : found->second;
 		auto& map=entry.light;
 		auto& future=entry.future;
-		const float strength=sunLight.opacity;
+		// Reuse the normal cache during smooth weather transitions. A unique
+		// opacity each tick would force a full facade bake on every building.
+		const float strength=sunLight.opacity*(0.13f+0.87f*int(weatherSun*16.f+0.5f)/16.f);
 		if (map.minutes!=clock || map.opacity!=strength) {
 			if (future.minutes==clock && future.opacity==strength) {
 				std::swap(map,future);
@@ -1312,6 +1321,7 @@ bool Replaces_Animation_Shadow(const AnimClass* anim)
 }
 void Clear_Building_Shadows()
 {
+	Clear_Seasonal_Art();
 	schedule={};
 	shapes.Clear();
 	poses.Clear();
@@ -1354,7 +1364,7 @@ static bool Blit_Shadow(Surface& surface,const Rect& clip,const Point2D& point,i
 	const auto* blitter=NormalDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD|SHAPE_ALPHA));
 	if (!blitter) return false;
 	BSurface mask(p.width,p.height,1,p.mask.data());
-	dynamicShadowOpacity=(std::max)(1u,unsigned(sunLight.opacity*256+0.5f));
+	dynamicShadowOpacity=(std::max)(1u,unsigned(sunLight.ShadowOpacity()*256+0.5f));
 	Bit_Blit(surface,clip,dest,mask,mask.Get_Rect(),mask.Get_Rect(),*blitter,adjust,ZGRAD_GROUND,1000,0,0);
 	dynamicShadowOpacity=0;
 	return true;
@@ -1890,6 +1900,7 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 	Point2D zdrawpoint(198, 446);
 	int zadjust = Class->NormalZAdjust;
 #if defined(YR_X64_DX11)
+	YR::Display::SeasonalScope season(this);
 	const auto factory=YR::Display::Factory_Art(*this);
 	const bool air_product=factory.roof;
 #else
@@ -5759,6 +5770,9 @@ void BuildingClass::Grand_Opening(bool captured)
 		}
 
 		House->IsRecalcNeeded = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!ActuallyPlacedOnMap) ArtCompletion.Open(Frame);
+#endif
 		ActuallyPlacedOnMap = true;
 		House->RecalcPower = true;
 		House->RecalcRadar = true;

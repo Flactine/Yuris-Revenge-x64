@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "render_host.h"
+#include "atmosphere.h"
 #include "yrpp_a_guard.h"
 #include "game/engine_scenario.h"
+#include "game/seasonal_clock.h"
 #include "display/render_pass.h"
+#include "display/weather_controls.h"
 #include <bit>
 #include <cstdio>
 #include <cstdlib>
@@ -236,7 +239,172 @@ int wmain(int argc, wchar_t** argv)
     CHECK(!submission.passes[0].parameters.words[5]);
     for (auto& item : submission.passes) CHECK(pass->remove(item.program->handle));
     CHECK(!renderScenario && !prepareWorldPasses && N::Detail::management.Empty());
+    CHECK(Rendering::Lifecycle(Stage::Connecting));
+    desc.inputs = YR_RENDER_SEASONAL_ART | YR_RENDER_SURFACES;
+    CHECK(!pass->install(&desc)); // Not enough space for the extended descriptor.
+    std::uint8_t rates[]{255,255,0,0};
+    YR_SeasonalRenderPassV1 season{desc,4,4,rates};
+    season.pass.struct_size = sizeof(season);
+    season.period = YR_RENDER_MAX_SEASON_TICKS+1;
+    CHECK(!pass->install(&season.pass));
+    season.period = 4;
+    season.full_ticks = 0;
+    CHECK(!pass->install(&season.pass));
+    season.full_ticks = 4;
+    season.rates = nullptr;
+    CHECK(!pass->install(&season.pass));
+    season.rates = rates;
+    const auto owner = pass->install(&season.pass);
+    CHECK(owner && seasonalClock.owner == owner && requestedRenderInputs == YR_RENDER_SURFACES);
+    rates[0] = 0; // The host has an independent copy.
+    CHECK(Rendering::Lifecycle(Stage::Connected));
+    CHECK(Rendering::Lifecycle(Stage::Connecting));
+    ++season.pass.key;
+    CHECK(!pass->install(&season.pass));
+    CHECK(Rendering::Lifecycle(Stage::Connected));
+    CompletionStamp placed{}, built = CompletionStamp::Pending();
+    CHECK(seasonalClock.Stage(placed,0) == 64 && seasonalClock.Stage(built,0,true) == 0);
+    built.Open(0);
+    CHECK(seasonalClock.Stage(built,0) == 0 && seasonalClock.Stage(built,1) == 16);
+    CHECK(seasonalClock.Stage(built,2) == 32 && seasonalClock.Stage(built,4) == 32);
+    auto newer = CompletionStamp::Pending();
+    newer.Open(3);
+    built.Open(4); // Recapture never resets completion.
+    CompletionStamp restored{};
+    std::memcpy(&restored,&built,sizeof(restored));
+    CHECK(seasonalClock.Stage(restored,5) == 48 && seasonalClock.Stage(newer,5) == 16);
+    CHECK(seasonalClock.Stage(built,6) == 64 && seasonalClock.Stage(built,UINT32_MAX) == 64);
+    CHECK(seasonalClock.Stage(built,2) == 32 && seasonalClock.Stage(newer,1) == 64);
+    CHECK(pass->remove(owner) && !seasonalClock.owner && seasonalClock.Stage(built,1) == 64);
+    CHECK(Rendering::Lifecycle(Stage::Connecting));
+    CHECK(pass->install(&season.pass) && Rendering::Lifecycle(Stage::Connected));
     CHECK(Rendering::Lifecycle(Stage::Stopping) && !requestedRenderInputs);
+    CHECK(!seasonalClock.owner && seasonalClock.prefix.empty());
     CHECK(Rendering::Lifecycle(Stage::Disconnected));
+
+    CHECK(Rendering::Lifecycle(Stage::Connecting));
+    YR_WeatherRenderPassV1 weather{};
+    weather.season.pass=desc;
+    auto& request=weather.season.pass;
+    request.inputs=YR_RENDER_WEATHER_PANEL|YR_RENDER_SURFACES;
+    CHECK(!pass->install(&request));
+    request.struct_size=sizeof(weather);
+    weather.options={YR_WEATHER_CLEAR,YR_WEATHER_FLAGS,4,YR_WEATHER_FLAGS};
+    weather.section="Aurora";
+    CHECK(!pass->install(&request));
+    weather.control=[](void*,uint32_t op,const YR_WeatherOptionsV1* value,YR_WeatherPlanV1* plan) -> int32_t {
+        if (!ReadOnlyScope::Active() || !value) return 0;
+        if (op==YR_WEATHER_APPLY) return !plan && value->mode!=YR_WEATHER_AFTER_RAIN;
+        if (op!=YR_WEATHER_PREVIEW || !plan) return 0;
+        static const uint8_t rain[]{255,255,0,0};
+        if (value->mode==YR_WEATHER_AUTO) *plan={YR_RENDER_BUILDING_HEIGHT,4,rain};
+        else if (value->mode==YR_WEATHER_DRIZZLE) *plan={YR_RENDER_SHADOWED_LIGHT,0,nullptr};
+        else *plan={YR_RENDER_SURFACES,0,nullptr};
+        return 1;
+    };
+    weather.section="Bad]Section";
+    CHECK(!pass->install(&request));
+    char section[]="Aurora";
+    weather.section=section;
+    weather.atmosphere=[](void*,uint32_t tick,uint32_t,YR_AtmosphereV1* sky)->int32_t {
+        if (!ReadOnlyScope::Active()) return 0;
+        if (tick==49) { *sky={2.f,1,49,343}; return 1; }
+        *sky={0.08f,1,(tick==50 || tick==80 || tick==100) ? tick : 0u,343};
+        return 1;
+    };
+    weather.impact_bytecode=request.bytecode;
+    weather.impact_bytes=42;
+    CHECK(!pass->install(&request));
+    weather.impact_bytes=request.byte_count;
+    weather.ricochet_weapons="SA,,X";
+    CHECK(!pass->install(&request));
+    char names[]="m60,Vulcan2";
+    weather.ricochet_weapons=names;
+    const auto handle=pass->install(&request);
+    names[0]='X';
+    section[0]='X';
+    CHECK(handle && !std::strcmp(weatherPanel.section,"Aurora") && weatherPanel.owner==handle);
+    CHECK(Rendering::Lifecycle(Stage::Connected));
+    CHECK(Rendering::Lifecycle(Stage::Connecting) && !pass->install(&season.pass));
+    CHECK(Rendering::Lifecycle(Stage::Connected));
+    // Toggle auto after a dry start and keep the earlier GPU submission intact.
+    submission.Clear();
+    submission.frame.tick=8;
+    prepareWorldPasses(submission);
+    CHECK(submission.count==1 && submission.passes[0].Inputs()==YR_RENDER_SURFACES);
+    CHECK(weatherPanel.Set(0,YR_WEATHER_AUTO) && seasonalClock.owner==handle);
+    CHECK(requestedRenderInputs==YR_RENDER_BUILDING_HEIGHT && submission.passes[0].Inputs()==YR_RENDER_SURFACES);
+    CHECK(seasonalClock.Stage(built,8)==0 && seasonalClock.Stage(built,10)==32);
+    CHECK(!weatherPanel.Set(0,YR_WEATHER_DRIZZLE) && !weatherPanel.Set(0,YR_WEATHER_AFTER_RAIN));
+    CHECK(weatherPanel.options.mode==YR_WEATHER_AUTO && weatherPanel.failed);
+    submission.Clear();
+    submission.frame.tick=10;
+    prepareWorldPasses(submission);
+    CHECK(submission.count==1 && submission.passes[0].Inputs()==YR_RENDER_BUILDING_HEIGHT);
+    CHECK(weatherPanel.Set(0,YR_WEATHER_CLEAR) && !weatherPanel.failed && !seasonalClock.owner);
+    CHECK(seasonalClock.Stage(built,10)==64);
+    submission.Clear();
+    submission.frame.tick=20;
+    prepareWorldPasses(submission);
+    CHECK(weatherPanel.Set(0,YR_WEATHER_AUTO));
+    CHECK(seasonalClock.Stage(built,20)==32 && seasonalClock.Stage(built,22)==64);
+    CHECK(seasonalClock.Stage(built,8)==0 && seasonalClock.Stage(built,9)==16);
+    const auto events=seasonalClock.previous.size();
+    for (int i=0;i<30;++i) {
+        CHECK(weatherPanel.Set(0,YR_WEATHER_CLEAR) && weatherPanel.Set(0,YR_WEATHER_AUTO));
+        CHECK(seasonalClock.Stage(built,20)==32 && seasonalClock.previous.size()==events);
+    }
+    CHECK(Rendering::KineticRound("M60") && Rendering::KineticRound("VULCAN2") &&
+        !Rendering::KineticRound("Vulcan") && !Rendering::KineticRound("XM60") &&
+        !Rendering::KineticRound("Virusgun") && !Rendering::KineticRound(nullptr));
+    CHECK(!Rendering::UpdateSky(49,YR_RENDER_TEMPERATE,980).metres && weatherSun==1.f);
+    CHECK(!Rendering::UpdateSky(50,YR_RENDER_TEMPERATE,1000).metres && weatherSun==0.08f);
+    submission.Clear();
+    submission.frame.tick=50;
+    submission.frame.width=submission.frame.right=400;
+    submission.frame.height=submission.frame.bottom=250;
+    submission.frame.origin_x=-300;
+    submission.frame.origin_y=400;
+    Rendering::EmitImpact({-250,500,1.f,0.f,50,0,YR_IMPACT_RICOCHET,10});
+    Rendering::EmitImpact({-250,500,1.f,0.f,50,0,YR_IMPACT_RICOCHET,10});
+    Rendering::EmitImpact({-250,500,1.f,0.f,50,0,YR_IMPACT_BLOOD,15});
+    Rendering::EmitImpact({2000,400,1.f,0.f,50,0,YR_IMPACT_BLOOD,15});
+    prepareWorldPasses(submission);
+    CHECK(submission.count==1 && submission.passes[0].flash && submission.passes[0].impactCount==2);
+    auto previous=submission.passes[0].impacts;
+    CHECK(previous && previous->events[0].tick==50 && previous->events[0].kind==YR_IMPACT_RICOCHET);
+    CHECK(submission.passes[0].program->impactDxbc.size()==request.byte_count);
+    // Time alone cannot issue sound before a real dispatch. Mark it now.
+    CHECK(!Rendering::UpdateSky(51,YR_RENDER_TEMPERATE,2200).metres);
+    submission.passes[0].program->submittedFlash=submission.passes[0].flash;
+    CHECK(!Rendering::UpdateSky(52,YR_RENDER_TEMPERATE,2400).metres);
+    CHECK(!Rendering::UpdateSky(56,YR_RENDER_TEMPERATE,3399).metres);
+    const auto thunder=Rendering::UpdateSky(57,YR_RENDER_TEMPERATE,3400);
+    CHECK(thunder.metres==343 && thunder.index==50);
+    CHECK(!Rendering::UpdateSky(57,YR_RENDER_TEMPERATE,3401).metres);
+    submission.Clear();
+    submission.frame.tick=60;
+    prepareWorldPasses(submission);
+    CHECK(submission.passes[0].impactCount==1 && submission.passes[0].impacts->events[0].kind==YR_IMPACT_BLOOD);
+    submission.Clear();
+    submission.frame.tick=65;
+    prepareWorldPasses(submission);
+    CHECK(!submission.passes[0].impacts && !submission.passes[0].impactCount);
+    CHECK(!Rendering::UpdateSky(80,YR_RENDER_TEMPERATE,5000).metres);
+    for (unsigned i=0;i<180;++i)
+        Rendering::EmitImpact({int(i)-200,500,1.f,0.f,80,0,YR_IMPACT_RICOCHET,80});
+    submission.Clear();
+    submission.frame.tick=80;
+    prepareWorldPasses(submission);
+    CHECK(submission.passes[0].impactCount==YR_MAX_IMPACTS && previous->events[0].tick==50);
+    submission.passes[0].program->submittedFlash=submission.passes[0].flash;
+    CHECK(!Rendering::UpdateSky(81,YR_RENDER_TEMPERATE,5010).metres);
+    CHECK(weatherPanel.Set(9,0) && !Rendering::UpdateSky(90,YR_RENDER_TEMPERATE,6040).metres);
+    CHECK(weatherPanel.Set(10,0) && !Rendering::KineticRound("M60"));
+    CHECK(weatherPanel.Set(9,1) && !Rendering::UpdateSky(100,YR_RENDER_TEMPERATE,7000).metres);
+    CHECK(pass->remove(handle) && !weatherPanel.owner && !seasonalClock.owner && seasonalClock.previous.empty());
+    CHECK(weatherSun==1.f && !Rendering::KineticRound("M60") && !Rendering::UpdateSky(103,1,8123).metres);
+    CHECK(!weatherPanel.Set(0,YR_WEATHER_AUTO));
+    CHECK(Rendering::Lifecycle(Stage::Stopping) && Rendering::Lifecycle(Stage::Disconnected));
     return 0;
 }

@@ -14,6 +14,13 @@ inline const YR_DirectionalArmorV1* Service()
     const auto* api=Lookup<YR_DirectionalArmorV1>(YR_DIRECTIONAL_ARMOR_SERVICE,1);
     return api && api->begin && api->vehicle && api->warhead && api->directional && api->damage ? api : nullptr;
 }
+// Separate from directional damage. A local cosmetic setting must never
+// populate weapon/incoming for a rule that would have received no shot.
+struct ImpactArt {
+    int target{};
+    float dx{},dy{};
+    bool kinetic{};
+};
 struct Shot {
     const WeaponTypeClass* weapon{};
     int incoming{-1};
@@ -28,6 +35,7 @@ struct Shot {
     // Entries below critCount are initialized on commit; untouched shots do
     // not clear a 256-byte buffer. Neither buffer enters save data or CRC.
     mutable int critAnimations[CritCapacity],critGroups[CritCapacity];
+    ImpactArt art{};
 };
 int Bearing(double dx,double dy);
 struct DamageResult {
@@ -40,10 +48,21 @@ DamageResult Apply(const Shot*,TechnoClass&,const WarheadTypeClass*,int damage,i
 // stack snapshots contain no retained DLL callbacks or ownership.
 struct Explosion {
     inline static thread_local const Shot* pending{};
+    inline static thread_local const ImpactArt* pendingArt{};
     const Shot* previous;
-    explicit Explosion(const Shot& shot) : previous(pending) { pending=shot.incoming>=0 || shot.weapon || shot.intercepted || shot.firepower>=0. ? &shot : nullptr; }
-    ~Explosion() { pending=previous; }
-    static const Shot* Take() { auto* result=pending; pending=nullptr; return result; }
+    const ImpactArt* previousArt;
+    explicit Explosion(const Shot& shot) : previous(pending),previousArt(pendingArt) {
+        pending=shot.incoming>=0 || shot.weapon || shot.intercepted || shot.firepower>=0. ? &shot : nullptr;
+        pendingArt=&shot.art;
+    }
+    ~Explosion() { pending=previous; pendingArt=previousArt; }
+    static const Shot* Take(const ImpactArt** art=nullptr) {
+        auto* result=pending;
+        if (art) *art=pendingArt;
+        pending=nullptr;
+        pendingArt=nullptr;
+        return result;
+    }
 };
 struct Hit {
     inline static thread_local const Hit* current{};
@@ -51,12 +70,15 @@ struct Hit {
     const Shot* shot;
     const ObjectClass* target;
     const int* amount;
-    Hit(const Shot* origin,const ObjectClass* victim,const int& value)
-        : previous(current),shot(origin),target(victim),amount(&value) { current=this; }
+    const ImpactArt* art;
+    Hit(const Shot* origin,const ObjectClass* victim,const int& value,const ImpactArt* effects=nullptr)
+        : previous(current),shot(origin),target(victim),amount(&value),
+          art(effects ? effects : origin ? &origin->art : nullptr) { current=this; }
     ~Hit() { current=previous; }
-    static const Shot* Take(const ObjectClass* victim,const int& value)
+    static const Shot* Take(const ObjectClass* victim,const int& value,const ImpactArt** art=nullptr)
     {
         if (!current || current->target!=victim || current->amount!=&value) return nullptr;
+        if (art) *art=current->art;
         const auto* result=current->shot;
         current=nullptr;
         return result;

@@ -5,6 +5,7 @@
 #include "render_budget.h"
 #include "local_lights.h"
 #include "water_settings.h"
+#include "weather_controls.h"
 #include <chrono>
 #include <charconv>
 
@@ -52,6 +53,10 @@ struct SunLight {
         fraction = phase % units;
     }
     // Share a direction across five clock minutes to bound projection churn.
+    float ShadowOpacity() const noexcept {
+        // Diffuse skylight keeps a small contact shadow even in an overcast sky.
+        return opacity*(0.13f+0.87f*weatherSun);
+    }
     int ShadowMinutes() const noexcept { return minutes - minutes%5; }
 
     // White at noon, warm at dawn and dusk.
@@ -91,16 +96,31 @@ struct ShadowSchedule {
 struct LightingPanel {
     struct Item { const char* key; const wchar_t* name; int maximum; int scale; };
     static constexpr int rows = 8;
-    static constexpr Item pages[][rows] = {
+    static constexpr int maxRows=WeatherPanel::rowCount;
+    static constexpr Item pages[][maxRows] = {
         {{"YRHUD:Lights",L"Local lights",1,1},{"YRHUD:Strength",L"Strength",60,20},{"YRHUD:Daylight",L"Daylight",1,1},{"YRHUD:Time",L"Time",95,4},
          {"YRHUD:Shadows",L"Shadows",1,1},{"YRHUD:Opacity",L"Opacity",20,20},{"YRHUD:AutoTime",L"Auto time",1,1},{"YRHUD:TimeSpeed",L"Time speed",SunLight::maxSpeed-1,4}},
         {{"YRHUD:Bloom",L"Bloom",1,1},{"YRHUD:Intensity",L"Intensity",80,20},{"YRHUD:Threshold",L"Threshold",320,20},{"YRHUD:Knee",L"Knee",160,20},
          {"YRHUD:Exposure",L"Exposure",160,20},{"YRHUD:Levels",L"Levels",5,1}},
         {{"YRHUD:Water",L"Water",1,1},{"YRHUD:Waves",L"Waves",40,20},{"YRHUD:Speed",L"Speed",80,20},{"YRHUD:Reflection",L"Reflection",20,20}},
         {{"YRHUD:Relief",L"Relief",20,20},{"YRHUD:AO",L"Terrain AO",20,20},{"YRHUD:Clouds",L"Clouds",1,1},{"YRHUD:Gloss",L"VXL gloss",20,20},{"YRHUD:SMAA",L"SMAA",1,1},
-         {"YRHUD:CloudOpacity",L"Cloud opacity",20,20},{"YRHUD:CloudSpeed",L"Cloud speed",80,20}}
+         {"YRHUD:CloudOpacity",L"Cloud opacity",20,20},{"YRHUD:CloudSpeed",L"Cloud speed",80,20}},
+        {{"YRHUD:WeatherMode",L"Weather mode",YR_WEATHER_MODES-1,1},
+         {"YRHUD:Precipitation",L"Rain / snow",1,1},{"YRHUD:Splashes",L"Splashes",1,1},
+         {"YRHUD:Wetness",L"Wet surfaces",1,1},{"YRHUD:WetReflection",L"Wet reflection",1,1},
+         {"YRHUD:SnowCover",L"Snow cover",1,1},{"YRHUD:BuildingSnow",L"Roof snow",1,1},
+         {"YRHUD:SnowFrames",L"Snow ticks",WeatherPanel::lastTick,1},
+         {"YRHUD:Lightning",L"Lightning",1,1},{"YRHUD:Thunder",L"Thunder",1,1},
+         {"YRHUD:Ricochets",L"Ricochets",1,1},{"YRHUD:Blood",L"Blood drops",1,1}}
     };
-    static constexpr int tabs = 4;
+    static constexpr int weatherTab=4;
+    int Tabs() const noexcept { return weatherTab + int(weatherPanel.owner!=0); }
+    bool Weather() const noexcept { return page==weatherTab; }
+    bool Available(int i) const {
+        return Weather() ? hardware && weatherPanel.Available(i) : Allowed(ControlEffect(page*rows+i));
+    }
+    std::uint64_t weatherOwner{};
+    YR_WeatherOptionsV1 weatherBefore{};
     bool open{}, held{}, dragging{};
     int x{}, y{}, width{}, height{}, step{}, page{}, row{};
     bool local{};
@@ -162,6 +182,7 @@ struct LightingPanel {
         renderBudget.Restart();
     }
     RenderBudget::Estimate EstimateCost() const {
+        if (Weather()) return {}; // No measured model for extension controls.
         const auto effect=ControlEffect(page*rows+row);
         if (!Allowed(effect)) return {};
         const bool water=waterSettings.enabled.load();
@@ -183,8 +204,13 @@ struct LightingPanel {
     }
     using Clock = std::chrono::steady_clock;
     Clock::time_point changedAt{};
-    bool pending{};
-    void Edited() noexcept { renderBudget.Restart(); pending=true; changedAt=Clock::now(); }
+    bool pending{}, videoPending{};
+    void Edited(bool video=true) noexcept {
+        renderBudget.Restart();
+        videoPending=video || (pending && videoPending);
+        pending=true;
+        changedAt=Clock::now();
+    }
     bool ReadyToSave() const noexcept
     {
         return pending && !held && !dragging &&
@@ -201,6 +227,7 @@ struct LightingPanel {
     bool SaveChanges(Snapshot& saved, Write write)
     {
         if (!pending) return true;
+        if (!videoPending) { pending=false; return true; }
         const auto now=Requested();
         bool ok=true;
         const auto put=[&](const char* key, auto oldValue, auto value) {
@@ -244,7 +271,8 @@ struct LightingPanel {
         return ok;
     }
 
-    int Count() const { return page == 0 ? rows : page == 1 ? 6 : page == 2 ? 4 : 7; }
+    int PanelRows() const { return Weather() ? maxRows : rows; }
+    int Count() const { return Weather() ? maxRows : page == 0 ? rows : page == 1 ? 6 : page == 2 ? 4 : 7; }
     int Track() const { return x + 114; }
     int End() const { return x + width - 74; }
     int Top() const { return y + step * 2; }
@@ -254,12 +282,13 @@ struct LightingPanel {
     }
     void Layout(int left, int top, int w, int h, int font)
     {
+        if (page>=Tabs()) { page=row=0; dragging=false; }
         step = std::clamp(font + 9, 23, 38);
         width = (std::min)(344,w - 20);
         // Use an extra footer row when there is space, without losing the
         // controls at 640x480 with a large font.
-        step = (std::min)(step,(h-20)/(rows+5));
-        height = (rows+5)*step + 4;
+        step = (std::min)(step,(h-20)/(PanelRows()+5));
+        height = (PanelRows()+5)*step + 4;
         if (width < 252 || step < (std::max)(16,font+1) || height > h-16) { width = height = 0; return; }
         x = left + 10;
         y = top + (h-height)/2;
@@ -276,7 +305,13 @@ struct LightingPanel {
         width = height = 0;
         dragging = false;
         renderBudget.observing=open;
-        if (open) { before = Requested(); renderBudget.Restart(); }
+        if (open) {
+            before = Requested();
+            weatherOwner=weatherPanel.owner;
+            weatherBefore=weatherPanel.options;
+            if (page>=Tabs()) page=row=0;
+            renderBudget.Restart();
+        }
     }
     void Reset()
     {
@@ -291,10 +326,12 @@ struct LightingPanel {
         Set_Bloom_Settings(before.bloom);
         waterSettings.Configure(before.water,before.waves,before.rate,before.reflection);
         ApplyLimits(level,gpu);
+        if (weatherOwner && weatherOwner==weatherPanel.owner) weatherPanel.Apply(weatherBefore);
         Edited();
     }
     float Value(int i) const
     {
+        if (Weather()) return float(weatherPanel.Value(i));
         switch (page*rows+i) {
         case 0: return float(local);
         case 1: return strength;
@@ -325,13 +362,18 @@ struct LightingPanel {
     }
     int Position(int i) const
     {
+        if (Weather()) return weatherPanel.Position(i);
         if (page == 0 && i == 3) return sunLight.minutes/15;
         if (page == 0 && i == 7) return sunLight.speed-1;
         return int(Value(i)*pages[page][i].scale + 0.5f);
     }
     void Set(int index)
     {
-        if (!Allowed(ControlEffect(page*rows+row))) return;
+        if (!Available(row)) return;
+        if (Weather()) {
+            if (weatherPanel.Set(row,index)) Edited(false);
+            return;
+        }
         const auto& spec = pages[page][row];
         index = std::clamp(index,0,spec.maximum);
         const float v = float(index)/spec.scale;
@@ -370,7 +412,11 @@ struct LightingPanel {
         if (page == 2 && row) waterSettings.enabled = true;
         Edited();
     }
-    void Adjust(int delta) { Set(Position(row)+delta); }
+    void Adjust(int delta) {
+        int value=Position(row)+delta;
+        if (Weather() && row==0) value=(value+YR_WEATHER_MODES)%YR_WEATHER_MODES;
+        Set(value);
+    }
     void Drag(int px)
     {
         const int span = End()-Track();
@@ -385,11 +431,14 @@ struct LightingPanel {
             if (px >= x+width-36) Toggle();
             else if (px >= x+width-106) Reset();
         } else if (line == 1 && !wheel) {
-            page = (px-x)*tabs/width;
+            page = (px-x)*Tabs()/width;
             row = 0;
+            dragging=false;
         } else if (line >= 2 && line < 2+Count()) {
             row = line-2;
+            if (!Available(row)) return;
             if (wheel) Adjust(wheel);
+            else if (Weather() && !row) Adjust(px < (Track()+x+width)/2 ? -1 : 1);
             else if (pages[page][row].maximum == 1) Set(!Position(row));
             else if (px >= Track()-5 && px <= End()+5) { dragging = true; Drag(px); }
         }

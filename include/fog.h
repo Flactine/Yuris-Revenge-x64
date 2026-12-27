@@ -5,6 +5,9 @@
 #pragma once
 
 #include "abstract.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/seasonal_stamp.h"
+#endif
 #include "coord.h"
 #include "index.h"
 #include "noinit.h"
@@ -110,6 +113,9 @@ class FoggedObjectClass : public AbstractClass
 		DynamicVectorClass<DrawRecord> Records;
 
 		bool CanDraw;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Display::CompletionStamp ArtCompletion;
+#endif
 };
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

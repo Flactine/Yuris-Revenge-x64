@@ -10,6 +10,12 @@ int main() {
         offsetof(YR_RenderFrameV1,screen_width)==64 && offsetof(YR_RenderFrameV1,sun_ray_x)==80);
     static_assert(sizeof(YR_RenderParametersV1)==128);
     static_assert(sizeof(YR_RenderPassDescV1)==48 && offsetof(YR_RenderPassDescV1,inputs)==40);
+    static_assert(sizeof(YR_SeasonalRenderPassV1)==64 && offsetof(YR_SeasonalRenderPassV1,pass)==0 &&
+        offsetof(YR_SeasonalRenderPassV1,period)==48 && offsetof(YR_SeasonalRenderPassV1,rates)==56);
+    static_assert(sizeof(YR_WeatherOptionsV1)==16 && sizeof(YR_WeatherPlanV1)==16 &&
+        sizeof(YR_ImpactV1)==32 && sizeof(YR_AtmosphereV1)==16 &&
+    sizeof(YR_WeatherRenderPassV1)==128 && offsetof(YR_WeatherRenderPassV1,season)==0 &&
+        offsetof(YR_WeatherRenderPassV1,control)==80);
     std::puts("table\tservice\tabi\tsize\talign\tmember\toffset\tbytes");
 #define YRPP_TABLE(T,Id,Role,Base,Sized,Versioned) \
     static_assert(std::is_standard_layout_v<T> && std::is_trivially_copyable_v<T>); \

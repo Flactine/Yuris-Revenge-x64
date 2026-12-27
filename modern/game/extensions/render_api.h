@@ -22,7 +22,7 @@ enum {
 };
 enum {
     YR_RENDER_WATER = 1u, YR_RENDER_GROUND = 2u, YR_RENDER_CLOUDS = 4u,
-    YR_RENDER_DAYLIGHT = 8u,
+    YR_RENDER_DAYLIGHT = 8u, YR_RENDER_IMPACTS = 16u,
     YR_RENDER_THEATER_SHIFT = 8u, YR_RENDER_THEATER_MASK = 0xff00u
 };
 enum {
@@ -89,6 +89,82 @@ typedef struct YR_RenderPassDescV1 {
     uint32_t inputs;        // Union across active passes. Zero for colour and class only.
     uint32_t reserved;      // Must be zero.
 } YR_RenderPassDescV1;
+
+// Optional extended descriptor. Set pass.struct_size to sizeof the full
+// structure and include YR_RENDER_SEASONAL_ART in pass.inputs. An older host
+// rejects this bit: retry with the ordinary 48-byte descriptor. Not a GPU
+// input. Only one active provider. No object or map data flows to the DLL.
+// Snow-theater buildings completed during play begin at zero. The host copies
+// the periodic rates (0..255 per simulation tick) at install. A unit rate of
+// 255 for full_ticks ticks reaches native winter art. Zero holds the level.
+#define YR_RENDER_SEASONAL_ART 256u
+#define YR_RENDER_MAX_SEASON_TICKS 65536u
+typedef struct YR_SeasonalRenderPassV1 {
+    YR_RenderPassDescV1 pass;
+    uint32_t period;
+    uint32_t full_ticks;
+    const uint8_t* rates;
+} YR_SeasonalRenderPassV1;
+
+// Optional Home weather tab. Combine this bit with SEASONAL_ART only if
+// accumulation starts enabled. Keep the ordinary pass as the first member.
+// All operations run on the game thread. The host never calls a DLL from
+// the GPU thread or retains a curve belonging to the DLL.
+#define YR_RENDER_WEATHER_PANEL 512u
+enum {
+    YR_WEATHER_AUTO, YR_WEATHER_CLEAR, YR_WEATHER_DRIZZLE, YR_WEATHER_RAIN, YR_WEATHER_STORM,
+    YR_WEATHER_AFTER_RAIN, YR_WEATHER_SHOWCASE, YR_WEATHER_SNOWFALL, YR_WEATHER_MODES
+};
+enum {
+    YR_WEATHER_PRECIPITATION = 1u, YR_WEATHER_SPLASHES = 2u,
+    YR_WEATHER_WETNESS = 4u, YR_WEATHER_REFLECTIONS = 8u,
+    YR_WEATHER_SNOW_COVER = 16u, YR_WEATHER_BUILDING_SNOW = 32u,
+    YR_WEATHER_LIGHTNING = 64u, YR_WEATHER_THUNDER = 128u,
+    YR_WEATHER_RICOCHETS = 256u, YR_WEATHER_BLOOD = 512u,
+    YR_WEATHER_FLAGS = 1023u
+};
+typedef struct YR_WeatherOptionsV1 {
+    uint32_t mode, flags, full_ticks, available; // available is a read-only flag mask
+} YR_WeatherOptionsV1;
+typedef struct YR_WeatherPlanV1 {
+    uint32_t inputs, period; // GPU inputs only. Period zero restores native building art.
+    const uint8_t* rates;   // valid until the next callback
+} YR_WeatherPlanV1;
+enum { YR_WEATHER_PREVIEW, YR_WEATHER_APPLY };
+// PREVIEW fills plan without changing current settings. APPLY commits the
+// validated preview. The host persists edits to ra2md.ini. Return 1 on success.
+typedef int32_t (__cdecl *YR_WeatherControlV1)(void* user, uint32_t operation,
+    const YR_WeatherOptionsV1* options, YR_WeatherPlanV1* plan);
+// Evaluated before native scene lighting. This is a visual transmittance,
+// not a modification of the game clock. Use a nonzero strike_tick only
+// during a visible flash. Thunder is local and requires a submitted flash.
+typedef struct YR_AtmosphereV1 {
+    float direct_light; // 0..1, applies to sun, surface glare and shadows
+    uint32_t storm, strike_tick, distance_metres;
+} YR_AtmosphereV1;
+typedef int32_t (__cdecl *YR_AtmosphereQueryV1)(void* user, uint32_t tick,
+    uint32_t theater, YR_AtmosphereV1* result);
+
+// Optional impact prepass. One group per visible event, b3 contains
+// YR_ImpactV1[128]. Write straight ARGB with InterlockedMax to the cleared
+// pass output. The regular pass may then read its own pixel. No DLL gets
+// an object address, damage amount, attacker position or hidden event.
+enum { YR_IMPACT_RICOCHET = 1u, YR_IMPACT_BLOOD = 2u, YR_MAX_IMPACTS = 128u };
+typedef struct YR_ImpactV1 {
+    int32_t x, y; // projected world pixels, subtract YR_Origin
+    float dx, dy; // projected incoming unit vector
+    uint32_t tick, seed, kind, intensity;
+} YR_ImpactV1;
+typedef struct YR_WeatherRenderPassV1 {
+    YR_SeasonalRenderPassV1 season;
+    YR_WeatherOptionsV1 options;
+    YR_WeatherControlV1 control;
+    const char* section; // copied on install, 1..31 ASCII letters/digits, '_' or '-'
+    YR_AtmosphereQueryV1 atmosphere; // optional
+    const void* impact_bytecode; // optional cs_5_0, copied on install
+    const char* ricochet_weapons; // comma-separated weapon IDs, up to 16383 bytes
+    uint32_t impact_bytes, reserved;
+} YR_WeatherRenderPassV1;
 
 typedef struct YR_RenderPassV1 {
     uint32_t struct_size;

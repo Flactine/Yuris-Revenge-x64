@@ -2307,7 +2307,7 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
     published.water.surface = surfaceSettings;
     published.water.cloudTime = cloudMotion.Seconds();
     const int minutes = (sunLight.enabled || sunLight.shadows) ? sunLight.ShadowMinutes() : 720;
-    published.water.sunStrength = std::clamp((420.f - std::abs(minutes-720)) / 120.f, 0.f, 1.f);
+    published.water.sunStrength = weatherSun * std::clamp((420.f - std::abs(minutes-720)) / 120.f, 0.f, 1.f);
     if (prepareWorldPasses || surfaceSettings.Ground() || surfaceSettings.Clouds() > 0 || surfaceSettings.metal > 0) {
         const auto ray = SunRay::At(minutes);
         published.water.rayX = ray.x;

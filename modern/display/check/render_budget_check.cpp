@@ -120,6 +120,71 @@ int main(int argc,char** argv) {
     panel.ApplyLimits(2,true);
     REQUIRE(bloomSettings.enabled && surfaceSettings.smaa);
     panel.Toggle();
+    // Opening the weather tab is opt-in. A failed edit must not change
+    // client values or mark unrelated settings for persistence.
+    LightingPanel ui;
+    REQUIRE(ui.Tabs()==4);
+    YR_WeatherOptionsV1 initial{YR_WEATHER_AUTO,YR_WEATHER_FLAGS,1427,YR_WEATHER_FLAGS};
+    REQUIRE(weatherPanel.Bind(8,"Aurora",initial,[](const YR_WeatherOptionsV1& v) noexcept {
+        return v.mode!=YR_WEATHER_STORM;
+    }));
+    ui.Toggle();
+    ui.Layout(0,0,480,440,16);
+    REQUIRE(ui.Tabs()==5 && ui.width>0);
+    ui.Press(ui.x+ui.width-5,ui.y+ui.step+1);
+    REQUIRE(ui.Weather() && ui.Count()==12 && ui.Value(7)==1427 && !ui.pending);
+    ui.Layout(0,0,480,440,16);
+    REQUIRE(ui.height>0 && ui.Top()+ui.step*(ui.Count()+3)<=ui.y+ui.height);
+    for (int i=8;i<ui.Count();++i) {
+        REQUIRE(ui.Available(i) && ui.Value(i)==1);
+        ui.Press(ui.Track(),ui.Top()+ui.step*i+2);
+        REQUIRE(!ui.Value(i) && ui.Value(7)==1427);
+        ui.Press(ui.Track(),ui.Top()+ui.step*i+2);
+        REQUIRE(ui.Value(i)==1);
+    }
+    ui.pending=false;
+    REQUIRE(ui.EstimateCost().current<0);
+    ui.Press(ui.x+ui.width-15,ui.Top()+2);
+    REQUIRE(ui.Position(0)==YR_WEATHER_CLEAR && ui.pending);
+    ui.Press(ui.Track()+5,ui.Top()+2);
+    REQUIRE(ui.Position(0)==YR_WEATHER_AUTO);
+    ui.Press(ui.Track(),ui.Top()+2,-1);
+    REQUIRE(ui.Position(0)==YR_WEATHER_SNOWFALL);
+    ui.Set(YR_WEATHER_STORM);
+    REQUIRE(weatherPanel.failed && ui.Position(0)==YR_WEATHER_SNOWFALL);
+    ui.Press(ui.Track()+5,ui.Top()+ui.step+2);
+    REQUIRE(!weatherPanel.failed && !ui.Value(1));
+    int changes=0;
+    bool matched=true;
+    REQUIRE(weatherPanel.SaveChanges([&](const char* section,const char* key,const char* value) {
+        ++changes;
+        matched&=!std::strcmp(section,"Aurora") &&
+            ((!std::strcmp(key,"Weather") && !std::strcmp(value,"Snowfall")) ||
+            (!std::strcmp(key,"Rain") && !std::strcmp(value,"No")));
+        return true;
+    }));
+    REQUIRE(matched && changes==2 && weatherPanel.saved.full_ticks==1427);
+    LightingPanel::Snapshot unrelated{};
+    REQUIRE(ui.SaveChanges(unrelated,[](auto,auto){return false;}) && !ui.pending);
+    ui.Press(ui.End(),ui.Top()+ui.step*7+2);
+    REQUIRE(ui.Value(7)==1000000 && ui.dragging);
+    ui.dragging=false;
+    REQUIRE(!weatherPanel.SaveChanges([](auto,auto,auto){return false;}));
+    REQUIRE(weatherPanel.saveFailed && weatherPanel.saved.full_ticks==1427);
+    ui.Reset();
+    REQUIRE(ui.Position(0)==YR_WEATHER_AUTO && ui.Value(1)==1 && ui.Value(7)==1427);
+    REQUIRE(weatherPanel.SaveChanges([](auto,auto,auto){return true;}) && !weatherPanel.saveFailed);
+    weatherPanel.options.available=YR_WEATHER_PRECIPITATION|YR_WEATHER_WETNESS;
+    ui.row=7;
+    ui.Set(0);
+    REQUIRE(!ui.Available(7) && ui.Value(7)==1427);
+    ui.ApplyLimits(2,false);
+    REQUIRE(!ui.Available(0));
+    ui.ApplyLimits(2,true);
+    weatherPanel={};
+    ui.Layout(0,0,480,440,16);
+    REQUIRE(ui.Tabs()==4 && !ui.page && !ui.row && !ui.dragging);
+    ui.Toggle();
     if (argc<2) return 0;
     D3D_DRIVER_TYPE driver=D3D_DRIVER_TYPE_WARP;
     RenderProbe::ComPtr<IDXGIAdapter> adapter;

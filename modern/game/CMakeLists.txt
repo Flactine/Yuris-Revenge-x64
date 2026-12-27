@@ -65,6 +65,7 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ares_ui.cpp
     extensions/extension_sidebar.cpp
     extensions/render_host.cpp
+    seasonal_art.cpp
     extensions/rules_session.cpp
     extensions/phase3_rules.cpp
     extensions/rule_views.cpp
@@ -437,6 +438,9 @@ if(BUILD_TESTING)
         yr_render_example_a yr_render_example_b yr_render_failed_connect)
     target_compile_definitions(yr_render_example_b PRIVATE YR_RENDER_EXAMPLE_KEY=0x52454e4445523032ull)
     target_compile_definitions(yr_render_failed_connect PRIVATE YR_RENDER_TEST_FAIL_CONNECT)
+    add_executable(yr_seasonal_frame_check seasonal_frame_check.cpp)
+    target_link_libraries(yr_seasonal_frame_check PRIVATE yr_modern_core)
+    add_test(NAME yr_seasonal_frame_check COMMAND yr_seasonal_frame_check)
     add_executable(yr_render_host_check extensions/render_host_check.cpp extensions/render_host.cpp)
     target_link_libraries(yr_render_host_check PRIVATE yr_modern_core)
     add_dependencies(yr_render_host_check yr_render_example_a yr_render_example_b yr_render_failed_connect)

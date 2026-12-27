@@ -8,6 +8,7 @@
 #include "fog.h"
 #if defined(YR_X64_DX11)
 #include "game/building_shadow.h"
+#include "game/seasonal_art.h"
 #include <map>
 #endif
 #include "geometry.h"
@@ -272,6 +273,9 @@ FoggedObjectClass::FoggedObjectClass(void) :
 	Records(),
 	CanDraw(true)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ArtCompletion = {};
+#endif
 	Register_Fogged_Object(this);
 }
 
@@ -289,6 +293,9 @@ FoggedObjectClass::FoggedObjectClass(Coord const & coord, OverlayType type, int 
 	Records(),
 	CanDraw(true)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ArtCompletion = {};
+#endif
 	CellClass * cellptr = &Map[coord];
 	BoundingRect = Union(cellptr->Overlay_Render_Rect(), cellptr->Overlay_Shadow_Render_Rect());
 	BoundingRect.X += TacticalMap->TacPixelX;
@@ -315,6 +322,9 @@ FoggedObjectClass::FoggedObjectClass(Coord const & coord, SmudgeType type, int d
 	Records(),
 	CanDraw(true)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ArtCompletion = {};
+#endif
 	Coord crd;
 	Point2D point;
 	CellClass * cellptr = &Map[coord];
@@ -349,6 +359,10 @@ FoggedObjectClass::FoggedObjectClass(BuildingClass * object, bool fade) :
 	Records(),
 	CanDraw(fade)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the last visible building's clock, without consulting a live object.
+	ArtCompletion = object->ArtCompletion;
+#endif
 	BoundingRect = object->Get_Render_Rect();
 
 	Register_Fogged_Object(this);
@@ -417,6 +431,9 @@ FoggedObjectClass::FoggedObjectClass(TerrainClass * object) :
 	Records(),
 	CanDraw(true)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ArtCompletion = {};
+#endif
 	BoundingRect = object->Get_Render_Rect();
 	BoundingRect.X += TacticalMap->TacPixelX;
 	BoundingRect.Y += TacticalMap->TacPixelY;
@@ -595,6 +612,10 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 				ShapeSet const * shape = (ShapeSet const *)recordType->Get_Image_Data();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (!shape || unsigned(shapenum) >= unsigned(shape->Get_Count())) continue;
+#endif
+#if defined(YR_X64_DX11)
+				YR::Display::SeasonalScope season(building, data->ArtCompletion,
+					record ? static_cast<const AnimTypeClass*>(recordType) : nullptr);
 #endif
 				unsigned char heightadjust = data->Records[record].HeightAdjust;
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)

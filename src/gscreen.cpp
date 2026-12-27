@@ -67,6 +67,10 @@ extern bool Debug_Map;
 #if defined(YR_X64_DX11)
 #include "display/battle_presentation.h"
 #include "display/lighting_controls.h"
+#include "game/extensions/atmosphere.h"
+#include "_rules.h"
+#include "rules.h"
+#include "voc.h"
 #include "game/ares_csf.h"
 #include "display/game_display.h"
 #include "game/battlefield_camera.h"
@@ -386,13 +390,17 @@ void Draw_Lighting_Panel(const Rect& view)
 		bool hardware;
 		RenderBudget::Estimate cost;
 		unsigned languageRevision;
-		float values[LightingPanel::rows]{};
+		int tabs;
+		unsigned weatherMask;
+		bool weatherFailed,weatherSaveFailed;
+		float values[LightingPanel::maxRows]{};
 		bool operator==(const PanelState&) const = default;
 	};
 	static thread_local PanelState previous{};
 	static thread_local std::vector<unsigned short> pixels;
 	PanelState state{font->InternalPTR,p.x,p.y,p.width,p.height,p.page,p.row,
-		p.page == 0 ? sunLight.minutes : 0,YR::Spawn::Replay::Playing(),p.detail,p.hardware,p.EstimateCost(),AresCSF::TextRevision()};
+		p.page == 0 ? sunLight.minutes : 0,YR::Spawn::Replay::Playing(),p.detail,p.hardware,p.EstimateCost(),AresCSF::TextRevision(),
+		p.Tabs(),weatherPanel.options.available,weatherPanel.failed,weatherPanel.saveFailed};
 	// At most eight visible controls. Retain both the raster and its GPU upload when idle.
 	for (int i=0;i<p.Count();++i) state.values[i] = p.Value(i);
 	if (state == previous && !pixels.empty() && battleHud.layers[slot].data == pixels.data()) {
@@ -431,15 +439,16 @@ void Draw_Lighting_Panel(const Rect& view)
 	label(tr("YRHUD:Reset",L"Reset"),end-96,p.y,60,gold);
 	label(tr("YRHUD:Close",L"X"),end-23,p.y,18,dim);
 	const wchar_t* tabs[] = {tr("YRHUD:Scene",L"Scene"),tr("YRHUD:Bloom",L"Bloom"),
-		tr("YRHUD:Water",L"Water"),tr("YRHUD:Detail",L"Detail")};
-	for (int i=0;i<p.tabs;++i) {
-		const int x = p.x + i*p.width/p.tabs;
-		const int w = p.width/p.tabs;
+		tr("YRHUD:Water",L"Water"),tr("YRHUD:Detail",L"Detail"),tr("YRHUD:Weather",L"Weather")};
+	for (int i=0;i<state.tabs;++i) {
+		const int x = p.x + (i*p.width+state.tabs-1)/state.tabs;
+		const int w = p.x + ((i+1)*p.width+state.tabs-1)/state.tabs - x;
 		if (i == p.page) {
 			hud.Fill_Rect(Rect(x+1,p.y+p.step,w-1,p.step),selected);
 			hud.Fill_Rect(Rect(x+1,p.Top()-2,w-1,2),ice);
 		}
-		label(tabs[i],x+12,p.y+p.step,w-14,i == p.page ? ice : dim);
+		const int pad=state.tabs==5 ? 5 : 12;
+		label(tabs[i],x+pad,p.y+p.step,w-pad-2,i == p.page ? ice : dim);
 	}
 	for (int i=0;i<p.Count();++i) {
 		const int y = p.Top() + i*p.step;
@@ -447,15 +456,33 @@ void Draw_Lighting_Panel(const Rect& view)
 		const int value = p.Position(i);
 		const int mid = y+p.step/2;
 		if (i == p.row) hud.Fill_Rect(Rect(p.x+1,y,p.width-2,p.step),selected);
-		const auto effect=ControlEffect(p.page*p.rows+i);
-		if (!p.Allowed(effect)) {
+		if (!p.Available(i)) {
 			label(tr(item.key,item.name),p.x+12,y,99,dim);
+			if (p.Weather()) {
+				label(p.hardware ? tr("YRHUD:WeatherMed",L"Medium+ quality") : tr("YRHUD:GPU",L"GPU only"),
+					p.Track(),y,end-p.Track()-6,dim);
+				continue;
+			}
+			const auto effect=ControlEffect(p.page*p.rows+i);
 			label(p.detail<RequiredDetail(effect) ? (RequiredDetail(effect)==2 ? tr("YRHUD:High",L"High detail") : tr("YRHUD:Medium",L"Med+ detail"))
 				: tr("YRHUD:GPU",L"GPU only"),p.Track(),y,end-p.Track()-6,dim);
 			continue;
 		}
 		label(tr(item.key,item.name),p.x+12,y,99,white);
 		wchar_t number[16];
+		if (p.Weather() && !i) {
+			const wchar_t* names[]={tr("YRHUD:WeatherAuto",L"Automatic"),tr("YRHUD:Off",L"OFF"),
+				tr("YRHUD:Drizzle",L"Drizzle"),tr("YRHUD:RainMode",L"Rain"),tr("YRHUD:Storm",L"Thunderstorm"),tr("YRHUD:AfterRain",L"After rain"),
+				tr("YRHUD:Showcase",L"Demo cycle"),tr("YRHUD:Snowfall",L"Snowfall")};
+			static_assert(std::size(names)==YR_WEATHER_MODES);
+			const int right=end-10;
+			hud.Fill_Rect(Rect(p.Track(),y+3,22,p.step-6),line);
+			hud.Fill_Rect(Rect(right-22,y+3,22,p.step-6),line);
+			label(L"<",p.Track()+7,y,15,ice);
+			label(names[value],p.Track()+30,y,right-p.Track()-54,i==p.row ? gold : white);
+			label(L">",right-15,y,15,ice);
+			continue;
+		}
 		if (item.maximum == 1) {
 			hud.Fill_Rect(Rect(p.Track(),mid-5,28,10),value ? ice : line);
 			hud.Fill_Rect(Rect(p.Track()+(value ? 16 : 0),mid-7,12,14),white);
@@ -470,14 +497,37 @@ void Draw_Lighting_Panel(const Rect& view)
 			if (p.page == 0 && i == 3) swprintf_s(number,L"%02d:%02d",sunLight.minutes/60,sunLight.minutes%60);
 			else if ((p.page == 0 && i == 7) || (p.page == 3 && i == 6)) swprintf_s(number,L"%.2fx",double(p.Value(i)));
 			else if (p.page == 1 && i == 5) swprintf_s(number,L"%d",value+1);
+			else if (p.Weather()) swprintf_s(number,L"%d",weatherPanel.Value(i));
 			else swprintf_s(number,L"%.2f",double(p.Value(i)));
 		}
 		label(number,end-61,y,58,i == p.row ? gold : ice);
 	}
-	const int footer=p.y+p.step*(p.rows+2);
-	const auto effect=ControlEffect(p.page*p.rows+p.row);
+	const int footer=p.y+p.step*(p.PanelRows()+2);
 	hud.Fill_Rect(Rect(1,footer,end-2,1),line);
-	if (!p.Allowed(effect)) {
+	if (p.Weather()) {
+		const auto mode=weatherPanel.options.mode;
+		const auto flags=weatherPanel.options.flags;
+		const auto status=!p.hardware ? tr("YRHUD:NeedsGPU",L"Requires GPU rendering") :
+			mode==YR_WEATHER_AUTO ? tr("YRHUD:AutoHint",L"Weather follows the map climate") :
+			mode==YR_WEATHER_CLEAR ? tr("YRHUD:WeatherOffHint",L"Weather off. Settings kept.") :
+			mode==YR_WEATHER_SHOWCASE ? tr("YRHUD:DemoHint",L"Demo cycle every 240 ticks") :
+			tr("YRHUD:FixedHint",L"Fixed weather");
+		const auto hint=!p.Available(p.row) ? tr("YRHUD:WeatherLocked",L"Check the renderer and quality") :
+			p.row==7 ? tr("YRHUD:FramesHint",L"Ticks to full cover at peak snowfall") :
+			p.row==6 && (!(flags & YR_WEATHER_PRECIPITATION) || !(flags & YR_WEATHER_SNOW_COVER)) ?
+				tr("YRHUD:RoofRequire",L"Enable precipitation and snow cover") :
+			p.row==6 ? tr("YRHUD:RoofHint",L"New buildings on snow maps only") :
+			p.row==9 && !(flags & YR_WEATHER_LIGHTNING) ? tr("YRHUD:ThunderHint",L"Thunder follows lightning") :
+			p.row==8 || p.row==9 ? tr("YRHUD:StormHint",L"Only in thunderstorms") :
+			p.row==4 && !(flags & YR_WEATHER_WETNESS) ? tr("YRHUD:WetRequire",L"Enable wet surfaces for reflections") :
+			tr("YRHUD:WeatherHelp",L"Click or scroll to change");
+		label(status,12,footer,end-24,white);
+		label(hint,12,footer+p.step,end-24,dim);
+		if (state.weatherFailed) label(tr("YRHUD:WeatherError",L"Weather change rejected"),12,footer+2*p.step,end-24,gold);
+		else if (state.weatherSaveFailed) label(tr("YRHUD:WeatherSaveError",L"Could not save ra2md.ini"),12,footer+2*p.step,end-24,gold);
+		else label(tr("YRHUD:WeatherFile",L"Saved in ra2md.ini"),12,footer+2*p.step,end-24,ice);
+	} else if (!p.Available(p.row)) {
+		const auto effect=ControlEffect(p.page*p.rows+p.row);
 		label(p.detail<RequiredDetail(effect) ? tr("YRHUD:Locked",L"Locked by visual detail")
 			: tr("YRHUD:NeedsGPU",L"Requires GPU rendering"),12,footer,end-24,dim);
 	} else if (cost.current<0) {
@@ -1072,6 +1122,14 @@ void GScreenClass::Render(void)
 	// Keep requests from campaign actions until a live pass handles them.
 	if (drawTactical) {
 		YR::Display::sunLight.Update(::Frame);
+		if (YR::Display::weatherPanel.owner) {
+			const unsigned theater=Scen && unsigned(Scen->Theater)<THEATER_COUNT ? unsigned(Scen->Theater)+1u : 0u;
+			const auto cue=GameExtensions::Rendering::UpdateSky(unsigned(::Frame),theater,GetTickCount64());
+			if (cue.metres && Rule && Rule->LightningSounds.Count()>0) {
+				const int sound=Rule->LightningSounds[cue.index%unsigned(Rule->LightningSounds.Count())];
+				if (sound>=0) VocClass::PlayGlobal(sound,1.f/(1.f+0.00068f*cue.metres),0x2000);
+			}
+		}
 		YR::Display::cloudMotion.Update(::Frame,YR::Display::surfaceSettings.cloudSpeed);
 		YR::Display::cloudFrame.Publish({YR::Display::cloudMotion.Seconds(),YR::Display::surfaceSettings.Clouds()});
 		// Invalidate both depth in the pan pass and retained terrain in the
