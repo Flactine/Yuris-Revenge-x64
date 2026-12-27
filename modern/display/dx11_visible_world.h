@@ -7,6 +7,71 @@
 
 namespace YR::Display {
 
+// One structured UAV fits the D3D11 slot budget even with native RGB888,
+// water, depth, emissive and sun all active. The shader only receives
+// restricted subviews of the filtered data. Private light positions and
+// the untouched native targets are never bound during a plugin dispatch.
+struct Dx11WorldPlanes {
+    template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
+    struct Layout {
+        UINT inputBase, layerBase, shadowBase, options;
+        bool operator==(const Layout&) const = default;
+    } layout{};
+    Ptr<ID3D11Buffer> storage;
+    Ptr<ID3D11UnorderedAccessView> output;
+    Ptr<ID3D11ShaderResourceView> view, details, high;
+    UINT capacity{};
+    bool ready{};
+
+    bool Ensure(ID3D11Device& device, UINT pixels, unsigned inputs, bool indexed)
+    {
+        const UINT base = indexed ? pixels : 0u;
+        const UINT mainCount = inputs & YR_RENDER_LOCAL_LIGHT ? 2u : 1u;
+        const UINT layers = inputs & YR_RENDER_SURFACES ? 2u : 0u;
+        const UINT shadow = inputs & YR_RENDER_SHADOWED_LIGHT ? 4u : 0u;
+        const UINT count = unsigned(indexed) + mainCount + layers + shadow;
+        if (!pixels || pixels > UINT_MAX / (4u * count) || (shadow && (!layers || mainCount != 2))) return false;
+        const UINT layerBase = layers ? base + pixels * mainCount : 0;
+        const Layout next{base, layerBase, shadow ? layerBase + 2*pixels : 0u, inputs};
+        if (pixels == capacity && next == layout) return true;
+        *this = {};
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = count * pixels * 4u;
+        desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        desc.StructureByteStride = sizeof(UINT);
+        const auto range = [&](UINT first, UINT words, Ptr<ID3D11ShaderResourceView>& srv) {
+            D3D11_SHADER_RESOURCE_VIEW_DESC v{};
+            v.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+            v.Buffer.FirstElement = first;
+            v.Buffer.NumElements = words;
+            return SUCCEEDED(device.CreateShaderResourceView(storage.Get(), &v, &srv));
+        };
+        if (FAILED(device.CreateBuffer(&desc, nullptr, &storage)) ||
+            FAILED(device.CreateUnorderedAccessView(storage.Get(), nullptr, &output)) ||
+            !range(base, mainCount * pixels, view) ||
+            (layers && !range(layerBase, (shadow ? 4u : 2u) * pixels, details)) ||
+            (indexed && !range(0, pixels, high))) {
+            *this = {};
+            return false;
+        }
+        layout = next;
+        capacity = pixels;
+        return true;
+    }
+
+    // Retained bars need the previous unmodified page. Copy the high-color
+    // prefix only; the native page remains available on revocation or failure.
+    void CopyHigh(ID3D11DeviceContext& ctx, ID3D11ShaderResourceView* native, bool toScratch) const
+    {
+        Ptr<ID3D11Resource> page;
+        native->GetResource(&page);
+        const D3D11_BOX box{0, 0, 0, capacity * 4u, 1, 1};
+        ctx.CopySubresourceRegion(toScratch ? storage.Get() : page.Get(), 0, 0, 0, 0,
+            toScratch ? page.Get() : storage.Get(), 0, &box);
+    }
+};
+
 // Owned by exactly one raster/device. No presentation-thread DLL calls and
 // no staging textures or readback. The two UAVs are allocated by the raster.
 class Dx11VisibleWorld {
@@ -26,8 +91,8 @@ class Dx11VisibleWorld {
         return scenario && scenario == renderScenario.load(std::memory_order_acquire) &&
             generation && generation == RenderDevicePublication::Read().generation;
     }
-    Ptr<ID3D11ComputeShader> filter, stack, resolve;
-    Ptr<ID3D11Buffer> frame, parameters;
+    Ptr<ID3D11ComputeShader> filter, shadow, stack, resolve;
+    Ptr<ID3D11Buffer> frame, parameters, layout;
 
     static bool Load(ID3D11Device& device, const Programs::Program& code,
         Ptr<ID3D11ComputeShader>& shader)
@@ -90,6 +155,8 @@ public:
         }
         if (!count) return false;
         if (!Load(device, Programs::VisibleWorldCS, filter) || !Load(device, Programs::ResolveWorldCS, resolve) ||
+            ((inputs & YR_RENDER_SHADOWED_LIGHT) && !Load(device, Programs::ShadowWorldCS, shadow)) ||
+            !Constant(device, sizeof(Dx11WorldPlanes::Layout), layout) ||
             (count > 1 && !Load(device, Programs::StackWorldCS, stack)) ||
             !Constant(device, sizeof(YR_RenderFrameV1), frame) ||
             !Constant(device, sizeof(YR_RenderParametersV1), parameters)) {
@@ -117,39 +184,42 @@ public:
     }
 
     bool Execute(ID3D11DeviceContext& context, const RenderSubmission& input, ID3D11ShaderResourceView* native,
-        ID3D11ShaderResourceView* visible, ID3D11UnorderedAccessView* result,
+        Dx11WorldPlanes& planes, ID3D11ShaderResourceView* native888,
         ID3D11ShaderResourceView* ink, ID3D11UnorderedAccessView* output) noexcept
     {
         if (!Current()) return false;
         context.UpdateSubresource(frame.Get(), 0, nullptr, &input.frame, 0, 0);
-        ID3D11Buffer* constants[]{frame.Get(), parameters.Get()};
-        context.CSSetConstantBuffers(0, 2, constants);
+        context.UpdateSubresource(layout.Get(), 0, nullptr, &planes.layout, 0, 0);
+        ID3D11Buffer* constants[]{frame.Get(), parameters.Get(), layout.Get()};
+        auto* result = planes.output.Get();
+        context.CSSetConstantBuffers(0, 3, constants);
         const auto dispatch = [&](ID3D11ComputeShader* shader, ID3D11ShaderResourceView* source,
-            ID3D11ShaderResourceView* extra, ID3D11UnorderedAccessView* dest) {
-            ID3D11ShaderResourceView* views[]{source, extra};
-            context.CSSetShaderResources(0, 2, views);
+            ID3D11ShaderResourceView* extra, ID3D11ShaderResourceView* high, ID3D11UnorderedAccessView* dest) {
+            ID3D11ShaderResourceView* views[]{source, extra, high};
+            context.CSSetShaderResources(0, 3, views);
             context.CSSetUnorderedAccessViews(0, 1, &dest, nullptr);
             context.CSSetShader(shader, nullptr, 0);
             context.Dispatch((input.frame.width + 7) / 8, (input.frame.height + 7) / 8, 1);
-            ID3D11ShaderResourceView* empty[2]{};
+            ID3D11ShaderResourceView* empty[3]{};
             ID3D11UnorderedAccessView* none{};
-            context.CSSetShaderResources(0, 2, empty);
+            context.CSSetShaderResources(0, 3, empty);
             context.CSSetUnorderedAccessViews(0, 1, &none, nullptr);
         };
-        dispatch(filter.Get(), native, nullptr, result);
+        dispatch(filter.Get(), native, nullptr, nullptr, result);
+        if (planes.layout.shadowBase) dispatch(shadow.Get(), nullptr, nullptr, nullptr, result);
         for (unsigned i = 0; i < count; ++i) {
             const auto index = order[i];
             const auto& pass = input.passes[slots[index].dispatch];
             constexpr UINT zero[4]{};
             context.ClearUnorderedAccessViewUint(output, zero);
             context.UpdateSubresource(parameters.Get(), 0, nullptr, &pass.parameters, 0, 0);
-            dispatch(slots[index].shader.Get(), visible, nullptr, output);
+            dispatch(slots[index].shader.Get(), planes.view.Get(), planes.details.Get(), planes.high.Get(), output);
             const bool final = i + 1 == count;
-            dispatch(final ? resolve.Get() : stack.Get(), final ? native : nullptr, ink, result);
+            dispatch(final ? resolve.Get() : stack.Get(), final ? native : nullptr, ink, final ? native888 : nullptr, result);
             pass.program->status.store(YR_RENDER_SUBMITTED, std::memory_order_relaxed);
         }
-        ID3D11Buffer* empty[2]{};
-        context.CSSetConstantBuffers(0, 2, empty);
+        ID3D11Buffer* empty[3]{};
+        context.CSSetConstantBuffers(0, 3, empty);
         context.CSSetShader(nullptr, nullptr, 0);
         return Current();
     }

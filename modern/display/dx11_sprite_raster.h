@@ -143,7 +143,11 @@ struct SpriteRasterCommand {
     unsigned lightOffset{}, lightStride{};
     static constexpr unsigned PairedLight = 0x80000000u;
     unsigned Light_Step() const { return (lightStride >> 31) + 1u; }
-    unsigned Light_Pitch() const { return lightStride & ~PairedLight; }
+    // Paired rows are at most 4096 bytes. Bits 13..14 identify the
+    // measured layer, 15 suppresses applying a cached directional gain,
+    // 16..30 identify the measurement, independently of object ownership.
+    static constexpr unsigned MeasureOnly = 0x8000u;
+    unsigned Light_Pitch() const { return (lightStride & PairedLight) ? lightStride & 8191u : lightStride; }
     unsigned Light_Byte(unsigned column, unsigned row) const
     {
         return lightOffset + row * Light_Pitch() + column * Light_Step();
@@ -154,6 +158,7 @@ struct SpriteRasterCommand {
     }
     unsigned short Relight(unsigned short color, unsigned gain) const
     {
+        if ((lightStride & (PairedLight | MeasureOnly)) == (PairedLight | MeasureOnly)) return color;
         const auto channel=[&](unsigned shift,unsigned limit) {
             const unsigned value=(((color>>shift)&limit)*gain+64u)>>7;
             return (value>limit ? limit : value)<<shift;
@@ -464,6 +469,7 @@ public:
     // Optional display-only replacement. The native color/depth view is
     // still authoritative for retained copies, replay and transitions.
     ID3D11ShaderResourceView* Extension_View() const noexcept;
+    ID3D11ShaderResourceView* Extension_High_View() const noexcept;
     // Structured uint2, packed RGBA16F (linear light and HUD occlusion).
     ID3D11ShaderResourceView* Emission_View() const noexcept;
     ScenePlaneRect Emission_Bounds() const noexcept;

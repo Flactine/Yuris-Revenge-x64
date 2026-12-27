@@ -18,5 +18,6 @@ YR_PROGRAM(Movie888PS, MovieSource, "PS", "ps_4_0", "MOVIE_RGB888", D3DCOMPILE_E
 YR_PROGRAM(RadarCS, RadarSource, "FilterRadar", "cs_5_0", nullptr, D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_IEEE_STRICTNESS)
 YR_PROGRAM(ShroudCS, ShroudSource, "Main", "cs_5_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3)
 YR_PROGRAM(VisibleWorldCS, VisibleWorldSource, "Filter", "cs_5_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3)
+YR_PROGRAM(ShadowWorldCS, VisibleWorldSource, "Shadow", "cs_5_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3)
 YR_PROGRAM(StackWorldCS, VisibleWorldSource, "Resolve", "cs_5_0", nullptr, D3DCOMPILE_OPTIMIZATION_LEVEL3)
 YR_PROGRAM(ResolveWorldCS, VisibleWorldSource, "Resolve", "cs_5_0", "LAST_PASS", D3DCOMPILE_OPTIMIZATION_LEVEL3)

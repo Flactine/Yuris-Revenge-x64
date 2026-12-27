@@ -11,6 +11,7 @@
 #include "raster_program.h"
 #include "display_program.h"
 #include "dx11_visible_world.h"
+#include "dx11_surface_normals.h"
 #include "raster_bins.h"
 #include "dx11_effect_line.h"
 #include "gpu_path_trace.h"
@@ -150,13 +151,41 @@ StructuredBuffer<uint> radarDots : register(t14);
 RWStructuredBuffer<uint> colorDepth : register(u0);
 #if defined(YR_INDEXED_888) || defined(YR_TERRAIN_888)
 StructuredBuffer<uint> source888 : register(t17);
-RWStructuredBuffer<uint> result888 : register(u7);
-#else
-// The v1 render pass uses packed color/Z. Only its 565 variant needs u7
-// for receiver metadata. High-color shaders own that slot exclusively.
-#define YR_WORLD_RECEIVERS
-RWStructuredBuffer<uint> receivers : register(u7);
+#define result888 receivers
 #endif
+// u7 is the native 888 page or a set of contiguous planes. Its first N
+// words remain the native-color destination in either high-color variant.
+RWStructuredBuffer<uint> receivers : register(u7);
+StructuredBuffer<uint> surfaceNormals : register(t20);
+uint Receiver(uint offset) { return offset + ((nativePlanes & 16384u) ? width*height : 0u); }
+uint Ground(uint offset) { return Receiver(offset) + ((nativePlanes & 2048u) ? 2u : 1u)*width*height; }
+void ResetLights(uint offset) {
+    uint pixels = width*height;
+    if (nativePlanes & 2048u) receivers[Receiver(offset)+pixels] = 0u;
+    if (nativePlanes & 8192u) {
+        uint at = Ground(offset) + 2u*pixels;
+        receivers[at] = 0u;
+        receivers[at + 2u*pixels] = 0u;
+    }
+}
+uint SurfaceNormal(Command cmd, uint offset) {
+    if (!(nativePlanes & 32768u)) return 0u;
+    uint2 xy = uint2(offset%width,offset/width) - uint2(cmd.x,cmd.y) + uint2(cmd.voxelX,cmd.voxelY);
+    [unroll] for (uint k = 3; k > 0; --k) {
+        uint at = cmd.voxelSlot*9u + 3u*(k-1u);
+        uint base = surfaceNormals[at];
+        [branch] if (base) {
+            uint2 pos = xy - ((surfaceNormals[at+1] >> uint2(0,16)) & 65535u);
+            uint rect = surfaceNormals[at+2];
+            uint2 size = (rect >> uint2(0,9)) & 511u;
+            [branch] if (all(pos < size)) {
+                uint n = surfaceNormals[base+pos.y*(rect>>18)+pos.x];
+                if (n) return (n & 0x80000000u) ? n | (k << 24u) : 0u;
+            }
+        }
+    }
+    return 0u;
+}
 #ifdef YR_INDEXED_888
 StructuredBuffer<uint> warpSamples888 : register(t18);
 // The terrain pass releases u6 before directional shadows use it.
@@ -177,9 +206,7 @@ RWStructuredBuffer<uint> sunPlane : register(u4);
 // Only active for an admitted display extension. Never infer world ownership
 // from a nonblack pixel or a plausible Z. Untagged base pixels stay protected.
 void BlockReceiver(uint offset) {
-#ifdef YR_WORLD_RECEIVERS
-    if (worldEnd) receivers[offset] = 0u;
-#endif
+    if (worldEnd) receivers[Receiver(offset)] = 0u;
 }
 )"
 #include "dx11_bloom_color_shader.inc"
@@ -482,9 +509,9 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
         [branch] if (command.lightStride) {
             uint y = warpIndex/uint(command.width);
             uint step = 1u + (command.lightStride >> 31u);
-            uint at = command.lightOffset + y*(command.lightStride & 0x7fffffffu)
+            uint at = command.lightOffset + y*(step == 2u ? command.lightStride & 8191u : command.lightStride)
                 + (warpIndex-y*uint(command.width))*step;
-            uint gain = ReadByte(at);
+            uint gain = step == 2u && (command.lightStride & 32768u) ? 128u : ReadByte(at);
             [branch] if (step == 2u && (nativePlanes & 1024u)) facadeHeight = ReadByte(at + 1u);
             uint3 limit = uint3(31,63,31);
             uint3 rgb = (source >> uint3(11,5,0)) & limit;
@@ -586,7 +613,6 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
             }
             waterPlane[offset] = tag;
         }
-#ifdef YR_WORLD_RECEIVERS
         [branch] if (worldEnd && (command.mode != ShadowMode || id >= worldEnd)) {
             // Only opaque winning bodies can replace a receiver. Transparent
             // effects, HUD art and foreground sprites are not solid surfaces.
@@ -597,10 +623,20 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
                 visible = alpha >= 127u && alpha < 256u;
             }
             uint sampleKind = facadeHeight ? 8u | (facadeHeight << 4u) : (command.mode == VoxelMode ? 7u : 6u);
-            receivers[offset] = visible ? sampleKind : 0u;
-            if (nativePlanes & 2048u) receivers[width*height + offset] = 0u;
+            [branch] if (visible && (nativePlanes & 4096u)) {
+                uint at = Ground(offset);
+                if (!command.lightStride && command.mode != VoxelMode && (command.lightOffset & 0xc0000000u) == 0x40000000u) {
+                    receivers[at] = (receivers[at] & 0x00ffffffu) | (command.lightOffset & 0x7f000000u);
+                    sampleKind = 9u;
+                }
+                uint detail = facadeHeight ? ((command.lightStride >> 16u) & 32767u) |
+                    (((command.lightStride >> 13u) & 3u) << 15u) : 0u;
+                [branch] if (command.mode == VoxelMode) detail = SurfaceNormal(command, offset);
+                receivers[at + width*height] = detail;
+            }
+            receivers[Receiver(offset)] = visible ? sampleKind : 0u;
+            ResetLights(offset);
         }
-#endif
         float transmission = command.mode == ShadowMode ? shadowTransmission :
             command.mode == Blend25Mode ? 0.25 : command.mode == Blend50Mode ? 0.5 : command.mode == Blend75Mode ? 0.75 : 0;
         bool building = command.emissionPaletteOffset != 0xffffffffu && (command.emissionPaletteOffset & 0x80000000u) != 0;
@@ -838,17 +874,37 @@ void Illuminate(Command cmd, uint column, uint y, uint offset) {
     // Reflect local light according to the surface colour. Saturating the
     // response preserves detail under overlapping explosions.
     float3 light = tint * (cmd.emission * falloff * falloff);
-#ifdef YR_WORLD_RECEIVERS
     // Accumulate only the contribution already evaluated for this pixel.
     // The worker owns the whole per-pixel command list. No light list,
     // command bounds, source coordinates or hidden pixels cross the ABI.
     [branch] if (nativePlanes & 2048u) {
-        uint i = width*height + offset;
+        uint pixels = width*height;
+        uint i = pixels + Receiver(offset);
         uint3 prior = (receivers[i] >> uint3(20,10,0)) & 1023u;
-        uint3 sum = min(uint3(1023u,1023u,1023u), prior + uint3(light*256.0 + 0.5));
+        uint3 contribution = min(1023u, uint3(light*256.0 + 0.5));
+        uint3 sum = min(uint3(1023u,1023u,1023u), prior + contribution);
         receivers[i] = (sum.r << 20) | (sum.g << 10) | sum.b;
+        [branch] if (nativePlanes & 8192u) {
+            // Keep only the two strongest point/nearest segment samples.
+            uint top = Ground(offset) + 2u*pixels;
+            uint second = top + 2u*pixels;
+            uint score = contribution.r + contribution.g + contribution.b;
+            uint3 other = (receivers[second] >> uint3(20,10,0)) & 1023u;
+            if (score > other.r + other.g + other.b) {
+                uint first = receivers[top];
+                uint3 best = (first >> uint3(20,10,0)) & 1023u;
+                uint slot = second;
+                if (score > best.r + best.g + best.b) {
+                    receivers[second] = first;
+                    receivers[second+pixels] = first ? receivers[top+pixels] : 0u;
+                    slot = top;
+                }
+                uint2 q = asuint(int2(round(a+t*segment)));
+                receivers[slot] = (contribution.r << 20) | (contribution.g << 10) | contribution.b;
+                receivers[slot+pixels] = (q.x & 65535u) | (q.y << 16u);
+            }
+        }
     }
-#endif
     float3 lit = rgb + (1.0-rgb) * (0.12 + 0.88*rgb) * light / (1.0 + 0.55*light);
     uint3 outRGB = uint3(saturate(lit)*levels + 0.5);
     colorDepth[offset] = (packed & 0xffff0000u) | (outRGB.r << 11) | (outRGB.g << 5) | outRGB.b;
@@ -1222,15 +1278,19 @@ uint TerrainTag(Command command, Row data, uint pixel, uint tile, bool isTerrain
 // Match render_api.h. Reuse the compressed TMP history without adding a
 // second material cache. Extra dry tags must not change the native water view.
 void StoreTerrain(uint offset, uint alpha, uint tag, bool world, uint geometry) {
-#ifdef YR_WORLD_RECEIVERS
     if (worldEnd) {
         uint kind = (tag & 0x80000000u) ? ((tag & 0x40000000u) ? 5u : 4u) :
             (tag & 0x40000000u) ? 3u : (tag & 0x20000000u) ? ((tag & 0x10000u) ? 2u : 1u) : 0u;
         if ((nativePlanes & 512u) && kind) kind |= geometry & 0xfff0u;
-        receivers[offset] = world && alpha >= 127u && alpha < 256u ? kind : 0u;
-        if (nativePlanes & 2048u) receivers[width*height + offset] = 0u;
+        bool revealed = world && alpha >= 127u && alpha < 256u;
+        receivers[Receiver(offset)] = revealed ? kind : 0u;
+        if (nativePlanes & 4096u) {
+            uint at = Ground(offset);
+            receivers[at] = revealed && kind ? kind | (geometry & 0x00ff0000u) : 0u;
+            receivers[at + width*height] = 0u;
+        }
+        ResetLights(offset);
     }
-#endif
     if (nativePlanes & 16u) {
         if (!(nativePlanes & 64u) && (tag & 0x20000000u)) tag = 0u;
         waterPlane[offset] = alpha ? tag : 0u;
@@ -1352,7 +1412,7 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
         }
         if (nativePlanes & (16u | 256u)) {
             tag = TerrainTag(cmd, data, pixel, tile, extra);
-            geometry = extra ? 0u : cmd.lightOffset;
+            geometry = (extra ? 0u : cmd.lightOffset) | (cmd.tint & 0xff0000u);
         }
     }
     if (terrainReuse) {
@@ -1527,7 +1587,8 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                     [branch] if ((nativePlanes & (16u | 256u)) &&
                             (!writesTerrainZ || ((uint(command.baseZ) + depth) & 65535u) <= (before >> 16))) {
                         uint tag = TerrainTag(command, data, pixel, tile, isTerrainExtra);
-                        StoreTerrain(offset, alpha, tag, commandIndex < worldEnd, isTerrainExtra ? 0u : command.lightOffset);
+                        StoreTerrain(offset, alpha, tag, commandIndex < worldEnd,
+                            (isTerrainExtra ? 0u : command.lightOffset) | (command.tint & 0xff0000u));
                     }
                     if (!materialOnly) Emission(offset, 0, 0, 0);
                 }
@@ -2985,7 +3046,10 @@ struct Dx11SpriteRaster::State {
         ComPtr<ID3D11UnorderedAccessView> output;
         UINT capacity = 0;
         bool ready = false;
-    } light, water, reflection, sun, visible, overlay;
+    } light, water, reflection, sun, overlay;
+    Dx11WorldPlanes visible;
+    std::unique_ptr<Dx11SurfaceNormals> normalCache;
+    InputBuffer normalStream;
     std::unique_ptr<Dx11VisibleWorld> extension;
     // The optional indexed pass shares all geometry, projection, Z, binning
     // and the old output. No resources are created by an ordinary 565 draw.
@@ -3581,6 +3645,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Extension_View() const noexcept
         ? state->visible.view.Get() : nullptr;
 }
 
+ID3D11ShaderResourceView* Dx11SpriteRaster::Extension_High_View() const noexcept
+{
+    return Extension_View() ? state->visible.high.Get() : nullptr;
+}
+
 ID3D11ShaderResourceView* Dx11SpriteRaster::Emission_View() const noexcept
 {
     return state && state->light.ready ? state->light.view.Get() : nullptr;
@@ -3818,6 +3887,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     // Restrict both reads and writes to a verified, live tactical mapping.
     // Keep the shader-facing buffer exact: a smaller next frame must never
     // expose the unused tail of an older (possibly different player's) view.
+    bool admitted = false;
     const auto* render = input.render;
     const auto& world = input.planes.world;
     if (render && render->count && render->worldEnd && render->worldEnd <= input.commands.size() &&
@@ -3828,28 +3898,11 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         render->frame.left == world.left && render->frame.top == world.top &&
         render->frame.right == world.right && render->frame.bottom == world.bottom) {
         if (!batch.extension) batch.extension.reset(new (std::nothrow) Dx11VisibleWorld);
-        if (batch.extension && batch.extension->Begin(device, *render)) {
-            // Optional second plane occupies the same u7 buffer. Its size
-            // depends only on the requested inputs, never on hidden lights.
-            const bool lights = (batch.extension->Inputs() & YR_RENDER_LOCAL_LIGHT) != 0;
-            const unsigned words = lights ? 2u * pixels : pixels;
-            if (batch.visible.capacity != words) batch.visible = {};
-            if (batch.overlay.capacity != pixels) batch.overlay = {};
-            if (words >= pixels && batch.EnsurePlane(batch.visible, words, 4) && batch.EnsurePlane(batch.overlay, pixels, 4)) {
-                // Reserve u7 only after an extension is admitted and both
-                // buffers exist. Other submissions remain eligible for RGB888.
-                if (colors && colors->status == ColorStatus888::Pending)
-                    colors->status = ColorStatus888::Composite;
-                constants.worldEnd = render->worldEnd;
-                constants.nativePlanes |= 256u;
-                if (batch.extension->Inputs() & YR_RENDER_TILE_GEOMETRY) constants.nativePlanes |= 512u;
-                if (batch.extension->Inputs() & YR_RENDER_BUILDING_HEIGHT) constants.nativePlanes |= 1024u;
-                if (lights) constants.nativePlanes |= 2048u;
-                if (!terrainEnd) context.ClearUnorderedAccessViewUint(batch.visible.output.Get(), zero);
-            } else {
-                batch.extension->AllocationFailed();
-            }
-        }
+        admitted = batch.extension && batch.extension->Begin(device, *render);
+        // Legacy passes opt into the exact historical 565 composite. New
+        // consumers share the high-color prefix and the native precision.
+        if (admitted && !(batch.extension->Inputs() & YR_RENDER_SURFACES) &&
+            colors && colors->status == ColorStatus888::Pending) colors->status = ColorStatus888::Composite;
     } else if (batch.extension) {
         batch.extension.reset();
         batch.visible = {};
@@ -3921,6 +3974,24 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             chrono ? input.chrono.width * input.chrono.height : 0u, retained888);
     }
     const bool indexed = colors && colors->status == ColorStatus888::Pending;
+    if (admitted) {
+        const auto flags = batch.extension->Inputs();
+        if (batch.overlay.capacity != pixels) batch.overlay = {};
+        if (batch.visible.Ensure(device, pixels, flags, indexed) && batch.EnsurePlane(batch.overlay, pixels, 4)) {
+            constants.worldEnd = render->worldEnd;
+            constants.nativePlanes |= 256u;
+            if (flags & (YR_RENDER_TILE_GEOMETRY | YR_RENDER_SURFACES)) constants.nativePlanes |= 512u;
+            if (flags & YR_RENDER_BUILDING_HEIGHT) constants.nativePlanes |= 1024u;
+            if (flags & YR_RENDER_LOCAL_LIGHT) constants.nativePlanes |= 2048u;
+            if (flags & YR_RENDER_SURFACES) constants.nativePlanes |= 4096u;
+            if (flags & YR_RENDER_SHADOWED_LIGHT) constants.nativePlanes |= 8192u;
+            if (indexed) constants.nativePlanes |= 16384u;
+            if (!terrainEnd) context.ClearUnorderedAccessViewUint(batch.visible.output.Get(), zero);
+            if (indexed && retained888) batch.visible.CopyHigh(context, batch.indexedColor.view.Get(), true);
+        } else {
+            batch.extension->AllocationFailed();
+        }
+    }
     ID3D11ShaderResourceView* views[] = {
         input.alpha.empty() ? nullptr : batch.alpha.srv.Get(), batch.commands.srv.Get(), batch.rows.srv.Get(),
         input.bytes.empty() ? nullptr : batch.bytes.srv.Get(),
@@ -3933,6 +4004,24 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         input.radar ? batch.radar.ground.Get() : nullptr, input.radar ? batch.radar.points.srv.Get() : nullptr,
         chrono ? input.chrono.source : nullptr, chrono ? batch.chronoSine.srv.Get() : nullptr,
     };
+    if (constants.nativePlanes & 4096u) {
+        if (!input.voxels.empty()) {
+            try {
+                if (!batch.normalCache) batch.normalCache = std::make_unique<Dx11SurfaceNormals>();
+                const auto words = batch.normalCache->Build(input.voxels, render->frame.scenario);
+                if (!words.empty() && batch.normalStream.Ensure(device, UINT(words.size()), 4)) {
+                    UploadBuffer(context, *batch.normalStream.buffer.Get(), 0, words.data(), UINT(words.size_bytes()));
+                    context.CSSetShaderResources(20, 1, batch.normalStream.srv.GetAddressOf());
+                    constants.nativePlanes |= 32768u;
+                }
+            } catch (const std::bad_alloc&) {
+                batch.normalCache.reset(); // A missing normal is always neutral.
+            }
+        }
+    } else if (batch.normalCache) {
+        batch.normalCache.reset();
+        batch.normalStream = {};
+    }
     if (emission) batch.bloomVisibility = views[10];
     context.CSSetConstantBuffers(0, 1, batch.constants.GetAddressOf());
     context.CSSetShaderResources(0, ARRAYSIZE(views), views);
@@ -3955,7 +4044,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     if (indexed) {
         constants.initializeScene = retained888 ? 3u : 1u;
         context.CSSetShaderResources(17, 1, batch.indexedTables.srv.GetAddressOf());
-        context.CSSetUnorderedAccessViews(7, 1, batch.indexedColor.output.GetAddressOf(), nullptr);
+        if (!constants.worldEnd) context.CSSetUnorderedAccessViews(7, 1, batch.indexedColor.output.GetAddressOf(), nullptr);
     }
     if (terrainEnd) {
         if (history) {
@@ -4232,13 +4321,16 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     if (effects.sun) context.CSSetUnorderedAccessViews(4, 1, &nullUav, nullptr);
     if (reflection) context.CSSetUnorderedAccessViews(5, 1, &nullUav, nullptr);
     if (constants.worldEnd) context.CSSetUnorderedAccessViews(7, 1, &nullUav, nullptr);
+    if (constants.nativePlanes & 32768u) context.CSSetShaderResources(20, 1, &nullView);
     context.CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
 
     if (complete && constants.worldEnd) {
+        auto* native888 = indexed ? batch.indexedColor.view.Get() : nullptr;
+        if (indexed) batch.visible.CopyHigh(context, native888, false);
         batch.visible.ready = batch.extension->Execute(context, *render, batch.sceneView.Get(),
-            batch.visible.view.Get(), batch.visible.output.Get(), batch.overlay.view.Get(), batch.overlay.output.Get());
+            batch.visible, native888, batch.overlay.view.Get(), batch.overlay.output.Get());
     }
     if (FAILED(device.GetDeviceRemovedReason())) {
         batch.visible.ready = false;

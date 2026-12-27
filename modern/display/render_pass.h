@@ -11,7 +11,8 @@
 
 namespace YR::Display {
 
-constexpr unsigned RenderInputMask = YR_RENDER_TILE_GEOMETRY | YR_RENDER_BUILDING_HEIGHT | YR_RENDER_LOCAL_LIGHT;
+constexpr unsigned RenderInputMask = YR_RENDER_TILE_GEOMETRY | YR_RENDER_BUILDING_HEIGHT | YR_RENDER_LOCAL_LIGHT |
+    YR_RENDER_SURFACES | YR_RENDER_SHADOWED_LIGHT;
 
 // One atomic snapshot. A failed presenter replacement must not invalidate
 // the last good device, nor can an old State retire its successor.
@@ -28,7 +29,7 @@ public:
     }
     void Publish(bool compute, bool warp) noexcept
     {
-        token = (++next << 8) | YR_RENDER_DX11 |
+        token = ((next.fetch_add(1, std::memory_order_relaxed) + 1u) << 8) | YR_RENDER_DX11 |
             (compute ? (YR_RENDER_VISIBLE_WORLD | RenderInputMask) : 0) | (warp ? YR_RENDER_WARP : 0);
         current.store(token, std::memory_order_release);
     }

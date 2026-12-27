@@ -2,6 +2,7 @@
 #include "../dx11_sprite_raster.h"
 #include "../render_pass.h"
 #include "../scene_color.h"
+#include "../surface_marker.h"
 #include "../building_shadow.h"
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -19,7 +20,10 @@ using Microsoft::WRL::ComPtr;
 constexpr char Probe[] = R"(
 cbuffer Frame : register(b0) { uint4 header; uint4 device; uint2 size; uint2 start; };
 cbuffer Params : register(b1) { uint4 options; };
+cbuffer Layout : register(b2) { uint inputBase, layerBase, shadowBase, flags; };
 StructuredBuffer<uint> scene : register(t0);
+StructuredBuffer<uint> layers : register(t1);
+StructuredBuffer<uint> fullColor : register(t2);
 RWStructuredBuffer<uint> output : register(u0);
 [numthreads(8,8,1)]
 void Main(uint3 id : SV_DispatchThreadID) {
@@ -32,12 +36,22 @@ void Main(uint3 id : SV_DispatchThreadID) {
     if (options.x != 6) {
         hidden = scene[0] | scene[size.x * 8 + 18] | scene[size.x * 9 + 21] |
             scene[size.x * 10 + 32] | scene[size.x * 10 + 36];
-        if (options.x == 7) {
+        if (options.x == 7 || options.x == 10) {
             hidden |= scene[pixels] | scene[pixels + size.x * 8 + 18] | scene[pixels + size.x * 9 + 21] |
                 scene[pixels + size.x * 10 + 32] | scene[pixels + size.x * 10 + 36];
         }
     }
-    if (header.x != 96 || header.y != 37 || count != pixels * (options.x == 7 ? 2 : 1) || stride != 4 || hidden) {
+    if (options.x >= 8u) {
+        uint words, pitch;
+        layers.GetDimensions(words,pitch);
+        if (!layerBase || words != pixels*(options.x == 10u ? 4u : 2u) || pitch != 4) hidden = 1;
+        for (uint j = 0; j < words; j += pixels)
+            hidden |= layers[j] | layers[j+size.x*8+18] | layers[j+size.x*9+21] |
+                layers[j+size.x*10+32] | layers[j+size.x*10+36];
+        if (inputBase) hidden |= fullColor[0] | fullColor[size.x*8+18] | fullColor[size.x*9+21] |
+            fullColor[size.x*10+32] | fullColor[size.x*10+36];
+    }
+    if (header.x != 96 || header.y != 37 || count != pixels * (options.x == 7 || options.x == 10 ? 2 : 1) || stride != 4 || hidden) {
         output[i] = 0xffff00ff;
         return;
     }
@@ -67,6 +81,30 @@ void Main(uint3 id : SV_DispatchThreadID) {
         uint light = scene[pixels + i];
         output[i] = light == 0 ? 0xff000000 : light == (256u << 20) ? 0xffff0000 :
             light == ((256u << 20) | 256u) ? 0xff00ff00 : 0xff0000ff;
+    } else if (options.x == 8) {
+        uint tag = scene[i] >> 16;
+        uint g = layers[i], d = layers[i+pixels];
+        if (inputBase && id.x < 15u && fullColor[i] == 0xff234283u) output[i] = 0x8029e283;
+        else if ((tag & 15u) == 9u && g == (0x51000000u | 0x8000u | (13<<9) | (18<<4) | 2u) && !d)
+            output[i] = 0xff00ffff;
+        else if ((tag & 15u) == 8u && d && d == options.y && ((g>>9)&63u) == 13u)
+            output[i] = 0xff0000ff;
+        else if (g == (0x8004u | (9<<16))) output[i] = 0xff00ff00;
+        else output[i] = 0xffff0000;
+    } else if (options.x == 11) {
+        uint d = layers[i+pixels];
+        output[i] = ((scene[i]>>16)&15) == 8u && d == (options.y | (options.z<<15)) ?
+            0xff00ffff : 0xffff0000;
+    } else if (options.x == 9) {
+        uint normal = layers[i+pixels];
+        output[i] = normal == 0x818080ffu ? 0xffff0000 :
+            normal == 0x8180ff80u ? 0xff00ff00 : !normal ? 0xff000000 : 0xffffffff;
+    } else if (options.x == 10) {
+        uint rgb = layers[i+2*pixels];
+        uint loss = layers[i+3*pixels];
+        output[i] = !shadowBase ? 0xffff00ff :
+            (rgb == scene[i+pixels] && !loss) ? 0xff00ff00 :
+            ((rgb>>20) < 60u && (rgb&1023u)==256u && loss>80 && loss<140) ? 0xff0000ff : 0xffff0000;
     } else output[i] = 0xffff0000;
 }
 )";
@@ -89,7 +127,9 @@ static std::vector<unsigned> Read(ID3D11Device& device, ID3D11DeviceContext& con
     context.CopyResource(staging.Get(), buffer.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
-    auto* begin = static_cast<const unsigned*>(mapped.pData);
+    D3D11_SHADER_RESOURCE_VIEW_DESC range{};
+    view->GetDesc(&range);
+    auto* begin = static_cast<const unsigned*>(mapped.pData) + range.Buffer.FirstElement;
     std::vector<unsigned> result(begin, begin + pixels);
     context.Unmap(staging.Get(), 0);
     return result;
@@ -238,7 +278,7 @@ int main(int argc, char** argv)
     CHECK(facade.Matches(nullptr) && facade.pairs.size() == 126);
     auto& building = draws.back();
     building.lightOffset = unsigned(bytes.size()*4) + 2;
-    building.lightStride = SpriteRasterCommand::PairedLight | 14u;
+    building.lightStride = SpriteRasterCommand::PairedLight | (facade.material<<16) | 14u;
     CHECK(building.Light_Bytes() == 124 && building.Light_Byte(5,8) == building.lightOffset + 122);
     const auto at = bytes.size();
     bytes.resize(at + (facade.pairs.size()+3)/4);
@@ -284,7 +324,7 @@ int main(int argc, char** argv)
         CHECK(red[i] == expected);
     }
     CHECK(render.passes[0].program->status == YR_RENDER_SUBMITTED);
-    // Render ABI 1 and RGB888 use u7 for different data. Only an admitted
+    // Legacy passes and RGB888 use u7 for different data. Only an admitted
     // pass can claim it. The next ordinary scene must recover its exact RGB.
     SceneColors888 bank;
     using Role = SceneColors888::Role;
@@ -341,6 +381,60 @@ int main(int argc, char** argv)
     render.passes[0].program->inputs = 0;
     CHECK(submit() == native && (visible()[8*w+24] & 65535) == 0xf800);
     render.passes[0].parameters.words[0] = 1;
+    render.passes[0].program->inputs = YR_RENDER_SURFACES | YR_RENDER_BUILDING_HEIGHT;
+    render.passes[0].parameters.words[0] = 8;
+    render.passes[0].parameters.words[1] = facade.material;
+    for (int i=0; i<4; ++i) {
+        CHECK(submit(false, &color) == native);
+        CHECK(color.status == ColorStatus888::Ready && color.view && raster.Extension_High_View());
+        CHECK(Read(*device.Get(), *context.Get(), color.view, w*h) == detailed);
+        const auto full = Read(*device.Get(), *context.Get(), raster.Extension_High_View(), w*h);
+        const auto main = visible();
+        CHECK(full.size() == w*h && main.size() == w*h);
+        CHECK(full[8*w+10] == 0xff269283u && full[8*w+18] == detailed[8*w+18]);
+        CHECK(full[10*w+32] == detailed[10*w+32] && full[0] == detailed[0]);
+        CHECK((main[8*w+24] & 65535) == 0x1f && (main[8*w+25] & 65535) == 0x1f);
+        CHECK((main[8*w+26] & 65535) == 0xf800 && (main[8*w+42] & 65535) == 0x07e0);
+        for (unsigned j=0; j<w*h; ++j) CHECK((main[j]>>16) == (native[j]>>16));
+    }
+    {
+        const auto sprite = draws[3];
+        BridgeSurfaceScope deck(17);
+        { BridgeSurfaceScope unmarked(-1); CHECK(!bridgeMarker); }
+        draws[3].lightOffset = bridgeMarker;
+        draws[3].lightStride = 0;
+        CHECK(submit().size() == w*h && !raster.Extension_High_View());
+        const auto bridge = visible();
+        CHECK(bridge.size() == w*h && (bridge[10*w+25] & 65535) == 0x07ff);
+        draws[3].lightOffset = 0;
+        CHECK(submit().size() == w*h && (visible()[10*w+25] & 65535) == 0xf800);
+        draws[3] = sprite;
+    }
+    CHECK(!bridgeMarker);
+    // Neutral measurement uses exactly the same paired samples as a lit
+    // facade, even when the original gain would turn the runway black.
+    {
+        const auto original = draws[3];
+        const auto stream = input.planes.terrain;
+        input.planes.terrain = {};
+        auto& gain = reinterpret_cast<unsigned char*>(bytes.data())[draws[3].lightOffset];
+        const auto saved = gain;
+        gain = 0;
+        CHECK(submit() != native);
+        for (unsigned layer : {1u,2u}) {
+            draws[3].lightStride = original.lightStride | SpriteRasterCommand::MeasureOnly | (layer<<13);
+            CHECK(draws[3].Light_Pitch() == 14 && draws[3].Relight(0xaabb,0) == 0xaabb);
+            render.passes[0].parameters.words[0] = 11;
+            render.passes[0].parameters.words[2] = layer;
+            CHECK(submit() == native);
+            CHECK((visible()[6*w+24]&65535) == 0x07ff && (visible()[8*w+26]&65535) == 0xf800);
+        }
+        gain = saved;
+        draws[3] = original;
+        input.planes.terrain = stream;
+    }
+    render.passes[0].program->inputs = 0;
+    render.passes[0].parameters.words[0] = 1;
     // Project a real VXL column through the atlas. Only its winning pixel
     // replaces the ground. The same pixel in the HUD must be excluded.
     {
@@ -366,6 +460,29 @@ int main(int argc, char** argv)
         CHECK(voxel.size() == native.size() && labels.size() == native.size());
         CHECK((voxel[center] & 65535u) == 0x07e0 && (labels[center] & 65535u) == 0x07ff);
         CHECK((labels[center-1] & 65535u) == 0xf800);
+        render.passes[0].program->inputs = YR_RENDER_SURFACES;
+        render.passes[0].parameters.words[0] = 9;
+        CHECK(submit() == voxel && (visible()[center] & 65535u) == 0); // Borrowed bytes.
+        auto model = VoxelModel::Read(unsigned(column.size()), [&](auto* data) {
+            std::memcpy(data,column.data(),column.size()); return true;
+        });
+        dot.bytes = model->Bytes();
+        dot.model = &model;
+        dot.normalType = 1;
+        voxelLightNormals[0][0][0] = 1.f;
+        dot.stepX = 256;
+        CHECK(submit() == voxel && (visible()[center] & 65535u) == 0xf800);
+        dot.stepX = 1u<<24;
+        CHECK(submit() == voxel && (visible()[center] & 65535u) == 0x07e0);
+        CHECK(submit() == voxel && (visible()[center] & 65535u) == 0x07e0);
+        model = VoxelModel::Read(unsigned(column.size()), [&](auto* data) {
+            std::memcpy(data,column.data(),column.size()); data[11] = 1u; return true;
+        });
+        dot.bytes = model->Bytes();
+        CHECK(submit() == voxel);
+        CHECK((visible()[center] & 65535u) == 0);
+        render.passes[0].program->inputs = 0;
+        render.passes[0].parameters.words[0] = 1;
         --render.worldEnd;
         CHECK(submit() == voxel && visible()[center] == voxel[center]);
         ++render.worldEnd;
@@ -423,6 +540,19 @@ int main(int argc, char** argv)
     CHECK(submit().size() == native.size());
     field = visible();
     CHECK(field.size() == native.size() && (field[10*w+13] & 65535) == 0x07e0);
+    // Isolate a red point behind a tall YRD1 facade. A blue line through
+    // the receiver stays bright. A masked interval may not cast a shadow.
+    draws[4].shadeOffset = draws[4].paletteOffset = 23u | (10u<<16);
+    render.passes[0].program->inputs = RenderInputMask;
+    render.passes[0].parameters.words[0] = 10;
+    CHECK(submit().size() == w*h);
+    const auto shadowed = visible();
+    CHECK(shadowed.size() == w*h && (shadowed[10*w+27]&65535) == 0x001f);
+    CHECK((shadowed[10*w+23]&65535) == 0x07e0 && (shadowed[10*w+25]&65535) == 0x07e0);
+    draws[4].shadeOffset = draws[4].paletteOffset = 21u | (9u<<16);
+    CHECK(submit().size() == w*h && (visible()[10*w+27]&65535) == 0x07e0);
+    render.passes[0].program->inputs = YR_RENDER_LOCAL_LIGHT | YR_RENDER_TILE_GEOMETRY;
+    render.passes[0].parameters.words[0] = 7;
     draws.erase(draws.begin() + 4, draws.begin() + 6);
     input.commands = draws;
     render.worldEnd = 4;

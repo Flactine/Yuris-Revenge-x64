@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <thread>
+#include <string>
 
 using namespace GameExtensions;
 using namespace YR::Display;
@@ -107,6 +108,28 @@ int wmain(int argc, wchar_t** argv)
         module.Stop();
         CHECK(!prepareWorldPasses && !b->active && !GetModuleHandleW(argv[2]));
     }
+    // Opt-in interoperability test for an independently built, trusted
+    // world shader. Neither the engine nor this fixture links its library.
+    if (const auto* path = _wgetenv(L"YR_TEST_RENDER_PEER"); path && *path) {
+        const std::wstring peerName(path);
+        const auto* peer = peerName.c_str();
+        for (const bool reverse : {false, true}) {
+            CHECK(!_wputenv_s(L"YR_X64_EXTENSION", reverse ? peer : argv[1]));
+            CHECK(!_wputenv_s(L"YR_X64_EXTENSIONS", reverse ? argv[1] : peer));
+            module.Load_Configured();
+            CHECK(prepareWorldPasses);
+            RenderSubmission paired{};
+            paired.frame = {sizeof(YR_RenderFrameV1), 37, 0, info, 640, 480, 0, 0, 512, 448};
+            prepareWorldPasses(paired);
+            CHECK(paired.count == 2);
+            auto a = paired.passes[0].program, b = paired.passes[1].program;
+            CHECK(a->active && b->active && a->handle != b->handle && a->cacheSlot != b->cacheSlot);
+            module.Stop();
+            CHECK(!prepareWorldPasses && !requestedRenderInputs && !a->active && !b->active);
+            CHECK(!GetModuleHandleW(peer) && !GetModuleHandleW(argv[1]));
+        }
+        std::puts("External pass: both load orders, prepare, revocation and unload passed.");
+    }
     // Reload from the copy after both providers have actually been unloaded.
     Probe probe{};
     auto copy = first->dxbc;
@@ -129,6 +152,10 @@ int wmain(int argc, wchar_t** argv)
     CHECK(!pass->install(&desc));
     desc.reserved = 0;
     desc.inputs = YR_RENDER_DX11;
+    CHECK(!pass->install(&desc) && !requestedRenderInputs);
+    desc.inputs = YR_RENDER_SHADOWED_LIGHT | YR_RENDER_LOCAL_LIGHT;
+    CHECK(!pass->install(&desc) && !requestedRenderInputs);
+    desc.inputs = YR_RENDER_SHADOWED_LIGHT | YR_RENDER_SURFACES;
     CHECK(!pass->install(&desc) && !requestedRenderInputs);
     desc.inputs = RenderInputMask;
     const auto occupied = +[](const N::ScenarioNotice&) noexcept {};

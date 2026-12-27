@@ -583,7 +583,8 @@ HRESULT Dx11Presenter::Redraw()
                 state->spriteRaster.Bloom_Visibility_View(), state->spriteRaster.Water_View(), state->water,
                 state->spriteRaster.Reflection_View(), state->bloomProcessor.Composite_Bounds(), format);
         };
-        const bool high = !composite && state->scene888 && requestRgb888 && draw(*state->scene888, FrameSceneColor::BGRA8);
+        auto* highScene = composite ? state->spriteRaster.Extension_High_View() : state->scene888;
+        const bool high = highScene && requestRgb888 && draw(*highScene, FrameSceneColor::BGRA8);
         if (!high && !draw(composite ? *composite : *state->scene, FrameSceneColor::RGB565)) return E_FAIL;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #ifdef YR_ZEP_BENCHMARK

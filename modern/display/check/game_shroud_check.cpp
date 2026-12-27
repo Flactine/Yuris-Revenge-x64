@@ -23,6 +23,7 @@
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
 #include "game/extensions/extension_host.h"
+#include "game/extensions/extension_discovery.h"
 #include "game/common_scenario.h"
 #include "display/render_pass.h"
 #include <d3d11.h>
@@ -32,6 +33,8 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <vector>
 
 #ifdef YR_DX11_SHROUD_CHECK
 namespace YR::Display {
@@ -167,7 +170,7 @@ bool Check_Unlit_Copies()
 }
 
 bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context,
-    const Pixels& expected, unsigned revision, bool extension = false)
+    const Pixels& expected, unsigned revision, bool extension = false, Pixels* external = nullptr)
 {
     SpriteLockScope lock(VisibleSurface);
     const auto* pixels = VisibleSurface->Lock();
@@ -204,6 +207,11 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
     D3D11_MAPPED_SUBRESOURCE mapped{};
     CHECK(SUCCEEDED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
     const auto* actual = static_cast<const unsigned*>(mapped.pData);
+    if (external) {
+        std::memcpy(external->data(), actual, sizeof(*external));
+        context.Unmap(staging.Get(), 0);
+        return true;
+    }
     const bool ok = !std::memcmp(expected.data(), actual, sizeof(expected));
     if (!ok) {
         const auto mismatch = std::mismatch(expected.begin(), expected.end(), actual);
@@ -220,10 +228,41 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
 // world copy, CPU/deferred shroud, embedded raster, revoke and native replay.
 bool Check_Render_Extension(ID3D11Device& device, ID3D11DeviceContext& context, bool warp)
 {
-    const auto* path = _wgetenv(L"YR_TEST_RENDER_DLL");
+    const auto* peer = _wgetenv(L"YR_TEST_RENDER_PEER");
+    const bool external = peer && *peer;
+    const auto* path = external ? peer : _wgetenv(L"YR_TEST_RENDER_DLL");
     if (!path || !*path) return true;
     auto& module = GameExtensions::GameModule();
-    if (const auto* error = module.Load(path)) {
+    std::vector<std::wstring> group;
+    // Opt in to the normal configured DLL loader only when all local
+    // participants are explicitly selected. A primary-only retry must fail
+    // the interoperability check, even if the renderer itself survived.
+    const auto* configured = _wgetenv(L"YR_TEST_RENDER_GROUP");
+    if (external && configured && !std::wcscmp(configured, L"auto")) {
+        const auto* primary = _wgetenv(L"YR_X64_EXTENSION");
+        const auto* others = _wgetenv(L"YR_X64_EXTENSIONS");
+        CHECK((!primary || !*primary) && (!others || !*others));
+        CHECK(!GameExtensions::Discovery::BesideExecutable(group));
+        CHECK(std::ranges::find(group, path) != group.end());
+    } else if (external && configured && !std::wcscmp(configured, L"1")) {
+        const auto* primary = _wgetenv(L"YR_X64_EXTENSION");
+        const auto* others = _wgetenv(L"YR_X64_EXTENSIONS");
+        CHECK(primary && *primary && others && *others);
+        group.emplace_back(primary);
+        std::wstring list(others);
+        for (std::size_t pos = 0; pos < list.size();) {
+            const auto end = list.find(L';', pos);
+            group.push_back(list.substr(pos, end - pos));
+            if (end == std::wstring::npos) break;
+            pos = end + 1;
+        }
+        CHECK(group.size() > 1 && std::ranges::find(group, path) != group.end());
+    }
+    if (!group.empty()) {
+        for (const auto& file : group) CHECK(!file.empty() && !GetModuleHandleW(file.c_str()));
+        module.Load_Configured();
+        for (const auto& file : group) CHECK(GetModuleHandleW(file.c_str()));
+    } else if (const auto* error = module.Load(path)) {
         std::fprintf(stderr, "Render sample: %s\n", error);
         return false;
     }
@@ -234,12 +273,14 @@ bool Check_Render_Extension(ID3D11Device& device, ID3D11DeviceContext& context, 
     waterCamera = {123, -67, 0, 0, 0, false, 37};
     waterCamera.screenWidth = 2*MaskWidth;
     waterCamera.screenHeight = 2*MaskHeight;
+    waterCamera.theater = YR_RENDER_TEMPERATE;
     RenderDevicePublication live;
     live.Publish(true, warp);
     Dx11SpriteRaster raster;
     ABuffer reference(View);
     Shape cover(127);
     cover.pixels[7] = 45;
+    Pixels prior{};
     for (bool gpu : {false, true}) {
         Clear_Batch();
         batch.frameActive = false;
@@ -255,12 +296,13 @@ bool Check_Render_Extension(ID3D11Device& device, ID3D11DeviceContext& context, 
         CHECK(Publish_Plane(Scene, Scene, gpu));
         const auto& render = published.render;
         CHECK(render.count == 1 && render.worldEnd == 1 && render.frame.tick == 37 && render.frame.scenario == 51);
+        CHECK((render.frame.native_effects & YR_RENDER_THEATER_MASK) == YR_RENDER_TEMPERATE << YR_RENDER_THEATER_SHIFT);
         CHECK(render.frame.origin_x == 123 && render.frame.origin_y == -67 && render.frame.top == Top &&
             render.frame.right == MaskWidth && render.frame.screen_width == 2*MaskWidth &&
             render.frame.screen_height == 2*MaskHeight);
         const auto native = Expected_Plane(reference);
         auto expected = native;
-        for (unsigned y=Top; y<Top+12; ++y) for (unsigned x=0; x<MaskWidth; ++x) {
+        if (!external) for (unsigned y=Top; y<Top+12; ++y) for (unsigned x=0; x<MaskWidth; ++x) {
             auto& pixel = expected[y*Width+x];
             if ((pixel & 255u) < 127u) continue;
             // The external SDK probe draws half-opacity cyan on visible terrain at tick 37.
@@ -269,10 +311,27 @@ bool Check_Render_Extension(ID3D11Device& device, ID3D11DeviceContext& context, 
             };
             pixel = 0xffff0000u | blend(11,31,0) | blend(5,63,63) | blend(0,31,31);
         }
-        CHECK(Compare_GPU(raster,device,context,expected,gpu ? 2 : 1,true));
+        Pixels actual{};
+        CHECK(Compare_GPU(raster,device,context,expected,gpu ? 2 : 1,true,external ? &actual : nullptr));
+        if (external) {
+            unsigned changed = 0;
+            for (unsigned i = 0; i < actual.size(); ++i) {
+                if (actual[i] == native[i]) continue;
+                CHECK((actual[i] >> 16) == (native[i] >> 16));
+                CHECK(i%Width < MaskWidth && i/Width >= Top && i/Width < Top + MaskHeight);
+                CHECK((native[i] & 255u) >= 127u);
+                ++changed;
+            }
+            CHECK(changed && (!gpu || actual == prior));
+            if (!gpu) prior = actual;
+            std::printf("External pass: %u changed pixels, shroud=%s, protected pixels and Z matched.\n",
+                changed,gpu ? "deferred" : "CPU");
+        }
         if (gpu) {
             module.Stop();
             CHECK(!prepareWorldPasses && !raster.Extension_View());
+            for (const auto& file : group) CHECK(!GetModuleHandleW(file.c_str()));
+            if (!group.empty()) std::printf("PASS configured group: all %zu DLLs loaded and released.\n", group.size());
         }
         CHECK(Check_Replay(native,false));
     }

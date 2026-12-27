@@ -51,6 +51,7 @@ struct FacadeView {
     const FacadeLight* map{};
     int left{}, top{};
     const FacadeSamples* samples{};
+    unsigned layer{}; // 0 body, 1 foundation, 2 aligned activity layer.
 };
 inline thread_local FacadeView facade;
 struct FacadeScope {
@@ -60,7 +61,7 @@ struct FacadeScope {
     FacadeScope& operator=(const FacadeScope&) = delete;
     ~FacadeScope() { facade=saved; }
 };
-FacadeView Animation_Facade(const AnimClass*);
+FacadeView Animation_Facade(const AnimClass*, const BuildingClass* owner, int x, int y);
 FacadeView Building_Facade(const BuildingClass&, const void* image, int x, int y,
     bool lighting = true, bool height = false);
 struct BuildingSilhouette;

@@ -23,9 +23,15 @@ int32_t __cdecl Connect(void*, const YR_ServicesV1* registry)
     if (!device || !device->read || !pass || !pass->install || !pass->remove || !pass->status) return 0;
     // The window may not exist yet. Device validation is deferred to the
     // first real world frame. Missing capabilities disable this effect only.
-    const YR_RenderPassDescV1 desc{sizeof(desc), sizeof(WorldExample), WorldExample,
-        YR_RENDER_EXAMPLE_KEY, Prepare, nullptr, YR_RENDER_TILE_GEOMETRY | YR_RENDER_BUILDING_HEIGHT | YR_RENDER_LOCAL_LIGHT, 0};
-    const auto handle = pass->install(&desc);
+    YR_RenderPassDescV1 desc{sizeof(desc), sizeof(WorldExample), WorldExample,
+        YR_RENDER_EXAMPLE_KEY, Prepare, nullptr, YR_RENDER_TILE_GEOMETRY | YR_RENDER_BUILDING_HEIGHT | YR_RENDER_LOCAL_LIGHT |
+            YR_RENDER_SURFACES | YR_RENDER_SHADOWED_LIGHT, 0};
+    auto handle = pass->install(&desc);
+    if (!handle) {
+        // The sample shader can also run without the new layer planes.
+        desc.inputs &= ~(YR_RENDER_SURFACES | YR_RENDER_SHADOWED_LIGHT);
+        handle = pass->install(&desc);
+    }
     if (!handle) return 0;
 #ifdef YR_RENDER_TEST_FAIL_CONNECT
     return 1; // Regression fixture: roll back after a successful install.

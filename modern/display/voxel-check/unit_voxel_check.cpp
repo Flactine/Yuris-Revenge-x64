@@ -8,6 +8,8 @@
 #include "_rules.h"
 #include "aircraft.h"
 #include "airctype.h"
+#include "anim.h"
+#include "display/render_pass.h"
 #include "bsurface.h"
 #include "building.h"
 #include "blight.h"
@@ -937,6 +939,52 @@ bool Check_Factory_Exit(HouseClass& owner, Vehicle& product)
     if (!Replaces_Building_Shadow(b,&idle,0) || Factory_Art(b).body) return false;
     const auto light=Building_Facade(b,&idle,48,40);
     if (checkDepth && !light.map) return false;
+    // Reuse the real body canvas for the measured-bib contract. Reuse of a
+    // pre-lit cache entry must not apply the solar gain to ground art.
+    type.BibShape=reinterpret_cast<ShapeSet*>(&rear);
+    const auto body=Building_Facade(b,&idle,48,40,true,true);
+    const auto bib=Building_Facade(b,&rear,48,40,false,true);
+    if ((checkDepth && !body.samples) || bib.map || (body.samples && (bib.samples!=body.samples || bib.layer!=1 ||
+        bib.left!=body.left || bib.top!=body.top))) return false;
+    if (checkDepth) {
+        // A co-located activity layer can only use this owner and this origin.
+        // Exercise the real projection and visibility gate, not just packing.
+        RenderDevicePublication live;
+        live.Publish(true,false);
+        const auto savedInputs=requestedRenderInputs;
+        const auto savedPosition=b.PositionCoord;
+        type.NoShadow=true;
+        const auto unlitBody=Building_Facade(b,&idle,48,40,true,true);
+        type.NoShadow=false;
+        if (unlitBody.map || unlitBody.samples!=body.samples) return false;
+        b.PositionCoord=Coord(128,128,0);
+        Point2D at;
+        TacticalMap->Coord_To_Pixel(b.Render_Coord(),at);
+        const int x=at.X+TacticalRect.X, y=at.Y+TacticalRect.Y;
+        AnimClass activity;
+        activity.IsBuildingAnim=true;
+        b.Anims[BANIM_ACTIVE_THREE]=&activity;
+        requestedRenderInputs=YR_RENDER_BUILDING_HEIGHT;
+        const auto legacy=Animation_Facade(&activity,&b,x,y);
+        requestedRenderInputs|=YR_RENDER_SURFACES;
+        const auto active=Animation_Facade(&activity,&b,x,y);
+        const auto shifted=Animation_Facade(&activity,&b,x+1,y);
+        b.IsFogged=true;
+        const auto fog=Animation_Facade(&activity,&b,x,y);
+        b.IsFogged=false;
+        b.Anims[BANIM_ACTIVE_THREE]=nullptr;
+        const auto detached=Animation_Facade(&activity,&b,x,y);
+        b.PositionCoord=savedPosition;
+        requestedRenderInputs=savedInputs;
+        if (active.samples!=body.samples || active.layer!=2 || active.left!=body.left+x-48 ||
+            active.top!=body.top+y-40 || legacy.samples || shifted.samples || fog.samples || detached.samples)
+            return false;
+        std::puts("PASS YRD1 body, unlit bib, aligned activity, opt-in, offset, fog and detachment.");
+    }
+    b.IsFogged=true;
+    if (Building_Facade(b,&rear,48,40,false,true).samples) return false;
+    b.IsFogged=false;
+    type.BibShape=nullptr;
     b.CurrentMission=MISSION_UNLOAD;
     b.link_RadioLinks.Resize(1);
     b.link_RadioLinks[0]=&product;

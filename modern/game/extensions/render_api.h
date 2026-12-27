@@ -15,18 +15,27 @@ enum {
     YR_RENDER_DX11 = 1u, YR_RENDER_VISIBLE_WORLD = 2u, YR_RENDER_WARP = 4u,
     // Optional inputs. Request these bits in YR_RenderPassDescV1::inputs.
     YR_RENDER_TILE_GEOMETRY = 8u, YR_RENDER_BUILDING_HEIGHT = 16u,
-    YR_RENDER_LOCAL_LIGHT = 32u
+    YR_RENDER_LOCAL_LIGHT = 32u,
+    // Expanded surface inputs also allow native high colour. Request LIGHT
+    // with SHADOWED_LIGHT. No raw light coordinates cross the interface.
+    YR_RENDER_SURFACES = 64u, YR_RENDER_SHADOWED_LIGHT = 128u
 };
 enum {
     YR_RENDER_WATER = 1u, YR_RENDER_GROUND = 2u, YR_RENDER_CLOUDS = 4u,
-    YR_RENDER_DAYLIGHT = 8u
+    YR_RENDER_DAYLIGHT = 8u,
+    YR_RENDER_THEATER_SHIFT = 8u, YR_RENDER_THEATER_MASK = 0xff00u
+};
+enum {
+    YR_RENDER_UNKNOWN_THEATER = 0, YR_RENDER_TEMPERATE = 1, YR_RENDER_SNOW = 2,
+    YR_RENDER_URBAN = 3, YR_RENDER_DESERT = 4, YR_RENDER_NEW_URBAN = 5, YR_RENDER_LUNAR = 6
 };
 // Material classes of final, visible receivers only. Zero means no sample.
 // No object identity or tactical sorting Z. Geometry is receiver-specific.
 enum {
     YR_RECEIVER_NONE = 0, YR_RECEIVER_LAND = 1, YR_RECEIVER_SOIL = 2,
     YR_RECEIVER_SHORE = 3, YR_RECEIVER_WATER = 4, YR_RECEIVER_COASTAL_WATER = 5,
-    YR_RECEIVER_SPRITE = 6, YR_RECEIVER_VOXEL = 7, YR_RECEIVER_BUILDING = 8
+    YR_RECEIVER_SPRITE = 6, YR_RECEIVER_VOXEL = 7, YR_RECEIVER_BUILDING = 8,
+    YR_RECEIVER_BRIDGE = 9
 };
 enum {
     YR_RENDER_UNKNOWN = 0, YR_RENDER_PENDING = 1, YR_RENDER_SUBMITTED = 2,

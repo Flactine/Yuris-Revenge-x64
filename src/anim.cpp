@@ -865,6 +865,9 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 	}
 	if (!Invisible && Type->DetailLevel <= Options.DetailLevel && (!IsFogged || !Type->ShouldFogRemove)) {
 		ShapeSet const * shapefile = (ShapeSet const *)Get_Image_Data();
+#if defined(YR_X64_DX11)
+		const auto* measuredImage = shapefile;
+#endif
 		if (shapefile != NULL) {
 			int flags = AnimFlags;
 			int shapenum = Type->Start + Animation.Fetch_Stage();
@@ -1015,8 +1018,14 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 			}
 
 			WORD tint = 0;
+#if defined(YR_X64_DX11)
+			const BuildingClass* surfaceOwner = nullptr;
+#endif
 			if (IsBuildingAnim) {
 				BuildingClass * building = Map[Center_Coord()].Cell_Building();
+#if defined(YR_X64_DX11)
+				if (shapefile == measuredImage && !Type->Tiled && !Type->YDrawOffset) surfaceOwner = building;
+#endif
 				if (building != NULL) {
 					if (building->Targeting_Airstrike() != NULL) {
 						BYTE red = Rule->ColorAdd[Rule->LaserTargetColor].Get_Red();
@@ -1083,7 +1092,8 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 				}
 			}
 			const bool visible = waterCamera.enabled && !shrouded && !IsFogged && !Type->Tiled;
-			FacadeScope light(IsBuildingAnim && !shrouded && !IsFogged ? Animation_Facade(this) : FacadeView{});
+			FacadeScope light(IsBuildingAnim && !shrouded && !IsFogged ?
+				Animation_Facade(this, surfaceOwner, point.X + cliprect.X, point.Y + cliprect.Y) : FacadeView{});
 			WaterReflectionScope reflection(visible && IsBuildingAnim && waterCamera.reflection > 0
 				? buildingWaterLines.Profile(this, point.X + cliprect.X, point.Y + cliprect.Y) : WaterProfile{});
 			WaterWakeScope wake(visible && waterCamera.waves > 0 && Type == Rule->Wake

@@ -101,6 +101,8 @@ std::uint64_t __cdecl Install(const YR_RenderPassDescV1* desc) noexcept
     if (!N::OnSimulationThread() || !r.connecting || r.installed || r.busy || r.count == r.slots.size() ||
         !desc || desc->struct_size < sizeof(*desc) || !desc->key || desc->reserved ||
         (desc->inputs & ~RenderInputMask) ||
+        ((desc->inputs & YR_RENDER_SHADOWED_LIGHT) && (!(desc->inputs & YR_RENDER_SURFACES) ||
+            !(desc->inputs & YR_RENDER_LOCAL_LIGHT))) ||
         !ComputeContainer(static_cast<const unsigned char*>(desc->bytecode), desc->byte_count)) return 0;
     unsigned pos = 0;
     while (pos < r.count && r.slots[pos].key < desc->key) ++pos;

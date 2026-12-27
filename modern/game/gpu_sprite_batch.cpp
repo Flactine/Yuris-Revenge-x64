@@ -6,6 +6,7 @@
 #include "game/gpu_alpha_surface.h"
 #include "game/water_impacts.h"
 #include "display/local_light_commands.h"
+#include "display/surface_marker.h"
 #include "display/game_display.h"
 #include "display/lighting_controls.h"
 #include "display/building_shadow.h"
@@ -434,7 +435,8 @@ static void Bind_Facade(SpriteRasterCommand& c)
     const int width = samples ? samples->width : facade.map->width;
     const int height = samples ? samples->height : facade.map->height;
     const unsigned step = samples ? 2u : 1u;
-    const unsigned flag = samples ? SpriteRasterCommand::PairedLight : 0u;
+    const unsigned flag = samples ? SpriteRasterCommand::PairedLight | (samples->material << 16) |
+        (facade.layer << 13) | (facade.map ? 0u : SpriteRasterCommand::MeasureOnly) : 0u;
     const int u=c.x-facade.left, v=c.y-facade.top;
     const int left=(std::max)(0,-u), top=(std::max)(0,-v);
     const int right=(std::min)(c.width,width-u), bottom=(std::min)(c.height,height-v);
@@ -2561,7 +2563,8 @@ void Publish_Render_Passes(PublishedScene& scene, const Rect& source, const Rect
         water.screenWidth ? water.screenWidth : world.right - world.left,
         water.screenHeight ? water.screenHeight : world.bottom - world.top,
         unsigned((water.enabled ? YR_RENDER_WATER : 0) | (water.surface.Ground() ? YR_RENDER_GROUND : 0) |
-            (water.surface.Clouds() > 0 ? YR_RENDER_CLOUDS : 0) | (water.daylight ? YR_RENDER_DAYLIGHT : 0)),
+            (water.surface.Clouds() > 0 ? YR_RENDER_CLOUDS : 0) | (water.daylight ? YR_RENDER_DAYLIGHT : 0) |
+            (water.theater << YR_RENDER_THEATER_SHIFT)),
         water.daylight ? water.daylight : 0xffffffu, water.rayX, water.rayY, water.sunStrength, water.cloudTime};
     prepareWorldPasses(scene.render);
 }
@@ -5136,6 +5139,8 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
             draw.baseZ, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
         if ((facade.map || facade.samples) && !ordered && (draw.mode==SceneRasterMode::LitSprite ||
             draw.mode==SceneRasterMode::IndexedSprite)) Bind_Facade(command);
+        else if (bridgeMarker && !ordered && (draw.mode == SceneRasterMode::LitSprite ||
+            draw.mode == SceneRasterMode::IndexedSprite)) command.lightOffset = bridgeMarker;
         if (draw.mode == SceneRasterMode::ShadowSprite && draw.indexStride)
             command.tint |= dynamicShadowOpacity << 16;
         if (bloomEmission > 0 && (draw.mode == SceneRasterMode::LitSprite ||

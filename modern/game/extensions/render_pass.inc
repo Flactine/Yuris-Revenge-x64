@@ -22,10 +22,18 @@ cbuffer YR_Parameters : register(b1) {
 };
 StructuredBuffer<uint> YR_Input : register(t0);
 RWStructuredBuffer<uint> YR_Output : register(u0);
+// b2 and t1/t2 are optional. Their presence is negotiated via inputs,
+// never infer a resource from the device's maximum capabilities.
+cbuffer YR_RenderLayout : register(b2) {
+    uint YR_InputBase, YR_LayerBase, YR_ShadowBase, YR_Options;
+};
+StructuredBuffer<uint> YR_Layers : register(t1);
+StructuredBuffer<uint> YR_FullColor : register(t2);
 
 static const uint YR_RECEIVER_NONE = 0u, YR_RECEIVER_LAND = 1u, YR_RECEIVER_SOIL = 2u;
 static const uint YR_RECEIVER_SHORE = 3u, YR_RECEIVER_WATER = 4u, YR_RECEIVER_COASTAL_WATER = 5u;
 static const uint YR_RECEIVER_SPRITE = 6u, YR_RECEIVER_VOXEL = 7u, YR_RECEIVER_BUILDING = 8u;
+static const uint YR_RECEIVER_BRIDGE = 9u;
 static const uint YR_RENDER_WATER = 1u, YR_RENDER_GROUND = 2u, YR_RENDER_CLOUDS = 4u, YR_RENDER_DAYLIGHT = 8u;
 
 uint YR_Load(uint2 p) {
@@ -56,7 +64,50 @@ float3 YR_LocalLight(uint2 p) {
 float3 YR_Color(uint sampleValue) {
     return float3((sampleValue >> uint3(11, 5, 0)) & uint3(31, 63, 31)) / float3(31, 63, 31);
 }
-// Straight alpha over the visible RGB565 source in display space. Untouched
+uint YR_Theater() { return (YR_NativeEffects >> 8u) & 255u; }
+bool YR_HasFullColor() { return YR_InputBase != 0u; }
+float3 YR_ColorAt(uint2 p, uint s) {
+    if (!YR_Visible(s) || any(p < YR_First) || any(p >= YR_Last)) return 0;
+    if (!YR_HasFullColor()) return YR_Color(s);
+    uint rgb = YR_FullColor[p.y * YR_Size.x + p.x];
+    return float3((rgb >> uint3(16,8,0)) & 255u) / 255.0;
+}
+uint YR_LayerWord(uint2 p, uint plane) {
+    if (!YR_LayerBase || any(p < YR_First) || any(p >= YR_Last) ||
+        plane >= (YR_ShadowBase ? 4u : 2u)) return 0;
+    return YR_Layers[(plane * YR_Size.y + p.y) * YR_Size.x + p.x];
+}
+// Static ground survives a visible vehicle, building or bridge. Neither
+// plane contains an occluded object's data or raw tactical sorting depth.
+uint YR_GroundAt(uint2 p) { return YR_LayerWord(p, 0u); }
+uint YR_GroundSurface(uint g) { return g & 15u; }
+int YR_GroundLevel(uint g) { return (g & 32768u) ? int((g >> 9) & 63u) : -1; }
+int YR_GroundRamp(uint g) { return (g & 32768u) ? int((g >> 4) & 31u) : -1; }
+int YR_GroundType(uint g) { return YR_GroundSurface(g) != 0u ? int((g >> 16) & 255u) : -1; }
+int YR_BridgeLevel(uint g) { return (g & 0x40000000u) ? int((g >> 24) & 63u) : -1; }
+uint YR_SurfaceDetail(uint2 p) { return YR_LayerWord(p, 1u); }
+uint YR_FacadeTag(uint d) { return (d & 0x80000000u) ? 0u : (d & 32767u); }
+// 0 = main image, 1 = bib/foundation, 2 = aligned active animation.
+// This reports an authored sample only, never inferred moving geometry.
+int YR_FacadeLayer(uint d) { return YR_FacadeTag(d) ? int((d >> 15u) & 3u) : -1; }
+// HVA-transformed normal in view coordinates (+X right, +Y down, +Z
+// towards the observer). Missing or neutral samples return the zero vector.
+float3 YR_VoxelNormal(uint d) {
+    if (!(d & 0x80000000u)) return 0;
+    float3 n = float3((d >> uint3(0,8,16)) & 255u) - 128.0;
+    return n * rsqrt(max(1.0, dot(n,n)));
+}
+uint YR_VoxelPart(uint d) { return (d & 0x80000000u) ? (d >> 24) & 127u : 0u; }
+float3 YR_ShadowedLight(uint2 p) {
+    float3 value = 0;
+    if (YR_ShadowBase) value = float3((YR_LayerWord(p,2u) >> uint3(20,10,0)) & 1023u) / 256.0;
+    else value = YR_LocalLight(p);
+    return value;
+}
+// Fraction of native local-light energy removed by visible blockers.
+// Only use this to adjust the local response, never as a global multiplier.
+float YR_LightOcclusion(uint2 p) { return (YR_LayerWord(p,3u) & 255u) / 255.0; }
+// Straight alpha over the visible source in display space. Untouched
 // output is transparent. The host masks and resolves even unguarded writes.
 void YR_Write(uint2 p, float4 color) {
     if (any(p < YR_First) || any(p >= YR_Last)) return;

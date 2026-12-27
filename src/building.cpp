@@ -1047,6 +1047,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #include "msanim.h"
 #include "blit.h"
 #include "display/building_shadow.h"
+#include "display/render_pass.h"
 #include "terrain/dx11_tile.h"
 #include "terrain.h"
 #include "isotileset.h"
@@ -1247,34 +1248,59 @@ static FacadeView Facade_For(const BuildingTypeClass& type,int x,int y)
 	return {};
 }
 
-FacadeView Building_Facade(const BuildingClass& b,const void* image,int x,int y,bool lighting,bool height)
+static FacadeView Measured_Facade(const BuildingTypeClass& type, int x, int y, FacadeView view, unsigned layer)
 {
-	if (!image || b.IsFogged || Uses_Buildup(b) || b.Class->NoShadow ||
-		(image!=b.Class->ImageData && !Factory_Layer(b,image))) return {};
-	auto view = lighting ? Facade_For(*b.Class,x,y) : FacadeView{};
-	// Only the measured body shares the YRD1 canvas. Never assign its
-	// heights to moving doors, turrets, attached animations or missing art.
-	if (!height || image != b.Class->ImageData) return view;
 	try {
-		const auto found = facades.entries.find(b.Class);
-		auto& entry = found == facades.entries.end() ? facades.Insert(b.Class) : found->second;
+		const auto found = facades.entries.find(&type);
+		auto& entry = found == facades.entries.end() ? facades.Insert(&type) : found->second;
 		auto& samples = entry.samples;
-		if (!samples.Matches(view.map)) {
+		// A bib can borrow the body's already paired bytes without relighting
+		// the runway. MeasureOnly suppresses gain on CPU replay and GPU alike.
+		if (!samples.Matches(view.map) && (view.map || samples.pairs.empty())) {
 			FrameCost::Timer cost(FrameCost::FacadeBake);
-			samples.Bake(Depth_For(*b.Class), view.map);
+			samples.Bake(Depth_For(type), view.map);
 		}
-		if (!samples.pairs.empty()) return {view.map,x+samples.x,y+samples.y,&samples};
+		if (!samples.pairs.empty()) return {view.map,x+samples.x,y+samples.y,&samples,layer};
 	} catch (const std::bad_alloc&) {}
 	return view;
 }
 
-FacadeView Animation_Facade(const AnimClass* anim)
+FacadeView Building_Facade(const BuildingClass& b,const void* image,int x,int y,bool lighting,bool height)
 {
-	if (!sunLight.shadows) return {};
-	const auto it=shadowPass.find(anim);
-	if (it==shadowPass.end() || it->second.pass!=passId) return {};
-	const auto& a=it->second;
-	return Facade_For(*a.type,a.x,a.y);
+	if (!image || b.IsFogged || Uses_Buildup(b)) return {};
+	if (image == b.Class->BibShape)
+		return height ? Measured_Facade(*b.Class,x,y,{},1) : FacadeView{};
+	if (image!=b.Class->ImageData && !Factory_Layer(b,image)) return {};
+	// NoShadow disables native gain. A valid, measured body can still be
+	// wet or receive a highlight without turning its native shadow on.
+	auto view = lighting && !b.Class->NoShadow ? Facade_For(*b.Class,x,y) : FacadeView{};
+	if (!height || image != b.Class->ImageData) return view;
+	return Measured_Facade(*b.Class,x,y,view,0);
+}
+
+FacadeView Animation_Facade(const AnimClass* anim,const BuildingClass* owner,int x,int y)
+{
+	FacadeView view{};
+	if (sunLight.shadows) {
+		const auto it=shadowPass.find(anim);
+		if (it!=shadowPass.end() && it->second.pass==passId) {
+			const auto& a=it->second;
+			view=Facade_For(*a.type,a.x,a.y);
+		}
+	}
+	// Reuse the cell's existing visible owner. Only the four active slots
+	// may share a measurement, never a firing, upgrade or factory door.
+	constexpr unsigned required = YR_RENDER_BUILDING_HEIGHT | YR_RENDER_SURFACES;
+	if (!anim || !owner || (requestedRenderInputs & required) != required ||
+		(RenderDevicePublication::Read().capabilities & required) != required ||
+		owner->IsFogged || owner->IsInLimbo || !owner->Class || owner->Class->IsVoxel ||
+		(owner->Anims[BANIM_ACTIVE_ONE] != anim && owner->Anims[BANIM_ACTIVE_TWO] != anim &&
+		 owner->Anims[BANIM_ACTIVE_THREE] != anim && owner->Anims[BANIM_ACTIVE_FOUR] != anim) ||
+		Uses_Buildup(*owner) || owner->Visual_Character()!=VISUAL_NORMAL) return view;
+	Point2D point;
+	TacticalMap->Coord_To_Pixel(owner->Render_Coord(),point);
+	if (point.X+TacticalRect.X != x || point.Y+TacticalRect.Y != y) return view;
+	return Measured_Facade(*owner->Class,x,y,view,2);
 }
 void Begin_Building_Shadows() { ++passId; schedule.Begin(sunLight); }
 void Forget_Animation_Shadow(const AnimClass* anim) { shadowPass.erase(anim); }

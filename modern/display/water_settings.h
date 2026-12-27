@@ -35,6 +35,7 @@ struct WaterView {
     float rayX{}, rayY{}, sunStrength{1};
     float cloudTime{};
     unsigned screenWidth{}, screenHeight{}; // Logical pre-zoom extent of this publication.
+    unsigned theater{}; // Current theatre + 1. Zero is unspecified.
     bool NeedsPlane() const noexcept { return enabled || surface.Ground(); }
 };
 

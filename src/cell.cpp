@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/smudge_fade.h"
+#include "display/surface_marker.h"
 #endif
 #include <cmath>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1819,6 +1820,9 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 				shapenum += _bridge_variation[(CellID.X & 3) | (4 * (CellID.Y & 3))];
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Display::BridgeSurfaceScope surface(IsBridgeTraversable ? Height + BRIDGE_CELL_HEIGHT : -1);
+#endif
 			Draw_Shape(*LogicalSurface, *(remap ? remap : Drawer), shape, shapenum, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, AltBrightness);
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			LastBridgeDrawFrame = Frame;

@@ -9894,12 +9894,14 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 			shadow=false;
 		const bool body = RTTI == RTTI_BUILDING && shapefile != static_cast<BuildingClass const *>(this)->Class->BibShape;
 		const bool facadeLighting = shadow && YR::Display::sunLight.shadows;
-		const bool facadeHeight = body && (YR::Display::requestedRenderInputs & YR_RENDER_BUILDING_HEIGHT) &&
+		const bool measuredBib = RTTI == RTTI_BUILDING && !body &&
+			(YR::Display::requestedRenderInputs & YR_RENDER_SURFACES);
+		const bool facadeHeight = (body || measuredBib) && (YR::Display::requestedRenderInputs & YR_RENDER_BUILDING_HEIGHT) &&
 			(YR::Display::RenderDevicePublication::Read().capabilities & YR_RENDER_BUILDING_HEIGHT);
-		YR::Display::FacadeScope light(body && (facadeLighting || facadeHeight) &&
+		YR::Display::FacadeScope light(((body && facadeLighting) || facadeHeight) &&
 			!shrouded && visual==VISUAL_NORMAL ?
 			YR::Display::Building_Facade(*static_cast<const BuildingClass*>(this),shapefile,
-				drawpoint.X+rect.X,drawpoint.Y+rect.Y,facadeLighting,facadeHeight) : YR::Display::FacadeView{});
+				drawpoint.X+rect.X,drawpoint.Y+rect.Y,body && facadeLighting,facadeHeight) : YR::Display::FacadeView{});
 		if (body && shadow && !shrouded && visual == VISUAL_NORMAL &&
 			YR::Display::Replaces_Building_Shadow(*static_cast<const BuildingClass*>(this),shapefile,shapenum))
 			shadow = false;

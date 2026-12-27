@@ -228,6 +228,7 @@ struct FacadeSamples {
     int minutes = -2, width{}, height{}, x{}, y{};
     float opacity{};
     std::vector<unsigned char> pairs;
+    unsigned material{}; // 15-bit content hint, never an object or type ID.
 
     // Tall or wide landmarks can exceed the native relighting limit.
     // Cap the optional stream at 1 MiB per type, including extra borders.
@@ -254,11 +255,14 @@ struct FacadeSamples {
             height = depth.height;
             const int base = depth.FoundationOffset();
             pairs.resize(width * height * 2);
+            unsigned hash = (2166136261u ^ unsigned(width)) * 16777619u ^ unsigned(height);
             for (int i = 0; i < width * height; ++i) {
                 const int encoded = depth.pixels[i];
+                hash = (hash ^ unsigned(encoded)) * 16777619u;
                 pairs[i * 2] = map ? map->gain[i] : 128;
                 pairs[i * 2 + 1] = encoded ? static_cast<unsigned char>((std::max)(1, encoded - base)) : 0;
             }
+            material = 1u + hash % 32767u;
         }
         opacity = map ? map->opacity : 0.f;
         minutes = map ? map->minutes : -1;
