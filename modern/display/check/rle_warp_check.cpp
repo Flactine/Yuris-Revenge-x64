@@ -831,6 +831,16 @@ struct Fixture {
                 && batch.pending.back().command.depthWrite == unsigned(writes)
                 && (!Is_Blend(mode) || batch.pending.back().command.Unlit()),
                 "RLE did not queue in the expected mode")) return false;
+        if (capture && delivery == Delivery::Gpu && Is_Blend(mode)) {
+            // RightEdge is clipped on the right. Its first index is opaque,
+            // followed by a run of four transparent pixels. Preserve both
+            // pending commands and render them through the ordinary GPU path.
+            const Point2D gap(RightEdge.X + 1, RightEdge.Y);
+            const auto expected = static_cast<unsigned short>(0x3186u ^ ((gap.Y * Width + gap.X) * 7919u));
+            const auto count = batch.pending.size();
+            if (!Require(target->Get_Pixel(gap) == expected && batch.pending.size() == count,
+                "read inside a clipped RLE gap materialized the sprite")) return false;
+        }
         if (delivery == Delivery::NeighborWrite) {
             const SpriteAccessScope access(target.get(), neighbor);
             if (capture && !Require(batch.pending.empty(), "neighbor write left its Warp pending")) return false;

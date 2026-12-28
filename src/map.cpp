@@ -9,6 +9,8 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/ecs/parallel.h"
+#include "game/ecs/shroud_frames.h"
 #ifdef YR_PATH_BENCHMARK
 #include "game/traffic_probe.h"
 #endif
@@ -908,6 +910,7 @@ void MapClass::RevealArea1(Coord * xcoord, int sightrange, HouseClass * house, b
 		int cy = cellptr->CellID.Y;
 		cellptr->IsToFog = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ShroudChanges::state.FogChanged(*this,newcell);
 		if (dont_map && !unfog) continue;
 #endif
 		if (edge) {
@@ -1040,6 +1043,7 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 			if (heights && ShroudChanges::ShadowTile<MAP_CELL_W, MAP_CELL_TOTAL>(
 				Map, cell + offset.obstacle - hoffset).Height > cell_height + 3) continue;
 			tile->IsToFog = false;
+			ShroudChanges::state.FogChanged(*this,next);
 			if (tile != &InvalidCell && tile->IsMapped && tile->IsFogMapped &&
 				tile->ShadowFrame == -1 && tile->FogFrame == -1 &&
 				ShroudChanges::state.open.Known(next, Frame)) {
@@ -1048,6 +1052,7 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 				else tile->ReduceShroudCounter();
 				tile->IsVisible = true;
 				tile->IsFogVisible = true;
+				ShroudChanges::state.FogChanged(*this,next);
 			} else {
 				Map.RevealFogShroud(next, house, increase);
 			}
@@ -1105,6 +1110,9 @@ void MapClass::RevealArea2(Coord * xcoord, int sightrange, HouseClass * house, b
 		}
 #endif
 		cellptr->IsToFog = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ShroudChanges::state.FogChanged(*this,newcell);
+#endif
 		if (unfog) {
 			if (cellptr->IsFogVisible && cellptr->IsFogMapped) continue;
 			if (!cellptr->IsMapped) continue;
@@ -6350,7 +6358,8 @@ Cell MapClass::Pick_Random_Location(void) const
 void MapClass::Reshroud(HouseClass * house)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	ShroudChanges::state.Invalidate();
+	if (!YR::ECS::SimulationConfigured() || !house || house == PlayerPtr)
+		ShroudChanges::state.Invalidate();
 #endif
 	if (house != NULL) {
 		Houses[house->HeapID]->MapIsClear = false;
@@ -6455,11 +6464,24 @@ void MapClass::FUN_00577C90(HouseClass * house)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// A fully revealed cell must also release its frozen building and animation
+// snapshots. Shadow_Map_Cell alone changes only the black shroud, so a new
+// building on that foundation would immediately freeze again in Should_Fog.
+static void Clear_Full_Map_Fog(CellClass& tile)
+{
+	tile.IsToFog = tile.IsFogged = false;
+	tile.FogFrame = -1;
+	if (tile.FoggedObjects) tile.Remove_Fogged_Objects();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00577D90
 void MapClass::Reveal(HouseClass * house)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	ShroudChanges::state.Invalidate();
+	const bool indexed = this == &Map && YR::ECS::SimulationConfigured();
+	if (!indexed) ShroudChanges::state.Invalidate();
 #endif
 	if (house != NULL) {
 		Houses[house->HeapID]->MapIsClear = true;
@@ -6473,20 +6495,25 @@ void MapClass::Reveal(HouseClass * house)
 		if (!PlayerPtr->IsVisionary) {
 			Map.Update_Technos_Visibility(false, false);
 			PlayerPtr->IsVisionary = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto& updates = ShroudChanges::state;
+			ShroudChanges::State::RevealCursor cursor;
+			if (indexed) updates.BeginReveal();
+#endif
 			Map.Reset_Iterator();
 			for (CellClass * cellptr = Map.Iterate(); cellptr != NULL; cellptr = Map.Iterate()) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (Scen->Special.IsFogOfWar) {
-					cellptr->IsToFog = cellptr->IsFogged = false;
-					cellptr->ShadowFrame = cellptr->FogFrame = -1;
-					cellptr->Remove_Fogged_Objects();
+					cellptr->ShadowFrame = -1;
+					Clear_Full_Map_Fog(*cellptr);
 				}
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (edge && !Scen->Special.IsFogOfWar) {
+				if (edge && !Scen->Special.IsFogOfWar && YR::Game::Is_SpySat_Border_Cell(cellptr->CellID, PlayRect)) {
+					// The neighbours of omitted multiplayer cells may not be open.
+					if (indexed) updates.Changed(cellptr->CellID);
+					continue;
+				}
 #else
 				if (edge) {
-#endif
 					int x = cellptr->CellID.X;
 					int y = cellptr->CellID.Y;
 					if (x == 7) {
@@ -6497,20 +6524,17 @@ void MapClass::Reveal(HouseClass * house)
 					if (x == PlayRect.Height + 13) {
 						if (y == PlayRect.Width + PlayRect.Height - 15) continue;
 					}
-					cellptr->ShroudCounter = 0;
-					cellptr->GapsCoveringThisCell = 0;
-					cellptr->IsMapped = true;
-					cellptr->IsVisible = true;
-					cellptr->IsFogMapped = true;
-					cellptr->IsFogVisible = true;
-				} else {
-					cellptr->ShroudCounter = 0;
-					cellptr->GapsCoveringThisCell = 0;
-					cellptr->IsMapped = true;
-					cellptr->IsVisible = true;
-					cellptr->IsFogMapped = true;
-					cellptr->IsFogVisible = true;
 				}
+#endif
+				cellptr->ShroudCounter = 0;
+				cellptr->GapsCoveringThisCell = 0;
+				cellptr->IsMapped = true;
+				cellptr->IsVisible = true;
+				cellptr->IsFogMapped = true;
+				cellptr->IsFogVisible = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (indexed) updates.Revealed(Map, *cellptr, cursor, Scen->Special.IsFogOfWar);
+#endif
 			}
 			Map.Reveal_Technos(false, false);
 			Map.Complete_Radar_Refresh();
@@ -6523,7 +6547,8 @@ void MapClass::Reveal(HouseClass * house)
 void MapClass::Reveal_The_Map(HouseClass * house)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	ShroudChanges::state.Invalidate();
+	if (!YR::ECS::SimulationConfigured() || !PlayerPtr || ((!house || house == PlayerPtr) && !PlayerPtr->IsVisionary))
+		ShroudChanges::state.Invalidate();
 	if (Scen->Special.IsFogOfWar && PlayerPtr && (house == PlayerPtr || !house) &&
 		(PlayerPtr->IsDefeated || Session.MultiplayerObserver)) {
 		PlayerPtr->IsVisionary = false;
@@ -6550,6 +6575,15 @@ void MapClass::Reveal_The_Map(HouseClass * house)
 				if (!edge || !((x == 7 && y == PlayRect.Width + 5) ||
 					(x == 13 && y == PlayRect.Width + 11) ||
 					(x == PlayRect.Height + 13 && y == PlayRect.Width + PlayRect.Height - 15))) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Preserve the existing discovery/trigger order, gap counters
+					// and multiplayer exclusions. Only the local full reveal enters
+					// this pass. No second map or building traversal is needed.
+					if (Scen->Special.IsFogOfWar) {
+						Clear_Full_Map_Fog(*cellptr);
+						cellptr->IsFogMapped = cellptr->IsFogVisible = true;
+					}
+#endif
 					Map.Shadow_Map_Cell(cellptr->CellID, PlayerPtr);
 				}
 				cellptr = Map.Iterate();
@@ -6570,16 +6604,28 @@ int MapClass::Get_Height_GL(Coord const & coord)
 void MapClass::FUN_00578100(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_ZEP_BENCHMARK)
+	auto& audit = YR::ECS::shroudAudit;
+	const bool measure = std::exchange(audit.awaitingRefresh, false);
+	const auto previousCells = audit.cells;
+	LARGE_INTEGER start{};
+	if (measure) QueryPerformanceCounter(&start);
+#endif
 	static_assert(MAP_CELL_W == ShroudChanges::Pitch && MAP_CELL_H == ShroudChanges::Pitch);
 	// Defeat reveals the map without retracting queued gap marks. Keep the
 	// marks pending while spectating, but always refresh shadow frames.
 	const bool preserveReveal = PlayerPtr && PlayerPtr->IsDefeated &&
 		(Session.MultiplayerObserver || Game::ObserverMode);
 	auto& updates = ShroudChanges::state;
+	// Only during the existing full index rebuild. No snapshot or dispatch
+	// on ordinary dirty updates. All native writes and callbacks stay here.
+	static YR::ECS::ShroudFrames rebuild;
+	bool snapshot = false;
 	if (!updates.ready) {
 		// The valid diamond comes from the actual map iterator, not radar
 		// bounds. Include every cell on initial load and after a full reset.
 		updates.BeginMap();
+		snapshot = this == &Map && YR::ECS::SimulationConfigured() && rebuild.Begin();
 		Reset_Iterator();
 		for (auto* item = Iterate(); item; item = Iterate()) {
 			const int x = item->CellID.X, y = item->CellID.Y;
@@ -6588,9 +6634,21 @@ void MapClass::FUN_00578100(void)
 				// A partial load or an inconsistent map must never supply
 				// unchecked indices to the incremental lookup.
 				updates.Invalidate();
+				if (snapshot) rebuild.Cancel();
 				break;
 			}
 			updates.Include(x, y, item->IsToShroud);
+			if (snapshot) {
+				// Pending shroud changes can discover objects and run arbitrary
+				// triggers before the shadow phase. Use native reads in that case.
+				if (!preserveReveal && item->IsToShroud) {
+					rebuild.Cancel();
+					snapshot = false;
+				} else {
+					snapshot = rebuild.Add(x, y, item->IsMapped, item->IsVisible,
+						item->IsFogMapped, item->IsFogVisible);
+				}
+			}
 		}
 	}
 	if (updates.ready) {
@@ -6602,6 +6660,7 @@ void MapClass::FUN_00578100(void)
 				cellptr->IsVisible = false;
 				cellptr->IsFogMapped = false;
 				cellptr->IsFogVisible = false;
+				updates.FogChanged(*this,cellptr->CellID);
 				cellptr->IsToShroud = false;
 				cellptr->VisibilityChanged = true;
 				TacticalMap->Flag_Cell(*cellptr);
@@ -6610,23 +6669,46 @@ void MapClass::FUN_00578100(void)
 				}
 			}
 		});
+		bool useSnapshot = snapshot && rebuild.Prepare(Scen && Scen->Special.IsFogOfWar,
+			[](unsigned rows, unsigned grain, auto&& compute) noexcept {
+				YR::ECS::ParallelFor(rows, grain, compute, &YR::ECS::shroudWork);
+			});
 		updates.ForEach(updates.shadow, [&](int x, int y) {
 			CellClass* cellptr = Array[x + y * MAP_CELL_W];
 			Cell cell = cellptr->CellID;
-			const char frame = TacticalMap->Cell_Shadow(cell, false);
+			const bool withFog = Scen && Scen->Special.IsFogOfWar;
+			char frame, fog = cellptr->FogFrame;
+			const bool used = useSnapshot && rebuild.Read(x, y, withFog, frame, fog);
+			if (!used) {
+				frame = TacticalMap->Cell_Shadow(cell, false);
+				if (withFog) fog = char(TacticalMap->Cell_Shadow(cell, true));
+			}
 			const bool changed = frame != cellptr->ShadowFrame;
-			const char fog = Scen && Scen->Special.IsFogOfWar ?
-				char(TacticalMap->Cell_Shadow(cell, true)) : cellptr->FogFrame;
+#if defined(YR_ZEP_BENCHMARK)
+			YR::ECS::shroudAudit.Record(x + y * MAP_CELL_W, frame, fog, used, changed || fog != cellptr->FogFrame);
+#endif
 			if (changed || fog != cellptr->FogFrame) {
 				cellptr->ShadowFrame = frame;
 				cellptr->FogFrame = fog;
 				cellptr->VisibilityChanged = true;
 				TacticalMap->Flag_Cell(*cellptr);
 				if (changed && frame == -2) {
+					// Revealed() may fire a discovery trigger or recursively
+					// refresh visibility. Later cells must see those writes.
+					useSnapshot = false;
 					Map.Reveal_Nearby_Technos(cellptr, PlayerPtr, true);
 				}
 			}
 		});
+		if (snapshot) rebuild.Cancel();
+#if defined(YR_ZEP_BENCHMARK)
+		if (measure) {
+			LARGE_INTEGER finish;
+			QueryPerformanceCounter(&finish);
+			audit.refreshTicks = finish.QuadPart - start.QuadPart;
+			audit.refreshedCells = audit.cells - previousCells;
+		}
+#endif
 		return;
 	}
 #endif
@@ -6645,6 +6727,9 @@ void MapClass::FUN_00578100(void)
 			cellptr->IsVisible = false;
 			cellptr->IsFogMapped = false;
 			cellptr->IsFogVisible = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			updates.FogChanged(*this,cellptr->CellID);
+#endif
 			cellptr->IsToShroud = false;
 			cellptr->VisibilityChanged = true;
 			TacticalMap->Flag_Cell(*cellptr);
@@ -9362,7 +9447,11 @@ void MapClass::Shutdown(void)
 
 	for (index = 0; index < MZONE_COUNT; index++) {
 		if (Zones[index] != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			delete [] Zones[index];
+#else
 			delete Zones[index];
+#endif
 			Zones[index] = NULL;
 		}
 	}

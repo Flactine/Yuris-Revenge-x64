@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('surface_write_check', 'alpha_surface_check', 'menu_scene_check')][string]$Fixture = 'surface_write_check'
+    [switch]$UseGameShaders,
+    [ValidateSet('surface_write_check', 'alpha_surface_check', 'menu_scene_check', 'present_queue_check')][string]$Fixture = 'surface_write_check'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,9 +20,21 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
 Push-Location -LiteralPath $out
 try {
     # Keep fault hooks confined to the fixture that owns them.
-    $sources = "$repo/modern/game/gpu_sprite_batch.cpp", "$PSScriptRoot/$Fixture.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp",
-        "$repo/src/abuffer.cpp", "$repo/src/blit.cpp", "$repo/modern/display/dx11_sprite_raster.cpp"
-    if ($Fixture -eq 'menu_scene_check') { $sources += "$repo/src/gscreen.cpp" }
+    $sources = @("$PSScriptRoot/$Fixture.cpp")
+    $exclude = @()
+    if ($Fixture -eq 'present_queue_check' -or $UseGameShaders) {
+        $flags += '/DYR_PRECOMPILED_RASTER'
+    }
+    if ($Fixture -eq 'present_queue_check') {
+        $exclude = 'game_display.obj', 'dx11_presenter.obj'
+    } else {
+        $sources += "$repo/modern/game/gpu_sprite_batch.cpp", "$repo/src/xsurface.cpp", "$repo/src/dsurface.cpp",
+            "$repo/src/abuffer.cpp", "$repo/src/blit.cpp", "$repo/modern/display/dx11_sprite_raster.cpp"
+    }
+    if ($Fixture -eq 'menu_scene_check') {
+        $sources += "$repo/src/gscreen.cpp"
+        $exclude += 'game_display.obj'
+    }
     if ($Fixture -eq 'alpha_surface_check') {
         $flags += '/DYR_SPRITE_OFFSCREEN_CHECK'
     } elseif ($Fixture -eq 'surface_write_check') {
@@ -31,16 +44,20 @@ try {
     if ($LASTEXITCODE) { throw 'Surface write compilation failed.' }
     $local = $sources | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' }
     $inputs = foreach ($object in Get-X64GameObjects $build) {
-        if ($Fixture -eq 'menu_scene_check' -and $object.Name -eq 'game_display.obj') { continue }
-        if ($object.Name -ne 'gpu_sprite_batch.obj' -and $object.Name -notin $local) { '"' + $object.FullName + '"' }
+        if ($object.Name -notin $exclude -and $object.Name -notin $local) { '"' + $object.FullName + '"' }
     }
     $argsList = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
         "/OUT:$Fixture.exe") + $local + $inputs +
         @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
+    # Source-shader fixtures compile their own HLSL. Shipping binaries and
+    # checks using the embedded raster bytecode do not import D3DCompile.
+    if (!$UseGameShaders -and $Fixture -ne 'present_queue_check') { $argsList += 'd3dcompiler.lib' }
     [IO.File]::WriteAllLines("$out/surface_write.rsp", $argsList, [Text.Encoding]::Unicode)
     & link.exe '@surface_write.rsp'
     if ($LASTEXITCODE) { throw 'Surface write link failed.' }
-    foreach ($device in 'hardware', 'warp') {
+    $devices = 'hardware', 'warp'
+    if ($Fixture -eq 'present_queue_check') { $devices += 'power-saving' }
+    foreach ($device in $devices) {
         Invoke-X64RegressionFixture "$out/$Fixture.exe" $dependencies.RuntimeDirectory @($device)
         if ($LASTEXITCODE) { throw "Surface write failed on $device (exit $LASTEXITCODE)." }
     }

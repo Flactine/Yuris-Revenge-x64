@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included by map.cpp. Only the simulation thread accesses the live graph.
+#include "ecs/parallel.h"
 namespace YR::Navigation {
 struct TerrainGraph {
     const CellZoneStruct* cells = nullptr;
@@ -8,7 +9,10 @@ struct TerrainGraph {
     int prefix[256]{};
     int rules[MZONE_COUNT][PASSABLE_COUNT]{};
     Components components[MZONE_COUNT];
+    PendingLabels pending[MZONE_COUNT];
     std::vector<Link> edges, links;
+    std::vector<int> passability;
+    bool batched = false;
 
     bool Reuse(MapClass& map) {
         if (!terrainValid || cells != map.CellZones || adjacency != map.ZoneAdjacency ||
@@ -39,12 +43,40 @@ struct TerrainGraph {
                 edges.push_back({LOWORD(key),HIWORD(key)});
             }
         }
-        for (int m=0;m<MZONE_COUNT;++m) {
-            components[m].Build(zoneCount,[&](int id) {
-                return rules[m][classes[id]] == TRAVERSAL_PASSABLE;
-            },edges);
-            map.Zones[m] = new unsigned short[zoneCount];
+        batched = YR::ECS::SimulationConfigured();
+        if (batched) {
+            try { passability.resize(zoneCount); }
+            catch (const std::bad_alloc&) { batched = false; }
         }
+        if (!batched) {
+            for (int m=0;m<MZONE_COUNT;++m) {
+                components[m].Build(zoneCount,[&](int id) {
+                    return rules[m][classes[id]] == TRAVERSAL_PASSABLE;
+                },edges);
+                map.Zones[m] = new unsigned short[zoneCount];
+            }
+#ifdef YR_PATH_BENCHMARK
+            ++rebuilds;
+#endif
+            return;
+        }
+        // One value copy per terrain rebuild is required to keep WVector off
+        // workers. Reuse capacity; no map/cell scan is added. Each movement
+        // class already has to visit its own zone IDs and adjacency edges.
+        for (int id=0;id<zoneCount;++id) passability[id] = classes[id];
+        for (int m=0;m<MZONE_COUNT;++m) components[m].PrepareBuild(zoneCount);
+        auto* const results = components;
+        const int size = zoneCount;
+        const auto* const values = passability.data();
+        const auto* const traversal = rules;
+        const auto& baseEdges = edges;
+        YR::ECS::ParallelFor(MZONE_COUNT,1,[=,&baseEdges](unsigned begin,unsigned end) noexcept {
+            for (unsigned m=begin;m<end;++m) {
+                results[m].BuildPrepared(size,[=](int id) noexcept {
+                    return traversal[m][values[id]] == TRAVERSAL_PASSABLE;
+                },baseEdges);
+            }
+        }, &YR::ECS::navigationWork);
 #ifdef YR_PATH_BENCHMARK
         ++rebuilds;
 #endif
@@ -61,12 +93,41 @@ struct TerrainGraph {
             if (map.ZoneAdjacency->Add_Object(ZONE_PAIR_HASH_SET::ObjectType(a,b)))
                 links.push_back({static_cast<unsigned short>(a),static_cast<unsigned short>(b)});
         }
-        for (int m=0;m<MZONE_COUNT;++m) {
-            const bool updated = components[m].Publish(links,map.Zones[m]);
+        if (!batched) {
+            for (int m=0;m<MZONE_COUNT;++m) {
+                const bool changed = components[m].Publish(links,map.Zones[m]);
 #ifdef YR_PATH_BENCHMARK
-            publications += updated;
+                publications += changed;
 #else
-            (void)updated;
+                (void)changed;
+#endif
+            }
+            terrainValid = true;
+            return best;
+        }
+        unsigned short* output[MZONE_COUNT];
+        bool updated[MZONE_COUNT]{};
+        for (int m=0;m<MZONE_COUNT;++m) {
+            components[m].PreparePublish(links.size());
+            output[m] = pending[m].Prepare(zoneCount);
+            // First publication needs the same storage as the serial engine.
+            // On later edits an optional spare can fail; use the live array
+            // only on the owner, after the worker phase has finished.
+            if (!output[m] && !map.Zones[m]) throw std::bad_alloc{};
+        }
+        auto* const results = components;
+        const auto& connections = links;
+        // Workers own disjoint component/output slots. All graph edits above
+        // and publication bookkeeping below retain simulation-thread order.
+        YR::ECS::ParallelFor(MZONE_COUNT,1,[=,&output,&updated,&connections](unsigned begin,unsigned end) noexcept {
+            for (unsigned m=begin;m<end;++m)
+                if (output[m]) updated[m] = results[m].PublishPrepared(connections,output[m]);
+        }, &YR::ECS::navigationWork);
+        for (int m=0;m<MZONE_COUNT;++m) {
+            if (!output[m]) updated[m] = components[m].PublishPrepared(links,map.Zones[m]);
+            else if (updated[m]) pending[m].Commit(map.Zones[m],zoneCount);
+#ifdef YR_PATH_BENCHMARK
+            publications += updated[m];
 #endif
         }
         terrainValid = true;

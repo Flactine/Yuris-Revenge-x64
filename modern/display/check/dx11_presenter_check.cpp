@@ -37,7 +37,7 @@ int Fail(const char* message, HRESULT result = E_FAIL)
 
 int CompareDraw(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context,
     UINT width, UINT height, const std::uint32_t* expected, ID3D11ShaderResourceView* scene = nullptr,
-    const BattlePresentation& layout = {}, SIZE sceneSize = {})
+    const BattlePresentation& layout = {}, SIZE sceneSize = {}, const BattleHudView* delayed = nullptr)
 {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width;
@@ -57,7 +57,8 @@ int CompareDraw(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceC
                                     sceneSize.cy ? sceneSize.cy : layout.source.cy ? layout.source.cy : height, layout)
                              : renderer.Draw(context, *view.Get(), width, height, layout);
     if (!drawn) return Fail("Draw retained RGB565 frame");
-    if (battleHud.mask && FAILED(renderer.Draw_Battle_Hud(device, context, *view.Get(), width, height)))
+    const auto hud = delayed ? *delayed : BattleHudView::Current();
+    if (hud.mask && FAILED(renderer.Draw_Battle_Hud(device, context, *view.Get(), width, height, hud)))
         return Fail("Draw battle HUD");
 
     desc.BindFlags = 0;
@@ -1067,8 +1068,46 @@ int CheckBattlePresentation(Dx11FrameRenderer& renderer, ID3D11Device& device, I
     return 0;
 }
 
+int CheckDelayedHud(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    constexpr auto slot = BattleHud::SubtitleSlot;
+    constexpr unsigned short background[8]{};
+    unsigned short text[6]{0xffff, 0x001f, 0xdead, 0xf800, 0x07e0, 0xdead};
+    Set_Battle_Presentation({{4, 2}, {4, 2}, {0,0,4,2}, {0,0,4,2}});
+    Set_Battle_Hud(text, 6, {1,0,3,2}, slot);
+    battlePresentation.drawerWidth = 2;
+    battlePresentation.radarLift = 1;
+    BattleHudFrame frame;
+    if (!frame.Capture(BattleHudView::Current()) || frame.CopiedBytes() != 8 ||
+        frame.View().layers[slot].pitch != 4 || frame.View().layers[slot].data == text)
+        return Fail("Copy only active HUD rectangles");
+    battleHud.layers[slot].opacity = 450;
+    if (!frame.Capture(BattleHudView::Current()) || frame.CopiedBytes() ||
+        frame.View().layers[slot].opacity != 450) return Fail("Update HUD opacity without copying text");
+    battleHud.layers[slot].opacity = 1000;
+    if (!frame.Capture(BattleHudView::Current()) || frame.CopiedBytes()) return Fail("Reuse subtitle image");
+    Set_Battle_Presentation();
+    std::fill_n(text, 6, 0xf81f);
+    constexpr std::uint32_t b = 0xff000000;
+    constexpr std::uint32_t expected[]{b, 0xffffffff, 0xff0000ff, b, b, 0xffff0000, 0xff00ff00, b};
+    if (frame.View().drawerWidth != 2 || frame.View().radarLift != 1 ||
+        FAILED(renderer.Upload(device, context, {background, 4, 2, 8})) ||
+        CompareDraw(renderer, device, context, 4, 2, expected, nullptr, {}, {}, &frame.View()))
+        return Fail("Draw HUD after producer clears layout and pixels");
+    BattleHud over{};
+    over.mask = 1u << slot;
+    over.layers[slot] = {text, 8192, {0,0,4096,2049}, 17};
+    if (frame.Capture({over.layers, over.mask, {4096,2049}}) || frame.View().mask)
+        return Fail("Decline oversized HUD before reading pixels");
+    if (!frame.Capture(BattleHudView::Current()) || frame.View().mask || frame.CopiedBytes())
+        return Fail("Retire hidden HUD");
+    std::puts("PASS HUD snapshot: padded rows, delayed pixels, opacity, crop, budget and reset.");
+    return 0;
+}
+
 int CheckTooltipBackdrop(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D11DeviceContext& context)
 {
+    if (CheckDelayedHud(renderer, device, context)) return 1;
     constexpr unsigned short key = 0xf81f;
     constexpr unsigned short scene[]{0xf800, 0, 0, 0, 0, 0, 0xf800};
     constexpr unsigned short white[]{0xffff};

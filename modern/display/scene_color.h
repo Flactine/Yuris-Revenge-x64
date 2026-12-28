@@ -56,6 +56,19 @@ class SceneColors888 {
         Seal(packed);
     }
 
+    // Compare only the foreground that Publish would otherwise copy. The
+    // published side can have a separate HUD suffix. Equal pixels alone do
+    // not prove equal shade/palette coverage after a role change.
+    bool SameForeground(const SceneColors888& source, std::size_t begin) const noexcept
+    {
+        const auto end = source.rgb.size();
+        if (!revision || !source.revision || begin >= end || end > rgb.size() || ((begin | end) & 255u))
+            return false;
+        return !std::memcmp(ranges.data() + begin / 256, source.ranges.data() + begin / 256,
+                    (end - begin) / 256 * sizeof(Range)) &&
+            !std::memcmp(rgb.data() + begin, source.rgb.data() + begin, (end - begin) * sizeof(BGRA8));
+    }
+
     // Called alongside the existing suffix copy. A retained terrain stream
     // identifies immutable entries. Publication never borrows the live bank.
     void Publish(std::span<const unsigned> packed, const SceneColors888& source, std::size_t keep) noexcept
@@ -150,6 +163,10 @@ class SceneColors888 {
     }
 
     std::span<const BGRA8> Colors() const { return rgb; }
+    std::size_t ReservedBytes() const noexcept
+    {
+        return rgb.capacity() * sizeof(BGRA8) + ranges.capacity() * sizeof(Range);
+    }
     std::uint64_t Revision() const { return revision; }
     bool Matches(std::span<const unsigned> values) const
     {

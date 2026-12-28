@@ -21,6 +21,9 @@
 #include "game/frame_cost.h"
 #if defined(YR_X64_DX11)
 #include "game/ground_view.h"
+#include "game/ecs/building_view.h"
+#include "game/ecs/visible_draw.h"
+#include "game/view_cull.h"
 #endif
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/scenario_display.h"
@@ -699,7 +702,25 @@ bool ObjectClass::Render(Rect & cliprect, bool forced, bool extras_only) const
 	if (Debug_Map || !MainWindow || (forced || IsToDisplay) && !IsInLimbo) {
 		IsToDisplay = false;
 
+#if defined(YR_X64_DX11)
+		const Coord renderCoord = Render_Coord();
+		bool projected = false;
+		// A visible Foot publishes its already projected center on the draw
+		// thread. Render_Coord is still evaluated here: attachment offsets and
+		// callbacks may change it between pre-render and art submission.
+		const auto* input = YR::ECS::visibleDrawInput;
+		extern Rect TacticalDimensions;
+		if (input && Is_Foot() && input->Position(PositionCoord, IsOnBridge) && input->Center(renderCoord) &&
+			input->Camera(TacticalMap->TacPixelX, TacticalMap->TacPixelY, TacticalDimensions.Width, TacticalDimensions.Height,
+				YR::Display::displayLayerRevision) &&
+			input->Identity(TargetTracker, ID, int(RTTI))) {
+			point = Point2D(input->pixelX, input->pixelY);
+			projected = true;
+		}
+		if (projected || TacticalMap->Coord_To_Pixel(renderCoord, point) || RTTI == RTTI_PARTICLESYSTEM
+#else
 		if (TacticalMap->Coord_To_Pixel(Render_Coord(), point) || RTTI == RTTI_PARTICLESYSTEM
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			|| (RTTI == RTTI_ANIM && GameExtensions::Battle::ExtendFrame(*this,point.X,point.Y))
 #endif
@@ -1595,6 +1616,26 @@ int ObjectClass::Get_Height_AGL(void) const
 	return(height);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+// Position is the sole native coordinate store (PositionCoord/HeightAGL are
+// properties). Keep display invalidation here, not in a second ECS position
+// cache. In particular an in-place altitude change must reach this boundary.
+// The caller still owns all simulation Mark/occupancy/radio side effects.
+bool Store_Object_Position(ObjectClass& object, const Coord& coord)
+{
+	if (object.Position == coord) return false;
+#if defined(YR_X64_DX11)
+	if (object.Layer == LAYER_GROUND &&
+		(object.Position.X != coord.X || object.Position.Y != coord.Y))
+		YR::Display::groundView.Move(object.Position.X, object.Position.Y, coord.X, coord.Y);
+#endif
+	object.Position = coord;
+	return true;
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005F5FA0
 void ObjectClass::Set_Height_AGL(int height)
 {
@@ -1603,10 +1644,22 @@ void ObjectClass::Set_Height_AGL(int height)
 	}
 	if (IsDown) {
 		Mark(MARK_UP);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Coord coord = Position;
+		coord.Z = height + Map.Get_Height_GL(PositionCoord);
+		Store_Object_Position(*this, coord);
+#else
 		Position.Z = height + Map.Get_Height_GL(PositionCoord);
+#endif
 		Mark(MARK_DOWN);
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Coord coord = Position;
+		coord.Z = height + Map.Get_Height_GL(PositionCoord);
+		Store_Object_Position(*this, coord);
+#else
 		Position.Z = height + Map.Get_Height_GL(PositionCoord);
+#endif
 	}
 }
 
@@ -1615,10 +1668,22 @@ void ObjectClass::Set_Height(int z)
 {
 	if (IsDown) {
 		Mark(MARK_UP);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Coord coord = Position;
+		coord.Z = z;
+		Store_Object_Position(*this, coord);
+#else
 		Position.Z = z;
+#endif
 		Mark(MARK_DOWN);
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Coord coord = Position;
+		coord.Z = z;
+		Store_Object_Position(*this, coord);
+#else
 		Position.Z = z;
+#endif
 	}
 }
 
@@ -1895,15 +1960,22 @@ ObjectClass * Vector_Closest_Object(DynamicVectorClass<ObjectClass *> const & li
 // FUNCTION: GAMEMD 0x005F6940
 void ObjectClass::Set_Coord(Coord const & coord)
 {
-#if defined(YR_X64_DX11)
-	if (Layer == LAYER_GROUND) YR::Display::groundView.Move(Position.X, Position.Y, coord.X, coord.Y);
-#endif
-	Position = coord;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Fetch_RTTI()==RTTI_UNIT) {
+	const bool changed = Store_Object_Position(*this, coord);
+	const auto kind = Fetch_RTTI();
+	// Foot and height changes inside MARK_UP/DOWN already dirty on re-entry.
+	if (changed && kind == RTTI_AIRCRAFT && IsDown && !IsInLimbo)
+		ObjectClass::Mark_For_Redraw();
+#if defined(YR_X64_DX11)
+	// A limbo/marked-up building will invalidate when it enters the map.
+	if (changed && kind == RTTI_BUILDING && IsDown) YR::ECS::InvalidateBuildingView();
+#endif
+	if (kind == RTTI_UNIT) {
 		const auto& carrier=*static_cast<const UnitClass*>(this);
 		if (carrier.LiftedUnit>=0) GameExtensions::Units::RefreshPayloadIndex(carrier);
 	}
+#else
+	Position = coord;
 #endif
 }
 

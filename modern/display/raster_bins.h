@@ -2,7 +2,9 @@
 #pragma once
 
 #include "dx11_sprite_raster.h"
+#include <bit>
 #include <limits>
+#include <type_traits>
 #include <vector>
 #include <windows.h>
 
@@ -47,28 +49,49 @@ struct RasterWork {
     }
 };
 
-// Validated, clipped commands only. Dedicated dispatches have no bin entries.
-template<class F>
-inline void VisitRows(const SpriteRasterCommand& command, unsigned across, F apply) noexcept
-{
-    if (command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono
-        || command.Ordered_RLE()) return;
-    const auto x = static_cast<unsigned>(command.x) / BinWidth;
-    const auto y = static_cast<unsigned>(command.y) / GroupHeight;
-    const auto right = static_cast<unsigned>(command.x + command.width - 1) / BinWidth;
-    const auto bottom = static_cast<unsigned>(command.y + command.height - 1) / GroupHeight;
-    for (auto row = y; row <= bottom; ++row) {
-        const unsigned base = row * across;
-        apply(base + x, base + right + 1);
+// Exact half-open bounds, shared by the resident layout check and bin
+// construction. Validated D3D11 extents are at most 16384 pixels per side.
+// Dedicated dispatches have the unique empty footprint.
+struct Footprint {
+    std::uint16_t left, top, right, bottom;
+    bool operator==(const Footprint& other) const noexcept
+    {
+        return std::bit_cast<std::uint64_t>(*this) == std::bit_cast<std::uint64_t>(other);
     }
+
+    static Footprint Of(const SpriteRasterCommand& command) noexcept
+    {
+        if (command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono
+            || command.Ordered_RLE()) return {};
+        return {std::uint16_t(unsigned(command.x) / BinWidth),
+            std::uint16_t(unsigned(command.y) / GroupHeight),
+            std::uint16_t(unsigned(command.x + command.width - 1) / BinWidth + 1),
+            std::uint16_t(unsigned(command.y + command.height - 1) / GroupHeight + 1)};
+    }
+};
+static_assert(sizeof(Footprint) == 8);
+
+template<class F>
+inline void VisitRows(Footprint bounds, unsigned across, F apply) noexcept
+{
+    for (unsigned row = bounds.top; row < bounds.bottom; ++row) {
+        const unsigned base = row * across;
+        apply(base + bounds.left, base + bounds.right);
+    }
+}
+
+template<class F>
+inline void Visit(Footprint bounds, unsigned across, F apply) noexcept
+{
+    VisitRows(bounds, across, [&](unsigned first, unsigned end) {
+        for (unsigned at = first; at < end; ++at) apply(at);
+    });
 }
 
 template<class F>
 inline void Visit(const SpriteRasterCommand& command, unsigned across, F apply) noexcept
 {
-    VisitRows(command, across, [&](unsigned first, unsigned end) {
-        for (unsigned at = first; at < end; ++at) apply(at);
-    });
+    Visit(Footprint::Of(command), across, apply);
 }
 
 struct Grid {
@@ -82,18 +105,28 @@ struct Grid {
 
 inline constexpr auto MaxIndices = (std::numeric_limits<unsigned>::max)() / sizeof(unsigned);
 
-// Keep the ordered dispatch callback in the fill pass. No additional command walk.
-template<class Index, class Ordered>
-bool Serial(Grid grid, std::span<const SpriteRasterCommand> commands,
-    std::vector<CommandBin>& bins, std::vector<Index>& indices, Ordered ordered)
+// Serial and detached layouts share the scatter order and overflow checks.
+// Detached input contains only the validated half-open integer footprints.
+template<class Index, class Source, class Ordered, class Cancel>
+bool BuildLayout(Grid grid, std::span<const Source> commands,
+    std::vector<CommandBin>& bins, std::vector<Index>& indices, Ordered ordered,
+    Footprint* record, Cancel cancelled)
 {
+    const auto footprint = [](const Source& item) {
+        if constexpr (std::is_same_v<Source, Footprint>) return item;
+        else return Footprint::Of(item);
+    };
     // Only the command number narrows. Bin offsets and counts may exceed 65535.
     if (!commands.empty() && commands.size() - 1 > (std::numeric_limits<Index>::max)()) return false;
     bins.assign(grid.size, {});
-    for (const auto& command : commands) {
+    auto* next = record;
+    for (unsigned i = 0; i < commands.size(); ++i) {
+        if (!(i & 255u) && cancelled()) return false;
         // Count spans with unsigned differences. A row ending at its right
         // edge cancels at the start of the next row. No sentinel is needed.
-        VisitRows(command, grid.across, [&](unsigned first, unsigned end) {
+        const auto bounds = footprint(commands[i]);
+        if (next) *next++ = bounds;
+        VisitRows(bounds, grid.across, [&](unsigned first, unsigned end) {
             ++bins[first].count;
             if (end < grid.size) --bins[end].count;
         });
@@ -107,16 +140,27 @@ bool Serial(Grid grid, std::span<const SpriteRasterCommand> commands,
         if (count > MaxIndices) return false;
         bin.count = 0;
     }
+    if (cancelled()) return false;
     indices.resize(count);
     for (unsigned i = 0; i < commands.size(); ++i) {
+        if (!(i & 255u) && cancelled()) return false;
         const auto& command = commands[i];
-        Visit(command, grid.across, [&](unsigned at) {
+        Visit(record ? record[i] : footprint(command), grid.across, [&](unsigned at) {
             auto& bin = bins[at];
             indices[bin.first + bin.count++] = static_cast<Index>(i);
         });
         if (!ordered(i, command)) return false;
     }
     return true;
+}
+
+// Keep the ordered dispatch callback in the fill pass. No additional command walk.
+template<class Index, class Ordered>
+bool Serial(Grid grid, std::span<const SpriteRasterCommand> commands,
+    std::vector<CommandBin>& bins, std::vector<Index>& indices, Ordered ordered,
+    Footprint* record = nullptr)
+{
+    return BuildLayout(grid, commands, bins, indices, ordered, record, [] { return false; });
 }
 
 } // namespace YR::Display::RasterBins

@@ -10,6 +10,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/shroud_changes.h"
+#include "game/ecs/parallel.h"
 #include "game/distribution.h"
 #include "game/hotkey_settings.h"
 #include "voc.h"
@@ -836,6 +837,7 @@ bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 
 	cellptr->IsFogMapped = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.FogChanged(*this,cell);
 	if (!cellptr->IsMapped || (wasfogged && Scen->Special.IsFogOfWar)) ShroudChanges::state.Changed(cell);
 #endif
 	cellptr->IsMapped = true;
@@ -856,6 +858,9 @@ bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 	}
 	if (cellptr->FogFrame == -1) {
 		cellptr->IsFogVisible = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ShroudChanges::state.FogChanged(*this,cell);
+#endif
 	}
 
 	if (changed) {
@@ -908,6 +913,9 @@ bool DisplayClass::Map_Cell(Cell const & cell, HouseClass * house)
 					Map_Cell(c, house);
 				} else {
 					cptr->IsFogVisible = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ShroudChanges::state.FogChanged(*this,c);
+#endif
 					TacticalMap->Flag_Cell(*cptr);
 					for (FacingType dir2 = FACING_FIRST; dir2 < FACING_COUNT; dir2++) {
 						Cell cc = AdjacentCell[(int)dir2 & 7] + c;
@@ -955,6 +963,7 @@ bool DisplayClass::RevealFogShroud(Cell const & cell, HouseClass * house, bool i
 	cellptr->IsToFog = false;
 	cellptr->IsFogMapped = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.FogChanged(*this,cell);
 	if (wasfogged && Scen->Special.IsFogOfWar) ShroudChanges::state.Changed(cell);
 #endif
 
@@ -971,6 +980,7 @@ bool DisplayClass::RevealFogShroud(Cell const & cell, HouseClass * house, bool i
 		ShroudChanges::state.open.FullyMapped(Map, cell, cellptr, Frame)) {
 		cellptr->IsVisible = true;
 		cellptr->IsFogVisible = true;
+		ShroudChanges::state.FogChanged(*this,cell);
 		return false;
 	}
 #endif
@@ -993,6 +1003,9 @@ bool DisplayClass::RevealFogShroud(Cell const & cell, HouseClass * house, bool i
 	}
 	if (cellptr->FogFrame == -1) {
 		cellptr->IsFogVisible = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ShroudChanges::state.FogChanged(*this,cell);
+#endif
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1009,6 +1022,7 @@ bool DisplayClass::RevealFogShroud(Cell const & cell, HouseClass * house, bool i
 				if (other.FogFrame == frame && (frame != -1 || !other.IsFogged)) continue;
 				other.FogFrame = frame;
 				other.IsFogVisible = frame == -1;
+				ShroudChanges::state.FogChanged(*this,next);
 				if (frame == -1 && other.IsFogged) other.Unfog_Cell();
 				TacticalMap->Flag_Cell(other);
 			}
@@ -1044,6 +1058,7 @@ bool DisplayClass::Fog_Map_Cell(Cell const & cell, HouseClass * house)
 
 	cellptr->IsFogMapped = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.FogChanged(*this,cell);
 	if (wasfogged && Scen->Special.IsFogOfWar) ShroudChanges::state.Changed(cell);
 #endif
 
@@ -1054,6 +1069,9 @@ bool DisplayClass::Fog_Map_Cell(Cell const & cell, HouseClass * house)
 	}
 	if (cellptr->FogFrame == -1) {
 		cellptr->IsFogVisible = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ShroudChanges::state.FogChanged(*this,cell);
+#endif
 	}
 
 	if (changed) {
@@ -1074,6 +1092,9 @@ bool DisplayClass::Fog_Map_Cell(Cell const & cell, HouseClass * house)
 					Fog_Map_Cell(c, house);
 				} else {
 					cptr->IsFogVisible = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ShroudChanges::state.FogChanged(*this,c);
+#endif
 					TacticalMap->Flag_Cell(*cptr);
 					for (int dir2 = FACING_FIRST; dir2 < FACING_COUNT; dir2++) {
 						Cell cc = Adjacent_Cell(c, (FacingType)dir2);
@@ -2897,37 +2918,51 @@ void DisplayClass::Encroach_Fog(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!PlayerPtr || PlayerPtr->IsDefeated || Session.MultiplayerObserver || PlayerPtr->IsVisionary) return;
-	// Look can cancel pending cells, but cannot add any. Keep the map's
-	// iteration order: Fog_Cell may change the edges of later candidates.
+
+	// Only the owner resolves keys to live cells. Look may cancel pending marks
+	// and Fog_Cell can affect later neighbours, so both paths share one commit.
 	static thread_local std::vector<CellClass*> scratch;
 	std::vector<CellClass*> pending;
 	pending.swap(scratch);
-#endif
-	Reset_Iterator();
-	CellClass *cellptr = Iterate();
-	while (cellptr) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (cellptr->IsFogMapped && (Rule->IsShroudGrow || !cellptr->IsFogVisible)) {
-#else
-		if (!cellptr->IsFogVisible && cellptr->IsFogMapped) {
-#endif
-			cellptr->IsToFog = true;
+	auto& updates = ShroudChanges::state;
+	const bool prepared = YR::ECS::SimulationConfigured() &&
+		updates.GatherFog(*this, Rule->IsShroudGrow, pending, [](unsigned count, auto&& compute) {
+			YR::ECS::ParallelFor(count, YR::ECS::FogCandidates::WordsPerJob, compute, &YR::ECS::fogWork);
+		});
+	if (prepared) {
+		for (auto* tile : pending) {
+			tile->IsToFog = true;
+			updates.FogChanged(*this, tile->CellID);
 		}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (cellptr->IsToFog) pending.push_back(cellptr);
-#endif
-		cellptr = Iterate();
+	} else {
+		// Populate on the existing first walk, never through an extra scan.
+		Reset_Iterator();
+		for (auto* tile = Iterate(); tile; tile = Iterate()) {
+			if (tile->IsFogMapped && (Rule->IsShroudGrow || !tile->IsFogVisible))
+				tile->IsToFog = true;
+			if (tile->IsToFog) pending.push_back(tile);
+			if (updates.fog.ready) updates.IncludeFog(*this, *tile);
+		}
 	}
 	All_To_Look(false, true);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	for (auto* candidate : pending) {
 		if (!candidate->IsToFog) continue;
 		candidate->IsToFog = false;
+		updates.FogChanged(*this, candidate->CellID);
 		Fog_Cell(candidate->Fetch_CellID());
 	}
 	pending.clear();
 	pending.swap(scratch);
 #else
+	Reset_Iterator();
+	CellClass *cellptr = Iterate();
+	while (cellptr) {
+		if (!cellptr->IsFogVisible && cellptr->IsFogMapped) {
+			cellptr->IsToFog = true;
+		}
+		cellptr = Iterate();
+	}
+	All_To_Look(false, true);
 	Reset_Iterator();
 	cellptr = Iterate();
 	while (cellptr) {
@@ -2958,6 +2993,9 @@ void DisplayClass::Fog_Cell(Cell const & cell)
 #endif
 	cellptr->IsFogMapped = false;
 	cellptr->IsFogVisible = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShroudChanges::state.FogChanged(*this,cell);
+#endif
 	cellptr->FogFrame = -2;
 
 	if (cellptr->IsMapped) {
@@ -2979,6 +3017,9 @@ void DisplayClass::Fog_Cell(Cell const & cell)
 				cptr->FogFrame = fog;
 				cptr->IsFogMapped = true;
 				cptr->IsFogVisible = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				ShroudChanges::state.FogChanged(*this,c);
+#endif
 				TacticalMap->Flag_Cell(*cptr);
 			}
 		}

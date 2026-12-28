@@ -50,7 +50,7 @@ inline void Trace_Gpu_Path(const char* operation, const char* reason, std::size_
                 commands, pixels, static_cast<unsigned long>(result), access->caller,
                 access->x, access->y, access->width, access->height);
         } else if (access) {
-            // Only a traced published replay unwinds the stack. Limit the
+            // Only a traced access with caller details unwinds the stack. Limit the
             // diagnostic to 12 frames so a PDB can locate an indirect Lock.
             void* frames[12]{};
             const auto count = CaptureStackBackTrace(1, 12, frames, nullptr);

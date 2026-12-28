@@ -32,7 +32,12 @@ static void NativePartImageChecks()
     const int selfParent[]={70002,0,0}, selfChild[]={-1,-1,1,70002,-1};
     const int repeated[]={-1,-1,2,70003,-1,70003,-1}, truncated[]={-1,-1,1,70003};
     const int plane[]={1,70004,0,0,-1,0}, selfPlane[]={1,70002,0,0,-1,0};
-    const int hits[]={1048576,1,70005,70006,21,0,0,0};
+    // Obs::Save prefixes every record with the attached-effects stream version,
+    // including contributor-only records with no attached layers.
+    const int hits[]={3,1048576,1,70005,70006,21,0,0,0};
+    const int unversionedHits[]={1048576,1,70005,70006,21,0,0,0};
+    Check(stage(unversionedHits) && GameExtensions::Obs::Load(*unit,data)==STG_E_INVALIDHEADER &&
+        !unit->Observations,"native contributor rejects an unversioned observation stream");
     auto badPart=[&](const auto& words,bool vehicle) {
         return stage(words) && Parts::Load(*unit,data,vehicle)==STG_E_INVALIDHEADER && !Parts::Word(*unit);
     };

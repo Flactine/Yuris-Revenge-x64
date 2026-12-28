@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#if defined(YR_X64_DX11)
+#include "game/ecs/building_view.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/achievement_combat.h"
 #endif
@@ -42,7 +45,6 @@
 #include "game/extensions/construction_cover.h"
 #include "game/extensions/production_art.h"
 #include "game/extensions/phase3_rules.h"
-#include <unordered_set>
 #include "game/extensions/site_values.h"
 #include <cmath>
 #include "game/extensions/observation_runtime.h"
@@ -159,6 +161,12 @@
 #include "session.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/observer_visibility.h"
+#if defined(YR_ZEP_BENCHMARK)
+namespace ZepBenchmark {
+void BuildingEvent(const BuildingClass& site, bool entered);
+void BuildingImage(const BuildingClass& site, const void* image);
+}
+#endif
 #endif
 #include "shapeset.h"
 #include "smudtype.h"
@@ -528,6 +536,9 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	BuildingStage.Set_Stage(0);
 
 	Buildings.Add(this);
+#if defined(YR_X64_DX11)
+	YR::ECS::InvalidateBuildingView();
+#endif
 
 	Init();
 
@@ -606,6 +617,9 @@ BuildingClass::~BuildingClass(void)
 	if (!Class && ObjectLinks::Unresolved(this)) {
 		ObjectLinks::Dispatch(this, true);
 		Buildings.Delete(this);
+#if defined(YR_X64_DX11)
+		YR::ECS::InvalidateBuildingView();
+#endif
 		DAT_008B41E0.Delete(this);
 		AnimPtrTracker.Delete(this);
 		FactoryPtrTracker.Delete(this);
@@ -641,6 +655,9 @@ BuildingClass::~BuildingClass(void)
 	Limbo();
 #endif
 	Buildings.Delete(this);
+#if defined(YR_X64_DX11)
+	YR::ECS::InvalidateBuildingView();
+#endif
 	DAT_008B41E0.Delete(this);
 	End_Anim(BANIM_ALL);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1053,7 +1070,8 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #include "game/water_animation.h"
 #include "msanim.h"
 #include "blit.h"
-#include "display/building_shadow.h"
+#include "display/building_preparation.h"
+#include "game/ecs/world_lifetime.h"
 #include "display/render_pass.h"
 #include "terrain/dx11_tile.h"
 #include "terrain.h"
@@ -1065,6 +1083,8 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #include <memory>
 #include <tuple>
 #include <unordered_map>
+
+extern Rect TacticalDimensions;
 
 namespace YR::Display {
 namespace {
@@ -1078,7 +1098,14 @@ struct BuildingPose : Pose {
 	Pose future;
 	int lastFrame{};
 	unsigned stable{};
+	bool pinned{}, pending{};
+	std::uint64_t publication{};
 };
+// Never reset on cache clear: an erased/reinserted key, even at the same
+// map-node address, cannot receive an earlier speculative projection.
+thread_local std::uint64_t buildingPosePublication{};
+void FlushBuildingCasts();
+void CancelBuildingCasts() noexcept;
 struct FacadeEntry {
 	FacadeLight light, future;
 	FacadeNormals normals;
@@ -1093,16 +1120,22 @@ struct ShadowCache {
 	V& Insert(const K& key) {
 		if (entries.size()==N) {
 			const auto oldest=entries.find(*fifo[next]);
+			if constexpr (std::is_same_v<V, BuildingPose>) {
+				if (oldest->second.pinned) FlushBuildingCasts();
+			}
 			entries.erase(oldest);
 		}
 		auto it=entries.try_emplace(key).first;
+		if constexpr (std::is_same_v<V, BuildingPose>) {
+			it->second.publication=buildingPosePublication==UINT64_MAX ? 0 : ++buildingPosePublication;
+		}
 		fifo[next]=&it->first;
 		next=(next+1)%N;
 		return it->second;
 	}
 	void Clear() { entries.clear(); next=0; }
 };
-using ShapePtr=std::shared_ptr<BuildingSilhouette>;
+using ShapePtr=ShadowShape;
 thread_local ShadowCache<ShadowKey,ShapePtr,256> shapes;
 thread_local ShadowCache<PoseKey,BuildingPose,128> poses;
 thread_local ShadowCache<ShadowKey,Pose,512> mobilePoses;
@@ -1115,8 +1148,48 @@ struct AnimationPass {
 thread_local std::unordered_map<const AnimClass*,AnimationPass> shadowPass;
 thread_local ShadowCache<const BuildingTypeClass*,FacadeEntry,64> facades;
 thread_local uint64_t passId;
-thread_local std::vector<unsigned char> atlas;
+thread_local ShadowAtlas atlas;
 thread_local bool triedAtlas;
+
+// Owner-only metadata. The worker sees only BuildingTask's immutable values
+// and owning silhouettes/atlas, never these identities or any cache node.
+struct BuildingForwardContext {
+	std::uint64_t publication{}, world{};
+	SunLight light;
+	std::uintptr_t tactical{}, drawer{}, surface{};
+	int cameraX{}, cameraY{}, width{}, height{}, detail{};
+	bool debug{}, shapeShadows{};
+};
+thread_local BuildingForwardContext buildingForward;
+
+bool BuildingForwardCurrent() noexcept
+{
+	const auto& saved=buildingForward;
+	const auto& light=sunLight;
+	if (!saved.publication || saved.world!=ECS::WorldLifetime() || !TacticalMap ||
+		saved.tactical!=reinterpret_cast<std::uintptr_t>(TacticalMap) ||
+		saved.drawer!=reinterpret_cast<std::uintptr_t>(NormalDrawer) ||
+		saved.cameraX!=TacticalMap->TacPixelX || saved.cameraY!=TacticalMap->TacPixelY ||
+		saved.width!=TacticalDimensions.Width || saved.height!=TacticalDimensions.Height ||
+		saved.detail!=Options.DetailLevel || saved.debug!=bool(Debug_Map) ||
+		saved.shapeShadows!=bool(DrawShapeShadows) ||
+		saved.light.enabled!=light.enabled || saved.light.shadows!=light.shadows ||
+		saved.light.opacity!=light.opacity || saved.light.automatic!=light.automatic ||
+		saved.light.speed!=light.speed || saved.light.startMinutes!=light.startMinutes) return false;
+	const auto elapsed=static_cast<long long>(light.lastFrame)-saved.light.lastFrame;
+	// Only the following distinct simulation tick may consume. A seek, skipped
+	// draw or hidden target drops the hint instead of accumulating old work.
+	if (elapsed<0 || elapsed>1) return false;
+	auto expected=saved.light;
+	expected.Update(light.lastFrame);
+	return light.minutes==expected.minutes && light.fraction==expected.fraction;
+}
+
+void DiscardBuildingForward() noexcept
+{
+	BuildingForwardPreparation().Discard();
+	buildingForward.publication=0;
+}
 
 BuildingDepth Depth_For(const BuildingTypeClass& type)
 {
@@ -1126,13 +1199,13 @@ BuildingDepth Depth_For(const BuildingTypeClass& type)
 		if (file.Is_Available() && file.Open(FileClass::READ)) {
 			const int size=file.Size();
 			if (size>=8 && size<=64*1024*1024) {
-				atlas.resize(size);
-				if (file.Read(atlas.data(),size)!=size) atlas.clear();
+				auto bytes=std::make_shared<std::vector<unsigned char>>(size);
+				if (file.Read(bytes->data(),size)==size) atlas=std::move(bytes);
 			}
 			file.Close();
 		}
 	}
-	return BuildingDepth::Find(atlas,type.Name());
+	return atlas ? BuildingDepth::Find(*atlas,type.Name()) : BuildingDepth{};
 }
 } // namespace
 
@@ -1311,7 +1384,12 @@ FacadeView Animation_Facade(const AnimClass* anim,const BuildingClass* owner,int
 	if (point.X+TacticalRect.X != x || point.Y+TacticalRect.Y != y) return view;
 	return Measured_Facade(*owner->Class,x,y,view,2);
 }
-void Begin_Building_Shadows() { ++passId; schedule.Begin(sunLight); }
+void Begin_Building_Shadows()
+{
+	++passId;
+	schedule.Begin(sunLight);
+	if (PreparationWorkers() && buildingForward.publication && !BuildingForwardCurrent()) DiscardBuildingForward();
+}
 void Forget_Animation_Shadow(const AnimClass* anim) { shadowPass.erase(anim); }
 bool Replaces_Animation_Shadow(const AnimClass* anim)
 {
@@ -1321,6 +1399,8 @@ bool Replaces_Animation_Shadow(const AnimClass* anim)
 }
 void Clear_Building_Shadows()
 {
+	DiscardBuildingForward();
+	CancelBuildingCasts();
 	Clear_Seasonal_Art();
 	schedule={};
 	shapes.Clear();
@@ -1329,7 +1409,7 @@ void Clear_Building_Shadows()
 	terrainPoses.Clear();
 	shadowPass.clear();
 	facades.Clear();
-	std::vector<unsigned char>().swap(atlas);
+	atlas.reset();
 	triedAtlas=false;
 }
 
@@ -1554,23 +1634,145 @@ bool Draw_Mobile_Shadow(Surface& surface,const Rect& clip,const Point2D& point,i
 	return Blit_Shadow(surface,clip,cast,adjust,cached.projection);
 }
 
+namespace {
+// These references never leave the game thread. A FIFO eviction that would
+// retire a referenced pose flushes the prefix before the map node is erased.
+struct BuildingCasts {
+	struct Target { BuildingPose* entry; bool warm; };
+	struct Draw { BuildingPose* entry; Point2D point; int adjust; };
+	Surface* surface{};
+	std::array<Target,BuildingTaskLimit> targets;
+	std::array<Draw,128> draws;
+	unsigned jobs{}, size{}, largest{}, weight{};
+};
+thread_local BuildingCasts casts;
+
+void CancelBuildingCasts() noexcept
+{
+	if (casts.jobs) {
+		BuildingPreparation().Cancel();
+		for (unsigned i=0;i<casts.jobs;++i) {
+			auto& entry=*casts.targets[i].entry;
+			entry.pending=entry.pinned=false;
+		}
+		casts.jobs=0;
+	}
+	for (unsigned i=0;i<casts.size;++i) casts.draws[i].entry->pinned=false;
+	casts.size=0;
+}
+
+void FlushBuildingCasts()
+{
+	if (!casts.jobs) return;
+	{
+		FrameCost::Timer cost(casts.jobs>1 ? FrameCost::ShadowBatch :
+			casts.targets[0].warm ? FrameCost::ShadowWarm : FrameCost::ShadowProject);
+		auto finish=[](unsigned i,const BuildingTask& input,BuildingProjection* prepared) noexcept {
+			const auto [entry,warm]=casts.targets[i];
+			auto& pose=warm ? entry->future : static_cast<Pose&>(*entry);
+			if (prepared) std::swap(pose.projection,*prepared);
+			pose.minutes=(prepared || input.Compute(pose.projection)) ? input.cast.minutes : -1;
+			entry->pinned=entry->pending=false;
+		};
+		const auto stats=BuildingPreparation().Run(PreparationWorkers(),casts.largest,finish);
+		FrameCost::Add(FrameCost::ShadowWorkers,stats.workers);
+		FrameCost::Add(FrameCost::ShadowReady,stats.ready);
+		FrameCost::Add(FrameCost::ShadowLate,stats.late);
+		casts.jobs=0;
+	}
+	// Always blit in original frozen/live order, including repeated cache hits.
+	for (unsigned i=0;i<casts.size;++i) {
+		auto& draw=casts.draws[i];
+		draw.entry->pinned=false;
+		if (draw.entry->minutes==schedule.clock)
+			Blit_Shadow(*casts.surface,TacticalRect,draw.point,draw.adjust,draw.entry->projection);
+	}
+	casts.size=0;
+}
+} // namespace
+
+BuildingShadowScope::BuildingShadowScope(Surface& surface) : previous(casts.surface)
+{
+	if (previous) FlushBuildingCasts();
+	Begin_Building_Shadows();
+	casts.surface=sunLight.shadows && PreparationWorkers() ? &surface : nullptr;
+}
+
+void BuildingShadowScope::Flush() { FlushBuildingCasts(); }
+
+BuildingShadowScope::~BuildingShadowScope()
+{
+	if (casts.jobs || casts.size) CancelBuildingCasts();
+	casts.surface=previous;
+}
+
 static void Project_Building_Shadow(const BuildingTypeClass& type, Surface& surface,
 	const Point2D& point, int height, const void* image, int frame, bool buildup,
-	const ShapePtr& body, const PoseKey& key, const BuildingPart* parts, size_t count)
+	const ShapePtr& body, const PoseKey& key, const BuildingPart* parts, const ShapePtr* held, size_t count)
 {
+	static_assert(BANIM_COUNT+2<=BuildingTask::MaxParts);
 	if (sunLight.opacity<=0) return;
+	if (casts.jobs && (casts.surface!=&surface || casts.size==casts.draws.size() ||
+		casts.jobs==BuildingTaskLimit)) FlushBuildingCasts();
 	const auto found=poses.entries.find(key);
 	auto& cached=found==poses.entries.end() ? poses.Insert(key) : found->second;
 	const int minutes=sunLight.ShadowMinutes();
-	auto project=[&](Pose& pose,int clock) {
+	// Poll only the cache entry already visited by the original visible walk.
+	// There is no async target pointer, cache scan or cross-thread cache write.
+	if (PreparationWorkers() && buildingForward.publication &&
+		buildingForward.publication==cached.publication &&
+		buildingForward.light.lastFrame!=sunLight.lastFrame) {
+		if (!BuildingForwardCurrent()) DiscardBuildingForward();
+		else {
+			BuildingForwardPreparation().TryConsume([&](const BuildingTask& input, BuildingProjection* result) noexcept {
+				bool same=result && buildingForward.surface==reinterpret_cast<std::uintptr_t>(&surface) &&
+					input.body==body && input.count==count && input.cast.frame==frame && !buildup &&
+					(input.cast.minutes==minutes || input.cast.minutes==schedule.next) &&
+					(!input.cast.depth.pixels || input.atlas==atlas);
+				// Existing bounded attachment input, not another object traversal.
+				for (size_t i=0; same && i<count; ++i)
+					same=input.held[i]==held[i] && input.parts[i].x==parts[i].x && input.parts[i].y==parts[i].y;
+				if (same) {
+					std::swap(cached.future.projection,*result);
+					cached.future.minutes=input.cast.minutes;
+				}
+				buildingForward.publication=0;
+			});
+		}
+	}
+	auto project=[&](bool warm) {
+		const int clock=warm ? schedule.next : minutes;
+		const int frames=buildup ? static_cast<const SHPStruct*>(image)->Get_Count()/2 : -1;
+		FrameCost::Add(FrameCost::ShadowJobs);
+		// Load the optional depth file before claiming a slot. Neither a failed
+		// allocation nor a resource callback can leave an opened, empty batch.
+		const BuildingCast source{Depth_For(type),clock,frame,frames};
+		if (warm && PreparationWorkers() && TacticalMap && cached.publication && count<=BuildingTask::MaxParts &&
+			BuildingForwardPreparation().Submit(PreparationWorkers(),[&](BuildingTask& input) noexcept {
+				input.Set(source,atlas,body,{parts,count},held);
+			})) {
+			buildingForward={cached.publication,ECS::WorldLifetime(),sunLight,
+				reinterpret_cast<std::uintptr_t>(TacticalMap),reinterpret_cast<std::uintptr_t>(NormalDrawer),
+				reinterpret_cast<std::uintptr_t>(&surface),TacticalMap->TacPixelX,TacticalMap->TacPixelY,
+				TacticalDimensions.Width,TacticalDimensions.Height,Options.DetailLevel,bool(Debug_Map),bool(DrawShapeShadows)};
+			return true;
+		}
+		if (casts.surface==&surface && (casts.jobs || BuildingPreparation().Open())) {
+			BuildingPreparation().Append().Set(source,atlas,body,{parts,count},held);
+			const auto weight=unsigned(body->width*body->runs.size());
+			if (!casts.jobs || weight>casts.weight) {
+				casts.weight=weight;
+				casts.largest=casts.jobs;
+			}
+			casts.targets[casts.jobs++]={&cached,warm};
+			cached.pinned=true;
+			if (!warm) cached.pending=true;
+			return true;
+		}
+		FrameCost::Timer cost(warm ? FrameCost::ShadowWarm : FrameCost::ShadowProject);
+		auto& pose=warm ? cached.future : static_cast<Pose&>(cached);
 		pose.minutes=-1;
-		auto& p=pose.projection;
-		const auto depth=Depth_For(type);
-		if (buildup) {
-			const int frames=static_cast<const SHPStruct*>(image)->Get_Count()/2;
-			if (!p.ProjectBuildup(*body,clock,depth,frame,frames)) return false;
-		} else if (!p.Project(*body,clock,{parts,count},depth) &&
-			!p.Project(*body,clock)) return false;
+		if (!source.Project(pose.projection,*body,{parts,count})) return false;
 		pose.minutes=clock;
 		return true;
 	};
@@ -1580,22 +1782,22 @@ static void Project_Building_Shadow(const BuildingTypeClass& type, Surface& surf
 			(std::min)(cached.stable+1,3u) : 1u;
 		cached.lastFrame=schedule.frame;
 	}
-	if (cached.minutes!=minutes) {
+	if (!cached.pending && cached.minutes!=minutes) {
 		if (cached.future.minutes==minutes) {
 			std::swap(static_cast<Pose&>(cached),cached.future);
-		} else {
-			FrameCost::Timer cost(FrameCost::ShadowProject);
-			if (!project(cached,minutes)) return;
-		}
+		} else if (!project(false)) return;
 	} else if (schedule.pose && !buildup && cached.stable>=3 && cached.future.minutes!=schedule.next) {
-		// Borrow the existing parts only within this draw. The future buffer
-		// owns its mask, never a building, SHP, depth pointer or attachment.
 		schedule.pose=false;
-		FrameCost::Timer cost(FrameCost::ShadowWarm);
-		try { project(cached.future,schedule.next); }
+		try { project(true); }
 		catch (const std::bad_alloc&) { cached.future.minutes=-1; }
 	}
-	Blit_Shadow(surface,TacticalRect,point,-4-TacticalMap->Z_Lepton_To_Pixel(height),cached.projection);
+	const int adjust=-4-TacticalMap->Z_Lepton_To_Pixel(height);
+	if (casts.jobs) {
+		cached.pinned=true;
+		casts.draws[casts.size++]={&cached,point,adjust};
+	} else {
+		Blit_Shadow(surface,TacticalRect,point,adjust,cached.projection);
+	}
 }
 
 static ShapePtr Frozen_Body(const BuildingTypeClass& type, const void* image, int frame)
@@ -1646,7 +1848,7 @@ void Draw_Frozen_Shadow(const FoggedObjectClass& saved, Surface& surface, Point2
 		held[count++]=std::move(shape);
 	}
 	Project_Building_Shadow(type,surface,point,saved.Position.Z,image,head.FrameNumber,false,
-		body,key,parts.data(),count);
+		body,key,parts.data(),held.data(),count);
 }
 
 // Reuse the decoded body only, never the projected shadow, bib or animation.
@@ -1723,7 +1925,7 @@ void Draw_Building_Shadow(const BuildingClass& b, Surface& surface)
 		}
 	}
 	Project_Building_Shadow(*b.Class,surface,point,b.Get_Height(),image,frame,buildup,
-		body,key,parts.data(),count);
+		body,key,parts.data(),held.data(),count);
 }
 } // namespace YR::Display
 
@@ -1883,6 +2085,9 @@ void BuildingClass::Draw_It(Point2D const &drawpoint, Rect const &cliprect) cons
 {
 	Cell cell = PositionCell;
 	ShapeSet const *shapefile = (ShapeSet const *)Get_Image_Data();
+#if defined(YR_ZEP_BENCHMARK)
+	ZepBenchmark::BuildingImage(*this, shapefile);
+#endif
 	if (shapefile == NULL)
 		return;
 
@@ -2718,6 +2923,11 @@ int BuildingClass::Shape_Number(void) const
 bool BuildingClass::Mark(MarkType mark)
 {
 	if (BASECLASS::Mark(mark)) {
+#if defined(YR_X64_DX11)
+		// MARK_UP can only remove a candidate and is rechecked at use.
+		// Re-entry must also cover an in-place height change or relocation.
+		if (mark == MARK_DOWN || mark == MARK_DOWN_FORCED) YR::ECS::InvalidateBuildingView();
+#endif
 		Cell cell = PositionCell;
 
 		switch (mark) {
@@ -3782,6 +3992,9 @@ bool BuildingClass::Unlimbo(Coord const & coord, Dir256 dir)
 			House->Update_Factories(Class->ToBuild, Class->Naval, 0);
 		}
 
+#if defined(YR_ZEP_BENCHMARK)
+		ZepBenchmark::BuildingEvent(*this, true);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		change.Commit();
 #endif
@@ -5181,8 +5394,9 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
                     // A friendly unit walking off a reserved footprint is not
                     // a failed base node. Preserve the finished factory order.
-                    const int plan=Factory && !Factory->Is_AI_Site() && Factory->Get_Object()==base &&
-                        Factory->Has_Completed() ? GameExtensions::Placing::AIPlacement(*building,placementcoord.As_Cell()) : -1;
+                    auto* const finished = Factory && !Factory->Is_AI_Site() && Factory->Get_Object()==base &&
+                        Factory->Has_Completed() ? Factory : nullptr;
+                    const int plan=finished ? GameExtensions::Placing::AIPlacement(*building,placementcoord.As_Cell()) : -1;
                     if (plan==1) return 1;
                     bool orphanWall=false;
                     if (buildingtype->IsWall && GameExtensions::Phase3Rules::BaseOption(YR_BASE_RULES_CLEAN_WALL)) {
@@ -5233,6 +5447,11 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 							const bool consumed=buildingtype->IsWall || buildingtype->PowersUpBuilding[0] ||
 								GameExtensions::Units::Universal(buildingtype->Name());
 							const auto productType=buildingtype->HeapID;
+							// Unlimbo can reveal a local AI's product before it has a
+							// construction mission. As for manual placement, let that
+							// mission open the building, not the discovery callback.
+							// An unfinished AI foundation keeps its live order.
+							GameExtensions::Site::ReadyPlacement ready(!consumed && Factory==finished ? finished : nullptr,building);
 #endif
 							if (base->Unlimbo(placementcoord)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -5663,6 +5882,9 @@ bool BuildingClass::Super_Uses_Charged_Art() const
 void BuildingClass::Grand_Opening(bool captured)
 {
 	if (!ActuallyPlacedOnMap || captured) {
+#if defined(YR_ZEP_BENCHMARK)
+		ZepBenchmark::BuildingEvent(*this, false);
+#endif
 		if (Class->ProduceCashDelay) {
 			CashProductionTimer = Class->ProduceCashDelay;
 		}
@@ -11918,6 +12140,9 @@ void BuildingClass::Clear_Occupy_Bit(Coord const & coord)
 // FUNCTION: GAMEMD 0x00453E20
 HRESULT STDMETHODCALLTYPE BuildingClass::Load(IStream * stream)
 {
+#if defined(YR_X64_DX11)
+	YR::ECS::InvalidateBuildingView();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	GameExtensions::UpgradeWork::Forget(*this);
 	if (Class && !ObjectLinks::Unresolved(this)) {

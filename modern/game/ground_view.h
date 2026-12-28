@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "ecs/world_lifetime.h"
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -17,6 +18,7 @@ class GroundView {
     static constexpr int Capacity = 65536;
     static constexpr int Margin = 8 * 256; // Eight cells of camera travel.
     Word outside[Capacity / Bits]{};
+    std::uint64_t lifetime{};
     int size = 0;
     bool populated = false;
     int left = 0, top = 0, right = 0, bottom = 0;
@@ -41,8 +43,10 @@ public:
         // Pixel-to-world rounding may vary by a few leptons during a pan.
         // Containment is sufficient for correctness. Refresh on a substantial
         // shrink as well to avoid keeping a large candidate set after zoom.
-        if (size == count && x >= left && y >= top && x + width <= right && y + height <= bottom &&
+        const auto current = ECS::WorldLifetime();
+        if (lifetime == current && size == count && x >= left && y >= top && x + width <= right && y + height <= bottom &&
             right - left <= width + 3 * Margin && bottom - top <= height + 3 * Margin) return false;
+        lifetime = current;
         size = count;
         populated = false;
         left = x - Margin;

@@ -23,9 +23,12 @@ public:
     RenderDevicePublication() = default;
     RenderDevicePublication(const RenderDevicePublication&) = delete;
     RenderDevicePublication& operator=(const RenderDevicePublication&) = delete;
-    ~RenderDevicePublication()
+    ~RenderDevicePublication() { Revoke(); }
+    void Revoke() noexcept
     {
-        if (token) current.compare_exchange_strong(token, 0);
+        auto expected = token;
+        token = 0;
+        if (expected) current.compare_exchange_strong(expected, 0);
     }
     void Publish(bool compute, bool warp) noexcept
     {

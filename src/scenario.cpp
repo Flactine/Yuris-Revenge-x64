@@ -45,6 +45,7 @@ extern int WestwoodOnline_GameID;
 #include "scenario.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/building_index.h"
+#include "game/battle_assets.h"
 #include "game/production_index.h"
 #include "game/ares_sw.h"
 #include "game/ares_radar_jam.h"
@@ -1112,6 +1113,11 @@ bool Read_Scenario(char const * fname)
 
 	Fill_In_Data();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Finish local media I/O while the loading screen is still active and
+	// before telling the other players that this client is ready.
+	YR::BattleAssets::Prepare();
+#endif
 	if (Session.Type == GAME_IPX || Session.Type == GAME_INTERNET) {
 		Session.Update_Progress(99);
 		if (Session.Type == GAME_INTERNET && Session.ViaPacketRouter) {

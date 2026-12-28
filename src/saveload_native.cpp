@@ -9,6 +9,7 @@
 #include "game/frame_cost.h"
 #include "game/debug_log.h"
 #include "game/autosave.h"
+#include "game/battle_assets.h"
 #include "game/cpu_policy.h"
 #include "ilinkstm.h"
 #include "persiststream.h"
@@ -156,6 +157,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 			return false;
 		}
 	}
+	if (!memory) YR::BattleAssets::Prepare();
 	// Constructors, pointer fixups and activation are outside simulation time.
 	// Observers must see exactly the state at the saved frame.
 	NativeSave::RestoreRandom(*saved);

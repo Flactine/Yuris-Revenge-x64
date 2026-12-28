@@ -18,6 +18,7 @@
 #include "game/extensions/unit_spawn.h"
 #include "game/extensions/loose_asset_index.h"
 #include "game/load_probe.h"
+#include "game/battle_assets.h"
 #include "game/extensions/sw_sidebar.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -5972,6 +5973,7 @@ void Delete_All_Objects(void)
 	GameExtensions::ResetUI();
 	GameExtensions::FactoryOverlay::Configure(nullptr);
 	AresUI::ResetAssets();
+	YR::BattleAssets::Clear();
 #endif
 	ObjectsToDelete.Clear();
 	SHPUnloadAll();

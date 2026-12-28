@@ -14,6 +14,8 @@
 #include "wwmous.h"
 
 #include "../dx11_cursor.h"
+#include "../cursor_frame.h"
+#include "../cursor_motion.h"
 #include "../dx11_frame_renderer.h"
 #include "../game_display.h"
 #include "../window_presentation.h"
@@ -34,6 +36,46 @@ using namespace YR::Display;
 using Microsoft::WRL::ComPtr;
 
 constexpr unsigned short Background = 0x634d;
+
+bool TestCursorOwnership()
+{
+    CursorFrame captured;
+    unsigned char indices[]{1, 2, 3, 255};
+    unsigned short palette[256]{};
+    BGRA8 high[256]{};
+    palette[255] = 0x0e33;
+    high[255].word = 0xff223344;
+    const CursorView live{-3, 2, 2, 2, indices, palette, high};
+    if (!captured.Capture(live)) return false;
+    indices[3] = 0;
+    palette[255] = 0;
+    high[255].word = 0;
+    const auto& copy = captured.View();
+    if (copy.x != -3 || copy.y != 2 || copy.indices[3] != 255 ||
+        copy.palette[255] != 0x0e33 || copy.colors.size() != 256 || copy.colors[255].word != 0xff223344)
+        return false;
+    CursorMotion latch, nested;
+    auto moved = copy;
+    if (CursorMotion::Publish(0, 0) || !latch.Open(0, 5) || nested.Open(0, 0)) return false;
+    bool ok = false;
+    std::thread producer([&] { ok = CursorMotion::Publish(11, 12) && CursorMotion::Publish(7, -2); });
+    producer.join();
+    if (!ok || !latch.Take(moved) || moved.x != 4 || moved.y != -5 || moved.indices != copy.indices ||
+        moved.palette != copy.palette || moved.colors.data() != copy.colors.data() || copy.x != -3 ||
+        latch.Take(moved) || CursorMotion::Publish(1, 1)) return false;
+    if (!latch.Open(7, 8) || !CursorMotion::Publish(1, 1)) return false;
+    CursorMotion::Revoke();
+    if (nested.Open(1, 1) || CursorMotion::Publish(2, 2) || latch.Take(moved)) return false;
+    if (latch.Open(32768, 0) || !latch.Open(0, 0) || CursorMotion::Publish(0, -32769) ||
+        latch.Take(moved)) return false;
+    {
+        CursorMotion refused;
+        if (!refused.Open(0, 0) || !CursorMotion::Publish(1, 1)) return false;
+    }
+    if (CursorMotion::Publish(2, 2) || !nested.Open(4, 5) || nested.Take(moved)) return false;
+    if (captured.Capture({0, 0, UINT_MAX, 256, indices, palette}) || captured.View().indices) return false;
+    return captured.Capture({}) && !captured.View().palette && captured.View().colors.empty();
+}
 
 // Two uncompressed frames with different offsets within the SHP canvas.
 struct Frames {
@@ -102,6 +144,7 @@ struct Fixture {
             FAILED(device->CreateRenderTargetView(output.Get(), nullptr, target.GetAddressOf()))) return false;
 
         bool drawn = false;
+        CursorFrame captured;
         if (!Read_Window_Frame([&](const WindowPresentation::FrameView& frame) {
                 const auto image = Get_Game_Cursor();
                 if (frame.width != size.cx || frame.height != size.cy || bool(image.indices) != shown ||
@@ -111,8 +154,10 @@ struct Fixture {
                 if (FAILED(renderer.Upload(*device.Get(), *context.Get(),
                         {frame.pixels, desc.Width, desc.Height, frame.pitch}))) return;
                 drawn = renderer.Draw(*context.Get(), *target.Get(), desc.Width, desc.Height)
-                    && cursor.Draw(*context.Get(), *target.Get(), size, size, image) == S_OK;
+                    && captured.Capture(image);
             }) || !drawn) return false;
+        if (VisibleSurface->Is_Locked() ||
+            cursor.Draw(*context.Get(), *target.Get(), size, size, captured.View()) != S_OK) return false;
 
         desc.BindFlags = 0;
         desc.Usage = D3D11_USAGE_STAGING;
@@ -209,9 +254,27 @@ struct Fixture {
         if (!Draw(mouse, false)) return false;
         mouse.Show_Mouse();
         if (!Draw(mouse, true)) return false;
-        mouse.Update_Mouse_Position(1, 0, false);
+        // Exercise the actual polling publication with the source lock
+        // released, including a nonzero hotspot and SHP frame offset.
+        CursorMotion latch;
+        CursorFrame copy;
+        if (!Read_Window_Frame([&](const auto&) {
+            POINT origin{};
+            const auto cursor = Get_Game_Cursor(&origin);
+            if (cursor.indices && copy.Capture(cursor)) latch.Open(origin.x, origin.y);
+        }) || !latch.Opened()) return false;
+        std::thread poll([&] {
+            mouse.Update_Mouse_Position(13, 9, false);
+            mouse.Update_Mouse_Position(1, 0, false);
+        });
+        poll.join();
+        auto moved = copy.View();
+        if (!latch.Take(moved) || moved.x != copy.View().x - 11 || moved.y != copy.View().y - 8)
+            return false;
         if (!Draw(mouse, true)) return false;
+        if (!latch.Open(1, 0) || !CursorMotion::Publish(2, 3)) return false;
         mouse.Hide_Mouse();
+        if (latch.Take(moved)) return false;
         mouse.Hide_Mouse();
         mouse.Show_Mouse();
         if (!Draw(mouse, false)) return false;
@@ -219,7 +282,9 @@ struct Fixture {
         mouse.Set_Cursor({2, 1}, shape, 1);
         mouse.Update_Mouse_Position(23, 17, false);
         if (!Draw(mouse, true)) return false;
+        if (!latch.Open(23, 17) || !CursorMotion::Publish(6, 2)) return false;
         Set_Mouse_Focus(false);
+        if (latch.Take(moved)) return false;
         if (!Draw(mouse, false)) return false;
         // The message-only test window cannot own the foreground. Simulate
         // losing activation as well as the interval before its message arrives.
@@ -306,7 +371,7 @@ int main(int argc, char** argv)
     // No polling thread, foreground window, desktop movement or game resources.
     MainWindow = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 24, 18, HWND_MESSAGE, nullptr, nullptr, nullptr);
     DAT_00B78168 = CreateMutexW(nullptr, FALSE, nullptr);
-    const bool ok = MainWindow && DAT_00B78168 && test.Run();
+    const bool ok = MainWindow && DAT_00B78168 && TestCursorOwnership() && test.Run();
     delete VisibleSurface;
     VisibleSurface = nullptr;
     if (DAT_00B78168) CloseHandle(DAT_00B78168);

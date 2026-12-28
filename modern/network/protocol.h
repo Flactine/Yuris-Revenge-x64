@@ -38,7 +38,8 @@ namespace NetworkProtocol {
 // B3: synchronize trail animation emissions for projectiles and voxel debris.
 // B4: align production, movement, damage and inclusive debris rolls with Phobos fixes.
 // B5: synchronize passenger reload, hover command distribution, sales and power modifiers.
-inline constexpr std::int32_t Version = 0x640700B5;
+// B6: AI placement defers activation until the construction mission completes.
+inline constexpr std::int32_t Version = 0x640700B6;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

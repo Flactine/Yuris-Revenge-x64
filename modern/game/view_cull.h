@@ -17,11 +17,15 @@ class ForegroundSlots {
     const unsigned revision = displayLayerRevision;
 
 public:
-    void Add(int slot) noexcept
+    int Add(int slot) noexcept
     {
+        const int ordinal = used < Capacity ? used : -1;
         if (used < Capacity) indices[used] = slot;
         if (used <= Capacity) ++used;
+        return ordinal;
     }
+
+    int Ordinal(int layer, int cursor) const noexcept { return ends[layer] + cursor; }
 
     void Finish(int layer, int count) noexcept
     {

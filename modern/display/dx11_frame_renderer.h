@@ -2,7 +2,7 @@
 #pragma once
 
 #include "dx11_presenter.h"
-#include "battle_presentation.h"
+#include "battle_hud_frame.h"
 #include "scene_plane_damage.h"
 #include "water_settings.h"
 #include "ground_detail.h"
@@ -38,7 +38,7 @@ public:
         ID3D11ShaderResourceView* reflectionRows = nullptr, ScenePlaneRect bloomBounds = {},
         FrameSceneColor color = FrameSceneColor::RGB565) const;
     HRESULT Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
-        UINT clientWidth, UINT clientHeight);
+        UINT clientWidth, UINT clientHeight, const BattleHudView& hud = BattleHudView::Current());
 
 private:
     bool allowUpscale = true;
@@ -65,7 +65,7 @@ private:
         void Initialize(ID3D11Device& device);
         bool Reserve(ID3D11Device& device, UINT w, UINT h);
         bool Draw(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
-            ID3D11Buffer& dimensions, const D3D11_VIEWPORT& fit, const BattleHud::Layer& layer);
+            ID3D11Buffer& dimensions, const D3D11_VIEWPORT& fit, SIZE logical, const BattleHud::Layer& layer);
     } tooltipBlur;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> hudShader;
     Microsoft::WRL::ComPtr<ID3D11BlendState> hudBlend;

@@ -6,7 +6,7 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
     [switch]$SkipBuild,
-    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'official', 'modules', 'battle', 'joint', 'module-replay', 'ecs')]
+    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'official', 'modules', 'battle', 'joint', 'module-replay', 'ecs', 'assets')]
     [string]$Suite = 'all',
     [ValidateSet('Off', 'Time', 'Allocations')]
     [string]$SyncPerf = 'Off',
@@ -118,6 +118,7 @@ $fixtures = switch ($Suite) {
     'battle' { 'yrpp_b_native_check' }
     'joint' { 'yrpp_a_joint_check' }
     'ecs' { 'ecs_check' }
+    'assets' { 'battle_assets_check' }
     'official' { 'phobos_extension_check' }
     'yrpp' { 'phobos_extension_check' }
     'phobos' { 'phobos_extension_check' }
@@ -125,7 +126,7 @@ $fixtures = switch ($Suite) {
     'production' { 'native_ares_production_check' }
     'building' { 'native_ares_building_check' }
     'ai' { 'ai_team_selection_check' }
-    default { 'native_ares_check'; 'native_ares_production_check'; 'native_ares_building_check'; 'ai_team_selection_check'; 'ecs_check' }
+    default { 'native_ares_check'; 'native_ares_production_check'; 'native_ares_building_check'; 'ai_team_selection_check'; 'ecs_check'; 'battle_assets_check' }
 }
 # One tracked CL input per header. Compile only, never link these objects.
 # MSBuild uses the actual transitive includes and command line for each
@@ -183,7 +184,7 @@ foreach ($fixture in $fixtures) {
 "@
     Invoke-NativeFixtureBuild $fixture $xml 'Build'
     $runArgs = $fixtureArgs
-    if ($fixture -eq 'native_ares_production_check' -and $Suite -ne 'module-replay' -and $dependencies.RuntimeDirectory) {
+    if ($fixture -in 'native_ares_production_check', 'battle_assets_check' -and $Suite -ne 'module-replay' -and $dependencies.RuntimeDirectory) {
         $runArgs = @('--ogg-fixture', (Join-Path $repoRoot 'modern/audio/ogg_stream_fixture.ogg'))
     }
     $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory $runArgs

@@ -18,6 +18,8 @@
 #include "tactical.h"
 extern Rect TacticalDimensions;
 #include "game/gpu_sprite_test.h"
+#include "game/gpu_world_frame.h"
+#include "game/gpu_radar.h"
 #include "game/gpu_chrono.h"
 #include "palette_bank.h"
 #include <thread>
@@ -34,8 +36,12 @@ extern HANDLE DAT_00B78168;
 bool failReplayAllocation = false;
 #endif
 #include "../dx11_sprite_raster.h"
+#include "../raster_preparation.h"
 #include "../../game/gpu_row_snapshot.h"
+#include "../../game/gpu_table_snapshot.h"
 #include "../dx11_scene_effects.h"
+#include "../bloom_settings.h"
+#include "../raster_upload_trace.h"
 
 #include <d3d11.h>
 #include <d3d11_1.h>
@@ -43,6 +49,7 @@ bool failReplayAllocation = false;
 
 #include <algorithm>
 #include <bit>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <xmmintrin.h>
@@ -60,7 +67,10 @@ void Set_Terrain_History_Check(void (*check)(unsigned, unsigned, unsigned) noexc
 void Set_Terrain_Stream_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
 void Set_Command_Upload_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
 void Set_Index_Upload_Check(void (*upload)(unsigned bytes) noexcept) noexcept;
+void Set_Bin_Preparation_Check(void (*notify)(bool ready) noexcept) noexcept;
 void Set_Upload_Phase_Check(void (*mark)(unsigned phase) noexcept) noexcept;
+void Set_Upload_Ready_Check(HRESULT (*poll)(unsigned slot) noexcept) noexcept;
+void Set_Batch_Buffer_Check(HRESULT (*allocate)(UINT bytes) noexcept) noexcept;
 }
 
 namespace {
@@ -114,10 +124,35 @@ struct Device {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
 
-    HRESULT Create(D3D_DRIVER_TYPE driver)
+    HRESULT Create(D3D_DRIVER_TYPE driver, bool benchmark = false)
     {
+        // A hybrid laptop may default to its integrated GPU. Only explicit
+        // measurements select an adapter. Do not alter game or CI preferences.
+        ComPtr<IDXGIAdapter1> selected;
+        char id[10]{};
+        const auto count = benchmark && driver == D3D_DRIVER_TYPE_HARDWARE ?
+            GetEnvironmentVariableA("YR_X64_BENCH_ADAPTER", id, sizeof(id)) : 0;
+        if (count) {
+            const auto parse = [](const char* s, unsigned& value) {
+                const auto result = std::from_chars(s, s + 4, value, 16);
+                return result.ec == std::errc{} && result.ptr == s + 4;
+            };
+            unsigned vendor, product;
+            if (count != 9 || id[4] != ':' || !parse(id, vendor) || !parse(id + 5, product)) return E_INVALIDARG;
+            ComPtr<IDXGIFactory1> factory;
+            HRESULT hr = CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf()));
+            if (FAILED(hr)) return hr;
+            for (UINT i = 0; ; ++i) {
+                hr = factory->EnumAdapters1(i, selected.ReleaseAndGetAddressOf());
+                if (FAILED(hr)) return hr;
+                DXGI_ADAPTER_DESC1 desc{};
+                if (SUCCEEDED(selected->GetDesc1(&desc)) && desc.VendorId == vendor && desc.DeviceId == product)
+                    break;
+            }
+            driver = D3D_DRIVER_TYPE_UNKNOWN;
+        }
         constexpr D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-        return D3D11CreateDevice(nullptr, driver, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
+        return D3D11CreateDevice(selected.Get(), driver, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
             device.GetAddressOf(), nullptr, context.GetAddressOf());
     }
 };
@@ -162,7 +197,8 @@ struct Scene {
     SpriteRasterCommand command;
 };
 
-int CheckPixels(Device& owner, ID3D11ShaderResourceView& view, const Scene& scene, const char* stage)
+int CheckPixels(Device& owner, ID3D11ShaderResourceView& view, const Scene& scene, const char* stage,
+    std::optional<unsigned> highSprite = {})
 {
     ComPtr<ID3D11Resource> resource;
     view.GetResource(resource.GetAddressOf());
@@ -193,6 +229,8 @@ int CheckPixels(Device& owner, ID3D11ShaderResourceView& view, const Scene& scen
             const unsigned red = scene.alpha[i] < 127 ? (255u * scene.alpha[i]) >> 7 : 255u;
             expected = (expected & 0xffff0000u) | ((red >> 3) << 11);
         }
+        if (highSprite)
+            expected = i == sprite ? *highSprite : BGRA8::Pack(RGB8::Display565(static_cast<unsigned short>(expected))).word;
         if (actual[i] == expected) continue;
         std::fprintf(stderr, "%s at (%u,%u): expected %08X, got %08X\n", stage,
             i % scene.width, i / scene.width, expected, actual[i]);
@@ -574,6 +612,8 @@ struct SceneFormat : DSurface {
     }
 };
 
+#include "dx11_world_frame_check.inc"
+
 int CheckPublication(Device& owner)
 {
     SceneFormat::Set565();
@@ -741,6 +781,7 @@ int CheckPublication(Device& owner)
         }
     }
     if (check("seed two independent physical rings", {w * (h - 1) * 2, w * (h - 1) * 2})) return 1;
+    if (CheckWorldFrame(owner, *dest, scene)) return 1;
     const auto previous = scene;
     z.Pan(-3, -1, 0xffff);
     alpha.Pan(-3, -1, 127);
@@ -822,8 +863,194 @@ int CheckPublication(Device& owner)
         frame.pixels == base && frame.pitch == pitch && !published.fallback.capacity() &&
         base[scene.command.y * (pitch / 2) + scene.command.x] == Unlit &&
         base[(h - 1) * (pitch / 2) + w - 1] == 0x1234;
+    // After a replay skips draws, a software-only paint may be the first
+    // borrower. With no hardware scope to retire the old publication it must
+    // still expose the freshly repainted base, never get stuck on S_FALSE.
+    published.Dispatch_Base(0, 0);
+    published.changes = {41, 40};
+    published.uploaded = true;
+    YR::ECS::RetireWorldViews();
+    error = S_OK;
+    const bool software = !Try_Present_Sprites(unavailable, frame, true, error) &&
+        published.publication.Current() && !published.uploaded && published.commands.empty() &&
+        !published.changes.previousRevision && frame.pixels == base;
     dest->Unlock();
+    if (!software) return Fail("seek recovery", "stale publication blocked a software paint");
     return recovered && !dest->Is_Locked() ? 0 : Fail("borrowed recovery", "retry did not replay or release the lock");
+}
+// Manual game-linked baseline: fixed viewport, one spark and one changing base
+// pixel. Keep this producer/consumer boundary usable by the R1 ownership test.
+int BenchmarkPublication(Device& owner, bool sealed)
+{
+    using Clock = std::chrono::steady_clock;
+    constexpr unsigned warmup = 16, samples = 401;
+    constexpr int w = 1280, h = 720;
+    SceneFormat::Set565();
+    SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    const Rect visible(0, 0, w, h), ring(0, 1, w, h - 1);
+    Scene scene(w, h, 0x2345);
+    scene.command.mode = SceneRasterMode::Spark;
+    std::fill(scene.depth.begin(), scene.depth.end(), 0xffff);
+    std::fill(scene.alpha.begin(), scene.alpha.end(), 127);
+    std::unique_ptr<DSurface> source(DSurface::Create_Memory_Surface(w, h));
+    std::unique_ptr<DSurface> dest(DSurface::Create_Memory_Surface(w, h));
+    if (!source || !dest) return Fail("publication bench", "memory surfaces");
+    ZBuffer z(ring);
+    ABuffer alpha(ring);
+    DepthBuffer = &z;
+    AlphaBuffer = &alpha;
+    CompositeSurface = source.get();
+    VisibleSurface = dest.get();
+    struct Reset {
+        ~Reset()
+        {
+            Clear_Batch();
+            batch.frameActive = false;
+            Forget_Sprite_Surface(VisibleSurface);
+            VisibleSurface = CompositeSurface = nullptr;
+            DepthBuffer = nullptr;
+            AlphaBuffer = nullptr;
+        }
+    } reset;
+    auto* pixels = static_cast<unsigned short*>(source->Lock());
+    if (!pixels) return Fail("publication bench", "initial color lock");
+    if (!z.Fill(0xffff) || !alpha.Fill(127)) {
+        source->Unlock();
+        return Fail("publication bench", "initialize planes");
+    }
+    z.Set(z.Get_Buffer_Offset({31, 30}), 1, 200);
+    *reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({31, 30})) = 17;
+    scene.depth[31 * w + 31] = 200;
+    scene.alpha[31 * w + 31] = 17;
+    for (int y = 0; y < h; ++y)
+        std::copy_n(scene.color.data() + y * scene.stride, w, pixels + y * (source->Stride() / 2));
+    source->Unlock();
+    ComPtr<IDXGIDevice> dxgi;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC description{};
+    if (FAILED(owner.device.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) ||
+        FAILED(adapter->GetDesc(&description))) return Fail("publication bench", "adapter identity");
+    std::printf("publication adapter=%ls vendor=%04X device=%04X luid=%08lX:%08lX size=%dx%d color=565\n",
+        description.Description, description.VendorId, description.DeviceId,
+        static_cast<unsigned long>(description.AdapterLuid.HighPart), description.AdapterLuid.LowPart, w, h);
+    ComPtr<ID3D11Query> event;
+    const D3D11_QUERY_DESC query{D3D11_QUERY_EVENT};
+    if (FAILED(owner.device->CreateQuery(&query, &event))) return Fail("publication bench", "event");
+    const D3D11_QUERY_DESC range{D3D11_QUERY_TIMESTAMP_DISJOINT}, stamp{D3D11_QUERY_TIMESTAMP};
+    ComPtr<ID3D11Query> interval, begin, end;
+    if (FAILED(owner.device->CreateQuery(&range, &interval)) || FAILED(owner.device->CreateQuery(&stamp, &begin)) ||
+        FAILED(owner.device->CreateQuery(&stamp, &end))) return Fail("publication bench", "timestamp queries");
+    Dx11SpriteRaster raster;
+    ID3D11ShaderResourceView* output = nullptr;
+    WorldFrameSlot slot;
+    std::array<double, samples> publish{}, prepare{}, submit{}, cpu{}, gpu{}, wait{};
+    unsigned measured = 0;
+    std::size_t commandTotal = 0, rowTotal = 0, planeTotal = 0, copied = 0;
+    const auto micros = [](auto duration) { return std::chrono::duration<double, std::micro>(duration).count(); };
+    for (unsigned i = 0; i < warmup + samples; ++i) {
+        Clear_Batch();
+        batch.frameActive = false;
+        // Deterministic sparse CPU base edit, outside the measured publication.
+        const auto value = static_cast<unsigned short>(0x1234 ^ (i & 1));
+        if (!source->Put_Pixel({17, 19}, value)) return Fail("publication bench", "sparse edit");
+        scene.color[19 * scene.stride + 17] = value;
+        batch.frameActive = true;
+        Set_Scene_Pan(0, 0);
+        if (!Try_Queue_Spark(*source, scene.command.x, scene.command.y, SpriteZ, 255, 0, 0))
+            return Fail("publication bench", "queue spark");
+        const auto start = Clock::now();
+        {
+            SpriteCopyScope copy(dest.get(), visible, source.get(), visible);
+            if (!copy.Copy_Visible_Base()) return Fail("publication bench", "copy visible base");
+            copy.Commit();
+        }
+        const auto publishedAt = Clock::now();
+        Clear_Batch();
+        batch.frameActive = false;
+        if (published.commands.size() != 1) return Fail("publication bench", "missing command");
+        SpriteLockScope lock(dest.get());
+        const auto* color = dest->Lock();
+        if (!color) return Fail("publication bench", "visible lock");
+        published.changes.revision = i + 1;
+        Clock::time_point preparedAt, submitAt, submittedAt;
+        const auto draw = [&](const SpriteRasterInput& input, const SceneColors888*) {
+            preparedAt = Clock::now();
+            owner.context->Begin(interval.Get());
+            owner.context->End(begin.Get());
+            submitAt = Clock::now();
+            output = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+            submittedAt = Clock::now();
+            owner.context->End(end.Get());
+            owner.context->End(interval.Get());
+            return output ? S_OK : E_FAIL;
+        };
+        const Rgb565FrameView frame{color, w, h, std::size_t(dest->Stride())};
+        const auto prepareAt = Clock::now();
+        HRESULT result = E_FAIL;
+        if (sealed) {
+            if (!slot.TrySubmit(published, frame, false, result, draw)) {
+                dest->Unlock();
+                return Fail("publication bench", "sealed path skipped");
+            }
+        } else {
+            const SpriteRasterInput input{w, h, {}, {}, published.commands, published.rows, published.bytes,
+                published.tables, {}, {color, frame.pitch, published.depth, published.alpha,
+                    published.changes, nullptr, published.depthContent, published.World_Rect(), published.prefix}};
+            result = draw(input, nullptr);
+        }
+        const auto completedAt = Clock::now();
+        dest->Unlock();
+        if (result != S_OK) return Fail("publication bench", "raster submission");
+        if (i >= warmup) {
+            const auto j = i - warmup;
+            publish[j] = micros(publishedAt - start);
+            prepare[j] = micros(preparedAt - prepareAt);
+            submit[j] = micros(submittedAt - submitAt);
+            cpu[j] = micros(completedAt - start);
+            commandTotal += published.commands.size();
+            rowTotal += published.rows.size();
+            copied += slot.CopiedBytes();
+            planeTotal += published.depth.size() * 2 + published.alpha.size() * 2;
+        }
+        published.uploaded = true;
+        published.changes = {0, i + 1};
+        // Serialize outside both CPU intervals; this is not a throughput or GPU timer.
+        const auto waitingAt = Clock::now();
+        owner.context->End(event.Get());
+        owner.context->Flush();
+        HRESULT status;
+        while ((status = owner.context->GetData(event.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH)) == S_FALSE) {
+            if (Clock::now() - waitingAt > std::chrono::seconds(5)) return Fail("publication bench", "event timeout");
+            Sleep(0);
+        }
+        if (status != S_OK) return Fail("publication bench", "event read");
+        if (i >= warmup) wait[i - warmup] = micros(Clock::now() - waitingAt);
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT timing{};
+        UINT64 first = 0, last = 0;
+        const auto read = [&](ID3D11Query* q, auto& value) {
+            return owner.context->GetData(q, &value, sizeof(value), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+        };
+        if (i >= warmup && read(interval.Get(), timing) && !timing.Disjoint && timing.Frequency &&
+            read(begin.Get(), first) && read(end.Get(), last) && last >= first)
+            gpu[measured++] = double(last - first) * 1.0e6 / double(timing.Frequency);
+    }
+    if (CheckPixels(owner, *output, scene, "publication bench final frame")) return 1;
+    std::printf("publication mode=%s warmup=%u samples=%u sparse_pixels_per_frame=1 commands_total=%zu rows_total=%zu depth_alpha_view_bytes_total=%zu copied_color_bytes=%zu",
+        sealed ? "sealed" : "direct", warmup, samples, commandTotal, rowTotal, planeTotal, copied);
+    const auto report = [](const char* name, auto& values, unsigned count) {
+        std::sort(values.begin(), values.begin() + count);
+        std::printf(" %s_us_p50=%.2f %s_us_p95=%.2f %s_us_p99=%.2f", name, values[count / 2],
+            name, values[count * 95 / 100], name, values[count * 99 / 100]);
+    };
+    report("publish", publish, samples);
+    report("prepare", prepare, samples);
+    report("raster_cpu", submit, samples);
+    report("publish_to_submit_cpu", cpu, samples);
+    report("flush_wait", wait, samples);
+    std::printf(" gpu_samples=%u", measured);
+    if (measured) report("raster_gpu", gpu, measured);
+    std::putchar('\n');
+    return 0;
 }
 #include "dx11_depth_ring_check.inc"
 #include "dx11_chrono_game_check.inc"
@@ -901,7 +1128,65 @@ int CheckBaseDispatch(Device& owner)
     scene.color[3] ^= 0x1234;
     view = render();
     if (!view || failure != RasterFailure::None) return Fail("retention", "fresh submit failed");
-    return CheckPixels(owner, *view, scene, "fresh base after stale output");
+    if (CheckPixels(owner, *view, scene, "fresh base after stale output")) return 1;
+
+    // No emitters in this scene. Only a captured exposure other than one
+    // can require a light plane. Exercise the opposite live setting both ways.
+    struct RestoreSettings {
+        BloomSettings saved = Get_Bloom_Settings();
+        ~RestoreSettings() { Set_Bloom_Settings(saved); }
+    } restore;
+    BloomSettings captured{};
+    captured.enabled = true;
+    captured.exposure = 1.25f;
+    Set_Bloom_Settings({});
+    input.planes.changes = {4, 3};
+    if (!raster.Render_Checked(*owner.device.Get(), *owner.context.Get(), input, failure, nullptr, &captured) ||
+            !raster.Emission_View()) return Fail("sealed bloom", "lost the captured exposure");
+    Set_Bloom_Settings(captured);
+    captured.enabled = false;
+    input.planes.changes = {5, 4};
+    if (!raster.Render_Checked(*owner.device.Get(), *owner.context.Get(), input, failure, nullptr, &captured) ||
+            raster.Emission_View()) return Fail("sealed bloom", "used the live exposure");
+    return 0;
+}
+
+int CheckUploadDispatch()
+{
+    auto* const parent = RasterUploadTrace::Current();
+    const auto thread = GetCurrentThread();
+    BOOLEAN before{}, after{};
+    const bool available = QueryThreadProfiling(thread, &before) == ERROR_SUCCESS;
+    {
+        RasterUploadTrace trace(true);
+        const auto initial = trace.ReadDispatch();
+        if (available && before && initial.switches >= 0)
+            return Fail("upload dispatch", "borrowed a different profiler");
+        {
+            RasterUploadTrace nested(true);
+            if (nested.ReadDispatch().switches >= 0 || RasterUploadTrace::Current() != &nested)
+                return Fail("upload dispatch", "nested trace stole its parent's counters");
+        }
+        if (RasterUploadTrace::Current() != &trace)
+            return Fail("upload dispatch", "nested trace did not restore its parent");
+        // A real wait verifies that the counter interval surrounds the
+        // upload callback. A machine without profiling can still trace bytes.
+        const auto result = RasterUploadTrace::Measure<&RasterUploadTrace::images>([] {
+            Sleep(2);
+            return std::size_t{17};
+        });
+        const auto total = trace.ReadDispatch();
+        const auto& part = trace.images.dispatch;
+        if (result != 17 || trace.images.bytes != result || trace.rows.dispatch.switches)
+            return Fail("upload dispatch", "lost or misattributed the traced callback");
+        if (total.switches >= 0 && (!part.switches || total.switches < part.switches ||
+            (total.reasons & part.reasons) != part.reasons))
+            return Fail("upload dispatch", "lost context switches or wait reasons");
+    }
+    if (RasterUploadTrace::Current() != parent ||
+        (available && (QueryThreadProfiling(thread, &after) != ERROR_SUCCESS || before != after)))
+        return Fail("upload dispatch", "did not restore the profiling state");
+    return 0;
 }
 
 // Exercise buffer growth and missed publications independently of row
@@ -928,9 +1213,12 @@ int CheckRowSnapshots(Device& owner)
                             const char* stage, unsigned extra = 0) {
         input.rows = snapshot;
         uploaded = 0;
+        RasterUploadTrace trace;
         auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
         if (!view || uploaded != changed * sizeof(SpriteRasterRow) + extra)
             return Fail(stage, "unexpected snapshot upload");
+        if (trace.images.bytes != (extra ? sizeof(bytes) : 0) || trace.tables.bytes != (extra ? sizeof(tables) : 0))
+            return Fail(stage, "image or table upload included retained data");
         return CheckPixels(owner, *view, expected, stage);
     };
     constexpr unsigned art = sizeof(bytes) + sizeof(tables);
@@ -972,6 +1260,80 @@ int CheckRowSnapshots(Device& owner)
     return render(raster, count - 1, scene, "lost CPU history");
 }
 
+int CheckTableSnapshots(Device& owner)
+{
+    Scene scene(11, 9, 0x1234);
+    auto input = scene.Native({1});
+    constexpr unsigned shades = 256, count = 4096, full = (shades + count) * 4, tail = count * 4;
+    std::vector<unsigned> packed(shades + count), output;
+    std::copy(tables.begin(), tables.end(), packed.begin());
+    std::vector<BGRA8> colors(count);
+    colors[1] = BGRA8::Pack({254, 1, 2});
+    SceneColors888 source, published;
+    TerrainStreamPrefix prior{};
+    const auto publish = [&](unsigned hud = 0, bool cache = true) {
+        source.Reset();
+        source.Capture(std::span(packed).first(shades), 0, SceneColors888::Role::Shades);
+        source.Capture(packed, shades, SceneColors888::Role::Palette, colors);
+        TerrainStreamPrefix next{1, 1, 1, shades};
+        PublishSpriteTables(output, published, packed, source, prior, next, cache);
+        if (hud) {
+            output.resize(packed.size() + hud, unsigned(Lit));
+            published.AppendHud(output, packed.size());
+        }
+        input.tables = output;
+        input.planes.terrain = prior = next;
+    };
+    const auto check = [&](Dx11SpriteRaster& raster, unsigned low, unsigned high, const char* stage,
+                           bool budget = true) {
+        RasterUploadTrace trace;
+        ColorOutput888 extra{published, budget ? ColorOutput888::DefaultBudget : 0u};
+        RasterFailure failure{};
+        auto* view = raster.Render_Checked(*owner.device.Get(), *owner.context.Get(), input, failure, &extra);
+        if (!view || trace.tables.bytes != low || trace.high.bytes != high || extra.uploadedBytes != high ||
+            extra.status != (budget ? ColorStatus888::Ready : ColorStatus888::Budget)) {
+            std::fprintf(stderr, "  low=%zu high=%zu status=%u failure=%u\n",
+                trace.tables.bytes, trace.high.bytes, unsigned(extra.status), unsigned(failure));
+            return Fail(stage, "unexpected table update");
+        }
+        if (CheckPixels(owner, *view, scene, stage)) return 1;
+        return budget && (!extra.view || CheckPixels(owner, *extra.view, scene, stage, colors[1].word)) ? 1 : 0;
+    };
+    Dx11SpriteRaster raster, other;
+    publish();
+    if (!prior.tableSnapshotId || check(raster, full, full, "first palette")) return 1;
+    publish();
+    if (check(raster, 0, 0, "identical world tables")) return 1;
+    ++colors[1].word; // Only a blue low bit changes. Every 565 word stays the same.
+    publish();
+    if (check(raster, tail, tail, "low-bit retint")) return 1;
+    ++packed.back();
+    publish(); // Skipped by the device.
+    publish();
+    if (check(raster, tail, tail, "missed palette replacement")) return 1;
+    publish(256); // Growth preserves only the terrain.
+    if (check(raster, tail + 1024, tail + 1024, "append HUD and grow")) return 1;
+    publish(256);
+    if (check(raster, 1024, 1024, "transient HUD tables")) return 1;
+    publish();
+    if (check(raster, 0, 0, "remove HUD and lose high surface", false)) return 1;
+    publish();
+    if (check(raster, 0, full, "restore 888 surface") ||
+        check(other, full, full, "replacement palette device")) return 1;
+    input.planes.terrain.snapshotTables++;
+    if (Check_Raster_Input(input)) return Fail("table snapshot", "oversized table extent");
+    input.planes.terrain = prior;
+    input.planes.terrain.tableSnapshotId = 0;
+    if (Check_Raster_Input(input)) return Fail("table snapshot", "missing table revision");
+    publish(0, false);
+    if (prior.tableSnapshotId || check(raster, tail, tail, "palette cache disabled")) return 1;
+    prior = {};
+    publish();
+    if (check(raster, tail, tail, "new CPU publication history")) return 1;
+    std::puts("PASS world palette snapshots: retint, skipped publication, HUD, growth, budget and device loss.");
+    return 0;
+}
+
 int CheckIndexWidths(Device& owner)
 {
     // One command per pixel, with overlaps that take the final bin's offset
@@ -1009,6 +1371,8 @@ int CheckIndexWidths(Device& owner)
     }
     return 0;
 }
+
+#include "dx11_resident_bins_check.inc"
 
 int CheckTerrainHistory(Device& owner)
 {
@@ -1068,13 +1432,19 @@ int CheckTerrainHistory(Device& owner)
     expected.color[1] = scene.color[1];
     expected.depth[1] = 20;
     if (draw(2, "return A with new visibility and depth")) return 1;
+    // Identical history keys, different base color on adjacent pixels.
+    // The closer native pixel must follow this edit, the opaque tile must not.
+    scene.color[1] = expected.color[1] = 0xf81f;
+    scene.color[2] = 0x07e0;
+    input.planes.changes = {3};
+    if (draw(2, "change covered and untouched base pixels")) return 1;
     input.commands = commands;
     prefix.commands = 5;
     expected.depth[255] = expected.depth[256] = 50;
     if (draw(3, "append across two blocks") || draw(2, "replay appended blocks")) return 1;
     scene.alpha[0] = 0;
     scene.depth[1] = 251;
-    input.planes.changes = {3};
+    input.planes.changes = {4};
     input.commands = std::span(commands).first(4);
     prefix.commands = 4;
     change(4, Lit);
@@ -1166,6 +1536,103 @@ int CheckTerrainCommands(Device& owner)
     prefix.commands = 2;
     prefix.commandId = 12;
     return check(raster, 3, 3, "untracked submission invalidates old identity");
+}
+
+// Only the poll result and one optional allocation are injected. The input
+// streams, GPU commands, pixel comparison and resource lifetime are real.
+int CheckUploadSlots(Device& owner)
+{
+    static std::array<HRESULT, 2> ready;
+    static unsigned polls, rejected;
+    ready = {S_OK, S_OK};
+    Set_Upload_Ready_Check([](unsigned slot) noexcept { ++polls; return ready[slot]; });
+    struct Reset {
+        ~Reset() { Set_Upload_Ready_Check(nullptr); Set_Batch_Buffer_Check(nullptr); }
+    } reset;
+    Scene scene(9, 5, 0x2244);
+    const SpriteRasterCommand tile{0, 0, 2, 1, 0, 0, 256, 10, 0, SceneRasterMode::Terrain, 0};
+    std::array commands{tile, scene.command};
+    commands[1].firstRow = 1;
+    std::array spans{SpriteRasterRow{0, 1, SpriteRasterRow::FlatDepth, 0, 0, 1, 1}, rows.front()};
+    auto art = bytes;
+    auto colors = tables;
+    auto input = scene.Native({1});
+    input.commands = commands;
+    input.rows = spans;
+    input.bytes = art;
+    input.tables = colors;
+    input.planes.terrain = {7, 1, 1, unsigned(tables.size()), 1, 10, 1, 0, 2, 0};
+    auto& prefix = input.planes.terrain;
+    auto expected = scene;
+    expected.color[1] = Unlit;
+    const auto check = [&](Dx11SpriteRaster& target, unsigned slot, const char* action, unsigned changed,
+                           unsigned changedRows, bool fresh, const char* stage) {
+        polls = 0;
+        RasterUploadTrace trace;
+        auto* output = target.Render(*owner.device.Get(), *owner.context.Get(), input);
+        if (!output || polls > 2 || trace.slot != slot || std::strcmp(action, trace.selection) ||
+                trace.spareBytes > 8u * 1024 * 1024 || (slot && !trace.spareBytes) ||
+                trace.commands.bytes != changed * sizeof(SpriteRasterCommand) ||
+                trace.rows.bytes != changedRows * sizeof(SpriteRasterRow) ||
+                trace.images.bytes != (fresh ? input.bytes.size_bytes() : 0) ||
+                trace.tables.bytes != (fresh ? sizeof(tables) : 0)) {
+            std::fprintf(stderr, "  slot=%u polls=%u action=%s cmd=%zu rows=%zu image=%zu table=%zu spare=%zu\n",
+                trace.slot, polls, trace.selection, trace.commands.bytes, trace.rows.bytes, trace.images.bytes,
+                trace.tables.bytes, trace.spareBytes);
+            return Fail(stage, "unexpected buffer choice or upload");
+        }
+        return CheckPixels(owner, *output, expected, stage);
+    };
+    Dx11SpriteRaster raster;
+    if (check(raster, 0, "reuse", 2, 2, true, "initialize primary") ||
+        check(raster, 0, "reuse", 1, 0, false, "idle primary")) return 1;
+    ready[0] = S_FALSE;
+    if (check(raster, 1, "switch", 2, 2, true, "initialize spare")) return 1;
+    ready = {S_OK, S_FALSE};
+    ++commands[0].x;
+    ++prefix.commandId;
+    spans[1].baseZ = 10000;
+    ++prefix.rowSnapshotId;
+    expected.command.mode = SceneRasterMode::Solid;
+    expected.color[1] = scene.color[1];
+    expected.color[2] = Unlit;
+    if (check(raster, 0, "switch", 2, 1, false, "changed foreground and camera")) return 1;
+    ready[0] = S_FALSE;
+    if (check(raster, 0, "both_pending", 1, 0, false, "both pending")) return 1;
+    ready[1] = S_OK;
+    if (check(raster, 1, "switch", 2, 1, false, "spare missed the camera change")) return 1;
+    // Same sizes, different stream. Neither slot may skip the changed bytes.
+    art[0] = 2;
+    colors[258] = Lit;
+    ++prefix.id;
+    ++prefix.commandId;
+    ++prefix.rowSnapshotId;
+    expected.color[2] = Lit;
+    if (check(raster, 1, "reuse", 2, 2, true, "replace art in spare")) return 1;
+    ready = {S_OK, S_FALSE};
+    if (check(raster, 0, "switch", 2, 2, true, "replace art in primary")) return 1;
+    ready[0] = E_FAIL;
+    if (check(raster, 0, "query_failed", 1, 0, false, "failed event query")) return 1;
+
+    Dx11SpriteRaster limited;
+    ready = {S_FALSE, S_OK};
+    if (check(limited, 0, "reuse", 2, 2, true, "replacement device storage")) return 1;
+    rejected = 0;
+    Set_Batch_Buffer_Check([](UINT) noexcept { ++rejected; return E_OUTOFMEMORY; });
+    if (check(limited, 0, "allocation", 1, 0, false, "rejected spare") ||
+        check(limited, 0, "none", 1, 0, false, "no repeated allocation") || rejected != 1)
+        return Fail("upload budget", "optional allocation retried or lost primary");
+    Set_Batch_Buffer_Check(nullptr);
+
+    Dx11SpriteRaster large;
+    std::vector<unsigned> big(2u * 1024 * 1024);
+    big.front() = art[0];
+    input.bytes = big;
+    prefix.words = static_cast<unsigned>(big.size());
+    if (check(large, 0, "reuse", 2, 2, true, "large upload primary") ||
+        check(large, 0, "budget", 1, 0, false, "large upload stays single")) return 1;
+    std::puts("PASS raster upload slots: busy, versioned prefixes, missed frames, query, allocation and budget.");
+    return 0;
 }
 
 int CheckSharedTerrainRows(Device& owner)
@@ -1346,7 +1813,7 @@ int CheckFlatRows(Device& owner)
 // Manual runs only. Bracket Render on both timelines. Device timestamps
 // include uploads and any queue gaps, but exclude host wakeup and readback.
 int MeasureSubmit(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput input, unsigned samples,
-    std::span<const SpriteRasterCommand> alternate = {})
+    std::span<const SpriteRasterCommand> alternate = {}, bool switchTerrain = true)
 {
     using Clock = std::chrono::steady_clock;
     D3D11_QUERY_DESC range{D3D11_QUERY_TIMESTAMP_DISJOINT}, stamp{D3D11_QUERY_TIMESTAMP};
@@ -1361,9 +1828,11 @@ int MeasureSubmit(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput inp
             // Warm both destinations, then alternate on every measured frame.
             const unsigned visit = i < 8 ? i / 4 : i;
             input.commands = (visit & 1) ? alternate : original;
-            auto& stream = input.planes.terrain;
-            stream.id = 100 + visit;
-            if (stream.commands) stream.commandId = stream.id;
+            if (switchTerrain) {
+                auto& stream = input.planes.terrain;
+                stream.id = 100 + visit;
+                if (stream.commands) stream.commandId = stream.id;
+            }
         }
         owner.context->Begin(interval.Get());
         owner.context->End(begin.Get());
@@ -1391,9 +1860,9 @@ int MeasureSubmit(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput inp
     if (recorded != samples) return Fail("timing", "insufficient valid timestamps");
     std::sort(cpu.begin(), cpu.end());
     std::sort(gpu.begin(), gpu.end());
-    std::printf("commands=%zu retained=%u samples=%u submit_us_p50=%.1f submit_us_p95=%.1f gpu_us_p50=%.1f gpu_us_p95=%.1f\n",
+    std::printf("commands=%zu retained=%u samples=%u submit_us_p50=%.1f submit_us_p95=%.1f gpu_us_p50=%.1f gpu_us_p95=%.1f submit_us_p99=%.1f gpu_us_p99=%.1f\n",
         input.commands.size(), input.planes.terrain.commands, samples, cpu[samples / 2], cpu[samples * 95 / 100],
-        gpu[samples / 2], gpu[samples * 95 / 100]);
+        gpu[samples / 2], gpu[samples * 95 / 100], cpu[samples * 99 / 100], gpu[samples * 99 / 100]);
     return 0;
 }
 
@@ -1415,7 +1884,8 @@ int MeasureValidation(const SpriteRasterInput& input)
 // Offscreen throughput test. Wait only when recycling the oldest of three
 // event slots. Keep driver submission, waiting and readback separate.
 int MeasureQueue(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput input,
-    const Scene& expected, unsigned samples, bool reuse, unsigned change)
+    const Scene& expected, unsigned samples, bool reuse, unsigned change,
+    std::span<const SpriteRasterCommand> moving = {})
 {
     using Clock = std::chrono::steady_clock;
     using Times = std::vector<double>;
@@ -1430,12 +1900,22 @@ int MeasureQueue(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput inpu
     }
     static thread_local Clock::time_point marks[4];
     Set_Upload_Phase_Check([](unsigned phase) noexcept { marks[phase] = Clock::now(); });
-    struct Reset { ~Reset() { Set_Upload_Phase_Check(nullptr); } } reset;
+    static thread_local unsigned ready, late;
+    Set_Bin_Preparation_Check([](bool used) noexcept { ++(used ? ready : late); });
+    wchar_t setting[2]{};
+    const bool observe = GetEnvironmentVariableW(L"YR_X64_BENCH_UPLOAD_TRACE", setting, 2) == 1 && setting[0] == L'1';
+    unsigned pending{}, switches{}, both{}, spares{};
+    std::size_t peak{}, transferred{};
+    struct Reset { ~Reset() { Set_Upload_Phase_Check(nullptr); Set_Bin_Preparation_Check(nullptr); } } reset;
     const auto micros = [](auto elapsed) { return std::chrono::duration<double, std::micro>(elapsed).count(); };
     constexpr unsigned warmup = 12;
+    const auto stationary = input.commands;
+    if (!moving.empty() && !(samples & 1)) return Fail("queue", "final frame must match oracle");
     ID3D11ShaderResourceView* output = nullptr;
     auto previous = Clock::now();
     for (unsigned i = 0; i < warmup + samples; ++i) {
+        if (i == warmup) ready = late = 0;
+        input.commands = (i & 1) && !moving.empty() ? moving : stationary;
         auto* event = events[i % events.size()].Get();
         const auto before = Clock::now();
         if (i >= events.size()) {
@@ -1460,6 +1940,8 @@ int MeasureQueue(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput inpu
         prior = next;
         input.planes.terrain = next;
         input.rows = snapshot;
+        std::optional<RasterUploadTrace> sample;
+        if (observe) sample.emplace();
         const auto published = Clock::now();
         output = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
         const auto end = Clock::now();
@@ -1475,12 +1957,23 @@ int MeasureQueue(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput inpu
             upload[j] = micros(marks[3] - marks[0]);
             row[j] = micros(marks[2] - marks[1]);
             interval[j] = micros(sent - previous);
+            if (sample) {
+                pending += !std::strcmp(sample->prior, "pending");
+                switches += !std::strcmp(sample->selection, "switch");
+                both += !std::strcmp(sample->selection, "both_pending");
+                spares += sample->slot;
+                peak = (std::max)(peak, sample->spareBytes);
+                transferred += sample->commands.bytes + sample->rows.bytes + sample->images.bytes + sample->tables.bytes;
+            }
         }
         previous = sent;
     }
     if (!output || CheckPixels(owner, *output, expected, "queued layers")) return 1;
     std::printf("commands=%zu samples=%u reuse=%u change=%u", input.commands.size(), samples,
         unsigned(reuse), unsigned(change));
+    std::printf(" moving=%u ready=%u late=%u", unsigned(!moving.empty()), ready, late);
+    if (observe) std::printf(" pending=%u switches=%u both_pending=%u spare_uses=%u peak_spare=%zu stream_bytes=%zu",
+        pending, switches, both, spares, peak, transferred);
     const auto report = [&](const char* name, Times& times) {
         std::sort(times.begin(), times.end());
         std::printf(" %s_p50=%.2f %s_p95=%.2f", name, times[samples / 2], name, times[samples * 95 / 100]);
@@ -1495,13 +1988,16 @@ int MeasureQueue(Device& owner, Dx11SpriteRaster& raster, SpriteRasterInput inpu
     return 0;
 }
 
-enum class LayerTest { Submit, Validate, Queue, Cameras };
+enum class LayerTest { Submit, Validate, Queue, Cameras, Motion, Prepare, Prepare1080, Terrain, SparseTerrain };
 
 int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0, bool retainedFirst = false,
     LayerTest test = LayerTest::Submit)
 {
     using M = SceneRasterMode;
-    const int w = samples ? 1600 : 113, h = samples ? 900 : 61;
+    const bool terrainOnly = test == LayerTest::Terrain || test == LayerTest::SparseTerrain;
+    const bool medium = test == LayerTest::Prepare1080;
+    const bool hd = medium || terrainOnly;
+    const int w = hd ? 1920 : samples ? 1600 : 113, h = hd ? 1080 : samples ? 900 : 61;
     Scene scene(w, h, 0x4210);
     std::fill(scene.depth.begin(), scene.depth.end(), 0xffff);
     auto expected = scene;
@@ -1519,7 +2015,7 @@ int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0, bool reta
         descriptors.push_back({0, n, 60, 0, 0, (60 - n) / 2, n});
     }
     for (int y = 0; y <= h - 30; y += 15) {
-        for (int x = (y % 2) * 30; x <= w - 60; x += 60) {
+        for (int x = (y % 2) * 30; x <= w - 60; x += (medium || test == LayerTest::SparseTerrain) ? 120 : 60) {
             commands.push_back({x, y, 60, 30, 0, 0, 256, 400, 0, M::TerrainDepth, 1});
         }
     }
@@ -1535,7 +2031,7 @@ int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0, bool reta
         }
     }
     // A fixed amount of text over both workloads, with independent row descriptors.
-    for (unsigned i = 0; i < (samples ? 512u : 16u); ++i) {
+    for (unsigned i = 0; i < (terrainOnly ? 0u : medium ? 355u : samples ? 512u : 16u); ++i) {
         const int x = (i * 8) % (w - 7), y = (i * 8 / (w - 7)) * 16;
         commands.push_back({x, y, 8, 16, unsigned(descriptors.size()), 0, 0, 0, 0x07e0, M::GlyphMask, 0});
         descriptors.insert(descriptors.end(), 16, SpriteRasterRow{168, 1, SpriteRasterRow::FlatDepth});
@@ -1568,6 +2064,19 @@ int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0, bool reta
     input.rows = descriptors;
     input.bytes = stream;
     Dx11SpriteRaster raster;
+    if (terrainOnly) {
+        for (bool retain : {true, false}) {
+            if (!retain && test == LayerTest::SparseTerrain) break;
+            auto& terrain = input.planes.terrain;
+            terrain.commands = retain ? tiles : 0;
+            terrain.commandId = retain ? 1 : 0;
+            std::printf("terrain=%s ", test == LayerTest::SparseTerrain ? "sparse" : "dense");
+            if (MeasureSubmit(owner, raster, input, samples)) return 1;
+            auto* view = raster.Render(*owner.device.Get(), *owner.context.Get(), input);
+            if (!view || CheckPixels(owner, *view, expected, "terrain timing")) return 1;
+        }
+        return 0;
+    }
     if (test == LayerTest::Cameras) {
         auto alternate = commands;
         for (unsigned i = 0; i < tiles; ++i) alternate[i].baseZ += 10;
@@ -1583,6 +2092,36 @@ int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0, bool reta
     if (test != LayerTest::Submit) {
         input.planes.terrain.commands = tiles;
         input.planes.terrain.commandId = 1;
+        if (test == LayerTest::Prepare || medium) {
+            // Keep the terrain and text fixed. Alternate all foreground
+            // sprites across bin boundaries, with and without row uploads.
+            auto moving = commands;
+            for (auto& c : std::span(moving).subspan(tiles, sprites))
+                c.x += c.x + c.width + 16 <= w ? 16 : -16;
+            return MeasureQueue(owner, raster, input, expected, samples, true, 0) ||
+                MeasureQueue(owner, raster, input, expected, samples, true, 0, moving) ||
+                MeasureQueue(owner, raster, input, expected, samples, true, 2, moving);
+        }
+        if (test == LayerTest::Motion) {
+            for (const char* motion : {"within", "cross", "reorder"}) {
+                auto alternate = commands;
+                auto actors = std::span(alternate).subspan(tiles, sprites);
+                if (std::strcmp(motion, "reorder") == 0) {
+                    std::reverse(actors.begin(), actors.end());
+                } else {
+                    for (auto& c : actors) {
+                        // A 48px sprite aligned to a bin has no room to move
+                        // without touching a fourth bin. Leave those in place.
+                        if (*motion == 'w') {
+                            if (c.x % 16) c.x += c.x % 16 == 1 ? 1 : -1;
+                        } else c.x += c.x + c.width + 16 <= w ? 16 : -16;
+                    }
+                }
+                std::printf("motion=%s ", motion);
+                if (MeasureSubmit(owner, raster, input, samples, alternate, false)) return 1;
+            }
+            return 0;
+        }
         if (test == LayerTest::Queue) {
             for (unsigned change : {0u, 1u, 2u}) {
                 if (MeasureQueue(owner, raster, input, expected, samples, retainedFirst, change) ||
@@ -1624,12 +2163,14 @@ int CheckLayers(Device& owner, unsigned sprites, unsigned samples = 0, bool reta
 int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 {
     if (CheckRowValidation() || CheckBaseDispatch(owner) || CheckSharedTerrainRows(owner) || CheckFlatRows(owner) ||
-        CheckTerrainHistory(owner) || CheckTerrainCommands(owner) || CheckIndexWidths(owner) || CheckRowSnapshots(owner)) return 1;
-    if (CheckWideRle(owner) || CheckLayers(owner, 512)) return 1;
+        CheckTerrainHistory(owner) || CheckTerrainCommands(owner) || CheckIndexWidths(owner) ||
+        CheckUploadDispatch() || CheckRowSnapshots(owner)) return 1;
+    if (CheckUploadSlots(owner) || CheckTableSnapshots(owner) || CheckWideRle(owner) || CheckLayers(owner, 512)) return 1;
     Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
     if (CheckWave(owner) || CheckRipple(owner) || CheckChrono(owner)) return 1;
 #ifdef YR_MODERN_BUILD
-    if (CheckPublication(owner) || CheckDepthRing(owner, driver) || CheckChronoGame(owner, driver) ||
+    if (CheckPublication(owner) || CheckWorldFrameTransitions() || CheckFrameOverlays(owner) ||
+        CheckDepthRing(owner, driver) || CheckChronoGame(owner, driver) ||
         CheckRippleGame(owner) || CheckWaveGame(owner)) return 1;
     {
         PaletteBank888 bank(1024 * 1024);
@@ -1709,7 +2250,7 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
     if (CheckRender(raster, replacement, resized, resizedInput, {full, full, full}, "replacement device")
         || CheckAllocations(3, "replacement device")
         || CheckRender(raster, replacement, resized, resizedInput, {}, "reuse after device replacement")) return 1;
-    if (CheckPauseFooter(owner, replacement)) return 1;
+    if (CheckPauseFooter(owner, replacement) || CheckResidentBins(owner, replacement)) return 1;
     std::puts("Native scene residency passed pixel, upload, switch, and recovery checks.");
     return 0;
 }
@@ -1719,28 +2260,57 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 int main(int argc, char** argv)
 {
 #ifdef YR_MODERN_BUILD
+    if (argc == 2 && std::strcmp(argv[1], "--world-cpu") == 0) return CheckWorldFrameTransitions();
     YR::Simd::Initialize("Auto");
     if (argc == 2 && std::strcmp(argv[1], "bench-alpha") == 0) return BenchmarkAlpha();
 #endif
     Device owner;
     if (argc == 2 && std::strcmp(argv[1], "--bench-validation") == 0)
         return CheckLayers(owner, 192, 1, false, LayerTest::Validate) || CheckLayers(owner, 4096, 1, false, LayerTest::Validate);
+    bool publication = false;
+#ifdef YR_MODERN_BUILD
+    const bool sealed = argc == 3 && std::strcmp(argv[2], "--bench-publication-sealed") == 0;
+    publication = sealed || (argc == 3 && std::strcmp(argv[2], "--bench-publication") == 0);
+#endif
     const bool reuseFirst = argc == 3 && std::strcmp(argv[2], "--bench-queue-first") == 0;
     const bool cameras = argc == 3 && std::strcmp(argv[2], "--bench-cameras") == 0;
+    const bool terrain = argc == 3 && std::strcmp(argv[2], "--bench-terrain") == 0;
+    const bool motion = argc == 3 && std::strcmp(argv[2], "--bench-motion") == 0;
+    const bool prepare = argc == 3 && std::strcmp(argv[2], "--bench-prepare") == 0;
+    const bool medium = argc == 3 && std::strcmp(argv[2], "--bench-prepare-1080") == 0;
     const bool queue = reuseFirst || (argc == 3 && std::strcmp(argv[2], "--bench-queue") == 0);
     const bool retainedFirst = argc == 3 && std::strcmp(argv[2], "--bench-retained-first") == 0;
     const bool bench = retainedFirst || (argc == 3 && std::strcmp(argv[2], "--bench") == 0);
     const bool hardware = argc >= 2 && std::strcmp(argv[1], "hardware") == 0;
-    if ((!bench && !queue && !cameras && argc != 2) || (!hardware && std::strcmp(argv[1], "warp") != 0)) {
-        return Fail("dx11_scene_planes_check", "expected --bench-validation or warp/hardware [--bench | --bench-retained-first | --bench-queue | --bench-queue-first | --bench-cameras]");
+    const bool timing = bench || queue || cameras || terrain || motion || prepare || medium || publication;
+    if ((!timing && argc != 2) || (!hardware && std::strcmp(argv[1], "warp") != 0)) {
+        return Fail("dx11_scene_planes_check", "expected --bench-validation or warp/hardware [--bench | --bench-retained-first | --bench-queue | --bench-queue-first | --bench-cameras | --bench-terrain | --bench-motion | --bench-prepare[-1080] | --bench-publication[-sealed] (game-linked)]");
     }
     const auto driver = hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
-    const auto status = owner.Create(driver);
+    const auto status = owner.Create(driver, timing);
     if (FAILED(status)) {
         std::fprintf(stderr, "D3D11CreateDevice: 0x%08lX\n", static_cast<unsigned long>(status));
         return hardware ? 77 : 1;
     }
+#ifdef YR_MODERN_BUILD
+    if (publication) return BenchmarkPublication(owner, sealed);
+#endif
     if (cameras) return CheckLayers(owner, 192, hardware ? 201 : 41, false, LayerTest::Cameras);
+    if (terrain) return CheckLayers(owner, 0, hardware ? 201 : 41, false, LayerTest::Terrain) ||
+        CheckLayers(owner, 0, hardware ? 201 : 41, false, LayerTest::SparseTerrain);
+    // Approximate the command and HUD counts of the archived 100-unit
+    // combat runs. This is a synthetic workload, not a replay of their VXLs.
+    if (medium) return CheckLayers(owner, 1792, hardware ? 201 : 41, false, LayerTest::Prepare1080);
+    if (prepare) {
+        const unsigned samples = hardware ? 201 : 41;
+        return CheckLayers(owner, 192, samples, false, LayerTest::Prepare) ||
+            CheckLayers(owner, 4096, samples, false, LayerTest::Prepare);
+    }
+    if (motion) {
+        const unsigned samples = hardware ? 201 : 41;
+        return CheckLayers(owner, 192, samples, false, LayerTest::Motion) ||
+            CheckLayers(owner, 4096, samples, false, LayerTest::Motion);
+    }
     if (queue) {
         const unsigned samples = hardware ? 201 : 41;
         return CheckLayers(owner, 192, samples, reuseFirst, LayerTest::Queue) ||

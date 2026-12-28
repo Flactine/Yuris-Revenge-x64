@@ -72,6 +72,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
+#include "game/battle_wait.h"
 #include "game/debug_log.h"
 #include "audattr.h"
 extern AudioAttribs * AudioVoiceAttribs;
@@ -646,6 +647,16 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 			CheckpointFrame(), checkpoint_failed};
 	}
 
+	// Skipped draws can hide a whole series of invalidations while replay
+	// simulation keeps its current generation. Retire presentation data
+	// once per gap at the existing redraw, including arrival while paused.
+	void RefreshAfterSeek()
+	{
+		if (skipped_draw) YR::ECS::RetireWorldViews();
+		skipped_draw = false;
+		Map.Flag_To_Redraw(GS_REDRAW_ALL);
+	}
+
 	void Change(Action action, unsigned bit, bool down)
 	{
 		auto& nav = YR::Spawn::Replay::navigation;
@@ -654,7 +665,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 		if (action == Action::Pause && nav.Seeking()) {
 			nav.target = -1;
 			paused = true;
-			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			RefreshAfterSeek();
 		}
 		ResetPacing();
 	}
@@ -695,8 +706,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 			}
 			next_preview = now + 100;
 		}
-		if (skipped_draw) Map.Flag_To_Redraw(GS_REDRAW_ALL);
-		skipped_draw = false;
+		if (skipped_draw) RefreshAfterSeek();
 		return true;
 	}
 
@@ -959,6 +969,9 @@ static void Client_Autosave(const YR::Spawn::Config& cfg)
 	const auto slot = rotation.Due(cfg, YR::Common::Scenario().generation, unsigned(Frame));
 	if (!slot) return;
 
+#if defined(YR_X64_DX11)
+	YR::Display::Finish_Battle_Present();
+#endif
 	FrameCost::Timer cost(FrameCost::AutoSave);
 	char file[32];
 	wchar_t label[128];
@@ -986,6 +999,25 @@ static void Client_Autosave(const YR::Spawn::Config& cfg)
 #include "game/zep_benchmark.inc"
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+YR::Timing::BattleWait& Local_Battle_Wait()
+{
+	static YR::Timing::BattleWait clock;
+	return clock;
+}
+
+bool Local_Pacing_Allowed()
+{
+	return (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)
+		&& GameActive && ScenarioActive && TacticalActive && GameInFocus && SpecialDialog == SDLG_NONE
+		&& Scen && !Scen->HoldCount && !Scen->IsGamePaused && !Session.Play && !Session.Record
+		&& !YR::Spawn::Replay::Playing() && !YR::Spawn::Replay::Active();
+}
+}
+static void Sync_Delay(const YR::Timing::LocalFrame& local);
+#endif
+
 // FUNCTION: GAMEMD 0x0055D360
 bool Main_Loop(void)
 {
@@ -1003,7 +1035,7 @@ bool Main_Loop(void)
 		auto& nav = YR::Spawn::Replay::navigation;
 		replay_view.Begin();
 		if (nav.Arrived(Frame)) {
-			Map.Flag_To_Redraw(GS_REDRAW_ALL);
+			replay_view.RefreshAfterSeek();
 			replay_view.ResetPacing();
 		}
 		if (replay_view.ExitRequested()) {
@@ -1071,6 +1103,17 @@ bool Main_Loop(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Timing::LocalFrame pacing{};
+	const auto startLocal = [&](int requested) {
+		const int delay = GameExtensions::Modules::LocalDelay(requested);
+		FrameTimer = delay;
+		if (Local_Pacing_Allowed() && requested > 0 && delay > 0 && delay <= 6)
+			pacing = Local_Battle_Wait().Begin(YR::Common::Scenario().generation, unsigned(Frame), unsigned(delay));
+		else
+			Local_Battle_Wait().Reset();
+	};
+#endif
 	if (Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && Session.CommProtocol == 2) {
 		if (Session.Play) {
 			FrameTimer = 0;
@@ -1114,9 +1157,9 @@ bool Main_Loop(void)
 		Options.GameSpeed = 2;
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		FrameTimer = GameExtensions::Modules::LocalDelay(2);
+		startLocal(2);
 	} else {
-		FrameTimer = GameExtensions::Modules::LocalDelay(Options.GameSpeed);
+		startLocal(Options.GameSpeed);
 #else
 		FrameTimer = 2;
 	} else {
@@ -1217,6 +1260,9 @@ bool Main_Loop(void)
 		FrameCost::Add(FrameCost::GameSpeed, Options.GameSpeed);
 	}
 	FrameCost::Timer input_cost(FrameCost::Input);
+#if defined(YR_X64_DX11)
+	YR::Display::BattlePresentTail presentTail;
+#endif
 #endif
 	if (!Session.Play) {
 		const bool interactive = SpecialDialog == 0 && Has_Game_Input();
@@ -1316,7 +1362,11 @@ bool Main_Loop(void)
 			// The frame borrow will release the mouse handoff before DXGI Present.
 			render_cost.Stop();
 			if (GameInFocus && SpecialDialog == SDLG_NONE && GameActive && ScenarioActive && TacticalActive)
-				battlePresent.Present();
+				battlePresent.Present(!Session.Record && !YR::Spawn::Replay::Active()
+#if defined(YR_ZEP_BENCHMARK)
+					&& (!VxlBench::current || ZepBenchmark::queueAllowed)
+#endif
+					? &presentTail : nullptr);
 #endif
 		}
 	}
@@ -1329,6 +1379,9 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Leave input, painting and dialog dispatch live while sim ticks are held.
 	if (!replay && GameExtensions::Modules::LocalHold()) {
+#if defined(YR_X64_DX11)
+		presentTail.Finish();
+#endif
 		FrameCost::Finish();
 		YR::PerfHud::Pause();
 		Windows_Message_Handler();
@@ -1355,9 +1408,17 @@ bool Main_Loop(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	sort_cost.Stop();
-	if (GameExtensions::MissionActions::SavePending()) Mission_Save();
+	if (GameExtensions::MissionActions::SavePending()) {
+#if defined(YR_X64_DX11)
+		presentTail.Finish();
+#endif
+		Mission_Save();
+	}
 	if (const auto* request = YR::Spawn::Current(); request && !replay) Client_Autosave(*request);
 	if (!replay && GameExtensions::MissionActions::InitialSave(RA2MDINI,ScenarioClass::WasGameSaved)) {
+#if defined(YR_X64_DX11)
+		presentTail.Finish();
+#endif
 #else
 	if (Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved) {
 #endif
@@ -1414,6 +1475,11 @@ bool Main_Loop(void)
 #endif
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+	// The simulation batch and the mouse handoff have both ended. Finish
+	// this tick's backbuffer before scrolling, pumping callbacks or sleeping.
+	presentTail.Finish();
+#endif
 	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: logic returned", S_OK);
 	if (!Session.Play && !YR::Spawn::Replay::PlayingNetwork() && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
 		FrameCost::Timer extension_cost(FrameCost::AfterLogic);
@@ -1511,10 +1577,10 @@ bool Main_Loop(void)
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		FrameCost::Timer sync_cost(FrameCost::Sync);
-#endif
-		Sync_Delay();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Sync_Delay(pacing);
 		sync_cost.Stop();
+#else
+		Sync_Delay();
 #endif
 		Process_Deferred_Deletion();
 		Planning_Update();
@@ -1660,8 +1726,25 @@ void Keyboard_Process(KeyNumType & input)
 
 // FUNCTION: GAMEMD 0x0055E160
 void Sync_Delay(void)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+{
+	Sync_Delay({});
+}
+
+static void Sync_Delay(const YR::Timing::LocalFrame& local)
+#endif
 {
 	SpareTicks += FrameTimer;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_ZEP_BENCHMARK)
+	// An offline throughput sample still draws once per logic tick. Skip only
+	// its local delay, after all normal game events, never network pacing.
+	if (VxlBench::Uncapped() && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)
+		&& !Session.Play && !Session.Record && !YR::Spawn::Replay::Active()) {
+		YR_VXL_ADD(uncapped_wait, 1);
+		// Still advance the normal once-per-second FPS bookkeeping below.
+	} else
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (YR::Spawn::Replay::Playing() && !Scen->HoldCount && replay_view.fps > 0) {
@@ -1692,12 +1775,32 @@ void Sync_Delay(void)
 			Sleep(0);
 		}
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The call site has already advanced Frame. Validate the token again
+		// after callbacks, focus changes and autosaves. Paused draws have none.
+		YR::Timing::PacingSample sample{};
+		if (local.delay && local.frame + 1 == unsigned(Frame) && Local_Pacing_Allowed()
+			&& local.generation == YR::Common::Scenario().generation)
+			sample.tick = local;
+		const bool original = !sample.tick.delay || !Local_Battle_Wait().Wait(sample);
+		if (original && FrameTimer) {
+#else
 		if (FrameTimer) {
+#endif
 			Wait_Blit();
 			while (FrameTimer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				++sample.waits;
+#endif
 				Sleep(FrameTimer);
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (sample.tick.delay && FrameCost::active) {
+			if (original) sample.wake = FrameCost::Now();
+			FrameCost::RecordPacing(sample);
+		}
+#endif
 	}
 
 	static CDTimerClass<SystemTimerClass> fps_timer;

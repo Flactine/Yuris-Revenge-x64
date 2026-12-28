@@ -27,7 +27,7 @@ unsigned Store_Table(const unsigned short* values, int size, SceneColors888::Rol
 int Clear_Depth_Rows(RasterBufferAddress first, const Rect& planes);
 void Publish_Alpha(PublishedScene& scene, RasterBufferAddress first, const Rect& planes);
 bool Replay(const PendingDraw& pending);
-bool Replay_Selected(ReplayRange range, const char* reason);
+bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAccess* access = nullptr);
 std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::size_t last);
 bool Materialize(const Surface* surface, const Rect* region, const char* caller);
 template<class Row>
@@ -39,6 +39,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason = "e
 bool Queue_Radar_Part(Surface& target, ConvertClass& convert, const ShapeSet* shape,
     int frame, Point2D position, bool header);
 bool Resolve_Sidebar_Area(const Rect& region);
+bool Refresh_Published_Sidebar();
 bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, const Point2D& shift);
 } // namespace SpriteDetail
 

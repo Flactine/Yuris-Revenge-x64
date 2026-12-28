@@ -116,11 +116,16 @@ AudioOggStream * Fail(AudioOggStream * stream)
 
 } // namespace
 
+bool AudioOggAvailable() noexcept
+{
+	static const bool ready=YR::Media::CommonCodecs() && YR::Media::ResolveImports(YR_SWRESAMPLE);
+	return ready;
+}
+
 AudioOggStream * AudioOggOpen(FileClass * file, int * rate, int * channels, long long * frames)
 {
 	if (!file || !rate || !channels || !frames || !file->Is_Open()) return nullptr;
-	static const bool ready=YR::Media::CommonCodecs() && YR::Media::ResolveImports(YR_SWRESAMPLE);
-	if (!ready || file->Seek(0, SEEK_SET) != 0) return nullptr;
+	if (!AudioOggAvailable() || file->Seek(0, SEEK_SET) != 0) return nullptr;
 
 	AudioOggStream * stream = new (std::nothrow) AudioOggStream();
 	if (!stream) return nullptr;

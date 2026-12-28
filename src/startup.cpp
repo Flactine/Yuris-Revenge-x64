@@ -14,6 +14,7 @@
 #include "game/hotkey_settings.h"
 #include "game/spawn.h"
 #include "game/debug_log.h"
+#include "game/ecs/parallel.h"
 #include "simulation_fp.h"
 #include "game/client_assets.h"
 #include "game/client_icons.h"
@@ -797,6 +798,22 @@ static int Finish_Startup(int exit_status)
 #if defined(YR_X64_DX11)
 	YR::Display::Stop_Game_Display();
 #endif
+	// All display work was detached and drained above. Simulation batches
+	// finish at their owning call site. Only final process shutdown retires
+	// the pool, never a scenario transition or a device reset.
+	YR::ECS::ShutdownParallelWork();
+	if (YR::DebugLog::enabled && YR::ECS::SimulationConfigured()) {
+		const auto report = [](const char* name, const YR::ECS::WorkTotals& work) {
+			YR::DebugLog::Write("ecs-work: group=%s limit=%u batches=%llu submissions=%llu assisted=%llu items=%llu offloaded=%llu",
+				name, YR::Workers::SimulationLimit(), work.batches, work.submissions,
+				work.assisted, work.items, work.offloaded);
+		};
+		report("navigation", YR::ECS::navigationWork);
+		report("fog", YR::ECS::fogWork);
+		report("shroud", YR::ECS::shroudWork);
+	}
+	if (!YR::Workers::ShutdownWorkers())
+		YR::DebugLog::Message("Worker shutdown deferred due to outstanding work handles.\n");
 	if (!GameExit::Close_Window(MainWindow, ReadyToQuit)) exit_status = EXIT_FAILURE;
 
 	Free_Game_Modes();
@@ -1071,6 +1088,10 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		CD::Set_Required_Disk(cur_cd);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Trace_Startup("Language MIX setup returned");
+		YR::ECS::BindParallelLifetime();
+#if defined(YR_X64_DX11)
+		YR::Display::Bind_Preparation_Lifetime();
+#endif
 		atexit(Finish_Startup_At_Exit);
 #else
 		atexit(Prog_End);

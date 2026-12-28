@@ -3,6 +3,10 @@
 // Copyright 2025 Electronic Arts Inc.; 2026 OpenTS contributors
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && (defined(YR_X64_DX11) || defined(YR_MUSIC_CHECK))
+#define YR_THEME_WORKER
+#include "audio/music_catalog.h"
+#endif
 #include "always.h"
 #include "geometry.h"
 #include "theme.h"
@@ -74,7 +78,9 @@ extern AudioAttribs * AudioFadeAttribs;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 // Only the engine playlist is scanned at mount time. Do not cache eligibility
 // by owner or scenario, and leave explicit song requests independent of this.
-static bool NoThemeFiles;
+// -1 means no completed scan. Retire failed tracks without making each
+// subsequent music tick search an entirely unreadable playlist.
+static int AvailableThemeFiles = -1;
 #endif
 
 // FUNCTION: GAMEMD 0x00720440
@@ -117,8 +123,14 @@ bool ThemeControl::Fill_In(CCINIClass & ini)
 // FUNCTION: GAMEMD 0x00720590
 void ThemeClass::Init_Themes(CCINIClass & ini)
 {
+#if defined(YR_THEME_WORKER)
+	if (this == &Theme) {
+		YR::Music::Cancel(Stream);
+		YR::Music::Clear();
+	}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (this == &Theme) NoThemeFiles = false;
+	if (this == &Theme) AvailableThemeFiles = -1;
 #endif
 	ThemeControl *ctrl;
 	int count = ini.Entry_Count("Themes");
@@ -152,8 +164,14 @@ void ThemeClass::Init_Themes(CCINIClass & ini)
 // FUNCTION: GAMEMD 0x00720770
 void ThemeClass::Free_Themes(void)
 {
+#if defined(YR_THEME_WORKER)
+	if (this == &Theme) {
+		YR::Music::Shutdown();
+		YR::Music::Clear();
+	}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (this == &Theme) NoThemeFiles = false;
+	if (this == &Theme) AvailableThemeFiles = -1;
 	// Waiting for the fade pumps callbacks. Retire the old playlist first.
 	Current = -1;
 	Score = THEME_NONE;
@@ -177,19 +195,38 @@ void ThemeClass::Free_Themes(void)
 void ThemeClass::Scan(void)
 {
 	char name[512];
+#if defined(YR_THEME_WORKER)
+	if (this == &Theme) {
+		YR::Music::Cancel(Stream);
+		YR::Music::Clear();
+	}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	bool found = false;
-	if (this == &Theme) NoThemeFiles = false;
+	int found = 0;
+	if (this == &Theme) AvailableThemeFiles = -1;
 #endif
 
 	if (ScoresPresent && FUN_00407000() && !DAT_00A8ED64) {
+#if defined(YR_THEME_WORKER)
+		if (this == &Theme) YR::Music::BeginScan(Themes.Count());
+#endif
 		for (ThemeType theme = THEME_FIRST; theme < Themes.Count(); theme++) {
+#if defined(YR_THEME_WORKER)
+			Themes[theme]->Duration = 0;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_HAVE_AUDIO_OGG)
 			Themes[theme]->Ogg = false;
 			_makepath(name, NULL, NULL, Themes[theme]->Sound, ".ogg");
 			{
 				CCFileClass ogg(name);
-				if (ogg.Is_Available(0) && ogg.Open(FileClass::READ)) {
+				if (ogg.Is_Available(0) && AudioOggAvailable() && ogg.Open(FileClass::READ)) {
+#if defined(YR_THEME_WORKER)
+					if (this == &Theme && YR::Music::Capture(theme, ogg, true, Themes[theme]->Duration)) {
+						Themes[theme]->Available = Themes[theme]->Ogg = true;
+						++found;
+						continue;
+					}
+#endif
 					int rate = 0;
 					int channels = 0;
 					long long frames = 0;
@@ -199,7 +236,10 @@ void ThemeClass::Scan(void)
 						Themes[theme]->Available = true;
 						Themes[theme]->Ogg = true;
 						Themes[theme]->Duration = static_cast<float>(frames) / rate;
-						found = true;
+#if defined(YR_THEME_WORKER)
+						if (this == &Theme) YR::Music::Remember(theme, Themes[theme]->Duration);
+#endif
+						++found;
 					}
 				}
 			}
@@ -211,20 +251,38 @@ void ThemeClass::Scan(void)
 				Themes[theme]->Available = file.Is_Available(0);
 				if (Themes[theme]->Available) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					found = true;
+					++found;
 #endif
 					AudioFormat format;
 					int length;
 					AudioFormatInit(&format);
+#if defined(YR_THEME_WORKER)
+					if (!file.Open(FileClass::READ)) {
+						Themes[theme]->Available = false;
+						--found;
+						continue;
+					}
+					if (this == &Theme && YR::Music::Capture(theme, file, false, Themes[theme]->Duration)) continue;
+#else
 					file.Open(1);
+#endif
 					if (AudioFormatReadWaveFile(&file, &format, &length)) {
 						Themes[theme]->Duration = (int)(AudioFormatTime(&format, length) / 1000);
+#if defined(YR_THEME_WORKER)
+						if (this == &Theme) YR::Music::Remember(theme, Themes[theme]->Duration);
+					} else {
+						Themes[theme]->Available = false;
+						--found;
+#endif
 					}
 				}
 			}
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (this == &Theme) NoThemeFiles = !found;
+		if (this == &Theme) AvailableThemeFiles = found;
+#if defined(YR_THEME_WORKER)
+		if (this == &Theme) YR::Music::EndScan();
+#endif
 #endif
 	}
 }
@@ -278,6 +336,31 @@ void ThemeClass::AI(void)
 #endif
 					FUN_004068E0("Theme::AI(Next song = %d)\n", Pending);
 				}
+#if defined(YR_THEME_WORKER)
+				// Pending already carries the selected song across ticks (and saves).
+				// Keep immediate Play_Song calls synchronous for menus and extensions.
+				if (this == &Theme && Stream && CD::Is_Override_Swap() &&
+						unsigned(Pending) < unsigned(Themes.Count()) && Themes[Pending]->Available) {
+					const auto state = YR::Music::Advance(Stream, Pending);
+					if (state == YR::Music::State::Preparing) return;
+					if (state != YR::Music::State::Legacy) {
+						GameExtensions::Battle::ForgetMusic();
+						IsFading = false;
+						if (state == YR::Music::State::Started) {
+							Score = Pending;
+							Current = Pending;
+						} else {
+							// Skip a broken song instead of retrying it every audio tick.
+							Themes[Pending]->Available = false;
+							if (AvailableThemeFiles > 0) --AvailableThemeFiles;
+							Score = THEME_NONE;
+							Current = -1;
+						}
+						Pending = THEME_PICK_ANOTHER;
+						return;
+					}
+				}
+#endif
 				Play_Song(Pending);
 				Pending = THEME_PICK_ANOTHER;
 			}
@@ -289,7 +372,7 @@ void ThemeClass::AI(void)
 ThemeType ThemeClass::Next_Song(ThemeType theme) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!Themes.Count() || (this == &Theme && NoThemeFiles)) return THEME_NONE;
+	if (!Themes.Count() || (this == &Theme && AvailableThemeFiles == 0)) return THEME_NONE;
 	if (theme >= Themes.Count()) theme = THEME_NONE;
 #endif
 	int i;
@@ -339,6 +422,9 @@ void ThemeClass::Queue_Song(ThemeType theme)
 	if (!ScoresPresent) return;
 	if (!FUN_00407000() || DAT_00A8ED64) return;
 
+#if defined(YR_THEME_WORKER)
+	if (this == &Theme && Pending != theme) YR::Music::Cancel(Stream);
+#endif
 	Pending = theme;
 	if (theme == THEME_NONE || theme == THEME_PICK_ANOTHER || theme == Score) return;
 
@@ -352,6 +438,9 @@ void ThemeClass::Queue_Song(ThemeType theme)
 // FUNCTION: GAMEMD 0x00720BB0
 int ThemeClass::Play_Song(ThemeType theme)
 {
+#if defined(YR_THEME_WORKER)
+	if (this == &Theme && YR::Music::Cancel(Stream)) Pending = THEME_NONE;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	GameExtensions::Battle::ForgetMusic();
 #endif
@@ -429,6 +518,14 @@ void ThemeClass::Fade_Stream(void)
 // FUNCTION: GAMEMD 0x00720EA0
 void ThemeClass::Stop(bool fade)
 {
+#if defined(YR_THEME_WORKER)
+	if (this == &Theme && YR::Music::Cancel(Stream)) {
+		Current = -1;
+		Score = Pending = THEME_NONE;
+		IsFading = false;
+		return;
+	}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (ScoresPresent && FUN_00407000() && !DAT_00A8ED64 &&
 			(Current != -1 || (!fade && Stream && IsFading))) {
@@ -455,6 +552,15 @@ void ThemeClass::Stop(bool fade)
 // FUNCTION: GAMEMD 0x00720F70
 void ThemeClass::Suspend(void)
 {
+#if defined(YR_THEME_WORKER)
+	// Keep Pending for resume. There is no live channel for this request yet.
+	if (this == &Theme && YR::Music::Cancel(Stream)) {
+		Current = -1;
+		Score = THEME_NONE;
+		IsFading = false;
+		return;
+	}
+#endif
 	if (ScoresPresent && FUN_00407000() && !DAT_00A8ED64 && Current != -1) {
 		FUN_004068E0("Theme::Suspend(%d)\n", Score);
 		if (Stream) AudioStreamerStop(Stream);
@@ -469,7 +575,11 @@ bool ThemeClass::Still_Playing(void) const
 {
 	if (Stream) {
 		if (IsFading && !AudioStreamerIsFading(Stream)) {
+#if defined(YR_THEME_WORKER)
+			if (!YR::Music::TryStopFaded(Stream)) return true;
+#else
 			AudioStreamerStop(Stream);
+#endif
 		}
 		return(AudioStreamerIsPlaying(Stream) != 0);
 	}

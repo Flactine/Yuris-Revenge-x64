@@ -135,6 +135,19 @@ int CheckChrono(Device& owner)
     commands.back().paletteOffset = 0;
     if (CheckRender(raster, owner, expected, input(true), {}, "chrono identity retry and status bar")) return 1;
 
+    // Keep the same command count and rectangle, but switch whether the last
+    // command belongs in the regular bins. A chrono pass owns no bin entries.
+    const auto effect = commands.back();
+    const SpriteRasterCommand clear{left, top, w, h, 0, 0, 0, 0, 0, SceneRasterMode::WhiteBlend, 0};
+    commands.assign(255, SpriteRasterCommand::Base_Update(0, 0, 0));
+    commands.push_back(clear);
+    if (CheckRender(raster, owner, base, input(false), {}, "bin source before chrono")) return 1;
+    commands.back() = effect;
+    if (CheckRender(raster, owner, expected, input(true), {}, "switch to dedicated chrono") ||
+        CheckRender(raster, owner, expected, input(true), {}, "reuse dedicated chrono")) return 1;
+    commands.back() = clear;
+    if (CheckRender(raster, owner, base, input(false), {}, "restore ordinary bins after chrono")) return 1;
+
     commands.clear();
     rotate(duration, true, false);
     allocationCount = uploadCount = 0;

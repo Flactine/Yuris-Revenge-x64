@@ -17,6 +17,305 @@ spec.loader.exec_module(bench)
 
 
 class VxlBenchmarkTests(unittest.TestCase):
+    def test_offline_pacing_must_cover_each_tick(self):
+        marker = "bench-pacing: no local wait, sync interval 0"
+        tick = dict(tick=1, uncapped_wait=1, uncapped_present=1)
+        bench.check_pacing(False, [dict(tick=1)], "")
+        bench.check_pacing(True, [tick], marker)
+        for flags in (dict(uncapped_wait=0), dict(uncapped_present=0), dict(uncapped_present=2)):
+            with self.assertRaisesRegex(ValueError, "tick 2"):
+                bench.check_pacing(True, [tick, {**tick, **flags, "tick": 2}], marker)
+        for mode, rows, log in ((False, [tick], ""), (True, [tick], ""), (True, [], marker)):
+            with self.assertRaises(ValueError):
+                bench.check_pacing(mode, rows, log)
+
+    def test_skirmish_viewer_construction(self):
+        import struct
+        # Four actual views alternate local/foreign. Unwatched houses still
+        # report their foundations so a hidden off-camera base is detected.
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            lines = ["bench-buildings: local=0 fog=1 visionary=1"]
+            owners = [0, 1, 0, 2, 3, 4, 5, 6, 7]
+            for ident, owner in enumerate(owners, 1):
+                key = f"id={ident} type=POWER owner={owner}"
+                lines.append(f"bench-building-in: {key} frame=2 count=3 ready=0 placed=0 "
+                             "mapped=1 visible=1 shroud=0 fogged=0")
+                for due, age, draw, stage in ((4, 5, 6, 0), (24, 24, 21, 1), (54, 54, 51, 0)):
+                    body = int(due == 54)
+                    if body:
+                        lines.append(f"bench-building-open: {key} frame=50 stage=2")
+                    if ident <= 4:
+                        lines.append(f"bench-building-draw: {key} frame={draw} stage={stage} "
+                                     f"image={1-body} placed={body} visual=0")
+                        lines.append(f"bench-building-shot: id={ident} phase={ident} due={due} "
+                                     f"age={age} draw={draw} ok=1")
+                        (path / f"building-{ident}-{due:03}.bmp").write_bytes(
+                            struct.pack("<2sI4xIIiiHHII16xI", b"BM", 58, 54, 40, 1, 1, 1, 24, 0, 4, 0))
+            log = "\n".join(lines)
+            result = bench.check_buildings(log, path)
+            self.assertEqual((result["entered"], result["activated"], result["enemy"]), (9, 9, 7))
+            self.assertEqual([v["stages"] for v in result["views"]], [2] * 4)
+            for before, after in (("fogged=0", "fogged=1"), ("frame=50", "frame=2"), ("stage=2", "stage=0"),
+                                  ("stage=1", "stage=0"), ("image=0", "image=-1"), ("ok=1", "ok=0"),
+                                  ("age=5 draw=6", "age=4 draw=6"), ("draw=21", "draw=6"),
+                                  ("frame=6 stage=0 image=1", "frame=6 stage=0 image=-1"),
+                                  ("phase=1", "phase=2"), ("owner=7", "owner=6")):
+                with self.subTest(after=after), self.assertRaises(ValueError):
+                    bench.check_buildings(log.replace(before, after), path)
+            (path / "building-2-054.bmp").write_bytes(b"BM")
+            with self.assertRaisesRegex(ValueError, "Invalid building capture"):
+                bench.check_buildings(log, path)
+
+    def test_fog_changes_only_the_generated_mission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            args = SimpleNamespace(scene="combat", count=100, width=1920, height=1080,
+                                   no_shadows=False, uncompressed_effects=False)
+            bench.write_scene(args, root)
+            path = root / "ZEPBENCH.MAP"
+            baseline = path.read_text(encoding="ascii")
+            args.fog = True
+            bench.write_scene(args, root)
+            updated = path.read_text(encoding="ascii")
+            self.assertEqual(updated, baseline + "\n[General]\nFogOfWar=yes\n")
+            self.assertEqual(updated.count("[General]"), 1)
+            with self.assertRaisesRegex(ValueError, "Local fog"):
+                bench.validate(args, {}, [], "")
+
+    def test_reveal_audit_needs_actual_commits(self):
+        log = "bench-shroud: cells=421 reused=377 digest=10012345678\n"
+        self.assertEqual(bench.shroud_stats(log), dict(cells=421, reused=377, digest=10012345678))
+        self.assertIsNone(bench.shroud_stats(""))
+        full = log.rstrip() + " changes=15\nbench-shroud-final: cells=200 digest=18446744073709551612 reveal_us=910 refresh_us=23 refresh_cells=21"
+        checked = bench.shroud_stats(full)
+        self.assertEqual(checked["changes"], 15)
+        self.assertEqual(checked["final_digest"], 18446744073709551612)
+        self.assertEqual(checked["refresh_cells"], 21)
+        with self.assertRaisesRegex(ValueError, "Invalid full map audit"):
+            bench.shroud_stats(full.replace("refresh_cells=21", "refresh_cells=501"))
+        with self.assertRaisesRegex(ValueError, "More prepared cells"):
+            bench.shroud_stats(log.replace("reused=377", "reused=422"))
+        with self.assertRaisesRegex(ValueError, "Missing full map"):
+            bench.validate(SimpleNamespace(reveal=True), dict(reveal=True, shroud=dict(cells=0)), [], "")
+
+    def test_ecs_scope_excludes_startup(self):
+        log = ("ecs-work: group=fog limit=3 items=9999\n"
+               "1 bench-ecs: group=fog limit=3 batches=7 submissions=2 assisted=1 items=32 offloaded=8\r\n"
+               "2 bench-ecs: group=navigation limit=3 batches=0 submissions=0 assisted=0 items=0 offloaded=0\n"
+               "3 bench-ecs: group=shroud limit=3 batches=1 submissions=3 assisted=1 items=200 offloaded=78 elapsed_us=123 join_us=14\n")
+        work = bench.ecs_stats(log)
+        self.assertEqual(work["fog"]["items"], 32)
+        self.assertEqual(work["navigation"]["batches"], 0)
+        self.assertEqual(work["shroud"]["join_us"], 14)
+        with self.assertRaisesRegex(ValueError, "Unexpected shroud"):
+            bench.validate(SimpleNamespace(ecs_workers=3), dict(ecs_work={
+                **work, "shroud": {**work["shroud"], "join_us": 124}}), [], log)
+        with self.assertRaisesRegex(ValueError, "Unexpected fog"):
+            bench.validate(SimpleNamespace(ecs_workers=0), dict(ecs_work={
+                **work, "navigation": {**work["navigation"], "limit": 0}}), [], log)
+        with self.assertRaisesRegex(ValueError, "Missing navigation"):
+            bench.validate(SimpleNamespace(ecs_workers=2), {}, [], "")
+
+    def test_frame_pipeline_selection_and_observation(self):
+        self.assertEqual(bench.pipeline_environment(None), {})
+        self.assertEqual(bench.pipeline_environment("sync"), {})
+        self.assertEqual(bench.pipeline_environment("sealed"), {"YR_X64_SEALED_FRAME": "1"})
+        self.assertEqual(bench.pipeline_environment("staged"), {
+            "YR_X64_SEALED_FRAME": "1", "YR_X64_GPU_PREPARE": "2", "YR_X64_DEFER_PRESENT": "1"})
+        with self.assertRaises(ValueError):
+            bench.pipeline_environment("unknown")
+        with self.assertRaises(ValueError):
+            bench.pipeline_stats("sealed", {"world_sealed": 1})
+        counts = dict.fromkeys(bench.PIPELINE_FIELDS, 0)
+        self.assertEqual(bench.pipeline_stats("staged", counts)["observed"], "sync")
+        counts.update(world_sealed=6, overlay_unlocked=8, sidebar_refresh=2)
+        self.assertEqual(bench.pipeline_stats("staged", counts)["observed"], "sealed")
+        counts.update(bins_staged=4, bins_ready=2, bins_late=1, bins_changed=1)
+        summary = bench.pipeline_stats("staged", counts)
+        self.assertEqual(summary["observed"], "staged")
+        self.assertEqual(summary["events"], counts)
+
+    def test_pipeline_checks_actual_battle_resolution(self):
+        log = ("[12:00:00] startup: build=t spawn=1 resolution=1920x1080 frame_cost=on\n"
+               "[12:00:01] engine: Battle renderer GPU (manual) 1920x1080 CPU 1.00 ms GPU 0.50 ms\n")
+        size = [1920, 1080]
+        self.assertEqual(bench.pipeline_resolution(log, size), size)
+        for bad in (log.replace("resolution=1920x1080", "resolution=2304x1296"),
+                    log.replace("manual) 1920x1080", "manual) 2304x1296"),
+                    log.replace("renderer GPU", "renderer CPU"), log.splitlines()[0],
+                    log + "Battle renderer GPU (Auto) 800x600 CPU 1.00 ms"):
+            with self.assertRaisesRegex(ValueError, "Expected GPU"):
+                bench.pipeline_resolution(bad, size)
+
+    def test_pipeline_cadence_requires_one_contiguous_session(self):
+        rows = [dict(pid=1, match=3, frame=i+8, presents=1, input_to_present_us=1000+i,
+                     present_deferred=i%2) for i in range(36)]
+        cadence = bench.pipeline_cadence(rows, 36, 32)
+        self.assertEqual(cadence["input_to_present"]["p50_ms"], 1.033)
+        self.assertEqual(cadence["deferred"], 2)
+        self.assertIsNone(cadence["building_preparation"])
+        for row in rows:
+            row.update(shadow_jobs=1, shadow_workers=1, shadow_ready=1, shadow_late=0, pacing_budget_us=16000,
+                       shadow_project_us=0, shadow_warm_us=0, shadow_batch_us=0)
+        rows[-1].update(shadow_project_us=1000, shadow_warm_us=500, shadow_batch_us=500)
+        measured = bench.pipeline_cadence(rows, 36, 32)
+        self.assertEqual(measured["pacing_budget"]["mean_ms"], 16)
+        self.assertEqual(measured["shadows"]["shadow_ready"], 4)
+        self.assertEqual(measured["building_preparation"]["mean_ms"], 0.5)
+        self.assertEqual(measured["building_preparation"]["p50_ms"], 0)
+        self.assertEqual(measured["building_preparation"]["p95_ms"], 2)
+        self.assertIsNone(bench.pipeline_cadence(rows[:-1], 36, 32))
+        match = [dict(pid=1, match=3, frame=i, presents=1, input_to_present_us=500) for i in range(7200+36)]
+        match[32]["present_deferred"] = 1
+        skirmish = bench.pipeline_cadence(match, 36, 32, "skirmish")
+        self.assertEqual(skirmish["first_frame"], 7232)
+        self.assertEqual(skirmish["samples"], 4)
+        self.assertEqual(skirmish["deferred"], 0)
+        self.assertIsNone(bench.pipeline_cadence(match, 36, 32, "combat"))
+        for i, row in enumerate(match):
+            row["match"] = 3 + (i + 1200) // 1800
+        self.assertEqual(bench.pipeline_cadence(match, 36, 32, "skirmish")["first_frame"], 7232)
+        background = match[:7200:5] + match[7200:]
+        measured = bench.pipeline_cadence(background, 36, 32, "skirmish")
+        self.assertEqual((measured["preroll"], measured["preroll_draws"], measured["first_frame"]),
+                         (7200, 1440, 7232))
+        for broken in (background[:-1], background[:-36] + background[-35:],
+                       background[:2] + background[1:], background[:1] + background[2:5] + background[1:]):
+            self.assertIsNone(bench.pipeline_cadence(broken, 36, 32, "skirmish"))
+        match[600]["match"] = 3
+        self.assertIsNone(bench.pipeline_cadence(match, 36, 32, "skirmish"))
+        match[600]["match"] = 4
+        match[2]["match"] = 9
+        self.assertIsNone(bench.pipeline_cadence(match, 36, 32, "skirmish"))
+        for key in ("pid", "match", "frame", "presents", "input_to_present_us"):
+            self.assertIsNone(bench.pipeline_cadence(rows[:-1] + [{**rows[-1], key: 0}], 36, 32))
+
+    def test_pipeline_offline_comparison(self):
+        def capture(path, mode, last=2**63 + 1):
+            path.mkdir(exist_ok=True)
+            # Two adjacent 64-bit state values must stay distinct.
+            cp = [dict(tick=0, rng_state=5, sample_state=7),
+                  dict(tick=35, rng_state=last, sample_state=8)]
+            summary = dict(status="finished", requested_ticks=35, saved_ticks=35, size=[1920, 1080],
+                           exe_sha256="same", scene="combat", count=100, quality="full", shadows=True,
+                           atlas=True, share_models=True, engine_defaults=True, uncompressed_effects=False,
+                           process=dict(cpu="cpu", gpu="gpu"), checkpoints=cp,
+                           frame_pipeline=dict(requested=mode, observed="sealed" if mode == "staged" else mode))
+            (path / "summary.json").write_text(json.dumps(summary), encoding="ascii")
+            (path / "debug.log").write_text("startup: resolution=1920x1080\n"
+                                             "Battle renderer GPU (manual) 1920x1080\n", encoding="ascii")
+            (path / "zep-checkpoints.csv").write_text(
+                f"tick,rng_state,sample_state\n0,5,7\n35,{last},8\n", encoding="ascii")
+            (path / "zep-frames.csv").write_text(
+                "tick,present_start_us\n" + "".join(f"{i},{i*60000}\n" for i in range(1, 36)), encoding="ascii")
+            for name in ("spawn.ini", "ra2md.ini", "ZEPBENCH.MAP"):
+                (path / name).write_bytes(b"fixture")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp) / "a", Path(tmp) / "b"
+            capture(a, "sync")
+            capture(b, "staged")
+            report = bench.compare_pipelines([a, b])
+            single = bench.compare_pipelines([b], inspect=True)
+            self.assertEqual(single["runs"][0], report["runs"][1])
+            with self.assertRaisesRegex(ValueError, "one run"):
+                bench.compare_pipelines([a, b], inspect=True)
+            self.assertEqual(report["verified_ticks"], [0, 35])
+            self.assertEqual(report["runs"][1]["pipeline"]["observed"], "sealed")
+            self.assertEqual(report["runs"][1]["display"]["intervals"], 2)
+            self.assertEqual(report["runs"][1]["over_50ms"], 2)
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                bench.compare_pipelines([a, a])
+            def set_reveal(path, visits, final_digest):
+                log = (path / "debug.log").read_text(encoding="ascii")
+                log += (f"bench-shroud: cells={visits} reused=0 digest=17 changes=12\n"
+                        "bench-visibility: full-reveal tick=64\n"
+                        f"bench-shroud-final: cells=120 digest={final_digest} reveal_us=4 refresh_us=1 refresh_cells=12\n")
+                (path / "debug.log").write_text(log, encoding="ascii")
+                summary = json.loads((path / "summary.json").read_text(encoding="ascii"))
+                summary.update(shroud=bench.shroud_stats(log), reveal=True, local_fog=True)
+                (path / "summary.json").write_text(json.dumps(summary), encoding="ascii")
+            set_reveal(a, 120, 21)
+            set_reveal(b, 25, 21)
+            self.assertEqual(bench.compare_pipelines([a,b])["inputs"]["shroud_changes"], 12)
+            capture(b, "staged")
+            set_reveal(b, 25, 20)
+            with self.assertRaisesRegex(ValueError, "final_digest"):
+                bench.compare_pipelines([a,b])
+            capture(a, "sync")
+            capture(b, "staged")
+            for path in (a,b):
+                summary = json.loads((path / "summary.json").read_text(encoding="ascii"))
+                summary["uncapped"] = True
+                (path / "summary.json").write_text(json.dumps(summary), encoding="ascii")
+                with (path / "debug.log").open("a", encoding="ascii") as stream:
+                    stream.write("bench-pacing: no local wait, sync interval 0\n")
+                (path / "vxl-counters.csv").write_text("tick,uncapped_wait,uncapped_present\n" +
+                    "".join(f"{i},1,1\n" for i in range(1,36)), encoding="ascii")
+            self.assertTrue(bench.compare_pipelines([a,b])["inputs"]["uncapped"])
+            raw = b / "vxl-counters.csv"
+            raw.write_text(raw.read_text(encoding="ascii").replace("35,1,1", "35,1,0"), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "swap interval at tick 35"):
+                bench.compare_pipelines([a,b])
+            capture(a, "sync")
+            capture(b, "staged")
+            (b / "spawn.ini").write_bytes(b"other seed")
+            with self.assertRaisesRegex(ValueError, "spawn.ini"):
+                bench.compare_pipelines([a, b])
+            capture(b, "staged", last=2**63)
+            with self.assertRaisesRegex(ValueError, "checkpoint 35 differs: rng_state"):
+                bench.compare_pipelines([a, b])
+            capture(b, "staged")
+            csv_file = b / "zep-frames.csv"
+            csv_file.write_text(csv_file.read_text().replace("35,2100000", "35,-1"), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "timestamps"):
+                bench.compare_pipelines([a, b])
+
+    @staticmethod
+    def comparison_data(order):
+        frames, counters, rows = [], [], []
+        for tick in range(32 + 48):
+            slot = (tick - 32) // 12
+            queued = tick >= 32 and order[slot] == "B"
+            # Make out-of-window observations large enough to spoil a result
+            # if warmup, settling, or a timestamp across two blocks leaks in.
+            exclude = tick < 32 or (tick - 32) % 12 < 4
+            gap = 200000 if exclude else 28000 if queued else 30000
+            frames.append(dict(tick=tick + 1, game_frame=900 + tick, allow_queue=int(queued)))
+            counters.append(dict(tick=tick + 1, gpu_samples=0))
+            rows.append(dict(pid=3, match=1, frame=900 + tick, presents=1, auto_save_us=0,
+                             present_deferred=int(queued), present_fallback=0, present_interval_us=gap,
+                             input_to_present_us=3000, work_us=gap, present_probe_us=10 if queued else 0,
+                             present_retry_us=24000 if queued else 0, present_us=26000,
+                             present_overlap_us=300 if queued else 0))
+        return frames, counters, rows
+
+    def test_alternating_present_comparison(self):
+        for order in ("ABBA", "BAAB"):
+            frames, counters, rows = self.comparison_data(order)
+            counters[-1].update(gpu_samples=1, gpu_scene_us=1200, gpu_raster_us=700, gpu_terrain_us=160,
+                                gpu_composite_us=300, gpu_smaa_us=40)
+            result = bench.present_comparison(order, frames, counters, reversed(rows))
+            self.assertEqual(result["sync"]["interval"]["intervals"], 16)
+            self.assertEqual(result["deferred"]["busy"], 16)
+            self.assertEqual(result["cycle_delta_us"], [-2000])
+            self.assertEqual(result["deferred_faster"], 1)
+            measured = result["sync" if order == "ABBA" else "deferred"]
+            self.assertEqual(measured["gpu_mean_us"]["gpu_scene_us"], 1200)
+
+    def test_present_comparison_rejects_mismatched_arms(self):
+        frames, counters, rows = self.comparison_data("ABBA")
+        invalid = (("ABBA", frames, counters, rows[:-1]), ("BAAB", frames, counters, rows),
+                   ("ABBA", frames, counters, rows + [rows[0]]),
+                   ("ABBA", frames, [dict(c, gpu_incomplete=1) for c in counters], rows),
+                   ("ABBA", frames, [dict(c, gpu_samples=1) for c in counters], rows),
+                   ("ABBA", frames, counters, [dict(r, present_fallback=1) for r in rows]),
+                   ("ABBA", frames, counters, [dict(r, present_probe_us=0, present_deferred=0) for r in rows]))
+        for case in invalid:
+            with self.assertRaises(ValueError):
+                bench.present_comparison(*case)
+
     def test_effect_mix_is_local_to_benchmark(self):
         with tempfile.TemporaryDirectory() as folder:
             game = Path(folder)
@@ -34,6 +333,34 @@ class VxlBenchmarkTests(unittest.TestCase):
                 ini = (out / "ra2md.ini").read_text(encoding="ascii")
                 self.assertEqual("[Audio]\nBattlefieldCompression=no\n" in ini, option)
                 self.assertEqual(original.read_text(encoding="ascii"), "[Audio]\nSoundVolume=0.4\n")
+
+    def test_building_load_keeps_default_base_and_stock_skirmish_separate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            game = Path(folder)
+            exe = game / "dummy.exe"
+            exe.touch()
+            depth = game / "YRDepth.bin"
+            depth.write_bytes(b"YRD1" + bytes(4))
+            for scene, enabled in (("base", False), ("base", True), ("skirmish", True)):
+                root = game / (scene + str(enabled))
+                root.mkdir()
+                args = SimpleNamespace(game=game, exe=exe, count=16 if scene == "base" else 8, scene=scene,
+                                       building_load=enabled, quality="full", width=1920, height=1080)
+                bench.setup(args, root)
+                self.assertEqual((root / depth.name).exists(), enabled)
+                settings = (root / "ra2md.ini").read_text(encoding="ascii")
+                self.assertEqual("Daylight.Speed=13.25" in settings, enabled)
+                self.assertEqual("Daylight.Auto=no" in settings, not enabled)
+                level = root / "ZEPBENCH.MAP"
+                if scene == "skirmish":
+                    self.assertFalse(level.exists())
+                    self.assertIn("XMP27T8.MAP", (root / "spawn.ini").read_text(encoding="ascii"))
+                    continue
+                ini = configparser.ConfigParser()
+                ini.read(level, encoding="ascii")
+                self.assertEqual(len(ini["Structures"]), 30 if enabled else 6)
+                self.assertEqual(len(ini["Units"]), 16)
+                self.assertEqual("GASPYSAT" in level.read_text(encoding="ascii"), enabled)
 
     def test_combat_map_side(self):
         def relative_roster(side):
@@ -222,22 +549,23 @@ class VxlBenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "telemetry"):
             bench.validate(args, result, [], "")
         args.share_models = True
+        counters = [dict(tick=i + 1) for i in range(args.frames)]
         with self.assertRaisesRegex(ValueError, "sharing counters"):
-            bench.validate(args, result, [None]*65, "")
+            bench.validate(args, result, counters, "")
         result["vxl"]["mean_per_tick"]["shared_model_bytes"] = 4096
         args.atlas = True
         with self.assertRaisesRegex(ValueError, "atlas activity"):
-            bench.validate(args, result, [None]*65, "")
+            bench.validate(args, result, counters, "")
         result["vxl"]["mean_per_tick"]["baked_parts"] = 2
         result["checkpoints"][-1]["in_view"] = 0
         with self.assertRaisesRegex(ValueError, "Camera drift"):
-            bench.validate(args, result, [None]*65, "")
+            bench.validate(args, result, counters, "")
         result["checkpoints"][-1]["in_view"] = 1
         with self.assertRaisesRegex(ValueError, "body rotation"):
-            bench.validate(args, result, [None]*65, "")
+            bench.validate(args, result, counters, "")
         result["vxl"]["headings"]["turret"]["observed"] = 1
         with self.assertRaisesRegex(ValueError, "turret rotation"):
-            bench.validate(args, result, [None]*65, "")
+            bench.validate(args, result, counters, "")
 
 
 class StandardBenchmarkTests(unittest.TestCase):

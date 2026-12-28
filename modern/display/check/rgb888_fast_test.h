@@ -91,7 +91,7 @@ inline bool CheckFastPaths(ID3D11Device& device, ID3D11DeviceContext& ctx)
             unsigned offset = overlay ? 3u : added ? 2u : 1u;
             const unsigned z = native ? depth[i] : added ? 50u : 100u;
             expected565[i] = (z << 16) | (native && !overlay ? base[i] : packed[offset]);
-            expected888[i] = native && !overlay ? 0xff000000u : rgb[offset].word;
+            expected888[i] = native && !overlay ? BGRA8::Pack(RGB8::Display565(base[i])).word : rgb[offset].word;
         }
         FAST_REQUIRE(Read(device, ctx, view, packedImage) &&
                      Equal(packedImage, expected565, "terrain history Z/565"));
@@ -110,6 +110,12 @@ inline bool CheckFastPaths(ID3D11Device& device, ID3D11DeviceContext& ctx)
     depth[0] = 10;
     input.planes.changes = {2};
     FAST_REQUIRE(draw(2, false));
+    // Keep the depth and visibility keys intact. Only pixel zero is
+    // uncovered, while pixel one must still use the retinted high palette.
+    base[0] = 0xf81f;
+    base[1] = 0x07e0;
+    input.planes.changes = {3};
+    FAST_REQUIRE(draw(2, false));
     input.commands = std::span(commands).first(5);
     stream.commands = 5;
     FAST_REQUIRE(draw(3, false) && draw(2, false));
@@ -119,6 +125,8 @@ inline bool CheckFastPaths(ID3D11Device& device, ID3D11DeviceContext& ctx)
     // and cannot reinterpret an old 12-byte history as an 8-byte history.
     FAST_REQUIRE(draw(0, true, false) && draw(1, true, false) && draw(2, true, false) && draw(2, true));
     // Remove the terrain prefix and submit a single direct span over the full scene.
+    base[0] = base[1] = 0;
+    input.planes.changes = {4};
     input.commands = std::span(commands).last(1);
     stream = {};
     path = 0;

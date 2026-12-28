@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
+#include "audio/music_catalog.h"
+#include "game/instance_state.h"
 
 #include "always.h"
 #include "geometry.h"
@@ -38,6 +41,9 @@ AudioChannelDriver driver{};
 AudioAttribs standard{}, score{}, fade{};
 CRITICAL_SECTION driverLock;
 unsigned starts, stops;
+bool rejectStart;
+unsigned refused;
+std::atomic<unsigned> opens;
 unsigned char pcm;
 int catalogueSize = 2;
 bool finishOnCallback;
@@ -66,6 +72,7 @@ int __fastcall DriverStart(AudioChannel* current)
 {
     Require(current == &channel && current->sample && current->bytesInFrame > 0,
         "start the reserved WAV channel with decoded sample data");
+    if (rejectStart) { ++refused; return 1; }
     pcm = static_cast<unsigned char>(*current->frameData);
     ++starts;
     return 0;
@@ -116,16 +123,18 @@ void SetUp()
     Require(AudioStreamerInit() != 0, "start the production streamer thread");
 }
 
-void MakeWave(const char* path, unsigned char sample)
+void MakeWave(const char* path, unsigned char sample, unsigned bytes = 1024)
 {
-    // 1024 bytes of stereo PCM, 44.1 kHz, 16 bits per channel.
-    constexpr unsigned char header[] = {
+    // Stereo PCM, 44.1 kHz, 16 bits per channel.
+    unsigned char header[] = {
         'R','I','F','F', 0x24,0x04,0,0, 'W','A','V','E',
         'f','m','t',' ', 16,0,0,0, 1,0, 2,0, 0x44,0xac,0,0,
         0x10,0xb1,2,0, 4,0, 16,0, 'd','a','t','a', 0,4,0,0
     };
-    std::array<unsigned char, 1024> data;
-    data.fill(sample);
+    const auto riff = bytes + 36;
+    std::memcpy(header + 4, &riff, sizeof(riff));
+    std::memcpy(header + 40, &bytes, sizeof(bytes));
+    std::vector<unsigned char> data(bytes, sample);
     auto* file = std::fopen(path, "wb");
     Require(file && std::fwrite(header, 1, sizeof(header), file) == sizeof(header)
         && std::fwrite(data.data(), 1, data.size(), file) == data.size()
@@ -155,6 +164,16 @@ void Close(ThemeClass& theme)
         && !channel.CB_Stop && !channel.CB_NextFrame, "free the music channel, callback and sample");
 }
 
+void WaitForStart(ThemeClass& theme, unsigned expected)
+{
+    const auto deadline = GetTickCount64() + 3000;
+    while (starts < expected && GetTickCount64() < deadline) {
+        theme.AI();
+        if (starts < expected) Sleep(1);
+    }
+    Require(starts == expected, "publish exactly one queued song");
+}
+
 void CheckSwitch(ThemeClass& theme)
 {
     Open(theme);
@@ -164,16 +183,16 @@ void CheckSwitch(ThemeClass& theme)
     theme.AI();
     Require(starts == 1 && pcm == firstPCM && theme.Still_Playing(), "allow the first track to fade");
     Advance(700);
-    theme.AI();
+    WaitForStart(theme, 2);
     Require(starts == 2 && stops == 1 && pcm == secondPCM && theme.What_Is_Playing() == secondTheme,
         "start the queued track after the fade completes");
     theme.Set_Repeat(true);
     FinishTrack();
-    theme.AI();
+    WaitForStart(theme, 3);
     Require(starts == 3 && pcm == secondPCM, "repeat the current track after completion");
     theme.Set_Repeat(false);
     FinishTrack();
-    theme.AI();
+    WaitForStart(theme, 4);
     Require(starts == 4 && pcm == firstPCM, "advance to the next allowed track after completion");
     theme.Stop(false);
     Require(!theme.Still_Playing() && theme.What_Is_Playing() == THEME_NONE,
@@ -240,6 +259,171 @@ void CheckMissingThemeWhileFading(ThemeClass& theme)
     Close(theme);
 }
 
+void CheckCache(ThemeClass& theme)
+{
+    using namespace YR::Music;
+    CreateDirectoryW(L"Cache", nullptr);
+    const char* cache = "Cache\\music-duration-v1.bin";
+    auto corrupt = [&] {
+        auto* file = std::fopen(cache, "wb");
+        Require(file && std::fwrite("bad", 1, 3, file) == 3 && !std::fclose(file), "write incomplete cache");
+    };
+    corrupt();
+    Open(theme);
+    Require(lastScan.hits == 0 && lastScan.recorded == 2 && lastScan.wrote, "replace incomplete cache");
+    Close(theme);
+    Open(theme);
+    Require(lastScan.hits == 2 && !lastScan.wrote, "reuse persisted metadata without rewriting");
+    MakeWave("av03_b.WAV", secondPCM, 176400);
+    theme.Scan();
+    Require(lastScan.hits == 1 && lastScan.wrote && theme.Track_Length(secondTheme) == 1,
+        "invalidate only the changed song");
+    corrupt();
+    YR::Spawn::secondaryInstance = true;
+    theme.Scan();
+    Require(!lastScan.hits && !lastScan.wrote && theme.Track_Length(secondTheme) == 1,
+        "secondary instance ignores a broken cache without writing it");
+    YR::Spawn::secondaryInstance = false;
+    Close(theme);
+}
+
+HANDLE entered, releaseRead;
+DWORD mainThread;
+void HoldRead()
+{
+    Require(GetCurrentThreadId() != mainThread, "no disk open on game thread");
+    SetEvent(entered);
+    Require(WaitForSingleObject(releaseRead, 3000) == WAIT_OBJECT_0, "game thread never joins on a music tick");
+}
+
+void CheckCancel(ThemeClass& theme)
+{
+    Open(theme);
+    mainThread = GetCurrentThreadId();
+    entered = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    releaseRead = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    YR::Music::beforeOpen = HoldRead;
+    theme.Queue_Song(THEME_FIRST);
+    theme.AI();
+    Require(WaitForSingleObject(entered, 3000) == WAIT_OBJECT_0, "read pending on worker");
+    theme.AI();
+    theme.Queue_Song(secondTheme);
+    theme.AI();
+    Require(!starts && theme.What_Is_Playing() == secondTheme, "last request wins during a blocked read");
+    SetEvent(releaseRead);
+    WaitForStart(theme, 1);
+    Require(pcm == secondPCM, "never publish stale audio");
+    FinishTrack();
+    ResetEvent(entered);
+    ResetEvent(releaseRead);
+    theme.AI();
+    Require(WaitForSingleObject(entered, 3000) == WAIT_OBJECT_0, "automatic advance pending");
+    theme.Stop(true);
+    SetEvent(releaseRead);
+    theme.AI();
+    Require(starts == 1 && theme.What_Is_Playing() == THEME_NONE, "cancel preparation on stop");
+    Close(theme);
+    YR::Music::beforeOpen = nullptr;
+    CloseHandle(entered);
+    CloseHandle(releaseRead);
+}
+
+void CheckUnreadable(ThemeClass& theme)
+{
+    Open(theme);
+    for (auto name : {"av03_a.WAV", "av03_b.WAV"}) {
+        auto file = std::fopen(name, "wb");
+        Require(file && std::fwrite("bad!", 1, 4, file) == 4 && !std::fclose(file), "replace damaged track");
+    }
+    theme.Scan();
+    Require(!theme.Is_Allowed(THEME_FIRST) && !theme.Is_Allowed(secondTheme)
+        && !YR::Music::lastScan.recorded, "unparseable headers do not enter the playlist or cache");
+    theme.Queue_Song(THEME_PICK_ANOTHER);
+    theme.AI();
+    Require(!starts && !theme.Still_Playing(), "keep an automatic selection pending across an empty scan");
+    MakeWave("av03_b.WAV", secondPCM);
+    theme.Scan();
+    WaitForStart(theme, 1);
+    Require(pcm == secondPCM, "resume after the only readable track is restored");
+    Close(theme);
+}
+
+void CheckChannel(ThemeClass& theme)
+{
+    Open(theme);
+    YR::Music::beforeOpen = [] { ++opens; };
+    const auto reject = [&](ThemeType track, unsigned attempt) {
+        rejectStart = true;
+        theme.Queue_Song(track);
+        const auto deadline = GetTickCount64() + 3000;
+        while (refused < attempt && GetTickCount64() < deadline) {
+            theme.AI();
+            if (refused < attempt) Sleep(1);
+        }
+        Require(refused == attempt && theme.Is_Allowed(track) && !theme.Still_Playing(),
+            "driver failure leaves a valid prepared song pending");
+        rejectStart = false;
+    };
+    reject(THEME_FIRST, 1);
+    Advance(999);
+    theme.AI();
+    Require(!starts && opens == 1, "do not hammer the driver or re-open the file");
+    Advance(1);
+    WaitForStart(theme, 1);
+    Require(pcm == firstPCM && opens == 1, "start a previously primed track from the first sample");
+    FinishTrack();
+    reject(secondTheme, 2);
+    theme.Queue_Song(THEME_FIRST);
+    WaitForStart(theme, 2);
+    Require(pcm == firstPCM && opens == 3, "new selection cancels an outstanding retry");
+    Close(theme);
+    YR::Music::beforeOpen = nullptr;
+}
+
+void CheckPause(ThemeClass& theme)
+{
+    Open(theme);
+    theme.Queue_Song(THEME_FIRST);
+    theme.AI();
+    AudioStreamerPauseAllStreams();
+    theme.AI();
+    Require(!starts, "do not publish music while the driver is paused");
+    AudioStreamerResumeAllStreams();
+    WaitForStart(theme, 1);
+    Require(pcm == firstPCM, "resume the original request");
+    FinishTrack();
+    MakeWave("av03_b.WAV", 0x76, 2048);
+    theme.Queue_Song(secondTheme);
+    WaitForStart(theme, 2);
+    Require(pcm == 0x76, "resolve a replaced member using the game filesystem");
+    Close(theme);
+}
+
+#if defined(YR_HAVE_AUDIO_OGG)
+void CheckOgg(ThemeClass& theme, const char* fixture)
+{
+    Require(CopyFileA(fixture, "av03_a.ogg", FALSE), "install the Vorbis override fixture");
+    Open(theme);
+    Require(theme.Track_Length(THEME_FIRST) == 1, "valid OGG overrides the short WAV");
+    theme.Scan();
+    Require(YR::Music::lastScan.hits == 2 && theme.Track_Length(THEME_FIRST) == 1,
+        "warm OGG and WAV duration lookup");
+    theme.Queue_Song(THEME_FIRST);
+    WaitForStart(theme, 1);
+    Require(channel.sample->Format->Rate == 22050 && channel.sample->Format->Channels == 1,
+        "publish the decoded OGG, not the underlying stereo WAV");
+    Close(theme);
+    MakeWave("av03_a.ogg", 0x77);
+    Open(theme);
+    Require(!theme.Track_Length(THEME_FIRST), "invalid OGG falls back to the stereo WAV");
+    theme.Queue_Song(THEME_FIRST);
+    WaitForStart(theme, 2);
+    Require(pcm == firstPCM && channel.sample->Format->Rate == 44100, "WAV fallback survives async open");
+    Close(theme);
+    Require(std::remove("av03_a.ogg") == 0, "close the OGG stream and fixture");
+}
+#endif
+
 void CheckReopen(ThemeClass& theme)
 {
     DWORD before;
@@ -270,6 +454,7 @@ void CheckReopen(ThemeClass& theme)
 // Keep the game-facing Theme, WPAudio and loose-file implementations in the
 // executable. Supply the surrounding catalogue, game state and CD/MIX seams.
 ThemeClass Theme;
+namespace GameExtensions::Battle { void ForgetMusic() noexcept {} }
 SessionClass Session;
 GameOptionsClass Options;
 Random2Class NonCriticalRandomNumber;
@@ -348,7 +533,7 @@ SideType CCINIClass::Get_Side(const char*, const char*, SideType fallback) const
 
 int main(int argc, char** argv)
 {
-    Require(argc == 2, "select a lifecycle scenario");
+    Require(argc == 2 || argc == 3, "select a lifecycle scenario");
     MakeWave("av03_a.WAV", firstPCM);
     MakeWave("av03_b.WAV", secondPCM);
     SetUp();
@@ -357,6 +542,14 @@ int main(int argc, char** argv)
     else if (std::strcmp(argv[1], "stop-fading") == 0) CheckStopFading(Theme);
     else if (std::strcmp(argv[1], "missing-during-fade") == 0) CheckMissingThemeWhileFading(Theme);
     else if (std::strcmp(argv[1], "reopen") == 0) CheckReopen(Theme);
+    else if (std::strcmp(argv[1], "cache") == 0) CheckCache(Theme);
+    else if (std::strcmp(argv[1], "cancel") == 0) CheckCancel(Theme);
+    else if (std::strcmp(argv[1], "pause") == 0) CheckPause(Theme);
+    else if (std::strcmp(argv[1], "channel") == 0) CheckChannel(Theme);
+    else if (std::strcmp(argv[1], "unreadable") == 0) CheckUnreadable(Theme);
+#if defined(YR_HAVE_AUDIO_OGG)
+    else if (argc == 3 && std::strcmp(argv[1], "ogg") == 0) CheckOgg(Theme, argv[2]);
+#endif
     else Require(false, "unknown lifecycle scenario");
     AudioStreamerDeinit();
     DeleteCriticalSection(&driverLock);

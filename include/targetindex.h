@@ -78,6 +78,10 @@ public:
         return n ? n->Data : nullptr;
     }
     int Count() const { return static_cast<int>(live); }
+    // Within a presentation batch, matching both this sequence and Count()
+    // proves that no Add, Remove or nonempty Clear has changed registration.
+    // Sorting and compaction preserve both. No new per-object data or writes.
+    unsigned long long RegistrationSequence() const noexcept { return serial; }
     // The command stream starts over only when all three queues retire.
     // Emptying or compacting the target table must never restart it.
     void ResetPowerCommands() { lastPowerStamp = 0; }

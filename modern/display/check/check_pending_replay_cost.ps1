@@ -68,9 +68,15 @@ try {
                 if ($LASTEXITCODE) { throw "C8 $trace failed" }
                 if ($trace -ne 'off') {
                     $rows = Import-Csv -LiteralPath $csv
-                    if ($rows.Count -ne 4096 -or $rows[-1].commands -ne '4095' -or
-                        $rows[-1].caller -ne 'cost.lock' -or ($trace -eq 'fast' -and $rows[-1].caller_rvas) -or
-                        ($trace -eq 'default' -and !$rows[-1].caller_rvas)) {
+                    if ($rows.Count -ne 4098 -or $rows[4095].commands -ne '4095' -or
+                        $rows[4095].caller -ne 'cost.lock' -or $rows[-2].operation -ne 'replay_selected' -or
+                        $rows[-2].reason -ne 'region' -or $rows[-2].caller -ne 'XSurface.Get_Pixel' -or
+                        $rows[-2].commands -ne '2' -or $rows[-2].x -ne '4' -or $rows[-2].y -ne '2' -or
+                        $rows[-2].width -ne '1' -or $rows[-2].height -ne '1' -or
+                        $rows[-1].reason -ne 'unbounded' -or $rows[-1].caller -ne 'DSurface.Lock' -or
+                        $rows[-1].width -ne '12' -or $rows[-1].height -ne '6' -or
+                        ($trace -eq 'fast' -and ($rows[-2].caller_rvas -or $rows[-1].caller_rvas)) -or
+                        ($trace -eq 'default' -and (!$rows[-2].caller_rvas -or !$rows[-1].caller_rvas))) {
                         throw "C8 $trace log mismatch"
                     }
                 }

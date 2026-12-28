@@ -20,6 +20,8 @@ list(REMOVE_ITEM game_sources
 
 add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     ${game_sources}
+    ../audio/music_catalog.cpp
+    battle_assets.cpp
     building_index.cpp
     production_index.cpp
     ares_radar_jam.cpp
@@ -389,13 +391,15 @@ if(BUILD_TESTING)
         target_compile_features(yr_${check}_check PRIVATE cxx_std_20)
         add_test(NAME yr_${check}_check COMMAND yr_${check}_check)
     endforeach()
-    foreach(check IN ITEMS cpu_pair parallel_bins approach_walk bank_path bank_tiles zone_graph)
+    foreach(check IN ITEMS cpu_pair parallel_bins render_preparation world_frame_lifetime ecs_world approach_walk bank_path bank_tiles zone_graph)
         add_executable(yr_${check}_check ${check}_check.cpp)
         target_compile_features(yr_${check}_check PRIVATE cxx_std_20)
         target_compile_definitions(yr_${check}_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
         add_test(NAME yr_${check}_check COMMAND yr_${check}_check)
         set_tests_properties(yr_${check}_check PROPERTIES TIMEOUT 45)
     endforeach()
+    # The ECS world check also compares intentionally reversed chunk completion.
+    set_tests_properties(yr_ecs_world_check yr_zone_graph_check PROPERTIES ENVIRONMENT "YR_X64_ECS_WORKERS=3")
     # Differential tests only. Benchmark modes remain explicit command-line options.
     add_executable(yr_cpu05c_check cpu05c_check.cpp ../../src/fastmath.cpp)
     target_link_libraries(yr_cpu05c_check PRIVATE yr_modern_core)

@@ -182,6 +182,11 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
         if (!Check(command.mode == SceneRasterMode::IndexedSprite && command.depthWrite == unsigned(write)
             && command.tint == (write ? 0 : tint) && command.x == 3 && command.y == 3 && command.width == 9 && command.height == 4,
             "wrong indexed command geometry or material")) return false;
+        // The clipped raw source and palette were already reused above. A
+        // sample of the original transparent index must not paint the SHP,
+        // even when the rest of the command can write depth.
+        if (!Check(target->Get_Pixel({5, 3}) == Background && frame.Pending_Count() == 2,
+            "transparent index caused a CPU replay before GPU publication")) return false;
         {
             SpriteLockScope inspect(target.get());
             if (!Read(*target, actual) || !Check(actual == blank, "CPU painted the deferred sprite")) return false;

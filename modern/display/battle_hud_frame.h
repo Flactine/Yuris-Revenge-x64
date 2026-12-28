@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include "battle_presentation.h"
+#include "bloom_settings.h"
+#include <bit>
+#include <cstring>
+#include <memory>
+#include <new>
+
+namespace YR::Display {
+struct ScenePresentation {
+    BattlePresentation layout{};
+    BloomSettings bloom{};
+    bool rgb888{};
+};
+
+// Lives on the window stack for one Draw_Then_Present callback. Only the
+// final compositor settings travel out of the source borrow. Raster output
+// remains owned by the presenter that created it.
+struct PendingSceneComposition {
+    ScenePresentation settings{};
+    std::uint64_t device{};
+};
+
+inline bool UseSealedFrame() noexcept
+{
+    static const bool enabled = [] {
+        char value[2]{};
+        return GetEnvironmentVariableA("YR_X64_SEALED_FRAME", value, sizeof value) == 1 && value[0] == '1';
+    }();
+    return enabled;
+}
+
+// Includes the final, logical-resolution layers rendered after the world.
+// Texture revisions identify pixel content only. Opacity, backdrop and crop
+// can change independently, notably during subtitles and sidebar transitions.
+struct BattleHudView {
+    const BattleHud::Layer* layers{};
+    unsigned mask{};
+    SIZE logical{};
+    UINT drawerWidth{}, radarLift{};
+
+    static BattleHudView Current() noexcept
+    {
+        return {battleHud.layers, battleHud.mask, battleHud.Logical(),
+            battlePresentation.drawerWidth, battlePresentation.radarLift};
+    }
+};
+
+class BattleHudFrame {
+    struct Image {
+        std::unique_ptr<unsigned short[]> pixels;
+        std::size_t bytes{};
+    };
+    Image images[BattleHud::Capacity];
+    BattleHud::Layer layers[BattleHud::Capacity]{};
+    BattleHudView view{};
+    std::size_t allocated{}, copied{};
+
+    bool Fail() noexcept { Reset(); return false; }
+    void Release(unsigned mask) noexcept
+    {
+        // Only layers disappearing from the published mask own obsolete storage.
+        while (mask) {
+            const auto index = std::countr_zero(mask);
+            mask &= mask - 1;
+            allocated -= images[index].bytes;
+            images[index] = {};
+            layers[index] = {};
+        }
+    }
+public:
+    static constexpr std::size_t MaxBytes = 16u * 1024 * 1024;
+    BattleHudFrame() = default;
+    BattleHudFrame(const BattleHudFrame&) = delete;
+    BattleHudFrame& operator=(const BattleHudFrame&) = delete;
+    const BattleHudView& View() const noexcept { return view; }
+    std::size_t CopiedBytes() const noexcept { return copied; }
+    std::size_t AllocatedBytes() const noexcept { return allocated; }
+    void Reset() noexcept
+    {
+        Release(view.mask);
+        view = {};
+        copied = 0;
+    }
+
+    // One pass over enabled bits at publication. No read of a prior source
+    // pointer, no full-screen copy and no per-frame allocation for stable sizes.
+    bool Capture(const BattleHudView& source, std::size_t budget = MaxBytes) noexcept
+    {
+        constexpr unsigned valid = ~0u >> (32 - BattleHud::Capacity);
+        if (!source.mask) { Reset(); return true; }
+        if (!source.layers || (source.mask & ~valid) || source.logical.cx <= 0 || source.logical.cy <= 0)
+            return Fail();
+        Release(view.mask & ~source.mask);
+        if (budget > MaxBytes || allocated > budget) return Fail();
+        view = source;
+        view.layers = layers;
+        copied = 0;
+        unsigned active = source.mask;
+        while (active) {
+            const auto index = std::countr_zero(active);
+            active &= active - 1;
+            const auto& layer = source.layers[index];
+            const auto& r = layer.bounds;
+            if (!layer.data || !layer.revision || r.left < 0 || r.top < 0 ||
+                r.right <= r.left || r.bottom <= r.top ||
+                r.right > source.logical.cx || r.bottom > source.logical.cy) return Fail();
+            const auto row = std::size_t(r.right - r.left) * sizeof(unsigned short);
+            const auto height = std::size_t(r.bottom - r.top);
+            auto& image = images[index];
+            // Count even the old layers we have not reached yet. A resize
+            // may otherwise temporarily hold almost two complete HUDs.
+            if (row > layer.pitch || row > (budget - allocated + image.bytes) / height) return Fail();
+            const auto bytes = row * height;
+            auto& saved = layers[index];
+            if (saved.revision != layer.revision || saved.pitch != row || image.bytes != bytes) {
+                if (image.bytes != bytes) {
+                    allocated -= image.bytes;
+                    image = {};
+                    image.pixels.reset(new (std::nothrow) unsigned short[bytes / sizeof(unsigned short)]);
+                    if (!image.pixels) return Fail();
+                    allocated += bytes;
+                    image.bytes = bytes;
+                }
+                auto* dest = reinterpret_cast<unsigned char*>(image.pixels.get());
+                const auto* src = reinterpret_cast<const unsigned char*>(layer.data);
+                if (row == layer.pitch) std::memcpy(dest, src, bytes);
+                else {
+                    // Padded rows may start in a larger surface. Copy only the
+                    // published rectangle, never a neighbour's pixels or pitch.
+                    for (std::size_t y = 0; y < height; ++y)
+                        std::memcpy(dest + y * row, src + y * layer.pitch, row);
+                }
+                copied += bytes;
+            }
+            saved = layer;
+            saved.data = image.pixels.get();
+            saved.pitch = UINT(row);
+        }
+        return true;
+    }
+};
+}

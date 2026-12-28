@@ -7,6 +7,13 @@ if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
 endif()
 
 enable_testing()
+# Compile each fixed host entry once per worker. Shader and device objects
+# are still created for every test, including simulated device changes.
+option(YR_CHECK_CACHE_DXBC "Reuse identical host bytecode within a standalone check" ON)
+if(YR_CHECK_CACHE_DXBC)
+    add_compile_definitions(YR_CHECK_CACHE_DXBC)
+endif()
+
 add_executable(yr_dx11_smaa_check dx11_smaa_check.cpp)
 target_compile_features(yr_dx11_smaa_check PRIVATE cxx_std_20)
 target_compile_definitions(yr_dx11_smaa_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

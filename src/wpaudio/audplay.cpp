@@ -4,6 +4,15 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && (defined(YR_X64_DX11) || defined(YR_MUSIC_CHECK))
+#define YR_MUSIC_WORKER
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <utility>
+#include "audio/music_catalog.h"
+#endif
 #include <string.h>
 #include "always.h"
 #include "wwfile.h"
@@ -88,6 +97,9 @@ struct AudioStreamer
 	int bytes_left;
 	int frame_size;
 	char stream_name[80];
+#if defined(YR_MUSIC_WORKER)
+	bool privateMusicFile;
+#endif
 #if defined(YR_AUDIO_OGG)
 	AudioOggStream * ogg;
 #endif
@@ -143,7 +155,11 @@ static int recalcBuffering(AudioStreamer * as, TimeStamp buffering, AudioFormat 
 		return 0;
 	}
 #endif
-	as->frame_size = AudioFormatBytes(format, as->channel->frameTime * 2);
+#if defined(YR_MUSIC_WORKER)
+	// A private, unpublished music stream already has its captured frame size.
+	if (as->channel)
+#endif
+		as->frame_size = AudioFormatBytes(format, as->channel->frameTime * 2);
 	if (STM_StreamTotalBytes(stm) != size) {
 		STM_StreamDestroyBuffers(stm);
 		buffer = STM_SBufferCreate(size, 0);
@@ -160,7 +176,15 @@ static int streamFill(AudioStreamer * as, TimeStamp amount)
 	int transfered;
 	int result;
 
-	EnterCriticalSection(&streamLock);
+#if defined(YR_MUSIC_WORKER)
+	// Private priming has its own handle, decoder and ring, and no channel.
+	const bool live = as->channel != nullptr;
+	const bool legacyRead = live && !as->privateMusicFile;
+#else
+	const bool live = true;
+	const bool legacyRead = true;
+#endif
+	if (live) EnterCriticalSection(&streamLock);
 	if (amount) {
 		bytes = AudioFormatBytes(&as->format, amount);
 		if (bytes > as->bytes_left) {
@@ -169,7 +193,7 @@ static int streamFill(AudioStreamer * as, TimeStamp amount)
 	} else {
 		bytes = as->bytes_left;
 	}
-	Game::IsReadingAudioFile = true;
+	if (legacyRead) Game::IsReadingAudioFile = true;
 #if defined(YR_AUDIO_OGG)
 	if (as->ogg) {
 		transfered = 0;
@@ -199,12 +223,12 @@ static int streamFill(AudioStreamer * as, TimeStamp amount)
 	} else
 #endif
 	result = STM_AccessFileTransfer(as->in, as->file, bytes, &transfered);
-	Game::IsReadingAudioFile = false;
+	if (legacyRead) Game::IsReadingAudioFile = false;
 	as->bytes_left -= transfered;
 	if (as->bytes_left <= 0 || result == STM_EOF || result == STM_FAIL) {
 		as->flags &= ~AS_FILL;
 	}
-	LeaveCriticalSection(&streamLock);
+	if (live) LeaveCriticalSection(&streamLock);
 	return transfered;
 }
 
@@ -282,6 +306,9 @@ void AudioStreamerDeinit(void)
 	if (!initialized) {
 		return;
 	}
+#if defined(YR_MUSIC_WORKER)
+	YR::Music::Shutdown();
+#endif
 	if (threadCreated) {
 		thread.quit = 1;
 		while (!thread.done) {
@@ -418,6 +445,9 @@ static int __fastcall streamStop(AudioChannel * channel)
 // FUNCTION: GAMEMD 0x00407A90
 void __fastcall AudioStreamerDestroy(AudioStreamer * as)
 {
+#if defined(YR_MUSIC_WORKER)
+	YR::Music::Cancel(as);
+#endif
 	if (as->nd.prev != &as->nd) {
 		EnterCriticalSection(&streamLock);
 		ListNodeRemove(&as->nd);
@@ -462,6 +492,68 @@ void __fastcall AudioStreamerSetFadeAttribs(AudioStreamer * as, AudioAttribs * a
 	as->channel->FadeAttribs = attribs;
 }
 
+static bool readStreamFormat(AudioStreamer * as, bool isOgg)
+{
+	as->file->SkipCDCheck = true;
+#if defined(YR_AUDIO_OGG)
+	if (isOgg) {
+		int rate = 0;
+		int channels = 0;
+		long long frames = 0;
+		AudioOggStream * ogg = AudioOggOpen(as->file, &rate, &channels, &frames);
+		if (!ogg) {
+			return false;
+		}
+		as->ogg = ogg;
+		AudioFormatInit(&as->format);
+		as->format.Flags = mAUDIO_FORMAT_PCM;
+		as->format.Compression = AUDIO_COMPRESS_NONE;
+		as->format.Rate = rate;
+		as->format.Channels = channels;
+		as->format.SampleWidth = 2;
+		AudioFormatUpdate(&as->format);
+		as->total_bytes = static_cast<int>(frames * channels * 2);
+	} else
+#endif
+	{
+		if (!AudioFormatReadWaveFile(as->file, &as->format, &as->total_bytes)) {
+			return false;
+		}
+	}
+	as->bytes_left = as->total_bytes;
+	as->data_start = as->file->Seek(0, SEEK_CUR);
+	return true;
+}
+
+static int startBufferedStream(AudioStreamer * as)
+{
+	STM_AccessGetBlock(as->out);
+	as->sample.Data = (char *)as->out->Block.Data;
+	as->sample.Bytes = AudioFormatBytes(&as->format, as->channel->frameTime);
+	if (as->sample.Bytes > as->out->Block.Bytes) {
+		as->sample.Bytes = as->out->Block.Bytes;
+	}
+	as->sample.Format = &as->format;
+	as->pending_bytes = as->sample.Bytes;
+	AudioLevelSet(&as->channel->ChannelAttribs.VolumeLevel, AUDIO_VOLUME_MAX);
+	AudioChannelSetSample(as->channel, &as->sample);
+	as->flags |= AS_PLAYING;
+	if (AudioChannelStart(as->channel)) {
+		as->flags &= ~AS_PLAYING;
+		return 0;
+	}
+	as->start_time_stamp = AudioGetTime();
+	as->end_time_stamp = as->start_time_stamp;
+	as->flags |= AS_FILL;
+	return 1;
+}
+
+#if defined(YR_MUSIC_WORKER)
+#undef max
+#include "audio/music_prepare.inc"
+#define max(a, b) (((a) > (b)) ? (a) : (b))
+#endif
+
 // FUNCTION: GAMEMD 0x00407B60
 int __fastcall AudioStreamerPlayWAV(AudioStreamer * as, const char * filename, int flag)
 {
@@ -474,6 +566,10 @@ int __fastcall AudioStreamerPlayWAV(AudioStreamer * as, const char * filename, i
 	if (Locked(&as->lock)) {
 		return 0;
 	}
+#if defined(YR_MUSIC_WORKER)
+	YR::Music::Cancel(as);
+	as->privateMusicFile = false;
+#endif
 	streamStopChannel(as);
 #if defined(YR_AUDIO_OGG)
 	if (as->ogg) {
@@ -503,34 +599,11 @@ int __fastcall AudioStreamerPlayWAV(AudioStreamer * as, const char * filename, i
 		as->file = NULL;
 		goto error;
 	}
-	as->file->SkipCDCheck = true;
 #if defined(YR_AUDIO_OGG)
-	if (extension && _stricmp(extension, ".ogg") == 0) {
-		int rate = 0;
-		int channels = 0;
-		long long frames = 0;
-		AudioOggStream * ogg = AudioOggOpen(as->file, &rate, &channels, &frames);
-		if (!ogg) {
-			goto error;
-		}
-		as->ogg = ogg;
-		AudioFormatInit(&as->format);
-		as->format.Flags = mAUDIO_FORMAT_PCM;
-		as->format.Compression = AUDIO_COMPRESS_NONE;
-		as->format.Rate = rate;
-		as->format.Channels = channels;
-		as->format.SampleWidth = 2;
-		AudioFormatUpdate(&as->format);
-		as->total_bytes = static_cast<int>(frames * channels * 2);
-	} else
+	if (!readStreamFormat(as, extension && _stricmp(extension, ".ogg") == 0)) goto error;
+#else
+	if (!readStreamFormat(as, false)) goto error;
 #endif
-	{
-		if (!AudioFormatReadWaveFile(as->file, &as->format, &as->total_bytes)) {
-			goto error;
-		}
-	}
-	as->bytes_left = as->total_bytes;
-	as->data_start = as->file->Seek(0, SEEK_CUR);
 	if (as->in) {
 		STM_AccessRelease(as->in);
 		as->in = NULL;
@@ -554,29 +627,7 @@ int __fastcall AudioStreamerPlayWAV(AudioStreamer * as, const char * filename, i
 	if (!streamFill(as, time)) {
 		goto cleanup;
 	}
-	STM_AccessGetBlock(as->out);
-	as->sample.Data = (char *)as->out->Block.Data;
-	as->sample.Bytes = AudioFormatBytes(&as->format, as->channel->frameTime);
-	if (as->sample.Bytes > as->out->Block.Bytes) {
-		as->sample.Bytes = as->out->Block.Bytes;
-	}
-	as->sample.Format = &as->format;
-	as->pending_bytes = as->sample.Bytes;
-	AudioLevelSet(&as->channel->ChannelAttribs.VolumeLevel, AUDIO_VOLUME_MAX);
-	AudioChannelSetSample(as->channel, &as->sample);
-	as->flags |= AS_PLAYING;
-	if (AudioChannelStart(as->channel)) {
-		as->flags &= ~AS_PLAYING;
-		STM_AccessRelease(as->in);
-		as->in = NULL;
-		STM_AccessRelease(as->out);
-		as->out = NULL;
-		goto cleanup;
-	}
-	as->start_time_stamp = AudioGetTime();
-	as->end_time_stamp = as->start_time_stamp;
-	as->flags |= AS_FILL;
-	return 1;
+	if (startBufferedStream(as)) return 1;
 cleanup:
 error:
 #if defined(YR_AUDIO_OGG)
@@ -718,6 +769,9 @@ void AudioStreamerStarve(void)
 void AudioStreamerStopAllStreams(void)
 {
 	AudioStreamer * as;
+#if defined(YR_MUSIC_WORKER)
+	YR::Music::Cancel(nullptr);
+#endif
 
 	if (!initialized) {
 		return;

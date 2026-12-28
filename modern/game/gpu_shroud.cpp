@@ -12,6 +12,7 @@
 #include <bitset>
 #include <new>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace YR::Display {
@@ -518,10 +519,42 @@ void Shroud_Read(const Rect& screen) noexcept
 
 PublishedShroud::PublishedShroud() = default;
 PublishedShroud::~PublishedShroud() = default;
+PublishedShroud::PublishedShroud(PublishedShroud&&) noexcept = default;
+PublishedShroud& PublishedShroud::operator=(PublishedShroud&&) noexcept = default;
+
+void PublishedShroud::Lend_To(PublishedShroud& consumer) noexcept
+{
+    if (&consumer == this) return;
+    // This handoff and any retirement of a previous consumer cache belong
+    // to the device owner, never to the CPU preparation worker.
+    consumer.Reset();
+    consumer.snapshot = snapshot;
+    consumer.deviceEpoch = deviceEpoch;
+    consumer.mask = std::move(mask);
+    consumer.owner = std::exchange(owner, nullptr);
+    consumer.maskWidth = std::exchange(maskWidth, 0);
+    consumer.maskHeight = std::exchange(maskHeight, 0);
+    consumer.rendered = std::move(rendered);
+}
+
+void PublishedShroud::Restore_From(PublishedShroud& consumer) noexcept
+{
+    if (&consumer == this) return;
+    // Release_Device also invalidates a loan when the CPU picture survives
+    // device recovery. Never replace a cache produced during the loan.
+    if (Same_Loan(consumer) && !mask && !owner && !rendered) {
+        mask = std::move(consumer.mask);
+        owner = std::exchange(consumer.owner, nullptr);
+        maskWidth = std::exchange(consumer.maskWidth, 0);
+        maskHeight = std::exchange(consumer.maskHeight, 0);
+        rendered = std::move(consumer.rendered);
+    }
+    consumer.Reset();
+}
 
 bool PublishedShroud::Capture(const Rect& plane, const Rect& mapped) noexcept
 {
-    image.reset();
+    snapshot.image.reset();
     if (!Shroud_Deferred()) return false;
     const auto& bounds = capture.image->bounds;
     if (!plane.Is_Valid() || plane.X < 0 || plane.Y < bounds.Y ||
@@ -531,10 +564,10 @@ bool PublishedShroud::Capture(const Rect& plane, const Rect& mapped) noexcept
         return false;
     }
     const auto local = plane - bounds.Top_Left();
-    if (source != local || origin.X != mapped.X || origin.Y != mapped.Y) rendered.reset();
-    image = capture.image;
-    source = local;
-    origin = mapped.Top_Left();
+    if (snapshot.source != local || snapshot.origin.X != mapped.X || snapshot.origin.Y != mapped.Y) rendered.reset();
+    snapshot.image = capture.image;
+    snapshot.source = local;
+    snapshot.origin = mapped.Top_Left();
     capture.start = true;
     capture.panOnly = false;
     return true;
@@ -542,28 +575,28 @@ bool PublishedShroud::Capture(const Rect& plane, const Rect& mapped) noexcept
 
 void PublishedShroud::Reset() noexcept
 {
-    image.reset();
+    snapshot.image.reset();
     Release_Device();
 }
 
 void PublishedShroud::Replay(std::span<unsigned short> alpha, unsigned width) const noexcept
 {
-    if (!image || !width || static_cast<unsigned>(origin.X) + source.Width > width ||
-        static_cast<unsigned>(origin.Y) + source.Height > alpha.size() / width) return;
+    if (!snapshot.image || !width || static_cast<unsigned>(snapshot.origin.X) + snapshot.source.Width > width ||
+        static_cast<unsigned>(snapshot.origin.Y) + snapshot.source.Height > alpha.size() / width) return;
     std::fill(alpha.begin(), alpha.end(), 127);
     const Output out{alpha.data(), static_cast<unsigned>(alpha.size()), 0, width};
     auto draw = [&](const ShroudStamp& stamp, const ShroudImage&) {
         out.Draw(stamp, stamp.area);
         return true;
     };
-    Visit(*image, nullptr, source, origin - source.Top_Left(), draw);
+    Visit(*snapshot.image, nullptr, snapshot.source, snapshot.origin - snapshot.source.Top_Left(), draw);
 }
 
 ID3D11ShaderResourceView* PublishedShroud::Resolve(ID3D11Device& device, ID3D11DeviceContext& context,
     unsigned width, unsigned height) noexcept
 {
-    if (!image || static_cast<unsigned>(origin.X) + source.Width > width ||
-        static_cast<unsigned>(origin.Y) + source.Height > height) return nullptr;
+    if (!snapshot.image || static_cast<unsigned>(snapshot.origin.X) + snapshot.source.Width > width ||
+        static_cast<unsigned>(snapshot.origin.Y) + snapshot.source.Height > height) return nullptr;
     if (!mask || owner != &device || maskWidth != width || maskHeight != height) {
         try {
             mask = std::make_unique<Dx11ShroudMask>();
@@ -576,18 +609,18 @@ ID3D11ShaderResourceView* PublishedShroud::Resolve(ID3D11Device& device, ID3D11D
         maskWidth = width;
         maskHeight = height;
         rendered.reset();
-    } else if (rendered == image) {
+    } else if (rendered == snapshot.image) {
         return mask->View();
     }
-    const auto& b = image->bounds;
-    const bool checkpoint = rendered && !image->previous && image->checkpointParent.lock() == rendered;
-    bool reuse = checkpoint || (rendered && image->previous == rendered);
-    if (reuse && (image->pan.X || image->pan.Y)) {
+    const auto& b = snapshot.image->bounds;
+    const bool checkpoint = rendered && !snapshot.image->previous && snapshot.image->checkpointParent.lock() == rendered;
+    bool reuse = checkpoint || (rendered && snapshot.image->previous == rendered);
+    if (reuse && (snapshot.image->pan.X || snapshot.image->pan.Y)) {
         // A cropped scene has no pixels just outside its window. Rebuild the
         // visible subset from the retained commands in that case.
         const Rect all(0, 0, b.Width, b.Height);
-        const auto keep = Intersect(all, all + image->pan) + origin;
-        reuse = source == all && SUCCEEDED(mask->Move(keep, keep.Top_Left() - image->pan));
+        const auto keep = Intersect(all, all + snapshot.image->pan) + snapshot.origin;
+        reuse = snapshot.source == all && SUCCEEDED(mask->Move(keep, keep.Top_Left() - snapshot.image->pan));
     }
     if (!reuse) mask->Fill();
     const ShroudImage* batch = nullptr;
@@ -608,12 +641,12 @@ ID3D11ShaderResourceView* PublishedShroud::Resolve(ID3D11Device& device, ID3D11D
         }
         return true;
     };
-    if (!Visit(*image, reuse ? rendered.get() : nullptr, source, origin - source.Top_Left(), draw) ||
+    if (!Visit(*snapshot.image, reuse ? rendered.get() : nullptr, snapshot.source, snapshot.origin - snapshot.source.Top_Left(), draw) ||
         FAILED(mask->Apply())) {
         mask.reset();
         return nullptr;
     }
-    rendered = image;
+    rendered = snapshot.image;
     return mask->View();
 }
 

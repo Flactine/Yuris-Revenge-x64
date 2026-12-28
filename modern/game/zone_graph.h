@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <vector>
 
 namespace YR::Navigation {
@@ -20,29 +22,58 @@ struct Link {
     bool operator==(const Link&) const = default;
 };
 
+// The current map retains every live label until all movement classes have
+// completed. Only the simulation owner exchanges storage, in MZONE order.
+// No copying of a finished zone array or allocation on worker threads.
+class PendingLabels {
+    using Id = unsigned short;
+    std::unique_ptr<Id[]> spare;
+    unsigned capacity{};
+public:
+    Id* Prepare(unsigned count) noexcept {
+        if (capacity < count) {
+            auto* values = new (std::nothrow) Id[count];
+            if (!values) return nullptr;
+            spare.reset(values);
+            capacity = count;
+        }
+        return spare.get();
+    }
+
+    void Commit(Id*& live, unsigned count) noexcept {
+        auto* old = live;
+        live = spare.release();
+        spare.reset(old);
+        capacity = old ? count : 0;
+    }
+};
+
 class Components {
     using Id = unsigned short;
     std::vector<Id> terrain;
     std::vector<Link> previous, current;
     bool published = false;
 
-    static Id Root(Id* parent, Id v) {
+    static Id Root(Id* parent, Id v) noexcept {
         while (parent[v] != v) {
             parent[v] = parent[parent[v]];
             v = parent[v];
         }
         return v;
     }
-    static void Join(Id* parent, Link edge) {
+    static void Join(Id* parent, Link edge) noexcept {
         if (!parent[edge.a] || !parent[edge.b]) return;
         const Id a = Root(parent,edge.a), b = Root(parent,edge.b);
         if (a != b) parent[(std::max)(a,b)] = (std::min)(a,b);
     }
 public:
+    // Allocation belongs to the simulation owner, before dispatch. Prepared
+    // phases operate on one exclusive Components and stable value inputs only.
+    void PrepareBuild(int count) { terrain.resize(count); }
+
     template<class Allowed>
-    void Build(int count, Allowed allowed, const std::vector<Link>& edges) {
+    void BuildPrepared(int count, Allowed allowed, const std::vector<Link>& edges) noexcept(noexcept(allowed(0))) {
         published = false;
-        terrain.resize(count);
         terrain[0] = 0;
         for (int i=1; i<count; ++i) terrain[i] = allowed(i) ? Id(i) : 0;
         for (auto edge : edges) Join(terrain.data(),edge);
@@ -51,7 +82,16 @@ public:
         for (int i=1; i<count; ++i) terrain[i] = terrain[terrain[i]];
     }
 
-    bool Publish(const std::vector<Link>& links, Id* output) {
+    template<class Allowed>
+    void Build(int count, Allowed allowed, const std::vector<Link>& edges) {
+        PrepareBuild(count);
+        BuildPrepared(count,allowed,edges);
+    }
+
+    void PreparePublish(std::size_t linkCount) { current.reserve(linkCount); }
+
+    // PreparePublish(links.size()) is mandatory: push_back cannot allocate here.
+    bool PublishPrepared(const std::vector<Link>& links, Id* output) noexcept {
         current.clear();
         for (auto edge : links) {
             const auto a = terrain[edge.a], b = terrain[edge.b];
@@ -72,6 +112,11 @@ public:
         output[0] = 0xffff;
         published = true;
         return true;
+    }
+
+    bool Publish(const std::vector<Link>& links, Id* output) {
+        PreparePublish(links.size());
+        return PublishPrepared(links,output);
     }
 };
 }

@@ -11,9 +11,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "audio_prefetch.h"
 #include "voc.h"
+#include "game/battle_assets.h"
 #include "game/cpu_policy.h"
-#if defined(YR_HAVE_AUDIO_OGG)
 #include "audcache.h"
+#if defined(YR_HAVE_AUDIO_OGG)
 #include "audio/ogg_stream.h"
 #endif
 #include <algorithm>
@@ -24,10 +25,14 @@
 
 // ID slots are allocated on sound registration and never reorder the sorted IDX.
 struct LooseAudioTable {
+	static constexpr int SampleLimit =
+		AudioEventCacheBytes / (sizeof(AudioFrame) + AudioEventPageBytes) * AudioEventPageBytes;
 	struct Sample {
 		int id;
 		AudioIDXEntry entry;
 		bool ogg;
+		AudioIDXEntry cachedInfo{};
+		std::shared_ptr<unsigned char[]> resident;
 	};
 	struct Less {
 		bool operator()(std::string const& a, std::string const& b) const {
@@ -40,9 +45,14 @@ struct LooseAudioTable {
 	struct Bank {
 		std::unique_ptr<CCFileClass> file;
 		AudioPrefetch::Source source;
+		int length;
+		std::shared_ptr<unsigned char[]> resident;
 	};
 	std::vector<Bank> bags;
 	std::vector<unsigned char> sources;
+	// A sample opened during a scenario transition may still be filling pages.
+	std::shared_ptr<unsigned char[]> reading;
+	const unsigned char* cursor = nullptr;
 	bool prefetch = false;
 	bool eventHints = false;
 	// One bit per packed sample. Re-created with the bank, never serialized.
@@ -54,7 +64,7 @@ struct LooseAudioTable {
 	// Only the current cache miss owns scratch PCM. Vorbis end trimming can
 	// yield fewer frames than the granule duration, especially for short SFX.
 	std::unique_ptr<unsigned char[]> pcm;
-	int cursor = 0;
+	int pcmBytes = 0;
 
 	bool OpenOgg(std::string const& key, AudioIDXEntry& entry)
 	{
@@ -66,10 +76,8 @@ struct LooseAudioTable {
 		std::unique_ptr<AudioOggStream, decltype(&AudioOggClose)> stream(
 			AudioOggOpen(&file, &rate, &channels, &frames), AudioOggClose);
 		if (!stream) return false;
-		constexpr int pages = AudioEventCacheBytes / (sizeof(AudioFrame) + AudioEventPageBytes);
-		constexpr int capacity = pages * AudioEventPageBytes;
 		const int stride = channels * 2;
-		if (frames > capacity / stride) return false;
+		if (frames > SampleLimit / stride) return false;
 		const int bytes = static_cast<int>(frames) * stride;
 		std::unique_ptr<unsigned char[]> decoded(new (std::nothrow) unsigned char[bytes]);
 		if (!decoded) return false;
@@ -82,7 +90,8 @@ struct LooseAudioTable {
 		entry.Flags = 4 | (channels == 2 ? 1 : 0);
 		entry.ChunkSize = 0;
 		pcm = std::move(decoded);
-		cursor = 0;
+		pcmBytes = bytes;
+		cursor = pcm.get();
 		return true;
 	}
 #endif
@@ -145,6 +154,7 @@ static void HintPacked(AudioIDXData& bank, int id, bool movement) noexcept
 	const unsigned char bit = static_cast<unsigned char>(1u << (id % 8));
 	if (flags & bit) return;
 	const auto& bag = table.bags[table.sources[id]];
+	if (bag.resident || bag.file->Is_Resident()) return;
 	const auto& entry = bank.Samples[id];
 	const unsigned cost = (std::min)(unsigned(entry.Size), unsigned(AudioPrefetch::ReadLimit));
 	if (movement && cost > table.movementBudget) return;
@@ -231,7 +241,7 @@ AudioIDXData *Open_Audio_Banks(char const *filename, char const *path)
 		}
 		if (records.size() != before) {
 			AudioPrefetch::Source hint(bag->Get_File_Handle(), banks->prefetch && !bag->Is_Resident());
-			banks->bags.push_back({std::move(bag), std::move(hint)});
+			banks->bags.push_back({std::move(bag), std::move(hint), size, {}});
 		}
 	}
 
@@ -262,6 +272,105 @@ AudioIDXData *Open_Audio_Banks(char const *filename, char const *path)
 	}
 	idx->Loose = banks.release();
 	return idx.release();
+}
+}
+
+namespace YR::BattleAssets {
+namespace {
+void WarmBank(LooseAudioTable::Bank& bag, Budget& budget, Counts& count)
+{
+	if (bag.resident || bag.file->Is_Resident()) { ++count.resident; return; }
+	if (!budget.Fits(bag.length)) { ++count.skipped; return; }
+	// Reopen the resolved archive with an independent file position. Neither
+	// current playback nor the background hint worker shares this handle.
+	AudioPrefetch::Source source(bag.file->Get_File_Handle(), true);
+	LARGE_INTEGER start{};
+	start.QuadPart = bag.file->BiasStart;
+	if (source.Get() == INVALID_HANDLE_VALUE || !SetFilePointerEx(source.Get(), start, nullptr, FILE_BEGIN)) {
+		++count.failed;
+		return;
+	}
+	std::shared_ptr<unsigned char[]> bytes(new unsigned char[bag.length]);
+	DWORD got{};
+	if (!ReadFile(source.Get(), bytes.get(), bag.length, &got, nullptr) || got != DWORD(bag.length)) {
+		++count.failed;
+		return;
+	}
+	bag.resident = std::move(bytes);
+	budget.Charge(got, count);
+}
+
+void WarmLoose(AudioIDXData& bank, LooseAudioTable::Sample& sample, Budget& budget, Counts& count)
+{
+	if (sample.resident) { ++count.resident; return; }
+	if (!budget.remaining) { ++count.skipped; return; }
+	// Reuse the WAV/OGG decoder and precedence rules. Keep the registered
+	// metadata untouched until the first real OpenSample, even on failure.
+	struct Restore {
+		AudioIDXData& bank;
+		AudioIDXEntry& entry;
+		AudioIDXEntry saved;
+		~Restore() { bank.ClearCurrentSample(); entry = saved; }
+	} restore{bank, sample.entry, sample.entry};
+	if (!bank.OpenSample(sample.id)) { ++count.failed; return; }
+	const auto size = bank.CurrentSampleSize;
+	if (size <= 0) { ++count.failed; return; }
+	// Do not reserve more than the event cache can ever play. Keep the
+	// decoder's allocation (including trimmed tail bytes) for Vorbis.
+	if (size > LooseAudioTable::SampleLimit) { ++count.skipped; return; }
+	int charged = size;
+	std::shared_ptr<unsigned char[]> bytes;
+#if defined(YR_HAVE_AUDIO_OGG)
+	if (bank.Loose->pcm) {
+		charged = bank.Loose->pcmBytes;
+		if (!budget.Fits(charged)) { ++count.skipped; return; }
+		bytes = std::move(bank.Loose->pcm);
+	} else
+#endif
+	{
+		if (!budget.Fits(size)) { ++count.skipped; return; }
+		bytes.reset(new unsigned char[size]);
+		if (bank.ReadSample(bytes.get(), size) != size) { ++count.failed; return; }
+	}
+	sample.cachedInfo = sample.entry;
+	sample.resident = std::move(bytes);
+	budget.Charge(charged, count);
+}
+}
+
+void WarmSounds(AudioIDXData& bank, Budget& budget, Counts& packed, Counts& loose) noexcept
+{
+	auto* table = bank.Loose;
+	if (!table) return;
+	// Newer patches win in the IDX. Warm them first when memory is tight.
+	for (auto it = table->bags.rbegin(); it != table->bags.rend(); ++it) {
+		if (bank.PathFound) { ++packed.skipped; continue; }
+		try {
+			WarmBank(*it, budget, packed);
+		} catch (const std::bad_alloc&) {
+			++packed.failed;
+			budget.remaining = 0;
+		}
+	}
+	if (bank.CurrentSampleFile || table->cursor) {
+		loose.skipped += unsigned(table->slots.size());
+		return;
+	}
+	for (auto* slot : table->slots) {
+		try {
+			WarmLoose(bank, slot->second, budget, loose);
+		} catch (const std::bad_alloc&) {
+			++loose.failed;
+			budget.remaining = 0;
+		}
+	}
+}
+
+void ReleaseSounds(AudioIDXData& bank) noexcept
+{
+	if (!bank.Loose) return;
+	for (auto& bag : bank.Loose->bags) bag.resident.reset();
+	for (auto* slot : bank.Loose->slots) slot->second.resident.reset();
 }
 }
 #endif
@@ -522,6 +631,13 @@ int __fastcall AudioIDXData::OpenSample(int index)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (index >= SampleCount) {
 		const auto& slot = *Loose->slots[index - SampleCount];
+		if (slot.second.resident) {
+			*entry = slot.second.cachedInfo;
+			Loose->reading = slot.second.resident;
+			Loose->cursor = Loose->reading.get();
+			CurrentSampleSize = entry->Size;
+			return 1;
+		}
 #if defined(YR_HAVE_AUDIO_OGG)
 		if (slot.second.ogg && Loose->OpenOgg(slot.first, *entry)) {
 			CurrentSampleSize = entry->Size;
@@ -545,8 +661,19 @@ int __fastcall AudioIDXData::OpenSample(int index)
 		CurrentSampleSize = size;
 		return 1;
 	}
-	CurrentSampleFile = Loose && size_t(index) < Loose->sources.size()
-		? Loose->bags[Loose->sources[index]].file.get() : BagFile;
+	if (Loose && size_t(index) < Loose->sources.size()) {
+		const auto& bag = Loose->bags[Loose->sources[index]];
+		if (!PathFound && bag.resident) {
+			if (entry->Offset < 0 || entry->Size <= 0 || entry->Offset > bag.length - entry->Size) return 0;
+			Loose->reading = bag.resident;
+			Loose->cursor = Loose->reading.get() + entry->Offset;
+			CurrentSampleSize = entry->Size;
+			return 1;
+		}
+		CurrentSampleFile = bag.file.get();
+	} else {
+		CurrentSampleFile = BagFile;
+	}
 	if (!CurrentSampleFile) return 0;
 #else
 	CurrentSampleFile = (RawFileClass *)BagFile;
@@ -603,11 +730,11 @@ int __fastcall AudioIDXData::ReadSample(void * buffer, int bytes)
 {
 	int done;
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_HAVE_AUDIO_OGG)
-	if (!CurrentSampleFile && Loose && Loose->pcm) {
-		if (!buffer || bytes <= 0) return 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Loose && Loose->cursor) {
+		if (!buffer || bytes <= 0 || CurrentSampleSize <= 0) return 0;
 		done = (std::min)(bytes, CurrentSampleSize);
-		memcpy(buffer, Loose->pcm.get() + Loose->cursor, done);
+		memcpy(buffer, Loose->cursor, done);
 		Loose->cursor += done;
 		CurrentSampleSize -= done;
 		return done;
@@ -631,9 +758,14 @@ int __fastcall AudioIDXData::ReadSample(void * buffer, int bytes)
 void AudioIDXData::ClearCurrentSample(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Loose) {
+		Loose->cursor = nullptr;
+		Loose->reading.reset();
 #if defined(YR_HAVE_AUDIO_OGG)
-	if (Loose) Loose->pcm.reset();
+		Loose->pcm.reset();
+		Loose->pcmBytes = 0;
 #endif
+	}
 	CurrentSampleSize = 0;
 #endif
 	CurrentSampleFile = 0;

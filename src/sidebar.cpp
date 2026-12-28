@@ -113,6 +113,7 @@
 #include "game/ares_sw.h"
 #include "game/engine_production.h"
 #include "game/common_counts.h"
+#include "game/cameo_statistics.h"
 extern RGBClass DAT_00B0FA1C;
 #include "game/common_presentation.h"
 #include "game/common_draw.h"

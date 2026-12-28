@@ -1,11 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "parallel_bins.h"
+#include "world_geometry.h"
 #include "../display/dx11_scene_effects.h"
+#include "../display/raster_preparation.h"
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <random>
 #include <string_view>
+
+namespace YR::Display::RasterBins {
+// Block the actual work item at a deterministic point, without a sleep or
+// timeout in the rendering path. Its context must outlive the slot.
+struct PreparationTest {
+    HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    PreparationSlot slot;
+
+    static void CALLBACK Held(PTP_CALLBACK_INSTANCE instance, void* context, PTP_WORK work)
+    {
+        auto& test = *static_cast<PreparationTest*>(context);
+        WaitForSingleObject(test.gate, 5000);
+        PreparationSlot::Compute(instance, &test.slot, work);
+    }
+
+    bool Hold()
+    {
+        slot.Drain();
+        ResetEvent(gate);
+        return gate && (slot.work = Workers::SharedPool().Create(Held, this, 1)) != nullptr;
+    }
+
+    void Finish()
+    {
+        SetEvent(gate);
+        WaitForThreadpoolWorkCallbacks(slot.work, FALSE);
+    }
+
+    ~PreparationTest()
+    {
+        if (gate) SetEvent(gate);
+        slot.Drain();
+        if (gate) CloseHandle(gate);
+    }
+};
+}
 
 namespace {
 using namespace YR::Display;
@@ -72,6 +110,163 @@ Commands Generate(unsigned width, unsigned height, unsigned count, unsigned exte
         }
     }
     return cmds;
+}
+
+bool CheckPreparation()
+{
+    using Result = Preparation::Result;
+    if (!YR::Workers::AllowedHelpers()) {
+        PreparationSlot slot;
+        Preparation job;
+        CHECK(Mode() == PreparationMode::Disabled);
+        CHECK(!job.Start(slot, 32, 32, Commands(1, {0, 0, 1, 1})));
+        return true;
+    }
+    PreparationSchedule schedule;
+    for (const bool ready : {false, false, true, false, false, false}) {
+        CHECK(schedule.TryNext());
+        schedule.Finish(ready);
+    }
+    for (int i = 0; i < 8; ++i) CHECK(!schedule.Available() && !schedule.TryNext());
+    CHECK(schedule.Available() && schedule.TryNext());
+    PreparationTest test;
+    const Grid grid(1919, 1081);
+    std::vector<CommandBin> bins, reference;
+    std::vector<std::uint16_t> indices, expected;
+    const auto same = [](CommandBin a, CommandBin b) { return a.first == b.first && a.count == b.count; };
+    // Completion before the consumer, late return, discard on an early
+    // render failure, and reuse with a new scene.
+    for (unsigned trial = 0; trial != 4; ++trial) {
+        const bool blocked = trial == 1 || trial == 2;
+        if (blocked) CHECK(test.Hold());
+        auto source = Generate(1919, 1081, 4096 + trial, 77, 324 + trial);
+        source[0].mode = SceneRasterMode::Chrono;
+        source[1].mode = SceneRasterMode::DepthAntialiasLine;
+        std::vector<Footprint> proof(source.size()), recorded(source.size());
+        CHECK(Serial(grid, source, reference, expected, [](unsigned, const auto&) { return true; }, proof.data()));
+        {
+            Preparation job, other;
+            CHECK(job.Start(test.slot, 1919, 1081, source));
+            CHECK(!other.Start(test.slot, 1919, 1081, source));
+            CHECK(!job.Start(test.slot, 1919, 1081, source));
+            Commands().swap(source);
+            job.PrepareOutputs(bins, indices, recorded.data());
+            CHECK(recorded == proof && job.Active());
+            if (!blocked) test.Finish();
+            if (trial != 2) {
+                CHECK(job.Resolve(bins, indices) == (blocked ? Result::Late : Result::Ready));
+                CHECK(std::equal(bins.begin(), bins.end(), reference.begin(), reference.end(), same));
+                CHECK(indices == expected && !job.Active());
+                CHECK(job.Resolve(bins, indices) == Result::Serial);
+            }
+        }
+        if (blocked) {
+            Preparation other;
+            CHECK(!other.Start(test.slot, 1919, 1081, Commands(1, {0, 0, 1, 1})));
+            if (trial == 2) SetEvent(test.gate); // Drain owns the shutdown join.
+            else test.Finish();
+            test.slot.Drain();
+        }
+    }
+    Preparation bounds;
+    Commands huge(65537, {0, 0, 1, 1});
+    CHECK(!bounds.Start(test.slot, 1919, 1081, {}) && !bounds.Start(test.slot, 1919, 1081, huge));
+    huge.pop_back();
+    CHECK(!bounds.Start(test.slot, 4096, 2160, huge));
+    huge.back().x = (std::numeric_limits<int>::max)();
+    CHECK(!bounds.Start(test.slot, 3840, 2160, huge));
+    huge.back().x = 0;
+    CHECK(bounds.Start(test.slot, 3840, 2160, huge));
+    bounds.PrepareOutputs(bins, indices, nullptr);
+    test.Finish();
+    CHECK(bounds.Resolve(bins, indices) == Result::Ready && indices.size() == 65536 && indices.back() == 65535);
+    CHECK(!bounds.Start(test.slot, 3840, 2160, Commands(17, {0, 0, 3840, 2160})));
+    CHECK(!bounds.Active());
+    // Cancel during counting, after the prefix and partway through scatter.
+    // No partial result may be advertised as a completed build.
+    const std::vector<Footprint> layout(513, {0, 0, 1, 1});
+    for (unsigned stop : {2u, 4u, 6u}) {
+        unsigned polls = 0;
+        CHECK(!BuildLayout(Grid{16, 8}, std::span<const Footprint>(layout), bins, indices,
+            [](unsigned, Footprint) { return true; }, nullptr, [&] { return ++polls == stop; }));
+        CHECK(polls == stop);
+    }
+    return true;
+}
+
+bool CheckWorldGeometry()
+{
+    using namespace YR::Display::SpriteDetail;
+    if (!YR::Workers::AllowedHelpers()) return true; // CheckPreparation covers the no-helper route.
+    constexpr unsigned width = 719, height = 401, count = 4096;
+    const Grid grid(width, height);
+    PreparationTest test;
+    WorldPublication source, replacement;
+    WorldGeometry stage(test.slot);
+    Preparation sealed, raster;
+    // Hold the worker while the native producer edits and then releases the
+    // original command allocation. Only the captured eight-byte footprints
+    // may reach the worker. No publication is detached during preparation.
+    CHECK(test.Hold());
+    auto commands = Generate(width, height, count, 38, 17);
+    std::vector<CommandBin> bins, reference;
+    std::vector<std::uint16_t> indices, expected;
+    CHECK(Serial(grid, commands, reference, expected, [](unsigned, const auto&) { return true; }));
+    CHECK(!stage.Begin(source, 0, 24, width, height, commands));
+    CHECK(stage.Begin(source, 7, 24, width, height, commands));
+    const auto old = stage.Ticket();
+    CHECK(old && stage.Current() && !source.Detached());
+    CHECK(!stage.Begin(replacement, 8, 25, width, height, commands) && stage.Ticket() == old);
+    commands.front().x = -1;
+    Commands().swap(commands);
+    const auto ticket = source.Take(25);
+    CHECK(ticket && stage.Transfer(sealed, source, 7, 24, width, height, count));
+    CHECK(!stage.Ticket() && sealed.Active() && !sealed.Take(sealed));
+    CHECK(!sealed.Matches(width - 1, height, count) && !sealed.Matches(width, height + 1, count));
+    CHECK(raster.Take(sealed) && !sealed.Active() && raster.Layout() && !sealed.Layout());
+    CHECK(!raster.Take(sealed) && raster.Matches(width, height, count));
+    CHECK(source.Return(ticket, true));
+    source.Replace();
+    commands = Generate(width, height, count, 29, 77);
+    CHECK(!stage.Begin(source, 7, 25, width, height, commands));
+    test.Finish();
+    raster.PrepareOutputs(bins, indices, nullptr);
+    CHECK(raster.Resolve(bins, indices) == Preparation::Result::Ready);
+    CHECK(indices == expected && std::equal(bins.begin(), bins.end(), reference.begin(), reference.end(),
+        [](CommandBin a, CommandBin b) { return a.first == b.first && a.count == b.count; }));
+    test.slot.Drain();
+
+    // Reject independently changed owner, version, image size, command
+    // count, device, predecessor and world. No failed transfer owns a pin.
+    for (unsigned mode = 0; mode != 8; ++mode) {
+        source.Replace();
+        CHECK(stage.Begin(source, 7, 25, width, height, commands));
+        stage.Cancel(old);
+        CHECK(stage.Current() && stage.Ticket() != old);
+        if (mode == 1) source.Replace();
+        if (mode == 7) YR::ECS::RetireWorldViews();
+        CHECK(!stage.Transfer(sealed, mode == 0 ? replacement : source, 7 + (mode == 2),
+            25 + (mode == 3), width - (mode == 4), height + (mode == 5), count - (mode == 6)));
+        CHECK(!stage.Ticket() && !sealed.Active());
+        test.slot.Drain();
+    }
+    source.Replace();
+    CHECK(test.Hold());
+    CHECK(stage.Begin(source, 7, 25, width, height, commands));
+    stage.Cancel(stage.Ticket());
+    CHECK(!stage.Current() && !stage.Begin(source, 7, 25, width, height, commands));
+    test.Finish();
+    test.slot.Drain();
+    CHECK(test.Hold());
+    CHECK(stage.Begin(source, 7, 25, width, height, commands));
+    CHECK(stage.Transfer(sealed, source, 7, 25, width, height, count));
+    sealed.PrepareOutputs(bins, indices, nullptr);
+    CHECK(sealed.Resolve(bins, indices) == Preparation::Result::Late);
+    CHECK(Serial(grid, commands, reference, expected, [](unsigned, const auto&) { return true; }));
+    CHECK(indices == expected && std::equal(bins.begin(), bins.end(), reference.begin(), reference.end(),
+        [](CommandBin a, CommandBin b) { return a.first == b.first && a.count == b.count; }));
+    test.Finish();
+    return true;
 }
 
 bool CursorSeparation()
@@ -602,18 +797,23 @@ bool Replay(Pair& pair, const char* path)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--world") {
+        if (!SetEnvironmentVariableW(L"YR_X64_GPU_PREPARE", L"2")) return 1;
+        const auto expected = YR::Workers::AllowedHelpers() ? PreparationMode::BeforeLogic : PreparationMode::Disabled;
+        return Mode() == expected && CheckPreparation() && CheckWorldGeometry() ? 0 : 1;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--bench-widths") return BenchmarkWidths() ? 0 : 1;
     Pair pair;
     if (argc == 3 && std::string_view(argv[1]) == "--replay") return Replay(pair, argv[2]) ? 0 : 1;
     if (argc == 2 && std::string_view(argv[1]) == "--bench") return Benchmark(pair) ? 0 : 1;
     if (argc == 2 && std::string_view(argv[1]) == "--profile") return Profile(pair) ? 0 : 1;
     if (argc != 1) {
-        std::fputs("usage: yr_parallel_bins_check [--bench | --bench-widths | --profile | --replay FILE]\n", stderr);
+        std::fputs("usage: yr_parallel_bins_check [--world | --bench | --bench-widths | --profile | --replay FILE]\n", stderr);
         return 2;
     }
     Pair serial(false);
     std::printf("worker=%d\n", pair.Enabled());
-    return pair.Enabled() == Pair::Available() && CursorSeparation() && MoveCheck() && EstimateCheck()
+    return pair.Enabled() == Pair::Available() && CheckPreparation() && CheckWorldGeometry() && CursorSeparation() && MoveCheck() && EstimateCheck()
         && Scheduling(serial) && Scheduling(pair) && BalanceCheck(pair)
         && Verify(serial) && Verify(pair) ? 0 : 1;
 }

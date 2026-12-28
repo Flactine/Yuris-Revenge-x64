@@ -107,7 +107,8 @@ bool TableCost()
         std::vector<std::array<unsigned short, 256>> data(n * stride);
         for (bool linear : {true, false}) {
             Clear_Batch();
-            const auto lookup = linear ? LinearTable : Store_Table;
+            const auto lookup = linear ? LinearTable :
+                +[](const unsigned short* values, int size) { return Store_Table(values, size); };
             const auto start = CostClock::now();
             // Includes first insertion of each table and all hint updates.
             for (unsigned i = 0; i < 65536; ++i) {
@@ -220,6 +221,15 @@ bool TraceCost(const char* mode, const char* file)
     for (int i = 0; i < 4096; ++i) Trace_Gpu_Path("cost", "region", i, 1, 0, &access);
     if (enabled && std::fflush(Gpu_Path_Output())) return false;
     std::printf("C8 %s us/event=%.4f\n", mode, ElapsedUs(start) / 4096);
+    // Exercise both production access origins outside the timing loop. The
+    // second draw hits the point and needs the first one at another pixel.
+    DSurface target(12, 6);
+    Append_Solid(target, {1, 2, 2, 1}, 1);
+    Append_Solid(target, {2, 2, 3, 1}, 7);
+    if (target.Get_Pixel({4, 2}) != 7 || !batch.pending.empty()) return false;
+    Append_Solid(target, {0, 1, 1, 1}, 3);
+    if (!Flush_Before_Surface_Access(&target) || !batch.pending.empty()) return false;
+    Clear_Batch();
     return true;
 }
 }

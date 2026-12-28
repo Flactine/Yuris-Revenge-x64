@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 ra2-decomp contributors
 #include "frame_cost.h"
+#include "battle_pacing.h"
 #include "performance_hud.h"
 #include "performance_options.h"
 #include "particle_cost.h"
@@ -25,6 +26,54 @@ struct Edges : std::vector<unsigned> {
     void Insert(int index, unsigned edge) { insert(begin() + index, edge); }
 };
 struct XY { int X, Y; };
+
+static int PacingCheck() {
+    using namespace YR::Timing;
+    using enum PacingMode;
+    BattleSchedule clock;
+    constexpr auto hz = 1'000'000LL;
+    for (unsigned speed = 1; speed <= 6; ++speed) {
+        auto tick = clock.Begin(hz, hz, 1, 0, speed, Deadline);
+        CHECK(tick.restarted && tick.due == hz + 16000 * speed);
+    }
+    CHECK(!clock.Begin(hz, hz, 1, 1, 0, Deadline).due);
+    CHECK(!clock.Begin(hz, hz, 1, 1, 7, Deadline).due);
+    CHECK(!clock.Begin(hz, 0, 1, 1, 1, Deadline).due);
+    CHECK(!clock.Begin(hz, hz, 1, 1, 1, Inactive).due);
+    CHECK(clock.Begin(hz, 1234567, 1, 1, 1, Deadline).due == hz + 19753);
+
+    // Small changes in timer latency don't accumulate. A missed deadline
+    // never buys extra ticks on the way back from a stall.
+    auto start = hz;
+    for (unsigned n = 0; n < 512; ++n) {
+        auto tick = clock.Begin(start, hz, 1, n, 1, Deadline);
+        CHECK(tick.due == hz + (n + 1) * 16000 && tick.restarted == (n == 0));
+        start = tick.due + n % 777;
+        clock.Complete(tick, tick.due - 100, start);
+    }
+    const auto previous = clock.Begin(start, hz, 1, 512, 1, Deadline);
+    const auto next = previous.due + 400;
+    const auto reset = [&](unsigned generation, unsigned frame, unsigned delay, long long offset) {
+        clock.Complete(previous, previous.due - 1, next);
+        auto tick = clock.Begin(next + offset, hz, generation, frame, delay, Deadline);
+        return tick.restarted && tick.due == next + offset + delay * 16000;
+    };
+    CHECK(reset(2, 513, 1, 0) && reset(1, 514, 1, 0) && reset(1, 513, 2, 0));
+    CHECK(reset(1, 513, 1, 2000) && reset(1, 513, 1, -500));
+    clock.Complete(previous, previous.due, next);
+    CHECK(clock.Begin(next, hz, 1, 513, 1, Deadline).restarted);
+    clock.Complete(previous, previous.due - 1, next);
+    CHECK(!clock.Begin(next, hz, 1, 513, 1, Deadline).restarted);
+    CHECK(clock.Begin(next, hz, 1, 513, 1, Deadline).restarted); // Aborted frame.
+    for (auto mode : {Original, Fallback}) {
+        auto tick = clock.Begin(next, hz, 1, 513, 1, mode);
+        CHECK(tick.due == next + 16000 && !tick.restarted);
+        clock.Complete(tick, next, tick.due + 1);
+        CHECK(clock.Begin(tick.due + 1, hz, 1, 514, 1, Deadline).restarted);
+    }
+    return 0;
+}
+
 static int LogCapture() {
     using namespace FrameCost;
     namespace fs = std::filesystem;
@@ -167,6 +216,8 @@ static int LocalCapture() {
             Binned(false, 13, 72);
             Binned(false, 5, 11);
             Binned(true, 7, 21);
+            Add(BinLayoutHits);
+            Add(BinUploadBytesSaved, 384);
             RecordSearch(PathSearch, Now() - hz.QuadPart / 200);
             RecordSearch(PathSearch, Now() - hz.QuadPart / 500);
             RecordSearch(ThreatScan, Now() - hz.QuadPart / 500);
@@ -270,8 +321,8 @@ static int LocalCapture() {
     CHECK(line.find(",replay_dependencies_us,replay_paint_us,") != std::string::npos);
     CHECK(line.find(",logic_triggers_us,logic_environment_us,logic_resources_us,logic_effects_us,logic_map_us,logic_factories_us,scene_raster_us,") != std::string::npos);
     CHECK(line.find(",queued_commands,client_launch,game_speed,process_cpus,ddraw_loaded,warp_presents,") != std::string::npos);
-    CHECK(line.find(",command_bins_us,split_bins_us,path_search_us,threat_scan_us,unit_base_us,unit_techno_us,unit_mission_us,unit_move_us,unit_fire_us,cell_walk_us,approach_target_us,mouse_wait_us,trace_capture_us,trace_publish_us,hud_interval_us,present_interval_us,capture_close_us,raster_prepare_us,raster_projection_us,raster_planes_us,raster_upload_us,raster_dispatch_us,save_capture_us,save_policy_us,save_objects_us,save_checkpoint_us,effect_disks_us,effect_spotlights_us,effect_lasers_us,effect_nuke_us,effect_dominator_us,effect_chrono_us,effect_storm_us,effect_radiation_us,tint_sources_us,tint_tiles_us,tint_schemes_us,tint_hash_us,tint_cells_us,terrain_compact_us,building_replay_us,other_replay_us,raster_shroud_us,raster_upload_commands_us,raster_upload_rows_us,raster_upload_art_us,raster_upload_bins_us,facade_bake_us,shadow_project_us,facade_warm_us,shadow_warm_us,dirty_rects,") != std::string::npos);
-    CHECK(line.ends_with(",redraw_reasons,bin_batches,bin_commands,bin_indices,split_batches,split_commands,split_indices,bin_failures,path_calls,path_failures,path_retries,path_nodes,hier_nodes,peak_path_us,threat_calls,threat_cells,threat_candidates,peak_threat_us,peak_unit_type_plus_one,peak_unit_mission_plus_one,walk_calls,walk_failures,peak_walk_us,approach_calls,approach_target_checks,approach_dest_checks,approach_target_repeats,approach_dest_repeats,approach_walk_mismatches,approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames,terrain_pressure,terrain_compactions,terrain_commands,terrain_growth,terrain_rows,terrain_words,terrain_tables,terrain_lookups,terrain_reclaimed_rows,terrain_reclaimed_words,peak_other_rtti,peak_other_us,indexed_depth_queued,raster_row_bytes,foreground_bypassed,shroud_checks,shroud_culls,ground_view_rebuilds,ground_view_skipped,peak_ai_anim_name,peak_draw_anim_name"));
+    CHECK(line.find(",command_bins_us,split_bins_us,path_search_us,threat_scan_us,unit_base_us,unit_techno_us,unit_mission_us,unit_move_us,unit_fire_us,cell_walk_us,approach_target_us,mouse_wait_us,trace_capture_us,trace_publish_us,hud_interval_us,present_interval_us,capture_close_us,raster_prepare_us,raster_projection_us,raster_planes_us,raster_upload_us,raster_dispatch_us,save_capture_us,save_policy_us,save_objects_us,save_checkpoint_us,effect_disks_us,effect_spotlights_us,effect_lasers_us,effect_nuke_us,effect_dominator_us,effect_chrono_us,effect_storm_us,effect_radiation_us,tint_sources_us,tint_tiles_us,tint_schemes_us,tint_hash_us,tint_cells_us,terrain_compact_us,building_replay_us,other_replay_us,raster_shroud_us,raster_upload_commands_us,raster_upload_rows_us,raster_upload_art_us,raster_upload_bins_us,facade_bake_us,shadow_project_us,facade_warm_us,shadow_warm_us,present_probe_us,present_retry_us,present_overlap_us,shadow_batch_us,dirty_rects,") != std::string::npos);
+    CHECK(line.ends_with(",redraw_reasons,bin_batches,bin_commands,bin_indices,split_batches,split_commands,split_indices,bin_failures,path_calls,path_failures,path_retries,path_nodes,hier_nodes,peak_path_us,threat_calls,threat_cells,threat_candidates,peak_threat_us,peak_unit_type_plus_one,peak_unit_mission_plus_one,walk_calls,walk_failures,peak_walk_us,approach_calls,approach_target_checks,approach_dest_checks,approach_target_repeats,approach_dest_repeats,approach_walk_mismatches,approach_walk_untracked,work_thread_kcycles,cycle_time_valid,mouse_timeouts,borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames,terrain_pressure,terrain_compactions,terrain_commands,terrain_growth,terrain_rows,terrain_words,terrain_tables,terrain_lookups,terrain_reclaimed_rows,terrain_reclaimed_words,peak_other_rtti,peak_other_us,indexed_depth_queued,raster_row_bytes,foreground_bypassed,shroud_checks,shroud_culls,ground_view_rebuilds,ground_view_skipped,bin_layout_hits,bin_upload_bytes_saved,present_deferred,present_fallback,shadow_jobs,shadow_workers,shadow_ready,shadow_late,peak_ai_anim_name,peak_draw_anim_name"));
     CHECK(std::count(line.begin(), line.end(), ',') == 3 + Count + MetricCount + 1);
     CHECK(line.find(",work_thread_cpu_us,input_map_us,") != std::string::npos);
     CHECK(csv.find(",3,interval120,work_thread_cpu,2,") != std::string::npos);
@@ -339,6 +390,8 @@ static int LocalCapture() {
         CHECK(values[3 + Count + BinCommands] == (rows ? 0u : 18u));
         CHECK(values[3 + Count + BinIndices] == (rows ? 0u : 83u));
         CHECK(values[3 + Count + SplitIndices] == (rows ? 0u : 21u));
+        CHECK(values[3 + Count + BinLayoutHits] == (rows ? 0u : 1u));
+        CHECK(values[3 + Count + BinUploadBytesSaved] == (rows ? 0u : 384u));
         CHECK(values[3 + Count + PathCalls] == (rows ? 0u : 2u));
         CHECK(values[3 + Count + PathNodes] == (rows ? 0u : 33u));
         CHECK(values[3 + Count + WalkCalls] == (rows ? 0u : 1u));
@@ -365,7 +418,12 @@ static int LocalCapture() {
     const auto base = Now() - hz.QuadPart;
     Begin(2600);
     RecordHud(0);
-    Record(Present, base);
+    RecordPresent(PresentCall::Sync, base, true, false);
+    using YR::Timing::PacingMode;
+    const auto due = base + hz.QuadPart / 10;
+    const auto ms = hz.QuadPart / 1000;
+    RecordPacing({{due, 1, 2600, 1, PacingMode::Deadline, true}, base, due + ms, 1});
+    RecordPacing({{due, 1, 2601, 2, PacingMode::Original}, base, due - ms, 6}); // Wrong frame.
     Begin(2601);
     RecordHud(31567);
     Add(BorrowBusy);
@@ -375,27 +433,66 @@ static int LocalCapture() {
     Add(TerrainPressure, 12);
     Add(TerrainCompactions);
     Add(TerrainReclaimedWords, 123456);
+    Record(MouseWait, Now() - hz.QuadPart / 1000);
+    Record(RasterUploadBins, Now() - hz.QuadPart / 500);
+    Record(ShadowProject, Now() - hz.QuadPart / 500);
+    Record(ShadowWarm, Now() - hz.QuadPart / 1000);
+    Record(ShadowBatch, Now() - hz.QuadPart / 250);
+    Add(ShadowJobs, 22);
+    Add(ShadowWorkers, 4);
+    Add(ShadowReady, 12);
+    Add(ShadowLate, 2);
+    RecordPresent(PresentCall::Probe, base + hz.QuadPart / 100, false, false);
     RecordHud(99999);
+    RecordPacing({{due, 1, 2601, 2, PacingMode::Original}, base, due - ms, 6});
     Begin(2602);
     RecordHud(15500);
-    Record(Present, base + hz.QuadPart / 25);
-    Record(Present, base + hz.QuadPart / 20);
+    // A busy probe is timed, but the display clock advances only on retry.
+    RecordPresent(PresentCall::Busy, base + hz.QuadPart / 50, false, false);
+    RecordPresent(PresentCall::Retry, base + hz.QuadPart / 25, true, false, base + hz.QuadPart * 3 / 100);
+    RecordPresent(PresentCall::Sync, base + hz.QuadPart / 20, true, false);
+    RecordPacing({{due, 1, 2602, 1, PacingMode::Deadline}, due + ms, due + ms, 0});
     Finish();
     Begin(2603);
     RecordHud(0);
-    Record(Present, Now());
+    RecordPresent(PresentCall::Unsupported, Now(), false, false);
+    RecordPresent(PresentCall::Sync, Now(), true, true);
+    CHECK(metrics[WarpPresents] == 1);
     Flush();
     const auto cadence = output.parent_path() / (L"cadence-" + output.filename().wstring().substr(11));
     std::ifstream samples(cadence);
     CHECK(std::getline(samples, line) && line.starts_with("pid,match,frame,hud_interval_us,frame_us,capture_close_us,"));
-    CHECK(std::count(line.begin(), line.end(), ',') == 37 && line.ends_with(",terrain_reclaimed_words"));
+    CHECK(std::count(line.begin(), line.end(), ',') == 60 && line.ends_with(",terrain_reclaimed_words,"
+        "present_probe_us,present_deferred,present_overlap_us,present_retry_us,present_fallback,mouse_wait_us,raster_upload_bins_us,"
+        "pacing_mode,pacing_budget_us,pacing_restart,pacing_waits,pacing_early_us,pacing_late_us,"
+        "pacing_overrun_us,wake_to_input_us,input_to_present_us,"
+        "shadow_project_us,shadow_warm_us,shadow_batch_us,shadow_jobs,shadow_workers,shadow_ready,shadow_late"));
     for (unsigned i = 0; i < 4; ++i) {
         CHECK(std::getline(samples, line));
         std::istringstream record(line);
         std::string field;
         std::vector<unsigned> values;
         while (std::getline(record, field, ',')) values.push_back(std::stoul(field));
-        CHECK(values.size() == 38 && values[2] == 2600 + i);
+        CHECK(values.size() == 61 && values[2] == 2600 + i);
+        CHECK(values[45] == (i == 3 ? 0u : i == 1 ? 1u : 2u));
+        CHECK(values[46] == (i == 3 ? 0u : i == 1 ? 32000u : 16000u));
+        CHECK(values[47] == (i == 0) && values[48] == (i == 0 ? 1u : i == 1 ? 6u : 0u));
+        CHECK(i == 1 ? values[49] >= 999 : !values[49]);
+        CHECK(i == 0 ? values[50] >= 999 : !values[50]);
+        CHECK(i == 2 ? values[51] >= 999 : !values[51]);
+        CHECK(i == 1 || i == 2 ? values[52] > 500000 : !values[52]);
+        CHECK(i != 1 || !values[53]);
+        CHECK(i == 1 ? values[54] >= 1999 && values[55] >= 999 && values[56] >= 3999 :
+            !values[54] && !values[55] && !values[56]);
+        CHECK(values[57] == (i == 1 ? 22u : 0u) && values[58] == (i == 1 ? 4u : 0u));
+        CHECK(values[59] == (i == 1 ? 12u : 0u) && values[60] == (i == 1 ? 2u : 0u));
+        CHECK(i == 1 ? values[43] >= 999 && values[44] >= 1999 : !values[43] && !values[44]);
+        CHECK(values[11] == (i == 1 ? 0u : i == 2 ? 2u : 1u));
+        CHECK(values[39] == (i == 2) && values[42] == (i == 3));
+        CHECK(values[13] >= values[38] + values[41]);
+        if (i == 2) {
+            CHECK(values[38] && values[41] && values[40] >= 9999 && values[40] <= 10001);
+        } else CHECK(!values[40] && !values[41]);
         CHECK(values[25] == (i == 1 ? 12u : 0u) && values[28] == (i == 1 ? 12u : 0u));
         CHECK(values[29] == (i == 1) && values[37] == (i == 1 ? 123456u : 0u));
         CHECK(values[17] == (i == 1) && values[18] == (i == 1) && values[23] == (i == 1));
@@ -562,6 +659,7 @@ static int CheckDiagnostics() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 1) CHECK(!PacingCheck());
     {
         using namespace YR::PerfHud;
         presentation.Submitted(100, true); // menu
@@ -575,6 +673,10 @@ int main(int argc, char** argv) {
         }
         presentation.Submitted(500, true); // a redraw outside the game tick
         CHECK(presentation.Take() == 300 && presentation.Take() == -1);
+        presentation.Submitted(600, false, true);
+        presentation.Submitted(700, true, true);
+        presentation.Submitted(800, true, true);
+        CHECK(presentation.Take() == 700 && !presentation.drawing);
     }
     if (argc == 2 && std::string(argv[1]) == "--log") return LogCapture();
     if (argc == 2 && std::string(argv[1]) == "--local") return LocalCapture();
@@ -722,13 +824,14 @@ int main(int argc, char** argv) {
     CHECK(GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"yrc", 0, file));
     CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", file));
     const std::filesystem::path legacy(std::wstring(file) + L".slow.csv");
-    const std::filesystem::path expanded(std::wstring(file) + L".slow-v16.csv");
+    const std::filesystem::path expanded(std::wstring(file) + L".slow-v18.csv");
     CHECK(!std::filesystem::exists(legacy) && !std::filesystem::exists(expanded));
-    std::ofstream(legacy) << "pid,match,frame,work_us,redraw_reasons,peak_ai_anim_name,peak_draw_anim_name\n";
+    std::ofstream(legacy) << "pid,match,frame,work_us,shadow_warm_us,dirty_rects,bin_upload_bytes_saved,peak_ai_anim_name,peak_draw_anim_name\n";
     const auto oldSize = std::filesystem::file_size(legacy);
     const std::filesystem::path oldCadence(std::wstring(file) + L".cadence.csv");
-    const std::filesystem::path newCadence(std::wstring(file) + L".cadence-v3.csv");
-    std::ofstream(oldCadence) << "pid,match,frame,auto_save_us\n";
+    const std::filesystem::path newCadence(std::wstring(file) + L".cadence-v6.csv");
+    std::ofstream(oldCadence) << "pid,match,frame,auto_save_us,terrain_reclaimed_rows,terrain_reclaimed_words,"
+        "mouse_wait_us,raster_upload_bins_us\n";
     const auto oldCadenceSize = std::filesystem::file_size(oldCadence);
     LARGE_INTEGER freq{};
     CHECK(QueryPerformanceFrequency(&freq));

@@ -7,6 +7,7 @@ Alpha and depth buffers. The Win32 preset is for standalone comparison
 tests. Game-port changes target x64.
 
 See the [performance plan and frame-time diagnostics](PERFORMANCE.md) for x64 hot paths, coverage and limitations.
+The [rendering architecture plan](RENDER-ARCHITECTURE.md) tracks frame ownership, CPU replay, DX11 submission and targeted validation.
 The [RGB888 renderer](RGB888-PLAN.md) reads `UseRGB888=yes` or `no` from `[AudioVisual]` in the active rules INI.
 Players can override either value in `ra2md.ini` under `[Video]` with the same key. Remove the player key to inherit the mod setting.
 The default is RGB565. Unsupported devices and outputs fall back to RGB565. Use `-LOG` to inspect `scene-color:` in `Debug/debug.log`.

@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/battle_visuals.h"
+#include "game/ecs/aircraft_render_pose.h"
 #include "game/extensions/yrpp_a_spawn.h"
 #include "game/extensions/yrpp_a_loss.h"
 #endif
@@ -413,9 +414,12 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 #if defined(YR_X64_DX11)
 		int receiverZ=coord.Z;
 #endif
-		if (HeightAGL >= (IsOnBridge ? 0 : BRIDGE_LEPTON_HEIGHT)) {
+		const int receiverHeight = HeightAGL;
+		if (receiverHeight >= (IsOnBridge ? 0 : BRIDGE_LEPTON_HEIGHT)) {
 			CellClass* cell = &Map[Get_Coord()];
-			if (cell->IsUnderBridge && cell->Adjacent_Cell(cell->IsBridgeEastWest ? FACING_N : FACING_W).IsUnderBridge) {
+			if (YR::ECS::Aircraft_Shadow_On_Bridge(receiverHeight, IsOnBridge, BRIDGE_LEPTON_HEIGHT,
+				cell->IsUnderBridge, cell->IsUnderBridge &&
+				cell->Adjacent_Cell(cell->IsBridgeEastWest ? FACING_N : FACING_W).IsUnderBridge)) {
 				shadow.Y -= TacticalMap->Z_Lepton_To_Pixel(BRIDGE_LEPTON_HEIGHT);
 #if defined(YR_X64_DX11)
 				receiverZ+=BRIDGE_LEPTON_HEIGHT;

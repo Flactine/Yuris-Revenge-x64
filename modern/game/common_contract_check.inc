@@ -116,12 +116,15 @@ static void CheckCommonContract()
     vehicle.Class = nullptr;
     phases = 0;
     Check(ObserveScenario(31, OnScenario), "register management listener");
+    const auto views = YR::ECS::WorldLifetime();
     { Engine::Transition rejected(Phase::Loading); }
+    Check(YR::ECS::WorldLifetime() == views, "preflight rejection preserves presentation data");
     Check(Resolve(ref).object == &site && CommandsAllowed() && phases == 1,
         "preflight rejection preserves live reference");
     Engine::Transition restart(Phase::Initializing);
     restart.Begin(GAME_NORMAL);
     restart.Commit();
+    Check(YR::ECS::WorldLifetime() != views, "restart retires the old presentation");
     Check(!StopObservingObjects(0, OnTransfer) && Capture(ref, to) == CommandResult::InvalidReference,
         "restart clears listeners and rejects an old reference even with the object still registered");
     Check(StopObservingScenario(31, OnScenario) && valid && phases == 123,
@@ -131,9 +134,11 @@ static void CheckCommonContract()
     deadline.Reset(12);
     Check(ObserveMap(2, NestedMap) && ObserveObjects(0, OnTransfer) && !deadline.Cancelled(),
         "arm both observer banks and a deadline before loading");
+    std::uint64_t partialView{};
     {
         Engine::Transition failed(Phase::Loading);
         failed.Begin(GAME_NORMAL);
+        partialView = YR::ECS::WorldLifetime();
         {
             Engine::ClearingScope inner;
             Engine::ClearingScope nested;
@@ -144,6 +149,7 @@ static void CheckCommonContract()
         Check(Scenario().phase == Phase::Loading && !CommandsAllowed() &&
             !Engine::CanSave() && !Engine::CanSwitch(), "inner clears resume loading");
     }
+    Check(YR::ECS::WorldLifetime() != partialView, "failed restore retires the partial presentation");
     Check(Scenario().phase == Phase::Idle && Scenario().mode == -1 && !Engine::CanSave() &&
         Engine::CanSwitch() && Lifecycle::mapEvents.Empty() && Lifecycle::objects.Empty(),
         "failed restore retires listeners and allows retry without saving partial state");

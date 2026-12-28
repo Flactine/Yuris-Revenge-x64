@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rule_views.h"
+#include "game/ecs/aircraft_render_pose.h"
 #include "game/extensions/yrpp_a.h"
 #endif
 #include "globals.h"
@@ -1075,6 +1076,30 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, CoordStruct coord)
 // FUNCTION: GAMEMD 0x004CF610
 Matrix3DStruct STDMETHODCALLTYPE FlyLocomotionClass::Draw_Matrix(int * key)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto facing = LinkedTo->SecondaryFacing.Current();
+	YR::ECS::AircraftPoseInput input{};
+	input.direction32 = facing.As_Dir32();
+	input.facingRadians = float(facing.As_Radian32());
+	input.heightAGL = LinkedTo->HeightAGL;
+	if (input.heightAGL > 0) {
+		const auto* type = LinkedTo->TClass;
+		input.crashing = LinkedTo->IsCrashing;
+		input.abovePitchSpeed = CurrentSpeed > type->PitchSpeed;
+		if (input.abovePitchSpeed) input.pitchAngle = type->PitchAngle;
+		if (input.crashing) {
+			input.crashRoll = LinkedTo->AngleRotatedSideways;
+			input.crashPitch = LinkedTo->AngleRotatedForwards;
+		} else if (input.abovePitchSpeed && type->RollAngle != 0.0) {
+			input.rollAngle = type->RollAngle;
+			input.rotatingCW = LinkedTo->SecondaryFacing.Is_Rotating_CW();
+			input.rotatingCCW = !input.rotatingCW && LinkedTo->SecondaryFacing.Is_Rotating_CCW();
+		}
+	}
+	auto result = YR::ECS::Prepare_Aircraft_Pose(input, key ? *key : 0);
+	if (key) *key = result.key;
+	return (Matrix3DStruct&)result.matrix;
+#else
 	Matrix3D mtx;
 	mtx.Make_Identity();
 
@@ -1143,6 +1168,7 @@ Matrix3DStruct STDMETHODCALLTYPE FlyLocomotionClass::Draw_Matrix(int * key)
 #endif
 
 	return((Matrix3DStruct &)mtx);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CF830
@@ -1230,6 +1256,14 @@ Matrix3DStruct STDMETHODCALLTYPE FlyLocomotionClass::Shadow_Matrix(int * key)
 		ramp = 0;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto facing = LinkedTo->SecondaryFacing.Current();
+	const bool cacheable = Is_Cache_Key(key);
+	auto result = YR::ECS::Prepare_Aircraft_Shadow_Pose(Get_Slope_Matrix(ramp), ramp,
+		facing.As_Dir32(), float(facing.As_Radian32()), cacheable ? *key : -1);
+	if (cacheable) *key = result.key;
+	return (Matrix3DStruct&)result.matrix;
+#else
 	Matrix3D matrix = Get_Slope_Matrix(ramp);
 	matrix.Rotate_Z(LinkedTo->SecondaryFacing.Current().As_Radian32());
 
@@ -1238,6 +1272,7 @@ Matrix3DStruct STDMETHODCALLTYPE FlyLocomotionClass::Shadow_Matrix(int * key)
 		*key |= LinkedTo->SecondaryFacing.Current().As_Dir32();
 	}
 	return((Matrix3DStruct &)matrix);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CFC10

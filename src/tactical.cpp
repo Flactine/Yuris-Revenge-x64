@@ -5,6 +5,7 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#include "../include/yr_cell_shadow.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/yrpp_b2_ui.inc"
@@ -138,6 +139,10 @@ namespace FPSCounter { extern unsigned CurrentFrameRate; }
 #include "game/gpu_shroud.h"
 #include "game/view_cull.h"
 #include "game/ground_view.h"
+#include "game/ecs/building_view.h"
+#include "game/ecs/parallel.h"
+#include "game/ecs/visible_draw.h"
+#include "game/common_object.h"
 #include <vector>
 #endif
 #include <wchar.h>
@@ -647,6 +652,7 @@ Tactical::Tactical(const NoInitClass &x) :
 Tactical::~Tactical(void)
 {
 #if defined(YR_X64_DX11)
+	YR::ECS::InvalidateBuildingView();
 	extraSelectables = std::vector<Selectable>();
 #endif
 	TacticalMap = NULL;
@@ -1859,9 +1865,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		YR::Display::PrimitiveBatchScope primitives(surface);
 		{
 			YR::Display::SpriteBatchScope sprites(surface);
-			YR::Display::Begin_Building_Shadows();
+			YR::Display::BuildingShadowScope shadows(*surface);
 			if (YR::Display::sunLight.shadows) YR::Display::Draw_Fogged_Shadows(*surface);
 			Add_Buildings_To_Selectable(TacticalRect);
+			shadows.Flush();
 		}
 #endif
 		Draw_Waypoints(false);
@@ -3410,44 +3417,6 @@ bool Tactical::Clamp_To_Tactical_Rect(Point2D & pixel)
 // FUNCTION: GAMEMD 0x006D8700
 int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 {
-	static char const _shadow[1 << FACING_COUNT]={
-		-1,33, 2, 2,34,37, 2, 2,
-		 4,26, 6, 6, 4,26, 6, 6,
-		35,45,17,17,38,41,17,17,
-		 4,26, 6, 6, 4,26, 6, 6,
-		 8,21,10,10,27,31,10,10,
-		12,23,14,14,12,23,14,14,
-		 8,21,10,10,27,31,10,10,
-		12,23,14,14,12,23,14,14,
-
-		32,36,25,25,44,40,25,25,
-		19,30,20,20,19,30,20,20,
-		39,43,29,29,42,46,29,29,
-		19,30,20,20,19,30,20,20,
-		 8,21,10,10,27,31,10,10,
-		12,23,14,14,12,23,14,14,
-		 8,21,10,10,27,31,10,10,
-		12,23,14,14,12,23,14,14,
-
-		 1, 1, 3, 3,16,16, 3, 3,
-		 5, 5, 7, 7, 5, 5, 7, 7,
-		24,24,18,18,28,28,18,18,
-		 5, 5, 7, 7, 5, 5, 7, 7,
-		 9, 9,11,11,22,22,11,11,
-		13,13,-2,-2,13,13,-2,-2,
-		 9, 9,11,11,22,22,11,11,
-		13,13,-2,-2,13,13,-2,-2,
-
-		 1, 1, 3, 3,16,16, 3, 3,
-		 5, 5, 7, 7, 5, 5, 7, 7,
-		24,24,18,18,28,28,18,18,
-		 5, 5, 7, 7, 5, 5, 7, 7,
-		 9, 9,11,11,22,22,11,11,
-		13,13,-2,-2,13,13,-2,-2,
-		 9, 9,11,11,22,22,11,11,
-		13,13,-2,-2,13,13,-2,-2
-	};
-
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// A complete neighbourhood needs just one bounds check and no Cell temporaries.
 	// On an edge or hole keep the ordered lookups below: a miss writes InvalidCell.CellID,
@@ -3463,7 +3432,7 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 					const int bits = int(hidden(p[-row+1])) | hidden(p[1]) << 1 | hidden(p[row+1]) << 2 |
 						hidden(p[row]) << 3 | hidden(p[row-1]) << 4 | hidden(p[-1]) << 5 |
 						hidden(p[-row-1]) << 6 | hidden(p[-row]) << 7;
-					return int(static_cast<signed char>(_shadow[bits]));
+					return int(CellShadow::Frames[bits]);
 				};
 				if (fog) return frame([](const CellClass *tile) { return !tile->IsFogMapped; });
 				return frame([](const CellClass *tile) { return !tile->IsMapped; });
@@ -3501,7 +3470,7 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 			c = cell + Cell(+1, +1);
 			if (!Map[c].IsFogMapped) index |= 0x04;
 
-			value = _shadow[index];
+			value = CellShadow::Frames[index];
 		}
 	} else {
 
@@ -3536,7 +3505,7 @@ int Tactical::Cell_Shadow(Cell const & cell, bool fog)
 			c = cell + Cell(+1, +1);
 			if (!mapped(c)) index |= 0x04;
 
-			value = _shadow[index];
+			value = CellShadow::Frames[index];
 		}
 	}
 	return(value);
@@ -3617,6 +3586,7 @@ void Tactical::Draw_Objects(bool forced)
 	Coord position;
 #if defined(YR_X64_DX11)
 	YR::Display::ForegroundSlots<LAYER_COUNT> foreground;
+	YR::ECS::VisibleDrawFrameScope visibleFrame(YR::ECS::SimulationConfigured());
 	YR::Display::ShroudCullScope cull(YR::Display::ShroudCullScope::world,
 		MainWindow && !Debug_Map && !Scen->Special.IsFogOfWar && !YR::Spawn::Replay::drawingFullMap);
 #endif
@@ -3651,10 +3621,22 @@ void Tactical::Draw_Objects(bool forced)
 						continue;
 					}
 					Point2D pixel;
-					if (TacticalMap->Coord_To_Pixel(obj->Center_Coord(), pixel)) {
+					const Coord center = obj->Center_Coord();
+					if (TacticalMap->Coord_To_Pixel(center, pixel)) {
 						obj->IsVisible = true;
 #if defined(YR_X64_DX11)
-						foreground.Add(index);
+						const int ordinal = foreground.Add(index);
+						const YR::ECS::VisibleDrawInput* input = nullptr;
+						if (visibleFrame.active && ordinal >= 0) {
+							const auto ref = YR::Common::Reference(*static_cast<TechnoClass*>(obj));
+							const auto& p = obj->PositionCoord;
+							input = visibleFrame.active->Publish(ordinal, {
+								ref.generation, ref.registration, ref.id, int(ref.kind),
+								p.X, p.Y, p.Z, center.X, center.Y, center.Z, pixel.X, pixel.Y,
+								TacPixelX, TacPixelY, TacticalDimensions.Width, TacticalDimensions.Height,
+								YR::Display::displayLayerRevision, bool(obj->IsOnBridge)}, TargetTracker);
+						}
+						YR::ECS::VisibleDrawScope visible(input);
 #endif
 						obj->Draw_Pre_Render(pixel, TacticalRect);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3810,7 +3792,22 @@ void Tactical::Draw_Objects(bool forced)
 					}
 				}
 				Point2D pixel;
-				if (TacticalMap->Coord_To_Pixel(obj2->Center_Coord(), pixel)) {
+				const Coord center = obj2->Center_Coord();
+				bool projected = false;
+#if defined(YR_X64_DX11)
+				// Keep Destination_Coord, current fog/visibility and center evaluation
+				// in their original order. Only the repeated pure projection is omitted.
+				const auto* input = visibleFrame.active && slots ?
+					visibleFrame.active->Get(foreground.Ordinal(layer2, cursor)) : nullptr;
+				if (input && obj2->Is_Foot() && input->Position(obj2->PositionCoord, obj2->IsOnBridge) &&
+					input->Center(center) && input->Camera(TacPixelX, TacPixelY,
+						TacticalDimensions.Width, TacticalDimensions.Height, YR::Display::displayLayerRevision) &&
+					input->Identity(TargetTracker, obj2->ID, int(obj2->RTTI))) {
+					pixel = Point2D(input->pixelX, input->pixelY);
+					projected = true;
+				}
+#endif
+				if (projected || TacticalMap->Coord_To_Pixel(center, pixel)) {
 					obj2->Draw_Post_Render(pixel, TacticalRect);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					// Reuse the foreground pass so roof animations cannot cover
@@ -3929,21 +3926,54 @@ void Tactical::Add_Buildings_To_Selectable(Rect rect)
 	bottom_right.X = rect.X + TacPixelX + rect.Width;
 	bottom_right.Y = rect.Y + TacPixelY + rect.Height;
 
+#if defined(YR_X64_DX11)
+	const auto consume = [&](BuildingClass *bptr, Point2D point) {
+		if (YR::Display::sunLight.shadows && DrawShapeShadows &&
+			point.X >= top_left.X-544 && point.X <= bottom_right.X+544 &&
+			point.Y >= top_left.Y-400 && point.Y <= bottom_right.Y+400)
+			YR::Display::Draw_Building_Shadow(*bptr,*LogicalSurface);
+		if (point.X >= top_left.X && point.X <= bottom_right.X && point.Y >= top_left.Y && point.Y <= bottom_right.Y)
+			Add_To_Selectables(bptr, point - Point2D(TacPixelX, TacPixelY));
+	};
+	int first = 0;
+	if (YR::ECS::SimulationConfigured()) {
+		// Stable native ordinals plus absolute pixels only. Never let a
+		// cached visibility/owner decision outlive a reveal or capture.
+		const bool shadows = YR::Display::sunLight.shadows && DrawShapeShadows;
+		const int xpad = shadows ? 544 : 0, ypad = shadows ? 400 : 0;
+		const YR::ECS::BuildingArea area{top_left.X-xpad, top_left.Y-ypad,
+			bottom_right.X+xpad, bottom_right.Y+ypad};
+		first = YR::ECS::CurrentBuildingView().Visit(area, Buildings.Count(),
+			[&](int i, int& x, int& y) {
+				const auto* b = Buildings[i];
+				if (!b->IsDown) return false;
+				const auto p = Coord_To_Pixel_Absolute(b->PositionCoord);
+				x = p.X;
+				y = p.Y;
+				return true;
+			},
+			[&](int i, int x, int y) {
+				auto* b = Buildings[i];
+				if (b->IsActive && b->IsDown && !b->Class->IsInvisibleInGame)
+					consume(b, Point2D(x, y));
+			});
+	}
+	for (int i = first; i < Buildings.Count(); ++i) {
+		auto* b = Buildings[i];
+		if (b->IsActive && b->IsDown && !b->Class->IsInvisibleInGame)
+			consume(b, Coord_To_Pixel_Absolute(b->PositionCoord));
+	}
+#else
 	for (int i = 0; i < Buildings.Count(); i++) {
 		BuildingClass *bptr = Buildings[i];
-		if (bptr->IsActive  && bptr->IsDown && !bptr->Class->IsInvisibleInGame) {
+		if (bptr->IsActive && bptr->IsDown && !bptr->Class->IsInvisibleInGame) {
 			Point2D point = Coord_To_Pixel_Absolute(bptr->PositionCoord);
-#if defined(YR_X64_DX11)
-			if (YR::Display::sunLight.shadows && DrawShapeShadows &&
-				point.X >= top_left.X-544 && point.X <= bottom_right.X+544 &&
-				point.Y >= top_left.Y-400 && point.Y <= bottom_right.Y+400)
-				YR::Display::Draw_Building_Shadow(*bptr,*LogicalSurface);
-#endif
 			if (point.X >= top_left.X && point.X <= bottom_right.X && point.Y >= top_left.Y && point.Y <= bottom_right.Y) {
 				Add_To_Selectables(bptr, point - Point2D(TacPixelX, TacPixelY));
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006D9EF0

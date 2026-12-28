@@ -4,6 +4,7 @@
 #include <windows.h>
 #include "frame_damage.h"
 #include "screenshot_frame.h"
+#include "window_resource.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,9 @@ struct Rgb565FrameView {
 };
 
 struct SpriteRasterInput;
+struct BattleHudView;
+struct ScenePresentation;
+struct PendingSceneComposition;
 class SceneColors888;
 struct CursorView;
 
@@ -36,7 +40,7 @@ enum class Dx11Driver {
 
 enum class GpuPreference { HighPerformance, MinimumPower };
 
-// All operations belong to the HWND's window thread. The caller owns the HWND
+// Construct, use and destroy on the HWND's window thread. The caller owns the HWND
 // and must release the presenter before destroying it.
 class Dx11Presenter {
 public:
@@ -55,16 +59,21 @@ public:
     HRESULT Submit(Rgb565FrameView frame, FrameDamage damage = FrameDamage::Full());
     // Only this failure permits resubmitting with the retained bar attached.
     static constexpr HRESULT MissingSpriteOutput = MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0x601);
-    HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene, const SceneColors888* colors = nullptr);
+    HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene, const SceneColors888* colors = nullptr,
+        const ScenePresentation* snapshot = nullptr, PendingSceneComposition* pending = nullptr);
+    // Only inside the same Draw_Then_Present, after successful source
+    // release and before drawing HUD or cursor. Abandon on failed release.
+    HRESULT Compose_Scene(PendingSceneComposition& pending);
     HRESULT Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical,
         ID3D11ShaderResourceView* colors = nullptr);
     // Overlay the borrowed cursor after a successful submission inside Draw_Then_Present.
     HRESULT Draw_Cursor(const CursorView& cursor, SIZE logical);
-    HRESULT Draw_Battle_Hud();
+    HRESULT Draw_Battle_Hud(const BattleHudView& hud);
     // Only during a successful Draw_Then_Present draw, after overlays and before cursor.
     bool Capture_Screenshot(const ScreenshotConsumer& consume);
     void Allow_Upscale(bool allow) noexcept;
     bool Retains_Sprite_Scene() const noexcept;
+    bool Can_Stage_Bins(unsigned width, unsigned height, std::size_t commands, std::size_t rows) const noexcept;
     void Update_Clouds(float time, float opacity) noexcept;
     bool Uses_Warp() const noexcept;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -73,16 +82,34 @@ public:
     static HRESULT Probe_Hardware() noexcept;
     // Submit/Redraw inside draw issue rendering commands. The swap-chain
     // Present runs after draw returns S_OK and has released its source.
-    HRESULT Draw_Then_Present(const std::function<HRESULT()>& draw);
+    // Only an explicitly eligible local battle may leave one complete flip
+    // buffer pending. Finish it on this thread before drawing or resizing.
+    static constexpr HRESULT Queued = MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0x602);
+    HRESULT Draw_Then_Present(const std::function<HRESULT()>& draw, bool allowQueue = false);
+    bool Has_Queued_Present() const noexcept;
+    bool Presenting() const noexcept;
+    HRESULT Finish_Queued_Present() noexcept;
     // S_FALSE indicates a suspended window or no uploaded frame.
     HRESULT Redraw();
     bool Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) const noexcept;
+    // Stop accepting borrows now. The enclosing display operation releases
+    // dependent pages, menus and the presenter together on its final Reset.
+    void Suspend_For_Stop() noexcept;
     void Reset() noexcept;
 
 private:
+    // Checked before reading any mutable presenter or D3D state.
+    bool Owner_Thread() const noexcept;
+    class Operation;
+    const DWORD ownerThread = GetCurrentThreadId();
+    unsigned operations{};
+    bool resetRequested{};
+    bool heldForStop{};
+    HRESULT Redraw_Scene(const ScenePresentation* snapshot);
+    HRESULT Present_Frame(bool allowQueue, bool retry) noexcept;
     HRESULT InitializeAdapter(HWND window, RECT client, IDXGIAdapter* adapter, bool warp);
     struct State;
-    std::unique_ptr<State> state;
+    WindowResource<State> state;
     bool* deferredPresent = nullptr;
     bool allowUpscale = true;
 };

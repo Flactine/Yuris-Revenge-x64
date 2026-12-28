@@ -7,6 +7,7 @@
 #if defined(YR_X64_DX11)
 #include "display/game_cursor_clip.h"
 #include "display/game_display.h"
+#include "display/cursor_motion.h"
 #include "palette_bank.h"
 #include "display/scene_color.h"
 #include "game/gpu_sprite_batch.h"
@@ -149,10 +150,10 @@ static bool Has_Cursor_Overlay(const WWMouseClass* mouse)
 	return mouse && mouse == _Mouse && mouse->Surface && mouse->Surface->Uses_Window_Presentation();
 }
 
-YR::Display::CursorView YR::Display::Get_Game_Cursor() noexcept
+YR::Display::CursorView YR::Display::Get_Game_Cursor(POINT* logicalPoint) noexcept
 {
-	// Read_Window_Frame owns the mouse mutex through the texture upload. Take
-	// this frame's hotspot and palette even when their storage was reused.
+	// Read_Window_Frame owns the mouse mutex through upload or snapshot.
+	// Take this frame's hotspot and palette even if their storage was reused.
 	const auto* mouse = _Mouse;
 	if (!Has_Cursor_Overlay(mouse) || !MouseInFocus.load(std::memory_order_relaxed)
 		|| !mouse->Is_Captured() || mouse->Is_Hidden() || !mouse->Image
@@ -162,6 +163,7 @@ YR::Display::CursorView YR::Display::Get_Game_Cursor() noexcept
 	const Rect bounds = mouse->Image->GetFrameBounds(frame);
 	if (!bounds.Is_Valid() || mouse->Image->HasCompression(frame)) return {};
 	const auto* palette = static_cast<const unsigned short*>(MouseDrawer->Get_Translate_Table());
+	if (logicalPoint) *logicalPoint = {mouse->MouseX, mouse->MouseY};
 	CursorView view{bounds.X + mouse->MouseX - mouse->MouseXHot, bounds.Y + mouse->MouseY - mouse->MouseYHot,
 		static_cast<unsigned>(bounds.Width), static_cast<unsigned>(bounds.Height),
 		mouse->Image->GetPixels(frame), palette};
@@ -191,8 +193,11 @@ bool Read_Window_Frame(const WindowPresentation::FrameConsumer& consume)
 		}
 		FrameCost::Add(FrameCost::BorrowRecovered);
 	}
-	// Leave the inner RAII lock as the sole owner through texture upload.
+	// Leave the inner RAII lock as the sole owner during the frame borrow.
 	if (retry) YR::Display::BattleMouseHandoff::Borrowed(DAT_00B78168);
+	// Nested paints cannot borrow a primary whose scene is still owned by
+	// the previous draw. The polling thread does not use this entry point.
+	if (YR::Display::Sprite_Raster_In_Flight()) return false;
 
 	const auto* surface = static_cast<const DSurface*>(VisibleSurface);
 	if (!surface || !surface->Uses_Window_Presentation() || surface->Is_Direct_Draw()) return false;
@@ -243,6 +248,7 @@ void Set_Mouse_Focus(bool focused)
 {
 	MouseInFocus.store(focused, std::memory_order_relaxed);
 #if defined(YR_X64_DX11)
+	YR::Display::CursorMotion::Revoke();
 	YR::Display::Request_Cursor_Present();
 #endif
 }
@@ -659,6 +665,7 @@ void WWMouseClass::Low_Show_Mouse(void)
 {
 #if defined(YR_X64_DX11)
 	if (Has_Cursor_Overlay(this)) {
+		YR::Display::CursorMotion::Revoke();
 		YR::Display::Request_Cursor_Present();
 		return;
 	}
@@ -674,6 +681,7 @@ void WWMouseClass::Low_Hide_Mouse(void)
 {
 #if defined(YR_X64_DX11)
 	if (Has_Cursor_Overlay(this)) {
+		YR::Display::CursorMotion::Revoke();
 		YR::Display::Request_Cursor_Present();
 		return;
 	}
@@ -817,6 +825,17 @@ void WWMouseClass::Update_Mouse_Position(int x, int y, bool forced)
 	if (x != MouseX || y != MouseY || forced) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const bool has_focus = MouseInFocus.load(std::memory_order_relaxed);
+#if defined(YR_X64_DX11)
+		// DX11 hide/show for movement only marks the same paint dirty
+		// twice. Never hide or mutate the sealed image for a point change.
+		if (has_focus && Is_Captured() && !Is_Hidden() && Has_Cursor_Overlay(this)) {
+			MouseX = x;
+			MouseY = y;
+			if (!YR::Display::CursorMotion::Publish(x, y)) YR::Display::Request_Cursor_Present();
+			Unblock_Mouse();
+			return;
+		}
+#endif
 		if (Is_Captured() && !Is_Hidden() && has_focus) {
 #else
 		if (Is_Captured() && !Is_Hidden() && GameInFocus) {

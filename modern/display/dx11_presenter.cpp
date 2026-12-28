@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "vxl_benchmark_gpu.h"
 #include "dx11_presenter.h"
+#include "dxgi_present.h"
 #include "render_pass.h"
+#include "../game/ecs/world_lifetime.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #include "../game/frame_cost.h"
 #include "../game/debug_log.h"
@@ -29,24 +31,6 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-HRESULT SubmitFrame(IDXGISwapChain& chain)
-{
-#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
-    auto& sample = PerfHud::presentation;
-    if (sample.drawing && sample.stamp < 0) {
-        using namespace std::chrono;
-        const auto start = duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
-        const HRESULT status = chain.Present(1, 0);
-#ifdef YR_ZEP_BENCHMARK
-        YR_VXL_ADD(present_call_us, duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count() - start);
-#endif
-        sample.Submitted(start, status == S_OK);
-        return status;
-    }
-#endif
-    return chain.Present(1, 0);
-}
-
 HRESULT CreateDevice(IDXGIAdapter* adapter, bool warp, ID3D11Device** device, ID3D11DeviceContext** context)
 {
     constexpr D3D_FEATURE_LEVEL levels[] = {
@@ -63,6 +47,15 @@ HRESULT CreateDevice(IDXGIAdapter* adapter, bool warp, ID3D11Device** device, ID
 } // namespace
 
 struct Dx11Presenter::State {
+    ~State()
+    {
+        if (!context) return;
+        context->ClearState();
+        target.Reset();
+        flip.Reset();
+        swapChain.Reset();
+        context->Flush();
+    }
     HRESULT MakeTarget()
     {
         ComPtr<ID3D11Texture2D> backBuffer;
@@ -74,6 +67,12 @@ struct Dx11Presenter::State {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     ComPtr<IDXGISwapChain> swapChain;
+    ComPtr<IDXGISwapChain1> flip;
+    enum class Phase { Idle, Calling, Queued };
+    Phase phase = Phase::Idle;
+    long long queuedAt{};
+    std::uint64_t queuedWorld{};
+    bool Idle() const noexcept { return phase == Phase::Idle; }
     ComPtr<ID3D11RenderTargetView> target;
     Dx11FrameRenderer renderer;
     Dx11Cursor cursor;
@@ -221,15 +220,36 @@ struct Dx11Presenter::State {
     bool software = false;
 };
 
+bool Dx11Presenter::Owner_Thread() const noexcept
+{
+    return ownerThread == GetCurrentThreadId();
+}
+
+// Reset from a source callback or a DXGI-dispatched window message revokes
+// this operation, but retains all dependencies until the outer call unwinds.
+class Dx11Presenter::Operation {
+public:
+    explicit Operation(Dx11Presenter& presenter) noexcept : presenter(presenter) { ++presenter.operations; }
+    ~Operation() {
+        if (!--presenter.operations && presenter.resetRequested && !presenter.heldForStop) presenter.Reset();
+    }
+private:
+    Dx11Presenter& presenter;
+};
+
 Dx11Presenter::Dx11Presenter() = default;
 Dx11Presenter::~Dx11Presenter()
 {
-    Reset();
+    // A misplaced last handle merely marks the owner's record for collection.
+    if (Owner_Thread()) Reset();
 }
 
 HRESULT Dx11Presenter::Initialize(HWND window, Dx11Driver driver, GpuPreference preference)
 {
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
     if (!window || !IsWindow(window)) return E_INVALIDARG;
+    if (GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return RPC_E_WRONG_THREAD;
+    if (operations || heldForStop) return E_UNEXPECTED;
     RECT client{};
     if (!GetClientRect(window, &client)) {
         const DWORD error = GetLastError();
@@ -238,6 +258,9 @@ HRESULT Dx11Presenter::Initialize(HWND window, Dx11Driver driver, GpuPreference 
 
     // DXGI permits only one flip-model swap chain per HWND.
     Reset();
+    const Operation operation(*this);
+    WindowResource<State>::Collect();
+    if (resetRequested) return E_ABORT;
     if (driver == Dx11Driver::WarpOnly) return InitializeAdapter(window, client, nullptr, true);
 
     // Rank once at startup or device recovery. A hybrid laptop can drive
@@ -262,6 +285,7 @@ HRESULT Dx11Presenter::Initialize(HWND window, Dx11Driver driver, GpuPreference 
 
 HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter* selected, bool warp)
 {
+    if (resetRequested) return E_ABORT;
     std::unique_ptr<State> next(new (std::nothrow) State);
     if (!next) return E_OUTOFMEMORY;
     HRESULT result = CreateDevice(selected, warp, next->device.GetAddressOf(), next->context.GetAddressOf());
@@ -311,10 +335,10 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
                 chain.ReleaseAndGetAddressOf());
             if (SUCCEEDED(result)) {
                 next->swapChain=chain;
+                if (!warp) next->flip = chain;
                 break;
             }
-            if (result!=DXGI_ERROR_INVALID_CALL && result!=DXGI_ERROR_UNSUPPORTED &&
-                result!=E_INVALIDARG && result!=E_NOTIMPL && result!=E_NOINTERFACE) return result;
+            if (!UnsupportedFlip(result)) return result;
         }
     }
     if (!next->swapChain) {
@@ -342,14 +366,18 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
         next->bloomProcessor.Initialize(*next->device.Get());
 #endif
     next->renderer.Allow_Upscale(allowUpscale);
-    next->publication.Publish(next->device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0, warp);
-    state = std::move(next);
+    if (resetRequested) return E_ABORT;
+    if (!state.Adopt(next)) return E_OUTOFMEMORY;
+    state->publication.Publish(state->device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0, warp);
     return S_OK;
 }
 
 HRESULT Dx11Presenter::Resize(std::uint32_t width, std::uint32_t height)
 {
-    if (!state) return E_UNEXPECTED;
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
+    if (!state || !state->Idle()) return E_UNEXPECTED;
     if (width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
         return E_INVALIDARG;
     }
@@ -360,6 +388,7 @@ HRESULT Dx11Presenter::Resize(std::uint32_t width, std::uint32_t height)
         state->context->OMSetRenderTargets(0, nullptr, nullptr);
         state->target.Reset();
         const HRESULT result = state->swapChain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
+        if (resetRequested) return E_ABORT;
         if (FAILED(result)) {
             state->MakeTarget();
             return result;
@@ -372,7 +401,10 @@ HRESULT Dx11Presenter::Resize(std::uint32_t width, std::uint32_t height)
 
 HRESULT Dx11Presenter::Submit(Rgb565FrameView frame, FrameDamage damage)
 {
-    if (!state) return E_UNEXPECTED;
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
+    if (!state || !state->Idle()) return E_UNEXPECTED;
     const HRESULT result = state->renderer.Upload(*state->device.Get(), *state->context.Get(), frame, damage);
     if (FAILED(result)) return result;
     state->scene = state->scene888 = nullptr;
@@ -385,9 +417,14 @@ HRESULT Dx11Presenter::Submit(Rgb565FrameView frame, FrameDamage damage)
     return Redraw();
 }
 
-HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene, const SceneColors888* colors)
+HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene, const SceneColors888* colors,
+    const ScenePresentation* snapshot, PendingSceneComposition* pending)
 {
-    if (!state) return E_UNEXPECTED;
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
+    if (!state || !state->Idle()) return E_UNEXPECTED;
+    const bool defer = pending && snapshot && deferredPresent && !state->minimized && state->target;
     // A later software frame must include changes made during scene rendering.
     state->renderer.Invalidate_Base();
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -398,9 +435,10 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene, const
     // Only opt-in batches attempt the extra plane. Bound allocations even if
     // the texture dimensions pass D3D validation on a low-memory device.
     std::optional<ColorOutput888> extra;
-    if (colors && requestRgb888) extra.emplace(ColorOutput888{*colors, ColorOutput888::DefaultBudget});
+    if (colors && (snapshot ? snapshot->rgb888 : requestRgb888.load()))
+        extra.emplace(ColorOutput888{*colors, ColorOutput888::DefaultBudget});
     state->scene = state->spriteRaster.Render_Checked(*state->device.Get(), *state->context.Get(), scene, failure,
-        extra ? &*extra : nullptr);
+        extra ? &*extra : nullptr, snapshot ? &snapshot->bloom : nullptr);
     state->scene888 = extra ? extra->view : nullptr;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     state->rasterColor = extra ? extra->status : ColorStatus888::MissingTable;
@@ -426,22 +464,43 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene, const
     state->bloomWorld = {LONG(world.left), LONG(world.top), LONG(world.right), LONG(world.bottom)};
     auto* emission = state->spriteRaster.Emission_View();
     state->bloom = emission ? state->bloomProcessor.Build(*state->device.Get(), *state->context.Get(),
-        *emission, scene.width, scene.height, state->bloomWorld, Get_Bloom_Settings(),
+        *emission, scene.width, scene.height, state->bloomWorld, snapshot ? snapshot->bloom : Get_Bloom_Settings(),
         state->spriteRaster.Emission_Bounds()) : nullptr;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     raster_cost.Stop();
-    if (timing) {
+    // A whole-frame GPU budget sample includes composition. Keep those
+    // samples synchronous so a failed surface unlock cannot strand a query.
+    if (timing && (!defer || state->profiling)) {
         state->context->End(state->finish.Get());
-        const HRESULT result=Redraw();
+        const HRESULT result = Redraw_Scene(snapshot);
         state->EndTiming(true);
         return result;
     }
+    if (timing) state->EndTiming();
 #endif
-    return Redraw();
+    if (defer) {
+        *deferredPresent = false;
+        pending->settings = *snapshot;
+        pending->device = state->publication.Generation();
+        return S_OK;
+    }
+    return Redraw_Scene(snapshot);
+}
+
+HRESULT Dx11Presenter::Compose_Scene(PendingSceneComposition& pending)
+{
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
+    const auto device = std::exchange(pending.device, 0);
+    if (!device || !state || !deferredPresent || *deferredPresent || !state->scene ||
+        state->publication.Generation() != device) return E_UNEXPECTED;
+    return Redraw_Scene(&pending.settings);
 }
 
 void Dx11Presenter::Allow_Upscale(bool allow) noexcept
 {
+    if (!Owner_Thread() || resetRequested) return;
     allowUpscale = allow;
     if (state) state->renderer.Allow_Upscale(allow);
 }
@@ -449,6 +508,9 @@ void Dx11Presenter::Allow_Upscale(bool allow) noexcept
 HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical,
     ID3D11ShaderResourceView* colors)
 {
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
     if (!state || !deferredPresent || !state->target) return E_UNEXPECTED;
     // The borrowed page draws only into the back buffer. Keep both the
     // RGB565 texture and the retained tactical scene intact under it.
@@ -467,20 +529,28 @@ HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logica
 
 HRESULT Dx11Presenter::Draw_Cursor(const CursorView& cursor, SIZE logical)
 {
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
     if (!state || !deferredPresent || !*deferredPresent || !state->target) return E_UNEXPECTED;
     return state->cursor.Draw(*state->context.Get(), *state->target.Get(),
         {static_cast<LONG>(state->bufferWidth), static_cast<LONG>(state->bufferHeight)}, logical, cursor, allowUpscale);
 }
 
-HRESULT Dx11Presenter::Draw_Battle_Hud()
+HRESULT Dx11Presenter::Draw_Battle_Hud(const BattleHudView& hud)
 {
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
     if (!state || !deferredPresent || !*deferredPresent || !state->target) return E_UNEXPECTED;
     return state->renderer.Draw_Battle_Hud(*state->device.Get(), *state->context.Get(), *state->target.Get(),
-        state->bufferWidth, state->bufferHeight);
+        state->bufferWidth, state->bufferHeight, hud);
 }
 
 bool Dx11Presenter::Capture_Screenshot(const ScreenshotConsumer& consume)
 {
+    if (!Owner_Thread() || resetRequested) return false;
+    const Operation operation(*this);
     if (!state || !deferredPresent || !*deferredPresent || state->minimized || !state->target) return false;
     ComPtr<ID3D11Resource> resource;
     state->target->GetResource(resource.GetAddressOf());
@@ -491,11 +561,22 @@ bool Dx11Presenter::Capture_Screenshot(const ScreenshotConsumer& consume)
 
 bool Dx11Presenter::Retains_Sprite_Scene() const noexcept
 {
+    if (!Owner_Thread() || resetRequested) return false;
     return state && state->scene;
+}
+
+bool Dx11Presenter::Can_Stage_Bins(unsigned width, unsigned height,
+    std::size_t commands, std::size_t rows) const noexcept
+{
+    // This is an owner-side cache query only. Never hand out the resident
+    // layout or a device/context pointer to the preparation worker.
+    return Owner_Thread() && !resetRequested && !operations && state && state->Idle() &&
+        state->flip && !state->minimized && state->spriteRaster.Can_Stage_Bins(width, height, commands, rows);
 }
 
 void Dx11Presenter::Update_Clouds(float time, float opacity) noexcept
 {
+    if (!Owner_Thread() || resetRequested) return;
     if (!state || !state->scene) return;
     state->water.cloudTime = time;
     state->water.surface.clouds = SurfaceSettings::Strength(opacity);
@@ -504,6 +585,7 @@ void Dx11Presenter::Update_Clouds(float time, float opacity) noexcept
 
 bool Dx11Presenter::Uses_Warp() const noexcept
 {
+    if (!Owner_Thread() || resetRequested) return false;
     return state && state->software;
 }
 
@@ -518,11 +600,105 @@ HRESULT Dx11Presenter::Probe_Hardware() noexcept
     return candidate->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0 ? S_OK : DXGI_ERROR_UNSUPPORTED;
 }
 
-HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)
+bool Dx11Presenter::Has_Queued_Present() const noexcept
 {
-    if (!state || deferredPresent) return E_UNEXPECTED;
+    if (!Owner_Thread() || resetRequested) return false;
+    return state && state->phase == State::Phase::Queued;
+}
+
+bool Dx11Presenter::Presenting() const noexcept
+{
+    if (!Owner_Thread() || resetRequested) return false;
+    return state && state->phase == State::Phase::Calling;
+}
+
+HRESULT Dx11Presenter::Finish_Queued_Present() noexcept
+{
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
+    if (!Has_Queued_Present()) return S_FALSE;
+    if (state->queuedWorld != ECS::WorldLifetime()) {
+        // Logic may have switched worlds while the flip chain was busy.
+        // The old image was never accepted. Require a fresh source instead
+        // of submitting this backbuffer against the new world.
+        state->phase = State::Phase::Idle;
+        state->queuedAt = 0;
+        state->scene = state->scene888 = nullptr;
+        return E_ABORT;
+    }
+    return Present_Frame(false, true);
+}
+
+HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
+{
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11) && defined(YR_ZEP_BENCHMARK)
+    if (!retry) state->ObserveBenchmark();
+#endif
+    // Present can dispatch window messages. Keep this chain alive and
+    // never complete an old call into a newly attached device.
+    const auto chain = state->swapChain;
+    const ComPtr<IDXGISwapChain1> probe = allowQueue ? state->flip.Get() : nullptr;
+    const auto world = probe ? ECS::WorldLifetime() : 0;
+    state->phase = State::Phase::Calling;
+    const auto issue = [&](IDXGISwapChain1* attempt) {
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        using namespace std::chrono;
+        const auto measured = FrameCost::active ? FrameCost::Now() : 0;
+        auto& sample = PerfHud::presentation;
+        const bool stamp = (sample.drawing || retry) && sample.stamp < 0;
+        const auto start = stamp ? duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count() : 0;
+#endif
+        const auto result = SubmitSwapChain(*chain.Get(), attempt);
+        if (resetRequested || !state || state->swapChain.Get() != chain.Get()) return E_UNEXPECTED;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        if (stamp) {
+#ifdef YR_ZEP_BENCHMARK
+            YR_VXL_ADD(present_call_us, duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count() - start);
+#endif
+            sample.Submitted(start, result == S_OK, retry);
+        }
+        if (measured) {
+            using Call = FrameCost::PresentCall;
+            const auto kind = retry ? Call::Retry : !attempt ? Call::Sync :
+                result == DXGI_ERROR_WAS_STILL_DRAWING ? Call::Busy :
+                UnsupportedFlip(result) ? Call::Unsupported : Call::Probe;
+            const auto end = FrameCost::RecordPresent(kind, measured, result == S_OK, state->software, state->queuedAt);
+            if (kind == Call::Busy) state->queuedAt = end;
+        }
+#endif
+        return result;
+    };
+    auto result = issue(probe.Get());
+    if (!resetRequested && probe && UnsupportedFlip(result)) {
+        state->flip.Reset(); // No more probes on this chain.
+        result = issue(nullptr);
+    }
+    if (resetRequested || !state || state->swapChain.Get() != chain.Get()) return E_UNEXPECTED;
+    if (probe && state->flip && result == DXGI_ERROR_WAS_STILL_DRAWING) {
+        // Only the existing backbuffer is retained. No source or draw
+        // callback survives, and the retry cannot enter this branch.
+        state->phase = State::Phase::Queued;
+        state->queuedWorld = world;
+        return Queued;
+    }
+    state->phase = State::Phase::Idle;
+    state->queuedAt = 0;
+    return result;
+}
+
+HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw, bool allowQueue)
+{
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
+    if (!state || !state->Idle() || deferredPresent) return E_UNEXPECTED;
 
     const auto swapChain = state->swapChain;
+    const auto drawingWorld = ECS::WorldLifetime();
     bool ready = false;
     {
         struct DeferPresent {
@@ -538,25 +714,26 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw)
         if (result != S_OK) return result;
     }
     if (!ready) return S_FALSE;
-    if (!state || state->swapChain.Get() != swapChain.Get()) return E_UNEXPECTED;
+    if (resetRequested || !state || state->swapChain.Get() != swapChain.Get()) return E_UNEXPECTED;
+    if (drawingWorld != ECS::WorldLifetime()) return E_ABORT;
     // The device can be lost during the draw or source unlock. Present
     // still reports a loss that occurs after this check.
     const HRESULT reason = state->device->GetDeviceRemovedReason();
     if (FAILED(reason)) return reason;
-#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
-#ifdef YR_ZEP_BENCHMARK
-    state->ObserveBenchmark();
-#endif
-    FrameCost::Add(FrameCost::Presents);
-    if (FrameCost::active && Uses_Warp()) FrameCost::Add(FrameCost::WarpPresents);
-    FrameCost::Timer present_cost(FrameCost::Present);
-#endif
-    return SubmitFrame(*swapChain.Get());
+    return Present_Frame(allowQueue, false);
 }
 
 HRESULT Dx11Presenter::Redraw()
 {
-    if (!state) return E_UNEXPECTED;
+    return Redraw_Scene(nullptr);
+}
+
+HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation* snapshot)
+{
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (resetRequested) return E_UNEXPECTED;
+    const Operation operation(*this);
+    if (!state || !state->Idle()) return E_UNEXPECTED;
     if (state->minimized) return S_FALSE;
     if (!state->target) return DXGI_ERROR_INVALID_CALL;
     // A retained scene may be redrawn without any prior device operation.
@@ -567,8 +744,9 @@ HRESULT Dx11Presenter::Redraw()
         const HRESULT reason = state->device->GetDeviceRemovedReason();
         if (FAILED(reason)) return reason;
     }
+    const auto& layout = snapshot ? snapshot->layout : Frame_Layout();
     if (state->scene) {
-        const auto bloomSettings = Get_Bloom_Settings();
+        const auto bloomSettings = snapshot ? snapshot->bloom : Get_Bloom_Settings();
         auto* composite = state->spriteRaster.Extension_View();
         // Effects can change while the scene is retained. The high-precision
         // path declines unsupported composites before binding or clearing the
@@ -577,14 +755,15 @@ HRESULT Dx11Presenter::Redraw()
             auto* bloom = bloomSettings.enabled ? state->bloom : nullptr;
             return state->renderer.Draw_Sprite_Scene(*state->context.Get(), *state->target.Get(),
                 state->bufferWidth, state->bufferHeight, view, state->sceneWidth, state->sceneHeight,
-                Frame_Layout(), bloom, state->bloomWorld,
+                layout, bloom, state->bloomWorld,
                 bloom || format == FrameSceneColor::RGB565 ? bloomSettings.intensity : 0.f,
                 state->spriteRaster.Emission_View(), bloomSettings.exposure, bloomSettings.debug,
                 state->spriteRaster.Bloom_Visibility_View(), state->spriteRaster.Water_View(), state->water,
                 state->spriteRaster.Reflection_View(), state->bloomProcessor.Composite_Bounds(), format);
         };
         auto* highScene = composite ? state->spriteRaster.Extension_High_View() : state->scene888;
-        const bool high = highScene && requestRgb888 && draw(*highScene, FrameSceneColor::BGRA8);
+        const bool high = highScene && (snapshot ? snapshot->rgb888 : requestRgb888.load()) &&
+            draw(*highScene, FrameSceneColor::BGRA8);
         if (!high && !draw(composite ? *composite : *state->scene, FrameSceneColor::RGB565)) return E_FAIL;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #ifdef YR_ZEP_BENCHMARK
@@ -598,48 +777,56 @@ HRESULT Dx11Presenter::Redraw()
         state->ReportColor(state->scene888 && !high ? ColorStatus888::Composite : state->rasterColor);
 #endif
     } else if (!state->renderer.Draw(*state->context.Get(), *state->target.Get(),
-                   state->bufferWidth, state->bufferHeight, Frame_Layout())) {
+                   state->bufferWidth, state->bufferHeight, layout)) {
         return S_FALSE;
     }
     if (deferredPresent) {
         *deferredPresent = true;
         return S_OK;
     }
-#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
-#ifdef YR_ZEP_BENCHMARK
-    state->ObserveBenchmark();
-#endif
-    FrameCost::Add(FrameCost::Presents);
-    if (FrameCost::active && Uses_Warp()) FrameCost::Add(FrameCost::WarpPresents);
-    FrameCost::Timer present_cost(FrameCost::Present);
-#endif
-    return SubmitFrame(*state->swapChain.Get());
+    return Present_Frame(false, false);
 }
 
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 bool Dx11Presenter::Calibrate(unsigned width,unsigned height)
 {
-    return state && RenderProbe::Configure(*state->device.Get(),*state->context.Get(),state->renderer,
+    if (!Owner_Thread() || resetRequested) return false;
+    const Operation operation(*this);
+    return state && state->Idle() && !deferredPresent && RenderProbe::Configure(*state->device.Get(),*state->context.Get(),state->renderer,
         width,height,state->software);
 }
 #endif
 
 bool Dx11Presenter::Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) const noexcept
 {
+    device = nullptr;
+    context = nullptr;
+    if (!Owner_Thread() || resetRequested || (state && !state->Idle())) return false;
     device = state ? state->device.Get() : nullptr;
     context = state ? state->context.Get() : nullptr;
     return device && context;
 }
 
+void Dx11Presenter::Suspend_For_Stop() noexcept
+{
+    if (!Owner_Thread()) return;
+    if (state) state->publication.Revoke();
+    heldForStop = resetRequested = true;
+}
+
 void Dx11Presenter::Reset() noexcept
 {
+    if (!Owner_Thread()) return;
+    if (state) state->publication.Revoke();
+    if (operations) { resetRequested = true; return; }
+    heldForStop = resetRequested = false;
     if (!state) return;
-    // Flush deferred destruction so a new flip-model chain can use this HWND.
-    state->context->ClearState();
-    state->target.Reset();
-    state->swapChain.Reset();
-    state->context->Flush();
-    state.reset();
+    // Unpublish first: ClearState/Flush and COM release may dispatch messages.
+    // Reentrant calls must not see partially torn-down resources.
+    auto retired = state.Detach();
+    const Operation operation(*this);
+    resetRequested = true;
+    retired.reset();
 }
 
 } // namespace YR::Display

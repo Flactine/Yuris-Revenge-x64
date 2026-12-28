@@ -42,7 +42,11 @@ void SHPStruct::Unload(void)
 	if (Flags == -1) {
 		SHPReference * ref = (SHPReference *)this;
 		if (ref->Loaded) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			delete[] reinterpret_cast<char *>(ref->Data);
+#else
 			delete ref->Data;
+#endif
 			ref->Data = NULL;
 			ref->Loaded = false;
 		}

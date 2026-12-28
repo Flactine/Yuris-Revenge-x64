@@ -333,6 +333,7 @@ bool YR::Display::Get_Dialog_Cursor(HWND control, POINT& point)
 
 void YR::Display::Prepare_Game_Dialog_Window()
 {
+	Finish_Battle_Present();
 	const HWND window = MainWindow;
 	WindowPresentation::Update_Game_Cursor_Clip(window, false);
 	if (WindowedMode) {

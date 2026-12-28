@@ -18,9 +18,12 @@ struct ID3D11ShaderResourceView;
 
 namespace YR::Display {
 
+namespace RasterBins { class Preparation; }
+
 struct RadarMap;
 struct ColorOutput888;
 struct RenderSubmission;
+struct BloomSettings;
 
 enum class SceneRasterMode : unsigned {
     LitSprite = 0,
@@ -402,6 +405,10 @@ struct TerrainStreamPrefix {
     // An identical id promises the same extent and all bytes at those indices.
     std::uint64_t rowSnapshotId{}, previousRowSnapshotId{};
     unsigned snapshotRows{}, matchingRows{};
+    // A publication can prove both world lookup tables identical up to the
+    // HUD boundary. This never extends the append-only terrain itself.
+    std::uint64_t tableSnapshotId{};
+    unsigned snapshotTables{};
 };
 
 // A deferred alpha plane can rebuild its view on the actual rendering device.
@@ -464,6 +471,7 @@ struct SpriteRasterInput {
     ChronoView chrono{};
     WaterView water{};
     const RenderSubmission* render{}; // Optional. Borrowed only through Render.
+    RasterBins::Preparation* stagedBins{}; // Optional one-attempt detached CPU layout.
 };
 
 enum class RasterFailure : unsigned {
@@ -477,12 +485,15 @@ public:
     Dx11SpriteRaster();
     ~Dx11SpriteRaster();
 
+    bool Can_Stage_Bins(unsigned width, unsigned height, std::size_t commands, std::size_t rows) const noexcept;
+
     // The returned view borrows the color/depth buffer until the next Render call.
     // Rendering and consuming the view belong to the same immediate context.
     ID3D11ShaderResourceView* Render(ID3D11Device& device, ID3D11DeviceContext& context,
         const SpriteRasterInput& input);
     ID3D11ShaderResourceView* Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
-        const SpriteRasterInput& input, RasterFailure& failure, ColorOutput888* colors = nullptr);
+        const SpriteRasterInput& input, RasterFailure& failure, ColorOutput888* colors = nullptr,
+        const BloomSettings* bloom = nullptr);
     // Optional display-only replacement. The native color/depth view is
     // still authoritative for retained copies, replay and transitions.
     ID3D11ShaderResourceView* Extension_View() const noexcept;

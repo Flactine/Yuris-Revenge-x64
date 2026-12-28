@@ -31,8 +31,8 @@ constexpr Level RateLevel(double rate, double target)
 struct Presentation {
     bool drawing{};
     std::int64_t stamp = -1;
-    void Submitted(std::int64_t start, bool shown) noexcept {
-        if (drawing && shown && stamp < 0) stamp = start;
+    void Submitted(std::int64_t start, bool shown, bool battleRetry = false) noexcept {
+        if ((drawing || battleRetry) && shown && stamp < 0) stamp = start;
     }
     std::int64_t Take() noexcept {
         const auto result = stamp;

@@ -23,6 +23,7 @@ struct BloomSettings {
     float building = 1.0f;
     float combat = 4.0f;
     float buildingAnimation = 0.35f;
+    bool operator==(const BloomSettings&) const = default;
 };
 struct BloomConfiguration {
     std::atomic<bool> enabled{false};

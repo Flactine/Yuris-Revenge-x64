@@ -2,7 +2,8 @@
 # Run from an x64 Visual Studio developer shell with a linked Release x64 baseline.
 param(
     [Parameter(Mandatory)][string]$BuildDirectory,
-    [Parameter(Mandatory)][string]$OutputDirectory
+    [Parameter(Mandatory)][string]$OutputDirectory,
+    [switch]$UseGameShaders
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,8 +15,13 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
     '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
     '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$headerDir",
     "/I$build/legacy-headers", "/I$build/legacy-headers/vqalib", "/I$repo/modern")
-$sources = "$repo/modern/game/gpu_sprite_batch.cpp", "$PSScriptRoot/rle_warp_check.cpp", "$repo/src/blit.cpp",
-    "$repo/modern/display/dx11_sprite_raster.cpp", "$repo/modern/display/dx11_voxel_raster.cpp"
+$sources = "$repo/modern/game/gpu_sprite_batch.cpp", "$PSScriptRoot/rle_warp_check.cpp", "$repo/src/blit.cpp"
+if ($UseGameShaders) {
+    # A matching Release build already contains the raster and embedded DXBC.
+    $flags += '/DYR_PRECOMPILED_RASTER'
+} else {
+    $sources += "$repo/modern/display/dx11_sprite_raster.cpp", "$repo/modern/display/dx11_voxel_raster.cpp"
+}
 $replaced = @()
 $inputs = @()
 try {

@@ -18,7 +18,10 @@ namespace VxlBench {
     X(present_battle) X(present_extra) X(prev_pending) X(prev_ready) X(older_pending) X(older_ready) X(gpu_vehicle_us) X(gpu_sprite_us) X(interleaved_draws) X(hud_dispatch) X(hud_draws) X(gpu_hud_us) X(gpu_composite_us) X(gpu_smaa_us) \
     X(present_call_us) X(gpu_capture_us) X(gpu_resolve_us) X(bloom_groups) X(bloom_full_groups) \
     X(color_scene) X(color_high) X(color_software) X(color_table_upload_bytes) X(color_planes_peak_bytes) \
-    X(video_local_samples) X(video_local_bytes) X(video_shared_samples) X(video_shared_bytes)
+    X(video_local_samples) X(video_local_bytes) X(video_shared_samples) X(video_shared_bytes) \
+    X(world_sealed) X(world_copy_bytes) X(overlay_unlocked) X(overlay_copy_bytes) X(overlay_fallback) X(overlay_retry) \
+    X(world_revoked) X(world_abandoned) X(bins_staged) X(bins_ready) X(bins_late) X(bins_changed) \
+    X(sidebar_refresh) X(sidebar_materialized) X(overlay_staged) X(cursor_latched) X(uncapped_wait) X(uncapped_present)
 struct Counters {
 #define YR_FIELD(name) unsigned long long name{};
     YR_VXL_FIELDS(YR_FIELD)
@@ -38,6 +41,10 @@ struct Counters {
 };
 #undef YR_VXL_FIELDS
 inline thread_local Counters* current{};
+// Only live during the measured part of a validated, offline benchmark.
+// Keep the game's speed settings and the local battle rendering path intact.
+inline thread_local bool uncapped{};
+inline bool Uncapped() noexcept { return current && uncapped; }
 }
 #define YR_VXL_ADD(field,value) do { if (::VxlBench::current) ::VxlBench::current->field += (value); } while (false)
 #else

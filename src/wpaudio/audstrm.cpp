@@ -252,7 +252,12 @@ STM_SBUFFER * __fastcall STM_SBufferCreate(int bytes, int align)
 	ListNodeInit(&buf->nd);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	buf->buffer_memory = static_cast<unsigned char *>(operator new(static_cast<size_t>(bytes) + alignment));
+	try {
+		buf->buffer_memory = static_cast<unsigned char *>(operator new(static_cast<size_t>(bytes) + alignment));
+	} catch (...) {
+		operator delete(buf);
+		throw;
+	}
 #else
 	buf->buffer_memory = (unsigned char *)operator new(bytes + (1 << align));
 #endif

@@ -755,6 +755,39 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     CHECK(ripple.mode == SceneRasterMode::WaterWake && ripple.baseZ == 68 && ripple.shadeOffset == 20 &&
         ripple.paletteOffset == 52 && ripple.tint == 127 && ripple.y == view.Y);
     CHECK(published.prefix.id == batch.terrain.id && Compare_GPU(raster, device, context, expected, true));
+    // Retain a real dry tile on each side of two water markers. A change
+    // in Z at the same location must also survive. Only the final dry
+    // marker is eligible to fold into subsequent copies and an equal paint.
+    CHECK(!Begin_Terrain_Frame(view, false) && batch.pending.size() == 6);
+    const auto paint = batch.pending[1];
+    auto marker = paint;
+    marker.command.voxelY = SpriteRasterCommand::MaterializedLight;
+    auto water = marker, changed = marker, rejected = paint;
+    water.command.tint = 9u << 16;
+    changed.command.baseZ += 2;
+    ++rejected.command.baseZ;
+    batch.pending.insert(batch.pending.end(), {marker, water, water, changed, marker, rejected});
+    const auto publishTerrain = [&] {
+        SpriteCopyScope copy(&visible, world, &composite, world);
+        CHECK(copy.Copy_Visible_Base());
+        copy.Commit();
+        return true;
+    };
+    CHECK(draw(0, 0) && publishTerrain() && batch.terrain.publishedPrefix == 12);
+    CHECK(Compare_GPU(raster, device, context, expected, true));
+    const auto prior = published.prefix;
+    CHECK(!Begin_Terrain_Frame(view, false));
+    batch.pending.insert(batch.pending.end(), batch.terrain.GrowthLimit(), marker);
+    batch.pending.push_back(paint);
+    CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Growth);
+    CHECK(draw(0, 0) && batch.pending.size() == 12 && batch.terrain.publishedPrefix == 10);
+    CHECK(batch.terrain.firstResolvedWater == 7 && batch.terrain.initialCommands == 6);
+    CHECK(batch.pending[6].command.Light_Only() && batch.pending[7].command.tint == water.command.tint &&
+        batch.pending[8].command.tint == water.command.tint && batch.pending[9].command.baseZ == changed.command.baseZ &&
+        batch.pending[10].command.baseZ == rejected.command.baseZ && !batch.pending[10].retainTerrainMaterial &&
+        batch.pending[11].retainTerrainMaterial && !batch.pending[11].command.Light_Only());
+    CHECK(publishTerrain() && published.prefix.id == prior.id && published.prefix.commandId != prior.commandId);
+    CHECK(Compare_GPU(raster, device, context, expected, true));
     Release_Sprite_Device();
     Dx11SpriteRaster rebuilt;
     CHECK(Compare_GPU(rebuilt, device, context, expected, true));
@@ -762,6 +795,23 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     CHECK(visible.Get_Pixel({68, view.Y}) == 0x1234 && composite.Get_Pixel({263, view.Y}) == 0x4321);
     CHECK(composite.Get_Pixel({133, view.Y}) == 0x1234 &&
         *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({133, 0})) == 207);
+    // A CPU read after disabling ground effects must keep the inherited
+    // material, but should not retain other paints or write a second time.
+    CHECK(!surfaceSettings.Ground() && Replay_Selected({batch.pending.size()}, "folded terrain"));
+    CHECK(batch.pending.size() == 5 && batch.pending.back().retainTerrainMaterial &&
+        batch.pending.back().command.Light_Only());
+    CHECK(!Begin_Terrain_Frame(view, false));
+    // One redundant marker would just fit. Insufficient headroom must
+    // preserve the exact pending stream and take the usual full redraw.
+    const auto over = batch.terrain.initialCommands + batch.terrain.GrowthLimit() + 1;
+    batch.pending.resize(over, paint);
+    {
+        SpriteCopyScope copy(&composite, view, &tile, view);
+        CHECK(copy.Copy_Terrain_Base() || composite.Blit_From(view, tile, view));
+        copy.Commit();
+    }
+    CHECK(!batch.terrain.tile && batch.pending.size() == over && batch.pending[4].command.Light_Only() &&
+        !batch.pending[5].retainTerrainMaterial && Begin_Terrain_Frame(view, false));
     CHECK(start() && tile.Put_Pixel(point, 0x07e0) && draw(1, 0x07e0));
     {
         SpriteCopyScope copy(&visible, world, &composite, world);
@@ -1887,6 +1937,36 @@ struct Fixture {
         CHECK(published.prefix.id == stream.id && published.prefix.rows == rows);
         CHECK(published.prefix.commandId == stream.commandId && published.prefix.commands == stream.commands);
         CHECK(batch.terrain.publishedPrefix && batch.terrain.forwarded == batch.terrain.publishedPrefix);
+        // A real CPU read materializes this picture, then the next publish
+        // recovers only its immutable terrain storage, never its old planes.
+        const auto* retainedCommands = published.commands.data();
+        const auto* retainedRows = published.rows.data();
+        const auto* retainedWords = published.bytes.data();
+        const auto* retainedTables = published.tables.data();
+        CHECK(VisibleSurface->Get_Pixel({44, 32}) == (initial[32 * Width + 44] & 0xffff));
+        CHECK(published.commands.empty() && published.terrainVersions.HasIdle());
+        CHECK(!published.terrainVersions.Borrowed());
+        CHECK(!Begin_Terrain_Frame(View, false) && blit());
+        // No terrain covers this background sample. Change the live Z plane
+        // without invalidating the command stream so stale plane reuse is visible.
+        constexpr int planeX = Width - 1, planeY = Top + 1;
+        auto* plane = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({planeX, planeY - Top}));
+        const auto previousDepth = *plane;
+        *plane = 0x1234;
+        auto changedPlane = initial;
+        changedPlane[planeY * Width + planeX] = 0x12340000u | (initial[planeY * Width + planeX] & 0xffff);
+        CHECK(publish(changedPlane));
+        CHECK(!published.terrainVersions.HasIdle());
+        CHECK(published.commands.data() == retainedCommands && published.rows.data() == retainedRows &&
+            published.bytes.data() == retainedWords && published.tables.data() == retainedTables);
+        CHECK(published.prefix.id == stream.id && published.prefix.commandId == stream.commandId &&
+            published.prefix.commands == stream.commands);
+        CHECK(published.depth[planeY * Width + planeX] == 0x1234);
+        CHECK(published.changes.color.Area() == unsigned(Scene.Size()) &&
+            published.changes.depth.Area() == unsigned(Scene.Size()) &&
+            published.changes.alpha.Area() == unsigned(Scene.Size()));
+        *plane = previousDepth;
+        CHECK(!Begin_Terrain_Frame(View, false) && blit() && publish(initial));
         // Removing the foreground cannot disturb the earlier terrain prefix.
         CHECK(!Begin_Terrain_Frame(View, false) && blit());
         CHECK(Try_Queue_Fill(*CompositeSurface, {12, 10, 1, 1}, 0x7be0));

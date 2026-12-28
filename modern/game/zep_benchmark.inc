@@ -8,11 +8,16 @@
 #include "houstype.h"
 #include "isotype.h"
 #include "game/zone_graph.h"
+#include "game/ecs/parallel.h"
+#include "game/ares_screenshot.h"
+#include "building.h"
+#include <cstring>
 #include <vector>
 
 extern Rect TacticalDimensions;
 
 namespace ZepBenchmark {
+#include "game/zep_building_audit.inc"
 enum Scenario { Takeoff, Stationary, Turret, Turning, Counter, Mixed, Patrol, Combat, Base, Skirmish, Naval };
 constexpr int PatrolLeg = 128;
 struct Vehicle {
@@ -28,6 +33,13 @@ struct Sample {
     int tick, live, airborne, cruising, moved, inView, issued, advanced, returned;
     int buildings{}, mobiles{}, ai{}, shipCount{}, zeps{}, placed{};
     Side sides[2]{};
+    unsigned long long randomState{}, sampleState = 14695981039346656037ULL;
+
+    // Diagnostic only. Fold stable integers into the existing checkpoint
+    // visit, before camera culling. Never inspect addresses or request an RNG draw.
+    void Record(unsigned value) noexcept {
+        sampleState = (sampleState ^ value) * 1099511628211ULL;
+    }
 };
 // Only the isolated combat map sets these pointers. Count projectiles
 // actually returned by Fire_At, never orders, turret motion or muzzle art.
@@ -37,6 +49,7 @@ struct CombatTick {
     int tick{};
 };
 static CombatTick combat;
+static bool queueAllowed = true;
 
 void RecordShot(HouseClass const* house) {
     if (!combat.tick || !house) return;
@@ -49,6 +62,17 @@ void RecordShot(HouseClass const* house) {
 
 struct Run {
     int start = -1;
+    int presentOrder = 0;
+
+    // Timed combat only. Keep the first 32 frames synchronous and give
+    // each arm both early and late blocks in every group of 48 frames.
+    bool AllowQueue(int tick) const {
+        if (!presentOrder) return true;
+        if (tick < 32) return false;
+        const int block = ((tick - 32) / 12) % 4;
+        return (block == 1 || block == 2) == (presentOrder > 0);
+    }
+
     int duration = 0;
     int orders = 0;
     int minFps = 0;
@@ -59,6 +83,8 @@ struct Run {
     Scenario scenario = Takeoff;
     // Sized once before timing. Late GPU results refer to the original tick.
     std::vector<VxlBench::Counters> counters;
+    YR::ECS::WorkTotals initialNavigation{}, initialFog{}, initialShroud{};
+    bool localFog{}, reveal{};
     std::vector<LONGLONG> orderTicks;
     std::vector<LONGLONG> presents;
     std::vector<LONGLONG> timestamps;
@@ -120,6 +146,7 @@ struct Run {
 
     void SampleFleet(int tick) {
         Sample s{tick};
+        s.randomState = Scen->RandomNumber.Diagnostic_State_Hash();
         s.issued = orders;
         s.placed = placed;
         if (scenario==Base || scenario==Skirmish) {
@@ -130,6 +157,11 @@ struct Run {
                 s.ai+=!h->Is_Human_Player();
                 s.buildings+=h->CurBuildings;
                 s.mobiles+=h->CurUnits+h->CurInfantry+h->CurAircraft;
+                s.Record(i);
+                s.Record(h->CurBuildings);
+                s.Record(h->CurUnits);
+                s.Record(h->CurInfantry);
+                s.Record(h->CurAircraft);
             }
         }
         if (Battle()) {
@@ -143,6 +175,20 @@ struct Run {
             if (!unit || !unit->IsActive || unit->IsInLimbo || unit->Strength <= 0) continue;
             const Coord pos = unit->Get_Coord();
             const int height = unit->HeightAGL;
+            s.Record(entry.id.Value());
+            s.Record(pos.X);
+            s.Record(pos.Y);
+            s.Record(pos.Z);
+            s.Record(height);
+            s.Record(unit->Strength);
+            s.Record(unit->Ammo);
+            s.Record(unsigned(unit->Get_Mission()));
+            if (localFog) {
+                // Read only this cohort's occupied cells, never the whole map.
+                const auto& cell = Map[pos];
+                s.Record(cell.IsMapped | (cell.IsVisible << 1) |
+                    (cell.IsFogMapped << 2) | (cell.IsFogVisible << 3) | (cell.IsToFog << 4));
+            }
             ++s.live;
             if (scenario==Naval) {
                 if (unit->Class->Naval) ++s.shipCount;
@@ -180,6 +226,10 @@ struct Run {
 
     bool Begin() {
         start = Frame;
+        initialNavigation = YR::ECS::navigationWork;
+        initialFog = YR::ECS::fogWork;
+        initialShroud = YR::ECS::shroudWork;
+        YR::ECS::shroudAudit = {};
         QueryPerformanceFrequency(&hz);
         char fps[8]{};
         const DWORD length = GetEnvironmentVariableA("YR_ZEP_BENCH_MIN_FPS", fps, sizeof(fps));
@@ -197,7 +247,16 @@ struct Run {
                 if (Houses[i] && !_stricmp(Houses[i]->IniName,"Americans")) combat.owners[1]=Houses[i];
             if (!combat.owners[1] || !Sea()) return false;
         }
-        if (Battle() || scenario==Base) Map.Reveal_The_Map(PlayerPtr);
+        char fog[2]{};
+        localFog = GetEnvironmentVariableA("YR_ZEP_BENCH_FOG", fog, sizeof fog) == 1 && fog[0] == '1';
+        char full[2]{};
+        reveal = GetEnvironmentVariableA("YR_ZEP_BENCH_REVEAL", full, sizeof full) == 1 && full[0] == '1';
+        if (reveal && (!localFog || duration < 256)) return false;
+        if (localFog) {
+            if ((scenario != Combat && scenario != Patrol) || !Scen->Special.IsFogOfWar ||
+                PlayerPtr->IsVisionary || PlayerPtr->IsDefeated || Session.MultiplayerObserver) return false;
+            YR::DebugLog::Write("bench-visibility: local-fog");
+        } else if (Battle() || scenario==Base) Map.Reveal_The_Map(PlayerPtr);
         if (scenario==Skirmish) { SampleFleet(0); return true; }
         // One pass over preplaced units before timing. Preserve map order.
         fleet.reserve(Units.Count());
@@ -298,17 +357,20 @@ struct Run {
             fclose(file);
         }
         if (fopen_s(&file, "zep-frames.csv", "w")) return;
-        fprintf(file, "tick,frame_us,present_start_us,order_us\n");
-        for (int i = 1; i <= tick; ++i)
-            fprintf(file, "%d,%lld,%lld,%lld\n", i, (timestamps[i] - timestamps[i-1]) * 1000000 / hz.QuadPart,
+        fprintf(file, "tick,frame_us,present_start_us,order_us%s\n", presentOrder ? ",game_frame,allow_queue" : "");
+        for (int i = 1; i <= tick; ++i) {
+            fprintf(file, "%d,%lld,%lld,%lld", i, (timestamps[i] - timestamps[i-1]) * 1000000 / hz.QuadPart,
                 presents[i], orderTicks[i-1] * 1000000 / hz.QuadPart);
+            if (presentOrder) fprintf(file, ",%d,%d", start + i - 1, int(AllowQueue(i - 1)));
+            fputc('\n', file);
+        }
         fclose(file);
         if (fopen_s(&file, "zep-checkpoints.csv", "w")) return;
         fprintf(file, "tick,live,airborne,at_750,moved_xy,in_view,orders,advanced,returned");
         if (Battle())
             fprintf(file, ",red_live,red_advanced,red_hp,red_shots,red_first,red_last,blue_live,blue_advanced,blue_hp,blue_shots,blue_first,blue_last");
         if (scenario>=Base) fprintf(file,",buildings,mobiles,ai,ships,flying_zeps,placed");
-        fputc('\n', file);
+        fputs(",rng_state,sample_state\n", file);
         for (const auto& s : samples) {
             fprintf(file, "%d,%d,%d,%d,%d,%d,%d,%d,%d", s.tick, s.live, s.airborne, s.cruising,
                 s.moved, s.inView, s.issued, s.advanced, s.returned);
@@ -318,7 +380,7 @@ struct Run {
                         side.shots, side.firstShot, side.lastShot);
             }
             if (scenario>=Base) fprintf(file,",%d,%d,%d,%d,%d,%d",s.buildings,s.mobiles,s.ai,s.shipCount,s.zeps,s.placed);
-            fputc('\n', file);
+            fprintf(file,",%llu,%llu\n",s.randomState,s.sampleState);
         }
         fclose(file);
     }
@@ -348,10 +410,23 @@ bool Tick() {
                 PlayerPtr->IsBaseBuilding=PlayerPtr->IsStarted=true;
                 Map.Reveal_The_Map(PlayerPtr);
                 warmUntil=Frame+7200;
+                buildingAudit.Begin();
             }
+            if (buildingAudit.active) buildingAudit.Tick();
             if (Frame<warmUntil) return false;
         } else if (Session.Type!=GAME_NORMAL || _stricmp(Scen->ScenarioName,"ZEPBENCH.MAP")) return false;
+        if (run.scenario == Combat) {
+            char order[5]{};
+            if (GetEnvironmentVariableA("YR_ZEP_BENCH_PRESENT_ORDER", order, sizeof(order)) == 4) {
+                if (!std::strcmp(order, "ABBA")) run.presentOrder = 1;
+                if (!std::strcmp(order, "BAAB")) run.presentOrder = -1;
+            }
+        }
         if (!run.Begin()) { YR::DebugLog::Write("Benchmark setup failed"); return true; }
+        char unpaced[2]{};
+        VxlBench::uncapped = GetEnvironmentVariableA("YR_ZEP_BENCH_UNCAPPED", unpaced, sizeof unpaced) == 1 &&
+            unpaced[0] == '1' && !Session.Record && !YR::Spawn::Replay::Active();
+        if (VxlBench::uncapped) YR::DebugLog::Write("bench-pacing: no local wait, sync interval 0");
     }
     const int tick = Frame - run.start;
     if (tick != int(run.timestamps.size())) return false; // repeated message pumps
@@ -362,11 +437,61 @@ bool Tick() {
     run.presents.push_back(YR::PerfHud::presentation.stamp);
     VxlBench::current = nullptr;
     if (run.Checkpoint(tick)) {
+        // Scope the CPU work to this measurement, excluding load and the
+        // skirmish warmup. Timings and worker scheduling never enter the
+        // deterministic checkpoints that the suite compares.
+        if (YR::ECS::SimulationConfigured()) {
+            const auto report = [&](const char* group, const YR::ECS::WorkTotals& a, const YR::ECS::WorkTotals& b) {
+                const auto us = [&](std::uint64_t ticks) { return ticks * 1000000ull / run.hz.QuadPart; };
+                YR::DebugLog::Write("bench-ecs: group=%s limit=%u batches=%llu submissions=%llu assisted=%llu items=%llu offloaded=%llu elapsed_us=%llu join_us=%llu",
+                    group, YR::Workers::SimulationLimit(), b.batches - a.batches, b.submissions - a.submissions,
+                    b.assisted - a.assisted, b.items - a.items, b.offloaded - a.offloaded,
+                    us(b.elapsedTicks - a.elapsedTicks), us(b.joinTicks - a.joinTicks));
+            };
+            report("navigation", run.initialNavigation, YR::ECS::navigationWork);
+            report("fog", run.initialFog, YR::ECS::fogWork);
+            report("shroud", run.initialShroud, YR::ECS::shroudWork);
+        }
+        const auto& audit = YR::ECS::shroudAudit;
+        YR::DebugLog::Write("bench-shroud: cells=%llu reused=%llu digest=%llu changes=%llu",
+            audit.cells, audit.reused, audit.digest, audit.changes);
+        if (run.reveal) {
+            // Once, after the final measured timestamp and file capture. Check
+            // every final cell, including cells the sparse pass did not visit.
+            Sample end{};
+            unsigned cells{};
+            Map.Reset_Iterator();
+            for (auto* cell = Map.Iterate(); cell; cell = Map.Iterate()) {
+                end.Record(cell->CellID.X + cell->CellID.Y * MAP_CELL_W);
+                end.Record(std::uint8_t(cell->ShadowFrame) | (std::uint8_t(cell->FogFrame) << 8) |
+                    (cell->IsMapped << 16) | (cell->IsVisible << 17) | (cell->IsFogMapped << 18) |
+                    (cell->IsFogVisible << 19) | (cell->IsToFog << 20) | (cell->IsToShroud << 21) |
+                    (cell->IsFogged << 22));
+                ++cells;
+            }
+            YR::DebugLog::Write("bench-shroud-final: cells=%u digest=%llu reveal_us=%llu refresh_us=%llu refresh_cells=%llu",
+                cells, end.sampleState, audit.revealTicks * 1000000ull / run.hz.QuadPart,
+                audit.refreshTicks * 1000000ull / run.hz.QuadPart, audit.refreshedCells);
+        }
+        VxlBench::uncapped = false;
         combat = {};
         return true;
     }
     if (run.Battle()) combat.tick = tick + 1;
     VxlBench::current = &run.counters[tick];
+    if (run.reveal && tick == 64) {
+        // One normal full reveal after warmup. No synthetic per-frame
+        // invalidation, forced timer, mod dependency or extra map walk.
+        LARGE_INTEGER before, after;
+        QueryPerformanceCounter(&before);
+        Map.Reveal(PlayerPtr);
+        QueryPerformanceCounter(&after);
+        YR::ECS::shroudAudit.revealTicks = after.QuadPart - before.QuadPart;
+        YR::ECS::shroudAudit.awaitingRefresh = true;
+        if (PlayerPtr->IsVisionary)
+            YR::DebugLog::Write("bench-visibility: full-reveal tick=64");
+    }
+    queueAllowed = run.AllowQueue(tick);
     LARGE_INTEGER begin, end;
     QueryPerformanceCounter(&begin);
     if (run.scenario==Base) {

@@ -12,6 +12,7 @@
 #include "client_save.h"
 #include "autosave_job.h"
 #include "game/autosave.h"
+#include "game/battle_assets.h"
 #include "saveload.h"
 #include "load_scenario.h"
 #include "load_reference.h"
@@ -36,6 +37,13 @@ EXTERN_C const IID IID_ISwizzle = {0x59D55098, 0xFDD8, 0x4806, {0xA7, 0x0C, 0x6A
 void Require(bool result, const char *message)
 {
     if (!result) { std::fprintf(stderr, "%s\n", message); std::exit(1); }
+}
+
+// No MIX or audio catalogue is mounted by the storage fixture. Count calls
+// at the real load boundary instead of warming the player's installation.
+namespace YR::BattleAssets {
+static unsigned preparations{};
+void Prepare() { ++preparations; }
 }
 
 // This fixture has no TechnoClass registry or attached layers. Match the
@@ -752,6 +760,7 @@ void CheckReferenceRead()
 void CheckProductionLoad(const SaveFixture &file)
 {
     CheckManagement();
+    const auto preparedBeforeLoad = YR::BattleAssets::preparations;
     const auto initial = Scenario();
     FixtureFactory factory;
     DWORD cookie = 0;
@@ -915,6 +924,7 @@ void CheckProductionLoad(const SaveFixture &file)
     Require(COMRefCount == 0, "early failures release their stream interfaces");
 
     Require(recorded == 8 && Scenario().Accepts(initial.generation), "preflight preserves the live generation");
+    Require(YR::BattleAssets::preparations == preparedBeforeLoad, "rejected load must not warm battle assets");
     for (unsigned i = 0; i < recorded; ++i)
         Require(notices[i].event == ScenarioEvent::LoadRejected, "one rejection per failed preflight");
     factory.fault = StreamFault::None;
@@ -922,6 +932,7 @@ void CheckProductionLoad(const SaveFixture &file)
     Require(Load_Game(file.name.c_str()) && early.finished && early.radarRebuilds == 1 && early.type == savedType && early.active && early.objectReads == 2,
         "retry after early failures loads a same-version scenario");
     Require(!autoSave.Busy(), "no writer left after production load");
+    Require(YR::BattleAssets::preparations == preparedBeforeLoad + 1, "prepare assets once on successful file load");
 
     Require(recorded == 10 && notices[8].event == ScenarioEvent::Clearing &&
         notices[9].event == ScenarioEvent::Restored && notices[9].state.frame == 74 &&
@@ -1055,6 +1066,7 @@ void CheckProductionLoad(const SaveFixture &file)
         request.record.frame == 9900 && request.record.crc == 77 && request.record.map == 122,
         "network save retry restores the graph, map and synchronization point");
 
+    const auto preparedBeforeReplay = YR::BattleAssets::preparations;
     ScenarioFixture replay{{}, file};
     scenario = &replay;
     YR::Spawn::Replay::KeyframeFile copy;
@@ -1082,6 +1094,7 @@ void CheckProductionLoad(const SaveFixture &file)
     Require(!restore(wrong) && !replay.paused && !replay.objectReads, "checkpoint CRC mismatch before world load");
     Require(restore(stamp) && replay.finished && replay.type == NativeSave::Skirmish,
         "restore a verified network recording strictly offline");
+    Require(YR::BattleAssets::preparations == preparedBeforeReplay, "checkpoint restores reuse the current assets");
     scenario = nullptr;
     Require(CoRevokeClassObject(cookie) == S_OK, "revoke test compression class");
     std::puts("x64 Load_Game: file and compression failures preserve the scenario, same-version retry succeeds, incomplete loads release streams and requests");

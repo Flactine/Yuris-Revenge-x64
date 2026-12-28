@@ -195,6 +195,27 @@ void Check_Dx11(HWND window, Fixture& fixture)
 {
     Dx11Presenter presenter;
     Require(presenter.Initialize(window, Dx11Driver::WarpOnly) == S_OK, "initialize WARP on the off-screen window");
+    ID3D11Device* originalDevice{};
+    ID3D11DeviceContext* originalContext{};
+    Require(presenter.Get_Device(originalDevice, originalContext), "owner can borrow the device");
+    bool foreignRejected = false, foreignDraw = false;
+    std::thread foreign([&] {
+        ID3D11Device* device = originalDevice;
+        ID3D11DeviceContext* context = originalContext;
+        const bool hidden = !presenter.Get_Device(device, context) && !device && !context;
+        const auto resize = presenter.Resize(640, 480);
+        const auto present = presenter.Draw_Then_Present([&] { foreignDraw = true; return S_OK; });
+        const auto initialize = presenter.Initialize(window, Dx11Driver::WarpOnly);
+        presenter.Reset();
+        foreignRejected = hidden && resize == RPC_E_WRONG_THREAD && present == RPC_E_WRONG_THREAD
+            && initialize == RPC_E_WRONG_THREAD;
+    });
+    foreign.join();
+    ID3D11Device* retainedDevice{};
+    ID3D11DeviceContext* retainedContext{};
+    Require(foreignRejected && !foreignDraw && presenter.Get_Device(retainedDevice, retainedContext)
+        && retainedDevice == originalDevice && retainedContext == originalContext,
+        "foreign operations cannot invoke drawing, expose or release the device");
     const auto draw = [&]() -> HRESULT {
         HRESULT result = E_FAIL;
         const bool read = fixture.Read([&](const FrameView& frame) {
@@ -230,7 +251,17 @@ void Check_Dx11(HWND window, Fixture& fixture)
     const HRESULT redraw = presenter.Draw_Then_Present([&] { return presenter.Redraw(); });
     Require(SUCCEEDED(redraw) && redraw != S_FALSE, "present the retained frame after resize");
 
-    presenter.Reset();
+    Require(presenter.Draw_Then_Present([&] {
+        Require(draw() == S_OK, "draw before reentrant reset");
+        presenter.Reset();
+        ID3D11Device* device{};
+        ID3D11DeviceContext* context{};
+        Require(!presenter.Get_Device(device, context) && !device && !context,
+            "reentrant reset immediately revokes device borrowing");
+        Require(presenter.Initialize(window, Dx11Driver::WarpOnly) == E_UNEXPECTED,
+            "cannot replace the device while an old draw is unwinding");
+        return S_OK;
+    }) == E_UNEXPECTED, "a revoked draw cannot present");
     Require(presenter.Draw_Then_Present(draw) == E_UNEXPECTED, "reject a draw after reset");
     Require(presenter.Initialize(window, Dx11Driver::WarpOnly) == S_OK, "reinitialize WARP on the same HWND");
     const HRESULT restored = presenter.Draw_Then_Present(draw);
@@ -267,6 +298,14 @@ void Check_Window()
     wrong_thread.join();
     Require(!cross_thread_attached, "only the window owner can attach");
     Require(fixture.host.Attach(window, {320, 200}, Present, &fixture), "attach window");
+    bool foreignPaint = true, foreignSource = false;
+    std::thread foreign_paint([&] {
+        foreignPaint = fixture.host.On_Paint(window, [&](const FrameConsumer&) { foreignSource = true; return false; });
+        fixture.host.Detach(window);
+    });
+    foreign_paint.join();
+    Require(!foreignPaint && !foreignSource && fixture.host.Is_Attached(window),
+        "foreign paint and detach cannot enter the callback or retire its attachment");
     Require(GetUpdateRect(window, nullptr, FALSE), "attach schedules a paint");
     Require(!fixture.host.Attach(window, {320, 200}, Present, &fixture), "avoid duplicate attachment");
     SendMessageW(window, WM_PAINT, 0, 0);

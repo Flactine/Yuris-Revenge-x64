@@ -14,8 +14,10 @@
 #include "dx11_visible_world.h"
 #include "dx11_surface_normals.h"
 #include "raster_bins.h"
+#include "raster_preparation.h"
 #include "dx11_effect_line.h"
 #include "gpu_path_trace.h"
+#include "raster_upload_trace.h"
 #include "dx11_scene_effects.h"
 #include "dx11_scene_effect_shader.h"
 #include "dx11_chrono_shader.h"
@@ -1248,16 +1250,19 @@ void RasterizeSprites(uint3 thread : SV_DispatchThreadID) {
     }
 }
 
-uint NativePixel(uint column, uint y, uint scanline) {
-    int3 pos = int3(column, y, 0);
-    uint depth = (nativePlanes & 2u) ? 65535u : baseDepth.Load(pos);
+uint NativeColor(uint column, uint y, uint scanline) {
     uint color;
     [branch] if (y >= keepColor.y && y < keepColor.w &&
             column >= keepColor.x && column < keepColor.z)
         color = colorDepth[scanline + column] & 65535u;
     else
-        color = baseColor.Load(pos);
-    return color | (depth << 16);
+        color = baseColor.Load(int3(column, y, 0));
+    return color;
+}
+
+uint NativePixel(uint column, uint y, uint scanline) {
+    uint depth = (nativePlanes & 2u) ? 65535u : baseDepth.Load(int3(column, y, 0));
+    return NativeColor(column, y, scanline) | (depth << 16);
 }
 
 // CPU-resolved TMPs normally need exact RGB565 equality. A selection
@@ -1367,10 +1372,10 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
     uint x = thread.x, y = thread.y;
     if (x >= width || y >= height) return;
     uint scanline = y * width;
-    uint packed = NativePixel(x, y, scanline);
+    uint nativeZ = ((nativePlanes & 2u) ? 65535u : baseDepth.Load(int3(x, y, 0))) << 16;
     uint alpha = (nativePlanes & 4u) ? 127u : baseAlpha.Load(int3(x, y, 0));
     uint offset = scanline + x;
-    uint key = (packed & 0xffff0000u) | alpha;
+    uint key = nativeZ | alpha;
     // Each bit covers 16 x 16 thread groups. Ordinary replays never consult
     // the mask. A new overlapping TMP command invalidates the whole block.
     bool replay = terrainReuse == 2u;
@@ -1385,9 +1390,13 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
         uint2 old = terrainHistory[offset];
 #endif
         [branch] if ((old.x & (0xffff00ffu | TerrainTransient)) == key && alpha < 256u) {
-            colorDepth[offset] = (old.x & TerrainUntouched) ? packed : old.y;
+            // A matching opaque tile already owns color and depth. Only
+            // uncovered pixels still need the current base or retained HUD.
+            uint restored = old.y;
+            [branch] if (old.x & TerrainUntouched) restored = nativeZ | NativeColor(x, y, scanline);
+            colorDepth[offset] = restored;
 #ifdef YR_TERRAIN_888
-            FinishTerrain888(x, y, offset, packed, !(old.x & TerrainUntouched), old.z);
+            FinishTerrain888(x, y, offset, restored, !(old.x & TerrainUntouched), old.z);
 #endif
             // u1 is scratch outside the exclusive terrain dispatch. Its
             // optional companion plane follows exactly the same dirty blocks.
@@ -1397,6 +1406,7 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
             return;
         }
     }
+    uint packed = nativeZ | NativeColor(x, y, scanline);
     bool stable = alpha < 256u;
     bool painted = false;
     uint tag = 0u, geometry = 0u;
@@ -1929,6 +1939,7 @@ thread_local void (*terrainHistoryCheck)(unsigned mode, unsigned dirty, unsigned
 thread_local void (*terrainStreamUploadCheck)(unsigned bytes) noexcept = nullptr;
 thread_local void (*commandUploadCheck)(unsigned bytes) noexcept = nullptr;
 thread_local void (*indexUploadCheck)(unsigned bytes) noexcept = nullptr;
+thread_local void (*binPreparationCheck)(bool ready) noexcept = nullptr;
 thread_local void (*uploadPhaseCheck)(unsigned phase) noexcept = nullptr;
 thread_local bool (*nativeSceneAllocationCheck)() noexcept = nullptr;
 thread_local HRESULT (*bufferAllocationCheck)(UINT bytes) noexcept = nullptr;
@@ -2265,6 +2276,7 @@ struct TerrainInput : InputBuffer {
     }
 };
 
+#include "dx11_raster_uploads.inc"
 #include "dx11_radar_gpu.inc"
 
 #ifndef YR_MODERN_BUILD
@@ -2427,15 +2439,76 @@ RECT CommandRect(const SpriteRasterCommand& command)
     return {command.x, command.y, command.x + command.width, command.y + command.height};
 }
 
+// The two index buffers and the bin table have exactly one resident layout
+// per raster/device. Track only ordinary 16-bit batches, at most 512 KiB.
+// No content hashes or pointer identities: ordinals plus exact coverage are
+// sufficient even when the tint, pose, depth, row data or draw order changes.
+struct ResidentBinLayout {
+    using Footprint = RasterBins::Footprint;
+    std::unique_ptr<Footprint[]> entries;
+    unsigned capacity{}, width{}, height{}, count{};
+    unsigned misses{}, cooldown{};
+
+    const Footprint* Candidate(const SpriteRasterInput& input) const noexcept
+    {
+        return count && input.width == width && input.height == height && input.commands.size() == count
+            ? entries.get() : nullptr;
+    }
+
+    Footprint* Begin(std::size_t n) noexcept
+    {
+        // Avoid maintaining a layout every frame on a moving front. Resume
+        // sampling after a short run of ordinary serial submissions.
+        if (count && ++misses == 3) {
+            misses = 0;
+            cooldown = 8;
+        }
+        count = 0; // A later allocation, projection or upload can still fail.
+        if (n < 256 || n > 65536) return nullptr;
+        if (cooldown) {
+            --cooldown;
+            return nullptr;
+        }
+        static const bool enabled = [] {
+            char value[2]{};
+            return GetEnvironmentVariableA("YR_X64_GPU_BIN_CACHE", value, sizeof value) != 1 || value[0] != '0';
+        }();
+        if (!enabled) return nullptr;
+        if (n > capacity) {
+            const auto size = std::bit_ceil(unsigned(n));
+            std::unique_ptr<Footprint[]> next(new (std::nothrow) Footprint[size]);
+            if (!next) return nullptr; // Binning itself can still succeed.
+            entries = std::move(next);
+            capacity = size;
+        }
+        return entries.get();
+    }
+
+    void Commit(const SpriteRasterInput& input) noexcept
+    {
+        width = input.width;
+        height = input.height;
+        count = static_cast<unsigned>(input.commands.size());
+    }
+};
+
+bool CanPrepareBins(unsigned width, unsigned height, std::size_t commands, std::size_t rows) noexcept
+{
+    return width && height && width <= 16384 && height <= 16384
+        && commands >= 4096 && commands <= 65536 && rows >= 32768 &&
+        RasterBins::Mode() != RasterBins::PreparationMode::Disabled;
+}
+
 template<class Index>
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
-    std::vector<Index>& indices, std::vector<ScenePass>* passes, SceneWork& trailing, ProjectionRange range, bool atlas, UINT terrainEnd, UINT hudBegin)
+    std::vector<Index>& indices, std::vector<ScenePass>* passes, SceneWork& trailing, ProjectionRange range,
+    bool atlas, UINT terrainEnd, UINT hudBegin, bool reuse, RasterBins::Footprint* record,
+    RasterBins::Preparation& preparation)
 {
     SceneWork::Candidates candidate{};
     trailing = {};
     if (passes) passes->clear();
-    return RasterBins::Serial({input.width, input.height}, input.commands, bins, indices,
-        [&](unsigned i, const SpriteRasterCommand& command) {
+    const auto ordered = [&](unsigned i, const SpriteRasterCommand& command) {
         // Record the dispatch boundaries in the existing ordered command walk.
         if (passes && command.voxelSlot != SpriteRasterCommand::NoVoxel && !range.Contains(command.voxelSlot)) {
             range = NextProjections(input.voxels, command.voxelSlot);
@@ -2455,7 +2528,17 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
         trailing.Consider(candidate, i, command, atlas);
         trailing.Include(command, !terrainEnd && input.planes.color && (!passes || passes->empty()));
         return true;
-    });
+    };
+    if (!reuse && !preparation.Active())
+        return RasterBins::Serial({input.width, input.height}, input.commands, bins, indices, ordered, record);
+    if constexpr (std::is_same_v<Index, std::uint16_t>) {
+        if (preparation.Active()) preparation.PrepareOutputs(bins, indices, record);
+    }
+    // Preserve the ordered work on both hits and detached builds. Split points
+    // and dispatch bounds depend on more than the covered 16x8 cells.
+    for (unsigned i = 0; i < input.commands.size(); ++i)
+        if (!ordered(i, input.commands[i])) return false;
+    return true;
 }
 
 struct OrderedBreak {
@@ -2478,6 +2561,12 @@ bool ReadsCompositeBounds(const SpriteRasterCommand& cmd, const VoxelProjectionI
 }
 
 struct SceneEffectsUsed {
+    // A resident candidate and a staged layout are mutually exclusive.
+    // Preserve the single coverage test in the existing command walk.
+    const RasterBins::Footprint* layout{};
+    RasterBins::Preparation* preparation{};
+    RasterBins::PreparationSchedule* schedule{};
+    bool staged{};
     bool boundedVoxelReads = true;
     bool sun{}, wet{}, caster{};
     ScenePlaneRect emitters{};
@@ -2485,6 +2574,36 @@ struct SceneEffectsUsed {
     RasterWork hud{};
     UINT terrainEnd{};
     std::uint64_t terrainArea{};
+
+    void LayoutMiss(const SpriteRasterInput& input, bool initial = false) noexcept
+    {
+        layout = nullptr;
+        if (!preparation) return;
+        if (staged) {
+            // The HUD or an ordinal changed after staging. Don't launch a
+            // second job for the same paint. Rebuild from validated commands.
+            staged = false;
+            preparation->Discard();
+            ++RasterBins::stagedCounts.changed;
+            YR_VXL_ADD(bins_changed, 1);
+            Trace_Gpu_Path("world_geometry", "layout_changed", input.commands.size());
+            return;
+        }
+        // A resident miss discovered partway through validation has no proof
+        // for the skipped prefix. Only an initial miss can accept a staged job.
+        if (initial && input.stagedBins && input.stagedBins->Matches(input.width, input.height, input.commands.size())
+            && preparation->Take(*input.stagedBins)) {
+            staged = true;
+            layout = preparation->Layout();
+            return;
+        }
+        if (schedule && !schedule->TryNext()) {
+            Trace_Gpu_Path("prepare_bins", "backoff", input.commands.size());
+        } else if (!preparation->Start(RasterBins::SharedPreparation(), input.width, input.height, input.commands)) {
+            if (schedule) schedule->Finish(false);
+            Trace_Gpu_Path("prepare_bins", "declined", input.commands.size());
+        }
+    }
 };
 
 bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool& chrono, bool& orderedRle,
@@ -2508,6 +2627,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
     if (stream.rows > input.rows.size() || stream.words > input.bytes.size() || stream.tables > input.tables.size() ||
         (stream.id && !planes.color) || stream.commands > input.commands.size() ||
         bool(stream.commands) != bool(stream.commandId) || (stream.commandId && !stream.id) ||
+        stream.snapshotTables > input.tables.size() || bool(stream.snapshotTables) != bool(stream.tableSnapshotId) ||
+        (stream.tableSnapshotId && (!stream.id || stream.snapshotTables <= stream.tables)) ||
         stream.snapshotRows > input.rows.size() || bool(stream.snapshotRows) != bool(stream.rowSnapshotId) ||
         (stream.rowSnapshotId && (!stream.id || stream.snapshotRows <= stream.rows)) ||
         stream.matchingRows > stream.snapshotRows || bool(stream.matchingRows) != bool(stream.previousRowSnapshotId) ||
@@ -2538,6 +2659,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         || input.commands.empty() || input.rows.empty()
         || !FitsBuffer(input.voxels)) return false;
 
+    if (effects && !effects->layout) effects->LayoutMiss(input, true);
     bool hasRadar = false;
     const auto byteCount = input.bytes.size_bytes();
     // A full TMP tile often reuses the same rows at many screen positions.
@@ -2637,11 +2759,10 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         const bool gradient = command.mode == SceneRasterMode::PingPongGradient;
         const bool line = gradient || command.mode == SceneRasterMode::MaskedLine || command.mode == SceneRasterMode::ParametricLine;
         if (!std::isfinite(command.emission) || command.emission < 0 || command.emission > 16 ||
-            command.x < 0 || command.y < 0 || command.width <= 0 || command.height <= 0
-            || static_cast<unsigned>(command.x) >= input.width
-            || static_cast<unsigned>(command.y) >= input.height
-            || static_cast<unsigned>(command.width) > input.width - command.x
-            || static_cast<unsigned>(command.height) > input.height - command.y) return false;
+            !RasterBins::InViewport(command, input.width, input.height)) return false;
+        // Fold the exact comparison into validation. Stop on the first miss.
+        if (effects && effects->layout && *effects->layout++ != RasterBins::Footprint::Of(command))
+            effects->LayoutMiss(input);
         // Only after validating the extents. Local lights use emission
         // as a gain for the base color only. Blockers cannot create HDR energy.
         if (effects && command.emission > 0 && command.mode != SceneRasterMode::LocalLight)
@@ -2974,6 +3095,11 @@ void Set_Batch_Buffer_Check(HRESULT (*allocate)(UINT) noexcept) noexcept
     bufferAllocationCheck = allocate;
 }
 
+void Set_Upload_Ready_Check(HRESULT (*poll)(unsigned) noexcept) noexcept
+{
+    uploadReadyCheck = poll;
+}
+
 void Set_Scene_Upload_Check(void (*observer)(bool alpha, unsigned bytes) noexcept) noexcept
 {
     sceneUploadCheck = observer;
@@ -3003,6 +3129,11 @@ void Set_Command_Upload_Check(void (*upload)(unsigned bytes) noexcept) noexcept
 void Set_Index_Upload_Check(void (*upload)(unsigned bytes) noexcept) noexcept
 {
     indexUploadCheck = upload;
+}
+
+void Set_Bin_Preparation_Check(void (*notify)(bool ready) noexcept) noexcept
+{
+    binPreparationCheck = notify;
 }
 
 void Set_Upload_Phase_Check(void (*mark)(unsigned phase) noexcept) noexcept
@@ -3051,13 +3182,10 @@ struct Dx11SpriteRaster::State {
     bool externalAlpha = false;
     std::uint64_t completedRevision = 0;
     std::uint64_t nativeSceneRevision = 0;
-    TerrainInput commands;
-    TerrainInput rows;
-    std::uint64_t rowSnapshotId = 0;
-    unsigned snapshotRows = 0;
-    TerrainInput bytes;
-    TerrainInput tables;
+    RasterUploads uploads;
     InputBuffer bins;
+    ResidentBinLayout binLayout;
+    RasterBins::PreparationSchedule preparationSchedule;
     BinIndices<std::uint16_t> narrowIndices;
     BinIndices<unsigned> wideIndices;
     std::vector<CommandBin> cpuBins;
@@ -3086,7 +3214,7 @@ struct Dx11SpriteRaster::State {
     // The optional indexed pass shares all geometry, projection, Z, binning
     // and the old output. No resources are created by an ordinary 565 draw.
     AuxiliaryPlane indexedColor, indexedOriginal, indexedWarp;
-    TerrainInput indexedTables;
+    TableInput indexedTables;
     ComPtr<ID3D11ComputeShader> indexedShader, indexedAntialias, indexedCapture;
     ComPtr<ID3D11ComputeShader> indexedChrono, indexedOrdered;
     std::uint64_t indexedRevision{};
@@ -3330,7 +3458,7 @@ struct Dx11SpriteRaster::State {
         const auto capacity = NextCapacity(indexedTables.capacity, entries, UINT_MAX / sizeof(BGRA8));
         if (!fits((std::max)(indexedColor.capacity, pixels), capacity,
                 (std::max)(indexedOriginal.capacity, shadows), (std::max)(indexedWarp.capacity, warpPixels))) discard();
-        if (!indexedTables.Reserve(*device.Get(), context, entries, sizeof(BGRA8), stream.id) ||
+        if (!indexedTables.Reserve(*device.Get(), context, entries, stream.id) ||
             !EnsurePlane(indexedColor, pixels, sizeof(BGRA8)) ||
             (directional && !EnsurePlane(indexedOriginal, pixels, sizeof(BGRA8))) ||
             (warpPixels && !EnsurePlane(indexedWarp, warpPixels, sizeof(BGRA8)))) {
@@ -3339,15 +3467,16 @@ struct Dx11SpriteRaster::State {
             return;
         }
         // The retained terrain stream is append-only in both table formats.
-        // Reuse exactly the immutable prefix. Foreground retints can change
-        // low bits without affecting any word of the corresponding 565 row.
-        const auto keep = (std::min)(stream.tables, entries);
+        // Foreground proof includes the original 888 pixels and range roles.
+        // It never relies on a quantized table or the base buffer's history.
         if (indexedRevision != colors.tables.Revision()) {
-            colors.uploadedBytes = indexedTables.Upload(context, source, stream.id, keep);
+            colors.uploadedBytes = RasterUploadTrace::Measure<&RasterUploadTrace::high>(
+                [&] { return indexedTables.Upload(context, source, stream); });
             indexedRevision = colors.tables.Revision();
         } else {
             indexedTables.id = stream.id;
-            indexedTables.retained = keep;
+            indexedTables.retained = (std::min)(stream.tables, entries);
+            indexedTables.Remember(stream);
         }
 #ifdef YR_ZEP_BENCHMARK
         // Existing capacity metadata only. No D3D query or resource readback.
@@ -3496,7 +3625,9 @@ struct Dx11SpriteRaster::State {
         return true;
     }
 
-    bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range, bool atlas, UINT terrainEnd, UINT hudBegin)
+    bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range,
+        bool atlas, UINT terrainEnd, UINT hudBegin, bool reuse, RasterBins::Footprint* record,
+        RasterBins::Preparation& preparation)
     {
         // Each width owns a lazily allocated buffer pair so crossing the limit
         // repeatedly cannot cause a reallocation every frame.
@@ -3506,7 +3637,8 @@ struct Dx11SpriteRaster::State {
             FrameCost::Timer cost(split ? FrameCost::SplitBins : FrameCost::CommandBins);
 #endif
             const auto build = [&](auto& indices) {
-                return BuildCommandBins(input, cpuBins, indices.cpu, split ? &passes : nullptr, trailing, range, atlas, terrainEnd, hudBegin);
+                return BuildCommandBins(input, cpuBins, indices.cpu, split ? &passes : nullptr, trailing, range,
+                    atlas, terrainEnd, hudBegin, reuse, record, preparation);
             };
             const bool ok = narrow ? build(narrowIndices) : build(wideIndices);
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -3527,15 +3659,7 @@ struct Dx11SpriteRaster::State {
         const auto alphaCapacity = alpha.capacity;
         if (!alpha.Ensure(*device.Get(), static_cast<UINT>(input.alpha.size()), sizeof(unsigned))) return false;
         if (alpha.capacity != alphaCapacity) cachedAlpha.clear();
-        const auto id = input.planes.terrain.id;
-        // Reserve copies only the immutable terrain prefix on growth. Drop
-        // the foreground proof before any later allocation can fail.
-        if (input.rows.size() > rows.capacity) rowSnapshotId = 0;
-        return commands.Reserve(*device.Get(), context, static_cast<UINT>(input.commands.size()),
-                sizeof(SpriteRasterCommand), input.planes.terrain.commandId)
-            && rows.Reserve(*device.Get(), context, static_cast<UINT>(input.rows.size()), sizeof(SpriteRasterRow), id)
-            && bytes.Reserve(*device.Get(), context, static_cast<UINT>(input.bytes.size()), sizeof(unsigned), id, true)
-            && tables.Reserve(*device.Get(), context, static_cast<UINT>(input.tables.size()), sizeof(unsigned), id)
+        return uploads.Reserve(*device.Get(), context, input)
             && bins.Ensure(*device.Get(), static_cast<UINT>(cpuBins.size()), sizeof(CommandBin))
             && (narrow ? narrowIndices.Ensure(*device.Get()) : wideIndices.Ensure(*device.Get()));
     }
@@ -3712,6 +3836,15 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Bloom_Visibility_View() const noexce
     return state && state->light.ready ? state->bloomVisibility.Get() : nullptr;
 }
 
+bool Dx11SpriteRaster::Can_Stage_Bins(unsigned width, unsigned height,
+    std::size_t commands, std::size_t rows) const noexcept
+{
+    return state && CanPrepareBins(width, height, commands, rows)
+        && !(state->binLayout.count && state->binLayout.width == width && state->binLayout.height == height
+            && state->binLayout.count == commands)
+        && state->preparationSchedule.Available();
+}
+
 ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11DeviceContext& context,
     const SpriteRasterInput& input)
 {
@@ -3720,8 +3853,14 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render(ID3D11Device& device, ID3D11D
 }
 
 ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device, ID3D11DeviceContext& context,
-    const SpriteRasterInput& input, RasterFailure& failure, ColorOutput888* colors)
+    const SpriteRasterInput& input, RasterFailure& failure, ColorOutput888* colors, const BloomSettings* bloom)
 {
+    // A supplied packet belongs to this attempt even if validation, resident
+    // reuse or device checks bypass consumption. Never leave it for a retry.
+    struct RetireStagedBins {
+        RasterBins::Preparation* packet;
+        ~RetireStagedBins() { if (packet) packet->Discard(); }
+    } retireStaged{input.stagedBins};
     if (colors) {
         colors->view = nullptr;
         colors->uploadedBytes = 0;
@@ -3754,7 +3893,14 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     };
     UINT warpPixels = 0;
     bool hasAA = false;
+    RasterBins::Preparation preparation;
     SceneEffectsUsed effects;
+    if (state && state->device.Get() == &device) {
+        effects.layout = state->binLayout.Candidate(input);
+        effects.schedule = &state->preparationSchedule;
+    }
+    if (input.planes.color && CanPrepareBins(input.width, input.height, input.commands.size(), input.rows.size()))
+        effects.preparation = &preparation;
     bool chrono = false;
     bool orderedRle = false;
     std::vector<OrderedBreak> breaks;
@@ -3831,7 +3977,10 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         }
         if (batch.hudShader && (!combined888 || batch.indexedHud)) count -= effects.hudCount;
     }
-    if (!batch.EnsureInputs(context, input, split, initial, atlas, terrainEnd, count)) return fail(RasterFailure::Inputs);
+    const bool reuseBins = effects.layout && !effects.staged;
+    auto* record = reuseBins ? nullptr : batch.binLayout.Begin(input.commands.size());
+    if (!batch.EnsureInputs(context, input, split, initial, atlas, terrainEnd, count, reuseBins, record, preparation))
+        return fail(RasterFailure::Inputs);
     if (!batch.EnsureWarpSnapshot(warpPixels)) return fail(RasterFailure::WarpSnapshot);
     if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return fail(RasterFailure::Radar);
 
@@ -3875,30 +4024,68 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
 #elif defined(YR_X64_DX11)
     FrameCost::Timer uploadPart(FrameCost::RasterUploadCommands);
 #endif
-    batch.commands.Upload(context, input.commands, stream.commandId, stream.commands);
+    auto& streams = batch.uploads.Active();
+    RasterUploadTrace::Measure<&RasterUploadTrace::commands>(
+        [&] { return streams.commands.Upload(context, input.commands, stream.commandId, stream.commands); });
 #ifndef YR_MODERN_BUILD
     if (uploadPhaseCheck) uploadPhaseCheck(1);
 #elif defined(YR_X64_DX11)
     uploadPart.Next(FrameCost::RasterUploadRows);
 #endif
-    const auto unchanged = batch.rowSnapshotId == stream.rowSnapshotId ? stream.snapshotRows :
-        batch.rowSnapshotId == stream.previousRowSnapshotId ? stream.matchingRows : 0u;
-    batch.rows.Upload(context, input.rows, stream.id, stream.rows, (std::min)(unchanged, batch.snapshotRows));
-    batch.rowSnapshotId = stream.rowSnapshotId;
-    batch.snapshotRows = stream.snapshotRows;
+    const auto unchanged = streams.rowSnapshotId == stream.rowSnapshotId ? stream.snapshotRows :
+        streams.rowSnapshotId == stream.previousRowSnapshotId ? stream.matchingRows : 0u;
+    RasterUploadTrace::Measure<&RasterUploadTrace::rows>([&] {
+        return streams.rows.Upload(context, input.rows, stream.id, stream.rows, (std::min)(unchanged, streams.snapshotRows));
+    });
+    streams.rowSnapshotId = stream.rowSnapshotId;
+    streams.snapshotRows = stream.snapshotRows;
 #ifndef YR_MODERN_BUILD
     if (uploadPhaseCheck) uploadPhaseCheck(2);
 #elif defined(YR_X64_DX11)
     uploadPart.Next(FrameCost::RasterUploadArt);
 #endif
-    batch.bytes.Upload(context, input.bytes, stream.id, stream.words);
-    batch.tables.Upload(context, input.tables, stream.id, stream.tables);
+    RasterUploadTrace::Measure<&RasterUploadTrace::images>(
+        [&] { return streams.bytes.Upload(context, input.bytes, stream.id, stream.words); });
+    RasterUploadTrace::Measure<&RasterUploadTrace::tables>(
+        [&] { return streams.tables.Upload(context, input.tables, stream); });
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     uploadPart.Next(FrameCost::RasterUploadBins);
 #endif
-    UploadBuffer(context, *batch.bins.buffer.Get(), 0, batch.cpuBins.data(),
-        static_cast<UINT>(batch.cpuBins.size() * sizeof(CommandBin)));
-    auto* indexView = batch.narrow ? batch.narrowIndices.Upload(context) : batch.wideIndices.Upload(context);
+    if (preparation.Active()) {
+        const bool ready = preparation.Resolve(batch.cpuBins, batch.narrowIndices.cpu) ==
+            RasterBins::Preparation::Result::Ready;
+        batch.preparationSchedule.Finish(ready);
+        Trace_Gpu_Path("prepare_bins", ready ? "ready" : "late", input.commands.size());
+        if (effects.staged) {
+            if (ready) ++RasterBins::stagedCounts.ready;
+            else ++RasterBins::stagedCounts.late;
+            YR_VXL_ADD(bins_ready, ready);
+            YR_VXL_ADD(bins_late, !ready);
+            Trace_Gpu_Path("world_geometry", ready ? "ready" : "late", input.commands.size());
+        }
+#ifndef YR_MODERN_BUILD
+        if (binPreparationCheck) binPreparationCheck(ready);
+#endif
+    }
+    ID3D11ShaderResourceView* indexView = nullptr;
+    if (reuseBins) {
+        batch.binLayout.misses = 0;
+        if (!batch.narrowIndices.cpu.empty()) indexView = batch.narrowIndices.gpu.srv.Get();
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        FrameCost::Add(FrameCost::BinLayoutHits);
+        FrameCost::Add(FrameCost::BinUploadBytesSaved, static_cast<unsigned>(
+            batch.cpuBins.size() * sizeof(CommandBin) + batch.narrowIndices.cpu.size() * sizeof(std::uint16_t)));
+#endif
+    } else {
+        RasterUploadTrace::Measure<&RasterUploadTrace::bins>([&] {
+            const auto size = batch.cpuBins.size() * sizeof(CommandBin);
+            UploadBuffer(context, *batch.bins.buffer.Get(), 0, batch.cpuBins.data(), static_cast<UINT>(size));
+            indexView = batch.narrow ? batch.narrowIndices.Upload(context) : batch.wideIndices.Upload(context);
+            return size + (batch.narrow ? batch.narrowIndices.cpu.size() * sizeof(std::uint16_t) :
+                batch.wideIndices.cpu.size() * sizeof(unsigned));
+        });
+        if (record) batch.binLayout.Commit(input);
+    }
 #ifndef YR_MODERN_BUILD
     if (uploadPhaseCheck) uploadPhaseCheck(3);
 #elif defined(YR_X64_DX11)
@@ -3913,7 +4100,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         static_cast<UINT>(input.tables.size()),
         input.planes.color ? 1u | (batch.farDepth ? 2u : 0u) | (batch.neutralAlpha ? 4u : 0u) : 0u, 0, 0, {},
         input.planes.color ? 1u : 0u, 0, input.planes.keepColor,
-        bloomSettings.maxBrightness.load(std::memory_order_relaxed), 0, {}};
+        bloom ? bloom->maxBrightness : bloomSettings.maxBrightness.load(std::memory_order_relaxed), 0, {}};
     const UINT pixels = input.width * input.height;
     constexpr UINT zero[4]{};
     // Restrict both reads and writes to a verified, live tactical mapping.
@@ -3971,10 +4158,12 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     // With no emitters, neutral exposure and no debug overlay the final
     // compositor returns the scene unchanged. Do not publish a previous
     // frame's mask or build the blur pyramid on these frames.
-    const bool emission = bloomSettings.enabled.load(std::memory_order_relaxed) &&
-        (effects.emitters.right || bloomSettings.exposure.load(std::memory_order_relaxed) != 1.f ||
-            bloomSettings.debug.load(std::memory_order_relaxed)) &&
-        batch.EnsurePlane(batch.light, pixels, 8);
+    const bool needLight = bloom
+        ? bloom->enabled && (effects.emitters.right || bloom->exposure != 1.f || bloom->debug)
+        : bloomSettings.enabled.load(std::memory_order_relaxed) &&
+            (effects.emitters.right || bloomSettings.exposure.load(std::memory_order_relaxed) != 1.f ||
+                bloomSettings.debug.load(std::memory_order_relaxed));
+    const bool emission = needLight && batch.EnsurePlane(batch.light, pixels, 8);
     if (emission) {
         constants.nativePlanes |= 8u;
         // SunLight::Tint ranges from 245 red at dusk to 95 at night. A zero
@@ -4025,9 +4214,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         }
     }
     ID3D11ShaderResourceView* views[] = {
-        input.alpha.empty() ? nullptr : batch.alpha.srv.Get(), batch.commands.srv.Get(), batch.rows.srv.Get(),
-        input.bytes.empty() ? nullptr : batch.bytes.srv.Get(),
-        input.tables.empty() ? nullptr : batch.tables.srv.Get(),
+        input.alpha.empty() ? nullptr : batch.alpha.srv.Get(), streams.commands.srv.Get(), streams.rows.srv.Get(),
+        input.bytes.empty() ? nullptr : streams.bytes.srv.Get(),
+        input.tables.empty() ? nullptr : streams.tables.srv.Get(),
         batch.bins.srv.Get(), indexView, projected,
         input.planes.color ? batch.baseColor.view.Get() : nullptr,
         input.planes.color && !batch.farDepth ? batch.baseDepth.view.Get() : nullptr,
@@ -4357,6 +4546,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     context.CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
+    batch.uploads.Submitted(device, context);
 
     if (complete && constants.worldEnd) {
         auto* native888 = indexed ? batch.indexedColor.view.Get() : nullptr;

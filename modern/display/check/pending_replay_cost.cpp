@@ -172,6 +172,7 @@ bool RunCase(DSurface& surface, int n, Pattern pattern)
 
 #ifndef C1_COUNT
 #include "gpu_cost_cases.inc"
+#include "transparent_replay_check.inc"
 #endif
 
 int main(int argc, char** argv)
@@ -183,6 +184,10 @@ int main(int argc, char** argv)
 #endif
     SetEnvironmentVariableA("YR_X64_GPU_PATH_TRACE", nullptr);
     SetEnvironmentVariableA("YR_X64_GPU_SPRITE_TRACE", nullptr);
+#ifndef C1_COUNT
+    if (argc == 2 && std::strcmp(argv[1], "--bench-transparent") == 0)
+        return TransparentCost(false) ? 0 : 5;
+#endif
     DSurface surface(limit + 2, 2);
     if (!CheckClosure()) return 2;
     batch.rows.emplace_back();
@@ -203,6 +208,7 @@ int main(int argc, char** argv)
 #ifndef C1_COUNT
     Clear_Batch();
     if (!OtherCosts()) return 4;
+    if (!CheckTransparentReplay() || !TransparentCost(true)) return 5;
 #endif
     return 0;
 }

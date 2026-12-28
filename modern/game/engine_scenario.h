@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "game/common_scenario.h"
+#include "ecs/world_lifetime.h"
 
 namespace YR::Common::Engine {
 using InputScope = Detail::InputScope;
@@ -31,6 +32,7 @@ inline void Notify(ScenarioEvent event) noexcept {
 // never retires it. Do not transmit process-local tracker registrations.
 inline void (*discardCommands)() noexcept = nullptr;
 inline void Retire() noexcept {
+    ECS::RetireWorldViews();
     if (discardCommands) discardCommands();
     Detail::mapEvents.Clear();
     Detail::objects.Clear();
@@ -66,7 +68,10 @@ class MapDisposal {
     static inline bool active = false;
     const bool prior = active;
 public:
-    MapDisposal() noexcept { active = true; }
+    MapDisposal() noexcept {
+        if (!prior) ECS::RetireWorldViews();
+        active = true;
+    }
     ~MapDisposal() { active = prior; }
     MapDisposal(const MapDisposal&) = delete;
     MapDisposal& operator=(const MapDisposal&) = delete;

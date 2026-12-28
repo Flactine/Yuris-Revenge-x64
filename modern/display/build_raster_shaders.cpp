@@ -5,6 +5,8 @@
 #include "dx11_bloom.h"
 
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -41,21 +43,22 @@ int wmain(int argc, wchar_t** argv)
             std::fprintf(stderr, "Missing or stale shader in game executable: %s\n", entry);
             return false;
         }
-        // One initializer per eight bytes instead of per byte. The full
-        // raster set otherwise creates over a million initializer nodes in
-        // each target's compiler. The byte span excludes any tail padding.
+        // Millions of separate byte initializers exhaust the compiler's commit
+        // budget on small machines. Pack 8 per literal and expose only the
+        // original byte count, including for a partial last word.
+        static_assert(std::endian::native == std::endian::little);
         out << "if (entry == \"" << entry << "\") {\nstatic constexpr unsigned long long data[] = {\n";
         const auto* bytes = static_cast<const unsigned char*>(code->GetBufferPointer());
-        const auto length = code->GetBufferSize();
-        for (size_t i = 0; i < length; i += 8) {
-            unsigned long long word = 0;
-            static_assert(sizeof(word) == 8);
-            std::memcpy(&word, bytes + i, (std::min)(size_t{8}, length - i));
-            out << "0x" << std::hex << word << "ULL,";
+        const auto size = code->GetBufferSize();
+        out << std::hex;
+        for (size_t i = 0; i < size; i += sizeof(std::uint64_t)) {
+            std::uint64_t word{};
+            std::memcpy(&word, bytes + i, (std::min)(sizeof(word), size - i));
+            out << "0x" << word << "ULL,";
             if (i % 64 == 56) out << '\n';
         }
         out << std::dec << "\n};\nreturn {reinterpret_cast<const unsigned char*>(data), "
-            << length << "};\n}\n";
+            << size << "};\n}\n";
         return out.good();
     };
     for (const auto* name : {"Rasterize", "Rasterize888", "RasterizeFine", "RasterizeFine888", "RasterizeTerrain", "RasterizeTerrain888", "RasterizeHud888", "RasterizeVehicles", "RasterizeVehicles888", "RasterizeMixed", "RasterizeMixed888",

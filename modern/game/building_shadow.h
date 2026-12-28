@@ -84,6 +84,17 @@ bool Draw_Aircraft_Shadow(const VoxelDataStruct&,int frame,int key,const Matrix3
     const Rect& clip,Point2D groundPoint,int groundZ,int altitude,
     const TechnoClass* actor=nullptr,int defaultLayer=0);
 void Begin_Building_Shadows();
+// Batches only the contiguous frozen/live shadow pass. Direct draws elsewhere
+// (including previews) remain synchronous.
+class BuildingShadowScope {
+    Surface* previous;
+public:
+    explicit BuildingShadowScope(Surface&);
+    ~BuildingShadowScope();
+    BuildingShadowScope(const BuildingShadowScope&) = delete;
+    BuildingShadowScope& operator=(const BuildingShadowScope&) = delete;
+    void Flush();
+};
 bool Animated_Shadow_Caster(const AnimClass&);
 bool Replaces_Animation_Shadow(const AnimClass*);
 void Forget_Animation_Shadow(const AnimClass*);

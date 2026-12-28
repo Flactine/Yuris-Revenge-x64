@@ -41,8 +41,10 @@ try {
 
     # D3D12 devices are per-process singletons for a given adapter. Each
     # removal gets its own process, separate from the original DX11 suite.
+    $points = @('--remove-redraw', '--remove-present')
+    if ($env:YR_X64_SEALED_FRAME -eq '1') { $points += '--remove-raster' }
     foreach ($preference in 'high-performance', 'power-saving') {
-        foreach ($point in '--remove-redraw', '--remove-present') {
+        foreach ($point in $points) {
             Invoke-X64RegressionFixture "$out/adapter_recovery_check.exe" $dependencies.RuntimeDirectory @($point, $preference)
             if ($LASTEXITCODE -eq 77) {
                 Write-Host "SKIP $point $preference (local adapter or D3D11On12 device removal unavailable)"

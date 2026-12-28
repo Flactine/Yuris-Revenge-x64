@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include "ecs/fog_candidates.h"
 
 namespace ShroudChanges {
 inline constexpr int Pitch = MapLimits::Pitch;
@@ -39,6 +40,22 @@ struct Mask {
         roots[block >> 6] |= Word{1} << (block & 63);
     }
     bool Has(unsigned key) const { return (bits[key >> 6] >> (key & 63)) & 1; }
+
+    // One bit per X on diagonal D=X+Y. A complete 3x3 occupies five
+    // diagonals. Never wrap a bit across the last word of a diagonal.
+    Word Interior(unsigned w) const noexcept {
+        constexpr unsigned stride = Pitch / 64;
+        if (w < 2 * stride || w >= Words - 2 * stride) return 0;
+        const auto west = [&](unsigned i) {
+            return (bits[i] << 1) | (i % stride ? bits[i-1] >> 63 : 0);
+        };
+        const auto east = [&](unsigned i) {
+            return (bits[i] >> 1) | ((i+1) % stride ? bits[i+1] << 63 : 0);
+        };
+        return bits[w] & west(w) & east(w) &
+            west(w-2*stride) & west(w-stride) & bits[w-stride] &
+            bits[w+stride] & east(w+stride) & east(w+2*stride);
+    }
 
     template<class Visit>
     void Drain(Visit visit) {
@@ -121,24 +138,122 @@ struct OpenSight {
 };
 
 struct State {
+    static_assert(Mask::Words==YR::ECS::FogCandidates::Words);
     OpenSight open;
+    YR::ECS::FogCandidates fog;
+    const void* fogArray = nullptr;
+    std::vector<unsigned> fogKeys;
     Mask valid, pending, shadow;
     bool ready = false;
 
     static unsigned Key(int x, int y) { return (x + y) * Pitch + x; }
-    void Invalidate() { open.Reset(); ready = false; }
+    // Bulk/native writers that cannot report each mapped/visible/pending change must
+    // invalidate before writing. Next Encroach initializes via the iterator.
+    void InvalidateFogCandidates() noexcept { fog.Invalidate(); }
+    void Invalidate() { open.Reset(); ready = false; fog.Invalidate(); }
     // Action 51 rewrites mapped bits even without a shroud counter crossing.
     // The map diamond and pending counter transitions are still valid.
     void Reshroud() {
         open.Reset();
+        fog.Invalidate();
         if (ready) shadow = valid;
+    }
+    // Reuse the current map membership on a real, local satellite reveal.
+    // An unchanged, fully exposed neighbourhood has both frame numbers -1.
+    // Keep existing damage and pending gap changes. Subsequent native writes
+    // continue to mark their neighbourhood in the same sparse index.
+    struct RevealCursor {
+        unsigned word = Mask::Words;
+        Mask::Word interior{};
+    };
+    void BeginReveal() noexcept {
+        open.Reset();
+        fog.Invalidate();
+    }
+    template<class Map, class Tile>
+    void Revealed(Map& map, const Tile& tile, RevealCursor& cursor, bool fogEnabled) noexcept {
+        if (!ready) return;
+        const auto c = tile.CellID;
+        if (unsigned(c.X) >= Pitch || unsigned(c.Y) >= Pitch ||
+            map.Array[c.X + c.Y * Pitch] != &tile || !valid.Has(Key(c.X,c.Y))) {
+            Invalidate();
+            return;
+        }
+        const unsigned k = Key(c.X, c.Y);
+        if (tile.IsToShroud) pending.Set(k);
+        if (cursor.word != k / 64) {
+            cursor.word = k / 64;
+            cursor.interior = valid.Interior(cursor.word);
+        }
+        if (!(cursor.interior & (Mask::Word{1} << (k % 64))) ||
+            tile.ShadowFrame != -1 || (fogEnabled && tile.FogFrame != -1))
+            shadow.Set(k);
     }
     void BeginMap() {
         open.Reset();
+        fog.Invalidate();
         std::memset(&valid, 0, sizeof valid);
         std::memset(&pending, 0, sizeof pending);
         std::memset(&shadow, 0, sizeof shadow);
         ready = true;
+    }
+    template<class Tile>
+    static unsigned FogFlags(const Tile& tile) noexcept {
+        return unsigned(tile.IsFogMapped) | (unsigned(tile.IsFogVisible) << 1) | (unsigned(tile.IsToFog) << 2);
+    }
+    // Called only on the existing first native iteration after invalidation.
+    template<class Map, class Tile>
+    void IncludeFog(Map& map, const Tile& tile) noexcept {
+        const auto c = tile.CellID;
+        if (unsigned(c.X) >= Pitch || unsigned(c.Y) >= Pitch ||
+            map.Array[c.X + c.Y * Pitch] != &tile || !valid.Has(Key(c.X, c.Y))) {
+            Invalidate();
+            return;
+        }
+        fog.Set(Key(c.X, c.Y), FogFlags(tile));
+    }
+    template<class Map, class Cell>
+    void FogChanged(Map& map, Cell c) noexcept {
+        if (!fog.ready || fogArray != static_cast<const void*>(&map.Array)) return;
+        if (!ready) { fog.Invalidate(); return; }
+        if (unsigned(c.X) >= Pitch || unsigned(c.Y) >= Pitch) return;
+        const unsigned key = Key(c.X, c.Y);
+        if (!valid.Has(key)) return;
+        const auto* tile = map.Array[c.X + c.Y * Pitch];
+        if (!tile || tile->CellID.X != c.X || tile->CellID.Y != c.Y) { Invalidate(); return; }
+        fog.Set(key, FogFlags(*tile));
+    }
+    // Select before committing any native state. A false result asks the
+    // caller to use the native walk and fill the index during that walk.
+    template<class Map, class Tile, class Dispatch>
+    bool GatherFog(Map& map, bool grow, std::vector<Tile*>& output, Dispatch dispatch) {
+        output.clear();
+        if (!ready) return false;
+        const auto owner = static_cast<const void*>(&map.Array);
+        try {
+            if (fogArray != owner || !fog.ready) {
+                fog.Begin();
+                fogArray = owner;
+                return false;
+            }
+            fog.Select(grow, fogKeys, [&](unsigned word) { return valid.bits[word]; }, dispatch);
+            output.reserve(fogKeys.size());
+            for (unsigned key : fogKeys) {
+                const int x = key % Pitch, y = int(key / Pitch) - x;
+                auto* tile = unsigned(y) < Pitch ? map.Array[x + y * Pitch] : nullptr;
+                if (!tile || tile->CellID.X != x || tile->CellID.Y != y) {
+                    Invalidate();
+                    output.clear();
+                    return false;
+                }
+                output.push_back(tile);
+            }
+            return true;
+        } catch (const std::bad_alloc&) {
+            fog.Invalidate();
+            output.clear();
+            return false;
+        }
     }
     void Include(int x, int y, bool toShroud) {
         auto k = Key(x,y);

@@ -22,6 +22,7 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "game/gpu_world_frame.h"
 #include "game/extensions/extension_host.h"
 #include "game/extensions/extension_discovery.h"
 #include "game/common_scenario.h"
@@ -128,6 +129,53 @@ bool Publish_Plane(const Rect& source, const Rect& mapped, bool gpu)
     return true;
 }
 
+bool Check_Shroud_Loan()
+{
+    PublishedShroud producer, consumer;
+    std::array<unsigned short, Width * Height> expected{}, actual{};
+    published.shroud.Replay(expected, Width);
+    published.shroud.Lend_To(producer);
+    CHECK(published.shroud.Source() && producer.Source());
+    producer.Lend_To(consumer);
+    CHECK(producer.Source() && consumer.Source());
+    consumer.Replay(actual, Width);
+    CHECK(actual == expected);
+    producer.Restore_From(consumer);
+    CHECK(producer.Source() && !consumer.Source());
+    published.shroud.Restore_From(producer);
+    CHECK(published.shroud.Source() && !producer.Source());
+
+    // Rebinding the same image at a different position must retain the new
+    // placement, rather than restoring the older consumer's binding.
+    published.shroud.Lend_To(producer);
+    producer.Lend_To(consumer);
+    CHECK(producer.Capture(View, View + Point2D{1, 0}));
+    std::array<unsigned short, Width * Height> shifted{};
+    producer.Replay(shifted, Width);
+    producer.Restore_From(consumer);
+    actual.fill(0);
+    producer.Replay(actual, Width);
+    CHECK(actual == shifted && !consumer.Source());
+    producer.Reset();
+
+    // Device invalidation preserves the CPU picture while invalidating any
+    // returning device cache. A reset cannot resurrect the old picture.
+    published.shroud.Lend_To(producer);
+    producer.Lend_To(consumer);
+    producer.Release_Device();
+    producer.Restore_From(consumer);
+    CHECK(producer.Source() && !consumer.Source());
+    producer.Replay(actual, Width);
+    CHECK(actual == expected);
+    producer.Lend_To(consumer);
+    producer.Reset();
+    consumer.Replay(actual, Width);
+    CHECK(actual == expected);
+    producer.Restore_From(consumer);
+    CHECK(!producer.Source() && !consumer.Source() && published.shroud.Source());
+    return true;
+}
+
 bool Check_Replay(const Pixels& expected, bool fail)
 {
     std::array<unsigned short, Width * Height> replay;
@@ -170,7 +218,7 @@ bool Check_Unlit_Copies()
 }
 
 bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context,
-    const Pixels& expected, unsigned revision, bool extension = false, Pixels* external = nullptr)
+    const Pixels& expected, unsigned revision, bool extension = false, Pixels* external = nullptr, bool seal = false)
 {
     SpriteLockScope lock(VisibleSurface);
     const auto* pixels = VisibleSurface->Lock();
@@ -185,7 +233,28 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
         input.planes.world = published.World_Rect();
         input.render = &published.render;
     }
-    auto* scene = raster.Render(device, context, input);
+    ID3D11ShaderResourceView* scene = nullptr;
+    if (seal) {
+        // Both sides retain an immutable CPU image. Only the sealed source
+        // owns the device cache being resolved for this frame.
+        WorldFrameSlot slot;
+        const auto saved = published.changes;
+        published.changes = changes;
+        HRESULT result = E_ABORT;
+        const Rgb565FrameView frame{pixels, Width, Height, input.planes.pitch};
+        const bool used = slot.TrySubmit(published, frame, false, result,
+            [&](const SpriteRasterInput& owned, const SceneColors888*) {
+                if (published.shroud.Source() != mask || !owned.planes.alphaSource ||
+                    owned.planes.alphaSource == mask || !owned.planes.alpha.empty())
+                    return E_FAIL;
+                scene = raster.Render(device, context, owned);
+                return scene ? S_OK : E_FAIL;
+            });
+        published.changes = saved;
+        if (!used || result != S_OK || published.shroud.Source() != mask) scene = nullptr;
+    } else {
+        scene = raster.Render(device, context, input);
+    }
     VisibleSurface->Unlock();
     if (extension) {
         CHECK(scene);
@@ -294,6 +363,7 @@ bool Check_Render_Extension(ID3D11Device& device, ID3D11DeviceContext& context, 
             Raster::DrawShroudFrame(*AlphaBuffer, cover.file, 0, View.Top_Left(), View, Top);
         }
         CHECK(Publish_Plane(Scene, Scene, gpu));
+        if (gpu) CHECK(Check_Shroud_Loan());
         const auto& render = published.render;
         CHECK(render.count == 1 && render.worldEnd == 1 && render.frame.tick == 37 && render.frame.scenario == 51);
         CHECK((render.frame.native_effects & YR_RENDER_THEATER_MASK) == YR_RENDER_TEMPERATE << YR_RENDER_THEATER_SHIFT);
@@ -808,7 +878,7 @@ bool Check(ID3D11Device& device, ID3D11DeviceContext& context)
         }
         CHECK(Publish_Plane(Scene, Scene, gpu));
         if (gpu) CHECK(*last == 127 && Shroud_Deferred());
-        CHECK(Compare_GPU(raster, device, context, expected, revision));
+        CHECK(Compare_GPU(raster, device, context, expected, revision, false, nullptr, gpu));
         if (gpu) {
             CHECK(*last == 127);
             if (revision == 2) {

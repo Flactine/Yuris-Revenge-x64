@@ -2,6 +2,7 @@
 #include "view_cull.h"
 #include "ground_view.h"
 #include "ares_layer.h"
+#include "ecs/visible_draw.h"
 #include <algorithm>
 #include <cstdio>
 #include <vector>
@@ -29,6 +30,9 @@ static int CheckGroundView()
     CHECK(view.Begin(257, 2049, 0, 1000, 1000) && view.Next(0) == 0);
     CHECK(!view.Begin(257, 2049, 0, 999, 1000));
     CHECK(view.Begin(256, 2049, 0, 999, 1000));
+    view.Exclude(0);
+    YR::ECS::RetireWorldViews();
+    CHECK(view.Begin(256, 2049, 0, 999, 1000) && !view.Populated() && view.Next(0) == 0);
     view.Reset();
     CHECK(!view.Active());
 
@@ -100,9 +104,67 @@ static int CheckGroundView()
     return 0;
 }
 
+static int CheckVisibleDraw()
+{
+    using namespace YR::ECS;
+    struct Index {
+        std::uint64_t sequence{11};
+        int live{5};
+        std::uint64_t RegistrationSequence() const { return sequence; }
+        int Count() const { return live; }
+    } index;
+    struct Coord { int X, Y, Z; };
+    VisibleDrawInput input{9, 11, 17, 3, 100, 200, 300, 101, 201, 301,
+        8, 9, 20, 30, 640, 480, 7, true};
+    CHECK(input.Position(Coord{100, 200, 300}, true));
+    CHECK(!input.Position(Coord{100, 200, 301}, true)); // altitude only
+    CHECK(!input.Position(Coord{100, 200, 300}, false)); // bridge transition
+    CHECK(input.Center(Coord{101, 201, 301}));
+    CHECK(!input.Center(Coord{102, 201, 301})); // render attachment offset
+    CHECK(input.Camera(20, 30, 640, 480, 7));
+    CHECK(!input.Camera(21, 30, 640, 480, 7));
+    CHECK(!input.Camera(20, 30, 641, 480, 7));
+    CHECK(!input.Camera(20, 30, 640, 480, 8)); // same-count layer replacement
+    VisibleDrawFrame<2> frame;
+    CHECK(!frame.Get(0) && frame.Begin() && !frame.Begin());
+    CHECK(!frame.Get(0));
+    CHECK(frame.Publish(0, input, index) && frame.Get(0)->pixelX == 8);
+    CHECK(!frame.Publish(-1, input, index) && !frame.Publish(2, input, index));
+    const auto* captured = frame.Get(0);
+    CHECK(captured->Identity(index, 17, 3));
+    CHECK(!captured->Identity(index, 18, 3) && !captured->Identity(index, 17, 4));
+    CHECK(!captured->Identity(Index{12, 5}, 17, 3)); // same-count replacement
+    CHECK(!captured->Identity(Index{11, 4}, 17, 3)); // removal only
+    RetireWorldViews();
+    CHECK(!captured->Identity(index, 17, 3) && !frame.Get(0));
+    CHECK(!frame.Publish(1, input, index));
+    frame.End();
+    CHECK(!frame.Get(0) && frame.Begin() && !frame.Get(0));
+    input.registration = 0;
+    CHECK(!frame.Publish(0, input, index));
+    frame.End();
+    {
+        VisibleDrawScope outer(&input);
+        CHECK(visibleDrawInput == &input);
+        { VisibleDrawScope inner(nullptr); CHECK(!visibleDrawInput); }
+        CHECK(visibleDrawInput == &input);
+    }
+    CHECK(!visibleDrawInput);
+    {
+        VisibleDrawFrameScope disabled(false);
+        CHECK(!disabled.active);
+        VisibleDrawFrameScope outer(true);
+        CHECK(outer.active);
+        VisibleDrawFrameScope nested(true);
+        CHECK(!nested.active);
+    }
+    return 0;
+}
+
 int main()
 {
     CHECK(CheckGroundView() == 0);
+    CHECK(CheckVisibleDraw() == 0);
     // Transparent canvas margins are not part of the clipped frame.
     CHECK(!FrameInView(-12, 0, 12, 30, 64, 48));
     CHECK(!FrameInView(0, -30, 12, 30, 64, 48));
@@ -113,12 +175,13 @@ int main()
     CHECK(FrameInView(-90, -60, 256, 128, 64, 48));
 
     ForegroundSlots<3, 3> slots;
-    slots.Add(4);
-    slots.Add(17);
+    CHECK(slots.Add(4) == 0);
+    CHECK(slots.Add(17) == 1);
     slots.Finish(0, 1000);
     slots.Finish(1, 5);
     slots.Add(13);
     slots.Finish(2, 20);
+    CHECK(slots.Ordinal(0, 1) == 1 && slots.Ordinal(2, 0) == 2);
     int count = 1000;
     auto* indices = slots.Get(0, count);
     CHECK(indices && count == 2 && indices[0] == 4 && indices[1] == 17);

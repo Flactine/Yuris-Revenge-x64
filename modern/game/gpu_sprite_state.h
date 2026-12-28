@@ -22,6 +22,7 @@
 #include "game/gpu_sprite_coverage.h"
 #include "game/gpu_midpoint_ellipse.h"
 #include "game/gpu_terrain_history.h"
+#include "game/gpu_scene_layers.h"
 #include "game/gpu_sidebar_hud.h"
 #include "game/sidebar_scale.h"
 #include "display/game_display.h"
@@ -167,6 +168,7 @@ struct PendingDraw {
     int copyY = 0;
     bool replay = false;
     bool afterWorld = false; // Stays with the command through partial batch flushes.
+    bool retainTerrainMaterial = false; // This paint also stands in for an earlier resolved TMP.
     unsigned nextReplay = 0; // Scratch in existing x64 padding, valid only during selection.
     std::shared_ptr<const OwnedVoxelProjection> voxel;
 };
@@ -615,7 +617,25 @@ struct CommandBar {
     bool resident = false;
 };
 
-struct PublishedScene {
+// Projection spans refer to the immutable voxel owners. Transfer those
+// together, independently of the terrain stream and its lookup tables.
+struct SceneFrameBuffers {
+    std::vector<unsigned short> depth;
+    std::vector<unsigned short> alpha;
+    std::vector<std::shared_ptr<const OwnedVoxelProjection>> voxels;
+    std::vector<VoxelProjectionInput> projections;
+};
+
+// The immutable CPU fog image may remain in use by the publisher. Only
+// its device cache travels exclusively with a raster submission.
+struct SceneDrawBuffers : SceneFrameBuffers {
+    PublishedShroud shroud;
+};
+
+struct PublishedScene : SceneDrawBuffers, SceneStreams {
+    WorldPublication publication;
+    TerrainVersions terrainVersions;
+    SceneLayers layers;
     std::shared_ptr<FrozenScene> chrono;
     // Destruction can time out waiting for the mouse mutex. Revoke this
     // identity even then, without touching the protected commands or pixels.
@@ -633,7 +653,6 @@ struct PublishedScene {
     ScenePlaneRect depthContent{};
     std::uint64_t depthBands{}; // Logical rows of the last sparse snapshot. Zero also marks a dense copy.
     std::uint64_t alphaBands{}; // Same convention. Never holds pointers to borrowed Alpha storage.
-    PublishedShroud shroud;
     Rect mapped{0, 0, 0, 0};
     bool outsideMapping = false;
     std::size_t foreground = 0;
@@ -647,16 +666,7 @@ struct PublishedScene {
     // The base was copied but neither publication nor software repair completed.
     // Access resumes after a covering replacement. Never retain the live source.
     Rect incomplete{0, 0, 0, 0};
-    std::vector<SpriteRasterCommand> commands;
-    std::vector<SpriteRasterRow> rows;
-    std::vector<unsigned> bytes;
-    std::vector<unsigned> tables;
-    SceneColors888 indexed;
-    std::vector<unsigned short> depth;
-    std::vector<unsigned short> alpha;
     std::vector<unsigned short> fallback;
-    std::vector<std::shared_ptr<const OwnedVoxelProjection>> voxels;
-    std::vector<VoxelProjectionInput> projections;
 
     // Empty means no scene. An identity fade dispatches the base even
     // when no world command survives a cut or a retained command bar.
@@ -668,16 +678,68 @@ struct PublishedScene {
         commands.push_back(SpriteRasterCommand::Base_Update(x, y, first));
     }
 
-    void Clear_Commands() noexcept
+    TerrainMapping Terrain_Map() const noexcept
     {
+        return {publication.Owner(), ECS::WorldLifetime(), width, height, worldCopy};
+    }
+
+    // A parked or borrowed terrain stream can seed the next command list,
+    // but cannot prove anything about the current visible, Z or alpha planes.
+    bool Begin_Streams(bool sameTarget, const Rect& copy, const TerrainStreamPrefix& next, std::size_t surviving)
+    {
+        layers.Reset();
+        const bool same = sameTarget && publication.Current();
+        const bool retained = same && !commands.empty();
+        if (!retained && same && worldCopy == copy && terrainVersions.CanResume()) {
+            const bool borrowed = terrainVersions.Borrowed();
+            prefix = terrainVersions.Resume(*this, Terrain_Map(), next, publication, surviving);
+            Trace_Gpu_Path("terrain_version", !prefix.id ? "rejected" : borrowed ? "loan" : "replay", commands.size());
+            return false;
+        }
+        publication.Replace();
+        if (!retained || !next.id || next.id != prefix.id || prefix.rows > next.rows ||
+            prefix.words > next.words || prefix.tables > next.tables) {
+            terrainVersions.Reset();
+            prefix = {};
+        }
+        const auto keep = worldCopy == copy && prefix.commandId ?
+            (std::min)({surviving, std::size_t(prefix.commands), commands.size()}) : 0;
+        commands.resize(keep);
+        return retained;
+    }
+
+    void Clear_Commands(bool afterReplay = false) noexcept
+    {
+        const bool park = afterReplay && publication.Current() && !publication.Detached() && !chrono;
+        publication.Replace();
+        layers.Reset();
+        if (park) terrainVersions.Park(*this, Terrain_Map(), prefix, hudStart, publication.Version());
+        else terrainVersions.Reset();
+        hudStart = 0;
+        chrono.reset();
         render.Clear();
         commands.clear();
-        prefix.commands = 0;
-        prefix.commandId = 0;
-        prefix.rowSnapshotId = prefix.previousRowSnapshotId = 0;
-        prefix.snapshotRows = prefix.matchingRows = 0;
+        prefix = {};
         voxels.clear();
         projections.clear();
+    }
+
+    const RadarMap* Sidebar_Radar() const noexcept { return layers.Radar(); }
+
+    void Close_Foreground() noexcept
+    {
+        hudStart = commands.size();
+        layers.CloseForeground(*this, hudStart);
+    }
+
+    void Drop_Sidebar() noexcept
+    {
+        // While a consumer owns the arrays only revoke the placement. Its
+        // return will trim its own bound suffix, never the next publication.
+        if (!publication.Detached() && commands.size() > hudStart)
+            layers.Capture(*this, hudStart).foreground.Trim(*this);
+        layers.Invalidate();
+        uploaded = false;
     }
 
     bool Restore_Color()
@@ -715,6 +777,10 @@ struct PublishedScene {
         art.Publish({0, 0}, commands, rows, bytes, tables, high);
         std::rotate(commands.begin() + hudStart, commands.begin() + end, commands.end());
         hudStart += art.commands.size();
+        // The commands moved in front of the HUD, their absolute material
+        // offsets did not. Keep this one combined input range until the next
+        // world publication. Later sidebar replacements can still shrink.
+        layers.CloseForeground(*this, hudStart);
         bar->attached = true;
     }
 
@@ -731,7 +797,7 @@ struct PublishedScene {
     }
 
     HRESULT Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView frame,
-        const SidebarHudCopy& sidebar, const PauseStorage& pause);
+        const PauseStorage& pause, PendingWorldRaster* pending);
 
     ScenePlaneRect World_Rect() const
     {

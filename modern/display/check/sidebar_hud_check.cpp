@@ -32,6 +32,7 @@
 #include "map.h"
 #include "cell.h"
 #include "game/gpu_hud_shape.h"
+#include "game/cameo_statistics.h"
 
 #include <DirectXPackedVector.h>
 #include <d3d11.h>
@@ -192,7 +193,7 @@ bool Compare(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaste
 }
 
 bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
-    ConvertClass& ui, DSurface& sidebar, DSurface& visible, int sideX)
+    ConvertClass& ui, DSurface& sidebar, DSurface& visible, int sideX, bool refreshSidebar = false)
 {
     const Rect worldBounds(0, 0, Width - SideWidth, Height);
     const Rect sideRect(sideX, 0, SideWidth, Height);
@@ -268,6 +269,65 @@ bool Check_Publication(ID3D11Device& device, ID3D11DeviceContext& context, Dx11S
     bool ok = mapped && publishWorld() && published.commands.size() == 3 && !sidebarCopy.pending && compare();
     if (!ok) std::fprintf(stderr, "First publish: captured=%d, mapped=%d, count=%zu, pending=%d\n",
         captured, mapped, published.commands.size(), sidebarCopy.pending);
+
+    if (refreshSidebar) {
+        // Publish the world once. Subsequent sidebar patches must preserve
+        // its glyph without another tactical copy or queue submission.
+        std::unique_ptr<DSurface> baseline(DSurface::Create_Memory_Surface(Width, Height));
+        const Rect credit(0, 0, SideWidth, 2);
+        const auto updateExpected = [&]() {
+            return baseline && Copy_Side(*baseline, *reference, sideX) && Read(*baseline, expected);
+        };
+        const auto patch = [&](unsigned short color) {
+            {
+                SidebarPanelScope panel(SidebarPanelScope::Credits);
+                if (!reference->Fill_Rect(bounds, credit, color) ||
+                    !sidebar.Fill_Rect(bounds, credit, color)) return false;
+            }
+            return updateExpected() &&
+                Blit_Sidebar_Hud(visible, credit + sideRect.Top_Left(), sidebar, credit) &&
+                sidebarCopy.pending && SpriteDetail::Refresh_Published_Sidebar() &&
+                !sidebarCopy.pending && published.hudStart == 1 &&
+                published.commands.size() == 4 && compare();
+        };
+        ok = ok && patch(0x1234);
+        const auto rows = published.rows.size(), bytes = published.bytes.size(), tables = published.tables.size();
+        ok = ok && patch(0x5678) && published.rows.size() == rows &&
+            published.bytes.size() == bytes && published.tables.size() == tables &&
+            patch(0x4321) && published.rows.size() == rows &&
+            published.bytes.size() == bytes && published.tables.size() == tables;
+        if (ok) {
+            // This overlay is non-idempotent: replaying a stale HUD suffix
+            // after the CPU read would darken it a second time.
+            Rect shade(2, 0, 4, 2);
+            ODRComponentMask = 0xf800;
+            ODGComponentMask = 0x07e0;
+            ODBComponentMask = 0x001f;
+            ODFillRectTrans(&shade, reference.get(), 0, 0xaf);
+            {
+                SidebarPanelScope panel(SidebarPanelScope::Cameo(0));
+                ok = Try_Queue_Cameo_Backdrop(sidebar, shade);
+            }
+            ok = ok && updateExpected() &&
+                Blit_Sidebar_Hud(visible, credit + sideRect.Top_Left(), sidebar, credit) &&
+                sidebarCopy.pending && SpriteDetail::Refresh_Published_Sidebar() &&
+                !sidebarCopy.pending && published.commands.size() == 5 && compare() &&
+                visible.Get_Pixel(shade.Top_Left() + sideRect.Top_Left()) == reference->Get_Pixel(shade.Top_Left()) &&
+                !sidebarCopy.pass && published.commands.size() == 1 && compare() &&
+                !SpriteDetail::Refresh_Published_Sidebar() && published.commands.size() == 1 && compare();
+        }
+        Hide_Sidebar_Hud();
+        batch.frameActive = false;
+        Clear_Batch();
+        Forget_Sprite_Surface(&visible);
+        CompositeSurface = nullptr;
+        SidebarSurface = nullptr;
+        VisibleSurface = nullptr;
+        DepthBuffer = nullptr;
+        AlphaBuffer = nullptr;
+        if (!ok) std::fprintf(stderr, "Sidebar-only refresh, storage bounds or single CPU replay failed (x=%d).\n", sideX);
+        return ok;
+    }
 
     // A credit-only update and another tactical frame must preserve the power meter.
     const Rect credit(0, 0, SideWidth, 2);
@@ -1798,6 +1858,7 @@ bool Check_Overlay_Text(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         Options.IsSidebarOnRight = right;
         SidebarRect = Rect(right ? w : 0, 0, w, h);
         const Rect world(right ? 0 : w, 0, w, h);
+        const int countX = right ? 64 : 0;
         const auto paint = [&]() {
             Tactical::DrawTimer(0, &scheme, 125, L"Time", nullptr, nullptr);
             Tactical::DrawTimer(1, &scheme, 3682, L"Time", nullptr, nullptr);
@@ -1808,9 +1869,20 @@ bool Check_Overlay_Text(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
             msg.Pos = {SidebarRect.X + 13, 7};
             tip.Draw(&msg);
             tip.Draw(&msg);
+            SidebarPanelScope panel(SidebarPanelScope::Cameo(0));
+            GameExtensions::Battle::Cameo::DrawBuildingCount(side.get(), bounds, countX, 36, right ? 23 : 7, 0xffe0);
+            GameExtensions::Battle::Cameo::DrawBuildingCount(side.get(), bounds, 24, 36, 0, 0xffe0);
         };
         if (!target->Fill(World) || !side->Fill(Sidebar)) return false;
         paint();
+        int width = 0;
+        font.GetTextDimension(right ? L"23" : L"7", &width, nullptr, w);
+        if (side->Get_Pixel({right ? countX - 1 : 0, 36}) != 0 ||
+            side->Get_Pixel({countX, 37}) != 0xffe0 || side->Get_Pixel({countX + width, 36}) != 0 ||
+            side->Get_Pixel({countX + width + 1, 36}) != Sidebar || side->Get_Pixel({24, 36}) != Sidebar) {
+            std::fprintf(stderr, "Building count lost its black background, anchor, width or zero suppression.\n");
+            return false;
+        }
         if (!visible->Blit_From(world, *target, bounds) || !visible->Blit_From(SidebarRect, *side, bounds) ||
             !Read(*visible, expected) || !target->Fill(World) || !side->Fill(Sidebar)) return false;
         batch.frameActive = true;
@@ -1824,7 +1896,8 @@ bool Check_Overlay_Text(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         }
         {
             SpriteLockScope suppress(visible.get());
-            ok = Read(*visible, base) && published.commands.size() == published.hudStart + 7;
+            // Seven tooltip draws plus one opaque backdrop and one or two digits.
+            ok = Read(*visible, base) && published.commands.size() == published.hudStart + (right ? 10 : 9);
             for (unsigned i = 0; i < expected.size(); ++i) {
                 const unsigned z = (published.depth.empty() ? 0xffffu : published.depth[i]) << 16;
                 ok = ok && ((base[i] & 65535u) == (int(i % (2*w)) / w == world.X / w ? World : Sidebar));
@@ -1867,7 +1940,7 @@ bool Check_Overlay_Text(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     VisibleSurface = SidebarSurface = CompositeSurface = nullptr;
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
-    if (ok) std::printf("PASS DrawTimer (minutes/hours), floating text and repeated map/left/right sidebar tips.\n");
+    if (ok) std::printf("PASS DrawTimer, floating text, map/left/right sidebar tips and building count backgrounds.\n");
     return ok;
 }
 
@@ -2275,7 +2348,8 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix)
             std::fprintf(stderr, "Sidebar palette replay mismatch at x=%d.\n", copyX);
             return false;
         }
-        if (!Check_Publication(device, context, raster, ui, *sidebar, *visible, copyX)) return false;
+        if (!Check_Publication(device, context, raster, ui, *sidebar, *visible, copyX) ||
+            !Check_Publication(device, context, raster, ui, *sidebar, *visible, copyX, true)) return false;
     }
     ButtonShape buttons;
     const auto* art = reinterpret_cast<const ShapeSet*>(&buttons.header);

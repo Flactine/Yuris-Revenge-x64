@@ -82,13 +82,13 @@ bool Read_Surface_Frame(const Surface& surface, const Region& unchanged, const F
 
 class Host {
 public:
-    // The HWND's thread attaches/detaches the callback. It returns the logical
+    // Construct the host on the HWND's thread; it attaches/detaches the callback. It returns the logical
     // size of a successfully presented frame, or an empty size on failure.
     using Present = SIZE (*)(void* context, HWND window, SIZE client, const FrameSource& source);
 
     bool Attach(HWND window, SIZE logical, Present present, void* context)
     {
-        if (!window || logical.cx <= 0 || logical.cy <= 0 || !present
+        if (ownerThread_ != GetCurrentThreadId() || !window || logical.cx <= 0 || logical.cy <= 0 || !present
             || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return false;
         {
             const std::lock_guard lock(mutex_);
@@ -101,7 +101,7 @@ public:
 
     void Detach(HWND window)
     {
-        if (!window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return;
+        if (ownerThread_ != GetCurrentThreadId() || !window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return;
         const std::lock_guard lock(mutex_);
         if (endpoint_.window == window) endpoint_ = {};
     }
@@ -161,6 +161,7 @@ public:
 
     bool On_Paint(HWND window, const FrameSource& source)
     {
+        if (ownerThread_ != GetCurrentThreadId()) return false;
         const auto endpoint = Read_Endpoint(window);
         if (!endpoint.window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return false;
         // Validate without an HDC. The window's application drawing is entirely in Present.
@@ -210,6 +211,7 @@ private:
         return Fit_Viewport({client.right, client.bottom}, logical, allowUpscale);
     }
 
+    const DWORD ownerThread_ = GetCurrentThreadId();
     mutable std::mutex mutex_;
     Endpoint endpoint_;
     std::uint64_t attachment_{};

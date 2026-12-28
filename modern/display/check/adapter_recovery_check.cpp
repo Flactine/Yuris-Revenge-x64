@@ -8,9 +8,14 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <optional>
+#include <thread>
 
 #include "../dx11_presenter.h"
+#include "../window_presentation.h"
 #include "game/gpu_sprite_batch.h"
+
+extern HANDLE DAT_00B78168;
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -19,7 +24,7 @@ Fault fault = Fault::None;
 unsigned rejectedHardware = 0, rejectedWarp = 0;
 bool injectReset = false;
 
-enum class Removal { None, Redraw, Present };
+enum class Removal { None, Redraw, Present, Raster };
 
 // Each removal runs in a fresh fixture process. Only its first device is
 // 11-on-12. Keep both identities alive through recovery to rule out reuse.
@@ -87,9 +92,9 @@ HRESULT CheckedCreate(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driver, HMODULE sof
 }
 
 bool CheckedSubmit(YR::Display::Dx11Presenter& presenter, YR::Display::Rgb565FrameView& frame,
-    bool changed, long& result)
+    bool changed, long& result, YR::Display::PendingWorldRaster* pending)
 {
-    const bool submitted = YR::Display::Try_Present_Sprites(presenter, frame, changed, result);
+    const bool submitted = YR::Display::Try_Present_Sprites(presenter, frame, changed, result, pending);
     if (injectReset && submitted && result == S_OK) {
         injectReset = false;
         result = DXGI_ERROR_DEVICE_RESET; // Synthetic status only, never reset a real adapter.
@@ -108,11 +113,32 @@ namespace {
 struct ObservedPresenter final : YR::Display::Dx11Presenter {
     unsigned attempts = 0;
     HRESULT firstDraw{}, firstResult{}, lastResult{};
+    bool inspectHud{}, sawHud{};
+    bool sourceReleased{}, rejectComposition{};
 
-    HRESULT Draw_Then_Present(const std::function<HRESULT()>& draw)
+    HRESULT Compose_Scene(YR::Display::PendingSceneComposition& pending)
+    {
+        if (!sourceReleased) return E_UNEXPECTED;
+        if (std::exchange(rejectComposition, false)) return E_FAIL;
+        return Dx11Presenter::Compose_Scene(pending);
+    }
+
+    HRESULT Draw_Then_Present(const std::function<HRESULT()>& draw, bool allowQueue = false)
     {
         HRESULT status = E_PENDING;
-        lastResult = Dx11Presenter::Draw_Then_Present([&] { return status = draw(); });
+        lastResult = Dx11Presenter::Draw_Then_Present([&] {
+            status = draw();
+            if (inspectHud && status == S_OK) {
+                // This fixture alone reads the completed back buffer. Row 0
+                // must still show the red/green subtitle captured under lock.
+                sawHud = Capture_Screenshot([](const auto& frame) {
+                    if (!frame.pixels || !frame.height || frame.width < 2) return false;
+                    auto* pixels = static_cast<const unsigned*>(frame.pixels);
+                    return pixels[0] == 0xffff0000u && pixels[1] == 0xff00ff00u;
+                });
+            }
+            return status;
+        }, allowQueue);
         if (++attempts == 1) {
             firstDraw = status;
             firstResult = lastResult;
@@ -349,6 +375,12 @@ bool Frame(const char* name, const DXGI_ADAPTER_DESC1* expected, bool upload, Re
     unsigned reads = 0;
     bool verified = false;
     bool removed = false;
+    std::optional<BattlePresentScope> battle;
+    if (loss == Removal::Raster) {
+        battle.emplace(true);
+        CHECK(UseSealedFrame() && battle->Local());
+        baseDirty.Invalidate();
+    }
     if (loss == Removal::Redraw) {
         CHECK(expected && RemoveLocalDevice(*expected));
         removed = true;
@@ -369,13 +401,24 @@ bool Frame(const char* name, const DXGI_ADAPTER_DESC1* expected, bool upload, Re
         // The old frame has been drawn and unlocked, but DXGI has not presented it.
         if (loss == Removal::Present && reads == 1)
             removed = read && ready && expected && RemoveLocalDevice(*expected);
+        if (loss == Removal::Raster && reads == 1) {
+            // The new window between capture and submission. Revoke only
+            // the fixture device, then inspect the full synchronous recovery.
+            presenter.sourceReleased = read && !VisibleSurface->Is_Locked();
+            removed = presenter.sourceReleased && Sprite_Raster_In_Flight() &&
+                published.commands.empty() && expected && RemoveLocalDevice(*expected);
+            battle.reset();
+        }
         return read;
     });
     if (loss != Removal::None) {
         std::printf("  draw=0x%08lX draw_then_present=0x%08lX retry=0x%08lX attempts=%u replacement=%p\n",
             static_cast<DWORD>(presenter.firstDraw), static_cast<DWORD>(presenter.firstResult),
             static_cast<DWORD>(presenter.lastResult), presenter.attempts, static_cast<void*>(batch.checkedDevice.Get()));
-        CHECK(removed && presenter.firstDraw == (loss == Removal::Redraw ? DXGI_ERROR_DEVICE_REMOVED : S_OK));
+        // The runtime can diagnose removal at draw or at the following Present.
+        CHECK(removed && !Sprite_Raster_In_Flight());
+        CHECK((loss != Removal::Present && presenter.firstDraw == DXGI_ERROR_DEVICE_REMOVED) ||
+            (loss != Removal::Redraw && presenter.firstDraw == S_OK));
         CHECK(presenter.firstResult == DXGI_ERROR_DEVICE_REMOVED && batch.checkedDevice.Get() != local->wrapped.Get());
         CHECK(local->wrapped->GetDeviceRemovedReason() == DXGI_ERROR_DEVICE_REMOVED);
     }
@@ -385,6 +428,119 @@ bool Frame(const char* name, const DXGI_ADAPTER_DESC1* expected, bool upload, Re
     CHECK(display.window == MainWindow && !IsWindowVisible(MainWindow) && !display.recovery.rebuild &&
         !display.recovery.retryAt && display.lastFailure == S_OK && bool(display.hardware.next) == !expected);
     std::printf("  scene=%d mask=%d mismatches=0 mask_upload=%zu reads=%u\n", Count, Count, shroudUploadBytes, reads);
+    return true;
+}
+
+enum class Retry { None, Raster, Composition };
+
+bool DelayedSubtitle(Retry fail = Retry::None)
+{
+    if (!UseSealedFrame()) return true;
+    stage = "detached-subtitle";
+    BattlePresentScope battle(true);
+    CHECK(battle.Local());
+    auto& presenter = display.presenter;
+    const auto before = display.overlays;
+    unsigned short line[]{0xf800, 0x07e0, 0x001f};
+    baseDirty.Invalidate(); // Exercise a fresh raster, not a retained redraw.
+    const bool retry = fail != Retry::None;
+    const bool rejectRaster = fail == Retry::Raster;
+    if (rejectRaster) {
+        // A retained command bar for an unavailable revision is a real
+        // MissingOutput failure. Replay must reattach it on the second borrow.
+        CHECK(!published.bar && published.changes.previousRevision && presenter.Retains_Sprite_Scene());
+        auto& bar = published.bar.emplace();
+        bar.attached = false;
+        bar.resident = true;
+        bar.art.bounds = Rect(0, 0, 1, 1);
+        published.changes.previousRevision ^= 1ull << 48;
+    }
+    presenter.rejectComposition = fail == Retry::Composition;
+    presenter.inspectHud = true;
+    presenter.sawHud = false;
+    unsigned reads = 0;
+    const auto* image = published.shroud.Source();
+    bool staged = false, polling = false, blocked = false;
+    const auto size = Present_Game_Frame(&display, MainWindow, {Width, Height}, [&](const auto& consume) {
+        ++reads;
+        presenter.sourceReleased = false;
+        Set_Battle_Presentation({{Width, Height}, {Width, Height}, {0,0,Width,Height}, {0,0,Width,Height}});
+        line[0] = retry && reads == 1 ? 0x001f : 0xf800;
+        line[1] = 0x07e0;
+        Set_Battle_Hud(line, sizeof(line), {0,0,2,1}, BattleHud::SubtitleSlot);
+        const bool read = Read_Window_Frame([&](const auto& frame) {
+            consume(frame);
+            if (reads == 1) staged = VisibleSurface->Is_Locked() && Sprite_Raster_In_Flight() &&
+                published.commands.empty() && image && published.shroud.Source() == image;
+        });
+        presenter.sourceReleased = read && !VisibleSurface->Is_Locked();
+        if (reads == 1 && presenter.sourceReleased && Sprite_Raster_In_Flight()) {
+            // A real second thread can poll the mouse between capture and
+            // rasterization. A recursive paint must leave the lease intact.
+            std::thread poll([&] { polling = bool(WindowPresentation::FrameMutex(DAT_00B78168)); });
+            poll.join();
+            bool nested = false;
+            const bool borrowed = Read_Window_Frame([&](const auto&) { nested = true; });
+            const SpritePresentScope guard(VisibleSurface);
+            blocked = !borrowed && !nested && !guard;
+        }
+        // The producer is now entitled to reuse both the layer and its pixels.
+        Set_Battle_Presentation();
+        line[0] = line[1] = 0x001f;
+        return read;
+    });
+    presenter.inspectHud = false;
+    CHECK(staged && polling && blocked && !Sprite_Raster_In_Flight());
+    CHECK(published.uploaded && published.commands.size() == 1 && published.shroud.Source());
+    if (rejectRaster) {
+        CHECK(published.bar && published.bar->attached && published.bar->resident);
+        published.bar.reset();
+    }
+    CHECK(presenter.sourceReleased && size.cx == Width && size.cy == Height && presenter.sawHud);
+    CHECK(!presenter.rejectComposition && display.overlays.fallback == before.fallback);
+    CHECK(reads == 1u + retry && display.overlays.retries == before.retries + (fail == Retry::Composition));
+    CHECK(display.overlays.rasterized == before.rasterized + !rejectRaster &&
+        display.overlays.rasterRetries == before.rasterRetries + rejectRaster);
+    CHECK(display.overlays.released == before.released + !retry && display.overlays.composed == before.composed + !retry);
+    CHECK(display.overlays.copied == before.copied + (retry ? 0 : 4));
+    std::puts(rejectRaster ? "  PASS missing raster output reattaches bar and reborrows once"
+        : retry ? "  PASS composition failure reborrows once and draws the replacement subtitle"
+                : "  PASS primary and mouse released before world raster, recursive paint refused, subtitle preserved");
+    return true;
+}
+
+bool AbortedRaster(bool revoke)
+{
+    if (!UseSealedFrame()) return true;
+    stage = revoke ? "revoke-raster" : "abandon-raster";
+    BattlePresentScope battle(true);
+    CHECK(battle.Local());
+    const auto before = display.overlays;
+    const auto settings = Get_Bloom_Settings();
+    baseDirty.Invalidate();
+    unsigned reads = 0;
+    bool staged = false;
+    const auto size = Present_Game_Frame(&display, MainWindow, {Width, Height}, [&](const auto& consume) {
+        ++reads;
+        Set_Battle_Presentation({{Width, Height}, {Width, Height}, {0,0,Width,Height}, {0,0,Width,Height}});
+        const bool read = Read_Window_Frame(consume);
+        staged = read && Sprite_Raster_In_Flight() && !VisibleSurface->Is_Locked();
+        Set_Battle_Presentation();
+        if (revoke) {
+            auto changed = settings;
+            changed.enabled = !settings.enabled;
+            Set_Bloom_Settings(changed);
+        }
+        return revoke && read; // Otherwise emulate an unsuccessful release after capture.
+    });
+    Set_Bloom_Settings(settings);
+    CHECK(reads == 1 && staged && !Sprite_Raster_In_Flight() && !size.cx && !size.cy);
+    CHECK(!published.uploaded && !published.changes.previousRevision &&
+        published.commands.size() == 1 && published.shroud.Source());
+    CHECK(display.presenter.lastResult == S_FALSE && display.overlays.rasterized == before.rasterized &&
+        display.overlays.revoked == before.revoked + revoke && display.overlays.abandoned == before.abandoned + !revoke);
+    std::puts(revoke ? "  PASS changed target discards pending raster and restores stream"
+                     : "  PASS unsuccessful source release cancels raster and restores stream");
     return true;
 }
 
@@ -399,7 +555,8 @@ bool RunRemoval(Removal loss, bool lowPower, const DXGI_ADAPTER_DESC1& expected,
     CHECK(hr == S_OK && Publish(alpha));
     CHECK(Frame("11-on-12-initial", &expected, true) && batch.checkedDevice.Get() == local->wrapped.Get());
     CHECK(Frame("11-on-12-retained", &expected, false));
-    CHECK(Frame(loss == Removal::Redraw ? "remove-before-redraw" : "remove-before-present", &expected, true, loss));
+    CHECK(Frame(loss == Removal::Redraw ? "remove-before-redraw" :
+        loss == Removal::Raster ? "remove-before-raster" : "remove-before-present", &expected, true, loss));
     CHECK(Frame("replacement-retained", &expected, false));
     return true;
 }
@@ -416,10 +573,13 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
     CHECK(Publish(alpha));
     CHECK(Frame("initial", &high, true));
     CHECK(Frame("retained", &high, false));
+    CHECK(DelayedSubtitle() && DelayedSubtitle(Retry::Raster) && DelayedSubtitle(Retry::Composition));
+    CHECK(AbortedRaster(false) && DelayedSubtitle() && AbortedRaster(true) && DelayedSubtitle());
 
     CHECK(SetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", "power-saving"));
     display.recovery.rebuild = true; // Application-requested replacement.
     CHECK(Frame("application-switch", &low, true));
+    CHECK(DelayedSubtitle());
     CHECK(requestRgb888);
 
     CHECK(SetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", "high-performance"));
@@ -429,6 +589,7 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
     fault = Fault::Hardware;
     injectReset = true;
     CHECK(Frame("injected-hardware-failure", nullptr, true));
+    CHECK(DelayedSubtitle());
     CHECK(!requestRgb888 && display.colors.limit == ColorLimit::Software && PaletteBank888::Active());
     CHECK(rejectedHardware && !rejectedWarp && display.hardware.interval == 30000);
     const auto rejected = rejectedHardware;
@@ -494,6 +655,7 @@ int main(int argc, char** argv)
     if (argc != 1) {
         if (argc != 3) return 2;
         if (!std::strcmp(argv[1], "--remove-redraw")) loss = Removal::Redraw;
+        else if (!std::strcmp(argv[1], "--remove-raster")) loss = Removal::Raster;
         else if (!std::strcmp(argv[1], "--remove-present")) loss = Removal::Present;
         else return 2;
         lowPower = !std::strcmp(argv[2], "power-saving");
@@ -529,6 +691,8 @@ int main(int argc, char** argv)
     AlphaBuffer = &alpha;
     LocalDevice test;
     if (loss != Removal::None) local = &test;
+    DAT_00B78168 = CreateMutexW(nullptr, FALSE, nullptr);
+    if (!DAT_00B78168) return 1;
     const bool passed = local ? RunRemoval(loss, lowPower, expected, alpha) : Run(high, low, alpha);
     Stop_Game_Display();
     if (requestRgb888 || PaletteBank888::Active()) return 1;
@@ -539,6 +703,8 @@ int main(int argc, char** argv)
     AlphaBuffer = nullptr;
     VisibleSurface = nullptr;
     surface.reset();
+    CloseHandle(DAT_00B78168);
+    DAT_00B78168 = nullptr;
     DestroyWindow(MainWindow);
     MainWindow = nullptr;
     if (test.setup == E_NOINTERFACE || test.setup == E_NOTIMPL || test.setup == DXGI_ERROR_UNSUPPORTED) return 77;

@@ -463,10 +463,9 @@ bool Dx11FrameRenderer::TooltipBlur::Reserve(ID3D11Device& device, UINT w, UINT 
 
 bool Dx11FrameRenderer::TooltipBlur::Draw(ID3D11Device& device, ID3D11DeviceContext& context,
     ID3D11RenderTargetView& target, ID3D11Buffer& dimensions, const D3D11_VIEWPORT& fit,
-    const BattleHud::Layer& layer)
+    SIZE logical, const BattleHud::Layer& layer)
 {
     if (!shader || !std::isfinite(layer.backdropBlur)) return false;
-    const auto logical = battlePresentation.logical;
     // Invert the HUD shader's integer pixel-center transform exactly. Rounding
     // outward like the foreground (which uses discard) would bleed a pixel.
     auto edge = [](UINT p, UINT scaled, UINT original) {
@@ -514,10 +513,10 @@ bool Dx11FrameRenderer::TooltipBlur::Draw(ID3D11Device& device, ID3D11DeviceCont
 }
 
 HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context,
-    ID3D11RenderTargetView& target, UINT clientWidth, UINT clientHeight)
+    ID3D11RenderTargetView& target, UINT clientWidth, UINT clientHeight, const BattleHudView& hud)
 {
-    if (!battleHud.mask || !clientWidth || !clientHeight) return S_FALSE;
-    const SIZE logical = battleHud.Logical();
+    if (!hud.mask || !clientWidth || !clientHeight) return S_FALSE;
+    const SIZE logical = hud.logical;
     const auto fit = FitViewport(clientWidth, clientHeight, logical.cx, logical.cy);
     SceneViewportConstants constants{0, 0, UINT(fit.TopLeftX), UINT(fit.TopLeftY),
         UINT(fit.Width), UINT(fit.Height), UINT(logical.cx), UINT(logical.cy)};
@@ -539,15 +538,15 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
     // above both, still below native tooltips. No extra layer traversal.
     constexpr unsigned balance = 1u << BattleHud::SidebarBalanceSlot;
     constexpr int radar = 32 - first + BattleHud::RadarSlot;
-    bool sidebar = (battleHud.mask & balance) != 0;
-    unsigned mask = std::rotr(battleHud.mask & ~balance, first);
+    bool sidebar = (hud.mask & balance) != 0;
+    unsigned mask = std::rotr(hud.mask & ~balance, first);
     while (mask || sidebar) {
         const int bit = std::countr_zero(mask);
         const bool side = sidebar && bit > radar;
         const unsigned index = side ? BattleHud::SidebarBalanceSlot : (bit + first) % 32u;
         if (side) sidebar = false;
         else mask &= mask - 1;
-        const auto& layer = battleHud.layers[index];
+        const auto& layer = hud.layers[index];
         auto& cache = hudTextures[index];
         status = cache.Update(device, context, layer);
         if (FAILED(status)) break;
@@ -557,8 +556,8 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
         constants.worldWidth = r.right - r.left;
         constants.worldHeight = r.bottom - r.top;
         constants.cropX = index == BattleHud::DrawerSlot
-            ? constants.worldWidth - (std::min)(constants.worldWidth, battlePresentation.drawerWidth) : 0;
-        constants.cropY = index == BattleHud::RadarSlot ? battlePresentation.radarLift : 0;
+            ? constants.worldWidth - (std::min)(constants.worldWidth, hud.drawerWidth) : 0;
+        constants.cropY = index == BattleHud::RadarSlot ? hud.radarLift : 0;
         constants.passOption = layer.backdropOpacity;
         constants.sceneWidth = layer.opacity;
         const bool tooltip = index == BattleHud::TooltipSlot;
@@ -566,7 +565,7 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
         constants.cropWidth = tooltip ? layer.cornerRadius : 0;
         constants.cropHeight = tooltip ? layer.border565 : 0;
         if (tooltip && layer.backdropBlur > 0 && layer.backdropOpacity < 100 &&
-            tooltipBlur.Draw(device, context, target, *spriteDimensions.Get(), fit, layer)) {
+            tooltipBlur.Draw(device, context, target, *spriteDimensions.Get(), fit, logical, layer)) {
             blending = false;
             context.PSSetShader(hudShader.Get(), nullptr, 0);
         }

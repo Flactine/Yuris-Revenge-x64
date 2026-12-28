@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/gpu_sprite_state.h"
+#include "game/gpu_world_frame.h"
+#include "display/raster_upload_trace.h"
+#include "display/vxl_benchmark.h"
+#include "display/battle_hud_frame.h"
 #include "display/rle_blend.h"
 #include "palette_bank.h"
 #include "game/ares_pcx_colors.h"
-#include "game/gpu_row_snapshot.h"
 #include "game/gpu_alpha_surface.h"
 #include "game/water_impacts.h"
 #include "display/local_light_commands.h"
@@ -121,6 +124,13 @@ thread_local const SpriteCopyScope* copyScope = nullptr;
 // Frame/copy writes and window presentation share the mouse mutex. Surface
 // destruction can revoke the atomic identity even while a reader holds it.
 PublishedScene published;
+// The window takes exclusive ownership while holding the mouse mutex, then
+// returns the buffers before releasing this flag. Other scene users decline
+// the borrow instead of reading swapped-out vectors or waiting on the GPU.
+// The polling thread only uses the mouse mutex and stays free to move.
+static WorldFrameSlot worldFrame;
+static std::atomic<std::uint64_t> rasterInFlight{};
+
 // Mutable capture belongs to the producer until copied into sidebarCopy.
 thread_local std::optional<SidebarHudPass> sidebarPips;
 thread_local const SidebarInputScope* sidebarInput = nullptr;
@@ -136,13 +146,26 @@ std::atomic<const Surface*> sidebarDestination{}, sidebarOrigin{};
 
 void Retire_Publication()
 {
+    worldFrame.Reset();
+    published.uploaded = false;
+    published.changes = {};
     published.incomplete = {0, 0, 0, 0};
     published.window.active = false;
     published.surface = nullptr;
     published.bar.reset();
-    published.chrono.reset();
     published.shroud.Reset();
     published.Clear_Commands();
+}
+
+// Also used by the raw RGB565 paint path: it can be the first consumer
+// after a seek or load, with no hardware SpritePresentScope beforehand.
+static void Retire_Stale_View() noexcept
+{
+    Retire_Publication();
+    sidebarCopy = {};
+    sidebarDestination = nullptr;
+    sidebarOrigin = nullptr;
+    pauseBase.Reset();
 }
 
 void Retire_Sidebar_Endpoints()
@@ -189,12 +212,24 @@ bool Acquire_Mouse_Mutex(void*& mutex, DWORD timeout)
             return false;
         }
     }
-    Retire_Sidebar_Endpoints();
+    // The async lease excludes vector access even with the mouse mutex.
+    // A synchronous submit can also reenter through a recursive acquisition.
+    const auto decline = [&] {
+        if (mutex) ReleaseMutex(mutex);
+        mutex = nullptr;
+        return false;
+    };
+    if (rasterInFlight.load(std::memory_order_acquire) || published.publication.Detached()) return decline();
     // A timed-out destructor only revoked the identity. Drop owned state
     // before the next copy can attach the old bar to a replacement surface.
-    if (!published.surface.load(std::memory_order_relaxed) &&
-        (!published.commands.empty() || published.bar || published.incomplete.Is_Valid() ||
-            published.window.active || published.chrono)) Retire_Publication();
+    const bool stale = !published.publication.Current();
+    const bool revoked = !published.surface.load(std::memory_order_relaxed) &&
+        (!published.commands.empty() || published.terrainVersions.HasIdle() || published.bar || published.incomplete.Is_Valid() ||
+            published.window.active || published.chrono);
+    if ((stale || revoked) && !Game_Display_Owner()) return decline();
+    if (stale) Retire_Stale_View();
+    else if (revoked) Retire_Publication();
+    Retire_Sidebar_Endpoints();
     return true;
 }
 
@@ -418,7 +453,15 @@ FILE* Trace()
         const DWORD length = GetEnvironmentVariableW(L"YR_X64_GPU_SPRITE_TRACE", path, 1024);
         FILE* file = nullptr;
         if (length && length < 1024 && _wfopen_s(&file, path, L"wt") == 0) {
-            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed,solid,shroud,sidebar_pips,depth_source,depth_bounds,alpha_source\n", file);
+            std::fputs("mode,draws,pixels,cpu_us,lit,shadow,foreground,foreground_lit,spotlight,terrain,voxel,blend,spark,glyph,indexed,solid,shroud,sidebar_pips,depth_source,depth_bounds,alpha_source,sealed_frame,sealed_color_bytes,raster_after_unlock,locked_submit_us,image_upload_bytes,image_upload_us,table_upload_bytes,table_upload_us,"
+                "pid,match,frame,upload_previous,upload_action,upload_slot,upload_spare_bytes,upload_probe_us,"
+                "command_upload_bytes,command_upload_us,command_upload_cycles,row_upload_bytes,row_upload_us,row_upload_cycles,"
+                "image_upload_cycles,table_upload_cycles,bin_upload_bytes,bin_upload_us,bin_upload_cycles,"
+                "high_table_upload_bytes,high_table_upload_us,high_table_upload_cycles,"
+                "raster_switches,raster_wait_mask,command_upload_switches,command_upload_wait_mask,"
+                "row_upload_switches,row_upload_wait_mask,image_upload_switches,image_upload_wait_mask,"
+                "table_upload_switches,table_upload_wait_mask,bin_upload_switches,bin_upload_wait_mask,"
+                "high_table_upload_switches,high_table_upload_wait_mask\n", file);
         }
         return std::unique_ptr<FILE, decltype(&std::fclose)>{file, &std::fclose};
     }();
@@ -1480,7 +1523,7 @@ std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::s
     return selected;
 }
 
-bool Replay_Selected(ReplayRange range, const char* reason)
+bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAccess* access = nullptr)
 {
     auto selected = range.count;
     FrameCost::Timer cost(FrameCost::ReplaySelected);
@@ -1523,7 +1566,8 @@ bool Replay_Selected(ReplayRange range, const char* reason)
             pending.replay = false;
             if (kept != i) batch.pending[kept] = std::move(pending);
             ++kept;
-        } else if (Is_Terrain(command.mode) && ((pending.dest==TileSurface && TileSurface && surfaceSettings.Ground()) ||
+        } else if (Is_Terrain(command.mode) && ((pending.dest == TileSurface && TileSurface &&
+                   (surfaceSettings.Ground() || pending.retainTerrainMaterial)) ||
                    ((prepareWorldPasses || (waterCamera.enabled && command.Water_Material())) &&
                     (pending.dest==TileSurface || pending.dest==CompositeSurface)))) {
             // Wipe_Depth resolves whole intersecting diamonds before it
@@ -1562,7 +1606,7 @@ bool Replay_Selected(ReplayRange range, const char* reason)
     batch.pending.resize(kept);
     paint.Stop();
     FrameCost::Add(FrameCost::ReplayCommands, static_cast<unsigned>(selected));
-    Trace_Gpu_Path("replay_selected", reason, selected);
+    Trace_Gpu_Path("replay_selected", reason, selected, 0, 0, access);
     return true;
 }
 
@@ -1614,7 +1658,10 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
             continue;
         }
         if (command.mode == SceneRasterMode::Radar) {
-            sidebarCopy.Radar()->Replay(pixels + command.y * pitch + command.x, pitch);
+            // The mutable sidebar may already contain the next map.
+            const auto* radar = published.Sidebar_Radar();
+            assert(radar);
+            if (radar) radar->Replay(pixels + command.y * pitch + command.x, pitch);
             continue;
         }
         if (command.mode == SceneRasterMode::RadarAlarm) {
@@ -1770,10 +1817,9 @@ bool Replay_Sidebar_Hud(const SidebarHudPass& pass, const Surface& surface, cons
 
 void Trim_Published_Hud()
 {
-    if (published.hudStart < published.commands.size()) {
-        if (!published.hudStart) published.Restore_Color();
-        published.commands.resize(published.hudStart);
-        published.uploaded = false;
+    if (published.hudStart < published.commands.size() || published.publication.Detached()) {
+        if (!published.hudStart && !published.commands.empty()) published.Restore_Color();
+        published.Drop_Sidebar();
     }
 }
 
@@ -1905,6 +1951,7 @@ bool Materialize_Sidebar_Copy()
     Retire_Sidebar_Endpoints();
     if (!sidebarCopy.pass) return true;
     if (!Replay_Sidebar_Hud(*sidebarCopy.pass, *sidebarCopy.target, sidebarCopy.shift)) return false;
+    YR_VXL_ADD(sidebar_materialized, 1);
     const auto bounds = sidebarCopy.Bounds();
     const ScenePlaneRect edit{unsigned(bounds.X), unsigned(bounds.Y),
         unsigned(bounds.X + bounds.Width), unsigned(bounds.Y + bounds.Height)};
@@ -1985,16 +2032,62 @@ bool Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
             surface->Unlock();
             return false;
         }
-        published.chrono.reset();
         surface->Unlock();
         // Published commands include the HUD. Retire this placement once,
         // or a subsequent lock would blend transparent overlays twice.
         if (sidebarCopy.target == surface && !sidebarCopy.pending) sidebarCopy = {};
         published.bar.reset();
-        published.Clear_Commands();
+        published.Clear_Commands(true);
         return true;
     }
     return false;
+}
+
+// A tiny CPU access often hits only the transparent fringe of a clipped SHP.
+// Test immutable index data only, never live color/Z, ordered aliases or VXL.
+// This narrows the initial hits only. A later overlapping draw still pulls in
+// all of its ordinary predecessors, including shared depth and mirrored copies.
+static bool Transparent_Sprite_Area(const PendingDraw& draw, const ReplayBox& box, int x, int y)
+{
+    const auto& c = draw.command;
+    if (!draw.depth || draw.voxel || draw.dest == draw.copy ||
+        (c.mode != SceneRasterMode::IndexedSprite && c.mode != SceneRasterMode::LitSprite &&
+            c.mode != SceneRasterMode::ShadowSprite && !Is_Blend(c.mode)) ||
+        c.voxelSlot != SpriteRasterCommand::NoVoxel || c.Ordered_RLE() || Is_Hud_Art(c) ||
+        (c.tint & 0x80000000u)) return false;
+
+    const int left = (std::max)(x, box.left) - x;
+    const int right = (std::min)(x + c.width, box.right) - x;
+    const int top = (std::max)(y, box.top) - y;
+    const int bottom = (std::min)(y + c.height, box.bottom) - y;
+    if (std::size_t(c.firstRow) + bottom > batch.rows.size()) return false;
+
+    // Bound extra work per candidate even on long, heavily clipped RLE rows.
+    // A raw row costs only the requested span. RLE uses the replay decoder,
+    // including skip overshoot and the separate pan offset of a Z shape.
+    unsigned budget = 64;
+    const auto bytes = batch.bytes.size() * sizeof(unsigned);
+    for (int row = top; row < bottom; ++row) {
+        const auto& r = batch.rows[c.firstRow + row];
+        if (!r.rleSize || std::size_t(r.rleOffset) + r.rleSize > bytes) return false;
+        const auto* source = reinterpret_cast<const unsigned char*>(batch.bytes.data()) + r.rleOffset;
+        if (c.mode == SceneRasterMode::IndexedSprite ||
+            (r.pixelCount && (c.mode == SceneRasterMode::ShadowSprite || Is_Blend(c.mode)))) {
+            const auto span = unsigned(right - left);
+            if (span > budget || unsigned(right) > r.rleSize) return false;
+            budget -= span;
+            for (int i = left; i < right; ++i)
+                if (source[i]) return false;
+        } else {
+            if (r.rleSize > budget || r.leadSkip < 0) return false;
+            budget -= r.rleSize;
+            bool hit = false;
+            Decode_RLE(c, r, [source](unsigned i) { return source[i]; },
+                [&](int i, unsigned, int) { hit |= i >= left && i < right; });
+            if (hit) return false;
+        }
+    }
+    return true;
 }
 
 template<class Row>
@@ -2035,15 +2128,23 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
         } else if (!Materialize_Sidebar_Source()) return false;
     }
     if (!batch.MayTouch(surface)) return true;
+    const auto replay = [&](ReplayRange selected) {
+        const auto* reason = region ? "region" : "unbounded";
+        if (!Gpu_Path_Output()) return Replay_Selected(selected, reason);
+        const auto r = region ? region->bounds : TerrainRect{0, 0, surface->Get_Width(), surface->Get_Height()};
+        const GpuReplayAccess access{caller, r.x, r.y, r.width, r.height};
+        return Replay_Selected(selected, reason, &access);
+    };
     // MayTouch already matched the sole tracked destination. A whole-surface
     // read then needs every command, without inspecting individual coverage.
     if (!region && !batch.targets.mixed && !batch.targets.second) {
-        return Replay_Selected({batch.pending.size()}, "unbounded");
+        return replay({batch.pending.size()});
     }
     FrameCost::Timer selection(FrameCost::ReplaySelect);
     ReplayRange selected;
     ReplayBox box;
     if (region) box.Include(region->bounds);
+    const bool tinyAccess = region && !region->rows && region->bounds.width <= 8 && region->bounds.height <= 8;
     for (auto& pending : batch.pending) {
         if (pending.dest != surface && pending.copy != surface) continue;
         const auto& c = pending.command;
@@ -2051,10 +2152,11 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
         if (region && !Is_Warp(c.mode)) {
             const bool dest = pending.dest == surface;
             if (!box.Hits(dest ? c.x : pending.copyX, dest ? c.y : pending.copyY, c.width, c.height)) continue;
-            // Two solid rectangles need no span test. Keep the exact opaque
-            // rows for diamond-shaped terrain and the expanded warp reads.
+            // Keep the exact opaque rows for terrain and expanded warp reads.
             if (!region->rows && !Is_Terrain(c.mode)) {
-                if (c.width > 0 && c.height > 0 && region->bounds.width > 0 && region->bounds.height > 0)
+                if (c.width > 0 && c.height > 0 && region->bounds.width > 0 && region->bounds.height > 0 &&
+                    !(tinyAccess && Transparent_Sprite_Area(pending, box, dest ? c.x : pending.copyX,
+                        dest ? c.y : pending.copyY)))
                     selected.Include(pending);
                 continue;
             }
@@ -2063,7 +2165,7 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
         if (area.bounds.width > 0 && (!region || Overlaps(*region, area))) selected.Include(pending);
     }
     selection.Stop();
-    return !selected.count || Replay_Selected(selected, region ? "region" : "unbounded");
+    return !selected.count || replay(selected);
 }
 
 bool Materialize(const Surface* surface, const Rect* region, const char* caller)
@@ -2256,14 +2358,9 @@ std::optional<Publication> Begin_Publication(Surface* dest, const Rect& destRect
 {
     // The chrono cut snapshots the actual composite under a scoped lock.
     if (source == dest && batch.base.Tracks(source)) batch.base.deferred.Restore();
-    const bool retained = published.surface == dest && !published.commands.empty() &&
+    const bool sameTarget = published.surface == dest &&
         published.width == static_cast<unsigned>(dest->Get_Width()) &&
         published.height == static_cast<unsigned>(dest->Get_Height());
-    if (published.bar) {
-        const bool recovering = published.incomplete.Is_Valid() && published.surface == dest;
-        if ((!retained && !recovering) || destRect != published.bar->owner) published.bar.reset();
-        else published.bar->attached = false;
-    }
     // Only leading terrain commands were already mapped, forwarded and
     // checked against this exact 1:1 visible copy. Never skip sprite planes.
     auto& history = batch.terrain;
@@ -2271,17 +2368,21 @@ std::optional<Publication> Begin_Publication(Surface* dest, const Rect& destRect
     // part of, an immutable command prefix. The original TMP rows still reuse.
     const auto leading = dest == VisibleSurface && history.tile && source == history.composite && sourceRect == destRect &&
         Contains(sourceRect, history.view) ? history.Reusable_Commands(pendingSun.Active(source), prepareWorldPasses!=nullptr) : 0;
-    const auto reuse = retained && published.worldCopy == destRect && published.prefix.id == history.id ?
-        (std::min)(leading, history.publishedPrefix) : 0;
+    const auto surviving = (std::min)(leading, history.publishedPrefix);
     if (dest == VisibleSurface) history.publishedPrefix = 0;
+    const bool retained = published.Begin_Streams(sameTarget, destRect, history.Prefix(), surviving);
+    if (published.bar) {
+        const bool recovering = published.incomplete.Is_Valid() && published.surface == dest;
+        if ((!retained && !recovering) || destRect != published.bar->owner) published.bar.reset();
+        else published.bar->attached = false;
+    }
     published.chrono.reset();
     published.render.Clear();
-    published.commands.resize(reuse);
     published.voxels.clear();
     published.projections.clear();
     published.foreground = 0;
     published.foregroundLit = 0;
-    published.terrain = reuse;
+    published.terrain = published.commands.size();
     const bool sidebar = sidebarCopy.Can_Publish(dest, destRect);
     if (!leading && !sidebar && !published.bar && std::none_of(batch.pending.begin(), batch.pending.end(), [&](const auto& pending) {
             return Contains(sourceRect, Bounds_On(pending, source));
@@ -2378,7 +2479,7 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
 }
 
 void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect& destRect,
-    bool retained, PlaneMapping mapping, PublishedScene& published)
+    PlaneMapping mapping, PublishedScene& published)
 {
     auto [mappedZ, mappedA, mask] = mapping;
     const auto& mapped = published.mapped;
@@ -2391,25 +2492,17 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
     FrameCost::Timer commandsCost(FrameCost::PublishCommands);
     const auto reuse = published.commands.size();
     auto prefix = batch.terrain.Prefix();
-    const auto prior = retained && prefix.id && prefix.id == published.prefix.id ?
-        published.prefix : TerrainStreamPrefix{};
-    // Once foreground rows have been removed, the background is append-only.
-    // Keep the complete published copy for software replay and device loss.
-    const auto snapshot = [](auto& out, const auto& in, unsigned keep) {
-        out.resize(keep);
-        out.insert(out.end(), in.begin() + keep, in.end());
-    };
+    // Begin_Streams independently validated the immutable inputs. A replay
+    // or an outstanding consumer always requires fresh mutable planes.
+    const auto prior = published.prefix;
     // A later allocation can fail before the new snapshot is published.
     published.prefix.rowSnapshotId = published.prefix.previousRowSnapshotId = 0;
     published.prefix.snapshotRows = published.prefix.matchingRows = 0;
-    PublishSpriteRows(published.rows, batch.rows, prior, prefix);
-    snapshot(published.bytes, batch.bytes, prior.words);
-    snapshot(published.tables, batch.tables, prior.tables);
+    published.prefix.tableSnapshotId = 0;
+    published.prefix.snapshotTables = 0;
     if (batch.tables.empty() && (requestRgb888 || PaletteBank888::Active())) batch.indexed.BindBase(batch.tables);
-    if (batch.indexed.Matches(batch.tables))
-        published.indexed.Publish(published.tables, batch.indexed, prior.tables);
-    else
-        published.indexed.Reset();
+    static const bool tableCache = Enabled("YR_X64_GPU_TABLE_CACHE");
+    published.PublishInputs(batch.rows, batch.bytes, batch.tables, batch.indexed, prior, prefix, tableCache);
     published.prefix = prefix;
     if (reuse) FrameCost::Add(FrameCost::TerrainReused, unsigned(reuse));
     // Lights are collected through the end of tactical rendering (including
@@ -2574,16 +2667,49 @@ void Publish_Render_Passes(PublishedScene& scene, const Rect& source, const Rect
     prepareWorldPasses(scene.render);
 }
 
+void Append_Published_Sidebar(PublishedScene& scene)
+{
+    auto* high = (scene.indexed.Revision() || requestRgb888 || PaletteBank888::Active())
+        ? &scene.indexed : nullptr;
+    if (high && scene.tables.empty()) high->BindBase(scene.tables);
+    sidebarCopy.Publish(scene.commands, scene.rows, scene.bytes, scene.tables, high);
+    scene.layers.Bind(scene.commands.size() > scene.hudStart ? sidebarCopy.Radar() : nullptr);
+}
+
+// The old placement was removed by the opaque blit. No new tactical copy
+// is needed when the retained foreground ends before this disjoint patch.
+bool Refresh_Published_Sidebar()
+{
+    if (!sidebarCopy.pending || !VisibleSurface || published.surface != VisibleSurface ||
+        !published.hudStart || !published.publication.Current() || published.publication.Detached() ||
+        Sprite_Raster_In_Flight() || published.chrono || published.incomplete.Is_Valid() ||
+        pauseBase.remaining.Is_Valid() || !published.layers.EndsAt(published, published.hudStart))
+        return false;
+    Retire_Sidebar_Endpoints();
+    if (!sidebarCopy.Can_Publish(VisibleSurface, published.worldCopy) ||
+        (published.bar && published.bar->art.bounds.Is_Overlapping(sidebarCopy.Bounds()))) return false;
+
+    const auto cut = published.layers.Capture(published, published.hudStart).foreground;
+    published.uploaded = false;
+    try {
+        Append_Published_Sidebar(published);
+        YR_VXL_ADD(sidebar_refresh, 1);
+        Trace_Gpu_Path("sidebar_version", "refresh", published.commands.size() - cut.commands);
+        return true;
+    } catch (const std::bad_alloc&) {
+        // All offsets into the foreground remain valid. The pending pass is
+        // still available for the existing ordered CPU fallback.
+        cut.Trim(published);
+        published.layers.Invalidate();
+        return false;
+    }
+}
+
 void Publish_Overlays(const Rect& destRect, bool sidebar, PublishedScene& published)
 {
     if (published.commands.empty() && published.bar) published.Dispatch_Base(destRect.X, destRect.Y);
-    published.hudStart = published.commands.size();
-    if (sidebar) {
-        auto* high = (published.indexed.Revision() || requestRgb888 || PaletteBank888::Active())
-            ? &published.indexed : nullptr;
-        if (high && published.tables.empty()) high->BindBase(published.tables);
-        sidebarCopy.Publish(published.commands, published.rows, published.bytes, published.tables, high);
-    }
+    published.Close_Foreground();
+    if (sidebar) Append_Published_Sidebar(published);
 }
 
 // The live destination is protected by the caller's mouse mutex. Frozen
@@ -2596,7 +2722,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     const auto previous = published.prefix;
     const auto reused = published.commands.size();
     const auto mapping = Publish_Planes(dest, destRect, sourceRect, trackedColor, plan->retained, published);
-    Publish_Commands(source, sourceRect, destRect, plan->retained, mapping, published);
+    Publish_Commands(source, sourceRect, destRect, mapping, published);
 #if defined(YR_DX11_PUBLICATION_CHECK)
     if (failPublication) throw std::bad_alloc();
 #endif
@@ -3086,7 +3212,8 @@ SpriteFrameScope::~SpriteFrameScope()
     if (radarSource.lines) radarSource.sealed = true;
     if (pauseBase.remaining.Is_Valid() && (published.surface != pauseBase.owner || published.commands.empty()))
         pauseBase.Resolve();
-    if (sidebarCopy.pending) Materialize_Sidebar_Copy();
+    if (sidebarCopy.pending && !(UseSealedFrame() && Refresh_Published_Sidebar()))
+        Materialize_Sidebar_Copy();
     if (batch.bloomBackgroundLost) {
         Map.IsForceCompleteRedraw = true;
         Map.Flag_To_Redraw(GS_REDRAW_ALL);
@@ -3411,7 +3538,9 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         if (pending.replay) selected.Include(pending);
     }
     selection.Stop();
-    if (selected.count && !Replay_Selected(selected, "partial_copy")) {
+    const GpuReplayAccess access{"SpriteCopyScope.partial_copy", sourceRect.X, sourceRect.Y,
+        sourceRect.Width, sourceRect.Height};
+    if (selected.count && !Replay_Selected(selected, "partial_copy", &access)) {
         tracksCopies = false;
         locks.Require_Access(dest);
         locks.Require_Access(source);
@@ -3938,6 +4067,7 @@ static void Finish_Software_Repair()
         // omitted band still owns its old picture. Transfer the compact
         // stream without allocating or painting onto the underlying base.
         auto& art = published.bar->art;
+        published.publication.Replace();
         published.render.Clear();
         published.worldCopy = art.bounds;
         published.commands = std::move(art.commands);
@@ -3946,7 +4076,8 @@ static void Finish_Software_Repair()
         published.tables = std::move(art.tables);
         published.indexed.Reset();
         published.bar.reset();
-        published.hudStart = published.commands.size();
+        published.layers.Reset();
+        published.Close_Foreground();
         published.depth.clear();
         published.alpha.clear();
         published.alphaBands = 0;
@@ -4020,6 +4151,67 @@ struct TerrainPacking {
     static constexpr unsigned Block = 64; // 256 bytes, preserve packed word alignment
     std::vector<unsigned> rows, blocks;
     std::array<unsigned, 2 * H::MaxLookups> palettes;
+
+    // Replay_Selected keeps a resolved TMP's material for untouched edges.
+    // Within a run of dry depth TMPs, only an accepted paint can change
+    // RGB/Z, and that paint also replaces the material. Otherwise the last
+    // identical marker tests the same RGB/Z. An identical paint must also
+    // pass when the marker would match (equal Z). Keep every paint in order,
+    // even when its marker is redundant. Neither marker paints or emits.
+    bool Fold_Materials(Batch& b, const Surface* source)
+    {
+        if (!b.reusingTerrain || b.pending.size() > 32768) return false;
+        constexpr unsigned SlotBits = 12, Slots = 1u << SlotBits;
+        const auto count = unsigned(b.pending.size());
+        // Reuse packing storage for one-based slots and two bits per draw.
+        // Collisions only miss opportunities. Never rely on a hash match.
+        constexpr unsigned Drop = 1u, Inherit = 2u;
+        blocks.assign(Slots + (count + 15) / 16, 0u);
+        unsigned first = count, removed = 0, barrier = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto& draw = b.pending[i];
+            const auto& c = draw.command;
+            if (draw.dest != source || draw.copy || draw.replay || draw.afterWorld || draw.voxel ||
+                c.mode != SceneRasterMode::TerrainDepth || c.Water_Material() ||
+                c.voxelSlot != SpriteRasterCommand::NoVoxel || c.voxelX ||
+                (c.voxelY && !c.Light_Only())) {
+                barrier = i + 1;
+                continue;
+            }
+            const auto key = unsigned(c.x) * 0x9e3779b9u ^ unsigned(c.y) * 0x85ebca77u;
+            auto& slot = blocks[key >> (32 - SlotBits)];
+            const auto prev = slot;
+            if (c.Light_Only()) slot = i + 1;
+            if (prev <= barrier) continue;
+            const auto old = prev - 1;
+            auto marker = c;
+            marker.voxelY = SpriteRasterCommand::MaterializedLight;
+            if (std::memcmp(&b.pending[old].command, &marker, sizeof(marker))) continue;
+            blocks[Slots + old / 16] |= Drop << (2 * (old % 16));
+            if (!c.Light_Only()) {
+                // A later CPU read must retain the inherited marker even
+                // if the player has since turned ground effects off.
+                blocks[Slots + i / 16] |= Inherit << (2 * (i % 16));
+                slot = 0;
+            }
+            first = (std::min)(first, old);
+            ++removed;
+        }
+        // Keep at least 1/8 of the existing growth allowance free. If
+        // another clean-up would be imminent, take the usual redraw now.
+        const auto limit = b.terrain.GrowthLimit();
+        if (!removed || count - removed > b.terrain.initialCommands + limit - limit / 8) return false;
+        b.terrain.Changed_From(first);
+        auto kept = first;
+        for (auto i = first + 1; i < count; ++i) {
+            const auto flags = blocks[Slots + i / 16] >> (2 * (i % 16));
+            if (flags & Drop) continue;
+            if (flags & Inherit) b.pending[i].retainTerrainMaterial = true;
+            b.pending[kept++] = std::move(b.pending[i]);
+        }
+        b.pending.resize(kept);
+        return true;
+    }
 
     // Store_Table appends nonempty snapshots in offset order. A converter can
     // have several versions at the same address, so match the exact offset.
@@ -4192,13 +4384,16 @@ void Save_Terrain(Batch& b, const Surface* source, const Surface* dest, const Re
         metrics[TerrainTables] = unsigned(b.tables.size());
         metrics[TerrainLookups] = unsigned(b.lookups.size());
     }
-    if (pressure && !(pressure & (TerrainHistory::Commands | TerrainHistory::Growth)) &&
-        history.id && !b.pending.empty()) {
+    const bool growthOnly = pressure == TerrainHistory::Growth;
+    if (pressure && history.id && !b.pending.empty() &&
+        (growthOnly || !(pressure & (TerrainHistory::Commands | TerrainHistory::Growth)))) {
         FrameCost::Timer timer(FrameCost::TerrainCompact);
         static thread_local TerrainPacking scratch;
         try {
-            if (scratch.Pack(b, pressure)) {
-                history.New_Stream(); // Do not reset the initial command budget.
+            if (growthOnly ? scratch.Fold_Materials(b, source) : scratch.Pack(b, pressure)) {
+                // Dropping markers changes only the command suffix. Repacked
+                // rows and tables require a new stream, never a new budget.
+                if (!growthOnly) history.New_Stream();
                 FrameCost::Add(FrameCost::TerrainCompactions);
                 FrameCost::Add(FrameCost::TerrainReclaimedRows, rows - unsigned(b.rows.size()));
                 FrameCost::Add(FrameCost::TerrainReclaimedWords, words - unsigned(b.bytes.size()));
@@ -4220,7 +4415,6 @@ void SpriteCopyScope::Commit()
             if (published.incomplete.Is_Valid()) published.incomplete = {0, 0, 0, 0};
             return;
         } catch (const std::bad_alloc&) {
-            published.chrono.reset();
             published.Clear_Commands();
             published.uploaded = false;
             if (published.bar) published.bar->resident = false;
@@ -4296,6 +4490,7 @@ std::atomic<bool> pendingDeviceReset{};
 
 static void Invalidate_Scene_Device() noexcept
 {
+    worldFrame.Reset();
     // Keep CPU planes, HUD art and frozen commands for reconstruction.
     if (published.chrono) published.chrono->Release_Device();
     if (batch.chrono && batch.chrono != published.chrono) batch.chrono->Release_Device();
@@ -4307,9 +4502,38 @@ static void Invalidate_Scene_Device() noexcept
     published.changes.previousRevision = 0;
 }
 
+bool Sprite_Raster_In_Flight() noexcept
+{
+    return rasterInFlight.load(std::memory_order_acquire) != 0;
+}
+
+bool Stage_World_Geometry(Dx11Presenter& presenter, WorldGeometry& geometry) noexcept
+{
+    // The draw scope has finished. Its window may still own the recursive
+    // mouse handoff. Never wait for a secondary lock just to speculate.
+    if (!Game_Display_Owner() || !VisibleSurface || !UseSealedFrame() || batch.frameActive || copyScope ||
+        geometry.Ticket() || pendingDeviceReset.load(std::memory_order_acquire)) return false;
+    void* mutex{};
+    if (!Acquire_Mouse_Mutex(mutex, 0)) return false;
+    struct Release { void* handle; ~Release() { if (handle) ReleaseMutex(handle); } } release{mutex};
+    if (published.surface != VisibleSurface || published.uploaded || !published.terrain ||
+        published.incomplete.Is_Valid() || published.chrono || published.outsideMapping ||
+        (pauseBase.owner == VisibleSurface && pauseBase.remaining.Is_Valid()) ||
+        (sidebarCopy.pending && sidebarCopy.target == VisibleSurface) ||
+        (published.bar && !published.bar->attached &&
+            (!published.bar->resident || !published.changes.previousRevision || !presenter.Retains_Sprite_Scene())) ||
+        !presenter.Can_Stage_Bins(published.width, published.height, published.commands.size(), published.rows.size()))
+        return false;
+    // Move the one existing miss-only footprint capture ahead of Logic.AI.
+    // No paint damage, submission revision, stream or CPU pixels are taken.
+    FrameCost::Timer cost(FrameCost::RasterPrepare);
+    return geometry.Begin(published.publication, RenderDevicePublication::Read().generation,
+        published.changes.previousRevision, published.width, published.height, published.commands);
+}
+
 SpritePresentScope::SpritePresentScope(const Surface* surface)
 {
-    if (surface && Scene_Enabled()) acquired = Acquire_Mouse_Mutex(mutex, 100);
+    if (surface && (Scene_Enabled() || Sprite_Raster_In_Flight())) acquired = Acquire_Mouse_Mutex(mutex, 100);
 }
 
 SpritePresentScope::~SpritePresentScope()
@@ -4342,7 +4566,7 @@ void Release_Sprite_Device() noexcept
 // The window already holds the mouse mutex. Rebuild the borrowed spans
 // after attaching the bar, which can reallocate any of the backing vectors.
 HRESULT PublishedScene::Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView frame,
-    const SidebarHudCopy& sidebar, const PauseStorage& pause)
+    const PauseStorage& pause, PendingWorldRaster* pending)
 {
     auto* mask = shroud.Source();
     const auto color = window.Input(frame, changes.color);
@@ -4350,77 +4574,67 @@ HRESULT PublishedScene::Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView 
     const auto submit = [&]() {
         if (tables.empty() && (requestRgb888 || PaletteBank888::Active()) && !indexed.Matches(tables))
             indexed.BindBase(tables);
+        const auto* radar = commands.size() > hudStart ? Sidebar_Radar() : nullptr;
+        if (UseSealedFrame()) {
+            HRESULT status;
+            if (pending) {
+                if (worldFrame.Seal(*this, color, hasPause, WorldFrameTarget::Current(width, height),
+                        std::exchange(pending->geometry, nullptr))) {
+                    pending->ticket = worldFrame.Ticket();
+                    YR_VXL_ADD(world_copy_bytes, worldFrame.CopiedBytes());
+                    rasterInFlight.store(pending->ticket.serial, std::memory_order_release);
+                    return S_OK; // Accepted for this paint, not yet uploaded.
+                }
+            } else if (worldFrame.TrySubmit(*this, color, hasPause, status,
+                [&](const SpriteRasterInput& input, const SceneColors888* colors) {
+                    return presenter.Submit_Sprite_Scene(input, colors, &worldFrame.Presentation());
+                })) return status;
+        }
         const SpriteRasterInput input{width, height, {}, {}, commands, rows, bytes, tables, projections,
             {color.pixels, color.pitch, depth,
                 mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(alpha), changes, mask,
                 depthContent, World_Rect(), prefix, Kept_Color(),
                 hasPause ? pause.spare.get() : nullptr, hasPause ? Color_Box(pause.remaining) : ScenePlaneRect{}},
-            commands.size() > hudStart ? sidebar.Radar() : nullptr,
+            radar,
             chrono ? chrono->Resolve(presenter) : ChronoView{}, water,
             render.count && !hasPause && !chrono && !outsideMapping ? &render : nullptr};
         return presenter.Submit_Sprite_Scene(input, indexed.Matches(tables) ? &indexed : nullptr);
     };
     Prepare_Bar(presenter.Retains_Sprite_Scene());
+    const auto version = publication.Version();
+    const auto layerVersion = layers.Revision();
     const HRESULT result = submit();
-    if (result != Dx11Presenter::MissingSpriteOutput || !bar || bar->attached) return result;
+    if (result != Dx11Presenter::MissingSpriteOutput || !bar || bar->attached ||
+        version != publication.Version() || layerVersion != layers.Revision() ||
+        !publication.Current() || !surface.load(std::memory_order_acquire))
+        return result;
     Attach_Bar();
     return submit();
 }
 
-bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result)
+// Commit exactly once. A lease still owns the publication when this runs
+// after unlock. The scene mutex provides the same exclusion for direct draws.
+static void Finish_Sprite_Attempt(HRESULT result, std::uint64_t attempt,
+    std::int64_t start, std::int64_t ready = 0) noexcept
 {
-    if (pendingDeviceReset.load(std::memory_order_acquire) &&
-        pendingDeviceReset.exchange(false, std::memory_order_acquire)) Invalidate_Scene_Device();
-    if (VisibleSurface && ((published.incomplete.Is_Valid() && published.surface == VisibleSurface) ||
-        (published.commands.empty() && published.window.active && !published.Restore_Color()) ||
-        (sidebarCopy.pending && sidebarCopy.target == VisibleSurface && !Materialize_Sidebar_Copy()))) {
-        result = E_FAIL;
-        return true;
-    }
-    if (!VisibleSurface || published.commands.empty() || published.surface != VisibleSurface ||
-        frame.width != published.width || frame.height != published.height) {
-        if (VisibleSurface == pauseBase.owner) pauseBase.Resolve();
-        published.uploaded = false;
-        return false;
-    }
-
-    LARGE_INTEGER start{}, end{}, frequency{};
-    FILE* file = Trace();
-    if (file) QueryPerformanceCounter(&start);
     const auto area = std::size_t(published.width) * published.height;
-    const bool changed = baseChanged || !published.uploaded || !presenter.Retains_Sprite_Scene();
+    const bool changed = attempt != 0;
     if (changed) {
-        // A missed presentation leaves the accumulated rectangles untouched.
-        // A new scene on a different surface must never reuse a stale revision.
-        static std::uint64_t revision = 0;
-        if (++revision == 0) ++revision;
-        auto& changes = published.changes;
-        changes.revision = revision;
-        if (baseChanged && published.uploaded && !changes.color.right) {
-            changes.color = {0, 0, published.width, published.height};
-        }
-        try {
-            result = published.Submit_Locked(presenter, frame, sidebarCopy, pauseBase);
-        } catch (const std::bad_alloc&) {
-            result = E_OUTOFMEMORY;
-        }
         if (published.bar) published.bar->resident = result == S_OK;
-        if (result == S_OK) changes = {0, revision};
-    } else {
-        if (!published.chrono) {
-            const auto clouds=cloudFrame.Read();
-            presenter.Update_Clouds(clouds.time,clouds.opacity);
-        }
-        result = presenter.Redraw();
+        if (result == S_OK) published.changes = {0, attempt};
     }
     published.uploaded = result == S_OK;
     const auto count = published.commands.size();
     if (changed && result == S_OK) FrameCost::Add(FrameCost::SceneCommands, static_cast<unsigned>(count));
     Trace_Gpu_Path("scene", changed ? "submit" : "redraw", count, area, result);
-    if (file) {
+    if (auto* file = Trace(); file && RasterUploadTrace::Current()) {
+        LARGE_INTEGER end{}, frequency{};
         QueryPerformanceCounter(&end);
+        auto& u = *RasterUploadTrace::Current();
+        const auto dispatch = u.ReadDispatch();
         QueryPerformanceFrequency(&frequency);
-        const double elapsed = 1000000.0 * (end.QuadPart - start.QuadPart) / frequency.QuadPart;
+        const double elapsed = 1000000.0 * (end.QuadPart - start) / frequency.QuadPart;
+        const double locked = ready ? 1000000.0 * (ready - start) / frequency.QuadPart : elapsed;
         std::size_t lit = 0, shadow = 0, spotlight = 0, blend = 0, spark = 0, glyph = 0, indexed = 0, solid = 0;
         for (const auto& command : published.commands) {
             lit += command.mode == SceneRasterMode::LitSprite;
@@ -4433,7 +4647,8 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             solid += command.mode == SceneRasterMode::Solid;
         }
         const char* mode = Device_Lost(result) ? "device_lost" :
-            FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
+            ready && result == E_ABORT ? "raster_revoked" : ready && FAILED(result) ? "raster_retry" :
+            result == S_FALSE ? "skipped" : FAILED(result) ? "cpu" : changed ? "gpu" : "gpu_reuse";
         const unsigned shroud = changed && result == S_OK && published.shroud.Source() != nullptr;
         const auto pips = changed && result == S_OK && published.commands.size() > published.hudStart
             ? published.commands.size() - published.hudStart : std::size_t{0};
@@ -4441,12 +4656,188 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         const char* zSource = published.depth.empty() ? "far" : "explicit";
         const char* aSource = published.shroud.Source() ? "shroud" :
             published.alpha.empty() ? "neutral" : "explicit";
-        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u,%zu,%s,%u,%s\n", mode, count, area, elapsed,
+        const unsigned sealed = worldFrame.Captured(attempt);
+        const auto stamp = FrameCost::active ? FrameCost::CaptureScene() : FrameCost::SceneSample{};
+        const double microseconds = 1000000.0 / frequency.QuadPart;
+        std::fprintf(file, "%s,%zu,%zu,%.3f,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%u,%zu,%s,%u,%s,%u,%zu,%u,%.3f,%zu,%.3f,%zu,%.3f,"
+            "%lu,%u,%u,%s,%s,%u,%zu,%.3f,%zu,%.3f,%lld,%zu,%.3f,%lld,%lld,%lld,%zu,%.3f,%lld,%zu,%.3f,%lld,"
+            "%lld,%llu,%lld,%llu,%lld,%llu,%lld,%llu,%lld,%llu,%lld,%llu,%lld,%llu\n", mode, count, area, elapsed,
             lit, shadow, published.foreground, published.foregroundLit,
             spotlight, published.terrain, published.voxels.size(), blend, spark, glyph, indexed, solid, shroud, pips,
-            zSource, published.depthContent.Area(), aSource);
+            zSource, published.depthContent.Area(), aSource, sealed, sealed ? worldFrame.CopiedBytes() : 0,
+            unsigned(ready != 0), locked, u.images.bytes, u.images.ticks * microseconds, u.tables.bytes, u.tables.ticks * microseconds,
+            GetCurrentProcessId(), FrameCost::active ? stamp.batch + 1u : 0u, stamp.frame,
+            u.prior, u.selection, u.slot, u.spareBytes, u.probeTicks * microseconds,
+            u.commands.bytes, u.commands.ticks * microseconds, u.commands.cycles,
+            u.rows.bytes, u.rows.ticks * microseconds, u.rows.cycles, u.images.cycles, u.tables.cycles,
+            u.bins.bytes, u.bins.ticks * microseconds, u.bins.cycles, u.high.bytes, u.high.ticks * microseconds, u.high.cycles,
+            dispatch.switches, dispatch.reasons, u.commands.dispatch.switches, u.commands.dispatch.reasons,
+            u.rows.dispatch.switches, u.rows.dispatch.reasons, u.images.dispatch.switches, u.images.dispatch.reasons,
+            u.tables.dispatch.switches, u.tables.dispatch.reasons, u.bins.dispatch.switches, u.bins.dispatch.reasons,
+            u.high.dispatch.switches, u.high.dispatch.reasons);
         if (!Fast_Gpu_Trace()) std::fflush(file);
     }
+}
+
+static WorldReturn Return_Raster_Inputs(WorldTicket ticket, HRESULT result) noexcept
+{
+    const auto outcome = worldFrame.ReturnTo(published, ticket, result);
+    if (outcome == WorldReturn::Retry) {
+        // The GPU may have accepted just a prefix. Reconstruct all planes
+        // and the retained bar, but never invalidate a newer publication.
+        published.uploaded = false;
+        published.changes.previousRevision = 0;
+        published.changes.scroll = {};
+        if (published.bar) published.bar->resident = false;
+    }
+    return outcome;
+}
+
+static void Release_Raster_Ticket(WorldTicket ticket) noexcept
+{
+    auto serial = ticket.serial;
+    rasterInFlight.compare_exchange_strong(serial, 0, std::memory_order_release);
+}
+
+PendingWorldRaster::~PendingWorldRaster()
+{
+    if (!ticket || rasterInFlight.load(std::memory_order_acquire) != ticket.serial) return;
+    if (Return_Raster_Inputs(ticket, E_ABORT) != WorldReturn::Ignored) Release_Raster_Ticket(ticket);
+}
+
+HRESULT PendingWorldRaster::Submit(Dx11Presenter& presenter, PendingSceneComposition& composite)
+{
+    if (!ticket) return E_UNEXPECTED;
+    if (rasterInFlight.load(std::memory_order_acquire) != ticket.serial || !worldFrame.Owns(ticket)) {
+        ticket = {};
+        return E_ABORT;
+    }
+    // A nested paint cannot submit or abandon this same ticket twice.
+    const auto active = std::exchange(ticket, WorldTicket{});
+    struct Complete {
+        WorldTicket value;
+        ~Complete() {
+            if (value) {
+                Return_Raster_Inputs(value, E_ABORT);
+                Release_Raster_Ticket(value);
+            }
+        }
+    } guard{active};
+    std::optional<RasterUploadTrace> uploads;
+    if (traceStart) uploads.emplace(true);
+    // A destructor can revoke the primary even while its stream is in
+    // flight. Only test the identity for revocation; never read surface data.
+    const auto valid = [&] {
+        return published.publication.Holds(active) && published.changes.revision == active.revision &&
+            published.surface.load(std::memory_order_acquire) &&
+            !pendingDeviceReset.load(std::memory_order_acquire);
+    };
+    HRESULT result = E_ABORT;
+    if (valid()) {
+        try {
+            result = worldFrame.Consume(active, worldFrame.CurrentTarget(),
+                [&](const SpriteRasterInput& input, const SceneColors888* colors) {
+                    return presenter.Submit_Sprite_Scene(input, colors, &worldFrame.Presentation(), &composite);
+                });
+        } catch (const std::bad_alloc&) {
+            result = E_OUTOFMEMORY;
+        }
+        if (result == S_OK && (!valid() || !worldFrame.MatchesCurrent())) result = E_ABORT;
+    }
+    const auto outcome = Return_Raster_Inputs(active, result);
+    if (outcome == WorldReturn::Confirmed || outcome == WorldReturn::Retry) {
+        if (result == S_OK && outcome != WorldReturn::Confirmed) result = E_ABORT;
+        Finish_Sprite_Attempt(result, active.revision, traceStart, traceReady);
+    } else if (!Device_Lost(result)) result = E_ABORT;
+    if (result != S_OK) composite.device = 0;
+    guard.value = {};
+    Release_Raster_Ticket(active);
+    return result;
+}
+
+bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result,
+    PendingWorldRaster* pending)
+{
+    if (!Game_Display_Owner() || Sprite_Raster_In_Flight() || published.publication.Detached()) {
+        result = S_FALSE;
+        return true;
+    }
+    if (!published.publication.Current()) Retire_Stale_View();
+    if (pendingDeviceReset.load(std::memory_order_acquire) &&
+        pendingDeviceReset.exchange(false, std::memory_order_acquire)) Invalidate_Scene_Device();
+    if (VisibleSurface && ((published.incomplete.Is_Valid() && published.surface == VisibleSurface) ||
+        (published.commands.empty() && published.window.active && !published.Restore_Color()) ||
+        (sidebarCopy.pending && sidebarCopy.target == VisibleSurface &&
+            !(UseSealedFrame() && !batch.frameActive && !copyScope &&
+                frame.width == published.width && frame.height == published.height && Refresh_Published_Sidebar()) &&
+            !Materialize_Sidebar_Copy()))) {
+        result = E_FAIL;
+        return true;
+    }
+    if (!VisibleSurface || published.commands.empty() || published.surface != VisibleSurface ||
+        frame.width != published.width || frame.height != published.height) {
+        if (VisibleSurface == pauseBase.owner) pauseBase.Resolve();
+        published.uploaded = false;
+        return false;
+    }
+
+    LARGE_INTEGER start{};
+    FILE* file = Trace();
+    std::optional<RasterUploadTrace> uploads;
+    if (file) {
+        uploads.emplace(true);
+        QueryPerformanceCounter(&start);
+    }
+    const auto area = std::size_t(published.width) * published.height;
+    const auto version = published.publication.Version();
+    const auto layerVersion = published.layers.Revision();
+    const bool changed = baseChanged || !published.uploaded || !presenter.Retains_Sprite_Scene();
+    std::uint64_t attempt = 0;
+    if (changed) {
+        // A missed presentation leaves the accumulated rectangles untouched.
+        // A new scene on a different surface must never reuse a stale revision.
+        static std::uint64_t revision = 0;
+        if (++revision == 0) ++revision;
+        auto& changes = published.changes;
+        attempt = changes.revision = revision;
+        if (baseChanged && published.uploaded && !changes.color.right) {
+            changes.color = {0, 0, published.width, published.height};
+        }
+        try {
+            // A nested paint during recording can still hold an outer
+            // acquisition of the mouse mutex. Keep that draw synchronous.
+            result = published.Submit_Locked(presenter, frame, pauseBase,
+                !batch.frameActive && !copyScope ? pending : nullptr);
+        } catch (const std::bad_alloc&) {
+            result = E_OUTOFMEMORY;
+        }
+        if (pending && *pending) {
+            if (file) {
+                LARGE_INTEGER ready{};
+                QueryPerformanceCounter(&ready);
+                pending->traceStart = start.QuadPart;
+                pending->traceReady = ready.QuadPart;
+            }
+            return true;
+        }
+    } else {
+        if (!published.chrono) {
+            const auto clouds=cloudFrame.Read();
+            presenter.Update_Clouds(clouds.time,clouds.opacity);
+        }
+        result = presenter.Redraw();
+    }
+    // A synchronous draw may pump messages. A new publication, abandoned
+    // surface or nested attempt must not receive this draw's acknowledgement
+    // or the software recovery writes below.
+    if (version != published.publication.Version() || layerVersion != published.layers.Revision() ||
+        !published.publication.Current() ||
+        published.publication.Detached() || !published.surface.load(std::memory_order_acquire) ||
+        (attempt && published.changes.revision != attempt)) {
+        if (!Device_Lost(result)) result = S_FALSE;
+        return true;
+    }
+    Finish_Sprite_Attempt(result, attempt, start.QuadPart);
     if (SUCCEEDED(result)) return true;
     // The presenter will reacquire the source after rebuilding. Preserve
     // the immutable scene for that retry, including its original Z plane.
@@ -4480,7 +4871,6 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
             Trace_Gpu_Path("resource", "fallback_failed", 0, 0, result);
             return true;
         }
-        published.chrono.reset();
         if (!shared) {
             // A detached caller cannot keep the surface lock past this call.
             // Copy each active row once on failure, excluding stride padding.
@@ -4494,7 +4884,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         surface->Unlock();
         published.bar.reset();
         Trace_Gpu_Path("recovery", shared ? "borrowed" : "detached", published.commands.size(), area, result);
-        published.Clear_Commands();
+        published.Clear_Commands(true);
         if (sidebarCopy.target == surface && !sidebarCopy.pending) sidebarCopy = {};
         return false;
     }
@@ -4708,7 +5098,8 @@ void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point, PixelAcces
     // Get_Pixel returns a value. Replay records any real writes to both
     // backing surfaces, including predecessors outside the requested pixel.
     if (access == PixelAccess::Write) Damage_Terrain_Base(&surface, area);
-    if (!Materialize(&surface, &area, "XSurface.pixel")) return nullptr;
+    if (!Materialize(&surface, &area, access == PixelAccess::Read ? "XSurface.Get_Pixel" : "XSurface.Put_Pixel"))
+        return nullptr;
     return surface.Lock(point);
 }
 

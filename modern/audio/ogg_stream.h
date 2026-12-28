@@ -4,6 +4,7 @@
 class FileClass;
 
 struct AudioOggStream;
+bool AudioOggAvailable() noexcept;
 
 // Opens an Ogg Vorbis stream at the start of an already opened file.
 // frames is the number of decoded PCM frames; PCM output is interleaved 16-bit.

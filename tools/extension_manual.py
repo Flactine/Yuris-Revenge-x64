@@ -78,7 +78,24 @@ def topic(title):
     return 8
 
 
-def sections(ka, ph, intro):
+def player_prose(text):
+    """Use the package introduction as the sole version reference."""
+    # The source chapters describe separate milestones. Only remove old
+    # build notes from prose. A numeric literal inside an INI example may be
+    # a real game value even when it looks like a version identifier.
+    parts = re.split(r'(^~~~[^\n]*\n.*?^~~~[ \t]*$|^```[^\n]*\n.*?^```[ \t]*$)', text, flags=re.M | re.S)
+    for i in range(0, len(parts), 2):
+        prose = re.sub(
+            r'(?:本批配套引擎的存档格式|配套引擎存档格式|当前策略块格式|x64 存档格式|当前存档版本'
+            r'|(?:配套)?引擎存档版本升至|存档版本 \d+，旧存档|地图规则版本(?:仍)?为 \d+)'
+            r'[^。\n]*。', '', parts[i])
+        prose = re.sub(r'应使用协议 0x[0-9a-fA-F]+，相同规则能力', '应使用本包的协议、相同规则能力', prose)
+        prose = re.sub(r'，地图规则版本 \d+ 或 \d+，存档版本见文首', '，存档版本见文首', prose)
+        parts[i] = prose
+    return ''.join(parts)
+
+
+def sections(ka, ph, intro, native_ka=None):
     names = ['入门与联机']
     groups = [[('共用', title, text) for title, text in chapters(intro, r'^## (.+)$')]]
     for title, body in chapters(ka[ka.index('## 一、日志'):], r'^## (.+)$'):
@@ -104,31 +121,46 @@ def sections(ka, ph, intro):
         idx = 3 if title.startswith('P03 ') else topic(title)
         if idx == 9:
             name = '统一 AE 的属性、叠加与限制'
-        # Omit historical build identifiers in the player edition. Preserve
-        # gameplay restrictions and all INI blocks, including older spellings.
-        text = re.sub(r'(?:配套引擎存档格式|当前策略块格式|x64 存档格式|当前存档版本)[^。\n]*。', '', text)
-        groups[idx].append(('Phobos', name, text))
+        groups[idx].append(('Phobos', name, player_prose(text)))
+    if native_ka:
+        # Keep port-specific qualifications next to the relevant examples.
+        # The original, cross-version guide is useful but does not guarantee
+        # that an option works in the native engine.
+        config = native_ka.split('## 已接入的配置', 1)[1].split('### 本地联调', 1)[0]
+        config = config[config.index('玩家配置 ra2md.ini'):]
+        config = re.sub(r'存档布局已更新至 `0x[0-9A-Fa-f]+`，请开新局。', '请使用本包开新局。', config)
+        entries = [('万花镜 x64', '操作与界面设置', config.partition('### ')[0].strip())]
+        entries.extend(('万花镜 x64', h, desc) for h, desc in chapters(config, r'^### (.+)$'))
+        names.insert(1, '万花镜 x64 接入说明')
+        groups.insert(1, entries)
     return zip(names, groups)
 
 
-def build(ka, ph, intro):
+def build(ka, ph, intro, native_ka=None):
     links, pages = [], []
     count = 0
-    for i, (name, parts) in enumerate(sections(ka, ph, intro)):
+    for i, (name, parts) in enumerate(sections(ka, ph, intro, native_ka)):
         sub, cards = [], []
         for j, (source, title, body) in enumerate(parts):
             title = escape(title)
             uid = f't{i}-{j}'
-            flag = {'共用': 'AE', '万花镜': 'K', 'Phobos': 'P'}[source]
+            flag = {'共用': 'AE', '万花镜': 'K', '万花镜 x64': 'K64', 'Phobos': 'P'}[source]
+            label = '万花镜通用' if native_ka and source == '万花镜' else source
             sub.append(f'<a href="#{uid}"><b>{flag}</b>{title}</a>')
-            cards.append(f'<article id="{uid}" data-by="{source}"><small>{source}</small>'
+            cards.append(f'<article id="{uid}" data-by="{source}"><small>{label}</small>'
                          f'<h3>{title}</h3>{render(body)}</article>')
             count += 1
         name = escape(name)
         links.append(f'<details{" open" if i == 0 else ""}><summary>{name}</summary>'
                      + ''.join(sub) + '</details>')
         pages.append(f'<section><h2>{i:02d}　{name}</h2>' + ''.join(cards) + '</section>')
-    return (PAGE.replace('@@links', ''.join(links)).replace('@@count', str(count))
+    page = PAGE
+    if native_ka:
+        page = page.replace('<option>万花镜</option>', '<option>万花镜 x64</option>'
+                            '<option value="万花镜">万花镜通用</option>')
+        page = page.replace('</header>', '<aside>查万花镜功能时优先查看「万花镜 x64」条目。'
+                            '「万花镜通用」保留跨版本说明，部分功能仅适用于旧平台。</aside></header>')
+    return (page.replace('@@links', ''.join(links)).replace('@@count', str(count))
             .replace('@@pages', '\n'.join(pages)))
 
 
@@ -168,7 +200,8 @@ const groups=Array.from(document.querySelectorAll('nav details'),(menu,i)=>{
  const area=document.querySelectorAll('section')[i];
  const items=Array.from(menu.querySelectorAll('a'),link=>{
   const page=document.getElementById(link.hash.slice(1));
-  return {link,page,text:(area.querySelector('h2').textContent+' '+page.textContent).toLowerCase()};
+  const fields=Array.from(page.children,element=>element.textContent);
+  return {link,page,text:[area.querySelector('h2').textContent,...fields].join(' ').toLowerCase()};
  });
  return {menu,area,items};
 });
@@ -182,7 +215,7 @@ function filter(){
    page.hidden=link.hidden=!ok;
    if(ok)hit++;
   });
-  menu.hidden=area.hidden=!hit;menu.open=!!words.length||i===0;n+=hit;
+  menu.hidden=area.hidden=!hit;menu.open=!!words.length||!!by.value||i===0;n+=hit;
  });
  total.textContent=n+' 个条目';document.getElementById('none').hidden=n>0;
  window.scrollTo(0,0);
@@ -197,9 +230,12 @@ if __name__ == '__main__':
     cli.add_argument('kaleidoscope', type=Path)
     cli.add_argument('phobos', type=Path)
     cli.add_argument('output', type=Path)
+    cli.add_argument('--native-kaleidoscope', type=Path, help='Native x64 configuration README')
     args = cli.parse_args()
     root = Path(__file__).resolve().parents[1]
     files = [args.kaleidoscope, args.phobos, root / 'modern/EXTENSION-CONFIG.md']
+    if args.native_kaleidoscope:
+        files.append(args.native_kaleidoscope)
     page = build(*(f.read_text(encoding='utf-8-sig') for f in files))
     with args.output.open('x', encoding='utf-8', newline='\n') as dest:
         dest.write(page)

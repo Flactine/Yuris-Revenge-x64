@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 ra2-decomp contributors
 #include "frame_cost.h"
+#include "battle_pacing.h"
 #include "performance_options.h"
 #include "particle_cost.h"
 #include "load_probe.h"
@@ -48,7 +49,8 @@ constexpr const char* names[] = {
     "effect_disks", "effect_spotlights", "effect_lasers", "effect_nuke", "effect_dominator", "effect_chrono",
     "effect_storm", "effect_radiation", "tint_sources", "tint_tiles", "tint_schemes", "tint_hash", "tint_cells", "terrain_compact",
     "building_replay", "other_replay", "raster_shroud", "raster_upload_commands", "raster_upload_rows",
-    "raster_upload_art", "raster_upload_bins", "facade_bake", "shadow_project", "facade_warm", "shadow_warm"
+    "raster_upload_art", "raster_upload_bins", "facade_bake", "shadow_project", "facade_warm", "shadow_warm",
+    "present_probe", "present_retry", "present_overlap", "shadow_batch"
 };
 constexpr const char* counters[] = {
     "dirty_rects", "dirty_cells", "full_redraws", "unit_draws", "anim_draws", "particle_draws",
@@ -71,7 +73,9 @@ constexpr const char* counters[] = {
     "terrain_pressure", "terrain_compactions", "terrain_commands", "terrain_growth", "terrain_rows", "terrain_words",
     "terrain_tables", "terrain_lookups", "terrain_reclaimed_rows", "terrain_reclaimed_words",
     "peak_other_rtti", "peak_other_us", "indexed_depth_queued", "raster_row_bytes",
-    "foreground_bypassed", "shroud_checks", "shroud_culls", "ground_view_rebuilds", "ground_view_skipped"
+    "foreground_bypassed", "shroud_checks", "shroud_culls", "ground_view_rebuilds", "ground_view_skipped",
+    "bin_layout_hits", "bin_upload_bytes_saved", "present_deferred", "present_fallback",
+    "shadow_jobs", "shadow_workers", "shadow_ready", "shadow_late"
 };
 static_assert(std::size(names) == Count && std::size(counters) == MetricCount);
 // The optional extension log shares timestamps with the independent CSV capture.
@@ -213,7 +217,7 @@ struct Report {
     wchar_t cadence[MAX_PATH + 16]{};
     // Keep individual HUD intervals, including those below the slow-frame cutoff.
     // Encode a fixed number of fields at frame close, then issue one block write.
-    static constexpr unsigned RowBytes = 38 * 11;
+    static constexpr unsigned RowBytes = 61 * 11;
     // Only the capture thread owns live. The worker sees a sealed batch
     // with copied names and counters, never pointers into the scenario.
     struct Batch {
@@ -270,6 +274,15 @@ struct Report {
     }
     long long lastPresent{};
     bool hudTick{};
+    YR::Timing::PacingSample pacing{};
+    unsigned wakeToInput{}, inputToPresent{};
+
+    unsigned DeltaUs(long long end, long long begin) const {
+        if (!begin || end <= begin) return 0;
+        const auto delta = end - begin;
+        if (delta > LLONG_MAX / 1000000) return UINT_MAX;
+        return static_cast<unsigned>((std::min)(delta * 1000000 / frequency, static_cast<long long>(UINT_MAX)));
+    }
 
     unsigned Micros(Stage s) const {
         // Preserve the HUD's integer microseconds without a round trip through QPC.
@@ -290,7 +303,11 @@ struct Report {
                     "borrow_busy,borrow_recovered,borrow_timeout,primary_busy,source_failed,draw_skipped,shake_frames,"
                     "full_redraws,redraw_reasons,terrain_budget_drops,terrain_compact_us,terrain_pressure,terrain_compactions,"
                     "terrain_commands,terrain_growth,terrain_rows,terrain_words,terrain_tables,terrain_lookups,"
-                    "terrain_reclaimed_rows,terrain_reclaimed_words\n", out);
+                    "terrain_reclaimed_rows,terrain_reclaimed_words,present_probe_us,present_deferred,"
+                    "present_overlap_us,present_retry_us,present_fallback,mouse_wait_us,raster_upload_bins_us,"
+                    "pacing_mode,pacing_budget_us,pacing_restart,pacing_waits,pacing_early_us,pacing_late_us,"
+                    "pacing_overrun_us,wake_to_input_us,input_to_present_us,"
+                    "shadow_project_us,shadow_warm_us,shadow_batch_us,shadow_jobs,shadow_workers,shadow_ready,shadow_late\n", out);
             const bool wrote = std::fwrite(intervals, 1, intervalBytes, out) == intervalBytes;
             if ((unified ? block.Close() : std::fclose(out) == 0) && wrote) {
                 intervalBytes = 0;
@@ -341,7 +358,31 @@ struct Report {
         append(metrics[TerrainBudgetDrops]);
         append(Micros(TerrainCompact));
         for (unsigned i = TerrainPressure; i <= TerrainReclaimedWords; ++i) append(metrics[i]);
-        static_assert(28 + TerrainReclaimedWords - TerrainPressure + 1 == RowBytes / 11);
+        append(Micros(PresentProbe));
+        append(metrics[PresentDeferred]);
+        append(Micros(PresentOverlap));
+        append(Micros(PresentRetry));
+        append(metrics[PresentFallback]);
+        append(Micros(MouseWait));
+        append(Micros(RasterUploadBins));
+        append(static_cast<unsigned>(pacing.tick.mode));
+        append(pacing.tick.delay * 16000u);
+        append(pacing.tick.restarted);
+        append(pacing.waits);
+        append(DeltaUs(pacing.tick.due, pacing.wake));
+        // Already late before waiting is distinct from a late wake-up.
+        append(pacing.before < pacing.tick.due ? DeltaUs(pacing.wake, pacing.tick.due) : 0u);
+        append(DeltaUs(pacing.before, pacing.tick.due));
+        append(wakeToInput);
+        append(inputToPresent);
+        append(Micros(ShadowProject));
+        append(Micros(ShadowWarm));
+        append(Micros(ShadowBatch));
+        append(metrics[ShadowJobs]);
+        append(metrics[ShadowWorkers]);
+        append(metrics[ShadowReady]);
+        append(metrics[ShadowLate]);
+        static_assert(28 + TerrainReclaimedWords - TerrainPressure + 1 + 7 + 9 + 7 == RowBytes / 11);
         next[-1] = '\n';
         intervalBytes = size_t(next - intervals);
     }
@@ -411,14 +452,14 @@ struct Report {
             FILE* old = nullptr;
             if (_wfopen_s(&old, details, L"r") == 0) {
                 char header[8192];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",shadow_warm_us,dirty_rects,"))
-                    swprintf_s(details, L"%ls.slow-v16.csv", path);
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",shadow_ready,shadow_late,peak_ai_anim_name,"))
+                    swprintf_s(details, L"%ls.slow-v18.csv", path);
                 std::fclose(old);
             }
             if (_wfopen_s(&old, cadence, L"r") == 0) {
-                char header[1024];
-                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",terrain_reclaimed_words"))
-                    swprintf_s(cadence, L"%ls.cadence-v3.csv", path);
+                char header[2048];
+                if (std::fgets(header, sizeof header, old) && !std::strstr(header, ",shadow_jobs,shadow_workers,shadow_ready,shadow_late"))
+                    swprintf_s(cadence, L"%ls.cadence-v6.csv", path);
                 std::fclose(old);
             }
         }
@@ -692,7 +733,14 @@ void Begin(unsigned frame, AnimLookup lookup) {
     stats.cyclesAvailable = QueryThreadCycleTime(GetCurrentThread(), &stats.cycleStart) != FALSE;
     stats.cpuStart = ThreadTime();
     stats.start = Now();
+    stats.wakeToInput = closeStart && stats.pacing.tick.frame + 1 == frame
+        ? stats.DeltaUs(stats.start, stats.pacing.wake) : 0u;
+    stats.inputToPresent = 0;
+    stats.pacing = {};
     if (closeStart) stats.Accumulate(CaptureClose, stats.start - closeStart);
+}
+void RecordPacing(const YR::Timing::PacingSample& sample) noexcept {
+    if (active && sample.tick.frame == report->frame) report->pacing = sample;
 }
 void RecordHud(long long intervalUs) {
     if (!active || report->hudTick) return;
@@ -709,6 +757,7 @@ long long Record(Stage stage, long long start,long long before) {
         // Reuse the timestamp at entry to Present. A frame can submit multiple
         // times or skip submission entirely. Keep the longest gap, never their sum.
         auto& r = *report;
+        if (!r.inputToPresent) r.inputToPresent = r.DeltaUs(start, r.start);
         if (r.lastPresent && start > r.lastPresent) {
             const auto gap = start - r.lastPresent;
             if (gap > r.ticks[PresentInterval]) r.Accumulate(PresentInterval, gap - r.ticks[PresentInterval]);
@@ -717,6 +766,25 @@ long long Record(Stage stage, long long start,long long before) {
     }
     if (stage == ReplaySelected && replayParent != Count)
         report->Accumulate(replayParent, end - start);
+    return end;
+}
+long long RecordPresent(PresentCall call, long long start, bool accepted, bool warp, long long queuedAt) {
+    if (!active || !start) return 0;
+    const auto end = accepted ? Record(Present, start, 0) : Now();
+    if (accepted) {
+        Add(Presents);
+        if (warp) Add(WarpPresents);
+    } else {
+        report->Accumulate(Present, end - start);
+    }
+    if (call == PresentCall::Retry) {
+        report->Accumulate(PresentRetry, end - start);
+        if (queuedAt && start > queuedAt) report->Accumulate(PresentOverlap, start - queuedAt);
+    } else if (call != PresentCall::Sync) {
+        report->Accumulate(PresentProbe, end - start);
+        if (call == PresentCall::Busy) Add(PresentDeferred);
+        if (call == PresentCall::Unsupported) Add(PresentFallback);
+    }
     return end;
 }
 void RecordCall(Stage stage, unsigned kind, long long start, unsigned animIndexPlusOne, UnitSnapshot unit,long long before) {

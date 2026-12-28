@@ -7,6 +7,10 @@
 #include <cstdio>
 #include <span>
 #include <string_view>
+#if defined(YR_CHECK_CACHE_DXBC) && !defined(YR_PRECOMPILED_RASTER)
+#include <map>
+#include <string>
+#endif
 
 namespace YR::Display {
 
@@ -37,8 +41,27 @@ inline bool CreateRasterProgram(ID3D11Device& device, const char* entry, ID3D11C
     return !code.empty() && SUCCEEDED(device.CreateComputeShader(code.data(), code.size(), nullptr, shader));
 #else
     Microsoft::WRL::ComPtr<ID3DBlob> code;
-    return (Voxel ? CompileVoxelProgram(entry, &code) : CompileSpriteProgram(entry, &code))
-        && SUCCEEDED(device.CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader));
+#ifdef YR_CHECK_CACHE_DXBC
+    // The standalone fixtures use fixed sources and flags per <Voxel, entry>.
+    // Never retain a device, the shader object, or external extension programs.
+    static thread_local std::map<std::string, Microsoft::WRL::ComPtr<ID3DBlob>, std::less<>> compiled;
+    static thread_local size_t bytes = 0;
+    if (const auto found = compiled.find(entry); found != compiled.end()) code = found->second;
+#endif
+    if (!code) {
+        if (!(Voxel ? CompileVoxelProgram(entry, &code) : CompileSpriteProgram(entry, &code))) return false;
+#ifdef YR_CHECK_CACHE_DXBC
+        if (compiled.size() < 64 && code->GetBufferSize() <= 2 * 1024 * 1024 - bytes) {
+            try {
+                compiled.emplace(entry, code);
+                bytes += code->GetBufferSize();
+            } catch (const std::bad_alloc&) {
+                // The just-compiled bytecode is still usable.
+            }
+        }
+#endif
+    }
+    return SUCCEEDED(device.CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader));
 #endif
 }
 

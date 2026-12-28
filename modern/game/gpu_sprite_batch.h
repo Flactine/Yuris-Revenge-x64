@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "world_frame_lifetime.h"
 #include <cstddef>
+#include <cstdint>
 #include <span>
 
 class Surface;
@@ -138,7 +140,33 @@ bool Move_Terrain_Color(const Rect& destRect, const Rect& sourceRect);
 bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect);
 struct Rgb565FrameView;
 struct VoxelProjectionInput;
-bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result);
+struct PendingSceneComposition;
+namespace SpriteDetail { struct PublishedScene; class WorldGeometry; }
+bool Stage_World_Geometry(Dx11Presenter& presenter, SpriteDetail::WorldGeometry& geometry) noexcept;
+
+// Single use, scoped to this window paint. The ticket holds no CPU surface,
+// mouse, game object or device pointer. Destruction also covers a refused
+// source unlock or a draw abandoned after publication.
+class PendingWorldRaster final {
+public:
+    explicit PendingWorldRaster(SpriteDetail::WorldGeometry* prepared = nullptr) noexcept : geometry(prepared) {}
+    PendingWorldRaster(const PendingWorldRaster&) = delete;
+    PendingWorldRaster& operator=(const PendingWorldRaster&) = delete;
+    ~PendingWorldRaster();
+    explicit operator bool() const noexcept { return bool(ticket); }
+    long Submit(Dx11Presenter& presenter, PendingSceneComposition& composite);
+private:
+    friend struct SpriteDetail::PublishedScene;
+    friend bool Try_Present_Sprites(Dx11Presenter&, Rgb565FrameView&, bool, long&, PendingWorldRaster*);
+    SpriteDetail::WorldTicket ticket{};
+    // Used only at seal time under the synchronous source borrow.
+    SpriteDetail::WorldGeometry* geometry{};
+    std::int64_t traceStart{}, traceReady{};
+};
+
+bool Sprite_Raster_In_Flight() noexcept;
+bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result,
+    PendingWorldRaster* pending = nullptr);
 void Release_Sprite_Device() noexcept;
 void Forget_Sprite_Surface(const Surface* surface);
 bool Try_Copy_Sidebar_Base(Surface& dest, const Rect& destRect, const Surface& source, const Rect& sourceRect);
