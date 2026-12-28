@@ -214,6 +214,9 @@ HRESULT DriveLocomotionClass::End_Piggyback(ILocomotion **pointer)
 	if (Piggybacker != NULL) {
 		*pointer = Piggybacker;
 		Piggybacker.Detach();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Restore_Piggyback_Power(*pointer);
+#endif
 		return(S_OK);
 	}
 	return(S_FALSE);
@@ -232,6 +235,9 @@ boolean DriveLocomotionClass::Is_Ok_To_End(void)
 Matrix3D DriveLocomotionClass::Get_Slope_Matrix(void) const
 {
 	Matrix3D mtx(true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (LinkedTo && !GameExtensions::AdvancedDrive::Tilts(*LinkedTo)) return mtx;
+#endif
 
 	if (RampTimer.Progress() < 1.0) {
 		mtx = ::Get_Slope_Transition_Matrix(PreviousRamp, CurrentRamp, Get_Slope_Ratio());
@@ -255,6 +261,13 @@ void DriveLocomotionClass::Set_Slope(int ramp)
 	if (ramp != cur) {
 		PreviousRamp = cur;
 		CurrentRamp = ramp;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (LinkedTo && GameExtensions::AdvancedDrive::Get(*LinkedTo)) {
+			const int speed=LinkedTo->TClass->MaxSpeed;
+			RampTimer=speed>0 ? 90/speed : 0;
+			return;
+		}
+#endif
 		RampTimer = 3;
 	}
 }
@@ -312,6 +325,9 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Move_To(CoordStruct to)
 	if (!LinkedTo->IsUnderEMP() && !LinkedTo->IsParalyzed() && !LinkedTo->IsBeingWarpedOut() && !LinkedTo->IsWarpingIn()) {
 		DestinationCoord = to;
 		if (Coord(to) != COORD_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (LinkedTo->Fetch_RTTI()==RTTI_UNIT) static_cast<UnitClass*>(LinkedTo)->DriveBrake=0;
+#endif
 			if (Map[to].IsUnderBridge) {
 				DestinationCoord.Z += BRIDGE_LEPTON_HEIGHT;
 			}
@@ -339,14 +355,47 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Stop_Moving(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (const auto* cfg=GameExtensions::AdvancedDrive::Get(*LinkedTo)) {
+		// Preserve a committed, nearby endpoint. Never turn COORD_NONE into
+		// a real destination or leave a queued order after an explicit stop.
+		if ((LinkedTo->TClass->IsAccelerates || cfg->dynamics.enabled) && HeadToCoord!=COORD_NONE &&
+			(LinkedTo->PositionCoord-HeadToCoord).Length()<CELL_LEPTON_W/2) {
+			TargetSpeed=MIN(TargetSpeed,0.5);
+			DestinationCoord=HeadToCoord;
+		} else DestinationCoord=COORD_NONE;
+		return;
+	}
+#endif
 	TargetSpeed = TargetSpeed < _deaccel ? TargetSpeed : _deaccel;
 	DestinationCoord = COORD_NONE;
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+boolean STDMETHODCALLTYPE DriveLocomotionClass::Power_Off(void)
+{
+	if (LinkedTo && GameExtensions::AdvancedDrive::Get(*LinkedTo)) {
+		if (BASECLASS::Is_Powered()) GameExtensions::AdvancedDrive::PowerLost(*static_cast<UnitClass*>(LinkedTo));
+		if (Is_Moving()) Stop_Moving();
+	}
+	return BASECLASS::Power_Off();
+}
+
+boolean STDMETHODCALLTYPE DriveLocomotionClass::Is_Powered(void)
+{
+	if (BASECLASS::Is_Powered()) return true;
+	const auto* cfg=LinkedTo ? GameExtensions::AdvancedDrive::Get(*LinkedTo) : nullptr;
+	return cfg && cfg->hover && LinkedTo->Get_Height_AGL()>0;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x004AFED0
 BOOL DriveLocomotionClass::Is_Angled(void) const
 {
 	float percent = Get_Slope_Ratio();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!GameExtensions::AdvancedDrive::Tilts(*LinkedTo)) percent=1.f;
+#endif
 	if (percent == 1.0) {
 		if ((float)fabs(LinkedTo->AngleRotatedSideways) < 0.005 && (float)fabs(LinkedTo->AngleRotatedForwards) < 0.005) {
 			return(true);
@@ -386,9 +435,18 @@ Matrix3DStruct STDMETHODCALLTYPE DriveLocomotionClass::Draw_Matrix(int *key)
 			y_offset = -y_offset;
 		}
 
-		m1.Translate_Z(num);
-		m2.Translate_X(x_offset);
-		m2.Translate_Y(y_offset);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::AdvancedDrive::Get(*LinkedTo)) {
+			m1.Translate_Z(fabsf(ssin)*val+fabsf(fsin)*val2);
+			m2.Translate_X((LinkedTo->AngleRotatedForwards<0.f ? -1.f : 1.f)*(1.f-fcos)*val2);
+			m2.Translate_Y((LinkedTo->AngleRotatedSideways>0.f ? -1.f : 1.f)*(1.f-scos)*val);
+		} else
+#endif
+		{
+			m1.Translate_Z(num);
+			m2.Translate_X(x_offset);
+			m2.Translate_Y(y_offset);
+		}
 		m2.Rotate_X(LinkedTo->AngleRotatedSideways);
 		m2.Rotate_Y(LinkedTo->AngleRotatedForwards);
 
@@ -427,6 +485,31 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Unlimbo(void)
 // FUNCTION: GAMEMD 0x004B0500
 boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* cfg=GameExtensions::AdvancedDrive::Get(*LinkedTo);
+	if (!cfg) return Process_Track();
+	auto* unit=static_cast<UnitClass*>(LinkedTo);
+	if (cfg->reverse) GameExtensions::AdvancedDrive::Update(*unit);
+	const bool hover=cfg->hover!=0;
+	const auto id=unit->Fetch_ID();
+	const bool moving=Process_Track();
+	// Movement callbacks may destroy the actor, put it in cargo or
+	// replace the locomotor. Never animate the suspended driver.
+	if (LinkedTo==unit && unit->IsActive && unit->Fetch_ID()==id && !unit->IsInLimbo && unit->Locomotion==static_cast<ILocomotion*>(this)) {
+		if (HeadToCoord==COORD_NONE && DestinationCoord==COORD_NONE && unit->Path[0]==FACING_NONE) {
+			unit->DriveBrake=unit->DriveShift=0;
+			unit->DriveHeading=8;
+			unit->DriveTick=-1;
+			unit->DriveBoost=0.;
+		}
+		if (hover) GameExtensions::AdvancedDrive::Hover(*unit,BASECLASS::Is_Powered()!=0);
+	}
+	return moving;
+}
+
+bool DriveLocomotionClass::Process_Track()
+{
+#endif
 #ifdef YR_PATH_BENCHMARK
 	PathBench::Traffic::Scope phase(PathBench::Traffic::Driver);
 #endif
@@ -459,16 +542,28 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 				return(false);
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* drive=GameExtensions::AdvancedDrive::Get(*LinkedTo);
+			const bool turning=LinkedTo->PrimaryFacing.Is_Rotating();
+			if (turning) IsRotating=true;
+			if (!turning || (drive && drive->hover)) {
+				if (!turning && IsRotating) {
+#else
 			if (LinkedTo->PrimaryFacing.Is_Rotating()) {
 				IsRotating = true;
 			} else {
 				if (IsRotating) {
+#endif
 					IsRotating = false;
 					LinkedTo->Per_Cell_Process(PCP_ROTATION);
 					if (!LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(false);
 				}
 
-				if ((LinkedTo->Mission != MISSION_GUARD || Is_Moving()) && LinkedTo->Mission != MISSION_UNLOAD) {
+				if ((LinkedTo->Mission != MISSION_GUARD || Is_Moving()) && (LinkedTo->Mission != MISSION_UNLOAD
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					|| (drive && LinkedTo->TClass->Max_Passengers()>0 && LinkedTo->Cargo.How_Many()>0)
+#endif
+				)) {
 					if (Is_Moving() || LinkedTo->Path[0] != FACING_NONE) {
 						if (LinkedTo->IsInPlayfield && LinkedTo->Mission != MISSION_ENTER && Is_Moving() && !LinkedTo->Is_In_Same_Zone(DestinationCoord)) {
 							Stop_Driver();
@@ -565,6 +660,14 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Force_Track(int track, CoordStruct 
 	// A reset without a destination must not leave the previous driver
 	// moving underneath a replacement locomotor. A teleport supplies a
 	// destination with -1 and follows the native handoff below.
+	if (track!=-1 && !Has_Track(track)) return;
+	if (LinkedTo && GameExtensions::AdvancedDrive::Get(*LinkedTo)) {
+		auto& u=*static_cast<UnitClass*>(LinkedTo);
+		u.DriveShift=u.DriveBack=u.DriveBrake=0;
+		u.DriveHeading=8;
+		u.DriveTick=-1;
+		u.DriveBoost=0.;
+	}
 	if (track==-1 && (Coord)coord==COORD_NONE) {
 		if (LinkedTo && IsDriving && HeadToCoord!=COORD_NONE) Mark_Track(HeadToCoord,MARK_UP);
 		Stop_Driver();
@@ -576,7 +679,6 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Force_Track(int track, CoordStruct 
 		TrackIndex=0;
 		return;
 	}
-	if (track!=-1 && !Has_Track(track)) return;
 #endif
 	TrackNumber = track;
 	TrackIndex = 0;
@@ -649,10 +751,36 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 #ifdef YR_PATH_BENCHMARK
 	PathBench::Traffic::Scope phase(PathBench::Traffic::Motion);
 #endif
-	if ((!IsDriving || TrackNumber == -1) && LinkedTo->Path[0] != FACING_COUNT || (IsRotating && !LinkedTo->TClass->IsTurretEquipped)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* drive=GameExtensions::AdvancedDrive::Get(*LinkedTo);
+	const bool hover=drive && drive->hover;
+#endif
+	if (((!IsDriving || TrackNumber == -1) && LinkedTo->Path[0] != FACING_COUNT) ||
+		(IsRotating && !LinkedTo->TClass->IsTurretEquipped
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		 && !hover
+#endif
+		)) {
 		SpeedAccum = 0;
 		return(false);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool dynamic=drive && drive->dynamics.enabled && unsigned(TrackNumber)<BACKUP_INTO_REFINERY &&
+		!LinkedTo->IsSinking && !LinkedTo->TClass->IsTrain && !static_cast<UnitClass*>(LinkedTo)->Class->Passive;
+	int fullSpeed=0;
+	if (dynamic) {
+		auto& unit=*static_cast<UnitClass*>(LinkedTo);
+		fullSpeed=unit.Unthrottled_Speed();
+		const Coord goal=DestinationCoord!=COORD_NONE ? DestinationCoord : HeadToCoord;
+		Coord remaining=goal-unit.Get_Coord();
+		remaining.Z=0; // braking distance is along the road, not altitude above sea level
+		double cap=TargetSpeed;
+		double crushCap;
+		if (unit.IsCrushing && GameExtensions::Modules::CrushCap(*unit.TClass,crushCap))
+			cap=MIN(cap,crushCap);
+		GameExtensions::AdvancedDrive::Advance(unit,*drive,cap,remaining.Length(),fullSpeed);
+	} else
+#endif
 	if (LinkedTo->TClass->IsAccelerates) {
 		bool not_passive = LinkedTo->RTTI != RTTI_UNIT || !((UnitClass *)LinkedTo)->Class->Passive;
 		if (TrackNumber < BACKUP_INTO_REFINERY && not_passive) {
@@ -691,6 +819,12 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				LinkedTo->Set_Speed(MAX(TargetSpeed, LinkedTo->Speed - maxspeed * tclass->DeaccelerationFactor));
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// With a zero legacy deceleration factor, a forward throttle can
+			// otherwise survive the entire reverse trip.
+			if (drive && static_cast<UnitClass*>(LinkedTo)->DriveBack && LinkedTo->Speed>TargetSpeed)
+				LinkedTo->Set_Speed(TargetSpeed);
+#endif
 			if (LinkedTo->RTTI == RTTI_UNIT) {
 				UnitClass * unit = (UnitClass *)LinkedTo;
 				UnitClass * following = unit->FollowingMe;
@@ -706,9 +840,10 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 		LinkedTo->Set_Speed(TargetSpeed);
 	}
 
-	int maxspeed = LinkedTo->Current_Speed();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	maxspeed=GameExtensions::AdvancedDrive::Speed(*LinkedTo,maxspeed);
+	const int maxspeed=dynamic ? LinkedTo->Throttled_Speed(fullSpeed) : LinkedTo->Current_Speed();
+#else
+	int maxspeed = LinkedTo->Current_Speed();
 #endif
 
 	int actual;
@@ -736,7 +871,12 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 			int current_height = Map.Get_Height_GL(LinkedTo->PositionCoord);
 			Cell exit = tube->Exit;
 			int count = tube->Count;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int entranceHeight=hover ? LinkedTo->PositionCoord.Z : current_height;
+			LinkedTo->LastTubeCoord.Z=entranceHeight+(Map.Get_Height_GL(exit)-current_height)/MAX(1,count);
+#else
 			LinkedTo->LastTubeCoord.Z = current_height + (Map.Get_Height_GL(exit) - current_height) / count;
+#endif
 			IsDriving = true;
 			TrackNumber = -1;
 		} else {
@@ -837,8 +977,10 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 						OverlayTypeClass * otype = OverlayTypes[newcellptr->Overlay];
 						if (IsRocking && CrushPolicy::Enabled(*LinkedTo,*LinkedTo->TClass) && otype->IsWall) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							if (drive) LinkedTo->IsCrushing=true;
 							if (GameExtensions::Modules::crushActive && GameExtensions::Modules::CrushFor(*LinkedTo->TClass)) {
-								const float step=GameExtensions::Modules::CrushStep(*LinkedTo->TClass,true,-0.05f);
+								const float step=GameExtensions::AdvancedDrive::SignedTilt(*LinkedTo,
+									GameExtensions::Modules::CrushStep(*LinkedTo->TClass,true,-0.05f));
 								if (step!=0.f) LinkedTo->RockingForwardsPerFrame=step;
 							} else
 #endif
@@ -847,7 +989,11 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 							&& GameExtensions::AdvancedDrive::Tilts(*LinkedTo)
 #endif
 						) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								LinkedTo->RockingForwardsPerFrame=GameExtensions::AdvancedDrive::SignedTilt(*LinkedTo,-0.05f);
+#else
 								LinkedTo->RockingForwardsPerFrame = -0.05f;
+#endif
 							}
 						}
 					}
@@ -855,7 +1001,8 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 						LinkedTo->IsCrushing = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (GameExtensions::Modules::crushActive && GameExtensions::Modules::CrushFor(*LinkedTo->TClass)) {
-							const float step=GameExtensions::Modules::CrushStep(*LinkedTo->TClass,false,-0.05f);
+							const float step=GameExtensions::AdvancedDrive::SignedTilt(*LinkedTo,
+								GameExtensions::Modules::CrushStep(*LinkedTo->TClass,false,-0.05f));
 							if (step!=0.f) LinkedTo->RockingForwardsPerFrame=step;
 						} else
 #endif
@@ -864,7 +1011,11 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 							&& GameExtensions::AdvancedDrive::Tilts(*LinkedTo)
 #endif
 						) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							LinkedTo->RockingForwardsPerFrame=GameExtensions::AdvancedDrive::SignedTilt(*LinkedTo,-0.05f);
+#else
 							LinkedTo->RockingForwardsPerFrame = -0.05f;
+#endif
 						}
 					}
 				} else {
@@ -878,15 +1029,20 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 					return(false);
 				}
 
-				bool down = LinkedTo->IsDown;
-				LinkedTo->IsDown = false;
-				LinkedTo->HeightAGL = 0;
-				LinkedTo->IsDown = down;
-
-				#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (GameExtensions::AdvancedDrive::Reversed(*LinkedTo)) dir=DirType(dir).Right_180().As_Dir256();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (drive && static_cast<UnitClass*>(LinkedTo)->DriveBack) dir=Dir256((unsigned(dir)+128u)&255u);
+				if (hover) {
+					DirType heading(dir);
+					Do_Turn((DirStruct&)heading);
+				} else
 #endif
-				LinkedTo->PrimaryFacing.Set(dir);
+				{
+					bool down = LinkedTo->IsDown;
+					LinkedTo->IsDown = false;
+					LinkedTo->HeightAGL = 0;
+					LinkedTo->IsDown = down;
+					LinkedTo->PrimaryFacing.Set(dir);
+				}
 
 				if (TrackIndex && RawTracks[tracknum-1].Cell == TrackIndex) {
 					LinkedTo->Clear_Occupy_Bit(LinkedTo->PositionCoord);
@@ -975,17 +1131,31 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 				LinkedTo->IsOccupyingCell = true;
 				LinkedTo->IsToPathAroundBlockage = false;
 
+				Coord endpoint=HeadToCoord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (hover) endpoint.Z=LinkedTo->PositionCoord.Z;
+				if (drive) {
+					static_cast<UnitClass*>(LinkedTo)->DriveShift=0;
+					if (!LinkedTo->NavCom && DestinationCoord==HeadToCoord) DestinationCoord=COORD_NONE;
+				}
+#endif
 				Cell poscell = LinkedTo->PositionCoord.As_Cell();
 				if (poscell != HeadToCoord.As_Cell()) {
 
 					LinkedTo->Mark(MARK_UP);
-					LinkedTo->PositionCoord = HeadToCoord;
+					LinkedTo->PositionCoord = endpoint;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!hover)
+#endif
 					LinkedTo->HeightAGL = 0;
 					LinkedTo->Mark(MARK_DOWN);
 				} else {
 					bool down = LinkedTo->IsDown;
 					LinkedTo->IsDown = false;
-					LinkedTo->PositionCoord = HeadToCoord;
+					LinkedTo->PositionCoord = endpoint;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!hover)
+#endif
 					LinkedTo->HeightAGL = 0;
 					LinkedTo->IsDown = down;
 				}
@@ -1046,6 +1216,24 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 		Point2D offset = ptr[TrackIndex].Offset;
 		if (offset != Point2D(0, 0) || !TrackIndex) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (drive && static_cast<UnitClass*>(LinkedTo)->DriveShift) {
+				auto& unit=*static_cast<UnitClass*>(LinkedTo);
+				auto travel=hover ? unit.PrimaryFacing.Desired() : unit.PrimaryFacing.Current();
+				if (unit.DriveBack) travel=DirType(travel.As_Int()+0x8000);
+				if (abs(int(short(travel.As_Int()-((TrackNumber&7)<<13))))<=4096) {
+					unit.DriveShift=0;
+					// A curved two-cell track crosses the intermediate cell
+					// without ending the planning waypoint.
+					const auto path=unit.CurrentPath;
+					unit.CurrentPath=PATH_NONE;
+					unit.Per_Cell_Process(PCP_ROTATION);
+					if (!LinkedTo || !unit.IsActive || unit.IsInLimbo || unit.IsFalling) return true;
+					if (unit.CurrentPath==PATH_NONE) unit.CurrentPath=path;
+					if (!IsDriving || TrackNumber<0) return false;
+				}
+			}
+#endif
 			Coord oldcoord = LinkedTo->PositionCoord;
 
 			dir = ptr[TrackIndex].Facing;
@@ -1102,6 +1290,10 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 	PathBench::Traffic::Scope phase(PathBench::Traffic::Start);
 #endif
 	FacingType facing = LinkedTo->Path[0];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* drive=GameExtensions::AdvancedDrive::Get(*LinkedTo);
+	const bool hover=drive && drive->hover;
+#endif
 
 	if (!Is_Moving() && facing == FACING_NONE) {
 		IsTurretLockedDown = false;
@@ -1164,11 +1356,15 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 				if (!LinkedTo->IsActive)
 					return false;
 			} else {
-				Cell cell =
-					Adjacent_Cell(LinkedTo->Center_Coord().As_Cell(), LinkedTo->PrimaryFacing.Current().As_Dir8());
+				DirType travel=LinkedTo->PrimaryFacing.Current();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (hover) travel=LinkedTo->PrimaryFacing.Desired();
+				if (drive && static_cast<UnitClass*>(LinkedTo)->DriveBack) travel=DirType(travel.As_Int()+0x8000);
+#endif
+				Cell cell=Adjacent_Cell(LinkedTo->Center_Coord().As_Cell(),travel.As_Dir8());
 				if (Map.In_Local_Radar(cell, true)) {
-					MoveType ok = LinkedTo->Can_Enter_Cell(&Map[cell], LinkedTo->PrimaryFacing.Current().As_Dir8(),
-														   LinkedTo->Get_Cell_Height(), 0, true);
+					MoveType ok=LinkedTo->Can_Enter_Cell(&Map[cell],travel.As_Dir8(),
+						LinkedTo->Get_Cell_Height(), 0, true);
 					if (ok == MOVE_CLOSED_GATE) {
 						Incoming(cell);
 					} else if (ok == MOVE_TEMP) {
@@ -1292,9 +1488,16 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 
 	DirType heading(facing);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (GameExtensions::AdvancedDrive::Backing(*LinkedTo,facing)) heading=heading.Right_180();
-#endif
+	if (drive && GameExtensions::AdvancedDrive::Backing(*LinkedTo,facing)) heading=DirType(heading.As_Int()+0x8000);
+	if (hover && LinkedTo->PrimaryFacing.Desired()!=heading) {
+		Do_Turn((DirStruct&)heading);
+		if (LinkedTo->PrimaryFacing.Desired()!=heading) return true; // hull cannot rotate here
+	}
+	if (!hover && (drive ? LinkedTo->PrimaryFacing.Current()!=heading :
+		DirType(DIR_MIN) < (LinkedTo->PrimaryFacing.Current() - heading))) {
+#else
 	if (DirType(DIR_MIN) < (LinkedTo->PrimaryFacing.Current() - heading)) {
+#endif
 		Do_Turn((DirStruct &)heading);
 		return true;
 	} else {
@@ -1488,6 +1691,18 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 
 		int destheight = Map.Get_Height_GL(Map[destcell].Cell_Coord());
 		int unitheight = Map.Get_Height_GL(LinkedTo->PositionCoord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (drive && drive->dynamics.enabled) {
+			if (LinkedTo->IsOnBridge) unitheight+=BRIDGE_LEPTON_HEIGHT;
+			if (destptr->IsUnderBridge && abs(cell_height-destptr->Height)>=2)
+				destheight+=BRIDGE_LEPTON_HEIGHT;
+			const auto scale=destheight>unitheight ? drive->dynamics.uphill : drive->dynamics.downhill;
+			if (destheight!=unitheight && scale) {
+				speed*=scale/10000.;
+				destheight=unitheight; // per-type setting replaces the global slope factor
+			}
+		}
+#endif
 		if (destheight > unitheight && LinkedTo->Fetch_RTTI() == RTTI_UNIT) {
 			if (LinkedTo->Techno_Type_Class()->Speed == SPEED_TRACK) {
 				speed *= Rule->TrackedUphill;
@@ -1503,6 +1718,9 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 		}
 		if (speed == 0.0)
 			speed = 0.5;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (drive) speed=GameExtensions::AdvancedDrive::Speed(*LinkedTo,speed);
+#endif
 
 		if (LinkedTo->Get_Health_Ratio() <= Rule->ConditionYellow) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1545,6 +1763,11 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 		}
 
 		CellClass const *adjcell;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (drive && CrushPolicy::Through(*LinkedTo,*LinkedTo->TClass,true) &&
+			(destptr->Cell_Unit() || (unsigned(nextface)<8 && destptr->Adjacent_Cell(nextface).Cell_Unit())))
+			crushable_dest=true;
+#endif
 		if (nextface != FACING_NONE && (adjcell = &destptr->Adjacent_Cell(nextface)) != 0 &&
 				adjcell->Overlay != OVERLAY_NONE &&
 				(OverlayTypes[adjcell->Overlay]->IsCrushable ||
@@ -1556,6 +1779,9 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 			IsRocking = true;
 		} else {
 			IsRocking = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (drive) LinkedTo->IsCrushing=false;
+#endif
 		}
 
 		IsOnShortTrack = false;
@@ -1658,6 +1884,14 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 			LinkedTo->Path[0] = FACING_NONE;
 			LinkedTo->Set_Speed(0);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		else if (drive && unsigned(TrackNumber)<BACKUP_INTO_REFINERY) {
+			auto& unit=*static_cast<UnitClass*>(LinkedTo);
+			unit.DriveShift=(TrackControl[TrackNumber].Flag & F_D)!=0;
+			if (!unit.Class->Passive && !unit.Class->IsTrain)
+				GameExtensions::AdvancedDrive::EnterTrack(unit,*drive,facing,TrackNumber&7,unit.Path[0]);
+		}
+#endif
 	}
 	return false;
 }
@@ -1803,6 +2037,9 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Will_Jump_Tracks(void)
 
 	nextface = LinkedTo->Path[0];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(nextface)>=FACING_COUNT || !Has_Track(TrackNumber)) return false;
+#endif
 	if (nextface >= FACING_NONE && nextface <= FACING_COUNT) {
 
 		track = &TrackControl[TrackNumber];
@@ -1812,6 +2049,9 @@ boolean STDMETHODCALLTYPE DriveLocomotionClass::Will_Jump_Tracks(void)
 			tracknum = track->Track;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (tracknum<=0 || unsigned(tracknum)>sizeof(RawTracks)/sizeof(RawTracks[0])) return false;
+#endif
 		adj = false;
 		if (nextface != FACING_COUNT && nextface != FACING_NONE && Dir_Facing(track->Facing) != nextface) {
 			adj = true;

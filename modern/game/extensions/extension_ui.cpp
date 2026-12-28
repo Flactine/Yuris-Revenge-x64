@@ -25,6 +25,8 @@
 #include "_map.h"
 #include "_keyboar.h"
 #include "_rect.h"
+#include "rect.h"
+#include "planning.h"
 #include "_surface.h"
 #include "_tactica.h"
 #include "keyboard.h"
@@ -284,6 +286,7 @@ void ResetUI()
     YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot) | (1u<<BattleLayer::UniqueSlot) | (1u<<6) | (1u<<8) | (1u<<9));
 }
 void SelectionChanged() {
+    PlanningNodeClass::HoverDirty = true;
     UpgradeCards::Hide();
     SelectedDisplay::Changed();
     Lines::SelectionChanged();

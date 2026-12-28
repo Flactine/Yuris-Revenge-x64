@@ -8,4 +8,8 @@ namespace YR::View {
 bool SharesCloak(const TechnoClass& object);
 bool VisibleToPointer(const TechnoClass& object);
 void DetachForCloak(TechnoClass& object);
+bool DetachingForCloak(const TechnoClass& object);
+unsigned short ColorAddTint(int index);
+unsigned short ProtectionTint(const TechnoClass& object);
+unsigned short AirstrikeTint(const TechnoClass& object);
 }

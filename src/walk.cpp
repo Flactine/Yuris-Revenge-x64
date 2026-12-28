@@ -437,7 +437,8 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 
 		IsReallyMoving = true;
 
-		if (Distance(Point2D(LinkedTo->Center_Coord()), Point2D(HeadToCoord)) < 17) {
+		const int remaining = Distance(Point2D(LinkedTo->Center_Coord()), Point2D(HeadToCoord));
+		if (remaining < 17) {
 			LinkedTo->Mark(MARK_UP);
 
 			if (LinkedTo->Path[0] == FACING_NONE) {
@@ -486,7 +487,12 @@ void WalkLocomotionClass::Movement_AI(bool first_pass)
 				Do_Turn((DirStruct &)face);
 
 				Cell old_cell = LinkedTo->Get_Cell();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Stop at the reserved spot without skipping the cell/bridge transition below.
+				Coord new_coord = remaining <= speed ? HeadToCoord : Move_Coord(LinkedTo->Get_Coord(), face, speed);
+#else
 				Coord new_coord = Move_Coord(LinkedTo->Get_Coord(), face, speed);
+#endif
 				Cell new_cell = new_coord;
 
 				bool moved = (old_cell != new_cell);

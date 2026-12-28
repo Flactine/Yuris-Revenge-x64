@@ -60,8 +60,9 @@ inline bool Try_Queue_World_Voxel(const TechnoClass& object, Surface& target, co
     } else {
         if (!model.VoxLib || !model.MotLib
             || (key != -1 && !UnitVoxelPoses.Can_Remember_Direct(*cache, key, *model.VoxLib))
-            || !Begin_Voxel_Part(*model.VoxLib, *model.MotLib, frame, matrix)
-            || !Prepare_Unit_Voxel_Part(*model.VoxLib, part.layer, part.extra, region,
+            || !Begin_Voxel_Part(*model.VoxLib, *model.MotLib, frame, matrix)) return false;
+        if (!VoxelRenderDataCount) return true;
+        if (!Prepare_Unit_Voxel_Part(*model.VoxLib, part.layer, part.extra, region,
                 object.Techno_Type_Class()->UseBuffer)) return false;
     }
 

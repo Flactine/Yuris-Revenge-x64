@@ -1653,7 +1653,7 @@ bool TActionClass::TAction_PLAY_ANIM(HouseClass * , ObjectClass * , TriggerClass
 	AnimClass * anim = new AnimClass(AnimTypes[Data.Anim], coord);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!anim) return false;
-	if (anim->Type && anim->Type->Makes_Infantry()) anim->Set_Infantry_Owner(house, house, house, true);
+	GameExtensions::Battle::BindOwnedAnimation(*anim,nullptr,house);
 	anim->IsInert = inert;
 #else
 	anim->IsInert = true;

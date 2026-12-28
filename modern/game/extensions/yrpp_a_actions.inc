@@ -452,11 +452,7 @@ void SeatedReload(InfantryClass& rider) noexcept {
     if (!type || type->IsManualReload || type->MaxAmmo<=0 || rider.Ammo<0 ||
         rider.Ammo>=type->MaxAmmo || rider.ReloadTimer!=0) return;
     bool applied=false;
-    if (!Parameter(rider,YR_PARAM_SEATED_RELOAD,1,0,1,&applied)) return;
-    if (!applied) {
-        rider.Reload();
-        return;
-    }
+    if (!Parameter(rider,YR_PARAM_SEATED_RELOAD,0,0,1,&applied) || !applied) return;
     auto* host=rider.Transporter;
     if (!host || !host->House || !rider.House) return;
     const auto carrier=TechnoRefs::Make(*host), member=TechnoRefs::Make(rider);

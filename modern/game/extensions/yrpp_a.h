@@ -79,7 +79,7 @@ inline bool movementActive{},facingActive{};
 int32_t __cdecl BindMovement(uint32_t,int32_t) noexcept;
 int32_t __cdecl BindInitialFacing(int32_t,int32_t) noexcept;
 bool InitialFacing(const BulletTypeClass&) noexcept;
-bool BalloonPath(const FootClass&) noexcept;
+bool BalloonPath(const FootClass&, bool distributing=false) noexcept;
 int DisguiseView(const TechnoClass&,const HouseClass*) noexcept;
 bool BlinkVisible(const TechnoClass&) noexcept;
 const TechnoTypeClass* DisguiseType(const TechnoClass&) noexcept;

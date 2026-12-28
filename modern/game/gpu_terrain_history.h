@@ -38,10 +38,12 @@ struct TerrainHistory {
     std::size_t forwarded{}, publishedPrefix{};
     // Saved by the same tile -> composite pass as forwarded. Subsequent
     // edits can only shorten that prefix until the next copy.
-    std::size_t firstResolvedWater = SIZE_MAX;
-    std::size_t Reusable_Commands(bool replayedSun) const noexcept
+    std::size_t firstResolvedWater = SIZE_MAX, firstResolvedTile = SIZE_MAX;
+    std::size_t Reusable_Commands(bool replayedSun, bool worldPass = false) const noexcept
     {
-        return replayedSun ? (std::min)(forwarded, firstResolvedWater) : forwarded;
+        // Only the suffix with CPU-resolved tiles can reference transient
+        // shadow rows. Water alone does not invalidate cached land commands.
+        return replayedSun ? (std::min)(forwarded, worldPass ? firstResolvedTile : firstResolvedWater) : forwarded;
     }
 
     void Changed_From(std::size_t first)

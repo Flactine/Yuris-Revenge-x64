@@ -1437,10 +1437,16 @@ bool BlinkVisible(const TechnoClass& t) noexcept {
     return policy<0 ? t.House->Is_Player_Control() : policy!=0;
 }
 
-bool BalloonPath(const FootClass& u) noexcept {
-    if (!movementActive || !u.IsActive || u.IsInLimbo || u.IsCrashing || u.Strength<=0) return false;
+bool BalloonPath(const FootClass& u,bool distributing) noexcept {
+    const int option=Rule ? Rule->BalloonHoverPathingFix : -1;
+    if (!option || (option<0 && !movementActive) || !u.IsActive || u.IsInLimbo || u.IsCrashing || u.Strength<=0)
+        return false;
     const auto* type=u.Techno_Type_Class();
-    return type && type->BalloonHover && u.In_Air() && Movement(*type,YR_MOVE_BALLOON_PATH,0);
+    if (!type || !type->BalloonHover) return false;
+    // Formation slots are allocated before takeoff. Occupancy and approach
+    // checks must still respect the ground until the mover is in the air.
+    if (option>0) return distributing || u.In_Air();
+    return u.In_Air() && Movement(*type,YR_MOVE_BALLOON_PATH,0);
 }
 
 int32_t __cdecl BindInitialFacing(int32_t index,int32_t mode) noexcept try {

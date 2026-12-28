@@ -243,7 +243,7 @@ void EmitMotion(const YR_BEventV1& origin,const YR_BReplyV1& reply) noexcept {
     for (unsigned i=0;i<reply.count;++i) {
         const auto& row=rows[i];
         auto event=origin;
-        event.stage=YR_B_MOTION_RESULT;
+        event.stage=origin.stage==YR_B_TRAIL_PLAN ? YR_B_TRAIL_RESULT : YR_B_MOTION_RESULT;
         event.position=row.at;
         auto& out=event.data.emission;
         out={int(i),-1,0,YR_SIM_BAD_ARGUMENT};
@@ -265,7 +265,7 @@ void EmitMotion(const YR_BEventV1& origin,const YR_BReplyV1& reply) noexcept {
                 }
             }
         }
-        if (Enabled(YR_B_MOTION_RESULT)) Reduce(event,0,0);
+        if (Enabled(event.stage)) Reduce(event,0,0);
     }
 }
 int32_t __cdecl SetFirerOwner(uint64_t token,const YR_ObjectRefV1* key,const YR_BHouseV1* owner) noexcept {
@@ -484,7 +484,7 @@ int HitOrder(const YR_BPayloadV1& in,const YR_BEventV1& event,int32_t* result,
             const Cell cell=Coord(in.destination.x,in.destination.y,in.destination.z).As_Cell();
             if (!Map.In_Local_Radar(cell)) return YR_SIM_REJECTED;
             destination=&Map[cell];
-        } else if (!in.index && (!site.Can_Demolish() || site.IsStrange() || !site.IsAllowedToSell))
+        } else if (!in.index && (!site.Can_Demolish() || (site.IsStrange() && !site.Class->CanSellUndeploy()) || !site.IsAllowedToSell))
             return YR_SIM_REJECTED;
         // Sell_Back with buildup data commits synchronously. Only the native
         // mission and archive cell survive this call, including through saves.

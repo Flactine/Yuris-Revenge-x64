@@ -520,7 +520,9 @@ static void CheckControlAndResources(HouseClass& player)
             "platform remains immune to ice weight thresholds");
         using namespace GameExtensions::SiteValues;
         Verify(ScaledPower(100,.5,1.,10.)==60 && ScaledPower(100,.5,0.,10.)==110 &&
-            ScaledPower(100,.2,2.,10.)==10 && ScaledPower(3,.5,1.,0.)==1,
+            ScaledPower(100,.2,2.,10.)==10 && ScaledPower(3,.5,1.,0.)==1 &&
+            ScaledPower(-100,.5,3.,140.)==190 && ScaledPower(-100,.5,3.,80.)==0 &&
+            ScaledPower(-100,.5,1.,140.)==90,
             "damage factor applies once before flat enhancer amount");
         Verify(CapturePercent(10,30,25)==50 &&
             CapturePercent(10,30,40)==100, "capture progress and completion");

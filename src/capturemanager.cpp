@@ -21,6 +21,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_lifetime.h"
 #include "game/engine_combat.h"
+#include "game/engine_conversion.h"
 #include "game/extensions/yrpp_b2_overload.inc"
 #include "game/extensions/yrpp_b_native.h"
 #include "globals.h"
@@ -198,6 +199,74 @@ bool CaptureManagerClass::Accept_Control(CaptureManagerClass& sender, int index)
 	GameExtensions::Units::TransferFeedback(*Owner,true);
 	moved.Commit();
 	return true;
+}
+
+namespace YR::Common::Conversion::Engine {
+// Unpacking places the building first. Packing must clear its foundation
+// before placing the replacement, and Limbo normally drops control links.
+static const TechnoClass* packingSource=nullptr;
+
+bool RetainsControlDuringPacking(const TechnoClass& source)
+{
+	return packingSource==&source && YR::Common::Engine::retiring!=&source;
+}
+
+void LimboForPacking(TechnoClass& source)
+{
+	struct Scope {
+		const TechnoClass* previous=packingSource;
+		~Scope() { packingSource=previous; }
+	} scope;
+	packingSource=&source;
+	source.Limbo();
+}
+}
+
+void YR::Common::Conversion::Engine::TransferDeploymentControl(TechnoClass& source,TechnoClass& result)
+{
+	// Placement has succeeded under the current owner. Keep the original
+	// node and its release owner, avoiding a second ownership transition.
+	if (!source.House || source.House!=result.House || !result.IsActive || result.IsInLimbo ||
+		result.MindControlledBy || result.MindControlledByHouse || result.MindControlledByAUnit) return;
+	if (auto* controller=source.MindControlledBy) {
+		auto* manager=controller->CaptureManager;
+		// Custom slot controllers also own an independent victim-ID ledger.
+		if (!manager || manager->Owner!=controller || GameExtensions::Counters::Slots::Controller(*controller)) return;
+		ControlNode* link=nullptr;
+		for (int i=manager->ControlNodes.Count()-1;i>=0;--i) {
+			auto* candidate=manager->ControlNodes[i];
+			if (candidate && candidate->Unit==&source) { link=candidate; break; }
+		}
+		if (!link || !link->OriginalOwner) return;
+		link->Unit=&result;
+		source.MindControlledBy=nullptr;
+		result.MindControlledBy=controller;
+		YR_LINKS_CHANGED(controller);
+	} else if (source.MindControlledByHouse) {
+		result.MindControlledByHouse=source.MindControlledByHouse;
+		result.OriginallyOwnedByHouse=source.OriginallyOwnedByHouse;
+		source.MindControlledByHouse=nullptr;
+		source.OriginallyOwnedByHouse=nullptr;
+	}
+	result.MindControlledByAUnit=source.MindControlledByAUnit;
+	source.MindControlledByAUnit=false;
+	auto* ring=source.MindControlRingAnim;
+	if (!ring || ring->OwnerObject!=&source || !ring->IsActive || result.MindControlRingAnim) return;
+	source.MindControlRingAnim=nullptr;
+	result.MindControlRingAnim=ring;
+	const bool building=result.RTTI==RTTI_BUILDING;
+	const int height=building ? static_cast<BuildingClass&>(result).Class->ZHeight*LEVEL_LEPTON_H :
+		result.Techno_Type_Class()->MindControlRingOffset;
+	const YR::Common::Combat::Engine::Identity recipient(&result),animation(ring);
+	ring->Attach_To(nullptr);
+	if (!recipient.Matches(&result) || result.MindControlRingAnim!=ring) return;
+	if (!animation.Matches(ring) || !ring->IsActive || ring->OwnerObject) {
+		result.MindControlRingAnim=nullptr;
+		return;
+	}
+	ring->Set_Coord(result.Center_Coord()+Coord(0,0,height));
+	ring->ZAdjust=building ? -1024 : 0;
+	ring->Attach_To(&result);
 }
 
 void CaptureManagerClass::Transfer_AI()
@@ -464,7 +533,7 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 #endif
 	if (MaxControlNodes == 1
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		&& !GameExtensions::Counters::Slots::Controller(*Owner)
+		&& !InfiniteMindControl && !GameExtensions::Counters::Slots::Controller(*Owner)
 #endif
 	) {
 		FreeAll();
@@ -533,6 +602,8 @@ bool CaptureManagerClass::FUN_00471F90(AbstractClass * ptr)
 		ControlNode * node = ControlNodes[index];
 		if (node->Unit == ptr) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (node->Unit && YR::Common::Conversion::Engine::RetainsControlDuringPacking(*node->Unit))
+				return true;
 			GameExtensions::Battle::ControlNote lost(YR_B_CONTROL_LOST,Owner,node->Unit,node->OriginalOwner);
 #endif
 			delete node;
@@ -711,7 +782,11 @@ int CaptureManagerClass::GetControlledCount(void) const
 // FUNCTION: GAMEMD 0x004722E0
 bool CaptureManagerClass::FUN_004722E0(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return !InfiniteMindControl && MaxControlNodes == 1;
+#else
 	return MaxControlNodes == 1;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004722F0

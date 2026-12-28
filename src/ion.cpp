@@ -40,7 +40,7 @@
 #include "gscreen.h"
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#include "game/engine_lifetime.h"
+#include "game/control_replacement.h"
 #include "game/frame_cost.h"
 #endif
 #include "msglist.h"
@@ -879,10 +879,33 @@ void IonStormClass::AI(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool HasSecondaryLighting()
+{
+	return LightningStorm::Active || NukeFlash::Status == 1 || DAT_00A9FAB0 ||
+		(PsyDom::Status != 0 && PsyDom::Status != 5);
+}
+
+static void RefreshNormalLighting()
+{
+	const auto& light = Scen->NormalLighting;
+	auto tint = [](int n) { return int(std::clamp<int64_t>(int64_t(n) * 10, 0, INT_MAX)); };
+	FUN_0053AD00(tint(light.RedTint), tint(light.GreenTint), tint(light.BlueTint), false);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0053AB50
 void IonStormClass::Apply_Secondary_Effect(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Post-load: cell drawers were cleared, and local light sources are now indexed.
+	// Rebuild from the saved base tint before a temporary effect replaces it.
+	// With no effect, keep the saved ambient transition and skip a second map pass.
+	RefreshNormalLighting();
+	if (HasSecondaryLighting()) FUN_0053C280();
+#else
 	FUN_0053C280();
+#endif
 	PlayerPtr->RecalcRadar = true;
 }
 
@@ -917,16 +940,22 @@ void __fastcall UpdateHashPalLighting(int r, int g, int b, bool tint)
 	HashIterator it = {0, 0, false};
 	DynamicVectorClass<ColorScheme *> * schemes;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Acquire the library before taking its iterator, even on a map without schemes.
-	const int count = SchemeLibrary_Count();
+	// Acquire the library even before the first palette has been requested.
+	(void)SchemeLibrary_Count();
 #endif
 	while ((schemes = GetPaletteSchemesFromIterator(&it)) != NULL) {
-#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// SchemeLibrary::Generate emits a flat and a lit converter per name.
+		for (int i = 1; i < schemes->Count(); i += 2) {
+			const auto* scheme = (*schemes)[i];
+			if (scheme && scheme->Converter) scheme->Converter->Apply_Tint(r, g, b, tint);
+		}
+#else
 		int count = SchemeLibrary_Count();
-#endif
 		for (int i = 0; i < count; i++) {
 			(*schemes)[i]->Converter->Apply_Tint(r, g, b, tint);
 		}
+#endif
 	}
 }
 
@@ -996,8 +1025,7 @@ void GameExtensions::Battle::MapLighting(const YR_BMapChangeV1& change)
 {
 	if (!Scen) return;
 	auto& lighting=Scen->NormalLighting;
-	const bool overlay=LightningStorm::Active || NukeFlash::Status==1 || DAT_00A9FAB0 ||
-		(PsyDom::Status!=0 && PsyDom::Status!=5);
+	const bool overlay=HasSecondaryLighting();
 	auto apply=[](int& field,int next) {
 		if (next<0 || next>400 || next==field) return false;
 		field=next;
@@ -1013,8 +1041,7 @@ void GameExtensions::Battle::MapLighting(const YR_BMapChangeV1& change)
 	// Native permanent lighting updates cell-local light sources and
 	// palette caches together. One refresh for all edited channels, only
 	// on actual changes. Restore the temporary weather tint afterwards.
-	auto tint=[](int n) { return int(std::clamp<int64_t>(int64_t(n)*10,0,INT_MAX)); };
-	FUN_0053AD00(tint(lighting.RedTint),tint(lighting.GreenTint),tint(lighting.BlueTint),false);
+	RefreshNormalLighting();
 	if (overlay) FUN_0053C280();
 }
 #endif
@@ -1163,13 +1190,17 @@ void FUN_0053B080(void)
 		TechnoClass * techno = Map[entry + PsyDom::Coords].Cell_Techno(Point2D(0, 0), false, NULL);
 		while (techno != NULL) {
 			if (techno->Fetch_RTTI() != RTTI_BUILDING && !techno->Techno_Type_Class()->ImmuneToPsionics && !techno->IsIronCurtained() && !techno->Techno_Type_Class()->BalloonHover && !techno->In_Air()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::Common::Engine::ControlReplacement replacement(*techno);
+				if (!replacement.Release()) break;
+				YR::Common::Engine::OwnerTransfer transfer(*techno, PsyDom::Owner, YR::Common::OwnerReason::PermanentControl);
+				if (!replacement.Capture(PsyDom::Owner)) break;
+#else
 				if (techno->MindControlledBy != NULL) {
 					techno->MindControlledBy->CaptureManager->FreeUnit(techno);
 				}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				YR::Common::Engine::OwnerTransfer transfer(*techno, PsyDom::Owner, YR::Common::OwnerReason::PermanentControl);
-#endif
 				techno->Captured(PsyDom::Owner, true);
+#endif
 				techno->MindControlledByAUnit = true;
 				int ring = techno->Techno_Type_Class()->MindControlRingOffset;
 				Coord center = techno->Center_Coord() + Coord(0, 0, ring);

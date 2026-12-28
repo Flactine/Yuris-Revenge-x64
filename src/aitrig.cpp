@@ -7,6 +7,7 @@
 #include "always.h"
 #include "aitrig.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/building_index.h"
 #include "game/extensions/team_flow.h"
 #endif
 #include "_rules.h"
@@ -387,6 +388,15 @@ bool AITriggerTypeClass::ConditionMet(HouseClass *house, HouseClass *enemy, bool
 	return(true);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static int AI_Trigger_Building_Count(HouseClass & owner, BuildingTypeClass const & type, int id)
+{
+	// An installed upgrade occupies a host slot, not an active building.
+	if (type.PowersUpBuilding[0]) return static_cast<int>(BuildingIndex::UpgradeCount(&owner, id));
+	return owner.ABQuantity.Value(id);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0041EAF0
 bool AITriggerTypeClass::EnemyHouseOwns(HouseClass *house, HouseClass *enemy) const
 {
@@ -402,7 +412,11 @@ bool AITriggerTypeClass::EnemyHouseOwns(HouseClass *house, HouseClass *enemy) co
 			RTTIType rtti = obj->RTTI;
 			switch (rtti) {
 				case RTTI_BUILDINGTYPE:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					hcount = AI_Trigger_Building_Count(*enemy, *static_cast<BuildingTypeClass *>(obj), id);
+#else
 					hcount = enemy->ABQuantity.Value(id);
+#endif
 					break;
 
 				case RTTI_UNITTYPE:
@@ -538,7 +552,11 @@ bool AITriggerTypeClass::OwnerHouseOwns(HouseClass *house, HouseClass *enemy) co
 			RTTIType rtti = obj->RTTI;
 			switch (rtti) {
 				case RTTI_BUILDINGTYPE:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					hcount = AI_Trigger_Building_Count(*house, *static_cast<BuildingTypeClass *>(obj), id);
+#else
 					hcount = house->ABQuantity.Value(id);
+#endif
 					break;
 
 				case RTTI_UNITTYPE:

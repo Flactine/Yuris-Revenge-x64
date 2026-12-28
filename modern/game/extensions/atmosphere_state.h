@@ -97,6 +97,11 @@ struct WeatherEffects {
         return kind==YR_IMPACT_RICOCHET ? YR_WEATHER_RICOCHETS :
                kind==YR_IMPACT_BLOOD ? YR_WEATHER_BLOOD : 0u;
     }
+    // Logical ticks, independent of the renderer and its frame rate. Keep the
+    // same bounded ring and GPU batch. New hits can evict a drying stain.
+    static constexpr unsigned Lifetime(unsigned kind) noexcept {
+        return kind == YR_IMPACT_BLOOD ? 150u : 10u;
+    }
     void Push(YR_ImpactV1 e) noexcept {
         if (!(YR::Display::weatherPanel.options.flags & Flag(e.kind))) return;
         // Suppress duplicate hit callbacks / simultaneous pellet stacks at
@@ -114,12 +119,15 @@ struct WeatherEffects {
     std::shared_ptr<YR::Display::ImpactBatch> Snapshot(const YR_RenderFrameV1& f,unsigned& n) noexcept {
         std::shared_ptr<YR::Display::ImpactBatch> result;
         n=0;
-        while (count && f.tick-history.events[(cursor+YR_MAX_IMPACTS-count)%YR_MAX_IMPACTS].tick>=15u)
+        while (count) {
+            const auto& oldest=history.events[(cursor+YR_MAX_IMPACTS-count)%YR_MAX_IMPACTS];
+            if (f.tick-oldest.tick < Lifetime(oldest.kind)) break;
             --count;
+        }
         for (unsigned i=0;i<count;++i) {
             const auto& e=history.events[(cursor+YR_MAX_IMPACTS-count+i)%YR_MAX_IMPACTS];
             if (!(YR::Display::weatherPanel.options.flags & Flag(e.kind)) ||
-                f.tick-e.tick>=(e.kind==YR_IMPACT_BLOOD ? 15u : 10u)) continue;
+                f.tick-e.tick>=Lifetime(e.kind)) continue;
             const auto x=std::int64_t(e.x)-f.origin_x,y=std::int64_t(e.y)-f.origin_y;
             if (x<f.left || x>=f.right || y<f.top || y>=f.bottom) continue;
             if (!result) {

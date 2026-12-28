@@ -3467,12 +3467,25 @@ int Scan_Place_Object(ObjectClass * obj, Cell const & cell, int start)
 	Cell newcell;
 	TechnoClass * techno;
 	int skipit;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Scenario initialization can bypass the normal movement test in Unlimbo.
+	// Keep the existing candidate order and allow infantry to share a cell.
+	const auto *mobile = obj->RTTI == RTTI_BUILDING ? nullptr : obj->Techno_Type_Class();
+	const auto canPlace = [&](Cell const &candidate) {
+		return !mobile || (unsigned(mobile->Speed) < SPEED_COUNT &&
+			Map[candidate].Is_Clear_To_Move(mobile->Speed, obj->RTTI == RTTI_INFANTRY, false, -1, mobile->MZone));
+	};
+#endif
 
 	if (Map.In_Local_Radar(cell)) {
 		techno = Map[cell].Cell_Techno();
 		if (!techno || (techno->RTTI == RTTI_INFANTRY &&
 			obj->RTTI == RTTI_INFANTRY)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (canPlace(cell) && obj->Unlimbo(Coord(cell, Map.Get_Height_GL(Coord(cell))))) {
+#else
 			if (obj->Unlimbo(Coord(cell, Map.Get_Height_GL(Coord(cell))))) {
+#endif
 				return(true);
 			}
 		}
@@ -3500,7 +3513,11 @@ int Scan_Place_Object(ObjectClass * obj, Cell const & cell, int start)
 					techno = Map[newcell].Cell_Techno();
 					if (techno == NULL || (techno->RTTI == RTTI_INFANTRY &&
 						obj->RTTI == RTTI_INFANTRY)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (canPlace(newcell) && obj->Unlimbo(Coord(newcell, Map.Get_Height_GL(Coord(newcell))))) {
+#else
 						if (obj->Unlimbo(Coord(newcell, Map.Get_Height_GL(Coord(newcell))))) {
+#endif
 							return(true);
 						}
 					}

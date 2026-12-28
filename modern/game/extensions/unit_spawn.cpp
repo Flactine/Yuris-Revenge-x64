@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "unit_spawn.h"
+#include "unit_config.h"
 #include "attach_effect.h"
 #include "../debug_log.h"
 #include "game/extensions/unit_parts.h"

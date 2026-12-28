@@ -24,5 +24,8 @@ struct AresConversion {
 bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target);
 bool Ares_Convert_Promotion(TechnoClass &object);
 bool Ares_Convert_Script(TechnoClass &object);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool Ares_Can_Convert_Deploy(const UnitClass &unit);
+#endif
 bool Ares_Convert_Deploy(UnitClass &unit);
 bool Ares_Convert_Terrain(FootClass &object);

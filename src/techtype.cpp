@@ -271,6 +271,7 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	ReloadAmount(1),
 	EmptyReloadAmount(0),
 	HasEmptyReloadAmount(false),
+	ReloadInTransport(-1),
 	NoAmmoWeapon(-1),
 	NoAmmoAmount(0),
 #endif
@@ -1505,6 +1506,8 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 			EmptyReloadAmount = ini.Get_Int(IniName, "EmptyReloadAmount", ReloadAmount);
 			HasEmptyReloadAmount = true;
 		}
+		if (ini.Is_Present(IniName, "ReloadInTransport"))
+			ReloadInTransport = ini.Get_Bool(IniName, "ReloadInTransport", ReloadInTransport > 0);
 		NoAmmoWeapon = ini.Get_Int(IniName, "NoAmmoWeapon", NoAmmoWeapon);
 		if (NoAmmoWeapon < -1 || NoAmmoWeapon > 1) NoAmmoWeapon = -1;
 		NoAmmoAmount = ini.Get_Int(IniName, "NoAmmoAmount", NoAmmoAmount);
@@ -1691,11 +1694,20 @@ bool TechnoTypeClass::Read_INI(CCINIClass & ini)
 		turret->FUN_00717AB0(ini.Get_Int(IniName, "TurretHoldFrames", turret->FUN_00717AD0()));
 		turret->FUN_00717A80(ini.Get_Int(IniName, "TurretRecoverFrames", turret->FUN_00717AA0()));
 		TurretAnimControl * barrel = &BarrelAnimData;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A map may override any one recoil property. Keep the other barrel
+		// values from the preceding rules layer, independently of the turret.
+		barrel->FUN_00717A30(ini.Get_Int(IniName, "BarrelTravel", barrel->FUN_00717A40()));
+		barrel->FUN_00717A50(ini.Get_Int(IniName, "BarrelCompressFrames", barrel->FUN_00717A70()));
+		barrel->FUN_00717AB0(ini.Get_Int(IniName, "BarrelHoldFrames", barrel->FUN_00717AD0()));
+		barrel->FUN_00717A80(ini.Get_Int(IniName, "BarrelRecoverFrames", barrel->FUN_00717AA0()));
+#else
 		*barrel = *turret;
 		barrel->FUN_00717A30(ini.Get_Int(IniName, "BarrelTravel", turret->FUN_00717A40()));
 		barrel->FUN_00717A50(ini.Get_Int(IniName, "BarrelCompressFrames", turret->FUN_00717A70()));
 		barrel->FUN_00717AB0(ini.Get_Int(IniName, "BarrelHoldFrames", turret->FUN_00717AD0()));
 		barrel->FUN_00717A80(ini.Get_Int(IniName, "BarrelRecoverFrames", turret->FUN_00717AA0()));
+#endif
 		IsTiltsWhenCrushes = ini.Get_Bool(IniName, "TiltsWhenCrushes", IsTiltsWhenCrushes);
 		IsAccelerates = ini.Get_Bool(IniName, "Accelerates", IsAccelerates);
 		ZFudgeCliff = ini.Get_Int(IniName, "ZFudgeCliff", ZFudgeCliff);
@@ -2352,6 +2364,7 @@ void TechnoTypeClass::Compute_CRC(class CRCEngine & crc) const
 	crc(ReloadAmount);
 	crc(HasEmptyReloadAmount);
 	crc(EmptyReloadAmount);
+	crc(int(ReloadInTransport));
 	crc(NoAmmoWeapon);
 	crc(NoAmmoAmount);
 #endif

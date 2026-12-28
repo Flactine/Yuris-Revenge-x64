@@ -197,8 +197,9 @@ bool CanEnter(const AircraftClass& plane,const AbstractClass* obj) {
     const auto* s=Config(obj);
     return s && Free(plane,*static_cast<const TechnoClass*>(obj),*s)>=0;
 }
-bool Controlled(const AircraftClass& p) {
+bool Controlled(const AircraftClass& p,bool* runwayLaunch) {
     auto* slot=Locate(p);
+    if (runwayLaunch) *runwayLaunch=slot && slot->phase==Launch && slot->lane>=0;
     return slot && slot->phase!=Flight;
 }
 bool Return(AircraftClass& plane) {

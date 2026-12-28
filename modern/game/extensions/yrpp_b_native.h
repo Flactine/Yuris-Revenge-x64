@@ -57,6 +57,8 @@ int Spread(const TechnoClass&,const BulletClass&,int,int,int,int) noexcept;
 int32_t __cdecl StampOwner(YR_BHouseV1,const YR_BStampV1*,uint32_t) noexcept;
 float Pivot(Matrix3D&,const TechnoClass&,int offset,float factor,int kind) noexcept;
 void Motion(TechnoClass& unit,bool removed=false) noexcept;
+void TrailStep(int kind,int id,int type,const char* name,const HouseClass* owner,
+    YR_BPointV1 previous,YR_BPointV1 current,bool removed=false,bool invisible=false,bool rebase=false) noexcept;
 void LayerInput(TechnoClass& source,AbstractClass* recipient,const WeaponTypeClass* gun,
     HouseClass* infiltrator=nullptr) noexcept;
 void EndingLayers(const TechnoClass&) noexcept;
@@ -351,8 +353,13 @@ int DebrisImpact(int kind,int type,const char* name,HouseClass*,TechnoClass*,YR_
     bool water,bool meteor,int damage,const WarheadTypeClass*,const AnimTypeClass*);
 int TurretFrame(const TechnoClass&,int type,int hull,int clock,int frames,int fallback) noexcept;
 const ShapeSet* TurretImage(const TechnoClass&,const TechnoTypeClass&,int facing) noexcept;
-bool BadgePosition(const TechnoClass&,int& x,int& y,int originX,int originY) noexcept;
-bool Badge(const TechnoClass&,const ShapeSet*&,int&,ConvertClass*&) noexcept;
+struct BadgeView {
+    const TechnoTypeClass& type;
+    const HouseClass* owner;
+    bool masked;
+};
+bool BadgePosition(const TechnoClass&,const BadgeView&,int& x,int& y,int originX,int originY) noexcept;
+bool Badge(const TechnoClass&,const BadgeView&,const ShapeSet*&,int&,ConvertClass*&) noexcept;
 int32_t __cdecl Audio(uint32_t,int32_t,YR_BPointV1,int32_t,uint64_t*) noexcept;
 WeaponTypeClass* PulseWeapon(BuildingClass&,const SuperWeaponTypeClass&,const Cell&,int phase,int& slot) noexcept;
 YR_BEventV1 PulseReceipt(BuildingClass&,const SuperWeaponTypeClass&,const Cell&,int slot,const WeaponTypeClass*) noexcept;

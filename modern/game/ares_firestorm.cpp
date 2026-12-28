@@ -54,6 +54,7 @@ void Update(BuildingClass& wall)
         anim = new AnimClass(Rule->FirestormActiveAnim, wall.Get_Coord() - Coord(128, 128), 1, 0, ShapeFlags_Type(0x600), -10);
         if (anim) {
             anim->IsBuildingAnim = true;
+            anim->ParentBuilding = &wall;
             anim->IsFogged = wall.IsFogged;
         }
     }
@@ -234,6 +235,7 @@ void Idle(BuildingClass& wall)
     anim = new AnimClass(Rule->FirestormIdleAnim, wall.Get_Coord() - Coord(740, 740), 0, 1, ShapeFlags_Type(0x604), -10);
     if (anim) {
         anim->IsBuildingAnim = true;
+        anim->ParentBuilding = &wall;
         anim->IsFogged = wall.IsFogged;
     }
 }

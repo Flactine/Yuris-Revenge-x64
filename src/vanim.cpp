@@ -172,6 +172,9 @@ VoxelAnimClass::VoxelAnimClass(void) :
 VoxelAnimClass::~VoxelAnimClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (Class && GameExtensions::Battle::Enabled(YR_B_TRAIL_PLAN))
+        GameExtensions::Battle::TrailStep(YR_B_DEBRIS,Fetch_ID(),Class->Fetch_Heap_ID(),Class->Name(),
+            nullptr,{},{},true);
     DebrisNotice(*this,YR_B_DESTROY);
 #endif
 	Detach_This_From_All(this);
@@ -255,7 +258,11 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 	}
 
 	matrix = BounceClass::Get_Matrix();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
+#else
 	VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, matrix, VoxelLightSource);
+#endif
 	VoxelDrawSystem::Reset();
 	VoxelDrawSystem::Prep_For_Object(voxlib, Class->VoxelIndex, 0, VoxelCameraMatrix * matrix);
 
@@ -418,10 +425,10 @@ void VoxelAnimClass::AI(void)
 		// cannot reconstruct the phase, so use the object's saved start.
 		if (period>=0 && Unused1==-1) Unused1=Frame;
 		if (period<0 ? Frame%2==0 : period<=1 || (unsigned(Frame)-unsigned(Unused1))%unsigned(period)==0) {
-			auto* trail=new AnimClass(Class->TrailerAnim,
-				Coord(MyCoord.X, MyCoord.Y, (MyCoord.Z * CELL_LEPTON_DIAG * 0.019245008972988385 + 0.5)),
+			// Position is already in world leptons. Converting Z again lifts the trail.
+			auto* trail=new AnimClass(Class->TrailerAnim, Position,
 				1, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
-			if (period>=0 && trail && House) trail->FUN_00424CA0(House);
+			if (trail && House) trail->FUN_00424CA0(House);
 		}
 	}
 #else
@@ -475,6 +482,11 @@ void VoxelAnimClass::AI(void)
 	Set_Coord(Get_Bounce_Coord());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
     DebrisNotice(*this,YR_B_UPDATE);
+    if (Class && GameExtensions::Battle::Enabled(YR_B_TRAIL_PLAN)) {
+        const auto at=Get_Coord();
+        GameExtensions::Battle::TrailStep(YR_B_DEBRIS,Fetch_ID(),Class->Fetch_Heap_ID(),Class->Name(),
+            House,{},{at.X,at.Y,at.Z},false,IsInvisible);
+    }
 #endif
 }
 

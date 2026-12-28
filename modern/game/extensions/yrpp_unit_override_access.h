@@ -30,6 +30,9 @@ inline bool OverrideBind(const YR_UnitBindV1& in,T& output,bool early) noexcept 
         if (unsigned(in.index)>=64) return false;
         break;
     case YR_PLAN_PARTS: break;
+    case YR_PLAN_DRIVE_DYNAMICS:
+        if (!in.config || !in.type || !*in.type || in.index || sizeof(T)!=sizeof(YR_DriveDynamicsV1)) return false;
+        break;
     case YR_PLAN_HULL: case YR_PLAN_DRIVE: case YR_PLAN_FLIGHT:
     case YR_PLAN_DECK: case YR_PLAN_BAY: case YR_PLAN_IMAGE_SWAP: case YR_PLAN_IMAGE_NAME: break;
     default: return false;

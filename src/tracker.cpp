@@ -155,6 +155,12 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 	int index = 0;
 	RTTIType rtti = target->RTTI;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && rtti==RTTI_CELL) {
+		ObjectLinks::WallRemoved(*static_cast<const CellClass*>(target));
+		return;
+	}
+#endif
 	if (Map.PendingObjectPtr == target) {
 		Map.PendingObjectPtr = NULL;
 	}

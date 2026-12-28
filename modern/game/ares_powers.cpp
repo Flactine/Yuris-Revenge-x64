@@ -22,7 +22,7 @@
 #include "crc.h"
 #include "globals.h"
 #include "house.h"
-#include "game/engine_lifetime.h"
+#include "game/control_replacement.h"
 #include "houstype.h"
 #include "inline.h"
 #include "anim.h"
@@ -443,7 +443,7 @@ static bool Missile(SuperClass &sw, Cell const &cell)
     }
     auto &target = Map[cell];
     auto warhead = s.Warhead >= 0 && s.Warhead < Warheads.Count() ? Warheads[s.Warhead] : weapon->WarheadPtr;
-    auto shot = Create_Bullet(weapon->Bullet, &target, nullptr, s.Damage == INT_MIN ? weapon->Attack : s.Damage, warhead, weapon->MaxSpeed, false);
+    auto shot = Create_Bullet(weapon->Bullet, &target, nullptr, s.Damage == INT_MIN ? weapon->Attack : s.Damage, warhead, weapon->MaxSpeed, weapon->IsBright);
     if (!shot) return false;
     shot->MissileIndex = sw.Class->HeapID;
     shot->Set_Weapon_Type(weapon);
@@ -629,10 +629,10 @@ void Dominate(SuperClass &sw, Cell const &cell)
             !victim->TClass || victim->IsIronCurtained() || victim->In_Air() || victim->TClass->BalloonHover ||
             (!p.Immune && victim->TClass->ImmuneToPsionics) || (!p.Mind && victim->MindControlledBy) ||
             (!p.PermanentMind && victim->MindControlledByAUnit) || !AresSW::Affects(sw, *victim)) continue;
-        auto previous = victim->MindControlledBy;
-        if (previous && previous->CaptureManager) previous->CaptureManager->FreeUnit(victim);
+        YR::Common::Engine::ControlReplacement replacement(*victim);
+        if (!replacement.Release()) continue;
         YR::Common::Engine::OwnerTransfer transfer(*victim, sw.House, p.Permanent ? YR::Common::OwnerReason::PermanentControl : YR::Common::OwnerReason::Control);
-        if (victim->House != sw.House && !victim->Captured(sw.House, true)) continue;
+        if (!replacement.Capture(sw.House)) continue;
         if (victim->MindControlRingAnim) {
             victim->MindControlRingAnim->Delete_Me();
             victim->MindControlRingAnim = nullptr;

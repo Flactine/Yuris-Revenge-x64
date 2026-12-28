@@ -926,9 +926,25 @@ int32_t __cdecl SampleMotion(YR_BPointV1 flh,uint32_t flags,YR_BMotionSampleV1* 
     return 1;
 }
 }
+void TrailStep(int kind,int id,int type,const char* name,const HouseClass* owner,
+    YR_BPointV1 previous,YR_BPointV1 current,bool removed,bool invisible,bool rebase) noexcept {
+    // This stage is specific to moving projectiles and voxel debris. Do not
+    // enable generic SPAWN/UPDATE/DESTROY for every particle and animation.
+    if (id<=0 || type<0 || !Enabled(YR_B_TRAIL_PLAN)) return;
+    auto e=Native(YR_B_TRAIL_PLAN,0,owner);
+    e.kind=kind;e.instance=id;e.type_index=type;e.position=current;
+    auto& d=e.data.trail;
+    d={sizeof(d),removed,invisible,-1,YR::Common::Scenario().generation,name,previous,rebase};
+    if (owner) {
+        const auto& c=owner->LaserColor;
+        d.house_rgb=(c.Get_Red()<<16)|(c.Get_Green()<<8)|c.Get_Blue();
+    }
+    const auto reply=Decide(e);
+    if (!removed && reply.value==1 && reply.count && reply.emissions) EmitMotion(e,reply);
+}
 void Motion(TechnoClass& unit,bool removed) noexcept {
     if (motionUnit || !unit.TClass || !Enabled(YR_B_MOTION)) return;
-    auto e=Native(YR_B_MOTION,0,unit.House,&unit);
+    auto e=Native(YR_B_MOTION,unit.TClass->MissileSpawn ? YR_B_MOTION_MISSILE : 0,unit.House,&unit);
     e.instance=unit.Fetch_ID();
     e.kind=unit.Fetch_RTTI();
     e.type_index=unit.TClass->Fetch_Heap_ID();
@@ -959,7 +975,7 @@ void Motion(TechnoClass& unit,bool removed) noexcept {
         const auto reply=Decide(e);
         motionPlan=false;
         motionUnit=nullptr;
-        if (reply.value==1) EmitMotion(e,reply);
+        if (!d.removed && reply.value==1 && reply.count && reply.emissions) EmitMotion(e,reply);
     } else motionUnit=nullptr;
 }
 int RadarOrigin(int side,int style,int x,int width) noexcept {
@@ -969,6 +985,12 @@ int RadarOrigin(int side,int style,int x,int width) noexcept {
     e.kind=style;
     e.position={width,140,0};
     return Reduce(e,0,width-140);
+}
+void BindOwnedAnimation(AnimClass& a,TechnoClass* source,HouseClass* origin) noexcept {
+    // A trailer can outlive its invoker. The house and the weak invoker link serve different purposes.
+    if (a.Type && a.Type->Makes_Infantry()) a.Set_Infantry_Owner(origin,nullptr,origin,true);
+    else a.FUN_00424CA0(origin);
+    BindInvoker(a,source,origin);
 }
 void BindInvoker(AnimClass& a,TechnoClass* source,HouseClass* origin) noexcept {
     a.AnimationInvoker=source;
@@ -1173,6 +1195,9 @@ namespace { thread_local const TechnoClass* importing=nullptr; }
 ImportScope::ImportScope(const TechnoClass* t) noexcept : previous(importing) { importing=t; }
 ImportScope::~ImportScope() { importing=previous; }
 bool BuildingEntry(uint32_t stage,const TechnoClass* actor,bool value) noexcept {
+    // Preplaced structures did not just complete a buildup. An explicit provider
+    // may still override the native default; normal construction is unaffected.
+    if (stage==YR_B_NATURAL && actor && importing==actor) value=false;
     if (!Enabled(stage) || !actor || !actor->House || actor->Fetch_RTTI()!=RTTI_BUILDING) return value;
     auto* b=static_cast<const BuildingClass*>(actor);
     auto e=Native(stage,value,b->House,b);
@@ -1477,14 +1502,14 @@ int DefaultVisual(const TechnoClass& t) noexcept {
     e.data.scene.observer=Session.MultiplayerObserver;
     return Reduce(e,VISUAL_NORMAL,VISUAL_HIDDEN);
 }
-bool BadgePosition(const TechnoClass& t,int& x,int& y,int originX,int originY) noexcept {
+bool BadgePosition(const TechnoClass& t,const BadgeView& view,int& x,int& y,int originX,int originY) noexcept {
     if (!t.TClass || !Enabled(YR_B_BADGE_POSITION)) return true;
-    auto e=Native(YR_B_BADGE_POSITION,1,t.House,&t);
-    e.kind=ViewRelation(t);
-    e.type_index=t.TClass->Fetch_Heap_ID();
+    auto e=Native(YR_B_BADGE_POSITION,1,view.owner,&t);
+    e.kind=view.owner==PlayerPtr ? 0 : view.owner && PlayerPtr && view.owner->Is_Ally(PlayerPtr) ? 1 : 2;
+    e.type_index=view.type.Fetch_Heap_ID();
     e.data.scene.frame=t.Veterancy.Is_Elite()?2:t.Veterancy.Is_Veteran()?1:0;
-    e.data.scene.layer=t.CurrentWeaponNumber;
-    e.data.scene.resource=t.TClass->PixelSelectionBracketDelta;
+    e.data.scene.layer=view.masked ? 0 : t.CurrentWeaponNumber;
+    e.data.scene.resource=view.type.PixelSelectionBracketDelta;
     e.data.scene.observer=Session.MultiplayerObserver;
     e.data.scene.flags=int(t.IsSelected) | (int(t.IsMouseHovering)<<1);
     const auto r=Decide(e);
@@ -1505,15 +1530,17 @@ bool BadgePosition(const TechnoClass& t,int& x,int& y,int originX,int originY) n
     y+=r.dy;
     return true;
 }
-bool Badge(const TechnoClass& t,const ShapeSet*& shape,int& frame,ConvertClass*& palette) noexcept {
+bool Badge(const TechnoClass& t,const BadgeView& view,const ShapeSet*& shape,int& frame,ConvertClass*& palette) noexcept {
     if (badgeRef.registration || !Enabled(YR_B_BADGE) || !t.TClass || t.IsInLimbo || !t.IsActive) return false;
-    auto e=Native(YR_B_BADGE,frame,t.House,&t);
+    if (view.masked && view.type.Fetch_RTTI()!=t.TClass->Fetch_RTTI()) return false;
+    auto e=Native(YR_B_BADGE,frame,view.owner,&t);
     if (!e.actor.registration) return false;
-    e.type_index=t.TClass->Fetch_Heap_ID();
+    e.type_index=view.type.Fetch_Heap_ID();
     e.instance=t.Fetch_ID();
     e.kind=sizeof(YR_BBadgeInputV1);
     e.data.badge={t.Veterancy.Is_Elite()?2:t.Veterancy.Is_Veteran()?1:0,
-        t.CurrentWeaponNumber,t.Cargo.How_Many(),BadgeOccupancy};
+        view.masked ? 0 : t.CurrentWeaponNumber,view.masked ? 0 : t.Cargo.How_Many(),
+        view.masked ? nullptr : BadgeOccupancy};
     badgeRef=e.actor;
     badgeSize=-1;
     const auto result=Decide(e);

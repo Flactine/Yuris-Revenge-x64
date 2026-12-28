@@ -55,6 +55,10 @@ class PlanningNodeClass
 {
 	public:
 		static bool PlanningModeActive;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Local cursor state. Selection and route edits may leave the pointer stationary.
+		inline static bool HoverDirty = true;
+#endif
 
 		PlanningNodeClass(int id);
 		~PlanningNodeClass();

@@ -75,9 +75,34 @@ FootClass * CargoClass::Detach_Operator(TechnoTypeClass const &host)
 	return nullptr;
 }
 
+// Closed seats do not run their own AI. Use the host logic pass for both
+// open and closed seats, without submitting hidden riders to full logic.
+void CargoClass::Reload_Passengers(TechnoClass& host)
+{
+	if (!host.Is_Foot() || !host.IsActive || host.Strength <= 0 || host.DestructionSettled) return;
+	bool eligible = false;
+	auto* rider = CargoHold;
+	for (unsigned left = Quantity; rider && left; --left) {
+		if (rider->Can_Reload_In_Transport()) {
+			// Cache only type eligibility, never fullness, owner or timer state.
+			eligible = true;
+			if (rider->IsInLimbo && rider->Transporter == &host && rider->IsActive &&
+				rider->Strength > 0 && !rider->DestructionSettled && rider->ReloadTimer == 0) {
+				const int before = rider->Ammo;
+				// The carrier's movement must not pause a seated unit's reload.
+				rider->TechnoClass::Reload();
+				if (rider->Ammo != before && rider->Ammo < rider->Techno_Type_Class()->MaxAmmo &&
+					rider->ReloadTimer == 0) rider->ReloadTimer = 1; // may unload later this tick
+			}
+		}
+		rider = rider->Next && rider->Next->Is_Foot() ? static_cast<FootClass*>(rider->Next) : nullptr;
+	}
+	ReloadersPresent = eligible;
+}
+
 void CargoClass::RosterChanged(FootClass const* single)
 {
-	InvalidateOperator();
+	InvalidatePassengerTypes();
 	auto* host = ObjectLinks::EmbeddedChanged(this, offsetof(TechnoClass, Cargo));
 	if (host && host->Is_Techno()) {
 		GameExtensions::Counters::Slots::Roster(*static_cast<TechnoClass*>(host));

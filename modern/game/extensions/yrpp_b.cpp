@@ -204,7 +204,7 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
     case YR_B_DAMAGED: case YR_B_HIT: case YR_B_SPAWN: case YR_B_UPDATE:
     case YR_B_DESTROY: case YR_B_LAUNCH: case YR_B_DELIVERED: case YR_B_BUDGET:
     case YR_B_SUPPORT: case YR_B_ORDER_RESULT: case YR_B_JOIN: case YR_B_LEAVE:
-    case YR_B_KEY_RELEASE: case YR_B_KEY_RESULT: case YR_B_MOTION_RESULT: case YR_B_MOTION: case YR_B_RENDER: case YR_B_LINK: case YR_B_UNLINK: case YR_B_QUEUE_RESULT: case YR_B_LAUNCH_RESULT:
+    case YR_B_KEY_RELEASE: case YR_B_KEY_RESULT: case YR_B_TRAIL_RESULT: case YR_B_MOTION_RESULT: case YR_B_MOTION: case YR_B_RENDER: case YR_B_LINK: case YR_B_UNLINK: case YR_B_QUEUE_RESULT: case YR_B_LAUNCH_RESULT:
     case YR_B_EFFECT: case YR_B_SCENARIO: case YR_B_REDRAW: case YR_B_WEATHER:
         observe=true;
         break;
@@ -432,8 +432,9 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                 const int mode=reply.value & ~YR_B_CENTER;
                 if (!reply.value || (mode && mode!=YR_B_OCCUPIED && mode!=YR_B_SLOTS && mode!=YR_B_OFFSETS)) continue;
                 if (mode==YR_B_OFFSETS ? !reply.offsets || !reply.count || reply.count>256 : reply.count!=0) continue;
-            } else if (input.stage==YR_B_MOTION_PLAN) {
-                if (input.data.motion.removed || reply.value!=1 || !reply.emissions ||
+            } else if (input.stage==YR_B_MOTION_PLAN || input.stage==YR_B_TRAIL_PLAN) {
+                const bool removed=input.stage==YR_B_TRAIL_PLAN ? input.data.trail.removed : input.data.motion.removed;
+                if (removed || reply.value!=1 || !reply.emissions ||
                     !reply.count || reply.count>32) continue;
             } else if (input.stage==YR_B_LAYER_INPUT) {
                 if (reply.value!=1 || !reply.edits || reply.edits->struct_size<sizeof(*reply.edits)) continue;
@@ -1051,7 +1052,7 @@ YR_BReplyV1 DecideTrajectory(const YR_BEventV1& e,double (*sample)(),int (*range
 }
 YR_BReplyV1 Decide(const YR_BEventV1& e) noexcept {
     if(e.stage==YR_B_CRUMBLE && e.data.scene.flags==2)return Dispatch<true>(e,0,0);
-    if (e.stage==YR_B_EXTRA_THREAT) return Dispatch<true>(e,0,0);
+    if (e.stage==YR_B_EXTRA_THREAT || e.stage==YR_B_TRAIL_PLAN) return Dispatch<true>(e,0,0);
     if (e.stage==YR_B_SEARCH && e.kind==YR_B_SEARCH_BONUS_REAL) return Dispatch<true>(e,0,0);
     if (e.stage==YR_B_EXTRA_WARHEADS && !e.kind) return Dispatch<true>(e,0,0);
     if (e.stage==YR_B_FLIGHT_RULES) return Dispatch<true>(e,0,0);

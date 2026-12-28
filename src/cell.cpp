@@ -411,6 +411,10 @@ int CellClass::Preview_Cell_Color(unsigned char & unknown, bool terrainonly) con
 void CellClass::Cell_Color(RGBClass & lowcolor, RGBClass & highcolor) const
 {
 	TerrainClass * tptr = Cell_Terrain();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A hidden terrain object reveals the underlying bridge, overlay or tile.
+	if (tptr && tptr->Class && tptr->Class->IsStealthy) tptr = nullptr;
+#endif
 	if (tptr != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (tptr->Class && GameExtensions::Battle::Enabled(YR_B_MINIMAP)) {
@@ -758,12 +762,15 @@ bool CellClass::Is_Clear_To_Build(SpeedType speed, BuildingTypeClass *what, Hous
 		if (Is_Bridge_Here() || WasUnderBridge || Ramp != 0) {
 			return false;
 		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		if (what->Naval) {
 			if (!Is_Tile_Water()) {
 				return false;
 			}
 			return true;
 		}
+#endif
+		// WaterBound selects SPEED_FLOAT below. Naval only selects the queue.
 		return ::Ground[Land_Type()].Build;
 	} else {
 		if (::Ground[Land_Type()].Cost[speed] == 0) {
@@ -1862,12 +1869,20 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 		}
 	} else if (otype->IsWall) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		auto *owner = Owner >= 0 && Owner < Houses.Count() ? Houses[Owner] : nullptr;
-		Draw_Shape(*LogicalSurface, *(remap ? remap : ColorSchemes[owner ? owner->Scheme : 0]->Converter), shape, selectedFrame, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
+		const auto* owner = unsigned(Owner)<unsigned(Houses.Count()) ? Houses[Owner] : nullptr;
+		const int scheme = owner ? owner->Scheme : PlayerPtr ? PlayerPtr->Scheme : 0;
+		if (!remap && unsigned(scheme)<unsigned(ColorSchemes.Count()) && ColorSchemes[scheme])
+			remap = ColorSchemes[scheme]->Converter;
+		if (remap) Draw_Shape(*LogicalSurface, *remap, shape, selectedFrame, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
 #else
 		Draw_Shape(*LogicalSurface, *(remap ? remap : ColorSchemes[PlayerPtr->Scheme]->Converter), shape, selectedFrame, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_90DEG, Brightness);
 #endif
 	} else if (otype->HeapID == OVERLAY_VEINS) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Match VeinholeMonsterClass::Draw_It on both flat and sloped cells.
+		if (!remap && otype->IsVeins && PlayerPtr && unsigned(PlayerPtr->Scheme)<unsigned(ColorSchemes.Count()) &&
+			ColorSchemes[PlayerPtr->Scheme]) remap = ColorSchemes[PlayerPtr->Scheme]->Converter;
+#endif
 		if (Ramp != RAMP_NONE) {
 			Draw_Shape(*LogicalSurface, *(remap ? remap : TerrainDrawer), shape, selectedFrame, point, cliprect, flags, 0, -2 - yoffset, ZGRAD_GROUND, TileBrightness, 0, SlopeZShapes[Ramp - 1], 0, Point2D(30, -2));
 		} else {

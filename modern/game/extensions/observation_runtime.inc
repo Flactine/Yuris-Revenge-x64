@@ -1063,6 +1063,7 @@ static int BurstTick(TechnoClass& u,Borrow& borrow,Book::Round& r,AbstractClass*
     const BurstTarget aim(obj);
     const auto firingHouse=u.House;
     const auto arm=u.Arm;
+    const bool cloakDuringRearm=u.CanCloakDuringRearm;
     const int charge=u.ChargeTurretDelay,burst=u.BurstIndex;
     auto* book=u.Observations;
     int result=0;
@@ -1083,6 +1084,7 @@ static int BurstTick(TechnoClass& u,Borrow& borrow,Book::Round& r,AbstractClass*
         // Charge the mount only if SetTarget was actually reached.
         if (!result) result=ShotReceipt(borrow.assignedSpawn,bullet!=nullptr,int(borrow.slot.Weapon->ROF),int(u.Arm));
         u.Arm=arm;
+        u.CanCloakDuringRearm=cloakDuringRearm;
         u.ChargeTurretDelay=charge;
         u.BurstIndex=burst;
         if (!u.IsActive || u.Strength<=0 || u.IsInLimbo) return -1;

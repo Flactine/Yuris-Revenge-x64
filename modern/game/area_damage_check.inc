@@ -54,6 +54,12 @@ static void MissionFixChecks(RulesClass& rules, CellClass& center, WarheadTypeCl
     Check(!savedRules.UpdatePassengers && !savedRules.UpdateOccupiers && !savedRules.UpdateParasites,
         "hidden updates default off");
     Check(!savedRules.ExtendedScatterAction,"traffic yielding defaults off");
+    Check(savedRules.FixTransparencyBlitters && !savedRules.ReloadInTransport && savedRules.BalloonHoverPathingFix<0,
+        "Phobos defaults keep transparency corrected, passenger reload and native hover routing off");
+    base.Put_String("General","FixTransparencyBlitters","no");
+    base.Put_String("General","ReloadInTransport","yes");
+    base.Put_String("General","BalloonHoverPathingFix","yes");
+    mission.Put_String("General","BalloonHoverPathingFix","no");
     base.Put_String("General","ExtendedScatterAction","yes");
     mission.Put_String("General","ExtendedScatterAction","no");
     base.Put_String("General","UpdateInLimbo.Occupier","yes");
@@ -70,6 +76,8 @@ static void MissionFixChecks(RulesClass& rules, CellClass& center, WarheadTypeCl
         SUCCEEDED(savedRules.Save(stream)) && SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
         SUCCEEDED(restored.Load(stream)) && SUCCEEDED(Swizzler.Reset());
     Check(loaded && !restored.ExtendedScatterAction,"map override of traffic yielding round-trips");
+    Check(loaded && !restored.FixTransparencyBlitters && restored.ReloadInTransport && restored.BalloonHoverPathingFix==0,
+        "map hover opt-out and inherited transparency and reload rules round-trip");
     Check(loaded && !restored.UpdateOccupiers && restored.UpdatePassengers && restored.UpdateParasites,
         "hidden update rules retain layered overrides across save and restore");
     Check(loaded && !restored.FixCratesOnLoad && !restored.FixDestroyableCliffs,

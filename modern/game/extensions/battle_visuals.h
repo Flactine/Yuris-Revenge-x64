@@ -8,6 +8,7 @@ class TechnoClass;
 namespace GameExtensions::Battle {
 bool AllowAlpha(const ObjectClass&) noexcept;
 bool ExtendFrame(const ObjectClass&,int,int) noexcept;
+void BindOwnedAnimation(AnimClass&,TechnoClass*,HouseClass*) noexcept;
 void BindInvoker(AnimClass&,TechnoClass*,HouseClass* origin=nullptr) noexcept;
 int RocketPhase(const TechnoClass&,int,int) noexcept;
 int TileAnimation(int cached,const char* name) noexcept;

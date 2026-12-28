@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/gpu_sprite_state.h"
+#include "display/rle_blend.h"
 #include "palette_bank.h"
 #include "game/ares_pcx_colors.h"
 #include "game/gpu_row_snapshot.h"
@@ -46,11 +47,17 @@ struct SunReplay {
     std::vector<Row> rows;
     unsigned long long epoch=1;
     const void* target{};
-    void Reset() { ++epoch; target=nullptr; }
+    unsigned top=UINT_MAX, bottom=0, left=UINT_MAX, right=0;
+    void Reset() {
+        ++epoch;
+        target=nullptr;
+        top=left=UINT_MAX;
+        bottom=right=0;
+    }
     unsigned* Receiver(const void* dest,const SpriteRasterCommand& cmd,int y) noexcept
     {
         if (cmd.mode!=SceneRasterMode::ShadowSprite || !(cmd.tint>>16)) return nullptr;
-        if (target!=dest) { ++epoch; target=dest; }
+        if (target!=dest) { Reset(); target=dest; }
         const unsigned j=unsigned(cmd.y+y), end=unsigned(cmd.x+cmd.width);
         if (cmd.x<0 || j>=16384 || end>16384) return nullptr;
         try {
@@ -59,20 +66,27 @@ struct SunReplay {
             if (row.epoch!=epoch) { row.values.clear(); row.epoch=epoch; row.left=unsigned(cmd.x); }
             row.left=(std::min)(row.left,unsigned(cmd.x));
             if (row.values.size()<end) row.values.resize(end);
+            top=(std::min)(top,j);
+            bottom=(std::max)(bottom,j+1);
+            left=(std::min)(left,unsigned(cmd.x));
+            right=(std::max)(right,end);
             return row.values.data()+cmd.x;
         } catch (const std::bad_alloc&) { return nullptr; }
     }
 
-    bool Water_Active(const Surface* source) const
+    bool Active(const Surface* source) const
     {
-        return source && target==source && waterCamera.enabled;
+        return source && target==source && bottom && (waterCamera.enabled || prepareWorldPasses);
     }
 
-    // Only materialized water spans need a second possible colour. Append
-    // their per-pixel receiver records to the transient publication, never
-    // to the retained TMP stream. The shader still validates colour and Z.
-    void Publish_Water(SpriteRasterCommand& cmd, const Rect& area, PublishedScene& scene) const
+    // Once a selection or other CPU access resolves a shadow, the colour
+    // under its mask no longer matches the raw TMP. Preserve the exact
+    // original and attenuation for weather as well as water. Only overlapping
+    // spans enter the transient publication, never the retained TMP stream.
+    void Publish_Receiver(SpriteRasterCommand& cmd, const Rect& area, PublishedScene& scene) const
     {
+        if (area.X>=int(right) || area.Y>=int(bottom) ||
+            area.X+cmd.width<=int(left) || area.Y+cmd.height<=int(top)) return;
         const auto first=scene.rows.size();
         for (int y=0;y<cmd.height;++y) {
             const auto j=unsigned(area.Y+y);
@@ -864,20 +878,11 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
     }
 }
 
-struct Blend565 {
-    unsigned shift, mask, foreground, background;
-
-    Blend565(SceneRasterMode mode, unsigned tint)
-        : shift(mode == SceneRasterMode::Blend50 ? 1u : 2u), mask(tint),
-          foreground(mode == SceneRasterMode::Blend25 ? 3u : 1u),
-          background(mode == SceneRasterMode::Blend75 ? 3u : 1u) {}
-
-    unsigned short operator()(unsigned source, unsigned before) const
-    {
-        return static_cast<unsigned short>(((source >> shift) & mask) * foreground +
-            ((before >> shift) & mask) * background);
-    }
-};
+constexpr RleBlend565 Blend565(SceneRasterMode mode, unsigned tint)
+{
+    return RleBlend565(mode == SceneRasterMode::Blend50 ? 50u :
+                       mode == SceneRasterMode::Blend25 ? 25u : 75u, tint);
+}
 
 unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vector<unsigned>& tables,
     unsigned index, unsigned alpha, unsigned short before);
@@ -1054,7 +1059,7 @@ void Replay_Blend_Row(const SpriteRasterCommand& c, const SpriteRasterRow& row,
     const unsigned char* bytes, const std::uint8_t* voxel, const std::vector<unsigned>& tables,
     unsigned short* dest, unsigned short* depth, const unsigned short* alpha, unsigned short* mirror)
 {
-    const Blend565 mix(c.mode, c.tint);
+    const auto mix = Blend565(c.mode, c.tint);
     const auto* palette = tables.data() + c.paletteOffset;
     const auto* shades = c.Unlit() ? nullptr : tables.data() + c.shadeOffset;
     Decode_Row(c, row, bytes, voxel, [&](int x, unsigned index, int z) {
@@ -1519,7 +1524,7 @@ bool Replay_Selected(ReplayRange range, const char* reason)
             if (kept != i) batch.pending[kept] = std::move(pending);
             ++kept;
         } else if (Is_Terrain(command.mode) && ((pending.dest==TileSurface && TileSurface && surfaceSettings.Ground()) ||
-                   ((waterCamera.enabled || prepareWorldPasses) && command.Water_Material() &&
+                   ((prepareWorldPasses || (waterCamera.enabled && command.Water_Material())) &&
                     (pending.dest==TileSurface || pending.dest==CompositeSurface)))) {
             // Wipe_Depth resolves whole intersecting diamonds before it
             // redraws only a subrectangle. Keep the original TMP samples
@@ -2265,7 +2270,7 @@ std::optional<Publication> Begin_Publication(Surface* dest, const Rect& destRect
     // A temporary shadow reference must not be recovered from, or become
     // part of, an immutable command prefix. The original TMP rows still reuse.
     const auto leading = dest == VisibleSurface && history.tile && source == history.composite && sourceRect == destRect &&
-        Contains(sourceRect, history.view) ? history.Reusable_Commands(pendingSun.Water_Active(source)) : 0;
+        Contains(sourceRect, history.view) ? history.Reusable_Commands(pendingSun.Active(source), prepareWorldPasses!=nullptr) : 0;
     const auto reuse = retained && published.worldCopy == destRect && published.prefix.id == history.id ?
         (std::min)(leading, history.publishedPrefix) : 0;
     if (dest == VisibleSurface) history.publishedPrefix = 0;
@@ -2432,7 +2437,7 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
             DepthBuffer->Get_Scroll() + DepthBuffer->Bounds.Y, published.World_Rect(), published.Kept_Color(),
             [&](const SpriteRasterCommand& cmd) { published.commands.push_back(cmd); });
     };
-    const bool sunOnWater = pendingSun.Water_Active(source);
+    const bool replayedSun = pendingSun.Active(source);
     for (const auto& pending : std::span(batch.pending).subspan(reuse)) {
         const Rect bounds = Bounds_On(pending, source);
         if (!Contains(sourceRect, bounds)) continue;
@@ -2443,8 +2448,9 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
         auto command = pending.command;
         command.x = bounds.X + destRect.X - sourceRect.X;
         command.y = bounds.Y + destRect.Y - sourceRect.Y;
-        if (sunOnWater && command.Light_Only() && command.Water_Material())
-            pendingSun.Publish_Water(command, bounds, published);
+        if (replayedSun && command.Light_Only() && Is_Terrain(command.mode) &&
+            (prepareWorldPasses || command.Water_Material()))
+            pendingSun.Publish_Receiver(command, bounds, published);
         if (pending.voxel) {
             const auto& pose = *pending.voxel;
             const auto& input = pose.projection;
@@ -4255,7 +4261,7 @@ void SpriteCopyScope::Commit()
     if (!background || expired) batch.terrain.Changed_From(0);
     // Count the uninterrupted prefix during the mandatory forwarding pass.
     // A later copy to any other destination revokes this proof.
-    std::size_t forwarded = 0, firstResolvedWater = SIZE_MAX;
+    std::size_t forwarded = 0, firstResolvedWater = SIZE_MAX, firstResolvedTile = SIZE_MAX;
     if (!batch.pending.empty()) batch.targets.Add(dest);
     for (auto& pending : batch.pending) {
         if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) {
@@ -4264,10 +4270,12 @@ void SpriteCopyScope::Commit()
         }
         if (background && batch.terrain.tile && !batch.terrain.Mapped(pending)) batch.terrain.tile = nullptr;
         if (background && &pending == batch.pending.data() + forwarded && Is_Terrain(pending.command.mode)) {
-            // CPU sun replay cannot affect an ordinary TMP command. Record
-            // the first resolved water tile here, without a second scene scan.
-            if (firstResolvedWater == SIZE_MAX && pending.command.Light_Only() && pending.command.Water_Material())
-                firstResolvedWater = forwarded;
+            // Track both cache boundaries while already forwarding these tiles.
+            if (pending.command.Light_Only()) {
+                if (firstResolvedTile == SIZE_MAX) firstResolvedTile = forwarded;
+                if (firstResolvedWater == SIZE_MAX && pending.command.Water_Material())
+                    firstResolvedWater = forwarded;
+            }
             ++forwarded;
         }
         pending.copy = dest;
@@ -4277,6 +4285,7 @@ void SpriteCopyScope::Commit()
     if (background) {
         batch.terrain.forwarded = batch.terrain.tile ? forwarded : 0;
         batch.terrain.firstResolvedWater = firstResolvedWater;
+        batch.terrain.firstResolvedTile = firstResolvedTile;
         batch.base.Begin(expired ? source : batch.terrain.tile, dest, sourceRect, expired);
     }
 }
@@ -5006,10 +5015,7 @@ static unsigned Capture_RLE_Headers(const SpriteDraw& draw, const unsigned char*
                 if (entry >= unsigned(draw.paletteSize)) return false;
                 const unsigned color = draw.palette[entry];
                 if (!Is_Blend(draw.mode)) return enqueue(color | draw.tint);
-                const unsigned shift = draw.mode == SceneRasterMode::Blend50 ? 1 : 2;
-                const unsigned src = (color >> shift) & draw.tint, dst = (length >> shift) & draw.tint;
-                return enqueue((src + dst + (draw.mode == SceneRasterMode::Blend25 ? 2 * src :
-                    draw.mode == SceneRasterMode::Blend75 ? 2 * dst : 0)) & 65535u);
+                return enqueue(Blend565(draw.mode, draw.tint)(color, length));
             };
             if (literal != unknown) {
                 if (!check(literal)) return 0;

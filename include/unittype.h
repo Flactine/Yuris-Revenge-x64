@@ -11,6 +11,9 @@
 
 #include "land.hh"
 #include "unit.hh"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/advanced_drive.h"
+#endif
 
 class ConvertClass;
 class Surface;
@@ -43,6 +46,7 @@ class UnitTypeClass : public TechnoTypeClass
 		bool CarriesCrate;
 		bool NonVehicle;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::AdvancedDrive::Profile DriveRules;
 		signed char CarryallAllowed;
 		bool Can_Be_Lifted(int limit, bool infected) const {
 			return !infected && (CarryallAllowed < 0 ? !Organic && !NonVehicle : CarryallAllowed != 0)

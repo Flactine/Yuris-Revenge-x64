@@ -387,7 +387,16 @@ int wmain(int argc, wchar_t** argv)
     prepareWorldPasses(submission);
     CHECK(submission.passes[0].impactCount==1 && submission.passes[0].impacts->events[0].kind==YR_IMPACT_BLOOD);
     submission.Clear();
-    submission.frame.tick=65;
+    // The impact at 50 outlives the old 15-tick cutoff. A newer spent
+    // ricochet behind that stain must not be re-submitted with it.
+    Rendering::EmitImpact({-230,505,1.f,0.f,55,0,YR_IMPACT_RICOCHET,10});
+    for (unsigned tick : {65u, 199u}) {
+        submission.frame.tick=tick;
+        prepareWorldPasses(submission);
+        CHECK(submission.passes[0].impactCount==1 && submission.passes[0].impacts->events[0].kind==YR_IMPACT_BLOOD);
+        submission.Clear();
+    }
+    submission.frame.tick=200;
     prepareWorldPasses(submission);
     CHECK(!submission.passes[0].impacts && !submission.passes[0].impactCount);
     CHECK(!Rendering::UpdateSky(80,YR_RENDER_TEMPERATE,5000).metres);

@@ -159,6 +159,8 @@ class RulesClass
 		bool AllowParallelAIQueues;
 		bool TogglePowerAllowed, DebugKeysEnabled;
 		bool FixDestroyableCliffs, FixCratesOnLoad;
+		bool FixTransparencyBlitters, ReloadInTransport;
+		signed char BalloonHoverPathingFix; // -1: no INI choice, allow the existing per-type extension
 		bool ArtImageSwap;
 		bool UpdateOccupiers, UpdatePassengers, UpdateParasites, ExtendedScatterAction;
 		int TogglePowerDelay;

@@ -19,6 +19,7 @@ class ConvertClass;
 class LightConvertClass;
 class BulletClass;
 class TechnoClass;
+class BuildingClass;
 class HouseClass;
 
 class AnimClass : public ObjectClass
@@ -73,6 +74,8 @@ class AnimClass : public ObjectClass
 		unsigned char AnchorMode;
 		bool FiringOwnerResolved;
 		YR_OBJECT_LINK(TechnoClass, AnimationInvoker);
+		// A building animation may sit outside the foundation. This link never anchors its coordinates.
+		YR_OBJECT_LINK(BuildingClass, ParentBuilding);
 #endif
 
 		AudioController StartSoundAudioController;
@@ -142,5 +145,8 @@ class AnimClass : public ObjectClass
 		virtual int Stage_Count(void) const;
 };
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void Resubmit_Attached_Anims(ObjectClass* owner);
+#endif
 void Shorten_Attached_Anims(ObjectClass * obj);
 AnimType Anim_From_Name(char const * name);

@@ -57,7 +57,10 @@ bool GameExtensions::Modules::WarpOutOfRange(const TechnoClass& owner,const Tech
 		if (!passenger) return false;
 		source=&owner;
 	}
-	return source->Center_Coord().Distance_To(target.Center_Coord()) > int64_t(cells)*CELL_LEPTON;
+	// Native object distance accounts for the target building's footprint.
+	const int distance = passenger ? source->Distance(&target) :
+		source->Center_Coord().Distance_To(target.Center_Coord());
+	return distance > int64_t(cells)*CELL_LEPTON;
 }
 
 static WarheadTypeClass const * Temporal_Warhead(TechnoClass const * owner)
@@ -199,6 +202,10 @@ HRESULT STDMETHODCALLTYPE TemporalClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x0071A760
 void TemporalClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Warped targets skip the regular Techno AI that expires the hover flag.
+	if (Target) Target->IsMouseHovering = false;
+#endif
 	if (Target != NULL && Target->TemporalTargetingMe == this && NextTemporal != NULL) {
 		Target->TemporalTargetingMe = NULL;
 		Target->BeingWarpedOut = false;
@@ -560,6 +567,7 @@ void TemporalClass::Fire(TechnoClass * target)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!CanWarpTarget(target) || !Owner || Owner->TemporalTargetingMe) return;
+	if (Owner->InOpenToppedTransport && Owner->Transporter && Owner->Transporter->IsBeingWarpedOut()) return;
 	const auto *temporalWeapon = Active_Weapon();
 	if (!temporalWeapon || temporalWeapon->Attack <= 0) return;
 #endif
@@ -586,6 +594,18 @@ void TemporalClass::Fire(TechnoClass * target)
 		if (Target->TemporalTargetingMe == NULL) {
 			Target->TemporalTargetingMe = this;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Target->LocomotorTarget) Target->ReleaseLocomotor(true);
+			// Only the first freeze needs to interrupt the passengers. Each
+			// temporal link can own a different target or share a chain.
+			if (Target->TClass->OpenTopped) {
+				int remaining = Target->Cargo.How_Many();
+				for (auto* rider = Target->Cargo.Attached_Object(); rider && remaining-- > 0;) {
+					auto* next = As_Foot(rider->Next);
+					TemporalClass* link = rider->TemporalImUsing;
+					if (link && link->Owner == rider && link->Target) link->LetGo();
+					rider = next;
+				}
+			}
 			if (Target->Effects.Head) Target->Effects.Hide(false);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

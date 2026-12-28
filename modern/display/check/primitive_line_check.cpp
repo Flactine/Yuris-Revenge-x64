@@ -675,9 +675,13 @@ bool Check_Laser(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& t
     Pixels p;
     if (!Read(target,p)) return false;
     const auto at = [&](int x, int y) { return p[y*Width+x]; };
-    for (int y = 22; y <= 50; ++y) if (!Check(at(112,y) == 0, "black laser core")) return false;
-    if (!Check(at(112,21) && at(112,21) != Background && at(112,12) == Background &&
-        at(265,80) == 0x4001 && at(275,80) == 0x4001 && at(264,80) == Background &&
+    const auto green = [&](int x, int y) { return (at(x,y) >> 5) & 63; };
+    if (!Check(at(112,36) == 0 && at(112,35) != 0 && at(112,35) == at(112,37) &&
+        at(112,21) != Background && at(112,21) == at(112,51) && at(112,12) == Background,
+        "black laser must fade to its rim symmetrically")) return false;
+    if (!Check(at(270,80) == 0x4001 && green(270,80) < green(268,80) &&
+        green(268,80) < green(265,80) && green(265,80) < green(264,80) &&
+        at(265,80) == at(275,80) && at(264,80) == Background &&
         at(32,95) == 0x18e3 && at(32,96) == Background && at(6,112) == 0x07e0 &&
         at(77,121) == 0x07e0 && at(78,121) == Background, "laser width, fade, rim or clip")) return false;
     return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::Laser, [&] {
@@ -685,6 +689,7 @@ bool Check_Laser(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& t
         Draw_Laser(target, Area, {260,27}, {5,114}, 22, -17, 1, 0xff0000, 0, 1.f);
         Draw_Laser(target, {5,3,240,128}, {127,160}, {95,-21}, 11, -29, 32, 0x280010, 0x509933, .63f);
         Draw_Laser(target, Area, {31,5}, {31,140}, 0, 0, 0, 0, 0, 1.f);
+        Draw_Laser(target, Area, {115,92}, {117,89}, -22, -27, 36, 0xc80a0a, 0, .5f);
         return true;
     });
 }

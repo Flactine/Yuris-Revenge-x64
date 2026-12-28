@@ -12,6 +12,11 @@ static const uint RgbMultiplyingLineMode = 0x306u;
 void DrawLaser(Command c, uint row, uint firstX, uint end, uint scanline) {
     const Row s = rows[c.firstRow];
     const int radius = int(c.shadeOffset)*16, rim = 2 + min(7, int(c.shadeOffset)/3);
+    // Coverage approximates (1-u)*exp(-u), with u the normalized
+    // perpendicular distance. Q8 polynomial, one reciprocal per strip row.
+    // Fade alpha, not RGB: even a black beam fades into the background.
+    const int extent = radius + (s.depthOffset ? (rim-1)*16 : 0);
+    const int inverse = (16777216 + extent/2)/extent;
     const int3 inner = int3(c.tint >> 16, (c.tint >> 8) & 255u, c.tint & 255u);
     const int3 outer = int3(s.depthOffset >> 16, (s.depthOffset >> 8) & 255u, s.depthOffset & 255u);
     const int py = int(row) - asint(s.rleSize);
@@ -21,8 +26,12 @@ void DrawLaser(Command c, uint row, uint firstX, uint end, uint scanline) {
         const int cap = clamp((16 + min(along, int(s.firstColumn) - along))*16, 0, 256);
         if (!cap) continue;
         const int d = (abs(px*s.leadSkip - py*s.baseZ) + 256) >> 9;
-        const int core = clamp((radius - d)*16, 0, 256);
-        const int coverage = s.depthOffset ? clamp(256 + (radius - 16 - d)*16/rim, 0, 256) : core;
+        if (d >= extent) continue;
+        const int q = max(0, 256 - ((d*inverse + 32768) >> 16));
+        const int curve = 96 + ((q*(80 + ((q*80 + 128) >> 8)) + 128) >> 8);
+        const int coverage = radius == 16 ? q : (q*curve + 128) >> 8;
+        const int core = !s.depthOffset ? coverage : radius == 16 ? max(0, (16-d)*16)
+            : (coverage*clamp(2*q-128, 0, 256) + 128) >> 8;
         if (!coverage) continue;
         const uint offset = scanline + col;
         const uint packed = colorDepth[offset];

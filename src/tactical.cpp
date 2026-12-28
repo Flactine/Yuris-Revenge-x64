@@ -129,6 +129,7 @@ namespace FPSCounter { extern unsigned CurrentFrameRate; }
 #include "palette_bank.h"
 #include "game/battlefield_bounds.h"
 #include "game/gpu_sprite_batch.h"
+#include "display/bloom_settings.h"
 #include "display/water_settings.h"
 #include "display/lighting_controls.h"
 #include "game/building_shadow.h"
@@ -1461,6 +1462,34 @@ int32_t BattleArt(const YR_BStampV1* rows,uint32_t n,ConvertClass* remap) noexce
 int32_t __cdecl BattleStamps(const YR_BStampV1* rows,uint32_t n) noexcept {
 	return BattleArt(rows,n,nullptr);
 }
+#if defined(YR_X64_DX11)
+int32_t __cdecl DrawBattleLasers(const YR_BTrailSegmentV1* rows,uint32_t n) noexcept {
+	const auto key=GameExtensions::Battle::LocalProvider();
+	if (!key || !battleSurface || !TacticalMap || !rows || !n || markerPass) return 0;
+	if (drawingProvider!=key) { drawingProvider=key; remainingPrimitives=4096; }
+	if (n>remainingPrimitives) return 0;
+	remainingPrimitives-=n;
+	YR::Display::BloomEmissionScope emission(YR::Display::bloomSettings.laser);
+	const auto valid=[](const YR_BPointV1& p) {
+		return p.x>=-4096 && p.x<=TacticalRect.Width+4096 && p.y>=-4096 &&
+			p.y<=TacticalRect.Height+4096 && p.z>=-32767 && p.z<=32767;
+	};
+	// Only the submitted segments, once per presentation. The existing
+	// depth-line queue clips the ribbon, with no per-width line allocation.
+	int accepted=0;
+	for (uint32_t i=0;i<n;++i) {
+		const auto& p=rows[i];
+		if (p.struct_size<sizeof(p) || p.rgb>0xffffff || !p.thickness || p.thickness>4096 ||
+			!p.opacity || p.opacity>256 || !valid(p.a) || !valid(p.b)) continue;
+		const int za=-TacticalMap->Z_Lepton_To_Pixel(p.a.z)-2;
+		const int zb=-TacticalMap->Z_Lepton_To_Pixel(p.b.z)-2;
+		YR::Display::Draw_Laser(*battleSurface,TacticalRect,Point2D(p.a.x,p.a.y),Point2D(p.b.x,p.b.y),
+			za,zb,int(p.thickness),p.rgb,0,p.opacity/256.f);
+		++accepted;
+	}
+	return accepted;
+}
+#endif
 int32_t __cdecl DrawBattleBatch(const YR_BPrimitiveV1* rows,uint32_t n) noexcept {
 	const auto key=GameExtensions::Battle::LocalProvider();
 	if (!key || !battleSurface || !rows || !n) return 0;
@@ -1860,10 +1889,13 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		LaserDrawClass::Draw_All();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (GameExtensions::Battle::Enabled(YR_B_RENDER)) {
-			auto e=GameExtensions::Battle::Native(YR_B_RENDER,0,PlayerPtr);
+			auto e=GameExtensions::Battle::Native(YR_B_RENDER,sizeof(YR_BRenderV1),PlayerPtr);
 			e.type_index=GameExtensions::Battle::Widget::TargetMode(Map.IsTargettingMode,SuperWeaponTypes.Count());
 			e.kind=Session.MultiplayerObserver ? 1 : 0;
 			e.data.render={TacticalRect.Width,TacticalRect.Height,TacPixelX,TacPixelY,DrawBattleBatch,BattleStamps,BattleProject,BattleBlend};
+#if defined(YR_X64_DX11)
+			e.data.render.lasers=DrawBattleLasers;
+#endif
 			battleSurface=surface;
 			drawingProvider=rasterProvider=0;
 			GameExtensions::Battle::Reduce(e);

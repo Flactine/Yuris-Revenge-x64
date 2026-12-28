@@ -256,6 +256,14 @@ int SchemeHash(char const * str)
 // FUNCTION: GAMEMD 0x00626690
 DynamicVectorClass<ColorScheme *> * __fastcall GetPaletteSchemesFromIterator(HashIterator * it)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A missing theater file leaves this node empty, not the rest of the table.
+	while (auto* key = DAT_00AC48F0->Table->Next(it)) {
+		auto** node = DAT_00AC48F0->Table->Find(*key);
+		if (node && *node && (*node)->Schemes) return (*node)->Schemes;
+	}
+	return nullptr;
+#else
 	HashString * key = DAT_00AC48F0->Table->Next(it);
 	if (key == 0) {
 		return(0);
@@ -266,6 +274,7 @@ DynamicVectorClass<ColorScheme *> * __fastcall GetPaletteSchemesFromIterator(Has
 	}
 	SchemeNode * entry = *node;
 	return(entry->Schemes);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006267A0

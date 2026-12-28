@@ -1231,7 +1231,12 @@ void SuperClass::Launch(Cell const & cell, bool player)
 					Coord sound = start;
 					Coord launch(start.X, start.Y, start.Z + 20000);
 					BulletTypeClass const * btype = wtype->Bullet;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					BulletClass * bullet = Create_Bullet(btype, cellptr, NULL, wtype->Attack, wtype->WarheadPtr, wtype->MaxSpeed, wtype->IsBright);
+					if (!bullet) break;
+#else
 					BulletClass * bullet = Create_Bullet(btype, cellptr, NULL, wtype->Attack, wtype->WarheadPtr, wtype->MaxSpeed, false);
+#endif
 					bullet->Set_Weapon_Type(wtype);
 					HouseClass::PsiWarn(House, cellptr, bullet, "PSIWARN");
 					if (bullet != NULL) {

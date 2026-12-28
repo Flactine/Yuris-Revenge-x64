@@ -84,8 +84,9 @@ inline bool Begin_Voxel_Part(VoxelLibrary& voxel, const MotionLibrary& motion, i
     for (unsigned i = 0; i < count; ++i) {
         const auto [index, sample] = selection.empty() ? VoxelLayerPose{i, frame} : selection[i];
         if (index >= layers || unsigned(voxel.Get_Layer(index).InfoIndex) >= voxel.Get_Layer_Info_Count()) return false;
-        VoxelDrawSystem::Prep_For_Object(&voxel, index, 0,
-            VoxelCameraMatrix * (matrix * motion.Get_Layer_Matrix(index, sample)));
+        const auto& transform = motion.Get_Layer_Matrix(index, sample);
+        if (VoxelDrawSystem::Skip_Hidden_HVA(transform)) continue;
+        VoxelDrawSystem::Prep_For_Object(&voxel, index, 0, VoxelCameraMatrix * (matrix * transform));
     }
     return true;
 }
@@ -93,8 +94,9 @@ inline bool Begin_Voxel_Part(VoxelLibrary& voxel, const MotionLibrary& motion, i
 inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionInput& layer,
     VoxelExtraLayers& extra, SurfaceRegion& region, bool useDepth, unsigned selected = 0)
 {
-    const auto count = selected ? selected : model.Get_Layer_Count();
-    if (count > model.Get_Layer_Count()) return false;
+    const auto requested = selected ? selected : model.Get_Layer_Count();
+    if (requested > model.Get_Layer_Count() || VoxelDrawSystem::HiddenHVALayers >= requested) return false;
+    const auto count = requested - VoxelDrawSystem::HiddenHVALayers;
     if (count == 1 && !useDepth) {
         return VoxelRenderData[0].VoxLib == &model && VoxelDrawSystem::Prepare_Dx11_Projection(layer, region);
     }
@@ -502,6 +504,7 @@ public:
         auto* motion = model.MotLib;
         if (!voxel || !motion) return true; // Draw_Voxel skips missing parts.
         if (count == parts.size() || !Begin_Voxel_Part(*voxel, *motion, frame, matrix)) return false;
+        if (!VoxelRenderDataCount) return true;
         return Add_Prepared(*voxel, anchor, atlas, &matrix);
     }
 
@@ -558,6 +561,7 @@ public:
 
     // Per-part flag, since cached RLE and first-render parts can be mixed.
     void Remap_Last() { if (count) parts[count - 1].remapIndex = true; }
+    unsigned Part_Count() const { return count; }
     const Rect& Bounds() const { return bounds; }
     VoxelProjectionInput View(const unsigned char* translation) const
     {

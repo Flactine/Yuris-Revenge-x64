@@ -404,7 +404,8 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 		}
 	} else {
 
-		if (Distance(Point2D(LinkedTo->Center_Coord()), Point2D(HeadToCoord)) < 16) {
+		const int remaining = Distance(Point2D(LinkedTo->Center_Coord()), Point2D(HeadToCoord));
+		if (remaining < 16) {
 
 			LinkedTo->Mark(MARK_UP);
 
@@ -484,7 +485,12 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 
 			Cell old_cell = LinkedTo->Get_Cell();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Stop at the reserved spot without skipping the cell/bridge transition below.
+			Coord new_coord = remaining <= speed ? HeadToCoord : Move_Coord(LinkedTo->Get_Coord(), desired_facing, speed);
+#else
 			Coord new_coord = Move_Coord(LinkedTo->Get_Coord(), desired_facing, speed);
+#endif
 			Cell new_cell = new_coord;
 
 			bool moved = (old_cell != new_cell);

@@ -80,6 +80,10 @@
 #include "swizzle.h"
 #include "tactical.h"
 #include "techno.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/observer_visibility.h"
+#include "game/common_conversion.h"
+#endif
 #include "tiberium.h"
 #include "tracker.h"
 #include "bench.hh"
@@ -276,7 +280,7 @@ AnimClass::AnimClass(AnimTypeClass const * type, Coord const & coord, int timede
 	Invisible(false),
 	PowerOff(false)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, AnchorMode(0), FiringOwnerResolved(false), YR_RAW_LINK(AnimationInvoker)(nullptr)
+	, AnchorMode(0), FiringOwnerResolved(false), YR_RAW_LINK(AnimationInvoker)(nullptr), YR_RAW_LINK(ParentBuilding)(nullptr)
 #endif
 {
 	PaletteName[0] = 0;
@@ -450,7 +454,7 @@ AnimClass::AnimClass(void) :
 	Invisible(false),
 	PowerOff(false)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, AnchorMode(0), FiringOwnerResolved(false), YR_RAW_LINK(AnimationInvoker)(nullptr)
+	, AnchorMode(0), FiringOwnerResolved(false), YR_RAW_LINK(AnimationInvoker)(nullptr), YR_RAW_LINK(ParentBuilding)(nullptr)
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -564,6 +568,19 @@ AnimType Anim_From_Name(char const * name)
 	return(ANIM_NONE);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Called just after a flying parent changes layer. Even an attachment
+// already on that layer must follow the newly submitted parent.
+void Resubmit_Attached_Anims(ObjectClass* owner)
+{
+	if (!owner || !owner->IsAnimAttached) return;
+	AnimAttachments.Resubmit(owner, [owner](AnimClass* anim) {
+		if (anim && anim->OwnerObject == owner && anim->IsActive && !anim->IsInLimbo)
+			Map.Submit(anim);
+	});
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00422B80
 void Shorten_Attached_Anims(ObjectClass * obj)
 {
@@ -639,7 +656,7 @@ YR_BReplyV1 GameExtensions::Battle::AnimDraw(const AnimClass& a) noexcept
 	d.translucent=a.Type->Translucent;
 	d.observer=Session.MultiplayerObserver!=0;
 	const TechnoClass* attached=a.OwnerObject && a.OwnerObject->Is_Techno() ?
-		static_cast<const TechnoClass*>(a.OwnerObject) : nullptr;
+		static_cast<const TechnoClass*>(a.OwnerObject) : a.ParentBuilding;
 	const auto* actor=attached ? attached : a.AnimationInvoker;
 	d.parent_owner=HouseKey(attached ? attached->House : a.Owner);
 	if (actor) {
@@ -812,6 +829,10 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!Type) return;
+	if (OwnerObject && OwnerObject->Is_Techno()) {
+		const auto* owner=static_cast<const TechnoClass*>(OwnerObject);
+		if (owner->MindControlRingAnim==this && (owner->Cloak==CLOAKED || owner->Cloak==UNCLOAKING)) return;
+	}
 	const auto draw=GameExtensions::Battle::AnimDraw(*this);
 	if (draw.value==2) return;
 #endif
@@ -957,7 +978,11 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 			} else if (LightConvert != NULL) {
 				convert = LightConvert;
 				if (!Type->UseNormalLight) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					brightness = Type->Makes_Infantry() ? Map[Render_Coord().As_Cell()].Brightness : TintColor;
+#else
 					brightness = TintColor;
+#endif
 				}
 			} else {
 				convert = AnimDrawer;
@@ -973,10 +998,20 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 			}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!Type->UseNormalLight && OwnerObject && OwnerObject->Fetch_RTTI()==RTTI_UNIT) {
-				const auto* unit=static_cast<const UnitClass*>(OwnerObject);
-				if (unit->DeployAnim==this)
-					brightness=GameExtensions::Battle::AirArt::JumpjetLight(*unit,brightness,unit->HeightAGL,0,true);
+			const UnitClass* deployUnit = nullptr;
+			bool unitDrawer = false;
+			if (OwnerObject && OwnerObject->Fetch_RTTI() == RTTI_UNIT) {
+				const auto* unit = static_cast<const UnitClass*>(OwnerObject);
+				if (unit->DeployAnim == this) {
+					deployUnit = unit;
+					const auto* art = GameExtensions::RuleViews::Type(unit->Techno_Type_Class());
+					unitDrawer = (!art || art->deploy_unit_drawer) && unit->IsClearlyVisibleTo(PlayerPtr);
+					if (unitDrawer && !Type->UseNormalLight) {
+						const int light = GameExtensions::Battle::AirArt::JumpjetLight(*unit,
+							Map[unit->Get_Cell()].Brightness, unit->HeightAGL, 0, true);
+						brightness = unit->GetEffectTintIntensity(unit->Apparent_Brightness(light));
+					}
+				}
 			}
 			if (Type->CustomPalette[0]) convert = AresUI::Palette(Type->CustomPalette, convert);
 			ConvertClass* paletteOverride=GameExtensions::Battle::AnimPalette(draw);
@@ -1019,15 +1054,36 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 			}
 
 			WORD tint = 0;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (unitDrawer) {
+				if (deployUnit->IsIronCurtained()) tint |= YR::View::ProtectionTint(*deployUnit);
+				if (deployUnit->TechnoClass::Berzerk) tint |= YR::View::ColorAddTint(Rule->BerserkColor);
+				if (deployUnit->Targeting_Airstrike()) tint |= YR::View::ColorAddTint(Rule->LaserTargetColor);
+				if (GameExtensions::Battle::Enabled(YR_B_TINT))
+					tint = GameExtensions::Battle::Tint(*deployUnit, tint);
+				if (GameExtensions::Battle::Enabled(YR_B_COLORIZE)) {
+					int light = brightness;
+					GameExtensions::Battle::Colorize(*deployUnit, YR_B_COLOR_ATTACHMENT,
+						Map[deployUnit->Get_Cell()].Is_Shrouded(), light, tint);
+					if (!Type->UseNormalLight) brightness = light;
+				}
+			}
+#endif
 #if defined(YR_X64_DX11)
 			const BuildingClass* surfaceOwner = nullptr;
 #endif
 			if (IsBuildingAnim) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				BuildingClass* building = ParentBuilding;
+				if (building && (!building->IsActive || building->IsInLimbo)) building=nullptr;
+#else
 				BuildingClass * building = Map[Center_Coord()].Cell_Building();
+#endif
 #if defined(YR_X64_DX11)
 				if (shapefile == measuredImage && !Type->Tiled && !Type->YDrawOffset) surfaceOwner = building;
 #endif
 				if (building != NULL) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 					if (building->Targeting_Airstrike() != NULL) {
 						BYTE red = Rule->ColorAdd[Rule->LaserTargetColor].Get_Red();
 						BYTE green = Rule->ColorAdd[Rule->LaserTargetColor].Get_Green();
@@ -1040,6 +1096,12 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 						default: tint |= (((green >> 1) | (red << 5)) << 5) | blue;
 						}
 					}
+#else
+					if (building->Targeting_Airstrike()) tint |= YR::View::AirstrikeTint(*building);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (building->IsIronCurtained()) tint |= YR::View::ProtectionTint(*building);
+#else
 					if (building->IsIronCurtained() && building->ForceShielded == 1) {
 						BYTE red = Rule->ColorAdd[Rule->ForceShieldColor].Get_Red();
 						BYTE green = Rule->ColorAdd[Rule->ForceShieldColor].Get_Green();
@@ -1052,11 +1114,16 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 						default: tint |= (((green >> 1) | (red << 5)) << 5) | blue;
 						}
 					}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
                     if (GameExtensions::Battle::Enabled(YR_B_TINT))
                         tint=GameExtensions::Battle::Tint(*building,tint);
-                    if (GameExtensions::Battle::Enabled(YR_B_COLORIZE))
-                        GameExtensions::Battle::Colorize(*building,YR_B_COLOR_ATTACHMENT,Map[Center_Coord()].Is_Shrouded(),brightness,tint);
+                    if (GameExtensions::Battle::Enabled(YR_B_COLORIZE)) {
+                        int adjusted=brightness;
+                        GameExtensions::Battle::Colorize(*building,YR_B_COLOR_ATTACHMENT,
+                            Map[Center_Coord()].Is_Shrouded(),adjusted,tint);
+                        if (!Type->UseNormalLight) brightness=adjusted;
+                    }
 #endif
 				}
 			}
@@ -1140,7 +1207,18 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 #else
 				if (Type->Shadow) {
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Point2D shadowPoint = point;
+					int shadowZ = Height;
+					if (deployUnit && deployUnit->HeightAGL > 0) {
+						const Coord floor = Map[deployUnit->Get_Cell()].Center_Coord();
+						TacticalMap->Coord_To_Pixel(floor, shadowPoint);
+						shadowZ = floor.Z;
+					}
+					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum + shapefile->Get_Count() / 2, shadowPoint, cliprect, ShapeFlags_Type((flags & ~SHAPE_TRANSLUCENT75) | SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN), 0, -2 - TacticalMap->Z_Lepton_To_Pixel(shadowZ), ZGRAD_GROUND, 1000, 0, 0, 0, Point2D(0, 0));
+#else
 					Draw_Shape(*LogicalSurface, *convert, shapefile, shapenum + shapefile->Get_Count() / 2, point, cliprect, ShapeFlags_Type((flags & ~SHAPE_TRANSLUCENT75) | SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_DARKEN), 0, -2 - TacticalMap->Z_Lepton_To_Pixel(Height), ZGRAD_GROUND, 1000, 0, 0, 0, Point2D(0, 0));
+#endif
 				}
 			}
 		}
@@ -1376,9 +1454,17 @@ void AnimClass::AI(void)
 	}
 
 	if (IsActive && !UnableToContinue) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (Type->TrailerAnim && Type->TrailerSeperation > 0 &&
+			(Type->TrailerSeperation == 1 || Frame % Type->TrailerSeperation == 0)) {
+			if (auto* child = new AnimClass(Type->TrailerAnim, Center_Coord(), 1, 1))
+				GameExtensions::Battle::BindOwnedAnimation(*child, AnimationInvoker, Owner);
+		}
+#else
 		if (Type->TrailerAnim != NULL && (Type->TrailerSeperation == 1 || (Frame % Type->TrailerSeperation == 0))) {
 			new AnimClass(Type->TrailerAnim, Center_Coord(), 1);
 		}
+#endif
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1872,6 +1958,13 @@ void AnimClass::Detach(AbstractClass const * target, bool all)
 {
 	BASECLASS::Detach(target, all);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the original (possibly customized) ring across a cloak or pack.
+	if (target && target==OwnerObject && OwnerObject->Is_Techno()) {
+		const auto* owner=static_cast<const TechnoClass*>(OwnerObject);
+		if (owner->MindControlRingAnim==this &&
+			(all ? YR::Common::Conversion::Engine::RetainsControlDuringPacking(*owner)
+				: YR::View::DetachingForCloak(*owner))) return;
+	}
 	if (!all && target && target==OwnerObject && Type && GameExtensions::Battle::Enabled(YR_B_KEEP_ANIM)) {
 		auto e=GameExtensions::Battle::Native(YR_B_KEEP_ANIM,0,Owner,OwnerObject,AnimationInvoker);
 		e.instance=ID;
@@ -1880,6 +1973,7 @@ void AnimClass::Detach(AbstractClass const * target, bool all)
 		if (GameExtensions::Battle::Reduce(e,0,1)==1) return;
 	}
 	if (all && target && AnimationInvoker==target) AnimationInvoker=nullptr;
+	if (all && target && ParentBuilding==target) ParentBuilding=nullptr;
 #endif
 	if (OwnerObject == target && target != NULL) {
 		Map.Remove(this);
@@ -1955,6 +2049,7 @@ HRESULT STDMETHODCALLTYPE AnimClass::Load(IStream * stream)
 		Swizzle_Pointer(&YR_RAW_LINK(AttachedBullet));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&YR_RAW_LINK(AnimationInvoker));
+		Swizzle_Pointer(&YR_RAW_LINK(ParentBuilding));
 #endif
 		Swizzle_Pointer(&Owner);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2013,6 +2108,7 @@ void AnimClass::Compute_CRC(CRCEngine & crc) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(int(AnchorMode));crc(FiringOwnerResolved);
 	crc(AnimationInvoker ? AnimationInvoker->Fetch_ID() : -1);
+	crc(ParentBuilding ? ParentBuilding->Fetch_ID() : -1);
 #endif
 	crc((int)unknown_D0);
 	crc(TintColor);

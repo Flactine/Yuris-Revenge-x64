@@ -159,6 +159,9 @@ void VoxelDrawSystem::Reset(void)
 {
 	static int _need_buffer_init = true;
 
+#if defined(YR_X64_DX11) || (defined(YR_MODERN_BUILD) && defined(_WIN64))
+	HiddenHVALayers = 0;
+#endif
 	VoxelRenderDataCount = 0;
 	VoxelShadowRenderDataCount = 0;
 
@@ -287,6 +290,7 @@ void VoxelDrawSystem::Prep_For_Object(VoxelLibrary * voxlib, int layer, int info
 #if defined(YR_X64_DX11)
 void VoxelDrawSystem::Begin_Dx11_Projection()
 {
+	HiddenHVALayers = 0;
 	VoxelRenderDataCount = 0;
 	VoxelShadowRenderDataCount = 0;
 	MinVoxelBounds = Vector3(10000, 10000, 10000);

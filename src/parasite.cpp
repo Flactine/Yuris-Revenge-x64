@@ -734,10 +734,24 @@ void ParasiteClass::TryInfect(FootClass * target)
 	Clear_Grapple();
 	DamageDeliveryTimer = 0;
 	if (!CanInfect(target)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const Cell previous=Owner->LastAdjacencyCell;
+		if (previous==CELL_NONE || !Map.In_Radar(previous) ||
+			!Owner->Unlimbo(Map[previous].Center_Coord(),DIR_N)) {
+			const auto* type=Owner->Techno_Type_Class();
+			const Cell alternate=type && previous!=CELL_NONE && Map.In_Radar(previous) ?
+				Map.Nearby_Location(previous,type->Speed,-1,type->MZone) : CELL_NONE;
+			if (alternate==CELL_NONE || !Owner->Unlimbo(Map[alternate].Center_Coord(),DIR_N)) {
+				Owner->Delete_Me();
+				return;
+			}
+		}
+#else
 		if (!Owner->Unlimbo(Map[Owner->LastAdjacencyCell].Center_Coord(), DIR_N)) {
 			Owner->Delete_Me();
 			return;
 		}
+#endif
 		Owner->vt_entry_48C(false, false, false, NULL);
 		Map.RevealArea3(Coord(Owner->Position), Owner->LastSightRange - 3, Owner->LastSightRange + 2, 0);
 		if (!Owner->HaveMegaMission()) {

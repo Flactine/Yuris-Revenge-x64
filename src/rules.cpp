@@ -7,6 +7,7 @@
 #include "geometry.h"
 #include "rules.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "display/rle_blend.h"
 #include "game/ares_ore.h"
 #include "game/debug_log.h"
 #include "game/sight_cells.h"
@@ -153,6 +154,7 @@ RulesClass::RulesClass(void) :
 	AllowParallelAIQueues(true),
 	TogglePowerAllowed(false), DebugKeysEnabled(true),
 	FixDestroyableCliffs(true), FixCratesOnLoad(true),
+	FixTransparencyBlitters(true), ReloadInTransport(false), BalloonHoverPathingFix(-1),
 	ArtImageSwap(false), UpdateOccupiers(false), UpdatePassengers(false), UpdateParasites(false), ExtendedScatterAction(false),
 	TogglePowerDelay(45),
 	IQTogglePower(-1),
@@ -1004,6 +1006,10 @@ void RulesClass::Initialize(CCINIClass & ini)
 	DebugKeysEnabled = true;
 	FixDestroyableCliffs = true;
 	FixCratesOnLoad = true;
+	FixTransparencyBlitters = true;
+	if (this == Rule) YR::Display::fixTransparencyBlitters = FixTransparencyBlitters;
+	ReloadInTransport = false;
+	BalloonHoverPathingFix = -1;
 	ArtImageSwap = false;
 	UpdateOccupiers=UpdatePassengers=UpdateParasites=ExtendedScatterAction=false;
 	AresTunnels::Reset();
@@ -1820,6 +1826,11 @@ bool RulesClass::General(CCINIClass const & ini)
 	DebugKeysEnabled = ini.Get_Bool("GlobalControls", "DebugKeysEnabled", DebugKeysEnabled);
 	FixDestroyableCliffs = ini.Get_Bool("General", "Ares.FixDestroyableCliffs", FixDestroyableCliffs);
 	FixCratesOnLoad = ini.Get_Bool("General", "Ares.FixCratesOnLoad", FixCratesOnLoad);
+	FixTransparencyBlitters = ini.Get_Bool("General", "FixTransparencyBlitters", FixTransparencyBlitters);
+	if (this == Rule) YR::Display::fixTransparencyBlitters = FixTransparencyBlitters;
+	ReloadInTransport = ini.Get_Bool("General", "ReloadInTransport", ReloadInTransport);
+	if (ini.Is_Present("General", "BalloonHoverPathingFix"))
+		BalloonHoverPathingFix = ini.Get_Bool("General", "BalloonHoverPathingFix", BalloonHoverPathingFix > 0);
 	int choice{};
 	const int updates=(UpdateOccupiers ? 1 : 0)|(UpdatePassengers ? 2 : 0)|(UpdateParasites ? 4 : 0);
 	if (!GameExtensions::RuleViews::LayerOption(ini,PH_LAYER_UPDATES,updates,choice)) {
@@ -3582,6 +3593,7 @@ void RulesClass::Load(IStream * stream)
 		} while (++index < count);
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (this == Rule) YR::Display::fixTransparencyBlitters = FixTransparencyBlitters;
 	return S_OK;
 #endif
 }

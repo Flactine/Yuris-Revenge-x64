@@ -38,6 +38,10 @@
 #include "game/engine_conversion.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "capmgr.h"
+#include "airstrike.h"
+#include "parasite.h"
+#include "slavemgr.h"
+#include "spawnmgr.h"
 #include "game/engine_combat.h"
 #include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/rule_views.h"
@@ -76,10 +80,11 @@ struct WeaponManagers {
     bool mind{},infinite{};
     bool operator==(const WeaponManagers&) const = default;
 };
-WeaponManagers ManagersFor(const TechnoTypeClass& type,bool foot) noexcept {
+WeaponManagers ManagersFor(const TechnoTypeClass& type,bool foot,bool elite=false) noexcept {
     WeaponManagers out;
     auto read=[&](int slot) {
-        const auto* weapon=type.GetWeapon(slot)->Weapon;
+        const auto* weapon=elite && type.EliteWeapons[slot].Weapon
+            ? type.EliteWeapons[slot].Weapon : type.GetWeapon(slot)->Weapon;
         const auto* wh=weapon ? weapon->WarheadPtr : nullptr;
         if (!wh) return;
         if (wh->MindControl && !out.mind) {
@@ -121,6 +126,110 @@ bool CompatibleManagers(const TechnoTypeClass& old,const TechnoTypeClass& next,b
     reset=true;
     return current==wanted;
 }
+
+// Ares 3.0p1 new/typeconversion.html disallows gaining a temporal, mind
+// control or parasite weapon without its original controller. Preserve the
+// controller when changing away so a later conversion can use it again.
+// Check only the actor's fixed slots and direct links, before changing Class.
+struct AresManagerChange {
+    WeaponManagers wanted;
+    bool mind{}, temporal{}, parasite{}, spawns{}, slaves{}, strike{};
+
+    bool Prepare(const FootClass& actor,const TechnoTypeClass& from,const TechnoTypeClass& to) {
+        // A node resize or type replacement would orphan live aircraft or
+        // workers. A rate change leaves their running timers intact.
+        if (from.Spawns!=to.Spawns || from.Enslaves!=to.Enslaves) return false;
+        if (to.Spawns) {
+            if (from.SpawnsNumber!=to.SpawnsNumber) return false;
+            spawns=from.SpawnRegenRate!=to.SpawnRegenRate || from.SpawnReloadRate!=to.SpawnReloadRate;
+            const auto* manager=actor.SpawnManager;
+            if (spawns && (!manager || manager->Owner!=&actor || manager->SpawnType!=to.Spawns ||
+                manager->SpawnCount!=to.SpawnsNumber)) return false;
+        }
+        if (to.Enslaves) {
+            if (from.SlavesNumber!=to.SlavesNumber) return false;
+            slaves=from.SlaveRegenRate!=to.SlaveRegenRate || from.SlaveReloadRate!=to.SlaveReloadRate;
+            const auto* manager=actor.SlaveManager;
+            if (slaves && (!manager || manager->Owner!=&actor || manager->SlaveType!=to.Enslaves ||
+                manager->SlaveCount!=to.SlavesNumber)) return false;
+        }
+        if ((from.AirstrikeTeam>0)!=(to.AirstrikeTeam>0)) return false;
+        strike=to.AirstrikeTeam>0 && (from.AirstrikeTeam!=to.AirstrikeTeam ||
+            from.EliteAirstrikeTeam!=to.EliteAirstrikeTeam || from.AirstrikeTeamType!=to.AirstrikeTeamType ||
+            from.EliteAirstrikeTeamType!=to.EliteAirstrikeTeamType ||
+            from.AirstrikeRechargeTime!=to.AirstrikeRechargeTime ||
+            from.EliteAirstrikeRechargeTime!=to.EliteAirstrikeRechargeTime);
+        if (strike) {
+            const auto* air=actor.Airstrike;
+            if (!air || air->Owner!=&actor || air->IsOnMission || air->FirstObject || air->Target ||
+                !to.AirstrikeTeamType || (to.EliteAirstrikeTeam>0 && !to.EliteAirstrikeTeamType)) return false;
+        }
+
+        // The Gunner passenger and vehicle must still exchange their
+        // original controllers on exit, even when neither fixed slot changes.
+        if (from.Gunner!=to.Gunner && actor.Cargo.Is_Something_Attached()) return false;
+        const bool elite=actor.Veterancy.Is_Elite();
+        if (from.Weapons[0].Weapon==to.Weapons[0].Weapon && from.Weapons[1].Weapon==to.Weapons[1].Weapon &&
+            (!elite || (from.EliteWeapons[0].Weapon==to.EliteWeapons[0].Weapon &&
+                        from.EliteWeapons[1].Weapon==to.EliteWeapons[1].Weapon))) return true;
+        const auto prior=ManagersFor(from,true,elite);
+        wanted=ManagersFor(to,true,elite);
+        mind=prior.mind!=wanted.mind || prior.control!=wanted.control || prior.infinite!=wanted.infinite;
+        if (mind) {
+            const auto* manager=actor.CaptureManager;
+            // Never evict a victim from inside a type change. The public
+            // controller-reset service owns its own release transaction.
+            if (wanted.mind && (!manager || (!wanted.infinite && wanted.control<=0))) return false;
+            if (manager && (manager->Owner!=&actor || (!wanted.infinite &&
+                manager->ControlNodes.Count()>wanted.control))) return false;
+            mind=manager!=nullptr;
+        }
+        temporal=prior.temporalSlot!=wanted.temporalSlot || prior.temporal!=wanted.temporal;
+        if (temporal) {
+            // An occupied Gunner temporarily exchanges controllers with its
+            // passenger. Neither side may rewrite the other one's slot.
+            if ((from.Gunner && actor.Cargo.Is_Something_Attached()) ||
+                (actor.Transporter && actor.Transporter->TClass && actor.Transporter->TClass->Gunner)) return false;
+            temporal=wanted.temporalSlot>=0;
+            if (temporal && (!actor.TemporalImUsing || actor.TemporalImUsing->Owner!=&actor)) return false;
+        }
+        if (prior.parasiteSlot!=wanted.parasiteSlot) {
+            const auto* infection=actor.ParasiteImUsing;
+            parasite=wanted.parasiteSlot>=0;
+            if ((parasite && !infection) || (infection && (infection->Owner!=&actor || infection->Victim))) return false;
+        }
+        return true;
+    }
+
+    void Commit(FootClass& actor,const TechnoTypeClass& to) const {
+        if (mind) {
+            actor.CaptureManager->MaxControlNodes=wanted.control;
+            actor.CaptureManager->InfiniteMindControl=wanted.infinite;
+        }
+        if (temporal) {
+            actor.TemporalImUsing->WeaponSlot=wanted.temporalSlot;
+            actor.TemporalImUsing->WarpPerStep=wanted.temporal;
+        }
+        if (parasite) actor.ParasiteImUsing->WeaponSlot=wanted.parasiteSlot;
+        if (spawns) {
+            actor.SpawnManager->RegenRate=to.SpawnRegenRate;
+            actor.SpawnManager->ReloadRate=to.SpawnReloadRate;
+        }
+        if (slaves) {
+            actor.SlaveManager->RegenRate=to.SlaveRegenRate;
+            actor.SlaveManager->ReloadRate=to.SlaveReloadRate;
+        }
+        if (strike) {
+            auto& air=*actor.Airstrike;
+            air.AirstrikeTeam=to.AirstrikeTeam;
+            air.EliteAirstrikeTeam=to.EliteAirstrikeTeam;
+            air.AirstrikeTeamType=to.AirstrikeTeamType;
+            air.EliteAirstrikeTeamType=to.EliteAirstrikeTeamType;
+            air.AirstrikeRechargeTime=to.AirstrikeRechargeTime;
+            air.EliteAirstrikeRechargeTime=to.EliteAirstrikeRechargeTime;
+        }
+    }
+};
 #endif
 
 // Match the ordered sound choices. DynamicVector's comparison does not compare entries.
@@ -152,7 +261,8 @@ void SyncPassengers(FootClass &transport, bool open)
     }
 }
 
-bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
+enum class ConversionPath { Ares, Deploy, Checked };
+bool Convert(TechnoClass &object, TechnoTypeClass *to, ConversionPath path = ConversionPath::Ares)
 {
     if (!to || !object.House || object.Strength <= 0 || !object.Is_Foot()) return false;
     auto const *from = object.Techno_Type_Class();
@@ -167,9 +277,14 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
     // Only a stationary simple deploy may replace the locomotor. Complete the
     // fallible COM work before changing any ownership or tactical state.
     auto &foot = static_cast<FootClass &>(object);
+    const bool deploying=path==ConversionPath::Deploy;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    AresManagerChange managers;
+    if (path!=ConversionPath::Checked && !managers.Prepare(foot,*from,*to)) return false;
+#endif
     ILocomotionPtr replacement;
     if (from->Locomotor != to->Locomotor) {
-        if (!deploying || kind != RTTI_UNIT || foot.IsAttackedByLocomotor || foot.LocomotorSource ||
+        if (!deploying || kind != RTTI_UNIT || foot.WarpingOut || foot.IsAttackedByLocomotor || foot.LocomotorSource ||
             FAILED(replacement.CreateInstance(to->Locomotor, nullptr, CLSCTX_ALL))) return false;
         // Jumpjet and Hover read their initial motion parameters from Class in
         // Link_To_Object. Restore the old identity before touching its counters.
@@ -180,7 +295,8 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
         unit.Class = original;
         if (FAILED(linked)) return false;
     }
-    if (object.TemporalImUsing && object.TemporalImUsing->Target) object.TemporalImUsing->LetGo();
+    if (object.TemporalImUsing && object.TemporalImUsing->Owner==&object && object.TemporalImUsing->Target)
+        object.TemporalImUsing->LetGo();
     auto &owner = *object.House;
     const bool tracked = object.CountedAsOwned;
     const bool active = !object.IsInLimbo;
@@ -202,6 +318,7 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, bool deploying = false)
         break;
     }
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (path!=ConversionPath::Checked) managers.Commit(foot,*to);
     if (GameExtensions::Modules::claimed) GameExtensions::Modules::ForgetClaims(object.Fetch_ID());
 #endif
     ProductionIndex::Converted(object);
@@ -295,7 +412,7 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
         if (const int count=b.Occupants.Count()) {
             if (!next.CanBeOccupied || old->Fort.Raidable || next.Fort.Raidable ||
                 old->CanOccupyFire!=next.CanOccupyFire || count>next.MaxNumberOccupants ||
-                unsigned(next.MaxNumberOccupants)>sizeof(next.MuzzleFlash)/sizeof(next.MuzzleFlash[0]) ||
+                unsigned(next.MaxNumberOccupants)>BuildingTypeClass::MaxGarrisonSlots ||
                 unsigned(b.FiringOccupantIndex)>=unsigned(count) ||
                 (next.Level==-1 && double(health)/next.MaxStrength<=Rule->ConditionRed)) return false;
             // At conversion only, check this fort's physical slots. A count
@@ -424,7 +541,7 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
             try { prepared=std::make_unique<CaptureManagerClass>(&object,wanted.control,wanted.infinite); }
             catch (...) { return false; }
         }
-        if (!Convert(object,&target)) return false;
+        if (!Convert(object,&target,ConversionPath::Checked)) return false;
         auto current=[&] {
             return holder.Matches(&object) && object.IsActive && !object.IsInLimbo && object.Strength>0 &&
                 !object.DestructionSettled && object.House==owner && object.Techno_Type_Class()==&target &&
@@ -451,7 +568,7 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
         return true;
     }
 #endif
-    return Convert(object, &target);
+    return Convert(object, &target, ConversionPath::Checked);
 }
 
 void AresConversion::Read(CCINIClass const &ini, TechnoTypeClass const &type)
@@ -520,15 +637,28 @@ bool Ares_Convert_Script(TechnoClass &object)
     return from && Convert(object, from->Conversion.Script);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool Ares_Can_Convert_Deploy(const UnitClass &unit)
+{
+    if (!unit.Class) return false;
+    const auto* target=unit.Class->Conversion.Deploy;
+    AresManagerChange managers;
+    return target && target!=unit.Class && managers.Prepare(unit,*unit.Class,*target);
+}
+#endif
+
 bool Ares_Convert_Deploy(UnitClass &unit)
 {
     if (!unit.Deployed || !unit.Class || !unit.Class->IsSimpleDeployer || !unit.Class->Conversion.Deploy) return false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (unit.WarpingOut) return false;
+#endif
     const int before=unit.Ammo;
     const auto* view=GameExtensions::RuleViews::Type(unit.Class);
     const int delta=view ? view->ammoDeploy.delta : 0;
     const bool apply=!unit.DeployAmmoApplied;
     const YR::Common::Combat::Engine::Identity identity(&unit);
-    const bool converted=Convert(unit,unit.Class->Conversion.Deploy,true);
+    const bool converted=Convert(unit,unit.Class->Conversion.Deploy,ConversionPath::Deploy);
     if (!identity.Matches(&unit)) return converted;
     if (apply) GameExtensions::RuleViews::ApplyDeploymentAmmo(unit,before,delta);
     if (converted) unit.Deployed=false;

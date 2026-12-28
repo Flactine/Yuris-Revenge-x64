@@ -356,6 +356,9 @@ HRESULT ShipLocomotionClass::End_Piggyback(ILocomotion **pointer)
 	if (Piggybacker != NULL) {
 		*pointer = Piggybacker;
 		Piggybacker.Detach();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Restore_Piggyback_Power(*pointer);
+#endif
 		return(S_OK);
 	}
 	return(S_FALSE);

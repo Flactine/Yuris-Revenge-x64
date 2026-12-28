@@ -2,6 +2,7 @@
 #include "vxl_benchmark.h"
 #include "vxl_benchmark_gpu.h"
 #include "dx11_sprite_raster.h"
+#include "rle_blend.h"
 #include "scene_color.h"
 #include "voxel_pose.h"
 #include "voxel_settings.h"
@@ -404,8 +405,20 @@ uint ShadeSun(uint pixel, uint alpha) {
     return rgb.x | rgb.y | rgb.z;
 }
 
+uint RleHalf565(uint a, uint b) {
+    return (a | b) - (((a ^ b) & 0xf7deu) >> 1u);
+}
+
 uint Blend565(uint source, uint background, uint blendMode, uint mask) {
-    // Match the RLE blitters' per-channel truncation before weighting.
+    // The high word can hold depth or material data, not a second color.
+    source &= 65535u;
+    background &= 65535u;
+    mask &= 65535u;
+    if (mask == 0xf7deu) {
+        uint mid = RleHalf565(source, background);
+        return blendMode == Blend50Mode ? mid : RleHalf565(mid, blendMode == Blend25Mode ? source : background);
+    }
+    // Classic blitters truncate each input before weighting.
     uint shift = blendMode == Blend50Mode ? 1u : 2u;
     uint src = (source >> shift) & mask;
     uint dst = (background >> shift) & mask;
@@ -613,7 +626,11 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
             }
             waterPlane[offset] = tag;
         }
-        [branch] if (worldEnd && (command.mode != ShadowMode || id >= worldEnd)) {
+        // A directional mask only attenuates the existing receiver, including
+        // one submitted after the world boundary. Clearing its tag here would
+        // punch a hole in rain/snow grading. Never re-enable a blocked pixel.
+        bool keepReceiver = command.mode == ShadowMode && (id < worldEnd || (command.tint >> 16) != 0u);
+        [branch] if (worldEnd && !keepReceiver) {
             // Only opaque winning bodies can replace a receiver. Transparent
             // effects, HUD art and foreground sprites are not solid surfaces.
             bool body = command.mode == 0u || command.mode == IndexedMode || command.mode == VoxelMode;
@@ -1244,7 +1261,7 @@ uint NativePixel(uint column, uint y, uint scanline) {
 }
 
 // CPU-resolved TMPs normally need exact RGB565 equality. A selection
-// overlay can also resolve a directional shadow on top of the water. Accept
+// overlay can also resolve a directional shadow on any visible tile. Accept
 // exactly that recorded receiver and shade, never a similar-looking HUD edit.
 bool TerrainMatches(Row data, uint pixel, uint tile, uint packed) {
     if ((packed & 65535u) == tile) return true;
@@ -2563,8 +2580,9 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 mode == Mode::PingPongGradient || mode == Mode::Chrono || Is_Depth_Line(mode) || Is_Scene_Effect(mode);
             const bool supported = terrain ? !(command.tint & ~SpriteRasterCommand::Tile_Material(255u, TileWaterMask::Mixed)) :
                 shadow ? (command.tint == 0x7befu || (command.tint >> 16)) :
-                blend ? (command.tint & 65535u) == ((mode == Mode::Blend50 || mode == Mode::Warp50 ||
-                    mode == Mode::Warp50Unlit) ? 0x7befu : 0x39e7u) :
+                blend ? ((command.tint & 65535u) == RleRoundedMask ||
+                    (command.tint & 65535u) == ((mode == Mode::Blend50 || mode == Mode::Warp50 ||
+                    mode == Mode::Warp50Unlit) ? 0x7befu : 0x39e7u)) :
                 direct || sprite;
             if (!supported) {
                 colors->status = ColorStatus888::UnsupportedBatch;

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "display/dx11_sprite_raster.h"
+#include "display/rle_blend.h"
 #include "display/scene_color.h"
 #include "palette_bank.h"
 #include <cstring>
@@ -186,7 +187,8 @@ inline std::optional<HudShapeDraw> Describe_Hud_Shape(const Surface& surface, co
         pixels += static_cast<std::size_t>(src.Y) * image.Width + src.X;
         return HudShapeDraw{dest, pixels, darken ? nullptr : palette, image.Width, 0, 0, mode, tint};
     }
-    return HudShapeDraw{dest, pixels, darken ? nullptr : palette, 0, src.Y, src.X, mode, tint};
+    return HudShapeDraw{dest, pixels, darken ? nullptr : palette, 0, src.Y, src.X, mode,
+                        blend ? RleBlendMask(tint) : tint};
 }
 
 // The caller owns packet storage, palette deduplication and rollback on a

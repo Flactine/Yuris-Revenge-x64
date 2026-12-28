@@ -8,6 +8,9 @@
 #include "blitter.h"
 
 #include <cstring>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "display/rle_blend.h"
+#endif
 
 inline int Skip_Leading_Pixels(unsigned char const * & sptr, int skipper)
 {
@@ -1189,6 +1192,9 @@ class RLEBlitTransLucent50 : public RLEBlitter {
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(50, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 
@@ -1205,7 +1211,11 @@ class RLEBlitTransLucent50 : public RLEBlitter {
 					length -= value;
 					dptr += value;
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					*dptr = blend(TranslateTable[value], *dptr);
+#else
 					*dptr = (T)((((*dptr) >> 1) & Mask) + ((TranslateTable[value] >> 1) & Mask));
+#endif
 					length -= 1;
 					dptr++;
 				}
@@ -1227,6 +1237,9 @@ class RLEBlitTransLucent50Alpha : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(50, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* ap = (unsigned short*)(a_buff);
@@ -1250,7 +1263,11 @@ class RLEBlitTransLucent50Alpha : public RLEBlitter
 					dptr += value;
 					ap += value;
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					*dptr = blend(TranslateTable[value | aLUT[*ap]], *dptr);
+#else
 					*dptr = (T)((((*dptr) >> 1) & Mask) + ((TranslateTable[value | aLUT[*ap]] >> 1) & Mask));
+#endif
 					length -= 1;
 					dptr++;
 					ap++;
@@ -1281,6 +1298,9 @@ class RLEBlitTransLucent50AlphaZRead : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(50, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* zp = (unsigned short*)(z_buff);
@@ -1313,7 +1333,11 @@ class RLEBlitTransLucent50AlphaZRead : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value | aLUT[*ap]], *dptr);
+#else
 						*dptr = (T)((((*dptr) >> 1) & Mask) + ((TranslateTable[value | aLUT[*ap]] >> 1) & Mask));
+#endif
 						length--;
 						dptr++;
 					} else {
@@ -1349,6 +1373,9 @@ class RLEBlitTransLucent50AlphaZReadWarp : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(50, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* zp = (unsigned short*)(z_buff);
@@ -1380,7 +1407,11 @@ class RLEBlitTransLucent50AlphaZReadWarp : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value | aLUT[*ap]], dptr[warp_offset]);
+#else
 						*dptr = (T)((((dptr[warp_offset]) >> 1) & Mask) + ((TranslateTable[value | aLUT[*ap]] >> 1) & Mask));
+#endif
 						length--;
 						dptr++;
 					} else {
@@ -1416,6 +1447,9 @@ class RLEBlitTransLucent50AlphaZReadWrite : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(50, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* zp = (unsigned short*)(z_buff);
@@ -1448,9 +1482,13 @@ class RLEBlitTransLucent50AlphaZReadWrite : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value | aLUT[*ap]], *dptr);
+#else
 						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 1) & Mask));
 						T qdest = (T)(((*dptr) >> 1) & Mask);
 						*dptr = (T)(qdest + qsource);
+#endif
 						*zp++  = z_min - *zs++;
 						length--;
 						dptr++;
@@ -1486,6 +1524,9 @@ class RLEBlitTransLucent50ZRead : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(50, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned short* zp = (unsigned short*)(z_buff);
 			T * dptr = (T *)dest;
 			const signed char* zs = (const signed char*)(zshape);
@@ -1510,7 +1551,11 @@ class RLEBlitTransLucent50ZRead : public RLEBlitter
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value], *dptr);
+#else
 						*dptr = (T)((((*dptr) >> 1) & Mask) + ((TranslateTable[value] >> 1) & Mask));
+#endif
 						length--;
 						dptr++;
 					} else {
@@ -1540,6 +1585,9 @@ class RLEBlitTransLucent50ZReadWarp : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(50, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned short* zp = (unsigned short*)(z_buff);
 			T * dptr = (T *)dest;
 			const signed char* zs = (const signed char*)(zshape);
@@ -1564,7 +1612,11 @@ class RLEBlitTransLucent50ZReadWarp : public RLEBlitter
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value], dptr[warp_offset]);
+#else
 						*dptr = (T)((((dptr[warp_offset]) >> 1) & Mask) + ((TranslateTable[value] >> 1) & Mask));
+#endif
 						length--;
 						dptr++;
 					} else {
@@ -1594,6 +1646,9 @@ class RLEBlitTransLucent50ZReadWrite : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(50, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned short* zp = (unsigned short*)(z_buff);
 			T * dptr = (T *)dest;
 			const signed char* zs = (const signed char*)(zshape);
@@ -1618,7 +1673,11 @@ class RLEBlitTransLucent50ZReadWrite : public RLEBlitter
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value], *dptr);
+#else
 						*dptr = (T)((((*dptr) >> 1) & Mask) + ((TranslateTable[value] >> 1) & Mask));
+#endif
 						*zp++  = z_min - *zs++;
 						length--;
 						dptr++;
@@ -1646,6 +1705,9 @@ class RLEBlitTransLucent25 : public RLEBlitter {
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(25, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 
@@ -1662,9 +1724,14 @@ class RLEBlitTransLucent25 : public RLEBlitter {
 					length -= value;
 					dptr += value;
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					*dptr = blend(TranslateTable[value], *dptr);
+					dptr++;
+#else
 					T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
 					T qdest = (T)(((*dptr) >> 2) & Mask);
 					*dptr++ = (T)(qdest + qsource + qsource + qsource);
+#endif
 					length -= 1;
 				}
 			}
@@ -1685,6 +1752,9 @@ class RLEBlitTransLucent25Alpha : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(25, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* ap = (unsigned short*)(a_buff);
@@ -1708,9 +1778,14 @@ class RLEBlitTransLucent25Alpha : public RLEBlitter
 					dptr += value;
 					ap += value;
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					*dptr = blend(TranslateTable[value | aLUT[*ap]], *dptr);
+					dptr++;
+#else
 					T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
 					T qdest = (T)(((*dptr) >> 2) & Mask);
 					*dptr++ = (T)(qdest + qsource + qsource + qsource);
+#endif
 					length -= 1;
 					ap++;
 				}
@@ -1740,6 +1815,9 @@ class RLEBlitTransLucent25AlphaZRead : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(25, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* zp = (unsigned short*)(z_buff);
@@ -1771,9 +1849,14 @@ class RLEBlitTransLucent25AlphaZRead : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value | aLUT[*ap]], *dptr);
+						dptr++;
+#else
 						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
 						T qdest = (T)(((*dptr) >> 2) & Mask);
 						*dptr++ = (T)(qdest + qsource + qsource + qsource);
+#endif
 						length--;
 					} else {
 						dptr++;
@@ -1808,6 +1891,9 @@ class RLEBlitTransLucent25AlphaZReadWarp : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(25, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* zp = (unsigned short*)(z_buff);
@@ -1839,9 +1925,14 @@ class RLEBlitTransLucent25AlphaZReadWarp : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value | aLUT[*ap]], dptr[warp_offset]);
+						dptr++;
+#else
 						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
 						T qdest = (T)(((dptr[warp_offset]) >> 2) & Mask);
 						*dptr++ = (T)(qdest + qsource + qsource + qsource);
+#endif
 						length--;
 					} else {
 						dptr++;
@@ -1876,6 +1967,9 @@ class RLEBlitTransLucent25AlphaZReadWrite : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(25, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* zp = (unsigned short*)(z_buff);
@@ -1908,9 +2002,13 @@ class RLEBlitTransLucent25AlphaZReadWrite : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value | aLUT[*ap]], *dptr);
+#else
 						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
 						T qdest = (T)(((*dptr) >> 2) & Mask);
 						*dptr = (T)(qdest + qsource + qsource + qsource);
+#endif
 						dptr++;
 						*zp++  = z_min - *zs++;
 						length--;
@@ -1946,6 +2044,9 @@ class RLEBlitTransLucent25ZRead : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(25, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned short* zp = (unsigned short*)(z_buff);
 			T * dptr = (T *)dest;
 			const signed char* zs = (const signed char*)(zshape);
@@ -1970,9 +2071,14 @@ class RLEBlitTransLucent25ZRead : public RLEBlitter
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value], *dptr);
+						dptr++;
+#else
 						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
 						T qdest = (T)(((*dptr) >> 2) & Mask);
 						*dptr++ = (T)(qdest + qsource + qsource + qsource);
+#endif
 						length--;
 					} else {
 						dptr++;
@@ -2001,6 +2107,9 @@ class RLEBlitTransLucent25ZReadWarp : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(25, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned short* zp = (unsigned short*)(z_buff);
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
@@ -2025,9 +2134,14 @@ class RLEBlitTransLucent25ZReadWarp : public RLEBlitter
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value], dptr[warp_offset]);
+						dptr++;
+#else
 						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
 						T qdest = (T)(((dptr[warp_offset]) >> 2) & Mask);
 						*dptr++ = (T)(qdest + qsource + qsource + qsource);
+#endif
 						length--;
 					} else {
 						dptr++;
@@ -2052,6 +2166,9 @@ class RLEBlitTransLucent25ZReadWrite : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(25, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned short* zp = (unsigned short*)(z_buff);
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
@@ -2072,12 +2189,20 @@ class RLEBlitTransLucent25ZReadWrite : public RLEBlitter
 					value = *sptr++;
 					length -= value;
 					dptr += value;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					zp += value;
+					zs += value;
+#endif
 
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value], *dptr);
+#else
 						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
 						T qdest = (T)(((*dptr) >> 2) & Mask);
 						*dptr = (T)(qdest + qsource + qsource + qsource);
+#endif
 						dptr++;
 						*zp++  = z_min - *zs++;
 						length--;
@@ -2105,6 +2230,9 @@ class RLEBlitTransLucent75 : public RLEBlitter {
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(75, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 
@@ -2121,9 +2249,14 @@ class RLEBlitTransLucent75 : public RLEBlitter {
 					length -= value;
 					dptr += value;
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					*dptr = blend(TranslateTable[value], *dptr);
+					dptr++;
+#else
 					T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
 					T qdest = (T)(((*dptr) >> 2) & Mask);
 					*dptr++ = (T)(qdest + qdest + qdest + qsource);
+#endif
 					length -= 1;
 				}
 			}
@@ -2144,6 +2277,9 @@ class RLEBlitTransLucent75Alpha : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(75, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* ap = (unsigned short*)(a_buff);
@@ -2167,9 +2303,14 @@ class RLEBlitTransLucent75Alpha : public RLEBlitter
 					dptr += value;
 					ap += value;
 				} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					*dptr = blend(TranslateTable[value | aLUT[*ap]], *dptr);
+					dptr++;
+#else
 					T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
 					T qdest = (T)(((*dptr) >> 2) & Mask);
 					*dptr++ = (T)(qdest + qdest + qdest + qsource);
+#endif
 					length -= 1;
 					ap++;
 				}
@@ -2199,6 +2340,9 @@ class RLEBlitTransLucent75AlphaZRead : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(75, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* zp = (unsigned short*)(z_buff);
@@ -2230,9 +2374,14 @@ class RLEBlitTransLucent75AlphaZRead : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value | aLUT[*ap]], *dptr);
+						dptr++;
+#else
 						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
 						T qdest = (T)(((*dptr) >> 2) & Mask);
 						*dptr++ = (T)(qdest + qdest + qdest + qsource);
+#endif
 						length--;
 					} else {
 						dptr++;
@@ -2267,6 +2416,9 @@ class RLEBlitTransLucent75AlphaZReadWarp : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(75, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
 			unsigned short* zp = (unsigned short*)(z_buff);
@@ -2298,9 +2450,14 @@ class RLEBlitTransLucent75AlphaZReadWarp : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value | aLUT[*ap]], dptr[warp_offset]);
+						dptr++;
+#else
 						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
 						T qdest = (T)(((dptr[warp_offset]) >> 2) & Mask);
 						*dptr++ = (T)(qdest + qdest + qdest + qsource);
+#endif
 						length--;
 					} else {
 						dptr++;
@@ -2335,6 +2492,9 @@ class RLEBlitTransLucent75AlphaZReadWrite : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(75, YR::Display::RleBlendMask(Mask));
+#endif
 			T * dptr = (T *)dest;
 			unsigned char const * sptr = (unsigned char const *)source;
 			const signed char* zs = (const signed char*)(zshape);
@@ -2367,9 +2527,13 @@ class RLEBlitTransLucent75AlphaZReadWrite : public RLEBlitter
 					ap += value;
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value | aLUT[*ap]], *dptr);
+#else
 						T qsource = (T)(((TranslateTable[value | aLUT[*ap]] >> 2) & Mask));
 						T qdest = (T)(((*dptr) >> 2) & Mask);
 						*dptr = (T)(qdest + qdest + qdest + qsource);
+#endif
 						dptr++;
 						*zp = z_min - *zs;
 						zs++;
@@ -2407,6 +2571,9 @@ class RLEBlitTransLucent75ZRead : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(75, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned short* zp = (unsigned short*)(z_buff);
 			T * dptr = (T *)dest;
 			const signed char* zs = (const signed char*)(zshape);
@@ -2431,9 +2598,14 @@ class RLEBlitTransLucent75ZRead : public RLEBlitter
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value], *dptr);
+						dptr++;
+#else
 						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
 						T qdest = (T)(((*dptr) >> 2) & Mask);
 						*dptr++ = (T)(qdest + qdest + qdest + qsource);
+#endif
 						length--;
 					} else {
 						dptr++;
@@ -2462,6 +2634,9 @@ class RLEBlitTransLucent75ZReadWarp : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(75, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned short* zp = (unsigned short*)(z_buff);
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
@@ -2486,9 +2661,14 @@ class RLEBlitTransLucent75ZReadWarp : public RLEBlitter
 					zp += value;
 				} else {
 					if ((z_min - (int)*zs++) < (int)*zp++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value], dptr[warp_offset]);
+						dptr++;
+#else
 						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
 						T qdest = (T)(((dptr[warp_offset]) >> 2) & Mask);
 						*dptr++ = (T)(qdest + qdest + qdest + qsource);
+#endif
 						length--;
 					} else {
 						dptr++;
@@ -2513,6 +2693,9 @@ class RLEBlitTransLucent75ZReadWrite : public RLEBlitter
 
 		virtual void Blit(void * dest, void const * source, int length, int leadskip = 0, int z_min = 0, void * z_buff = NULL, void * a_buff = NULL, int alpha_level = 0, int warp_offset = 0, void * zshape = NULL) const override
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::Display::RleBlend565 blend(75, YR::Display::RleBlendMask(Mask));
+#endif
 			unsigned short* zp = (unsigned short*)(z_buff);
 			unsigned char const * sptr = (unsigned char const *)source;
 			T * dptr = (T *)dest;
@@ -2534,15 +2717,19 @@ class RLEBlitTransLucent75ZReadWrite : public RLEBlitter
 					length -= value;
 					dptr += value;
 
-#if 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					zp += value;
 					zs += value;
 #endif
 				} else {
 					if ((z_min - (int)*zs) < (int)*zp) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						*dptr = blend(TranslateTable[value], *dptr);
+#else
 						T qsource = (T)(((TranslateTable[value] >> 2) & Mask));
 						T qdest = (T)(((*dptr) >> 2) & Mask);
 						*dptr = (T)(qdest + qdest + qdest + qsource);
+#endif
 						dptr++;
 						*zp = z_min - *zs;
 						zs++;

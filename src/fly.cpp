@@ -14,6 +14,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/flight_path.h"
+#include "game/common_space.h"
 #include "game/extensions/core_delivery.h"
 #endif
 #include "_map.h"
@@ -343,6 +344,9 @@ bool FlyLocomotionClass::Landing_Takeoff_AI(void)
 			}
 
 			Map.Submit(LinkedTo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Resubmit_Attached_Anims(LinkedTo);
+#endif
 			LinkedTo->Mark(MARK_DOWN);
 		}
 	}
@@ -416,7 +420,8 @@ void FlyLocomotionClass::Movement_AI(void)
 		Map.Get_Height_GL(newcoord);
 		Map[newcoord];
 
-		if (Map.In_Radar(newcoord.As_Cell())) {
+		const bool in_radar = Map.In_Radar(newcoord.As_Cell());
+		if (in_radar) {
 			Map.Remove(LinkedTo);
 			LinkedTo->Mark(MARK_UP);
 			LinkedTo->Set_Coord(newcoord);
@@ -424,7 +429,11 @@ void FlyLocomotionClass::Movement_AI(void)
 			Map.Submit(LinkedTo);
 		}
 
-		if (LinkedTo->HeightAGL <= 0) {
+		if (LinkedTo->HeightAGL <= 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			|| (!in_radar && LinkedTo->IsCrashing && LinkedTo->Strength == 0)
+#endif
+		) {
 			AircraftTracker.Remove(LinkedTo);
 			LinkedTo->Set_Height_AGL(0);
 
@@ -1011,6 +1020,13 @@ int FlyLocomotionClass::Nearing_Target(bool stage_approach, CoordStruct coord)
 #endif
 	if (IsElevating && dist < CELL_LEPTON * 3) {
 		FlightLevel = DestinationCoord.Z - Map.Get_Height_GL(DestinationCoord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Movement_AI measures flight height above the deck only once we are over it.
+		if (FlightLevel >= BRIDGE_LEPTON_HEIGHT && LinkedTo->PositionCell == DestinationCoord.As_Cell()) {
+			const auto* tile = YR::Common::Space::Lookup(Map, DestinationCoord);
+			if (tile && tile->IsUnderBridge) FlightLevel -= BRIDGE_LEPTON_HEIGHT;
+		}
+#endif
 	} else {
 		if (LinkedTo->TClass->IsDropship) {
 			if (dist < LinkedTo->TClass->SlowdownDistance) {
@@ -1106,6 +1122,25 @@ Matrix3DStruct STDMETHODCALLTYPE FlyLocomotionClass::Draw_Matrix(int * key)
 			}
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	else {
+		const int ramp = Map[LinkedTo->Get_Coord()].Ramp;
+		const float side = LinkedTo->AngleRotatedSideways;
+		const float forward = LinkedTo->AngleRotatedForwards;
+		// The flight cache key only describes yaw, pitch and bank.
+		if (ramp) {
+			if (key) *key = -1;
+			mtx = Get_Slope_Matrix(ramp) * mtx;
+		}
+		if (fabsf(side) > .005f || fabsf(forward) > .005f) {
+			if (key) *key = -1;
+			mtx.Translate_Z(float(fabsf(fastmath::sin(side)) * LinkedTo->TClass->VoxelCenterY +
+				fabsf(fastmath::sin(forward)) * LinkedTo->TClass->VoxelCenterX));
+			mtx.Rotate_X(side);
+			mtx.Rotate_Y(forward);
+		}
+	}
+#endif
 
 	return((Matrix3DStruct &)mtx);
 }
@@ -1287,8 +1322,10 @@ int STDMETHODCALLTYPE FlyLocomotionClass::Apparent_Speed(void)
 		if (cfg && (cfg->flags&YR_ORBIT_HOLD) && cfg->orbit_speed>0 && cfg->orbit_speed<=256)
 			return int(double(cfg->orbit_speed)*CurrentSpeed);
 	}
-#endif
+	return Flight_Speed(static_cast<double>(LinkedTo->TClass->MaxSpeed) * CurrentSpeed);
+#else
 	return(static_cast<double>(LinkedTo->TClass->MaxSpeed) * CurrentSpeed);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CFE50

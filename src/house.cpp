@@ -3141,6 +3141,10 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 							if (site && independentPlacement)
 								factory->LineInterval=(std::max)(1,tech->Techno_Type_Class()->Time_To_Build()/FactoryClass::STEP_COUNT);
 						}
+						// Keep Q/W placement available while a queued click can still fail.
+						// The tab references the original product when a different form was used.
+						if (this == PlayerPtr && tech->Fetch_RTTI() == RTTI_BUILDING)
+							(original ? original : tech)->ClearSidebarTabObject();
 						if (original) GameExtensions::Placing::Discard(original);
 						if (this==PlayerPtr && tech->Fetch_RTTI()==RTTI_BUILDING)
 							GameExtensions::Placing::ResetDrag(true);
@@ -4328,10 +4332,10 @@ int HouseClass::Expert_AI(void)
 
 		if (h->IsDefeated) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			const bool forced = MapForcedEnemy == h->HeapID;
-			if (forced) MapForcedEnemy = -1;
+			if (MapForcedEnemy == h->HeapID) MapForcedEnemy = -1;
+			// Clear_Anger already chose a replacement from the remaining enemies.
 			Clear_Anger(h);
-			if (!forced) Enemy = HOUSE_NONE;
+			if (Enemy == h->HeapID) Enemy = HOUSE_NONE;
 #else
 			Clear_Anger(h);
 			Enemy = HOUSE_NONE;
@@ -5123,6 +5127,9 @@ void HouseClass::Production_Begun(TechnoClass const * product)
 void HouseClass::Tracking_Remove(TechnoClass const * techno)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Ownership ends on destruction or transfer, even for a passenger in
+	// limbo. Check the old limit before decrementing the owner's counters.
+	if (techno->CountedAsOwned) Map.OnTechnoDestroyed(const_cast<TechnoClass *>(techno));
 	GameExtensions::Core::Removed(*techno);
 	GameExtensions::Removed(*this, *techno);
 	// Losing ownership (including capture in a transport) ends a mobile job.
@@ -6195,7 +6202,9 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 		CountResourceDestinations--;
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Map.OnTechnoDestroyed(techno);
+#endif
 
 	if (techno->Techno_Type_Class()->PowersUnit && techno != NULL && techno->Fetch_RTTI() == RTTI_BUILDING) {
 		BuildingClass * bptr = As_Building(techno);

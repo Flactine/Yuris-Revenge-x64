@@ -186,7 +186,12 @@ TerrainTypeClass::TerrainTypeClass(char const * ininame) :
 {
 	Create_ID();
 	IsSentient = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Terrain was visible on radar by default. Honor an explicit RadarInvisible below.
+	IsStealthy = false;
+#else
 	IsStealthy = true;
+#endif
 	IsSelectable = false;
 	IsLegalTarget = false;
 	IsInsignificant = true;

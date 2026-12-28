@@ -22,7 +22,9 @@ enum {
     // Squad type ID + configuration, index=0. Output YR_TransferPlanV1.
     // Empty animation on success disables the leader marker. No sound.
     // Invalid, unresolved or unterminated names retain native fallback.
-    YR_PLAN_SQUAD_MARKER=20
+    YR_PLAN_SQUAD_MARKER=20,
+    // Optional independent query, index=0. Old providers can decline.
+    YR_PLAN_DRIVE_DYNAMICS=21
 };
 typedef struct YR_UnitBindV1 {
     uint32_t struct_size, operation;
@@ -90,6 +92,14 @@ typedef struct YR_DrivePlanV1 {
     int32_t range,minimum,duration,height;
     double ratio,damp,bob; // ratio 0..4, -1 inherits damp/bob/height
 } YR_DrivePlanV1;
+// Per-type basis points. Acceleration and braking are fractions of full
+// throttle per simulation tick. Turn keeps speed at 45/90/135/180 degrees.
+// A zero slope multiplier inherits General. Borrowed only during bind.
+typedef struct YR_DriveDynamicsV1 {
+    uint32_t struct_size, enabled;
+    uint32_t acceleration[4], stages[3], turn[4];
+    uint32_t braking, emergency, uphill, downhill;
+} YR_DriveDynamicsV1;
 typedef struct YR_TransferPlanV1 {
     uint32_t struct_size;
     char animation[64],sound[64];
@@ -110,7 +120,7 @@ enum {
 // trigger for the next tick. present queries one type on this owner only,
 // includes limbo if requested, returns -1 unknown. Context expires on return.
 // AIM: a=absolute turn (32768 half turn), b=arc degrees, return allow bit.
-// REVERSE: a=absolute turn, b=tracked, c=near, return reverse bit.
+// REVERSE: a=absolute turn, b=tracked, c=near or recently hurt, return reverse bit.
 // PATROL: a=distance to parent, b=radius, c=chase. 0 hold 1 recall
 // 2 seek repair target or guard. PATIENT a=HP b=max c=distance d=ID,
 // return nonnegative priority (lowest first), -1 excludes.
@@ -174,7 +184,7 @@ typedef struct YR_PatientPlansV1 {
 } YR_PatientPlansV1;
 
 // Optional independent offline provider. Same payloads and borrowing as
-// YR_UnitPlansV1. Bind HULL, DRIVE, FLIGHT, DECK, BAY, IMAGE_SWAP or
+// YR_UnitPlansV1. Bind HULL, DRIVE, DRIVE_DYNAMICS, FLIGHT, DECK, BAY, IMAGE_SWAP or
 // IMAGE_NAME, PARTS and PART. Accept a complete set of 0..64 parts from
 // a single provider, never mix slot origins. Decide REVERSE or AIM.
 // DEATH requires both callbacks. Before each rules bind and on reset use

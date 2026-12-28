@@ -437,7 +437,11 @@ class BuildingClass : public TechnoClass
 		bool Can_Be_Undeployed(void);
 		virtual int Apparent_Brightness(int brightness = 1000) const override;
 		virtual void Assign_Destination(AbstractClass * target, bool = true) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Assign_Rally_Point(Cell const & cell, bool play_eva, bool undeploy = false);
+#else
 		void Assign_Rally_Point(Cell const & cell, bool play_eva);
+#endif
 		virtual bool Enter_Idle_Mode(bool initial=false,  bool = true) override;
 		virtual void Radar_Track(void) override;
 		virtual void Radar_Untrack(void) override;

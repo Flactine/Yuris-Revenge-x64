@@ -492,7 +492,10 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			brightness = Scen->NormalLighting.LevelLight;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		brightness=GameExtensions::Battle::AirArt::AircraftLevel(brightness);
 		const int altitudeLevelLight=brightness;
+#endif
 		const int altitude=HeightAGL;
 		brightness *= (altitude / (2 * LEVEL_LEPTON_H));
 		int newbrightness = brightness + Map[coord].Brightness + Rule->ExtraAircraftLight;
@@ -500,7 +503,7 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		// Keep legacy rounding as the no-provider fallback only.
 		if (altitude>0 && GameExtensions::Battle::Enabled(YR_B_AIR_DRAW))
 			newbrightness=GameExtensions::Battle::AirArt::Query(*this,nullptr,YR_B_AIR_DRAW,2,newbrightness,
-				0,4096,LEVEL_LEPTON_H,0,GameExtensions::Battle::AirArt::AircraftLevel(altitudeLevelLight),
+				0,4096,LEVEL_LEPTON_H,0,altitudeLevelLight,
 				Map[coord].Brightness+Rule->ExtraAircraftLight,altitude);
 #endif
 
@@ -623,8 +626,12 @@ int AircraftClass::Do_MISSION_HUNT(void)
 	return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 }
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Map aircraft load before their airfields. Only defer crash handling for
+// the specific plane being unlimboed by Read_INI.
+static const AircraftClass* placingAircraft = nullptr;
 static bool AwaitAirport(AircraftClass& plane)
 {
+	if (&plane == placingAircraft) return true;
 	if (plane.Airstrike || plane.IsALoaner || plane.SpawnOwner || !plane.Class->IsAirportBound) return false;
 	if (!GameExtensions::FlightPath::For(plane.Class).Hover()) {
 		// A rearmed squad member may lose its place while the other planes
@@ -697,7 +704,13 @@ void AircraftClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Observations && GameExtensions::PauseForObservation(*this)) return;
-	if (GameExtensions::Units::Deck::Controlled(*this)) return;
+	bool runwayLaunch=false;
+	if (GameExtensions::Units::Deck::Controlled(*this,&runwayLaunch)) {
+		// The deck bypasses TechnoClass::AI. Sample only the takeoff roll,
+		// never parked or taxiing aircraft displaced by the moving carrier.
+		if (runwayLaunch) GameExtensions::Battle::Motion(*this);
+		return;
+	}
     if (CounterData && House && IsActive && !IsInLimbo && GameExtensions::Counters::Active(YR_CT_RELOAD)) {
         const bool docked=AtMagazineDock(*this);
         GameExtensions::Counters::Run(YR_CT_RELOAD,House,Class->Name(),this,nullptr,docked?1.:0.);
@@ -803,11 +816,12 @@ void AircraftClass::AI(void)
 	}
 
 	Coord trail = PositionCoord;
-	if (Class->Trailer != NULL && Frame % Class->SpawnDelay == 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Class->Trailer && Class->SpawnDelay > 0 && Frame % Class->SpawnDelay == 0) {
 		if (auto* anim=new AnimClass(Class->Trailer, trail, 1, 1, (ShapeFlags_Type)0x600, 0, false))
-			GameExtensions::Battle::BindInvoker(*anim,this);
+			GameExtensions::Battle::BindOwnedAnimation(*anim,this,House);
 #else
+	if (Class->Trailer != NULL && Frame % Class->SpawnDelay == 0) {
 		new AnimClass(Class->Trailer, trail, 1, 1, (ShapeFlags_Type)0x600, 0, false);
 #endif
 	}
@@ -1270,12 +1284,22 @@ BulletClass * AircraftClass::Fire_At(AbstractClass * target, int which)
 	}
 	BulletClass * bullet = BASECLASS::Fire_At(target, which);
 	if (bullet) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Vertical drops and parachutes already have their launch velocity.
+		const bool inherit=!bullet->Parachute && !bullet->Class->Vertical;
+		if (inherit && bullet->Class->ROT == 0) {
+#else
 		if (bullet->Class->ROT == 0) {
+#endif
 			bullet->Velocity.Set_Speed(Locomotion->Apparent_Speed());
 			bullet->Velocity.Set_Pitch(DIR_E);
 			bullet->Velocity.Set_Yaw(SecondaryFacing.Current());
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (inherit && bullet->Class->ROT == 1) {
+#else
 		if (bullet->Class->ROT == 1) {
+#endif
 			Point3D diff = target->Center_Coord() - Center_Coord();
 			TVelocity3D<double> dir = TVelocity3D<double>(diff.X, diff.Y, diff.Z);
 			bullet->Velocity.Set_Yaw(dir.Get_Yaw());
@@ -2396,8 +2420,26 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 		RETURN_TO_BASE
 	};
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int burst;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#else
+	// Every native firing point, including the second pass and all five
+	// strafing shots, emits one burst. A shot can remove either participant.
+	auto fireBurst = [this]() {
+		auto* target = TarCom;
+		if (!target) return false;
+		const int which = What_Weapon_Should_I_Use(target);
+		if (unsigned(which) >= TechnoTypeClass::MAX_WEAPONS || !Is_Valid_Weapon_Index(which)) return false;
+		const auto* data = Get_Class_Weapon_Data(which);
+		if (!data || !data->Weapon) return false;
+		const int count = data->Weapon->Burst;
+		const YR::Common::Combat::Engine::Identity shooter(this);
+		for (int i = 0; i < count && TarCom == target; ++i) {
+			Fire_At(target, which);
+			if (!shooter.Matches(this) || !IsActive || IsInLimbo || Strength <= 0) return false;
+		}
+		return true;
+	};
 	// The DLL advances its saved ordinal only on a confirmed shot. Reuse
 	// the native second-shot state for any further passes.
 	auto runStep=[&](int kind) -> int {
@@ -2550,12 +2592,12 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 #endif
 					IsToSpendAmmo = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					for (burst = 0; TarCom && burst < Get_Class_Weapon_Data(What_Weapon_Should_I_Use(TarCom))->Weapon->Burst; burst++) {
+					if (!fireBurst()) return 1;
 #else
 					for (burst = 0; burst < Get_Class_Weapon_Data(What_Weapon_Should_I_Use(TarCom))->Weapon->Burst; burst++) {
-#endif
 						Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 					}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
@@ -2619,10 +2661,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 					break;
 
 				case FIRE_OK:
-					Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!fireBurst()) return 1;
 					if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
+					Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
 					if (FlightRounds(*this)) {
@@ -2673,10 +2716,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (const int delay=runStep(YR_B_RUN_NEXT); delay>=0) return delay;
 #endif
-			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!fireBurst()) return 1;
 			if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
+			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
 			Assign_Destination(TarCom, true);
@@ -2710,10 +2754,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (const int delay=runStep(YR_B_RUN_NEXT); delay>=0) return delay;
 #endif
-			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!fireBurst()) return 1;
 			if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
+			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
 			Assign_Destination(TarCom, true);
@@ -2747,10 +2792,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (const int delay=runStep(YR_B_RUN_NEXT); delay>=0) return delay;
 #endif
-			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!fireBurst()) return 1;
 			if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
+			Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 			Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
 			Assign_Destination(TarCom, true);
@@ -2771,10 +2817,11 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (const int delay=runStep(YR_B_RUN_NEXT); delay>=0) return delay;
 #endif
-					Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!fireBurst()) return 1;
 					if (TarCom && GameExtensions::Modules::Movement(*Class, YR_MOVE_ATTACK_SCATTER, 1)) Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #else
+					Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 					Map[TarCom->Center_Coord()].Incoming(PositionCoord, true);
 #endif
 					Status = FLY_TO_POSITION;
@@ -3804,7 +3851,15 @@ void AircraftClass::Read_INI(CCINIClass & ini)
 						air->IsAutocreateRecruitable = atoi(token) != 0;
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const auto* previousAircraft = placingAircraft;
+					placingAircraft = air;
+					const bool placed = air->Unlimbo(coord, dir);
+					placingAircraft = previousAircraft;
+					if (placed) {
+#else
 					if (air->Unlimbo(coord, dir)) {
+#endif
 						air->Strength = (int)((double)(float)strength * air->Class->MaxStrength / 256.0);
 						if (air->Strength > air->Class->MaxStrength - 3) air->Strength = air->Class->MaxStrength;
 						if (air->Strength == 0) air->Strength = 1;

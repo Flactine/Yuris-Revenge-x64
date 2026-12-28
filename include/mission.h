@@ -87,6 +87,11 @@ class MissionClass : public ObjectClass
 		static MissionType  Mission_From_Name(char const *name);
 		MissionControlClass const & Current_Mission_Control(void) const;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	protected:
+		void Set_Mission_Timer(int frames) { Timer = frames; }
+#endif
+
 	private:
 
 		CDTimerClass<FrameTimerClass> Timer;

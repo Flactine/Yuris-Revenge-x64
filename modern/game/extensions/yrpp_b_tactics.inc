@@ -448,7 +448,7 @@ int32_t __cdecl Endpoint(const YR_TechnoRefV1* t,const YR_ObjectRefV1* object,
 static unsigned EffectFlags(const TechnoClass& t) noexcept {
     unsigned flags=t.IsIronCurtained() ? (t.ForceShielded ? YR_B_FORCE : YR_B_IRON) : 0;
     if (t.Berzerk) flags|=YR_B_BERSERK;
-    if (t.Airstrike) flags|=YR_B_AIRSTRIKE;
+    if (t.Targeting_Airstrike()) flags|=YR_B_AIRSTRIKE;
     return flags;
 }
 static YR_BTintV1 EffectColors(unsigned flags) noexcept {

@@ -52,6 +52,26 @@ namespace VoxelDrawSystem
 	void Precalculate_Light(VoxelLibrary * voxlib, int layer, int info, const Matrix3D & light_transform, Matrix3D const & view_transform, Vector3 const & light, float specular_strength);
 
 	void Reset(void);
+#if defined(YR_X64_DX11) || (defined(YR_MODERN_BUILD) && defined(_WIN64))
+	// Evaluate the raw HVA basis, before the view or flattened sun projection.
+	// A cyclic rotation has three zero diagonal entries but a nonzero basis.
+	inline bool Is_Hidden_HVA(const Matrix3D& m)
+	{
+		return m[0].X == 0 && m[1].Y == 0 && m[2].Z == 0 &&
+			m[0].Y == 0 && m[0].Z == 0 && m[1].X == 0 &&
+			m[1].Z == 0 && m[2].X == 0 && m[2].Y == 0;
+	}
+
+	// Same lifetime as VoxelRenderDataCount. A short layer list is only
+	// complete when every missing entry was intentionally suppressed.
+	inline unsigned HiddenHVALayers = 0;
+	inline bool Skip_Hidden_HVA(const Matrix3D& m)
+	{
+		if (!Is_Hidden_HVA(m)) return false;
+		++HiddenHVALayers;
+		return true;
+	}
+#endif
 
 	void Prep_For_Shadow(VoxelLibrary * voxlib, int layer, int info, Matrix3D const & camera, Matrix3D const & motion, Vector3 const & light, Surface * surface = NULL, int shadow_x = 0, int shadow_y = 0);
 	void Prep_For_Object(VoxelLibrary * voxlib, int layer, int info, Matrix3D const & transform);

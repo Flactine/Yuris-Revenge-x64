@@ -39,6 +39,9 @@ class TeleportLocomotionClass : public LocomotionClass, public IPiggyback
 		virtual boolean STDMETHODCALLTYPE Process(void) override;
 		virtual void STDMETHODCALLTYPE Do_Turn(DirStruct coord) override;
 		virtual LayerType STDMETHODCALLTYPE In_Which_Layer(void) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		virtual Matrix3DStruct STDMETHODCALLTYPE Draw_Matrix(int *key) override { return Ground_Draw_Matrix(key); }
+#endif
 
 		virtual HRESULT STDMETHODCALLTYPE Begin_Piggyback(ILocomotion * pointer) override;
 		virtual HRESULT STDMETHODCALLTYPE End_Piggyback(ILocomotion ** pointer) override;

@@ -203,7 +203,9 @@ struct ReverseKey final : CommandClass {
     const char* Get_Unique_Name() const override { return "ReversingStance"; }
     const wchar_t* Get_Category() const override { return AresCSF::CommandText("TXT_CONTROL",L"Control",L"\u63a7\u5236"); }
     const wchar_t* Get_Display_Name() const override { return AresCSF::CommandText("TXT_REVERSING_STANCE",L"Reversing Stance",L"\u5012\u8f66\u59ff\u6001"); }
-    const wchar_t* Get_Description() const override { return Get_Display_Name(); }
+    const wchar_t* Get_Description() const override {
+        return AresCSF::CommandText("TXT_REVERSING_STANCE_DESC",L"Reversing Stance",L"\u5207\u6362\u5012\u8f66\u59ff\u6001");
+    }
     void Execute(int) const override { AdvancedDrive::Selection(); }
 };
 struct PlatformKey final : CommandClass {
@@ -679,8 +681,8 @@ void Register()
 {
     SubscribeEventProfile();
     AllCommands.Add(new PlatformKey);
-    if (!Policy()) return;
     AllCommands.Add(new ReverseKey);
+    if (!Policy()) return;
     AllCommands.Add(new Key(YR_TEST_TOGGLE,"Toggle Test Mode",L"Toggle Test Mode",L"\u5207\u6362\u6d4b\u8bd5\u6a21\u5f0f"));
     AllCommands.Add(new Key(YR_TEST_NEXT,"Test Next House",L"Test Next House",L"\u6d4b\u8bd5\uff1a\u5207\u6362\u4e0b\u4e00\u9635\u8425"));
     AllCommands.Add(new Key(YR_TEST_HOME,"Test Return Home",L"Test Return Home",L"\u6d4b\u8bd5\uff1a\u8fd4\u56de\u81ea\u5df1\u7684\u9635\u8425"));

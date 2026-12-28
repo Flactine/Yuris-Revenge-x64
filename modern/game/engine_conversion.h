@@ -6,13 +6,19 @@
 #include "game/extensions/attach_runtime.h"
 
 namespace YR::Common::Conversion::Engine {
+void TransferDeploymentControl(TechnoClass& source,TechnoClass& result);
+
 inline void CommitLinks(const Change& change) {
     auto& result = change.result;
     auto& source = change.source;
     if (change.RetainsIdentity()) {
-        result.Cargo.InvalidateOperator();
-        if (result.Transporter) result.Transporter->Cargo.InvalidateOperator();
+        result.Cargo.InvalidatePassengerTypes();
+        if (result.Transporter) result.Transporter->Cargo.InvalidatePassengerTypes();
     } else {
+        if ((source.MindControlledBy || source.MindControlledByHouse || source.MindControlledByAUnit) &&
+            ((source.RTTI==RTTI_UNIT && result.RTTI==RTTI_BUILDING) ||
+             (source.RTTI==RTTI_BUILDING && result.RTTI==RTTI_UNIT)))
+            TransferDeploymentControl(source,result);
         source.Transfer_Attached_Bomb(&result);
         GameExtensions::CommandTransfer(source,result);
         if (source.IsIronCurtained() &&

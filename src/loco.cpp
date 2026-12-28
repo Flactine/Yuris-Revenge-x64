@@ -18,6 +18,14 @@
 #include "swizzle.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
+#include "techtype.h"
+#include "_rules.h"
+#include "rules.h"
+#include "house.h"
+#include "game/extensions/attach_runtime.h"
+#include <algorithm>
+#include <climits>
+#include <cmath>
 #endif
 #include "tactical.h"
 #include "fire.hh"
@@ -95,6 +103,43 @@ Matrix3DStruct STDMETHODCALLTYPE LocomotionClass::Draw_Matrix(int *key)
 	return((Matrix3DStruct &)draw_matrix);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int LocomotionClass::Flight_Speed(double base) const
+{
+	if (!(base > 0.)) return 0;
+	const auto& actor = *LinkedTo;
+	double speed = base * actor.SpeedBias * actor.Effects.Speed;
+	if (actor.House && actor.House->Class) speed *= actor.House->Speed_Multiplier(actor.TClass);
+	if (actor.Observations) speed *= GameExtensions::PhobosSpeed(actor);
+	if (Rule && actor.Has_Ability(ABILITY_FASTER)) speed *= Rule->VeteranSpeed;
+	// The longest integer lookahead in cruise multiplies this by 50.
+	return speed > 0. ? int((std::min)(speed, double(INT_MAX / 50))) : 0;
+}
+
+Matrix3DStruct LocomotionClass::Ground_Draw_Matrix(int *key)
+{
+	const int ramp = Map[LinkedTo->Get_Coord()].Ramp;
+	if (Is_Cache_Key(key)) *key = (*key << 6) | ramp;
+	Matrix3D pose = LocomotionClass::Draw_Matrix(key);
+	if (ramp) pose = Get_Slope_Matrix(ramp) * pose;
+
+	const float forward = LinkedTo->AngleRotatedForwards;
+	const float side = LinkedTo->AngleRotatedSideways;
+	if (fabsf(forward) >= .005f || fabsf(side) >= .005f) {
+		if (key) *key = -1;
+		const auto* type = LinkedTo->Techno_Type_Class();
+		const float x = float(type->VoxelCenterX), y = float(type->VoxelCenterY);
+		pose.Translate_X((forward < 0 ? -x : x) * (1.f - fastmath::cos(forward)));
+		pose.Translate_Y((side > 0 ? -y : y) * (1.f - fastmath::cos(side)));
+		pose.Rotate_X(side);
+		pose.Rotate_Y(forward);
+		// Lift in world Z, after the local pivot and rotation.
+		pose[2].W += fabsf(fastmath::sin(side)) * y + fabsf(fastmath::sin(forward)) * x;
+	}
+	return (Matrix3DStruct &)pose;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0055A7D0
 Matrix3DStruct STDMETHODCALLTYPE LocomotionClass::Shadow_Matrix(int *key)
 {
@@ -120,6 +165,16 @@ Point2DStruct STDMETHODCALLTYPE LocomotionClass::Shadow_Point(void)
 
 	return(pt);
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void LocomotionClass::Restore_Piggyback_Power(ILocomotion *restored) const
+{
+	// The original locomotor missed power changes while the temporary one was active.
+	if (!LinkedTo || !restored) return;
+	if (LinkedTo->Deactivated || LinkedTo->IsUnderEMP()) restored->Power_Off();
+	else restored->Power_On();
+}
+#endif
 
 // FUNCTION: GAMEMD 0x0055A8F0
 boolean STDMETHODCALLTYPE LocomotionClass::Power_On(void)

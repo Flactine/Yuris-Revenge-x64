@@ -423,6 +423,24 @@ static inline TechnoClass *OrderActor(xTargetClass const &target)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool ReceivesDirectOrders(TechnoClass const &actor)
+{
+	// Spawn and slave managers issue their own orders. Do not reject these
+	// objects as targets or change mission assignment inside the simulation.
+	return !actor.Berzerk && !actor.SlaveOwner && actor.TClass && !actor.TClass->Spawned;
+}
+#endif
+
+static inline TechnoClass *DirectOrderActor(xTargetClass const &target)
+{
+	auto *actor = OrderActor(target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (actor && !ReceivesDirectOrders(*actor)) return nullptr;
+#endif
+	return actor;
+}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 static bool BlockLiftOrder(TechnoClass* actor)
 {
     return actor && actor->Fetch_RTTI()==RTTI_UNIT && static_cast<UnitClass*>(actor)->VerifiedLanding &&
@@ -523,7 +541,7 @@ void EventClass::Execute(void)
 			const auto *entry = TargetTracker.Find_Index(Data.Power.Whom.ID);
 			if (!entry || entry->PowerStamp != Data.Power.Stamp) break;
 			building = dynamic_cast<BuildingClass *>(entry->Data);
-			if (!building || building->Fetch_ID() != Data.Power.Whom.ID) break;
+			if (!building || building->Fetch_ID() != Data.Power.Whom.ID || !ReceivesDirectOrders(*building)) break;
 			if (YR::TogglePower::CanToggle(house, building) && (Type == TOGGLE_POWER || building->IsOn != (Type == POWERON))) {
 				Planning_Clear_Techno(building, NULL);
 				if (Type == POWERON || (Type == TOGGLE_POWER && !building->IsOn)) building->Turn_On();
@@ -622,7 +640,7 @@ void EventClass::Execute(void)
 			break;
 
 		case SELL:
-			techno = OrderActor(Data.Target.Whom);
+			techno = DirectOrderActor(Data.Target.Whom);
 			Planning_Clear_Techno(techno, NULL);
 			if (techno && techno->IsActive && techno->House->HeapID == ID) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -695,14 +713,15 @@ void EventClass::Execute(void)
 		case MEGAMISSION: {
 			auto* command=this;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			techno = DirectOrderActor(Data.MegaMission.Whom);
+			if (!techno) break;
 			std::optional<EventClass> shared;
 			namespace Shared=GameExtensions::Battle::SharedOrders;
 			if (Type==MEGAMISSION && Data.MegaMission.IsPlanningEvent==Shared::Marker) {
 				const auto& request=Data.MegaMission;
 				if (!Shared::Format(request) || !house) break;
-				auto* actor=OrderActor(request.Whom);
-				if (!actor || !actor->House || !Shared::SameOwner(request.Follow.ID,actor->House->Fetch_ID()) ||
-					!Shared::Allowed(*actor,house,request.Mission,request.Target.As_Abstract(),
+				if (!Shared::SameOwner(request.Follow.ID,techno->House->Fetch_ID()) ||
+					!Shared::Allowed(*techno,house,request.Mission,request.Target.As_Abstract(),
 						request.Destination.As_Abstract())) break;
 				// Preserve the recorded event and normalize only the copy
 				// handed to planning cleanup and the mission handler.
@@ -723,10 +742,11 @@ void EventClass::Execute(void)
 				if (site && GameExtensions::Garrison::Order(*site,house,order.Mission,
 					order.Target.As_Abstract())) break;
 			}
-#endif
+#else
 			techno = OrderActor(Data.MegaMission.Whom);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!techno || BlockLiftOrder(techno)) break;
+			if (BlockLiftOrder(techno)) break;
 			// A garrison site the issuer has own troops in accepts a
 			// building-level attack/guard order even without independent fire;
 			// the predicate reads synced state, so every client relaxes alike.
@@ -821,6 +841,27 @@ void EventClass::Execute(void)
 					}
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto& order=command->Data.MegaMission;
+				// Attack-move on an enemy that gave the movement cursor carries
+				// a destination only. Never make the enemy a persistent waypoint.
+				if (Type==MEGAMISSION && !order.IsPlanningEvent && order.Mission==MISSION_ATTACK_MOVE &&
+					!order.Target.Is_Valid() && !order.Follow.Is_Valid() && order.Destination.RTTI==RTTI_ABSTRACT &&
+					techno->Is_Foot() && (!object || (object->Is_Techno() && !techno->House->Is_Ally(object)))) {
+					if (object && !techno->IsSinking) {
+						Group_Move_Order(techno,house,nullptr);
+						static_cast<FootClass*>(techno)->Approach_Clicked_Object(*object);
+					}
+					break;
+				}
+				// Ordinary attack clicks carry a target but no destination. Reaffirming
+				// the current attack must not cancel the approach selected by the mission.
+				// Test before RespondMegaEventMission clears the attack-move context.
+				const bool continuingAttack=Type==MEGAMISSION && !order.IsPlanningEvent &&
+					order.Mission==MISSION_ATTACK && !order.Destination.Is_Valid() && !order.Follow.Is_Valid() &&
+					techno->Fetch_RTTI()==RTTI_UNIT && GameExtensions::AdvancedDrive::Chasing(
+						*static_cast<UnitClass*>(techno),order.Target.As_Abstract());
+#endif
 				MissionType mission = (MissionType)techno->RespondMegaEventMission(command);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (techno->Fetch_RTTI()==RTTI_UNIT && mission==MISSION_UNLOAD && Type==MEGAMISSION &&
@@ -904,7 +945,9 @@ void EventClass::Execute(void)
 							dest=Group_Move_Order(techno,house,dest);
 						else Group_Move_Order(techno,house,nullptr);
 					}
-					techno->Assign_Destination(dest);
+					// Keep target callbacks, passenger orders and command bookkeeping.
+					if (!continuingAttack || mission!=MISSION_ATTACK || dest || target!=techno->TarCom)
+						techno->Assign_Destination(dest);
 					if (timeout>0) {
 						const Cell goal=static_cast<CellClass*>(dest)->CellID;
 						if (techno->Fetch_RTTI()==RTTI_INFANTRY) static_cast<InfantryClass*>(techno)->Plan_Deploy(goal,timeout);
@@ -931,7 +974,7 @@ void EventClass::Execute(void)
 		}
 
 		case IDLE:
-			techno = OrderActor(Data.Target.Whom);
+			techno = DirectOrderActor(Data.Target.Whom);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (house && techno && techno->Fetch_RTTI()==RTTI_BUILDING &&
 				GameExtensions::Garrison::Order(*static_cast<BuildingClass*>(techno),house,MISSION_STOP,nullptr)) break;
@@ -967,6 +1010,10 @@ void EventClass::Execute(void)
 					((FootClass *)techno)->WaypointTargetCell = Cell(0, 0);
 				}
 				techno->SendToEachLink(RADIO_OVER_OUT);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (techno->Fetch_RTTI()==RTTI_UNIT)
+					GameExtensions::AdvancedDrive::EmergencyStop(*static_cast<UnitClass*>(techno));
+#endif
 				techno->Assign_Destination(NULL);
 				techno->Assign_Target(NULL);
 				if (techno->Techno_Type_Class()->BalloonHover) {
@@ -1001,7 +1048,12 @@ void EventClass::Execute(void)
 			break;
 
 		case DEPLOY:
-			techno = OrderActor(Data.Target.Whom);
+			techno = DirectOrderActor(Data.Target.Whom);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Reject repeated FireOnce deploys before clearing routes, targets or formation.
+			if (techno && techno->IsActive && !techno->IsInLimbo && techno->Fetch_RTTI()==RTTI_UNIT &&
+				static_cast<UnitClass*>(techno)->Deploy_Fire_Cooling_Down()) break;
+#endif
 			Planning_Clear_Techno(techno, NULL);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (techno && techno->Fetch_RTTI()==RTTI_UNIT && static_cast<UnitClass*>(techno)->DeploySiteOnly) {
@@ -1057,7 +1109,7 @@ void EventClass::Execute(void)
 			break;
 
 		case SCATTER:
-			techno = OrderActor(Data.Target.Whom);
+			techno = DirectOrderActor(Data.Target.Whom);
 			Planning_Clear_Techno(techno, NULL);
 			if (techno != NULL && techno->Is_Foot() && techno->IsActive && !techno->IsInLimbo && !techno->IsTethered) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

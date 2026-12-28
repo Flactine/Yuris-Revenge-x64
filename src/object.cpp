@@ -57,6 +57,9 @@
 #include "bomb.h"
 #include "building.h"
 #include "builtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "scenario.h"
+#endif
 #include "cell.h"
 #include "combat.h"
 #include "conquer.h"
@@ -276,7 +279,12 @@ void ObjectClass::AI(void)
 			IsFalling = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			parachuted=Parachute!=nullptr;
-			if (Is_Foot()) GameExtensions::Battle::Descent(*static_cast<FootClass*>(this),false);
+			if (Is_Foot()) {
+				auto& foot = *static_cast<FootClass*>(this);
+				parachuted = parachuted || foot.IsParadropping;
+				foot.IsParadropping = false;
+				GameExtensions::Battle::Descent(foot, false);
+			}
 #endif
 			Per_Cell_Process(PCP_END);
 
@@ -348,8 +356,17 @@ void ObjectClass::AI(void)
 // FUNCTION: GAMEMD 0x005F4160
 void ObjectClass::Fall_From_Height(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A destroyed bridge removes the deck below a parachute, not the chute.
+	// Keep any armed impact, but do not arm an ordinary paradrop.
+	const bool dropping = IsFalling && IsOnBridge && Is_Foot() &&
+		(Parachute || static_cast<FootClass*>(this)->IsParadropping);
+	if (!dropping) IsToExplode = true;
+	IsFalling = true;
+#else
 	IsFalling = true;
 	IsToExplode = true;
+#endif
 
 	Mark(MARK_UP);
 	Map.Remove(this);
@@ -925,14 +942,19 @@ void ObjectClass::Detach(AbstractClass const * target, bool all)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 // Other partial detachments (e.g. entering a tunnel) must still deselect.
 // Scope this exception to the exact object across virtual Detach_All calls.
-static const ObjectClass* CloakSelection = nullptr;
+static const TechnoClass* CloakDetach = nullptr;
+
+bool YR::View::DetachingForCloak(const TechnoClass& object)
+{
+	return CloakDetach==&object;
+}
 
 void YR::View::DetachForCloak(TechnoClass& object)
 {
-	const auto* previous = CloakSelection;
-	CloakSelection = object.IsSelected && SharesCloak(object) ? &object : nullptr;
+	const auto* previous = CloakDetach;
+	CloakDetach = &object;
 	object.Detach_All(false);
-	CloakSelection = previous;
+	CloakDetach = previous;
 }
 #endif
 
@@ -959,7 +981,7 @@ void ObjectClass::Detach_All(bool all)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (unselect && (all || CloakSelection != this)) {
+	if (unselect && (all || CloakDetach!=this || !IsSelected || !YR::View::SharesCloak(*CloakDetach))) {
 #else
 	if (unselect) {
 #endif
@@ -1042,6 +1064,9 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 #endif
 	ResultType result = RESULT_NONE;
 	int oldstrength = Strength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (oldstrength<=0 || !IsActive) return RESULT_ALREADY_DESTROYED;
+#endif
 
 	if (oldstrength > 0 && damage != 0 && (forced || !Class_Of()->IsImmune)) {
 		int maxstrength = Class_Of()->MaxStrength;
@@ -1058,6 +1083,10 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 			} else {
 				damage = Modify_Damage(damage, warhead, Class_Of()->Armor, distance);
 			}
+			// Apply the building minimum before absorption, never to repairs or dodges.
+			if (!damage && unscaled>0 && !relative && RTTI==RTTI_BUILDING && warhead &&
+				!Scen->Special.IsInert && !static_cast<BuildingClass*>(this)->Class->CanC4)
+				damage=1;
 			bool broken=false;
 			if (unscaled>0 && damage>=0 && GameExtensions::Shield::enabled && Is_Techno()) {
 				auto& victim=*static_cast<TechnoClass*>(this);
@@ -1072,13 +1101,6 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 			if (damage>0 && pending && GameExtensions::Obs::EvadeHull(*static_cast<TechnoClass*>(this),*pending))
 				damage=0;
 			if (!damage) return RESULT_NONE;
-		}
-		if (damage < 0 && !relative && RTTI == RTTI_BUILDING && !static_cast<BuildingClass *>(this)->Class->CanC4) {
-			if (!forced && warhead && !warhead->Versus(Class_Of()->Armor)) {
-				damage = 0;
-				return RESULT_NONE;
-			}
-			damage = 1;
 		}
 #else
 		if (!forced) {
@@ -1108,8 +1130,8 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 #endif
 			if (oldstrength != Strength) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				// Applying the stock seven frames first masks shorter repair flashes.
-				Clicked_As_Target(warhead && warhead->FlashDuration > 0 ? warhead->FlashDuration : 7);
+				const int frames = warhead ? warhead->FlashDuration : 0;
+				if (frames >= 0) Clicked_As_Target(frames ? frames : 7);
 #else
 				Clicked_As_Target(7);
 #endif
@@ -1383,6 +1405,9 @@ bool ObjectClass::Paradrop(Coord const & coord)
 					ok = cellptr->Is_Clear_To_Move(Techno_Type_Class()->Speed, false, false, Map.Get_Cell_Zone(&cell, mz, IsOnBridge), mz, -1, true);
 				}
 				if (ok && Unlimbo(coord, (Dir256)0x80)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Is_Foot()) static_cast<FootClass*>(this)->IsParadropping = true;
+#endif
 					Set_Coord(coord);
 
 					if (Fetch_RTTI() == RTTI_BULLET) {

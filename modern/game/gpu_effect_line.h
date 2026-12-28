@@ -100,6 +100,8 @@ void Replay_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& slop
     if (c.mode == SceneRasterMode::Laser) {
         // Same fixed-point coverage, depth and source-over as DrawLaser.
         const int radius = int(c.shadeOffset)*16, rim = 2 + (std::min)(7, int(c.shadeOffset)/3);
+        const int extent = radius + (slope.depthOffset ? (rim-1)*16 : 0);
+        const int inverse = (16777216 + extent/2)/extent;
         const int len = int(slope.firstColumn);
         for (int y = 0; y < c.height; ++y) {
             const int py = y - int(slope.rleSize);
@@ -109,8 +111,12 @@ void Replay_Depth_Line(const SpriteRasterCommand& c, const SpriteRasterRow& slop
                 const int cap = std::clamp((16 + (std::min)(along, len - along))*16, 0, 256);
                 if (!cap) continue;
                 const int d = (std::abs(px*slope.leadSkip - py*slope.baseZ) + 256) >> 9;
-                const int core = std::clamp((radius - d)*16, 0, 256);
-                const int coverage = slope.depthOffset ? std::clamp(256 + (radius - 16 - d)*16/rim, 0, 256) : core;
+                if (d >= extent) continue;
+                const int q = (std::max)(0, 256 - ((d*inverse + 32768) >> 16));
+                const int curve = 96 + ((q*(80 + ((q*80 + 128) >> 8)) + 128) >> 8);
+                const int coverage = radius == 16 ? q : (q*curve + 128) >> 8;
+                const int core = !slope.depthOffset ? coverage : radius == 16 ? (std::max)(0, (16-d)*16)
+                    : (coverage*std::clamp(2*q-128, 0, 256) + 128) >> 8;
                 if (!coverage) continue;
                 const int t = (std::clamp(along, 0, len)*1024 + len/2)/len;
                 const auto z = static_cast<unsigned short>(c.baseZ - y + int(slope.pixelCount)*t/1024);

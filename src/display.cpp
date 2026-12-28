@@ -2211,6 +2211,7 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 #else
 			(void)queued;
 #endif
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			ObjectClass * pending = PendingObjectPtr;
 			BuildingClass * building;
 			if (pending == NULL) {
@@ -2219,6 +2220,7 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 				building = pending->RTTI == RTTI_BUILDING ? (BuildingClass *)pending : NULL;
 			}
 			building->ClearSidebarTabObject();
+#endif
 			if (!Debug_Map) {
 				CurrentBuildingTypeCopy = PendingObject;
 				CurrentBuildingCopy = PendingObjectPtr;
@@ -2464,6 +2466,12 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			}
 		} else if (action == ACTION_SELL) {
 			if (object) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// An earlier rally point must not turn an explicit sale into a move.
+				// Clear it through the same synchronized queue as a move destination.
+				if (object->RTTI == RTTI_BUILDING && static_cast<BuildingClass*>(object)->Class->CanSellUndeploy())
+					OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::ARCHIVE, TargetClass(object), TargetClass()));
+#endif
 				OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::SELL, TargetClass(object)));
 			} else {
 				OutList.Add(EventClass(PlayerPtr->HeapID, EventClass::SELLCELL, cell));

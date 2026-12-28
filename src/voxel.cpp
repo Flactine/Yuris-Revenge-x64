@@ -56,6 +56,17 @@ float ExtraLightTiltAngles[6] = { 0.0, 0.08726389, 0.17452778, 0.26179168, 0.174
 Matrix3D ScreenSlopeMatrices[RAMP_COUNT];
 
 Matrix3D SlopeMatrices[RAMP_COUNT];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Ballistic reflection must keep its native angles even when drawing uses
+// the actual ramp rise. Ramps 9..12 share the old matrices for 5..8.
+static Matrix3D BounceSlopeMatrices[8];
+
+Matrix3D Get_Bounce_Slope_Matrix(int ramp)
+{
+	if (ramp >= 1 && ramp <= 12) return BounceSlopeMatrices[ramp <= 8 ? ramp - 1 : ramp - 5];
+	return SlopeMatrices[ramp];
+}
+#endif
 
 Quaternion ScreenSlopeQuaternions[RAMP_COUNT];
 
@@ -108,10 +119,26 @@ void Set_Voxel_Light_Angle(float angle)
 // FUNCTION: GAMEMD 0x00754CB0
 void Init_Voxel_Matrices(void)
 {
+	const double pi = 3.1415;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// CellClass::Get_Height rises one level across an edge (1..4),
+	// one across a diagonal (5..12) and two across a diagonal (13..16).
+	const float slope_edge_angle = CELL_SLOPE_ANGLE;
+	const float slope_angle = fastmath::atan(LEVEL_LEPTON_H / CELL_LEPTON_DIAG);
+	const float slope_diag_angle = CELL_DIAG_SLOPE_ANGLE;
+	BounceSlopeMatrices[0] = Matrix3D(3 * pi / 2, slope_diag_angle);
+	BounceSlopeMatrices[1] = Matrix3D(pi, slope_diag_angle);
+	BounceSlopeMatrices[2] = Matrix3D(pi / 2, slope_diag_angle);
+	BounceSlopeMatrices[3] = Matrix3D(0.0, slope_diag_angle);
+	BounceSlopeMatrices[4] = Matrix3D(5 * pi / 4, slope_edge_angle);
+	BounceSlopeMatrices[5] = Matrix3D(3 * pi / 4, slope_edge_angle);
+	BounceSlopeMatrices[6] = Matrix3D(pi / 4, slope_edge_angle);
+	BounceSlopeMatrices[7] = Matrix3D(7 * pi / 4, slope_edge_angle);
+#else
 	float slope_angle = CELL_SLOPE_ANGLE;
 	float slope_diag_angle = CELL_DIAG_SLOPE_ANGLE;
-
-	const double pi = 3.1415;
+	const float slope_edge_angle = slope_diag_angle;
+#endif
 
 	Vector3 north_east = Matrix3D(Vector3(0, 0, 1), pi / 4) * Vector3(1, 0, 0);
 	Vector3 north_west = Matrix3D(Vector3(0, 0, 1), 3 * pi / 4) * Vector3(1, 0, 0);
@@ -125,15 +152,15 @@ void Init_Voxel_Matrices(void)
 
 	ScreenSlopeMatrices[0].Make_Identity();
 
-	ScreenSlopeMatrices[1] = Matrix3D(5 * pi / 4, slope_diag_angle);
-	ScreenSlopeMatrices[2] = Matrix3D(3 * pi / 4, slope_diag_angle);
-	ScreenSlopeMatrices[3] = Matrix3D(pi / 4, slope_diag_angle);
-	ScreenSlopeMatrices[4] = Matrix3D(7 * pi / 4, slope_diag_angle);
+	ScreenSlopeMatrices[1] = Matrix3D(5 * pi / 4, slope_edge_angle);
+	ScreenSlopeMatrices[2] = Matrix3D(3 * pi / 4, slope_edge_angle);
+	ScreenSlopeMatrices[3] = Matrix3D(pi / 4, slope_edge_angle);
+	ScreenSlopeMatrices[4] = Matrix3D(7 * pi / 4, slope_edge_angle);
 
-	ScreenSlopeQuaternions[1] = Axis_To_Quat(south_west, slope_diag_angle);
-	ScreenSlopeQuaternions[2] = Axis_To_Quat(north_west, slope_diag_angle);
-	ScreenSlopeQuaternions[3] = Axis_To_Quat(north_east, slope_diag_angle);
-	ScreenSlopeQuaternions[4] = Axis_To_Quat(south_east, slope_diag_angle);
+	ScreenSlopeQuaternions[1] = Axis_To_Quat(south_west, slope_edge_angle);
+	ScreenSlopeQuaternions[2] = Axis_To_Quat(north_west, slope_edge_angle);
+	ScreenSlopeQuaternions[3] = Axis_To_Quat(north_east, slope_edge_angle);
+	ScreenSlopeQuaternions[4] = Axis_To_Quat(south_east, slope_edge_angle);
 
 	ScreenSlopeMatrices[5] = Matrix3D(pi, slope_angle);
 	ScreenSlopeMatrices[6] = Matrix3D(pi / 2, slope_angle);
@@ -194,10 +221,10 @@ void Init_Voxel_Matrices(void)
 
 	SlopeMatrices[0].Make_Identity();
 
-	SlopeMatrices[1] = Matrix3D(3 * pi / 2, slope_diag_angle);
-	SlopeMatrices[2] = Matrix3D(pi, slope_diag_angle);
-	SlopeMatrices[3] = Matrix3D(pi / 2, slope_diag_angle);
-	SlopeMatrices[4] = Matrix3D(0.0, slope_diag_angle);
+	SlopeMatrices[1] = Matrix3D(3 * pi / 2, slope_edge_angle);
+	SlopeMatrices[2] = Matrix3D(pi, slope_edge_angle);
+	SlopeMatrices[3] = Matrix3D(pi / 2, slope_edge_angle);
+	SlopeMatrices[4] = Matrix3D(0.0, slope_edge_angle);
 
 	SlopeMatrices[5] = Matrix3D(5 * pi / 4, slope_angle);
 	SlopeMatrices[6] = Matrix3D(3 * pi / 4, slope_angle);
@@ -216,10 +243,10 @@ void Init_Voxel_Matrices(void)
 
 	SlopeQuaternions[0].Make_Identity();
 
-	SlopeQuaternions[1] = Axis_To_Quat(south, slope_diag_angle);
-	SlopeQuaternions[2] = Axis_To_Quat(west, slope_diag_angle);
-	SlopeQuaternions[3] = Axis_To_Quat(north, slope_diag_angle);
-	SlopeQuaternions[4] = Axis_To_Quat(east, slope_diag_angle);
+	SlopeQuaternions[1] = Axis_To_Quat(south, slope_edge_angle);
+	SlopeQuaternions[2] = Axis_To_Quat(west, slope_edge_angle);
+	SlopeQuaternions[3] = Axis_To_Quat(north, slope_edge_angle);
+	SlopeQuaternions[4] = Axis_To_Quat(east, slope_edge_angle);
 
 	SlopeQuaternions[5] = Axis_To_Quat(south_west, slope_angle);
 	SlopeQuaternions[6] = Axis_To_Quat(north_west, slope_angle);

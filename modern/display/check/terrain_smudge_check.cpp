@@ -639,6 +639,8 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     testBudget.forwarded = 12;
     CHECK(testBudget.Reusable_Commands(true) == 12);
     testBudget.firstResolvedWater = 7;
+    testBudget.firstResolvedTile = 5;
+    CHECK(testBudget.Reusable_Commands(true, true) == 5 && testBudget.Reusable_Commands(false, true) == 12);
     CHECK(testBudget.Reusable_Commands(true) == 7 && testBudget.Reusable_Commands(false) == 12);
     testBudget.Changed_From(3);
     CHECK(testBudget.Reusable_Commands(true) == 3 && testBudget.Reusable_Commands(false) == 3);

@@ -560,7 +560,15 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 					LinkedTo->IsOnBridge = false;
 				}
 				LinkedTo->Set_Height_AGL(0);
-				LinkedTo->Mark(MARK_DOWN);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Boarding may put the traveller into limbo during PCP_END. Do
+				// not insert it ahead of the carrier in the destination chain.
+				const auto* carrier = LinkedTo->Get_Mission() == MISSION_ENTER ? LinkedTo->FUN_0065AD30(0) : nullptr;
+				const bool boarding = carrier && carrier != LinkedTo && carrier->TClass->MaxPassengers > 0 &&
+					carrier->Get_Cell() == cellid;
+				if (!boarding)
+#endif
+					LinkedTo->Mark(MARK_DOWN);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				// End this step before cell callbacks, so a redirected order
 				// cannot be cleared by completion of the old one.
@@ -575,15 +583,19 @@ boolean STDMETHODCALLTYPE TeleportLocomotionClass::Process(void)
 				LinkedTo->Per_Cell_Process(PCP_END);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				// Cell triggers or a crate can destroy or redirect the traveller.
-				const auto stillHere=[&]() {
+				const auto stillHere=[&](bool allowRedirect=false) {
 					const TechnoClass* live{};
 					if (landingRef.registration && (GameExtensions::TechnoRefs::ResolveRef(&landingRef,-1,live)!=YR_TECHNO_OK ||
 						live!=LinkedTo)) return false;
-					return !IsMoving && Can_Reserve_Arrival(LinkedTo) &&
+					return (allowRedirect || !IsMoving) && Can_Reserve_Arrival(LinkedTo) &&
 						LinkedTo->Locomotion.GetInterfacePtr()==keepAlive.GetInterfacePtr() && LinkedTo->PositionCoord==landed &&
 						LinkedTo->Techno_Type_Class()==landingType && LinkedTo->House==landingOwner;
 				};
-				if (!stillHere()) return false;
+				// A refused passenger still needs its cell, even if the callback
+				// has already given it a new destination from that same position.
+				if (!stillHere(boarding)) return false;
+				if (boarding && !LinkedTo->IsDown) LinkedTo->Mark(MARK_DOWN);
+				if (IsMoving) return false;
 #else
 				Stop_Moving();
 #endif
@@ -860,6 +872,9 @@ HRESULT STDMETHODCALLTYPE TeleportLocomotionClass::End_Piggyback(ILocomotion ** 
 	if (Piggybacker != NULL) {
 		*pointer = Piggybacker;
 		Piggybacker.Detach();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Restore_Piggyback_Power(*pointer);
+#endif
 		return(S_OK);
 	}
 	return(S_FALSE);

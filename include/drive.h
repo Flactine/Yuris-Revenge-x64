@@ -41,6 +41,10 @@ class DriveLocomotionClass : public LocomotionClass, public IPiggyback
 		virtual boolean STDMETHODCALLTYPE Process(void) override;
 		virtual void STDMETHODCALLTYPE Move_To(CoordStruct to) override;
 		virtual void STDMETHODCALLTYPE Stop_Moving(void) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		virtual boolean STDMETHODCALLTYPE Power_Off(void) override;
+		virtual boolean STDMETHODCALLTYPE Is_Powered(void) override;
+#endif
 		virtual void STDMETHODCALLTYPE Do_Turn(DirStruct coord) override;
 		virtual void STDMETHODCALLTYPE Unlimbo(void) override;
 		virtual void STDMETHODCALLTYPE Force_Track(int track, CoordStruct coord) override;
@@ -144,6 +148,9 @@ class DriveLocomotionClass : public LocomotionClass, public IPiggyback
 
 		ILocomotionPtr Piggybacker;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Process_Track();
+#endif
 		bool While_Moving(bool just_started=false);
 		bool Start_Of_Move(bool & stop_processing, bool retry = true, bool force_straight = false);
 		void Lay_Track(void);

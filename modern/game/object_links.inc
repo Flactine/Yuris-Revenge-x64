@@ -13,6 +13,7 @@
 #include "bullettype.h"
 #include "particle.h"
 #include "capmgr.h"
+#include "cell.h"
 #include "spawnmgr.h"
 #include "temporal.h"
 #include "factory.h"
@@ -359,7 +360,7 @@ bool ValidateTransport() noexcept {
                 const int n=site.Occupants.Count();
                 if (!n) continue;
                 if (!site.Class || n>site.Class->MaxNumberOccupants ||
-                    unsigned(n)>sizeof(site.Class->MuzzleFlash)/sizeof(site.Class->MuzzleFlash[0]) ||
+                    unsigned(site.Class->MaxNumberOccupants)>BuildingTypeClass::MaxGarrisonSlots ||
                     unsigned(site.FiringOccupantIndex)>=unsigned(n)) return false;
                 for (int i=0;i<n;++i) {
                     auto* member=site.Occupants[i];
@@ -441,6 +442,55 @@ void RedirectIncoming(TechnoClass& victim,BulletClass& flare)
     }
 }
 
+// A destroyed wall loses its attackers. The cell itself remains a valid
+// destination, so do not dispatch a general detach to every subscriber.
+static void WallRemoved(const CellClass& cell) {
+    auto& registry=State();
+    const auto* target=static_cast<const AbstractClass*>(&cell);
+    const auto key=reinterpret_cast<std::uintptr_t>(target);
+    Order cursor=registry.last;
+    while (cursor && cell.Overlay==OVERLAY_NONE) {
+        registry.Flush();
+        auto it=registry.incoming.upper_bound({key,cursor});
+        if (it==registry.incoming.begin() || (--it)->first.first!=key) break;
+        const Order order=it->first.second;
+        cursor=order-1;
+        auto* receiver=it->second.object;
+        if (receiver->RTTI==RTTI_TEAM) {
+            auto* team=static_cast<TeamClass*>(receiver);
+            if (team->MissionTarget==target) team->MissionTarget=nullptr;
+            if (team->Target==target) team->Target=nullptr;
+            continue;
+        }
+        if (!receiver->Is_Techno()) continue;
+        auto* actor=static_cast<TechnoClass*>(receiver);
+        // Restoring an interrupted order can invalidate the receiver or rebuild the wall.
+        const auto current=[&] {
+            auto found=registry.receivers.find(receiver);
+            return found!=registry.receivers.end() && found->second.order==order && cell.Overlay==OVERLAY_NONE;
+        };
+        if (actor->SuspendedTarCom==target) actor->SuspendedTarCom=nullptr;
+        if (auto* manager=actor->SpawnManager) {
+            if (manager->NewTarget==target) {
+                manager->NewTarget=nullptr;
+                YR_LINKS_CHANGED(actor);
+            }
+            if (manager->Target==target) {
+                manager->UnlinkPointer(manager->Target);
+                if (!current()) continue;
+            }
+        }
+        if (actor->TarCom!=target) continue;
+        actor->Restore_Mission();
+        if (!current()) continue;
+        if (actor->RTTI==RTTI_AIRCRAFT && actor->CurrentMission==MISSION_PATROL) {
+            actor->Status=0;
+            static_cast<AircraftClass*>(actor)->IsLockedStraight=false;
+        }
+        if (actor->TarCom==target) actor->Assign_Target(nullptr);
+    }
+}
+
 unsigned Dispatch(const AbstractClass* target, bool all) {
     auto& registry = State();
     const auto cutoff = registry.last;
@@ -502,6 +552,7 @@ void AnimClass::Collect_Object_Links(Collector& links) const
     links.Link(OwnerObject);
     links.Link(AttachedBullet);
     links.Link(AnimationInvoker);
+    links.Link(ParentBuilding);
 }
 
 void AlphaShapeClass::Collect_Object_Links(Collector& links) const

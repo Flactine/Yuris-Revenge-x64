@@ -200,6 +200,10 @@ class FootClass : public TechnoClass
 		bool IsOccupyingCell;
 		bool IsToPathAroundBlockage;
 		bool IsDroppedFromTeam;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A drop may have no visible chute, or the animation may expire before landing.
+		bool IsParadropping;
+#endif
 
 		void CreateWakes(Coord coords);
 
@@ -270,6 +274,11 @@ class FootClass : public TechnoClass
 		virtual BuildingClass * FindNearestDockBuilding(BuildingTypeClass * type, unsigned unk2, unsigned unk3) const;
 		virtual void Overrun_Square(Cell const & cell, bool threaten) {};
 		virtual int Current_Speed(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		int Unthrottled_Speed(void);
+		int Throttled_Speed(int speed);
+		void Approach_Clicked_Object(ObjectClass& object);
+#endif
 		virtual AbstractClass * Approach_Target(bool = false);
 		virtual void Fixup_Path(PathStruct *) {};
 		virtual void Set_Speed(double speed);

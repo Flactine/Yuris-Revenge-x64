@@ -6,6 +6,9 @@
 #include "always.h"
 #include "globals.h"
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "sun.h"
+#endif
 #include "ahandle.h"
 #include <ctype.h>
 #include <math.h>
@@ -116,6 +119,10 @@ int AircraftTrackerClass::GetVectorIndex(Cell pos)
 // FUNCTION: GAMEMD 0x00412B40
 void AircraftTrackerClass::FillCurrentVector(CellClass *cell, int radius)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CurrentVector.Set_Active(0);
+	radius=MIN(radius,MAX(MAP_CELL_W,MAP_CELL_H));
+#endif
 	radius = MAX(radius, 1);
 	Cell center = Target_Cell(cell);
 	int index = GetVectorIndex(center);
@@ -214,6 +221,23 @@ void AircraftTrackerClass::FillCurrentVector(CellClass *cell, int radius)
 			Append_Bin(side);
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Preserve the existing candidate prefix and tie order. Only larger or
+	// asymmetric rectangles have bins outside the axes and diagonals above.
+	auto fillCorners=[&](int width,int height,int xstep,int ystep) {
+		if (!width || !height || (width==height && width<=2)) return;
+		for (int y=1;y<=height;++y) {
+			for (int x=1;x<=width;++x) {
+				if (x==y || (width>=2 && height>=2 && x<=2 && y<=2)) continue;
+				Append_Bin(index+x*xstep+y*ystep);
+			}
+		}
+	};
+	fillCorners(left,up,-1,-20);
+	fillCorners(left,down,-1,20);
+	fillCorners(right,up,1,-20);
+	fillCorners(right,down,1,20);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00413490

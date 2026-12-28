@@ -722,6 +722,9 @@ bool TeamTypeClass::Can_Recruit(FootClass * foot, HouseClass * house) const
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (foot->IsSinking || (foot->IsCrashing && !foot->IsAttackedByLocomotor)) return false;
+#endif
 	if (foot->HasAnyLink()) {
 		return(false);
 	}
@@ -801,7 +804,8 @@ bool YR::AI::Requires_Target_Reachability(ScriptTypeClass const *script)
             break;
         case TMISSION_DO:
             if (action.Data.Mission != MISSION_GUARD && action.Data.Mission != MISSION_GUARD_AREA &&
-                action.Data.Mission != MISSION_STICKY && action.Data.Mission != MISSION_SLEEP) return true;
+                action.Data.Mission != MISSION_STICKY && action.Data.Mission != MISSION_SLEEP &&
+                action.Data.Mission != MISSION_WAIT) return true;
             break;
         default:
             return true;

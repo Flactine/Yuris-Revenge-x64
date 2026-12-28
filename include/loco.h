@@ -93,6 +93,9 @@ class LocomotionClass : public IPersistStream, public ILocomotion
 
 		HRESULT STDMETHODCALLTYPE Load(IStream * stream) const;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Restore_Piggyback_Power(ILocomotion *restored) const;
+		Matrix3DStruct Ground_Draw_Matrix(int *key);
+		int Flight_Speed(double base) const;
 		static HRESULT Load_Piggyback(IStream *stream, ILocomotionPtr &nested);
 		static HRESULT Save_Piggyback(IStream *stream, const ILocomotionPtr &nested);
 #endif

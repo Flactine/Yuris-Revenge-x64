@@ -12,7 +12,10 @@ inline long long PlacementWait(int timeout,int frame,int start) noexcept {
 inline int ScaledPower(long long rated, double health, double loss, double added) noexcept {
     if (double(rated)+added<=0.) return 0;
     const double scale = loss==1. ? health : 1.-loss+loss*health;
-    const double result = (scale<0. ? 0. : std::trunc(double(rated)*scale)) + added;
+    // A negative multiplier can make the rated component negative. Floor a
+    // negative damage scale only when its product is itself negative.
+    const double scaled = std::trunc(double(rated)*scale);
+    const double result = (scale<0. && scaled<0. ? 0. : scaled) + added;
     if (!(result>0.)) return 0;
     return result>=INT_MAX ? INT_MAX : static_cast<int>(result);
 }

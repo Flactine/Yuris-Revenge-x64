@@ -465,6 +465,9 @@ FootClass * _Create_Group(TeamTypeClass const * teamtype)
 					temp->Storage.Increase_Amount(tclass->Capacity, 0);
 				}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (tclass->IsTrainable)
+#endif
 				switch (teamtype->VeteranLevel) {
 					case 0:
 						temp->Veterancy.Set_Dumbass(true);

@@ -147,6 +147,7 @@ static bool Fire(BuildingClass& site)
     std::set<int> claimed;
     const int count=site.Occupants.Count();
     const auto arm=site.Arm;
+    const bool cloakDuringRearm=site.CanCloakDuringRearm;
     const int seat=site.FiringOccupantIndex,burst=site.BurstIndex,charge=site.ChargeTurretDelay;
     struct Scope { ~Scope() { firing=nullptr; } } scope;
     firing=&site;
@@ -164,6 +165,7 @@ static bool Fire(BuildingClass& site)
         }
         site.FiringOccupantIndex=i;
         site.Arm=0;
+        site.CanCloakDuringRearm=member->CanCloakDuringRearm;
         site.BurstIndex=member->BurstIndex;
         auto* data=site.Get_Class_Weapon_Data(0);
         auto* gun=data ? data->Weapon : nullptr;
@@ -228,12 +230,14 @@ static bool Fire(BuildingClass& site)
         if (!site.IsActive || site.Strength<=0 || site.IsInLimbo) return false;
         if (site.Occupants.Count()!=count || site.Occupants[i]!=member) break;
         member->Arm=site.Arm;
+        member->CanCloakDuringRearm=site.CanCloakDuringRearm;
         member->BurstIndex=site.BurstIndex;
     }
     site.FiringOccupantIndex=seat<site.Occupants.Count()?seat:0;
     site.BurstIndex=burst;
     site.ChargeTurretDelay=charge;
     site.Arm=arm;
+    site.CanCloakDuringRearm=cloakDuringRearm;
     return true;
 }
 }

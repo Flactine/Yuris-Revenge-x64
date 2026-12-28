@@ -1168,6 +1168,9 @@ void PlanningTokenClass::Cancel_Owner(void)
 		Planning_Unlist_Techno(OwnerUnit);
 	}
 	PlanningNodes.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PlanningNodeClass::HoverDirty = true;
+#endif
 	F8C = -1;
 	ClosedLoopNodeCount = -1;
 	StepsToClosedLoop = -1;
@@ -1220,6 +1223,9 @@ EventClass PlanningTokenClass::Pop_Front(void)
 	EventClass packet = Event_At(0);
 	Popped = packet;
 	PlanningNodes.Delete_Index(0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PlanningNodeClass::HoverDirty = true;
+#endif
 	if (Loop_Start_Zero()) {
 		F99 = true;
 		PlanningNodes.Add(node);
@@ -1283,6 +1289,9 @@ void PlanningTokenClass::Remove_Node_At(int index)
 	node->Remove_Member(OwnerUnit);
 	PlanningNodes.Delete_Index(index);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PlanningNodeClass::HoverDirty = true;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Both waypoint deletion and target invalidation can empty a live token.
 	// Keep it reusable, but retire its route just as Pop_Front does.
 	if (!PlanningNodes.Count() && OwnerUnit) Planning_Unlist_Techno(OwnerUnit);
@@ -1345,6 +1354,9 @@ int PlanningTokenClass::Remaining(void)
 void PlanningTokenClass::Add_Node(PlanningNodeClass * node)
 {
 	PlanningNodes.Add(node);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PlanningNodeClass::HoverDirty = true;
+#endif
 	if (F8C == -1) {
 		F8C = PlanningNodes.Count() - 1;
 	}
@@ -1412,6 +1424,9 @@ PlanningNodeClass * PlanningTokenClass::Loop_Node(void)
 void PlanningTokenClass::Set_Loop(int count, int start)
 {
 	ClosedLoopNodeCount = count;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PlanningNodeClass::HoverDirty = true;
+#endif
 	StepsToClosedLoop = start;
 	F98 = true;
 }
@@ -1616,6 +1631,10 @@ void PlanningNodeClass::Planning_Unlist_Node(PlanningNodeClass * node)
 	Unknown3.Delete(node);
 	Unknown1.Delete(node);
 	Unknown2.Delete(node);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (DAT_00AC4C3C == node) DAT_00AC4C3C = nullptr;
+	PlanningNodeClass::HoverDirty = true;
+#endif
 	if (DAT_00AC4CCC == node) {
 		DAT_00AC4CCC = 0;
 	}
@@ -1700,6 +1719,9 @@ void __fastcall Planning_Begin(void)
 {
 	if (!PlanningNodeClass::PlanningModeActive) {
 		PlanningNodeClass::PlanningModeActive = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		PlanningNodeClass::HoverDirty = true;
+#endif
 		VocClass::PlayGlobal(Rule->StartPlanningModeSound, 1.0f, 0x2000);
 		if (DAT_00AC4B80) {
 			DAT_00AC4B80->INoticeSink_Unknown(0x11c7, 0);
@@ -2149,10 +2171,23 @@ void __fastcall Planning_Hover(void)
 		Point2D mouse(x, y);
 		PlanningNodeClass * node = Planning_Pointer(mouse, false)
 			? Find_Node_At(PlanningNodeClass::Unknown2, mouse) : NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Recheck the current selection only when the hit or its inputs change.
+		auto *previous = DAT_00AC4CCC;
+		const bool recheck = PlanningNodeClass::PlanningModeActive && PlanningNodeClass::HoverDirty;
+		if (recheck) PlanningNodeClass::HoverDirty = false;
+		if (node != previous || recheck) {
+#else
 		if (node != DAT_00AC4CCC) {
+#endif
 			DAT_00AC4C3C = 0;
 			if (node) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto *first = node->Get_Count() ? node->Member_Owner(0) : nullptr;
+				if (first && first->House == PlayerPtr
+#else
 				if (node->PlanningMembers[0]->Owner->House == PlayerPtr
+#endif
 					&& (DAT_00AC4C38 == 0 || DAT_00AC4C38 == node)
 					&& Planning_Selection_Node_State(node) == -1) {
 				} else {
@@ -2165,7 +2200,11 @@ void __fastcall Planning_Hover(void)
 				}
 			}
 			DAT_00AC4CCC = node;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (node && node != previous) {
+#else
 			if (node) {
+#endif
 				FUN_00634B20(node);
 			}
 		}
@@ -2820,6 +2859,9 @@ int __fastcall Planning_Selection_Node_State(PlanningNodeClass * node)
 void __fastcall FUN_0063AD30(PlanningNodeClass * node)
 {
 	DAT_00AC4C38 = node;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	PlanningNodeClass::HoverDirty = true;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0063AD40

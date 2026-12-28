@@ -44,22 +44,24 @@ static int Tunnel_Step(FootClass& actor,unsigned baseKey,unsigned finalKey,int n
 	using namespace GameExtensions::Modules;
 	const bool travel=baseKey==YR_PARAM_TUNNEL_BASE;
 	const int limit=travel ? 32767 : 32768;
-	if (Interested(baseKey)) {
-		bool applied;
-		const int base=Parameter(actor,baseKey,travel ? 19 : 0,travel ? 0 : 1,limit,&applied);
-		if (applied) {
-			double scaled=base * actor.House->Speed_Multiplier(actor.TClass) *
-				actor.SpeedBias * actor.Effects.Speed * GameExtensions::PhobosSpeed(actor);
-			if (travel) scaled=scaled>0 ? int((std::min)(scaled,double(INT_MAX))) : 0;
-			if (actor.Has_Ability(ABILITY_FASTER)) scaled*=Rule->VeteranSpeed;
-			if (actor.Fetch_RTTI()==RTTI_UNIT) {
-				const auto& unit=static_cast<const UnitClass&>(actor);
-				if (travel && unit.Flagged!=HOUSE_NONE) scaled*=0.5;
-				if (!travel && unit.LiftedUnit>=0) scaled*=GameExtensions::Units::LiftRules(unit).speed;
-			}
-			native=scaled>0 && !GameExtensions::ObservationFrozen(actor) ?
-				int((std::min)(scaled,double(limit))) : 0;
+	bool applied=false;
+	int base=travel ? native : 0;
+	if (Interested(baseKey))
+		base=Parameter(actor,baseKey,base,travel ? 0 : 1,limit,&applied);
+	// Native underground travel is a base step too. Digging in/out already
+	// uses Current_Speed unless an extension supplies a new base.
+	if (travel || applied) {
+		double scaled=base * actor.House->Speed_Multiplier(actor.TClass) *
+			actor.SpeedBias * actor.Effects.Speed * GameExtensions::PhobosSpeed(actor);
+		if (travel) scaled=scaled>0 ? int((std::min)(scaled,double(INT_MAX))) : 0;
+		if (actor.Has_Ability(ABILITY_FASTER)) scaled*=Rule->VeteranSpeed;
+		if (actor.Fetch_RTTI()==RTTI_UNIT) {
+			const auto& unit=static_cast<const UnitClass&>(actor);
+			if (travel && unit.Flagged!=HOUSE_NONE) scaled*=0.5;
+			if (!travel && unit.LiftedUnit>=0) scaled*=GameExtensions::Units::LiftRules(unit).speed;
 		}
+		native=scaled>0 && !GameExtensions::ObservationFrozen(actor) ?
+			int((std::min)(scaled,double(limit))) : 0;
 	}
 	return Interested(finalKey) ? Parameter(actor,finalKey,native,1,limit) : native;
 }
@@ -537,6 +539,9 @@ void TunnelLocomotionClass::ProcessDiggingOut(void)
 Matrix3DStruct STDMETHODCALLTYPE TunnelLocomotionClass::Draw_Matrix(int * key)
 {
 	if (State == STATE_IDLE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return Ground_Draw_Matrix(key);
+#else
 		int ramp = Map[(Coord const &)(LinkedTo->PositionCoord)].Ramp;
 		Matrix3D mtx;
 		if (Is_Cache_Key(key)) {
@@ -549,6 +554,7 @@ Matrix3DStruct STDMETHODCALLTYPE TunnelLocomotionClass::Draw_Matrix(int * key)
 			mtx = BASECLASS::Draw_Matrix(key);
 		}
 		return((Matrix3DStruct &)mtx);
+#endif
 	}
 	double theta;
 

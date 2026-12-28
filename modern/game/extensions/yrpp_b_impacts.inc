@@ -87,8 +87,7 @@ struct ImpactArt {
             auto* a=new AnimClass(AnimTypes[animations[at]],pos,0,1,ShapeFlags_Type(0x2600),Depth(pos));
             if (!a) continue;
             if (a->IsInLimbo) { a->Release(); continue; }
-            if (auto* h=b.Firing_Owner()) a->FUN_00424CA0(h);
-            GameExtensions::Battle::BindInvoker(*a,b.Firing_Unit(),b.Firing_Owner());
+            GameExtensions::Battle::BindOwnedAnimation(*a,b.Firing_Unit(),b.Firing_Owner());
             Mark_Bright_Anim(a,b.Warhead,bright);
         }
     }
@@ -100,7 +99,8 @@ void ImpactDebris(BulletClass& b,const Coord& point,LandType land) {
     if (plan.mode==YR_B_ART_OMIT) return;
     const bool custom=plan.mode!=YR_B_ART_KEEP;
     if (wh.MinDebris<0 || wh.MaxDebris<wh.MinDebris || wh.MaxDebris>65535) return;
-    int left=Random_Pick(wh.MinDebris,wh.MaxDebris-(custom ? 0 : 1));
+    // Random_Pick includes both bounds, including a fixed MinDebris == MaxDebris.
+    int left=Random_Pick(wh.MinDebris,wh.MaxDebris);
     const int slots=custom ? int(plan.count) : std::min<int>(wh.DebrisTypes.Count(),wh.DebrisMaximums.Count());
     if (custom ? plan.mode==YR_B_ART_VOXELS : wh.DebrisTypes.Count()>0) {
         if (slots<=0) return;

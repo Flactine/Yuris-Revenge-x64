@@ -138,6 +138,7 @@ class TechnoClass : public RadioClass
 		enum class HiddenRole : unsigned char { None, Occupier, Passenger, Launch };
 		HiddenRole HiddenTick;
 		void Keep_Hidden_Update(HiddenRole role);
+		bool Can_Reload_In_Transport() const;
 		bool Hidden_Fire_Blocked() const {
 			return IsInLimbo && !InOpenToppedTransport &&
 				(HiddenTick==HiddenRole::Passenger || HiddenTick==HiddenRole::Launch);
@@ -380,7 +381,11 @@ class TechnoClass : public RadioClass
 		bool IsDiscoveredByComputer;
 		bool IsALemon;
 		unsigned char UnusedCooldown;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool CanCloakDuringRearm; // Former Unused1, already saved and checksummed.
+#else
 		bool Unused1;
+#endif
 
 		char SightIncrease;
 

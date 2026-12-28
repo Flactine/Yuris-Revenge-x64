@@ -2164,7 +2164,11 @@ void Multiplayer_Debug_Print(bool)
 {
 	wchar_t buffer[256];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.DrawMPDebugStats && DAT_008373A0 != -1) {
+#else
 	if (DAT_008373A0 != -1) {
+#endif
 		double seconds = (double)DAT_008373A0 * 0.001;
 		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		{

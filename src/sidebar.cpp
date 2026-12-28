@@ -1095,7 +1095,16 @@ void SidebarClass::OnTechnoDestroyed(TechnoClass * techno)
 		TechnoTypeClass const * type = techno->Techno_Type_Class();
 		if (PlayerPtr) {
 			RTTIType rtti = techno->Fetch_RTTI();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!type) return;
+			// Objects inherit AbstractClass's zero heap ID. Use the actual
+			// building category without looking up another type in the heap.
+			int tab = rtti == RTTI_BUILDING
+				? GetObjectTabIdxByCat(RTTI_BUILDINGTYPE, static_cast<BuildingTypeClass const *>(type)->BuildCat, type->Naval)
+				: GetObjectTabIdx(rtti, type->Fetch_Heap_ID(), type->Naval);
+#else
 			int tab = GetObjectTabIdx(rtti, techno->Fetch_Heap_ID(), false);
+#endif
 			if (tab == ActiveTabIndex) {
 				if (PlayerPtr->FUN_0050B370(type)) {
 					FUN_006A5ED0();

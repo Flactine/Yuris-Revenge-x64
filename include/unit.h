@@ -25,12 +25,18 @@ class UnitClass : public FootClass
 		int SeekerIndex, SeekerRetry;
 		int AutoDeployCell, AutoDeployOwner;
 		unsigned AutoDeployDeadline;
+		CDTimerClass<FrameTimerClass> DeployFireTimer;
+		const WeaponTypeClass* Deploy_Fire_Weapon(int& slot) const;
+		bool Deploy_Fire_Cooling_Down() const;
 		unsigned DeployMs,DeploySample;
 		int LiftRequest, LiftedUnit;
 		int DiveDepth, SurfaceDelay, DiveDirection;
 		int BoardingRider;
-		int DriveX, DriveY, DriveSeen, DriveDistance, DriveAltitude;
-		unsigned char ReverseOrder, DriveBack;
+		int DriveX, DriveY, DriveZ, DriveSeen, DriveDistance, DriveAltitude;
+		int DriveHurt, DriveTick;
+		double DriveLift, DriveBoost;
+		signed char DriveSpin;
+		unsigned char ReverseOrder, DriveBack, DriveShift, DriveBrake, DriveHeading, DriveUnpowered;
 		bool VerifiedLanding;
 		unsigned char DeploySiteOnly, RetainMoveTarget;
 		bool Keep_Move_Target();
@@ -60,7 +66,11 @@ class UnitClass : public FootClass
 		wchar_t ToolTipText[256];
 
 		UnitClass(UnitTypeClass const * type = NULL, HouseClass * house = NULL);
-		UnitClass(NoInitClass const & x) : BASECLASS(x) {};
+		UnitClass(NoInitClass const & x) : BASECLASS(x)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			, DeployFireTimer(x)
+#endif
+		{};
 		virtual ~UnitClass(void) override;
 
 		virtual HRESULT STDMETHODCALLTYPE GetClassID(CLSID * retval) override;
@@ -152,6 +162,10 @@ class UnitClass : public FootClass
 		virtual int Do_MISSION_ATTACK(void) override;
 		virtual int Do_MISSION_GUARD_AREA(void) override;
 		virtual int Do_MISSION_UNLOAD(void) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Can_Deploy_For_Fire(Cell center) const;
+		int Unload_Ore();
+#endif
 		virtual int Do_MISSION_GUARD(void) override;
 		virtual int Do_MISSION_HARVEST(void) override;
 		virtual int Do_MISSION_HUNT(void) override;

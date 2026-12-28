@@ -326,7 +326,13 @@ bool WarheadTypeClass::Read_INI(CCINIClass & ini)
 			else DriverOwner = DriverHouse::Special;
 		}
 		EffectsRequireVerses = ini.Get_Bool(Name(), "EffectsRequireVerses", EffectsRequireVerses);
-		FlashDuration = ini.Get_Int(Name(), "Flash.Duration", FlashDuration);
+		// Zero is the existing unconfigured value, including in saved rules.
+		// A negative value disables only the built-in repair flash. Ordinary
+		// hit effects already require a positive duration.
+		if (ini.Is_Present(Name(), "Flash.Duration")) {
+			const int frames = ini.Get_Int(Name(), "Flash.Duration", FlashDuration);
+			FlashDuration = frames > 0 ? frames : -1;
+		}
 		SonarDuration = ini.Get_Int(Name(), "Sonar.Duration", SonarDuration);
 		EMPDuration = ini.Get_Int(Name(), "EMP.Duration", EMPDuration);
 		EMPCap = ini.Get_Int(Name(), "EMP.Cap", EMPCap);

@@ -1362,20 +1362,21 @@ int wmain(int argc,wchar_t** argv) {
         CHECK(!B::UnitArt(tank,true));
         tank.Cargo.Attach(&two);
         {
+            const B::BadgeView badgeView{base,&player,false};
             const ShapeSet* shape=&art;
             ConvertClass* pal=nullptr;
             int frame=-1;
             const auto weapon=tank.CurrentWeaponNumber;
             for (int k=91;k<=94;++k) {
                 tank.CurrentWeaponNumber=k;
-                CHECK(!B::Badge(tank,shape,frame,pal) && frame==-1 && shape==&art);
+                CHECK(!B::Badge(tank,badgeView,shape,frame,pal) && frame==-1 && shape==&art);
             }
             tank.CurrentWeaponNumber=95;
-            CHECK(B::Badge(tank,shape,frame,pal) && !pal && frame==3);
+            CHECK(B::Badge(tank,badgeView,shape,frame,pal) && !pal && frame==3);
             tank.CurrentWeaponNumber=96;
-            CHECK(!B::Badge(tank,shape,frame,pal) && frame==3);
+            CHECK(!B::Badge(tank,badgeView,shape,frame,pal) && frame==3);
             tank.CurrentWeaponNumber=97;
-            CHECK(B::Badge(tank,shape,frame,pal) && frame==5);
+            CHECK(B::Badge(tank,badgeView,shape,frame,pal) && frame==5);
             tank.CurrentWeaponNumber=90;
             wchar_t cwd[MAX_PATH]{},folder[96]{};
             const auto length=GetCurrentDirectoryW(MAX_PATH,cwd);
@@ -1389,7 +1390,7 @@ int wmain(int argc,wchar_t** argv) {
             CHECK(fwrite(header,1,sizeof(header),shp)==sizeof(header) &&
                 fwrite(records,1,sizeof(records),shp)==sizeof(records) && !fclose(shp));
             frame=-1;
-            CHECK(B::Badge(tank,shape,frame,pal) && shape!=&art && shape->Get_Count()==6 && frame==3);
+            CHECK(B::Badge(tank,badgeView,shape,frame,pal) && shape!=&art && shape->Get_Count()==6 && frame==3);
             CHECK(!fopen_s(&shp,"B_TUR.shp","wb"));
             const unsigned short turretHeader[4]={0,4,4,64};
             unsigned char turretRecords[64*24]{};
@@ -1406,11 +1407,11 @@ int wmain(int argc,wchar_t** argv) {
             base.PixelSelectionBracketDelta=-13;
             int x=10,y=6;
             tank.IsSelected=false;
-            CHECK(!B::BadgePosition(tank,x,y,0,0));
+            CHECK(!B::BadgePosition(tank,badgeView,x,y,0,0));
             tank.IsSelected=true;
-            CHECK(B::BadgePosition(tank,x,y,0,0) && x==14 && y==-7);
+            CHECK(B::BadgePosition(tank,badgeView,x,y,0,0) && x==14 && y==-7);
             tank.CurrentWeaponNumber=98;
-            CHECK(B::BadgePosition(tank,x,y,0,0) && x==14 && y==-7);
+            CHECK(B::BadgePosition(tank,badgeView,x,y,0,0) && x==14 && y==-7);
             base.PixelSelectionBracketDelta=delta;
             tank.IsSelected=false;
             CHECK(tank.Visual_Character()==VISUAL_HIDDEN);
@@ -3377,6 +3378,15 @@ int wmain(int argc,wchar_t** argv) {
                 type.UndeploysInto=&unit;
                 namespace Script=GameExtensions::MapActions;
                 CHECK(subject.Can_Be_Undeployed() && subject.IsStrange());
+                type.UndeploySellable=true;
+                CHECK(type.CanSellUndeploy() && !subject.Can_Be_Undeployed());
+                subject.ArchiveTarget=&tile;
+                CHECK(subject.Can_Be_Undeployed());
+                subject.ArchiveTarget=nullptr;
+                type.IsUnsellable=true;
+                CHECK(!type.CanSellUndeploy() && !subject.Can_Demolish() && subject.Can_Be_Undeployed());
+                type.IsUnsellable=false;
+                type.UndeploySellable=false;
                 send(204,false);
                 send(205,true);
                 CHECK(!subject.ArchiveTarget && subject.Status==Script::SaleInitial && !subject.Can_Be_Undeployed());
@@ -6388,7 +6398,7 @@ int wmain(int argc,wchar_t** argv) {
                 int x=90,y=60;
                 structure.IsSelected=true;
                 structure.CurrentWeaponNumber=0;
-                CHECK(B::Ref(&structure).registration && B::BadgePosition(structure,x,y,40,20));
+                CHECK(B::Ref(&structure).registration && B::BadgePosition(structure,{site,&player,false},x,y,40,20));
                 CHECK(B::Ring(structure,false));
                 structure.House=&computer;
                 CHECK(!B::Ring(structure,true));

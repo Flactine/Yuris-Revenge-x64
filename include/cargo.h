@@ -20,7 +20,9 @@ class CargoClass {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Derived from this roster and its host type. Never trust on load.
 		mutable signed char OperatorPresent = -1;
-		void InvalidateOperator() { OperatorPresent = -1; }
+		signed char ReloadersPresent = -1;
+		void InvalidatePassengerTypes() { OperatorPresent = ReloadersPresent = -1; }
+		void Reload_Passengers(TechnoClass &host);
 		void Attach_Team(FootClass &transport, FootClass *head);
 		CargoClass(CargoClass const &) = delete;
 		CargoClass & operator=(CargoClass const &) = delete;

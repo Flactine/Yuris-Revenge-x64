@@ -154,9 +154,19 @@ ParticleClass::ParticleClass(ParticleTypeClass const * type, Coord const & origi
 
 	Vector3 normalized;
 	Coord coord(origin.X, origin.Y, origin.Z);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Beam samples follow the firing line even below a raised cell.
+	const auto* systemType=partsys ? partsys->Class : nullptr;
+	if (!systemType || (systemType->BehavesLike!=PSYS_BEHAVIOR_RAILGUN &&
+		systemType->BehavesLike!=PSYS_BEHAVIOR_FIRE)) {
+		const int ground=Map.Get_Height_GL(origin);
+		if (coord.Z<ground) coord.Z=ground;
+	}
+#else
 	if (coord.Z <= Map.Get_Height_GL(origin)) {
 		coord.Z = Map.Get_Height_GL(origin);
 	}
+#endif
 	PositionCoord = coord;
 
 	float length = MovementDirection.Length();
@@ -684,11 +694,14 @@ void ParticleClass::Gas_Motion_AI(void)
 void ParticleClass::Fire_Motion_AI(void)
 {
 	Coord coord = PositionCoord;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Coord previous_coord = coord;
+#endif
 	if (Speed > 0.0) {
 		coord += FireMoveDelta;
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (Speed > 0.0) {
 		int height = Map.Get_Height_GL(previous_coord);
 		if (Map.Get_Height_GL(coord) > height) {
@@ -696,6 +709,7 @@ void ParticleClass::Fire_Motion_AI(void)
 			IsToDie = true;
 		}
 	}
+#endif
 
 	Set_Coord(coord);
 }

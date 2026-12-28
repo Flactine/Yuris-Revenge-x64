@@ -12,6 +12,9 @@
 template<class INDEX, class T> class IndexClass;
 class Matrix3D;
 class Vector3;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+Matrix3D Get_Bounce_Slope_Matrix(int ramp);
+#endif
 
 struct VoxelDataStruct
 {

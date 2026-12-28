@@ -6,6 +6,8 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/battle_visuals.h"
+#include "animtype.h"
 #include "session.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -171,10 +173,17 @@ void BombClass::Detonate(void)
 			int damage = settings && settings->Damage != INT_MIN ? settings->Damage : Rule->IvanDamage;
 			auto *wh = settings && settings->Warhead ? settings->Warhead : Rule->IvanWarhead;
 			if (wh) {
+				auto* victim=Target->Owner_HouseClass();
 				Explosion_Damage(coord, damage, Owner, wh, true, OwnerHouse);
-				if (auto *anim = Combat_Anim(damage, wh, Map[Cell(coord)].Land_Type(), coord))
-					Mark_Bright_Anim(new AnimClass(anim, coord, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(coord)), wh,
-						SourceWeapon && SourceWeapon->IsBright);
+				if (auto *anim = Combat_Anim(damage, wh, Map[Cell(coord)].Land_Type(), coord)) {
+					auto* effect=new AnimClass(anim,coord,0,1,ShapeFlags_Type(0x2600),Get_Explosion_Z(coord));
+					if (effect) {
+						if (anim->Makes_Infantry()) effect->Set_Infantry_Owner(OwnerHouse,victim,OwnerHouse,false);
+						if (!effect->Owner) effect->Owner=OwnerHouse;
+						GameExtensions::Battle::BindInvoker(*effect,Owner,OwnerHouse);
+					}
+					Mark_Bright_Anim(effect,wh,SourceWeapon && SourceWeapon->IsBright);
+				}
 			}
 			if ((!settings || settings->Bridges) && Target && Target->Fetch_RTTI() == RTTI_BUILDING && ((BuildingClass *)Target)->Class->IsBridgeRepairHut) {
 #else

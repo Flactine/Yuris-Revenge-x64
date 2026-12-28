@@ -260,6 +260,12 @@ class BuildingTypeClass : public TechnoTypeClass
 		bool WantsExtraSpace;
 
 		bool IsUnsellable;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool UndeploySellable;
+		bool CanSellUndeploy() const {
+			return UndeploySellable && !IsUnsellable && !IsConstructionYard && UndeploysInto;
+		}
+#endif
 
 		bool ClickRepairable;
 
@@ -272,6 +278,18 @@ class BuildingTypeClass : public TechnoTypeClass
 		bool ShowOccupantPips;
 
 		Point2D MuzzleFlash[10];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Bound both the pip and chrono sparkle loops on malformed rule values.
+		static constexpr unsigned MaxGarrisonSlots = 256;
+		static constexpr unsigned InlineMuzzles = sizeof(MuzzleFlash)/sizeof(MuzzleFlash[0]);
+		Point2D Extra_Muzzle(unsigned seat) const;
+		Point2D Occupant_Muzzle(int seat) const {
+			if (unsigned(seat) < InlineMuzzles) return MuzzleFlash[seat];
+			return Extra_Muzzle(unsigned(seat));
+		}
+#else
+		Point2D Occupant_Muzzle(int seat) const { return MuzzleFlash[seat]; }
+#endif
 
 		Point2D DamageFireOffset[8];
 

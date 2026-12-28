@@ -79,7 +79,7 @@ input[type=color]{width:44px;height:33px;padding:2px;cursor:pointer}input::-webk
 <div class="row"><button id="horizontal">水平对照</button><button id="diagonal">斜向对照</button><button id="random">重采外沿</button></div>
 <p class="hint" id="notice" role="status"></p>
 </div>
-<div class="group"><h2>预览范围</h2><p class="hint">按新版 x64 直线激光的像素覆盖、RGB565 和逐帧淡出计算。外沿色差在每帧按 RGB 各自随机浮动。画面按画布比例缩放。</p>
+<div class="group"><h2>预览范围</h2><p class="hint">按新版 x64 直线激光的边缘衰减、RGB565 和逐帧淡出计算。外沿色差在每帧按 RGB 各自随机浮动。画面按画布比例缩放。</p>
 <p class="hint">地图遮挡、黑幕、动态补光、Bloom 和光棱支援加成需要进游戏确认。旧版 Ares 的粗细表现不同。截图只在本机读取。</p></div>
 </section>
 </main>
@@ -161,6 +161,7 @@ function beam(image,a,b,inner,outer,N,opacity){
  if(!len||!opacity)return;
  const round=v=>Math.sign(v)*Math.round(Math.abs(v)),ux=round(dx*8192/len),uy=round(dy*8192/len);
  const length=round((dx*ux+dy*uy)/512),radius=N*16,rim=2+Math.min(7,Math.floor(N/3)),hasRim=outer.some(Boolean);
+ const extent=radius+(hasRim?(rim-1)*16:0),inverse=Math.floor((16777216+extent/2)/extent);
  const pad=N+rim+2,x0=Math.max(0,Math.min(a[0],b[0])-pad),x1=Math.min(w,Math.max(a[0],b[0])+pad+1);
  const y0=Math.max(0,Math.min(a[1],b[1])-pad),y1=Math.min(h,Math.max(a[1],b[1])+pad+1);
  for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++){
@@ -168,8 +169,11 @@ function beam(image,a,b,inner,outer,N,opacity){
   const cap=clamp((16+Math.min(along,length-along))*16,0,256);
   if(!cap)continue;
   const d=(Math.abs(px*uy-py*ux)+256)>>9;
-  const core=clamp((radius-d)*16,0,256);
-  const coverage=hasRim?clamp(256+Math.trunc((radius-16-d)*16/rim),0,256):core;
+  if(d>=extent)continue;
+  const q=Math.max(0,256-((d*inverse+32768)>>16));
+  const curve=96+((q*(80+((q*80+128)>>8))+128)>>8);
+  const coverage=radius===16?q:(q*curve+128)>>8;
+  const core=!hasRim?coverage:radius===16?Math.max(0,(16-d)*16):(coverage*clamp(2*q-128,0,256)+128)>>8;
   if(!coverage)continue;
   const alpha=(opacity*cap+128)>>8,weight=(coverage*alpha+128)>>8,k=(core*alpha+128)>>8;
   for(let c=0;c<3;c++){

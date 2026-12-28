@@ -24,6 +24,7 @@
 #include "tracker.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "swizzle.h"
+#include "game/extensions/yrpp_drive_rules.hpp"
 #include "shapeset.h"
 #endif
 #include "unit.h"
@@ -108,7 +109,11 @@ UnitTypeClass::UnitTypeClass(char const * ininame) :
 {
 	Create_ID();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// An unset vehicle deploy slot tries Primary first. An explicit 1
+	// must continue to select Secondary even when Primary could fire.
+	DeployFireWeapon = -1;
 	WaterImage = nullptr;
+	DriveRules={};
 #endif
 	Rotation = 32;
 	UnitTypes.Add(this);
@@ -242,6 +247,15 @@ bool UnitTypeClass::Read_INI(CCINIClass & ini)
 	ini.Reset();
 	if (BASECLASS::Read_INI(ini)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The locomotor GUID normalizes to Drive. Keep the original choice and
+		// layer only this INI, including in network games with no extension DLL.
+		const YR_SidebarConfigV2 input{"",&ini,[](void* source,uint32_t layer,const char* section,
+		    const char* key,char* buffer,uint32_t size)->int32_t {
+			return layer==YR_INI_RULES ? static_cast<CCINIClass*>(source)->Get_String(
+				section,key,"",buffer,int(size)) : 0;
+		},nullptr};
+		static_cast<YR_DrivePlanV1&>(DriveRules)=YRpp::Drive::Parameters(input,Name(),DriveRules);
+		DriveRules.dynamics=YRpp::Drive::Dynamics(input,Name(),DriveRules.dynamics);
 		if (ini.Is_Present(Name(), "WaterImage")) {
 			char name[128];
 			ini.Get_String(Name(), "WaterImage", "", name, sizeof name);
@@ -432,6 +446,10 @@ void UnitTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(UseTurretShadow);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	crc(int(CarryallAllowed));
+	if (DriveRules.enabled) {
+		crc(&static_cast<const YR_DrivePlanV1&>(DriveRules),sizeof(YR_DrivePlanV1));
+		if (DriveRules.dynamics.enabled) crc(&DriveRules.dynamics,sizeof(DriveRules.dynamics));
+	}
 #endif
 }
 
@@ -445,6 +463,11 @@ HRESULT STDMETHODCALLTYPE UnitTypeClass::Load(IStream * stream)
 	if (SUCCEEDED(result)) {
 		new (this) UnitTypeClass(NoInitClass());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if ((DriveRules.struct_size || DriveRules.enabled || DriveRules.dynamics.struct_size || DriveRules.dynamics.enabled) &&
+			(!YRpp::Drive::Valid(DriveRules) || !YRpp::Drive::Valid(DriveRules.dynamics))) {
+			WaterImage=nullptr;
+			return Swizzler.Fail(STG_E_INVALIDHEADER);
+		}
 		Swizzle_Pointer(&WaterImage);
 #endif
 

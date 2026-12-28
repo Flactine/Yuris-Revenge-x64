@@ -829,6 +829,9 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
             cmd.Execute(); cmd.Execute();
         }
         CHECK(a->ReverseOrder && b->ReverseOrder && D::Backing(*a,FACING_S) && D::Speed(*a,100)==75);
+        type->IsVoxel=false;
+        type->WalkFrames=5;
+        CHECK(D::WalkFrame(*a,0)==1279 && D::WalkFrame(*a,3)==2 && D::SignedTilt(*a,.05f)==-.05f);
         CHECK(D::Order(*b,&player,false));
         D::Selection();
         CHECK(OutList.Count==1 && OutList.First().Data.MegaMission.IsPlanningEvent==D::Forward);
@@ -840,6 +843,66 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
         a->NavCom=home;
         CHECK(D::Backing(*a,FACING_S) && !D::Backing(*a,FACING_N));
         a->NavCom=nullptr;
+        const auto savedFrame=Frame;
+        Frame=100;
+        D::Damaged(*a);
+        CHECK(D::Backing(*a,FACING_S) && !D::Backing(*a,FACING_E)); // ties go forward
+        Frame+=151;
+        CHECK(!D::Backing(*a,FACING_S));
+        player.IsHuman=true;
+        type->Locomotor=CLSID_DriveLocomotion;
+        a->Locomotion=new DriveLocomotionClass;
+        CHECK(SUCCEEDED(a->Locomotion->Link_To_Object(a.get())));
+        a->CurrentMission=MISSION_ATTACK;
+        a->MissionQueue=MISSION_NONE;
+        a->TarCom=b.get();
+        a->NavCom=home;
+        CHECK(D::Chasing(*a,b.get()) && !D::Chasing(*a,home));
+        a->MissionQueue=MISSION_STOP;
+        CHECK(!D::Chasing(*a,b.get()));
+        a->MissionQueue=MISSION_NONE;
+        a->IsAttackedByLocomotor=true;
+        CHECK(!D::Chasing(*a,b.get()));
+        a->IsAttackedByLocomotor=false;
+        a->NavCom=nullptr;
+        a->TarCom=nullptr;
+        a->CurrentMission=MISSION_GUARD;
+        CHECK(D::Get(*a) && !D::Get(*a)->dynamics.enabled);
+        values["A_REVERSE.AdvancedDrive.DynamicSpeed"]="yes";
+        U::IndexType(*type,cfg);
+        const auto profile=*D::Get(*a);
+        CHECK(profile.dynamics.enabled);
+        a->Set_Speed(0);
+        D::Advance(*a,profile,1.,1024,12);
+        CHECK(a->Speed==.12);
+        D::Advance(*a,profile,1.,1024,12);
+        CHECK(a->Speed==.12); // starting a second track this frame gets no second acceleration
+        a->Set_Speed(1.);
+        D::EnterTrack(*a,profile,FACING_N,FACING_NE,FACING_N);
+        CHECK(a->Speed==1.);
+        D::EnterTrack(*a,profile,FACING_N,FACING_E,FACING_E);
+        CHECK(a->Speed==.60);
+        ++Frame;
+        D::Advance(*a,profile,1.,1024,12);
+        CHECK(std::abs(a->Speed-.64)<.00001);
+        ++Frame;
+        a->Set_Speed(1.);
+        D::Advance(*a,profile,1.,1,12);
+        CHECK(std::abs(a->Speed-.90)<.00001);
+        ++Frame;
+        D::EmergencyStop(*a);
+        D::Advance(*a,profile,1.,400,12);
+        CHECK(a->DriveBrake && std::abs(a->Speed-.65)<.00001);
+        ++Frame;
+        a->Set_Speed(.12);
+        D::Advance(*a,profile,1.,400,12);
+        CHECK(a->Speed==.12); // stop during launch must not accelerate to the rolling limit
+        ++Frame;
+        D::Advance(*a,profile,1.,400,0);
+        CHECK(!a->Speed && !a->DriveBoost);
+        D::Reset(*a);
+        CHECK(!a->DriveBrake && a->DriveHeading==8 && a->DriveTick<0 && a->DriveHurt<0);
+        Frame=savedFrame;
         player.IsHuman=human;
         values["m.A_REVERSE.AdvancedDrive.Reverse"]="no";
         values["A_REVERSE.AdvancedDrive.Hover"]="yes";
@@ -849,14 +912,22 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
         values["A_REVERSE.AdvancedDrive.Hover.Dampen"]="0.5";
         U::IndexType(*type,cfg);
         CHECK(!D::Order(*a,&player,true) && !D::Tilts(*a));
+        const auto gravity=Rule->Gravity;
+        Rule->Gravity=6;
+        a->Set_Height_AGL(0);
         a->IsDown=true;
-        D::Update(*a);
-        CHECK(a->DriveAltitude==24);
+        a->Path[0]=FACING_NONE;
+        D::Hover(*a,true);
+        CHECK(!a->DriveAltitude && a->DriveLift==4.);
+        D::Hover(*a,true);
+        CHECK(a->DriveAltitude==4 && a->Get_Height_AGL()==4);
+        a->CurrentMission=MISSION_SLEEP; // no spin RNG in the synthetic fixture
         a->EMPLockRemaining=1;
-        D::Update(*a);
-        CHECK(a->DriveAltitude==12);
+        D::Hover(*a,false);
+        CHECK(a->DriveLift<1.);
         a->EMPLockRemaining=0;
         a->IsDown=false;
+        Rule->Gravity=gravity;
         values.clear();
         U::IndexType(*type,cfg);
     }
@@ -2924,10 +2995,17 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 CCINIClass layer;
                 layer.Put_Int(bounded.Name(),"MaxNumberOccupants",10);
                 CHECK(bounded.Read_INI(layer) && bounded.MaxNumberOccupants==10);
+                ArtINI.Put_String(bounded.Graphic_Name(),"MuzzleFlash10","12,-5");
                 layer.Put_Int(bounded.Name(),"MaxNumberOccupants",11);
-                CHECK(bounded.Read_INI(layer) && bounded.MaxNumberOccupants==10);
+                CHECK(bounded.Read_INI(layer) && bounded.MaxNumberOccupants==11);
+                CHECK(bounded.Occupant_Muzzle(10)==Point2D(12,-5));
+                CHECK(bounded.Occupant_Muzzle(11)==Point2D(0,0));
                 layer.Put_Int(bounded.Name(),"MaxNumberOccupants",-1);
-                CHECK(bounded.Read_INI(layer) && bounded.MaxNumberOccupants==10);
+                CHECK(bounded.Read_INI(layer) && bounded.MaxNumberOccupants==11);
+                layer.Put_Int(bounded.Name(),"MaxNumberOccupants",BuildingTypeClass::MaxGarrisonSlots+1);
+                CHECK(bounded.Read_INI(layer) && bounded.MaxNumberOccupants==11);
+                layer.Put_Int(bounded.Name(),"MaxNumberOccupants",10);
+                CHECK(bounded.Read_INI(layer) && bounded.Occupant_Muzzle(10)==Point2D(0,0));
             }
             kind.MaxStrength=100;
             kind.CanBeOccupied=true;
@@ -4062,7 +4140,36 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
             passengerType.ReloadIncrement=2;
             ++Frame; tick();
             CHECK(result.accepted==1 && passenger.Ammo==3 && passenger.ReloadTimer.Value()==5);
+
+            // A closed passenger has no AI tick. The roster caches type policy,
+            // never the current timer or whether a round is missing.
+            const bool savedTransportReload=Rule->ReloadInTransport;
+            Rule->ReloadInTransport=true;
+            passengerType.ReloadInTransport=0;
+            passenger.Ammo=0;
+            passenger.ReloadTimer=0;
+            actor.Cargo.InvalidatePassengerTypes();
+            actor.Cargo.Reload_Passengers(actor);
+            CHECK(!actor.Cargo.ReloadersPresent && !passenger.Ammo);
+            passengerType.ReloadInTransport=-1;
+            actor.Cargo.InvalidatePassengerTypes();
+            passenger.ReloadTimer=7;
+            actor.Cargo.Reload_Passengers(actor);
+            CHECK(actor.Cargo.ReloadersPresent==1 && !passenger.Ammo && passenger.ReloadTimer.Value()==7);
+            passenger.ReloadTimer=0;
+            actor.Cargo.Reload_Passengers(actor);
+            actor.Cargo.Reload_Passengers(actor);
+            CHECK(passenger.Ammo==2 && passenger.ReloadTimer.Value()==5);
+            Rule->ReloadInTransport=false;
+            passengerType.ReloadInTransport=1;
+            actor.Cargo.InvalidatePassengerTypes();
+            passenger.ReloadTimer=0;
+            actor.Cargo.Reload_Passengers(actor);
+            CHECK(passenger.Ammo==3 && passenger.ReloadTimer.Value()==5);
+            passengerType.ReloadInTransport=-1;
+            Rule->ReloadInTransport=savedTransportReload;
             actor.Cargo.Detach(&passenger);
+            CHECK(actor.Cargo.ReloadersPresent==-1);
             passenger.IsInTransport=false;
             passenger.Transporter=nullptr;
             passenger.ReloadTimer=0;
@@ -5185,7 +5292,14 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                     }
                     model.BalloonHover=true;
                     CHECK(!M::BalloonPath(bus));
+                    const auto savedPathing=Rule->BalloonHoverPathingFix;
+                    Rule->BalloonHoverPathingFix=1;
+                    CHECK(M::BalloonPath(bus,true) && !M::BalloonPath(bus));
                     bus.flying=true;
+                    CHECK(M::BalloonPath(bus));
+                    Rule->BalloonHoverPathingFix=0;
+                    CHECK(!M::BalloonPath(bus,true) && !M::BalloonPath(bus));
+                    Rule->BalloonHoverPathingFix=savedPathing;
                     CHECK(M::BalloonPath(bus));
                     strip[4].Height=6;
                     CHECK(jet->Desired_Flight_Level()==strip[4].Occupier_Height() && strip[4].Occupier_Height()>0);

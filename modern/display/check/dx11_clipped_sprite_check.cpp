@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../dx11_sprite_raster.h"
+#include "../rle_blend.h"
 
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -125,7 +126,8 @@ bool Check_Clipped_Sprite(ID3D11Device& device, ID3D11DeviceContext& context, Dx
     const RLEBlitter& body = test.mode == SceneRasterMode::Blend25 ? choose(read25, write25)
         : test.mode == SceneRasterMode::Blend50 ? choose(read50, write50)
         : test.mode == SceneRasterMode::Blend75 ? choose(read75, write75) : choose(read, write);
-    const unsigned mask = !Is_Blend(test.mode) ? Tint : test.mode == SceneRasterMode::Blend50 ? ShadowMask : QuarterMask;
+    const unsigned mask = !Is_Blend(test.mode) ? Tint :
+        RleBlendMask(test.mode == SceneRasterMode::Blend50 ? ShadowMask : QuarterMask);
 
     BSurface source(SpriteWidth, 1, 1, encoded.data());
     BSurface zShape(static_cast<int>(shape.size()), 1, 1, shape.data());
@@ -202,12 +204,16 @@ int main(int argc, char** argv)
         DrawCase{"75% translucent, A/Z wrap, Z write", 4, true, true, SceneRasterMode::Blend75},
     };
     Dx11SpriteRaster raster;
-    for (const auto& test : tests) {
-        if (!Check_Clipped_Sprite(*device.Get(), *context.Get(), raster, test)) {
-            std::fprintf(stderr, "Clipped sprite comparison failed: %s\n", test.name);
-            return 1;
+    for (bool rounded : {false, true}) {
+        fixTransparencyBlitters = rounded;
+        for (const auto& test : tests) {
+            if (!rounded && !Is_Blend(test.mode)) continue;
+            if (!Check_Clipped_Sprite(*device.Get(), *context.Get(), raster, test)) {
+                std::fprintf(stderr, "Clipped sprite comparison failed: %s rounded=%d\n", test.name, rounded);
+                return 1;
+            }
+            std::printf("Clipped sprite matches production RLE_Blit: %s rounded=%d\n", test.name, rounded);
         }
-        std::printf("Clipped sprite matches production RLE_Blit: %s\n", test.name);
     }
     return 0;
 }

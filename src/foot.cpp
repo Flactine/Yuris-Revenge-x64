@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/achievement_combat.h"
+#include "game/extensions/advanced_drive.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/ai_task_diagnostics.h"
@@ -75,6 +76,9 @@
 #include "bomb.h"
 #include "building.h"
 #include "builtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "bullettype.h"
+#endif
 #include "capmgr.h"
 #include "ccrand.h"
 #include "cell.h"
@@ -132,6 +136,7 @@
 #include "cast.h"
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "temporal.h"
 #include <cmath>
 #include <unordered_map>
 #include "game/extensions/yrpp_b3_combat.inc"
@@ -289,6 +294,9 @@ FootClass::FootClass(HouseClass * house) :
 	IsOccupyingCell(true),
 	IsToPathAroundBlockage(false),
 	IsDroppedFromTeam(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	IsParadropping(false),
+#endif
 	CurrentPath(PATH_NONE),
 	WaypointOffsetCell(0,0),
 	WaypointTargetCell(0,0),
@@ -412,6 +420,10 @@ void FootClass::Set_Speed(double speed)
 		speed = 0.0;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (RTTI==RTTI_UNIT)
+		static_cast<UnitClass*>(this)->DriveBoost=0.;
+#endif
 	Speed = speed;
 }
 
@@ -861,6 +873,15 @@ int FootClass::Do_MISSION_CAPTURE(void)
 			if (!found && NavCom) Assign_Destination(nullptr, false);
 		}
 	}
+	// A group waypoint may give every infantryman the engineer's destination
+	// without a capture target. Only eligible group members may enter.
+	if (inf && !TarCom && NavCom && NavCom->RTTI == RTTI_BUILDING &&
+		!inf->Class->IsEngineer && !inf->Class->IsBomber) {
+		auto *site = static_cast<BuildingClass *>(NavCom);
+		if (!site->IsStrange() && !(inf->Class->IsCapture && !House->Is_Ally(site)) &&
+			!(site->Class->CanBeOccupied && (inf->Class->Occupier || inf->Class->Assaulter)) &&
+			!inf->Has_Ability(ABILITY_C4)) Assign_Destination(nullptr, false);
+	}
 #endif
 
 	if (TarCom != NULL && TarCom->RTTI == RTTI_BUILDING && NavCom == NULL && inf != NULL && (inf->Class->IsBomber || inf->Has_Ability(ABILITY_C4) || inf->Class->IsEngineer || inf->Class->Occupier || inf->Class->Assaulter || inf->Class->IsCapture)) {
@@ -960,6 +981,10 @@ BuildingClass * FootClass::Adjacent_Overpowerable_Building(void)
 	for (FacingType face = FACING_FIRST; face < FACING_COUNT; face++) {
 		BuildingClass * building = Map[Adjacent_Cell(Get_Cell(), face)].Cell_Building();
 		if (building != NULL && building->Class->Overpowerable && building->Owner_HouseClass() == Owner_HouseClass()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* weapon=Get_Secondary_Weapon();
+			if (!weapon || !weapon->WarheadPtr || weapon->WarheadPtr->Versus(building->Class->Armor)!=0.) continue;
+#endif
 			return(building);
 		}
 	}
@@ -1190,7 +1215,11 @@ AbstractClass * FootClass::Approach_Target(bool force)
 
 		bool checkbuild = false;
 		if (RTTI == RTTI_UNIT && ((UnitClass *)this)->Class->DeployToFire) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!static_cast<UnitClass*>(this)->Can_Deploy_For_Fire(PositionCell)) {
+#else
 			if (!Map[(Coord const &)PositionCoord].Can_Build_Here()) {
+#endif
 				checkbuild = true;
 				int dist = Distance(TarCom) + 2 * CELL_LEPTON;
 				if (maxrange >= dist) {
@@ -1344,8 +1373,24 @@ AbstractClass * FootClass::Approach_Target(bool force)
 				const ApproachWalk::Request request{cache, leg};
 				return Search.Test_Cell_Walk(from, to, this, fromBridge, toBridge, MZONE_NONE, &request) <= limit;
 			};
-#endif
+			// Against a stationary target inside MinimumRange, try the nearest
+			// usable ring first. Keep the existing angle and path validation.
+			const int searchLimit = maxrange;
+			bool outward = false;
+			if (!found && !inrange && searchLimit >= CELL_LEPTON && !TarCom->Is_Foot()) {
+				const auto *slot = Get_Class_Weapon_Data(primary);
+				const auto *weapon = slot ? slot->Weapon : nullptr;
+				if (weapon && weapon->Bullet && weapon->Range != -512 && weapon->MinimumRange > 0) {
+					const bool planar = weapon->Bullet->IsArcing || RTTI == RTTI_AIRCRAFT || In_Air();
+					outward = (planar ? Planar_Distance(TarCom) : Distance(TarCom)) < weapon->MinimumRange;
+				}
+			}
+			for (int range = outward ? CELL_LEPTON : searchLimit;
+				!found && range > CELL_LEPTON / 1.25 && range <= searchLimit;
+				range += outward ? CELL_LEPTON : -CELL_LEPTON) {
+#else
 			for (int range = maxrange; (double)range > CELL_LEPTON / 1.25 && found != true; range -= CELL_LEPTON) {
+#endif
 				static int _angles[] = {
 					DIR_MIN,
 					DIR_STEP_256, -DIR_STEP_256,
@@ -1372,7 +1417,11 @@ AbstractClass * FootClass::Approach_Target(bool force)
 						trycoord = Coord(trycoord.As_Cell());
 					}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (checkbuild && !static_cast<UnitClass*>(this)->Can_Deploy_For_Fire(trycoord.As_Cell())) continue;
+#else
 					if (checkbuild && !Map[trycoord].Can_Build_Here()) continue;
+#endif
 
 					trycoord.Z = Map.Get_Height_GL(trycoord);
 					if (Map[trycoord].IsUnderBridge) {
@@ -1706,6 +1755,10 @@ bool FootClass::Unlimbo(Coord const & coord, Dir256 dir)
 // FUNCTION: GAMEMD 0x004D7330
 ResultType FootClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool no_crew, HouseClass * house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A magnetic lift also sets IsCrashing while its victim is still alive.
+	if (IsSinking || (IsCrashing && !IsAttackedByLocomotor)) return RESULT_ALREADY_DESTROYED;
+#endif
 	if (warhead != NULL && warhead->Sonic && ParasiteEatingMe != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const YR::Common::Combat::Engine::Identity attacker(source);
@@ -1779,6 +1832,42 @@ ResultType FootClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 	}
 	return(result);
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool __fastcall Planning_Active(void);
+
+// A unit unable to attack an enemy in a mixed selection may still get
+// a movement cursor. Resolve its approach on the synchronized order only.
+void FootClass::Approach_Clicked_Object(ObjectClass& object)
+{
+	const YR::Common::Combat::Engine::Identity self(this), goal(&object);
+	ClearMegaMissionData();
+	ClearFormation();
+	SuspendedNavCom = nullptr;
+	SuspendedTarCom = nullptr;
+	if (RTTI == RTTI_UNIT) static_cast<UnitClass*>(this)->RetainMoveTarget = 0;
+	if (SlaveManager) SlaveManager->AllGuard();
+	Clear_Navigation_List();
+	Assign_Destination(nullptr, true);
+	if (!self.Matches(this)) return;
+	Assign_Target(nullptr);
+	if (!self.Matches(this)) return;
+	ArchiveTarget = nullptr;
+	if (!goal.Matches(&object) || !object.IsActive || object.Strength <= 0 || object.IsInLimbo) return;
+
+	const int slot = What_Weapon_Should_I_Use(&object);
+	const auto* data = unsigned(slot) < TechnoTypeClass::MAX_WEAPONS && Is_Valid_Weapon_Index(slot)
+		? Get_Class_Weapon_Data(slot) : nullptr;
+	if (!data || !data->Weapon) return;
+
+	TarCom = &object;
+	Approach_Target(false);
+	if (!self.Matches(this)) return;
+	TarCom = nullptr;
+	// Some special movers follow the object directly instead of choosing a cell.
+	if (NavCom == &object) Assign_Destination(nullptr, true);
+}
+#endif
 
 // FUNCTION: GAMEMD 0x004D74E0
 bool FootClass::Active_Click_With(ActionType action, ObjectClass * object, bool is_waypoint)
@@ -1864,6 +1953,16 @@ bool FootClass::Active_Click_With(ActionType action, ObjectClass * object, bool 
 		case ACTION_MOVE:
 		case ACTION_ATTACK_MOVE_NAV:
 			if (Can_Player_Move()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Display rechecks What_Action for each unit. A recipient with
+				// no valid shot can get NOMOVE even when the group can attack.
+				// Ordinary MOVE still uses Player_Assign_Mission's modifier check.
+				if ((action == ACTION_NOMOVE || action == ACTION_ATTACK_MOVE_NAV) &&
+					!is_waypoint && object && object->Is_Techno() && !House->Is_Ally(object) &&
+					!Planning_Active()) {
+					return Player_Assign_Mission(MISSION_ATTACK_MOVE, nullptr, object);
+				}
+#endif
 				AbstractClass * targ = object;
 
 				Coord center = object->Center_Coord();
@@ -2455,7 +2554,14 @@ int FootClass::Do_MISSION_ENTER(void)
 	}
 #endif
 	if (contact != NULL) {
-		if (Transmit_Message(RADIO_DOCKING, contact) != RADIO_ROGER && !IsTethered) {
+		const auto answer = Transmit_Message(RADIO_DOCKING, contact);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A transport moving toward its first passenger echoes the request.
+		// Keep the radio link and retry on the normal mission cadence.
+		if (answer == RADIO_DOCKING && !IsTethered)
+			return Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2);
+#endif
+		if (answer != RADIO_ROGER && !IsTethered) {
 			Transmit_Message(RADIO_OVER_OUT);
 			Enter_Idle_Mode();
 		} else {
@@ -2533,6 +2639,29 @@ void FootClass::Assign_Destination(AbstractClass * target, bool)
 	}
 
 	if (NavCom != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// An ongoing beam does not need another Can_Fire call. Interrupt it
+		// on a movement order, inspecting only this transport's riders.
+		if (RTTI == RTTI_UNIT && TClass->OpenTopped && Cargo.Is_Something_Attached()) {
+			int remaining = Cargo.How_Many();
+			for (auto* rider = Cargo.Attached_Object(); rider && remaining-- > 0;) {
+				auto* next = As_Foot(rider->Next);
+				if (rider->LocomotorTarget) {
+					const int slot = rider->What_Weapon_Should_I_Use(rider->LocomotorTarget);
+					const auto* data = unsigned(slot) < TechnoTypeClass::MAX_WEAPONS ? rider->Get_Class_Weapon_Data(slot) : nullptr;
+					const auto* weapon = data ? data->Weapon : nullptr;
+					if (weapon && !weapon->FireWhileMoving && weapon->WarheadPtr && weapon->WarheadPtr->IsLocomotor)
+						rider->ReleaseLocomotor(true);
+				}
+				TemporalClass* link = rider->TemporalImUsing;
+				if (link && link->Owner == rider && link->Target) {
+					const auto* weapon = link->Active_Weapon();
+					if (weapon && !weapon->FireWhileMoving) link->LetGo();
+				}
+				rider = next;
+			}
+		}
+#endif
 		if (ParticleSystems[ATTACHED_PARTICLE_FIRE] != NULL) {
 			ParticleSystems[ATTACHED_PARTICLE_FIRE]->Delete_Me();
 			ParticleSystems[ATTACHED_PARTICLE_FIRE] = NULL;
@@ -3286,6 +3415,10 @@ void FootClass::AI(void)
 #else
                 if (Frame % Techno_Type_Class()->WalkRate == 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (unit) TotalFramesWalked=GameExtensions::AdvancedDrive::WalkFrame(*unit,TotalFramesWalked);
+					else
+#endif
 					TotalFramesWalked++;
 					goto walked;
 				}
@@ -3297,7 +3430,7 @@ void FootClass::AI(void)
 			if (Techno_Type_Class()->DeployToLand &&
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				// Hover bobbing alone must not keep the walk animation and move loop alive.
-				TClass->Locomotor != CLSID_HoverLocomotion &&
+				TClass->Locomotor != CLSID_HoverLocomotion && (!unit || !unit->DriveAltitude) &&
 #endif
 				Get_Height_AGL() > 0 && !IsBeingWarpedOut() && !IsWarpingIn() && !IsAttackedByLocomotor) {
 				TotalFramesWalked++;
@@ -3359,7 +3492,11 @@ walked:
 		}
 
 		if (IsCrashing != WasCrashingAlready) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (IsCrashing && !IsAttackedByLocomotor) {
+#else
 			if (IsCrashing) {
+#endif
 				MoveSoundAudioController.EndLooping();
 				if (Techno_Type_Class()->VoiceCrashing != -1 && House->Is_Player_Control()) {
 					UnitVoice::PlayAt(Techno_Type_Class()->VoiceCrashing, PositionCoord, NULL);
@@ -3467,6 +3604,11 @@ void FootClass::Draw_Voxel_Shadow(VoxelDataStruct const & voxeldata, int layer_i
 int FootClass::Current_Speed(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Throttled_Speed(Unthrottled_Speed());
+}
+
+int FootClass::Unthrottled_Speed(void)
+{
 	int speed = int((std::clamp)(Get_Max_Speed() * House->Speed_Multiplier(TClass) * SpeedBias * Effects.Speed *
 		GameExtensions::PhobosSpeed(*this),double(INT_MIN),double(INT_MAX)));
 #else
@@ -3476,13 +3618,33 @@ int FootClass::Current_Speed(void)
 		speed *= Rule->VeteranSpeed;
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	speed *= PursuitThrottle(*this);
+	return speed;
+}
+
+int FootClass::Throttled_Speed(int speed)
+{
+	double throttle=PursuitThrottle(*this);
+	bool movingUnderPower=false;
+	if (RTTI==RTTI_UNIT) {
+		const auto& u=*static_cast<const UnitClass*>(this);
+		if (u.DriveTick>=0) {
+			// Follow-speed may further restrict the physical throttle, never raise it.
+			throttle=std::min(throttle,Speed);
+			if (throttle>=1.) throttle+=u.DriveBoost;
+			movingUnderPower=speed>0 && throttle>0.;
+		}
+	}
+	speed=int(std::clamp(speed*throttle,double(INT_MIN),double(INT_MAX)));
 #else
 	speed *= Speed;
 #endif
 	if (RTTI == RTTI_UNIT && ((UnitClass *)this)->Flagged != HOUSE_NONE) {
 		speed /= 2;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Preserve sub-unit acceleration through integer truncation and the flag penalty.
+	if (movingUnderPower && !speed) return 1;
+#endif
 	return(speed);
 }
 
@@ -3527,6 +3689,7 @@ bool FootClass::Limbo(void)
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool removed = BASECLASS::Limbo();
+	if (removed) IsParadropping = false;
 	if (removed && SpeedHeld) Clear_Speed_Hold();
 	if (removed && change) change->Commit();
 	return removed;
@@ -3834,6 +3997,7 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
 	BASECLASS::Compute_CRC(crc);
 	crc(ThreatAvoidanceCoefficient);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(IsParadropping);
     crc(static_cast<int>(AIJob.id));crc(static_cast<int>(AIJob.id>>32));
     crc(AIJob.kind);crc(AIJob.owner);crc(AIJob.started);crc(AIJob.progress);crc(AIJob.target);
     crc(AIJob.home_x);crc(AIJob.home_y);crc(AIJob.protect_x);crc(AIJob.protect_y);crc(AIJob.cursor);
@@ -3940,6 +4104,30 @@ bool FootClass::Captured(HouseClass * newowner, bool announce)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto* previousHouse=House;
 	YR::Common::Engine::OwnerTransfer transfer(*this, newowner);
+	bool resetOrders = false;
+	if (previousHouse && newowner && !previousHouse->Is_Human_Player() && newowner->Is_Human_Player()) {
+		IsScanLimited = false;
+		ShouldEnterAbsorber = ShouldEnterOccupiable = ShouldGarrisonStructure = false;
+		const MissionType mission = Get_Mission();
+		const auto* vehicle = RTTI == RTTI_UNIT ? static_cast<const UnitClass*>(this) : nullptr;
+		const bool miner = TClass->ResourceGatherer || SlaveOwner || SlaveManager ||
+			(vehicle && (vehicle->Class->Harvester || vehicle->Class->Weeder));
+		resetOrders = !IsInLimbo && CurrentTube == -1 && !HasAnyLink() && !IsTethered && !miner &&
+			mission != MISSION_HARVEST && mission != MISSION_SLEEP && mission != MISSION_HARMLESS &&
+			mission != MISSION_REPAIR && mission != MISSION_UNLOAD && mission != MISSION_WAIT;
+		if (resetOrders) {
+			// TechnoClass::Captured calls Enter_Idle_Mode, which can consume
+			// another waypoint before returning to this function.
+			Clear_Navigation_List();
+			IsNavQueueLoop = false;
+			RouteQueue.Clear();
+			ClearMegaMissionData();
+			QueueUpToEnter = nullptr;
+			SuspendedMission = MISSION_NONE;
+			SuspendedNavCom = nullptr;
+			SuspendedTarCom = nullptr;
+		}
+	}
 #endif
 	if (Techno_Type_Class()->SensorsSight != 0) {
 		RemoveSensorsAt(PositionCell);
@@ -3951,6 +4139,14 @@ bool FootClass::Captured(HouseClass * newowner, bool announce)
 		if (House->IsHuman && Team != NULL) {
 			Team->Remove(this, -1, false);
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Keep return-to-base and docking orders chosen during the transfer.
+		if (resetOrders && House == newowner && !IsInLimbo && RTTI != RTTI_AIRCRAFT &&
+			!HasAnyLink() && !NavCom && !TarCom) {
+			ShouldLoseTargetNow = true;
+			QueueMission(TClass->DefaultToGuardArea ? MISSION_GUARD_AREA : MISSION_GUARD, true);
+		}
+#endif
 		if (!In_Air()) {
 			LastAdjacencyCell = PositionCell;
 		}
@@ -4283,7 +4479,12 @@ bool FootClass::Tiberium_Check(Cell & center)
 	if (!Map.In_Local_Radar(center)) return(false);
 
 	if ((Session.Type != GAME_NORMAL || (!IsOwnedByPlayer || !Map.Is_Shrouded(center.As_Coord(Map.Get_Height_GL(center)))))) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (TClass->MZone != MZONE_SUBTERANNEAN &&
+			!Map.Is_Same_Cell_Zone(Destination_Coord().As_Cell(), center, TClass->MZone, Is_Moving_Onto_Bridge(), false, false)) return false;
+#else
 		if (!Map.Is_Same_Cell_Zone(Destination_Coord().As_Cell(), center, TClass->MZone, Is_Moving_Onto_Bridge(), false, false)) return(false);
+#endif
 		CellClass * cptr = &Map[center];
 		if (cptr->Land_Type() == LAND_TIBERIUM && !Can_Enter_Cell(cptr)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4499,7 +4700,12 @@ bool FootClass::Weed_Check(Cell & center, int x, int y)
 	center = cell;
 
 	if ((Session.Type != GAME_NORMAL || (!IsOwnedByPlayer || !Map.Is_Shrouded(center.As_Coord(Map.Get_Height_GL(center)))))) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (TClass->MZone != MZONE_SUBTERANNEAN &&
+			!Map.Is_Same_Cell_Zone(Destination_Coord().As_Cell(), center, TClass->MZone, Is_Moving_Onto_Bridge(), false, false)) return false;
+#else
 		if (!Map.Is_Same_Cell_Zone(Destination_Coord().As_Cell(), center, TClass->MZone, Is_Moving_Onto_Bridge(), false, false)) return(false);
+#endif
 		CellClass * cptr = &Map[center];
 		if (!Can_Enter_Cell(cptr) && cptr->Land_Type() == LAND_WEEDS && cptr->OverlayData >= OVERLAYDATA_FIRST_SOLID_VEIN) {
 			return(true);
@@ -4560,7 +4766,8 @@ bool FootClass::Is_LZ_Clear(AbstractClass * target) const
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!YR::Common::Space::LandingClear(*tile, SPEED_TRACK, tile->IsUnderBridge)) return false;
+	const auto* type = Techno_Type_Class();
+	if (!YR::Common::Space::Passable(*tile, type->Speed, -1, type->MZone)) return false;
 #else
 	if (!Map[cell].Is_Clear_To_Move(SPEED_TRACK, false, false)) return(false);
 #endif
@@ -5109,6 +5316,13 @@ bool FootClass::Crash(ObjectClass * killer)
 		}
 
 		IsCrashing = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Falling suspends locomotor ticks until touchdown, when the usual
+		// positive-height transition into CRASHING can no longer run.
+		if (IsFalling && !IsToExplode && !IsAttackedByLocomotor && Strength <= 0) {
+			if (auto* jet = JumpjetLocomotionClass::From(Locomotion)) jet->Crash_On_Landing();
+		}
+#endif
 		Transmit_Message(RADIO_OVER_OUT);
 		Stun();
 		Kill_Cargo((TechnoClass *)killer);
@@ -5146,19 +5360,21 @@ bool FootClass::Crash(ObjectClass * killer)
 // FUNCTION: GAMEMD 0x004DED70
 void const * FootClass::Get_Image_Data(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Body, frame selection and palette must follow the same blink/sensor decision.
+	if (PlayerPtr && IsDisguised() && !IsClearlyVisibleTo(PlayerPtr)) {
+		if (const auto* mask=GetDisguise(true)) return mask->Get_Image_Data();
+	}
+#else
 	Cell cell = Center_Coord().As_Cell();
 	CellClass * cptr = &Map[cell];
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!Session.MultiplayerObserver && !House->Is_Ally(PlayerPtr) && IsDisguised() && !cptr->Is_Disguise_Sensed(PlayerPtr->HeapID)) {
-#else
 	if (!House->Is_Ally(PlayerPtr) && IsDisguised() && !cptr->Is_Disguise_Sensed(PlayerPtr->HeapID)) {
-#endif
 		return(GetDisguise(false)->ImageData);
 	}
 	if (!IsClearlyVisibleTo(PlayerPtr)) {
 		return(GetDisguise(true)->ImageData);
 	}
+#endif
 	return(BASECLASS::Get_Image_Data());
 }
 
@@ -5175,12 +5391,20 @@ BuildingClass * FootClass::FindCloserDockBuilding(BuildingTypeClass * type, unsi
 	BuildingClass * result = NULL;
 
 	if (House->BQuantity.Value(type->HeapID)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool underground = RTTI == RTTI_UNIT && TClass->MZone == MZONE_SUBTERANNEAN &&
+			(static_cast<const UnitClass*>(this)->Class->Harvester || static_cast<const UnitClass*>(this)->Class->Weeder);
+#endif
 		int count = House->Buildings.Count();
 		for (int index = 0; index < count; index++) {
 			BuildingClass * building = House->Buildings[index];
 			if (building && !building->IsInLimbo && building->Class == type) {
 				if (unk3 == 1 || building->HasFreeLink(this)) {
-					if (RTTI != RTTI_AIRCRAFT) {
+					if (RTTI != RTTI_AIRCRAFT
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						&& !underground
+#endif
+					) {
 						Cell cell1 = building->Center_Coord().As_Cell();
 						Cell cell2 = Destination_Coord().As_Cell();
 						if (!Map.Is_Same_Cell_Zone(cell2, cell1, Techno_Type_Class()->MZone, ((ObjectClass *)this)->Is_Moving_Onto_Bridge(), false, false)) {
@@ -5366,6 +5590,7 @@ void FootClass::UpdateAttackMove(void)
 	}
 	if (!MegaDestination && !MegaTarget) { ClearMegaMissionData(); return; }
 	if (GameExtensions::Battle::FollowRoute(*this)) return;
+	if (!Is_Weapon_Equipped()) return;
     // Refresh only an unarmed incidental target, on the existing targeting
     // timer. The indexed native threat search remains the sole selector.
     if (TarCom && TarCom!=MegaTarget && TarCom->Is_Techno() &&
@@ -5527,7 +5752,7 @@ bool FootClass::EnterGrinder(void)
 	for (int index = House->Grinders.Count() - 1; index >= 0; index--) {
 		BuildingClass * building = House->Grinders[index];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!BuildingStatus::Can_Grind(*building, *this)) continue;
+		if (!BuildingStatus::Can_Grind(*building, *this) || !Is_In_Same_Zone_As(building)) continue;
 #endif
 		int dist = (Center_Coord() - building->Center_Coord()).Length();
 		if (dist < bestdist) {
@@ -5550,6 +5775,9 @@ bool FootClass::EnterBioReactor(void)
 	int bestdist = 0x7FFFFFFF;
 	for (int index = House->Absorbers.Count() - 1; index >= 0; index--) {
 		BuildingClass * building = House->Absorbers[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Is_In_Same_Zone_As(building)) continue;
+#endif
 		if (Transmit_Message(RADIO_CAN_LOAD, building) == RADIO_ROGER) {
 			int dist = (Center_Coord() - building->Center_Coord()).Length();
 			if (dist < bestdist) {
@@ -5643,6 +5871,9 @@ bool FootClass::EnterTankBunker(void)
 		BuildingClass * building = House->Bunkers[index];
 		int dist = (Center_Coord() - building->Center_Coord()).Length();
 		if (dist < bestdist && !building->FUN_0065AD30(0) && !building->BunkerLinkedItem) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Is_In_Same_Zone_As(building)) continue;
+#endif
 			bestdist = dist;
 			best = building;
 		}

@@ -4,6 +4,11 @@
 #include "techno.h"
 
 namespace YR::Common::Conversion {
+namespace Engine {
+void LimboForPacking(TechnoClass& source);
+bool RetainsControlDuringPacking(const TechnoClass& source);
+}
+
 // Borrowed only during commit. An in-place conversion retains registration.
 // A replacement already has its own registration and independent counters.
 struct Change {

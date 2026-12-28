@@ -84,6 +84,8 @@ class BulletClass : public ObjectClass
 		// Native stream fields. NoInit must preserve the loaded values.
 		int FiringOwnerSlot;
 		int FiringOwnerID;
+		// Fallback for a lost firer, independent from an explicit (possibly null) override.
+		int LaunchOwnerSlot, LaunchOwnerID;
 		HouseClass* Firing_Owner() const;
 		virtual void Compute_CRC(CRCEngine&) const override;
 #endif

@@ -362,6 +362,7 @@ class TechnoTypeClass : public ObjectTypeClass
 		int ReloadAmount;
 		int EmptyReloadAmount;
 		bool HasEmptyReloadAmount;
+		signed char ReloadInTransport; // -1 inherits the last [General] layer
 		int NoAmmoWeapon;
 		int NoAmmoAmount;
 

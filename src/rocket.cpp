@@ -226,6 +226,11 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 		if (dying.Matches(rocket) && TargetTracker[id]==rocket && rocket->IsActive) rocket->Delete_Me();
 		return false;
 	}
+	// Dead missiles cannot wait for the first positive-speed frame off the map.
+	if (LinkedTo->Strength <= 0 && !Map.In_Radar(LinkedTo->Get_Cell())) {
+		Detonate();
+		return false;
+	}
 #endif
 	AircraftTypeClass const * type = ((AircraftClass *)LinkedTo)->Class;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -358,10 +363,18 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 			}
 			int altitude = LinkedTo->Get_Height_AGL();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (trace>=0) {
-				const int relative=LinkedTo->PositionCoord.Z-MovingDestination.Z;
-				altitude=MIN(altitude,relative);
-				if (trace && !data->LazyCurve && altitude>=data->Altitude/4)
+			// Boost must clear the destination even without missile tracking. As in
+			// Reached_Target, only a ground-level cell aim needs the deck offset.
+			const int threshold = trace > 0 && !data->LazyCurve ? data->Altitude / 4 : data->Altitude;
+			if (altitude >= threshold) {
+				int relative = LinkedTo->PositionCoord.Z - MovingDestination.Z;
+				if (relative >= threshold) {
+					const auto* cell = YR::Common::Space::Lookup(Map, MovingDestination);
+					if (cell && cell->IsUnderBridge && cell->Center_Coord().Z == MovingDestination.Z)
+						relative -= BRIDGE_LEPTON_HEIGHT;
+				}
+				altitude = MIN(altitude, relative);
+				if (trace > 0 && !data->LazyCurve && altitude >= threshold)
 					LinkedTo->PrimaryFacing.Set_Desired(LinkedTo->Direction(MovingDestination));
 			}
 #endif

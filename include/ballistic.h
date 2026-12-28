@@ -80,7 +80,11 @@ inline bool Ballistic_Move(Vector3 & position, Vector3 & velocity, double gravit
 		}
 
 		{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Matrix3D slope_matrix = Get_Bounce_Slope_Matrix(TacticalMap->Get_Cell_Ramp(current_coord));
+#else
 			Matrix3D slope_matrix = Get_Slope_Matrix(TacticalMap->Get_Cell_Ramp(current_coord));
+#endif
 			Matrix3D inverse_slope_matrix = Matrix3D::Orthogonal_Inverse(slope_matrix);
 			Vector3 bounce_velocity(velocity.X, -velocity.Y, velocity.Z);
 			bounce_velocity = inverse_slope_matrix.Rotate_Vector(bounce_velocity);

@@ -178,6 +178,8 @@ void LogicClass::Update_Objects()
 		if (pass.current->Is_Techno()) {
 			auto& actor=*static_cast<TechnoClass*>(pass.current);
 			if ((!actor.IsInLimbo && GameExtensions::Units::DeathTick(actor)) || GameExtensions::Units::SpawnTick(actor)) continue;
+			if (actor.Cargo.Is_Something_Attached() && actor.Cargo.ReloadersPresent)
+				actor.Cargo.Reload_Passengers(actor);
 		}
 		if (FrameCost::active || FrameCost::Local::level >= 2) {
 			const auto kind = pass.current->Fetch_RTTI();

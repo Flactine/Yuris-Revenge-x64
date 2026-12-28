@@ -159,8 +159,12 @@ struct Ghost {
                 VoxelDrawSystem::Reset();
                 // Rebuild only this model's bounded layers at pose zero. Never
                 // invoke live Draw_It or touch type caches, recoil or locomotion.
-                for (unsigned i=0;i<model->Get_Layer_Count();++i)
-                    VoxelDrawSystem::Prep_For_Object(model,i,0,VoxelCameraMatrix*(view*motion->Get_Layer_Matrix(i,0)));
+                for (unsigned i=0;i<model->Get_Layer_Count();++i) {
+                    const auto& layer=motion->Get_Layer_Matrix(i,0);
+                    if (VoxelDrawSystem::Skip_Hidden_HVA(layer)) continue;
+                    VoxelDrawSystem::Prep_For_Object(model,i,0,VoxelCameraMatrix*(view*layer));
+                }
+                if (VoxelDrawSystem::HiddenHVALayers==model->Get_Layer_Count()) return true;
                 const auto result=VoxelDrawSystem::Render();
                 auto* surface=VoxelDrawSystem::Get_Surface();
                 const auto r=result.Bounds;

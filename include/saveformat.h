@@ -26,7 +26,8 @@ namespace SaveFormat {
 // Offline upgrade batches persist sampled state and pending catalog bits.
 // Delayed weapon rounds retain both original houses.
 // Campaign trigger owners and typed house operands retain their exact identity.
-inline constexpr int Version = 95; // Independent attach-effect reaction clocks and lifecycle state.
+// AdvancedDrive movement, braking and hover state.
+inline constexpr int Version = 99; // Passenger reload, undeploy sales and layered Phobos options.
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -109,7 +110,12 @@ inline constexpr int Version = 95; // Independent attach-effect reaction clocks 
 // Independent incoming airstrike links and shared target chains.
 // Warhead armor slots persist declared damage and targeting flags.
 // Persist per-lease combat and discard state.
-inline constexpr unsigned int Layout = 0x6400008E;
+// Vehicle-specific pursuit, continuous drive and hover state.
+// Optional simulation module state includes synchronized free trail anchors.
+// A building animation holds a swizzled parent reference. The rearm flag records the last shot.
+// Also persist deploy-fire cooldown, launch ownership and logical paradrop state.
+// RulesClass, TechnoTypeClass and BuildingTypeClass now retain Phobos per-map and per-type choices.
+inline constexpr unsigned int Layout = 0x64000092;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

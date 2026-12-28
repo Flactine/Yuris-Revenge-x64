@@ -360,6 +360,9 @@ enum {
     YR_B_EXTRA_WARHEADS,
     // Chained final floating-point threat, after native and Phobos bonuses.
     YR_B_EXTRA_THREAT,
+    // Non-techno movement. Optional synchronized Anim.While emissions
+    // follow the same contract as MOTION_PLAN / MOTION_RESULT.
+    YR_B_TRAIL_PLAN, YR_B_TRAIL_RESULT,
     YR_B_LIMIT
 };
 enum { YR_B_ANIM_ONCE=1, YR_B_ANIM_POWER=2, YR_B_ANIM_BY_INVOKER=4 };
@@ -1731,6 +1734,9 @@ typedef struct YR_BPrimitiveV1 {
     uint32_t shape,color; // RGB565. Coordinates are relative to tactical viewport.
     int32_t x,y,x2,y2;
 } YR_BPrimitiveV1;
+// MOTION / MOTION_PLAN original flags. A spawned rocket can already be
+// rising vertically before the locomotor reports it as airborne.
+enum { YR_B_MOTION_MISSILE=1 };
 // MOTION is a local read-only observation at the already scheduled unit
 // update. instance is the native ID, kind is the RTTI category. Discard
 // history on removal, generation change, missed frames or type change.
@@ -1750,6 +1756,18 @@ typedef struct YR_BEmissionV1 {
     uint32_t count;
     const int32_t* animations;
 } YR_BEmissionV1;
+// TRAIL_PLAN, kind PROJECTILE (committed path) or DEBRIS (VoxelAnim).
+// Only DEBRIS supplies a borrowed rules ID and a removal notice. Bullets
+// use RETIRE. The generation belongs to the scenario even without a house.
+// Local hide/visibility and house_rgb must not influence animation plans.
+typedef struct YR_BFreeTrailV1 {
+    uint32_t struct_size;
+    int32_t removed,invisible,house_rgb; // 0xRRGGBB, -1 if ownerless
+    uint64_t generation;
+    const char* type_name;
+    YR_BPointV1 source;
+    int32_t rebase; // managed trajectory relocated its origin this tick
+} YR_BFreeTrailV1;
 typedef struct YR_BMotionSampleV1 {
     uint32_t struct_size;
     YR_BPointV1 point;
@@ -1778,6 +1796,13 @@ typedef struct YR_BRasterV1 {
     uint32_t count;
     const uint32_t* pixels;
 } YR_BRasterV1;
+// Visible trail segments only. x/y are tactical pixels and z is the
+// original world height in leptons. Borrowed for this call, no simulation.
+typedef struct YR_BTrailSegmentV1 {
+    uint32_t struct_size;
+    YR_BPointV1 a,b;
+    uint32_t rgb,thickness,opacity; // 0xRRGGBB, radius 1..4096, alpha 1..256
+} YR_BTrailSegmentV1;
 typedef struct YR_BRenderV1 {
     int32_t width,height,camera_x,camera_y;
     // Foreground only, immediately consumed. At most 4096 primitives/provider.
@@ -1787,6 +1812,10 @@ typedef struct YR_BRenderV1 {
     int32_t (__cdecl *stamp)(const YR_BStampV1*,uint32_t);
     int32_t (__cdecl *project)(YR_BPointV1 world,YR_BPointV1* screen);
     int32_t (__cdecl *blend)(const YR_BRasterV1*);
+    // YR_B_RENDER only. original is the available YR_BRenderV1 byte
+    // count, zero on legacy hosts. Never inspect this tail on MARKER.
+    // One primitive per segment. Returns the number of accepted segments.
+    int32_t (__cdecl *lasers)(const YR_BTrailSegmentV1*,uint32_t);
 } YR_BRenderV1;
 // MARKER is local and synchronous, only for visible actors. position.x/y
 // are tactical pixels. render is borrowed only within this callback.
@@ -2110,6 +2139,7 @@ typedef struct YR_BEventV1 {
         YR_BCampaignV1 campaign;
         YR_BRenderV1 render;
     YR_BMotionV1 motion;
+    YR_BFreeTrailV1 trail;
     struct { int32_t ordinal,animation,created,status; } emission;
         YR_BDispatchV1 dispatch;
         YR_BLineV1 line;

@@ -9,6 +9,8 @@
 #include "builtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_sw.h"
+#include <unordered_map>
+#include <vector>
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/rule_views.h"
 #endif
@@ -48,6 +50,38 @@ inline RTTIType BuildingTypeClass::Fetch_RTTI(void) const
 {
 	return(RTTI_BUILDINGTYPE);
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+	// Extended offsets are derived from ArtINI. The ten inline slots and the
+	// saved type layout stay unchanged, and normal types allocate nothing.
+	std::unordered_map<const BuildingTypeClass*, std::vector<Point2D>> extraMuzzles;
+
+	void Read_Extra_Muzzles(const BuildingTypeClass& type) {
+		const auto slots = unsigned(type.MaxNumberOccupants);
+		if (slots <= type.InlineMuzzles || slots > type.MaxGarrisonSlots) {
+			if (!extraMuzzles.empty()) extraMuzzles.erase(&type);
+			return;
+		}
+		auto& offsets = extraMuzzles[&type];
+		offsets.resize(slots - type.InlineMuzzles);
+		char key[24];
+		for (unsigned i = type.InlineMuzzles; i < slots; ++i) {
+			sprintf_s(key, "MuzzleFlash%u", i);
+			const Point2D missing(0xFFFF, 0xFFFF);
+			Point2D point = ArtINI.Get_Point(type.Graphic_Name(), key, missing);
+			offsets[i - type.InlineMuzzles] = point == missing ? Point2D(0, 0) : point;
+		}
+	}
+}
+
+Point2D BuildingTypeClass::Extra_Muzzle(unsigned seat) const
+{
+	const auto found = extraMuzzles.find(this);
+	if (found == extraMuzzles.end() || seat - InlineMuzzles >= found->second.size()) return Point2D(0, 0);
+	return found->second[seat - InlineMuzzles];
+}
+#endif
 
 inline int BuildingTypeClass::Fetch_Object_Size(void) const
 {
@@ -288,6 +322,9 @@ BuildingTypeClass::BuildingTypeClass(char const * ininame) :
 #endif
 	WantsExtraSpace(false),
 	IsUnsellable(false),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UndeploySellable(false),
+#endif
 	ClickRepairable(true),
 	CanBeOccupied(false),
 	CanOccupyFire(false),
@@ -451,6 +488,9 @@ BuildingTypeClass::BuildingTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x0045E580
 BuildingTypeClass::~BuildingTypeClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!extraMuzzles.empty()) extraMuzzles.erase(this);
+#endif
 	if (BuildupLoaded && BuildupData != NULL) {
 		delete (ShapeSet *)BuildupData;
 		BuildupData = NULL;
@@ -1176,17 +1216,18 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		WantsExtraSpace = ini.Get_Bool(IniName, "WantsExtraSpace", WantsExtraSpace);
 		IsBibbed = ini.Get_Bool(IniName, "Bib", IsBibbed);
 		IsUnsellable = ini.Get_Bool(IniName, "Unsellable", IsUnsellable);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		UndeploySellable = ini.Get_Bool(IniName, "UndeploysInto.Sellable", UndeploySellable);
+#endif
 		ClickRepairable = ini.Get_Bool(IniName, "ClickRepairable", ClickRepairable);
 		CanBeOccupied = ini.Get_Bool(IniName, "CanBeOccupied", CanBeOccupied);
 		CanOccupyFire = ini.Get_Bool(IniName, "CanOccupyFire", CanOccupyFire);
 		ShowOccupantPips = ini.Get_Bool(IniName, "ShowOccupantPips", ShowOccupantPips);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        // The native muzzle and evacuation offsets share this fixed capacity.
-        // Invalid map overrides leave a valid lower-layer capacity intact.
-        const unsigned slots=sizeof(MuzzleFlash)/sizeof(MuzzleFlash[0]);
-        if (unsigned(MaxNumberOccupants)>slots) MaxNumberOccupants=0;
-        const int seats=ini.Get_Int(IniName,"MaxNumberOccupants",MaxNumberOccupants);
-        if (unsigned(seats)<=slots) MaxNumberOccupants=seats;
+		// Invalid map overrides leave a valid lower-layer capacity intact.
+		if (unsigned(MaxNumberOccupants) > MaxGarrisonSlots) MaxNumberOccupants = 0;
+		const int seats = ini.Get_Int(IniName, "MaxNumberOccupants", MaxNumberOccupants);
+		if (unsigned(seats) <= MaxGarrisonSlots) MaxNumberOccupants = seats;
 #else
 		MaxNumberOccupants = ini.Get_Int(IniName, "MaxNumberOccupants", MaxNumberOccupants);
 #endif
@@ -1211,7 +1252,12 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		{
 			char number[8];
 			Point2D const missing(0xFFFF, 0xFFFF);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Read_Extra_Muzzles(*this);
+			for (index = 0; index < MaxNumberOccupants && unsigned(index) < InlineMuzzles; index++) {
+#else
 			for (index = 0; index < MaxNumberOccupants; index++) {
+#endif
 				strcpy(key, "MuzzleFlash");
 				_itoa(index, number, 10);
 				MuzzleFlash[index] = ArtINI.Get_Point(GraphicName, strcat(key, number), Point2D(0xFFFF, 0xFFFF));
@@ -1517,7 +1563,13 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 			ini.Get_Point(IniName, "VoxelBarrelOffsetToBarrelEnd", VoxelBarrelOffsetToBarrelEnd);
 		Upgrades = ini.Get_Int(IniName, "Upgrades", Upgrades);
 		if (Upgrades > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Even a single-slot host can use PowerUp2/3 via PowersUpToLevel.
+			// Read the three fixed art slots once, never while installing a part.
+			for (index = 0; index < BUILDING_UPGRADE_MAX; index++) {
+#else
 			for (index = 0; index < Upgrades; index++) {
+#endif
 				sprintf(anim_key, "PowerUp%01dAnim", index + 1);
 				sprintf(damaged_key, "PowerUp%01dDamagedAnim", index + 1);
 				sprintf(x_key, "PowerUp%01dLocXX", index + 1);
@@ -1536,6 +1588,17 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 				AnimData[index].Location.Y = ArtINI.Get_Int(GraphicName, y_key, AnimData[index].Location.Y);
 				AnimData[index].ZAdjust = ArtINI.Get_Int(GraphicName, z_key, AnimData[index].ZAdjust);
 				AnimData[index].YSort = ArtINI.Get_Int(GraphicName, ysort_key, AnimData[index].YSort);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto &art = AnimData[index];
+				sprintf(anim_key, "PowerUp%01dPowered", index + 1);
+				art.Powered = ArtINI.Get_Bool(GraphicName, anim_key, art.Powered);
+				sprintf(anim_key, "PowerUp%01dPoweredLight", index + 1);
+				art.PoweredLight = ArtINI.Get_Bool(GraphicName, anim_key, art.PoweredLight);
+				sprintf(anim_key, "PowerUp%01dPoweredEffect", index + 1);
+				art.PoweredEffect = ArtINI.Get_Bool(GraphicName, anim_key, art.PoweredEffect);
+				sprintf(anim_key, "PowerUp%01dPoweredSpecial", index + 1);
+				art.PoweredSpecial = ArtINI.Get_Bool(GraphicName, anim_key, art.PoweredSpecial);
+#endif
 			}
 		}
 		int docks = NumberOfDocks;
@@ -1640,6 +1703,9 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 #endif
 	crc(IsPowered);
 	crc(IsUnsellable);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(UndeploySellable);
+#endif
 	crc(IsRadar);
 	crc(SpySat);
 	crc(IsHasChargeAnim);
@@ -1718,6 +1784,9 @@ void BuildingTypeClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x00465010
 HRESULT STDMETHODCALLTYPE BuildingTypeClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!extraMuzzles.empty()) extraMuzzles.erase(this);
+#endif
 	Free_Buildup_Data();
 	Free_Bib_Shape();
 	Free_Deploying_Anim();
@@ -1811,6 +1880,10 @@ HRESULT STDMETHODCALLTYPE BuildingTypeClass::Load(IStream * stream)
 	UnderRoofDoorAnimLoaded = false;
 
 	Fetch_Building_Normal_Image(Scen->Theater);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(MaxNumberOccupants) > MaxGarrisonSlots) return E_FAIL;
+	Read_Extra_Muzzles(*this);
+#endif
 	return(S_OK);
 }
 

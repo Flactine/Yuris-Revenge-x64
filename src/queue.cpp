@@ -2442,7 +2442,7 @@ void __fastcall Spread_Units_Around_Cell(int start, int count)
 				int maxdist = 0;
 				TechnoTypeClass const * ttype = mover->Techno_Type_Class();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				const bool airborne=GameExtensions::Modules::BalloonPath(*mover);
+				const bool airborne=GameExtensions::Modules::BalloonPath(*mover,true);
 #else
 				const bool airborne=false;
 #endif
@@ -2641,7 +2641,11 @@ void Compute_Game_CRC(void)
 		// Fold explicit projectile attribution into the existing Logic sample.
 		if (objp->RTTI == RTTI_BULLET) {
 			const auto* bullet=static_cast<const BulletClass*>(objp);
-			if (bullet->FiringOwnerSlot!=-1 || bullet->FiringOwnerID!=-1) {
+			if (bullet->FiringOwnerSlot==-1 && bullet->LaunchOwnerSlot>=0) {
+				Add_CRC(&DAT_00AC51FC, bullet->Fetch_ID());
+				Add_CRC(&DAT_00AC51FC, bullet->LaunchOwnerSlot);
+				Add_CRC(&DAT_00AC51FC, bullet->LaunchOwnerID);
+			} else if (bullet->FiringOwnerSlot!=-1 || bullet->FiringOwnerID!=-1) {
 				Add_CRC(&DAT_00AC51FC, bullet->Fetch_ID());
 				Add_CRC(&DAT_00AC51FC, bullet->FiringOwnerSlot);
 				Add_CRC(&DAT_00AC51FC, bullet->FiringOwnerID);

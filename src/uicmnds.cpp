@@ -261,6 +261,20 @@ void FUN_00730AF0(void)
 	}
 	for (int j = 0; j < count; j++) {
 		object = CurrentObject[j];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Absorbed passengers live in Cargo, not in the garrison slots.
+		// A reactor need not be able to move or fire to let its passengers out.
+		if (object && object->RTTI == RTTI_BUILDING) {
+			auto &site = *static_cast<BuildingClass *>(object);
+			if (site.IsAbsorbAllowed() && !site.Class->Tunnel.ID && site.Cargo.Is_Something_Attached()) {
+				if (site.House && site.House->Is_Player_Control() && site.Class->ToBuild == RTTI_NONE &&
+					!site.Class->GapGenerator && site.WasOnline && !site.EMPLockRemaining && !site.BunkerLinkedItem &&
+					site.CurrentMission != MISSION_CONSTRUCTION && site.CurrentMission != MISSION_DECONSTRUCTION &&
+					site.ClickedEvent(EventClass::DEPLOY)) played = true;
+				continue;
+			}
+		}
+#endif
 		if (object && (object->Can_Player_Move() || object->Can_Player_Fire()) && (object->AbstractFlags & 1)) {
 			TechnoClass * techno = (TechnoClass *)object;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -280,6 +294,9 @@ void FUN_00730AF0(void)
 					continue;
 				}
 				if (techno->ClickedEvent(EventClass::DEPLOY)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (count == 1) techno->VoiceDeploy();
+#endif
 					played = true;
 				}
 			}

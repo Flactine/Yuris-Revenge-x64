@@ -332,7 +332,12 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 		if (Map.IsSellMode) {
 			if (object != NULL && object->Owner_HouseClass() != NULL && object->Owner_HouseClass()->Is_Player_Control() && object->Can_Demolish()) {
 				if (object->RTTI == RTTI_BUILDING) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// A 1x1 deployable is still a vehicle for selection and base logic.
+					if (object->IsStrange() && !static_cast<BuildingClass*>(object)->Class->CanSellUndeploy()) {
+#else
 					if (object->IsStrange()) {
+#endif
 						action = ACTION_NO_SELL;
 					} else {
 						action = ACTION_SELL;

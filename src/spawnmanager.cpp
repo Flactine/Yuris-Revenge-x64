@@ -101,8 +101,17 @@ void RecoveryOffset(const TechnoClass& owner,int& x,int& y,int& z) noexcept
 
 static bool CanRecover(const TechnoClass& owner, const AircraftClass& plane, const SpawnPlan* plan)
 {
-	if (!plan || !plan->recovery)
-		return plane.Get_Cell() == owner.Get_Cell() && plane.PositionCoord.Z - owner.PositionCoord.Z < 20;
+	if (!plan || !plan->recovery) {
+		if (int64_t(plane.PositionCoord.Z) - owner.PositionCoord.Z >= 20) return false;
+		if (plane.Get_Cell() == owner.Get_Cell()) return true;
+		if (owner.Fetch_RTTI() != RTTI_BUILDING) return false;
+		// Multi-cell sites send returning aircraft to the foundation center,
+		// which can lie on a cell boundary away from the placement cell.
+		const Coord center = owner.Center_Coord();
+		if (center.X == owner.PositionCoord.X && center.Y == owner.PositionCoord.Y) return false;
+		return std::abs(int64_t(plane.PositionCoord.X) - center.X) <= 182 &&
+			std::abs(int64_t(plane.PositionCoord.Y) - center.Y) <= 182;
+	}
 	const Coord point = RecoveryPoint(owner,*plan);
 	const double dx = double(plane.PositionCoord.X)-point.X;
 	const double dy = double(plane.PositionCoord.Y)-point.Y;
@@ -162,6 +171,16 @@ void AttackNow(AircraftClass& plane, AbstractClass* target)
 	plane.IsReturningFromAttackRun = false;
 }
 
+void SetMissileImpact(AircraftClass *unit, const Coord& point)
+{
+	ILocomotion *motion=unit->Locomotion;
+	if (!motion) return;
+	IPersistPtr persist(motion);
+	CLSID id;
+	if (persist && SUCCEEDED(persist->GetClassID(&id)) && id==LocomotionClass::CLSIDs::Rocket)
+		static_cast<RocketLocomotionClass*>(motion)->Set_Spawn_Impact(point);
+}
+
 bool AssignScatteredMissile(AircraftClass *unit, AbstractClass *destination)
 {
 	if (!destination || !unit->Class->MissileSpawn || !Scen) return false;
@@ -187,13 +206,7 @@ bool AssignScatteredMissile(AircraftClass *unit, AbstractClass *destination)
 	}
 	const auto *cell = YR::Common::Space::Lookup(Map,point);
 	unit->Assign_Destination(cell ? const_cast<CellClass *>(cell) : destination, true);
-	ILocomotion *motion = unit->Locomotion;
-	if (motion) {
-		IPersistPtr persist(motion);
-		CLSID id;
-		if (persist && SUCCEEDED(persist->GetClassID(&id)) && id == LocomotionClass::CLSIDs::Rocket)
-			static_cast<RocketLocomotionClass *>(motion)->Set_Spawn_Impact(point);
-	}
+	SetMissileImpact(unit,point);
 	return true;
 }
 }
@@ -549,9 +562,16 @@ void SpawnManagerClass::AI()
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				const int trace=unit->Class->MissileSpawn ?
 					GameExtensions::Modules::Movement(*unit->Class,YR_MOVE_TRACE_MISSILE,-1) : -1;
-				if (!(trace>0 || (trace==0 && Target && Target->In_Air())) && !AssignScatteredMissile(unit,Target))
-#endif
+				if (!(trace>0 || (trace==0 && Target && Target->In_Air())) && !AssignScatteredMissile(unit,Target)) {
+					// Navigation may use a dock or cell center. The rocket must hit the actual aim point.
+					auto* object=Target && Target->Is_Object() ? static_cast<ObjectClass*>(Target) : nullptr;
+					const Coord point=object ? object->Target_Coord() : COORD_NONE;
+					unit->Assign_Destination(Target,1);
+					if (object && unit->NavCom==object && trace<0) SetMissileImpact(unit,point);
+				}
+#else
 				unit->Assign_Destination(Target, 1);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			} else if (flags & YR_SPAWN_ATTACK_NOW) {
 				AttackNow(*unit,Target);
@@ -627,8 +647,9 @@ void SpawnManagerClass::AI()
 			} else if (GameExtensions::Modules::CanRecover(*Owner,*unit,plan)) {
 				const auto at = unit->PositionCoord;
 				if (!YR::Game::PassengerLimbo::Enter(*unit) || SpawnedNodes[i]->Unit!=unit) break;
-				if (plan && plan->recovery) {
+				if ((plan && plan->recovery) || Owner->Fetch_RTTI() == RTTI_BUILDING)
 					unit->Set_Coord(Owner->PositionCoord);
+				if (plan && plan->recovery) {
 					if (!plan->animations.empty()) {
 						const auto& ids = plan->animations;
 						const int id = ids[ids.size()==1 ? 0 : Scen->RandomNumber(0,int(ids.size())-1)];

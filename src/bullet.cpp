@@ -372,7 +372,7 @@ BulletClass::BulletClass(void) :
 	Class(NULL),
 	YR_RAW_LINK(Payback)(NULL),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	FiringOwnerSlot(-1), FiringOwnerID(-1), ReturnMode(0),
+	ReturnMode(0), FiringOwnerSlot(-1), FiringOwnerID(-1), LaunchOwnerSlot(-1), LaunchOwnerID(-1),
 #endif
 	IsInaccurate(false),
 	Fuse(),
@@ -421,6 +421,9 @@ void BulletClass::Construct(BulletTypeClass const *type, AbstractClass *target, 
 	Payback = payback;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FiringOwnerSlot=FiringOwnerID=-1;
+	const auto* launchedBy = payback ? payback->House : nullptr;
+	LaunchOwnerSlot = launchedBy ? launchedBy->HeapID : -1;
+	LaunchOwnerID = launchedBy ? launchedBy->Fetch_ID() : -1;
 	ReturnMode=0;
 	ImpactClipped=0;
 	AntiUndergroundShot=false;
@@ -511,6 +514,9 @@ bool BulletClass::Mark(MarkType mark)
 
 #include "revent.h"
 #include "voxel.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "_voxel.h"
+#endif
 
 void FUN_0053AB70(void);
 
@@ -585,7 +591,11 @@ static inline Coord Ballistic_Move(TVelocity3D<double> & position, TVelocity3D<d
 					position.Z = height;
 				}
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Matrix3D slope_matrix = Get_Bounce_Slope_Matrix(TacticalMap->Get_Cell_Ramp(new_coord));
+#else
 			Matrix3D slope_matrix = Get_Slope_Matrix(TacticalMap->Get_Cell_Ramp(new_coord));
+#endif
 			Matrix3D slope_matrix_inv = Matrix3D::Orthogonal_Inverse(slope_matrix);
 			Vector3 vec(velocity.X, -velocity.Y, velocity.Z);
 			vec = slope_matrix_inv.Rotate_Vector(vec);
@@ -679,25 +689,25 @@ void BulletClass::AI(void)
 	}
 	coord = PositionCoord;
 	if (Class->Trailer != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int delay = Class->ScaledSpawnDelay ? Class->ScaledSpawnDelay : Class->SpawnDelay;
+		if (delay > 0 && Frame % delay == 0) {
+			if (auto* trail = new AnimClass(Class->Trailer, coord, 1, 1))
+				GameExtensions::Battle::BindOwnedAnimation(*trail, Payback, Firing_Owner());
+		}
+#else
 		if (Class->ScaledSpawnDelay) {
 			int trailer_phase = Frame % Class->ScaledSpawnDelay;
 			if (trailer_phase == 0) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (auto* trail=new AnimClass(Class->Trailer, coord, 1, 1)) GameExtensions::Battle::BindInvoker(*trail,Payback,Firing_Owner());
-#else
 				new AnimClass(Class->Trailer, coord, 1, 1);
-#endif
 			}
 		} else {
 			int trailer_phase = Frame % Class->SpawnDelay;
 			if (trailer_phase == 0) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				if (auto* trail=new AnimClass(Class->Trailer, coord, 1, 1)) GameExtensions::Battle::BindInvoker(*trail,Payback,Firing_Owner());
-#else
 				new AnimClass(Class->Trailer, coord, 1, 1);
-#endif
 			}
 		}
+#endif
 	}
 
 	ImpactType impact = IMPACT_NONE;
@@ -736,7 +746,7 @@ void BulletClass::AI(void)
 	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	bool customSegment=dropping, managedSegment=dropping, endSegment=false;
+	bool customSegment=dropping, managedSegment=dropping, endSegment=false, rebaseTrail=false;
 	if (dropping && !IsFalling) forced=true;
 	if (!dropping && GameExtensions::Battle::Enabled(YR_B_PATH)) {
 		using namespace GameExtensions::Battle;
@@ -758,6 +768,7 @@ void BulletClass::AI(void)
 				if (!before.Matches(this) || !IsActive || IsInLimbo) return;
 			}
 			if (reset) {
+				rebaseTrail=true;
 				Mark();
 				PositionCoord=coord;
 				LastMapCoords=coord.As_Cell();
@@ -1135,7 +1146,7 @@ void BulletClass::AI(void)
 			// explosion, even after load. Piercing continues with a fresh segment.
 			ImpactClipped=clipped && !pierce;
 			if (endSegment && !pierce) forced=true;
-			if (GameExtensions::Battle::Enabled(YR_B_PATH_RESULT)) {
+			if (GameExtensions::Battle::Enabled(YR_B_PATH_RESULT) || GameExtensions::Battle::Enabled(YR_B_TRAIL_PLAN)) {
 				using namespace GameExtensions::Battle;
 				const Coord start=PositionCoord;
 				PositionCoord=coord;
@@ -1149,6 +1160,12 @@ void BulletClass::AI(void)
 				const YR::Common::Combat::Engine::Identity pathResultIdentity(this);
 				Reduce(e);
 				if (!pathResultIdentity.Matches(this) || !IsActive || IsInLimbo) return;
+				if (Enabled(YR_B_TRAIL_PLAN)) {
+					// The committed segment already includes this frame's movement,
+					// steering and collision clipping. Never add velocity twice.
+					TrailStep(YR_B_PROJECTILE,ID,e.type_index,nullptr,Firing_Owner(),e.data.path.source,e.position,false,false,rebaseTrail);
+					if (!pathResultIdentity.Matches(this) || !IsActive || IsInLimbo) return;
+				}
 			} else
 #endif
 				PositionCoord = coord;
@@ -1181,7 +1198,13 @@ void BulletClass::AI(void)
 #else
 				if (TarCom != NULL) {
 #endif
-					if ((fuse == FUSE_EXPLODE_CLOSE || collided) && !Class->IsAirburst && !Class->IsInaccurate) {
+					if ((fuse == FUSE_EXPLODE_CLOSE || collided) && !Class->IsInaccurate
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						&& (!Class->IsAirburst || (Class->IsInvisible && !Class->FlakScatter && !Class->Splits))
+#else
+						&& !Class->IsAirburst
+#endif
+					) {
 						Coord midpoint = coord;
 						Coord target_coord = TarCom->As_Coord();
 						midpoint.Z = (midpoint.Z + target_coord.Z) / 2;
@@ -1394,6 +1417,17 @@ void BulletClass::Detach(AbstractClass const * target, bool all)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (all && Payback == target && !YR::Game::PassengerLimbo::Boarding(target)) {
+		// Resolve once on final detach, never on boarding or a temporary cloak.
+		// A capture in flight must not overwrite the launch-time fallback.
+		if (FiringOwnerSlot == -1 && Payback) {
+			if (LaunchOwnerSlot>=0) {
+				FiringOwnerSlot=LaunchOwnerSlot;
+				FiringOwnerID=LaunchOwnerID;
+			} else if (Payback->House) {
+				FiringOwnerSlot=Payback->House->HeapID;
+				FiringOwnerID=Payback->House->Fetch_ID();
+			}
+		}
 #else
 	if (Payback == target) {
 #endif
@@ -1717,13 +1751,20 @@ void BulletClass::Bullet_Explodes(bool forced)
 	if (!Class->IsInaccurate) {
 #endif
 		if (TarCom != NULL) {
-			if (Coord_Dist(coord, TarCom->Center_Coord()) < 32 && !Class->IsAirburst && !Class->IsInaccurate) {
+			if (Coord_Dist(coord, TarCom->Center_Coord()) < 32
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& (!Class->IsAirburst || (Class->IsInvisible && !Class->FlakScatter && !Class->Splits))
+#else
+				&& !Class->IsAirburst && !Class->IsInaccurate
+#endif
+			) {
 				coord = TarCom->Center_Coord();
 			}
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!Warhead->IsEMEffect && !Class->IsAirburst && !Class->Splits) {
+		if ((!Warhead->IsEMEffect && !Class->IsAirburst && !Class->Splits) ||
+			(Class->IsInvisible && !Class->FlakScatter && !Class->Splits)) {
 #else
 		if (!Warhead->IsEMEffect && !Class->IsAirburst) {
 #endif
@@ -1930,6 +1971,17 @@ static int SingleImpact(AbstractClass* target,Coord at,int snap,int damage,const
 	GameExtensions::Counters::BlastLocation center(obj,wh,at.As_Cell().X,at.As_Cell().Y);
 	obj->Take_Damage(damage,0,wh,source,false,false,house);
 	return blocked ? 2 : 0;
+}
+
+// Recheck state that may change between launch and impact. A failed grab
+// must still run the normal launcher return, impact art and airburst code.
+static bool Can_Imbue_At_Impact(const FootClass& target)
+{
+	if (const auto* unit = As_Unit(&target)) {
+		if (unit->BunkerLinkedItem || unit->FUN_00746DB0() ||
+			(unit->Class->IsSimpleDeployer && unit->CurrentMission == MISSION_UNLOAD)) return false;
+	}
+	return !target.Techno_Type_Class()->JumpJet || !target.Locomotion || !target.Locomotion->Is_Moving_Now();
 }
 #endif
 void BulletClass::Detonate(Coord const & coord)
@@ -2161,7 +2213,11 @@ void BulletClass::Detonate(Coord const & coord)
 						FootClass * foot = (FootClass *)TarCom;
 						if (As_Foot(foot) && !foot->IsIronCurtained()) {
 							if ((TarCom != NULL && TarCom->Fetch_RTTI() == RTTI_UNIT) || (TarCom != NULL && TarCom->Fetch_RTTI() == RTTI_AIRCRAFT)) {
-								if (!foot->IsAttackedByLocomotor && foot->Techno_Type_Class()->Size < Strength) {
+								if (!foot->IsAttackedByLocomotor && foot->Techno_Type_Class()->Size < Strength
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									&& Can_Imbue_At_Impact(*foot)
+#endif
+								) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 									if (GameExtensions::Battle::Enabled(YR_B_JET_PROFILE)) {
 										GameExtensions::Battle::JetLink link(*Payback,*foot,*Warhead);
@@ -2376,7 +2432,7 @@ void BulletClass::Detonate(Coord const & coord)
 		AnimClass * aptr = new AnimClass(anim, blast, 0, 1, ShapeFlags_Type(0x2600), Get_Explosion_Z(blast));
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (aptr) GameExtensions::Battle::BindInvoker(*aptr,Payback,Firing_Owner());
+		if (aptr) GameExtensions::Battle::BindOwnedAnimation(*aptr,Payback,Firing_Owner());
 #endif
 		Mark_Bright_Anim(aptr, Warhead, IsBright);
 		if (aptr == NULL && Warhead == Rule->NukeWarhead) {
@@ -2902,6 +2958,8 @@ void BulletClass::Compute_CRC(CRCEngine& crc) const
 	BASECLASS::Compute_CRC(crc);
 	crc(FiringOwnerSlot);
 	crc(FiringOwnerID);
+	crc(LaunchOwnerSlot);
+	crc(LaunchOwnerID);
 	crc(int(ImpactClipped));
 	crc(AntiUndergroundShot);
 	crc(Flow.quotaOwner);crc(Flow.quotaType);crc(Flow.impacts);crc(Flow.proximityDamage);
@@ -2935,8 +2993,9 @@ HRESULT STDMETHODCALLTYPE BulletClass::Load(IStream * stream)
 			YR_RAW_LINK(Payback)=nullptr;
 			return Swizzler.Fail(STG_E_INVALIDHEADER);
 		}
-		if (FiringOwnerSlot< -2 || (FiringOwnerSlot<0 ? FiringOwnerID!=-1 : FiringOwnerID<=0))
-			return E_FAIL;
+		if (FiringOwnerSlot< -2 || (FiringOwnerSlot<0 ? FiringOwnerID!=-1 : FiringOwnerID<=0) ||
+			LaunchOwnerSlot< -1 || (LaunchOwnerSlot<0 ? LaunchOwnerID!=-1 : LaunchOwnerID<=0))
+			return Swizzler.Fail(STG_E_INVALIDHEADER);
 #endif
 		if (NextAnim != NULL) {
 			AnimPtrTracker.Add(this);
@@ -3027,13 +3086,20 @@ void BulletClass::Draw_Voxel(VoxelDataStruct const & voxeldata, Matrix3D const &
 		frame<0 || unsigned(frame)>=motlib->Get_Frame_Count())) return;
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, transform, VoxelCameraMatrix, VoxelLightSource, 3.0f);
+#else
 	VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, transform, VoxelLightSource);
+#endif
 	VoxelDrawSystem::Reset();
 
 	for (unsigned int i = 0; i < voxlib->Get_Layer_Count(); i++) {
 		Matrix3D matrix;
 		if (motlib != NULL) {
 			Matrix3D hva_transform = motlib->Get_Layer_Matrix(i, frame);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (VoxelDrawSystem::Skip_Hidden_HVA(hva_transform)) continue;
+#endif
 			matrix = transform * hva_transform;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		} else {
@@ -3043,6 +3109,9 @@ void BulletClass::Draw_Voxel(VoxelDataStruct const & voxeldata, Matrix3D const &
 		VoxelDrawSystem::Prep_For_Object(voxlib, i, 0, VoxelCameraMatrix * matrix);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (VoxelDrawSystem::HiddenHVALayers == voxlib->Get_Layer_Count()) return;
+#endif
 #if defined(YR_X64_DX11)
 	// Keep bombs in painter order with the ships below them. Locking the
 	// destination for a software blit resolves earlier draws without water tags.
@@ -3143,7 +3212,7 @@ void BulletClass::NukeMaker(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (sw && sw->SW.Warhead >= 0 && sw->SW.Warhead < Warheads.Count()) warhead = Warheads[sw->SW.Warhead];
 	int damage = sw && sw->SW.Damage != INT_MIN ? sw->SW.Damage : weapon->Attack;
-	auto bullet = Create_Bullet(type, target, Payback, damage, warhead, speed, true);
+	auto bullet = Create_Bullet(type, target, Payback, damage, warhead, speed, weapon->IsBright);
 	if (bullet) {
 		bullet->MissileIndex = MissileIndex;
 		bullet->FiringOwnerSlot=FiringOwnerSlot;

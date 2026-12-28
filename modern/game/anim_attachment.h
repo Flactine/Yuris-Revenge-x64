@@ -102,6 +102,15 @@ public:
         return it != groups.end() && (it->second.first != anim || !it->second.more.empty());
     }
 
+    // For display-layer changes only. Submission must not detach animations.
+    template<class Submit>
+    void Resubmit(Owner* owner, Submit submit) const {
+        const auto it = groups.find(owner);
+        if (it == groups.end()) return;
+        submit(it->second.first);
+        for (Anim* anim : it->second.more) submit(anim);
+    }
+
     template<class List>
     void Shorten(Owner* owner, const List& all) const {
         if (loading) {

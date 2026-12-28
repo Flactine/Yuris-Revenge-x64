@@ -6,6 +6,10 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/extensions/advanced_drive.h"
+// Mix reserves #11 for MoveToDeploy and #12..15 for other commands.
+// This is the shape number (Button16.SHP), independent of ButtonList order.
+static constexpr int ReversingCommandIndex = 16;
 #endif
 #include "_surface.h"
 #include "rect.h"
@@ -112,6 +116,9 @@ int __fastcall FUN_006CFCC0(char const * name)
 			return i;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!_stricmp(name, "Reversing")) return ReversingCommandIndex;
+#endif
 	return DAT_008427CC;
 }
 
@@ -600,6 +607,10 @@ void TabClass::AI(KeyNumType & input, Point2D const & xy)
 			}
 		} else if (command == TypeSelectCommandIndex) {
 			FUN_00732950();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} else if (command == ReversingCommandIndex) {
+			GameExtensions::AdvancedDrive::Selection();
+#endif
 		}
 	} else if (key == 0x80F0) {
 		VocClass::PlayGlobal(Rule->GUICloseSound, 1.0f, 0x2000);
@@ -769,6 +780,11 @@ void TabClass::Show_Buttons(void)
 	SetToolTip(button, "Tip:Team03");
 	button = Get_Button(TypeSelectCommandIndex);
 	SetToolTip(button, "Tip:TypeSelect");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	button = Get_Button(ReversingCommandIndex);
+	if (button && button->ID == 0xD6 + ReversingCommandIndex && button->Get_Shape_Data())
+		SetToolTip(button, "Tip:Reversing");
+#endif
 	SetToolTip(&CommandBarStatics::ButtonA, "Tip:ThumbOpen");
 }
 

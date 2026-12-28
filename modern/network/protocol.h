@@ -34,7 +34,11 @@ namespace NetworkProtocol {
 // AF: country-specific protocol selections and attached animation lifetimes.
 // B0: apply registered armor precedence to inherited damage and targeting.
 // B1: per-layer damage reactions, conditional modifiers and discard edges.
-inline constexpr std::int32_t Version = 0x640700B1;
+// B2: preserve active pursuits and synchronize AdvancedDrive motion and power transitions.
+// B3: synchronize trail animation emissions for projectiles and voxel debris.
+// B4: align production, movement, damage and inclusive debris rolls with Phobos fixes.
+// B5: synchronize passenger reload, hover command distribution, sales and power modifiers.
+inline constexpr std::int32_t Version = 0x640700B5;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

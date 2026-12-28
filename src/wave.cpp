@@ -22,6 +22,7 @@
 #include "fastmath.h"
 #include "globals.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include <algorithm>
 #include "house.h"
 #endif
 #include "goptions.h"
@@ -207,8 +208,17 @@ WaveClass::~WaveClass(void)
 // FUNCTION: GAMEMD 0x0075EDF0
 void WaveClass::Set_Sonic_Pixel(int x, int xoff, int y, unsigned short * buffer) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Match the DX11 radial domain and the zero-filled end of the phase table.
+	const int dx=abs(x-WaveStartMiddle.X-xoff);
+	if (unsigned(y)>=_RADIUS_TABLE_SIZE || unsigned(dx)>=_RADIUS_TABLE_SIZE) return;
+	const unsigned phase=unsigned(WaveEC)+RadiusTable[y][dx];
+	const int amplitude=phase<_SINE_TABLE_SIZE ?
+		(std::min)(abs(int(SineTable[phase])),int(_INTENSITY_TABLE_SIZE)-1) : 0;
+#else
 	int radius = RadiusTable[y][abs(x - WaveStartMiddle.X - xoff)];
 	int amplitude = abs(SineTable[WaveEC + radius]);
+#endif
 	unsigned short color = buffer[WaveIntensityTable[amplitude]];
 	int mult = IntensityTable[amplitude];
 

@@ -45,6 +45,8 @@ class JumpjetLocomotionClass : public LocomotionClass, public IPiggyback
 		void Face_Target(DirType dir);
 		void Cancel_Deploy_Landing();
 		void Take_Off_Here();
+		void Crash_On_Landing() { CurrentState = CRASHING; }
+		virtual Point2DStruct STDMETHODCALLTYPE Shadow_Point(void) override;
 		DirType Body_Angle() const { return Facing.Current(); }
 		void Set_Body_Angle(DirType dir) { Facing.Set(dir); }
 #endif
@@ -62,13 +64,20 @@ class JumpjetLocomotionClass : public LocomotionClass, public IPiggyback
 		virtual int Fetch_Object_Size(void) const override {return(sizeof(*this));}
 
 		void Process_Grounded(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Process_Ascent(int flightSpeed);
+		void Process_Cruise(int flightSpeed);
+		void Movement_AI(int flightSpeed);
+		void Movement_AI() { Movement_AI(Flight_Speed(Speed)); }
+#else
 		void Process_Ascent(void);
-		void Process_Hover(void);
 		void Process_Cruise(void);
+		void Movement_AI(void);
+#endif
+		void Process_Hover(void);
 		void Process_Descent(void);
 		void Process_Crashing(void);
 		void Process_Unknown(void);
-		void Movement_AI(void);
 		Coord Closest_Free_Spot(Coord const & to) const;
 		int Desired_Flight_Level(void) const;
 

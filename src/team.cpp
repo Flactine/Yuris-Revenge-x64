@@ -970,6 +970,9 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex, bool flag) const
 		return(false);
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (obj->IsSinking || (obj->IsCrashing && !obj->IsAttackedByLocomotor)) return false;
+#endif
 	if (obj->HasAnyLink()) {
 		if (obj->RTTI != RTTI_AIRCRAFT || !((AircraftClass *)obj)->Class->IsAirportBound) {
 			return(false);
@@ -1503,6 +1506,19 @@ void TeamClass::Took_Damage(FootClass *, ResultType result, TechnoClass * source
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static bool Team_Capture_Target(FootClass const & member, AbstractClass const * target)
+{
+	if (member.RTTI != RTTI_INFANTRY || !target || target->RTTI != RTTI_BUILDING) return false;
+	const auto* type = static_cast<InfantryClass const &>(member).Class;
+	const auto* building = static_cast<BuildingClass const *>(target);
+	return type && building->Class && building->IsActive && !building->IsInLimbo && building->Strength > 0 &&
+		((type->IsEngineer && building->Class->IsCaptureable) ||
+		 (type->IsAgent && type->IsCapture && building->Class->Spyable)) &&
+		member.House && building->House && !member.House->Is_Ally(building->House);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x006EB490
 void TeamClass::Coordinate_Attack(void)
 {
@@ -1519,7 +1535,15 @@ void TeamClass::Coordinate_Attack(void)
 	}
 
 	if (Frame % 8 == 4) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// An unarmed leader entering a building has no valid firing solution.
+		const bool entering = leader && leader->Mission == MISSION_CAPTURE && leader->TarCom == Target &&
+			leader->NavCom == Target && Team_Capture_Target(*leader, Target);
+		if (leader && !entering &&
+			leader->Can_Fire(Target, leader->What_Weapon_Should_I_Use(Target), true) == (FireErrorType)5) {
+#else
 		if (leader->Can_Fire(Target, leader->What_Weapon_Should_I_Use(Target), true) == (FireErrorType)5) {
+#endif
 			TargetNotAssigned = true;
 		}
 	}
@@ -1548,6 +1572,18 @@ void TeamClass::Coordinate_Attack(void)
 
 				if (unit->TarCom != Target && unit->TarCom == NULL) {
 					unit->Assign_Target(Target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					// Assign_Target can already have set the spy's destination
+					// without replacing the team's queued attack mission.
+					if (unit->TarCom == Target && (!unit->NavCom || unit->NavCom == Target) &&
+						Team_Capture_Target(*unit, Target)) {
+						if (!unit->NavCom) unit->Assign_Destination(Target, true);
+						if (unit->NavCom == Target) {
+							unit->QueueMission(MISSION_CAPTURE, false);
+							unit->Commence();
+						}
+					}
+#endif
 				}
 
 				if (unit->RTTI != RTTI_AIRCRAFT || unit->PrimaryWeapon == NULL || unit->Ammo > 0) {
@@ -1645,6 +1681,15 @@ void TeamClass::Coordinate_Move(void)
 				if (_Is_It_Playing(unit) && unit->Mission != MISSION_UNLOAD && unit->MissionQueue != MISSION_UNLOAD) {
 					TeamMissionType action = Script->Get_Current_Mission().Mission;
 					int stray = (action == (TeamMissionType)0x36 || action == (TeamMissionType)0x35) ? Rule->RelaxedStray : Rule->StrayDistance;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const bool airborne = unit->In_Air();
+					if (airborne) stray *= 2;
+					found = true;
+					// Ignore hover height without doubling the horizontal arrival radius.
+					// Aircraft retain their own map-cell and return-to-dock checks.
+					int dist = airborne && unit->RTTI != RTTI_AIRCRAFT
+						? unit->Planar_Distance(Target) * 2 : unit->Distance(Target);
+#else
 					if (unit->In_Air()) {
 						stray *= 2;
 					}
@@ -1652,6 +1697,7 @@ void TeamClass::Coordinate_Move(void)
 					found = true;
 
 					int dist = unit->Distance(Target);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
         if (dist>stray && Target && Target->Fetch_RTTI()==RTTI_CELL &&
             GameExtensions::TeamDecisions::Close(*unit,static_cast<CellClass*>(Target),stray,true,strayArea)) dist=stray;

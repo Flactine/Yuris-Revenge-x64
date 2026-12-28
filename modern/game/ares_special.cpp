@@ -9,7 +9,7 @@
 #include "builtype.h"
 #include "capmgr.h"
 #include "house.h"
-#include "game/engine_lifetime.h"
+#include "game/control_replacement.h"
 #include "rules.h"
 #include "techno.h"
 #include "techtype.h"
@@ -53,7 +53,7 @@ int TechnoClass::Berserk_Delay(int frames) const
 bool WarheadTypeClass::Can_Take_Control(TechnoClass const &target, HouseClass const *owner) const
 {
     if (!MindControl || !PermanentControl || !owner || !target.House || !target.IsActive ||
-        target.IsInLimbo || target.Strength <= 0 || target.House == owner ||
+        target.IsInLimbo || target.Strength <= 0 || (target.House == owner && !target.MindControlledBy) ||
         target.IsIronCurtained() || target.IsBeingWarpedOut() ||
         (target.BunkerLinkedItem && target.Fetch_RTTI() == RTTI_UNIT) ||
         target.CurrentMission == MISSION_CONSTRUCTION || target.CurrentMission == MISSION_DECONSTRUCTION) return false;
@@ -67,13 +67,10 @@ bool WarheadTypeClass::Take_Control(TechnoClass &target, HouseClass *owner) cons
     if (!Can_Take_Control(target, owner)) return false;
     // Permanent control consumes no node. Free any previous temporary controller
     // before ownership changes, including the case where that restores our house.
-    if (auto *controller = target.MindControlledBy) {
-        if (controller->CaptureManager) controller->CaptureManager->FreeUnit(&target);
-        if (!target.IsActive || target.Strength <= 0) return false;
-    }
+    YR::Common::Engine::ControlReplacement replacement(target);
+    if (!replacement.Release()) return false;
     YR::Common::Engine::OwnerTransfer transfer(target, owner, YR::Common::OwnerReason::PermanentControl);
-    if (target.House != owner && !target.Captured(owner, true)) return false;
-    if (!target.IsActive || target.House != owner) return false;
+    if (!replacement.Capture(owner)) return false;
     target.MindControlledBy = nullptr;
     target.MindControlledByHouse = nullptr;
     target.OriginallyOwnedByHouse = nullptr;

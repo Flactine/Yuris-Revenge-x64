@@ -13,6 +13,7 @@
 #include "dsurface.h"
 #include "rlerle.h"
 #include "display/dx11_sprite_raster.h"
+#include "display/rle_blend.h"
 #include "display/gpu_path_trace.h"
 #include "game/frame_cost.h"
 #include "display/gpu_surface_trace.h"
@@ -275,6 +276,7 @@ bool YR::Display::Configure_Sprite(SpriteDraw& draw, RLEBlitter const& blitter, 
 		}
 		if constexpr (requires { format.Gpu_Mask(); }) draw.tint = format.Gpu_Mask();
 		else draw.tint = tint;
+		if (Is_Blend(mode) || Is_Warp(mode)) draw.tint = RleBlendMask(draw.tint);
 		return true;
 	};
 
