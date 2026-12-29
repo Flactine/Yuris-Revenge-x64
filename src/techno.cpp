@@ -6213,6 +6213,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	if (GameExtensions::Battle::Enabled(YR_B_PRE_FIRE) && !independent && !reflected &&
 		!GameExtensions::Battle::PreFire::Launch::Checked(*this,target,which) &&
 		GameExtensions::Battle::PreFire::Gate(*this,target,which,3)) return nullptr;
+	if (GameExtensions::Obs::arcEnabled) GameExtensions::Beams::DirectArc(*this,*target,weapon,which);
 #endif
 
 	if (weapon->Suicide) {
@@ -6436,6 +6437,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 	if (bullet != NULL) {
 		bullet->Set_Weapon_Type(weapon);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const GameExtensions::Beams::DirectShot directArc(bullet);
 		bullet->ReflectedShot=reflected;
 		if (!reflected && unsigned(which)<TechnoTypeClass::MAX_WEAPONS) bullet->Flow.muzzle=which+1;
 		if (!reflected) GameExtensions::Battle::LayerInput(*this,target,weapon);
@@ -6873,7 +6875,6 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (!independent) YR::Common::Combat::Engine::CommitShot(*this, (counterShot&YR_CT_NO_AMMO) ? 0 : weapon->AmmoCost);
-				GameExtensions::Beams::ArcShot(weapon,fire_coord,target_coord);
 #else
 				Reduce_Ammunition();
 #endif

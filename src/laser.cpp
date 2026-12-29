@@ -42,7 +42,8 @@ static int BeamDepth(const LaserDrawClass& beam)
 #include <algorithm>
 #include "cell.h"
 #include "game/extensions/weapon_visual.h"
-#include "game/extensions/weapon_policy.h"
+#include "game/extensions/aurora_arc.h"
+#include "game/extensions/rules_session.h"
 #include <cmath>
 
 namespace {
@@ -87,68 +88,55 @@ void DrawStraight(const LaserDrawClass& beam)
 	YR::Display::Draw_Laser(*LogicalSurface, TacticalRect, a, b, za, zb, beam.Thickness, inner, outer, intensity);
 }
 #endif
-// One native lifetime per arc. Only active arcs draw their requested
-// ribbons (at most 5 x 32 segments). Intermediate coordinates live on the
-// stack. Sampling is purely visual and independent of the scenario RNG.
-void DrawArc(const LaserDrawClass& beam,const YR_WeaponBehaviorV1& arc)
+// Use the same continuous 30-degree projection as Tactical before its final
+// integer rounding. The inverse is needed to query the actual sloping floor.
+void DrawArc(const LaserDrawClass& beam,GameExtensions::Beams::Aurora::State& arc)
 {
-	if (beam.Duration <= 0 || !LogicalSurface || !TacticalMap) return;
-	Point2D from,to;
-	TacticalMap->Coord_To_Pixel(beam.Start,from);
-	TacticalMap->Coord_To_Pixel(beam.End,to);
-	const double dx=double(to.X)-from.X,dy=double(to.Y)-from.Y;
-	const double length=std::hypot(dx,dy);
-	if (!(length>0.) || length>1000000.) return;
-	const int age=beam.Fetch_Stage();
-	const double life=double(age)/beam.Duration;
-	const float light=float(arc.intensity*(arc.start_intensity+life*(arc.end_intensity-arc.start_intensity)));
-	const double amplitude=(std::min)(140.,(std::max)(48.,length*arc.spread*.55));
-	const int startZ=BeamDepth(beam)-TacticalMap->Z_Lepton_To_Pixel(beam.Start.Z)-2;
-	const int endZ=-TacticalMap->Z_Lepton_To_Pixel(beam.End.Z)-2;
-	const int segments=1<<arc.generations;
-	uint32_t seed=uint32_t(beam.Start.X)*0x85ebca6bu ^ uint32_t(beam.End.Y)*0xc2b2ae35u ^
-		(arc.jitter_interval>0 ? uint32_t(age/arc.jitter_interval) : 0u);
-	auto sample=[&] { seed=seed*1664525u+1013904223u; return double(seed>>8)/8388608.-1.; };
-	for (uint32_t ribbon=0;ribbon<arc.ribbons;++ribbon) {
-		const uint32_t start=ribbon==1 ? arc.ribbon2_rgb : ribbon==2 ? arc.ribbon3_rgb : arc.intensity_rgb;
-		const double phase=6.283185307179586*ribbon/arc.ribbons+sample()*.25;
-		double noise[33]{};
-		double scale=amplitude*.35;
-		for (int stride=segments;stride>1;stride/=2,scale*=arc.decay) {
-			for (int i=stride/2;i<segments;i+=stride) {
-				const double r=sample();
-				noise[i]=(noise[i-stride/2]+noise[i+stride/2])*.5+
-					std::copysign(std::pow(std::abs(r),1.-.75*arc.sharpness),r)*scale;
-			}
+	using namespace GameExtensions::Beams::Aurora;
+	if (beam.Duration<=0 || !LogicalSurface || !TacticalMap || !GameExtensions::RulesActive()) return;
+	static const Scale scale{.5*ISO_TILE_PIXEL_W/CELL_LEPTON_W,.5*ISO_TILE_PIXEL_H/CELL_LEPTON_H,
+		fastmath::sin(RAD_60)*(ISO_TILE_SIZE/CELL_LEPTON_DIAG)};
+	const auto floor=[](int x,int y) {
+		const Coord p(x,y,0);
+		// A wide ribbon can cross the map edge. Avoid mutating InvalidCell.
+		return x>=0 && y>=0 && Map.Is_Valid(p.As_Cell()) ? Map.Get_Height_GL(p) : 0;
+	};
+	const auto project=[](Vertex& v) {
+		const auto& p=v.world;
+		const auto pixel=TacticalMap->Coord_To_Pixel_Absolute(Coord(p.X,p.Y,p.Z));
+		v.x=pixel.X;
+		v.y=pixel.Y;
+		v.depth=-Tactical::Z_Lepton_To_Pixel(p.Z)-2;
+	};
+	const bool fogged=Scen && Scen->Special.IsFogOfWar;
+	const auto fog=[fogged](Point p) {
+		return fogged && Map.Is_Fogged(Coord(p.X,p.Y,p.Z));
+	};
+	const auto submit=[](int x,int y,int ex,int ey,int za,int zb,int width,unsigned rgb,float strength) {
+		const Point2D a(x,y),b(ex,ey);
+#if defined(YR_X64_DX11)
+		// The source creates single-color lasers with black outer color.
+		// Keep bloom, depth, shroud, RGB888 and CPU replay in one path.
+		YR::Display::Draw_Laser(*LogicalSurface,TacticalRect,a,b,za,zb,width,rgb,0,strength);
+#else
+		RGBClass color((rgb>>16)&255,(rgb>>8)&255,rgb&255);
+		const bool horizontal=std::abs(ex-x)>=std::abs(ey-y);
+		for (int offset=1-width;offset<width;++offset) {
+			const auto delta=horizontal ? Point2D(0,offset) : Point2D(offset,0);
+			const float u=1.f-float(std::abs(offset))/width;
+			LogicalSurface->Draw_Depth_Antialiased_Line(TacticalRect,a+delta,b+delta,
+				color,za,zb,false,true,true,true,strength*u*(.375f+u*(.3125f+.3125f*u)));
 		}
-		auto tint=[&](unsigned shift) {
-			return (std::max)(0,(std::min)(255,int((arc.outer_rgb>>shift)&255)+
-				int(sample()*((arc.spread_rgb>>shift)&255))));
-		};
-		const int red=tint(16),green=tint(8),blue=tint(0);
-		RGBClass outer((unsigned char)red,(unsigned char)green,(unsigned char)blue);
-		Point2D a=from;
-		int za=startZ;
-		for (int i=1;i<=segments;++i) {
-			const double t=double(i)/segments;
-			const double bend=amplitude*std::sin(3.141592653589793*t)*std::cos(phase+t*4.)+noise[i];
-			Point2D b=i==segments ? to : Point2D(int(from.X+dx*t-dy/length*bend),int(from.Y+dy*t+dx/length*bend));
-			const int zb=int(startZ+(double(endZ)-startZ)*t);
-			auto channel=[&](unsigned shift) {
-				return static_cast<unsigned char>(((start>>shift)&255)*(1.-t)+((arc.end_rgb>>shift)&255)*t);
-			};
-			RGBClass color(channel(16),channel(8),channel(0));
-			for (int j=-1;j<=arc.thickness;++j) {
-				const int offset=j-arc.thickness/2;
-				const Point2D delta=std::abs(dx)>std::abs(dy) ? Point2D(0,offset) : Point2D(offset,0);
-				const bool halo=j<0 || j==arc.thickness;
-				LogicalSurface->Draw_Depth_Antialiased_Line(TacticalRect,a+delta,b+delta,
-					halo ? outer : color,za,zb,false,true,true,true,halo ? light*.5f : light);
-			}
-			a=b;
-			za=zb;
-		}
-	}
+#endif
+	};
+	const int adjust=BeamDepth(beam);
+	VisitStrokes(arc.settings,beam.Fetch_Stage(),[&](Stroke stroke) {
+		if (!arc.Prepare()) return;
+		const auto* path=arc.Shape(stroke,{beam.Start.X,beam.Start.Y,beam.Start.Z},
+			{beam.End.X,beam.End.Y,beam.End.Z},scale,floor,project);
+		arc.Draw(path,stroke,TacticalMap->TacPixelX,TacticalMap->TacPixelY,
+			TacticalRect.Width,TacticalRect.Height,adjust,fog,submit);
+	});
 }
 }
 #endif
@@ -272,9 +260,9 @@ void LaserDrawClass::Draw_All(void)
 void LaserDrawClass::Draw_It(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Map.Is_Fogged(Start) && Map.Is_Fogged(End)) return;
 	YR::Display::BloomEmissionScope emission(YR::Display::bloomSettings.laser);
-	if (const auto* arc=GameExtensions::Beams::Arc(this)) return DrawArc(*this,*arc);
+	if (auto* arc=GameExtensions::Beams::Arc(this)) return DrawArc(*this,*arc);
+	if (Map.Is_Fogged(Start) && Map.Is_Fogged(End)) return;
 #endif
 #if defined(YR_X64_DX11)
 	DrawStraight(*this);

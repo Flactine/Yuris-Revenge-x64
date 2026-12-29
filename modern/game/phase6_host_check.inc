@@ -105,6 +105,9 @@ void MeasureLookup(bool provided) {
 #include "engine_scenario.h"
 #include "game/extensions/yrpp_a.h"
 #include "game/extensions/weapon_runtime.h"
+#include "game/extensions/weapon_visual.h"
+#include "game/extensions/aurora_arc.h"
+#include "laser.h"
 #include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/counter_policy.h"
 #include "game/extensions/counter_runtime.h"
@@ -399,7 +402,10 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
     }
     BulletTypeClass bomb("P6_BOMB");
     BulletTypeClass originShot("P6_ORIGIN"),childShot("P6_CHILD");
-    WeaponTypeClass counterShot("P6_RETURN");
+    WeaponTypeClass counterShot("P6_RETURN"),arcShot("P6_AURORA");
+    rules.Put_String("P6_AURORA","AuroraArc","yes");
+    rules.Put_String("P6_AURORA","AuroraArc.Duration","13");
+    rules.Put_String("P6_AURORA","AuroraArc.ZAdjust","-9");
     if (std::getenv("YR_P6_RETURN")) {
         rules.Put_String("P6_MATRIX","AggressiveStance","yes");
         rules.Put_String("P6_RECYCLE","AggressiveStance.Exempt","yes");
@@ -1854,7 +1860,50 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
                 owner.IsHuman=human;owner.IsPlayerControl=control;
                 stream->Release();
             }
+            FinalizeRules(view);
+            // The primary launch must suppress only its own projectile. A
+            // nested fragment can still start one complete ribbon set.
+            auto& lasers=LaserDrawClass::LaserDraws;
+            const int baseline=lasers.Count();
+            {
+                BulletClass primary,child;
+                primary.WeaponType=child.WeaponType=&arcShot;
+                const Coord muzzle(2048,3072,420),destination(3840,2560,0);
+                primary.SourceCoords=child.SourceCoords=muzzle;
+                {
+                    const Beams::DirectShot direct(&primary);
+                    Beams::SecondaryArc(primary,destination);
+                    {
+                        const Beams::DirectShot nested(&child);
+                        Beams::SecondaryArc(child,destination);
+                    }
+                    Beams::SecondaryArc(primary,destination);
+                    Verify(lasers.Count()==baseline,"K8.7 no duplicate primary or nested arc");
+                    Beams::SecondaryArc(child,destination);
+                }
+                Verify(lasers.Count()==baseline+int(k),"K8.7 one child timer only with provider");
+                if (lasers.Count()>baseline) {
+                    auto* beam=lasers[baseline];
+                    auto* arc=Beams::Arc(beam);
+                    Verify(arc && arc->segments==96 && arc->settings.ribbons==3 &&
+                        beam->Start==muzzle && beam->End==destination && beam->ZAdjust==-9 &&
+                        beam->Duration==13 && arc->Prepare(),"K8.7 bound weapon and child endpoints");
+                    beam->Set_Stage(beam->Duration);
+                    beam->AI();
+                    Verify(lasers.Count()==baseline,"K8.7 native timer retires the entire shot");
+                }
+                Beams::SecondaryArc(primary,muzzle);
+                Verify(lasers.Count()==baseline,"K8.7 skip zero length");
+                Beams::SecondaryArc(primary,destination);
+                Verify(lasers.Count()==baseline+int(k),"K8.7 independent shot after primary scope");
+            }
             EndRules();
+            if (lasers.Count()>baseline) {
+                auto* beam=lasers[baseline];
+                Verify(!Beams::Arc(beam) && beam->Duration==0,"K8.7 reset drops cached geometry");
+                beam->AI();
+            }
+            Verify(lasers.Count()==baseline,"K8.7 reset leaves no stale timer");
             N::Engine::Retire();
             if (!orphan && k && p && !changed) {
                 N::Engine::Transition load(N::Phase::Loading);

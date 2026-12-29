@@ -16,6 +16,8 @@
 #include "game/gpu_sprite_test.h"
 #include "game/gpu_effect_line.h"
 #include "game/extensions/cone_raster.h"
+#include "game/extensions/aurora_arc.h"
+#include "tactical.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -663,6 +665,56 @@ bool Check_Dark_Beams(ID3D11Device& device, ID3D11DeviceContext& context,
     return true;
 }
 
+// Actual arc geometry, color, overlap, shroud, depth and immediate/GPU
+// replay. Repeating a presentation or panning must not reroll the shapes.
+bool Check_Aurora(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
+{
+    namespace Arc=GameExtensions::Beams::Aurora;
+    YR_WeaponBehaviorV1 a{};
+    a.duration=45; a.generations=4; a.ribbons=3; a.jitter_interval=2;
+    a.intensity=.28; a.sharpness=.9; a.spread=.35; a.decay=.45;
+    a.start_intensity=1.; a.thickness=3; a.z_adjust=-7;
+    a.intensity_rgb=0xa0ffd2; a.ribbon2_rgb=0x40a0ff; a.ribbon3_rgb=0xff9060; a.end_rgb=0xb478ff;
+    const Arc::Point from{2048,2048,0},to{3096,1000,138};
+    const Arc::Scale scale{30./256.,15./256.,fastmath::sin(RAD_60)*(60./CELL_LEPTON_DIAG)};
+    if (!Check(Arc::Valid(a,from,to) && !Arc::Valid(a,from,{2055,2048,0}),"arc minimum length")) return false;
+    Arc::State state(a,42);
+    if (!Check(state.Prepare() && state.segments==96,"arc segment count")) return false;
+    int floors=0,projected=0;
+    const auto floor=[&](int x,int) { ++floors; return (x&255)*104/256; };
+    const auto project=[&](Arc::Vertex& v) {
+        ++projected;
+        const auto p=v.world;
+        const auto iso=Tactical::Rectangular_To_Isometric(Point2D(p.X,p.Y));
+        const int z=Tactical::Z_Lepton_To_Pixel(p.Z);
+        v.x=iso.X/256; v.y=iso.Y/256-z; v.depth=-z-2;
+    };
+    const auto draw=[&] {
+        int layers=0,submitted=0;
+        bool valid=true;
+        Arc::VisitStrokes(a,2,[&](Arc::Stroke s) {
+            const auto* path=state.Shape(s,from,to,scale,floor,project);
+            valid&=s.birth==(layers ? 0 : 2) && std::abs(s.intensity-(layers ? 1.f/3 : 43.f/45))<1.e-5f;
+            ++layers;
+            state.Draw(path,s,-17,105,Width,Height,a.z_adjust,[](Arc::Point p){return p.X>2900;},
+                [&](int x,int y,int ex,int ey,int za,int zb,int width,unsigned rgb,float brightness) {
+                    ++submitted;
+                    Draw_Laser(target,Area,{x,y},{ex,ey},za,zb,width,rgb,0,brightness);
+                });
+        });
+        return valid && layers==2 && submitted>0 && submitted<576 && floors==570 && projected==582;
+    };
+    if (!Compare_Depth_Lines(device,context,target,visible,SceneRasterMode::Laser,draw)) return false;
+    int count=0;
+    Arc::VisitStrokes(a,3,[&](Arc::Stroke s) {
+        const auto* shape=state.Shape(s,from,to,scale,floor,project);
+        state.Draw(shape,s,-21,107,Width,Height,0,[](Arc::Point){return false;},
+            [&](int,int,int,int,int,int,int,unsigned,float){ ++count; });
+    });
+    Arc::VisitStrokes(a,45,[&](Arc::Stroke){ count=-1; });
+    return Check(count>0 && projected==582 && floors==570,"arc reuse, overlap or expiry");
+}
+
 bool Check_Laser(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& target, Surface& visible)
 {
     Clear_Batch();
@@ -1100,6 +1152,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
         Check_Local_Blit(*target) && Check_Replay_Selection(*target, *visible) &&
         Compare_Masked(device, context, *target, *visible) &&
         Check_Effects(*target) && Check_Laser(device, context, *target, *visible) &&
+        Check_Aurora(device, context, *target, *visible) &&
         Check_Dark_Beams(device, context, *target, *visible) &&
         Check_Glow(device, context, *target, *visible) &&
         Check_Shaded(device, context, *target, *visible) && Check_Antialias(device, context, *target, *visible) &&

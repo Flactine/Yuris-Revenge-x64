@@ -1661,6 +1661,9 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
         YR_BPointV1 point;
         if (GameExtensions::Battle::PointDestination(*this,point)) tcoord=Coord(point.x,point.y,point.z);
+        // Snapshot the initial destination before flight and collision
+        // callbacks can retarget the child. Emit only on successful placement.
+        const Coord arcTarget=tcoord;
 #endif
 		TargetCoords = tcoord;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1846,6 +1849,9 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
             }
 #endif
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (WeaponType) GameExtensions::Beams::SecondaryArc(*this,arcTarget);
+#endif
 		return(true);
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2753,7 +2759,6 @@ void BulletClass::Detonate(Coord const & coord)
 		}
 		if (!child->Unlimbo(start, velocity)) child->Release();
 		else {
-			GameExtensions::Beams::ArcShot(weapon,start,endpoint);
 			if (parentType>=0 || GameExtensions::Battle::Enabled(YR_B_SECONDARY))
 				GameExtensions::Battle::SecondaryEffects(*child,YR_B_AIRBURST_CHILD,parentType);
 		}
@@ -3069,13 +3074,11 @@ void BulletClass::Shrapnel(void)
 					velocity.Set_Pitch(DirType(DIR_NE));
 					velocity.Set_Speed(weapon->MaxSpeed);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					const Coord end=object->Center_Coord();
 					bullet->Set_Weapon_Type(weapon);
 					bullet->FiringOwnerSlot=FiringOwnerSlot;
 					bullet->FiringOwnerID=FiringOwnerID;
 					if (!bullet->Unlimbo(PositionCoord, velocity)) { bullet->Release(); continue; }
                     if (building && uniqueBuildings) hitBuildings.insert(object);
-					GameExtensions::Beams::ArcShot(weapon,PositionCoord,end);
 					if (GameExtensions::Battle::Enabled(YR_B_SECONDARY) &&
 						GameExtensions::Battle::SecondaryEffects(*bullet,YR_B_FRAGMENT_CHILD)) {
 						if (++fired==count) return;
@@ -3121,7 +3124,6 @@ void BulletClass::Shrapnel(void)
 			bullet->FiringOwnerSlot=FiringOwnerSlot;
 			bullet->FiringOwnerID=FiringOwnerID;
 			if (!bullet->Unlimbo(PositionCoord, velocity)) { bullet->Release(); continue; }
-			GameExtensions::Beams::ArcShot(weapon,PositionCoord,destination.Center_Coord());
 			if (GameExtensions::Battle::Enabled(YR_B_SECONDARY) &&
 				GameExtensions::Battle::SecondaryEffects(*bullet,YR_B_FRAGMENT_CHILD)) {
 				continue;

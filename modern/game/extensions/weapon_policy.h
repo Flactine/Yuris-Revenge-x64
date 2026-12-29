@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #define YR_WEAPON_POLICY_SERVICE "yr.weapon.policy"
 #ifdef __cplusplus
@@ -32,7 +33,11 @@ typedef struct YR_WeaponBehaviorV1 {
     uint32_t ribbons, intensity_rgb, end_rgb, outer_rgb, spread_rgb, ribbon2_rgb, ribbon3_rgb;
     int32_t duration, jitter_interval, generations, thickness, z_adjust;
     double intensity, spread, sharpness, decay, start_intensity, end_intensity;
+    // Optional tail. A missing Color.End returns to the main color even for
+    // alternate ribbons. An explicit identical RGB still uses the 85% blend.
+    uint32_t arc_inherit_end;
 } YR_WeaponBehaviorV1;
+#define YR_WEAPON_BEHAVIOR_V1_PREFIX offsetof(YR_WeaponBehaviorV1, arc_inherit_end)
 typedef struct YR_WeaponPolicyV1 {
     uint32_t struct_size;
     const YR_WeaponRuleV1* (__cdecl *by_type)(const char* id);

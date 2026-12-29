@@ -2,6 +2,7 @@
 // Included after the native combat types in techno.cpp.
 #include "game/common_object.h"
 #include "weapon_visual.h"
+#include "aurora_arc.h"
 #include "yrpp_b3_policy.inc"
 #include "yrpp_b_native.h"
 #include <tuple>
@@ -148,7 +149,8 @@ static std::unordered_map<LaserDrawClass*,Tracking> tracking;
 // One beam per live virtual shot. The reverse key lets native laser cleanup
 // run before bullet cleanup on a map switch without retaining freed storage.
 static std::unordered_map<int,LaserDrawClass*> projectileBeams;
-static std::unordered_map<const LaserDrawClass*,YR_WeaponBehaviorV1> arcs;
+static std::unordered_map<const LaserDrawClass*,Aurora::State> arcs;
+static uint32_t arcSerial{};
 
 void Retire(LaserDrawClass* beam) noexcept
 {
@@ -362,24 +364,38 @@ static void Track(TechnoClass& actor,AbstractClass* target,WeaponTypeClass* weap
         beam->Fades=false;
     } catch (...) { Retire(beam); }
 }
-const YR_WeaponBehaviorV1* Arc(const LaserDrawClass* beam) noexcept
+Aurora::State* Arc(const LaserDrawClass* beam) noexcept
 {
     if (arcs.empty()) return nullptr;
     const auto found=arcs.find(beam);
-    return found!=arcs.end() && RulesActive() ? &found->second : nullptr;
+    return found!=arcs.end() ? &found->second : nullptr;
 }
-void ArcShot(WeaponTypeClass* weapon,const Coord& from,const Coord& to)
+static void ArcShot(const YR_WeaponBehaviorV1& info,const Coord& from,const Coord& to) noexcept
 {
-    const auto* info=Obs::Behavior(weapon);
-    if (!info || !info->ribbons || info->ribbons>5 || info->generations<1 || info->generations>5 ||
-        info->thickness<1 || info->thickness>32 || info->duration<1) return;
+    if (!Aurora::Valid(info,{from.X,from.Y,from.Z},{to.X,to.Y,to.Z})) return;
     const RGBClass black(0,0,0);
     try {
-        auto beam=std::make_unique<LaserDrawClass>(from,to,info->z_adjust,true,black,black,black,
-            info->duration,false,false,1.f,0.f);
-        arcs.emplace(beam.get(),*info);
-        beam.release();
-    } catch (...) {}
+        // Keep one native timer for the whole shot. Vertices are allocated
+        // lazily by the renderer and retired by the existing laser destructor.
+        auto beam=std::make_unique<LaserDrawClass>(from,to,info.z_adjust,true,black,black,black,
+            info.duration,false,false,1.f,0.f);
+        if (arcs.try_emplace(beam.get(),info,++arcSerial).second) beam.release();
+    } catch (const std::bad_alloc&) {}
+}
+static void DirectArc(const TechnoClass& source,const AbstractClass& target,WeaponTypeClass* weapon,int slot)
+{
+    const auto* info=Obs::Behavior(weapon);
+    if (!info || !info->ribbons) return;
+    // The legacy pre-fire callback uses GetFLH and GetCoords, before any
+    // area targeting, dropping, scatter or TargetCoordOffset corrections.
+    const Coord muzzle=slot<0 ? Coord(0,0,0) : source.Fire_Coord(slot,Coord(0,0,0));
+    ArcShot(*info,muzzle==Coord(0,0,0) ? source.Center_Coord() : muzzle,target.Center_Coord());
+}
+void SecondaryArc(const BulletClass& shot,const Coord& target) noexcept
+{
+    if (!Obs::arcEnabled || DirectShot::current==&shot) return;
+    const auto* info=Obs::Behavior(shot.WeaponType);
+    if (info && info->ribbons) ArcShot(*info,shot.SourceCoords,target);
 }
 void Reset() noexcept
 {
@@ -387,7 +403,7 @@ void Reset() noexcept
     // unplug. This is a single pass over current beams, not all objects.
     for (auto& [beam,_]:tracking) beam->Duration=0;
     for (auto& [beam,_]:arcs) const_cast<LaserDrawClass*>(beam)->Duration=0;
-    tracking.clear(); beams.clear(); arcs.clear(); projectileBeams.clear();
+    tracking.clear(); beams.clear(); arcs.clear(); arcSerial=0; projectileBeams.clear();
     Aiming::assigned.clear(); Aiming::occupancy.clear();
 }
 }

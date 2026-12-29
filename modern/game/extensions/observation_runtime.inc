@@ -352,7 +352,7 @@ static void EndIndicator(TechnoClass& unit,Book::Record& state)
     state.indicator=0;
 }
 static std::unordered_map<const WeaponTypeClass*,YR_WeaponBehaviorV1> behavior;
-static bool distributed=false;
+static bool distributed=false,arcEnabled=false;
 static const YR_WeaponBehaviorV1* Behavior(const WeaponTypeClass* weapon)
 {
     if (behavior.empty() || !weapon || !RulesActive()) return nullptr;
@@ -2181,7 +2181,7 @@ void ResetObservationWeapons() noexcept {
     Obs::laserOptions.clear();
     Obs::animationIDs.clear();
     Obs::behavior.clear();
-    Obs::distributed=false;
+    Obs::distributed=Obs::arcEnabled=false;
 }
 void BindExtraWeapon(const char* id,int index) noexcept
 {
@@ -2201,9 +2201,13 @@ void BindObservationWeapon(const YR_SidebarConfigV2* cfg,const char* id,int inde
         const auto* api=WeaponPolicy::Service();
         YR_WeaponBehaviorV1 data{};
         data.struct_size=sizeof(data);
-        if (api && api->configure_weapon && api->configure_weapon(cfg,id,index,&data) && data.struct_size>=sizeof(data)) {
+        if (api && api->configure_weapon && api->configure_weapon(cfg,id,index,&data) &&
+            data.struct_size>=YR_WEAPON_BEHAVIOR_V1_PREFIX) {
+            // A prefix-only provider always supplied an explicit terminal RGB.
+            if (data.struct_size<sizeof(data)) data.arc_inherit_end=0;
             Obs::behavior.emplace(Weapons[index],data);
             Obs::distributed|=data.coordination_group!=0;
+            Obs::arcEnabled|=data.ribbons!=0;
         }
     } catch (...) {}
 }
