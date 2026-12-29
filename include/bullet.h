@@ -160,6 +160,7 @@ class BulletClass : public ObjectClass
             int dropTarget,dropX,dropY,dropZ; // -1 awaiting first sample, 0 inactive, >0 sampled ID
             bool technoTarget;
             bool levelMatch;
+            bool dispersed,mirrorSide; // child ordinal is independent of the parent side
             int interceptArmor; // 0 excluded, -1 unarmored, otherwise armor + 1
 			int active,pass,fire,cycles,left,group,damage,retry,age,barriers,muzzle; // slot + 1 for native shots
 			bool air,lost,turned,intercepted;

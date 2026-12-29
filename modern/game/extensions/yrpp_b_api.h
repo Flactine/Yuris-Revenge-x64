@@ -499,7 +499,9 @@ enum { YR_B_BLAST_CYLINDER=1,YR_B_BLAST_SKIP_AIR=2,YR_B_BLAST_SKIP_GROUND=4 };
 enum { YR_B_WARP_MULTIPLIERS=1, YR_B_WARP_VERSUS=2 };
 enum { YR_B_AT_DETONATION=1, YR_B_AT_RECEIVE };
 enum { YR_B_POLICY_PROJECTILE=1,YR_B_POLICY_AREA,YR_B_POLICY_RECEIVE,
-    YR_B_POLICY_FOOTPRINT,YR_B_POLICY_DIRECT };
+    YR_B_POLICY_FOOTPRINT,YR_B_POLICY_DIRECT,
+    YR_B_POLICY_SHRAPNEL }; // DENY suppresses fragments only, not the parent impact.
+enum { YR_B_SHRAPNEL_EMIT=1, YR_B_SHRAPNEL_UNIQUE=2, YR_B_SHRAPNEL_WEAPON=4 };
 enum { YR_B_POLICY_MERGE=8,YR_B_POLICY_SINGLE=16 };
 // KEEP_ONE requires SCALE. A nonzero factor truncating a nonzero input
 // to zero retains one point of the original sign. Zero factor stays zero.
@@ -636,6 +638,7 @@ enum { YR_B_SPLIT_OPTIONS=1, YR_B_SPLIT_CYLINDRICAL=2, YR_B_SPLIT_REPEAT=4 };
 // CELLS is non-split airburst. SET count=OPTIONS, value 1 evenly spaced
 // or 2 random Cluster cells. Without OPTIONS launch at every valid cell.
 // FILTER checks one candidate with the child weapon. SET 0 vetoes.
+// Only for FILTER, flight.damage carries YR_B_TARGET_* facts (zero = unknown).
 enum { YR_B_SPLIT_CELLS=1, YR_B_SPLIT_FILTER=2 };
 // PULSE_SLOT is a pure, repeatable query (including cursor previews).
 // actor/instance = site/ref ID, owner = launching house, type_index = super,
@@ -1000,7 +1003,8 @@ enum { YR_B_DRIVING=1,YR_B_HOVERING,YR_B_SAILING,YR_B_WALKING,YR_B_GRAPPLE,YR_B_
 // kind is the launch route below. SET an effect mask (0..63). PASS keeps
 // native visuals. Does not create another bullet or reissue an attack.
 // Animation and particle creation require synchronized providers.
-enum { YR_B_AIRBURST_CHILD=1, YR_B_FRAGMENT_CHILD=2, YR_B_PAYLOAD_CHILD=3 };
+// DISPERSE is a projectile salvo, distinct from a generic payload.
+enum { YR_B_AIRBURST_CHILD=1, YR_B_FRAGMENT_CHILD=2, YR_B_PAYLOAD_CHILD=3, YR_B_DISPERSE_CHILD=4 };
 enum { YR_B_FX_LASER=1, YR_B_FX_BOLT=2, YR_B_FX_RAD=4, YR_B_FX_SYSTEM=8,
        YR_B_FX_MUZZLE=16, YR_B_FX_REPORT=32 };
 // RECRUIT_CHECK: an available actor is about to cover one missing
@@ -1211,7 +1215,7 @@ enum { YR_B_REQUEST_ROLLS=1001, YR_B_ROLLS_READY=1002 };
 enum { YR_B_HAS_RANGED=0x10000, YR_B_REQUEST_RANGES=1003 };
 // FLIGHT_RULES reply.count, scoped to the requested projectile only.
 // PATH event.original marks a target change before steering this tick.
-enum { YR_B_SEEK_FORWARD=1, YR_B_SEEK_LOCKED=2, YR_B_DISPERSE_HOUSES=4, YR_B_PATH_NEW_TARGET=0x40000 };
+enum { YR_B_SEEK_FORWARD=1, YR_B_SEEK_LOCKED=2, YR_B_DISPERSE_HOUSES=4, YR_B_USE_DISPERSE_COORD=8, YR_B_PATH_NEW_TARGET=0x40000 };
 typedef struct YR_BRangeV1 { int32_t low,high,kind; } YR_BRangeV1;
 typedef struct YR_BSuccessorV1 { int32_t index,action,flags; } YR_BSuccessorV1;
 // SW_PLAN uses the same rolls, reply.successors and 32-row bound. Called

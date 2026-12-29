@@ -27,9 +27,27 @@ struct Capture {
         return current && current->controller==c && current->victim==v ? current->warhead : -1;
     }
 };
+inline int TargetFacts(const AbstractClass* target,bool explicitEmpty=false) {
+    if (!target) return 0;
+    const auto* techno=target->Is_Techno() ? static_cast<const TechnoClass*>(target) : nullptr;
+    const auto* cell=techno ? techno->Get_Cell_Ptr() :
+        target->Fetch_RTTI()==RTTI_CELL ? static_cast<const CellClass*>(target) : nullptr;
+    int flags=AirTargetFlags(target);
+    if (cell) {
+        const bool bridge=cell->Is_Bridge_Here();
+        flags|=YR_B_TARGET_SURFACE_FACTS;
+        if (!bridge && cell->Land_Type()==LAND_WATER) flags|=YR_B_TARGET_WATER;
+        if (!techno) flags|=YR_B_TARGET_EMPTY;
+        else if (explicitEmpty) {
+            const auto* content=cell->Cell_Occupier(bridge);
+            if (!content || !content->Is_Techno()) flags|=YR_B_TARGET_EMPTY;
+        }
+    }
+    return flags;
+}
 inline int RuleValue(const TechnoClass& u,int kind,int original,int low,int high,
                      const AbstractClass* target=nullptr,const WeaponTypeClass* weapon=nullptr,
-                     int slot=-1,int flags=0,const HouseClass* source=nullptr) {
+                     int slot=-1,int flags=0,const HouseClass* source=nullptr,bool explicitEmpty=false) {
     if (!Enabled(YR_B_SPECIAL_RULE) || !u.IsActive || u.IsInLimbo || !u.Techno_Type_Class()) return original;
     auto e=Native(YR_B_SPECIAL_RULE,original,source ? source : u.House,&u,target);
     const auto* type=u.Techno_Type_Class();
@@ -44,14 +62,8 @@ inline int RuleValue(const TechnoClass& u,int kind,int original,int low,int high
     s.layer=target ? target->Fetch_RTTI() : u.Fetch_RTTI();
     s.frame=slot;
     s.flags=flags|(u.House && u.House->IsHuman ? 2 : 0);
-    if (kind==5 || kind==7) s.flags|=AirTargetFlags(target);
-    if (kind==7 && target) {
-        const auto* techno=target->Is_Techno() ? static_cast<const TechnoClass*>(target) : nullptr;
-        const auto* cell=techno ? techno->Get_Cell_Ptr() :
-            target->Fetch_RTTI()==RTTI_CELL ? static_cast<const CellClass*>(target) : nullptr;
-        if (cell) s.flags|=YR_B_TARGET_SURFACE_FACTS | ((!(techno && techno->IsOnBridge) && cell->Land_Type()==LAND_WATER) ? YR_B_TARGET_WATER : 0);
-        if (!techno && cell) s.flags|=YR_B_TARGET_EMPTY;
-    }
+    if (kind==7) s.flags|=TargetFacts(target,explicitEmpty);
+    else if (kind==5) s.flags|=AirTargetFlags(target);
     s.facing=u.BurstIndex;
     s.palette=weapon && weapon->WarheadPtr ? weapon->WarheadPtr->Fetch_ID() : -1;
     return Reduce(e,low,high);

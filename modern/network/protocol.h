@@ -42,7 +42,10 @@ namespace NetworkProtocol {
 // B7: jumpjet approach speed, carryall alignment, attachment and bridge release.
 // B8: multiplayer starting budgets and units use country rosters.
 // BE: projectile search order, lifetime and proximity before dispersion.
-inline constexpr std::int32_t Version = 0x640700BE;
+// BF: disperse child geometry, firepower and neutral fallback.
+// C0: simulated child velocity, synchronized launch draws and firing effects.
+// C1: fragment eligibility, split target facts and airburst cell order.
+inline constexpr std::int32_t Version = 0x640700C1;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

@@ -70,6 +70,7 @@ const YR_BFlightRulesV1* FlightProfile(BulletClass& b,unsigned* search=nullptr) 
     using namespace GameExtensions::Battle;
     if (!b.Class || !Enabled(YR_B_FLIGHT_RULES)) return nullptr;
     auto e=Native(YR_B_FLIGHT_RULES,0,b.Firing_Owner(),b.Firing_Unit(),b.TarCom);
+    if (!e.owner.generation) ProjectileContext(e); // asset lookup even after owner removal
     e.type_index=b.Class->Fetch_ID();
     e.instance=b.Fetch_ID();
     const auto reply=Decide(e);
@@ -80,7 +81,7 @@ const YR_BFlightRulesV1* FlightProfile(BulletClass& b,unsigned* search=nullptr) 
         v->minimum<0 || v->maximum<v->minimum || v->maximum>524288 ||
         unsigned(v->segments)>65536 || v->radius>524288) return nullptr;
     if (search) {
-        *search=reply.count&YR_B_DISPERSE_HOUSES;
+        *search=reply.count&(YR_B_DISPERSE_HOUSES|YR_B_USE_DISPERSE_COORD);
         if (b.Class->TrajectoryFlags&YR_SHOT_MISSILE) *search|=reply.count&(YR_B_SEEK_FORWARD|YR_B_SEEK_LOCKED);
     }
     return v;
@@ -228,12 +229,20 @@ void TrackMarginal(BulletClass&);
 // Resolve the shot once in world coordinates. PATH and post-load updates
 // then use the same native TargetCoords, never another random scatter.
 Coord BombardAim(BulletClass& b,Coord aim,bool deferred=false) {
-    const auto* profile=FlightProfile(b);
+    unsigned options=0;
+    const auto* profile=FlightProfile(b,&options);
+    // Resolve UseDisperseCoord from the CHILD profile before any trajectory
+    // callback. An opt-out breaks the port chain for all later generations.
+    if (!deferred && b.Flow.dispersed && !(options&YR_B_USE_DISPERSE_COORD)) {
+        auto& f=b.Flow;
+        f.muzzle=f.mountID=f.mountAngle=f.mountX=f.mountY=f.mountZ=0;
+    }
     if (!profile) {b.Flow.active=-1;return aim;}
     if (!deferred && profile->interceptable && profile->armor[95]==0) {
         b.Flow.interceptArmor=*profile->armor ? 1+int(Armor_From_Name(profile->armor)):-1;
         TrackMarginal(b);
     }
+    if (!deferred && !b.Flow.dispersed && profile->cycles && b.Flow.muzzle) CaptureShotMuzzle(b);
     if (!profile->bombard) return aim;
     const auto p=*profile;
     if (!(p.height>0. && p.height<=32767.) || !std::isfinite(p.fan) || std::abs(p.fan)>360.) return aim;
@@ -295,7 +304,7 @@ Coord BombardAim(BulletClass& b,Coord aim,bool deferred=false) {
     const double angle=std::atan2(double(aim.Y)-origin.Y,double(aim.X)-origin.X);
     if (p.aim_offset.x || p.aim_offset.y || p.aim_offset.z) {
         const double c=std::cos(angle),s=std::sin(angle),x=p.aim_offset.x;
-        const double y=p.mirror && (n&1) ? -double(p.aim_offset.y):p.aim_offset.y;
+        const double y=p.mirror && b.Flow.mirrorSide ? -double(p.aim_offset.y):p.aim_offset.y;
         aim+=Coord(int(x*c+y*s),int(x*s-y*c),p.aim_offset.z);
     }
     if (p.inaccurate) aim+=LaunchScatter(b,aim);
@@ -309,7 +318,7 @@ Coord BombardAim(BulletClass& b,Coord aim,bool deferred=false) {
         const double norm=std::sqrt(double(axis.x)*axis.x+double(axis.y)*axis.y+double(axis.z)*axis.z);
         if (norm>0.) {
             const double cs=std::cos(angle),sn=std::sin(angle);
-            const double scale=(p.mirror && (n&1) ? -1.:1.)/norm;
+            const double scale=(p.mirror && b.Flow.mirrorSide ? -1.:1.)/norm;
             const double u=(axis.x*cs+axis.y*sn)*scale,v=(axis.x*sn-axis.y*cs)*scale,w=axis.z*scale;
             const double c=std::cos(r),s=std::sin(r),dot=(u*x+v*y+w*z)*(1.-c);
             aim.X=origin.X+int(x*c+(v*z-w*y)*s+u*dot);
@@ -330,11 +339,11 @@ void TurningArt(BulletClass& b) {
             GameExtensions::Battle::BindInvoker(*anim,b.Firing_Unit(),b.Firing_Owner());
     }
 }
-int FlowDamage(int n,double mult) {
+int FlowDamage(int n,double mult,bool minimum=true) {
     if (!n || !mult || !std::isfinite(mult)) return 0;
     const double d=double(n)*mult;
     const int value=int(std::clamp(d,-double(INT_MAX),double(INT_MAX)));
-    return value ? value : d<0. ? -1 : 1;
+    return value || !minimum ? value : d<0. ? -1 : 1;
 }
 struct FlowRef {
     AbstractClass* object;
@@ -376,10 +385,73 @@ bool ReadyMarginalRounds() {
     }
     return !marginalRounds.empty();
 }
-void MarginalRounds(BulletClass& b,Coord aim,int range,const WarheadTypeClass& wh,int mask,
+// Only consulted on an actual search or salvo. Never change the parent's
+// damage attribution. Resolve the small house roster on fallback only.
+HouseClass* FlowOwner(const BulletClass& b) {
+    const auto* firer=b.Firing_Unit();
+    auto* owner=firer ? firer->House:b.Firing_Owner();
+    if (owner && !owner->IsDefeated) return owner;
+    const int neutral=HouseTypeClass::From_Name("Neutral");
+    return neutral<0 ? nullptr:HouseClass::FindByCountryIndex(neutral);
+}
+// Same gravity units as the subsequent AI steps. The child is still in
+// limbo here, so supply the generation instead of looking up a live bullet.
+double ChildGravity(const BulletClass& shot,const Coord& start) {
+    using namespace GameExtensions::Battle;
+    double gravity=shot.Class->IsFloater ? Get_Floater_Gravity():double(Rule->Gravity);
+    if (Enabled(YR_B_GRAVITY) && gravity>=-8192. && gravity<=8192.) {
+        auto e=Native(YR_B_GRAVITY,int(gravity*1024.));
+        ProjectileContext(e);
+        e.kind=YR_B_PROJECTILE;
+        e.instance=shot.Fetch_ID();
+        e.type_index=shot.Class->Fetch_ID();
+        e.position={start.X,start.Y,start.Z};
+        gravity=Reduce(e,-8388608,8388608)/1024.;
+    }
+    // Negative gravity has no real-valued ballistic solution.
+    return (std::max)(0.,gravity);
+}
+TVelocity3D<double> ChildVelocity(const BulletClass& shot,const Coord& start,const Coord& end,bool head) {
+    const double x=double(end.X)-start.X,y=double(end.Y)-start.Y,z=double(end.Z)-start.Z;
+    if (shot.Class->IsArcing) {
+        const double flat=std::sqrt(x*x+y*y);
+        const double g=ChildGravity(shot,start);
+        const double scale=shot.WeaponType->IsLobber || std::trunc(flat)<z ? .45 : z>0. ? .68 : 1.;
+        const double speed=scale*std::sqrt(flat*g*1.2);
+        if (flat<1.e-10 || speed<1.e-10) return {0.,0.,speed};
+        const double factor=speed/flat;
+        return {x*factor,y*factor,z*factor+g*flat/(2.*speed)};
+    }
+    if (head) {
+        const double length=std::sqrt(x*x+y*y+z*z);
+        const double k=length>0. ? shot.MaxSpeed/length:0.;
+        return {x*k,y*k,z*k};
+    }
+    // Mix consumes one scenario draw even if a custom trajectory will
+    // replace this downward vector during Unlimbo. Preserve its XY facing.
+    const double angle=(8-Random_Pick(0,31))*(6.283185307179586/32.);
+    const double flat=-2.44921270764e-16*shot.MaxSpeed;
+    return {std::cos(angle)*flat,std::sin(angle)*flat,-double(shot.MaxSpeed)};
+}
+void PrepareDisperseChild(const BulletClass& parent,BulletClass& child,int ordinal,int count) {
+    auto& f=child.Flow;
+    const auto& p=parent.Flow;
+    f.dispersed=true;
+    f.shotSlot=ordinal;
+    f.shotCount=count;
+    f.mirrorSide=(parent.Class->TrajectoryFlags&YR_SHOT_CUSTOM) && p.mirrorSide;
+    f.firepower=p.firepower;
+    f.critFirepower=p.critFirepower;
+    if (parent.Firing_Unit() && p.muzzle && p.mountID) {
+        f.muzzle=p.muzzle;
+        f.mountID=p.mountID;
+        f.mountAngle=p.mountAngle;
+        f.mountX=p.mountX;f.mountY=p.mountY;f.mountZ=p.mountZ;
+    }
+}
+void MarginalRounds(BulletClass& b,HouseClass* owner,Coord aim,int range,const WarheadTypeClass& wh,int mask,
                     AbstractClass* exclude,std::vector<FlowRef>& pool) {
     if (!mask || !ReadyMarginalRounds()) return;
-    const auto* owner=b.Firing_Owner();
     for (const auto& [id,entry]:marginalRounds) {
         auto* p=static_cast<BulletClass*>(entry.live());
         if (!p || p==&b || p==exclude || !p->IsActive || p->IsInLimbo || p->SpawnNextAnim ||
@@ -391,8 +463,7 @@ void MarginalRounds(BulletClass& b,Coord aim,int range,const WarheadTypeClass& w
         pool.push_back(entry);
     }
 }
-bool FlowEligible(BulletClass& b,TechnoClass& t,const WeaponTypeClass* w,const WarheadTypeClass& wh,int houses) {
-    auto* owner=b.Firing_Owner();
+bool FlowEligible(BulletClass& b,HouseClass* owner,TechnoClass& t,const WeaponTypeClass* w,const WarheadTypeClass& wh,int houses) {
     if (!owner || !t.House || !t.TClass || !t.IsActive || t.IsInLimbo || !t.IsDown || t.Strength<=0 ||
         t.IsSinking || t.DestructionSettled || !t.TClass->IsLegalTarget || t.IsBeingWarpedOut() ||
         (t.Fetch_RTTI()==RTTI_BUILDING && static_cast<BuildingClass&>(t).Class->IsInvisibleInGame)) return false;
@@ -434,7 +505,7 @@ bool FlightInRange(const TechnoClass& target,Coord origin,double radius) {
     const double x=double(pos.X)-origin.X,y=double(pos.Y)-origin.Y,z=double(pos.Z)-origin.Z;
     return radius>=0. && x*x+y*y+z*z<=(radius+padding)*(radius+padding);
 }
-TechnoClass* FlowTarget(BulletClass& b,const YR_BFlightRulesV1& f,unsigned search) {
+TechnoClass* FlowTarget(BulletClass& b,HouseClass* owner,const YR_BFlightRulesV1& f,unsigned search) {
     if (!b.Warhead || f.radius<=0) return nullptr;
     TechnoClass* best=nullptr;
     Coord aim=(b.Class->TrajectoryFlags&YR_SHOT_TRACING) ? b.PositionCoord:b.TargetCoords;
@@ -452,7 +523,7 @@ TechnoClass* FlowTarget(BulletClass& b,const YR_BFlightRulesV1& f,unsigned searc
     auto accept=[&](TechnoClass* t) {
         if (!t || t->In_Air()!=b.Flow.air || !t->IsActive || t->IsInLimbo || !t->IsDown) return false;
         if (!FlightInRange(*t,aim,f.radius) || (b.WeaponType && !FlightInRange(*t,from,double(b.WeaponType->Range)+bonus)) ||
-            !FlowEligible(b,*t,b.WeaponType,*b.Warhead,f.houses)) return false;
+            !FlowEligible(b,owner,*t,b.WeaponType,*b.Warhead,f.houses)) return false;
         best=t;
         return true;
     };
@@ -468,7 +539,7 @@ TechnoClass* FlowTarget(BulletClass& b,const YR_BFlightRulesV1& f,unsigned searc
     });
     return best;
 }
-void FlowSalvo(BulletClass& b,const YR_BFlightRulesV1& f,const WeaponTypeClass& w,
+void FlowSalvo(BulletClass& b,HouseClass* owner,const YR_BFlightRulesV1& f,const WeaponTypeClass& w,
                AbstractClass* primary,int count,int houses,std::vector<FlowRef>& selected) {
     if (f.tendency && primary) selected.emplace_back(primary);
     if (int(selected.size())>=count) return;
@@ -480,7 +551,7 @@ void FlowSalvo(BulletClass& b,const YR_BFlightRulesV1& f,const WeaponTypeClass& 
     std::unordered_set<TechnoClass*> buildings;
     auto accept=[&](TechnoClass* t,bool air,int limit) {
         if (!t || (f.tendency && !f.repeat && t==primary) || t->In_Air()!=air ||
-            !FlightInRange(*t,aim,limit) || !FlowEligible(b,*t,&w,*w.WarheadPtr,houses)) return;
+            !FlightInRange(*t,aim,limit) || !FlowEligible(b,owner,*t,&w,*w.WarheadPtr,houses)) return;
         if (t->Fetch_RTTI()!=RTTI_BUILDING || buildings.insert(t).second) pool[0].emplace_back(t);
     };
     FlightSearch::Ground(range,[&](int x,int y) {
@@ -502,7 +573,7 @@ void FlowSalvo(BulletClass& b,const YR_BFlightRulesV1& f,const WeaponTypeClass& 
         const int bonus=firer && firer->TClass ? firer->TClass->AirRangeBonus : 0;
         const int radius=int(std::clamp<int64_t>(int64_t(range)+bonus,0,INT_MAX));
         OrderedFlightAir(center,radius,[&](TechnoClass* t){accept(t,true,radius);return false;});
-        if (f.marginal) MarginalRounds(b,aim,radius,*w.WarheadPtr,houses,
+        if (f.marginal) MarginalRounds(b,owner,aim,radius,*w.WarheadPtr,houses,
             f.tendency && !f.repeat ? primary:nullptr,pool[1]);
     }
     for (auto& choices:pool) {
@@ -567,8 +638,10 @@ bool BulletClass::Advance_Flight_Rules(FlightPhase phase,const YR_BFlightRulesV1
             if (f.lost==0 || (Flow.technoTarget && f.radius<0)) return finish();
             if (Flow.retry>0) --Flow.retry;
             else if (f.radius>0 && Flow.technoTarget) {
+                auto* owner=FlowOwner(*this);
+                if (!owner) return finish();
                 Flow.retry=(std::max)(1,f.interval)-1;
-                if (auto* target=FlowTarget(*this,f,search)) {
+                if (auto* target=FlowTarget(*this,owner,f,search)) {
                     Assign_Target(target);
                     if (!(search&YR_B_SEEK_LOCKED)) {
                         TargetCoords=target->Get_Coord();
@@ -627,6 +700,9 @@ bool BulletClass::Advance_Flight_Rules(FlightPhase phase,const YR_BFlightRulesV1
     const int group=Flow.group;
     if (unsigned(group)>=unsigned(f.groups)) {Flow.cycles=0;return false;}
     if (Flow.left) {
+        auto* owner=FlowOwner(*this);
+        if (!owner) return terminal ? false:finish();
+        const int ownerSlot=owner->HeapID,ownerID=owner->Fetch_ID();
         Coord point=f.fromFirer ? ShotMuzzle(*this) : PositionCoord;
         // Only the original muzzle follows a moving source. A detached, replaced
         // or transformed weapon still has a valid saved launch point.
@@ -638,7 +714,8 @@ bool BulletClass::Advance_Flight_Rules(FlightPhase phase,const YR_BFlightRulesV1
         if (!f.fromFirer && (f.offset.x || f.offset.y || f.offset.z)) {
             const double angle=std::atan2(double(TargetCoords.Y)-point.Y,double(TargetCoords.X)-point.X);
             const double c=std::cos(angle),s=std::sin(angle);
-            point+=Coord(int(f.offset.x*c-f.offset.y*s),int(f.offset.x*s+f.offset.y*c),f.offset.z);
+            // Mix HorizontalRotate measures lateral displacement to the left.
+            point+=Coord(int(f.offset.x*c+f.offset.y*s),int(f.offset.x*s-f.offset.y*c),f.offset.z);
         }
         if ((!TarCom && !f.force) || !Map.Is_Valid(point.As_Cell())) return false;
         if (!f.force && f.sync && WeaponType && TarCom) {
@@ -662,20 +739,22 @@ bool BulletClass::Advance_Flight_Rules(FlightPhase phase,const YR_BFlightRulesV1
             if (f.retarget && !f.fromFirer) {
                 // Older plans only populate masks for marginal targets.
                 const int houses=(f.marginal || (search&YR_B_DISPERSE_HOUSES)) ? f.house_mask[i]:-1;
-                FlowSalvo(*this,f,*w,primary,f.burst[i],houses,selected);
+                FlowSalvo(*this,owner,f,*w,primary,f.burst[i],houses,selected);
             }
             else if (f.fromFirer || primary) selected.assign(f.burst[i],FlowRef(f.fromFirer ? this : primary));
-            for (const auto& ref:selected) {
-                auto* target=ref.live();
+            for (int ordinal=0;ordinal<int(selected.size());++ordinal) {
+                auto* target=selected[ordinal].live();
                 if (!target) continue;
-                auto* child=Create_Bullet(w->Bullet,target,Payback,FlowDamage(w->Attack,Flow.firepower),w->WarheadPtr,w->MaxSpeed,w->IsBright);
+                auto* child=Create_Bullet(w->Bullet,target,Payback,FlowDamage(w->Attack,Flow.firepower,false),w->WarheadPtr,w->MaxSpeed,w->IsBright);
                 if (!child) break;
-                child->FiringOwnerSlot=FiringOwnerSlot;child->FiringOwnerID=FiringOwnerID;
-                child->Set_Weapon_Type(w);child->Flow.firepower=Flow.firepower;
-                const TVelocity3D<double> velocity(::Direction(point,target->Center_Coord()),DirType(DIR_S),w->MaxSpeed);
+                child->FiringOwnerSlot=ownerSlot;child->FiringOwnerID=ownerID;
+                child->Set_Weapon_Type(w);
+                PrepareDisperseChild(*this,*child,ordinal,f.burst[i]);
+                if (child->Class->FirersPalette) child->InheritedColor=owner->Scheme;
+                const auto velocity=ChildVelocity(*child,point,target->Center_Coord(),false);
                 if (!child->Unlimbo(point,velocity)) child->Release();
                 else if (GameExtensions::Battle::Enabled(YR_B_SECONDARY))
-                    GameExtensions::Battle::SecondaryEffects(*child,YR_B_PAYLOAD_CHILD);
+                    GameExtensions::Battle::SecondaryEffects(*child,YR_B_DISPERSE_CHILD);
                 if (!alive()) return true;
             }
         }

@@ -152,8 +152,14 @@ int LaunchLevel(const ObjectClass* object,int fallback) {
 }
 int32_t __cdecl GameExtensions::Modules::ShotMetrics(int32_t id,int32_t base,int32_t* distance,int32_t* match) noexcept {
     const auto* b=queriedShot;
-    if (!b || b->ID!=id || !distance || !match || base<YR_SHOT_APEX || !b->Class ||
+    if (!b || b->ID!=id || !distance || !match || base<YR_SHOT_DISPERSE || !b->Class ||
         !(b->Class->TrajectoryFlags&YR_SHOT_CUSTOM)) return 0;
+    if (base==YR_SHOT_DISPERSE) {
+        if (!b->Flow.dispersed) return 0;
+        *distance=int(b->Flow.mirrorSide);
+        *match=int(b->Flow.muzzle>0);
+        return 1;
+    }
     if (base==YR_SHOT_APEX) {
         if (!b->Flow.apexRoll) return 0;
         *distance=b->Flow.apexZ;
@@ -304,7 +310,7 @@ bool GameExtensions::Battle::SecondaryEffects(BulletClass& shot,int kind,int par
     auto* actor=shot.Firing_Unit();
     auto* owner=shot.Firing_Owner();
     AbstractClass* target=shot.TarCom;
-    const Coord from=shot.SourceCoords;
+    const Coord from=shot.SourceCoords,report=kind==YR_B_PAYLOAD_CHILD ? from:shot.PositionCoord;
     const Coord to=shot.Class->IsInvisible && shot.Class->FlakScatter ? shot.PositionCoord :
         target && (target->AbstractFlags&2) ? static_cast<ObjectClass*>(target)->Target_Coord() : shot.TargetCoords;
     auto e=Native(YR_B_SECONDARY,-1,owner,actor,target);
@@ -328,29 +334,6 @@ bool GameExtensions::Battle::SecondaryEffects(BulletClass& shot,int kind,int par
     if (!mask) return true;
     // Snapshot endpoints before starting any native effect. No reference
     // to the parent projectile or a slot in the original actor is required.
-    if ((mask&YR_B_FX_LASER) && w->IsLaser && w->LaserDuration>0 && !shot.Flow.beamUntil) {
-        const RGBClass black(0,0,0);
-        const bool house=w->IsHouseColor && owner;
-        auto* laser=new LaserDrawClass(from,to,0,true,house ? owner->LaserColor : w->LaserInnerColor,
-            house ? black : w->LaserOuterColor,house ? black : w->LaserOuterSpread,w->LaserDuration,
-            false,true,1.f,0.f);
-        laser->IsHouseColor=house;
-        if (w->Effects.LaserThickness>=0) laser->Thickness=w->Effects.LaserThickness;
-    }
-    if ((mask&YR_B_FX_BOLT) && w->IsElectricBolt) {
-        auto* bolt=new EBolt();
-        bolt->AlternateColor=w->IsAlternateColor;
-        bolt->Fire(from,to,0,w);
-    }
-    if ((mask&YR_B_FX_RAD) && w->IsRadBeam) {
-        auto* beam=RadBeam::Allocate(1);
-        const auto color=wh && wh->Temporal ? Rule->ChronoBeamColor : Rule->RadColor;
-        beam->Set_Source(from);
-        beam->Set_Target(to);
-        beam->Set_Period(w->Effects.BeamDuration>0 ? w->Effects.BeamDuration : 15);
-        beam->Set_Amplitude(w->Effects.BeamAmplitude>=0 ? w->Effects.BeamAmplitude : 40.0);
-        beam->Set_Color(w->Effects.BeamTint(color,owner ? owner->LaserColor : color));
-    }
     const int count=w->Anim.Count();
     if ((mask&YR_B_FX_MUZZLE) && count>0) {
         int index=0;
@@ -362,11 +345,53 @@ bool GameExtensions::Battle::SecondaryEffects(BulletClass& shot,int kind,int par
             auto* anim=new AnimClass(type,from);
             anim->Owner=owner;
             BindInvoker(*anim,actor,owner);
+            if (actor && actor->Fetch_RTTI()==RTTI_BUILDING && kind!=YR_B_PAYLOAD_CHILD)
+                anim->ZAdjust=actor->GetOccupantCount()>0 ? -200:(std::min)(0,(from.Y-actor->Render_Coord().Y)/-4);
             if (wh) Mark_Bright_Anim(anim,wh,w->IsBright);
         }
     }
     if ((mask&YR_B_FX_REPORT) && w->Sound.Count()>0)
-        VocClass::PlayAt(w->Sound.Pick(actor ? actor->SoundRandomSeed : Scen->RandomNumber()),from);
+        VocClass::PlayAt(w->Sound.Pick(actor ? actor->SoundRandomSeed : Scen->RandomNumber()),report);
+    if ((mask&YR_B_FX_LASER) && w->IsLaser && w->LaserDuration>0 && !shot.Flow.beamUntil) {
+        if (kind==YR_B_DISPERSE_CHILD || kind==YR_B_AIRBURST_CHILD || kind==YR_B_FRAGMENT_CHILD) {
+            GameExtensions::Beams::SplitLaser(shot,to,kind==YR_B_FRAGMENT_CHILD);
+        } else {
+            const RGBClass black(0,0,0);
+            const bool house=w->IsHouseColor && owner;
+            auto* laser=new LaserDrawClass(from,to,0,true,house ? owner->LaserColor : w->LaserInnerColor,
+                house ? black : w->LaserOuterColor,house ? black : w->LaserOuterSpread,w->LaserDuration,
+                false,true,1.f,0.f);
+            laser->IsHouseColor=house;
+            if (w->Effects.LaserThickness>=0) laser->Thickness=w->Effects.LaserThickness;
+        }
+    }
+    if ((mask&YR_B_FX_BOLT) && w->IsElectricBolt) {
+        auto* bolt=new EBolt();
+        bolt->AlternateColor=w->IsAlternateColor;
+        // Simulated firing has no physical muzzle-depth delta. Mix clamps
+        // the configured positive offset itself for buildings only.
+        int depth=0;
+        if (kind!=YR_B_PAYLOAD_CHILD) {
+            const auto* rules=GameExtensions::Phase3Rules::Beam(w->Fetch_ID());
+            if (rules && (rules->present&YR_BEAM_BOLT_Z)) {
+                depth=rules->bolt_z;
+                if (depth>0 && actor && actor->Fetch_RTTI()==RTTI_BUILDING &&
+                    !(rules->present&YR_BEAM_UNCLAMP_BOLT)) depth=0;
+            }
+        }
+        bolt->Fire(from,to,depth,w);
+    }
+    if ((mask&YR_B_FX_RAD) && w->IsRadBeam) {
+        // The host only ticks and retires finite rays of type 1. A temporal
+        // shot uses that lifetime with the configured chrono tint.
+        auto* beam=RadBeam::Allocate(1);
+        const auto color=wh && wh->Temporal ? Rule->ChronoBeamColor : Rule->RadColor;
+        beam->Set_Source(from);
+        beam->Set_Target(to);
+        beam->Set_Period(w->Effects.BeamDuration>0 ? w->Effects.BeamDuration : 15);
+        beam->Set_Amplitude(w->Effects.BeamAmplitude>=0 ? w->Effects.BeamAmplitude : 40.0);
+        beam->Set_Color(w->Effects.BeamTint(color,owner ? owner->LaserColor : color));
+    }
     if ((mask&YR_B_FX_SYSTEM) && w->AttachedParticleSystem)
         new ParticleSystemClass(w->AttachedParticleSystem,from,target,actor,to,owner,true);
     return true;
@@ -1648,8 +1673,11 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 		bool managedLaunch=false;
 		if (GameExtensions::Battle::Enabled(YR_B_INITIAL)) {
             if (Class->TrajectoryFlags&YR_SHOT_CUSTOM) {
-                Flow.shotSlot=Payback && Flow.muzzle ? (std::max)(0,Payback->BurstIndex) : 0;
-                Flow.shotCount=WeaponType ? (std::max)(1,WeaponType->Burst) : 1;
+                if (!Flow.dispersed) {
+                    Flow.shotSlot=Payback && Flow.muzzle ? (std::max)(0,Payback->BurstIndex) : 0;
+                    Flow.shotCount=WeaponType ? (std::max)(1,WeaponType->Burst) : 1;
+                    Flow.mirrorSide=(Flow.shotSlot&1)!=0;
+                }
                 if (Class->TrajectoryFlags&YR_SHOT_SCATTER) {
                     const auto delta=LaunchScatter(*this,tcoord);
                     Flow.trajectoryX=delta.X;Flow.trajectoryY=delta.Y;
@@ -1774,7 +1802,7 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
         if (managedLaunch && (Class->TrajectoryFlags&YR_SHOT_CUSTOM) && !(Class->TrajectoryFlags&YR_SHOT_PHYSICAL)) {
-            CaptureShotMuzzle(*this);
+            if (!Flow.dispersed && !Flow.mountID) CaptureShotMuzzle(*this);
             if (WeaponType && WeaponType->IsLaser && WeaponType->LaserDuration>0)
                 Flow.beamUntil=int((std::min)(int64_t(INT_MAX),int64_t(Frame)+WeaponType->LaserDuration));
         }
@@ -2666,7 +2694,10 @@ void BulletClass::Detonate(Coord const & coord)
 	auto *weapon = Class->AirburstWeapon;
 	if (!weapon || !weapon->Bullet || !weapon->WarheadPtr) return;
 	const Coord origin = PositionCoord;
-	const Coord aim = Class->Around_Target() ? (TarCom ? TarCom->As_Coord() : TargetCoords) : origin;
+	const bool policy=GameExtensions::Battle::Enabled(YR_B_SPLIT_TARGETS);
+	const auto* source=policy ? FlowOwner(*this) : Firing_Owner();
+	if (policy && !source) return;
+	const Coord aim = Class->Around_Target() ? (TarCom ? TarCom->As_Coord() : (policy ? origin : TargetCoords)) : origin;
 	if (GameExtensions::Battle::Enabled(YR_B_VOLLEY)) {
 		auto e=OrdnanceEvent(YR_B_BURST,ID,Class->Fetch_ID(),Firing_Owner(),Payback,TarCom,
 			aim,origin,TargetCoords,weapon,weapon->WarheadPtr,weapon->Attack,Class->Cluster,Class->Splits,false,false);
@@ -2677,10 +2708,15 @@ void BulletClass::Detonate(Coord const & coord)
 	YR_BFlightRulesV1 burst{};
 	if (const auto* v=FlightProfile(*this)) burst=*v;
 	int radial=0;
+	double baseAngle=0.;
+	if (burst.segments>0) {
+		const AbstractClass* facing=Map.Is_Valid(center) ? static_cast<AbstractClass*>(&Map[center]) : this;
+		baseAngle=GetTargetDirection(facing).As_Radian32();
+	}
 	const int parentType=GameExtensions::Battle::Enabled(YR_B_AIRBURST_FX) ? Class->Fetch_ID() : -1;
 	auto launch = [&](AbstractClass *target) {
 		if (GameExtensions::Battle::Enabled(YR_B_CHILD)) {
-			auto e=GameExtensions::Battle::Native(YR_B_CHILD,1,Firing_Owner(),Payback,target);
+			auto e=GameExtensions::Battle::Native(YR_B_CHILD,1,source,Payback,target);
 			e.instance=ID;
 			e.kind=YR_B_PROJECTILE;
 			e.type_index=weapon->Bullet->Fetch_ID();
@@ -2691,13 +2727,14 @@ void BulletClass::Detonate(Coord const & coord)
 			e.data.flight.weapon_name=weapon->Name();
 			if (!GameExtensions::Battle::Reduce(e,0,1)) return;
 		}
-		const int damage=burst.firepower ? FlowDamage(weapon->Attack,Flow.firepower) : weapon->Attack;
+		const int damage=burst.firepower ? FlowDamage(weapon->Attack,Flow.firepower,false) : weapon->Attack;
 		auto *child = Create_Bullet(weapon->Bullet, target, Payback, damage,
 			weapon->WarheadPtr, weapon->MaxSpeed, weapon->IsBright);
 		if (!child) return;
-		child->FiringOwnerSlot=FiringOwnerSlot;
-		child->FiringOwnerID=FiringOwnerID;
+		child->FiringOwnerSlot=policy ? int(source->HeapID) : FiringOwnerSlot;
+		child->FiringOwnerID=policy ? source->Fetch_ID() : FiringOwnerID;
 		child->Set_Weapon_Type(weapon);
+		if (policy && child->Class->FirersPalette) child->InheritedColor=source->Scheme;
 		child->Flow.firepower=Flow.firepower;
 		child->Flow.critFirepower=Flow.critFirepower;
 		const Coord endpoint=target ? target->Center_Coord() : aim;
@@ -2707,26 +2744,10 @@ void BulletClass::Detonate(Coord const & coord)
 			if (burst.skipHeight) start.Z=origin.Z;
 		}
 		if (burst.maximum>0) start=Coord_Scatter(start,Random_Pick(burst.minimum,burst.maximum),false);
-		TVelocity3D<double> velocity;
-		const double dx=double(endpoint.X)-start.X,dy=double(endpoint.Y)-start.Y,dz=double(endpoint.Z)-start.Z;
-		if (weapon->Bullet->IsArcing) {
-			const double dist=std::sqrt(dx*dx+dy*dy);
-			const double g=(std::max)(0.,double(Rule->Gravity));
-			const double speed=(weapon->IsLobber || dist<dz ? .45 : dz>0. ? .68 : 1.)*std::sqrt(dist*g*1.2);
-			const double k=dist>1e-10 ? speed/dist : 0.;
-			velocity.X=dx*k;velocity.Y=dy*k;
-			velocity.Z=k>1e-10 ? dz*k+g/(2.*k) : speed;
-		} else if (burst.head) {
-			const double len=std::sqrt(dx*dx+dy*dy+dz*dz);
-			const double k=len>0. ? double(weapon->MaxSpeed)/len : 0.;
-			velocity.X=dx*k;velocity.Y=dy*k;velocity.Z=dz*k;
-		} else {
-			const DirType yaw((Dir256)(Random_Pick(0, 31) * 8));
-			velocity=TVelocity3D<double>(yaw,DirType(DIR_S),weapon->MaxSpeed);
-		}
+		auto velocity=ChildVelocity(*child,start,endpoint,burst.head!=0);
 		if (burst.segments>0) {
 			const double speed=std::sqrt(velocity.X*velocity.X+velocity.Y*velocity.Y);
-			const double angle=::Direction(origin,aim).As_Radian32()+3.141592653589793*(double(radial)/burst.segments-.5);
+			const double angle=baseAngle+3.141592653589793*(double(radial)/burst.segments-.5);
 			radial=(radial+1)%burst.segments;
 			velocity.X=std::cos(angle)*speed;velocity.Y=-std::sin(angle)*speed;
 		}
@@ -2738,8 +2759,6 @@ void BulletClass::Detonate(Coord const & coord)
 		}
 	};
 	const int cluster = Class->Cluster;
-	const auto *source = Firing_Owner();
-	const bool policy=GameExtensions::Battle::Enabled(YR_B_SPLIT_TARGETS);
 	auto query = [&](int kind, AbstractClass* candidate) {
 		using namespace GameExtensions::Battle;
 		auto plan=Native(YR_B_SPLIT_TARGETS,kind==YR_B_SPLIT_FILTER,source,Payback,candidate);
@@ -2751,6 +2770,7 @@ void BulletClass::Detonate(Coord const & coord)
 		plan.data.flight.warhead=weapon->WarheadPtr->Fetch_ID();
 		plan.data.flight.projectile_name=Class->Name();
 		plan.data.flight.weapon_name=weapon->Name();
+		if (kind==YR_B_SPLIT_FILTER) plan.data.flight.damage=Special::TargetFacts(candidate,true);
 		return plan;
 	};
 	if (!Class->Splits) {
@@ -2773,27 +2793,24 @@ void BulletClass::Detonate(Coord const & coord)
 		const int n=int(cells.size());
 		if (!n) return;
 		if (pattern==1) {
-			// Order by distance, then row and column for reproducible ties.
-			auto distance=[&](Cell c) {
-				const int x=c.X-center.X,y=c.Y-center.Y;
-				return x*x+y*y;
-			};
-			std::sort(cells.begin(),cells.end(),[&](Cell a,Cell b) {
-				const int da=distance(a),db=distance(b);
-				if (da!=db) return da<db;
-				return a.Y==b.Y ? a.X<b.X : a.Y<b.Y;
-			});
+			// Mix samples CellRangeIterator in row order. For the singular
+			// one-child case prefer the center, or the first valid edge cell.
+			if (cluster==1) {
+				launch(&Map[Map.Is_Valid(center) ? center : cells.front()]);
+				return;
+			}
 			for (int i=0;i<cluster;++i) {
-				const int index=cluster==1 ? 0 : int((int64_t(i)*(n-1)+(cluster-1)/2)/(cluster-1));
+				const int index=int((int64_t(i)*(n-1)+(cluster-1)/2)/(cluster-1));
 				launch(&Map[cells[index]]);
 			}
 		} else {
-			// Partial shuffle, one draw per child. Restart only after
-			// exhausting the footprint, even when Cluster exceeds its size.
-			for (int i=0;i<cluster;++i) {
-				const int slot=i%n;
-				std::swap(cells[slot],cells[Random_Pick(slot,n-1)]);
-				launch(&Map[cells[slot]]);
+			// Pick before launching: scatter and firing effects consume RNG.
+			// Bound storage to the footprint and exhaust it before reusing cells.
+			for (int left=cluster;left>0;) {
+				const int batch=(std::min)(left,n);
+				for (int i=0;i<batch;++i) std::swap(cells[i],cells[Random_Pick(i,n-1)]);
+				for (int i=0;i<batch;++i) launch(&Map[cells[i]]);
+				left-=batch;
 			}
 		}
 		return;
@@ -2885,7 +2902,7 @@ void BulletClass::Detonate(Coord const & coord)
 	int cursor=cycle ? Random_Pick(0,available-1) : 0;
 	for (int i = 0; i < cluster; ++i) {
 		auto *target = TarCom;
-		if (!target || Class->RetargetAccuracy <= 0.0 || Random_Double(0.0, 1.0) > Class->RetargetAccuracy) {
+		if (!target || (!extended && Class->RetargetAccuracy <= 0.0) || Random_Double(0.0, 1.0) > Class->RetargetAccuracy) {
 			if (!available) continue;
 			int pick = cycle ? cursor : Random_Pick(0, available - 1);
 			if (Payback && candidates.Get(pick) == Payback && Random_Double(0.0, 1.0) > acceptSelf)
@@ -2957,26 +2974,37 @@ void BulletClass::Shrapnel(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (count<=0 || !Map.Is_Valid(Get_Cell())) return;
 	auto* occupant=Get_Cell_Ptr()->Cell_Occupier();
-	const bool ground=!occupant || occupant->Fetch_RTTI()==RTTI_BUILDING;
-    const int fragmentPolicy=GameExtensions::Battle::Scene(YR_B_SHRAPNEL,YR_B_PROJECTILE,ID,Class->Fetch_ID(),
-            {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},{count,occupant ? int(occupant->Fetch_RTTI()) : -1},!ground,0,3);
+	const int initialKind=occupant ? int(occupant->Fetch_RTTI()) : -1;
+	const bool native=occupant && initialKind!=RTTI_BUILDING;
+	auto rule=GameExtensions::Battle::Native(YR_B_SHRAPNEL,native,Firing_Owner(),Payback,TarCom);
+	rule.kind=YR_B_PROJECTILE;
+	rule.instance=ID;
+	rule.type_index=Class->Fetch_ID();
+	rule.position={PositionCoord.X,PositionCoord.Y,PositionCoord.Z};
+	rule.data.scene={count,initialKind};
+	const int fragmentPolicy=GameExtensions::Battle::Reduce(rule,0,7);
+	if (!(fragmentPolicy&YR_B_SHRAPNEL_EMIT)) return;
+	if (Warhead && TarCom && TarCom->Is_Techno() &&
+		GameExtensions::Battle::HitPolicy(YR_B_POLICY_SHRAPNEL,*static_cast<TechnoClass*>(TarCom),
+			Payback,Firing_Owner(),*Warhead,Strength,0,Class->Fetch_ID()).deny) return;
+	const bool weaponTargets=(fragmentPolicy&YR_B_SHRAPNEL_WEAPON)!=0;
     // A multi-cell building can occur repeatedly in this local cell search.
     // Track only successfully emitted building hits for this one impact;
     // no world collection walk or state retained across frames.
     std::unordered_set<ObjectClass*> hitBuildings;
-    const bool uniqueBuildings=(fragmentPolicy&2)!=0;
-    if (!(fragmentPolicy&1)) {
+    const bool uniqueBuildings=(fragmentPolicy&YR_B_SHRAPNEL_UNIQUE)!=0;
 #else
 	if (Get_Cell_Ptr()->Cell_Occupier() == NULL ||
 		Get_Cell_Ptr()->Cell_Occupier()->Fetch_RTTI() == RTTI_BUILDING) {
-#endif
 		return;
 	}
+#endif
 
 	WeaponTypeClass * weapon = Class->ShrapnelWeapon;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!weapon || !weapon->Bullet || !weapon->WarheadPtr || count<=0) return;
+	if (!weapon || !weapon->Bullet || !weapon->WarheadPtr) return;
 #endif
 	BulletTypeClass const * type = weapon->Bullet;
 	Cell center = Get_Cell();
@@ -3000,9 +3028,15 @@ void BulletClass::Shrapnel(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!object || object==Payback || !object->IsActive || object->IsInLimbo) continue;
             const bool building=object->Fetch_RTTI()==RTTI_BUILDING;
-            if (building && ((occupant && occupant->Fetch_RTTI()==RTTI_BUILDING && object==occupant) ||
-                (uniqueBuildings && hitBuildings.contains(object)))) continue;
-			bool allowed=Payback && Payback->House && !Payback->House->Is_Ally(object);
+            if (building && (object==occupant || (uniqueBuildings && hitBuildings.contains(object)))) continue;
+			bool allowed=Payback && Payback->House && (weaponTargets || !Payback->House->Is_Ally(object));
+			if (weaponTargets && allowed) {
+				using namespace GameExtensions::Battle;
+				const bool techno=object->Is_Techno();
+				const AbstractClass* candidate=techno ? static_cast<AbstractClass*>(object) : cellptr;
+				if (!Special::RuleValue(*Payback,7,1,0,1,candidate,weapon,0,0,nullptr,true) ||
+					(techno && !SplitEffectsAllow(Payback,object,*weapon))) continue;
+			}
 			if (GameExtensions::Battle::Enabled(YR_B_FRAGMENT)) {
 				using namespace GameExtensions::Battle;
 				auto* kind=object->Class_Of();
@@ -3015,7 +3049,7 @@ void BulletClass::Shrapnel(void)
 				e.type_index=Class->Fetch_ID();
 				e.position={next.X,next.Y,0};
 				e.data.fragment={Ref(occupant),weapon->Fetch_ID(),weapon->WarheadPtr->Fetch_ID(),
-					armor,int(kind->IsLegalTarget),int(shield),int(object->Fetch_RTTI()==RTTI_BUILDING),
+					armor,int(kind->IsLegalTarget),int(shield),int(building),
 					fired,count,weapon->WarheadPtr->Versus(ArmorType(armor))};
 				allowed=Reduce(e,0,1)!=0;
 			}
@@ -3151,6 +3185,7 @@ void BulletClass::Compute_CRC(CRCEngine& crc) const
     }
     crc(Flow.trajectoryDistance);crc(Flow.attenuationRange);crc(Flow.levelMatch);
     crc(Flow.trajectoryX);crc(Flow.trajectoryY);crc(Flow.shotSlot);crc(Flow.shotCount);
+    crc(Flow.dispersed);crc(Flow.mirrorSide);
     crc(Flow.apexZ);crc(Flow.apexRoll);
     crc(Flow.mountID);crc(Flow.mountX);crc(Flow.mountY);crc(Flow.mountZ);crc(Flow.mountAngle);
     crc(Flow.beamUntil);
@@ -3177,7 +3212,9 @@ HRESULT STDMETHODCALLTYPE BulletClass::Load(IStream * stream)
             std::abs(double(Flow.mountX))>1048576 || std::abs(double(Flow.mountY))>1048576 ||
             std::abs(double(Flow.mountZ))>1048576 ||
             Flow.dropTarget< -1 || (Flow.dropTarget<=0 && (Flow.dropX || Flow.dropY || Flow.dropZ)) ||
-            Flow.shotSlot<0 || Flow.shotCount<0 || Flow.trajectoryDistance==INT_MIN || !std::isfinite(Flow.critFirepower) || Flow.critFirepower<0. ||
+            Flow.shotSlot<0 || Flow.shotCount<0 ||
+            (Flow.dispersed && (Flow.shotCount>4096 || Flow.shotSlot>=Flow.shotCount)) ||
+            Flow.trajectoryDistance==INT_MIN || !std::isfinite(Flow.critFirepower) || Flow.critFirepower<0. ||
             !std::isfinite(Flow.facingX) || !std::isfinite(Flow.facingY) || !std::isfinite(Flow.facingZ) ||
             std::abs(Flow.facingX)>1.000001 || std::abs(Flow.facingY)>1.000001 || std::abs(Flow.facingZ)>1.000001)
             return Swizzler.Fail(STG_E_INVALIDHEADER);

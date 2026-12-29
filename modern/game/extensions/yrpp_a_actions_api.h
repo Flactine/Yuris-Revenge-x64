@@ -559,7 +559,10 @@ enum { YR_SHOT_DEFERRED_INITIAL=0x20000 };
 // the unshifted direction XY. The two flags are mutually exclusive.
 // APEX returns the original launch-height interpolation (integer Z)
 // and the exact 0..200 shift draw. A legacy host returns 0.
-enum { YR_SHOT_BURST=-2, YR_SHOT_GEOMETRY=-3, YR_SHOT_APEX=-4 };
+// DISPERSE succeeds only for disperse children. Outputs are the
+// inherited mirror side and whether the original firing port is used.
+// BURST then describes the configured salvo, even with fewer targets.
+enum { YR_SHOT_BURST=-2, YR_SHOT_GEOMETRY=-3, YR_SHOT_APEX=-4, YR_SHOT_DISPERSE=-5 };
 typedef struct YR_ProjectileActionsV1 {
     YR_QuickActionsV1 base;
     int32_t (__cdecl *bind_trajectory)(int32_t type,uint32_t flags,int32_t distance);

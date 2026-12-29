@@ -171,6 +171,49 @@ void StopProjectile(int id) noexcept
     beam->Duration=0;
     Retire(beam);
 }
+// Finite child beams and moving virtual beams share the same palette and
+// thickness rules, but only the latter live as long as their projectile.
+static std::unique_ptr<LaserDrawClass> ShotLaser(const BulletClass& shot,const Coord& start,
+    const Coord& end,int duration,bool fade,unsigned style)
+{
+    const auto* w=shot.WeaponType;
+    const auto* owner=shot.Firing_Owner();
+    const bool single=w->IsHouseColor || (style&Obs::SingleColor);
+    const RGBClass black(0,0,0);
+    auto beam=std::make_unique<LaserDrawClass>(start,end,Phase3Rules::LaserDepth(w,0),
+        true,w->IsHouseColor && owner ? owner->LaserColor:w->LaserInnerColor,single ? black:w->LaserOuterColor,
+        single ? black:w->LaserOuterSpread,duration,false,fade,1.f,0.f);
+    beam->Thickness=single && w->Effects.LaserThickness>=0 ? w->Effects.LaserThickness:3;
+    beam->IsHouseColor=single;
+    beam->IsSupported=single && beam->Thickness>3;
+    return beam;
+}
+static unsigned ShotStyle(const WeaponTypeClass* w) noexcept
+{
+    const auto it=Obs::laserOptions.find(w);
+    return it==Obs::laserOptions.end() ? 0:it->second;
+}
+void SplitLaser(const BulletClass& shot,const Coord& end,bool fragment)
+{
+    const auto* w=shot.WeaponType;
+    const auto style=ShotStyle(w);
+    auto beam=ShotLaser(shot,shot.SourceCoords,end,w->LaserDuration,true,style);
+    if (fragment && w->Effects.LaserThickness>=0) beam->Thickness=w->Effects.LaserThickness;
+    // Fragments, split and disperse launches have no live weapon slot. 'Firer' is
+    // stationary and 'All' follows only the target, even if the firer dies.
+    auto* target=shot.TarCom;
+    if ((style&Obs::MoveTarget) && target && (target->AbstractFlags&2)) {
+        Tracking t{};
+        t.target=target->Fetch_ID();
+        const auto* entry=TargetTracker.Find_Index(t.target);
+        if (entry && entry->Data==target && entry->Registration) {
+            t.follow=Obs::MoveTarget;
+            t.targetRegistration=entry->Registration;
+            try { tracking.emplace(beam.get(),t); } catch (...) {} // keep the finite static beam
+        }
+    }
+    beam.release();
+}
 void MoveProjectile(const BulletClass& shot,const Coord& start) noexcept
 {
     const int id=shot.Fetch_ID();
@@ -182,18 +225,8 @@ void MoveProjectile(const BulletClass& shot,const Coord& start) noexcept
     }
     const auto* w=shot.WeaponType;
     if (!w || !w->IsLaser || shot.Flow.beamUntil<=Frame) return;
-    const auto* owner=shot.Firing_Owner();
-    const bool house=w->IsHouseColor && owner;
-    const auto style=Obs::laserOptions.find(w);
-    const bool single=house || (style!=Obs::laserOptions.end() && (style->second&Obs::SingleColor));
-    const RGBClass black(0,0,0);
     try {
-        auto beam=std::make_unique<LaserDrawClass>(start,shot.PositionCoord,Phase3Rules::LaserDepth(w,0),
-            true,house ? owner->LaserColor:w->LaserInnerColor,single ? black:w->LaserOuterColor,
-            single ? black:w->LaserOuterSpread,INT_MAX,false,false,1.f,0.f);
-        beam->Thickness=single && w->Effects.LaserThickness>=0 ? w->Effects.LaserThickness:3;
-        beam->IsHouseColor=single;
-        beam->IsSupported=single && beam->Thickness>3;
+        auto beam=ShotLaser(shot,start,shot.PositionCoord,INT_MAX,false,ShotStyle(w));
         Tracking t{};
         t.projectile=id;
         tracking.emplace(beam.get(),t);
@@ -216,7 +249,7 @@ void Update(LaserDrawClass* beam) noexcept
     if (it==tracking.end()) return;
     auto& t=it->second;
     if (t.projectile) { beam->Set_Stage(0); return; }
-    auto* actor=const_cast<TechnoClass*>(YR::Common::Resolve(t.shooter).object);
+    auto* actor=t.shooter.registration ? const_cast<TechnoClass*>(YR::Common::Resolve(t.shooter).object) : nullptr;
     // A finite Phobos beam keeps its native stage, expiration and fade.
     // Resolve the original endpoints independently, even after retargeting.
     if (!t.sustained) {

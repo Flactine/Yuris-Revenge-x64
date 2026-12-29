@@ -13,4 +13,4 @@ enum {
 };
 
 // YR_B_SHRAPNEL optional return bits: bit 0 spawn, bit 1 deduplicate
-// successfully hit buildings. Older hosts accept only bit 0.
+// successfully hit buildings, bit 2 choose via weapon rules instead of hostility.
