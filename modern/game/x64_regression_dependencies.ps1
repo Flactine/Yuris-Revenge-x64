@@ -79,6 +79,11 @@ function Get-X64RegressionDependencies(
             # looked up via LIB. Emit exactly one pair of quotes per library.
             '"' + $library + '"'
         }
+        # Presenter fixtures create independent D3D11/WARP devices and DXGI
+        # factories directly. The game now resolves those symbols at runtime.
+        if ($dependencies -notmatch 'd3d11[.]lib') { $libraries += 'd3d11.lib' }
+        if ($dependencies -notmatch 'dxgi[.]lib') { $libraries += 'dxgi.lib' }
+
         # Native fixtures link the same delayed codecs as the game. MSVC
         # import archives can live in the build tree, separate from the SDK.
         if ($configurationGroup.Link.SelectSingleNode("*[local-name()='DelayLoadDLLs']")) {

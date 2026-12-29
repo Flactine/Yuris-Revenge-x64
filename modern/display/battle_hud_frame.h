@@ -48,6 +48,31 @@ struct BattleHudView {
     }
 };
 
+// Cinematic bars first. Sidebar balances cover the drawer and radar but
+// remain below tooltips. Only visit published layers, in the same order on
+// both presenters.
+class BattleHudOrder {
+    static constexpr int first = BattleHud::CinemaTopSlot;
+    static constexpr unsigned balance = 1u << BattleHud::SidebarBalanceSlot;
+    static constexpr int radar = 32 - first + BattleHud::RadarSlot;
+    unsigned mask;
+    bool sidebar;
+public:
+    explicit BattleHudOrder(unsigned bits) noexcept
+        : mask(std::rotr(bits & ~balance, first)), sidebar((bits & balance) != 0) {}
+    explicit operator bool() const noexcept { return mask || sidebar; }
+    unsigned Next() noexcept
+    {
+        const int bit = std::countr_zero(mask);
+        if (sidebar && bit > radar) {
+            sidebar = false;
+            return BattleHud::SidebarBalanceSlot;
+        }
+        mask &= mask - 1;
+        return (bit + first) % 32u;
+    }
+};
+
 class BattleHudFrame {
     struct Image {
         std::unique_ptr<unsigned short[]> pixels;

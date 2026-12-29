@@ -14,6 +14,16 @@ if(YR_CHECK_CACHE_DXBC)
     add_compile_definitions(YR_CHECK_CACHE_DXBC)
 endif()
 
+# No Direct3D import library. The CPU path must start without any DirectX runtime.
+add_executable(yr_cpu_presenter_check cpu_presenter_check.cpp ../cpu_frame.cpp)
+target_compile_features(yr_cpu_presenter_check PRIVATE cxx_std_20)
+target_compile_definitions(yr_cpu_presenter_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX YR_CPU_PRESENTER_CHECK)
+target_link_libraries(yr_cpu_presenter_check PRIVATE user32 gdi32)
+add_test(NAME cpu_frame_layout COMMAND yr_cpu_presenter_check layout)
+add_test(NAME cpu_present_dx9 COMMAND yr_cpu_presenter_check dx9)
+add_test(NAME cpu_present_gdi COMMAND yr_cpu_presenter_check gdi)
+set_tests_properties(cpu_present_dx9 PROPERTIES SKIP_RETURN_CODE 77)
+
 add_executable(yr_dx11_smaa_check dx11_smaa_check.cpp)
 target_compile_features(yr_dx11_smaa_check PRIVATE cxx_std_20)
 target_compile_definitions(yr_dx11_smaa_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

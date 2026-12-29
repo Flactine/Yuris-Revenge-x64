@@ -35,6 +35,7 @@ struct CursorView;
 enum class Dx11Driver {
     HardwareThenWarp,
     HardwareOnly,
+    BattleHardware, // Require FL11 before attaching a swap chain to the game window.
     WarpOnly,
 };
 
@@ -107,7 +108,7 @@ private:
     bool heldForStop{};
     HRESULT Redraw_Scene(const ScenePresentation* snapshot);
     HRESULT Present_Frame(bool allowQueue, bool retry) noexcept;
-    HRESULT InitializeAdapter(HWND window, RECT client, IDXGIAdapter* adapter, bool warp);
+    HRESULT InitializeAdapter(HWND window, RECT client, IDXGIAdapter* adapter, bool warp, bool requireBattle = false);
     struct State;
     WindowResource<State> state;
     bool* deferredPresent = nullptr;

@@ -11,7 +11,7 @@ endif()
 set(modern_exports createfile2 getdpiforwindow getdpiforsystem getsystemmetricsfordpi
     setprocessdpiawarenesscontext setthreaddpiawarenesscontext getwindowdpiawarenesscontext
     adjustwindowrectexfordpi setdialogdpichangebehavior cabinet[.]dll setthreaddescription
-    getsystemtimepreciseasfiletime)
+    getsystemtimepreciseasfiletime d3d11[.]dll dxgi[.]dll d3d9[.]dll)
 list(JOIN modern_exports "|" forbidden)
 if(imports MATCHES "[ \t](${forbidden})[ \t\r\n]")
     message(FATAL_ERROR "Unexpected down-level dependency: ${CMAKE_MATCH_1}")

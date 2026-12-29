@@ -2,6 +2,7 @@
 #include "vxl_benchmark_gpu.h"
 #include "dx11_presenter.h"
 #include "dxgi_present.h"
+#include "system_graphics.h"
 #include "render_pass.h"
 #include "../game/ecs/world_lifetime.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -42,7 +43,14 @@ HRESULT CreateDevice(IDXGIAdapter* adapter, bool warp, ID3D11Device** device, ID
     };
     const auto kind = adapter ? D3D_DRIVER_TYPE_UNKNOWN
         : (warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE);
-    return D3D11CreateDevice(adapter, kind, nullptr,
+#ifdef YR_CHECK_CREATE_DEVICE
+    constexpr auto create = &YR_CHECK_CREATE_DEVICE;
+#else
+    static const auto create = System_Graphics_Entry<decltype(&::D3D11CreateDevice)>(
+        L"d3d11.dll", "D3D11CreateDevice");
+    if (!create) return DXGI_ERROR_UNSUPPORTED;
+#endif
+    return create(adapter, kind, nullptr,
         D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
         levels, static_cast<UINT>(sizeof(levels) / sizeof(*levels)), D3D11_SDK_VERSION,
         device, nullptr, context);
@@ -273,7 +281,10 @@ HRESULT Dx11Presenter::Initialize(HWND window, Dx11Driver driver, GpuPreference 
     // Rank once at startup or device recovery. A hybrid laptop can drive
     // the monitor from the iGPU while rendering on a different adapter.
     ComPtr<IDXGIFactory6> factory;
-    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+    static const auto createFactory = System_Graphics_Entry<decltype(&::CreateDXGIFactory1)>(
+        L"dxgi.dll", "CreateDXGIFactory1");
+    const bool requireBattle = driver == Dx11Driver::BattleHardware;
+    if (createFactory && SUCCEEDED(createFactory(IID_PPV_ARGS(&factory)))) {
         const auto order = preference == GpuPreference::MinimumPower
             ? DXGI_GPU_PREFERENCE_MINIMUM_POWER : DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE;
         for (UINT i = 0; ; ++i) {
@@ -281,22 +292,24 @@ HRESULT Dx11Presenter::Initialize(HWND window, Dx11Driver driver, GpuPreference 
             if (FAILED(factory->EnumAdapterByGpuPreference(i, order, IID_PPV_ARGS(&adapter)))) break;
             DXGI_ADAPTER_DESC1 desc{};
             if (FAILED(adapter->GetDesc1(&desc)) || (desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE | DXGI_ADAPTER_FLAG_REMOTE))) continue;
-            if (SUCCEEDED(InitializeAdapter(window, client, adapter.Get(), false))) return S_OK;
+            if (SUCCEEDED(InitializeAdapter(window, client, adapter.Get(), false, requireBattle))) return S_OK;
         }
     }
     // Older systems may not expose IDXGIFactory6.
-    const HRESULT hardware = InitializeAdapter(window, client, nullptr, false);
-    if (SUCCEEDED(hardware) || driver == Dx11Driver::HardwareOnly) return hardware;
+    const HRESULT hardware = InitializeAdapter(window, client, nullptr, false, requireBattle);
+    if (SUCCEEDED(hardware) || driver != Dx11Driver::HardwareThenWarp) return hardware;
     return InitializeAdapter(window, client, nullptr, true);
 }
 
-HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter* selected, bool warp)
+HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter* selected, bool warp, bool requireBattle)
 {
     if (resetRequested) return E_ABORT;
     std::unique_ptr<State> next(new (std::nothrow) State);
     if (!next) return E_OUTOFMEMORY;
     HRESULT result = CreateDevice(selected, warp, next->device.GetAddressOf(), next->context.GetAddressOf());
     if (FAILED(result)) return result;
+    if (requireBattle && next->device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0)
+        return DXGI_ERROR_UNSUPPORTED;
     next->software = warp;
     result = next->renderer.Initialize(*next->device.Get());
     if (FAILED(result)) return result;

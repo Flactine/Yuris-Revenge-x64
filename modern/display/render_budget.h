@@ -15,6 +15,13 @@ inline RenderMode ParseRenderer(const char* value) noexcept
     return RenderMode::Auto;
 }
 
+template<class Ini> RenderMode Video_Renderer(const Ini& player)
+{
+    char renderer[32]{};
+    player.Get_String("Video", "Renderer", "Auto", renderer, sizeof renderer);
+    return ParseRenderer(renderer);
+}
+
 enum class Effect { Lights, Day, Shadows, Bloom, Water, Reflection, Relief, AO, Clouds, Gloss, SMAA, Count };
 constexpr int EffectCount = int(Effect::Count);
 constexpr int RequiredDetail(Effect e)

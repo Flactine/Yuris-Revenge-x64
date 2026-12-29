@@ -39,6 +39,9 @@ try {
     & link.exe "@$response"
     if ($LASTEXITCODE) { throw 'Adapter recovery link failed.' }
 
+    Invoke-X64RegressionFixture "$out/adapter_recovery_check.exe" $dependencies.RuntimeDirectory @('--cpu-display')
+    if ($LASTEXITCODE) { throw "CPU startup fallback failed (exit $LASTEXITCODE)." }
+
     # D3D12 devices are per-process singletons for a given adapter. Each
     # removal gets its own process, separate from the original DX11 suite.
     $points = @('--remove-redraw', '--remove-present')

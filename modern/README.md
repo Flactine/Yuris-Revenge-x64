@@ -106,8 +106,10 @@ Without the Windows compression API, replay recording and sequential
 playback omit embedded keyframe support.
 
 These fallbacks do not guarantee Windows 7 support. The executable still
-requires a compatible VC runtime, UCRT, Direct3D 11 and `D3DCompiler_47.dll`.
-Check third-party extension imports separately.
+requires a compatible VC runtime and UCRT. The Release build embeds the game
+shaders. The engine resolves graphics runtimes on demand. Set `[Video]`
+`Renderer=CPU` to skip DX11 and use DX9 presentation with a GDI fallback.
+Check the launcher and third-party extension imports separately.
 
 ### Ogg Vorbis music and sound effects
 

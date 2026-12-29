@@ -19,7 +19,7 @@ extern HANDLE DAT_00B78168;
 
 namespace {
 using Microsoft::WRL::ComPtr;
-enum class Fault { None, Hardware, All };
+enum class Fault { None, Hardware, All, Level10 };
 Fault fault = Fault::None;
 unsigned rejectedHardware = 0, rejectedWarp = 0;
 bool injectReset = false;
@@ -80,6 +80,11 @@ HRESULT CheckedCreate(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driver, HMODULE sof
 {
     if (local && local->setup == E_PENDING)
         return local->setup = local->Create(adapter, flags, levels, count, device, level, context);
+    if (fault == Fault::Level10) {
+        constexpr D3D_FEATURE_LEVEL low = D3D_FEATURE_LEVEL_10_0;
+        ++rejectedHardware;
+        return D3D11CreateDevice(adapter, driver, software, flags, &low, 1, sdk, device, level, context);
+    }
     if (fault != Fault::None && driver != D3D_DRIVER_TYPE_WARP) {
         ++rejectedHardware;
         return DXGI_ERROR_UNSUPPORTED;
@@ -103,9 +108,9 @@ bool CheckedSubmit(YR::Display::Dx11Presenter& presenter, YR::Display::Rgb565Fra
 }
 } // namespace
 
-#define D3D11CreateDevice CheckedCreate
+#define YR_CHECK_CREATE_DEVICE CheckedCreate
 #include "../dx11_presenter.cpp"
-#undef D3D11CreateDevice
+#undef YR_CHECK_CREATE_DEVICE
 
 namespace {
 // Observe the draw callback and the entire Draw_Then_Present call.
@@ -544,6 +549,59 @@ bool AbortedRaster(bool revoke)
     return true;
 }
 
+bool CpuStartup()
+{
+    stage = "CPU startup";
+    MainWindow = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, Width, Height, nullptr, nullptr, nullptr, nullptr);
+    CHECK(MainWindow);
+    std::array<unsigned short, Count> pixels{};
+    pixels[0] = 0xf800;
+    for (auto mode : {RenderMode::CPU, RenderMode::Auto, RenderMode::GPU}) {
+        const auto before = rejectedHardware;
+        fault = mode == RenderMode::GPU ? Fault::Level10 : Fault::All;
+        CHECK(Start_Game_Display(MainWindow, Width, Height, mode) == S_OK);
+        CHECK(display.cpu.Active() && !Game_Menu_Enabled() && !Gpu_Movie_Enabled());
+        CHECK((mode == RenderMode::CPU ? rejectedHardware == before : rejectedHardware > before) && !rejectedWarp);
+        CHECK(!renderBudget.useGPU && !renderBudget.actualGPU && !RenderDevicePublication::Read().generation);
+        Configure_Battle_Renderer(Width, Height);
+        CHECK(!renderBudget.useGPU && !renderBudget.actualGPU && renderBudget.requested == mode);
+        CHECK(renderBudget.profile.cpu > 0 && renderBudget.profile.gpu == 0);
+        CHECK(RenderProbe::ConfigureCpu(Width, Height));
+        CHECK(!Begin_Game_Page(PageType::Startup, Width, Height));
+        Prepare_Game_Colors(true);
+        Configure_Game_Colors(true);
+        CHECK(!requestRgb888 && !PaletteBank888::Active() && display.colors.limit == ColorLimit::Software);
+        auto borrow = [&](const WindowPresentation::FrameConsumer& consume) {
+            consume({pixels.data(), Width, Height, Width * 2});
+            return true;
+        };
+        const SIZE client{Width,Height};
+        const auto canceled = Present_Game_Frame(&display, MainWindow, client, [&](const auto& consume) {
+            borrow(consume);
+            return false;
+        });
+        CHECK(!canceled.cx && !display.presented);
+        pixels[1] = 0x07e0;
+        ScreenshotConsumer capture = [](const ScreenshotFrame& frame) {
+            const auto* data = static_cast<const unsigned*>(frame.pixels);
+            return frame.width == Width && frame.height == Height && data[0] == 0xffff0000 && data[1] == 0xff00ff00;
+        };
+        ScreenshotRequest request{capture};
+        display.screenshot = &request;
+        const auto size = Present_Game_Frame(&display, MainWindow, client, borrow);
+        display.screenshot = nullptr;
+        CHECK(size.cx == Width && size.cy == Height && request.completed && display.presented);
+        std::printf("PASS startup %s -> CPU/%s, no GPU or WARP, canceled borrow, screenshot and restart\n",
+            mode == RenderMode::CPU ? "manual" : mode == RenderMode::Auto ? "no hardware" : "feature level 10",
+            display.cpu.Uses_DX9() ? "DX9" : "GDI");
+        Stop_Game_Display();
+        CHECK(!display.cpu.Active() && !display.window && !WindowPresentation::GameWindow.Is_Attached(MainWindow));
+    }
+    DestroyWindow(MainWindow);
+    MainWindow = nullptr;
+    return true;
+}
+
 bool RunRemoval(Removal loss, bool lowPower, const DXGI_ADAPTER_DESC1& expected, ABuffer& alpha)
 {
     CHECK(SetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", lowPower ? "power-saving" : "high-performance"));
@@ -650,6 +708,7 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
 int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
+    if (argc == 2 && !std::strcmp(argv[1], "--cpu-display")) return CpuStartup() ? 0 : 1;
     Removal loss = Removal::None;
     bool lowPower = false;
     if (argc != 1) {

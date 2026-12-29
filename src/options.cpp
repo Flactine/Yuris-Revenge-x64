@@ -414,10 +414,8 @@ void OptionsClass::Load_Settings(void)
 		RA2MDINI.Get_Bool("Video", "Water.Reflections", true)
 			? float(RA2MDINI.Get_Float("Video", "Water.ReflectionStrength", 0.55)) : 0.f);
 #if defined(YR_X64_DX11)
-	char renderer[32]{};
-	RA2MDINI.Get_String("Video","Renderer","Auto",renderer,sizeof renderer);
 	auto& budget=YR::Display::renderBudget;
-	budget.requested=YR::Display::ParseRenderer(renderer);
+	budget.requested=YR::Display::Video_Renderer(RA2MDINI);
 	budget.SetTarget(YR::PerfHud::SpeedTarget(GameSpeed));
 	YR::Display::Configure_Battle_Renderer(ScreenWidth>0 ? ScreenWidth : VisibleRect.Width,
 		ScreenHeight>0 ? ScreenHeight : VisibleRect.Height);

@@ -3,6 +3,7 @@
 
 #include "dx11_cursor_view.h"
 #include "screenshot_frame.h"
+#include "render_budget.h"
 #include <windows.h>
 #include <cstdint>
 
@@ -12,7 +13,7 @@ struct ID3D11DeviceContext;
 namespace YR::Display {
 
 // Display state and GPU APIs belong to the process entry/window thread.
-HRESULT Start_Game_Display(HWND window, int width, int height);
+HRESULT Start_Game_Display(HWND window, int width, int height, RenderMode mode = RenderMode::Auto);
 bool Game_Display_Owner() noexcept;
 void Bind_Preparation_Lifetime() noexcept;
 // Foreign callers request asynchronous shutdown through the existing timer;

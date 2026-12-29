@@ -6,7 +6,7 @@
 
 Yuri's Revenge x64 rebuilds the `gamemd.exe` engine from *Command & Conquer: Red Alert 2 — Yuri's Revenge* as a native Windows x64 program. The project uses Visual Studio 2026 and the MSVC v145 toolset. Its goals include native GPU rendering and a documented API for mods.
 
-The project currently builds a standalone `gamemd_x64.exe` for testing campaigns and skirmishes. Direct3D 11 now presents the frame by default. Most game drawing still uses the ported software renderer; moving more of that work to the GPU remains in progress.
+The project currently builds a standalone `gamemd_x64.exe` for testing campaigns and skirmishes. The default renderer prefers Direct3D 11 hardware. The CPU renderer can display the game with Direct3D 9 or Windows GDI without a Direct3D 11 device or runtime.
 
 Start with the [native C++ API quickstart (简体中文)](modern/COMMON-API-QUICKSTART.md) to build and test a small gameplay rule. For a separate development DLL, see the [x64 extension host](modern/README.md#native-x64-extension-host).
 
@@ -73,7 +73,7 @@ CompatibilityCheckExecutables=WDLauncher.exe,gamemd_x64.exe
 
 Restart the client. It writes `spawn.ini` and passes `-SPAWN` automatically. Run `.\gamemd_x64.exe -SPAWN` in the same directory to retest that request. The process exits after one game so the client can resume. Double-clicking the executable still opens the main menu.
 
-Some older clients pin the game to a single logical processor. If the game stutters only when launched by the client, set `SingleCoreAffinity=false` in the active renderer section (for example, `[CnC_DDraw]`) in `Resources\Renderers.ini`. Fully exit and restart the client. The client applies this setting even though the x64 engine uses DX11.
+Some older clients pin the game to a single logical processor. If the game stutters only when launched by the client, set `SingleCoreAffinity=false` in the active renderer section (for example, `[CnC_DDraw]`) in `Resources\Renderers.ini`. Fully exit and restart the client. The client applies this setting before the game starts.
 
 - Skirmishes support one local player or observer and up to seven AI opponents, with countries, colors, handicaps, teams, starts and common match settings. Native lobby-dependent cooperative and siege modes and unavailable modes fall back to Battle.
 - Campaign launches play one requested mission. Client launches save and load `Saved Games\*.SAV` in the current x64 save format. Standalone launches keep using the game directory.
@@ -84,6 +84,16 @@ Some older clients pin the game to a single logical processor. If the game stutt
 - Hosts and guests can observe the same match. Each observer counts toward the eight slots and joins synchronization without reserving a map start or appearing in the score table. Multiple observers still need live multiplayer testing.
 - Multiplayer saves are experimental. Resume with the original roster and each player's own save from the same frame. The client can change addresses and ports. Live multi-PC testing is pending.
 - This path runs without Syringe or 32-bit plugins. Mixed x86/x64 games, legacy replays and client achievement reporting are unsupported.
+
+### Renderer selection
+
+Set `Renderer` under `[Video]` in `RA2MD.ini` and restart the game.
+
+- `Auto` (default) tries Direct3D 11 hardware at feature level 11_0 or higher. If it succeeds, calibration can still select CPU battlefield drawing while keeping that display device.
+- `GPU` prefers the same hardware without choosing CPU based on performance. Both modes fall back to CPU output if hardware initialization fails.
+- `CPU` skips Direct3D 11 from the first window. The game draws in RGB565 and presents through Direct3D 9, with GDI as a fallback. GPU-only effects and RGB888 settings are retained for the next compatible session.
+
+Launchers and third-party extensions can have their own graphics requirements.
 
 ### Optional Bink video playback
 

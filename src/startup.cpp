@@ -1234,9 +1234,9 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		}
 #if defined(YR_X64_DX11)
 		const HRESULT display_result = YR::Display::Start_Game_Display(MainWindow,
-			VisibleSurface->Get_Width(), VisibleSurface->Get_Height());
+			VisibleSurface->Get_Width(), VisibleSurface->Get_Height(), YR::Display::Video_Renderer(RA2MDINI));
 		YR::RestoreSimulationFP();
-		Trace_Startup("DX11 game display attached", display_result);
+		Trace_Startup("Game display attached", display_result);
 		if (FAILED(display_result)) {
 			Wide_Message_Box(MainWindow, START_TEXT("TXT_VIDEO_ERROR", 0x8a7),
 				START_TEXT("TXT_SHORT_TITLE", 0x8a8), MB_ICONWARNING);

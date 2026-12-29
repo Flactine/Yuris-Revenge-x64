@@ -299,6 +299,26 @@ struct Cache {
     }
 };
 
+// DX9/GDI require no DXGI adapter or driver-specific cache. Reuse the
+// software measurements within the same window and resolution.
+inline bool ConfigureCpu(unsigned width, unsigned height) noexcept
+{
+    auto& budget = renderBudget;
+    budget.useGPU = false;
+    budget.Path(false);
+    if (budget.width == width && budget.height == height && budget.profile.cpu > 0) return true;
+    budget.Restart();
+    budget.profile = {};
+    budget.width = width;
+    budget.height = height;
+    if (!width || !height || width > 16384 || height > 16384) return false;
+    try {
+        Field field;
+        field.Cpu(budget.profile, float(width) * height / (W * H));
+    } catch (const std::bad_alloc&) {}
+    return false;
+}
+
 inline bool Configure(ID3D11Device& device, ID3D11DeviceContext& context, Dx11FrameRenderer& renderer,
     unsigned width, unsigned height, bool software, bool cache=true) noexcept
 {

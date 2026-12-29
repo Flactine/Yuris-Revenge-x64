@@ -2,6 +2,7 @@
 #include "game_display.h"
 
 #include "dx11_presenter.h"
+#include "cpu_presenter.h"
 #include "battle_overlay_frame.h"
 #include "cursor_motion.h"
 #include "vxl_benchmark.h"
@@ -21,6 +22,9 @@
 #include "game/performance_hud.h"
 #include "game/frame_cost.h"
 #include "render_budget.h"
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+#include "render_probe.h"
+#endif
 #include "render_pass.h"
 #include "game_color_settings.h"
 #include "ui_colors.h"
@@ -74,6 +78,7 @@ struct ScreenshotRequest { const ScreenshotConsumer& consume; bool attempted = f
 
 struct GameDisplay {
     Dx11Presenter presenter;
+    CpuPresenter cpu;
     SpriteDetail::WorldGeometry geometry;
     BattleOverlayExchange overlayFrame;
     struct OverlayStats {
@@ -115,6 +120,8 @@ struct GameDisplay {
     bool gpuMenu = false;
     bool loadingPresentation = false;
     bool allowUpscale = true;
+
+    bool Presenting() const noexcept { return cpu.Presenting() || presenter.Presenting(); }
 
     bool Show_Menu() const noexcept
     {
@@ -198,16 +205,18 @@ WindowFrameDamage baseDirty;
 
 bool Gpu_Movie_Enabled() noexcept
 {
+    if (display.cpu.Active()) return false;
     wchar_t enabled[2]{};
     return GetEnvironmentVariableW(L"YR_X64_GPU_MOVIE", enabled, 2) != 1 || enabled[0] != L'0';
 }
 
-HRESULT Initialize_Presenter(Dx11Presenter& presenter, HWND window)
+HRESULT Initialize_Presenter(Dx11Presenter& presenter, HWND window,
+    Dx11Driver driver = Dx11Driver::HardwareThenWarp)
 {
     char preference[32]{};
     const DWORD length = GetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", preference, sizeof preference);
     const bool lowPower = length && length < sizeof preference && std::strcmp(preference, "power-saving") == 0;
-    const HRESULT result = presenter.Initialize(window, Dx11Driver::HardwareThenWarp,
+    const HRESULT result = presenter.Initialize(window, driver,
         lowPower ? GpuPreference::MinimumPower : GpuPreference::HighPerformance);
     if (FAILED(result) || (!DebugLog::enabled &&
         !GetEnvironmentVariableW(L"YR_X64_STARTUP_TRACE", nullptr, 0))) return result;
@@ -325,6 +334,61 @@ void Finish_Pending_Frame(GameDisplay& game) noexcept
     Request_Cursor_Present();
 }
 
+SIZE Present_CPU_Frame(GameDisplay& game, HWND window, SIZE client, const WindowPresentation::FrameSource& source)
+{
+    if (game.recovery.retryAt && !game.recovery.Due(GetTickCount64())) return {};
+    const bool movie = game.fullscreen.owner || game.fullscreen.vqa;
+    const bool upscale = !game.loadingPresentation || game.modal || movie;
+    if (movie || game.modal) Clear_Battle_Shake();
+    auto& output = game.cpu.frame;
+    HRESULT result = S_FALSE;
+    const bool read = source([&](const WindowPresentation::FrameView& frame) {
+        const bool battle = battlePresentation.Matches(frame.width, frame.height);
+        const auto hud = !movie && !game.loadingPresentation && battleHud.mask &&
+            (battle || battleHud.MatchesNative(frame.width, frame.height)) ? BattleHudView::Current() : BattleHudView{};
+        result = output.Compose(frame, client, Frame_Layout(), hud, baseDirty.Take(), upscale);
+        if (result != S_OK) return;
+        if (game.screenshot && !game.screenshot->attempted) {
+            auto& request = *game.screenshot;
+            request.attempted = true;
+            request.copied = request.consume(output.View());
+        }
+        output.Overlay_Cursor(Get_Game_Cursor());
+    });
+    // Never submit a failed borrow, or call the driver with the mouse mutex held.
+    if (!read || result != S_OK || stopPending || game.window != window) {
+        output.Invalidate();
+        baseDirty.Invalidate();
+        if (FAILED(result)) game.recovery.Defer(GetTickCount64(), false);
+        Request_Cursor_Present();
+        return {};
+    }
+    const bool dx9 = game.cpu.Uses_DX9();
+    result = game.cpu.Present();
+    if (stopPending || game.window != window) return {};
+    if (dx9 != game.cpu.Uses_DX9())
+        Trace_Startup(dx9 ? "CPU output switched to GDI" : "CPU output restored DX9", result);
+    if (FAILED(result)) {
+        output.Invalidate();
+        game.recovery.Defer(GetTickCount64(), false);
+        if (game.lastFailure != result) Trace_Startup("CPU present failed", result);
+        game.lastFailure = result;
+        return {};
+    }
+    game.recovery.Restored();
+    game.lastFailure = S_OK;
+    if (!game.presented) Trace_Startup(game.cpu.Uses_DX9() ? "DX9 first present" : "GDI first present", S_OK);
+    game.presented = true;
+    game.presentedClient = client;
+    game.presentedLogical = output.Logical();
+    if (game.allowUpscale != upscale) {
+        WindowPresentation::GameWindow.Allow_Upscale(window, upscale);
+        game.allowUpscale = upscale;
+    }
+    if (game.screenshot) game.screenshot->completed = game.screenshot->copied;
+    return game.presentedLogical;
+}
+
 SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPresentation::FrameSource& source)
 {
     if (!Display_Thread() || stopPending) return {};
@@ -333,11 +397,12 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     const DisplayOperation operation;
     // A tick-tail Present can pump messages outside Host::On_Paint.
     // Do not borrow, resize or redraw the backbuffer while DXGI owns it.
-    if (game.presenter.Presenting() || game.overlayFrame.Active()) {
+    if (game.Presenting() || game.overlayFrame.Active()) {
         Stage_Battle_Hud(game);
         Request_Cursor_Present();
         return {};
     }
+    if (game.cpu.Active()) return Present_CPU_Frame(game, window, client, source);
     // A real WM_PAINT, dialog or screenshot can preempt a scheduled battle.
     // Never bind that preparation to another paint, even if source access
     // fails. Destruction after a transfer or on a stale ticket is a no-op.
@@ -795,7 +860,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
 
 bool Game_Display_Owner() noexcept { return Display_Thread(); }
 
-HRESULT Start_Game_Display(HWND window, int width, int height)
+HRESULT Start_Game_Display(HWND window, int width, int height, RenderMode mode)
 {
     if (!Display_Thread()) return RPC_E_WRONG_THREAD;
     if (!window || !IsWindow(window)) return E_INVALIDARG;
@@ -809,24 +874,40 @@ HRESULT Start_Game_Display(HWND window, int width, int height)
     struct StartupPublication {
         ~StartupPublication() { if (!display.window) publishedDisplay.store(0, std::memory_order_release); }
     } publication;
-    const HRESULT result = Initialize_Presenter(display.presenter, window);
-    if (FAILED(result)) return result;
+    // Select before the first menu or movie. Manual CPU never probes DX11.
+    // Auto/GPU try every hardware adapter before choosing software output.
+    renderBudget.requested = mode;
+    const bool manual = mode == RenderMode::CPU;
+    const auto hardware = manual ? S_FALSE :
+        Initialize_Presenter(display.presenter, window, Dx11Driver::BattleHardware);
+    if (stopPending) return E_ABORT;
+    if (manual || FAILED(hardware)) {
+        if (!manual) Trace_Startup("DX11 hardware unavailable, switching to CPU", hardware);
+        const auto status = display.cpu.Initialize(window);
+        Trace_Startup(display.cpu.Uses_DX9() ? "CPU output DX9" : "DX9 unavailable, CPU output GDI", status);
+        if (!display.cpu.Active()) return status;
+    }
+    renderBudget.useGPU = !display.cpu.Active();
+    renderBudget.Path(renderBudget.useGPU);
+    renderBudget.profile = {};
     if (!WindowPresentation::GameWindow.Attach(window, {width, height}, Present_Game_Frame, &display)) {
         display.presenter.Reset();
+        display.cpu.Reset();
         return E_FAIL;
     }
     if (!SetTimer(window, presentTimer, USER_TIMER_MINIMUM, nullptr)) {
         WindowPresentation::GameWindow.Detach(window);
         display.presenter.Reset();
+        display.cpu.Reset();
         return E_FAIL;
     }
     display.window = window;
     wchar_t defer[2]{};
-    display.deferBattle = GetEnvironmentVariableW(L"YR_X64_DEFER_PRESENT", defer, 2) == 1 && defer[0] == L'1';
+    display.deferBattle = !display.cpu.Active() && GetEnvironmentVariableW(L"YR_X64_DEFER_PRESENT", defer, 2) == 1 && defer[0] == L'1';
     display.hardware.Schedule(GetTickCount64(), display.presenter.Uses_Warp());
     wchar_t menu[2]{};
     const DWORD configured = GetEnvironmentVariableW(L"YR_X64_GPU_MENU", menu, 2);
-    display.gpuMenu = configured == 0 || (configured == 1 && menu[0] == L'1');
+    display.gpuMenu = !display.cpu.Active() && (configured == 0 || (configured == 1 && menu[0] == L'1'));
     return stopPending ? E_ABORT : S_OK;
 }
 
@@ -1368,7 +1449,8 @@ void Configure_Battle_Renderer(unsigned width,unsigned height)
 {
     if (!Display_Thread() || stopPending || stopping) return;
     const DisplayOperation operation;
-    const bool cached=display.presenter.Calibrate(width,height);
+    const bool cached = display.cpu.Active() ? RenderProbe::ConfigureCpu(width, height)
+        : display.presenter.Calibrate(width, height);
     const auto& p=renderBudget.profile;
     char line[240]{};
     std::snprintf(line,sizeof line,"Battle renderer %s (%s) %ux%u CPU %.2f ms GPU %.2f ms%s",
@@ -1491,6 +1573,9 @@ void Stop_Game_Display() noexcept
     display.hardware = {};
     Release_Sprite_Device();
     display.presenter.Reset();
+    display.cpu.Reset();
+    display.loadingPresentation = false;
+    display.allowUpscale = true;
     display.overlayFrame.Reset();
     requestRgb888 = false;
     uiColors888 = {};
@@ -1548,12 +1633,11 @@ void Request_Cursor_Present() noexcept
 
 bool Capture_Game_Screenshot(HWND window, const ScreenshotConsumer& consume)
 {
-    // An RGB565 surface does not contain the extension composite either.
-    // Leave legacy screenshots alone when no render pass is registered.
-    if (!Display_Thread() || stopPending || (!requestRgb888 && !prepareWorldPasses) ||
+    // The CPU presenter also owns the transformed, HUD-complete image.
+    if (!Display_Thread() || stopPending || (!display.cpu.Active() && !requestRgb888 && !prepareWorldPasses) ||
         !consume || !window || display.window != window ||
         display.screenshot || IsIconic(window) || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId() ||
-        display.presenter.Presenting()) return false;
+        display.Presenting()) return false;
     ScreenshotRequest request{consume};
     struct Reset { GameDisplay& game; ~Reset() { game.screenshot = nullptr; } } reset{display};
     display.screenshot = &request;
@@ -1572,7 +1656,7 @@ void Present_Game_Window(HWND window)
     if (stopPending || stopping || !window || display.window != window) return;
     const DisplayOperation operation;
     // Keep the dirty bit set if DXGI pumps a nested timer during a flip.
-    if (display.presenter.Presenting() || display.overlayFrame.Active()) {
+    if (display.Presenting() || display.overlayFrame.Active()) {
         if (framePending.load(std::memory_order_relaxed)) Stage_Battle_Hud(display);
         return;
     }
@@ -1584,7 +1668,7 @@ void Present_Game_Window(HWND window)
 BattlePresentScope::BattlePresentScope(bool enabled) noexcept
 {
     if (Display_Thread() && !stopPending && enabled && display.window && !battleFrameOpen &&
-        !display.presenter.Has_Queued_Present() && !display.presenter.Presenting()) {
+        !display.presenter.Has_Queued_Present() && !display.Presenting()) {
         window = display.window;
         generation = displayGeneration;
         battleFrameOpen = true;
