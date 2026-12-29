@@ -168,6 +168,21 @@ int main()
 		});
 		Require(hits==601,"INT_MAX cargo bar only visits visible centers including the right edge");
 	}
+	using GameExtensions::ObserverCards::PanelLayout;
+	for (int left : {0, 168}) {
+		for (int span : {146, 480, 1109, 1752, 2392}) {
+			for (bool expanded : {false,true}) {
+				const auto panel = PanelLayout::Make(left,0,span,720,expanded);
+				const int l = panel.x-left, r = span-l-panel.width;
+				Require(l>=8 && r-l>=0 && r-l<=1 && panel.y==8,
+					"observer panel is centered inside the tactical viewport");
+				Require(panel.capacity>=2 && panel.capacity<=8 && panel.height==(expanded?125:23) &&
+					panel.width==(expanded?panel.capacity*62:124),"observer card bounds and hit target");
+			}
+		}
+	}
+	Require(!PanelLayout::Make(0,0,144,720,true).capacity &&
+		!PanelLayout::Make(0,0,1280,120,true).capacity,"observer panel rejects clipped views");
 	GameExtensions::ObserverCards::Clock clock;
 	Require(clock.Read(0)==-1 && clock.Observe(1,18) && !clock.Observe(1,45) && !clock.Observe(1,2) &&
 		clock.Read(1)==45,"multiple factories create one temporary cameo with the furthest clock");

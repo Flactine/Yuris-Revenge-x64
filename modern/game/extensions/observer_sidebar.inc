@@ -29,7 +29,7 @@
 extern HouseClass* DAT_00AC1198;
 namespace GameExtensions::ObserverCards {
 namespace {
-constexpr int MaxCards = 8, Pitch = 62, RowHeight = 51, Header = 23;
+constexpr unsigned PanelSlot = YR::Display::BattleHud::ObserverSlot;
 struct Product {
     const TechnoTypeClass* type{};
     std::string alias;
@@ -526,8 +526,7 @@ void Removed(const TechnoClass& object)
 void Hide()
 {
     if (!state.bounds.Is_Valid()) return;
-    LineCards::Dirty(state.bounds);
-    YR::Display::battleHud.mask &= ~(1u<<LineCards::Slot);
+    YR::Display::Set_Battle_Hud(nullptr,0,{},PanelSlot);
     state.bounds = {0,0,0,0};
 }
 bool Hit(int x,int y)
@@ -714,25 +713,28 @@ bool Draw()
         participants=owner->Allied_House_Mask();
         RefreshPerspective();
     }
-    auto* dst = owner ? HudSurface() : nullptr;
-    if (!owner || !dst || HudWidth()<146 || HudHeight()<Header+2*RowHeight+40) { Hide(); return false; }
+    const auto panel = PanelLayout::Make(YR::Display::Battlefield_Screen_Left(),TacticalRect.Y,
+        HudWidth(),YR::Display::Battlefield_Screen_Height(),state.expanded);
+    if (!owner || !panel.capacity) { Hide(); return false; }
     if (LineCards::bounds.Is_Valid()) LineCards::Reset();
-    state.capacity = (std::min)(MaxCards,(HudWidth()-16)/Pitch);
-    const int x = YR::Display::Battlefield_Screen_Left()+8, y = 8;
-    const int width = state.expanded ? state.capacity*Pitch : 124;
-    const Rect next(x,y,width,Header+(state.expanded ? RowHeight*2 : 0));
-    if (next != state.bounds) LineCards::Dirty(state.bounds);
-    state.bounds = next;
-    YR::Common::LocalCanvas canvas(dst,next);
-    canvas.Fill(next,0x1124);
+    state.capacity = panel.capacity;
+    const int width = panel.width;
+    state.bounds = Rect(panel.x,panel.y,width,panel.height);
+    // The HUD borrows these pixels until the next publication. Like sidebar
+    // balances, never lock the battlefield or mark map tiles dirty at 1:1.
+    static unsigned short pixels[MaxCards*Pitch*(Header+2*RowHeight)];
+    BSurface dst(width,panel.height,2,pixels);
+    const auto local = dst.Get_Rect();
+    YR::Common::LocalCanvas canvas(&dst,local);
+    canvas.Fill(local,0x1124);
     canvas.Text(state.expanded ? L"-    <" : L"+  Observer",Point2D(5,3),0xffff,TextPrintType(0x42));
     if (state.expanded) {
         Start();
         Update(*owner);
         int title = 49;
         if (owner->Class && owner->Class->FlagFile[0] && width >= 210) {
-            if (auto* picture = AresUI::Picture(owner->Class->FlagFile)) {
-                dst->Blit_From({x+title,y+2,36,18},*picture,picture->Get_Rect(),true,true);
+            if (auto* picture = AresUI::CountryFlag(owner->Class->FlagFile)) {
+                dst.Blit_From({title,2,36,18},*picture,picture->Get_Rect(),true,true);
                 title += 40;
             }
         }
@@ -753,11 +755,12 @@ bool Draw()
                 if (pos >= active+count) continue;
                 const auto card = pos < active ? list.items[pos] : Inventory::Stack{state.construction[pos-active],0};
                 state.cells[row][i] = card.type;
-                Card(*dst,x+i*Pitch,y+Header+row*RowHeight,card);
+                Card(dst,i*Pitch,Header+row*RowHeight,card);
             }
         }
     }
-    PublishHud(x,y,next.Width,next.Height,LineCards::Slot);
+    YR::Display::Set_Battle_Hud(pixels,dst.Stride(),
+        {panel.x,panel.y,panel.x+width,panel.y+panel.height},PanelSlot);
     return true;
 }
 }

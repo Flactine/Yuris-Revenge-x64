@@ -258,7 +258,7 @@ void DrawUI()
     SWBar::Draw();
     SelectedDisplay::UniqueDraw(BattleLayer::UniqueSlot);
     SelectedDisplay::Draw();
-    // Local production controls and spectator cards share one HUD slot.
+    // Spectators use the inventory strip in place of local production controls.
     if (ObserverCards::Draw()) { DrawWidgets(); return; }
     UpgradeCards::Draw();
     DrawBalances();

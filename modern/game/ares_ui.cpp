@@ -284,7 +284,7 @@ struct Colors {
 Cache<Colors> palettes;
 Cache<std::map<int,Colors>> remappedPalettes;
 unsigned remapCount;
-Cache<std::unique_ptr<Surface>> pictures;
+Cache<std::unique_ptr<Surface>> pictures, countryFlags;
 Cache<const void*> shapes;
 std::unique_ptr<SHPStruct> banner;
 ConvertClass* bannerColors = nullptr;
@@ -320,6 +320,7 @@ void ResetAssets()
 #endif
 	banner.reset();
 	pictures.clear();
+	countryFlags.clear();
 	shapes.clear();
 }
 
@@ -396,7 +397,8 @@ ConvertClass* RemappedPalette(const char* name,int scheme,ConvertClass* fallback
 
 // UI images own their pixels independently of the replaceable menu cache.
 // Decode scanline boundaries including odd-width PCX padding.
-static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false, bool page = false)
+enum class PictureKey { Opaque, TextIcon, CountryFlag };
+static std::unique_ptr<Surface> ReadPicture(const char* name, PictureKey key = PictureKey::Opaque, bool page = false)
 {
 	if (!name || !*name) return {};
 	const char* ext = strrchr(name, '.');
@@ -410,7 +412,7 @@ static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false,
 		file.Read(&hdr, sizeof hdr) != sizeof hdr || hdr.id != 10 || hdr.version != 5 ||
 		hdr.encoding != 1 || hdr.pixelsize != 8) return {};
 	if (hdr.color_planes == 3)
-		return ReadPlanarPicture(file, hdr, size - int(sizeof hdr), icon, page);
+		return ReadPlanarPicture(file, hdr, size - int(sizeof hdr), key != PictureKey::Opaque, page);
 	if (hdr.color_planes != 1 || size <= int(sizeof hdr) + trailer) return {};
 	const int width = hdr.width - hdr.x + 1, height = hdr.height - hdr.y + 1;
 	// Bound transient pages separately from the theater cache. Individual
@@ -428,11 +430,17 @@ static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false,
 	unsigned short colors[256];
     YR::Display::BGRA8 original[256];
 	if (bytes[end] != 12) return {};
+	const auto magenta = DSurface::Build_Hicolor_Pixel(255, 0, 255);
 	for (int i = 0; i < 256; ++i) {
 		const auto rgb = bytes.data() + end + 1 + 3*i;
 		colors[i] = static_cast<unsigned short>(DSurface::Build_Hicolor_Pixel(rgb[0], rgb[1], rgb[2]));
         if (YR::Display::requestRgb888) original[i] = YR::Display::BGRA8::Pack({rgb[0],rgb[1],rgb[2]});
-		if (icon) colors[i] = i ? (colors[i] ? colors[i] : 1) : 0;
+		// Country flags match the loading screen's magenta key at any
+		// palette index. Reserve zero for both software blits and HudImage.
+		if (key != PictureKey::Opaque) {
+			const bool clear = key == PictureKey::TextIcon ? i == 0 : colors[i] == magenta;
+			colors[i] = clear ? 0 : (colors[i] ? colors[i] : 1);
+		}
 	}
     PcxDetail::Snapshot* snapshot = nullptr;
     auto image = PcxDetail::Create(width, height, snapshot, page);
@@ -471,7 +479,7 @@ static std::unique_ptr<Surface> ReadPicture(const char* name, bool icon = false,
 // up to 8192x8192. Do not share their lifetime with theater-scoped text icons.
 Surface* LoadPagePicture(const char* name)
 {
-	return ReadPicture(name, false, true).release();
+	return ReadPicture(name, PictureKey::Opaque, true).release();
 }
 
 bool HasPictureColors(const Surface& owner)
@@ -492,6 +500,16 @@ Surface* Picture(const char* name)
 	auto found = pictures.find(name);
 	if (found != pictures.end()) return found->second.get();
 	return pictures.emplace(name, ReadPicture(name)).first->second.get();
+}
+
+// A mod can reuse the same file as an opaque cameo or a keyed flag.
+// Decode directly into the matching cache without mutating shared artwork.
+Surface* CountryFlag(const char* name)
+{
+	if (!name || !*name) return nullptr;
+	auto found = countryFlags.find(name);
+	if (found != countryFlags.end()) return found->second.get();
+	return countryFlags.emplace(name, ReadPicture(name, PictureKey::CountryFlag)).first->second.get();
 }
 
 // External stamps share the existing theater cache, including misses.
@@ -573,7 +591,7 @@ std::unique_ptr<Surface> ReadIconShape(const Icon& icon)
 void LoadTextIcon(Icon& icon)
 {
 	icon.tried = true;
-	auto source = icon.palette.empty() ? AresUI::ReadPicture(icon.file.c_str(), true) : ReadIconShape(icon);
+	auto source = icon.palette.empty() ? AresUI::ReadPicture(icon.file.c_str(), AresUI::PictureKey::TextIcon) : ReadIconShape(icon);
 	if (!source) return;
 	const int w = source->Get_Width(), h = source->Get_Height();
 	const int width = std::clamp((w * icon.height + h/2) / h, 1, 128);

@@ -134,6 +134,19 @@ bool Layout()
     b.crop = {3,0,4,1};
     CHECK(out.Compose(world, {3,2}, b, {}, {}, true) == S_OK && At(out,0,0) == Black && At(out,1,0) == Green);
 
+    // The observer inventory updates independently of the tactical pixels.
+    // Exercise the native (no zoom transform) path, including removal.
+    battleHud.native = {3,2};
+    std::uint16_t badge[] = {0x001f};
+    Set_Battle_Hud(badge,2,{1,0,2,1},BattleHud::ObserverSlot);
+    CHECK(battleHud.mask == 1u << BattleHud::ObserverSlot);
+    CHECK(out.Compose(pattern,{3,2},{},BattleHudView::Current(),{},true) == S_OK && At(out,1,0)==Blue);
+    badge[0] = 0xf800;
+    Set_Battle_Hud(badge,2,{1,0,2,1},BattleHud::ObserverSlot);
+    CHECK(out.Compose(pattern,{3,2},{},BattleHudView::Current(),{},true) == S_OK && At(out,1,0)==Red);
+    Set_Battle_Hud(nullptr,0,{},BattleHud::ObserverSlot);
+    CHECK(out.Compose(pattern,{3,2},{},BattleHudView::Current(),{},true) == S_OK && At(out,1,0)==Green);
+    Clear_Battle_Hud();
     BattleHud hud{};
     const std::uint16_t text[] = {0xf81f, 0xf800, 0xf81f, 0xffff, 255, 0xffff};
     auto& tip = hud.layers[BattleHud::TooltipSlot];

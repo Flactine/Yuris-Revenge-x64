@@ -107,7 +107,8 @@ struct BattleHud {
     static constexpr unsigned UniqueSlot = LightingSlot + 1;
     static constexpr unsigned PlatformSlot = UniqueSlot + 1;
     static constexpr unsigned PlatformSubSlot = PlatformSlot + 1;
-    static constexpr unsigned Capacity = PlatformSubSlot + 1;
+    static constexpr unsigned ObserverSlot = PlatformSubSlot + 1;
+    static constexpr unsigned Capacity = ObserverSlot + 1;
     static_assert(Capacity <= 32);
     Layer layers[Capacity]{};
     unsigned mask{};
@@ -133,7 +134,8 @@ inline void Set_Battle_Hud(const unsigned short* data, int pitchBytes, RECT boun
     UINT backdropOpacity = 0) noexcept
 {
     if (slot >= BattleHud::Capacity) return;
-    const SIZE size = slot == BattleHud::LightingSlot || slot == BattleHud::PerformanceSlot ||
+    const SIZE size = slot == BattleHud::ObserverSlot ||
+        slot == BattleHud::LightingSlot || slot == BattleHud::PerformanceSlot ||
         slot == BattleHud::SidebarBalanceSlot || slot == BattleHud::TooltipSlot
         ? battleHud.Logical() : battlePresentation.logical;
     if (!data || bounds.left < 0 || bounds.top < 0 || bounds.right <= bounds.left ||

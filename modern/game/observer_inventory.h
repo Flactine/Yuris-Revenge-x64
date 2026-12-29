@@ -5,6 +5,21 @@
 #include <vector>
 
 namespace GameExtensions::ObserverCards {
+inline constexpr int MaxCards = 8, Pitch = 62, RowHeight = 51, Header = 23;
+
+// Screen pixels, including the left-hand sidebar offset. The rendered map
+// may be larger or smaller than this viewport at non-native zoom levels.
+struct PanelLayout {
+    int x{}, y{}, width{}, height{}, capacity{};
+    static constexpr PanelLayout Make(int left, int top, int span, int height, bool expanded) {
+        constexpr int margin = 8;
+        if (span < 146 || height < Header + 2*RowHeight + 2*margin) return {};
+        const int slots = (span - 2*margin) / Pitch;
+        const int count = slots < MaxCards ? slots : MaxCards;
+        const int width = expanded ? count * Pitch : 2 * Pitch;
+        return {left + (span-width)/2, top + margin, width, Header + (expanded ? 2*RowHeight : 0), count};
+    }
+};
 // One per displayed type. Epoch changes invalidate all icons at once on
 // player changes or a new simulation frame, including the cancelled ones.
 struct Clock {

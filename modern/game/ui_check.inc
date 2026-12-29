@@ -211,12 +211,12 @@ static void InterfaceChecks()
     // An odd-width observer image has a padding byte at the end of each row.
     char filename[72];
     std::snprintf(filename, sizeof filename, "yr-ui-%lu.PCX", GetCurrentProcessId());
-    auto write = [&](unsigned char run) {
+    auto write = [&](unsigned char run, bool flag=false) {
         unsigned char data[128 + 4 + 769]{};
         data[0] = 10; data[1] = 5; data[2] = 1; data[3] = 8;
         data[10] = 1; data[65] = 1; data[66] = 2;
         data[128] = run; data[129] = 1; data[130] = 0; data[131] = 0;
-        data[132] = 12; data[136] = data[137] = data[138] = 255;
+        data[132] = 12; data[136] = data[138] = 255; data[137] = flag ? 0 : 255;
         HANDLE out = CreateFileA(filename, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (out == INVALID_HANDLE_VALUE) return false;
         DWORD written = 0;
@@ -232,10 +232,37 @@ static void InterfaceChecks()
     Check(created && DeleteFileA(filename) && image && AresUI::Picture(filename) == image,
         "cached PCX survives source closure");
     AresUI::ResetAssets();
+    const bool flagWritten = write(0xc2,true);
+    auto* flag = flagWritten ? AresUI::CountryFlag(filename) : nullptr;
+    auto* opaque = flagWritten ? AresUI::Picture(filename) : nullptr;
+    Check(flag && opaque && flag!=opaque && !flag->Get_Pixel({0,0}) && flag->Get_Pixel({0,1}) &&
+        opaque->Get_Pixel({0,0})==DSurface::Build_Hicolor_Pixel(255,0,255) && !opaque->Get_Pixel({0,1}),
+        "observer flag keys magenta at index 1 while retaining black at index 0 and opaque art");
+    Check(flagWritten && DeleteFileA(filename) && flag && AresUI::CountryFlag(filename)==flag,
+        "flag cache survives source closure");
+    AresUI::ResetAssets();
     const bool corrupt = write(0xc3);
-    const bool rejected = corrupt && !AresUI::Picture(filename);
+    const bool rejected = corrupt && !AresUI::Picture(filename) && !AresUI::CountryFlag(filename);
     Check(corrupt && DeleteFileA(filename) && rejected,
         "invalid scanline run rejected after theater reset");
+    AresUI::ResetAssets();
+
+    // Padded planar PCX. Black remains opaque adjacent to the magenta key.
+    unsigned char planar[128+8]{};
+    planar[0]=10; planar[1]=5; planar[2]=1; planar[3]=8;
+    planar[8]=1; planar[65]=3; planar[66]=2;
+    planar[128]=0xc1; planar[129]=255;
+    // R=[255,0], G=[0,0], B=[255,0].
+    planar[133]=0xc1; planar[134]=255; planar[135]=0;
+    const HANDLE pcx=CreateFileA(filename,GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    DWORD n=0;
+    const bool planarWritten=pcx!=INVALID_HANDLE_VALUE && WriteFile(pcx,planar,sizeof(planar),&n,nullptr)
+        && n==sizeof(planar);
+    if (pcx!=INVALID_HANDLE_VALUE) CloseHandle(pcx);
+    auto* rgbFlag=planarWritten ? AresUI::CountryFlag(filename) : nullptr;
+    Check(rgbFlag && !rgbFlag->Get_Pixel({0,0}) && rgbFlag->Get_Pixel({1,0}),
+        "planar observer flag preserves non-key black");
+    Check(planarWritten && DeleteFileA(filename), "release planar observer flag");
     AresUI::ResetAssets();
 
     // Three planes, each padded to 62 bytes. The first run crosses from R

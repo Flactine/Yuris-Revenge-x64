@@ -3453,7 +3453,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 								country = ui.altFlag ? 9 : 0;
 							}
 						} else if (ext && !_stricmp(ext, ".pcx")) {
-							if (auto picture = AresUI::Picture(file)) {
+							if (auto picture = AresUI::CountryFlag(file)) {
 								auto area = picture->Get_Rect();
 								if (area.Width <= 51 && area.Height <= 26) {
 									const Rect dest(x + 70, y + 70, area.Width, area.Height);
