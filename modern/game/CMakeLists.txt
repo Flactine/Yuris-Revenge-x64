@@ -251,6 +251,9 @@ if(YR_PHOBOS_DIR AND EXISTS "${YR_PHOBOS_DIR}/CMakeLists.txt")
 endif()
 
 if(BUILD_TESTING)
+    add_executable(yr_protocol_tree_check extensions/protocol_tree_check.cpp)
+    target_compile_features(yr_protocol_tree_check PRIVATE cxx_std_20)
+    add_test(NAME yr_protocol_tree COMMAND yr_protocol_tree_check)
     # Exercise the same shadow, water and localized HDR fixtures with
     # embedded DXBC as well as the standalone source-compiled programs.
     function(yr_add_scene_check name fixture)
@@ -538,4 +541,9 @@ if(YR_DILIGENT_DIR)
     set_property(SOURCE "../display/dx11_presenter.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
         "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,yr_game_x64>:YR_UNIT_GLB>")
     add_subdirectory(glb)
+else()
+    # The native protocol tree uses the same bounded PNG decoder without
+    # requiring the optional 3D renderer.
+    target_sources(yr_game_x64 PRIVATE glb/texture.cpp)
+    target_link_libraries(yr_game_x64 PRIVATE windowscodecs ole32)
 endif()

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "protocol_grid.h"
+#include "protocol_tree.h"
+#include "../glb/model.h"
+#include "ccfile.h"
 #include "counter_runtime.h"
 #include "rules_session.h"
 #include "stringtable.h"
@@ -64,7 +67,20 @@ bool Read(YR_CounterViewV1& view) {
         view.count>0 && view.count<=4096;
 }
 }
+void Reset();
+bool Choose(int item,const Card& card) {
+    if (!card.enabled || !card.id[0] || s.pending>=0) return true;
+    if (card.confirm && s.armed!=item) {s.armed=item;return true;}
+    s.armed=-1;
+    if (!PlayerPtr || s.owner!=PlayerPtr->HeapID || s.revision!=ServiceRevision()) {Reset();return true;}
+    if (Modules::PostChoice(item,card.level,card.id)!=0) return true;
+    s.pending=item;
+    strcpy_s(s.request,card.id);
+    return true;
+}
+#include "protocol_tree_panel.inc"
 void Reset() {
+    Tree::t={};
     YR::Display::battleHud.mask&=~(1u<<slot);
     s={};
 }
@@ -87,14 +103,20 @@ bool Hit(int x,int y) {
 }
 bool Wheel(bool up) {
     if (!s.visible || !s.open) return false;
+    if (Tree::t.active) {
+        Tree::Cancel();
+        Tree::Shift(0,up?-protocol_tree::stride/2:protocol_tree::stride/2);
+        return true;
+    }
     s.page=(std::clamp)(s.page+(up?-1:1),0,s.grid.pages-1);
     s.armed=-1;
     return true;
 }
 bool Mouse(int x,int y,bool left) {
     if (!Hit(x,y)) return false;
-    if (!left) {s.open=false;s.armed=-1;return true;}
+    if (!left) {Tree::Close();return true;}
     if (!s.open) {Open();return true;}
+    if (Tree::t.active) {Tree::Press(x,y);return true;}
     int item=s.grid.hit(x,y);
     if (item==-3 || item==-4) return Wheel(item==-3);
     if (item<0) {
@@ -102,15 +124,7 @@ bool Mouse(int x,int y,bool left) {
         s.armed=-1;
         return true;
     }
-    auto& card=s.cards[item-s.grid.page*s.grid.cols*s.grid.rows];
-    if (!card.enabled || !card.id[0] || s.pending>=0) return true;
-    if (card.confirm && s.armed!=item) {s.armed=item;return true;}
-    s.armed=-1;
-    if (!PlayerPtr || s.owner!=PlayerPtr->HeapID || s.revision!=ServiceRevision()) {Reset();return true;}
-    if (Modules::PostChoice(item,card.level,card.id)!=0) return true;
-    s.pending=item;
-    strcpy_s(s.request,card.id);
-    return true;
+    return Choose(item,s.cards[item-s.grid.page*s.grid.cols*s.grid.rows]);
 }
 void Draw() {
     if (!Counters::Active(YR_CT_PANEL)) {if (s.visible) Reset();return;}
@@ -119,9 +133,10 @@ void Draw() {
     if (s.owner!=int(PlayerPtr->HeapID) || s.revision!=ServiceRevision()) {
         Reset();s.owner=PlayerPtr->HeapID;s.revision=ServiceRevision();
     }
-    YR_ProtocolSkinV1 skin{};
+    YR_ProtocolTreeV1 catalog{};
+    auto& skin=catalog.base;
     auto& status=skin.base;
-    status.base.base.struct_size=sizeof(skin);
+    status.base.base.struct_size=sizeof(catalog);
     status.base.draw=1;
     auto& snapshot=status.base;
     auto& view=snapshot.base;
@@ -131,6 +146,8 @@ void Draw() {
         view.columns,view.lines,s.page,view.count);
     s.page=s.grid.page;
     s.visible=true;
+    if (s.open && catalog.revision && catalog.nodes && Tree::Draw(*dst,catalog)) return;
+    if (Tree::t.active) {Tree::Cancel();Tree::t.active=false;s.armed=-1;}
     const auto& g=s.grid;
     wchar_t label[128]{};
     const auto region=s.open ? g.body:g.button;

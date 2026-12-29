@@ -87,6 +87,7 @@ bool Visible()
 }
 }
 bool UIInteractive() { return GameInFocus && !SpecialDialog && !UserInputLocked && Visible(); }
+bool ProtocolPanelOpen() { return Choices::s.open && Choices::s.visible && Visible(); }
 
 int YardSkin(int fallback)
 {
@@ -262,12 +263,13 @@ void DrawUI()
     UpgradeCards::Draw();
     DrawBalances();
     LineCards::Draw();
-    Choices::Draw();
-    DrawWidgets();
+    if (Choices::s.open) {DrawWidgets(); Choices::Draw();}
+    else {Choices::Draw(); DrawWidgets();}
     PlatformMenu::Draw();
 }
 void CancelUIInput()
 {
+    Choices::Tree::Cancel();
     captured[0] = captured[1] = Panel::None;
     SelectedDisplay::CancelInput();
     SWBar::CancelInput();
@@ -296,6 +298,7 @@ void SupersChanged() { SWBar::Changed(); }
 
 bool UIWheel(int x, int y, bool up)
 {
+    if (Choices::Tree::t.active && UIInteractive() && !PlatformMenuOpen()) return Choices::Wheel(up);
     return UIInteractive() && (PlatformMenuOpen() || Battle::Labels::Pointer(x,y,up ? 1 : -1) || WidgetInput(x,y,0) || Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) || LineCards::Wheel(x,y,up) ||
         SelectedDisplay::Input(x, y, up ? 5 : 6, false, false) || SWBar::Hit(x, y));
 }
@@ -306,6 +309,7 @@ bool UIInput(unsigned key, int x, int y)
     if (!UIInteractive()) { CancelUIInput(); return false; }
     if (!key) {
         if (PlatformMenu::Pointer(x,y,0)) return true;
+        if (Choices::Tree::t.active) {Choices::Tree::Move(x,y);return true;}
         Battle::Labels::Pointer(x,y,0);
         if (WidgetInput(x,y,0) || Choices::Hit(x,y) || ObserverCards::Hit(x,y) || UpgradeCards::Hit(x,y)) return true;
         const bool selected = SelectedDisplay::Input(x,y,0,false,false);
@@ -317,12 +321,14 @@ bool UIInput(unsigned key, int x, int y)
     if (!down) {
         const auto panel = owner;
         owner = Panel::None;
+        if (panel == Panel::Choices && !i) Choices::Tree::Release(x,y);
         if (panel == Panel::Widget) Battle::Widget::Release(x,y,i+1);
         if (panel == Panel::Selected) SelectedDisplay::Input(x,y,2+i*2,false,false);
         if (panel == Panel::Special) SWBar::Mouse(x,y,i+1,false);
         return panel != Panel::None;
     }
     if (PlatformMenu::Pointer(x,y,i+1)) owner=Panel::Platform;
+    else if (Choices::Tree::t.active && Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
     else if (WidgetInput(x,y,i+1)) owner=Panel::Widget;
     else if (Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
     else if (ObserverCards::Mouse(x,y,i == 0)) owner = Panel::Observer;
