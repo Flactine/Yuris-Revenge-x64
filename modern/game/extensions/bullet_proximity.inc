@@ -31,7 +31,7 @@ bool TravelHit(BulletClass& b,TechnoClass& target,const YR_ProjectileTravelV1& c
     b.Flow.proximityDamage=FlowDamage(b.Flow.proximityDamage,cfg.attenuation);
     return true;
 }
-bool TravelContacts(BulletClass& b,Coord& end,bool& forced,bool& collided,bool& clipped,TechnoClass* obstacle) {
+bool TravelContacts(BulletClass& b,const Coord& end,FlowRef& blocker,bool& last) {
     const auto* rule=GameExtensions::Phase3Rules::Travel(b.Class);
     if (!rule || !Map.Is_Valid(b.PositionCoord.As_Cell()) || !Map.Is_Valid(end.As_Cell())) return true;
     const auto cfg=*rule;
@@ -57,7 +57,7 @@ bool TravelContacts(BulletClass& b,Coord& end,bool& forced,bool& collided,bool& 
     seen.resize(kept);
     struct Candidate { FlowRef ref; double distance; };
     std::vector<Candidate> batch;
-    const FlowRef blocker(obstacle);
+    const auto* obstacle=blocker.live();
     auto visit=[&](TechnoClass* t) {
         if (!t || !t->IsActive || t->IsInLimbo || t->Strength<=0 || t->IsSinking ||
             t->DestructionSettled || t==b.Firing_Unit() || t->IsBeingWarpedOut() ||
@@ -104,29 +104,47 @@ bool TravelContacts(BulletClass& b,Coord& end,bool& forced,bool& collided,bool& 
         auto* t=static_cast<TechnoClass*>(hit.ref.live());
         if (!t || !t->IsActive || t->IsInLimbo || t->Strength<=0) continue;
         if (t==obstacle) break;
-        const bool last=b.Flow.impacts==1;
-        if (!last) {
-            const auto kind=t->Fetch_RTTI();
-            if (!cfg.vehicles && (kind==RTTI_UNIT || kind==RTTI_AIRCRAFT)) continue;
-            if (kind==RTTI_BUILDING && !(t->IsStrange() ? cfg.vehicles : cfg.buildings)) continue;
-        } else {
-            b.Assign_Target(t);
-            // Shorten this step along the existing trajectory. A target at
-            // the edge of the radius must not pull the projectile sideways.
-            const double step=start.Distance_To(end);
-            const double distance=start.Distance_To(t->Get_Coord());
-            if (step>0. && distance<step) {
-                const double scale=distance/step;
-                end=start+Coord(int(delta.X*scale),int(delta.Y*scale),int(delta.Z*scale));
-            }
-            forced=clipped=true;collided=false;
+        // Mix reserves the last contact for DetonateOnObstacle. The
+        // current volley still uses the original target and may end the shot.
+        if (b.Flow.impacts==1) {
+            blocker=hit.ref;
+            last=true;
+            break;
         }
+        const auto kind=t->Fetch_RTTI();
+        if (!cfg.vehicles && (kind==RTTI_UNIT || kind==RTTI_AIRCRAFT)) continue;
+        if (kind==RTTI_BUILDING && !(t->IsStrange() ? cfg.vehicles : cfg.buildings)) continue;
         if (!TravelHit(b,*t,cfg,wh)) return false;
         if (b.Flow.impacts>0) --b.Flow.impacts;
-        if (last) {shotContacts.erase(&b);return true;}
     }
-    if (auto* t=static_cast<TechnoClass*>(blocker.live()); t && t->IsActive && !t->IsInLimbo && t->Strength>0)
-        return TravelHit(b,*t,cfg,wh);
+    return true;
+}
+bool TravelObstacle(BulletClass& b,const FlowRef& blocker,bool last,Coord& end,bool& forced,bool& collided,bool& clipped) {
+    // The volley may have removed or recycled the candidate.
+    auto* t=static_cast<TechnoClass*>(blocker.live());
+    if (!t || !t->IsActive || t->IsInLimbo || t->Strength<=0) return true;
+    b.Assign_Target(t);
+    if (last) {
+        const Coord start=b.PositionCoord;
+        const auto delta=end-start;
+        const double step=start.Distance_To(end);
+        const double distance=start.Distance_To(t->Get_Coord());
+        if (step>0. && distance<step) {
+            const double scale=distance/step;
+            end=start+Coord(int(delta.X*scale),int(delta.Y*scale),int(delta.Z*scale));
+        }
+        forced=clipped=true;collided=false;
+    }
+    if (!b.Flow.impacts) return true;
+    const auto* rule=GameExtensions::Phase3Rules::Travel(b.Class);
+    if (!rule) return true;
+    const auto cfg=*rule;
+    auto* wh=cfg.impactWarhead ? cfg.impactWarhead:b.Warhead;
+    if (wh && !TravelHit(b,*t,cfg,wh)) return false;
+    if (last) {
+        b.Flow.impacts=0;
+        shotContacts.erase(&b);
+    }
     return true;
 }
 }

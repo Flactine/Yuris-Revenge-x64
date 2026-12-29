@@ -822,7 +822,7 @@ void BulletClass::AI(void)
 
 	ImpactType impact = IMPACT_NONE;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Advance_Flight_Rules()) return;
+	// Expiry and pending detonation precede synchronization and all periodic weapons.
 	if (GameExtensions::Battle::Enabled(YR_B_FLIGHT)) {
 		const auto decision=ProjectileEvent(YR_B_FLIGHT,ID,Class,Firing_Owner(),Payback,TarCom,
 			PositionCoord,TargetCoords,Velocity,WeaponType,Warhead,Strength,MaxSpeed);
@@ -832,7 +832,7 @@ void BulletClass::AI(void)
 				GameExtensions::B3::EndFlight<YR::Common::Combat::Engine::Identity>(*this,true);
             else if (IsActive) {
                 // A terminal disperse volley precedes peaceful removal too.
-                if (Flow.cycles && Advance_Flight_Rules(true)) return;
+                if (Terminal_Flight_Rules()) return;
                 Delete_Me();
             }
 			return;
@@ -860,11 +860,27 @@ void BulletClass::AI(void)
 	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // No borrowed rules survive a callback. Copy once only for active flight rules.
+    YR_BFlightRulesV1 flightRules;
+    bool periodic=false,retargeted=false;
+    unsigned search=0;
+    if (Flow.active>=0) {
+        const auto* profile=FlightProfile(*this,&search);
+        if (!profile || (!profile->barriers && !profile->pass && !profile->cycles && !profile->radius &&
+            !profile->sync && profile->lost<0 && !profile->turnCount)) Flow.active=-1;
+        else {
+            flightRules=*profile;
+            const auto* previous=TarCom;
+            if (Advance_Flight_Rules(FlightPhase::Acquire,flightRules,search)) return;
+            retargeted=TarCom && previous!=TarCom;
+            periodic=flightRules.pass || (Flow.cycles && flightRules.range>=0);
+        }
+    }
 	bool customSegment=dropping, managedSegment=dropping, endSegment=false, rebaseTrail=deferredDrop;
 	if (dropping && !IsFalling) forced=true;
 	if (!dropping && GameExtensions::Battle::Enabled(YR_B_PATH)) {
 		using namespace GameExtensions::Battle;
-		auto e=Native(YR_B_PATH,0,Firing_Owner(),Payback,TarCom);
+		auto e=Native(YR_B_PATH,retargeted ? YR_B_PATH_NEW_TARGET:0,Firing_Owner(),Payback,TarCom);
 		e.kind=YR_B_PROJECTILE;
 		e.instance=ID;
 		e.type_index=Class->Fetch_ID();
@@ -1185,6 +1201,7 @@ void BulletClass::AI(void)
 		clipped=forced=true;
 		collided=false;
 	}
+    FlowRef pendingObstacle(proximityObstacle);
 	// An impact or an exhausted range would skip the ordinary obstacle check.
 	// Check intermediate cells as well when a fast shot crosses more than one.
 	if (Class->SubjectToBuildings && !Class->IsInvisible && impact != IMPACT_EDGE) {
@@ -1228,7 +1245,16 @@ void BulletClass::AI(void)
 	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Flow.impacts && impact!=IMPACT_EDGE && !TravelContacts(*this,coord,forced,collided,clipped,proximityObstacle)) return;
+    // Mix FireAdditionals: use the updated steering, then apply pass damage,
+    // proximity hits and finally dispersion. A callback can destroy this shot.
+    if (impact!=IMPACT_EDGE) {
+        bool lastContact=false;
+        if (periodic && flightRules.pass && Advance_Flight_Rules(FlightPhase::Pass,flightRules)) return;
+        if (Flow.impacts && !TravelContacts(*this,coord,pendingObstacle,lastContact)) return;
+        if (periodic && Flow.cycles && Advance_Flight_Rules(FlightPhase::Disperse,flightRules,search)) return;
+        if (pendingObstacle.object &&
+            !TravelObstacle(*this,pendingObstacle,lastContact,coord,forced,collided,clipped)) return;
+    }
     if (impact!=IMPACT_EDGE && GameExtensions::Battle::Enabled(YR_B_ORDNANCE)) {
 		const YR::Common::Combat::Engine::Identity moving(this);
 		GameExtensions::Battle::Ordnance(OrdnanceEvent(YR_B_TRAVEL,ID,Class->Fetch_ID(),Firing_Owner(),Payback,TarCom,
@@ -1889,7 +1915,7 @@ void BulletClass::Bullet_Explodes(bool forced)
         GameExtensions::Beams::StopProjectile(ID);
         Flow.beamUntil=0;
     }
-	if (Flow.active>=0 && Advance_Flight_Rules(true)) return;
+	if (Terminal_Flight_Rules()) return;
 	if (Parachute) {
 		Parachute->RemainingIterations=0;
 		Parachute=nullptr;
