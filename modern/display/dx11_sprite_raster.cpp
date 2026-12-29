@@ -611,8 +611,8 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
         }
     }
 
-    // The matching CPU pixel still owns its reflection and bloom, including
-    // on subsequent retained frames. Never cover a newer CPU edit.
+    // A matching CPU pixel still owns its reflection, bloom and weather
+    // receiver on retained frames. Never cover a newer CPU edit.
     if (lightOnly && (color & 65535u) != (packed & 65535u)) return true;
 
     // For an in-place Z byte, the test saw the old color but the depth
@@ -677,7 +677,9 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
             // Only opaque winning bodies can replace a receiver. Transparent
             // effects, HUD art and foreground sprites are not solid surfaces.
             bool body = command.mode == 0u || command.mode == IndexedMode || command.mode == VoxelMode;
-            bool visible = id < worldEnd && body && !lightOnly && command.shadeOffset != 0xffffffffu;
+            // A materialized body passed both the depth and RGB565 checks
+            // above. Restore its surface identity without painting it twice.
+            bool visible = id < worldEnd && body && command.shadeOffset != 0xffffffffu;
             [branch] if (visible) {
                 uint alpha = SceneAlpha(offset);
                 visible = alpha >= 127u && alpha < 256u;

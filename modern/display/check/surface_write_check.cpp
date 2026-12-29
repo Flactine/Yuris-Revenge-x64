@@ -686,6 +686,50 @@ bool Check_Partial_Replay()
     return true;
 }
 
+bool Check_Weather_Replay()
+{
+    ReplaySurface target;
+    auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0,0}));
+    auto* alpha = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({0,0}));
+    const auto oldAlpha = *alpha;
+    const auto oldPrepare = prepareWorldPasses;
+    auto* oldComposite = CompositeSurface;
+    auto* oldTile = TileSurface;
+    CompositeSurface = &target;
+    *alpha = 127;
+    for (int step=0; step<4; ++step) {
+        Clear_Batch();
+        TileSurface = step==1 ? &target : nullptr;
+        CompositeSurface = TileSurface ? nullptr : &target;
+        CHECK(target.Fill(Base));
+        *z = Depth;
+        prepareWorldPasses = +[](RenderSubmission&) noexcept {};
+        if (step==3) prepareWorldPasses = nullptr;
+        batch.bytes.push_back(1);
+        batch.rows.push_back({0,1,SpriteRasterRow::FlatDepth,42,0,0,1});
+        batch.tables.resize(512);
+        batch.tables[257] = 0x71ab;
+        SpriteRasterCommand ore{0,0,1,1,0,0,256,42,0,SceneRasterMode::IndexedSprite,1};
+        batch.Queue({ore,&target,nullptr,0,z,Width,alpha,Width});
+        batch.pending.back().afterWorld = step==2;
+        CHECK(Materialize(&target,nullptr,"weather replay"));
+        CHECK(*z==42 && target.Get_Pixel({0,0})==0x71ab);
+        if (step<2) {
+            CHECK(batch.pending.size()==1 && batch.pending.front().command.Light_Only());
+            CHECK(target.Put_Pixel({0,0},0x1309));
+            CHECK(Materialize(&target,nullptr,"weather reread"));
+            CHECK(batch.pending.size()==1 && target.Get_Pixel({0,0})==0x1309);
+        } else CHECK(batch.pending.empty());
+    }
+    Clear_Batch();
+    CompositeSurface = oldComposite;
+    TileSurface = oldTile;
+    prepareWorldPasses = oldPrepare;
+    *alpha = oldAlpha;
+    *z = Depth;
+    return true;
+}
+
 bool Check_Replay_Depth()
 {
     Clear_Batch();
@@ -739,7 +783,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     AlphaBuffer = &alpha;
     CHECK(Check_Replay_Failure(true, false, false) && Check_Replay_Failure(false, true, false) &&
         Check_Replay_Failure(true, true, false) && Check_Replay_Failure(true, false, true) &&
-        Check_Replay_Failure(false, true, true) && Check_Partial_Replay() && Check_Replay_Depth());
+        Check_Replay_Failure(false, true, true) && Check_Partial_Replay() && Check_Replay_Depth() && Check_Weather_Replay());
     CHECK(Check_Plane_Release(DepthBuffer) && Check_Plane_Release(AlphaBuffer));
     CHECK(Check_Base_Recovery() && Check_Hud_Failures() && Check_Hud_Timeout(false) && Check_Hud_Timeout(true));
     CHECK(Check_Pan_Failure());

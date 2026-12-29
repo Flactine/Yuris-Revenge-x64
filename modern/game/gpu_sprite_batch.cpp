@@ -1558,7 +1558,15 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
             for (auto rest = i; rest < count; ++rest) batch.pending[rest].replay = false;
             batch.pending.erase(batch.pending.begin() + kept, batch.pending.begin() + i);
             return false;
-        } else if (mirror && (!pending.voxel || reflectedRow != UINT_MAX)) {
+        } else if ((mirror && (!pending.voxel || reflectedRow != UINT_MAX)) ||
+                   (prepareWorldPasses && !pending.afterWorld && pending.depth && pending.alpha &&
+                    (pending.dest == CompositeSurface || pending.dest == TileSurface) &&
+                    (command.mode == SceneRasterMode::LitSprite || command.mode == SceneRasterMode::IndexedSprite) &&
+                    command.shadeOffset != SpriteRasterCommand::NoShade &&
+                    command.voxelSlot == SpriteRasterCommand::NoVoxel && !command.Ordered_RLE())) {
+            // Keep only the existing draw metadata in this compaction pass.
+            // A CPU lock may resolve opaque ore or a facade before the world
+            // pass runs. The shader rechecks the winning color and depth.
             if (pending.voxel) {
                 command.firstRow = reflectedRow;
                 command.mode = SceneRasterMode::IndexedSprite;

@@ -411,6 +411,69 @@ int main(int argc, char** argv)
         draws[3] = sprite;
     }
     CHECK(!bridgeMarker);
+    // A CPU lock can materialize a building and its TMP before the weather
+    // pass. Recover the same facade and sprite tags, but never repaint the
+    // color or depth and never hand a later CPU edit to an extension.
+    {
+        const auto tile = draws[0], sprite = draws[3];
+        const auto stream = input.planes.terrain;
+        input.planes.terrain = {};
+        const auto original = base;
+        const unsigned roof = 8*w+25, gem = 8*w+26;
+        std::vector<unsigned short> depth(w*h,0xffffu);
+        input.planes.depth = depth;
+        draws[0].voxelY = SpriteRasterCommand::MaterializedLight;
+        draws[3].voxelX = SpriteRasterCommand::MaterializedLight;
+        // Covered TMP pixels no longer match. Only the winning SHP can
+        // supply its own height. Exercise both RLE and indexed rows.
+        render.passes[0].parameters.words[0] = 5;
+        for (const auto mode : {Mode::LitSprite, Mode::IndexedSprite}) {
+            draws[3].mode = mode;
+            for (const auto write : {0u, 1u}) {
+                draws[3].depthWrite = write;
+                const unsigned short z = write ? 10 : 0xffffu;
+                for (unsigned y=6; y<15; ++y) for (unsigned x=24; x<30; ++x) {
+                    base[y*w+x] = static_cast<unsigned short>(native[y*w+x]);
+                    depth[y*w+x] = z;
+                }
+                for (auto* precision : {static_cast<ColorOutput888*>(nullptr), &color}) {
+                    auto scene = submit(false,precision);
+                    auto pass = visible();
+                    CHECK(scene.size()==w*h && pass.size()==w*h);
+                    CHECK((scene[roof]>>16)==z && (scene[gem]>>16)==z);
+                    CHECK((scene[roof]&65535u)==base[roof] && (scene[gem]&65535u)==base[gem]);
+                    CHECK((pass[roof]&65535u)==0x001f && (pass[gem]&65535u)==0xf800);
+                }
+                base[gem] = 0x0055;
+                depth[roof] = 9;
+                auto scene = submit();
+                auto pass = visible();
+                CHECK(scene.size()==w*h && pass.size()==w*h);
+                CHECK((scene[gem]&65535u)==0x0055 && pass[gem]==scene[gem] && pass[roof]==scene[roof]);
+                base[gem] = static_cast<unsigned short>(native[gem]);
+                depth[roof] = z;
+            }
+        }
+        alpha[gem] = 50;
+        const auto boundary = render.worldEnd;
+        render.worldEnd = 3;
+        auto scene = submit();
+        auto pass = visible();
+        CHECK(scene.size()==w*h && pass.size()==w*h && pass[roof]==scene[roof]);
+        render.worldEnd = boundary;
+        scene = submit();
+        pass = visible();
+        CHECK(scene.size()==w*h && pass.size()==w*h && pass[gem]==scene[gem]);
+        alpha[gem] = 127;
+        draws[0] = tile;
+        draws[3] = sprite;
+        render.passes[0].parameters.words[0] = 8;
+        base = original;
+        input.planes.color = base.data();
+        input.planes.depth = {};
+        input.planes.terrain = stream;
+        CHECK(submit()==native);
+    }
     // Neutral measurement uses exactly the same paired samples as a lit
     // facade, even when the original gain would turn the runway black.
     {
