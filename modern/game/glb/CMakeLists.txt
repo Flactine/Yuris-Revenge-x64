@@ -21,6 +21,11 @@ foreach(stage vs ps)
             /Vn mesh_${stage} /Fh "${CMAKE_CURRENT_BINARY_DIR}/mesh_${stage}.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/mesh.hlsl"
         DEPENDS mesh.hlsl VERBATIM)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mesh_ground_${stage}.h"
+        COMMAND "${YR_GLB_FXC}" /nologo /WX /O3 /T ${stage}_4_0 /E ${entry}
+            /Vn mesh_ground_${stage} /Fh "${CMAKE_CURRENT_BINARY_DIR}/mesh_ground_${stage}.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/ground.hlsl"
+        DEPENDS ground.hlsl VERBATIM)
 endforeach()
 foreach(entry Resolve Shadow)
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mesh_${entry}.h"
@@ -30,6 +35,7 @@ foreach(entry Resolve Shadow)
         DEPENDS resolve.hlsl lighting.inc VERBATIM)
 endforeach()
 add_library(yr_glb STATIC model.cpp texture.cpp render.cpp dx11.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/mesh_ground_vs.h" "${CMAKE_CURRENT_BINARY_DIR}/mesh_ground_ps.h"
     "${CMAKE_CURRENT_BINARY_DIR}/mesh_Resolve.h" "${CMAKE_CURRENT_BINARY_DIR}/mesh_Shadow.h"
     "${CMAKE_CURRENT_BINARY_DIR}/mesh_vs.h" "${CMAKE_CURRENT_BINARY_DIR}/mesh_ps.h")
 target_include_directories(yr_glb PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

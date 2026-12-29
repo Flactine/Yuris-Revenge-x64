@@ -145,6 +145,9 @@ ObjectTypeClass::ObjectTypeClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x005F7400
 ObjectTypeClass::~ObjectTypeClass(void)
 {
+#ifdef YR_UNIT_GLB
+	YR::Glb::Retire(this);
+#endif
 	ObjectTypes.Delete(this);
 	if (ImageAllocated && ImageData != NULL) {
 		delete [] (char *)ImageData;

@@ -302,11 +302,14 @@ Ares 3.0p1 随附的 `[MouseCursors]` 表将 `Repair` 起始帧写为 150、`Eng
 
 ## x64 三维模型 GLB 美术
 
-战役和遭遇战支持载具、飞机、建筑炮塔、可见的三维抛射体和独立 VoxelAnim 残骸。配置示例见 [各类模型](game/glb/roles.ini)。示例文件名和节点名仅作说明，请替换成实际素材。使用 -LOG 时，rigid drawn 表示首次绘制，fallback to VXL 表示加载失败。
+战役和遭遇战支持载具、飞机、建筑炮塔、可见的三维抛射体和 VoxelAnim 残骸。配置示例见 [各类模型](game/glb/roles.ini)。示例文件名和节点名仅作说明，请替换成实际素材。使用 -LOG 时，rigid drawn 表示首次绘制，fallback to VXL 表示加载失败。
 
 - 飞机和抛射体在实际 Image 对应的美术节保留 Voxel=yes，使用 Model3D.Body。飞机跟随飞行姿态，抛射体使用弹道朝向。
 - 建筑在建筑美术节配置 Model3D.Turret 和可选的 Model3D.Barrel，规则保留 TurretAnimIsVoxel=yes。只有炮管为三维时保留 BarrelAnimIsVoxel=yes，仅指定 Model3D.Barrel。地基和主体沿用 SHP。单独绘制的炮管按 Model3D.Scale 缩放，保留原炮管支点偏移。阵营色只填所选部件实际使用的材质，不能把仅用于炮塔的材质也填给独立炮管。
-- 独立残骸使用 Model3D.Body，随原有翻滚和弹跳运动。ShareSource 借用的 VXL 图层不自动转换为 GLB 节点。抛射体和残骸取动作第 0 帧。
+- 独立残骸使用 Model3D.Body，随原有翻滚和弹跳运动。在残骸规则节中指定 ShareSource，并选择 ShareBodyData、ShareTurretData 或 ShareBarrelData 之一，即可复用来源的基础车体、炮塔或炮管。建议写在基础规则中，读档时仅在地图内设置的共享关系可能无法恢复。抛射体和残骸使用 HVA 第 0 帧。
+- Model3D.Animation 可填 GLB 内置刚性动画名或从零开始的 #序号。按游戏逻辑帧循环播放，同类实例同步。支持节点和父节点的位置、旋转、缩放，插值可用 STEP 或 LINEAR。未填写时保留原姿态。单独配置 HVA 的部件以 HVA 作为基础动作。选错片段、所选部件不受该动画影响或使用不支持的插值时，回退到原版素材。
+- 载具和飞机可在美术节用 Model3D.Animation.Move 指定移动时循环播放的片段。载具、飞机和建筑炮塔可用 Model3D.Animation.Fire 指定开火后播放一次的片段，再次发射时从头播放。两项均可省略，取值格式与 Model3D.Animation 相同。无需改动旧配置。
+- 每个部件优先使用开火动作，其次为移动动作，再回到基础动作。例如车体可在炮塔后坐时继续播放履带动作。开火片段控制的炮塔或炮管在播放期间暂停叠加对应的原生后坐。只有引擎记录了发射帧的武器才会触发。
 - 联机沿用原素材。未配置 GLB 或导入失败时仍需对应的 VXL/HVA，建议将其保留在包中。
 
 Ares 3.0p1 使用 VXL/HVA。启用 GLB 支持的 x64 构建允许在载具实际引用的美术节（即 Image）中添加下列项。保留 Voxel=yes 作为三维载具标记，Remapable=yes 用于阵营色。GLB 直接使用三角网格，未指定动作时不依赖 HVA。建议保留 VXL/HVA 供联机和加载失败时使用。示例见 [灰熊坦克](game/glb/grizzly.ini)。

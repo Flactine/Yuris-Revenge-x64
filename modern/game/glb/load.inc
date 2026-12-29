@@ -23,22 +23,84 @@ inline bool ReadAsset(const char* name, const char* ext, int limit, Bytes& bytes
 
 // A render-only association, deliberately outside serialized type layouts.
 // Created on the game thread and invalidated by the existing art lifecycle.
-using ArtMap = std::unordered_map<const ObjectTypeClass*, std::unique_ptr<ModelArt>>;
-static ArtMap* active = nullptr;
+struct Source { const ObjectTypeClass* type{}; };
+struct Borrowed { std::shared_ptr<Source> source; int slot{}; bool logged{}; };
+struct Styles;
+static Styles* active=nullptr;
 struct Styles {
-    ArtMap entries;
-    Styles() { active = &entries; }
-    ~Styles() { active = nullptr; }
+    std::unordered_map<const ObjectTypeClass*,std::unique_ptr<ModelArt>> entries;
+    std::unordered_map<const ObjectTypeClass*,std::shared_ptr<Source>> sources;
+    std::unordered_map<const ObjectTypeClass*,Borrowed> debris;
+    Styles() { active=this; }
+    ~Styles() { active=nullptr; }
 };
+static Styles& Registry() { static Styles styles; return styles; }
 ModelArt* Find(const ObjectTypeClass* type)
 {
-    if (!active || active->empty()) return nullptr;
-    const auto it = active->find(type);
-    return it == active->end() ? nullptr : it->second.get();
+    if (!active || active->entries.empty()) return nullptr;
+    const auto it=active->entries.find(type);
+    return it==active->entries.end() ? nullptr : it->second.get();
 }
 void Release(const ObjectTypeClass* type)
 {
-    if (active) active->erase(type);
+    if (!active) return;
+    active->entries.erase(type);
+    active->debris.erase(type);
+}
+void Retire(const ObjectTypeClass* type)
+{
+    if (!active) return;
+    auto it=active->sources.find(type);
+    if (it==active->sources.end()) return;
+    it->second->type=nullptr;
+    active->sources.erase(it);
+}
+void Share(const ObjectTypeClass* type,const ObjectTypeClass* source,int slot)
+{
+    if (Session.Type!=GAME_NORMAL && Session.Type!=GAME_SKIRMISH) return;
+    auto& styles=Registry();
+    if (!source) {
+        styles.debris[type]={nullptr,-1};
+        return;
+    }
+    auto& link=styles.sources[source];
+    if (!link) link=std::make_shared<Source>(Source{source});
+    styles.debris[type]={link,slot};
+}
+// A reload replaces art but keeps the type. Destruction detaches its link
+// in constant time, even if a new type reuses the same address.
+ModelArt* Debris(const ObjectTypeClass* type,int& slot,const VoxelDataStruct*& native)
+{
+    if (!active) return nullptr;
+    auto it=active->debris.find(type);
+    if (it==active->debris.end()) return Find(type);
+    auto& binding=it->second;
+    // Save files keep the sharing flag but no render registry pointers.
+    // Resolve once after all techno types have finished loading.
+    if (binding.slot<0) {
+        const auto* id=type->Name();
+        const auto* owner=RuleINI ? RuleINI->Get_TechnoType(id,"ShareSource") : nullptr;
+        int layer=-1;
+        if (owner) layer=RuleINI->Get_Bool(id,"ShareBodyData",false) ? 0 :
+            RuleINI->Get_Bool(id,"ShareTurretData",false) ? 1 :
+            RuleINI->Get_Bool(id,"ShareBarrelData",false) ? 2 : -1;
+        if (layer<0) { active->debris.erase(it); return nullptr; }
+        Share(type,owner,layer);
+    }
+    if (!binding.source) return nullptr;
+    auto* source=binding.source->type;
+    if (!source) { native=nullptr; return nullptr; }
+    native=binding.slot==0 ? &source->Voxel : binding.slot==1 ? &source->AuxVoxel : &source->AuxVoxel2;
+    auto* art=Find(source);
+    if (!art) return nullptr;
+    const int selected=DebrisSlot(art->role,binding.slot);
+    if (selected<0 || !art->model.Get(selected).triangles) return nullptr;
+    slot=selected;
+    if (!binding.logged) {
+        binding.logged=true;
+        DebugLog::Write("GLB [%s] shared debris from %s slot=%d",type->Name(),art->section.c_str(),slot);
+    }
+    return art;
 }
 
 bool Fetch(const char* section, ObjectTypeClass& type, Role role)
@@ -64,6 +126,12 @@ bool Fetch(const char* section, ObjectTypeClass& type, Role role)
         if (const auto* reason=variants.Read(cfg,unit.IsTurretEquipped,unit.TurretCount,unit.IsGattling,
                                             unit.WeaponStages,unit.NoSpawnAlt,get)) return fail(reason);
     } else keys=RigidNodes(cfg,role,get);
+    cfg.animation=get("Model3D.Animation");
+    if (role==Role::Vehicle || role==Role::Aircraft)
+        cfg.move=get("Model3D.Animation.Move");
+    if (role!=Role::Projectile && role!=Role::Debris)
+        cfg.fire=get("Model3D.Animation.Fire");
+    cfg.ticks=TICKS_PER_SECOND;
     cfg.team = get("Model3D.TeamColorMaterial");
     cfg.teams = get("Model3D.TeamColorMaterials");
     cfg.scale = float(ArtINI.Get_Float(section, "Model3D.Scale", 1.0));
@@ -100,6 +168,11 @@ bool Fetch(const char* section, ObjectTypeClass& type, Role role)
                 !DecodeMotion(frames,data.extra[variants.emptyHull-3])) return fail("invalid NoSpawnAlt motion");
         }
     }
+    if (!cfg.animation.empty()) {
+        DebugLog::Write("GLB [%s] clip %s ticks=%u/%u/%u",section,cfg.animation.c_str(),
+            unsigned(data.parts[0].clip.size()),unsigned(data.parts[1].clip.size()),
+            unsigned(data.parts[2].clip.size()));
+    }
     const auto& body = data.parts[0];
     int size[3];
     for (int i=0; i<3; ++i)
@@ -120,8 +193,9 @@ bool Fetch(const char* section, ObjectTypeClass& type, Role role)
         body.generated+data.parts[1].generated+data.parts[2].generated);
     DebugLog::Write("GLB [%s] emissive batches=%u/%u/%u", section,
                     body.emitters,data.parts[1].emitters,data.parts[2].emitters);
-    static Styles styles;
+    auto& styles=Registry();
     auto art = std::make_unique<ModelArt>();
+    art->role=role;
     if (auto lamps=get("Model3D.Headlights"); role==Role::Vehicle && !lamps.empty()) {
         float nose,side,reach;
         if (sscanf(lamps.c_str(),"%f , %f , %f %c",&nose,&side,&reach,&tail)==3) {
@@ -138,6 +212,7 @@ bool Fetch(const char* section, ObjectTypeClass& type, Role role)
             unsigned(variants.mode==Variants::Mode::Mount ? variants.slots.size() : 0),
             unsigned(variants.mode==Variants::Mode::Gattling ? variants.slots.size() : 0),
             variants.emptyHull,unsigned(data.extra.size()));
+    art->hasMove=!cfg.move.empty();
     art->section=section;
     art->variants=std::move(variants);
     art->model = std::move(data);

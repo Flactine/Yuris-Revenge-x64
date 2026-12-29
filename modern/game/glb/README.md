@@ -42,8 +42,39 @@ constructs a VXL stream, a voxel library, or synthetic HVA files. The body,
 turret and optional barrel are transformed with the game locomotor, turret
 pivot, relative heading and barrel elevation. A real single-layer external
 HVA is optional. Translation is scaled by 1/12 and a missing clip defaults
-to identity. Skins, morph targets, required extensions and native animation
-playback are unsupported.
+to identity.
+
+## Embedded actions
+
+Select embedded rigid clips by name or zero-based #index. All keys are
+optional. Each part independently selects the first applicable track.
+
+1. Model3D.Animation.Fire plays once on vehicles, aircraft and building
+   mounts. Elapsed ticks come from the actor's existing LastFireBulletFrame.
+   A later shot retriggers the clip. The animated turret or barrel replaces
+   that part's native recoil for the duration of the shot. Non-animated parts
+   retain ordinary motion. Weapons that never set the timestamp cannot trigger it.
+2. Model3D.Animation.Move loops on a moving vehicle or aircraft, using the
+   existing locomotor movement flag. A hull can keep moving while its turret fires.
+3. A part with a configured HVA uses that motion as its base.
+4. Model3D.Animation loops on the simulation clock. Otherwise use the bind pose.
+
+Loop phase follows the world clock. Stopping or leaving a fire clip resumes
+the current phase. Detached debris and projectiles receive no actor actions.
+The effects do not change weapon timing, aiming or muzzle coordinates.
+
+STEP and LINEAR support translation, scale and quaternion rotation on the
+mesh node or its ancestors. Each configured clip allows up to 1024 channels
+and 4096 ticks. A shared import budget across all three clips limits the
+total to 262144 keys and 262144 ancestor samples at depth up to 64.
+Validation reads each key once per selected clip to check order and range.
+Only the selected nodes and their parents are baked. The pose arrays use
+48 bytes per sampled part per tick. Drawing tests movement only for art
+that uses it and indexes a matrix in constant time without scanning actors,
+allocating instance state or queuing events. Existing type reload clears all
+clip data. A negative or future shot timestamp selects no fire animation.
+Unsupported clips, including morph weights or cubic splines, fall back to
+native assets. Skins and required extensions remain unsupported.
 
 The current Grizzly example uses Body and Turret with separate owner
 materials. Use Model3D.TeamColorMaterials=#1,#3 for the zero-based list,
@@ -68,9 +99,14 @@ a flattened indexed copy, never a live mesh or a graphics handle.
 Aircraft follow the locomotor and use the ground or bridge receiver.
 Existing Techno visibility, tint and brightness hooks run before
 compositing. Projectile facing comes from the projectile, debris
-rotation from the bounce matrix. Static projectiles and debris use
-motion frame zero. Use independent VoxelAnim types for GLB debris.
-Sharing a VXL layer via ShareSource does not select a GLB node.
+rotation from the bounce matrix. Projectiles and debris use HVA frame zero.
+Standalone debris selects Body. ShareSource with ShareBodyData,
+ShareTurretData or ShareBarrelData borrows the corresponding base mesh
+and materials without copying geometry. A render registry tracks source
+lifetimes with one link per type. Reloading art refreshes the lookup and
+source destruction invalidates it without a scan. On save restore the first
+draw rebuilds the association from rules after type loading. Use base rules
+for these keys since map-only overrides may be unavailable on restore.
 A fallback needs the corresponding native graphics. The meshes are
 visual assets and do not supply physics, targeting or new weapons.
 
@@ -255,15 +291,19 @@ samples into a reusable texture array slice via the 512x512 scratch target.
 Slices are rounded up to 32 texels, including a cleared margin. Each array
 grows only when needed, to a maximum of 4 MiB of sample data and 64 slices.
 Growth drops the old lookup but retains monotonically increasing pose IDs.
-The GPU picks the closest of up to three parts per subpixel, resolves color
-and projects a coverage mask using atomic OR. A second dispatch fills gaps
-using only the original mask. Both outputs are packed into one buffer.
+The GPU picks the closest of up to three parts per subpixel for color.
+For shadows it draws every selected opaque mesh independently into a common
+640 by 640 R8 target without depth testing. An orthographic projection
+recovers world height from view Y and Z and casts along the game sun.
+Coverage is the union of four subpixels, packed with color in one buffer.
 A miss reads back the packed RGB/index picture, optional emission and optional ground mask with
 one synchronous Map, retaining the normal CPU replay, clipping and lighting
-contract. This is not zero-copy. A hit in the 32-picture LRU does no draw,
-dispatch or readback. Lookups use the exact matrix per part and the ordered
-triple of generation IDs plus the sun direction and shadow time for the final image. A changed
-turret does not invalidate the hull. A changed shadow reuses all samples.
+contract. A per-model LRU retains up to 96 composites within 8 MiB of pixel
+payload. A hit avoids draws, dispatches and readback even after layer eviction.
+The key includes ordered part IDs and their exact matrices. A hit also checks
+the sun direction and shadow time before returning the final image. A changed
+turret retains hull color samples. On a changed sun angle the engine reuses
+the color geometry samples and draws a fresh silhouette.
 
 On older feature levels or compute failure the DX11 per-part readback path
 and CPU compositor are retained. If no compatible graphics context is
@@ -280,9 +320,12 @@ They exclude game logic and final battlefield composition.
 
 The orthographic projection interpolates depth and normal lighting at four sample positions
 per pixel. The compositor tests all visible parts against the same sample
-depths before choosing a palette index. A ground mask is reconstructed from
-visible surface heights with the engine's sun direction. Occluded surfaces
-cannot contribute to this approximate shadow. Palette remap, tint, shroud,
+depths before choosing a palette index. The shadow uses the full geometry,
+including triangles occluded by the turret in the camera view. Ground
+bounds are computed from projected part bounds, clipped to 320 by 320.
+Both paths use a 1/32 pixel vertex grid. The receiver is a flat plane at
+the object's origin. Slopes and cliff wrapping remain approximate.
+Palette remap, tint, shroud,
 clipping and world Z gradients are applied by the normal indexed sprite
 compositor (DX11 scene replay or software). There is no VXL pose, voxel
 projection shader or runtime shader compilation in this path. The first
@@ -300,8 +343,12 @@ On the fallback path each part uses a full matrix key, including HVA pose and hu
 an LRU capped at 64 entries and 4 MiB of sample payload. Rasterization clips
 to 256 by 256 with a CPU limit of 32 million bounding samples per part. A second
 32-slot direct-mapped cache stores the composite by per-part generation and
-shadow time. On a miss only the projected rectangles and bounded shadow
-margin are traversed to merge visibility and close one-pixel shadow gaps.
+shadow time. On a miss with shadows enabled the CPU fallback transforms
+each selected vertex and rasterizes opaque indexed triangles with the
+top-left rule. Camera samples alone omit hidden geometry. Work is bounded
+by the import limits and 32 million shadow bounding samples per composite.
+The fallback borrows the source part only within the owning type's pose
+cache lifetime. No second model copy or per-instance cache is needed.
 Color scheme and game surface addresses never enter the cached image.
-A five-minute shadow change does not reproject triangles. Both cache levels
+A five-minute shadow change reuses the camera layers. Both cache levels
 are destroyed with the type's art. There is no scan of units or type lists.

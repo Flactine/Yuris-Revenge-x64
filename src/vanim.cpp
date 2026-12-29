@@ -237,10 +237,14 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 		return;
 	}
 #ifdef YR_UNIT_GLB
-	auto* mesh=YR::Glb::Find(Class);
+	const VoxelDataStruct* native=&Class->Voxel;
+	int fragment=-1;
+	auto* mesh=YR::Glb::Debris(Class,fragment,native);
 	if (!mesh) {
-#endif
+	VoxelLibrary* voxlib=native ? native->VoxLib : nullptr;
+#else
 	VoxelLibrary * voxlib = Class->Voxel.VoxLib;
+#endif
 	if (voxlib == NULL) {
 		return;
 	}
@@ -302,7 +306,7 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 		const bool cast=!hidden && VoxelDrawer && DrawShapeShadows &&
 			GameExtensions::Battle::ExtraShadow(YR_B_DEBRIS,Class->Fetch_Heap_ID(),Class->Name());
 		const auto pose=Get_Isometric_View_Matrix()*BounceClass::Get_Matrix();
-		auto& img=YR::Glb::Rigid(*mesh,pose,0,nullptr,cast);
+		auto& img=YR::Glb::Rigid(*mesh,pose,0,nullptr,cast,false,fragment);
 		if (cast) {
 			auto* shade=VoxelDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD));
 			YR::Glb::Cast(*mesh,img,pixel,cliprect,shade,-4-TacticalMap->Z_Lepton_To_Pixel(z),Coord(Position).Z-z);

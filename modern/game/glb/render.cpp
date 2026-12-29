@@ -208,6 +208,10 @@ const Layer& Cache::Project(const Part& part, const Matrix& m, DeviceView gpu)
         }
     }
     auto layer=raster(part,m,gpu);
+    if (layer.w && layer.h) {
+        layer.caster=&part;
+        layer.pose=m;
+    }
     layer.generation=++serial;
     const size_t cost=layer.Cost();
     while (!recent.empty() && (recent.size()>=64 || bytes+cost>4*1024*1024)) {
@@ -236,6 +240,8 @@ Lighting Sun(float dx,float dy)
     return {l,unit(l[0],l[1],l[2]+1)};
 }
 
+#include "ground.inc"
+
 void Composite(const std::array<const Layer*,3>& layers, Bitmap& image, Bitmap* shadow, float dx, float dy)
 {
     int l=128,t=128,r=-128,b=-128;
@@ -252,11 +258,7 @@ void Composite(const std::array<const Layer*,3>& layers, Bitmap& image, Bitmap* 
     image.pixels.resize(image.w*image.h);
     const unsigned words=image.emissive ? 2 : 1;
     image.rgb.resize(image.pixels.size()*words);
-    if (shadow) {
-        shadow->x=l-32; shadow->y=t-32;
-        shadow->w=image.w+64; shadow->h=image.h+64;
-        shadow->pixels.assign(shadow->w*shadow->h,0);
-    }
+    if (shadow) GroundMask(layers,*shadow,dx,dy);
     const auto [light,halfway]=Sun(dx,dy);
     const Ramps* ramps=nullptr;
     for (auto p:layers) if (p && p->ramps) { ramps=p->ramps.get(); break; }
@@ -297,17 +299,6 @@ void Composite(const std::array<const Layer*,3>& layers, Bitmap& image, Bitmap* 
             int match=0;
             for (const auto& n:q) match+=n.color==v.color;
             if (match>best) { best=match; color=v.color; }
-            if (shadow) {
-                // Recover height from the 60 degree isometric view. Project
-                // visible surfaces onto the ground, independent of team color.
-                const auto i=&v-q;
-                const float u=x+.25f+.5f*(i&1), w=y+.25f+.5f*(i>>1);
-                const float height=std::max(0.f,.5f*v.depth-.8660254f*w);
-                int sx=int(std::floor(u+dx*height))-shadow->x;
-                int sy=int(std::floor(w+(dy+.8660254f)*height))-shadow->y;
-                if (unsigned(sx)<unsigned(shadow->w) && unsigned(sy)<unsigned(shadow->h))
-                    shadow->pixels[sy*shadow->w+sx]=1;
-            }
         }
         const auto pixel=(y-t)*image.w+x-l;
         image.pixels[pixel]=count>=2 ? color : 0;
@@ -320,19 +311,6 @@ void Composite(const std::array<const Layer*,3>& layers, Bitmap& image, Bitmap* 
             unsigned e=gain<<24;
             for (int k=0;k<3;++k) e|=((lamp[k]+2)/4)<<(8*k);
             image.rgb[pixel*words+1]=count>=2 ? e : 0;
-        }
-    }
-    if (shadow) {
-        // Projecting the camera-visible samples leaves hairline cracks on
-        // steep faces. Close only gaps bordered on both sides. The second
-        // bit marks additions so they never grow back into the source mask.
-        const int pitch=shadow->w;
-        for (int y=1;y<shadow->h-1;++y) {
-            auto* row=shadow->pixels.data()+pitch*y;
-            for (int x=1;x<pitch-1;++x) {
-                if (!row[x] && ((row[x-1]&row[x+1]&1) || (row[x-pitch]&row[x+pitch]&1)))
-                    row[x]=2;
-            }
         }
     }
 }

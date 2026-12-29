@@ -10482,7 +10482,7 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & nativeVoxel, int frame, int
 		if (!converter || !LogicalSurface) return;
 		auto& asset=draw->asset;
 		const auto* gun=adjustedGun ? &*adjustedGun : draw->barrel;
-		auto& image=YR::Glb::Rigid(asset,matrix,frame,gun,draw->cast);
+		auto& image=YR::Glb::Rigid(asset,matrix,frame,gun,draw->cast,false,-1,draw->action);
 		if (draw->cast && NormalDrawer) {
 			auto* shade=NormalDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD));
 			YR::Glb::Cast(asset,image,draw->receiver,cliprect,shade,

@@ -535,6 +535,8 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 #ifdef YR_UNIT_GLB
 		if (mesh) {
 			YR::Glb::RigidScope draw(this,*mesh);
+			draw.action=YR::Glb::Action::At(Frame,LastFireBulletFrame,
+				mesh->hasMove && Locomotion && Locomotion->Is_Moving_Now());
 			draw.receiver=shadow;
 			draw.receiverZ=receiverZ;
 			draw.altitude=Position.Z-receiverZ;

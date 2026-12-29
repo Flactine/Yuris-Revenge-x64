@@ -2379,11 +2379,12 @@ void BuildingClass::Draw_Voxel_Turret(Point2D xy, const Rect& rect, unsigned sho
 	const Cell cell = PositionCell;
 #ifdef YR_UNIT_GLB
 	auto* mesh=YR::Glb::Find(Class);
+	const auto action=YR::Glb::Action::At(Frame,LastFireBulletFrame);
 	const auto drawMesh=[&](Point2D point,const Matrix3D& pose,const Matrix3D* barrel) {
 		const int light=Map[cell].Brightness;
 		if (capture) {
 			if (capture->parts.size()>=2) return;
-			const auto& img=YR::Glb::Rigid(*mesh,pose,TurretAnimFrame,barrel,false,true).image;
+			const auto& img=YR::Glb::Rigid(*mesh,pose,TurretAnimFrame,barrel,false,true,-1,action).image;
 			const Rect bounds(point.X+img.x,point.Y+img.y,img.w,img.h);
 			const int z=Get_Z_Adjust(), level=Apparent_Brightness(light);
 			if (img.w>0 && img.w<=VOXEL_BITMAP_WIDTH && img.h>0 && img.h<=VOXEL_BITMAP_HEIGHT &&
@@ -2394,6 +2395,7 @@ void BuildingClass::Draw_Voxel_Turret(Point2D xy, const Rect& rect, unsigned sho
 		}
 		YR::Glb::RigidScope draw(this,*mesh);
 		draw.barrel=barrel;
+		draw.action=action;
 		this->Draw_Voxel(Class->IsTurretAnimAVoxel ? Class->AuxVoxel : Class->AuxVoxel2,
 			TurretAnimFrame,-1,nullptr,rect,point,pose,light,tint,SHAPE_NORMAL);
 	};
@@ -2463,11 +2465,19 @@ void BuildingClass::Draw_Voxel_Turret(Point2D xy, const Rect& rect, unsigned sho
 					key = -1;
 #endif
 				barrel_matrix.Translate(-vec2);
-				if (TurretRecoil.State != 0) {
+				if (TurretRecoil.State != 0
+#ifdef YR_UNIT_GLB
+					&& !(mesh && mesh->model.parts[0].Firing(action))
+#endif
+				) {
 					matrix.Translate_X(-TurretRecoil.TravelSoFar);
 					key = -1;
 				}
-				if (BarrelRecoil.State != 0) {
+				if (BarrelRecoil.State != 0
+#ifdef YR_UNIT_GLB
+					&& !(mesh && mesh->model.parts[1].Firing(action))
+#endif
+				) {
 					barrel_matrix.Translate_X(-BarrelRecoil.TravelSoFar);
 					key = -1;
 				}

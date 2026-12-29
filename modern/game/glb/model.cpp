@@ -33,13 +33,17 @@ struct Stream {
     const unsigned char* base;
     size_t count, stride, width;
 
-    Stream(const Model& m, int id, bool index = false, bool uv = false, bool tangent = false)
+    Stream(const Model& m, int id, bool index = false, bool uv = false, bool tangent = false, bool times = false)
     {
         const auto& a = m.accessors.at(id);
         const auto& v = m.bufferViews.at(a.bufferView);
         const auto& buf = m.buffers.at(v.buffer).data;
         require(!a.sparse.isSparse && (!a.normalized || uv) && a.count && a.count <= 6000000, "unsupported accessor");
-        if (uv) {
+        if (times) {
+            require(a.type==TINYGLTF_TYPE_SCALAR && a.componentType==TINYGLTF_COMPONENT_TYPE_FLOAT,
+                    "expected float animation time");
+            width=4;
+        } else if (uv) {
             require(a.type==TINYGLTF_TYPE_VEC2,"expected UV pair");
             if (!a.normalized && a.componentType==TINYGLTF_COMPONENT_TYPE_FLOAT) width=8;
             else if (a.normalized && a.componentType==TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT) width=4;
@@ -117,10 +121,11 @@ int select(const std::vector<T>& items, const std::string& key)
             found = i;
         }
     }
-    require(found >= 0, "configured node or material not found");
+    require(found >= 0, "configured node, material or animation not found");
     return found;
 }
 
+#include "animation.inc"
 #include "tangent.inc"
 #include "material.inc"
 
@@ -223,6 +228,7 @@ bool ValidMotion(const Bytes& hva)
 bool DecodeMotion(const Bytes& hva, Part& part)
 {
     if (!ValidMotion(hva) || !part.triangles) return false;
+    part.clip.clear();
     part.frames.resize(read<unsigned>(hva.data()+16));
     for (size_t i=0; i<part.frames.size(); ++i) {
         auto& frame = part.frames[i];
@@ -262,6 +268,10 @@ Result Import(Bytes data, const Config& cfg)
                 parent[c] = i;
             }
         }
+        ClipBudget budget;
+        Clip clip(m,cfg,cfg.animation,budget);
+        Clip move(m,cfg,cfg.move,budget);
+        Clip fire(m,cfg,cfg.fire,budget);
         Materials materials{m,cfg};
         // Preserve exact single names (including commas) on old art.
         require(cfg.team.empty() || cfg.teams.empty(),"conflicting team material keys");
@@ -298,11 +308,17 @@ Result Import(Bytes data, const Config& cfg)
             chosen[id]=true;
             part=load(m,cfg,id,materials,parent,vertices,indices);
             part.ramps=ramps;
+            clip.Bake(part.clip,id,parent);
+            move.Bake(part.move,id,parent);
+            fire.Bake(part.fire,id,parent);
         };
         for (size_t i=0;i<3;++i)
             if (!cfg.nodes[i].empty()) readPart(result.parts[i],cfg.nodes[i]);
         for (size_t i=0;i<result.extra.size();++i)
             readPart(result.extra[i],cfg.extraNodes[i]);
+        require(!clip.ticks || clip.used,"animation does not affect selected parts");
+        require(!move.ticks || move.used,"move clip does not affect selected parts");
+        require(!fire.ticks || fire.used,"fire clip does not affect selected parts");
         for (size_t i=0;i<m.materials.size();++i)
             require(!materials.owner[i] || materials.used[i],"team material invisible on selected parts");
         return result;

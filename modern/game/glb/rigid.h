@@ -19,11 +19,12 @@ struct RigidScope {
     Point2D receiver{0,0};
     int receiverZ{}, altitude{};
     bool cast{};
+    Action action{};
     RigidScope(const TechnoClass* owner, ModelArt& art) : actor(owner),asset(art) { current=this; }
     ~RigidScope() { current=previous; }
     RigidScope(const RigidScope&)=delete;
 };
-Picture& Rigid(ModelArt&,const Matrix3D&,int,const Matrix3D* barrel=nullptr,bool cast=false,bool frozen=false);
+Picture& Rigid(ModelArt&,const Matrix3D&,int,const Matrix3D* barrel=nullptr,bool cast=false,bool frozen=false,int fragment=-1,Action action={});
 void Paint(ModelArt&, Bitmap&, Point2D, const Rect&, const Blitter*,int,ZGradientType,int,
            unsigned short tint=0,bool shrouded=false,int predator=0);
 void Cast(ModelArt&, Picture&, Point2D, const Rect&,const Blitter*,int z,int altitude);

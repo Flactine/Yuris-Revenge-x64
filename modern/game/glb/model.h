@@ -15,7 +15,8 @@ constexpr int MaxFile = 64 * 1024 * 1024;
 struct Config {
     std::array<std::string, 3> nodes{"body", "", ""};
     std::vector<std::string> extraNodes;
-    std::string team, teams;
+    std::string team, teams, animation, move, fire;
+    int ticks=15;
     float scale = 1;
     Triple origin{};
     std::array<unsigned char, 768> palette{};
@@ -44,11 +45,27 @@ struct Batch {
     // XYZ signed 10-bit components, valid flag and mirror sign. Empty without normal mapping.
     std::vector<unsigned> tangents;
 };
+// The fire timestamp already belongs to the simulation. No render event
+// queue or per-instance state survives a save, pause or change of view.
+struct Action {
+    unsigned age=~0u;
+    bool moving=false;
+    static Action At(int frame,int lastShot,bool moving=false) {
+        return {lastShot>=0 && frame>=lastShot ? unsigned(frame-lastShot) : ~0u,moving};
+    }
+};
 struct Part {
     std::vector<Batch> batches;
     std::shared_ptr<const Ramps> ramps;
     Triple lo{1e4f,1e4f,1e4f}, hi{-1e4f,-1e4f,-1e4f};
     std::vector<Matrix> frames;
+    std::vector<Matrix> clip, move, fire;
+    bool Firing(Action action) const { return action.age<fire.size(); }
+    const Matrix& Motion(unsigned tick,unsigned clock,Action action={}) const {
+        if (Firing(action)) return fire[action.age];
+        if (action.moving && !move.empty()) return move[clock%move.size()];
+        return clip.empty() ? frames[tick%frames.size()] : clip[clock%clip.size()];
+    }
     unsigned triangles{}, remapped{}, normalBatches{}, generated{}, emitters{};
 };
 using PartIds = std::array<int,3>;

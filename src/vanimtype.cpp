@@ -169,6 +169,9 @@ bool VoxelAnimTypeClass::Read_INI(CCINIClass & ini)
 		if (IsSharesSourceData) {
 			TechnoTypeClass const * source = ini.Get_TechnoType(IniName, "ShareSource");
 			if (source) {
+#ifdef YR_UNIT_GLB
+				YR::Glb::Share(this,source,share_body_data ? 0 : share_turret_data ? 1 : 2);
+#endif
 				if (share_body_data) {
 					Voxel = source->Voxel;
 				} else if (share_turret_data) {
@@ -264,6 +267,9 @@ HRESULT STDMETHODCALLTYPE VoxelAnimTypeClass::Load(IStream *stream)
 		if (IsSharesSourceData || !YR::Glb::Fetch(GraphicName,*this,YR::Glb::Role::Debris))
 #endif
 		Fetch_Voxel_Image();
+#ifdef YR_UNIT_GLB
+		if (IsSharesSourceData) YR::Glb::Share(this,nullptr,-1);
+#endif
 
 		result = S_OK;
 	}

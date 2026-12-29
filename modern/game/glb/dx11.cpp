@@ -8,6 +8,8 @@
 #include "mesh_ps.h"
 #include "mesh_Resolve.h"
 #include "mesh_Shadow.h"
+#include "mesh_ground_vs.h"
+#include "mesh_ground_ps.h"
 #include <algorithm>
 #include <optional>
 

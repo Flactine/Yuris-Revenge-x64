@@ -1,9 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Inside YR::Glb, with the same RGB sprite lifetime as vehicle draws.
-static Matrix CameraPose(Matrix3D camera,const Part& part,int tick)
+static Matrix CameraPose(Matrix3D camera,const Part& part,int tick,ModelArt& art,Action action)
 {
     if (part.frames.empty()) return {};
-    auto f=part.frames[unsigned(tick)%part.frames.size()];
+    if (!art.loggedFire && part.Firing(action)) {
+        art.loggedFire=true;
+        YR::DebugLog::Write("GLB [%s] fire clip age=%u ticks=%u",art.section.c_str(),
+                            action.age,unsigned(part.fire.size()));
+    }
+    if (action.moving && !art.loggedMove && !part.move.empty() && !part.Firing(action)) {
+        art.loggedMove=true;
+        YR::DebugLog::Write("GLB [%s] move clip ticks=%u",art.section.c_str(),unsigned(part.move.size()));
+    }
+    auto f=part.Motion(unsigned(tick),unsigned(::Frame),action);
     if (f!=Identity) camera=camera*Matrix3D(f.data());
     Matrix m{};
     for (int j=0;j<3;++j) {
@@ -13,11 +22,12 @@ static Matrix CameraPose(Matrix3D camera,const Part& part,int tick)
     return m;
 }
 
-Picture& Rigid(ModelArt& asset,const Matrix3D& body,int tick,const Matrix3D* barrel,bool cast,bool frozen)
+Picture& Rigid(ModelArt& asset,const Matrix3D& body,int tick,const Matrix3D* barrel,bool cast,bool frozen,int fragment,Action action)
 {
     std::array<Matrix,3> poses{};
-    poses[0]=CameraPose(body,asset.model.parts[0],tick);
-    if (barrel) poses[1]=CameraPose(*barrel,asset.model.parts[1],tick);
+    const auto ids=fragment>=0 ? PartIds{fragment,-1,-1} : DefaultParts;
+    poses[0]=CameraPose(body,asset.model.Get(ids[0]),tick,asset,action);
+    if (barrel) poses[1]=CameraPose(*barrel,asset.model.parts[1],tick,asset,action);
     DeviceView gpu;
     if (!frozen && YR::Display::Is_Sprite_Capture_Active(LogicalSurface))
         YR::Display::Get_Game_D3D11_Device(gpu.device,gpu.context);
@@ -25,12 +35,12 @@ Picture& Rigid(ModelArt& asset,const Matrix3D& body,int tick,const Matrix3D* bar
     const int minutes=(sun.enabled || sun.shadows) ? sun.ShadowMinutes() : 660;
     const auto ray=YR::Display::SunRay::Vehicle(minutes);
     const int key=cast && (!sun.shadows || sun.opacity>0) ? minutes : -1;
-    auto* out=ComposeDX(gpu,asset,poses,key,ray.x,ray.y);
+    auto* out=ComposeDX(gpu,asset,poses,key,ray.x,ray.y,nullptr,ids);
     const bool combined=out!=nullptr;
     if (!out) {
         std::array<const Layer*,3> layers{};
         for (int i=0;i<(barrel ? 2 : 1);++i) {
-            const auto& part=asset.model.parts[i];
+            const auto& part=asset.model.Get(ids[i]);
             if (!part.frames.empty()) layers[i]=&asset.caches[i].Project(part,poses[i],gpu);
         }
         out=&asset.Resolve(layers,key,ray.x,ray.y);

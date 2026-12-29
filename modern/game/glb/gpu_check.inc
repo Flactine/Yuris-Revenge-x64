@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -68,6 +69,34 @@ void gpuCheck(const char* mode, const char* path, bool pbr)
           "disable shadow without reprojecting");
     check(!ComposeDX({},art,matrices,0,0,0),"missing device");
     {
+        // Identical camera silhouettes at two depths. The rear part has
+        // no visible samples, but its ground projection must still exist.
+        ModelArt hidden;
+        hidden.model.parts[0]=part;
+        hidden.model.parts[1]=part;
+        Matrix rearPose=side,nearby=side;
+        rearPose[11]=0;
+        nearby[11]=24;
+        std::array<Matrix,3> views{nearby,rearPose,{}};
+        ResolveStats counts{};
+        auto* frontOnly=ComposeDX(gpu,hidden,views,660,-.9f,.4f,&counts,{0,-1,-1});
+        check(frontOnly && counts.shadowDraws==1,"single caster");
+        auto* both=ComposeDX(gpu,hidden,views,660,-.9f,.4f,&counts,{0,1,-1});
+        check(both && counts.shadowDraws==3,"two casters");
+        compare(frontOnly->image,both->image,"hidden part changes no color");
+        const auto coverage=[](const Bitmap& mask) {
+            return std::count(mask.pixels.begin(),mask.pixels.end(),1);
+        };
+        check(coverage(frontOnly->shadow)>0 && coverage(both->shadow)>coverage(frontOnly->shadow),
+              "occluded caster must contribute");
+        auto& nearLayer=hidden.caches[0].Project(hidden.model.parts[0],nearby);
+        auto& farLayer=hidden.caches[1].Project(hidden.model.parts[1],rearPose);
+        auto& cpuCast=hidden.Resolve({&nearLayer,&farLayer,nullptr},660,-.9f,.4f);
+        compare(cpuCast.shadow,both->shadow,"hidden caster mask parity");
+        check(ComposeDX(gpu,hidden,views,660,-.9f,.4f,&counts,{0,1,-1})==both &&
+              counts.shadowDraws==3 && counts.maps==2,"shadow cache reuses complete silhouette");
+    }
+    {
         // Repeated poses must switch meshes without aliasing cached layers,
         // final colors or cast shadows. Keep the hull across turret changes.
         ModelArt modes;
@@ -104,6 +133,8 @@ void gpuCheck(const char* mode, const char* path, bool pbr)
         check(verify({4,-1,-1})!=hullOnly && counts.draws==5,"undocked hull");
         check(counts.draws==5 && counts.maps==5 && verify({0,-1,-1})==hullOnly &&
               counts.maps==5,"dock again");
+        verify({1,-1,-1}); // Only the detached turret, drawn at the debris pose.
+        verify({2,-1,-1});
     }
     ModelArt painted;
     painted.model=Import(triangle(true),testPalette());
@@ -228,6 +259,18 @@ void gpuCheck(const char* mode, const char* path, bool pbr)
         matrices[0][3]=float(j)+.13f;
         check(ComposeDX(gpu,art,matrices,660,-.55f,.3f)!=nullptr,"eviction");
     }
+    ResolveStats hot{};
+    for (int j=0;j<70;++j) {
+        matrices[0][3]=float(j)+.13f;
+        check(ComposeDX(gpu,art,matrices,660,-.55f,.3f,&hot)!=nullptr,"hot cycle");
+    }
+    check(!hot.maps && !hot.draws,"composite reuse after layer eviction");
+    for (int j=70;j<105;++j) {
+        matrices[0][3]=float(j)+.13f;
+        check(ComposeDX(gpu,art,matrices,660,-.55f,.3f),"evict finished sprites");
+    }
+    matrices[0][3]=.13f;
+    check(ComposeDX(gpu,art,matrices,660,-.55f,.3f,&hot) && hot.maps==1,"bounded finished LRU");
     matrices[0][1]=12;
     matrices[0][3]=.13f;
     check(ComposeDX(gpu,art,matrices,660,-.55f,.3f)!=nullptr,"grow array");
@@ -318,6 +361,8 @@ void gpuCheck(const char* mode, const char* path, bool pbr)
                     compare(prior[i].image,frame->image,"tank color mismatch");
                     compare(prior[i].shadow,frame->shadow,"tank shadow mismatch");
                 }
+                check(stats.maps==33 && stats.draws==66 && stats.shadowDraws==66,
+                      "warm rotation must survive atlas eviction");
                 std::cout<<"packed_bytes="<<stats.bytes<<" maps="<<stats.maps<<" ";
             }
             std::cout<<(mode==2?"Resident":mode==1?"DX11":"CPU")<<" cold_us="<<Us(cold-start).count()

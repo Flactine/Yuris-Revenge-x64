@@ -4,6 +4,7 @@
 #include <list>
 #include <unordered_map>
 class ObjectTypeClass;
+struct VoxelDataStruct;
 struct ID3D11Device;
 struct ID3D11DeviceContext;
 namespace YR::Glb {
@@ -21,6 +22,9 @@ struct Lighting {
 };
 Lighting Sun(float dx, float dy);
 struct Layer {
+    // Owned by the same type as the pose cache. Used only by the CPU fallback.
+    const Part* caster{};
+    Matrix pose{};
     size_t generation{};
     int x{}, y{}, w{}, h{};
     bool gpu{}, emissive{};
@@ -39,6 +43,12 @@ struct Bitmap {
     std::vector<unsigned> rgb;
     bool emissive{};
 };
+struct Ground {
+    std::array<Matrix,3> projection{};
+    int lower[2]{160,160}, upper[2]{-160,-160};
+    void Add(int,const Part&,const Matrix&,float dx,float dy);
+    void Bounds(Bitmap&) const;
+};
 struct Pose {
     const Part* part;
     Matrix view;
@@ -56,7 +66,14 @@ struct Picture {
     float dx{}, dy{};
     Bitmap image, shadow;
 };
+enum class Role { Vehicle, Aircraft, Projectile, Turret, Barrel, Debris };
+inline int DebrisSlot(Role role,int slot) {
+    if (role==Role::Turret) return slot-1;
+    if (role==Role::Barrel) return slot==2 ? 0 : -1;
+    return slot;
+}
 struct ModelArt {
+    Role role=Role::Vehicle;
     ~ModelArt();
     Result model;
     std::string section;
@@ -67,15 +84,15 @@ struct ModelArt {
     std::array<Picture,32> pictures;
     Picture& Resolve(const std::array<const Layer*,3>&, int minutes, float dx, float dy);
     bool logged = false;
+    bool hasMove{}, loggedMove{}, loggedFire{};
 };
 struct ResolveStats {
-    size_t draws{}, maps{}, bytes{};
+    size_t draws{}, maps{}, bytes{}, shadowDraws{};
 };
 Picture* ComposeDX(DeviceView, const ModelArt&, const std::array<Matrix,3>&, int minutes,
                    float dx, float dy, ResolveStats* stats=nullptr, PartIds selected=DefaultParts);
 void Composite(const std::array<const Layer*,3>& layers, Bitmap& picture,
                Bitmap* shadow = nullptr, float dx = 0, float dy = 0);
-enum class Role { Vehicle, Aircraft, Projectile, Turret, Barrel, Debris };
 // Map native rigid roles to contiguous mesh and motion slots. A building's
 // visible base is SHP, so slot zero is its rotating turret or lone gun.
 template<class Get>
@@ -96,4 +113,7 @@ std::array<const char*,3> RigidNodes(Config& cfg, Role role, Get get)
 bool Fetch(const char*, ObjectTypeClass&, Role);
 ModelArt* Find(const ObjectTypeClass*);
 void Release(const ObjectTypeClass*);
+void Retire(const ObjectTypeClass*);
+void Share(const ObjectTypeClass*,const ObjectTypeClass*,int slot);
+ModelArt* Debris(const ObjectTypeClass*,int& slot,const VoxelDataStruct*& native);
 }

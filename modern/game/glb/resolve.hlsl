@@ -6,12 +6,12 @@ Texture2DArray<uint4> barrel : register(t2);
 #include "lighting.inc"
 Texture2D<uint> ramps : register(t3);
 RWBuffer<uint> outputWords : register(u0);
-RWBuffer<uint> coverage : register(u1);
+Texture2D<uint> coverage : register(t4);
 cbuffer Bounds : register(b0) {
     int4 origin01;
     int4 origin2Image;
-    uint width, height, shadowStart, castShadow;
-    float2 sun;
+    uint width, height, shadowStart, padding;
+    uint2 shadowSize;
     uint hasTurret, hasBarrel;
     uint4 slices;
     float4 light, halfway;
@@ -50,14 +50,6 @@ uint2 resolvePixel(uint pixel)
                 gain=max(gain,q.w>>24);
             }
             ++count;
-            if (castShadow) {
-                float2 p=xy+.25+.5*offset;
-                precise float h=max(0.f,.5f*asfloat(q.x)-.8660254f*p.y);
-                precise float2 ground=p+sun*h;
-                int2 target=int2(floor(ground))-origin2Image.zw+32;
-                if (all(uint2(target)<uint2(width+64,height+64)))
-                    InterlockedOr(coverage[target.y*(width+64)+target.x],1u);
-            }
         }
     }
     if (count<2) return 0;
@@ -84,19 +76,18 @@ void Resolve(uint3 tid:SV_DispatchThreadID)
     if (slices.w) outputWords[at+1]=pixel.y;
 }
 
-// Read only the original mask. Added pixels must never seed more coverage.
+// Four samples per ground pixel, packed with the shaded sprite for one readback.
 [numthreads(64,1,1)]
 void Shadow(uint3 tid:SV_DispatchThreadID)
 {
-    uint base=tid.x*4, packed=0, pitch=width+64, rows=height+64;
+    uint base=tid.x*4, packed=0, pitch=shadowSize.x, rows=shadowSize.y;
     if (base>=pitch*rows) return;
     [unroll] for (uint j=0;j<4;++j) {
         uint pos=base+j;
         if (pos<pitch*rows) {
-            uint x=pos%pitch,y=pos/pitch,c=coverage[pos];
-            if (!c && x && x+1<pitch && y && y+1<rows &&
-                ((coverage[pos-1]&coverage[pos+1]) || (coverage[pos-pitch]&coverage[pos+pitch])))
-                c=2;
+            int3 p=int3(2*(pos%pitch),2*(pos/pitch),0);
+            uint c=coverage.Load(p)|coverage.Load(p+int3(1,0,0))|
+                   coverage.Load(p+int3(0,1,0))|coverage.Load(p+int3(1,1,0));
             packed|=c<<(8*j);
         }
     }

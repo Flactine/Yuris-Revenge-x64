@@ -44,8 +44,10 @@ static void Draw(UnitClass& unit, UnitTypeClass& art, ModelArt& asset,
     if (YR::Display::Is_Sprite_Capture_Active(LogicalSurface))
         YR::Display::Get_Game_D3D11_Device(gpu.device,gpu.context);
     const auto view=Get_Isometric_View_Matrix();
+    const auto action=Action::At(::Frame,unit.LastFireBulletFrame,
+        asset.hasMove && !unit.IsInTransport && unit.Locomotion->Is_Moving_Now());
     auto part=[&](int i, const Matrix3D& pose, int tick) {
-        matrices[i]=CameraPose(view*pose,mesh(i),tick);
+        matrices[i]=CameraPose(view*pose,mesh(i),tick,asset,action);
     };
     part(0,hull,frame);
     const int count=int(mesh(1).frames.size());
@@ -54,8 +56,16 @@ static void Draw(UnitClass& unit, UnitTypeClass& art, ModelArt& asset,
         hull.Rotate_Z(unit.SecondaryFacing.Current().As_Radian32()-unit.PrimaryFacing.Current().As_Radian32());
         const int turret=GameExtensions::Battle::TurretFrame(unit,art.Fetch_Heap_ID(),frame,
             unit.TurretAnimFrame,count,multi || frame ? frame : unit.TurretAnimFrame%count);
-        part(1,hull,turret);
+        // The engine advances turret and gun recoil independently. An
+        // authored shot replaces recoil only on the animated part.
+        if (unit.TurretRecoil.State && !mesh(1).Firing(action)) {
+            Matrix3D mount=hull;
+            mount.Translate_X(-unit.TurretRecoil.TravelSoFar);
+            part(1,mount,turret);
+        } else part(1,hull,turret);
         if (!mesh(2).frames.empty()) {
+            if (unit.BarrelRecoil.State && !mesh(2).Firing(action))
+                hull.Translate_X(-unit.BarrelRecoil.TravelSoFar);
             hull.Rotate_Y(-unit.BarrelPitch.Current().As_Radian32());
             part(2,hull,turret);
         }

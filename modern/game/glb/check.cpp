@@ -89,6 +89,45 @@ Bytes triangle(bool textured=false, const char* normal=nullptr, int sign=0, bool
     }
     return data;
 }
+Bytes animated(const char* interpolation="LINEAR",float end=1)
+{
+    auto a=triangle();
+    unsigned jsonBytes{};
+    std::memcpy(&jsonBytes,a.data()+12,4);
+    std::string json(a.begin()+20,a.begin()+20+jsonBytes);
+    auto replace=[&](const char* key,const std::string& text) {
+        json.replace(json.find(key),std::strlen(key),text);
+    };
+    replace(R"("byteLength":76)", R"("byteLength":140)");
+    replace(R"("byteLength":3}])",R"("byteLength":3},{"buffer":0,"byteOffset":76,"byteLength":8},
+        {"buffer":0,"byteOffset":84,"byteLength":24},{"buffer":0,"byteOffset":108,"byteLength":32}])");
+    replace(R"("SCALAR"}])",std::string(R"("SCALAR"},
+        {"bufferView":2,"componentType":5126,"count":2,"type":"SCALAR"},
+        {"bufferView":3,"componentType":5126,"count":2,"type":"VEC3"},
+        {"bufferView":4,"componentType":5126,"count":2,"type":"VEC4"}],
+        "animations":[{"name":"idle","channels":[
+          {"sampler":0,"target":{"node":0,"path":"translation"}},
+          {"sampler":1,"target":{"node":2,"path":"rotation"}}],
+          "samplers":[{"input":3,"output":4,"interpolation":")")+interpolation+
+          R"("},{"input":3,"output":5}]},
+        {"name":"roll","channels":[{"sampler":0,"target":{"node":0,"path":"translation"}}],
+          "samplers":[{"input":3,"output":4}]},
+        {"name":"shot","channels":[{"sampler":0,"target":{"node":2,"path":"rotation"}}],
+          "samplers":[{"input":3,"output":5}]}])");
+    while (json.size()%4) json+=' ';
+    const unsigned h[]={0x46546c67,2,unsigned(json.size()+168),unsigned(json.size()),0x4e4f534a};
+    const unsigned chunk[]={140,0x004e4942u};
+    const float sample[]={0,end,1,2,3,1,2,7,0,0,0,1,0,0,1,0};
+    Bytes out;
+    auto put=[&](const auto& v){
+        auto* p=reinterpret_cast<const unsigned char*>(&v);
+        out.insert(out.end(),p,p+sizeof(v));
+    };
+    put(h);out.insert(out.end(),json.begin(),json.end());put(chunk);
+    out.insert(out.end(),a.end()-76,a.end());put(sample);
+    return out;
+}
+
 Bytes lampTriangle()
 {
     return triangle(true,nullptr,0,false,
@@ -114,6 +153,50 @@ int main(int argc, char** argv)
     try {
         if (argc>1) { gpuCheck(argv[1],argc>2 ? argv[2] : nullptr,argc>3 && std::string(argv[3])=="pbr"); return 0; }
         {
+            Config c;
+            c.animation="idle"; c.ticks=2; c.scale=3;
+            c.nodes={"body","tur","barrel"};
+            auto a=Import(animated(),c);
+            check(a.error.empty(),a.error.c_str());
+            auto& body=a.parts[0];
+            check(body.clip.size()==2 && body.Motion(0,0)==Identity &&
+                  body.Motion(0,1)[3]==6 && body.Motion(0,2)==Identity &&
+                  a.parts[2].clip.empty(),"parent translation and loop");
+            const auto& spin=a.parts[1].Motion(0,1);
+            check(std::abs(spin[9]-1)<.001f && std::abs(spin[6]+1)<.001f,"quaternion slerp");
+            c.animation="#0";
+            check(Import(animated("STEP"),c).parts[0].clip.at(1)==Identity,"step interpolation");
+            check(!Import(animated("LINEAR",0),c).error.empty(),"duplicate key time");
+            check(!Import(animated("LINEAR",3000),c).error.empty(),"clip limit");
+            c.animation="missing";
+            check(!Import(animated(),c).error.empty(),"absent clip");
+            c.animation.clear();
+            check(Import(animated(),c).parts[0].clip.empty(),"opt in only");
+            c.move="roll";
+            c.fire="#2";
+            auto rig=Import(animated(),c);
+            check(rig.error.empty(),rig.error.c_str());
+            auto& hull=rig.parts[0];
+            auto& turret=rig.parts[1];
+            const auto both=Action::At(11,10,true);
+            check(hull.Motion(0,11,both)[3]==6 && turret.Motion(0,11,both)==spin &&
+                  !hull.Firing(both) && turret.Firing(both),"moving hull and firing turret");
+            check(hull.Motion(0,11)==Identity && turret.Motion(0,11)==Identity &&
+                  turret.Motion(0,12,Action::At(12,10))==Identity &&
+                  turret.Motion(0,13,Action::At(13,10))==Identity,"stop and one shot only");
+            check(turret.Motion(0,11,Action::At(11,11))==Identity &&
+                  turret.Firing(Action::At(11,11)) && !turret.Firing(Action::At(0,-100)) &&
+                  !turret.Firing(Action::At(11,12)),"burst restart and invalid timestamps");
+            hull.fire={Identity};
+            check(hull.Motion(0,11,Action::At(11,11,true))==Identity &&
+                  hull.Motion(0,13,Action::At(13,11,true))[3]==6,"resume move after fire");
+            c.nodes[1].clear();
+            check(!Import(animated(),c).error.empty(),"fire on unselected part");
+            c.fire.clear();
+            c.move="missing";
+            check(!Import(animated(),c).error.empty(),"bad move clip");
+        }
+        {
             std::unordered_map<std::string,std::string> tags;
             auto get=[&](const char* k,const char* def) {
                 auto it=tags.find(k);
@@ -121,6 +204,10 @@ int main(int argc, char** argv)
             };
             Config c;
             tags={{"Model3D.Turret","tur"},{"Model3D.Barrel","barrel"}};
+            check(DebrisSlot(Role::Vehicle,1)==1 && DebrisSlot(Role::Turret,0)==-1 &&
+                  DebrisSlot(Role::Turret,1)==0 && DebrisSlot(Role::Turret,2)==1 &&
+                  DebrisSlot(Role::Barrel,2)==0 && DebrisSlot(Role::Barrel,1)==-1,
+                  "shared debris remaps the correct source layer");
             const auto mount=RigidNodes(c,Role::Turret,get);
             auto site=Import(triangle(),c);
             check(site.error.empty() && site.parts[0].triangles==1 && site.parts[1].triangles==1 &&
