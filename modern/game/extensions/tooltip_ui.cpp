@@ -64,11 +64,11 @@ namespace {
 struct Appearance {
     uint64_t service{};
     int radius{}, fadeIn{}, fadeOut{}, tick{}, absent{}, cameraX{}, cameraY{};
-    bool drawn{}, sidebar{}, overlay{};
+    bool drawn{}, sidebar{}, overlay{}, coverage{};
     Rect box{0,0,0,0};
     std::wstring text;
     std::vector<unsigned short> pixels;
-    unsigned tint{}, border{}, opacity{};
+    unsigned tint{}, border{}, opacity{}, inkRGB{};
     float blur{};
     const void* face{};
 
@@ -103,15 +103,18 @@ struct Appearance {
         const int w = box.Width, h = box.Height;
         if (box.X < 0 || box.Y < 0 || w > dst.Get_Width()-box.X || h > dst.Get_Height()-box.Y) return false;
         const int r = std::min(radius,std::min(w,h)/2);
+        const int pitch = coverage ? w*2 : w;
         if (overlay) {
             constexpr auto slot = BattleHud::TooltipSlot;
-            Set_Battle_Hud(pixels.data(),w*2,{box.X,box.Y,box.X+w,box.Y+h},slot,opacity*alpha/1000);
+            Set_Battle_Hud(pixels.data(),pitch*2,{box.X,box.Y,box.X+w,box.Y+h},slot,opacity*alpha/1000);
             if (!(battleHud.mask & (1u<<slot))) return false;
             auto& layer = battleHud.layers[slot];
             layer.backdropRGB = tint;
             layer.opacity = alpha;
             layer.cornerRadius = r;
             layer.border565 = border;
+            layer.glyphCoverage = coverage;
+            layer.inkRGB = inkRGB;
             // The native backdrop filter only supports rectangular coverage.
             layer.backdropBlur = r || alpha != 1000 ? 0 : blur;
             return true;
@@ -132,15 +135,19 @@ struct Appearance {
             auto* row = canvas + y*stride;
             const int dy = std::max(0,2*(r-std::min(y,h-1-y))-1);
             for (int x=0; x<w; ++x) {
-                unsigned src = pixels[y*w+x];
+                unsigned src = pixels[y*pitch+x];
+                unsigned mask = coverage ? pixels[y*pitch+x+w] : 0xf81f;
                 if (dy && (x<r || x>=w-r)) {
                     const int dx = 2*(r-std::min(x,w-1-x))-1;
                     const int d = dx*dx+dy*dy;
                     if (d>4*r*r) continue;
-                    if (d>4*(r-1)*(r-1)) src=border;
+                    if (d>4*(r-1)*(r-1)) { src=border; mask=255; }
                 }
-                row[x] = src == 0xf81f ? YR::Text::Blend565(row[x],bg,bgAlpha) :
-                    YR::Text::Blend565(row[x],src,inkAlpha);
+                if (mask > 255 && src == 0xf81f) row[x] = YR::Text::Blend565(row[x],bg,bgAlpha);
+                else {
+                    const auto fg = YR::Text::Blend565(row[x],src,inkAlpha);
+                    row[x] = mask >= 255 ? fg : YR::Text::Blend565(YR::Text::Blend565(row[x],bg,bgAlpha),fg,mask);
+                }
             }
         }
         dst.Unlock();
@@ -151,20 +158,30 @@ struct Appearance {
 
     bool Paint(Surface& dst, const Rect& area, const wchar_t* value, unsigned rgb, int opacityPercent,
         float blurSize, const PhobosTooltipV1* api) {
-        if (!Active() || !value || !*value || !BitFont::Instance || !BitText::Instance) return false;
+        const bool vector = YR::Text::Enabled();
+        // The unanimated separate HUD also uses keyed storage, so vector
+        // tips there need the same coverage even with all effects disabled.
+        if (!Active() && !(vector && &dst!=SidebarSurface && SeparateHud())) return false;
+        if (!value || !*value || !BitFont::Instance || !BitText::Instance) return false;
         const int w=area.Width, h=area.Height;
         if (w<=8 || h<=4 || w>dst.Get_Width() || h>dst.Get_Height()) return false;
         auto& font = *BitFont::Instance;
         const auto ink = unsigned(DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C));
+        inkRGB = (unsigned(DAT_00B0FA1C.Get_Red())<<16) | (unsigned(DAT_00B0FA1C.Get_Green())<<8) |
+            unsigned(DAT_00B0FA1C.Get_Blue());
         const bool same = text == value;
-        if (!same || w!=box.Width || h!=box.Height || face!=font.InternalPTR || border!=ink) {
+        if (!same || w!=box.Width || h!=box.Height || face!=font.InternalPTR || border!=ink || coverage!=vector) {
             text=value;
             border=ink;
             face=font.InternalPTR;
-            pixels.resize(size_t(w)*h);
-            BSurface image(w,h,2,pixels.data());
+            coverage=vector;
+            const int pitch=coverage ? w*2 : w;
+            pixels.resize(size_t(pitch)*h);
+            BSurface image(pitch,h,2,pixels.data());
             image.Fill(0xf81f);
-            image.Draw_Rect(image.Get_Rect(),ink);
+            image.Draw_Rect(Rect(0,0,w,h),ink);
+            if (coverage && ink==0xf81f) image.Draw_Rect(Rect(w,0,w,h),255);
+            YR::Text::TooltipGlyphScope capture(coverage ? pixels.data() : nullptr);
             auto saved=font.Bounds;
             const auto clip=font.SetClipMode(true);
             const auto color=font.Color;

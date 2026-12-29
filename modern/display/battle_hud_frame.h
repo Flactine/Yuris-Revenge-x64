@@ -107,7 +107,7 @@ public:
             if (!layer.data || !layer.revision || r.left < 0 || r.top < 0 ||
                 r.right <= r.left || r.bottom <= r.top ||
                 r.right > source.logical.cx || r.bottom > source.logical.cy) return Fail();
-            const auto row = std::size_t(r.right - r.left) * sizeof(unsigned short);
+            const auto row = std::size_t(layer.RowWidth()) * sizeof(unsigned short);
             const auto height = std::size_t(r.bottom - r.top);
             auto& image = images[index];
             // Count even the old layers we have not reached yet. A resize

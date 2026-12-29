@@ -404,8 +404,8 @@ int32_t __cdecl BuildOrder(uint64_t token,const YR_BuildOrderV1* req,YR_BuildRes
     return 1;
 } catch (...) { return YR_SIM_REJECTED; }
 const YR_ActionsV1* Actions() noexcept {
-    static constexpr YR_QuickActionsV1 table{{{{sizeof(table),RegisterParameters,Transport,State,References::CopyType,PlanDeploy,RegisterRates,RegisterAfter,Place,CheckedConversion,BuildOrder,RegisterWarp,RegisterCrew,References::Catalog,BindPorts,BindDisguises,BindSpawnSlots,BindLossRules,BindTransitions,BindInitialHealth,BindHitRule,BindOmniAim,BindFastBoard,BindQuickUnload,BindSlaveRelease,BindSurvivors,BindBoardingHeal,BindReserveDock,BindMovement,BindInitialFacing,BindCabin,BindJetTilt,BindCrush,BindCloak,ReadSeats,BindParasite,RegisterScatterParent,RegisterAnimationPlacement},WatchCargo},WatchRetirement},BindQuickQuote};
-    return &table.base.base.base;
+    static constexpr YR_ProjectileActionsV1 table{{{{{sizeof(table),RegisterParameters,Transport,State,References::CopyType,PlanDeploy,RegisterRates,RegisterAfter,Place,CheckedConversion,BuildOrder,RegisterWarp,RegisterCrew,References::Catalog,BindPorts,BindDisguises,BindSpawnSlots,BindLossRules,BindTransitions,BindInitialHealth,BindHitRule,BindOmniAim,BindFastBoard,BindQuickUnload,BindSlaveRelease,BindSurvivors,BindBoardingHeal,BindReserveDock,BindMovement,BindInitialFacing,BindCabin,BindJetTilt,BindCrush,BindCloak,ReadSeats,BindParasite,RegisterScatterParent,RegisterAnimationPlacement},WatchCargo},WatchRetirement},BindQuickQuote},BindTrajectory,ShotMetrics};
+    return &table.base.base.base.base;
 }
 bool ApplyTransitions(TechnoClass& actor,const HouseClass* previous) noexcept {
     if (!N::OnSimulationThread() || !transitionsActive || N::Detail::localAccess ||

@@ -53,6 +53,32 @@ inline unsigned short Blend565(unsigned dst, unsigned ink, unsigned alpha)
     return static_cast<unsigned short>(channel(11, 31) | channel(5, 63) | channel(0, 31));
 }
 
+// Only the retained tooltip opts in. Its right half stores a coverage word
+// per color pixel. An untouched word is the fill key, so ordinary bitmap
+// art and opaque runs in the left half still work without a second pass.
+struct TooltipGlyphScope {
+    static inline thread_local unsigned short* target{};
+    unsigned short* previous = target;
+    explicit TooltipGlyphScope(unsigned short* buffer) { target = buffer; }
+    ~TooltipGlyphScope() { target = previous; }
+    TooltipGlyphScope(const TooltipGlyphScope&) = delete;
+
+    static void Write(unsigned short* dst, unsigned short* mask, const unsigned char* src,
+        int count, unsigned short ink)
+    {
+        // Only visited on a tooltip cache miss, over the same clipped span
+        // that would otherwise be blended with the key. Preserve bold overlap.
+        for (int x = 0; x < count; ++x) {
+            const unsigned a = src[x];
+            if (!a) continue;
+            const unsigned old = mask[x] <= 255 ? mask[x] : (dst[x] == 0xf81f ? 0u : 255u);
+            const unsigned combined = a + (old * (255 - a) + 127) / 255;
+            dst[x] = !old || dst[x] == ink ? ink : Blend565(dst[x], ink, (a * 255 + combined / 2) / combined);
+            mask[x] = static_cast<unsigned short>(combined);
+        }
+    }
+};
+
 inline void BlendGlyphRow(unsigned short* dst, const unsigned char* coverage, int count, unsigned ink)
 {
     if (count >= 8 && Simd::raster.glyph)

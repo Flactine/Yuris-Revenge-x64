@@ -146,12 +146,46 @@ struct SpriteRasterCommand {
     // between the CPU replay, the clipped publication and the GPU raster.
     unsigned lightOffset{}, lightStride{};
     static constexpr unsigned PairedLight = 0x80000000u;
-    unsigned Light_Step() const { return (lightStride >> 31) + 1u; }
+    // 01 in the two high bits selects an RGB companion plane. The existing
+    // paired facade encodings start with 1, ordinary gain strides with 00.
+    static constexpr unsigned RgbPlane=0x40000000u;
+    bool Has_RGB() const { return (lightStride&0xc0000000u)==RgbPlane; }
+    static constexpr unsigned RgbEmission=0x10000000u;
+    bool Has_Emission_RGB() const { return Has_RGB() && (lightStride & RgbEmission); }
+    unsigned Light_Step() const { return Has_RGB() ? (Has_Emission_RGB() ? 8u : 4u) : (lightStride >> 31) + 1u; }
+    unsigned Light_Index(unsigned index) const {
+        return Has_RGB() && (index<16 || index>31) ? (lightStride>>20)&255u : index;
+    }
+    unsigned short Apply_Light(unsigned short color,const unsigned char* data,unsigned index,bool visible=true,unsigned daylight=0) const {
+        if (!Has_RGB()) return Relight(color,*data);
+        const bool team=index>=16 && index<=31;
+        const unsigned level=(lightStride>>12)&255u;
+        if (!level) return color;
+        const bool glow=visible && Has_Emission_RGB();
+        auto lit=[&](unsigned channel,unsigned shift,unsigned limit) {
+            const auto base=(color>>shift)&limit;
+            auto c=team ? base : (data[channel]*base+level/2)/level;
+            if (c>limit) c=limit;
+            if (glow && data[4+channel]) {
+                unsigned core=data[4+channel];
+                if (daylight) {
+                    const unsigned t=(daylight>>(8*channel))&255u;
+                    core=t ? (core*255+t/2)/t : 255;
+                    if (core>255) core=255;
+                }
+                c+=((limit-c)*core+127)/255;
+            }
+            return c<<shift;
+        };
+        return static_cast<unsigned short>(lit(2,11,31)|lit(1,5,63)|lit(0,0,31));
+    }
     // Paired rows are at most 4096 bytes. Bits 13..14 identify the
     // measured layer, 15 suppresses applying a cached directional gain,
     // 16..30 identify the measurement, independently of object ownership.
     static constexpr unsigned MeasureOnly = 0x8000u;
-    unsigned Light_Pitch() const { return (lightStride & PairedLight) ? lightStride & 8191u : lightStride; }
+    unsigned Light_Pitch() const {
+        return Has_RGB() ? lightStride&4095u : (lightStride & PairedLight) ? lightStride&8191u : lightStride;
+    }
     unsigned Light_Byte(unsigned column, unsigned row) const
     {
         return lightOffset + row * Light_Pitch() + column * Light_Step();

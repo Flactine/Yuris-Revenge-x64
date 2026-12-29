@@ -110,7 +110,11 @@ class MultiplayerGameMode
 		virtual void CreateMPTeams(DynamicVectorClass<MultiplayerTeam *> * teams);
 		virtual Cell * AssignStartingPositionsToHouse(Cell * result, int house, DynamicVectorClass<Cell> * coords, unsigned char * satisfied);
 		virtual bool SpawnBaseUnits(HouseClass * house, unsigned unused);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		virtual bool GenerateStartingUnits(HouseClass * house, int & amount, struct StartRoster const & roster);
+#else
 		virtual bool GenerateStartingUnits(HouseClass * house, int & amount);
+#endif
 
 		bool unknown_4;
 		DynamicVectorClass<MultiplayerTeam *> MPTeams;

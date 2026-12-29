@@ -16,6 +16,8 @@
 #include "aircraft.h"
 #include "airctype.h"
 #include "spawnmgr.h"
+#include "rocket.h"
+#include "persistence/load_scenario.h"
 #include "_rules.h"
 #include "rules.h"
 #include "scenario.h"
@@ -179,6 +181,79 @@ void CheckHoverCliffs() {
  Map.Array[10+MAP_CELL_W*10]=nullptr;Map.Array[11+MAP_CELL_W*10]=nullptr;Frame=0;
 }
 void __cdecl Detach_This_From_All(AbstractClass const*, bool);
+namespace YR::Tests {
+struct RocketChecks {
+ static void Boost(RocketLocomotionClass& motion,Coord aim) {
+  motion.MissionState=3;
+  motion.Unknown50=true; // Already submitted on takeoff.
+  motion.MovingDestination=aim;
+  motion.CurrentSpeed=CELL_LEPTON_W;
+  motion.CurrentPitch=0;
+  motion.TrailerTimer=30;
+ }
+};
+}
+class CarrierPlane : public Aircraft {
+public:
+ using Aircraft::Aircraft;
+ void QueueMission(MissionType mission,bool) override { MissionQueue=mission; }
+ void Assign_Target(AbstractClass* target) override { TarCom=target; }
+ void Assign_Destination(AbstractClass* dest,bool) override { NavCom=dest; }
+};
+void CheckCarrierBoundary() {
+ const auto play=Map.PlayRect;
+ Map.PlayRect=Rect(0,0,8,8);
+ auto& carrier=Make<UnitClass>();
+ carrier.Class=&Make<UnitTypeClass>();carrier.House=PlayerPtr;carrier.Position=Coord(Cell(6,6));
+ auto& plane=Make<CarrierPlane>();
+ plane.Class=&Make<AircraftTypeClass>();plane.Ammo=1;plane.Position=Coord(Cell(1,6),512);
+ auto& target=Make<Aircraft>();
+ target.Class=plane.Class;target.Position=Coord(Cell(5,5),512);
+ auto& manager=Make<SpawnManagerClass>();
+ manager.Owner=&carrier;manager.Status=2;manager.Target=&target;
+ SpawnManagerClass::SpawnControl bay{};
+ bay.Unit=&plane;bay.Status=SPAWN_ATTACKING;
+ manager.SpawnedNodes.Add(&bay);
+ auto tick=[&]{manager.UpdateTimer=0;manager.AI();};
+ tick();
+ Check(bay.Status==SPAWN_ATTACKING && plane.TarCom==&target,"turning outside does not cancel a valid attack");
+ target.Position=Coord(Cell(1,5),512);
+ tick();
+ Check(bay.Status==SPAWN_RETURNING && plane.NavCom==&carrier && !plane.TarCom &&
+  plane.MissionQueue==MISSION_MOVE,"outbound pursuit returns to carrier");
+ plane.Position=Coord(Cell(1,8),512);
+ tick();
+ Check(bay.Status==SPAWN_RETURNING && !plane.TarCom,"return does not reacquire off-map target");
+ target.Position=Coord(Cell(5,5),512);
+ tick();
+ Check(bay.Status==SPAWN_ATTACKING && plane.TarCom==&target,"re-entering target can be attacked again");
+ Map.PlayRect=play;
+}
+void CheckMissileBoundary() {
+ const auto play=Map.PlayRect;
+ Map.PlayRect=Rect(0,0,8,8);
+ auto& type=Make<AircraftTypeClass>();
+ type.CustomMissile=type.MissileSpawn=true;
+ type.MaxSpeed=static_cast<MPHType>(200);
+ type.Missile.Altitude=4096;
+ auto& missile=Make<Aircraft>();
+ missile.Class=&type;missile.Strength=100;missile.IsActive=true;
+ missile.Position=Coord(Cell(1,8),512);
+ missile.PrimaryFacing.Set(DirType(DIR_N));
+ missile.LastFlightMapCoords=CELL_NONE;
+ AircraftTracker.Add(&missile);
+ const int bin=AircraftTracker.GetVectorIndex(missile.Get_Cell());
+ RocketLocomotionClass motion;
+ motion.Link_To_Object(&missile);
+ YR::Tests::RocketChecks::Boost(motion,Coord(Cell(5,5)));
+ Check(motion.Process() && !missile.deleted && AircraftTracker.TrackerVectors[bin].Count()==1,
+  "missile turning at the edge retains a reachable destination");
+ YR::Tests::RocketChecks::Boost(motion,Coord(Cell(1,6)));
+ Check(!motion.Process() && missile.deleted==1 && missile.LastFlightMapCoords==CELL_NONE &&
+  !AircraftTracker.TrackerVectors[bin].Count(),"lost missile with unreachable aim retires at the edge");
+ AircraftTracker.Clear();
+ Map.PlayRect=play;
+}
 void CheckAircraftPartitioner() {
  Map.MapRect=Rect(0,0,200,200);
  AircraftTracker.Clear();
@@ -240,6 +315,35 @@ void CheckAircraftPartitioner() {
  Check(AircraftTracker.TrackerVectors[first].Count()==0&&AircraftTracker.Get()==nullptr,"partition invalidates flying vehicles and infantry as well as aircraft");
  AircraftTracker.Clear();
  Check(AircraftTracker.CurrentVector.Count()==0&&AircraftTracker.TrackerVectors[second].Count()==0,"partition scenario clear drops query and region");
+ const int origin=AircraftTracker.GetVectorIndex(CELL_NONE);
+ auto& region=AircraftTracker.TrackerVectors[origin];
+ auto& edge=Make<Aircraft>();edge.LastFlightMapCoords=CELL_NONE;
+ edge.Position=Coord(-1,1,256);
+ AircraftTracker.Add(&edge);
+ Check(edge.Get_Cell()==CELL_NONE && !region.Count(),"origin cannot alias an unregistered aircraft");
+ edge.Position=Coord(Cell(1,8));
+ AircraftTracker.Add(&edge);
+ AircraftTracker.Append_Bin(origin);
+ AircraftTracker.Update(&edge,Cell(1,8),CELL_NONE);
+ Check(!region.Count() && !AircraftTracker.Get(),"crossing origin drops membership and pending hits");
+ AircraftTracker.Update(&edge,CELL_NONE,Cell(-1,2));
+ AircraftTracker.Update(&edge,Cell(-1,2),Cell(1,8));
+ Check(region.Count()==1 && region[0]==&edge,"negative coordinates and re-entry register once");
+ AircraftTracker.Update(&edge,Cell(1,8),Cell(25,25));
+ AircraftTracker.Append_Bin(first);
+ AircraftTracker.Update(&edge,Cell(25,25),CELL_NONE);
+ AircraftTracker.FUN_00413490(&edge);
+ Check(!region.Count() && !AircraftTracker.TrackerVectors[first].Count() && !AircraftTracker.Get(),
+  "cross-bin exit and destruction leave no dangling reference");
+ AircraftTracker.Add(&edge);
+ AircraftTracker.Add(&c);
+ region.Add(&a);region.Add(&edge);region.Add(&c);
+ NativeSave::RebuildScenarioIndexes();
+ Check(region.Count()==1 && region[0]==&edge && AircraftTracker.TrackerVectors[second].Count()==1,
+  "restore discards stale, duplicate and relocated references only from origin bin");
+ AircraftTracker.Remove(&edge);AircraftTracker.Remove(&c);
+ CheckCarrierBoundary();
+ CheckMissileBoundary();
  Map.MapRect=Rect(0,0,1,1);
  Check(AircraftTracker.GetVectorIndex(Cell(-1,-1))==0&&AircraftTracker.GetVectorIndex(Cell(32767,32767))==399,"partition tiny map and boundary coordinates do not divide by zero");
  Map.MapRect=Rect(0,0,200,200);

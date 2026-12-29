@@ -387,7 +387,8 @@ HRESULT Dx11FrameRenderer::HudTexture::Update(ID3D11Device& device, ID3D11Device
 {
     if (revision == layer.revision) return S_OK;
     const RECT& rect = layer.bounds;
-    const UINT w = rect.right - rect.left, h = rect.bottom - rect.top;
+    const UINT w = layer.RowWidth(), h = rect.bottom - rect.top;
+    if (w > layer.pitch / sizeof(unsigned short)) return E_INVALIDARG;
     if (w > width || h > height) {
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = (std::max)(width, (w + 63u) & ~63u);
@@ -562,6 +563,7 @@ HRESULT Dx11FrameRenderer::Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceCon
         constants.sceneWidth = layer.opacity;
         const bool tooltip = index == BattleHud::TooltipSlot;
         constants.sceneHeight = tooltip ? (0x1000000u | layer.backdropRGB) : 0;
+        constants.padding = tooltip && layer.glyphCoverage ? (0x1000000u | layer.inkRGB) : 0;
         constants.cropWidth = tooltip ? layer.cornerRadius : 0;
         constants.cropHeight = tooltip ? layer.border565 : 0;
         if (tooltip && layer.backdropBlur > 0 && layer.backdropOpacity < 100 &&

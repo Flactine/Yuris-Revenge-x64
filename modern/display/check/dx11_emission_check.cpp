@@ -25,12 +25,18 @@ static bool LocalLightCheck(ID3D11Device& device, ID3D11DeviceContext& context, 
     color[middle+3] = 0;
     const ScenePlaneRect world{0,0,260,h};
     std::vector<SpriteRasterCommand> commands;
+    constexpr unsigned lamp=180*w+12;
+    alpha[lamp+32]=0;
+    depth[lamp+33]-=40;
+    depth[lamp+34]=65535;
     LocalLights lights;
     lights.Animation(80,60,0,40,false,true,0,10);
     if (lights.count) return false;
     lights.Configure(true,1);
     lights.Animation(80,60,0,40,false,true,0,10);
     lights.Add({110,100,0,270,228,0,24,0x0080ffu,1.f});
+    lights.Add({12,180,0,102,180,0,32,0xffdf90u,2.f,true});
+    if (lights.Incident(40,180,0).Active()) return false;
     Publish_Lights(lights,0,0,40,world,{},[&](auto cmd){commands.push_back(cmd);});
     if (commands.size()<3) return false;
     std::array<SpriteRasterRow,1> rows{};
@@ -62,6 +68,9 @@ static bool LocalLightCheck(ID3D11Device& device, ID3D11DeviceContext& context, 
     bool valid = rgb(middle)>rgb(middle+45) && rgb(middle+45)>grey &&
         rgb(middle+1)==grey && rgb(middle+2)==grey && rgb(middle+3)==0 &&
         rgb(middle+w)==0x07e0 && rgb(164*w+190)!=grey && rgb(228*w+270)==grey;
+    valid &= rgb(lamp+20)>grey && rgb(lamp-1)==grey && rgb(lamp+91)==grey &&
+        rgb(lamp+32)==grey && rgb(lamp+33)==grey && rgb(lamp+34)==grey &&
+        rgb(lamp+10+7*w)==grey && rgb(lamp+50+7*w)>grey;
     for (unsigned i=0; i<w*h; ++i) valid &= (out[i]>>16)==depth[i];
     context.Unmap(staging.Get(),0);
     lights.Begin(1);

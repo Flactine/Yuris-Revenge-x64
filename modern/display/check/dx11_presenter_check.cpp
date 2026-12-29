@@ -4,6 +4,7 @@
 #include "../dx11_sprite_raster.h"
 #include "../window_viewport.h"
 #include "../../spotlight_brighten.h"
+#include "../../game/vector_font.h"
 #include <dxgi1_6.h>
 
 #include <algorithm>
@@ -1157,6 +1158,35 @@ int CheckTooltipBackdrop(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D
     constexpr std::uint32_t tint = 0xff123456;
     const std::uint32_t tinted[]{red, blue, tint, tint, tint, tint, red};
     if (CompareDraw(renderer, device, context, 7, 1, tinted)) return Fail("Opaque tooltip tint");
+
+    // Replay a retained #FF3333 tooltip after its original storage is gone.
+    // The two edge samples must have equal blue and green, never key magenta.
+    constexpr unsigned short ink = 0xf986;
+    unsigned short glyph[10];
+    std::fill_n(glyph, 10, key);
+    constexpr unsigned char coverage[]{0,85,170,255,0};
+    YR::Text::TooltipGlyphScope::Write(glyph, glyph+5, coverage, 5, ink);
+    if (glyph[0]!=key || glyph[1]!=ink || glyph[6]!=85 || glyph[7]!=170 || glyph[8]!=255)
+        return Fail("Keep glyph coverage separate from the transparency key");
+    Set_Battle_Hud(glyph, sizeof glyph, {1,0,6,1}, slot, 100);
+    layer.glyphCoverage = true;
+    layer.inkRGB = 0xff3333;
+    layer.border565 = ink;
+    BattleHudFrame saved;
+    if (!saved.Capture(BattleHudView::Current()) || saved.View().layers[slot].pitch!=sizeof glyph)
+        return Fail("Capture both tooltip planes");
+    std::fill_n(glyph, 10, key);
+    const std::uint32_t antiAliased[]{red,black,0xff551111,0xffaa2222,0xffff3333,black,red};
+    if (CompareDraw(renderer, device, context, 7, 1, antiAliased, nullptr, {}, {}, &saved.View()))
+        return Fail("Antialiased tooltip color on black");
+    layer.backdropOpacity = 0;
+    const std::uint32_t transparent[]{red,black,0xff551111,0xffff7777,0xffff3333,black,red};
+    if (CompareDraw(renderer, device, context, 7, 1, transparent))
+        return Fail("Glyph coverage over an earlier white HUD layer");
+    constexpr unsigned char half[]{128};
+    YR::Text::TooltipGlyphScope::Write(glyph,glyph+5,half,1,ink);
+    YR::Text::TooltipGlyphScope::Write(glyph,glyph+5,half,1,ink);
+    if (glyph[0]!=ink || glyph[5]!=192) return Fail("Bold glyph overlaps retain their ink");
     Set_Battle_Hud(nullptr, 0, {}, slot);
     Set_Battle_Hud(tip, 10, {1,0,6,1}, slot - 1);
     battleHud.layers[slot - 1].backdropBlur = 64;

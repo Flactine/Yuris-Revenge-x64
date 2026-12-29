@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#ifdef YR_UNIT_GLB
+#include "game/glb/rigid.h"
+#endif
 #include "geometry.h"
 #include "vanim.h"
 #include "_convert.h"
@@ -233,6 +236,10 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 	if (IsInvisible) {
 		return;
 	}
+#ifdef YR_UNIT_GLB
+	auto* mesh=YR::Glb::Find(Class);
+	if (!mesh) {
+#endif
 	VoxelLibrary * voxlib = Class->Voxel.VoxLib;
 	if (voxlib == NULL) {
 		return;
@@ -268,6 +275,9 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 
 	VoxelDrawSystem::Render(fromrect, x, y);
 
+#ifdef YR_UNIT_GLB
+	}
+#endif
 	ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_ALPHA|SHAPE_ZGRAD);
 	if (Class->IsTranslucent) {
 		flags = ShapeFlags_Type(SHAPE_TRANSLUCENT50|SHAPE_ALPHA|SHAPE_ZGRAD);
@@ -285,6 +295,23 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 		brightness = NORMAL_LIGHT;
 	}
 
+#ifdef YR_UNIT_GLB
+	if (mesh) {
+		if (!drawer || !LogicalSurface) return;
+		const bool hidden=Map[pos].Is_Shrouded();
+		const bool cast=!hidden && VoxelDrawer && DrawShapeShadows &&
+			GameExtensions::Battle::ExtraShadow(YR_B_DEBRIS,Class->Fetch_Heap_ID(),Class->Name());
+		const auto pose=Get_Isometric_View_Matrix()*BounceClass::Get_Matrix();
+		auto& img=YR::Glb::Rigid(*mesh,pose,0,nullptr,cast);
+		if (cast) {
+			auto* shade=VoxelDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD));
+			YR::Glb::Cast(*mesh,img,pixel,cliprect,shade,-4-TacticalMap->Z_Lepton_To_Pixel(z),Coord(Position).Z-z);
+		}
+		YR::Glb::Paint(*mesh,img.image,point,cliprect,drawer->Blitter_From_Flags(flags),
+			-2-TacticalMap->Z_Lepton_To_Pixel(Height),ZGRAD_GROUND,brightness,0,hidden);
+		return;
+	}
+#endif
 	{
 		Point2D drawpoint;
 		drawpoint.X = point.X + x;

@@ -131,7 +131,7 @@ cbuffer Batch : register(b0) {
     uint initializeScene;
     uint voxelBase;
     uint4 keepColor;
-    float bloomMaximum; float night; uint worldEnd; float bloomPadding;
+    float bloomMaximum; float night; uint worldEnd; uint lampDaylight;
     uint terrainRows, terrainBytes, terrainTables, terrainReuse;
     uint4 terrainDirty[2];
 };
@@ -491,7 +491,10 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
 #endif
         }
     } else {
-        uint tableIndex = index;
+        bool rgbPlane = (command.lightStride & 0xc0000000u) == 0x40000000u;
+        bool hasLamp = rgbPlane && (command.lightStride & 0x10000000u);
+        bool directRGB = rgbPlane && (index < 16u || index > 31u);
+        uint tableIndex = directRGB ? (command.lightStride >> 20u) & 255u : index;
         if (command.mode < Warp25UnlitMode && command.shadeOffset != 0xffffffffu) {
             uint alpha;
             [branch] if (hidden) alpha = spriteBytes.Load(edgeAlpha);
@@ -521,7 +524,20 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
             tables[(command.emissionPaletteOffset & 0x7fffffffu) + index];
         // Only opaque samples that survived Z testing receive directional
         // light. Keep the authored emission and selection tint independent.
-        [branch] if (command.lightStride) {
+        uint row = warpIndex / uint(command.width);
+        uint pos = command.lightOffset + row*(command.lightStride & 4095u)
+                 + (hasLamp ? 8u : 4u)*(warpIndex-row*uint(command.width));
+        [branch] if (directRGB) {
+            uint3 rgb = uint3(ReadByte(pos+2u),ReadByte(pos+1u),ReadByte(pos));
+            uint level = max(1u,(command.lightStride >> 12u)&255u);
+            uint3 limit = uint3(31,63,31);
+            uint3 lit = min(limit,(rgb*((source >> uint3(11,5,0)) & limit)+level/2u)/level);
+            source = (lit.x<<11u) | (lit.y<<5u) | lit.z;
+#ifdef YR_INDEXED_888
+            uint3 full = (rgb*UnpackBGRA8(sample888).rgb+level/2u)/level;
+            sample888 = OpaqueBGRA8(min(255u,full));
+#endif
+        } else if (command.lightStride && !rgbPlane) {
             uint y = warpIndex/uint(command.width);
             uint step = 1u + (command.lightStride >> 31u);
             uint at = command.lightOffset + y*(step == 2u ? command.lightStride & 8191u : command.lightStride)
@@ -535,6 +551,31 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
 #ifdef YR_INDEXED_888
             uint3 detailed = UnpackBGRA8(sample888).rgb;
             sample888 = OpaqueBGRA8(min(255u, (detailed * gain + 64u) >> 7u));
+#endif
+        }
+        // Interleaved GLB radiance is independent of the shaded base and player ramp.
+        // A dark texel must never turn the whole hull or its selection tint into a bloom source.
+        [branch] if (hasLamp) {
+            uint3 lamp = uint3(ReadByte(pos+6u),ReadByte(pos+5u),ReadByte(pos+4u));
+            if (emissionVisibility==0) lamp=0;
+            uint3 range565 = uint3(31,63,31);
+            uint3 base565 = (source >> uint3(11,5,0)) & range565;
+            // The final frame pass multiplies the entire surface by daylight.
+            // Undo that attenuation for the lamp only, even when bloom is off.
+            uint3 core=lamp;
+            [branch] if (lampDaylight && any(lamp)) {
+                uint3 tint=max(1u,(lampDaylight>>uint3(16,8,0))&255u);
+                core=min(255u,(lamp*255u+tint/2u)/tint);
+            }
+            base565 += ((range565-base565)*core+127u)/255u;
+            source = (base565.x<<11u) | (base565.y<<5u) | base565.z;
+            uint3 light565 = (lamp*range565+127u)/255u;
+            emissionColor = (light565.x<<11u) | (light565.y<<5u) | light565.z;
+            emissionVisibility *= float(ReadByte(pos+7u))*(1.0/16.0);
+#ifdef YR_INDEXED_888
+            uint3 base888 = UnpackBGRA8(sample888).rgb;
+            sample888 = OpaqueBGRA8(base888+((255u-base888)*core+127u)/255u);
+            emission888 = OpaqueBGRA8(lamp);
 #endif
         }
         uint blendMode = command.mode;
@@ -563,10 +604,10 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
             // the reflection or wake metadata carried in the upper half.
             if (command.tint & 65535u) {
                 sample888 |= Promote565(command.tint);
-                if (emission888) emission888 |= Promote565(command.tint);
+                if (emission888 && !hasLamp) emission888 |= Promote565(command.tint);
             }
 #endif
-            emissionColor |= command.tint & 65535u;
+            if (!hasLamp) emissionColor |= command.tint & 65535u;
         }
     }
 
@@ -868,7 +909,12 @@ void Illuminate(Command cmd, uint column, uint y, uint offset) {
     float2 b = float2(asint(cmd.paletteOffset << 16) >> 16, asint(cmd.paletteOffset) >> 16);
     float2 p = float2(column,y);
     float2 segment = b - a;
-    float t = saturate(dot(p-a,segment) / max(1.0,dot(segment,segment)));
+    bool cone = cmd.lightOffset == 0x20000000u;
+    // Unit headlights have a finite length in world space. The screen's
+    // vertical axis is foreshortened by the isometric camera.
+    float2 axis = cone ? segment * float2(1,4) : segment;
+    float t = saturate(dot(p-a,axis) / max(1.0,dot(segment,axis)));
+    if (cone && (t <= 0 || t >= 1)) return;
     float2 delta = p - (a + t*segment);
     float radius = float(cmd.firstRow);
     if (dot(delta,delta) >= radius*radius || SceneAlpha(offset) == 0u) return;
@@ -886,6 +932,13 @@ void Illuminate(Command cmd, uint column, uint y, uint offset) {
     float along = delta.y + clamp(rise, -radius, radius) * 0.55;
     float d2 = delta.x*delta.x + 3.4*along*along + 0.85*rise*rise;
     float falloff = saturate(1.0 - d2/(radius*radius));
+    [branch] if (cone) {
+        if (depth == 65535u || abs(rise) > 12) return;
+        float spread = radius * lerp(0.32, 1.0, t);
+        float width2 = delta.x*delta.x + 4*delta.y*delta.y + 2*rise*rise;
+        falloff = saturate(1.0 - width2/(spread*spread))
+            * smoothstep(0,0.12,t) * (1-smoothstep(0.22,1,t));
+    }
     if (falloff <= 0) return;
     float3 levels = float3(31,63,31);
     float3 rgb = float3(color >> 11, (color >> 5) & 63u, color & 31u) / levels;
@@ -1847,7 +1900,7 @@ struct BatchConstants {
     unsigned voxelBase;
     ScenePlaneRect keepColor;
     float bloomMaximum, night;
-    UINT worldEnd{}, bloomPadding{};
+    UINT worldEnd{}, lampDaylight{};
     UINT terrainRows{}, terrainBytes{}, terrainTables{}, terrainReuse{};
     UINT terrainDirty[8]{};
 };
@@ -2768,6 +2821,9 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         if (effects && command.emission > 0 && command.mode != SceneRasterMode::LocalLight)
             effects->emitters.Include({UINT(command.x), UINT(command.y),
                 UINT(command.x + command.width), UINT(command.y + command.height)});
+        if (command.Has_RGB() && (command.mode!=SceneRasterMode::IndexedSprite ||
+            !((command.lightStride>>12)&255u) || !((command.lightStride>>20)&255u) ||
+            command.shadeOffset==SpriteRasterCommand::NoShade)) return false;
         if (command.lightStride && (ordered || command.voxelSlot!=SpriteRasterCommand::NoVoxel ||
             (command.mode!=SceneRasterMode::LitSprite && command.mode!=SceneRasterMode::IndexedSprite) ||
             command.Light_Pitch() < std::uint64_t(command.width) * command.Light_Step() ||
@@ -4103,6 +4159,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         bloom ? bloom->maxBrightness : bloomSettings.maxBrightness.load(std::memory_order_relaxed), 0, {}};
     const UINT pixels = input.width * input.height;
     constexpr UINT zero[4]{};
+    constants.lampDaylight=input.water.daylight;
     // Restrict both reads and writes to a verified, live tactical mapping.
     // Keep the shader-facing buffer exact: a smaller next frame must never
     // expose the unused tail of an older (possibly different player's) view.

@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#ifdef YR_UNIT_GLB
+#include "game/glb/render.h"
+#endif
 #include "geometry.h"
 #include "vanimtype.h"
 #include "animtype.h"
@@ -151,7 +154,17 @@ bool VoxelAnimTypeClass::Read_INI(CCINIClass & ini)
 		Warhead = TGet_Class(ini, IniName, "Warhead", Warhead);
 		AttachedSystem = TGet_Class(ini, IniName, "AttachedSystem", AttachedSystem);
 
+#ifdef YR_UNIT_GLB
+		YR::Glb::Release(this);
+		if (IsSharesSourceData) {
+			Voxel.VoxLib=nullptr;
+			Voxel.MotLib=nullptr;
+		}
+#endif
 		IsSharesSourceData = share_body_data || share_barrel_data || share_turret_data;
+#ifdef YR_UNIT_GLB
+		if (!IsSharesSourceData && YR::Glb::Fetch(GraphicName,*this,YR::Glb::Role::Debris)) return true;
+#endif
 
 		if (IsSharesSourceData) {
 			TechnoTypeClass const * source = ini.Get_TechnoType(IniName, "ShareSource");
@@ -247,6 +260,9 @@ HRESULT STDMETHODCALLTYPE VoxelAnimTypeClass::Load(IStream *stream)
 		Swizzle_Pointer(&Spawns);
 		Swizzle_Pointer(&AttachedSystem);
 
+#ifdef YR_UNIT_GLB
+		if (IsSharesSourceData || !YR::Glb::Fetch(GraphicName,*this,YR::Glb::Role::Debris))
+#endif
 		Fetch_Voxel_Image();
 
 		result = S_OK;

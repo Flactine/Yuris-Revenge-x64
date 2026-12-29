@@ -156,6 +156,17 @@ void JumpjetLocomotionClass::Take_Off_Here()
 	IsMoving = true;
 }
 
+// Keep Process() running in place so the normal climb restores Height.
+// A jet in CRUISING will enter HOVERING through its usual arrival path.
+void JumpjetLocomotionClass::Hover_In_Place()
+{
+	if (!LinkedTo || CurrentState == CRASHING || CurrentState == UNKNOWN) return;
+	HeadToCoord = LinkedTo->PositionCoord;
+	CurrentSpeed = TargetSpeed = 0.;
+	FlightLevel = Height;
+	IsMoving = true;
+}
+
 void JumpjetLocomotionClass::Cancel_Deploy_Landing()
 {
 	if (CurrentState != DESCENDING) return;
@@ -350,6 +361,16 @@ void STDMETHODCALLTYPE JumpjetLocomotionClass::Stop_Moving(void)
 			LinkedTo->Clear_Occupy_Bit(HeadToCoord);
 			IsLanding = false;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A temporary speed hold saves the order in HeldSpeedDestination.
+		// Balloon-hover units can wait above occupied cells even after a
+		// pickup was cancelled. Searching for a landing site could kill them.
+		if (LinkedTo->SpeedHeld && LinkedTo->RTTI == RTTI_UNIT && LinkedTo->TClass->BalloonHover &&
+			(CurrentState == HOVERING || CurrentState == CRUISING || CurrentState == ASCENDING)) {
+			Hover_In_Place();
+			return;
+		}
+#endif
 		Coord position = LinkedTo->Position;
 		Cell cell = position.As_Cell();
 		Cell nearby;
@@ -1094,8 +1115,16 @@ void JumpjetLocomotionClass::Movement_AI(void)
 	else LinkedTo->IsDown = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Approach speed can be lower than one acceleration step. Accelerating
+	// past it and braking in the same tick used to strand a jet in CRUISING.
+	const double requested = (std::min)(TargetSpeed, double(flightSpeed));
 	if (CurrentSpeed > flightSpeed) CurrentSpeed = flightSpeed;
-#endif
+	if (CurrentSpeed < requested)
+		CurrentSpeed = (std::min)(CurrentSpeed + Accel, requested);
+	else if (CurrentSpeed > requested)
+		CurrentSpeed = (std::max)(CurrentSpeed - Accel * 1.5, requested);
+	LinkedTo->Set_Speed(flightSpeed > 0 ? CurrentSpeed / flightSpeed : 0.);
+#else
 	if (TargetSpeed > CurrentSpeed) {
 		CurrentSpeed += Accel;
 		CurrentSpeed = MIN(CurrentSpeed, flightSpeed);
@@ -1104,9 +1133,6 @@ void JumpjetLocomotionClass::Movement_AI(void)
 		CurrentSpeed -= Accel * 1.5;
 		CurrentSpeed = MAX(CurrentSpeed, 0);
 	}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	LinkedTo->Set_Speed(flightSpeed > 0 ? CurrentSpeed / flightSpeed : 0.);
-#else
 	LinkedTo->Set_Speed(CurrentSpeed / Speed);
 #endif
 	bool at_destination = LinkedTo->Get_Cell() == HeadToCoord.As_Cell();
@@ -1132,7 +1158,7 @@ void JumpjetLocomotionClass::Movement_AI(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (LinkedTo->Fetch_RTTI()==RTTI_UNIT && LinkedTo->TClass->BalloonHover &&
 		static_cast<UnitClass*>(LinkedTo)->LowerForCargo()) {
-		desired_height=16;
+		desired_height=CargoClearance;
 		height_diff=height-ground_height;
 	}
 #endif

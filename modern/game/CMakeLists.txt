@@ -527,3 +527,13 @@ if(BUILD_TESTING)
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${FFmpeg_ROOT}/bin")
     endif()
 endif()
+
+set(YR_DILIGENT_DIR "" CACHE PATH "Diligent Engine checkout for optional x64 GLB unit rendering")
+if(YR_DILIGENT_DIR)
+    foreach(unit objtype unit unittype techno aircraft bullet building builtype vanim vanimtype)
+        set_property(SOURCE "${PROJECT_SOURCE_DIR}/src/${unit}.cpp" APPEND PROPERTY COMPILE_DEFINITIONS YR_UNIT_GLB)
+    endforeach()
+    set_property(SOURCE "../display/dx11_presenter.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+        "$<$<STREQUAL:$<TARGET_PROPERTY:NAME>,yr_game_x64>:YR_UNIT_GLB>")
+    add_subdirectory(glb)
+endif()

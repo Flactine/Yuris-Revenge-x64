@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#ifdef YR_UNIT_GLB
+#include "game/glb/render.h"
+#endif
 #include "geometry.h"
 #include "builtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1077,6 +1080,11 @@ void BuildingTypeClass::Fetch_Building_Voxel_Image(void)
 	char buffer[128];
 	char fullname[256];
 
+#ifdef YR_UNIT_GLB
+	YR::Glb::Release(this);
+	if ((IsTurretAnimAVoxel || IsBarrelAnimAVoxel) &&
+		YR::Glb::Fetch(GraphicName,*this,IsTurretAnimAVoxel ? YR::Glb::Role::Turret : YR::Glb::Role::Barrel)) return;
+#endif
 	if (IsTurretAnimAVoxel || IsBarrelAnimAVoxel) {
 		strcpy(buffer, AnimData[BANIM_TURRET].Anim);
 		_makepath(fullname, NULL, NULL, buffer, ".VXL");

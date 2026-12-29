@@ -1298,7 +1298,7 @@ int CloakAnimation(const TechnoTypeClass& type,bool entering) noexcept {
 int32_t __cdecl BindCabin(const YR_CabinV1* v) noexcept try {
     if (!N::OnSimulationThread() || !P::binding || bindingType<0 || bindingType%4==YR_TECHNO_BUILDING) return 0;
     if (v) {
-        if (v->struct_size<sizeof(*v) || (v->flags&~1023u) ||
+        if (v->struct_size<sizeof(*v) || (v->flags&~2047u) ||
             ((v->flags&YR_CABIN_KEEP_OWNER) && !(v->flags&YR_CABIN_SYNC_OWNER)) ||
             ((v->flags&YR_CABIN_SYNC_OWNER) && (v->flags&YR_CABIN_NO_SYNC_OWNER)) ||
             v->carrier_cells< -65535 || v->carrier_cells>65535 || v->rider_cells< -65535 || v->rider_cells>65535 ||
@@ -1458,6 +1458,25 @@ int32_t __cdecl BindInitialFacing(int32_t index,int32_t mode) noexcept try {
     if (P::ready) { P::Mix(0x50495443u); P::Mix(uint32_t(index)); P::Text(BulletTypes[index]->Name()); P::Mix(uint32_t(mode)); }
     return 1;
 } catch (...) { return 0; }
+
+int32_t __cdecl BindTrajectory(int32_t index,uint32_t flags,int32_t distance) noexcept {
+    if (!N::OnSimulationThread() || !P::binding || (flags&~1023u) || distance==INT_MIN ||
+        ((flags&YR_SHOT_TRACING) && (flags&YR_SHOT_PHYSICAL)) ||
+        ((flags&YR_SHOT_DROP_LEAD) && !(flags&YR_SHOT_PHYSICAL)) ||
+        ((flags&YR_SHOT_SCATTER) && (flags&YR_SHOT_BOMBARD_FAN)) ||
+        index<0 || index>=BulletTypes.Count() || !BulletTypes[index]) return 0;
+    auto& t=*BulletTypes[index];
+    t.TrajectoryFlags=flags;
+    t.TrajectoryDistance=distance;
+    if (flags&YR_SHOT_CUSTOM) {
+        t.IsArcing=t.IsInvisible=t.Vertical=false;
+        t.ROT=t.Arming=0;
+        t.TrajectoryRanged=(flags&YR_SHOT_PHYSICAL) && (t.IsFueled || t.TrajectoryRanged);
+        t.IsFueled=false;
+    }
+    if (P::ready) { P::Mix(0x53484F54u); P::Mix(uint32_t(index)); P::Mix(flags); P::Mix(uint32_t(distance)); }
+    return 1;
+}
 
 bool InitialFacing(const BulletTypeClass& type) noexcept {
     if (facingActive && N::OnSimulationThread() && hub.enabled && Approved() &&

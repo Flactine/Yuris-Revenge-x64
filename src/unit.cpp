@@ -33,6 +33,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#include "game/debug_log.h"
 #ifdef YR_PATH_BENCHMARK
 #include "game/traffic_probe.h"
 #endif
@@ -781,6 +782,24 @@ bool UnitClass::Can_Lift_Unit(const AircraftClass& unit) const
 {
 	return Can_Tote(*this,unit);
 }
+
+// Called only for a pickup in the same cell. Match the original pickup
+// radius even if a vehicle has stopped away from the cell centre.
+static bool At_Lift_Point(const UnitClass& carrier, const FootClass& target)
+{
+	const int dx=carrier.PositionCoord.X-target.PositionCoord.X;
+	const int dy=carrier.PositionCoord.Y-target.PositionCoord.Y;
+	return dx*dx+dy*dy<=16*16;
+}
+
+// A hovering jumpjet is not marked IsOnBridge. Measure from the surface
+// at the hook, just as Movement_AI does when it lowers the carrier.
+static bool At_Sling_Height(const UnitClass& carrier, const CellClass& tile, bool deck)
+{
+	const int surface=tile.Get_Height(carrier.PositionCoord)+(deck ? BRIDGE_LEPTON_HEIGHT : 0);
+	return std::abs(carrier.PositionCoord.Z-surface)<=JumpjetLocomotionClass::CargoClearance;
+}
+
 bool UnitClass::LowerForCargo() const
 {
 	if (!Class->BalloonHover || IsInLimbo || Strength<=0 || IsDeactivated() || IsCrashing ||
@@ -792,14 +811,16 @@ bool UnitClass::LowerForCargo() const
 		return cfg && (cfg->flags&YR_LIFT_ENABLE) && !(cfg->flags&YR_LIFT_PARADROP);
 	}
 	if (LiftRequest>=0) {
+		if (Movement_Blocked(true)) return false;
 		auto* entry=TargetTracker.Find_Index(LiftRequest);
 		auto* target=entry ? entry->Data : nullptr;
 		if (!target || (target->Fetch_RTTI()!=RTTI_UNIT && target->Fetch_RTTI()!=RTTI_AIRCRAFT) ||
 			target->Fetch_ID()!=LiftRequest) return false;
 		auto& unit=*static_cast<FootClass*>(target);
 		const auto* goal=unit.Get_Cell_Ptr();
-		return goal && goal==Get_Cell_Ptr() && unit.Locomotion &&
-			!unit.Locomotion->Is_Moving() && Can_Tote(*this,unit);
+		return goal && goal==Get_Cell_Ptr() && Locomotion && !Locomotion->Is_Moving_Now() &&
+			At_Lift_Point(*this,unit) && unit.Locomotion && !unit.Locomotion->Is_Moving() &&
+			Can_Tote(*this,unit);
 	}
 	if (BoardingRider<0 || NavCom || !House) return false;
 	auto* entry=TargetTracker.Find_Index(BoardingRider);
@@ -820,6 +841,7 @@ void UnitClass::Update_Lift()
 	auto* obj=entry ? entry->Data : nullptr;
 	if (!obj || obj->Fetch_ID()!=LiftRequest ||
 		(obj->Fetch_RTTI()!=RTTI_UNIT && obj->Fetch_RTTI()!=RTTI_AIRCRAFT) ||
+		IsCrashing || IsAttackedByLocomotor || Strength<=0 ||
 		!Locomotion || !static_cast<FootClass*>(obj)->Locomotion ||
 		!Can_Tote(*this,*static_cast<FootClass*>(obj)) ||
 		(MissionQueue!=MISSION_NONE ? MissionQueue!=MISSION_MOVE :
@@ -830,6 +852,11 @@ void UnitClass::Update_Lift()
 	auto& unit=*static_cast<FootClass*>(obj);
 	auto* goal=unit.Get_Cell_Ptr();
 	if (!goal) { LiftRequest=-1; return; }
+	if (Movement_Blocked(true)) return;
+	// The cell order may have survived a stopped locomotor. Re-issue
+	// the approach only while this request is still the active move.
+	if (NavCom==goal && !Locomotion->Is_Moving())
+		Locomotion->Move_To(unit.PositionCoord);
 	if (Get_Cell_Ptr()!=goal) {
 		if (NavCom!=goal && (Frame&3)==0) {
 			Assign_Destination(goal,true);
@@ -837,19 +864,34 @@ void UnitClass::Update_Lift()
 		}
 		return;
 	}
-	if (unit.Locomotion->Is_Moving() || Locomotion->Is_Moving_Now()) return;
-	// Bridge-deck targets are grabbed at deck height; the jumpjet flight
-	// level stays above the 16-lepton ground window there.
-	if (HeightAGL>16 && !unit.IsOnBridge) return;
+	if (unit.Locomotion->Is_Moving()) return;
+	if (!At_Lift_Point(*this,unit)) {
+		// NavCom is a cell. Turning it back into a cell order would lose
+		// the target's sub-cell position, including a stop during approach.
+		const Coord heading=Locomotion->Destination();
+		if (heading.X!=unit.PositionCoord.X || heading.Y!=unit.PositionCoord.Y)
+			Locomotion->Move_To(unit.PositionCoord);
+		return;
+	}
+	if (Locomotion->Is_Moving_Now() || !At_Sling_Height(*this,*goal,unit.IsOnBridge)) return;
+	auto* jet=JumpjetLocomotionClass::From(Locomotion);
 	LiftRequest=-1;
+	if (!jet) return;
+	// Stop_Moving searches for a landing cell and can destroy the carrier
+	// when there is none. End only the navigation order and keep hovering.
+	AbortMotion();
+	jet->Hover_In_Place();
 	if (!YR::Game::PassengerLimbo::Enter(unit)) return;
 	unit.IsInTransport=true;
 	unit.Transporter=this;
 	LiftedUnit=unit.Fetch_ID();
 	Cargo.Attach(&unit);
 	GameExtensions::Units::ArmPayload(*this,unit);
-	Assign_Destination(nullptr);
 	QueueMission(MISSION_GUARD,false);
+	if (YR::DebugLog::enabled)
+		YR::DebugLog::Write("carryall: frame=%d carrier=%d attached=%d",int(Frame),Fetch_ID(),LiftedUnit);
+	if (Class->EnterTransportSound!=-1)
+		VocClass::PlayIndexAtPos(Class->EnterTransportSound,PositionCoord,0);
 }
 
 bool UnitClass::Drop_Lift()
@@ -866,7 +908,13 @@ bool UnitClass::Drop_Lift()
 	// Use the same transactional splice for sling and seat unloading. A cell
 	// spanned by a bridge drops the payload onto the deck (old
 	// GetCoordsWithBridge landing), anything else onto the ground.
-	return tile && Cargo.TryUnload(*this,*unit,*tile,tile->IsUnderBridge);
+	const int payload=LiftedUnit;
+	if (!tile || !Cargo.TryUnload(*this,*unit,*tile,tile->IsUnderBridge)) return false;
+	if (YR::DebugLog::enabled)
+		YR::DebugLog::Write("carryall: frame=%d carrier=%d released=%d",int(Frame),Fetch_ID(),payload);
+	if (Class->LeaveTransportSound!=-1)
+		VocClass::PlayIndexAtPos(Class->LeaveTransportSound,PositionCoord,0);
+	return true;
 }
 
 void UnitClass::Update_Dive()
@@ -3413,7 +3461,7 @@ static inline bool Is_Cached(VoxelIndexClass * cache, int key)
 #include "voxfacing.h"
 
 #if defined(YR_X64_DX11)
-static bool Unit_Voxel_Bridge_Fudge(const UnitClass& unit)
+static bool Unit_Art_Bridge_Fudge(const UnitClass& unit)
 {
 	if (!unit.Class->TooBigToFitUnderBridge) return false;
 	if (unit.Is_Z_Fudge_Bridge() && unit.Get_Z_Fudge_Column() == 0) return true;
@@ -3425,7 +3473,7 @@ static bool Unit_Voxel_Bridge_Fudge(const UnitClass& unit)
 #endif
 
 #if defined(YR_X64_DX11)
-static ShapeFlags_Type Unit_Voxel_Flags(const UnitClass& unit, unsigned partFlags)
+static ShapeFlags_Type Unit_Art_Flags(const UnitClass& unit, unsigned partFlags)
 {
 	unsigned flags = SHAPE_ALPHA | SHAPE_ZGRAD | partFlags;
 	switch (unit.Visual_Character()) {
@@ -3440,6 +3488,10 @@ static ShapeFlags_Type Unit_Voxel_Flags(const UnitClass& unit, unsigned partFlag
 }
 #endif
 
+#ifdef YR_UNIT_GLB
+#include "game/glb/draw.inc"
+#endif
+
 // FUNCTION: GAMEMD 0x0073B140
 void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect cliprect, int brightness, WORD tint)
 {
@@ -3447,7 +3499,7 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 		tint = 0;
 	}
 #if defined(YR_X64_DX11)
-	const bool fudge = Unit_Voxel_Bridge_Fudge(*this);
+	const bool fudge = Unit_Art_Bridge_Fudge(*this);
 #else
 	bool fudge = false;
 	if (Class->TooBigToFitUnderBridge) {
@@ -4080,14 +4132,14 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 					if (shrouded) tint = 0;
 					auto* converter = (Class->Palette || IsDisguised()) ? GetRemapColour() : ColorSchemes[House->Scheme]->Converter;
 					const int z = Get_Z_Adjust();
-					const bool split = dirty.Height > 16 && Unit_Voxel_Bridge_Fudge(*this);
+					const bool split = dirty.Height > 16 && Unit_Art_Bridge_Fudge(*this);
 					if (split) {
 						// The seam is 16 rows above the original bottom, even
 						// when the clip removes part or all of either band.
 						input.groundRows = std::clamp(dirty.Y + dirty.Height - 16 - source.Y, 0, source.Height);
 						input.groundZAdjust = z - 5;
 					}
-					const auto flags = Unit_Voxel_Flags(*this, partFlags);
+					const auto flags = Unit_Art_Flags(*this, partFlags);
 					const auto area = dest + rect.Top_Left();
 					projected = YR::Display::Queue_Voxel_Area(*old_surface, area, area.Y + area.Height,
 						source + cliprect.Top_Left(), input, converter->RLEBlitter_From_Flags(flags),
@@ -4548,8 +4600,9 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	Point2D adjusted_point = point;
 	adjusted_point.Y -= IonBlastYDrawOffset;
 	Point2D raw_point = adjusted_point;
+	constexpr int carryallOffsetY = 14;
 	if (IsInTransport) {
-		adjusted_point.Y += 14;
+		adjusted_point.Y += carryallOffsetY;
 	}
 
 	Cell cell = PositionCell;
@@ -4675,7 +4728,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				Point2D a,b;
 				TacticalMap->Coord_To_Pixel(PositionCoord,a);
 				TacticalMap->Coord_To_Pixel(pos,b);
-				const auto hook=adjusted_point+(b-a);
+				auto hook=adjusted_point+(b-a);
 				if (cargo->Fetch_RTTI()==RTTI_AIRCRAFT) {
 					// A suspended aircraft draws itself at the hook, like the
 					// native carryall draws its cargo.
@@ -4685,7 +4738,14 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				// second selectable object and issue independent HUD updates.
 				else {
 					auto* ucargo=static_cast<UnitClass*>(cargo);
+					// The art-only call skips Draw_It's native sling offset.
+					if (ucargo->IsInTransport) hook.Y+=carryallOffsetY;
 					if (ucargo->Class->IsVoxel) {
+#ifdef YR_UNIT_GLB
+						if (auto* mesh=YR::Glb::Find(ucargo->Class))
+							YR::Glb::Draw(*ucargo,*ucargo->Class,*mesh,hook,cliprect,brightness);
+						else
+#endif
 						if (ucargo->Class->Voxel.VoxLib) ucargo->Unit_Draw_Voxel(hook,cliprect,brightness,0,ucargo->Class);
 					} else ucargo->Unit_Draw_Shape(hook,cliprect,brightness,0,ucargo->Class);
 				}
@@ -4694,6 +4754,11 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		if (CurrentTube == TUBE_NONE) {
 			auto* unit = const_cast<UnitClass*>(this);
 			if (drawclass->Fetch_RTTI() == RTTI_UNITTYPE && drawclass->IsVoxel) {
+#ifdef YR_UNIT_GLB
+				if (auto* mesh=YR::Glb::Find(static_cast<UnitTypeClass*>(drawclass)))
+					YR::Glb::Draw(*unit,*static_cast<UnitTypeClass*>(drawclass),*mesh,adjusted_point,cliprect,brightness);
+				else
+#endif
 				if (drawclass->Voxel.VoxLib)
 					unit->Unit_Draw_Voxel(adjusted_point, cliprect, brightness, 0, static_cast<UnitTypeClass*>(drawclass));
 			} else {
@@ -4891,7 +4956,8 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 		return 1;
 	}
 	if (LiftedUnit>=0) {
-		if (Locomotion->Is_Moving_Now() || HeightAGL>16) return 1;
+		auto* tile=Get_Cell_Ptr();
+		if (!tile || !Locomotion || Locomotion->Is_Moving_Now() || !At_Sling_Height(*this,*tile,tile->IsUnderBridge)) return 1;
 		const bool dropped=Drop_Lift();
 		if (!dropped && LiftedUnit>=0 && VerifiedLanding) return 5;
 		VerifiedLanding=false;
@@ -6520,6 +6586,11 @@ int UnitClass::Do_MISSION_MOVE(void)
 		APC_Close_Door();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Reaching the cell ends horizontal travel, not the pickup mission.
+	// Update_Lift owns the approach and guard transition until attachment.
+	if (LiftRequest>=0 && MissionQueue==MISSION_NONE) return 1;
+#endif
 	return(BASECLASS::Do_MISSION_MOVE());
 }
 

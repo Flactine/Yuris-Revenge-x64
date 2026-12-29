@@ -630,11 +630,14 @@ int BitFont::Blit(unsigned short ch, int x, int y, int unknown)
 		LTRBStruct rect{x, y, x + width - 1, y + height - 1};
 		LTRBStruct clipped = rect;
 		if (Clip_Rect(&clipped, &rect, &Bounds)) {
+			auto* base = reinterpret_cast<unsigned short*>(pGraphBuffer);
+			const bool tooltip = base == YR::Text::TooltipGlyphScope::target;
+			const int count = clipped.Right - clipped.Left + 1;
 			for (int row = clipped.Top; row <= clipped.Bottom; ++row) {
-				auto* dst = reinterpret_cast<unsigned short*>(pGraphBuffer) + row * PitchDiv2;
-				const auto* src = data + (row - y) * pitch;
-				YR::Text::BlendGlyphRow(dst + clipped.Left, src + (clipped.Left - x),
-					clipped.Right - clipped.Left + 1, color);
+				auto* dst = base + row * PitchDiv2 + clipped.Left;
+				const auto* src = data + (row - y) * pitch + (clipped.Left - x);
+				if (tooltip) YR::Text::TooltipGlyphScope::Write(dst, dst + PitchDiv2 / 2, src, count, color);
+				else YR::Text::BlendGlyphRow(dst, src, count, color);
 			}
 		}
 		return State_2C + width + x;

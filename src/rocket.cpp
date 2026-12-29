@@ -250,9 +250,11 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 	// NavCom already participates in invalidation, sync and load fixups.
 	// Keep the last coordinate after losing the target.
 	const int trace=GameExtensions::Modules::Movement(*type,YR_MOVE_TRACE_MISSILE,-1);
+	bool trackingLiveTarget = false;
 	if (trace>0 && LinkedTo->NavCom) {
 		auto* live=As_Techno(LinkedTo->NavCom);
 		if (live && live->IsActive && !live->IsInLimbo && live->Strength>0) {
+			trackingLiveTarget = true;
 			MovingDestination=live->Center_Coord();
 			if (MissionState==5) LinkedTo->PrimaryFacing.Set_Desired(LinkedTo->Direction(MovingDestination));
 		}
@@ -478,6 +480,16 @@ boolean STDMETHODCALLTYPE RocketLocomotionClass::Process(void)
 		Coord coord = Position_At(speed);
 		if (Map.In_Radar(coord.As_Cell())) {
 			LinkedTo->Set_Coord(coord);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} else if ((type->MissileSpawn || type->CustomMissile) && LinkedTo->Strength > 0 &&
+			!trackingLiveTarget && !Map.In_Radar(MovingDestination)) {
+			// A lost target beyond the world edge leaves an unreachable aim
+			// point. Retire without detonating on the last in-bounds tile.
+			// A guided missile can still acquire an in-bounds aim on re-entry.
+			AircraftTracker.Remove(LinkedTo);
+			LinkedTo->Delete_Me();
+			return false;
+#endif
 		}
 		Cell cell = LinkedTo->Get_Cell();
 		if (cell != LinkedTo->LastFlightMapCoords && LinkedTo->IsActive) {

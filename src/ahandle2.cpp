@@ -276,6 +276,9 @@ void AircraftTrackerClass::Add(TechnoClass * foot)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Repeated Unlimbo/locomotor registration must not leave duplicate entries.
 	if (foot->GetLastFlightMapCoords() != CELL_NONE) Remove(foot);
+	// Off-map coordinates near the origin truncate to (0,0). This is
+	// also the unregistered marker, so never store it as a membership.
+	if (cell == CELL_NONE) return;
 	if (TrackerVectors[GetVectorIndex(cell)].Add(foot)) {
 		foot->SetLastFlightMapCoords(cell);
 	}
@@ -396,6 +399,11 @@ void AircraftTrackerClass::Update(TechnoClass * foot, Cell oldcell, Cell newcell
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Use the membership marker, not an unregistered/stale caller's old cell.
 	oldcell = foot->GetLastFlightMapCoords();
+	if (newcell == CELL_NONE) {
+		// Also discard pending query hits. A later move registers normally.
+		Remove(foot);
+		return;
+	}
 	int newindex = GetVectorIndex(newcell);
 	if (oldcell == CELL_NONE || GetVectorIndex(oldcell) != newindex) {
 		if (oldcell != CELL_NONE) {

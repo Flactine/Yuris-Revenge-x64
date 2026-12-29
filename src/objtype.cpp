@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef YR_UNIT_GLB
+#include "game/glb/render.h"
+#endif
 #include "geometry.h"
 #include "objtype.h"
 #include "sun.h"
@@ -486,6 +489,9 @@ bool ObjectTypeClass::Fetch_Charger_Barrel(char const * graphic, int index)
 // FUNCTION: GAMEMD 0x005F8080
 void ObjectTypeClass::Free_Voxels(void)
 {
+#ifdef YR_UNIT_GLB
+	YR::Glb::Release(this);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	delete SpawnAltVoxel.VoxLib;
 	delete SpawnAltVoxel.MotLib;
@@ -519,6 +525,9 @@ void ObjectTypeClass::Free_Voxels(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b3_image.inc"
+#ifdef YR_UNIT_GLB
+#include "game/glb/load.inc"
+#endif
 #endif
 // FUNCTION: GAMEMD 0x005F8110
 void ObjectTypeClass::Fetch_Voxel_Image(void)
@@ -529,6 +538,31 @@ void ObjectTypeClass::Fetch_Voxel_Image(void)
 	bool failed = false;
 	const char* voxelStem=GraphicName;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#ifdef YR_UNIT_GLB
+	YR::Glb::Release(this);
+	// Dimensions contribute to the type checksum. Network games keep
+	// native assets until all participants negotiate a mesh manifest.
+	if (IsVoxel && (RTTI==RTTI_UNITTYPE || RTTI==RTTI_AIRCRAFTTYPE || RTTI==RTTI_BULLETTYPE)) {
+		using YR::Glb::Role;
+		const auto role=RTTI==RTTI_UNITTYPE ? Role::Vehicle :
+			RTTI==RTTI_AIRCRAFTTYPE ? Role::Aircraft : Role::Projectile;
+		if (YR::Glb::Fetch(GraphicName,*this,role)) {
+			Clear_Voxel_Index();
+			SpawnAltIndex.Clear();
+			delete[] ChargerTurrets;
+			delete[] ChargerBarrels;
+			ChargerTurrets = ChargerBarrels = nullptr;
+			ChargerCount = 0;
+			for (auto* old : {&Voxel,&AuxVoxel,&AuxVoxel2,&SpawnAltVoxel}) {
+				delete old->VoxLib;
+				delete old->MotLib;
+				old->VoxLib=nullptr;
+				old->MotLib=nullptr;
+			}
+			return;
+		}
+	}
+#endif
 	char alias[26]{};
 	const auto* requested=GameExtensions::Battle::Image::Stem(ArtINI,voxelStem,
 		Rule && Rule->ArtImageSwap && (RTTI==RTTI_UNITTYPE || RTTI==RTTI_AIRCRAFTTYPE),alias);

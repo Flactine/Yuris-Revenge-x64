@@ -1237,6 +1237,9 @@ const WeaponDataStruct* PayloadWeapon(const TechnoClass& unit)
 }
 void ArmPayload(UnitClass& carrier,FootClass& payload)
 {
+	payload.IsOnBridge=false;
+	if (payload.Fetch_RTTI()==RTTI_UNIT && payload.Locomotion)
+		payload.Locomotion->Force_New_Slope(0);
 	payload.Set_Coord(carrier.PositionCoord);
 	carrier.EnteredOpenTopped(&payload);
 	RefreshPayloadIndex(carrier);
@@ -1254,6 +1257,11 @@ void UpdatePayload(UnitClass& carrier)
 	// Restore only this payload after reference fixup; native logic owns firing and ROF.
 	if (!cargo.InOpenToppedTransport) carrier.EnteredOpenTopped(&cargo);
 	if (cargo.PositionCoord!=carrier.PositionCoord) cargo.Set_Coord(carrier.PositionCoord);
+	if (cargo.Fetch_RTTI()==RTTI_UNIT) {
+		const auto facing=carrier.PrimaryFacing.Current();
+		cargo.PrimaryFacing.Set(facing);
+		if (!cargo.TarCom) cargo.SecondaryFacing.Set(facing);
+	}
 	if (PayloadSyncTarget(cargo) && cargo.TarCom!=carrier.TarCom)
 		cargo.Assign_Target(carrier.TarCom);
 }

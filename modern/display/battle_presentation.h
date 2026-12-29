@@ -82,6 +82,11 @@ struct BattleHud {
         float backdropBlur{}; // Tooltip only, in logical pixels (0..64).
         UINT backdropRGB{}; // Tooltip tint in 0xRRGGBB, beneath keyed text.
         UINT cornerRadius{}, border565{}; // Optional tooltip outline in logical pixels.
+        // Vector tooltips append coverage after each RGB565 row. Other HUD
+        // layers retain their ordinary keyed layout and upload size.
+        bool glyphCoverage{};
+        UINT inkRGB{};
+        UINT RowWidth() const noexcept { return UINT(bounds.right - bounds.left) * (glyphCoverage ? 2u : 1u); }
     };
     static constexpr unsigned PerformanceSlot = 1;
     static constexpr unsigned DrawerSlot = 4;

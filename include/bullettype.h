@@ -61,6 +61,9 @@ class BulletTypeClass : public ObjectTypeClass
 		AresUI::Name CustomPalette;
         bool TrajectoryFacingOnPlane;
         int TrajectoryFacing,TrajectoryBulletROT;
+        unsigned TrajectoryFlags;
+        int TrajectoryDistance;
+        bool TrajectoryRanged;
 #endif
 		bool FirersPalette;
 		int Cluster;

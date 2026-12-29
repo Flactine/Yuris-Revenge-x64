@@ -20,6 +20,7 @@ struct VoxelDataStruct;
 class Matrix3D;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+struct YR_BFlightRulesV1;
 namespace YR::Tests { struct TemporaryReferences; }
 #endif
 class BulletClass : public ObjectClass
@@ -151,6 +152,14 @@ class BulletClass : public ObjectClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		struct FlightState {
 			int quotaOwner,quotaType,impacts,proximityDamage;
+            int trajectoryDistance,attenuationRange;
+            int trajectoryX,trajectoryY,shotSlot,shotCount;
+            int apexZ,apexRoll; // roll + 1, zero if the host did not sample a height
+            int mountID,mountX,mountY,mountZ,mountAngle; // signed ID selects hull (-) or turret (+)
+            int beamUntil; // expiry frame, no native pointer survives a restore
+            int dropTarget,dropX,dropY,dropZ; // -1 awaiting first sample, 0 inactive, >0 sampled ID
+            bool technoTarget;
+            bool levelMatch;
             int interceptArmor; // 0 excluded, -1 unarmored, otherwise armor + 1
 			int active,pass,fire,cycles,left,group,damage,retry,age,barriers,muzzle; // slot + 1 for native shots
 			bool air,lost,turned,intercepted;
@@ -158,7 +167,9 @@ class BulletClass : public ObjectClass
 			double critFirepower; // full shot-time multiplier, including veterancy
             double facingX,facingY,facingZ; // presentation vector, updated on logic ticks
 		} Flow;
-		bool Advance_Flight_Rules(bool terminal=false);
+		enum class FlightPhase { Acquire, Pass, Disperse, Terminal };
+        bool Advance_Flight_Rules(FlightPhase phase,const YR_BFlightRulesV1& rules,unsigned search=0);
+        bool Terminal_Flight_Rules();
         static BulletClass* Interception_Target(TechnoClass&);
         static bool At_Capacity(const TechnoClass&, const BulletTypeClass*);
 		int MissileIndex;

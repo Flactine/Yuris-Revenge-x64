@@ -6,7 +6,7 @@ bool TravelHit(BulletClass& b,TechnoClass& target,const YR_ProjectileTravelV1& c
     const YR::Common::Combat::Engine::Identity parent(&b);
     auto* owner=b.Firing_Owner();
     auto* firer=b.Firing_Unit();
-    const double range=b.WeaponType ? b.WeaponType->Range : 0.;
+    const double range=b.Flow.attenuationRange;
     const double d=b.PositionCoord.Distance_To(b.SourceCoords);
     const double edge=d>=range ? cfg.edge : d<=CELL_LEPTON ? 1. :
         1.+(cfg.edge-1.)*(d-CELL_LEPTON)/(range-CELL_LEPTON);

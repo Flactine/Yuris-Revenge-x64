@@ -261,7 +261,8 @@ enum {
     YR_CABIN_NO_DECLOAK=8, YR_CABIN_STOP_CARRIER=16, YR_CABIN_STOP_RIDER=32,
     YR_CABIN_IGNORE_RANGE=64,
     // The carrier chooses the policy. Restore the first owner on exit unless KEEP is set.
-    YR_CABIN_SYNC_OWNER=128, YR_CABIN_KEEP_OWNER=256, YR_CABIN_NO_SYNC_OWNER=512
+    YR_CABIN_SYNC_OWNER=128, YR_CABIN_KEEP_OWNER=256, YR_CABIN_NO_SYNC_OWNER=512,
+    YR_CABIN_TRANSPORT_RANGE_MODIFIERS=1024
 };
 typedef struct YR_CabinV1 {
     uint32_t struct_size,flags;
@@ -538,6 +539,32 @@ typedef struct YR_QuickActionsV1 {
     // Last successful binding wins. Old quick_unload clears the quote.
     int32_t (__cdecl *quick_quote)(YR_QuickReceiptV1 receipt,YR_QuickQuoteFnV1 quote,void* user);
 } YR_QuickActionsV1;
+
+// Optional simulation tail. Bind once per accepted projectile definition.
+// During INITIAL/PATH/CREATE only, query the current shot by event ID.
+// base >= 0 applies the firer's range effects to that many leptons.
+// base == -1 returns the signed launch-time detonation distance instead.
+// No borrowed object, callback or configuration survives the dispatch.
+enum { YR_SHOT_CUSTOM=1, YR_SHOT_PHYSICAL=2, YR_SHOT_THROUGH=4, YR_SHOT_MODIFIERS=8, YR_SHOT_IGNORE_WATER_FLOOR=16, YR_SHOT_MISSILE=32,
+    YR_SHOT_SCATTER=64, YR_SHOT_BOMBARD_FAN=128,
+    YR_SHOT_TRACING=256, // retarget around the actual projectile
+    YR_SHOT_DROP_LEAD=512 }; // NoLaunch Bombard uses two consecutive target samples
+// INITIAL.original bit. The projectile already has a live identity; CREATE
+// is not dispatched twice when a deferred launch receives its random draws.
+enum { YR_SHOT_DEFERRED_INITIAL=0x20000 };
+// shot_metrics with YR_SHOT_BURST returns the zero-based firing slot
+// and this projectile's weapon burst count in the two scalar outputs.
+// YR_SHOT_GEOMETRY reads two immutable launch scalars. For SCATTER
+// they are the world XY random displacement. For BOMBARD_FAN they are
+// the unshifted direction XY. The two flags are mutually exclusive.
+// APEX returns the original launch-height interpolation (integer Z)
+// and the exact 0..200 shift draw. A legacy host returns 0.
+enum { YR_SHOT_BURST=-2, YR_SHOT_GEOMETRY=-3, YR_SHOT_APEX=-4 };
+typedef struct YR_ProjectileActionsV1 {
+    YR_QuickActionsV1 base;
+    int32_t (__cdecl *bind_trajectory)(int32_t type,uint32_t flags,int32_t distance);
+    int32_t (__cdecl *shot_metrics)(int32_t id,int32_t base,int32_t* distance,int32_t* level_match);
+} YR_ProjectileActionsV1;
 
 // Optional DLL-published local input policy. No simulation authority.
 // Return exactly 1 to prefer the native Enter action of eligible members

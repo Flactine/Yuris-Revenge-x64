@@ -39,7 +39,10 @@ namespace NetworkProtocol {
 // B4: align production, movement, damage and inclusive debris rolls with Phobos fixes.
 // B5: synchronize passenger reload, hover command distribution, sales and power modifiers.
 // B6: AI placement defers activation until the construction mission completes.
-inline constexpr std::int32_t Version = 0x640700B6;
+// B7: jumpjet approach speed, carryall alignment, attachment and bridge release.
+// B8: multiplayer starting budgets and units use country rosters.
+// BE: projectile search order, lifetime and proximity before dispersion.
+inline constexpr std::int32_t Version = 0x640700BE;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

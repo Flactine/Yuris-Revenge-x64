@@ -19,6 +19,7 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "sidebar.h"
 #include "side.h"
 #include "game/start_roster.h"
+#include "multiplayer.h"
 #include "game/building_index.h"
 #include "game/common_production.h"
 #include "game/extensions/hidden_delivery.h"
@@ -866,6 +867,38 @@ static void FactionDefaults(RulesClass &rules)
     rosters[1].Collect(owner);
     Check(StartRoster::Average(rosters, -1) == 400 && rosters[1].Pick(99, 100) == &crew,
         "participating rosters count each eligible type once");
+    {
+        // Exercise the MP game-mode entry used by spawn.ini, not just Create_Units.
+        struct Mode final : MultiplayerGameMode {
+            Mode() : MultiplayerGameMode(L"Battle", L"", "fixture.ini", "", true, 1) {}
+            HouseClass *target = nullptr;
+            StartRoster seen;
+            int budget = -1;
+            bool SpawnBaseUnits(HouseClass *, unsigned) override { return true; }
+            bool GenerateStartingUnits(HouseClass *house, int &amount, StartRoster const &list) override {
+                if (house == target) {
+                    seen = list;
+                    budget = amount;
+                }
+                amount = 0;
+                return true;
+            }
+        } mode;
+        mode.target = &owner;
+        const auto savedRandom = Scen->RandomNumber;
+        const int savedCount = Session.Options.UnitCount, savedCost = rules.StartingUnitCost;
+        Session.Options.UnitCount = 10;
+        rules.StartingUnitCost = 240;
+        Check(mode.Create_Starting_Objects() && mode.budget == 2400 &&
+              mode.seen.Vehicles == rosters[1].Vehicles && mode.seen.Infantry == rosters[1].Infantry,
+              "battle mode passes the country's explicit roster and fixed ten-unit budget to placement");
+        int unused = 2400;
+        Check(mode.MultiplayerGameMode::GenerateStartingUnits(&owner, unused, StartRoster{}) && !unused,
+              "empty starting roster skips placement without refunding the budget or stopping later houses");
+        Session.Options.UnitCount = savedCount;
+        rules.StartingUnitCost = savedCost;
+        Scen->RandomNumber = savedRandom;
+    }
     variant.Put_String(country.Name(), "StartInMultiplayer.Types", "<none>");
     country.Read_INI(variant);
     rosters[1].Collect(owner);

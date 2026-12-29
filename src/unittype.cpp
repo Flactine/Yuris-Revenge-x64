@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#ifdef YR_UNIT_GLB
+#include "game/glb/render.h"
+#endif
 #include "unittype.h"
 #include "geometry.h"
 #include "_map.h"
@@ -156,6 +159,9 @@ UnitTypeClass * UnitTypeClass::Water_Art(LandType land, bool bridge) const
 	// format and loaded assets here, without following another WaterImage.
 	auto* art = WaterImage;
 	if (bridge || land != LAND_WATER || !art || art->IsVoxel != IsVoxel) return nullptr;
+#ifdef YR_UNIT_GLB
+	if (YR::Glb::Find(art)) return art;
+#endif
 	if (IsVoxel)
 		return art->Voxel.VoxLib && art->Voxel.MotLib && art->Voxel.MotLib->Get_Frame_Count() > 0 ? art : nullptr;
 	auto* shape = static_cast<const ShapeSet*>(art->Get_Image_Data());

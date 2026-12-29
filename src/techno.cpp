@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#ifdef YR_UNIT_GLB
+#include "game/glb/rigid.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/ai_field_runtime.h"
 #include "loco.h"
@@ -4058,6 +4061,9 @@ void TechnoClass::Clicked_As_Target(int count)
 // FUNCTION: GAMEMD 0x006F9E10
 bool TechnoClass::Is_Voxel_Loaded(void) const
 {
+#ifdef YR_UNIT_GLB
+	if (TClass->IsVoxel && YR::Glb::Find(TClass)) return true;
+#endif
 	if (TClass->Voxel.VoxLib == NULL) {
 		return(false);
 	}
@@ -6610,6 +6616,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				// Unlimbo already resolved scatter and obstacles. Occupant and burst
 				// selection can advance before any of the visual effects are created.
+				const bool virtualLaser=bullet->Flow.beamUntil!=0;
 				const WeaponShot shot{fire_coord, bullet->PositionCoord, firingBurst,
 					bullet->Class->IsInvisible && bullet->Class->FlakScatter};
 #endif
@@ -6785,37 +6792,44 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				}
 
 				if (weapon->IsLaser) {
-					if (Fetch_RTTI() == RTTI_BUILDING) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						auto &tower = *static_cast<BuildingClass *>(this);
-						// A secondary laser owns its colors, lifetime and thickness too.
-						LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE, &shot);
-						if (laser && tower.Prism.Root) AresPrism::StyleLaser(*laser, tower, weapon);
+					// A virtual path owns its beam. Do not also draw the direct laser.
+					if (!virtualLaser) {
+#endif
+						if (Fetch_RTTI() == RTTI_BUILDING) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							auto &tower = *static_cast<BuildingClass *>(this);
+							// A secondary laser owns its colors, lifetime and thickness too.
+							LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE, &shot);
+							if (laser && tower.Prism.Root) AresPrism::StyleLaser(*laser, tower, weapon);
 #else
-						WeaponTypeClass * turret_weapon = GetTurretWeapon()->Weapon;
-						LaserDrawClass * laser = CreateLaser(target, which, turret_weapon, COORD_NONE);
-						if (laser != NULL && ((BuildingClass *)this)->Class == Rule->PrismType) {
-							laser->Thickness = 3;
-							if (((BuildingClass *)this)->SupportingPrisms > 0) {
-								laser->IsSupported = true;
-								laser->Thickness = 5;
+							WeaponTypeClass * turret_weapon = GetTurretWeapon()->Weapon;
+							LaserDrawClass * laser = CreateLaser(target, which, turret_weapon, COORD_NONE);
+							if (laser != NULL && ((BuildingClass *)this)->Class == Rule->PrismType) {
+								laser->Thickness = 3;
+								if (((BuildingClass *)this)->SupportingPrisms > 0) {
+									laser->IsSupported = true;
+									laser->Thickness = 5;
+								}
+							}
+#endif
+						} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE, &shot);
+#else
+							LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE);
+#endif
+							if (laser != NULL && weapon->IsHouseColor) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+								if (weapon->Effects.LaserThickness < 0) laser->Thickness = 2;
+#else
+								laser->Thickness = 2;
+#endif
 							}
 						}
-#endif
-					} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE, &shot);
-#else
-						LaserDrawClass * laser = CreateLaser(target, which, weapon, COORD_NONE);
-#endif
-						if (laser != NULL && weapon->IsHouseColor) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-							if (weapon->Effects.LaserThickness < 0) laser->Thickness = 2;
-#else
-							laser->Thickness = 2;
-#endif
-						}
 					}
+#endif
 				} else if (weapon->IsElectricBolt) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					FireEBolt((ObjectClass *)target, which, &shot);
@@ -7694,10 +7708,14 @@ int TechnoClass::Elevation_Bonus(void)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+int GameExtensions::Modules::ProjectileRange(const TechnoClass& actor,const WeaponTypeClass& weapon,int base)
+{
+    const int range=GameExtensions::Battle::FireGeometry::Reach(actor,weapon,nullptr,base);
+    return GameExtensions::Obs::PAE::Range(actor,weapon,range);
+}
 static int Effective_Weapon_Range(const TechnoClass& actor, const WeaponTypeClass& weapon)
 {
-	int range = GameExtensions::Battle::FireGeometry::Reach(actor,weapon,nullptr,weapon.Range);
-	range = GameExtensions::Obs::PAE::Range(actor,weapon,range);
+    int range=GameExtensions::Modules::ProjectileRange(actor,weapon,weapon.Range);
 	if (range != -512) range = GameExtensions::Battle::RearmRange(actor,weapon,nullptr,range,false);
 	return range;
 }
@@ -10389,6 +10407,11 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & nativeVoxel, int frame, int
 	if (!indexedPart && GameExtensions::Battle::Enabled(YR_B_TINT)) tint=GameExtensions::Battle::Tint(*this,tint);
 	Point2D point=nativePoint;
 	std::optional<Matrix3D> adjusted;
+#ifdef YR_UNIT_GLB
+	std::optional<Matrix3D> adjustedGun;
+	auto* rigid=YR::Glb::RigidScope::current;
+	if (rigid && rigid->actor!=this) rigid=nullptr;
+#endif
 	const auto* model=&nativeVoxel;
 	const bool aircraftBody=RTTI==RTTI_AIRCRAFT && GameExtensions::Battle::Enabled(YR_B_UNIT_ART) &&
 		Techno_Type_Class() && &nativeVoxel==&Techno_Type_Class()->Voxel;
@@ -10430,7 +10453,10 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & nativeVoxel, int frame, int
 				}
 			}
 		}
-		const int count=model->MotLib ? int(model->MotLib->Get_Frame_Count()) : 0;
+		int count=model->MotLib ? int(model->MotLib->Get_Frame_Count()) : 0;
+#ifdef YR_UNIT_GLB
+		if (rigid && model==&nativeVoxel) count=int(rigid->asset.model.parts[0].frames.size());
+#endif
 		if (opt.frame>=0 && opt.frame<count && opt.frame!=frame) {
 			frame=opt.frame;
 			key=-1;
@@ -10440,6 +10466,9 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & nativeVoxel, int frame, int
 		brightness=opt.brightness;
 		if (opt.scale!=1000) {
 			adjusted.emplace(nativeMatrix).Scale(float(opt.scale)*0.001f);
+#ifdef YR_UNIT_GLB
+			if (rigid && rigid->barrel) adjustedGun.emplace(*rigid->barrel).Scale(float(opt.scale)*0.001f);
+#endif
 			key=-1;
 		}
 	}
@@ -10447,6 +10476,25 @@ void TechnoClass::Draw_Voxel(VoxelDataStruct const & nativeVoxel, int frame, int
 		GameExtensions::Battle::Colorize(*this,YR_B_COLOR_VOXEL,Map[Center_Coord().As_Cell()].Is_Shrouded(),brightness,tint);
 	const auto& matrix=adjusted ? *adjusted : nativeMatrix;
 	const auto& voxeldata=*model;
+#ifdef YR_UNIT_GLB
+	if (auto* draw=rigid; draw && model==&nativeVoxel) {
+		auto* converter=GetRemapColour();
+		if (!converter || !LogicalSurface) return;
+		auto& asset=draw->asset;
+		const auto* gun=adjustedGun ? &*adjustedGun : draw->barrel;
+		auto& image=YR::Glb::Rigid(asset,matrix,frame,gun,draw->cast);
+		if (draw->cast && NormalDrawer) {
+			auto* shade=NormalDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD));
+			YR::Glb::Cast(asset,image,draw->receiver,cliprect,shade,
+				-2-TacticalMap->Z_Lepton_To_Pixel(draw->receiverZ),draw->altitude);
+		}
+		const bool hidden=Map[Center_Coord().As_Cell()].Is_Shrouded();
+		auto* blit=converter->Blitter_From_Flags(ShapeFlags_Type(flags&~SHAPE_REMAP));
+		YR::Glb::Paint(asset,image.image,point,cliprect,blit,Get_Z_Adjust(),Get_Z_Gradient(),
+			brightness,hidden ? 0 : tint,hidden,(flags&SHAPE_PREDATOR) ? Get_Predator_Offset() : 0);
+		return;
+	}
+#endif
 #if defined(YR_X64_DX11)
 	if (request && !request->replay) {
 		request->picture={model,frame,key,brightness,point,matrix};
@@ -12793,7 +12841,11 @@ void TechnoClass::vt_entry_48C(bool incremental, bool flag, bool use_house, Hous
 // FUNCTION: GAMEMD 0x0070B280
 void TechnoClass::vt_entry_3D8(Coord const & coord, float force, bool flag)
 {
-	if (Techno_Type_Class()->Voxel.VoxLib != NULL && !Techno_Type_Class()->Voxel.VoxLib->Load_Failed()) {
+	if (
+#ifdef YR_UNIT_GLB
+		((RTTI==RTTI_UNIT || RTTI==RTTI_AIRCRAFT) && YR::Glb::Find(Techno_Type_Class())) ||
+#endif
+		(Techno_Type_Class()->Voxel.VoxLib != NULL && !Techno_Type_Class()->Voxel.VoxLib->Load_Failed())) {
 		Coord pos = PositionCoord;
 		Vector3 vec1;
 		vec1.X = pos.X - coord.X;

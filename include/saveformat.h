@@ -27,7 +27,7 @@ namespace SaveFormat {
 // Delayed weapon rounds retain both original houses.
 // Campaign trigger owners and typed house operands retain their exact identity.
 // AdvancedDrive movement, braking and hover state.
-inline constexpr int Version = 99; // Passenger reload, undeploy sales and layered Phobos options.
+inline constexpr int Version = 104; // Bombard height, projectile muzzle and virtual laser expiry.
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -115,7 +115,7 @@ inline constexpr int Version = 99; // Passenger reload, undeploy sales and layer
 // A building animation holds a swizzled parent reference. The rearm flag records the last shot.
 // Also persist deploy-fire cooldown, launch ownership and logical paradrop state.
 // RulesClass, TechnoTypeClass and BuildingTypeClass now retain Phobos per-map and per-type choices.
-inline constexpr unsigned int Layout = 0x64000092;
+inline constexpr unsigned int Layout = 0x64000097;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

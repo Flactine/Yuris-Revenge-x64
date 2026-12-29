@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#ifdef YR_UNIT_GLB
+#include "game/glb/rigid.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "game/ecs/building_view.h"
 #endif
@@ -2374,6 +2377,27 @@ void BuildingClass::Draw_Voxel_Turret(Point2D xy, const Rect& rect, unsigned sho
 {
 	if (!Class->IsTurretAnimAVoxel && !Class->IsBarrelAnimAVoxel) return;
 	const Cell cell = PositionCell;
+#ifdef YR_UNIT_GLB
+	auto* mesh=YR::Glb::Find(Class);
+	const auto drawMesh=[&](Point2D point,const Matrix3D& pose,const Matrix3D* barrel) {
+		const int light=Map[cell].Brightness;
+		if (capture) {
+			if (capture->parts.size()>=2) return;
+			const auto& img=YR::Glb::Rigid(*mesh,pose,TurretAnimFrame,barrel,false,true).image;
+			const Rect bounds(point.X+img.x,point.Y+img.y,img.w,img.h);
+			const int z=Get_Z_Adjust(), level=Apparent_Brightness(light);
+			if (img.w>0 && img.w<=VOXEL_BITMAP_WIDTH && img.h>0 && img.h<=VOXEL_BITMAP_HEIGHT &&
+				bounds.X>=-32768 && bounds.X<=32767 && bounds.Y>=-32768 && bounds.Y<=32767 &&
+				z>=-32768 && z<=32767 && level>=0 && level<=65535)
+				capture->parts.push_back({bounds,z,level,tint,img.pixels});
+			return;
+		}
+		YR::Glb::RigidScope draw(this,*mesh);
+		draw.barrel=barrel;
+		this->Draw_Voxel(Class->IsTurretAnimAVoxel ? Class->AuxVoxel : Class->AuxVoxel2,
+			TurretAnimFrame,-1,nullptr,rect,point,pose,light,tint,SHAPE_NORMAL);
+	};
+#endif
 	const auto Draw_Voxel = [&](const VoxelDataStruct& data, int frame, int key, VoxelIndexClass* index,
 		const Rect& clip, Point2D point, const Matrix3D& matrix, int light, unsigned short color, ShapeFlags_Type flags) {
 		if (capture) capture->Capture(*this, data, frame, point, matrix, light, color);
@@ -2418,7 +2442,11 @@ void BuildingClass::Draw_Voxel_Turret(Point2D xy, const Rect& rect, unsigned sho
 			Matrix3D matrix;
 			matrix.Make_Identity();
 
-			if (Class->AuxVoxel.VoxLib != NULL) {
+			if (Class->AuxVoxel.VoxLib != NULL
+#ifdef YR_UNIT_GLB
+				|| mesh
+#endif
+			) {
 				matrix.Rotate_Z(PrimaryFacing.Current().As_Radian32());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				GameExtensions::Battle::Pivot(matrix,*this,Class->TurretOffset,.125f,5);
@@ -2450,6 +2478,14 @@ void BuildingClass::Draw_Voxel_Turret(Point2D xy, const Rect& rect, unsigned sho
 					Class->AnimData[BANIM_TURRET].Location.X,
 					Class->AnimData[BANIM_TURRET].Location.Y);
 
+#ifdef YR_UNIT_GLB
+				if (mesh) {
+					const auto view=Get_Isometric_View_Matrix();
+					const auto gun=view*barrel_matrix;
+					drawMesh(drawpoint,view*matrix,&gun);
+					return;
+				}
+#endif
 				VoxelDataStruct * voxl;
 				bool draw_barrel = Is_Barrel_Ahead(PrimaryFacing);
 				if (!draw_barrel) {
@@ -2510,7 +2546,26 @@ void BuildingClass::Draw_Voxel_Turret(Point2D xy, const Rect& rect, unsigned sho
 			static int _dir_adjust = 28;
 			static bool _make_visible = true;
 
-			Matrix3D matrix = Get_Barrel_Matrix();
+			Matrix3D matrix;
+#ifdef YR_UNIT_GLB
+			if (mesh) {
+				// Model3D.Scale was applied at import. Native VXL barrel scale
+				// can be zero here, and is also used by the simulation muzzle.
+				// Preserve all three pivot offsets without changing that scale.
+				matrix.Make_Identity();
+				const auto shift=[&](const Point3D& p) {
+					matrix.Translate_X(p.X);
+					matrix.Translate_Y(p.Y);
+					matrix.Translate_Z(p.Z);
+				};
+				shift(Class->VoxelBarrelOffsetToBuildingPivotPoint);
+				matrix.Rotate_Z(PrimaryFacing.Current().As_Radian32());
+				shift(Class->VoxelBarrelOffsetToRotatePivotPoint);
+				matrix.Rotate_Y(-BarrelPitch.Current().As_Radian32());
+				shift(Class->VoxelBarrelOffsetToPitchPivotPoint);
+			} else
+#endif
+			matrix=Get_Barrel_Matrix();
 
 			int dir = (_dir_adjust + PrimaryFacing.Current().As_Dir32())
 				% (FACING_COUNT * 4);
@@ -2530,6 +2585,12 @@ void BuildingClass::Draw_Voxel_Turret(Point2D xy, const Rect& rect, unsigned sho
 				}
 			}
 
+#ifdef YR_UNIT_GLB
+			if (mesh) {
+				const auto& loc=Class->AnimData[BANIM_TURRET].Location;
+				drawMesh(xy+Point2D(loc.X,loc.Y),Get_Isometric_View_Matrix()*matrix,nullptr);
+			} else
+#endif
 			Draw_Voxel(Class->AuxVoxel2, 0, -1, &Class->VoxelIndex, rect,
 				xy + Point2D(Class->AnimData[BANIM_TURRET].Location.X,
 					Class->AnimData[BANIM_TURRET].Location.Y),

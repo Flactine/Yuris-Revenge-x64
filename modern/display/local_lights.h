@@ -21,6 +21,7 @@ struct LocalLights {
         int x, y, z, endX, endY, endZ, radius;
         unsigned rgb;
         float strength;
+        bool headlight{};
     };
     static constexpr unsigned Capacity = 160;
     static constexpr int MaxRadius = 144;
@@ -56,6 +57,12 @@ struct LocalLights {
             for (auto k = lo; k <= hi && k < lo + 128; ++k)
                 axis[unsigned(k) & 127][count / 64] |= std::uint64_t(1) << (count % 64);
         };
+        // Cones apply to the ground pass only. Don't light voxels as if
+        // the entire axis were a glowing cylinder. Reserve combat capacity.
+        if (s.headlight) {
+            if (count < Capacity-48) sources[count++] = s;
+            return;
+        }
         mark(columns, s.x, s.endX);
         mark(rows, s.y, s.endY);
         sources[count++] = s;

@@ -6,6 +6,9 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "bullettype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/yrpp_a_actions_api.h"
+#endif
 #include "_map.h"
 #include "_rules.h"
 #include "animtype.h"
@@ -115,6 +118,7 @@ BulletTypeClass::BulletTypeClass(char const * name) :
 	CustomPalette[0] = 0;
     TrajectoryFacingOnPlane = false;
     TrajectoryFacing=TrajectoryBulletROT=0;
+    TrajectoryFlags=0;TrajectoryDistance=0;TrajectoryRanged=false;
 #endif
 	Create_ID();
 
@@ -285,6 +289,7 @@ void BulletTypeClass::Compute_CRC(CRCEngine & crc) const
 	crc(Splits); crc(RetargetSelf); crc(int(AroundTarget)); crc(RetargetAccuracy); crc(AirburstSpread);
 	crc(BallisticScatterMin); crc(BallisticScatterMax); crc(TrajectoryFacingOnPlane);
     crc(TrajectoryFacing);crc(TrajectoryBulletROT);
+    crc(int(TrajectoryFlags));crc(TrajectoryDistance);crc(TrajectoryRanged);
 #endif
 	crc(IsAirburst);
 	crc(IsShadow);
@@ -319,7 +324,9 @@ HRESULT STDMETHODCALLTYPE BulletTypeClass::Load(IStream * stream)
 	if (SUCCEEDED(result)) {
 		new (this) BulletTypeClass(NoInitClass());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        if (unsigned(TrajectoryFacing)>6) return Swizzler.Fail(STG_E_INVALIDHEADER);
+        if (unsigned(TrajectoryFacing)>6 || (TrajectoryFlags&~1023u) ||
+            ((TrajectoryFlags&YR_SHOT_TRACING) && (TrajectoryFlags&YR_SHOT_PHYSICAL)) ||
+            ((TrajectoryFlags&YR_SHOT_DROP_LEAD) && !(TrajectoryFlags&YR_SHOT_PHYSICAL)) || ((TrajectoryFlags&192u)==192u) || TrajectoryDistance==INT_MIN) return Swizzler.Fail(STG_E_INVALIDHEADER);
 #endif
 
 		Fetch_Voxel_Image();

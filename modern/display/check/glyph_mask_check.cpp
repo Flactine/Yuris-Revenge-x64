@@ -5,6 +5,7 @@
 #include "geometry.h"
 #include "bitfont.h"
 #include "dsurface.h"
+#include "bsurface.h"
 #include "abuffer.h"
 #include "zbuffer.h"
 #include "_surface.h"
@@ -300,6 +301,30 @@ bool Check_Vector(ID3D11Device& device, ID3D11DeviceContext& context, Font& font
     BitFont::Instance = &font;
     font.data.FontHeight = 16;
     font.Bounds = {2, 3, 26, 15};
+    {
+        // Draw an actual DirectWrite glyph through the same clipped BSurface
+        // lock as a retained vector tooltip, including its second row plane.
+        constexpr unsigned short ink = 0xf986, key = 0xf81f;
+        std::array<unsigned short, Width*2*Height> pixels{};
+        BSurface tip(Width*2, Height, 2, pixels.data());
+        tip.Fill(key);
+        TooltipGlyphScope capture(pixels.data());
+        font.Lock(&tip);
+        font.Blit('X', 0, 0, ink);
+        font.UnLock(&tip);
+        const auto* glyph = Lookup('X',12,16);
+        if (!glyph || !glyph->alpha) return false;
+        bool edge = false;
+        for (int y=0; y<Height; ++y) for (int x=0; x<Width; ++x) {
+            const auto at = y*Width*2+x;
+            unsigned a = x>=2 && x<glyph->width && y>=3 && y<glyph->height ?
+                glyph->alpha[y*glyph->width+x] : 0;
+            if (pixels[at]!=(a ? ink : key) || pixels[at+Width]!=(a ? a : key))
+                return Check(false,"tooltip glyph clip, color and coverage");
+            edge |= a>0 && a<255;
+        }
+        if (!Check(edge,"tooltip has antialiased samples")) return false;
+    }
     const auto paint = [&] {
         font.Lock(&target);
         const bool ok = font.Blit('X', 0, 0, Ink) == 13 && font.Blit('X', 15, 3, 0) == 28

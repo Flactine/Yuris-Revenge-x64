@@ -157,6 +157,14 @@ bool RepairDone(AbstractClass* target, unsigned flags)
 		ratio>=Rule->ConditionGreen,0,1,0,0,ratio,Rule->ConditionGreen)!=0;
 }
 
+// A spawned aircraft can bank outside the battlefield. Recall it only
+// when the target has also left, then wait for the target to return.
+static bool PursuitBeyondMap(const AircraftClass& plane, const AbstractClass& target, bool returning)
+{
+	return !plane.IsKamikaze && !plane.Class->MissileSpawn && !plane.Class->CustomMissile &&
+		(returning || !Map.In_Radar(plane.Get_Cell())) && !Map.In_Radar(target.Center_Coord());
+}
+
 static float PromotionStep(float current,float owner,int fraction)
 {
 	if (fraction==1000) return owner;
@@ -622,7 +630,11 @@ void SpawnManagerClass::AI()
 				NewTarget = 0;
 				YR_LINKS_CHANGED(Owner);
 			}
-			if (unit->Ammo == 0 || Target == 0) {
+			if (unit->Ammo == 0 || Target == 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				|| PursuitBeyondMap(*unit, *Target, false)
+#endif
+			) {
 				unit->Assign_Destination(Owner, 1);
 				unit->Assign_Target(0);
 				unit->QueueMission(MISSION_MOVE, false);
@@ -639,7 +651,11 @@ void SpawnManagerClass::AI()
 				NewTarget = 0;
 				YR_LINKS_CHANGED(Owner);
 			}
-			if (unit->Ammo > 0 && Target != 0) {
+			if (unit->Ammo > 0 && Target != 0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !PursuitBeyondMap(*unit, *Target, true)
+#endif
+			) {
 				SpawnedNodes[i]->Status = 3;
 				SpawnedNodes[i]->Unit->Assign_Target(Target);
 				SpawnedNodes[i]->Unit->QueueMission(MISSION_ATTACK, false);

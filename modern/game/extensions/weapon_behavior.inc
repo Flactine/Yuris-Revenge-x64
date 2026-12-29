@@ -140,10 +140,14 @@ struct Tracking {
     uint64_t targetRegistration{};
     int dx{},dy{},dz{};
     Coord impactOffset{0,0,0};
+    int projectile{};
     Key key() const { return {shooter.id,slot,burst}; }
 };
 static std::map<Key,LaserDrawClass*> beams;
 static std::unordered_map<LaserDrawClass*,Tracking> tracking;
+// One beam per live virtual shot. The reverse key lets native laser cleanup
+// run before bullet cleanup on a map switch without retaining freed storage.
+static std::unordered_map<int,LaserDrawClass*> projectileBeams;
 static std::unordered_map<const LaserDrawClass*,YR_WeaponBehaviorV1> arcs;
 
 void Retire(LaserDrawClass* beam) noexcept
@@ -152,10 +156,50 @@ void Retire(LaserDrawClass* beam) noexcept
     if (tracking.empty()) return;
     auto it=tracking.find(beam);
     if (it==tracking.end()) return;
+    if (it->second.projectile) projectileBeams.erase(it->second.projectile);
     if (!it->second.sustained) { tracking.erase(it); return; }
     auto b=beams.find(it->second.key());
     if (b!=beams.end() && b->second==beam) beams.erase(b);
     tracking.erase(it);
+}
+void StopProjectile(int id) noexcept
+{
+    if (projectileBeams.empty()) return;
+    auto it=projectileBeams.find(id);
+    if (it==projectileBeams.end()) return;
+    auto* beam=it->second;
+    beam->Duration=0;
+    Retire(beam);
+}
+void MoveProjectile(const BulletClass& shot,const Coord& start) noexcept
+{
+    const int id=shot.Fetch_ID();
+    if (id<=0) return;
+    if (auto it=projectileBeams.find(id);it!=projectileBeams.end()) {
+        it->second->Start=start;
+        it->second->End=shot.PositionCoord;
+        return;
+    }
+    const auto* w=shot.WeaponType;
+    if (!w || !w->IsLaser || shot.Flow.beamUntil<=Frame) return;
+    const auto* owner=shot.Firing_Owner();
+    const bool house=w->IsHouseColor && owner;
+    const auto style=Obs::laserOptions.find(w);
+    const bool single=house || (style!=Obs::laserOptions.end() && (style->second&Obs::SingleColor));
+    const RGBClass black(0,0,0);
+    try {
+        auto beam=std::make_unique<LaserDrawClass>(start,shot.PositionCoord,Phase3Rules::LaserDepth(w,0),
+            true,house ? owner->LaserColor:w->LaserInnerColor,single ? black:w->LaserOuterColor,
+            single ? black:w->LaserOuterSpread,INT_MAX,false,false,1.f,0.f);
+        beam->Thickness=single && w->Effects.LaserThickness>=0 ? w->Effects.LaserThickness:3;
+        beam->IsHouseColor=single;
+        beam->IsSupported=single && beam->Thickness>3;
+        Tracking t{};
+        t.projectile=id;
+        tracking.emplace(beam.get(),t);
+        projectileBeams.emplace(id,beam.get());
+        beam.release();
+    } catch (...) {} // A missing visual must not change the simulation.
 }
 static Coord Muzzle(TechnoClass& actor,const Tracking& t)
 {
@@ -171,6 +215,7 @@ void Update(LaserDrawClass* beam) noexcept
     auto it=tracking.find(beam);
     if (it==tracking.end()) return;
     auto& t=it->second;
+    if (t.projectile) { beam->Set_Stage(0); return; }
     auto* actor=const_cast<TechnoClass*>(YR::Common::Resolve(t.shooter).object);
     // A finite Phobos beam keeps its native stage, expiration and fade.
     // Resolve the original endpoints independently, even after retargeting.
@@ -309,7 +354,7 @@ void Reset() noexcept
     // unplug. This is a single pass over current beams, not all objects.
     for (auto& [beam,_]:tracking) beam->Duration=0;
     for (auto& [beam,_]:arcs) const_cast<LaserDrawClass*>(beam)->Duration=0;
-    tracking.clear(); beams.clear(); arcs.clear();
+    tracking.clear(); beams.clear(); arcs.clear(); projectileBeams.clear();
     Aiming::assigned.clear(); Aiming::occupancy.clear();
 }
 }

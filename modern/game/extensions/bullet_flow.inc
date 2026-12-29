@@ -86,7 +86,21 @@ const YR_BFlightRulesV1* FlightProfile(BulletClass& b) {
 bool ClipFlight(BulletClass& b,Coord& end,TechnoClass*& blocker) {
     const auto* type=b.Class;
     const auto mask=b.AntiUndergroundShot ? (b.Flow.barriers & ~4u) : b.Flow.barriers;
-    if (!mask && !type->SubjectToWalls && !type->SubjectToCliffs) return false;
+    const bool missile=(type->TrajectoryFlags&YR_SHOT_MISSILE) && !b.AntiUndergroundShot;
+    const auto hitsFloor=[&](const CellClass* tile) {
+        return !(type->TrajectoryFlags&YR_SHOT_IGNORE_WATER_FLOOR) || tile->Land_Type()!=LAND_WATER;
+    };
+    const auto endpoint=[&]() {
+        // Mix OnDetonateUpdate tests the final position even without
+        // SubjectToGround. Preserve the 16-lepton tolerance on this path.
+        if (!(mask&4) && !missile) return false;
+        if (!Map.Is_Valid(end.As_Cell()) || !hitsFloor(&Map[end])) return false;
+        const int floor=Map.Get_Height_GL(end);
+        if ((mask&4) ? end.Z>=floor : end.Z+16>floor) return false;
+        end.Z=floor;
+        return true;
+    };
+    if (!mask && !type->SubjectToWalls && !type->SubjectToCliffs) return endpoint();
     const Coord start=b.PositionCoord;
     if (!Map.Is_Valid(start.As_Cell()) || !Map.Is_Valid(end.As_Cell())) return false;
     const auto source=Map.Is_Valid(b.SourceCoords.As_Cell()) ? &Map[b.SourceCoords] : &Map[start];
@@ -108,7 +122,9 @@ bool ClipFlight(BulletClass& b,Coord& end,TechnoClass*& blocker) {
             (type->SubjectToCliffs && TrajectoryHelper::IsCliffHit(source,last,tile)))) {
             end=at;return true;
         }
-        if ((mask&4) && (tile!=&Map[start] || delta.Z<0)) {
+        // Mix Missile::CanHitGroundAt exempts only the water floor at
+        // this sample. Keep walls, cliffs and occupants on the same ray.
+        if ((mask&4) && (tile!=&Map[start] || delta.Z<0) && hitsFloor(tile)) {
             const int floor=Map.Get_Height_GL(at);
             if (at.Z<floor || (at.Z==floor && delta.Z<0)) {end=at;end.Z=floor;return true;}
         }
@@ -137,16 +153,79 @@ bool ClipFlight(BulletClass& b,Coord& end,TechnoClass*& blocker) {
         if (y) {cell.Y+=sy;ny+=CELL_LEPTON;}
         at=start+Coord(int(int64_t(delta.X)*num/den),int(int64_t(delta.Y)*num/den),int(int64_t(delta.Z)*num/den));
     }
-    if ((mask&4) && end.Z<Map.Get_Height_GL(end)) {end.Z=Map.Get_Height_GL(end);return true;}
-    return false;
+    return endpoint();
+}
+// One synchronized range draw and one angle draw per inaccurate launch.
+// PATH and CREATE only read the saved vector, including after a reload.
+Coord LaunchScatter(const BulletClass& b,const Coord& aim) {
+    if (!Scen || !Rule) return Coord(0,0,0);
+    const auto* type=b.Class;
+    double factor=1.;
+    if (type->FlakScatter) {
+        const int range=b.WeaponType ? int(b.WeaponType->Range):10*CELL_LEPTON;
+        if (range<=0) return Coord(0,0,0);
+        const double x=double(aim.X)-b.SourceCoords.X,y=double(aim.Y)-b.SourceCoords.Y,z=double(aim.Z)-b.SourceCoords.Z;
+        factor=std::sqrt(x*x+y*y+z*z)/range;
+    }
+    const auto scale=[&](int n) {return int(std::clamp(n*factor,0.,double(MAP_CELL_W*CELL_LEPTON)));};
+    const int lo=scale(type->Scatter_Min(Rule->BallisticScatter));
+    const int hi=(std::max)(lo,scale(type->Scatter_Max(Rule->BallisticScatter)));
+    const int length=Scen->RandomNumber(lo,hi);
+    const double angle=Random_Double(0.,6.283185307179586);
+    return Coord(int(length*std::cos(angle)),int(length*std::sin(angle)),0);
+}
+// Preserve the actual burst/port offset. Later shots may have advanced
+// BurstIndex or used another weapon before this virtual path finishes.
+int ShotHeading(const TechnoClass& t,bool turret) {
+    return int((turret ? t.Turret_Facing():t.PrimaryFacing.Current()).As_Dir32());
+}
+void CaptureShotMuzzle(BulletClass& b) {
+    auto* shooter=b.Firing_Unit();
+    auto* parent=ShotCarrier(shooter);
+    if (!b.Flow.muzzle || !parent || !parent->TClass || parent->Fetch_ID()<=0) return;
+    auto muzzle=b.SourceCoords;
+    bool turret=parent->TClass->IsTurretEquipped;
+    if (parent!=shooter) {
+        int x{},y{},z{};
+        if (GameExtensions::Modules::FiringPort(parent->TClass,0,x,y,z)&YR_PORT_ON_BODY) turret=false;
+        if (parent->TClass->OpenTopped && shooter->Transporter!=parent) {
+            // ShotCarrier already validated the depth. Resolve only this
+            // rider's position in the carrier's own manifest, once at birth.
+            auto* rider=shooter;
+            while (rider->Transporter!=parent) rider=rider->Transporter;
+            const int seat=parent->Cargo.IndexOf(rider);
+            if (seat>0) muzzle=parent->TechnoClass::Fire_Coord(-seat,Coord(0,0,0));
+        }
+    }
+    const auto delta=muzzle-parent->Render_Coord();
+    b.Flow.mountID=turret ? parent->Fetch_ID():-parent->Fetch_ID();
+    b.Flow.mountAngle=ShotHeading(*parent,turret);
+    b.Flow.mountX=delta.X;
+    b.Flow.mountY=delta.Y;
+    b.Flow.mountZ=delta.Z;
+}
+Coord ShotMuzzle(const BulletClass& b) {
+    const auto& f=b.Flow;
+    if (!f.mountID) return b.SourceCoords;
+    auto* parent=ShotCarrier(b.Firing_Unit());
+    if (!parent || !parent->TClass || parent->Fetch_ID()!=std::abs(f.mountID)) return b.SourceCoords;
+    const int turn=ShotHeading(*parent,f.mountID>0)-f.mountAngle;
+    Coord offset(f.mountX,f.mountY,f.mountZ);
+    if (turn) {
+        const double angle=turn*(6.283185307179586/32.);
+        const double c=std::cos(angle),s=std::sin(angle);
+        offset.X=int(std::lround(f.mountX*c-f.mountY*s));
+        offset.Y=int(std::lround(f.mountX*s+f.mountY*c));
+    }
+    return parent->Render_Coord()+offset;
 }
 void TrackMarginal(BulletClass&);
 // Resolve the shot once in world coordinates. PATH and post-load updates
 // then use the same native TargetCoords, never another random scatter.
-Coord BombardAim(BulletClass& b,Coord aim) {
+Coord BombardAim(BulletClass& b,Coord aim,bool deferred=false) {
     const auto* profile=FlightProfile(b);
     if (!profile) {b.Flow.active=-1;return aim;}
-    if (profile->interceptable && profile->armor[95]==0) {
+    if (!deferred && profile->interceptable && profile->armor[95]==0) {
         b.Flow.interceptArmor=*profile->armor ? 1+int(Armor_From_Name(profile->armor)):-1;
         TrackMarginal(b);
     }
@@ -154,9 +233,45 @@ Coord BombardAim(BulletClass& b,Coord aim) {
     const auto p=*profile;
     if (!(p.height>0. && p.height<=32767.) || !std::isfinite(p.fan) || std::abs(p.fan)>360.) return aim;
     const auto origin=b.SourceCoords;
+    // Mix draws the flight fraction before leading the target or adding
+    // scatter. Both the postponed launch and the DLL must reuse this draw.
+    if (!deferred && profile->struct_size>=sizeof(YR_BBombardRulesV1) && Scen) {
+        const auto& settings=*reinterpret_cast<const YR_BBombardRulesV1*>(profile);
+        if (settings.percent>=0. && settings.percent<=1. && settings.shift>=0. && settings.shift<=1.) {
+            const int high=int(200.*settings.shift);
+            const int roll=high ? Scen->RandomNumber(0,high):0;
+            const double fraction=std::clamp(settings.percent-settings.shift+roll/100.,0.,1.);
+            const double z=p.height+std::lerp(double(origin.Z),double(aim.Z),fraction);
+            if (z>=-32767. && z<=32767.) {
+                b.Flow.apexZ=int(z);
+                b.Flow.apexRoll=roll+1;
+            }
+        }
+    }
     if (p.lead && b.TarCom && b.TarCom->Is_Foot()) {
         auto* unit=As_Foot(b.TarCom);
-        if (unit && unit->Locomotion && unit->Locomotion->Is_Moving()) {
+        if (b.Class->TrajectoryFlags&YR_SHOT_DROP_LEAD) {
+            if (!deferred && unit) {
+                b.Flow.dropTarget=-1;
+                return aim;
+            }
+            if (unit && unit->Fetch_ID()==b.Flow.dropTarget) {
+                // The target may strafe, reverse or climb. Use its displacement
+                // between updates, never its body facing or its nominal speed.
+                const auto now=unit->Get_Coord();
+                const double fall=b.Flow.apexRoll ? double(b.Flow.apexZ)-now.Z:p.height;
+                const double duration=p.gravity>0. ? std::sqrt(std::abs(2.*fall/p.gravity)) :
+                    fall/(std::max)(1.,p.fall);
+                const double ticks=(std::min)(std::round(duration),p.lead_max>0 ? double(p.lead_max):32767.);
+                const double x=aim.X+(double(now.X)-b.Flow.dropX)*ticks;
+                const double y=aim.Y+(double(now.Y)-b.Flow.dropY)*ticks;
+                const double z=aim.Z+(double(now.Z)-b.Flow.dropZ)*ticks;
+                if (x>=0. && y>=0. && x<MAP_CELL_W*CELL_LEPTON && y<MAP_CELL_H*CELL_LEPTON && std::abs(z)<=32767.) {
+                    const Coord future{int(x),int(y),int(z)};
+                    if (Map.Is_Valid(future.As_Cell())) aim=future;
+                }
+            }
+        } else if (unit && unit->Locomotion && unit->Locomotion->Is_Moving()) {
             const auto ticks=p.gravity>0. ? std::sqrt(2.*p.height/p.gravity):p.height/(std::max)(1.,p.fall);
             const int limit=p.lead_max>0 ? p.lead_max:32767;
             const int frames=int(std::clamp(std::round(ticks),0.,double(limit)));
@@ -165,22 +280,21 @@ Coord BombardAim(BulletClass& b,Coord aim) {
             if (Map.Is_Valid(lead.As_Cell())) aim=lead;
         }
     }
-    const int burst=b.WeaponType ? (std::max)(1,b.WeaponType->Burst):1;
-    const auto* source=b.Firing_Unit();
-    const int n=source && b.Flow.muzzle ? std::clamp(source->BurstIndex,0,burst-1):0;
+    const int burst=(std::max)(1,b.Flow.shotCount);
+    const int n=std::clamp(b.Flow.shotSlot,0,burst-1);
+    // Mix uses a lateral axis pointing to the firer's left. The fan
+    // axis uses the same bearing, before applying offset and scatter.
+    if (b.Class->TrajectoryFlags&YR_SHOT_BOMBARD_FAN) {
+        b.Flow.trajectoryX=aim.X-origin.X;b.Flow.trajectoryY=aim.Y-origin.Y;
+    }
+    const double angle=std::atan2(double(aim.Y)-origin.Y,double(aim.X)-origin.X);
     if (p.aim_offset.x || p.aim_offset.y || p.aim_offset.z) {
-        const double angle=std::atan2(double(aim.Y)-origin.Y,double(aim.X)-origin.X);
         const double c=std::cos(angle),s=std::sin(angle),x=p.aim_offset.x;
         const double y=p.mirror && (n&1) ? -double(p.aim_offset.y):p.aim_offset.y;
-        aim+=Coord(int(x*c-y*s),int(x*s+y*c),p.aim_offset.z);
+        aim+=Coord(int(x*c+y*s),int(x*s-y*c),p.aim_offset.z);
     }
-    if (p.inaccurate && Scen) {
-        const int low=b.Class->Scatter_Min(Rule->BallisticScatter);
-        const int distance=Scen->RandomNumber(low,(std::max)(low,b.Class->Scatter_Max(Rule->BallisticScatter)));
-        const double alpha=Random_Double(0.,6.283185307179586);
-        aim+=Coord(int(std::cos(alpha)*distance),int(std::sin(alpha)*distance),0);
-    }
-    if (burst>1 && p.fan!=0.) {
+    if (p.inaccurate) aim+=LaunchScatter(b,aim);
+    if (burst>1 && p.fan!=0. && !(b.Class->TrajectoryFlags&YR_SHOT_BOMBARD_FAN)) {
         // The configured spin axis is relative to the firing direction.
         // Mirror pairs share a spread angle and use opposite axes.
         const int slot=p.mirror ? n/2:n;
@@ -189,9 +303,9 @@ Coord BombardAim(BulletClass& b,Coord aim) {
         const auto axis=p.rotation_axis;
         const double norm=std::sqrt(double(axis.x)*axis.x+double(axis.y)*axis.y+double(axis.z)*axis.z);
         if (norm>0.) {
-            const double base=std::atan2(y,x),cs=std::cos(base),sn=std::sin(base);
+            const double cs=std::cos(angle),sn=std::sin(angle);
             const double scale=(p.mirror && (n&1) ? -1.:1.)/norm;
-            const double u=(axis.x*cs-axis.y*sn)*scale,v=(axis.x*sn+axis.y*cs)*scale,w=axis.z*scale;
+            const double u=(axis.x*cs+axis.y*sn)*scale,v=(axis.x*sn-axis.y*cs)*scale,w=axis.z*scale;
             const double c=std::cos(r),s=std::sin(r),dot=(u*x+v*y+w*z)*(1.-c);
             aim.X=origin.X+int(x*c+(v*z-w*y)*s+u*dot);
             aim.Y=origin.Y+int(y*c+(w*x-u*z)*s+v*dot);
@@ -301,7 +415,7 @@ template<class Visit> void FlowAir(Cell center,int range,Visit visit) {
 TechnoClass* FlowTarget(BulletClass& b,const YR_BFlightRulesV1& f) {
     if (!b.Warhead || f.radius<=0) return nullptr;
     TechnoClass* best=nullptr;
-    const Coord aim=b.TargetCoords;
+    const Coord aim=(b.Class->TrajectoryFlags&YR_SHOT_TRACING) ? b.PositionCoord:b.TargetCoords;
     const Cell center=aim.As_Cell();
     const auto* source=b.Firing_Unit();
     const Coord from=source ? source->Get_Coord() : b.SourceCoords;
@@ -387,28 +501,37 @@ bool BulletClass::Advance_Flight_Rules(bool terminal) {
     auto finish=[&]() {
         Mark();
         if (!f.silent && Warhead) GameExtensions::B3::EndFlight<YR::Common::Combat::Engine::Identity>(*this,true);
-        else Delete_Me();
+        else {
+            if (!terminal && Flow.cycles && f.range<0 && Advance_Flight_Rules(true)) return true;
+            Delete_Me();
+        }
         return true;
     };
     if (!terminal) {
-        if (f.sync && Payback && Payback->TarCom!=TarCom) {
-            if (!f.lost) return finish();
-            if (Payback->TarCom && Payback->TarCom->In_Air()==Flow.air) {
-                Assign_Target(Payback->TarCom);
-                TargetCoords=TarCom->Center_Coord();
-                Flow.air=TarCom->In_Air(); Flow.lost=false;
-                Fuse.Arm_Fuse(PositionCoord,TargetCoords,As_Aircraft(TarCom) ? 0 : Class->Arming);
-            } else {Assign_Target(nullptr);Flow.lost=true;}
+        if (auto* source=f.sync ? ShotCarrier(Payback):nullptr) {
+            auto* next=source->TarCom;
+            if (next!=TarCom && !f.lost) return finish();
+            if (next && next->In_Air()!=Flow.air) next=nullptr;
+            if (next!=TarCom) {
+                Assign_Target(next);
+                Flow.lost=!next;
+                if (next) {
+                    Flow.retry=Flow.age=0;
+                    Fuse.Arm_Fuse(PositionCoord,next->As_Coord(),As_Aircraft(next) ? 0 : Class->Arming);
+                }
+            }
+            // Synchronize follows a moving target even when its ID is unchanged.
+            if (next) TargetCoords=next->As_Coord();
         }
         if (auto* t=TarCom ? As_Techno(TarCom) : nullptr; t && (t->IsSinking || !t->IsActive || t->IsInLimbo || t->Strength<=0))
             Flow.lost=true;
         if (Flow.lost || !TarCom) {
-            if (f.lost==0 || f.radius<0) return finish();
+            if (f.lost==0 || (Flow.technoTarget && f.radius<0)) return finish();
             if (Flow.retry>0) --Flow.retry;
-            else if (f.radius>0) {
+            else if (f.radius>0 && Flow.technoTarget) {
                 Flow.retry=(std::max)(1,f.interval)-1;
                 if (auto* target=FlowTarget(*this,f)) {
-                    Assign_Target(target);TargetCoords=target->Center_Coord();
+                    Assign_Target(target);TargetCoords=target->Get_Coord();
                     Fuse.Arm_Fuse(PositionCoord,TargetCoords,As_Aircraft(target) ? 0 : Class->Arming);
                     Flow.lost=false;Flow.age=Flow.retry=0;
                 }
@@ -426,7 +549,7 @@ bool BulletClass::Advance_Flight_Rules(bool terminal) {
             Coord point=PositionCoord;
             if (slot>=0 && wh && Map.Is_Valid(point.As_Cell())) {
                 if (f.local) point.Z=Map.Get_Height_GL(point);
-                const double range=WeaponType ? double(WeaponType->Range) : 0.;
+                const double range=Flow.attenuationRange;
                 const double dist=PositionCoord.Distance_To(SourceCoords);
                 const double edge=dist>=range ? f.edge : dist<=CELL_LEPTON ? 1. :
                     1.+(f.edge-1.)*(dist-CELL_LEPTON)/(range-CELL_LEPTON);
@@ -459,10 +582,10 @@ bool BulletClass::Advance_Flight_Rules(bool terminal) {
     const int group=Flow.group;
     if (unsigned(group)>=unsigned(f.groups)) {Flow.cycles=0;return false;}
     if (Flow.left) {
-        Coord point=f.fromFirer ? SourceCoords : PositionCoord;
+        Coord point=f.fromFirer ? ShotMuzzle(*this) : PositionCoord;
         // Only the original muzzle follows a moving source. A detached, replaced
         // or transformed weapon still has a valid saved launch point.
-        if (f.fromFirer && Payback && Payback->IsActive && (!Payback->IsInLimbo || Payback->Transporter) &&
+        if (f.fromFirer && !Flow.mountID && Payback && Payback->IsActive && (!Payback->IsInLimbo || Payback->Transporter) &&
             Flow.muzzle>0 && Flow.muzzle<=TechnoTypeClass::MAX_WEAPONS && Payback->Is_Valid_Weapon_Index(Flow.muzzle-1)) {
             const auto* slot=Payback->Get_Class_Weapon_Data(Flow.muzzle-1);
             if (slot && slot->Weapon==WeaponType) point=Payback->Fire_Coord(Flow.muzzle-1,Coord(0,0,0));
@@ -473,6 +596,13 @@ bool BulletClass::Advance_Flight_Rules(bool terminal) {
             point+=Coord(int(f.offset.x*c-f.offset.y*s),int(f.offset.x*s+f.offset.y*c),f.offset.z);
         }
         if ((!TarCom && !f.force) || !Map.Is_Valid(point.As_Cell())) return false;
+        if (!f.force && f.sync && WeaponType && TarCom) {
+            const auto* source=Flow.muzzle>0 ? ShotCarrier(Payback):nullptr;
+            const auto from=source ? source->Get_Coord():PositionCoord;
+            auto target=TarCom->As_Coord();
+            if (!source || Flow.air || source->In_Air()) target.Z=from.Z;
+            if (from.Distance_To(target)>=int64_t(AdjustShotRange(*this,WeaponType->Range))+32) return false;
+        }
         std::vector<FlowRef> selected;
         // Only this configured firing group is visited. All child effects
         // run through native Unlimbo with ownership and identity revalidation.

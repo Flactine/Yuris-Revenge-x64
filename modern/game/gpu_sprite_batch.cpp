@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/gpu_sprite_state.h"
+#include "game/rgb_sprite.h"
 #include "game/gpu_world_frame.h"
 #include "display/raster_upload_trace.h"
 #include "display/vxl_benchmark.h"
@@ -1204,6 +1205,7 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
     }
     const auto* bytes = reinterpret_cast<const unsigned char*>(batch.bytes.data());
     const bool warp = Is_Warp(command.mode);
+    const unsigned lampDaylight=command.Has_Emission_RGB() ? sunLight.Tint() : 0;
     const bool readsAlpha = command.mode != SceneRasterMode::ShadowSprite && !command.Unlit();
     VoxelPixels voxelPixels;
     const auto* voxel = Replay_Voxel(pending.voxel.get(), voxelPixels, command);
@@ -1276,9 +1278,9 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
             const unsigned a = readsAlpha ? *Blit_Wrap_A_Buffer(alpha + x) : 0;
             if (warp && a >= 256) return;
             if (command.lightStride) {
-                const auto source=batch.tables[command.paletteOffset+(batch.tables[command.shadeOffset+a]|index)];
-                dest[x]=command.Relight(static_cast<unsigned short>(source),
-                    bytes[command.Light_Byte(x,y)]) | static_cast<unsigned short>(command.tint);
+                const auto source=batch.tables[command.paletteOffset+(batch.tables[command.shadeOffset+a]|command.Light_Index(index))];
+                dest[x]=command.Apply_Light(static_cast<unsigned short>(source),
+                    &bytes[command.Light_Byte(x,y)],index,a!=0,lampDaylight) | static_cast<unsigned short>(command.tint);
             } else if (sun) dest[x]=MergeSun565(dest[x],command.tint,index,sun+x);
             else dest[x] = Resolve_Color(command, batch.tables, index, a, dest[x + distance]);
             if (copyPixels) copyPixels[stride * y + x] = dest[x];
@@ -1726,9 +1728,9 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
                 } else {
                     Decode_Row(command, data, bytes, voxelRow, [&](int x, unsigned index, int z) {
                         if (!flat && (equal ? z > depth[x] : z >= depth[x])) return;
-                        const auto source=static_cast<unsigned short>(palette[shades[alpha[x]] | index]);
-                        const auto lit=command.lightStride ? command.Relight(source,
-                            bytes[command.Light_Byte(x,y)]) : source;
+                        const auto source=static_cast<unsigned short>(palette[shades[alpha[x]] | command.Light_Index(index)]);
+                        const auto lit=command.lightStride ? command.Apply_Light(source,
+                            &bytes[command.Light_Byte(x,y)],index,alpha[x]!=0,published.water.daylight) : source;
                         dest[x] = static_cast<unsigned short>(lit | command.tint);
                         if (command.depthWrite) depth[x] = static_cast<unsigned short>(z);
                     });
@@ -5560,13 +5562,29 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         }
         SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
             draw.baseZ, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
-        if ((facade.map || facade.samples) && !ordered && (draw.mode==SceneRasterMode::LitSprite ||
+        const auto* rgb=SpriteRGB::current;
+        const auto* color=draw.mode==SceneRasterMode::IndexedSprite && !ordered && draw.indexStride && rgb
+            ? rgb->Match(draw.encoded,draw.indexStride,draw.width,draw.height) : nullptr;
+        if (color) {
+            const size_t rowWords=size_t(draw.width)*rgb->words;
+            const size_t start=batch.bytes.size(), count=rowWords*draw.height;
+            if (start+count>UINT_MAX/4) return false;
+            batch.bytes.resize(start+count);
+            auto* dst=batch.bytes.data()+start;
+            if (draw.width==draw.indexStride) std::memcpy(dst,color,count*sizeof(unsigned));
+            else for (int y=0;y<draw.height;++y)
+                std::memcpy(dst+y*rowWords,color+y*draw.indexStride*rgb->words,rowWords*sizeof(unsigned));
+            command.lightOffset=unsigned(start*4);
+            command.lightStride=SpriteRasterCommand::RgbPlane | (rgb->neutral<<20) |
+                (rgb->level<<12) | unsigned(rowWords*4);
+            if (rgb->words==2) command.lightStride|=SpriteRasterCommand::RgbEmission;
+        } else if ((facade.map || facade.samples) && !ordered && (draw.mode==SceneRasterMode::LitSprite ||
             draw.mode==SceneRasterMode::IndexedSprite)) Bind_Facade(command);
         else if (bridgeMarker && !ordered && (draw.mode == SceneRasterMode::LitSprite ||
             draw.mode == SceneRasterMode::IndexedSprite)) command.lightOffset = bridgeMarker;
         if (draw.mode == SceneRasterMode::ShadowSprite && draw.indexStride)
             command.tint |= dynamicShadowOpacity << 16;
-        if (bloomEmission > 0 && (draw.mode == SceneRasterMode::LitSprite ||
+        if (!command.Has_Emission_RGB() && bloomEmission > 0 && (draw.mode == SceneRasterMode::LitSprite ||
             draw.mode == SceneRasterMode::IndexedSprite || Is_Blend(draw.mode)))
             command.emissionPaletteOffset = Store_Table(bloomPalette ? bloomPalette :
                 draw.palette + ((draw.paletteSize / 256 - 1) / 2) * 256, 256, SceneColors888::Role::Emission) |

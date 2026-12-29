@@ -41,6 +41,8 @@ void Publish_Lights(const LocalLights& lights, int dx, int dy, int scroll,
                 SpriteRasterCommand cmd{l,t,h-l,b-t,unsigned(r),pack(x,y),pack(u,v),
                     int(pack(scroll+dy-s.z,scroll+dy-s.endZ)),s.rgb,SceneRasterMode::LocalLight,0};
                 cmd.emission = s.strength;
+                // Local lights carry no sprite light plane (stride is zero).
+                if (s.headlight) cmd.lightOffset = 0x20000000u;
                 emit(cmd);
             }
             t = b;

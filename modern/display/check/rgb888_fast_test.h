@@ -204,6 +204,77 @@ inline bool CheckFastPaths(ID3D11Device& device, ID3D11DeviceContext& ctx)
     };
     FAST_REQUIRE(compare(0) && compare(6) && compare(1) && compare(3));
     std::puts("PASS RGB888 dense indexed, blended, projected with shadows and interleaved draws vs ordinary spans");
+    // Two nearly identical colors share one fallback index and RGB565
+    // value, followed by a remapped sample and an occluded sample.
+    {
+        update(45, {255, 255, 255});
+        update(16, {11, 213, 39});
+        retint();
+        SpriteRasterCommand cmd{0, 0, 4, 1, 0, 0, 256, 25, 0, SceneRasterMode::IndexedSprite, 1};
+        cmd.lightOffset = 4;
+        cmd.lightStride = SpriteRasterCommand::RgbPlane | (45u << 20) | (255u << 12) | 16u;
+        SpriteRasterRow row{0, 4, SpriteRasterRow::FlatDepth, 25};
+        std::array<unsigned, 5> raw{0x01100101, 0x01642838, 0x01652839, 0x10ffffff, 0x01cccccc};
+        SpriteRasterInput probe{W, H, {}, {}, {&cmd, 1}, {&row, 1}, raw, tables.Legacy()};
+        base.fill(0);
+        depth.fill(250);
+        depth[3] = 10;
+        alpha.fill(127);
+        probe.planes = {base.data(), W * 2, depth, alpha, {1}};
+        Dx11SpriteRaster pass;
+        for (bool high : {true, false}) {
+            ColorOutput888 out{tables, high ? ColorOutput888::DefaultBudget : 0u};
+            RasterFailure failure{};
+            auto* view = pass.Render_Checked(device, ctx, probe, failure, &out);
+            Image words{}, full{};
+            FAST_REQUIRE(view && Read(device, ctx, view, words));
+            for (unsigned i=0; i<3; ++i) {
+                const unsigned idx = i==2 ? 16 : 1;
+                const auto* bytes = reinterpret_cast<const unsigned char*>(raw.data());
+                const auto expected = cmd.Apply_Light(packed[cmd.Light_Index(idx)], bytes+cmd.Light_Byte(i,0), idx);
+                FAST_REQUIRE(words[i] == ((25u << 16) | expected));
+            }
+            FAST_REQUIRE(words[3] == (10u << 16));
+            if (high) {
+                FAST_REQUIRE(out.view && Read(device, ctx, out.view, full));
+                FAST_REQUIRE(full[0] == 0xff642838 && full[1] == 0xff652839);
+                FAST_REQUIRE(full[2] == rgb[16].word && full[3] == 0xff000000);
+            }
+        }
+        std::puts("PASS RGB companion shading, team palette and Z in both scene formats");
+        std::array<unsigned,9> lamps{raw[0], raw[1], 0x107f0000, raw[2], 0x1000ff00,
+                                    raw[3], 0, raw[4], 0x10ffffff};
+        cmd.lightStride=SpriteRasterCommand::RgbPlane|SpriteRasterCommand::RgbEmission|
+                        (45u<<20)|(255u<<12)|32u;
+        cmd.emission=1;
+        FAST_REQUIRE(cmd.Light_Bytes()==32 && cmd.Light_Byte(2,0)==20);
+        alpha[1]=0;
+        SpriteRasterInput litProbe{W,H,{},{},{&cmd,1},{&row,1},lamps,tables.Legacy()};
+        litProbe.planes={base.data(),W*2,depth,alpha,{2}};
+        litProbe.water.daylight=0x7fa4bc;
+        Dx11SpriteRaster lampPass;
+        for (bool high : {true,false}) {
+            ColorOutput888 out{tables, high ? ColorOutput888::DefaultBudget : 0u};
+            RasterFailure failure{};
+            auto* view=lampPass.Render_Checked(device,ctx,litProbe,failure,&out);
+            Image words{},full{};
+            FAST_REQUIRE(view && Read(device,ctx,view,words));
+            const auto* bytes=reinterpret_cast<const unsigned char*>(lamps.data());
+            for (unsigned i=0;i<3;++i) {
+                const unsigned idx=i==2 ? 16 : 1;
+                const auto expected=cmd.Apply_Light(packed[cmd.Light_Index(idx)],bytes+cmd.Light_Byte(i,0),
+                                                    idx,alpha[i]!=0,litProbe.water.daylight);
+                FAST_REQUIRE(words[i]==((25u<<16)|expected));
+            }
+            FAST_REQUIRE(words[3]==(10u<<16));
+            if (high) {
+                FAST_REQUIRE(out.view && Read(device,ctx,out.view,full));
+                FAST_REQUIRE(full[0]==0xffff2838 && full[1]==0xff652839);
+                FAST_REQUIRE(full[2]==rgb[16].word && full[3]==0xff000000);
+            }
+        }
+        std::puts("PASS RGB emission, fog gate, owner and Z with CPU replay parity");
+    }
     return true;
 #undef FAST_REQUIRE
 }

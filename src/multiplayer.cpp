@@ -6,6 +6,9 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn.h"
+#include "game/start_roster.h"
+#include "game/debug_log.h"
+#include <climits>
 #endif
 #include "geometry.h"
 #include "multiplayer.h"
@@ -599,15 +602,27 @@ bool MultiplayerGameMode::Create_Starting_Objects(void)
 {
 	int credits = 0;
 	int amount;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Collect once at match start. The budget and placement must see the
+	// same participating countries and the same effective unit lists.
+	std::vector<StartRoster> rosters(Houses.Count());
+	if (Session.Options.UnitCount > 0) {
+		for (int i = 0; i < Houses.Count(); ++i) {
+			auto *house = Houses[i];
+			if (!house->Class->IsMultiplayPassive && !Is_Observer(house))
+				rosters[i].Collect(*house);
+		}
+		const int average = StartRoster::Average(rosters, Rule->StartingUnitCost);
+		const long long budget = static_cast<long long>(average) * Session.Options.UnitCount;
+		credits = budget > INT_MAX ? INT_MAX : static_cast<int>(budget);
+		YR::DebugLog::Write("start: average=%d count=%d budget=%d", average, int(Session.Options.UnitCount), credits);
+	}
+#else
 	if (Session.Options.UnitCount > 0) {
 		amount = 0;
 		for (int h = 0; h < Houses.Count(); h++) {
 			HouseTypeClass * type = Houses[h]->Class;
-			if (!type->IsMultiplayPassive
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				&& !YR::Spawn::IsInitialObserver(Houses[h])
-#endif
-			) {
+			if (!type->IsMultiplayPassive) {
 				amount |= 1 << Houses[h]->Class->HeapID;
 			}
 		}
@@ -634,6 +649,7 @@ bool MultiplayerGameMode::Create_Starting_Objects(void)
 		}
 		credits = (total + count / 2) / count * Session.Options.UnitCount;
 	}
+#endif
 	for (int i = 0; i < Houses.Count(); i++) {
 		HouseClass * house = Houses[i];
 		if (!house->Class->IsMultiplayPassive) {
@@ -646,7 +662,11 @@ bool MultiplayerGameMode::Create_Starting_Objects(void)
 #endif
 					return(false);
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!GenerateStartingUnits(house, amount, rosters[i])) {
+#else
 				if (!GenerateStartingUnits(house, amount)) {
+#endif
 					return(false);
 				}
 				if (amount > 0) {
@@ -671,9 +691,15 @@ bool MultiplayerGameMode::SpawnBaseUnits(HouseClass * house, unsigned unused)
 	if (!Session.Options.Bases) {
 		return(true);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto *type = StartRoster::Base(*house);
+	if (type != nullptr) {
+		auto *unit = static_cast<TechnoClass *>(type->Create_One_Of(house));
+#else
 	UnitTypeClass const * type = house->Get_First_Ownable(Rule->BaseUnit);
 	if (type != NULL) {
 		UnitClass * unit = new UnitClass(type, house);
+#endif
 		if (unit != NULL) {
 			if (unit->Unlimbo(house->FUN_0050DF30())) {
 				return(true);
@@ -688,10 +714,22 @@ bool MultiplayerGameMode::SpawnBaseUnits(HouseClass * house, unsigned unused)
 }
 
 // FUNCTION: GAMEMD 0x005D70F0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool MultiplayerGameMode::GenerateStartingUnits(HouseClass * house, int & amount, StartRoster const & roster)
+#else
 bool MultiplayerGameMode::GenerateStartingUnits(HouseClass * house, int & amount)
+#endif
 {
 	if (amount > 0) {
 		int total = amount;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// <none> (or no usable candidates) means base only. Do not
+		// turn the unused allowance into cash or abort subsequent houses.
+		if (roster.Vehicles.empty() && roster.Infantry.empty()) {
+			amount = 0;
+			return true;
+		}
+#else
 		DynamicVectorClass<UnitTypeClass *> units;
 		DynamicVectorClass<InfantryTypeClass *> infantry;
 		int owner = 1 << house->Class->HeapID;
@@ -712,21 +750,35 @@ bool MultiplayerGameMode::GenerateStartingUnits(HouseClass * house, int & amount
 		if (units.Count() == 0 && infantry.Count() == 0) {
 			return(false);
 		}
+#endif
 		int tries = 20;
 		while (amount > 0 && tries > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			auto *type = roster.Pick(total - amount, total);
+#else
 			TechnoTypeClass * type;
 			if (amount > total / 3 && units.Count() != 0) {
 				type = units[Scen->RandomNumber(0, units.Count() - 1)];
 			} else {
 				type = infantry[Scen->RandomNumber(0, infantry.Count() - 1)];
 			}
+#endif
 			ObjectClass * object = type->Create_One_Of(house);
 			TechnoClass * techno = dynamic_cast<TechnoClass *>(object);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!techno) {
+				delete object;
+				break;
+			}
+#endif
 			if (!Scan_Place_Object(techno, house->Get_Base_Center(), 4)) {
 				delete techno;
 				tries--;
 			} else {
 				amount -= type->Raw_Cost();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::DebugLog::Write("start: house=%d country=%s deployed=%s", int(house->HeapID), house->Class->Name(), type->Name());
+#endif
 				if (Scen->Special.IsInitialVeteran) {
 					techno->Veterancy.Set_Elite(true);
 				}

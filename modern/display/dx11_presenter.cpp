@@ -26,6 +26,10 @@
 #include <optional>
 #include <utility>
 
+#ifdef YR_UNIT_GLB
+namespace YR::Glb { void DropDevice(ID3D11Device*) noexcept; }
+#endif
+
 namespace YR::Display {
 namespace {
 
@@ -50,6 +54,9 @@ struct Dx11Presenter::State {
     ~State()
     {
         if (!context) return;
+        #ifdef YR_UNIT_GLB
+        YR::Glb::DropDevice(device.Get());
+        #endif
         context->ClearState();
         target.Reset();
         flip.Reset();

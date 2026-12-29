@@ -5,6 +5,9 @@
 
 #define INCLUDE_COM
 #include "always.h"
+#ifdef YR_UNIT_GLB
+#include "game/glb/rigid.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/battle_visuals.h"
 #include "game/ecs/aircraft_render_pose.h"
@@ -391,7 +394,14 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 	if (!IsClearlyVisibleTo(PlayerPtr)) {
 		type = GetDisguise(true);
 	}
+#ifdef YR_UNIT_GLB
+	auto* mesh=Class->IsVoxel ? YR::Glb::Find(Class) : nullptr;
+	const int frames=mesh ? int(mesh->model.parts[0].frames.size()) :
+		type && type->Voxel.MotLib ? int(type->Voxel.MotLib->Get_Frame_Count()) : 0;
+	const int frame=frames ? TotalFramesWalked%frames : 0;
+#else
 	int frame = TotalFramesWalked % type->Voxel.MotLib->Get_Frame_Count();
+#endif
 
 	Point2D point = xpoint;
 	point += Locomotion->Draw_Point();
@@ -402,7 +412,11 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 
 	Get_Cell();
 
-	if (Class->IsVoxel && Class->Voxel.VoxLib != NULL) {
+	if (Class->IsVoxel && (Class->Voxel.VoxLib != NULL
+#ifdef YR_UNIT_GLB
+		|| mesh
+#endif
+	)) {
 		Coord coord = Position;
 		coord.Z = Map.Get_Height_GL(coord);
 
@@ -467,6 +481,9 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		poseKey=YR::Display::Animated_Voxel_Key(poseKey,frame);
 		// Share the body's pitch, banking and current HVA frame. The point
 		// above is already on the receiving plane, even for a dragged plane.
+#ifdef YR_UNIT_GLB
+		if (!mesh) {
+#endif
 		const bool projected=YR::Display::sunLight.shadows && !IsSinking && DrawShapeShadows &&
 			!Class->NoShadow && Cloak==UNCLOAKED && !IsInTransport && !IsDisguised() &&
 			Locomotion->Is_To_Have_Shadow() && Visual_Character()==VISUAL_NORMAL &&
@@ -482,6 +499,9 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			}
 		}
 
+#ifdef YR_UNIT_GLB
+		}
+#endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		((AircraftClass &)*this).HeightAGL = height;
 		((AircraftClass &)*this).IsOccupyingCell = occupies_cell;
@@ -512,6 +532,19 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 #endif
 
 #if defined(YR_X64_DX11)
+#ifdef YR_UNIT_GLB
+		if (mesh) {
+			YR::Glb::RigidScope draw(this,*mesh);
+			draw.receiver=shadow;
+			draw.receiverZ=receiverZ;
+			draw.altitude=Position.Z-receiverZ;
+			draw.cast=!IsSinking && DrawShapeShadows && !Class->NoShadow && Cloak==UNCLOAKED &&
+				!IsInTransport && !IsDisguised() && Locomotion->Is_To_Have_Shadow() &&
+				Visual_Character()==VISUAL_NORMAL && !IsBeingWarpedOut() && !IsWarpingIn() &&
+				!Map[coord].Is_Shrouded();
+			TechnoClass::Draw_Voxel(Class->Voxel,frame,-1,nullptr,cliprect,point,pose,newbrightness,0,SHAPE_NORMAL);
+		} else
+#endif
 		Draw_A_VXL(Class->Voxel, frame, poseKey, &Class->VoxelIndex, cliprect, point, pose, newbrightness, SHAPE_NORMAL, 0);
 #else
 		key = frame & 0x1f;

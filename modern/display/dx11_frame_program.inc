@@ -216,18 +216,34 @@ float4 PS(Vertex input) : SV_TARGET {
     // Opt-in text layers rasterize onto black, so antialiased edges don't
     // pick up the magenta key. Ordinary keyed layers remain unchanged.
     if (frameSize.y != 0u) {
+        bool outline = false;
         if (cropSize.x) {
             float radius = float(cropSize.x);
             float2 delta = max(radius - float2(min(pixel,worldSize-1u-pixel)) - 0.5f, 0.0f);
             float d = dot(delta,delta);
             if (d > radius*radius) discard;
-            if (d > (radius-1.0f)*(radius-1.0f)) color = cropSize.y;
+            outline = d > (radius-1.0f)*(radius-1.0f);
+            if (outline) color = cropSize.y;
         }
-        // Tooltip uses the ordinary magenta key even with a tinted backing.
         uint rgb = frameSize.y;
-        if (color == 0xf81fu)
-            return float4(float3((rgb >> 16) & 255u, (rgb >> 8) & 255u, rgb & 255u) / 255.0f,
-                          float(backdropOpacity) / 100.0f);
+        float3 bg = float3((rgb >> 16) & 255u, (rgb >> 8) & 255u, rgb & 255u) / 255.0f;
+        float bgAlpha = float(backdropOpacity) / 100.0f;
+        [branch] if (frameReserved != 0u) {
+            uint mask = outline ? 255u : LoadPixel(pixel + uint2(worldSize.x, 0));
+            // Untouched pixels (mask > 255) are keyed background or opaque
+            // bitmap art. Glyphs retain unassociated ink, including magenta.
+            if (mask > 255u && color == 0xf81fu) return float4(bg, bgAlpha);
+            float coverage = min(mask, 255u) / 255.0f;
+            float3 ink = color == cropSize.y ?
+                float3((frameReserved >> 16) & 255u, (frameReserved >> 8) & 255u, frameReserved & 255u) / 255.0f :
+                Unpack565(color);
+            // Return straight alpha for the HUD blend state. The backing only
+            // contributes on the uncovered fraction, even during fades.
+            float fg = coverage * float(frameSize.x) / 1000.0f;
+            float back = (1.0f - coverage) * bgAlpha;
+            return float4((ink * fg + bg * back) / max(fg + back, 1e-8f), fg + back);
+        }
+        if (color == 0xf81fu) return float4(bg, bgAlpha);
     } else if (backdropOpacity) {
         if (!color) return float4(0, 0, 0, float(backdropOpacity) / 100.0f);
     } else if (color == 0xf81fu) discard;

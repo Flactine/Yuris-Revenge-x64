@@ -1302,6 +1302,21 @@ void NativeSave::RebuildScenarioIndexes()
 {
 	ProductionIndex::Rebuild();
 	BuildingIndex::Rebuild();
+
+	// Older saves could retain a stale or duplicate reference in the origin
+	// bin after flying through CELL_NONE. Only touch that bin, after swizzling.
+	const int originIndex = AircraftTracker.GetVectorIndex(CELL_NONE);
+	auto& origin = AircraftTracker.TrackerVectors[originIndex];
+	std::unordered_set<TechnoClass*> seen;
+	int kept = 0;
+	for (int i = 0; i < origin.Count(); ++i) {
+		auto* aircraft = origin[i];
+		if (!aircraft) continue;
+		const Cell recorded = aircraft->GetLastFlightMapCoords();
+		if (recorded == CELL_NONE || AircraftTracker.GetVectorIndex(recorded) != originIndex) continue;
+		if (seen.insert(aircraft).second) origin[kept++] = aircraft;
+	}
+	origin.Set_Active(kept);
 	// The radar grid also depends on the restored simulation provider.
 }
 #endif

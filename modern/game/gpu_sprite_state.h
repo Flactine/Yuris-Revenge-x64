@@ -566,7 +566,7 @@ struct Batch {
             mode == SceneRasterMode::Spark || mode == SceneRasterMode::DepthShadedLine ||
             mode == SceneRasterMode::DepthAntialiasLine || mode == SceneRasterMode::RgbMultiplyingLine ||
             mode == SceneRasterMode::Laser)
-            draw.command.emission = bloomEmission;
+            draw.command.emission = draw.command.Has_Emission_RGB() ? 1.f : bloomEmission;
         pending.push_back(std::move(draw));
         FrameCost::Add(FrameCost::QueuedCommands);
         if (pending.size() == 1) targets = {};

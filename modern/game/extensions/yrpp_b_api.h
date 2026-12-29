@@ -1209,6 +1209,9 @@ enum { YR_B_REQUEST_ROLLS=1001, YR_B_ROLLS_READY=1002 };
 // before advancing RNG. Same ROLLS_READY reentry and lifetime as above,
 // with integer results exactly represented in the double samples.
 enum { YR_B_HAS_RANGED=0x10000, YR_B_REQUEST_RANGES=1003 };
+// FLIGHT_RULES reply.count, scoped to the requested projectile only.
+// PATH event.original marks a target change before steering this tick.
+enum { YR_B_SEEK_FORWARD=1, YR_B_SEEK_LOCKED=2, YR_B_PATH_NEW_TARGET=0x40000 };
 typedef struct YR_BRangeV1 { int32_t low,high,kind; } YR_BRangeV1;
 typedef struct YR_BSuccessorV1 { int32_t index,action,flags; } YR_BSuccessorV1;
 // SW_PLAN uses the same rolls, reply.successors and 32-row bound. Called
@@ -2281,6 +2284,12 @@ typedef struct YR_BFlightRulesV1 {
     int32_t interceptable,house_mask[YR_B_FLOW_MAX];
     char armor[96];
 } YR_BFlightRulesV1;
+// Optional tail for Bombard. A provider with this prefix supplies the
+// unshifted fraction and random half-width, both expressed as ratios.
+typedef struct YR_BBombardRulesV1 {
+    YR_BFlightRulesV1 base;
+    double percent,shift;
+} YR_BBombardRulesV1;
 
 typedef struct YR_BExtraRowV1 { int32_t warhead,damage,full; double chance; } YR_BExtraRowV1;
 typedef struct YR_BExtraPlanV1 {
