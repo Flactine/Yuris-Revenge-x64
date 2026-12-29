@@ -59,6 +59,17 @@ extern RGBClass DAT_00B0FA1C;
 
 namespace GameExtensions::Tips {
 namespace {
+// Locking the native composite for tooltip blending materializes the queued
+// world sprites before weather can shade them. Keep the tip in the final HUD
+// at 1:1 too, without changing the battlefield layout or input coordinates.
+bool TooltipOverlay(const Surface& dst)
+{
+    if (&dst == SidebarSurface) return false;
+    if (SeparateHud()) return true;
+    return &dst == CompositeSurface && VisibleSurface &&
+        YR::Display::battleHud.MatchesNative(VisibleSurface->Get_Width(), VisibleSurface->Get_Height());
+}
+
 // A single retained tooltip, shared by the native and Phobos draw paths.
 // Never retain a source surface, a borrowed string or a DLL callback.
 struct Appearance {
@@ -106,7 +117,12 @@ struct Appearance {
         const int pitch = coverage ? w*2 : w;
         if (overlay) {
             constexpr auto slot = BattleHud::TooltipSlot;
-            Set_Battle_Hud(pixels.data(),pitch*2,{box.X,box.Y,box.X+w,box.Y+h},slot,opacity*alpha/1000);
+            // Native composite coordinates start at the battlefield, even
+            // when a left-hand sidebar shifts its destination on screen.
+            int x = box.X;
+            if (&dst == CompositeSurface && !Options.IsSidebarOnRight && !Debug_Map)
+                x += std::clamp(Sidebar_Screen_Width(),0,(std::max)(0,VisibleSurface->Get_Width()-dst.Get_Width()));
+            Set_Battle_Hud(pixels.data(),pitch*2,{x,box.Y,x+w,box.Y+h},slot,opacity*alpha/1000);
             if (!(battleHud.mask & (1u<<slot))) return false;
             auto& layer = battleHud.layers[slot];
             layer.backdropRGB = tint;
@@ -159,9 +175,8 @@ struct Appearance {
     bool Paint(Surface& dst, const Rect& area, const wchar_t* value, unsigned rgb, int opacityPercent,
         float blurSize, const PhobosTooltipV1* api) {
         const bool vector = YR::Text::Enabled();
-        // The unanimated separate HUD also uses keyed storage, so vector
-        // tips there need the same coverage even with all effects disabled.
-        if (!Active() && !(vector && &dst!=SidebarSurface && SeparateHud())) return false;
+        const bool useOverlay = TooltipOverlay(dst);
+        if (!Active() && !useOverlay) return false;
         if (!value || !*value || !BitFont::Instance || !BitText::Instance) return false;
         const int w=area.Width, h=area.Height;
         if (w<=8 || h<=4 || w>dst.Get_Width() || h>dst.Get_Height()) return false;
@@ -203,7 +218,7 @@ struct Appearance {
         blur=opacity<100 ? blurSize : 0;
         box=area;
         sidebar=&dst==SidebarSurface;
-        overlay=!sidebar && SeparateHud();
+        overlay=useOverlay;
         if (TacticalMap) { cameraX=TacticalMap->TacPixelX; cameraY=TacticalMap->TacPixelY; }
         drawn=Present(dst,fadeIn ? 1000*tick/fadeIn : 1000,api);
         return drawn;
@@ -483,7 +498,7 @@ void FinishFrame(bool showing) {
     if (effect.drawn || showing) { effect.drawn=false; return; }
     if (effect.text.empty()) return;
     auto* dst = effect.sidebar ? SidebarSurface : HudSurface();
-    if (!effect.Active() || !dst || !TacticalMap || (!effect.sidebar && effect.overlay!=SeparateHud()) ||
+    if (!effect.Active() || !dst || !TacticalMap || effect.overlay!=TooltipOverlay(*dst) ||
         effect.cameraX!=TacticalMap->TacPixelX || effect.cameraY!=TacticalMap->TacPixelY ||
         ++effect.absent>=effect.fadeOut ||
         !effect.Present(*dst,1000*(effect.fadeOut-effect.absent)/effect.fadeOut,nullptr)) {

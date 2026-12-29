@@ -1126,6 +1126,10 @@ int CheckTooltipBackdrop(Dx11FrameRenderer& renderer, ID3D11Device& device, ID3D
     Set_Battle_Hud(white, 2, {5,0,6,1}, BattleHud::SidebarBalanceSlot);
     const std::uint32_t sidebar[]{red, blue, black, 0xffffffff, black, 0xffffffff, red};
     if (CompareDraw(renderer, device, context, 7, 1, sidebar)) return Fail("Native sidebar balance");
+    Set_Battle_Hud(tip, 10, {1,0,6,1}, slot, 100);
+    const std::uint32_t nativeTip[]{red, blue, black, black, black, black, red};
+    if (battlePresentation.source.cx || !(battleHud.mask & (1u << slot)) ||
+        CompareDraw(renderer, device, context, 7, 1, nativeTip)) return Fail("Native tooltip above world and HUD");
     battleHud.mask = 0;
     const std::uint32_t clean[]{red, black, black, black, black, black, red};
     if (CompareDraw(renderer, device, context, 7, 1, clean)) return Fail("Hide overlays without repainting terrain");

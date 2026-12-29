@@ -134,7 +134,7 @@ inline void Set_Battle_Hud(const unsigned short* data, int pitchBytes, RECT boun
 {
     if (slot >= BattleHud::Capacity) return;
     const SIZE size = slot == BattleHud::LightingSlot || slot == BattleHud::PerformanceSlot ||
-        slot == BattleHud::SidebarBalanceSlot
+        slot == BattleHud::SidebarBalanceSlot || slot == BattleHud::TooltipSlot
         ? battleHud.Logical() : battlePresentation.logical;
     if (!data || bounds.left < 0 || bounds.top < 0 || bounds.right <= bounds.left ||
         bounds.bottom <= bounds.top || bounds.right > size.cx ||
