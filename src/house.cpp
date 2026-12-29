@@ -3134,6 +3134,12 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 					builder->Transmit_Message(RADIO_HELLO, tech);
 					if (tech->Unlimbo(Coord(pos), DIR_N)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						// Unlimbo already started the buildup. Start its mission now, as
+						// AI placement does, or the last frame will dispatch it a second time.
+						if (!site && tech->Fetch_RTTI() == RTTI_BUILDING &&
+							tech->CurrentMission == MISSION_NONE && tech->MissionQueue == MISSION_CONSTRUCTION) {
+							tech->Commence();
+						}
 						if (directSite) {
 							GameExtensions::Core::Forget(*factory);
 							factory->LineProbe=factory->CoreTarget=-1;

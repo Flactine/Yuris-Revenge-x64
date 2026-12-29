@@ -42,7 +42,8 @@ namespace NetworkProtocol {
 // B7: jumpjet approach speed, carryall alignment, attachment and bridge release.
 // B8: multiplayer starting budgets and units use country rosters.
 // BE: projectile search order, lifetime and proximity before dispersion.
-inline constexpr std::int32_t Version = 0x640700BE;
+// BF: player-placed buildings complete after one buildup cycle.
+inline constexpr std::int32_t Version = 0x640700BF;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {
