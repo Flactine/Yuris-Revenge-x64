@@ -26,6 +26,7 @@
 #include "game/extensions/unit_spawn.h"
 #include "game/extensions/unit_hull.h"
 #include "game/building_status.h"
+#include "game/bridge_lighting.h"
 #endif
 #include "geometry.h"
 #include "infantry.h"
@@ -886,7 +887,14 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				int light = level * (HeightAGL / (2 * LEVEL_LEPTON_H));
 				brightness = Map[tcell].Brightness + light;
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto& shadow = Map[(Coord const &)PositionCoord];
+				brightness = Map[tcell].Brightness;
+				if (shadow.IsOvershadowed)
+					brightness += YR::Display::Ground_Shadow_Offset(brightness, shadow.IsUnderBridge || shadow.BridgeDeckCell);
+#else
 				brightness = Map[tcell].Brightness + (Map[(Coord const &)PositionCoord].IsOvershadowed ? -500 : 0);
+#endif
 			}
 			brightness += Rule->ExtraInfantryLight;
 

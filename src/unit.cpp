@@ -38,6 +38,7 @@
 #include "game/traffic_probe.h"
 #endif
 #include "game/building_status.h"
+#include "game/bridge_lighting.h"
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/refund.h"
 #include "game/extensions/yrpp_b2_settled.inc"
@@ -4640,7 +4641,14 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			int offset = 0;
 			if (Map[cell].IsOvershadowed) {
 				if (!In_Air()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const auto& shadow = Map[cell];
+					const bool bridge = shadow.IsUnderBridge || shadow.BridgeDeckCell;
+					if (!bridge || !IsOnBridge)
+						offset = YR::Display::Ground_Shadow_Offset(shadow.Brightness, bridge);
+#else
 					offset = -500;
+#endif
 				}
 			}
 			brightness = Map[cell].Brightness + offset;
