@@ -1108,7 +1108,7 @@ void GScreenClass::Render(void)
 	// Start their queue empty while retaining the independent frozen scene.
 	if (!drawTactical) YR::Display::Invalidate_Terrain_Frame();
 	YR::Display::SpriteFrameScope frame(GameActive && ScenarioActive && TacticalActive);
-	YR::Display::lightingPanel.ApplyLimits(Options.DetailLevel,YR::Display::renderBudget.actualGPU);
+	YR::Display::lightingPanel.ApplyLimits(Options.DetailLevel,YR::Display::renderBudget.Enhancements());
 #endif
 	Surface * oldpage = LogicalSurface;
 	LogicalSurface = CompositeSurface;

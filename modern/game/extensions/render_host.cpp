@@ -6,6 +6,7 @@
 #include "game/seasonal_clock.h"
 #include "display/render_pass.h"
 #include "display/weather_controls.h"
+#include "display/render_budget.h"
 #include <bit>
 #include <cstring>
 #include <utility>
@@ -78,7 +79,7 @@ void StopWatching() noexcept
 void Prepare(RenderSubmission& out) noexcept
 {
     auto& r = registry;
-    if (!N::OnSimulationThread() || r.connecting || r.busy || !r.count || out.count ||
+    if (!N::OnSimulationThread() || !renderBudget.Enhancements() || r.connecting || r.busy || !r.count || out.count ||
         ReadOnlyScope::Active() || !(out.frame.device.capabilities & YR_RENDER_VISIBLE_WORLD)) return;
     const auto scenario = N::Scenario();
     if (scenario.phase != N::Phase::Running || !scenario.generation) return;
@@ -281,13 +282,13 @@ std::int32_t __cdecl Read(YR_RenderDeviceInfoV1* out) noexcept
 
 bool KineticRound(const char* name) noexcept
 {
-    return weatherPanel.owner && (weatherPanel.options.flags & YR_WEATHER_RICOCHETS) &&
+    return weatherPanel.owner && renderBudget.Enhancements() && (weatherPanel.options.flags & YR_WEATHER_RICOCHETS) &&
         climate.Matches(name);
 }
 
 void EmitImpact(YR_ImpactV1 event) noexcept
 {
-    if (weatherPanel.owner && !registry.busy && !registry.connecting) climate.Push(event);
+    if (weatherPanel.owner && renderBudget.Enhancements() && !registry.busy && !registry.connecting) climate.Push(event);
 }
 
 ThunderCue UpdateSky(unsigned tick,unsigned theater,std::uint64_t now) noexcept
@@ -295,7 +296,7 @@ ThunderCue UpdateSky(unsigned tick,unsigned theater,std::uint64_t now) noexcept
     if (!weatherPanel.owner || !climate.query) return {};
     auto& r=registry;
     if (r.busy || r.connecting || ReadOnlyScope::Active() || !N::OnSimulationThread()) return {};
-    if (N::Scenario().phase==N::Phase::Running &&
+    if (renderBudget.Enhancements() && N::Scenario().phase==N::Phase::Running &&
         (RenderDevicePublication::Read().capabilities&YR_RENDER_VISIBLE_WORLD)) {
         for (unsigned i=0;i<r.count;++i) {
             const auto& s=r.slots[i];

@@ -114,12 +114,21 @@ int main(int argc,char** argv) {
     REQUIRE(bloomSettings.enabled && panel.EstimateCost().warning && panel.EstimateCost().changeTenths==-480);
     renderBudget.Path(false);
     panel.ApplyLimits(2,false);
-    REQUIRE(!bloomSettings.enabled && !surfaceSettings.smaa && sunLight.shadows);
+    REQUIRE(!renderBudget.Enhancements() && !panel.open && !renderBudget.observing);
+    REQUIRE(!bloomSettings.enabled && !surfaceSettings.smaa && !sunLight.shadows);
+    const auto retained=panel.Requested();
+    REQUIRE(retained.sun.shadows && retained.bloom.enabled && retained.surface.smaa);
     panel.page=0; panel.row=4;
-    REQUIRE(panel.EstimateCost().changeTenths==-60 && !panel.EstimateCost().warning);
-    panel.ApplyLimits(2,true);
-    REQUIRE(bloomSettings.enabled && surfaceSettings.smaa);
     panel.Toggle();
+    panel.Set(1);
+    panel.Reset();
+    REQUIRE(!panel.open && !panel.Available(4) && !sunLight.shadows && panel.EstimateCost().current==-1);
+    renderBudget.Path(true);
+    renderBudget.requested=RenderMode::CPU;
+    REQUIRE(!renderBudget.Enhancements());
+    renderBudget.requested=RenderMode::Auto;
+    panel.ApplyLimits(2,true);
+    REQUIRE(bloomSettings.enabled && surfaceSettings.smaa && sunLight.shadows);
     // Opening the weather tab is opt-in. A failed edit must not change
     // client values or mark unrelated settings for persistence.
     LightingPanel ui;
@@ -179,8 +188,9 @@ int main(int argc,char** argv) {
     ui.Set(0);
     REQUIRE(!ui.Available(7) && ui.Value(7)==1427);
     ui.ApplyLimits(2,false);
-    REQUIRE(!ui.Available(0));
+    REQUIRE(!ui.Available(0) && !ui.open);
     ui.ApplyLimits(2,true);
+    ui.Toggle();
     weatherPanel={};
     ui.Layout(0,0,480,440,16);
     REQUIRE(ui.Tabs()==4 && !ui.page && !ui.row && !ui.dragging);

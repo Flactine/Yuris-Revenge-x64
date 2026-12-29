@@ -137,7 +137,7 @@ struct LightingPanel {
     int detail = 2;
     bool hardware = true;
     bool Allowed(Effect e) const {
-        return detail >= RequiredDetail(e) && (hardware || e==Effect::Shadows);
+        return hardware && detail >= RequiredDetail(e);
     }
     // Preserve settings hidden by the current detail level or renderer.
     // Only the effective values reach the game and the render queues.
@@ -177,7 +177,11 @@ struct LightingPanel {
         surfaceSettings=retained.surface;
         if (!Allowed(Effect::Clouds)) { surfaceSettings.clouds=0; surfaceSettings.cloudEnabled=false; }
         if (!Allowed(Effect::Relief)) surfaceSettings.relief=surfaceSettings.ao=0;
-        if (!hardware) { surfaceSettings.smaa=false; surfaceSettings.metal=0; }
+        if (!hardware) {
+            surfaceSettings.smaa=false;
+            surfaceSettings.metal=0;
+            if (open) Toggle();
+        }
         dragging=false;
         renderBudget.Restart();
     }
@@ -301,6 +305,7 @@ struct LightingPanel {
     }
     void Toggle()
     {
+        if (!open && !hardware) return;
         open = !open;
         width = height = 0;
         dragging = false;
@@ -315,6 +320,7 @@ struct LightingPanel {
     }
     void Reset()
     {
+        if (!hardware) return;
         const int level=detail;
         const bool gpu=hardware;
         detail=2; hardware=true;

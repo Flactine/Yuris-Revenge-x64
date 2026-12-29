@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "game/seasonal_frame.h"
+#include "display/render_budget.h"
 #include "game/common_scenario.h"
 #include "building.h"
 #include "fog.h"
@@ -120,7 +121,7 @@ Sheet LoadSheet(const BuildingTypeClass& type, const AnimTypeClass* anim, Part p
 }
 
 bool Enabled() noexcept {
-    return seasonalClock.owner && Scen && Scen->Theater == THEATER_SNOW &&
+    return seasonalClock.owner && YR::Display::renderBudget.Enhancements() && Scen && Scen->Theater == THEATER_SNOW &&
         YR::Common::Scenario().phase == YR::Common::Phase::Running;
 }
 }

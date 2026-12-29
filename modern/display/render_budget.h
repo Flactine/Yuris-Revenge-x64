@@ -71,6 +71,9 @@ struct RenderBudget {
         budget = float(1000 / (fps > 0 && std::isfinite(fps) ? std::clamp(fps,1.,1000.) : 60.));
     }
     void Restart() { measured=0; samples=0; ++revision; }
+    bool Enhancements() const noexcept {
+        return requested != RenderMode::CPU && useGPU && actualGPU;
+    }
     void Path(bool hardware) {
         if (actualGPU!=hardware) { actualGPU=hardware; Restart(); }
     }
@@ -81,7 +84,7 @@ struct RenderBudget {
         }
     }
     float Cost(Effect e) const {
-        return actualGPU ? profile.cost[int(e)] : e==Effect::Shadows ? profile.shadow : 0;
+        return actualGPU ? profile.cost[int(e)] : 0;
     }
     // Only the HUD converts the prediction to a fraction of the frame budget.
     // Keep the cached raster stable across sub-percentage changes in live timings.

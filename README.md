@@ -91,7 +91,9 @@ Set `Renderer` under `[Video]` in `RA2MD.ini` and restart the game.
 
 - `Auto` (default) tries Direct3D 11 hardware at feature level 11_0 or higher. If it succeeds, calibration can still select CPU battlefield drawing while keeping that display device.
 - `GPU` prefers the same hardware without choosing CPU based on performance. Both modes fall back to CPU output if hardware initialization fails.
-- `CPU` skips Direct3D 11 from the first window. The game draws in RGB565 and presents through Direct3D 9, with GDI as a fallback. GPU-only effects and RGB888 settings are retained for the next compatible session.
+- `CPU` skips Direct3D 11 from the first window. The game draws in RGB565 and presents through Direct3D 9, with GDI as a fallback. The game retains RGB888 and effect preferences for the next compatible session.
+
+Whenever the CPU draws the battlefield, including automatic fallback, extra visual effects such as dynamic shadows and weather are disabled. The effects panel (**Home** in a match or **Ctrl+Home** in a replay) is only available during GPU rendering.
 
 Launchers and third-party extensions can have their own graphics requirements.
 

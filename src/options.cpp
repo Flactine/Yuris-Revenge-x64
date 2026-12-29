@@ -422,7 +422,7 @@ void OptionsClass::Load_Settings(void)
 	YR::Display::savedLighting=YR::Display::lightingPanel.Current();
 	YR::Display::lightingPanel.detail=2;
 	YR::Display::lightingPanel.hardware=true;
-	YR::Display::lightingPanel.ApplyLimits(DetailLevel,budget.useGPU);
+	YR::Display::lightingPanel.ApplyLimits(DetailLevel,budget.Enhancements());
 	YR::Display::lightingPanel.pending=false;
 #endif
 #endif

@@ -385,7 +385,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		(message == WM_CLOSE || message == WM_KILLFOCUS || message == WM_DESTROY))
 		YR::Display::Save_Lighting_Settings();
 	if (hwnd == MainWindow && (message == WM_KEYDOWN || message == WM_KEYUP) &&
-		(lighting.open || wParam == VK_HOME) && GameInFocus && GameActive && ScenarioActive &&
+		(lighting.open || (lighting.hardware && wParam == VK_HOME)) && GameInFocus && GameActive && ScenarioActive &&
 		TacticalActive && !SpecialDialog && !WS_Top_Window() && !Game::IsMoviePlaying() &&
 		!Session.Messages.Is_Edit() && !UserInputLocked && !GetCapture()) {
 		const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
