@@ -1211,7 +1211,7 @@ enum { YR_B_REQUEST_ROLLS=1001, YR_B_ROLLS_READY=1002 };
 enum { YR_B_HAS_RANGED=0x10000, YR_B_REQUEST_RANGES=1003 };
 // FLIGHT_RULES reply.count, scoped to the requested projectile only.
 // PATH event.original marks a target change before steering this tick.
-enum { YR_B_SEEK_FORWARD=1, YR_B_SEEK_LOCKED=2, YR_B_PATH_NEW_TARGET=0x40000 };
+enum { YR_B_SEEK_FORWARD=1, YR_B_SEEK_LOCKED=2, YR_B_DISPERSE_HOUSES=4, YR_B_PATH_NEW_TARGET=0x40000 };
 typedef struct YR_BRangeV1 { int32_t low,high,kind; } YR_BRangeV1;
 typedef struct YR_BSuccessorV1 { int32_t index,action,flags; } YR_BSuccessorV1;
 // SW_PLAN uses the same rolls, reply.successors and 32-row bound. Called

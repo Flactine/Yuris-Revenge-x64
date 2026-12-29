@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included in bullet.cpp. Only clocks, counters and original target lane
 // survive a save. No borrowed extension data or native references are kept.
+#include "flight_search.h"
 namespace {
 TVelocity3D<double> BulletFacing(const BulletClass& b) {
     TVelocity3D<double> v=b.Velocity;
@@ -65,7 +66,7 @@ void UpdateBulletFacing(BulletClass& b,bool initial=false) {
     }
     f.facingX=dx;f.facingY=dy;f.facingZ=dz;
 }
-const YR_BFlightRulesV1* FlightProfile(BulletClass& b) {
+const YR_BFlightRulesV1* FlightProfile(BulletClass& b,unsigned* search=nullptr) {
     using namespace GameExtensions::Battle;
     if (!b.Class || !Enabled(YR_B_FLIGHT_RULES)) return nullptr;
     auto e=Native(YR_B_FLIGHT_RULES,0,b.Firing_Owner(),b.Firing_Unit(),b.TarCom);
@@ -78,6 +79,10 @@ const YR_BFlightRulesV1* FlightProfile(BulletClass& b) {
         !std::isfinite(v->edge) || !std::isfinite(v->attenuation) ||
         v->minimum<0 || v->maximum<v->minimum || v->maximum>524288 ||
         unsigned(v->segments)>65536 || v->radius>524288) return nullptr;
+    if (search) {
+        *search=reply.count&YR_B_DISPERSE_HOUSES;
+        if (b.Class->TrajectoryFlags&YR_SHOT_MISSILE) *search|=reply.count&(YR_B_SEEK_FORWARD|YR_B_SEEK_LOCKED);
+    }
     return v;
 }
 // Walk cell boundary crossings in parametric order. Cost is proportional
@@ -138,7 +143,7 @@ bool ClipFlight(BulletClass& b,Coord& end,TechnoClass*& blocker) {
                         if (static_cast<BuildingClass*>(t)->Class->IsInvisibleInGame ||
                             !(mask&(t->IsStrange() ? 2:1))) continue;
                     } else if (!(mask&2) || (t->Fetch_RTTI()!=RTTI_UNIT && t->Fetch_RTTI()!=RTTI_AIRCRAFT)) continue;
-                    blocker=t;b.Assign_Target(t);end=at;return true;
+                    blocker=t;end=at;return true;
                 }
             }
         }
@@ -412,25 +417,54 @@ template<class Visit> void FlowAir(Cell center,int range,Visit visit) {
         for (int i=0;i<bucket.Count();++i) visit(bucket[i]);
     }
 }
-TechnoClass* FlowTarget(BulletClass& b,const YR_BFlightRulesV1& f) {
+template<class Accept> void OrderedFlightAir(Cell center,int range,Accept accept) {
+    const int extent=std::clamp(range/CELL_LEPTON,1,MAP_CELL_W);
+    const int lo=AircraftTracker.GetVectorIndex(Cell(center.X-extent,center.Y-extent));
+    const int hi=AircraftTracker.GetVectorIndex(Cell(center.X+extent,center.Y+extent));
+    FlightSearch::Air(AircraftTracker.GetVectorIndex(center),lo,hi,[&](int index) {
+        const auto& bucket=AircraftTracker.TrackerVectors[index];
+        for (int i=0;i<bucket.Count();++i) if (accept(bucket[i])) return true;
+        return false;
+    });
+}
+bool FlightInRange(const TechnoClass& target,Coord origin,double radius) {
+    const auto pos=target.Get_Coord();
+    const auto* building=target.Fetch_RTTI()==RTTI_BUILDING ? static_cast<const BuildingClass&>(target).Class:nullptr;
+    const double padding=building ? 64.*(building->Width()+building->Height(false)):0.;
+    const double x=double(pos.X)-origin.X,y=double(pos.Y)-origin.Y,z=double(pos.Z)-origin.Z;
+    return radius>=0. && x*x+y*y+z*z<=(radius+padding)*(radius+padding);
+}
+TechnoClass* FlowTarget(BulletClass& b,const YR_BFlightRulesV1& f,unsigned search) {
     if (!b.Warhead || f.radius<=0) return nullptr;
     TechnoClass* best=nullptr;
-    const Coord aim=(b.Class->TrajectoryFlags&YR_SHOT_TRACING) ? b.PositionCoord:b.TargetCoords;
+    Coord aim=(b.Class->TrajectoryFlags&YR_SHOT_TRACING) ? b.PositionCoord:b.TargetCoords;
+    if (search&YR_B_SEEK_FORWARD) {
+        const double speed=b.Velocity.Magnitude();
+        if (std::isfinite(speed) && speed>1.e-10) {
+            const double k=f.radius/speed;
+            aim=b.PositionCoord+Coord(int(b.Velocity.X*k),int(b.Velocity.Y*k),0);
+        }
+    }
     const Cell center=aim.As_Cell();
     const auto* source=b.Firing_Unit();
     const Coord from=source ? source->Get_Coord() : b.SourceCoords;
     const int bonus=b.Flow.air && source && source->TClass ? source->TClass->AirRangeBonus : 0;
     auto accept=[&](TechnoClass* t) {
-        if (best || !t || t->In_Air()!=b.Flow.air || !FlowEligible(b,*t,b.WeaponType,*b.Warhead,f.houses)) return;
-        const auto pos=t->Get_Coord();
-        if (pos.Distance_To(aim)<=f.radius &&
-            (!b.WeaponType || pos.Distance_To(from)<=int64_t(b.WeaponType->Range)+bonus)) best=t;
+        if (!t || t->In_Air()!=b.Flow.air || !t->IsActive || t->IsInLimbo || !t->IsDown) return false;
+        if (!FlightInRange(*t,aim,f.radius) || (b.WeaponType && !FlightInRange(*t,from,double(b.WeaponType->Range)+bonus)) ||
+            !FlowEligible(b,*t,b.WeaponType,*b.Warhead,f.houses)) return false;
+        best=t;
+        return true;
     };
-    if (b.Flow.air) FlowAir(center,f.radius,accept);
-    else AresFlight::AirburstCells(center,double(f.radius)/CELL_LEPTON+1.415,[&](Cell cell){
-        if (best || !Map.Is_Valid(cell)) return;
-        for (int deck=0;deck<2;++deck)
-            for (auto* o=Map[cell].Cell_Occupier(deck!=0);o;o=o->Next) accept(As_Techno(o));
+    if (b.Flow.air) {
+        OrderedFlightAir(center,f.radius,accept);
+    } else FlightSearch::Ground(f.radius,[&](int x,int y) {
+        const Cell cell(center.X+x,center.Y+y);
+        if (!Map.Is_Valid(cell)) return false;
+        auto& tile=Map[cell];
+        for (auto* o=tile.Cell_Occupier(tile.IsUnderBridge);o;o=o->Next)
+            if (accept(As_Techno(o))) return true;
+        return false;
     });
     return best;
 }
@@ -446,26 +480,28 @@ void FlowSalvo(BulletClass& b,const YR_BFlightRulesV1& f,const WeaponTypeClass& 
     std::unordered_set<TechnoClass*> buildings;
     auto accept=[&](TechnoClass* t,bool air,int limit) {
         if (!t || (f.tendency && !f.repeat && t==primary) || t->In_Air()!=air ||
-            t->Get_Coord().Distance_To(aim)>limit || !FlowEligible(b,*t,&w,*w.WarheadPtr,-1)) return;
+            !FlightInRange(*t,aim,limit) || !FlowEligible(b,*t,&w,*w.WarheadPtr,houses)) return;
         if (t->Fetch_RTTI()!=RTTI_BUILDING || buildings.insert(t).second) pool[0].emplace_back(t);
     };
-    AresFlight::AirburstCells(center,double(range)/CELL_LEPTON+1.415,[&](Cell at) {
-        if (!Map.Is_Valid(at)) return;
+    FlightSearch::Ground(range,[&](int x,int y) {
+        const Cell at(center.X+x,center.Y+y);
+        if (!Map.Is_Valid(at)) return false;
         auto& cell=Map[at];
         if (cell.Center_Coord().Distance_To(aim)<=range &&
             (!firer || GameExtensions::Battle::Special::Allowed(*firer,&cell,w,0,false))) pool[2].emplace_back(&cell);
-        if (b.Flow.air && !f.holistic) return;
-        for (int deck=0;deck<2;++deck) for (auto* o=cell.Cell_Occupier(deck!=0);o;o=o->Next) {
+        if (b.Flow.air && !f.holistic) return false;
+        for (auto* o=cell.Cell_Occupier(cell.IsUnderBridge);o;o=o->Next) {
             if (auto* t=As_Techno(o)) accept(t,false,range);
             else if (f.marginal && o!=&b && (!f.tendency || f.repeat || o!=primary) && o->IsActive &&
                 o->Class_Of() && !o->Class_Of()->IsImmune && o->Get_Coord().Distance_To(aim)<=range)
                 pool[1].emplace_back(o);
         }
+        return false;
     });
     if (f.holistic || b.Flow.air) {
         const int bonus=firer && firer->TClass ? firer->TClass->AirRangeBonus : 0;
         const int radius=int(std::clamp<int64_t>(int64_t(range)+bonus,0,INT_MAX));
-        FlowAir(center,radius,[&](TechnoClass* t){accept(t,true,radius);});
+        OrderedFlightAir(center,radius,[&](TechnoClass* t){accept(t,true,radius);return false;});
         if (f.marginal) MarginalRounds(b,aim,radius,*w.WarheadPtr,houses,
             f.tendency && !f.repeat ? primary:nullptr,pool[1]);
     }
@@ -481,16 +517,16 @@ void FlowSalvo(BulletClass& b,const YR_BFlightRulesV1& f,const WeaponTypeClass& 
     if (selected.empty() && primary && f.force) selected.emplace_back(primary);
 }
 }
-bool BulletClass::Advance_Flight_Rules(bool terminal) {
-    if (Flow.active<0) return false;
-    const auto* config=FlightProfile(*this);
-    if (!config || (!config->barriers && !config->pass && !config->cycles && !config->radius && !config->sync &&
-        config->lost<0 && !config->turnCount)) {
-        Flow.active=-1;
-        return false;
-    }
-    // A detonation or Unlimbo can invoke another provider and invalidate the view.
-    const auto f=*config;
+bool BulletClass::Terminal_Flight_Rules() {
+    if (Flow.active<0 || (Flow.active && !Flow.cycles)) return false;
+    unsigned search=0;
+    const auto* config=FlightProfile(*this,&search);
+    if (!config || !config->cycles || config->range>=0) return false;
+    const auto snapshot=*config;
+    return Advance_Flight_Rules(FlightPhase::Terminal,snapshot,search);
+}
+bool BulletClass::Advance_Flight_Rules(FlightPhase phase,const YR_BFlightRulesV1& f,unsigned search) {
+    const bool terminal=phase==FlightPhase::Terminal;
     if (!Flow.active) {
         Flow.active=1;Flow.barriers=f.barriers&7;
         Flow.pass=(std::max)(0,f.initial-1);Flow.fire=(std::max)(0,f.start-1);Flow.cycles=f.cycles;Flow.left=f.count[0];
@@ -502,12 +538,12 @@ bool BulletClass::Advance_Flight_Rules(bool terminal) {
         Mark();
         if (!f.silent && Warhead) GameExtensions::B3::EndFlight<YR::Common::Combat::Engine::Identity>(*this,true);
         else {
-            if (!terminal && Flow.cycles && f.range<0 && Advance_Flight_Rules(true)) return true;
+            if (!terminal && Flow.cycles && f.range<0 && Advance_Flight_Rules(FlightPhase::Terminal,f,search)) return true;
             Delete_Me();
         }
         return true;
     };
-    if (!terminal) {
+    if (phase==FlightPhase::Acquire) {
         if (auto* source=f.sync ? ShotCarrier(Payback):nullptr) {
             auto* next=source->TarCom;
             if (next!=TarCom && !f.lost) return finish();
@@ -517,22 +553,27 @@ bool BulletClass::Advance_Flight_Rules(bool terminal) {
                 Flow.lost=!next;
                 if (next) {
                     Flow.retry=Flow.age=0;
-                    Fuse.Arm_Fuse(PositionCoord,next->As_Coord(),As_Aircraft(next) ? 0 : Class->Arming);
+                    if (!(search&YR_B_SEEK_LOCKED)) Fuse.Arm_Fuse(PositionCoord,next->As_Coord(),As_Aircraft(next) ? 0 : Class->Arming);
                 }
             }
             // Synchronize follows a moving target even when its ID is unchanged.
-            if (next) TargetCoords=next->As_Coord();
+            if (next && !(search&YR_B_SEEK_LOCKED)) TargetCoords=next->As_Coord();
         }
-        if (auto* t=TarCom ? As_Techno(TarCom) : nullptr; t && (t->IsSinking || !t->IsActive || t->IsInLimbo || t->Strength<=0))
+        if (auto* t=TarCom ? As_Techno(TarCom) : nullptr; t && (t->IsSinking || !t->IsActive || !t->IsDown || t->IsInLimbo || t->Strength<=0)) {
+            Assign_Target(nullptr);
             Flow.lost=true;
+        }
         if (Flow.lost || !TarCom) {
             if (f.lost==0 || (Flow.technoTarget && f.radius<0)) return finish();
             if (Flow.retry>0) --Flow.retry;
             else if (f.radius>0 && Flow.technoTarget) {
                 Flow.retry=(std::max)(1,f.interval)-1;
-                if (auto* target=FlowTarget(*this,f)) {
-                    Assign_Target(target);TargetCoords=target->Get_Coord();
-                    Fuse.Arm_Fuse(PositionCoord,TargetCoords,As_Aircraft(target) ? 0 : Class->Arming);
+                if (auto* target=FlowTarget(*this,f,search)) {
+                    Assign_Target(target);
+                    if (!(search&YR_B_SEEK_LOCKED)) {
+                        TargetCoords=target->Get_Coord();
+                        Fuse.Arm_Fuse(PositionCoord,TargetCoords,As_Aircraft(target) ? 0 : Class->Arming);
+                    }
                     Flow.lost=false;Flow.age=Flow.retry=0;
                 }
             }
@@ -541,6 +582,9 @@ bool BulletClass::Advance_Flight_Rules(bool terminal) {
                 ++Flow.age;
             }
         } else Flow.age=0;
+        return false;
+    }
+    if (phase==FlightPhase::Pass) {
         if (Flow.pass>0) --Flow.pass;
         else if (f.pass) {
             Flow.pass=(std::max)(1,f.delay)-1;
@@ -567,6 +611,7 @@ bool BulletClass::Advance_Flight_Rules(bool terminal) {
                 }
             }
         }
+        return false;
     }
     if (!Flow.cycles || (terminal ? f.range>=0 : f.range<0)) return false;
     if (!terminal) {
@@ -614,7 +659,11 @@ bool BulletClass::Advance_Flight_Rules(bool terminal) {
             AbstractClass* primary=TarCom;
             if (!primary && !Flow.air && Map.Is_Valid(TargetCoords.As_Cell())) primary=&Map[TargetCoords];
             selected.clear();
-            if (f.retarget && !f.fromFirer) FlowSalvo(*this,f,*w,primary,f.burst[i],f.house_mask[i],selected);
+            if (f.retarget && !f.fromFirer) {
+                // Older plans only populate masks for marginal targets.
+                const int houses=(f.marginal || (search&YR_B_DISPERSE_HOUSES)) ? f.house_mask[i]:-1;
+                FlowSalvo(*this,f,*w,primary,f.burst[i],houses,selected);
+            }
             else if (f.fromFirer || primary) selected.assign(f.burst[i],FlowRef(f.fromFirer ? this : primary));
             for (const auto& ref:selected) {
                 auto* target=ref.live();
