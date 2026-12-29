@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/extensions/simulation_bridge.h"
+#include "game/extensions/attach_shp.h"
 #include "game/extensions/yrpp_b3_delay.inc"
 #include "infantry.h"
 #include "game/extensions/yrpp_a_guard.h"
@@ -397,8 +398,9 @@ static void CheckEffectRestore(HouseClass& owner, UnitTypeClass& type, Vehicle& 
             put(replacement) && SUCCEEDED(data.Seek({},STREAM_SEEK_SET,nullptr)) &&
             Obs::Load(restored,&data) == STG_E_INVALIDHEADER && !restored.Observations && put(before);
     };
-    // tag, layer count, level count, seed, id[64], start, end, invoker, origin, duration
-    constexpr int invokerOffset = 4*sizeof(uint32_t) + 64 + 2*sizeof(int64_t);
+    // AE version, tag, layer count, level count, seed and SHP tween,
+    // followed by id[64], start, end, invoker, origin and duration.
+    constexpr int invokerOffset = 5*sizeof(uint32_t) + sizeof(AttachSHPTween) + 64 + 2*sizeof(int64_t);
     Verify(corrupt(invokerOffset,source.Fetch_ID(),-1) &&
         corrupt(invokerOffset+4,0,-1) && corrupt(invokerOffset+8,30,31) &&
         corrupt(invokerOffset+8,30,-1) && sdk.ReadEffects(old,count) == YR_TECHNO_OK && count == 1,
@@ -1304,14 +1306,18 @@ static void CheckSimulationBridge(HouseClass& player)
             two.Ammo=1;
             two.FUN_0070DE40(2);
             Verify(two.GattlingValue==13,"gattling delay only once and cover switches at ammo threshold");
-            Verify(SUCCEEDED(stream->SetSize({6})) && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
+            // Leave the AE version and tag intact, then truncate the optional timer.
+            constexpr auto headerBytes=2*sizeof(uint32_t);
+            Verify(SUCCEEDED(stream->SetSize({headerBytes+2})) && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
                 FAILED(GameExtensions::Obs::Load(broken,stream)) && !broken.Observations,
                 "truncated gattling delay does not publish an incomplete book");
             GameExtensions::Obs::ResetRateDown(two);
             STATSTG info{};
             Verify(SUCCEEDED(stream->SetSize({0})) && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
                 SUCCEEDED(GameExtensions::Obs::Save(two,stream)) && SUCCEEDED(stream->Stat(&info,STATFLAG_NONAME)) &&
-                info.cbSize.QuadPart==sizeof(uint32_t),"reset drops the optional rate-down state from the stream");
+                info.cbSize.QuadPart==headerBytes && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
+                SUCCEEDED(GameExtensions::Obs::Load(broken,stream)) && !broken.Observations,
+                "reset drops the optional rate-down state from the stream");
             two.FUN_0070DE40(2);
             Verify(two.GattlingValue==13,"a retarget starts a fresh delay even at stage zero");
             stream->Release();
@@ -2502,8 +2508,8 @@ static void CheckSimulationBridge(HouseClass& player)
         const auto savedFrame=Frame;
         const auto maximum=type.MaxStrength;
         const int ammo=actor.Ammo;
-        const auto power=player.Power;
-        player.Power=player.Drain;
+        const auto power=player.Power,drain=player.Drain;
+        player.Power=player.Drain=1;
         type.MaxStrength=100;
         actor.Ammo=1;
         const auto tick=[&] {
@@ -2513,10 +2519,15 @@ static void CheckSimulationBridge(HouseClass& player)
         };
         Verify(ApplyPhobosEffect(actor,"E3WATCH") && tick() && tick() && PhobosSpeed(actor)==1.5,
             "E3 unchanged powered effect retains its factor");
+        // Phobos OnlineCheck consults base power only for buildings. On
+        // this vehicle the local EMP or deactivation state is authoritative.
         --player.Power;
-        Verify(!tick() && PhobosSpeed(actor)==1.,"E3 a power deficit suspends the factor");
+        Verify(tick() && PhobosSpeed(actor)==1.5,"E3 vehicle stays online during base power loss");
         ++player.Power;
-        Verify(tick(),"E3 power recovery wakes the same lease");
+        actor.EMPLockRemaining=1;
+        Verify(!tick() && PhobosSpeed(actor)==1.,"E3 EMP suspends the factor");
+        actor.EMPLockRemaining=0;
+        Verify(tick() && PhobosSpeed(actor)==1.5,"E3 EMP recovery wakes the same lease");
         actor.Deactivated=true;
         Verify(!tick(),"E3 deactivation suspends a powered effect");
         actor.Deactivated=false;
@@ -2588,6 +2599,7 @@ static void CheckSimulationBridge(HouseClass& player)
         }
         actor.Ammo=ammo;
         player.Power=power;
+        player.Drain=drain;
         type.MaxStrength=maximum;
         Frame=savedFrame;
     }

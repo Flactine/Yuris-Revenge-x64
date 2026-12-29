@@ -310,7 +310,13 @@ static void CheckAIConditions(HouseClass& player) {
     Verify(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) && SUCCEEDED(raid.Save(stream, FALSE)),
            "raid trigger native save");
     RuleINI = &empty;
-    Verify(!Gate::Configure(nullptr, nullptr) && !gate.root, "raid fresh session resets binding");
+    // The session digest also covers team scheduling, even with no conditions.
+    // Inspect the trigger and stored graph directly when testing reset.
+    const auto freshDigest = Gate::Configure(nullptr, nullptr);
+    NativeSave::PolicyBlock fresh;
+    Gate::Capture(fresh);
+    Verify(freshDigest != digest && !gate.root && fresh.nodes.empty() && fresh.edges.empty() &&
+               fresh.routes.empty(), "raid fresh session resets binding");
     Verify(SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) && SUCCEEDED(raid.Load(stream)) &&
                SUCCEEDED(Swizzler.Reset()) && Gate::Matches(readback) &&
                Gate::Configure(nullptr, &readback) == digest && pass(),
