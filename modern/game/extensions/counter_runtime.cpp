@@ -38,6 +38,7 @@
 #include "warhead.h"
 #include "game/ares_bounty.h"
 #include "line_job.h"
+#include "airport.h"
 #include "game/ares_sw.h"
 #include "_map.h"
 #include "cell.h"
@@ -645,13 +646,17 @@ int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration
         const auto& type=*it->second;
         const auto rtti=type.Fetch_RTTI();
         if (rtti!=RTTI_UNITTYPE && rtti!=RTTI_INFANTRYTYPE && rtti!=RTTI_AIRCRAFTTYPE) return 0;
-        // Preview verifies the definition only. Resolve the factory only on
-        // a committed delivery or pending retry, never per panel redraw.
-        if (duration<0) return 1;
+        // Panel draws only consult the owner's active counters. An actual
+        // order must also pass the same site, power and dock tests as delivery.
+        if (duration<0 && c.kind==YR_CT_PANEL) {
+            const auto kind=Airport::Kind(type);
+            return owner->FUN_00500910(kind,kind==RTTI_UNITTYPE && type.Naval)>0 ? 1 : 0;
+        }
         auto* site=type.Who_Can_Build_Me(true,false,false,owner);
         if (!site || site->House!=owner || !site->IsActive || site->IsInLimbo || !LineJob::Powered(*site) ||
             site->Get_Mission()==MISSION_DECONSTRUCTION || site->Get_Mission()==MISSION_CONSTRUCTION ||
             !LineJob::HasDock(*site,type)) return 0;
+        if (duration<0) return 1;
         auto* product=static_cast<TechnoClass*>(type.Create_One_Of(owner));
         if (!product) return 0;
         const bool success=rtti==RTTI_AIRCRAFTTYPE ? LineJob::ReleasePlane(*site,*product) :
@@ -926,8 +931,12 @@ void Reset() {
 void BindFactoryPlant(const BuildingTypeClass& t,const YR_SidebarConfigV2& config) {
     BindPlant(t,config);
 }
-void BindProduct(const TechnoTypeClass& type,const YR_SidebarConfigV2& config,YR_EntryExistsV1 has) {
+void BindRewardType(const TechnoTypeClass& type) {
     if (valid(type.Name())) products.emplace(type.Name(),&type);
+    if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE) Bind(type.Name(),type.Fetch_Heap_ID(),true);
+}
+void BindProduct(const TechnoTypeClass& type,const YR_SidebarConfigV2& config,YR_EntryExistsV1 has) {
+    BindRewardType(type);
     if (type.Fetch_RTTI()==RTTI_UNITTYPE) {
         const auto& vehicle=static_cast<const UnitTypeClass&>(type);
         // Only on initial rule binding. Each named unloading dock vetoes a

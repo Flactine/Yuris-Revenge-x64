@@ -47,6 +47,7 @@ bool ReturnShot(TechnoClass&,TechnoClass&,int weapon,int damage);
 void Bind(const char* id,int index,bool building);
 void BindSuperLinks(const YR_SidebarConfigV2&,const char*,int);
 void ApplySuperLinks(SuperClass&);
+void BindRewardType(const TechnoTypeClass&);
 void BindProduct(const TechnoTypeClass&,const YR_SidebarConfigV2&,YR_EntryExistsV1);
 bool IsStation(const BuildingClass&);
 void TrackStation(BuildingClass&);

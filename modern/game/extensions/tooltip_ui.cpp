@@ -480,6 +480,17 @@ bool DrawNative(Surface& dst,int x,int y,int w,int h,const wchar_t* text) {
     return effect.Paint(dst,Rect(x,y,w,h),text,0,100,0,nullptr);
 }
 void FinishFrame(bool showing) {
+    // Suppress both a tooltip submitted earlier this frame and any retained
+    // fade. Keep the configured style and the protocol's own footer intact.
+    if (ProtocolPanelOpen()) {
+        using namespace YR::Display;
+        if (battleHud.mask & (1u<<BattleHud::TooltipSlot))
+            Set_Battle_Hud(nullptr,0,{},BattleHud::TooltipSlot);
+        effect.text.clear();
+        effect.tick=effect.absent=0;
+        effect.drawn=false;
+        return;
+    }
     if (effect.drawn || showing) { effect.drawn=false; return; }
     if (effect.text.empty()) return;
     auto* dst = effect.sidebar ? SidebarSurface : HudSurface();

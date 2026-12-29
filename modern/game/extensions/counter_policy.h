@@ -137,6 +137,35 @@ typedef struct YR_ProtocolSkinV1 {
     YR_ProtocolStatusV1 base;
     const char *main_background, *bottom_background, *palette;
 } YR_ProtocolSkinV1;
+/* Optional vertical tree on PANEL. All buffers use pack(8), fixed-width
+   indices into the original offer list, never grid positions. A provider
+   writes immutable nodes[count] and edges[edge_count] for synchronous use
+   only. Copy before another PANEL call. revision changes on catalog rebuild.
+   A zero revision or missing nodes selects the legacy paged view.
+   For a matching revision the caller may request <=48 non-contiguous rows:
+   indices[capacity] and progress[capacity] are caller owned, valid only for
+   this dispatch. The provider must never retain either pointer. */
+typedef struct YR_ProtocolEdgeV1 {
+    int32_t index,level;
+} YR_ProtocolEdgeV1;
+typedef struct YR_ProtocolNodeV1 {
+    int32_t column,layer; /* both -1: automatic */
+    int32_t group,limit; /* zero group: independent */
+    int32_t first,count,minimum;
+} YR_ProtocolNodeV1;
+enum { YR_PROTOCOL_LOCKED=1, YR_PROTOCOL_PENDING=2, YR_PROTOCOL_NO_FACTORY=3 };
+typedef struct YR_ProtocolProgressV1 {
+    int32_t taken,locked;
+} YR_ProtocolProgressV1;
+typedef struct YR_ProtocolTreeV1 {
+    YR_ProtocolSkinV1 base;
+    uint64_t revision;
+    const YR_ProtocolNodeV1* nodes;
+    const YR_ProtocolEdgeV1* edges;
+    int32_t edge_count;
+    const int32_t* indices;
+    YR_ProtocolProgressV1* progress;
+} YR_ProtocolTreeV1;
 // QUOTE is read-only. The sink and borrowed strings expire at return.
 typedef struct YR_CounterQuoteV1 {
     uint32_t struct_size;

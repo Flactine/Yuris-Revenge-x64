@@ -285,7 +285,7 @@ bool BeginCounterReplay(const YR_SidebarConfigV2& cfg,bool network=false) {
     const auto* provider=SharedProvider();
     if (!policy || (network && !provider) || !Modules::CounterReplayProvider()) return false;
     synced=provider;
-    if (synced) CP::Mix(0x53520101u);
+    if (synced) CP::Mix(0x53520102u); // shared protocol reward type lookup
     CounterView reader{cfg};
     policy->begin(&reader.view,CounterView::Has,CounterView::Keys);
     counterRevision=GameModule().ServiceRevision();
@@ -640,6 +640,9 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
         BindSharedEffects(config,type.Name(),YR_AE_UNIT);
         if (synced && counterRevision==GameModule().ServiceRevision()) {
             CounterView reader{config};
+            // Reuse the rules pass for synchronized purchases and retries.
+            // Supply depot rules remain local to BindProduct.
+            Counters::BindRewardType(type);
             synced->configure(&reader.view,type.Name(),CounterView::Has,CounterView::Keys);
             Units::BindSharedLift(type,reader.view);
         }
@@ -705,7 +708,6 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
     Shield::Bind(config,type);
     if (const auto* c=CounterApi()) {
         Counters::BindProduct(type,config,HasEntry);
-        if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE) Counters::Bind(type.Name(),type.Fetch_Heap_ID(),true);
         c->section(&config,type.Name(),HasEntry,VisitSection<true>);
     }
     if (type.Fetch_RTTI()==RTTI_INFANTRYTYPE) WeaponPolicy::BindInfantry(config,type);

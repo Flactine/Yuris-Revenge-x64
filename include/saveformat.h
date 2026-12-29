@@ -115,7 +115,8 @@ inline constexpr int Version = 105; // Disperse child ordinals, inherited mirror
 // A building animation holds a swizzled parent reference. The rearm flag records the last shot.
 // Also persist deploy-fire cooldown, launch ownership and logical paradrop state.
 // RulesClass, TechnoTypeClass and BuildingTypeClass now retain Phobos per-map and per-type choices.
-inline constexpr unsigned int Layout = 0x64000098;
+// Outstanding protocol rewards can have independent, linked retry cursors.
+inline constexpr unsigned int Layout = 0x64000099;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;
