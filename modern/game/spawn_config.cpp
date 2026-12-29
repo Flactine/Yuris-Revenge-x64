@@ -57,6 +57,18 @@ struct Reader {
             value = static_cast<T>(parsed);
     }
 
+    void PlayerSide(int& country, bool observer, bool network, const char* section = "Settings") const
+    {
+        // CnCNet's SpectatorInternalSideIndex is a lobby marker, never a
+        // country index. Resolve both observer flags before accepting it.
+        constexpr int ObserverSide = -3;
+        Number("Side", country, ObserverSide, INT_MAX, section);
+        if (observer && country == ObserverSide)
+            country = 0; // Same placeholder as the spectator node in PrepareSkirmish.
+        else if (country < (network ? 0 : -1))
+            Invalid(section, "Side");
+    }
+
     bool Flag(const char* key, bool& value, const char* section = "Settings") const
     {
         const char* text = Get(key, section);
@@ -185,21 +197,19 @@ bool ReadNetwork(const Reader& read, Config& cfg)
     // The game always puts the local peer first. MultiN uses the rank of
     // the color instead. Compute ranks without sorting or moving peers.
     int ranks[8]{};
-    int countries[8], colorIDs[8], observers[8];
+    int colorIDs[8], observers[8];
     for (int i = 0; i < cfg.playerCount; ++i) {
         auto& peer = cfg.players[i];
         char section[16] = "Settings";
         if (i) sprintf_s(section, "Other%d", i);
         read.Text("Name", peer.name, section);
         read.Number("Port", peer.port, 1, UINT16_MAX, section);
-        countries[i] = colorIDs[i] = -1;
-        read.Number("Side", countries[i], 0, INT_MAX, section);
+        colorIDs[i] = -1;
         read.Number("Color", colorIDs[i], 0, INT_MAX - 1, section);
         bool observer = false;
         observers[i] = read.Flag("IsSpectator", observer, section) ? int(observer) : -1;
         if (!peer.name[0]) read.Invalid(section, "Name");
         if (!peer.port) read.Invalid(section, "Port");
-        if (countries[i] < 0) read.Invalid(section, "Side");
         if (colorIDs[i] < 0) read.Invalid(section, "Color");
         if (i && !ReadAddress(read.Get("Ip", section), peer.ip, cfg.tunnelPort != 0))
             read.Invalid(section, "Ip");
@@ -220,7 +230,6 @@ bool ReadNetwork(const Reader& read, Config& cfg)
         cfg.players[i].house = house;
         auto& slot = cfg.slots[house];
         slot.color = colorIDs[i];
-        slot.country = countries[i];
         // Peer sections are local-first. MultiN is color-ranked on every client.
         char key[16];
         sprintf_s(key, "Multi%d", house + 1);
@@ -228,6 +237,9 @@ bool ReadNetwork(const Reader& read, Config& cfg)
         if (read.Flag(key, slot.spectator, "IsSpectator") && observers[i] >= 0 &&
             slot.spectator != bool(observers[i]))
             read.Invalid("IsSpectator", key);
+        char section[16] = "Settings";
+        if (i) sprintf_s(section, "Other%d", i);
+        read.PlayerSide(slot.country, slot.spectator, true, section);
     }
     wcscpy_s(cfg.name, cfg.players[0].name);
     return read.error.empty();
@@ -261,7 +273,15 @@ void ReadSlots(const Reader& read, Config& cfg)
                 if (slot.color == cfg.slots[j].color) read.Invalid("HouseColors", key);
             if (!read.error.empty()) return;
         }
-        if (!network || i >= cfg.playerCount) read.Flag(key, slot.spectator, "IsSpectator");
+        if (!network && i == 0) {
+            const bool specified = read.Flag("IsSpectator", slot.spectator);
+            const bool local = slot.spectator;
+            if (read.Flag(key, slot.spectator, "IsSpectator") && specified && slot.spectator != local)
+                read.Invalid("IsSpectator", key);
+            read.PlayerSide(slot.country, slot.spectator, false);
+        } else if (i >= cfg.playerCount) {
+            read.Flag(key, slot.spectator, "IsSpectator");
+        }
         slot.startingCredits = cfg.credits;
         if (const char* text = read.Get(key, "CreditsFactor")) {
             double factor = 0;
@@ -413,7 +433,7 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error, bo
     }
     if (!network) {
         read.Text("Name", cfg.name);
-        read.Number("Side", cfg.slots[0].country, -1, INT_MAX);
+        if (cfg.mode != Mode::Skirmish) read.Number("Side", cfg.slots[0].country, -1, INT_MAX);
         read.Number("Color", cfg.slots[0].color, -1, INT_MAX);
     }
     // A resumed save has no reproducible initial scenario in a YRRP v1 file.
@@ -485,7 +505,6 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error, bo
         read.Number("AIDifficulty", cfg.aiDifficulty, 0, 2);
         read.Number("Credits", cfg.credits, 0, INT_MAX);
         read.Number("UnitCount", cfg.unitCount, 0, 255);
-        if (!network) read.Flag("IsSpectator", cfg.slots[0].spectator);
         read.Flag("Bases", cfg.bases);
         read.Flag("BridgeDestroy", cfg.bridgeDestroy);
         read.Flag("Crates", cfg.crates);

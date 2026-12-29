@@ -533,6 +533,14 @@ static void SpawnConfigChecks()
     Check(parse("[Settings]\nScenario=spawnmap.ini\nAIPlayers=1\n[IsSpectator]\nMulti1=1\n"
                 "[SpawnLocations]\nMulti1=90\n") && cfg.slots[0].spectator && cfg.slots[0].start == -1,
         "per-slot observer flag alone enables the CnCNet marker");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nPlayerCount=1\nSide=-3\nIsSpectator=True\nColor=8\nAIPlayers=2\n"
+                "[HouseCountries]\nMulti2=7\nMulti3=4\n[IsSpectator]\nMulti1=True\n"
+                "[SpawnLocations]\nMulti1=90\nMulti2=0\nMulti3=1\n") &&
+        cfg.aiOnly && cfg.Observer(0) && cfg.slots[0].country == 0 && cfg.slots[0].start == -1 &&
+        cfg.slots[1].country == 7 && cfg.slots[2].country == 4 && !StartError(cfg, 2),
+        "War of Dawn observer Side=-3 leaves both AI countries and starts intact");
+    Check(parse("[Settings]\nScenario=spawnmap.ini\nAIPlayers=1\nSide=-3\n[IsSpectator]\nMulti1=yes\n") &&
+        cfg.Observer(0) && cfg.slots[0].country == 0, "per-slot spectator can use the observer side");
     Check(parse("[Settings]\nScenario=spawnmap.ini\nPlayerCount=1\nProtocol=0\nFrameSendRate=2\n"
                 "AIPlayers=7\nAIDifficulty=2\nSeed=4294967295\n[IsSpectator]\nMulti1=1\n"
                 "[HandicapDifficulty]\nMulti8=0\n[SpawnLocations]\nMulti2=7\nMulti8=7\n") &&
@@ -574,6 +582,11 @@ static void SpawnConfigChecks()
     auto rejected = [&](const char* extra) {
         return !parse(std::string("[Settings]\nScenario=spawnmap.ini\n") + extra) && !error.empty();
     };
+    Check(rejected("Side=-3\nAIPlayers=1") && rejected("Side=-3\nIsSinglePlayer=yes") &&
+        rejected("Side=-2\nIsSpectator=yes\nAIPlayers=1") && rejected("Side=-3x\nIsSpectator=yes\nAIPlayers=1") &&
+        rejected("Side=-3\nIsSpectator=no\nAIPlayers=1\n[IsSpectator]\nMulti1=yes") &&
+        rejected("AIPlayers=1\n[HouseCountries]\nMulti2=-3"),
+        "only a confirmed human observer can supply the exact negative side marker");
     Check(rejected("[SpawnLocations]\nMulti1=90") && rejected("AIPlayers=1\n[SpawnLocations]\nMulti2=90") &&
         rejected("AIPlayers=1\nIsSpectator=True\n[SpawnLocations]\nMulti1=89") &&
         rejected("AIPlayers=1\nIsSpectator=True\n[SpawnLocations]\nMulti1=90x"),
@@ -740,6 +753,13 @@ static void SpawnConfigChecks()
     const std::string starts = "[HouseCountries]\nMulti3=1\n[HouseColors]\nMulti3=0\n"
         "[IsSpectator]\nMulti2=True\n[SpawnLocations]\nMulti1=0\nMulti2=90\n"
         "[Multi1_Alliances]\nHouseAllyOne=1\n[Multi2_Alliances]\nHouseAllyOne=0\n";
+    const std::string observerSide = "Name=Pear\nColor=9\nSide=-3\nPort=41100\n";
+    Check(parse(room + "Host=True\n" + observerSide + watching + peer + second + starts) &&
+        cfg.Observer(1) && cfg.slots[1].country == 0 && cfg.slots[0].country == 5 &&
+        parse(room + "Host=False\n" + second + peer + observerSide + starts) &&
+        cfg.Observer(1) && cfg.slots[1].country == 0 && cfg.slots[0].country == 5 &&
+        !parse(room + "Host=False\n" + second + peer + observerSide + houses),
+        "negative network side follows the color-ranked observer on either peer and rejects active players");
     Check(parse(room + "Host=True\n" + first + watching + peer + second + starts) &&
         cfg.Observer(1) && !cfg.Observer(0) && !cfg.Observer(2) && cfg.slots[1].start == -1 &&
         !cfg.slots[0].allies && !cfg.slots[1].allies && !StartError(cfg, 2) && StartError(cfg, 1),
