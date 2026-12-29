@@ -3,6 +3,7 @@
 class BuildingClass;
 class BuildingTypeClass;
 class HouseClass;
+class TechnoTypeClass;
 class FactoryClass;
 namespace GameExtensions::Lines {
 FactoryClass* FoundationFactory(const BuildingClass&);
@@ -30,6 +31,7 @@ struct Cancelling {
     ~Cancelling() { current=previous; }
 };
 bool Enabled(const HouseClass&, const BuildingTypeClass&);
+bool UsesSiteClock(HouseClass&,const TechnoTypeClass&);
 void BindAI(FactoryClass&);
 bool DeathWeapon(const BuildingClass&);
 bool ContinuousParticles(const BuildingClass&);

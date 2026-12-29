@@ -2647,16 +2647,25 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int waitingBefore=fptr->QueuedObjects.Count();
+#endif
 	if (!has_suspended) {
 		result = fptr->Set(*tech, *this, resume);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (result && (!fptr->QueuedObjects.Count() || resume) && GameExtensions::Core::Fabricating(*fptr))
+		if (result && fptr->QueuedObjects.Count()==waitingBefore && GameExtensions::Core::Fabricating(*fptr))
 			GameExtensions::Core::Producer(*fptr,*who);
 #endif
 	}
 
 	if (result) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// An unlocked building can start alongside waiting grey orders
+		// even when ordinary building batching is disabled.
+		if (fptr->QueuedObjects.Count()>waitingBefore) {
+#else
 		if (fptr->QueuedObjects.Count() && !resume && !has_suspended) {
+#endif
 			Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(type, id, false));
 		} else {
 			bool wassuspended = fptr->IsSuspended;
@@ -2757,7 +2766,11 @@ ProdFailType HouseClass::Suspend_Production(RTTIType type, int id, bool naval)
 }
 
 // FUNCTION: GAMEMD 0x004FAA10
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, bool all, bool delivered)
+#else
 ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, bool all)
+#endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	GameExtensions::Battle::QueueScope bq(this,YR_B_QUEUE_CANCEL,int(type),id,naval,all);
@@ -2794,8 +2807,7 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, b
 	// Placement already detached the product. Never cancel another copy
 	// of the just-placed type before advancing to the waiting front.
 	const bool structure = type == RTTI_BUILDINGTYPE || type == RTTI_BUILDING;
-	if ((structure || Production_Lane(type,id,naval)==RTTI_AIRCRAFTTYPE) &&
-		!all && !fptr->Object && fptr->QueuedObjects.Count()) goto abandon;
+	if (delivered && !fptr->Object) goto abandon;
 	if (fptr->QueuedObjects.Count() > 0 && id >= 0 && (buildcat == 0 || structure)) {
 #else
 	if (fptr->QueuedObjects.Count() > 0 && id >= 0 && buildcat == 0) {
@@ -2813,6 +2825,17 @@ ProdFailType HouseClass::Abandon_Production(RTTIType type, int id, bool naval, b
 #endif
 		if (removed) {
 			Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(type, id, false));
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// An idle factory may own preorders only. Retire the empty lane
+			// without touching an unrelated placement cursor or active product.
+			if (!fptr->Object) {
+				if (!fptr->QueuedObjects.Count()) {
+					Assign_Primary_Factory(this, Production_Lane(type,id,naval), naval, buildcat, nullptr);
+					delete fptr;
+				}
+				return PROD_OK;
+			}
+#endif
 			if (!all) {
 				goto done;
 			}
@@ -3008,6 +3031,10 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 	if (factory && GameExtensions::Core::AwaitingExit(*factory)) return false;
 	if (site && ((!independentPlacement && site->Class->HeapID!=id) || factory->Is_Suspended() ||
 		(type!=RTTI_BUILDING && type!=RTTI_BUILDINGTYPE) || cell==CELL_NONE || cell==Cell(-1,-1))) return false;
+	// Revalidate the ordered type before choosing a placement variant or
+	// launching a core. Waiting() must stay true while locked to stop billing.
+	if (site && !independentPlacement && Is_Human_Player() && Can_Build(site->Class,false,true)<=0)
+		return false;
 	if (factory && (site || factory->Has_Completed())) {
 		if (!independentPlacement && factory->Get_Object() && !factory->Get_Object()->IsInLimbo &&
 			factory->Get_Object()->Fetch_RTTI()==RTTI_BUILDING) return false;
@@ -3051,7 +3078,11 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 #endif
 						}
 						factory->Completed();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						Abandon_Production(type, id, naval, false, true);
+#else
 						Abandon_Production(type, id, naval, false);
+#endif
 						placed = true;
 					} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3090,7 +3121,7 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 					if (PlayerPtr==this) GameExtensions::Placing::ResetDrag(true);
 					if (!factory->Get_Object()) {
 						if (independentPlacement) GameExtensions::Lines::Placed(*this,productObjectId);
-						else Abandon_Production(type,id,naval,false);
+						else Abandon_Production(type,id,naval,false,true);
 					}
 					if (PlayerPtr==this && !Debug_Map && !GameExtensions::Placing::PreserveCursor()) {
 						Map.FUN_004A8D50(0);
@@ -3173,9 +3204,10 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 						tech->Transmit_Message(RADIO_COMPLETE, builder);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (independentPlacement) GameExtensions::Lines::Placed(*this, original ? tech->Fetch_ID() : productObjectId);
-						else
-#endif
+						else Abandon_Production(type, id, naval, false, true);
+#else
 						Abandon_Production(type, id, naval, false);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						}
 #endif
@@ -3350,6 +3382,9 @@ bool HouseClass::Manual_Place(BuildingClass * builder, BuildingClass * object)
 	if (object) {
 		auto* order=ProductionIndex::ProductFactory(*object);
 		if (order && (GameExtensions::Core::AwaitingExit(*order) || GameExtensions::Core::Delivery(*order))) return false;
+		if (order && GameExtensions::Site::Waiting(order)==object &&
+			!GameExtensions::Lines::FoundationFactory(*object) && Is_Human_Player() &&
+			Can_Build(object->Class,false,true)<=0) return false;
 	}
 #endif
 	if (this == PlayerPtr && !Map.PendingObject && builder && object) {
@@ -9109,7 +9144,14 @@ void HouseClass::Update_Factories(RTTIType rtti, bool naval, int buildcat)
 	if (factory != NULL) {
 		for (int i = factory->QueuedObjects.Count() - 1; i >= 0; i--) {
 			TechnoTypeClass const * ttype = factory->QueuedObjects[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A changed cap can postpone a preorder. Only loss of the
+			// actual producer should cull it from this lane.
+			const bool legal=!GameExtensions::Preorder::Enabled(*this,*ttype);
+			if (ttype->Who_Can_Build_Me(true, false, legal, this) == NULL) {
+#else
 			if (ttype->Who_Can_Build_Me(true, false, true, this) == NULL) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				YR::Common::Production::Engine::Orders::Remove(*factory, i, *ttype);
 #else

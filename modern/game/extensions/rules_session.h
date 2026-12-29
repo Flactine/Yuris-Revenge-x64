@@ -27,6 +27,11 @@ void StartSharedEffects(bool restored=false) noexcept;
 bool LiftRulesActive() noexcept;
 bool CounterReplayActive() noexcept;
 bool QueueBuildings() noexcept;
+namespace Preorder {
+enum class Decision { Start, Wait, Reject };
+bool Enabled(const HouseClass&,const TechnoTypeClass&);
+Decision Check(HouseClass&,const TechnoTypeClass&);
+}
 bool HaveRulesServices();
 bool BeginRules(const YR_SidebarConfigV2&);
 void ConfigureRuleType(const YR_SidebarConfigV2&, const TechnoTypeClass&);

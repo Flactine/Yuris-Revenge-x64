@@ -694,7 +694,7 @@ struct Job {
         }
         if (f.Get_Object()) return; // Still waiting for a physical exit.
         if (local) Lines::Placed(*h,objectId);
-        else h->Abandon_Production(RTTI_BUILDING,id,naval,false);
+        else h->Abandon_Production(RTTI_BUILDING,id,naval,false,true);
     }
     static int rank(const HouseClass& h,const Cell&,int i,int start) {
         const int n=h.Base.InnerCells.Count();

@@ -36,6 +36,8 @@ struct LineRetirement {
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/airport.h"
 #include "game/extensions/airport_exit.h"
+#include "game/extensions/production_lines.h"
+#include "airctype.h"
 #include "unittype.h"
 #include "game/extensions/build_limits.h"
 #include "game/extensions/service_lookup.h"
@@ -247,6 +249,13 @@ bool FactoryClass::Redeem_Production(TechnoClass* producer)
 void FactoryClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A queue with no product has no completion event to wake it. Only
+	// idle human lanes poll, staggered at most once per 15 simulation ticks.
+	if (!Object && House && !LineInterval && QueuedObjects.Count() && SpecialItem==SUPER_NONE &&
+		(unsigned(Frame)+unsigned(Fetch_ID()))%15==0 && House->Is_Human_Player() && GameExtensions::RulesActive()) {
+		Resume_Queue();
+		return;
+	}
 	if (!LineInterval && !GameExtensions::Core::Advance(*this) && !GameExtensions::Site::Waiting(this)) Advance_Production(nullptr);
 }
 
@@ -353,6 +362,19 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 	// AI yards and independent producers can reach Set without a sidebar order.
 	if (single && house.DefensePluginHost>=0 && static_cast<const BuildingTypeClass&>(object).BuildCat==5 &&
 		GameExtensions::UpgradeWork::DefenseReserved(house)) return false;
+	// Preorders reserve only a queue entry. Never instantiate the product,
+	// start its clock or displace the active order before it is buildable.
+	// Independent producers apply their own explicit prerequisite waivers.
+	if (!GameExtensions::Core::Admission::producer) {
+		const auto action=GameExtensions::Preorder::Check(house,object);
+		if (action==GameExtensions::Preorder::Decision::Reject) return false;
+		if (action==GameExtensions::Preorder::Decision::Wait) {
+			if (resume || (House && House!=&house)) return false;
+			House=&house;
+			return ProductionAPI::Engine::Orders::Enqueue(*this,object);
+		}
+		if (!resume && GameExtensions::Preorder::Enabled(house,object) && house.FUN_0050B370(&object)) return false;
+	}
 	if (single && GameExtensions::QueueBuildings()) single = false;
 	// Check actual ownership again on promotion and on AI or independent starts.
 	if (GameExtensions::BuildLimits::Blocked(house,object,false)) return false;
@@ -796,10 +818,30 @@ void FactoryClass::Resume_Queue(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Object != NULL || (Production.Fetch_Rate() && !IsSuspended)) return;
 
-	while (QueuedObjects.Count() != 0) {
-		// Keep this entry queued until Begin_Production returns. Its failure path
-		// can delete an empty factory.
-		const TechnoTypeClass *object = ProductionAPI::Engine::Orders::Queued(*this, 0);
+	// Only this idle lane can have a blocked front. Probe in place so failed
+	// probes never rotate, copy or re-reserve the FIFO. An arbitrary later
+	// item may be the first eligible one, even across different factories.
+	if (!House) return;
+	const TechnoTypeClass* blocked=nullptr;
+	for (int offset=0; offset<QueuedObjects.Count();) {
+		const auto* object=ProductionAPI::Engine::Orders::Queued(*this,offset);
+		if (!object) return;
+		if (object==blocked) { ++offset; continue; }
+		if (GameExtensions::Preorder::Enabled(*House,*object)) {
+			// This order owns its reservation. Check current ownership and
+			// physical docks, not queued copies (including the candidate).
+			const auto* air=object->Fetch_RTTI()==RTTI_AIRCRAFTTYPE ?
+				static_cast<const AircraftTypeClass*>(object) : nullptr;
+			if (House->Can_Build(object,false,false)<=0 ||
+				(air && air->IsAirportBound && !GameExtensions::AirportExit::Proxy(air) &&
+				 ProductionIndex::Pads(*House,nullptr)+GameExtensions::Lines::ReservedPads(*House)>=House->AirportDocks)) {
+				blocked=object;
+				++offset;
+				continue;
+			}
+		}
+		// Keep the reservation until Begin_Production returns. Its failure
+		// path may delete an empty factory.
 		if (object && House && GameExtensions::Core::Blocked(*House,*object)) return;
 		GameExtensions::Battle::Promotion promotion(this,House,object);
 		const int id = object->Fetch_Heap_ID();
@@ -808,7 +850,7 @@ void FactoryClass::Resume_Queue(void)
 		// An extension deferral leaves the original paid/queued intent
 		// intact. All native rejection paths retain their original behavior.
 		if (promotion.deferred && !started) return;
-		ProductionAPI::Engine::Orders::Remove(*this, 0, *object);
+		ProductionAPI::Engine::Orders::Remove(*this, offset, *object);
 		if (started) return;
 	}
 #else
@@ -942,7 +984,8 @@ bool Orders::Enqueue(FactoryClass &f, TechnoTypeClass const &type)
 {
     if (type.Fetch_RTTI() == RTTI_BUILDINGTYPE) {
         const auto& building = static_cast<const BuildingTypeClass&>(type);
-        if (!GameExtensions::QueueBuildings() || !f.House || f.Has_Completed() ||
+        if (!f.House || f.Has_Completed() ||
+            (!GameExtensions::QueueBuildings() && (f.Object || !GameExtensions::Preorder::Enabled(*f.House,type))) ||
             f.House->Fetch_Factory(RTTI_BUILDINGTYPE, type.Naval, building.BuildCat) != &f) return false;
     }
     if (!f.House ||

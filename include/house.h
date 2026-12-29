@@ -554,7 +554,11 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		ProdFailType Begin_Production(RTTIType type, int id, bool naval, bool resume);
 		void FUN_005007A0(RTTIType type, bool naval, int buildcat, bool flag);
 		ProdFailType Suspend_Production(RTTIType type, int id, bool naval);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ProdFailType Abandon_Production(RTTIType type, int id, bool naval, bool all, bool delivered=false);
+#else
 		ProdFailType Abandon_Production(RTTIType type, int id, bool naval, bool all);
+#endif
 		bool Place_Object(RTTIType type, int id, bool naval, Cell const & cell);
 		bool Manual_Place(BuildingClass * builder, BuildingClass * object);
 		void Just_Built(TechnoClass * product);

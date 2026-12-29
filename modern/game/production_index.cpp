@@ -53,6 +53,8 @@ std::map<Key, FactoryClass *> products;
 std::unordered_map<TechnoClass const *, FactoryClass *> byProduct;
 std::unordered_map<HouseClass const *, std::unordered_map<int, int>> hidden;
 
+// Rule policy survives a rebuild of the derived per-factory records.
+bool preorderDocks{};
 struct PadRules {
     RulesClass const *rules{};
     int count{};
@@ -73,6 +75,17 @@ struct PadRules {
         ++revision;
         active.clear();
         weights.clear();
+        if (preorderDocks) {
+            // Mix reserves one slot per physical AirportBound aircraft,
+            // including types absent from PadAircraft. Build once after rule
+            // binding/restore, not by scanning aircraft for every order.
+            for (int i=0;i<AircraftTypes.Count();++i) {
+                const auto* type=AircraftTypes[i];
+                if (type && type->IsAirportBound && !GameExtensions::AirportExit::Proxy(type))
+                    weights.emplace(type->Fetch_Heap_ID(),1);
+            }
+            return;
+        }
         // Once per rule revision. Preserve duplicate INI entries, which
         // multiply both the active and the reserved count in the old sum.
         for (int i = 0; i < count; ++i)
@@ -318,6 +331,11 @@ int Waiting(FactoryClass const &factory, TechnoTypeClass const *type) {
     return count == waiting.end() ? 0 : count->second;
 }
 void InvalidatePads() { pads.rules = nullptr; }
+void ConfigurePreorderDocks(bool enabled) {
+    if (preorderDocks==enabled) return;
+    preorderDocks=enabled;
+    InvalidatePads();
+}
 std::int64_t Pads(HouseClass const &owner, FactoryClass const *factory) {
     pads.Ensure();
     auto [it, inserted] = pads.active.try_emplace(&owner.AAQuantity);

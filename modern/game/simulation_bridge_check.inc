@@ -815,6 +815,9 @@ static void CheckSimulationBridge(HouseClass& player)
     rules.Put_String("SIM_KILL","Super.SetReady","sim_ready,SIM_ABSENT");
     rules.Put_String("General","ExtendedWeaponsFactory","yes");
     rules.Put_String("SIM_FILTER","WeaponsFactory.Dir","0");
+    rules.Put_String("SIM_FILTER","ExitCoord","1280,256,0");
+    rules.Put_String("SIM_FILTER","JumpjetExitCoord","512,256,480");
+    rules.Put_String("SIM_GUN","ExitCoord","256,256,0");
     rules.Put_String("SIM_FILTER","Bib.Dir","6");
     rules.Put_String("SIM_FILTER","NumberImpassableRows.Dir","4");
     rules.Put_String("SIM_TEST","ExitThroughRoof","yes");
@@ -1495,6 +1498,64 @@ static void CheckSimulationBridge(HouseClass& player)
             CellClass cell;
             cell.CellID=Cell(10,10);
             Map.Array[slot]=&cell;
+            {
+                namespace Exit=GameExtensions::AirportExit;
+                struct Product final : UnitClass {
+                    bool blocked=false;
+                    MoveType Can_Enter_Cell(const CellClass*,FacingType,int,const CellClass*,bool) const override {
+                        return blocked ? MOVE_NO : MOVE_OK;
+                    }
+                    void Assign_Destination(AbstractClass* target,bool) override { NavCom=target; }
+                    void QueueMission(MissionType mission,bool) override { MissionQueue=mission; }
+                    ~Product() override { Class=nullptr; House=nullptr; IsInLimbo=true; }
+                } made;
+                BuildingClass plant(&restricted,&buyer);
+                const auto oldExit=restricted.ExitCoordinate;
+                restricted.ExitCoordinate=Coord(1280,256,0);
+                const Coord at(cell.CellID,128);
+                Coord spawn;
+                made.House=&buyer;
+                made.Class=&jet;
+                plant.ObjectClass::Set_Coord(at-Coord(512,256,0));
+                Verify(Exit::FactoryPosition(plant,made,spawn) && spawn==at+Coord(0,0,480),
+                    "weapons factory selects JumpjetExitCoord with relative height");
+                made.ObjectClass::Set_Coord(spawn);
+                CellClass rally;
+                rally.CellID=Cell(8,9);
+                plant.Assign_Archive_Target(&rally);
+                made.Assign_Archive_Target(&cell);
+                plant.RadioLinks[0]=&made;
+                made.RadioLinks[0]=&plant;
+                plant.IsTethered=made.IsTethered=true;
+                Verify(Exit::DirectExit(plant,made),"jumpjet bypasses the fixed ground track");
+                const auto savedExits=restricted.ExitList;
+                static const Cell exits[11]{};
+                restricted.ExitList=exits;
+                plant.CurrentMission=MISSION_UNLOAD;
+                plant.Status=2; // OPEN
+                plant.Door.End_Count_Up();
+                const auto random=Scen->RandomNumber;
+                plant.Do_MISSION_UNLOAD();
+                Scen->RandomNumber=random;
+                restricted.ExitList=savedExits;
+                Verify(made.NavCom==&rally && made.MissionQueue==MISSION_MOVE && !made.ArchiveTarget &&
+                    !plant.IsTethered && !made.IsTethered && !plant.HasAnyLink() && !made.HasAnyLink(),
+                    "high jumpjet receives current rally and releases the door without an ascent event");
+                plant.Assign_Archive_Target(nullptr);
+                made.NavCom=nullptr;
+                made.Class=&type;
+                plant.ObjectClass::Set_Coord(at-Coord(1280,256,0));
+                Verify(Exit::FactoryPosition(plant,made,spawn) && spawn==at && Exit::DirectExit(plant,made),
+                    "exterior vehicle exit uses ordinary factory coordinates");
+                made.blocked=true;
+                Verify(!Exit::FactoryPosition(plant,made,spawn),"occupied exterior exit waits for a retry");
+                made.blocked=false;
+                made.Class=&gun;
+                plant.ObjectClass::Set_Coord(at-Coord(256,256,0));
+                Verify(Exit::FactoryPosition(plant,made,spawn) && spawn==at,
+                    "product coordinates override the weapons factory");
+                restricted.ExitCoordinate=oldExit;
+            }
             {
                 const int now=Frame;
                 Frame=34;

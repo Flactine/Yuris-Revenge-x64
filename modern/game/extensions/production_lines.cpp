@@ -194,7 +194,7 @@ void redraw(HouseClass& house) {
         Map.RepaintSidebar(SidebarClass::GetObjectTabIdx(RTTI_INFANTRYTYPE,0,false));
     }
 }
-bool usable(Site& s,Product p) {
+bool usable(Site& s,Product p,bool existing=false) {
     auto& b=*s.producer;
     if (!b.IsActive || b.IsInLimbo || b.Strength<=0 || b.House!=s.owner || b.Transporter || b.IsInTransport ||
         (b.Fetch_RTTI()==RTTI_BUILDING && GameExtensions::Site::Order(static_cast<const BuildingClass&>(b))) ||
@@ -202,7 +202,7 @@ bool usable(Site& s,Product p) {
     const auto it=s.catalog->offers.find(p);
     if (it==s.catalog->offers.end()) return false;
     const auto flags=it->second.flags;
-    return s.owner->Check_Build_Options(p,false,false,false,flags&YR_LINE_IGNORE_PREREQ,flags&YR_LINE_IGNORE_HOUSES)>0;
+    return s.owner->Check_Build_Options(p,false,existing,false,flags&YR_LINE_IGNORE_PREREQ,flags&YR_LINE_IGNORE_HOUSES)>0;
 }
 bool ordinary(HouseClass& h,Product p) {
     // Avoid entering the host's legacy builder search without a matching factory.
@@ -405,6 +405,9 @@ Placement ReadyBuilding(HouseClass& h,int id,bool retry) {
         !f || (retry ? !Core::AwaitingExit(*f) : !placeable(f)) || f->Get_House()!=&h) return {};
     auto* obj=f->Get_Object();
     if (!obj || obj->Fetch_ID()!=id || obj->House!=&h || !obj->IsInLimbo || obj->Fetch_RTTI()!=RTTI_BUILDING) return {};
+    // A held preview may outlive its prerequisites. Reuse this producer's
+    // flags, including explicit IgnorePrerequisite and IgnoreHouses.
+    if (!retry && !f->Has_Completed() && !usable(s,obj->Techno_Type_Class(),true)) return {};
     return {b,f};
 }
 bool ReplacePlacement(HouseClass& h,int oldId,int nextId) {

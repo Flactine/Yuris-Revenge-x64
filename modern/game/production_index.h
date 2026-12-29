@@ -33,6 +33,7 @@ int QueuedCores(FactoryClass &factory);
 int Hidden(HouseClass const &owner, int id);
 std::int64_t Pads(HouseClass const &owner, FactoryClass const *factory);
 void InvalidatePads();
+void ConfigurePreorderDocks(bool enabled);
 void Forget(HouseClass const &owner);
 void Clear();
 void Rebuild();

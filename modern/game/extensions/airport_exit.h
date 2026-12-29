@@ -25,11 +25,17 @@ struct YR_AirportPlansV1 {
 #pragma pack(pop)
 
 class BuildingClass;
+class Coord;
 class UnitTypeClass;
+class UnitClass;
 class TechnoClass;
 class TechnoTypeClass;
 namespace GameExtensions::AirportExit {
 bool Available();
+// Land weapons factories keep their own door animation and production accounting.
+bool FactoryPosition(const BuildingClass&,TechnoClass&,Coord&);
+bool DirectExit(const BuildingClass&,const TechnoClass&);
+void Dispatch(BuildingClass&,UnitClass&);
 UnitTypeClass* Proxy(const TechnoTypeClass*);
 int ReleaseProxy(BuildingClass&,TechnoClass&,const TechnoTypeClass&);
 void Configure(const YR_SidebarConfigV2&,const TechnoTypeClass&,YR_EntryExistsV1);

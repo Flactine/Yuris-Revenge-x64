@@ -2812,9 +2812,7 @@ void SidebarClass::StripClass::RemoveButtons(void)
 // the foundation clock or the carrier's separate fabrication/deploy clocks.
 static bool Uses_Site_Clock(const TechnoTypeClass* type)
 {
-	if (!PlayerPtr || !type || type->Fetch_RTTI()!=RTTI_BUILDINGTYPE) return false;
-	return GameExtensions::Site::Enabled(*PlayerPtr,static_cast<const BuildingTypeClass&>(*type)) ||
-		GameExtensions::Core::UsesCarrier(*PlayerPtr,*type);
+	return PlayerPtr && type && GameExtensions::Site::UsesSiteClock(*PlayerPtr,*type);
 }
 #endif
 
@@ -4053,6 +4051,12 @@ int SidebarClass::StripClass::SelectClass::Action(
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				// No optimistic progress clock for a rejected new click.
 				// Ready placement, resume and cancellation were handled above.
+				const auto decision=GameExtensions::Preorder::Check(*PlayerPtr,*choice);
+				if (decision==GameExtensions::Preorder::Decision::Reject) {
+					VoxClass::Play("EVA_UnableToComply", -1, -1);
+					ControlClass::Action(flags,key,0);
+					return 1;
+				}
 				if (GameExtensions::Core::Full(*PlayerPtr,*choice,true)) {
 					ControlClass::Action(flags,key,0);
 					return 1;
@@ -4065,11 +4069,29 @@ int SidebarClass::StripClass::SelectClass::Action(
 					owner->Buildables[index].BuildableID);
 				bool naval = type && type->Naval;
 				bool limited = PlayerPtr->FUN_0050B370(type);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (decision==GameExtensions::Preorder::Decision::Wait) {
+					// Send normal synchronized production events, without the
+					// predicted clock, construction voice or placement cursor.
+					if (!limited && !(kind==RTTI_BUILDINGTYPE && factory &&
+						(factory->Has_Completed() || (!GameExtensions::QueueBuildings() && factory->Get_Object())))) {
+						VocClass::PlayGlobal(Rule->GUIBuildSound,1.0f,0x2000,nullptr);
+						enqueue(naval);
+					} else VoxClass::Play("EVA_UnableToComply",-1,-1);
+					ControlClass::Action(flags,key,0);
+					return 1;
+				}
+#endif
 				bool busy;
 				bool produce = false;
 				if (factory != 0
 					&& (factory->Is_Building()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						|| (kind==RTTI_BUILDINGTYPE && !GameExtensions::QueueBuildings()
+							? factory->Get_Object()!=nullptr : factory->Has_Production_Target()))) {
+#else
 						|| factory->Has_Production_Target())) {
+#endif
 					busy = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (kind == RTTI_BUILDINGTYPE && (!GameExtensions::QueueBuildings() || factory->Has_Completed())) {

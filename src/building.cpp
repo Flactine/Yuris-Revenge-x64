@@ -5197,11 +5197,17 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						return(1);
 					}
 
-					ScenarioInit++;
-					#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					Coord spawn;
+					if (!GameExtensions::AirportExit::FactoryPosition(*this,*base,spawn)) {
+						base->IsInPlayfield = wasInPlayfield;
+						return 1;
+					}
 					const int exitDir=GameExtensions::RuleViews::FactoryDirection(Class);
-					if (base->Unlimbo(Exit_Coord(0),exitDir>=0 ? Dir256(exitDir*32) : DIR_E)) {
+					ScenarioInit++;
+					if (base->Unlimbo(spawn,exitDir>=0 ? Dir256(exitDir*32) : DIR_E)) {
 #else
+					ScenarioInit++;
 					if (base->Unlimbo(Exit_Coord(0), DIR_E)) {
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -5209,7 +5215,11 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						notifyProduction();
 #endif
 						base->Mark(MARK_UP);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						base->Set_Coord(spawn);
+#else
 						base->Set_Coord(Exit_Coord(0));
+#endif
 						base->Mark(MARK_DOWN);
 						Transmit_Message(RADIO_HELLO, base);
 						Transmit_Message(RADIO_TETHER, base);
@@ -9190,6 +9200,9 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 				}
 				Door.Open_Door(Class->DeployTime);
 				Status = Class->Naval ? CLOSE : CLEAR_BIB;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (unit && GameExtensions::AirportExit::DirectExit(*this,*unit)) Status = OPEN;
+#endif
 				IsToDisplay = true;
 				End_Anim(BANIM_IDLE);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -9211,6 +9224,13 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 				if (Door.Is_Door_Open()) {
 					FootClass * unit = (FootClass *)Contact_With_Whom();
 					if (unit) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (GameExtensions::AirportExit::DirectExit(*this,*unit)) {
+							GameExtensions::AirportExit::Dispatch(*this,*static_cast<UnitClass*>(unit));
+							Status = LEAVE;
+							break;
+						}
+#endif
 						unit->QueueMission(MISSION_MOVE, false);
 
 						IPersistPtr persist(unit->Locomotion);

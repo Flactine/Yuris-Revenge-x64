@@ -72,12 +72,14 @@
 #include "country_crew.h"
 #include "build_speed.h"
 #include "../production_index.h"
+#include "../common_production.h"
 #include "globals.h"
 #include "_rules.h"
 #include "session.h"
 #include "ccini.h"
 #include "house.h"
 #include "builtype.h"
+#include "airctype.h"
 #include "houstype.h"
 #include "building.h"
 #include "cell.h"
@@ -104,6 +106,7 @@ std::unordered_set<const SuperWeaponTypeClass*> saveActions;
 const YR_SuperActionV1* Actions() { return Lookup<YR_SuperActionV1>(YR_SUPER_ACTION_SERVICE,1); }
 bool aliases{};
 bool queueBuildings{};
+bool allowGreyQueue{};
 int maxAdjacent=-1;
 const YR_RangePolicyV1* Range() { return Lookup<YR_RangePolicyV1>(YR_RANGE_POLICY_SERVICE,1); }
 const YR_RangeFilterV1* Providers() { return Lookup<YR_RangeFilterV1>(YR_RANGE_FILTER_SERVICE,1); }
@@ -539,6 +542,7 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     revision = 0;
     aliases = false;
     queueBuildings = false;
+    ProductionIndex::ConfigurePreorderDocks(false);
     if (auto* recruit = Recruitment(); recruit && recruit->reset) recruit->reset(recruit->state);
     const bool policy = TechnoPolicy::Begin();
     if (policy) MapRules::Configure(ConfigView::Map(config.context));
@@ -587,6 +591,12 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     }
     if (auto* cash = Income(); cash && cash->reset) cash->reset(cash->state);
     if (auto* reactor = Reactor(); reactor && reactor->reset) reactor->reset(reactor->state);
+    // Global Phobos setting. Only an active Phobos cameo binding can opt a
+    // type in. Resolve the rules/map layers once, never during a queue probe.
+    constexpr auto queueKey="Cameo.AlwaysExistAllowQueue";
+    allowGreyQueue=!RuleINI || RuleINI->Get_Bool("AudioVisual",queueKey,true);
+    if (auto* map=ConfigView::Map(config.context))
+        allowGreyQueue=map->Get_Bool("AudioVisual",queueKey,allowGreyQueue);
     if (auto* queue = QueuePolicy(); queue && queue->queue_buildings)
         queueBuildings = queue->queue_buildings(&config) != 0;
     if (auto* d = DispatchService(); d && d->configure) d->configure(d->state,&config,Entries,queueBuildings);
@@ -615,6 +625,11 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
     }
     Phase3Rules::Type(config,HasEntry,type);
     RuleViews::BindType(config,type);
+    if (revision && allowGreyQueue && type.Fetch_RTTI()==RTTI_AIRCRAFTTYPE &&
+        static_cast<const AircraftTypeClass&>(type).IsAirportBound) {
+        if (const auto* view=RuleViews::Type(&type); view && view->cameo_always)
+            ProductionIndex::ConfigurePreorderDocks(true);
+    }
     SelectedDisplay::UniqueBind(config,type);
     // Physical plant discounts must work with Phobos alone.
     if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
@@ -800,6 +815,7 @@ void EndRules() {
     TechnoPolicy::Clear();
     if (auto* d = DispatchService(); d && d->configure) d->configure(d->state,nullptr,nullptr,0);
     queueBuildings = false;
+    ProductionIndex::ConfigurePreorderDocks(false);
     revision = 0;
     TechnoRefs::ClearTypes();
     if (auto* effects=AttachAPI()) effects->reset();
@@ -840,6 +856,27 @@ bool KeepEmptyRule(const char* key) {
     return recruit && recruit->keep_empty && recruit->keep_empty(key);
 }
 
+namespace Preorder {
+static bool Permanent(const HouseClass& h,const TechnoTypeClass& t) {
+    if (!h.Is_Human_Player() || !RulesActive()) return false;
+    const auto* rule=RuleViews::Type(&t);
+    return rule && rule->cameo_always;
+}
+bool Enabled(const HouseClass& h,const TechnoTypeClass& t) {
+    return allowGreyQueue && Permanent(h,t);
+}
+Decision Check(HouseClass& h,const TechnoTypeClass& t) {
+    const bool permanent=Permanent(h,t);
+    if (!permanent && !(h.Is_Human_Player() && Site::UsesSiteClock(h,t))) return Decision::Start;
+    const int build=h.Can_Build(&t,false,false);
+    if (build>0) return Decision::Start;
+    // Only a missing prerequisite can be waived for the waiting list. Tech
+    // level, house restrictions, caps and invisible types still reject orders.
+    return build==0 && permanent && allowGreyQueue && YR::Common::Production::CameoPreview(h,t)
+        ? Decision::Wait : Decision::Reject;
+}
+}
+
 namespace Site {
 bool Enabled(const HouseClass& h,const BuildingTypeClass& t) {
     if (const auto* view=RuleViews::Type(&t);view && view->limbo_build) return false;
@@ -848,6 +885,10 @@ bool Enabled(const HouseClass& h,const BuildingTypeClass& t) {
     if (h.Is_Human_Player()) return Sites()->enabled(int(h.Class->Side),t.HeapID);
     auto* ai=Lookup<YR_SiteAIV1>(YR_SITE_AI_SERVICE,1);
     return ai && ai->enabled && ai->enabled(int(h.Class->Side),t.HeapID);
+}
+bool UsesSiteClock(HouseClass& h,const TechnoTypeClass& t) {
+    return t.Fetch_RTTI()==RTTI_BUILDINGTYPE &&
+        (Enabled(h,static_cast<const BuildingTypeClass&>(t)) || Core::UsesCarrier(h,t));
 }
 void BindAI(FactoryClass& f) {
     auto* h=f.Get_House();

@@ -89,6 +89,86 @@ void Configure(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& type,YR_Entr
     if (p && p->configure(&cfg,has,type.Name(),type.Fetch_RTTI()==RTTI_BUILDINGTYPE,xyz))
         offsets.emplace(&type,Coord(xyz[0],xyz[1],xyz[2]));
 }
+static bool WeaponsOffset(const BuildingTypeClass& site,const TechnoTypeClass& type,Coord& offset) {
+    if (offsets.empty() || type.Fetch_RTTI()!=RTTI_UNITTYPE || !RulesActive() || !Available()) return false;
+    // Phobos caches the building's JumpjetExitCoord with ExitCoord as fallback.
+    // Only Jumpjet locomotors may use that combined value.
+    if (auto item=offsets.find(&type); item!=offsets.end()) {
+        offset=item->second;
+        return true;
+    }
+    const auto factory=offsets.find(&site);
+    if (factory==offsets.end()) return false;
+    if (IsEqualCLSID(type.Locomotor,CLSID_JumpjetLocomotion)) offset=factory->second;
+    else if (site.ExitCoordinate!=COORD_NONE) offset=site.ExitCoordinate;
+    else return false;
+    return true;
+}
+
+static bool Outside(const BuildingClass& site,Cell cell) {
+    const auto origin=site.Get_Cell();
+    return unsigned(cell.X-origin.X)>=unsigned(site.Class->Width()) ||
+           unsigned(cell.Y-origin.Y)>=unsigned(site.Class->Height());
+}
+
+bool FactoryPosition(const BuildingClass& site,TechnoClass& product,Coord& result) {
+    const auto* type=product.Techno_Type_Class();
+    Coord offset;
+    if (!type || !WeaponsOffset(*site.Class,*type,offset)) {
+        result=site.Exit_Coord(0);
+        return true;
+    }
+    const auto base=site.Get_Coord();
+    const auto x=int64_t(base.X)+offset.X, y=int64_t(base.Y)+offset.Y, z=int64_t(base.Z)+offset.Z;
+    // Validate before narrowing to Cell or entering the ScenarioInit scope,
+    // which bypasses the normal occupation check for the factory footprint.
+    if (x<0 || x>=MAP_CELL_W*CELL_LEPTON_W || y<0 || y>=MAP_CELL_H*CELL_LEPTON_H ||
+        z<INT_MIN || z>INT_MAX) return false;
+    result=Coord(int(x),int(y),int(z));
+    const Cell cell=result.As_Cell();
+    if (!Map.Is_Valid(cell) || !Map.In_Local_Radar(cell,false)) return false;
+    if (IsEqualCLSID(type->Locomotor,CLSID_JumpjetLocomotion)) {
+        auto& tile=Map[cell];
+        const auto* building=tile.Cell_Building();
+        return !tile.Jumpjet && (!building || building==&site);
+    }
+    return !Outside(site,cell) || product.Can_Enter_Cell(&Map[cell],FACING_NONE,-1,nullptr,false)==MOVE_OK;
+}
+
+bool DirectExit(const BuildingClass& site,const TechnoClass& product) {
+    if (product.Fetch_RTTI()!=RTTI_UNIT || site.Class->Naval) return false;
+    const auto* type=product.Techno_Type_Class();
+    Coord offset;
+    if (!type || !WeaponsOffset(*site.Class,*type,offset)) return false;
+    // Ground vehicles inside the building still need the factory drive track.
+    return IsEqualCLSID(type->Locomotor,CLSID_JumpjetLocomotion) || Outside(site,product.Get_Cell());
+}
+
+void Dispatch(BuildingClass& site,UnitClass& unit) {
+    // A high spawn can enter hover without crossing the ascent callback.
+    // Release the door first, so that neither that callback nor a door retry
+    // can replace the rally order with a scatter or a ground waypoint.
+    auto* target=site.Fetch_Archive_Target();
+    site.Transmit_Message(RADIO_OVER_OUT,&unit);
+    unit.Assign_Archive_Target(nullptr);
+    if (unit.Class->Harvester || unit.Class->Weeder) {
+        if (target) unit.Assign_Destination(target,true);
+        unit.QueueMission(MISSION_HARVEST,true);
+        return;
+    }
+    if (!target && !Outside(site,unit.Get_Cell())) {
+        const auto exit=site.Find_Exit_Cell(&unit,CELL_NONE);
+        if (exit!=CELL_NONE && Map.Is_Valid(exit)) target=&Map[exit];
+    }
+    if (target) {
+        unit.Assign_Destination(target,true);
+        unit.QueueMission(MISSION_MOVE,true);
+    } else {
+        unit.QueueMission(MISSION_GUARD,true);
+        if (auto* jet=JumpjetLocomotionClass::From(unit.Locomotion)) jet->Take_Off_Here();
+    }
+}
+
 static int Place(BuildingClass&,TechnoClass&,const TechnoTypeClass*);
 int Release(BuildingClass& site,TechnoClass& product) {
     const auto* d=Lookup<YR_DispatchV1>(YR_DISPATCH_SERVICE,1);
