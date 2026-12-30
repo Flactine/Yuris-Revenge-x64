@@ -1434,7 +1434,7 @@ void Queue_Sea()
 }
 
 bool Reflected_Pixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Pixels& result,
-    bool withLabel = false)
+    bool withLabel = false, bool expectImage = false)
 {
     {
         SpriteLockScope inspect(LogicalSurface);
@@ -1472,29 +1472,38 @@ bool Reflected_Pixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
             unsigned(why), unsigned(rgb.status), rgb.rejectedMode);
         return false;
     }
-    // ApplyWater requires both a valid reflected row and its unoccluded source.
+    // A 3-D reflection carries a native color. A 2-D reflection needs a
+    // valid row and unoccluded donor. Compare coverage across flash phases.
     result.fill(0);
-    bool saved = false;
+    bool saved = false, image = false;
     for (unsigned i = 0; i < mirror.size(); ++i) {
-        if (mirror[i] & 0x80000000u) {
+        if ((mirror[i] & 0xff000000u) == 0x40000000u) {
+            if ((highMirror[i] & 0xff000000u) != 0x40000000u) return false;
+            image = true;
+            if (water[i] & 0x80000000u) result[i] = 0x40000000u;
+            continue;
+        } else if (mirror[i] & 0x80000000u) {
             // The row slot beneath a label stores a 565 or BGRA8 donor,
             // so only its validity bits are equal across the two formats.
             if (!(highMirror[i] & 0x80000000u) || !(water[i] & 0x08000000u)) return false;
             saved = true;
         } else if (highMirror[i] != mirror[i]) return false;
         if (!mirror[i] || mirror[i] > Height) continue;
+        if (expectImage) return false; // No simultaneous legacy reflection.
         const auto source = water[(mirror[i] - 1) * Width + i % Width];
         if ((water[i] & 0x80000000u) && !(source & 0xc0000000u) && (source & 65535u) == i / Width + 1)
             result[i] = mirror[i];
     }
-    if (saved != withLabel) {
-        std::fprintf(stderr, "Expected label color preservation %d, observed %d\n", int(withLabel), int(saved));
+    if (image != expectImage || saved != (withLabel && !expectImage)) {
+        std::fprintf(stderr, "Image=%d expected=%d, saved donor=%d label=%d\n",
+            int(image), int(expectImage), int(saved), int(withLabel));
         return false;
     }
     return std::ranges::any_of(result, [](unsigned row) { return row != 0; });
 }
 
-bool Check_Tug(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, HouseClass& owner)
+bool Check_Tug(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, HouseClass& owner,
+    bool image)
 {
     auto type = std::make_unique<UnitTypeClass>("TESTTUG");
     if (!Load_Part(type->Voxel, "TUG.VXL", "TUG.HVA")) return false;
@@ -1525,7 +1534,11 @@ bool Check_Tug(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRas
                 SpriteBatchScope sprites(LogicalSurface);
                 {
                     WaterReflectionScope mirror(WaterProfile::Mobile(WaterProfile::Contact::Hull, 1));
+                    // A hull queued with reflections off has no extra pose.
+                    // Enabling the effect at publication exercises the contact fallback.
+                    waterCamera.reflection = image ? 1.f : 0.f;
                     unit.Unit_Draw_Voxel({48, 40}, Area, 1200, 0, type.get());
+                    waterCamera.reflection = 1.f;
                 }
                 if (label) {
                     // Same primitives as TechnoClass::Draw_Text_Overlay.
@@ -1534,7 +1547,7 @@ bool Check_Tug(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRas
                 }
             }
             Pixels current{};
-            if (!Reflected_Pixels(device, context, raster, current, label)) ok = false;
+            if (!Reflected_Pixels(device, context, raster, current, label, image)) ok = false;
             Flush_Sprite_Batch();
             batch.frameActive = false;
             Clear_Batch();
@@ -1554,9 +1567,9 @@ bool Check_Tug(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRas
                 int a = 0, b = 0;
                 for (int x = 0; x < Width; ++x) {
                     for (int y = 1; y < Height; ++y) {
-                        // A donor's immediate neighbour below it is its
-                        // own contact, independent of the rest of the hull.
-                        if (plain[y * Width + x] != unsigned(y)) continue;
+                        // Topmost visible mirrored voxel or first neighbour
+                        // below its own donor on the contact fallback.
+                        if (plain[y * Width + x] != (image ? 0x40000000u : unsigned(y))) continue;
                         if (!a) a = y;
                         b = y;
                         break;
@@ -1569,7 +1582,8 @@ bool Check_Tug(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRas
     }
     cell.IsMapped = mapped;
     waterCamera = savedWater;
-    std::printf("TUG 32 headings, rising/falling waterlines %d/%d, opaque label and border.\n", slopes[0], slopes[1]);
+    std::printf("TUG %s 32 headings, rising/falling waterlines %d/%d, opaque label and border.\n",
+        image ? "image" : "contact", slopes[0], slopes[1]);
     return ok && slopes[0] && slopes[1];
 }
 
@@ -1632,10 +1646,22 @@ bool Check_Missile_Ship(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
                     reflected |= draw.command.Can_Reflect() && (draw.command.tint & 0x80000000u);
                     directional |= draw.command.mode == SceneRasterMode::ShadowSprite && (draw.command.tint >> 16);
                 }
+                const auto tail = 1u + unsigned(wet);
+                if (batch.pending.size() < tail || batch.pending.back().command.Hull_Image() != wet ||
+                    !batch.pending[batch.pending.size() - tail].voxel ||
+                    Last_Unit_Projection().get() != &batch.pending[batch.pending.size() - tail].voxel->projection) {
+                    std::fprintf(stderr, "DRED mode=%d step=%d missing hull or wrong shadow source\n", mode, step);
+                    ok = false;
+                }
                 if (phase >= 2) {
                     const Rect hud{33, 16, 34, 8};
+                    // Materialize can compact earlier draws such as the shadow.
                     if (!Materialize(LogicalSurface, &hud, "selected unit HUD") ||
-                        !batch.pending.back().command.Light_Only()) ok = false;
+                        batch.pending.size() < tail || !batch.pending[batch.pending.size() - tail].command.Light_Only() ||
+                        (wet && !batch.pending.back().command.Hull_Image())) {
+                        std::fprintf(stderr, "DRED mode=%d step=%d lost hull after HUD read\n", mode, step);
+                        ok = false;
+                    }
                 }
                 // Simulate an opaque CPU overlay on either end of one mirror
                 // pair after a HUD read. Its neighbours must still reflect.
@@ -1658,7 +1684,7 @@ bool Check_Missile_Ship(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
                     }
                 }
                 Pixels current{};
-                if (!reflected || directional != sunLight.shadows || !Reflected_Pixels(device, context, raster, current))
+                if (!reflected || directional != sunLight.shadows || !Reflected_Pixels(device, context, raster, current, false, wet))
                     ok = false;
                 if (!mode && !phase && std::ranges::all_of(reference, [](unsigned row) { return !row; }))
                     reference = expected = current;
@@ -1883,16 +1909,20 @@ bool Check_Rocking_Ship(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     sunLight.opacity = .45f;
     ObjectTypeClass::Clear_Voxel_Indexes();
     Pixels blank, expected;
-    const auto draw = [&] {
+    const auto draw = [&](bool image = false) {
         LogicalSurface->Fill_Rect(Area, Background);
         if (!Read(*LogicalSurface, blank)) return false;
         batch.frameActive = true;
-        WaterReflectionScope mirror(46);
+        const auto savedWater = waterCamera;
+        if (image) waterCamera = {0, 0, 1, 1, 1, true};
+        WaterReflectionScope mirror(image ? WaterProfile::Mobile(WaterProfile::Contact::Hull, 1) : WaterProfile{0, 46});
         SpriteBatchScope sprites(LogicalSurface);
         unit.Unit_Draw_Voxel({48,40}, Area, 1200, 0, type.get());
+        waterCamera = savedWater;
         return true;
     };
     std::array<unsigned,4> levelBody{}, levelShadow{};
+    std::optional<VoxelLayerTransform> levelImage;
     bool initial = true;
     for (float roll : {0.f, .12f, -.25f, .45f, -.6f, 0.f}) {
         unit.AngleRotatedSideways = roll;
@@ -1911,6 +1941,7 @@ bool Check_Rocking_Ship(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         if (shadow.parts.empty() || body.parts.empty()) return false;
         const auto cast = Projection_Transform(shadow.parts.front().layer);
         const auto hull = Projection_Transform(body.parts.front().layer);
+        const auto direct = VoxelLayerTransform::From(body.parts.front().layer);
         if (initial) {
             levelShadow = cast;
             levelBody = hull;
@@ -1930,22 +1961,114 @@ bool Check_Rocking_Ship(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
         Pixels ship;
         if (!Read(*LogicalSurface, ship)) return false;
         drop();
-        if (!Read(*LogicalSurface,expected) || expected == ship || !draw()) return false;
-        {
-            SpriteBatchScope sprites(LogicalSurface);
-            drop();
-        }
-        if (batch.pending.size()!=3 || !(batch.pending[1].command.tint & 0x80000000u) ||
-            !batch.pending.back().voxel || batch.pending.back().command.baseZ != -1 ||
-            !Check_Submission(device,context,raster,blank,expected,3)) {
-            std::fprintf(stderr,"%s + bomb roll %.2f: pending=%zu\n",vxl,roll,batch.pending.size());
+        if (!Read(*LogicalSurface,expected) || expected == ship) {
+            std::fprintf(stderr,"%s roll %.2f: missing reference bomb\n", vxl, roll);
             return false;
         }
+        for (bool image : {false, true}) {
+            if (!draw(image)) return false;
+            if (image) {
+                if (batch.pending.size() != 3 || !batch.pending.back().command.Hull_Image() ||
+                    !batch.pending.back().voxel || batch.pending.back().voxel->projection.parts.empty()) {
+                    std::fprintf(stderr, "%s roll %.2f: missing reflection, pending=%zu tint=%08x\n", vxl, roll,
+                        batch.pending.size(), batch.pending.empty() ? 0 : batch.pending.back().command.tint);
+                    return false;
+                }
+                const auto& pose = batch.pending.back().voxel->projection;
+                // Z traversal can reverse with identical projected XY steps.
+                const auto flipped = VoxelLayerTransform::From(pose.parts.front().layer);
+                if (flipped == direct || (levelImage && (*levelImage == flipped) != (roll == 0))) {
+                    std::fprintf(stderr, "%s roll %.2f: stale or unflipped image\n", vxl, roll);
+                    return false;
+                }
+                if (!roll) levelImage = flipped;
+            }
+            {
+                SpriteBatchScope sprites(LogicalSurface);
+                drop();
+            }
+            // Publish without water, then replay both copies on the CPU.
+            // A queued reflection must never leak into either scene.
+            const unsigned draws = 3u + unsigned(image);
+            if (batch.pending.size()!=draws || !(batch.pending[1].command.tint & 0x80000000u) ||
+                !batch.pending.back().voxel || batch.pending.back().command.baseZ != -1 ||
+                !Check_Submission(device,context,raster,blank,expected,draws)) {
+                std::fprintf(stderr,"%s + bomb roll %.2f: pending=%zu\n",vxl,roll,batch.pending.size());
+                return false;
+            }
+        }
     }
+    std::printf("PASS %s: rocking hull, shadow, reflected pose, bomb and dry replay.\n", vxl);
     sunLight = saved;
     cell.IsMapped = mapped;
     ObjectTypeClass::Clear_Voxel_Indexes();
     return true;
+}
+
+bool Check_Naval_Mounts(HouseClass& owner)
+{
+    // Use a three-piece test ship so turret yaw and gun pitch change
+    // independently. Warm the ordinary RLE entries with shadows disabled.
+    auto type = std::make_unique<UnitTypeClass>("TESTMOUNT");
+    if (!Load_Part(type->Voxel, "DEST.VXL", "DEST.HVA") ||
+        !Load_Part(type->AuxVoxel, "HTNKTUR.VXL", "HTNKTUR.HVA") ||
+        !Load_Part(type->AuxVoxel2, "HTNKBARL.VXL", "HTNKBARL.HVA")) return false;
+    type->Naval = type->IsVoxel = type->IsTurretEquipped = type->NoShadow = true;
+    type->Speed = SPEED_FLOAT;
+    type->TurretOffset = 24;
+    Vehicle ship(*type, owner);
+    ship.Locomotion = static_cast<ILocomotion*>(new ShipLocomotionClass);
+    ship.Locomotion->Link_To_Object(&ship);
+    auto& cell = Map[ship.Get_Cell()];
+    const bool mapped = cell.IsMapped, cache = UseVoxelCache;
+    const auto saved = waterCamera;
+    cell.IsMapped = UseVoxelCache = true;
+    waterCamera = {0, 0, 1, 1, 1, true};
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    using Pose = std::array<std::array<unsigned, 4>, 3>;
+    const auto sample = [&](Pose& result, DirType facing, DirType pitch) {
+        ship.SecondaryFacing.Set(facing);
+        ship.BarrelPitch.Set(pitch);
+        const auto draw = [&] { ship.Unit_Draw_Voxel({48,40}, Area, 1200, 0, type.get()); };
+        draw();
+        batch.frameActive = true;
+        {
+            WaterReflectionScope mirror(WaterProfile::Mobile(WaterProfile::Contact::Hull, 1));
+            SpriteBatchScope sprites(LogicalSurface);
+            draw();
+            draw(); // A second identical ship must reuse both poses.
+        }
+        const auto& tail = batch.pending;
+        const bool paired = tail.size() == 4 && tail[1].command.Hull_Image() && tail[3].command.Hull_Image() &&
+            tail[0].voxel && tail[1].voxel && tail[0].voxel != tail[1].voxel &&
+            tail[0].voxel == tail[2].voxel && tail[1].voxel == tail[3].voxel &&
+            tail[1].voxel->projection.parts.size() == 3;
+        if (!paired && tail.size() == 4)
+            std::fprintf(stderr, "Fleet reuse: body=%d image=%d\n",
+                tail[0].voxel == tail[2].voxel, tail[1].voxel == tail[3].voxel);
+        if (paired) {
+            const auto parts = tail.back().voxel->projection.parts;
+            const bool ahead = Is_Barrel_Ahead(ship.SecondaryFacing);
+            result = {Projection_Transform(parts[0].layer), Projection_Transform(parts[ahead ? 1 : 2].layer),
+                Projection_Transform(parts[ahead ? 2 : 1].layer)};
+        }
+        Flush_Sprite_Batch();
+        batch.frameActive = false;
+        Clear_Batch();
+        return paired;
+    };
+    const DirType north(DIR_N << 8), east(DIR_E << 8), raised((DIR_E << 8) - 4096);
+    Pose flat{}, elevated{}, rotated{}, hot{};
+    const bool ok = sample(flat, north, east) && sample(elevated, north, raised) &&
+        sample(rotated, east, raised) && sample(hot, north, east) && flat == hot &&
+        flat[0] == elevated[0] && flat[1] == elevated[1] && flat[2] != elevated[2] &&
+        rotated[0] == elevated[0] && rotated[1] != elevated[1] && rotated[2] != elevated[2];
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    cell.IsMapped = mapped;
+    UseVoxelCache = cache;
+    waterCamera = saved;
+    std::printf("%s reflected naval turret, barrel pitch and warm hull.\n", ok ? "PASS" : "FAIL");
+    return ok;
 }
 
 bool Check_Shadow_Reuse(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
@@ -4080,8 +4203,10 @@ int main(int argc, char** argv)
     if (SUCCEEDED(device.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
         SUCCEEDED(adapter->GetDesc(&desc))) std::printf("V2 %s adapter=%ls\n", argv[1], desc.Description);
     const auto checkShips = [&] {
-        return Check_Tug(*device.Get(), *context.Get(), raster, owner) &&
+        return Check_Tug(*device.Get(), *context.Get(), raster, owner, false) &&
+            Check_Tug(*device.Get(), *context.Get(), raster, owner, true) &&
             Check_Missile_Ship(*device.Get(), *context.Get(), raster, owner) &&
+            Check_Naval_Mounts(owner) &&
             Check_Rocking_Ship(*device.Get(), *context.Get(), raster, owner, "DEST.VXL", "DEST.HVA") &&
             Check_Rocking_Ship(*device.Get(), *context.Get(), raster, owner, "AEGIS.VXL", "AEGIS.HVA");
     };

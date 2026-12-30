@@ -62,7 +62,10 @@ inline unsigned Bucket(const VoxelProjectionInput& in, unsigned radius)
         return BodyBuckets + ((key * 2654435769u) >> 27);
     }
     const auto& layer = in.parts.empty() ? in : in.parts.front().layer;
-    const auto key = layer.origin ^ (layer.stepX * 31u + layer.stepY) ^ unsigned(layer.bytes.size());
+    // A hull and its Z mirror can have identical XY traversal and crop.
+    // Separate their hints so the next ship can still reuse both snapshots.
+    const auto key = layer.origin ^ (layer.stepX * 31u + layer.stepY) ^ unsigned(layer.bytes.size())
+        ^ unsigned(layer.reverse);
     return ((key * 2654435769u) >> 25) ^ (radius * 19u);
 }
 

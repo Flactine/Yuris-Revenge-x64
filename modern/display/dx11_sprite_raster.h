@@ -190,12 +190,24 @@ struct SpriteRasterCommand {
         if (unsigned(relative) < 16384u) tint |= 0x80000000u | (unsigned(relative) << 16);
     }
 
+    // 0xC is a hull contact, 0xE/0xF are swimmers. Reserve 0xD for the
+    // paired VXL commands. The visible body still needs its material on a
+    // CPU lock, but only the image contributes a reflection. Neither needs
+    // the column contact pass. These tags belong to draws, not shared poses.
+    static constexpr unsigned HullImage = 0xd0000000u;
+    static constexpr unsigned HullBody = 0xd1000000u;
+    bool Hull_Image() const
+    {
+        return mode == SceneRasterMode::Voxel && (tint & 0xffff0000u) == HullImage;
+    }
+    bool No_Software_Pixels() const { return Light_Only() || Hull_Image(); }
+
     // A D3D11 scene is at most 16384 rows. The other half of the relative
     // row range identifies adjacent body/turret commands, even after clipping
     // or a CPU lock materializes a VXL as an indexed sprite.
     bool Mobile_Water_Contact() const
     {
-        return (tint & 0xc0000000u) == 0xc0000000u && Can_Reflect();
+        return (tint & 0xc0000000u) == 0xc0000000u && (tint & 0xf0000000u) != 0xd0000000u && Can_Reflect();
     }
 
     // Non-voxel SHPs have a spare word. Pack signed tip X relative to

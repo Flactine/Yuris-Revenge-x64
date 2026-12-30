@@ -24,6 +24,31 @@ struct VehicleProjection {
 
     explicit VehicleProjection(bool depth) : projection(depth) {}
 
+    // A naval hull and its attachments must share one mirror plane. A
+    // local Z flip gives the hull directly. Only a mounted part needs
+    // the change of basis, using the unscaled hull as the rigid frame.
+    // Visit just this visible ship's 1..3 sampled pictures once. The
+    // ordinary atlas cannot supply faces occluded in the original view.
+    bool Reflect(UnitVoxelProjection& image, const Rect& atlas) const
+    {
+        if (!count || !projection.Part_Count()) return false;
+        Matrix3D worldMirror;
+        if (count > 1) {
+            const auto& hull = parts.front().shadowMatrix;
+            Matrix3D mirrored = hull;
+            mirrored.Scale_Z(-1.f);
+            worldMirror = mirrored * Matrix3D::Orthogonal_Inverse(hull);
+        }
+        for (unsigned i = 0; i < count; ++i) {
+            const auto& pic = parts[i].picture;
+            Matrix3D matrix = pic.matrix;
+            if (i) matrix = worldMirror * matrix;
+            else matrix.Scale_Z(-1.f);
+            if (!image.Add(*pic.model, pic.frame, matrix, pic.point, atlas)) return false;
+        }
+        return image.Part_Count() == projection.Part_Count() && image.Bounds().Is_Valid();
+    }
+
     // Undo only reservations made by this composite, before a synchronous
     // RLE insertion can retire another cache key.
     void Rollback()

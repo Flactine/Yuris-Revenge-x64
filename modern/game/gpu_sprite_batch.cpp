@@ -1278,7 +1278,7 @@ public:
 static bool Replay_Draw(const PendingDraw& pending, unsigned* reflectedRow)
 {
     const auto& command = pending.command;
-    if (command.Light_Only()) return true;
+    if (command.No_Software_Pixels()) return true;
     const unsigned short* snapshot = nullptr;
     if (command.mode == SceneRasterMode::Chrono) {
         if (!batch.chrono || !(snapshot = batch.chrono->Software())) return false;
@@ -1416,7 +1416,7 @@ struct ReplayIndex {
 
 bool Needs_Earlier_Draw(const PendingDraw& later, const Coverage<SpriteRasterRow>& area, const PendingDraw& earlier)
 {
-    if (earlier.command.Light_Only() || later.command.Light_Only()) return false;
+    if (earlier.command.No_Software_Pixels() || later.command.No_Software_Pixels()) return false;
     if ((later.target.surface == earlier.target.surface || (later.target.depth && earlier.target.depth)) &&
         Overlaps(area, Coverage_On(earlier, earlier.target.surface))) return true;
     if (later.target.surface != earlier.target.surface && later.target.surface == earlier.mirror.surface &&
@@ -1530,7 +1530,7 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
             (command.mode == SceneRasterMode::Voxel || command.mode == SceneRasterMode::IndexedSprite ||
                 command.mode == SceneRasterMode::LitSprite);
         unsigned reflectedRow = UINT_MAX;
-        if ((!all && !pending.selection.selected) || command.Light_Only()) {
+        if ((!all && !pending.selection.selected) || command.No_Software_Pixels()) {
             pending.selection.selected = false;
             if (kept != i) batch.pending[kept] = std::move(pending);
             ++kept;
@@ -1635,7 +1635,7 @@ bool Replay_Published(unsigned short* pixels, int pitch, const char* reason, Pub
     published.shroud.Replay(published.alpha, published.width);
     auto* bytes = reinterpret_cast<unsigned char*>(published.bytes.data());
     for (const auto& command : published.commands) {
-        if (command.mode == SceneRasterMode::WaterWake || command.mode == SceneRasterMode::LocalLight || command.Light_Only()) continue;
+        if (command.mode == SceneRasterMode::WaterWake || command.mode == SceneRasterMode::LocalLight || command.No_Software_Pixels()) continue;
         if (command.Cropped_RLE()) {
             Replay_Cropped_RLE(command, pixels + command.y * pitch + command.x, pitch, nullptr, &published);
             continue;
@@ -2006,7 +2006,7 @@ bool Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
         }
     }
     if (region && !barRead && std::none_of(published.commands.begin() + firstCandidate, published.commands.end(), [&](const auto& command) {
-            if (command.mode == SceneRasterMode::WaterWake || command.mode == SceneRasterMode::LocalLight || command.Light_Only()) return false;
+            if (command.mode == SceneRasterMode::WaterWake || command.mode == SceneRasterMode::LocalLight || command.No_Software_Pixels()) return false;
             if (Is_Warp(command.mode)) {
                 const auto phase = published.rows[command.firstRow].firstColumn;
                 return Overlaps(Rect_Coverage(Warp_Access(Bounds(command), *surface, phase)), *region);
@@ -2140,7 +2140,7 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
     for (auto& pending : batch.pending) {
         if (pending.target.surface != surface && pending.mirror.surface != surface) continue;
         const auto& c = pending.command;
-        if (c.Light_Only()) continue;
+        if (c.No_Software_Pixels()) continue;
         if (region && !Is_Warp(c.mode)) {
             const Rect bounds = Bounds_On(pending, surface);
             if (!box.Hits(bounds.X, bounds.Y, c.width, c.height)) continue;
@@ -6295,19 +6295,30 @@ std::shared_ptr<const VoxelProjectionInput> Own_Clipped_Unit(const VoxelProjecti
 
 std::shared_ptr<const VoxelProjectionInput> Last_Unit_Projection()
 {
-    if (batch.pending.empty()) return {};
-    const auto& owner = batch.pending.back().voxel;
+    // A shadow contour belongs to the hull, never its mirrored companion.
+    auto count = batch.pending.size();
+    if (count && batch.pending.back().command.Hull_Image()) --count;
+    if (!count) return {};
+    const auto& owner = batch.pending[count - 1].voxel;
     if (!owner || owner->projection.indexTranslation.empty()) return {};
     return {owner, &owner->projection};
 }
 
 bool Try_Queue_Voxel(const SpriteDraw& submission, const VoxelProjectionInput& projection, const Rect& sourceBounds,
-    std::span<const unsigned char> receiver)
+    std::span<const unsigned char> receiver, bool hullImage)
 {
     const auto& [draw, input, output] = submission;
     const Rect atlas{0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height};
     // Projected blends require the lighting table. Unlit RLE stays on the original blitter.
     if (draw.unlitBlend) return false;
+    if (hullImage) {
+        // Publish the pair only after *both* submissions succeed. Until then
+        // the original actor still has its per-column contact fallback.
+        if (draw.mode != SceneRasterMode::LitSprite || batch.pending.empty()) return false;
+        const auto& hull = batch.pending.back();
+        if (hull.target.surface != output.dest || !hull.voxel || hull.command.mode != SceneRasterMode::Voxel ||
+            (hull.command.tint & 0xfe000000u) != 0xc0000000u) return false;
+    }
     unsigned newLayers;
     const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
     // Dynamic vehicle shadows project actual VXL layers with a flat
@@ -6372,8 +6383,12 @@ bool Try_Queue_Voxel(const SpriteDraw& submission, const VoxelProjectionInput& p
             pushRow(y, depth.z);
             depth.Advance();
         }
-        const auto shade = shadow ? 0 : Store_Table(input.shadeTable, 256, SceneColors888::Role::Shades);
-        const auto palette = shadow ? 0 : Store_Table(input.palette, draw.paletteSize);
+        // Both halves use the same converter and brightness. Reuse the
+        // captured 565/888 tables without a second full palette comparison.
+        const auto shade = hullImage ? batch.pending.back().command.shadeOffset :
+            shadow ? 0 : Store_Table(input.shadeTable, 256, SceneColors888::Role::Shades);
+        const auto palette = hullImage ? batch.pending.back().command.paletteOffset :
+            shadow ? 0 : Store_Table(input.palette, draw.paletteSize);
         const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height,
             append.firstRow, shade, palette, draw.depth.z,
             // The atlas already contains the penumbra. Preserve only opacity.
@@ -6382,6 +6397,12 @@ bool Try_Queue_Voxel(const SpriteDraw& submission, const VoxelProjectionInput& p
         auto pending = Bind_Pending(command, draw, output);
         pending.voxel = std::move(voxel);
         batch.Queue(std::move(pending));
+        if (hullImage) {
+            auto& body = batch.pending[batch.pending.size() - 2].command;
+            auto& image = batch.pending.back().command;
+            body.tint = SpriteRasterCommand::HullBody | (body.tint & 65535u);
+            image.tint = SpriteRasterCommand::HullImage | (image.tint & 65535u);
+        }
         hint = unsigned(batch.pending.size()-1);
         FrameCost::Add(FrameCost::VoxelQueued);
         append.committed = true;
