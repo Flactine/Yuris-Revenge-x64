@@ -351,12 +351,34 @@ static void CheckCommonProduction(HouseClass &owner)
             Orders::Deliver(f) == P::Delivery::Mobile && !f.Completed(),
             "G3 repeated readiness checks preserve the product for a single exit");
         BuildingClass site(&yard, &owner), module(&upgrade, &owner);
+        using GameExtensions::Battle::Cameo::PresentCount;
+        const int before=PresentCount(owner,yard);
+        const int installed=PresentCount(owner,upgrade);
         f.Set(site);
+        Check(f.Has_Completed() && PresentCount(owner,yard)==before,
+            "sidebar excludes a finished building still waiting on the cursor");
         Check(Orders::Deliver(f) == P::Delivery::Building, "G3 placement commits once");
         upgrade.PowersUpBuilding[0] = 'G';
         f.Set(module);
         Check(Orders::Deliver(f) == P::Delivery::Upgrade && !f.Completed(),
             "G3 upgrade delivery is distinct from a new structure");
+        site.IsInLimbo=false;
+        site.IsDown=true;
+        site.Strength=100;
+        owner.Tracking_Active_Add(&site,false);
+        Check(PresentCount(owner,yard)==before+1 && PresentCount(owner,upgrade)==installed,
+            "placement adds the building but not an unattached upgrade");
+        site.Upgrades[0]=&upgrade;
+        site.UpgradeLevel=1;
+        BuildingIndex::Synchronize(&site);
+        Check(PresentCount(owner,upgrade)==installed+1,"sidebar includes an installed upgrade once");
+        owner.Tracking_Active_Remove(&site,false);
+        site.IsInLimbo=true;
+        site.IsDown=false;
+        site.Upgrades[0]=nullptr;
+        site.UpgradeLevel=0;
+        Check(PresentCount(owner,yard)==before && PresentCount(owner,upgrade)==installed,
+            "building removal clears both badge contributions");
     }
     {
         struct Blocked final : BuildingClass {

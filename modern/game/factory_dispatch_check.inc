@@ -201,6 +201,11 @@ static void CheckFactoryDispatch()
         Check(!Factories.Count() && !ProductionIndex::Advance() && rival.Credits==108,
             "E10 owner cancellation leaves no ghost timers or duplicate refunds");
     }
+    // Outside a match the building destructor skips Tracking_Remove. Retire
+    // each test object before its type slot is reused by the next case.
+    const auto retire = [&](const TechnoClass* object) {
+        if (!GameActive && object && object->CountedAsOwned) owner.Tracking_Remove(object);
+    };
     {
         namespace Job=GameExtensions::LineJob;
         BuildingTypeClass plant("E10LOCAL");
@@ -242,6 +247,7 @@ static void CheckFactoryDispatch()
         }
         site.IsInLimbo=true;
         site.IsDown=false;
+        retire(&site);
     }
     {
         namespace Site=GameExtensions::Site;
@@ -256,6 +262,9 @@ static void CheckFactoryDispatch()
         typeSite.BuildTime.Speed=typeSite.BuildTime.MultipleFactory=typeSite.BuildTimeMultiplier=1;
         FactoryClass job;
         const bool assigned=job.Set(typeSite,owner,false);
+        Check(assigned && YR::Common::TriggerCount(owner,typeSite)==1 &&
+            !GameExtensions::Battle::Cameo::PresentCount(owner,typeSite),
+            "building under production consumes ownership but not the sidebar badge");
         job.Bind_AI_Site();
         const bool armed=job.Start(false);
         const int rate=job.Build_Rate();
@@ -276,12 +285,53 @@ static void CheckFactoryDispatch()
             auto* linked=Site::Order(*site);
             if (linked) ProductionIndex::ClockChanged(*linked);
             Check(linked==&job && ProductionIndex::Advance()==1 && !ProductionIndex::Advance() &&
-                job.Completion()==1 && owner.Credits==106,
+                job.Completion()==1 && owner.Credits==106 && !GameExtensions::Battle::Cameo::PresentCount(owner,typeSite),
                 "E10 placed foundation resumes the overdue native stage immediately and only once");
             site->IsInLimbo=true;
         }
+        retire(job.Get_Object());
         job.Abandon();
-        Check(!ProductionIndex::Advance() && owner.Credits==108,
+        Check(!YR::Common::TriggerCount(owner,typeSite) && !ProductionIndex::Advance() && owner.Credits==108,
             "E10 cancelled yard order leaves no placement waiter");
+        using GameExtensions::Battle::Cameo::PresentCount;
+        BuildingClass built(&typeSite,&owner);
+        built.IsInLimbo=false;
+        built.IsDown=true;
+        built.Strength=100;
+        owner.Tracking_Active_Add(&built,false);
+        Check(job.Set(typeSite,owner,false) && job.Start(false) && PresentCount(owner,typeSite)==1 &&
+            !PresentCount(rival,typeSite) && YR::Common::TriggerCount(owner,typeSite)==2,
+            "a second building in production leaves the placed badge at one and the build limit at two");
+        retire(job.Get_Object());
+        Check(job.Abandon() && PresentCount(owner,typeSite)==1 && YR::Common::TriggerCount(owner,typeSite)==1,
+            "abandoning a second order never decrements the placed badge");
+        owner.Tracking_Active_Remove(&built,false);
+        built.IsInLimbo=true;
+        built.IsDown=false;
+        retire(&built);
+        Check(!PresentCount(owner,typeSite),"no badge after the last placed structure is removed");
+    }
+    {
+        using GameExtensions::Battle::Cameo::PresentCount;
+        BuildingTypeClass unscored("E10NOSCORE");
+        unscored.DontScore=true;
+        unscored.MaxStrength=100;
+        BuildingClass one(&unscored,&owner), two(&unscored,&owner);
+        for (auto* site : {&one,&two}) {
+            site->IsInLimbo=false;
+            site->IsDown=true;
+            site->Strength=100;
+            BuildingIndex::Synchronize(site);
+            BuildingIndex::Synchronize(site);
+        }
+        Check(PresentCount(owner,unscored)==2 && !PresentCount(rival,unscored),
+            "unscored structures use the placed index without duplication");
+        for (auto* site : {&one,&two}) {
+            site->IsInLimbo=true;
+            site->IsDown=false;
+            BuildingIndex::Synchronize(site);
+            retire(site);
+        }
+        Check(!PresentCount(owner,unscored),"unscored badge clears on removal");
     }
 }

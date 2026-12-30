@@ -2,9 +2,25 @@
 #pragma once
 
 #include "dialog.h"
+#include "game/building_index.h"
+#include "game/common_counts.h"
+#include <cstdint>
 #include <cwchar>
 
 namespace GameExtensions::Battle::Cameo {
+// Owned/trigger totals include the factory product as soon as production
+// starts. The badge counts placed providers and installed upgrades only.
+inline int PresentCount(const HouseClass& owner, const TechnoTypeClass& type)
+{
+    const auto key = YR::Common::TypeKey::From(type);
+    if (key.id < 0) return 0;
+    if (key.category != RTTI_BUILDINGTYPE) return YR::Common::Active(owner, key);
+    std::int64_t total = type.DontScore ? std::int64_t(BuildingIndex::UnscoredCount(&owner, key.id))
+                                       : YR::Common::Active(owner, key);
+    total += BuildingIndex::UpgradeCount(&owner, key.id);
+    return total > INT_MAX ? INT_MAX : int(total);
+}
+
 inline void DrawBuildingCount(Surface* target, const Rect& clip, int x, int y, int count, unsigned color)
 {
     if (count <= 0) return;

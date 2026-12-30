@@ -33,9 +33,9 @@ if (obj && obj->Fetch_RTTI()==RTTI_BUILDINGTYPE && PlayerPtr) {
     const auto* style=GameExtensions::RuleViews::Type(obj);
     if (style && style->cameo_statistics && style->cameo_count) {
         int count=0;
-        if (style->cameo_alternatives.empty()) count=YR::Common::TriggerCount(*PlayerPtr,*obj);
+        if (style->cameo_alternatives.empty()) count=GameExtensions::Battle::Cameo::PresentCount(*PlayerPtr,*obj);
         else for (const auto* form:style->cameo_alternatives) {
-            const int value=YR::Common::TriggerCount(*PlayerPtr,*form);
+            const int value=GameExtensions::Battle::Cameo::PresentCount(*PlayerPtr,*form);
             count=value>INT_MAX-count ? INT_MAX:count+value;
         }
         GameExtensions::Battle::Cameo::DrawBuildingCount(target,text_clip,x,y,count,
