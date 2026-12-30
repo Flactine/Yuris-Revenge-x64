@@ -65,14 +65,23 @@ struct WaterSettings {
 
 inline WaterSettings waterSettings;
 inline thread_local WaterView waterCamera;
-// Screen-space front corner and visible side height. Zero height selects
-// the flat contact line used by mobile units.
+// Buildings use a projected foundation. Hulls and swimmers find their
+// waterline from the winning pixels of this draw, including attachments.
 struct WaterProfile {
+    enum class Contact { Line, Hull, Swimmer };
     int x{}, y{-1}, wall{}, left{}, right{}, upperInset{};
+    Contact contact{};
+    int swimFacing{-1}; // HumanShape 0..7, only for a swimming stroke
+
+    static constexpr WaterProfile Mobile(Contact kind, int ordinal, int facing = -1) noexcept
+    {
+        return {ordinal, 0, 0, 0, 0, 0, kind, facing};
+    }
 
     constexpr WaterProfile At(int dx, int dy) const noexcept
     {
-        return {x + dx, y + dy, wall, left, right, upperInset};
+        if (contact != Contact::Line) return *this;
+        return {x + dx, y + dy, wall, left, right, upperInset, contact};
     }
 };
 inline thread_local WaterProfile waterProfile;

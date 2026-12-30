@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "model.h"
 
-#include "GLTFDocument.hpp"
+#define TINYGLTF_IMPLEMENTATION
+#define TINYGLTF_NO_FS
+#define TINYGLTF_NO_EXTERNAL_IMAGE
 #define TINYGLTF_NO_STB_IMAGE
 #define TINYGLTF_NO_STB_IMAGE_WRITE
 #include "tiny_gltf.h"
@@ -19,6 +21,23 @@ using Model = tinygltf::Model;
 void require(bool ok, const char* why)
 {
     if (!ok) throw std::runtime_error(why);
+}
+
+// The game has already resolved the loose/MIX file. Never follow model URIs.
+// Embedded image bytes stay in the BIN chunk for our bounded WIC decoder.
+Model ParseBinary(Bytes bytes)
+{
+    tinygltf::TinyGLTF parser;
+    parser.SetLoadExternalImages(false);
+    parser.SetImageLoader([](tinygltf::Image* image, int, std::string*, std::string*,
+                             int, int, const unsigned char*, int, void*) {
+        return image && image->bufferView >= 0;
+    }, nullptr);
+    Model model;
+    std::string error, warning;
+    if (!parser.LoadBinaryFromMemory(&model, &error, &warning, bytes.data(), unsigned(bytes.size()), ""))
+        throw std::runtime_error(error.empty() ? "invalid GLB" : error);
+    return model;
 }
 
 template<class T> T read(const unsigned char* p)
@@ -245,19 +264,7 @@ Result Import(Bytes data, const Config& cfg)
                 read<unsigned>(&data[4]) == 2 && read<unsigned>(&data[8]) == data.size() &&
                 read<unsigned>(&data[12]) <= 4 * 1024 * 1024, "bad GLB 2 header or size");
         require(cfg.scale > 0 && std::isfinite(cfg.scale) && !cfg.nodes[0].empty(), "bad config");
-        Diligent::GLTF::DocumentLoadInfo info;
-        info.FileName = "unit.glb";
-        info.ResolveExternalPaths = false;
-        info.DecodeImages = false;
-        info.FileExistsCallback = [](const char*) { return false; };
-        info.ReadWholeFileCallback = [&](const char*, Bytes& dst, std::string&) {
-            if (data.empty()) return false;
-            dst.swap(data);
-            data.clear();
-            return true;
-        };
-        Diligent::GLTF::Document doc{info};
-        const auto& m = doc.GetModel();
+        const auto m = ParseBinary(std::move(data));
         require(m.nodes.size() <= 4096 && m.materials.size() <= 256 && m.buffers.size() == 1 &&
                 m.buffers[0].uri.empty() && (m.extensionsRequired.empty() ||
                 (m.extensionsRequired.size()==1 && m.extensionsRequired[0]=="KHR_materials_emissive_strength")), "unsupported GLB resources");

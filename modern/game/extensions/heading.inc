@@ -97,7 +97,7 @@ struct Ghost {
             if (disguise) {
                 if (disguise->Fetch_RTTI()!=RTTI_UNITTYPE) return Fail();
                 art=static_cast<const UnitTypeClass*>(disguise);
-                flatDisguise=disguise!=base && !art->IsVoxel;
+                flatDisguise=disguise!=base && !art->IsVoxel && static_cast<const UnitTypeClass*>(art)->Facings<8;
             } else {
                 auto* water=base->WaterImage ? base->Water_Art(cell.Land_Type(),cell.IsUnderBridge) : nullptr;
                 alternate=GhostPose::UseChargeArt(unit.Observations!=nullptr,base==unit.Class,water!=nullptr)
@@ -228,7 +228,7 @@ struct Ghost {
                 frame=GhostPose::Frame(seq.Frame,(std::max)(seq.Jump,0),InfantryClass::HumanShape[DirType(facing).As_Dir32()]);
             } else if (vehicle) {
                 const auto& type=*static_cast<const UnitTypeClass*>(art);
-                const int direction=type.Facings==FACING_COUNT ? Facing_Add(DirType(facing).Round_To_8(),FACING_45) : 0;
+                const int direction=YR::VehicleShape::BodyFacing(DirType(facing).As_Int(),type.Facings);
                 frame=GhostPose::StandingFrame(direction,type.StartStandFrame,type.StandingFrames,type.StartWalkFrame,type.WalkFrames);
             }
             if (unsigned(frame)>=unsigned(shp->Get_Count())) return false;
@@ -243,7 +243,7 @@ struct Ghost {
             draw(frame);
             if (vehicle && !flatDisguise && static_cast<const UnitTypeClass*>(art)->IsTurretEquipped) {
                 const auto& type=*static_cast<const UnitTypeClass*>(art);
-                const int top=GhostPose::TurretFrame(DirType(facing).As_Dir32(),type.WalkFrames);
+                const int top=GhostPose::TurretFrame(DirType(facing).As_Dir32(),type.WalkFrames,type.Facings);
                 const auto barrel=[&] {
                     GhostPose::MaterialScope material(VoxelDrawSystem::EnableLighting,VoxelDrawSystem::EnableZBuffer,VoxelNormalTranslateTable);
                     auto m=rot;

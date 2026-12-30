@@ -15,7 +15,10 @@ existing resource cleanup while OLE is active. The registered exit
 callback uses the same cleanup and can run after it has already completed.
 
 A fatal game or worker exception writes a readable UTF-8 report under `Reports`
-and an `except.txt` latest copy, then terminates the
+and an `except.txt` latest copy. A dedicated thread then attempts a matching
+local minidump and symbol lookup, with a five-second wait limit. Set
+`YR_X64_CRASH_DUMP=0` to keep only text. If both text destinations fail,
+the reporter retries under `%LOCALAPPDATA%\YR-x64`. The game terminates the
 process with the original exception code. Termination happens before
 unwinding the faulted game frames or invoking game shutdown callbacks.
 The x64 handler omits the in-game crash dialog and its message loop. A fault

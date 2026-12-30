@@ -267,9 +267,14 @@ int SpyLab::StolenMoney(int available) const
 
 bool SpyVeteran(HouseClass const &owner, TechnoTypeClass const &type)
 {
-    if (!owner.SpyVeterancy || !type.IsTrainable) return false;
+    if (!type.IsTrainable || (!owner.SpyVeterancy && !owner.WarFactoryInfiltrated)) return false;
     switch (type.Fetch_RTTI()) {
-        case RTTI_UNITTYPE: return owner.SpyVeterancy & (type.Naval ? NavalRank : VehicleRank);
+        case RTTI_UNITTYPE:
+            if (type.Naval) return owner.SpyVeterancy & NavalRank;
+            // A Jumpjet is still a UnitType. Only the configured airport
+            // products (native queue or local line) share aircraft training.
+            if (GameExtensions::Airport::Restricted(type)) return owner.SpyVeterancy & AircraftRank;
+            return owner.WarFactoryInfiltrated || (owner.SpyVeterancy & VehicleRank);
         case RTTI_INFANTRYTYPE: return owner.SpyVeterancy & InfantryRank;
         case RTTI_AIRCRAFTTYPE: return owner.SpyVeterancy & AircraftRank;
         case RTTI_BUILDINGTYPE: return owner.SpyVeterancy & BuildingRank;

@@ -63,6 +63,13 @@ void Utf8(const wchar_t* value, char* output, int capacity)
         output[0] = '\0';
 }
 
+const wchar_t* Leaf(const wchar_t* path)
+{
+    const auto* back = std::wcsrchr(path, L'\\');
+    const auto* last = std::wcsrchr(back ? back + 1 : path, L'/');
+    return last ? last + 1 : back ? back + 1 : path;
+}
+
 const char* Explanation(const EXCEPTION_RECORD* record)
 {
     if (!record) return "未取得异常记录，无法判断故障类型。";
@@ -145,6 +152,23 @@ void Append_Identity(Report& report)
     report.Append("符号匹配标识    程序未嵌入可读取的 PDB 标识。\r\n");
 }
 
+// A module-relative location can be compared across ASLR sessions of one
+// build, even when DbgHelp is unavailable or the player has no symbols.
+void Append_Site(Report& report, const EXCEPTION_RECORD& record)
+{
+    MEMORY_BASIC_INFORMATION region{};
+    if (!record.ExceptionAddress ||
+        !VirtualQuery(record.ExceptionAddress, &region, sizeof(region)) || region.Type != MEM_IMAGE) return;
+    wchar_t path[MAX_PATH]{};
+    const auto size = GetModuleFileNameW(static_cast<HMODULE>(region.AllocationBase), path, MAX_PATH);
+    if (!size || size >= MAX_PATH) return;
+    char name[MAX_PATH * 3]{};
+    Utf8(Leaf(path), name, sizeof(name));
+    const auto offset = reinterpret_cast<ULONG_PTR>(record.ExceptionAddress) -
+                        reinterpret_cast<ULONG_PTR>(region.AllocationBase);
+    if (*name) report.Append("故障位置        %08lX / %s+0x%llX\r\n", record.ExceptionCode, name, offset);
+}
+
 void Append_Summary(Report& report, const EXCEPTION_RECORD* record, const ExceptionReport::GameContext* game)
 {
     SYSTEMTIME time{};
@@ -157,11 +181,17 @@ void Append_Summary(Report& report, const EXCEPTION_RECORD* record, const Except
         "进程 / 线程     %lu / %lu\r\n",
         Explanation(record), time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond,
         time.wMilliseconds, GetCurrentProcessId(), GetCurrentThreadId());
+    if (record && record->ExceptionCode != EXCEPTION_STACK_OVERFLOW) Append_Site(report, *record);
+    if (record && record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        record->NumberParameters >= 2 && record->ExceptionInformation[1] < 0x10000) {
+        report.Append("低地址访问      0x%llX，可能涉及空指针或其成员，需结合出错指令确认。\r\n",
+            record->ExceptionInformation[1]);
+    }
     if (game && game->available) {
         report.Append("游戏状态        %s\r\n", game->inMatch ? "已进入对局，具体操作未记录。" : "未处于活动对局，可能在启动、菜单或退出阶段。");
         if (game->inMatch) {
             char map[MAX_PATH * 3]{};
-            Utf8(game->map, map, sizeof(map));
+            Utf8(Leaf(game->map), map, sizeof(map));
             report.Append("地图            %s\r\n游戏帧          %d\r\n随机种子        %u\r\n对局类型        %s（%d）\r\n",
                 *map ? map : "未取得", game->frame, game->seed, Session_Name(game->session), game->session);
         }
@@ -171,7 +201,7 @@ void Append_Summary(Report& report, const EXCEPTION_RECORD* record, const Except
     else report.Append("程序标识        栈空间耗尽，跳过模块及符号查询。\r\n");
     report.Append("\r\n【如何反馈】\r\n"
         "请提供本报告全文，并描述崩溃前的操作、是否可以复现及使用的地图或 MOD。\r\n"
-        "独立报告保存在游戏工作目录的 Reports 文件夹，except.txt 是最近一次报告的副本。\r\n"
+        "请查看 Reports 文件夹和最近报告 except.txt。游戏目录不可写时请查看 %%LOCALAPPDATA%%\\YR-x64。\r\n"
         "如果报告缺少函数名或源码行，需要开发者使用与本程序匹配的 PDB 调试符号继续定位。\r\n"
         "下面的十六进制地址和寄存器供开发者排查，普通玩家无需逐项解读。\r\n"
         "\r\n【技术详情】\r\n");
@@ -289,10 +319,10 @@ public:
         return ready && fromAddress && fromAddress(process, address, &displacement, symbol);
     }
 
-    bool Walk(STACKFRAME64& frame, CONTEXT& context) const
+    bool Walk(HANDLE thread, STACKFRAME64& frame, CONTEXT& context) const
     {
         return ready && walk && functionTable && moduleBase
-            && walk(IMAGE_FILE_MACHINE_AMD64, process, GetCurrentThread(), &frame, &context,
+            && thread && walk(IMAGE_FILE_MACHINE_AMD64, process, thread, &frame, &context,
                     nullptr, functionTable, moduleBase, nullptr);
     }
 
@@ -358,7 +388,7 @@ unsigned Append_Frame(Report& report, const Symbols& symbols, unsigned index, DW
         line.SizeOfStruct = sizeof(line);
         if (symbols.Line(address, line) && line.FileName) {
             char file[MAX_PATH * 3]{};
-            Utf8(line.FileName, file, sizeof(file));
+            Utf8(Leaf(line.FileName), file, sizeof(file));
             if (*file) { report.Append(" [%s 第 %lu 行]", file, line.LineNumber); resolved |= 2; }
         }
     }
@@ -367,7 +397,7 @@ unsigned Append_Frame(Report& report, const Symbols& symbols, unsigned index, DW
 }
 
 // Keeping the unwind state in a separate frame avoids reserving it for stack overflows.
-__declspec(noinline) void Append_Stack(Report& report, const CONTEXT& captured)
+__declspec(noinline) void Append_Stack(Report& report, const CONTEXT& captured, HANDLE thread)
 {
     const Symbols symbols;
     CONTEXT context = captured;
@@ -384,7 +414,7 @@ __declspec(noinline) void Append_Stack(Report& report, const CONTEXT& captured)
     auto previousPC = captured.Rip;
     auto previousSP = captured.Rsp;
     for (unsigned step = 0; index < 32 && step < 32 && report.remaining > 1; ++step) {
-        if (!symbols.Walk(frame, context) || !frame.AddrPC.Offset) break;
+        if (!symbols.Walk(thread, frame, context) || !frame.AddrPC.Offset) break;
         const auto pc = frame.AddrPC.Offset;
         const auto sp = frame.AddrStack.Offset;
         if (pc == previousPC && sp == previousSP) {
@@ -408,9 +438,9 @@ __declspec(noinline) void Append_Stack(Report& report, const CONTEXT& captured)
 
 // Symbol helpers are optional. A secondary fault must not discard the summary
 // and captured register data or replace the original game exception.
-bool Append_Stack_Protected(Report& report, const CONTEXT& captured)
+bool Append_Stack_Protected(Report& report, const CONTEXT& captured, HANDLE thread)
 {
-    __try { Append_Stack(report, captured); return true; }
+    __try { Append_Stack(report, captured, thread); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
@@ -427,10 +457,8 @@ void Append_Instruction_Bytes(Report& report, DWORD64 address)
     report.Append("\r\n");
 }
 
-} // namespace
-
-void ExceptionReport::Format(char* destination, std::size_t capacity, const EXCEPTION_POINTERS* exception,
-                             const GameContext* game)
+void Format_Text(char* destination, std::size_t capacity, const EXCEPTION_POINTERS* exception,
+                 const ExceptionReport::GameContext* game, bool deferStack)
 {
     if (!destination || capacity == 0) return;
     destination[0] = '\0';
@@ -471,14 +499,12 @@ void ExceptionReport::Format(char* destination, std::size_t capacity, const EXCE
     if (hasControl && context->Rip && report.remaining > 1
         && (!record || record->ExceptionCode != EXCEPTION_STACK_OVERFLOW)) {
         Append_Instruction_Bytes(report, context->Rip);
-        if (!Append_Stack_Protected(report, *context))
+        if (!deferStack && !Append_Stack_Protected(report, *context, GetCurrentThread()))
             report.Append("\r\n【诊断完整性】\r\n调用栈解析发生异常，已保留此前记录的基础信息。\r\n");
     }
     else report.Append("\r\n【诊断完整性】\r\n调用栈未展开，可能因为栈空间耗尽或控制寄存器缺失。\r\n");
     report.Finish(destination, capacity);
 }
-
-namespace {
 
 DWORD Write_Bytes(HANDLE file, const char* text, DWORD length)
 {
@@ -497,11 +523,110 @@ DWORD Write_Text(HANDLE file, const char* text)
     return error ? error : Write_Bytes(file, text, static_cast<DWORD>(std::strlen(text)));
 }
 
-} // namespace
+// The fatal handler admits exactly one writer per process. Nothing here points
+// into the caller's stack after a timeout, even on EXCEPTION_STACK_OVERFLOW.
+struct FatalWork {
+    EXCEPTION_RECORD record{};
+    CONTEXT context{};
+    DWORD threadId{};
+    wchar_t dump[MAX_PATH]{};
+    char extra[65536]{};
+};
 
-ExceptionReport::SaveResult ExceptionReport::Save(const char* text, const wchar_t* directory)
+DWORD Write_Dump(FatalWork& work)
 {
-    SaveResult result;
+    wchar_t pending[MAX_PATH];
+    wcscpy_s(pending, work.dump);
+    wcscpy_s(std::wcsrchr(pending, L'.'), 5, L".tmp");
+    const auto file = YR::Win::OpenFileW(pending, GENERIC_WRITE, 0, nullptr,
+        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return GetLastError();
+
+    DWORD error = ERROR_BUSY;
+    if (!symbolFunctionsBusy.test_and_set(std::memory_order_acquire)) {
+        const auto library = LoadLibraryExW(L"dbghelp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        const auto write = library ? Find_Procedure<decltype(&MiniDumpWriteDump)>(library, "MiniDumpWriteDump") : nullptr;
+        if (write) {
+            EXCEPTION_POINTERS pointers{&work.record, &work.context};
+            MINIDUMP_EXCEPTION_INFORMATION info{work.threadId, &pointers, FALSE};
+            // Include thread stacks, not the full heap or a handle inventory.
+            const auto flags = static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpFilterModulePaths);
+            error = write(GetCurrentProcess(), GetCurrentProcessId(), file, flags, &info, nullptr, nullptr)
+                ? ERROR_SUCCESS : GetLastError();
+        } else error = GetLastError();
+        if (library) FreeLibrary(library);
+        symbolFunctionsBusy.clear(std::memory_order_release);
+    }
+    if (!CloseHandle(file) && !error) error = GetLastError();
+    if (!error && !MoveFileW(pending, work.dump)) error = GetLastError();
+    if (error) DeleteFileW(pending);
+    return error;
+}
+
+void Capture_Details(FatalWork& work)
+{
+    Report extra{work.extra, sizeof(work.extra)};
+    wchar_t option[2]{};
+    if (GetEnvironmentVariableW(L"YR_X64_CRASH_DUMP", option, 2) == 1 && option[0] == L'0') {
+        extra.Append("\r\n小型转储        已按设置关闭。\r\n");
+    } else if (!work.dump[0]) {
+        extra.Append("\r\n小型转储        无法创建独立报告，未保存转储。\r\n");
+    } else {
+        const auto error = Write_Dump(work);
+        if (error) extra.Append("\r\n小型转储        写入失败，错误码 0x%08lX。\r\n", error);
+        else {
+            char name[MAX_PATH * 3]{};
+            Utf8(Leaf(work.dump), name, sizeof(name));
+            extra.Append("\r\n小型转储        Reports\\%s\r\n"
+                "隐私提示        转储可能包含个人信息。请先发送文本，仅在需要时私下提供转储。\r\n", name);
+        }
+    }
+    if (work.record.ExceptionCode != EXCEPTION_STACK_OVERFLOW &&
+        (work.context.ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL && work.context.Rip) {
+        const auto thread = OpenThread(THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, work.threadId);
+        if (!Append_Stack_Protected(extra, work.context, thread))
+            extra.Append("\r\n调用栈解析发生异常，已保留基础信息。\r\n");
+        if (thread) CloseHandle(thread);
+    }
+    extra.Finish(work.extra, sizeof(work.extra));
+}
+
+DWORD WINAPI Diagnostic_Thread(void* parameter)
+{
+    __try {
+        Capture_Details(*static_cast<FatalWork*>(parameter));
+        return ERROR_SUCCESS;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return ERROR_UNHANDLED_EXCEPTION;
+    }
+}
+
+const char* Fatal_Details(const EXCEPTION_POINTERS& exception, const wchar_t* archive)
+{
+    static FatalWork work;
+    work.record = *exception.ExceptionRecord;
+    work.record.ExceptionRecord = nullptr;
+    work.context = *exception.ContextRecord;
+    work.threadId = GetCurrentThreadId();
+    if (archive) {
+        wcscpy_s(work.dump, archive);
+        wcscpy_s(std::wcsrchr(work.dump, L'.'), 5, L".dmp");
+    }
+    const auto thread = CreateThread(nullptr, 0, Diagnostic_Thread, &work, 0, nullptr);
+    if (!thread) return "\r\n无法创建诊断线程，已保留基础信息。\r\n";
+    DWORD code = ERROR_UNHANDLED_EXCEPTION;
+    const auto wait = WaitForSingleObject(thread, 5000);
+    if (wait == WAIT_OBJECT_0) GetExitCodeThread(thread, &code);
+    CloseHandle(thread);
+    if (wait != WAIT_OBJECT_0)
+        return "\r\n等待诊断线程超时或失败。仅使用已完成的 .dmp 文件，忽略 .tmp 文件。\r\n";
+    return code == ERROR_SUCCESS ? work.extra : "\r\n诊断线程发生异常，已保留基础信息。\r\n";
+}
+
+ExceptionReport::SaveResult Save_Text(const char* text, const wchar_t* directory, const EXCEPTION_POINTERS* fatal,
+                                      bool* started = nullptr)
+{
+    ExceptionReport::SaveResult result;
     wchar_t root[MAX_PATH]{}, reports[MAX_PATH]{}, latest[MAX_PATH]{};
     const auto rootLength = GetFullPathNameW(directory ? directory : L".", MAX_PATH, root, nullptr);
     if (!rootLength || rootLength >= MAX_PATH) {
@@ -538,16 +663,24 @@ ExceptionReport::SaveResult ExceptionReport::Save(const char* text, const wchar_
     if (!text) text = "报告正文未取得。请提供崩溃前的操作和程序文件。\r\n";
     if (archive != INVALID_HANDLE_VALUE) result.archiveError = Write_Text(archive, text);
     if (recent != INVALID_HANDLE_VALUE) result.latestError = Write_Text(recent, text);
+    if (started) *started = !result.archiveError || !result.latestError;
 
     char path[MAX_PATH * 3]{}, footer[2048]{};
-    Utf8(result.archive, path, sizeof(path));
+    Utf8(Leaf(result.archive), path, sizeof(path));
     Report storage{footer, sizeof(footer)};
     storage.Append("\r\n【文件保存结果】\r\n");
-    if (!result.archiveError) storage.Append("独立报告        正文已写入 %s\r\n", path);
+    if (!result.archiveError) storage.Append("独立报告        正文已写入 Reports\\%s\r\n", path);
     else storage.Append("独立报告        正文未完整写入，Windows 错误号 %lu。请使用其他可用副本。\r\n", result.archiveError);
     if (!result.latestError) storage.Append("最近报告        正文已写入 except.txt。\r\n");
     else storage.Append("最近报告        正文未完整写入，Windows 错误号 %lu。请使用独立报告。\r\n", result.latestError);
     storage.Finish(footer, sizeof(footer));
+    if (fatal && fatal->ExceptionRecord && fatal->ContextRecord &&
+        (!result.archiveError || !result.latestError)) {
+        const auto* details = Fatal_Details(*fatal, archive != INVALID_HANDLE_VALUE ? result.archive : nullptr);
+        const auto size = static_cast<DWORD>(std::strlen(details));
+        if (!result.archiveError) result.archiveError = Write_Bytes(archive, details, size);
+        if (!result.latestError) result.latestError = Write_Bytes(recent, details, size);
+    }
     const auto length = static_cast<DWORD>(std::strlen(footer));
     if (archive != INVALID_HANDLE_VALUE) {
         const auto error = Write_Bytes(archive, footer, length);
@@ -560,4 +693,35 @@ ExceptionReport::SaveResult ExceptionReport::Save(const char* text, const wchar_
         CloseHandle(recent);
     }
     return result;
+}
+
+} // namespace
+
+void ExceptionReport::Format(char* destination, std::size_t capacity, const EXCEPTION_POINTERS* exception,
+                             const GameContext* game)
+{
+    Format_Text(destination, capacity, exception, game, false);
+}
+
+ExceptionReport::SaveResult ExceptionReport::Save(const char* text, const wchar_t* directory)
+{
+    return Save_Text(text, directory, nullptr);
+}
+
+void ExceptionReport::SaveFatal(char* buffer, std::size_t capacity, const EXCEPTION_POINTERS* exception,
+                                const GameContext& game)
+{
+    Format_Text(buffer, capacity, exception, &game, true);
+    bool started = false;
+    Save_Text(buffer, L".", exception, &started);
+    // Retry only if neither text copy could be saved. Never start another
+    // diagnostic worker after a timeout or a partial footer write.
+    if (started) return;
+    wchar_t path[MAX_PATH]{};
+    const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", path, MAX_PATH);
+    constexpr wchar_t suffix[] = L"\\YR-x64";
+    if (length < 3 || length > MAX_PATH - ARRAYSIZE(suffix) || path[1] != L':' || path[2] != L'\\') return;
+    wcscat_s(path, suffix);
+    if (CreateDirectoryW(path, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS)
+        Save_Text(buffer, path, exception);
 }

@@ -548,7 +548,8 @@ typedef struct YR_QuickActionsV1 {
 enum { YR_SHOT_CUSTOM=1, YR_SHOT_PHYSICAL=2, YR_SHOT_THROUGH=4, YR_SHOT_MODIFIERS=8, YR_SHOT_IGNORE_WATER_FLOOR=16, YR_SHOT_MISSILE=32,
     YR_SHOT_SCATTER=64, YR_SHOT_BOMBARD_FAN=128,
     YR_SHOT_TRACING=256, // retarget around the actual projectile
-    YR_SHOT_DROP_LEAD=512 }; // NoLaunch Bombard uses two consecutive target samples
+    YR_SHOT_DROP_LEAD=512, // NoLaunch Bombard uses two consecutive target samples
+    YR_SHOT_GROUND_FOOT=1024 }; // negative Parabola / Bombard distance locks a mobile target's launch cell
 // INITIAL.original bit. The projectile already has a live identity; CREATE
 // is not dispatched twice when a deferred launch receives its random draws.
 enum { YR_SHOT_DEFERRED_INITIAL=0x20000 };

@@ -210,7 +210,7 @@ void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 			if (!MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, map, -1, game.map, MAX_PATH)) game.map[0] = L'\0';
 		}
 	}
-	ExceptionReport::Format(ExceptionText, sizeof(ExceptionText), e_info, &game);
+	ExceptionReport::SaveFatal(ExceptionText, sizeof(ExceptionText), e_info, game);
 }
 #else
 typedef BOOL  (WINAPI *SymCleanupType) (HANDLE hProcess);
@@ -551,9 +551,7 @@ int Exception_Handler(int exception_code, EXCEPTION_POINTERS *e_info)
 #endif
 		Dump_Exception_Info(e_info);
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		ExceptionReport::Save(ExceptionText);
-#else
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		HANDLE debug_file;
 		DWORD	actual;
 		debug_file = CreateFile("except.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);

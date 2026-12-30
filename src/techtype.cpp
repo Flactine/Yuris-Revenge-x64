@@ -800,8 +800,8 @@ int TechnoTypeClass::GetRefund(HouseClass * house, bool unknown) const
 void const * TechnoTypeClass::Get_Cameo_Data(void) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (PlayerPtr && AltCameoData && AresRequirements::SpyVeteran(*PlayerPtr, *this)) return AltCameoData;
-#endif
+	return AltCameoData && Use_Alternate_Icon() ? AltCameoData : CameoData;
+#else
 	if (PlayerPtr != NULL && PlayerPtr->BarracksInfiltrated) {
 		if (Fetch_RTTI() == RTTI_INFANTRYTYPE && AltCameoData != NULL && IsTrainable) {
 			return(AltCameoData);
@@ -809,16 +809,13 @@ void const * TechnoTypeClass::Get_Cameo_Data(void) const
 	}
 	if (PlayerPtr != NULL && PlayerPtr->WarFactoryInfiltrated) {
 		if (Fetch_RTTI() == RTTI_UNITTYPE || (Fetch_RTTI() == RTTI_BUILDINGTYPE && UndeploysInto != NULL)) {
-			if (AltCameoData != NULL && IsTrainable
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				&& !Naval
-#endif
-			) {
+			if (AltCameoData != NULL && IsTrainable) {
 				return(AltCameoData);
 			}
 		}
 	}
 	return(CameoData);
+#endif
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -828,8 +825,7 @@ bool TechnoTypeClass::Use_Alternate_Icon() const
 	if (AresRequirements::SpyVeteran(*PlayerPtr, *this)) return true;
 	const auto type = Fetch_RTTI();
 	return (PlayerPtr->BarracksInfiltrated && type == RTTI_INFANTRYTYPE)
-		|| (PlayerPtr->WarFactoryInfiltrated && !Naval &&
-			(type == RTTI_UNITTYPE || (type == RTTI_BUILDINGTYPE && UndeploysInto)));
+		|| (PlayerPtr->WarFactoryInfiltrated && !Naval && type == RTTI_BUILDINGTYPE && UndeploysInto);
 }
 #endif
 // FUNCTION: GAMEMD 0x007120D0

@@ -1,0 +1,3 @@
+// Keep third-party notices with the game even when distributed as a single EXE.
+GLB_TINYGLTF_LICENSE RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/third_party/tinygltf.LICENSE"
+GLB_JSON_LICENSE RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/third_party/json.LICENSE"

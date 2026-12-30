@@ -4,6 +4,7 @@
 #include "../display_program.h"
 #endif
 #include "../dx11_sprite_raster.h"
+#include "../scene_color.h"
 #include "../../terrain/tile_water.h"
 #include "../lighting_controls.h"
 #include "../building_shadow.h"
@@ -386,18 +387,26 @@ int main(int argc, char** argv)
     input.planes.alpha = alpha;
     input.planes.world = {0, 0, unsigned(world.right), h};
     ID3D11ShaderResourceView* retainedScene=nullptr;
-    auto capture = [&](WaterView camera, std::vector<unsigned>& pixels, bool retain=false) {
+    auto capture = [&](WaterView camera, std::vector<unsigned>& pixels, bool retain=false, ColorOutput888* rgb=nullptr) {
         input.water = camera;
         RasterFailure error{};
-        auto* scene = retain ? retainedScene : raster.Render_Checked(*device.Get(), *context.Get(), input, error);
+        auto* scene = retain ? retainedScene : raster.Render_Checked(*device.Get(), *context.Get(), input, error, rgb);
         if (!scene) { std::fprintf(stderr, "raster error %u\n", unsigned(error)); return false; }
         retainedScene=scene;
+        if (rgb) {
+            if (rgb->status != ColorStatus888::Ready || !rgb->view) {
+                std::fprintf(stderr, "water RGB888 status %u mode %u\n", unsigned(rgb->status), rgb->rejectedMode);
+                return false;
+            }
+            scene = rgb->view;
+        }
         if (camera.surface.Ground() && !raster.Water_View()) return false;
         if (!camera.NeedsPlane() && raster.Water_View()) return false;
         if (raster.Reflection_View() && (!raster.Water_View() || camera.reflection <= 0)) return false;
         camera.enabled = raster.Has_Waves();
         if (!renderer.Draw_Sprite_Scene(*context.Get(), *view.Get(), w, h, *scene, w, h, {}, nullptr, world,
-                0, nullptr, 1, 0, nullptr, raster.Water_View(), camera, raster.Reflection_View())) return false;
+                0, nullptr, 1, 0, nullptr, raster.Water_View(), camera, raster.Reflection_View(), {},
+                rgb ? FrameSceneColor::BGRA8 : FrameSceneColor::RGB565)) return false;
         context->OMSetRenderTargets(0, nullptr, nullptr);
         context->CopyResource(staging.Get(), output.Get());
         D3D11_MAPPED_SUBRESOURCE m{};
@@ -1474,6 +1483,59 @@ int main(int argc, char** argv)
     auto rough = still;
     rough.waves = 2;
     CHECK(capture(rough, disturbed));
+    // Primary/power labels cover the wall with a black rectangle and text.
+    // The UI itself must remain visible without punching holes into the
+    // reflection, tinting it, or suppressing the wave-distorted neighbours.
+    const auto withoutUI = draws.size();
+    SceneColors888 colors;
+    colors.Capture(std::span(tables).first(256), 0, SceneColors888::Role::Shades);
+    std::array<BGRA8, 256> palette{};
+    for (unsigned i = 1; i <= 3; ++i) {
+        // Keep low bits that cannot survive a round trip through 565.
+        palette[1] = {i == 1 ? 0xff234183u : i == 2 ? 0xfffb0107u : 0xff01fe03u};
+        colors.Capture(std::span(tables).first(256*(i+1)), 256*i, SceneColors888::Role::Palette, palette);
+    }
+    ColorOutput888 rgb{colors, ColorOutput888::DefaultBudget};
+    std::vector<unsigned> detailed;
+    CHECK(capture(rough, detailed, false, &rgb));
+    CHECK(detailed[86*w+154] != disturbed[86*w+154]);
+    const auto cover = [&](int x, int y, int dx, int dy, unsigned ink) {
+        rect(x, y, dx, dy, SceneRasterMode::Solid, ink, 0);
+        rows[draws.back().firstRow] = {};
+    };
+    cover(139, 81, 42, 22, 0);
+    cover(143, 85, 32, 12, 0x001fu);
+    // An icon mixed into the scene, antialiased text, and a terminal
+    // monochrome glyph hit three distinct HUD paths on the same donor.
+    rect(134, 84, 12, 6, SceneRasterMode::IndexedSprite, 0, 768);
+    draws.back().shadeOffset = SpriteRasterCommand::NoShade;
+    draws.back().baseZ = -1;
+    for (int row=0; row<6; ++row) rows[draws.back().firstRow+row].baseZ = -1;
+    const unsigned inkOffset = unsigned(bytes.size()*4);
+    bytes.push_back(0xff8080ffu);
+    rect(149, 82, 4, 12, SceneRasterMode::GlyphAlpha, 0xffffu, 0);
+    for (int row=0; row<12; ++row) rows[draws.back().firstRow+row].rleOffset = inkOffset;
+    rect(153, 84, 8, 7, SceneRasterMode::GlyphMask, 0xffffu, 0);
+    for (int row=0; row<7; ++row) {
+        auto& glyph = rows[draws.back().firstRow+row];
+        glyph.rleOffset = inkOffset;
+        glyph.rleSize = 1;
+    }
+    input.bytes = bytes;
+    input.commands = draws;
+    input.rows = rows;
+    CHECK(capture(still, off) && off[92*w+154] != reflected[92*w+154]);
+    CHECK(std::equal(off.begin()+151*w, off.end(), reflected.begin()+151*w));
+    CHECK(capture(rough, off));
+    CHECK(std::equal(off.begin()+151*w, off.end(), disturbed.begin()+151*w));
+    CHECK(capture(rough, off, false, &rgb));
+    CHECK(off[86*w+154] != detailed[86*w+154]);
+    CHECK(std::equal(off.begin()+151*w, off.end(), detailed.begin()+151*w));
+    cover(150, 190, 20, 9, 0);
+    input.commands = draws;
+    input.rows = rows;
+    CHECK(capture(still, off) && (off[192*w+158] & 0xffffffu) == 0u);
+    draws.resize(withoutUI);
     // A later object covering the green source stripe must also remove
     // its contribution to the adjacent red reflection's blur.
     rect(160, 10, 1, 141, SceneRasterMode::IndexedSprite, 0, 768);
@@ -1498,5 +1560,104 @@ int main(int argc, char** argv)
     for (int y = 200; y < 240; ++y) CHECK(reflected[y*w+160] != removed[y*w+160]);
     CHECK(reflected[270*w+160] != removed[270*w+160]);
     CHECK(reflected[310*w+160] == removed[310*w+160]);
+
+    // A sloping mobile hull and separate superstructure share one contact
+    // profile, in both headings. The deck remains parallel to the hull.
+    using Contact = WaterProfile::Contact;
+    const auto hull = WaterProfile::Mobile(Contact::Hull, 31);
+    const auto swimmer = WaterProfile::Mobile(Contact::Swimmer, 32);
+    draws.resize(beforeCrane);
+    input.commands = draws;
+    CHECK(capture(still, removed));
+    for (bool reverse : {false, true}) {
+        draws.resize(beforeCrane);
+        const auto edge = [&](int x) { return 182 + (reverse ? 79-x : x)/2; };
+        for (int x=0; x<80; x+=2) {
+            rect(110+x, edge(x)-9, 2, 10, SceneRasterMode::IndexedSprite, 0, 512);
+            draws.back().Set_Water_Profile(hull);
+        }
+        rect(146, 177, 8, 8, SceneRasterMode::IndexedSprite, 0, 768);
+        draws.back().Set_Water_Profile(hull);
+        auto clipped = draws.back();
+        clipped.Clip_Water_Profile(2, 7);
+        CHECK(clipped.Mobile_Water_Contact() && clipped.tint == draws.back().tint);
+        input.commands = draws;
+        input.rows = rows;
+        CHECK(capture(still, reflected));
+        for (int x=0; x<80; ++x) {
+            const auto base = (edge(x)+1)*w + x+110;
+            CHECK((reflected[base] & 255u) > 140);
+            CHECK((reflected[base+6*w] & 255u) > 140);
+            CHECK(reflected[base+10*w] == removed[base+10*w]);
+        }
+        const auto tower = (edge(40)+1+15)*w + 150;
+        CHECK(((reflected[tower] >> 8) & 255u) > (reflected[tower] & 255u));
+        cover(128,165,39,40,0);
+        input.commands = draws;
+        input.rows = rows;
+        CHECK(capture(still, off));
+        CHECK(std::equal(off.begin()+222*w, off.end(), reflected.begin()+222*w));
+    }
+
+    // Wet SHP frames contain a ring above the arms, a remappable torso,
+    // and already-painted submerged legs. Only the exposed body may reflect.
+    draws.resize(beforeCrane);
+    const auto wetPart = [&](int x, int y, int dx, int dy, unsigned index) {
+        const auto start = unsigned(bytes.size()*4);
+        bytes.insert(bytes.end(), (dx+3)/4, 0x01010101u * index);
+        tables[512+index] = index == 16 ? 0xf800u : 0x07e0u;
+        rect(x,y,dx,dy,SceneRasterMode::IndexedSprite,0,512);
+        for (int j=0; j<dy; ++j) rows[draws.back().firstRow+j].rleOffset = start;
+        draws.back().Set_Water_Profile(swimmer);
+    };
+    wetPart(110,170,36,1,192);
+    wetPart(120,174,16,7,16);
+    wetPart(125,181,4,16,92);
+    wetPart(113,181,10,1,199);
+    input.commands = draws;
+    input.rows = rows;
+    input.bytes = bytes;
+    CHECK(capture(still, reflected));
+    CHECK((reflected[182*w+121] & 255u) > (removed[182*w+121] & 255u));
+    CHECK(reflected[182*w+113] == removed[182*w+113]); // ring
+    CHECK(reflected[188*w+122] == removed[188*w+122]); // no second ring
+    CHECK(reflected[200*w+126] == removed[200*w+126]); // no mirrored legs
+    CHECK(reflected[186*w+126] != removed[186*w+126]); // original legs remain
+    // Turn a prone swimmer through the four cardinal headings. The same
+    // pixels can be raised arms or trailing legs in the displayed pose.
+    for (int facing : {0, 2, 4, 6}) {
+        draws.resize(beforeCrane);
+        const auto stroke = WaterProfile::Mobile(Contact::Swimmer, 33, facing);
+        wetPart(140,175,8,6,16);
+        wetPart(142,169,4,2,92);
+        wetPart(129,177,5,2,92);
+        wetPart(155,177,5,2,92);
+        for (auto i = beforeCrane; i < draws.size(); ++i) draws[i].Set_Water_Profile(stroke);
+        input.commands = draws;
+        input.rows = rows;
+        input.bytes = bytes;
+        CHECK(capture(still, off));
+        const auto visible = [&](int x, int y) { return off[y*w+x] != removed[y*w+x]; };
+        CHECK(visible(143,181));
+        CHECK(visible(143,188) == (facing != 4));
+        CHECK(visible(131,182) == (facing != 6));
+        CHECK(visible(157,182) == (facing != 2));
+    }
+    // An unremappable sprite beside a second swimmer has no team pixels
+    // to guide it. Keep its own midline, independent of the other actor.
+    draws.resize(beforeCrane);
+    wetPart(142,172,8,2,92);
+    wetPart(142,190,8,2,92);
+    wetPart(152,174,8,3,16);
+    draws.back().Set_Water_Profile(WaterProfile::Mobile(Contact::Swimmer, 34));
+    input.commands = draws;
+    input.rows = rows;
+    input.bytes = bytes;
+    CHECK(capture(still, off));
+    CHECK(off[187*w+145] != removed[187*w+145] && off[177*w+155] != removed[177*w+155]);
+    CHECK(off[177*w+145] == removed[177*w+145] && off[192*w+145] == removed[192*w+145]);
+    draws.resize(beforeCrane);
+    input.commands = draws;
+    CHECK(capture(still, off) && off == removed);
     return 0;
 }

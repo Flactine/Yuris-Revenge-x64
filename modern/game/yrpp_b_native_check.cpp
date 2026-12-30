@@ -327,9 +327,11 @@ struct Shot final : BulletClass {
 }
 // Keep independent scenarios out of the driver's MSVC stack frame.
 template<class F> __declspec(noinline) static void RunCase(F fn) { fn(); }
+#include "ordnance_check.inc"
 int wmain(int argc,wchar_t** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
-    CHECK(argc==2);
+    const bool ordnance=(argc==3 || argc==4) && !wcscmp(argv[1],L"--ordnance");
+    CHECK(argc==2 || ordnance);
     std::printf("fixture sizes house=%zu type=%zu site=%zu\n",sizeof(HouseClass),sizeof(UnitTypeClass),sizeof(BuildingTypeClass));
     {
         const unsigned char plain[]={1,0,2};
@@ -386,6 +388,18 @@ int wmain(int argc,wchar_t** argv) {
     auto& player=playerStorage->value;
     PlayerPtr=&player;
     auto& module=GameExtensions::GameModule();
+    if (ordnance) {
+        if (argc==3) CHECK(!module.Load(argv[2]));
+        else {
+            CHECK(!_wputenv_s(L"YR_X64_AUTOLOAD",L"0"));
+            CHECK(!_wputenv_s(L"YR_X64_EXTENSION",argv[2]));
+            CHECK(!_wputenv_s(L"YR_X64_EXTENSIONS",argv[3]));
+            module.Load_Configured();
+            CHECK(module.FindService("Kaleidoscope.HUD",1,1));
+        }
+        CHECK(module.FindService("Phobos.SelectedDisplay",1,1));
+        return Ordnance::Run(country,argc==4);
+    }
     if (auto err=module.Load(argv[1])) { std::puts(err); return 1; }
     auto probe=static_cast<const BattleProbe*>(module.FindService("test.battle.results",1,sizeof(BattleProbe)));
     CHECK(probe && probe->struct_size>=sizeof(*probe) && probe->read && probe->timing && probe->harvest && probe->mount);

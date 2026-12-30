@@ -266,7 +266,15 @@ struct SpriteRasterCommand {
     void Set_Water_Line(int relative)
     {
         tint &= 0xffffu;
-        if (unsigned(relative) < 32768u) tint |= 0x80000000u | (unsigned(relative) << 16);
+        if (unsigned(relative) < 16384u) tint |= 0x80000000u | (unsigned(relative) << 16);
+    }
+
+    // A D3D11 scene is at most 16384 rows. The other half of the relative
+    // row range identifies adjacent body/turret commands, even after clipping
+    // or a CPU lock materializes a VXL as an indexed sprite.
+    bool Mobile_Water_Contact() const
+    {
+        return (tint & 0xc0000000u) == 0xc0000000u && Can_Reflect();
     }
 
     // Non-voxel SHPs have a spare word. Pack signed tip X relative to
@@ -275,6 +283,19 @@ struct SpriteRasterCommand {
     // the deepest compressed reflection and keep MaterializedLight unique.
     void Set_Water_Profile(WaterProfile profile)
     {
+        if (profile.contact != WaterProfile::Contact::Line) {
+            // The serial only distinguishes consecutive actors. A stroke
+            // carries its SHP heading so the submerged half can be behind
+            // the shoulders in any screen direction, including upwards.
+            unsigned kind = 0xc0000000u;
+            if (profile.contact == WaterProfile::Contact::Swimmer) {
+                kind = 0xe0000000u;
+                if (unsigned(profile.swimFacing) < 8u)
+                    kind = 0xf0000000u | (unsigned(profile.swimFacing) << 25);
+            }
+            tint = (tint & 65535u) | kind | ((unsigned(profile.x) & 511u) << 16);
+            return;
+        }
         Set_Water_Line(profile.y - y);
         if (!profile.wall || Ordered_RLE() || voxelSlot != NoVoxel || mode == SceneRasterMode::Voxel) return;
         const int tip = profile.x - x;
@@ -286,7 +307,7 @@ struct SpriteRasterCommand {
 
     void Clip_Water_Profile(int left, int top)
     {
-        if (!Can_Reflect() || !(tint & 0x80000000u)) return;
+        if (!Can_Reflect() || (tint & 0xc0000000u) != 0x80000000u) return;
         Set_Water_Line(int((tint >> 16) & 0x7fff) - top);
         if (voxelY && voxelY != MaterializedLight && !Ordered_RLE() && voxelSlot == NoVoxel &&
             mode != SceneRasterMode::Voxel)

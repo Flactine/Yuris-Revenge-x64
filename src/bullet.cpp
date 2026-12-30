@@ -1673,6 +1673,15 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
         YR_BPointV1 point;
         if (GameExtensions::Battle::PointDestination(*this,point)) tcoord=Coord(point.x,point.y,point.z);
+        else if ((Class->TrajectoryFlags&YR_SHOT_GROUND_FOOT) && TarCom->Is_Foot()) {
+            // Mix resolves a moving target to its ground cell once, before aiming.
+            // Never replace an explicit point, building or already selected cell.
+            const Cell cell=As_Foot(TarCom)->Get_Coord().As_Cell();
+            if (Map.Is_Valid(cell)) {
+                Assign_Target(&Map[cell]);
+                tcoord=TarCom->As_Coord();
+            }
+        }
         // Snapshot the initial destination before flight and collision
         // callbacks can retarget the child. Emit only on successful placement.
         const Coord arcTarget=tcoord;

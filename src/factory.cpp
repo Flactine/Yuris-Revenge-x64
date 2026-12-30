@@ -1062,6 +1062,10 @@ int Orders::Exit(FactoryClass& f,TechnoClass& site,TechnoClass*& product)
     auto* replacement=static_cast<TechnoClass*>(target->Create_One_Of(product->House));
     --ScenarioInit;
     if (!replacement) return 1;
+    // ThisIsAJumpjet hands the paid aircraft order to a new UnitClass.
+    // Carry its earned rank across the handoff without demoting the target.
+    if (target->IsTrainable && replacement->Veterancy.Experience < product->Veterancy.Experience)
+        replacement->Veterancy = product->Veterancy;
     const bool placed=GameExtensions::AirportExit::ReleaseProxy(static_cast<BuildingClass&>(site),*replacement,*order)==2;
     auto* discard=placed ? product : replacement;
     if (placed) {

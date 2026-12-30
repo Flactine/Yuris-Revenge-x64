@@ -108,6 +108,12 @@ bool Check_Fallback()
             operation == 8 ? "执行不可执行" : "访问方向未取得";
         if (!std::strstr(report, explanation)) return false;
     }
+    for (const auto address : {ULONG_PTR(0), ULONG_PTR(0x20), ULONG_PTR(0x10000)}) {
+        record.ExceptionInformation[0] = 0;
+        record.ExceptionInformation[1] = address;
+        ExceptionReport::Format(report, sizeof(report), &exception);
+        if ((std::strstr(report, "可能涉及空指针") != nullptr) != (address < 0x10000)) return false;
+    }
     record.ExceptionCode = 0xE1239876;
     ExceptionReport::Format(report, sizeof(report), &exception);
     if (!std::strstr(report, "发生未处理异常") || !std::strstr(report, "E1239876")) return false;
@@ -136,9 +142,10 @@ bool Check_Encoding_And_Limits()
     game.session = 5;
     game.seed = 12345;
     game.mainThread = GetCurrentThreadId();
-    std::wcscpy(game.map, L"测试地图.map");
+    std::wcscpy(game.map, L"private-folder\\测试地图.map");
     ExceptionReport::Format(buffer, sizeof(buffer), nullptr, &game);
-    return Valid_Utf8(buffer) && std::strstr(buffer, "测试地图.map") && std::strstr(buffer, "12345") &&
+    return Valid_Utf8(buffer) && !std::strstr(buffer, "private-folder") &&
+        std::strstr(buffer, "测试地图.map") && std::strstr(buffer, "12345") &&
         std::strstr(buffer, "游戏主线程") && std::strstr(buffer, "1234");
 }
 
@@ -170,6 +177,7 @@ bool Check_Files()
     bool ok = !first.archiveError && !first.latestError && !second.archiveError && !second.latestError &&
         std::wcscmp(first.archive, second.archive) != 0 && original == Read_Text(first.archive) &&
         original.starts_with("\xef\xbb\xbf") && Valid_Utf8(original.c_str() + 3) &&
+        original.find("异常报告测试-")==std::string::npos &&
         recent.starts_with("\xef\xbb\xbf第二份报告") && std::strstr(original.c_str(), "【文件保存结果】");
     DeleteFileW(first.archive);
     DeleteFileW(second.archive);

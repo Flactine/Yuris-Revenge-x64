@@ -45,7 +45,8 @@ namespace NetworkProtocol {
 // BF: player placement buildup and disperse child geometry, firepower and neutral fallback.
 // C0: simulated child velocity, synchronized launch draws and firing effects.
 // C1: fragment eligibility, split target facts and airburst cell order.
-inline constexpr std::int32_t Version = 0x640700C1;
+// C2: airport veteran awards, superweapon impacts and ground-locked artillery.
+inline constexpr std::int32_t Version = 0x640700C2;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

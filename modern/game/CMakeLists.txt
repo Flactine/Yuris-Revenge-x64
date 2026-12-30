@@ -225,6 +225,15 @@ if(FFmpeg_ROOT)
     yr_delay_media(yr_game_x64 avutil avcodec avformat swscale swresample)
 endif()
 target_compile_options(yr_game_x64 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/Zc:strictStrings->")
+# Keep matching symbols on the build machine for postmortem debugging.
+# Release still uses optimization and ships only the PDB filename in the PE.
+if(MSVC)
+    foreach(engine_target IN ITEMS yr_modern_core yr_game_x64)
+        target_compile_options(${engine_target} PRIVATE "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:/Z7>")
+    endforeach()
+    target_link_options(yr_game_x64 PRIVATE
+        "$<$<CONFIG:Release>:/DEBUG:FULL;/INCREMENTAL:NO;/OPT:REF;/OPT:ICF;/PDBALTPATH:$<TARGET_PDB_FILE_NAME:yr_game_x64>>")
+endif()
 # Bound CL fan-out independently of project-level /m. Ninja already schedules
 # individual source files. Do not pass compiler options to RC or SDK clients.
 if(CMAKE_GENERATOR MATCHES "^Visual Studio" AND CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
@@ -533,8 +542,8 @@ if(BUILD_TESTING)
     endif()
 endif()
 
-set(YR_DILIGENT_DIR "" CACHE PATH "Diligent Engine checkout for optional x64 GLB unit rendering")
-if(YR_DILIGENT_DIR)
+option(YR_ENABLE_GLB "Include GLB models in the x64 game" ON)
+if(YR_ENABLE_GLB)
     foreach(unit objtype unit unittype techno aircraft bullet building builtype vanim vanimtype)
         set_property(SOURCE "${PROJECT_SOURCE_DIR}/src/${unit}.cpp" APPEND PROPERTY COMPILE_DEFINITIONS YR_UNIT_GLB)
     endforeach()

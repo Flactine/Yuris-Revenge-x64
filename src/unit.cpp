@@ -9,6 +9,8 @@
 #include "game/extensions/yrpp_a.h"
 #include "game/extensions/yrpp_a_loss.h"
 #include "game/extensions/unit_hull.h"
+#include "game/extensions/airport.h"
+#include "game/vehicle_shape.h"
 #include "game/common_space.h"
 #include "game/observer_visibility.h"
 #include "game/extensions/advanced_drive.h"
@@ -4358,12 +4360,15 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 {
 	VoxelDataStruct * voxl;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const auto* shapefile = static_cast<const ShapeSet*>(art == Class ? Get_Image_Data() : art->Get_Image_Data());
+	auto* disguise = !IsClearlyVisibleTo(PlayerPtr) ? GetDisguise(true) : nullptr;
+	if (disguise && disguise->Fetch_RTTI() == RTTI_UNITTYPE) art = static_cast<UnitTypeClass*>(disguise);
+	const auto* shapefile = static_cast<const ShapeSet*>(disguise ? disguise->Get_Image_Data() :
+		(art == Class ? Get_Image_Data() : art->Get_Image_Data()));
 	if (!shapefile || shapefile->Get_Count() <= 0) return;
 	const double aeSHPScale=GameExtensions::PhobosSHPScale(*this);
 	const bool aeSHPGeometry=aeSHPScale!=1.;
 	// A terrain disguise is already the final SHP. Never composite the real turret over it.
-	if (!IsClearlyVisibleTo(PlayerPtr) && GetDisguise(true) && GetDisguise(true) != Class) {
+	if (disguise && disguise->Fetch_RTTI() != RTTI_UNITTYPE) {
 		Draw_Object(shapefile, 0, xdrawpoint, xcliprect, DIR_N, 256, 0, Get_Z_Gradient(), false, brightness, 0, NULL, 0, Point2D(0, 0), SHAPE_NORMAL);
 		return;
 	}
@@ -4374,6 +4379,12 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 	bool barrel_above_turret = true;
 	int shapenum;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	shapenum = YR::VehicleShape::BodyFacing(PrimaryFacing.Current().As_Int(), art->Facings);
+	if (FiringSyncDelay >= 0 && art->FiringFrames > 0) {
+		const int offset = (std::min)(FiringSyncDelay / 2, art->FiringFrames - 1);
+		shapenum = art->StartFiringFrame + art->FiringFrames * shapenum + offset;
+#else
 	if (art->Facings == FACING_COUNT && !IsDisguised()) {
 		shapenum = Facing_Add(PrimaryFacing.Current().Round_To_8(), FACING_45);
 	} else {
@@ -4382,6 +4393,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 	if (FiringSyncDelay >= 0) {
 		shapenum = art->StartFiringFrame + art->FiringFrames * shapenum + FiringSyncDelay / 2;
+#endif
 	} else if (!Locomotion->Is_Moving() && art->IdleRate == 0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		&& !(Class->AirRate > 0 && DeathCounter < 0 && Get_Height_AGL() > 0)
@@ -4393,7 +4405,11 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			int lastframe = art->DeathFrames - 1;
 			if (deathframe >= lastframe) deathframe = lastframe;
 			shapenum = startframe + deathframe;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} else {
+#else
 		} else if (IsOccupyingCell) {
+#endif
 			if (art->StandingFrames == 0) shapenum = art->StartWalkFrame + shapenum * art->WalkFrames;
 			else shapenum = art->StartStandFrame + shapenum * art->StandingFrames;
 		}
@@ -8807,7 +8823,11 @@ inline void UnitClass::Init(void)
 		if (House != NULL && House->Class->VeteranUnits.Is_In_List(Class)) {
 			Veterancy.Set_Veteran(true);
 		}
-		if (House != NULL && House->WarFactoryInfiltrated && !Class->Naval && Class->IsTrainable) {
+		if (House != NULL && House->WarFactoryInfiltrated && !Class->Naval && Class->IsTrainable
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& !GameExtensions::Airport::Restricted(*Class)
+#endif
+		) {
 			Veterancy.Set_Veteran(true);
 		}
 		if (Class->Gunner) {

@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$MixDirectory,
     [string]$HeaderDirectory = "$BuildDirectory/legacy-headers",
-    [switch]$PowerSaving
+    [switch]$PowerSaving,
+    [switch]$WaterOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -13,10 +14,14 @@ $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $mix = (Resolve-Path -LiteralPath $MixDirectory).Path
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $output = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
-$flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/DWIN32', '/D_WINDOWS',
+$projectFile = Join-Path $build 'modern/game/yr_game_x64.vcxproj'
+$project = if (Test-Path -LiteralPath $projectFile) { Get-Content -LiteralPath $projectFile -Raw }
+$runtime = if ($project -match '<RuntimeLibrary>MultiThreaded</RuntimeLibrary>') { '/MT' } else { '/MD' }
+$flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', $runtime, '/DNDEBUG', '/DWIN32', '/D_WINDOWS',
     '/DYR_MODERN_BUILD', '/DYR_X64_DX11', '/DNO_BLOWFISH_DLL', '/D_CRT_SECURE_NO_WARNINGS',
     '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$HeaderDirectory",
     "/I$HeaderDirectory/vqalib", "/I$repo/src/resources", "/I$repo/modern")
+if ($project -match 'YR_UNIT_GLB') { $flags += '/DYR_UNIT_GLB' }
 
 # The batch is compiled into this fixture. Rebuild its HUD caller as well
 # when linking against a donor predating the inline sidebar pip wrapper.
@@ -56,7 +61,9 @@ if ($LASTEXITCODE) { throw 'Vehicle fixture link failed.' }
 $devices = 'warp', 'hardware'
 if ($PowerSaving) { $devices += 'power-saving' }
 foreach ($device in $devices) {
-    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device, $mix)
+    $options = @($device, $mix)
+    if ($WaterOnly) { $options += 'water' }
+    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory $options
     if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) { continue }
     if ($LASTEXITCODE) { throw "Vehicle fixture failed on $device (exit $LASTEXITCODE)." }
 }

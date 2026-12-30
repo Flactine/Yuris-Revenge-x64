@@ -6,7 +6,7 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
     [switch]$SkipBuild,
-    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'official', 'modules', 'submarine', 'battle', 'joint', 'module-replay', 'ecs', 'assets')]
+    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'official', 'modules', 'submarine', 'battle', 'ordnance', 'joint', 'module-replay', 'ecs', 'assets')]
     [string]$Suite = 'all',
     [ValidateSet('Off', 'Time', 'Allocations')]
     [string]$SyncPerf = 'Off',
@@ -71,10 +71,18 @@ $outputDir = Join-Path $BuildDir 'native-ares-check'
 # not share intermediates, tracking logs or executables.
 if ($Configuration -ne 'Release') { $outputDir = Join-Path $outputDir $Configuration }
 $jobs = 6
+$runtimeXml = ''
 $cache = Join-Path $BuildDir 'CMakeCache.txt'
 if (Test-Path -LiteralPath $cache) {
     $entry = Select-String -LiteralPath $cache -Pattern '^YR_X64_COMPILE_JOBS:STRING=([0-9]+)$'
     if ($entry) { $jobs = [int]$entry.Matches[0].Groups[1].Value }
+    # The fixture links the actual game objects. Match an explicitly set CRT
+    # (notably the standalone /MT release) and keep MSBuild defaults otherwise.
+    $crt = Select-String -LiteralPath $cache -Pattern '^CMAKE_MSVC_RUNTIME_LIBRARY:[^=]+=(MultiThreaded(?:Debug)?(?:DLL)?)$'
+    if ($crt) {
+        $runtime = $crt.Matches[0].Groups[1].Value
+        $runtimeXml = "<ItemDefinitionGroup><ClCompile><RuntimeLibrary>$runtime</RuntimeLibrary></ClCompile></ItemDefinitionGroup>"
+    }
 }
 $perfDefine = 0
 if ($SyncPerf -ne 'Off') {
@@ -99,6 +107,10 @@ if ($Suite -eq 'submarine') {
     if (!$PhobosDll -or !$KaleidoscopeDll) { throw 'Supply both independent release DLLs.' }
     $fixtureArgs = @('--sea-only',(Resolve-Path -LiteralPath $PhobosDll).Path,(Resolve-Path -LiteralPath $KaleidoscopeDll).Path)
 }
+if ($Suite -eq 'ordnance') {
+    if (!$PhobosDll) { throw 'Supply the release DLL with -PhobosDll.' }
+    $fixtureArgs = @('--ordnance',(Resolve-Path -LiteralPath $PhobosDll).Path)
+}
 if ($Suite -eq 'official') {
     if (!$PhobosDll -or !$KaleidoscopeDll) { throw 'Supply both independent release DLLs.' }
     $fixtureArgs = @('--phase6',(Resolve-Path -LiteralPath $PhobosDll).Path,(Resolve-Path -LiteralPath $KaleidoscopeDll).Path)
@@ -121,6 +133,7 @@ $fixtures = switch ($Suite) {
     'modules' { 'yrpp_a_native_check' }
     'submarine' { 'yrpp_a_native_check' }
     'battle' { 'yrpp_b_native_check' }
+    'ordnance' { 'yrpp_b_native_check' }
     'joint' { 'yrpp_a_joint_check' }
     'ecs' { 'ecs_check' }
     'assets' { 'battle_assets_check' }
@@ -139,7 +152,7 @@ $fixtures = switch ($Suite) {
 function Invoke-NativeFixtureBuild([string]$Name, [string]$InputXml, [string]$Target) {
     $project = Join-Path $PSScriptRoot 'native-ares-fixture.vcxproj'
     $inputs = Join-Path $outputDir "$Name.inputs.props"
-    $xml = "<Project xmlns=`"http://schemas.microsoft.com/developer/msbuild/2003`">$InputXml</Project>"
+    $xml = "<Project xmlns=`"http://schemas.microsoft.com/developer/msbuild/2003`">$runtimeXml$InputXml</Project>"
     if (![IO.File]::Exists($inputs) -or [IO.File]::ReadAllText($inputs) -cne $xml) {
         [IO.File]::WriteAllText($inputs, $xml, [Text.UTF8Encoding]::new($true))
     }
@@ -195,6 +208,15 @@ foreach ($fixture in $fixtures) {
     $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory $runArgs
     $result
     if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed ($LASTEXITCODE)." }
+    if ($Suite -eq 'ordnance' -and $KaleidoscopeDll) {
+        $kaleidoscope = (Resolve-Path -LiteralPath $KaleidoscopeDll).Path
+        foreach ($reverse in $false,$true) {
+            $both = @('--ordnance',$fixtureArgs[1],$kaleidoscope)
+            if ($reverse) { $both[1],$both[2] = $both[2],$both[1] }
+            Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory $both
+            if ($LASTEXITCODE -ne 0) { throw "Ordnance fixture failed (reverse=$reverse, exit $LASTEXITCODE)." }
+        }
+    }
     if ($Suite -eq 'submarine') {
         foreach ($order in '--sea-pk','--sea-kp') {
             $both = @($order,$fixtureArgs[1],$fixtureArgs[2])

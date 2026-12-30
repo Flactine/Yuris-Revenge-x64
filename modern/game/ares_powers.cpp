@@ -320,9 +320,17 @@ static bool Pulse(SuperClass &sw, Cell const &cell)
                 GameExtensions::Battle::PulseResult(receipt,YR_B_PULSE_CANCELLED);
                 continue;
             }
+            // This synthetic shot never enters Unlimbo. Impact callbacks and
+            // the water/land selector also read its own origin and destination.
+            const auto point=b->Center_Coord();
             shot->Set_Weapon_Type(const_cast<WeaponTypeClass *>(weapon));
-            shot->Detonate(b->Center_Coord());
-            shot->Delete_Me();
+            shot->FiringOwnerSlot=sw.House->HeapID;
+            shot->FiringOwnerID=sw.House->Fetch_ID();
+            shot->SourceCoords=point;
+            shot->PositionCoord=point;
+            shot->TargetCoords=point;
+            shot->Detonate(point);
+            shot->Release();
         } else if (b->Class->IsEMPulseCannon) {
             b->PulseIndex = sw.Class->HeapID;
             b->PulseTarget = cell;

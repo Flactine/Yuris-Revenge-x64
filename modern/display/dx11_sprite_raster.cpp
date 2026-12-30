@@ -200,6 +200,8 @@ RWStructuredBuffer<uint2> emissionPlane : register(u2);
 // Each pixel is owned by its ordinary raster thread. Bits 31/30 indicate
 // water/coast, low bytes hold biased wave slopes or the mirror target row + 1.
 // For mirrored buildings bits 16..23 hold the projected reach + 1.
+// Bit 28 temporarily identifies a visible mobile source, bit 27 saves its
+// pre-overlay color. Neither is a terrain, bank or water classification.
 RWStructuredBuffer<uint> waterPlane : register(u3);
 // Optional scatter target for the frontmost reflected row. No UAV on open water.
 RWStructuredBuffer<uint> reflectionRows : register(u5);
@@ -243,9 +245,30 @@ void Emission(uint offset, uint color, float strength, float transmission, bool 
         emissionPlane[offset] = PackEmission(float4(energy, 0));
     }
 }
-void BlockBloom(uint offset, float transmission) {
+// An overlay masks water at its destination but is not a world occluder.
+// A donor is dry, so its own receiver slot is otherwise unused. Freeze its
+// color once before the UI overwrites it. The high bit wins against any
+// concurrent row scatter and cannot be mistaken for a valid screen row.
+void CoverWater(uint offset) {
+    if (!(nativePlanes & 16u)) return;
+    uint tag = waterPlane[offset];
+    if (!(nativePlanes & 32u) || !tag || (tag & 0xe0000000u)) {
+        waterPlane[offset] = 0u;
+    } else if (!(tag & 0x08000000u)) {
+#ifdef YR_INDEXED_888
+        uint color = result888[offset] & 0x00ffffffu;
+#else
+        uint color = colorDepth[offset] & 65535u;
+#endif
+        uint ignored;
+        InterlockedExchange(reflectionRows[offset], color | 0x80000000u, ignored);
+        waterPlane[offset] = tag | 0x08000000u;
+    }
+}
+
+void BlockBloom(uint offset, float transmission, bool covered = false) {
     BlockReceiver(offset);
-    if (nativePlanes & 16u) waterPlane[offset] = 0;
+    if (!covered && (nativePlanes & 16u)) waterPlane[offset] = 0;
     if (nativePlanes & 8u) {
         float4 blocked = float4(0, 0, 0, 1);
         [branch] if (transmission > 0) {
@@ -288,11 +311,12 @@ void DrawEllipse(Command command, uint row, uint first, uint limit, uint scanlin
         // F(i,j) < 0 <= F(i,j+1), with equality rounding inward.
         if (diff.x + ((lo - halfStep) >> 10) < 0 && diff.x + ((lo + halfStep) >> 10) >= 0) {
             const uint offset = scanline + column;
+            CoverWater(offset);
             colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | command.tint;
 #ifdef YR_INDEXED_888
             result888[offset] = Promote565(command.tint);
 #endif
-            BlockBloom(offset, 0);
+            BlockBloom(offset, 0, true);
         }
     }
 }
@@ -337,11 +361,12 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
             if (i >= skip) {
                 precise float3 rgb = a * (1.0f - phase) + b * phase;
                 const uint offset = scanline + left + i - skip;
+                CoverWater(offset);
                 colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | PackLine565(int3(clamp(rgb, 0.0f, 255.0f)));
 #ifdef YR_INDEXED_888
                 result888[offset] = OpaqueBGRA8(uint3(clamp(rgb, 0.0f, 255.0f)));
 #endif
-                BlockBloom(offset, 0);
+                BlockBloom(offset, 0, true);
             }
             phase += rate;
             if ((phase < 0.0f && rate < 0.0f) || (phase > 1.0f && rate > 0.0f)) {
@@ -375,11 +400,12 @@ void DrawIntegerLine(Command command, uint row, uint firstX, uint end, uint scan
             }
         }
         const uint offset = scanline + column;
+        CoverWater(offset);
         colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | ink;
 #ifdef YR_INDEXED_888
         result888[offset] = ink888;
 #endif
-        BlockBloom(offset, 0);
+        BlockBloom(offset, 0, true);
     }
 }
 
@@ -624,6 +650,12 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
     uint nextDepth = (resolved || command.depthWrite != 0u) ? (uint(z) << 16) : (packed & 0xffff0000u);
     if (hidden) warpSnapshot[offset] = color;
     else {
+        // Match Is_Hud_Art even when a following primitive prevents
+        // RasterizeHud from batching this icon with the terminal HUD.
+        bool overlay = command.shadeOffset == 0xffffffffu && command.baseZ == -1 && command.depthWrite == 0u &&
+            (command.mode == 0u || command.mode == IndexedMode ||
+                (command.mode >= Blend25Mode && command.mode <= Blend75Mode));
+        if (overlay) CoverWater(offset);
         if (!lightOnly) {
             colorDepth[offset] = nextDepth | (color & 65535u);
 #ifdef YR_INDEXED_888
@@ -632,39 +664,48 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
             if ((nativePlanes & 128u) && (command.mode != ShadowMode || !(command.tint >> 16)))
                 sunPlane[offset] = 0u;
         }
-        [branch] if ((nativePlanes & 16u) && command.mode != ShadowMode) {
+        [branch] if ((nativePlanes & 16u) && command.mode != ShadowMode && !overlay) {
             uint tag = 0;
             [branch] if ((nativePlanes & 32u) && (command.tint & 0x80000000u) &&
                     (command.mode == 0u || command.mode == IndexedMode || command.mode == VoxelMode ||
                         (command.mode >= Blend25Mode && command.mode <= Blend75Mode))) {
-                int y = int(offset / width);
-                int distance = command.y + int((command.tint >> 16) & 32767u) - y;
-                int wall = 224, shift = 0;
-                uint buildingHeight = 0;
-                // Each wall column meets the water on its own edge of the
-                // isometric foundation. Do not fold the roof into the lake.
-                if (!ordered && command.voxelSlot == 0xffffffffu && (command.voxelY >> 24)) {
-                    int tip = asint(command.voxelY << 20) >> 20;
-                    int dx = int(offset - uint(y) * width) - command.x - tip;
-                    int cells = int((command.voxelY >> (dx < 0 ? 12 : 18)) & 63u);
-                    int rise = min(abs(2 * dx + 1) / 4, cells * 15);
-                    distance -= rise;
-                    // A crane SHP may repaint the sloping hull. Its lower
-                    // pixels must follow precisely the same V as the body.
-                    if (cells && distance >= 30) {
-                        int inset = int(command.voxelY >> 28) * 2;
-                        if (inset) distance += rise - inset;
-                        else shift = min((distance - 30) * 2 / 3, 2 * max(0, 15 - rise));
+                if (command.tint & 0x40000000u) {
+                    // Resolve depth, attachments and any later occluders before
+                    // finding contact. Keep the original index class, independent
+                    // of player color, fog, lighting and the final RGB format.
+                    uint kind = (index >= 16u && index < 32u) ? 1u :
+                                (index >= 192u && index <= 199u) ? 2u : 0u;
+                    if (SceneAlpha(offset) > 0u) tag = 0x10000000u | (id << 2u) | kind;
+                } else {
+                    int y = int(offset / width);
+                    int distance = command.y + int((command.tint >> 16) & 32767u) - y;
+                    int wall = 224, shift = 0;
+                    uint buildingHeight = 0;
+                    // Each wall column meets the water on its own edge of the
+                    // isometric foundation. Do not fold the roof into the lake.
+                    if (!ordered && command.voxelSlot == 0xffffffffu && (command.voxelY >> 24)) {
+                        int tip = asint(command.voxelY << 20) >> 20;
+                        int dx = int(offset - uint(y) * width) - command.x - tip;
+                        int cells = int((command.voxelY >> (dx < 0 ? 12 : 18)) & 63u);
+                        int rise = min(abs(2 * dx + 1) / 4, cells * 15);
+                        distance -= rise;
+                        // A crane SHP may repaint the sloping hull. Its lower
+                        // pixels must follow precisely the same V as the body.
+                        if (cells && distance >= 30) {
+                            int inset = int(command.voxelY >> 28) * 2;
+                            if (inset) distance += rise - inset;
+                            else shift = min((distance - 30) * 2 / 3, 2 * max(0, 15 - rise));
+                        }
+                        // Compression shortens the projection, not its visible
+                        // range. Measure the fade on the water, after the shift.
+                        wall = min(132 + shift, 15 * int((command.voxelY >> 24) & 15u));
+                        buildingHeight = uint(distance - shift + 1) << 16;
                     }
-                    // Compression shortens the projection, not its visible
-                    // range. Measure the fade on the water, after the shift.
-                    wall = min(132 + shift, 15 * int((command.voxelY >> 24) & 15u));
-                    buildingHeight = uint(distance - shift + 1) << 16;
-                }
-                int mirror = y + 2 * distance + 1 - shift;
-                if (distance >= 0 && distance < wall && mirror < int(height) && SceneAlpha(offset) > 0) {
-                    tag = (uint(mirror) + 1u) | buildingHeight;
-                    InterlockedMax(reflectionRows[offset + uint(mirror - y) * width], uint(y) + 1u);
+                    int mirror = y + 2 * distance + 1 - shift;
+                    if (distance >= 0 && distance < wall && mirror < int(height) && SceneAlpha(offset) > 0) {
+                        tag = (uint(mirror) + 1u) | buildingHeight;
+                        InterlockedMax(reflectionRows[offset + uint(mirror - y) * width], uint(y) + 1u);
+                    }
                 }
             }
             waterPlane[offset] = tag;
@@ -704,7 +745,7 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
         bool building = command.emissionPaletteOffset != 0xffffffffu && (command.emissionPaletteOffset & 0x80000000u) != 0;
         Emission(offset, emissionColor, command.emission * emissionVisibility * (1 - transmission), transmission, building, emission888);
         if (command.shadeOffset == 0xffffffffu && command.baseZ == -1 && command.depthWrite == 0u)
-            BlockBloom(offset, 0);
+            BlockBloom(offset, 0, overlay);
     }
     return true;
 }
@@ -798,6 +839,7 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
             result888[offset] = MixScene8(result888[offset], 0xffffffffu, command.tint);
 #endif
         } else if (command.mode == SolidMode) {
+            CoverWater(offset);
             color = command.tint;
 #ifdef YR_INDEXED_888
             uint ink888 = Promote565(color);
@@ -813,6 +855,7 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
                 color = channels.x | channels.y | channels.z;
             }
         } else if (command.mode == HudShadeMode) {
+            CoverWater(offset);
             uint3 masks = uint3(0xf800u, 0x07e0u, 0x001fu);
             uint3 result = (((packed & masks) * command.tint) >> 8u) & masks;
             color = result.x | result.y | result.z;
@@ -826,6 +869,7 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
             uint address = data.rleOffset + sourceX * 2u;
             color = ReadByte(address) | (ReadByte(address + 1u) << 8u);
             if (command.tint != 0u && color == 0u) continue;
+            CoverWater(offset);
 #ifdef YR_INDEXED_888
             [branch] if (data.firstColumn)
                 result888[offset] = spriteBytes.Load(data.rleOffset + data.firstColumn + sourceX * 4u);
@@ -834,6 +878,7 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
         } else if (command.mode == GlyphAlphaMode) {
             uint a = ReadByte(data.rleOffset + column - x);
             if (!a) continue;
+            CoverWater(offset);
             uint3 shift = uint3(11, 5, 0), mask = uint3(31, 63, 31);
             uint3 ink = (command.tint >> shift) & mask;
             uint3 under = (packed >> shift) & mask;
@@ -845,6 +890,7 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
         } else if (command.mode == GlyphMode) {
             uint bit = uint(data.leadSkip) + (column - x);
             if ((ReadByte(data.rleOffset + (bit >> 3u)) & (128u >> (bit & 7u))) == 0u) continue;
+            CoverWater(offset);
             color = command.tint;
 #ifdef YR_INDEXED_888
             result888[offset] = Promote565(color);
@@ -863,9 +909,9 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
             Emission(offset, color, command.emission, 0, false, spark888);
         }
         else if (command.mode == SolidMode || command.mode == HudImageMode || command.mode == GlyphMode)
-            BlockBloom(offset, command.mode == SolidMode && command.shadeOffset ? (256.0 - command.shadeOffset) / 256.0 : 0);
-        else if (command.mode == HudShadeMode) BlockBloom(offset, command.tint / 256.0);
-        else if (command.mode == GlyphAlphaMode) BlockBloom(offset, 1.0 - ReadByte(data.rleOffset + column - x) / 255.0);
+            BlockBloom(offset, command.mode == SolidMode && command.shadeOffset ? (256.0 - command.shadeOffset) / 256.0 : 0, true);
+        else if (command.mode == HudShadeMode) BlockBloom(offset, command.tint / 256.0, true);
+        else if (command.mode == GlyphAlphaMode) BlockBloom(offset, 1.0 - ReadByte(data.rleOffset + column - x) / 255.0, true);
         else if (command.mode == WhiteBlendMode) BlockBloom(offset, (256.0 - command.tint) / 256.0);
         colorDepth[offset] = (packed & 0xffff0000u) | color;
     }
@@ -1029,12 +1075,14 @@ void RasterizeHud(uint3 thread : SV_DispatchThreadID) {
         if (cmd.mode == GlyphMode) {
             uint bit = uint(data.leadSkip) + local.x;
             if (!(ReadByte(data.rleOffset + (bit >> 3u)) & (128u >> (bit & 7u)))) continue;
+            CoverWater(offset);
 #ifdef YR_INDEXED_888
             result888[offset] = Promote565(color);
 #endif
         } else {
             uint index = ReadByte(data.rleOffset + local.x);
             if (!index || data.baseZ >= int(colorDepth[offset] >> 16)) continue;
+            CoverWater(offset);
 #ifdef YR_INDEXED_888
             uint rgb = source888[cmd.paletteOffset + index];
             result888[offset] = (color & 65535u) ? rgb | Promote565(color) : rgb;
@@ -1042,7 +1090,7 @@ void RasterizeHud(uint3 thread : SV_DispatchThreadID) {
             color |= tables[cmd.paletteOffset + index];
         }
         colorDepth[offset] = (colorDepth[offset] & 0xffff0000u) | (color & 65535u);
-        BlockBloom(offset, 0);
+        BlockBloom(offset, 0, true);
         break;
     }
 }
@@ -1886,6 +1934,10 @@ void OrderedRLE() {
 }
 )";
 
+constexpr char ContactShader[] =
+#include "dx11_water_contact_shader.inc"
+;
+
 #endif
 
 struct BatchConstants {
@@ -2615,6 +2667,14 @@ bool ReadsCompositeBounds(const SpriteRasterCommand& cmd, const VoxelProjectionI
         cmd.voxelX + cmd.width <= area.right && cmd.voxelY + cmd.height <= area.bottom;
 }
 
+// One transient rectangle per visible hull or swimmer, shared by all of its
+// parts. The index interval distinguishes even coincident or overlapping art.
+struct WaterContact {
+    ScenePlaneRect bounds;
+    UINT first, end;
+};
+static_assert(sizeof(WaterContact) == 24);
+
 struct SceneEffectsUsed {
     // A resident candidate and a staged layout are mutually exclusive.
     // Preserve the single coverage test in the existing command walk.
@@ -2624,6 +2684,27 @@ struct SceneEffectsUsed {
     bool staged{};
     bool boundedVoxelReads = true;
     bool sun{}, wet{}, caster{};
+    std::vector<WaterContact> contacts;
+    UINT lastContact{};
+
+    bool Contact(const SpriteRasterCommand& command, UINT id)
+    {
+        if (id >= (1u << 25)) return false;
+        const auto owner = command.tint >> 16;
+        if (contacts.empty() || owner != lastContact) {
+            try {
+                contacts.push_back({{}, id, id + 1u});
+            } catch (const std::bad_alloc&) {
+                return false;
+            }
+            lastContact = owner;
+        }
+        auto& item = contacts.back();
+        item.end = id + 1u;
+        item.bounds.Include({UINT(command.x), UINT(command.y),
+            UINT(command.x + command.width), UINT(command.y + command.height)});
+        return true;
+    }
     ScenePlaneRect emitters{};
     UINT hudCount{};
     RasterWork hud{};
@@ -2818,6 +2899,8 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         // Fold the exact comparison into validation. Stop on the first miss.
         if (effects && effects->layout && *effects->layout++ != RasterBins::Footprint::Of(command))
             effects->LayoutMiss(input);
+        if (effects && command.Mobile_Water_Contact() && input.water.enabled && input.water.reflection > 0 &&
+            !effects->Contact(command, UINT(&command - input.commands.data()))) return false;
         // Only after validating the extents. Local lights use emission
         // as a gain for the base color only. Blockers cannot create HDR energy.
         if (effects && command.emission > 0 && command.mode != SceneRasterMode::LocalLight)
@@ -3125,6 +3208,7 @@ bool CompileSpriteProgram(const char* entry, ID3DBlob** code)
             source += "\n#define SHP_BLEND 1\n";
         source += SpriteShader;
         source += SceneEffectShader;
+        if (!std::strcmp(entry, "ProjectWaterContacts")) source += ContactShader;
         if (!std::strcmp(entry, "OrderedRLE") || !std::strcmp(entry, "OrderedRLE888")) source += OrderedRleShader;
         if (!std::strcmp(entry, "Chrono") || !std::strcmp(entry, "Chrono888")) source += ChronoShader;
     } catch (const std::bad_alloc&) {
@@ -3224,6 +3308,9 @@ struct Dx11SpriteRaster::State {
     ComPtr<ID3D11ComputeShader> warpShader;
     ComPtr<ID3D11ComputeShader> antialiasShader;
     ComPtr<ID3D11ComputeShader> orderedRleShader;
+    ComPtr<ID3D11ComputeShader> contactShader;
+    InputBuffer contactBuffer;
+    std::vector<WaterContact> contacts;
     ComPtr<ID3D11UnorderedAccessView> warpOutput;
     ComPtr<ID3D11ShaderResourceView> warpInput;
     UINT warpCapacity = 0;
@@ -3956,6 +4043,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     if (state && state->device.Get() == &device) {
         effects.layout = state->binLayout.Candidate(input);
         effects.schedule = &state->preparationSchedule;
+        effects.contacts.swap(state->contacts);
+        effects.contacts.clear();
     }
     if (input.planes.color && CanPrepareBins(input.width, input.height, input.commands.size(), input.rows.size()))
         effects.preparation = &preparation;
@@ -3977,6 +4066,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         state = std::move(next);
     }
     auto& batch = *state;
+    batch.contacts.swap(effects.contacts);
     // A failed dispatch may already have modified the output. The revision
     // of the uploaded input planes is not evidence of a completed render.
     if (input.planes.keepColor.Area() &&
@@ -4588,6 +4678,26 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         context.Dispatch(RoundUpGroups(area.right, BinWidth) - gx, RoundUpGroups(area.bottom, GroupHeight) - gy, 1);
     }
 
+    // No full-screen search or readback. Dispatch only on wet frames with
+    // mobile casters, after depth, CPU materialization, foreground and HUD.
+    if (complete && reflection && !batch.contacts.empty()) {
+        if (!batch.contactShader)
+            CreateRasterProgram<false>(device, "ProjectWaterContacts", batch.contactShader.GetAddressOf());
+        const UINT total = UINT(batch.contacts.size());
+        if (batch.contactShader && batch.contactBuffer.Ensure(device, total, sizeof(WaterContact))) {
+            UploadBuffer(context, *batch.contactBuffer.buffer.Get(), 0, batch.contacts.data(), total * sizeof(WaterContact));
+            context.CSSetShaderResources(21, 1, batch.contactBuffer.srv.GetAddressOf());
+            context.CSSetShader(batch.contactShader.Get(), nullptr, 0);
+            for (UINT first = 0; first < total;) {
+                const UINT groups = (std::min)(total - first, UINT(D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION));
+                constants.commandBegin = first;
+                context.UpdateSubresource(batch.constants.Get(), 0, nullptr, &constants, 0, 0);
+                context.Dispatch(groups, 1, 1);
+                first += groups;
+            }
+            context.CSSetShaderResources(21, 1, &nullView);
+        }
+    }
     if (indexed) {
         context.CSSetUnorderedAccessViews(7, 1, &nullUav, nullptr);
         if (effects.sun) context.CSSetUnorderedAccessViews(6, 1, &nullUav, nullptr);

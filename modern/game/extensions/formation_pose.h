@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../vehicle_shape.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -25,10 +26,10 @@ constexpr int StandingFrame(int direction,int standStart,int standCount,int walk
 {
     return standCount>0 ? Frame(standStart,standCount,direction) : Frame(walkStart,walkCount,direction);
 }
-constexpr int TurretFrame(int direction32,int walkCount) noexcept
+constexpr int TurretFrame(int direction32,int walkCount,int facings) noexcept
 {
     if (direction32<0 || direction32>=32) return -1;
-    return Frame((direction32+4)%32,8,walkCount);
+    return Frame((direction32+4)%32,facings,walkCount);
 }
 // Use the same quarter-turn compression as the native invisible projectile pose.
 constexpr int BarrelPitch256(int dir) noexcept

@@ -260,8 +260,22 @@ static void CheckControlAndResources(HouseClass& player)
             Pose::StandingFrame(7,80,0,16,6)==58 && Pose::Frame(200,6,4)==224 &&
             Pose::Frame(INT_MAX,2,1)==-1 && Pose::Frame(0,-1,3)==-1,
             "formation uses ready or swim first frames and art standing strides without firing state");
-        Verify(Pose::TurretFrame(0,6)==52 && Pose::TurretFrame(31,6)==51 &&
-            Pose::TurretFrame(32,6)==-1 && Pose::TurretFrame(0,INT_MAX)==-1 &&
+        using YR::VehicleShape::BodyFacing;
+        bool headings=true;
+        for (int raw=0;raw<65536;++raw) {
+            const auto heading=static_cast<std::int16_t>(raw);
+            headings = headings && BodyFacing(heading,8)==(((raw+4096)/8192+1)%8) &&
+                BodyFacing(heading,16)==(((raw+2048)/4096+2)%16) &&
+                BodyFacing(heading,32)==(((raw+1024)/2048+4)%32);
+        }
+        Verify(headings && BodyFacing(-8192,64)==0 && BodyFacing(0,1)==0 &&
+            BodyFacing(0,4)==0 && BodyFacing(0,12)==0 && BodyFacing(0,INT_MAX)==0 &&
+            Pose::StandingFrame(BodyFacing(16384,32),0,1,480,14)==12 &&
+            Pose::StandingFrame(BodyFacing(-16384,16),0,0,0,30)==420,
+            "SHP vehicle banks preserve eight-way art and resolve every 16/32-way heading including wrap");
+        Verify(Pose::TurretFrame(0,6,8)==52 && Pose::TurretFrame(31,6,8)==51 &&
+            Pose::TurretFrame(0,6,32)==196 && Pose::TurretFrame(31,6,16)==99 &&
+            Pose::TurretFrame(32,6,8)==-1 && Pose::TurretFrame(0,INT_MAX,8)==-1 &&
             !Pose::BarrelAhead(0) && Pose::BarrelAhead(1) && Pose::BarrelAhead(2) && !Pose::BarrelAhead(3),
              "formation turret frames wrap and barrel compositing follows native quadrants");
         Verify(Pose::BarrelPitch256(64)==64 && Pose::BarrelPitch256(128)==85 &&

@@ -3586,6 +3586,7 @@ void Tactical::Draw_Objects(bool forced)
 	Coord position;
 #if defined(YR_X64_DX11)
 	YR::Display::ForegroundSlots<LAYER_COUNT> foreground;
+	int waterActor = 0;
 	YR::ECS::VisibleDrawFrameScope visibleFrame(YR::ECS::SimulationConfigured());
 	YR::Display::ShroudCullScope cull(YR::Display::ShroudCullScope::world,
 		MainWindow && !Debug_Map && !Scen->Special.IsFogOfWar && !YR::Spawn::Replay::drawingFullMap);
@@ -3648,9 +3649,30 @@ void Tactical::Draw_Objects(bool forced)
 						GameExtensions::Battle::Marker::ArtPass art(icons ? static_cast<TechnoClass*>(obj) : nullptr,pixel.X,pixel.Y);
 						// Keep cached aircraft blits in the same ordered stream as direct projections.
 						const bool sprite = obj->RTTI == RTTI_INFANTRY || obj->RTTI == RTTI_UNIT || obj->RTTI == RTTI_AIRCRAFT;
-						YR::Display::WaterReflectionScope reflection(
-							YR::Display::waterCamera.reflection > 0 && sprite && !obj->IsOnBridge && !obj->In_Air()
-								? pixel.Y + TacticalRect.Y + (obj->RTTI == RTTI_INFANTRY ? 2 : 6) : -1);
+						using Profile = YR::Display::WaterProfile;
+						Profile profile;
+						if (YR::Display::waterCamera.reflection > 0 && sprite && !obj->IsOnBridge && !obj->In_Air()) {
+							const auto* type = static_cast<TechnoClass*>(obj)->TClass;
+							if (obj->RTTI == RTTI_UNIT && type && type->Naval) {
+								profile = Profile::Mobile(Profile::Contact::Hull, waterActor++);
+							} else if (obj->RTTI == RTTI_INFANTRY) {
+								// Match the displayed pose, even while the locomotor
+								// is crossing the beach or a save has just been loaded.
+								const auto* soldier = static_cast<InfantryClass*>(obj);
+								const int pose = soldier->Doing;
+								if ((pose >= 0x10 && pose <= 0x16) || (pose == DO_NOTHING &&
+									Map[soldier->Get_Cell()].Land_Type() == LAND_WATER)) {
+									const int facing = pose == 0x11 ?
+										InfantryClass::HumanShape[soldier->PrimaryFacing.Current().As_Dir32()] : -1;
+									profile = Profile::Mobile(Profile::Contact::Swimmer, waterActor++, facing);
+								} else {
+									profile.y = pixel.Y + TacticalRect.Y + 2;
+								}
+							} else {
+								profile.y = pixel.Y + TacticalRect.Y + 6;
+							}
+						}
+						YR::Display::WaterReflectionScope reflection(profile);
 						YR::Display::SpriteBatchScope sprites(sprite ? LogicalSurface : nullptr);
 #endif
 						obj->Render(TacticalRect, forced, false);

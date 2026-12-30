@@ -263,22 +263,26 @@ int ApplyPlanRow(const YR_BEventV1& e,const YR_BSuccessorV1& row,bool after) noe
     return 1;
 }
 }
-void SuperPlan(const SuperClass& sw,int x,int y,bool direct,bool after) noexcept {
+bool SuperDetonation(const SuperClass& sw,int x,int y,bool direct) noexcept {
+    if (!sw.House || !sw.Class || sw.House->IsDefeated || !sw.Firing || !Enabled(YR_B_TRIGGER_PLAN) ||
+        !YR::Common::OnSimulationThread() || YR::Common::Scenario().phase!=YR::Common::Phase::Running ||
+        unsigned(x)>=MAP_CELL_W || unsigned(y)>=MAP_CELL_H) return false;
+    const Cell cell(x,y);
+    if (!Map.Is_Valid(cell) || !Map.In_Radar(cell)) return false;
+    auto point=Map[cell].Center_Coord();
+    if (Map[cell].IsUnderBridge) point.Z+=BRIDGE_LEPTON_HEIGHT;
+    auto blast=Native(YR_B_TRIGGER_PLAN,0,sw.House);
+    blast.kind=YR_B_AFTER_SUPER;
+    blast.type_index=sw.Class->HeapID;
+    blast.instance=sw.Fetch_ID();
+    blast.position={point.X,point.Y,point.Z};
+    blast.data.ordnance.weapon=blast.data.ordnance.warhead=-1;
+    return Trigger(blast,nullptr,nullptr,{},direct ? YR_B_PLAN_DIRECT : 0);
+}
+void SuperPlan(const SuperClass& sw,int x,int y,bool direct,bool after,bool detonated) noexcept {
     if (!sw.House || !sw.Class || sw.House->IsDefeated ||
         !YR::Common::OnSimulationThread() || YR::Common::Scenario().phase!=YR::Common::Phase::Running) return;
-    if (!after && sw.Firing && Enabled(YR_B_TRIGGER_PLAN) && unsigned(x)<MAP_CELL_W && unsigned(y)<MAP_CELL_H) {
-        const Cell cell(x,y);
-        if (Map.Is_Valid(cell) && Map.In_Radar(cell)) {
-            const auto point=Map[cell].As_Coord();
-            auto blast=Native(YR_B_TRIGGER_PLAN,0,sw.House);
-            blast.kind=YR_B_AFTER_SUPER;
-            blast.type_index=sw.Class->HeapID;
-            blast.instance=sw.Fetch_ID();
-            blast.position={point.X,point.Y,point.Z};
-            blast.data.ordnance.weapon=blast.data.ordnance.warhead=-1;
-            Trigger(blast,nullptr,nullptr,{},direct ? YR_B_PLAN_DIRECT : 0);
-        }
-    }
+    if (!after && !detonated) SuperDetonation(sw,x,y,direct);
     if (!Enabled(YR_B_SW_PLAN)) return;
     auto e=Native(YR_B_SW_PLAN,YR_B_CAN_READY_NEW|YR_B_CAN_UNGROUPED,sw.House);
     e.instance=sw.Fetch_ID();

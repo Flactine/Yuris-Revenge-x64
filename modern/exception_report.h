@@ -28,4 +28,9 @@ void Format(char* destination, std::size_t capacity, const EXCEPTION_POINTERS* e
             const GameContext* game = nullptr);
 SaveResult Save(const char* text, const wchar_t* directory = L".");
 
+// Only for the first fatal exception, immediately before process termination.
+// Save the basic text before running optional DbgHelp work on a separate stack.
+void SaveFatal(char* buffer, std::size_t capacity, const EXCEPTION_POINTERS* exception,
+               const GameContext& game);
+
 } // namespace ExceptionReport

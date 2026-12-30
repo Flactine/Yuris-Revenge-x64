@@ -1460,8 +1460,10 @@ int32_t __cdecl BindInitialFacing(int32_t index,int32_t mode) noexcept try {
 } catch (...) { return 0; }
 
 int32_t __cdecl BindTrajectory(int32_t index,uint32_t flags,int32_t distance) noexcept {
-    if (!N::OnSimulationThread() || !P::binding || (flags&~1023u) || distance==INT_MIN ||
+    if (!N::OnSimulationThread() || !P::binding || (flags&~2047u) || distance==INT_MIN ||
         ((flags&YR_SHOT_TRACING) && (flags&YR_SHOT_PHYSICAL)) ||
+        ((flags&YR_SHOT_GROUND_FOOT) && (!(flags&YR_SHOT_CUSTOM) || !(flags&YR_SHOT_PHYSICAL) ||
+            (flags&(YR_SHOT_THROUGH|YR_SHOT_MISSILE)))) ||
         ((flags&YR_SHOT_DROP_LEAD) && !(flags&YR_SHOT_PHYSICAL)) ||
         ((flags&YR_SHOT_SCATTER) && (flags&YR_SHOT_BOMBARD_FAN)) ||
         index<0 || index>=BulletTypes.Count() || !BulletTypes[index]) return 0;

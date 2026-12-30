@@ -12,7 +12,9 @@ void check(bool success, const char* message)
     if (!success) throw std::runtime_error(message);
 }
 
-Bytes triangle(bool textured=false, const char* normal=nullptr, int sign=0, bool mirror=false, const char* extra=nullptr)
+enum class Resource { Embedded, ExternalBuffer, ExternalImage };
+Bytes triangle(bool textured=false, const char* normal=nullptr, int sign=0, bool mirror=false,
+               const char* extra=nullptr, Resource resource=Resource::Embedded)
 {
     std::string json = R"({
         "asset":{"version":"2.0"},
@@ -57,6 +59,10 @@ Bytes triangle(bool textured=false, const char* normal=nullptr, int sign=0, bool
             replace(R"("VEC2"}])",R"("VEC2"},{"bufferView":4,"componentType":5126,"count":3,"type":"VEC4"}])");
         }
         if (mirror) replace(R"("name":"body")",R"("name":"body","scale":[-1,1,1])");
+        if (resource == Resource::ExternalBuffer)
+            replace(R"("byteLength":180)", R"("byteLength":180,"uri":"mesh.bin")");
+        if (resource == Resource::ExternalImage)
+            replace(R"("bufferView":3,"mimeType":"image/png")", R"("uri":"paint.png")");
     }
     const unsigned bytes=textured ? (sign ? 228u : 180u) : 76u;
     while (json.size() % 4) json += ' ';
@@ -260,6 +266,9 @@ int main(int argc, char** argv)
         auto paint=testPalette();
         auto fixture=Import(textured,paint);
         check(fixture.error.empty(),fixture.error.c_str());
+        for (auto source : {Resource::ExternalBuffer, Resource::ExternalImage})
+            check(!Import(triangle(true,nullptr,0,false,nullptr,source),paint).error.empty(),
+                  "GLB resources must stay inside the binary");
         auto& material=fixture.parts[0].batches.at(0);
         check(material.diffuse.pixels==Bytes{40,41,42,43},"PNG albedo color space");
         check(material.diffuse.rgb==std::vector<unsigned>{0xff0000,0xff00,0xff,0xffffff},

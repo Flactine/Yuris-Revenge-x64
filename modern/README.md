@@ -31,6 +31,9 @@ cmake --build --preset v145-x64
 ctest --preset v145-x64
 ```
 
+The standard game target builds [GLB model support](game/glb/README.md)
+alongside VXL/HVA. Set `-DYR_ENABLE_GLB=OFF` to omit the 3D mesh importer.
+
 The core check executable is `yr_modern_check.exe`. It exercises LCW opcode
 fixtures, malformed blocks, multi-block Pipe/Straw round trips, CRC32, and
 vector pointer indexing with valid, out-of-range, and unaligned addresses.
@@ -336,6 +339,33 @@ elevation and rejects black or zero-alpha receivers. This does not resolve
 occlusion by walls. The DX11 emission checks cover falloff, clipping and
 unchanged depth with Bloom disabled. The terrain smudge fixture checks that
 illumination stays out of the reusable terrain prefix and CPU replay.
+
+### Water reflections and selection labels
+
+The DX11 water pass projects each visible building column from its foundation.
+Ships use the lower silhouette of their visible hull and attachments. Wet
+infantry use the team-color band as a chest line, with a midpoint fallback
+for unremappable art. The original wet sequences use palette indices 192–199
+for water. Swim strokes also use the current eight-way sprite heading to
+exclude trailing legs. These are image-space estimates. Custom sprites
+with different palette conventions may need adjusted art.
+
+When reflections are enabled, the existing command validation walk collects
+one 24-byte record per visible mobile caster group. The records and GPU
+upload buffer retain capacity between frames. A compute group scans each
+clipped rectangle after occlusion, using up to 512 shared hull columns.
+Wider sprites use the local bottom for further columns. There is no CPU
+readback or extra full-frame render target. Cost scales with the sum of
+these rectangles, including overlap. Frames without mobile casters skip
+this dispatch.
+
+Before a foreground primitive covers a reflection source, its otherwise
+unused receiver slot retains the original 565 or 888 color. The label
+continues to mask any water directly beneath it. Ordinary world occluders
+still invalidate the underlying source. To exercise both paths, run the
+`yr_game_raster` CTest pair and use
+`modern/display/voxel-check/check_unit_voxel.ps1 -WaterOnly` with the x64
+Release build, output and game MIX directories.
 
 ### Directional VXL response
 

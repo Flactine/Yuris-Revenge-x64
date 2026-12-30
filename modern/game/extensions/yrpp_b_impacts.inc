@@ -13,29 +13,34 @@ struct ImpactArt {
     void Query(BulletClass& b,int kind,const Coord& pos,LandType land,bool ship) {
         using namespace GameExtensions::Battle;
         if (!Enabled(YR_B_IMPACT_STYLE) || !b.Warhead || !b.Class) return;
-        const auto& wh=*b.Warhead;
-        auto e=Native(YR_B_IMPACT_STYLE,0,b.Firing_Owner(),b.Firing_Unit(),b.TarCom);
+        QueryAt(&b,*b.Warhead,b.Firing_Owner(),b.Strength,kind,pos,land,ship);
+    }
+    void QueryAt(BulletClass* shot,const WarheadTypeClass& wh,HouseClass* owner,int damage,
+                 int kind,const Coord& pos,LandType land,bool ship) {
+        using namespace GameExtensions::Battle;
+        auto e=Native(YR_B_IMPACT_STYLE,0,owner,shot ? shot->Firing_Unit() : nullptr,shot ? shot->TarCom : nullptr);
         e.kind=kind;
         if (!e.owner.generation) e.owner.generation=YR::Common::Scenario().generation;
-        e.instance=b.Fetch_ID();
+        e.instance=shot ? shot->Fetch_ID() : 0;
         e.type_index=wh.Fetch_ID();
         e.position={pos.X,pos.Y,pos.Z};
         auto& s=e.data.scene;
         s.type_name=wh.Name();
         s.frame=int(land);
-        s.resource=b.Strength;
+        s.resource=damage;
         s.palette=wh.MinDebris;
         s.brightness=wh.MaxDebris;
         s.facing=wh.DebrisTypes.Count();
-        const auto& tile=Map[b.Get_Coord()];
+        const auto& origin=shot ? shot->PositionCoord : pos;
+        const auto& tile=Map[shot ? shot->Get_Coord() : pos];
         if (tile.Land_Type()==LAND_WATER) s.layer|=YR_B_WET_CELL;
         if (ship) s.layer|=YR_B_SURFACE_SHIP;
         if (wh.IsConventional) {
             s.layer|=YR_B_CONVENTIONAL;
-            if (land==LAND_WATER && !tile.IsUnderBridge && b.PositionCoord.Z<Map.Get_Height_GL(b.PositionCoord)+LEVEL_LEPTON_H*2)
+            if (land==LAND_WATER && !tile.IsUnderBridge && origin.Z<Map.Get_Height_GL(origin)+LEVEL_LEPTON_H*2)
                 s.layer|=YR_B_NATIVE_SPLASH;
         }
-        if (b.Class->IsInvisible) s.layer|=YR_B_INVISIBLE_SHOT;
+        if (shot && shot->Class->IsInvisible) s.layer|=YR_B_INVISIBLE_SHOT;
         const auto* r=Decide(e).impact_style;
         if (!r) return;
         const auto p=*r;
@@ -68,14 +73,18 @@ struct ImpactArt {
     }
     int Depth(const Coord& p) const { return depth==INT32_MIN ? Get_Explosion_Z(p) : depth; }
     void DrawImpact(BulletClass& b,const Coord& point,const Coord& blast,bool bright) const {
+        DrawAt(&b,b.Warhead,nullptr,b.Strength,point,blast,bright);
+    }
+    void DrawAt(BulletClass* shot,const WarheadTypeClass* wh,HouseClass* owner,int strength,
+                const Coord& point,const Coord& blast,bool bright) const {
         if (mode<YR_B_ART_PICK || !count) return;
         const unsigned n=mode==YR_B_ART_ALL ? count : 1;
         // Each requested effect creates one independent native animation.
-        for (unsigned i=0;i<n && b.IsActive;++i) {
+        for (unsigned i=0;i<n && (!shot || shot->IsActive);++i) {
             unsigned at=i;
             if (mode==YR_B_ART_PICK && count>1) at=Random_Pick(0,int(count)-1);
             if (mode==YR_B_ART_DAMAGE) {
-                const unsigned damage=b.Strength<0 ? 0u-unsigned(b.Strength) : unsigned(b.Strength);
+                const unsigned damage=strength<0 ? 0u-unsigned(strength) : unsigned(strength);
                 at=std::min<unsigned>(count-1,damage/unsigned(step));
             }
             Coord pos=blast;
@@ -87,8 +96,8 @@ struct ImpactArt {
             auto* a=new AnimClass(AnimTypes[animations[at]],pos,0,1,ShapeFlags_Type(0x2600),Depth(pos));
             if (!a) continue;
             if (a->IsInLimbo) { a->Release(); continue; }
-            GameExtensions::Battle::BindOwnedAnimation(*a,b.Firing_Unit(),b.Firing_Owner());
-            Mark_Bright_Anim(a,b.Warhead,bright);
+            GameExtensions::Battle::BindOwnedAnimation(*a,shot ? shot->Firing_Unit() : nullptr,shot ? shot->Firing_Owner() : owner);
+            Mark_Bright_Anim(a,wh,bright);
         }
     }
 };
@@ -154,4 +163,26 @@ void ImpactDebris(BulletClass& b,const Coord& point,LandType land) {
         }
     }
 }
+}
+
+// GenericWarhead resolves area damage directly. Reuse the impact selection
+// without making a projectile, modifying the damage or dispatching hit logic twice.
+void GameExtensions::Battle::WarheadImpact(const WarheadTypeClass& wh,HouseClass* owner,YR_BPointV1 at,int damage)
+{
+    const Coord pos(at.x,at.y,at.z);
+    const LandType land=Map[pos].Land_Type();
+    ImpactArt art;
+    if (Enabled(YR_B_IMPACT_STYLE))
+        art.QueryAt(nullptr,wh,owner,damage,YR_B_HIT_ART,pos,land,false);
+    if (art.mode!=YR_B_ART_KEEP) {
+        art.DrawAt(nullptr,&wh,owner,damage,pos,pos,wh.IsBright);
+        return;
+    }
+    const auto* type=Combat_Anim(damage,&wh,land,pos);
+    if (!type || (type->End<0 && !type->Get_Image_Data())) return;
+    if (auto* anim=new AnimClass(type,pos,0,1,ShapeFlags_Type(0x2600),art.Depth(pos))) {
+        if (anim->IsInLimbo) { anim->Release(); return; }
+        BindOwnedAnimation(*anim,nullptr,owner);
+        Mark_Bright_Anim(anim,&wh);
+    }
 }

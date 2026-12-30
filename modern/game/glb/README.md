@@ -1,32 +1,35 @@
 # GLB unit import for the x64 engine
 
-GLB support is a build option. The normal build has no new dependencies.
-The enabled build uses DiligentTools GLTF::Document with a bounded, memory-only
-file callback. The game supplies the bytes through CCFileClass. No GLB relative
-paths are resolved. Stock MIX and loose file lookup still apply.
+The regular `yr_game_x64` build includes GLB support by default. The game
+supplies a bounded buffer through CCFileClass using its normal loose file
+and MIX lookup. The parser has no filesystem callbacks. Embed textures in the
+GLB so that the game's image decoder can read them from the same buffer.
 
 ## Building on Windows
 
 Run in a VS 2026 x64 developer shell at the engine root with the normal game
-prerequisites and Python available. Set the path to your existing FFmpeg SDK
+prerequisites. Set the path to your existing FFmpeg SDK
 as in the regular game build when native media playback is required.
 
 ```powershell
-$deps = "$PWD/build/DiligentEngine"
-git clone --no-checkout https://github.com/DiligentGraphics/DiligentEngine.git $deps
-git -C $deps checkout --detach 934e33d286c0bab112d3063c63e583963ca47306
-git -C $deps submodule update --init DiligentCore DiligentTools
-git -C "$deps/DiligentCore" submodule update --init ThirdParty/xxHash
-git -C "$deps/DiligentTools" submodule update --init
-cmake -S . -B build/glb -G "Visual Studio 18 2026" -A x64 -T v145 -DYR_DILIGENT_DIR="$deps" -DTIBSUN_CODE_DIR="$PWD/reference/tibsun/code"
+cmake -S . -B build/glb -G "Visual Studio 18 2026" -A x64 -T v145 -DBUILD_TESTING=ON -DTIBSUN_CODE_DIR="$PWD/reference/tibsun/code"
 cmake --build build/glb --config Release --parallel 3 --target yr_game_x64 yr_glb_check yr_game_rgb888_check yr_game_hdr_bloom_check yr_game_voxel_check yr_dx11_voxel_projection_check
 ctest --test-dir build/glb -C Release -R "^(yr_glb_(import|hardware|warp)|yr_game_(rgb888|hdr_bloom|voxel)_(hardware|warp)|voxel_projection_(hardware|warp))$" --output-on-failure
 ```
 
-The Diligent configure step can fetch dependencies and Python packages. DiligentFX,
-samples, Draco and the AVX2 release override are disabled. The existing DX11
-presenter, CPU rasterizer, embedded shader verification and game asset cache
-remain in charge. Do not ship the test executable as the game.
+An explicit `-DYR_ENABLE_GLB=OFF` produces a VXL-only build and keeps the
+protocol UI's PNG decoder. The default build needs no Diligent checkout,
+network access for GLB, extra DLL, or changes to the original art. Existing
+`YR_DILIGENT_DIR` values may still supply the parser headers from a matching
+checkout. Clear that cache value to use the bundled versions.
+
+The headers in `third_party` come from the DiligentTools tree at
+`2bf8d521cf6972c0be8779089c0923bef5fb8bd8` (ThirdParty/tinygltf/tiny_gltf.h)
+and its nlohmann/json submodule at `55f93686c01528224f448c19128836e7df245f72`
+(single_include/nlohmann/json.hpp). Both MIT notices are included alongside
+the headers and in the enabled game executable as RCDATA resources.
+The bundled header comments omit personal contact email addresses but
+retain author names, copyright notices and license terms.
 
 ## Import contract
 

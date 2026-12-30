@@ -748,7 +748,11 @@ static bool AreaEffect(SuperClass &sw, Cell const &cell)
     if (type == SUPER_GENERIC_WARHEAD || (mutate && explosion)) {
         auto pos = Map[cell].Center_Coord();
         if (Map[cell].IsUnderBridge) pos.Z += BRIDGE_LEPTON_HEIGHT;
-        Explosion_Damage(pos,cfg.Damage != INT_MIN ? cfg.Damage : mutate ? 10000 : 0,nullptr,wh,false,sw.House);
+        const int damage=cfg.Damage != INT_MIN ? cfg.Damage : mutate ? 10000 : 0;
+        auto* owner=sw.House;
+        const int result=Explosion_Damage(pos,damage,nullptr,wh,false,owner);
+        if (type==SUPER_GENERIC_WARHEAD && result!=2)
+            GameExtensions::Battle::WarheadImpact(*wh,owner,{pos.X,pos.Y,pos.Z},damage);
         return true;
     }
     const int duration = cfg.Duration < 0 ? (force ? Rule->ForceShieldDuration : Rule->IronCurtainDuration) : cfg.Duration;
@@ -870,12 +874,20 @@ bool Engine::End(SuperClass &sw)
 
 }
 namespace AresSW {
-static bool Execute(SuperClass &sw, Cell const &cell, bool player)
+static bool Execute(SuperClass &sw, Cell const &cell, bool player, bool direct, bool &detonated)
 {
     if (AresDelivery::Handles(*sw.Class)) return AresDelivery::Launch(sw,cell,player);
     if (AresPowers::Handles(*sw.Class)) return AresPowers::Launch(sw,cell,player);
     switch (sw.Class->Type) {
-        case SUPER_GENERIC_WARHEAD: case SUPER_SONAR_PULSE: case SUPER_PSYCHIC_REVEAL:
+        case SUPER_GENERIC_WARHEAD:
+            // Detonate.Weapon / Detonate.Warhead may be the entire payload.
+            // Preserve rejection of an empty super and do not dispatch it twice.
+            if (sw.Class->SW.Warhead < 0) {
+                detonated=GameExtensions::Battle::SuperDetonation(sw,cell.X,cell.Y,direct);
+                return detonated;
+            }
+            [[fallthrough]];
+        case SUPER_SONAR_PULSE: case SUPER_PSYCHIC_REVEAL:
         case SUPER_IRON_CURTAIN: case SUPER_FORCE_SHIELD: case SUPER_GENETIC_CONVERTER:
             return AreaEffect(sw,cell);
         default: return false;
@@ -924,18 +936,19 @@ static Result ApplyStrike(SuperClass &action, Cell const &cell, SuperClass*& com
         ~Guard() { source.Firing = false; }
     } guard{sw};
     sw.Firing = true;
+    bool detonated = false;
     if (kind == SUPER_CHRONO_SPHERE) {
         if (sw.House->ChronoSourceIndex >= 0) return Result::Rejected;
-        return Execute(sw, cell, false) ? Result::Selected : Result::Rejected;
+        return Execute(sw, cell, false, true, detonated) ? Result::Selected : Result::Rejected;
     }
     const bool deferred = kind == SUPER_UNIT_DELIVERY && sw.Class->SW.Deferment != 0;
     if (deferred) {
         if (!ScheduleDelivery(sw, cell)) return Result::Rejected;
-    } else if (!Execute(action, cell, false)) return Result::Rejected;
+    } else if (!Execute(action, cell, false, true, detonated)) return Result::Rejected;
     if (warp) sw.House->ChronoSourceIndex = -1;
     GameExtensions::Counters::ApplySuperLinks(sw);
     committed=&sw;
-    GameExtensions::Battle::SuperPlan(sw,cell.X,cell.Y,true,false);
+    GameExtensions::Battle::SuperPlan(sw,cell.X,cell.Y,true,false,detonated);
     GameExtensions::Phase3Rules::ApplyLimboKill(*sw.House,*sw.Class);
     Visual(sw, cell);
     Notify(sw, AresSW::Launch);
@@ -1038,7 +1051,8 @@ static Result CheckedOrder(SuperClass &action, Cell const &target, bool player, 
         ~Guard() { Source.Firing = false; }
     } guard{sw};
     sw.Firing = true;
-    if (!save && !warp && sw.Class->Type == SUPER_CHRONO_SPHERE) return Execute(sw,cell,player) ? Result::Selected : Result::Rejected;
+    bool detonated = false;
+    if (!save && !warp && sw.Class->Type == SUPER_CHRONO_SPHERE) return Execute(sw,cell,player,false,detonated) ? Result::Selected : Result::Rejected;
 
     // Capture the recipient before Execute can remove or convert the target.
     HouseClass* counterRecipient=nullptr;
@@ -1059,7 +1073,7 @@ static Result CheckedOrder(SuperClass &action, Cell const &target, bool player, 
     } else if (custom) {
         if (!(GameExtensions::Counters::Run(YR_CT_SUPER,sw.House,sw.Class->Name(),nullptr,nullptr,1)&YR_CT_HANDLED))
             return Result::Rejected;
-    } else if (!battery && !Execute(action,cell,player)) {
+    } else if (!battery && !Execute(action,cell,player,false,detonated)) {
         if (player) Notify(sw,Abort);
         return Result::Rejected;
     }
@@ -1094,7 +1108,7 @@ static Result CheckedOrder(SuperClass &action, Cell const &target, bool player, 
     committed=&sw;
     if (!noCell && cell!=CELL_NONE) planCell=cell;
     GameExtensions::Battle::SuperPlan(sw,planCell==CELL_NONE ? -1 : planCell.X,
-        planCell==CELL_NONE ? -1 : planCell.Y,false,false);
+        planCell==CELL_NONE ? -1 : planCell.Y,false,false,detonated);
     GameExtensions::Phase3Rules::ApplyLimboKill(*sw.House,*sw.Class);
     if (save) return Result::Activated;
     Visual(sw,cell);

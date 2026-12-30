@@ -1003,6 +1003,7 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
         pending[i]=item;
     }
     const bool launch=event.stage==YR_B_TRIGGER_PLAN && event.kind==YR_B_AFTER_SUPER;
+    bool accepted=false;
     YR_TechnoRefV1 provider{};
     if (launch) {
         auto* h=House(event.owner);
@@ -1074,9 +1075,12 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
             info.status=ApplyPayload(&row,&info.result,&event,int(i));
         } else info.status=launch ? SuperPayload(pending[i],event,provider,&info.result,int(i)) :
             ApplyPayload(&pending[i],&info.result,&event,int(i));
+        if (launch && info.status==YR_SIM_SAMPLED) accepted=true;
         if (Enabled(receipt.stage)) Reduce(receipt);
     }
-    return true;
+    // A standalone detonation must actually commit before a super can charge
+    // the player. A stale provider or rejected payload isn't a successful shot.
+    return !launch || accepted;
 }
 
 #include "yrpp_b_extra_warheads.inc"

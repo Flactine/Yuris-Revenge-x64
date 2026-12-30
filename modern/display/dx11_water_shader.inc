@@ -26,17 +26,23 @@ float BankNear(uint2 at, uint distance) {
     return any(tags == 0x40000000u) ? 1.0 : 0.0;
 }
 
-// Sample only a still-valid building reflection on visible water. Never
+float3 ReflectedColor(uint2 src, uint tag) {
+    [branch] if (tag & 0x08000000u)
+        return UnpackFramePixel(reflectionRows[src.y * frameSize.x + src.x]);
+    return UnpackFramePixel(LoadPixel(src));
+}
+
+// Sample only a still-valid reflection on visible water. Never
 // borrow the color of an intervening land, shroud or UI pixel.
-float3 WallNeighbor(int2 at, float3 fallback) {
+float3 WallNeighbor(int2 at, float3 fallback, uint kind) {
     if (at.x < int(bloomWorld.x) || at.x >= int(bloomWorld.z)) return fallback;
     uint i = at.y * frameSize.x + at.x;
     uint row = reflectionRows[i];
-    [branch] if (row > bloomWorld.y && (waterPlane[i] & 0x80000000u)) {
+    [branch] if (row > bloomWorld.y && row <= bloomWorld.w && (waterPlane[i] & 0x80000000u)) {
         uint2 src = uint2(at.x, row - 1u);
         uint source = waterPlane[src.y * frameSize.x + src.x];
-        if ((source >> 16) && !(source & 0xc0000000u) && (source & 65535u) == uint(at.y) + 1u)
-            return UnpackFramePixel(LoadPixel(src));
+        if ((source & 0xff0000u) && (source & 0xf3000000u) == kind && (source & 65535u) == uint(at.y) + 1u)
+            return ReflectedColor(src, source);
     }
     return fallback;
 }
@@ -65,15 +71,20 @@ float3 ApplyWater(float3 base, float2 pixel, uint2 at, uint tag) {
         [branch] if (all(sampleAt >= int2(bloomWorld.xy)) && all(sampleAt < int2(bloomWorld.zw))) {
             uint i = sampleAt.y * frameSize.x + sampleAt.x;
             uint row = reflectionRows[i];
-            [branch] if (row && row > bloomWorld.y && (waterPlane[i] & 0x80000000u)) {
+            [branch] if (row > bloomWorld.y && row <= bloomWorld.w && (waterPlane[i] & 0x80000000u)) {
                 uint2 src = uint2(sampleAt.x, row - 1u);
-                // Reject occluded sources, including later HUD and shroud draws.
+                // Reject world occlusion. UI covering a donor retains its
+                // original color, while UI covering water still masks the effect.
                 uint source = waterPlane[src.y * frameSize.x + src.x];
-                if ((source & 65535u) == uint(sampleAt.y) + 1u && !(source & 0xc0000000u)) {
+                if ((source & 65535u) == uint(sampleAt.y) + 1u && !(source & 0xf0000000u)) {
                     float fade = light * saturate(1 - (sampleAt.y - float(src.y)) / 448.0);
-                    float3 reflected = UnpackFramePixel(LoadPixel(src));
-                    [branch] if (source >> 16) {
-                        float d = float(source >> 16) - 1.0;
+                    float3 reflected = ReflectedColor(src, source);
+                    [branch] if (source & 0xff0000u) {
+                        uint kind = source & 0x03000000u;
+                        bool swimmer = kind == 0x02000000u;
+                        // A swimmer exposes only a few rows, a hull tens of
+                        // rows. Scale the same shipyard falloff to each size.
+                        float d = (float((source >> 16) & 255u) - 1.0) * (swimmer ? 11.0 : (kind ? 2.0 : 1.0));
                         // Fade before the silhouette breaks up. Strong waves
                         // shorten the tail without erasing the contact edge.
                         float limit = 132.0 - 20.0 * waveStrength;
@@ -81,9 +92,10 @@ float3 ApplyWater(float3 base, float2 pixel, uint2 at, uint tag) {
                         // Replace the unit fade rather than attenuating the
                         // same reflection twice, particularly in dark water.
                         fade = max(light, 0.8) * (1 - smoothstep(28.0, limit, d)) * (1 - smoothstep(4.0, 20.0, bend));
+                        if (swimmer) fade *= 0.65;
                         [branch] if (d > 16 && fade > 0) {
-                            float3 sides = WallNeighbor(sampleAt - int2(1,0), reflected)
-                                         + WallNeighbor(sampleAt + int2(1,0), reflected);
+                            float3 sides = WallNeighbor(sampleAt - int2(1,0), reflected, kind)
+                                         + WallNeighbor(sampleAt + int2(1,0), reflected, kind);
                             reflected = lerp(reflected, sides * 0.5, 0.5 * smoothstep(16.0, 48.0, d));
                         }
                     }

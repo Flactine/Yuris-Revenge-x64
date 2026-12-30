@@ -62,7 +62,7 @@ int wmain(int argc, wchar_t** argv)
         return out.good();
     };
     for (const auto* name : {"Rasterize", "Rasterize888", "RasterizeFine", "RasterizeFine888", "RasterizeTerrain", "RasterizeTerrain888", "RasterizeHud888", "RasterizeVehicles", "RasterizeVehicles888", "RasterizeMixed", "RasterizeMixed888",
-                            "RasterizeHud", "RasterizeSprites", "RasterizeSprites888", "RasterizeBlends", "RasterizeBlends888", "CaptureWarp", "CaptureWarp888", "OrderedRLE", "OrderedRLE888", "Chrono", "Chrono888", "RasterAntialias", "RasterAntialias888"})
+                            "RasterizeHud", "RasterizeSprites", "RasterizeSprites888", "RasterizeBlends", "RasterizeBlends888", "CaptureWarp", "CaptureWarp888", "OrderedRLE", "OrderedRLE888", "Chrono", "Chrono888", "RasterAntialias", "RasterAntialias888", "ProjectWaterContacts"})
         if (!emit(name, CompileSpriteProgram)) return 1;
     for (const auto* name : {"Project", "ProjectGroup", "ProjectDepth", "Compose", "ComposeBaked", "ComposeShadow", "ComposeBakedShadow", "ComposeBatch"})
         if (!emit(name, CompileVoxelProgram)) return 1;

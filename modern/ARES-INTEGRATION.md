@@ -13,6 +13,16 @@
 
 本地目录核对基线：原版修复 `bugfixes/type1/index.html` **56 项**，模组逻辑修正 `bugfixes/type2/index.html` **84 项**，性能修正 `bugfixes/type3/index.html` **10 项**。此前在线原版目录的 54 项已有完成记录；本地目录另外列出的两项现已补充核对、修复和专项，详见下文及逐项清单。
 
+## SHP 朝向、生产来源与超武命中表现
+
+核对 Ares 3.0p1 的 `new/facings.html`、`buildings/spyeffects.html`、`superweapons/types/genericwarhead.html`、`superweapons/types/empulse.html`。Phobos 的附加标签与弹道另见 [扩展记录](PHOBOS-EXTENSION.md)。
+
+- SHP 载具按素材的 `Facings` 对车体方向取最近帧，保留八分之一圈的素材起始偏移。行走、站立、开火、阴影和编队预览共用方向规则。炮塔仍有独立朝向。
+- `Production.FromAirport=yes` 的 Jumpjet 采用 `SpyEffect.AircraftVeterancy`，其他陆地载具采用 `SpyEffect.VehicleVeterancy`，海军保持独立。训练和 SHP、PCX 图标都按此区分。机场代理交付时保留较高的有效经验。配置重工时使用 Ares 的 VehicleVeterancy 拼写。
+- GenericWarhead 在伤害结算后只选取命中动画，保留水陆、桥面、归属、零伤害与禁用规则。仅配置 Phobos 引爆载荷的超武需实际成功才消耗。EMPulse.TargetSelf 的即时弹体使用建筑中心与发射阵营。
+- 方向计算、生产来源查询、目标转格和单次命中均直接访问现有状态。只有要求同时播放多项动画时按已有动画列表逐项创建，每次命中各创建一次，未新增对象表扫描、逐帧缓存或存档字段。
+- `tools/test-native-ares.ps1 -Suite phobos` 覆盖 8、16、32 向素材。使用 `-Suite ordnance -PhobosDll <路径> -KaleidoscopeDll <路径>` 核对生产与图标、弹头动画、炮位自爆、付费和免费连携、抛物线与二级分裂。
+
 ## 第一批原版修复
 
 | 修复 | 原生入口 | 对照条件 |
