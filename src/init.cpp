@@ -107,7 +107,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_screenshot.h"
 #include "game/hotkey_settings.h"
-#include <string_view>
+#include <string>
 #include <unordered_map>
 #endif
 #include "egos.h"
@@ -5728,7 +5728,9 @@ bool Init_Hotkeys(void)
 	if (ini.Load(file, false)) {
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		std::unordered_map<std::string_view,const CommandClass*> commands;
+		// Numbered team and taunt commands reuse a formatting buffer. Own
+		// each name before the next Get_Unique_Name() overwrites it.
+		std::unordered_map<std::string,const CommandClass*> commands;
 		commands.reserve(AllCommands.Count());
 		for (int i=0;i<AllCommands.Count();++i) commands.emplace(AllCommands[i]->Get_Unique_Name(),AllCommands[i]);
 		std::vector<YR::Input::Bindings<CommandClass>::Entry> loaded;

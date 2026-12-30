@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <algorithm>
-#include <cstring>
+#include <string>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -26,6 +26,11 @@ private:
     std::vector<Entry> entries;
     std::unordered_map<const Command*, size_t> positions;
     std::unordered_map<int, Snapshot> groups;
+    static bool NameBefore(const Command* a,const Command* b) {
+        // A second query can overwrite the first command's scratch name.
+        const std::string left(a->Get_Unique_Name());
+        return left < b->Get_Unique_Name();
+    }
     void Erase_Entry(const Command* command) {
         const auto found=positions.find(command);
         const size_t slot=found->second;
@@ -88,9 +93,7 @@ public:
             group->push_back(entry.command);
         }
         for (auto& [key,group] : staging) {
-            std::sort(group->begin(),group->end(),[](const Command* a,const Command* b) {
-                return std::strcmp(a->Get_Unique_Name(),b->Get_Unique_Name())<0;
-            });
+            std::sort(group->begin(),group->end(),NameBefore);
             next.groups.emplace(key,std::move(group));
         }
         entries.swap(next.entries);
@@ -103,9 +106,7 @@ public:
         Remove_Command(command);
         const auto previous=At(key);
         auto next=previous ? std::make_shared<Group>(*previous) : std::make_shared<Group>();
-        const auto place=std::lower_bound(next->begin(),next->end(),command,[](const Command* a,const Command* b) {
-            return std::strcmp(a->Get_Unique_Name(),b->Get_Unique_Name())<0;
-        });
+        const auto place=std::lower_bound(next->begin(),next->end(),command,NameBefore);
         next->insert(place,command);
         positions.emplace(command,entries.size());
         entries.push_back({key,command});

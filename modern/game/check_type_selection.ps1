@@ -13,8 +13,11 @@ if (!(Test-Path -LiteralPath (Join-Path $build 'modern/game/Release/gamemd_x64.e
     throw 'Build the full x64 game in Release first.'
 }
 
+$projectFile = Join-Path $build 'modern/game/yr_game_x64.vcxproj'
+$project = if (Test-Path -LiteralPath $projectFile) { Get-Content -LiteralPath $projectFile -Raw }
+$runtime = if ($project -match '<RuntimeLibrary>MultiThreaded</RuntimeLibrary>') { '/MT' } else { '/MD' }
 $fixture = Join-Path $output 'type_selection_check.obj'
-& cl.exe /nologo /c /std:c++20 /O2 /EHsc /MD /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /Zc:strictStrings- `
+& cl.exe /nologo /c /std:c++20 /O2 /EHsc $runtime /DNDEBUG /DWIN32 /DYR_MODERN_BUILD /Zc:strictStrings- `
     "/I$build/legacy-headers" "/I$PSScriptRoot/.." "/Fo$fixture" (Join-Path $PSScriptRoot 'type_selection_check.cpp')
 if ($LASTEXITCODE) { throw 'Type selection fixture compilation failed.' }
 

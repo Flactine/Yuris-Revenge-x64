@@ -39,6 +39,7 @@
 #include <filesystem>
 #include <fstream>
 
+void Init_Commands();
 bool Init_Hotkeys();
 bool __fastcall Command_Allows_Key(int key);
 
@@ -99,6 +100,111 @@ bool Select_Type()
         std::fputs("FAIL: the production type-selection command accessed an invalid address\n", stderr);
         return false;
     }
+}
+
+namespace fs=std::filesystem;
+struct SettingsDirectory {
+    fs::path previous=fs::current_path();
+    fs::path parent=fs::absolute(fs::temp_directory_path()).lexically_normal();
+    fs::path path=parent/(L"YRHotkey-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
+    SettingsDirectory() {
+        if (parent!=parent.root_path() && parent.filename().empty()) parent=parent.parent_path();
+        Require(path.is_absolute() && path.parent_path()==parent,"verify the absolute owned settings directory");
+        Require(fs::create_directory(path),"create an owned isolated settings directory");
+        fs::current_path(path);
+    }
+    ~SettingsDirectory() {
+        fs::current_path(previous);
+        if (path.is_absolute() && path.parent_path()==parent && path.filename().wstring().starts_with(L"YRHotkey-")) fs::remove_all(path);
+    }
+};
+
+void Check_Numeric_Groups(KeyboardClass& keyboard,SelectionUnit& first,SelectionUnit& second,
+                          SelectionUnit& other,SelectionUnit& hostile)
+{
+    Require(!CurrentObject.Count() && AllCommands.Count()==0,"empty selection and catalog before numeric groups");
+    SettingsDirectory directory;
+    {
+        std::ofstream file("KEYBOARDMD.INI");
+        file << "[Hotkey]\n";
+        for (int n=1;n<=10;++n) {
+            const int key=KN_0+n%10;
+            file << "TeamCreate_" << n << '=' << (key|KN_CTRL_BIT) << '\n'
+                 << "TeamSelect_" << n << '=' << key << '\n'
+                 << "TeamAddSelect_" << n << '=' << (key|KN_SHIFT_BIT) << '\n'
+                 << "TeamCenter_" << n << '=' << (key|KN_ALT_BIT) << '\n';
+        }
+        file << "Taunt_1=116\nTaunt_8=123\n";
+    }
+    auto* previous=Keyboard;
+    Keyboard=&keyboard;
+    const bool voice=AllowVoice;
+    YR::Input::Bindings<CommandClass> saved;
+    saved.Swap(HotkeyCommands);
+    Init_Commands();
+    auto press=[](int value) {
+        KeyNumType down=KeyNumType(value);
+        Keyboard_Process(down);
+        KeyNumType up=KeyNumType(value|KN_RLSE_BIT);
+        Keyboard_Process(up);
+    };
+    // The five groups of stock commands format names in one shared buffer.
+    // A subsequent name lookup must not invalidate any previously loaded key.
+    for (int n=1;n<=10;++n) {
+        const int key=KN_0+n%10;
+        const auto bound=[&](int modifiers,const char* prefix) {
+            const auto* command=HotkeyCommands[key|modifiers];
+            return command && std::string(prefix)+std::to_string(n)==command->Get_Unique_Name();
+        };
+        Require(bound(KN_CTRL_BIT,"TeamCreate_") && bound(0,"TeamSelect_") &&
+            bound(KN_SHIFT_BIT,"TeamAddSelect_") && bound(KN_ALT_BIT,"TeamCenter_"),
+            "all numeric team bindings survive registration of later teams and taunts");
+    }
+    Require(HotkeyCommands[116] && !std::strcmp(HotkeyCommands[116]->Get_Unique_Name(),"Taunt_1"),
+        "numbered taunts also keep their own bindings");
+    const auto* one=HotkeyCommands[KN_CTRL_BIT|KN_1];
+    const auto* two=HotkeyCommands[KN_CTRL_BIT|KN_2];
+    YR::Input::Bindings<CommandClass> duplicate;
+    duplicate.Replace({{KN_J,two},{KN_J,one}});
+    Require(duplicate[KN_J]==one,"shared numbered commands are ordered by the original names");
+    duplicate.Remove_Command(one);
+    duplicate.Add_Index(KN_J,one);
+    Require(duplicate[KN_J]==one,"editing a shared key preserves numeric command order");
+    const int enemyGroup=hostile.Group;
+    hostile.Group=0;
+    Require(first.Select() && second.Select(),"select two units for team 1");
+    press(KN_CTRL_BIT|KN_1);
+    Require(first.Group==0 && second.Group==0 && other.Group!=0 && hostile.Group==0,
+        "Ctrl+1 writes only the local selection to team 1");
+    first.Unselect();
+    second.Unselect();
+    Require(other.Select(),"select a different unit before recalling the team");
+    press(KN_1);
+    Require(first.IsSelected && second.IsSelected && !other.IsSelected && !hostile.IsSelected &&
+        CurrentObject.Count()==2,"1 recalls both team members and replaces the previous selection");
+    first.Unselect();
+    press(KN_CTRL_BIT|KN_1);
+    Require(first.Group==-1 && second.Group==0 && hostile.Group==0,"reassignment releases old local members only");
+    second.Unselect();
+    Require(other.Select(),"prepare additive recall");
+    press(KN_SHIFT_BIT|KN_1);
+    Require(other.IsSelected && second.IsSelected && !first.IsSelected && !hostile.IsSelected,
+        "Shift+1 adds the reassigned group");
+    press(KN_CTRL_BIT|KN_0);
+    Require(second.Group==9 && other.Group==9,"Ctrl+0 assigns the tenth group");
+    while (CurrentObject.Count()) CurrentObject[0]->Unselect();
+    press(KN_0);
+    Require(second.IsSelected && other.IsSelected && CurrentObject.Count()==2,"0 recalls the tenth group");
+    while (CurrentObject.Count()) CurrentObject[0]->Unselect();
+    second.Group=other.Group=-1;
+    hostile.Group=enemyGroup;
+    AllowVoice=voice;
+    Keyboard=previous;
+    YR::Input::Clear_Hotkey_State();
+    for (int i=0;i<AllCommands.Count();++i) delete AllCommands[i];
+    AllCommands.Clear();
+    saved.Swap(HotkeyCommands);
+    std::puts("PASS: numeric group INI registration, Ctrl+1, 1, reassignment, Shift+1 and Ctrl+0");
 }
 
 void Check_Shared_Hotkeys(KeyboardClass& keyboard,ScenarioClass& scenario)
@@ -172,22 +278,7 @@ void Check_Shared_Hotkeys(KeyboardClass& keyboard,ScenarioClass& scenario)
     HotkeyCommands.Clear();
     Require(AllCommands.Count()==0,"isolated fixture owns the command catalog");
     {
-        namespace fs=std::filesystem;
-        struct SettingsDirectory {
-            fs::path previous=fs::current_path();
-            fs::path parent=fs::absolute(fs::temp_directory_path()).lexically_normal();
-            fs::path path=parent/(L"YRHotkey-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));
-            SettingsDirectory() {
-                if (parent!=parent.root_path() && parent.filename().empty()) parent=parent.parent_path();
-                Require(path.is_absolute() && path.parent_path()==parent,"verify the absolute owned settings directory");
-                Require(fs::create_directory(path),"create an owned isolated settings directory");
-                fs::current_path(path);
-            }
-            ~SettingsDirectory() {
-                fs::current_path(previous);
-                if (path.is_absolute() && path.parent_path()==parent && path.filename().wstring().starts_with(L"YRHotkey-")) fs::remove_all(path);
-            }
-        } directory;
+        SettingsDirectory directory;
         std::puts("PASS: isolated hotkey configuration directory");
         { std::ofstream file("KEYBOARDMD.INI"); file<<"[Hotkey]\nUNKNOWN_EXTENSION=314\n[Unrelated]\nKeep=42\n"; }
         AllCommands.Add(&alpha);
@@ -408,6 +499,8 @@ int main()
         PlanningNodeClass::PlanningModeActive = false;
         while (CurrentObject.Count()) CurrentObject[CurrentObject.Count() - 1]->Unselect();
     }
+
+    Check_Numeric_Groups(keyboard,seed,visible,other,hostile);
 
     // Exercise both event rings across wrap, growth and reset.
     auto burst = [](auto& queue) {
