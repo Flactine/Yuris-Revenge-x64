@@ -15,7 +15,7 @@ namespace YR::Display {
 inline bool Queue_Voxel_Area(Surface& target, const Rect& area, int bottom, const Rect& source,
     const VoxelProjectionInput& projection, const RLEBlitter* blitter, int adjust,
     ZGradientType gradient, int brightness, unsigned short tint, int topMargin = -1,
-    std::span<const unsigned char> receiver = {})
+    std::span<const unsigned char> receiver = {}, bool hullImage = false)
 {
     // ConvertClass constructs the direct and RLE formats from identical
     // mask, intensity and lighting tables. The RLE format exposes those tables.
@@ -58,7 +58,7 @@ inline bool Queue_Voxel_Area(Surface& target, const Rect& area, int bottom, cons
     }
     draw.view.depth = CaptureGradient(gradient).Begin(DepthBuffer->Get_Scroll(),
         area.Y - z.Y, bottom - z.Y, adjust, false);
-    const bool queued = Try_Queue_Voxel(draw, projection, source, receiver);
+    const bool queued = Try_Queue_Voxel(draw, projection, source, receiver, hullImage);
     target.Unlock();
     return queued;
 }

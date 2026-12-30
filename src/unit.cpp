@@ -193,6 +193,7 @@ namespace Unsorted { }
 #include "game/draw_projection.h"
 #include "game/render_actor.h"
 #include "game/vehicle_projection.h"
+#include "display/water_settings.h"
 #include "game/voxel_blit.h"
 #include "game/gpu_shroud.h"
 #include "game/voxel_shadow.h"
@@ -3887,6 +3888,12 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	// Resolve subscribed pictures once. A pass-through provider must not
 	// disable the entire vehicle projection, its sun cast or reflection.
 	const bool canProject = canCapture && !rigLayout;
+	// Only plain opaque hulls use the paired pass. Cloak, warp and
+	// per-part remaps keep the existing visible-pixel contact path.
+	const bool reflectHull = canProject && visual == VISUAL_NORMAL && !partFlags &&
+		YR::Display::waterProfile.contact == YR::Display::WaterProfile::Contact::Hull &&
+		YR::Display::waterCamera.enabled && YR::Display::waterCamera.reflection > 0 &&
+		!IsSinking && !DiveDepth && (Class->Naval || drawclass->Naval);
 	YR::Display::VehicleProjection vehicle(Class->UseBuffer);
 	auto& parts = vehicle.parts;
 	auto& projection = vehicle.projection;
@@ -4036,7 +4043,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			Matrix3D barrel_matrix;
 			if (turret_cached && (!has_barrel || barrel_cached)
 #if defined(YR_X64_DX11)
-				&& !sunCaster && !pictureOverride
+				&& !sunCaster && !pictureOverride && !reflectHull
 #endif
 			) {
 #if defined(YR_X64_DX11)
@@ -4260,10 +4267,27 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 					}
 					const auto flags = Unit_Art_Flags(*this, partFlags);
 					const auto area = dest + rect.Top_Left();
+					const auto* blitter = converter->RLEBlitter_From_Flags(flags);
+					const auto gradient = split ? ZGRAD_90DEG : YR::Display::HullGradient(*this);
 					projected = YR::Display::Queue_Voxel_Area(*old_surface, area, area.Y + area.Height,
-						source + cliprect.Top_Left(), input, converter->RLEBlitter_From_Flags(flags),
-						z, split ? ZGRAD_90DEG : YR::Display::HullGradient(*this), brightness, tint);
+						source + cliprect.Top_Left(), input, blitter, z, gradient, brightness, tint);
 					if (projected) UnitCompositeDirtyRect = dirty;
+					if (projected && reflectHull && !shrouded) {
+						// Clip independently: a mast below the waterline can reach
+						// beyond the original sprite. Keep the hull's dirty bounds.
+						YR::Display::UnitVoxelProjection image(Class->UseBuffer);
+						if (vehicle.Reflect(image, cliprect)) {
+							Rect from = image.Bounds();
+							Rect to = placement.Destination(from);
+							if (XSurface::Clip_Software_Copy(to, rect, old_surface->Get_Rect(), from, cliprect, cliprect)) {
+								const auto mirror = image.View(input.indexTranslation.data());
+								const auto target = to + rect.Top_Left();
+								YR::Display::Queue_Voxel_Area(*old_surface, target, target.Y + target.Height,
+									from + cliprect.Top_Left(), mirror, blitter, z, gradient, brightness, tint,
+									-1, {}, true);
+							}
+						}
+					}
 				} else if (YR::Display::Is_Valid_Voxel_Projection(input)) {
 					// Keep reserved keys and the unclipped sinking anchor. The body
 					// contributes no pixels, but its shadow may still be visible.

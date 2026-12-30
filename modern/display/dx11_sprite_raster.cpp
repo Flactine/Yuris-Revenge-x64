@@ -667,7 +667,7 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
         }
         [branch] if ((nativePlanes & 16u) && command.mode != ShadowMode && !overlay) {
             uint tag = 0;
-            [branch] if ((nativePlanes & 32u) && (command.tint & 0x80000000u) &&
+            [branch] if ((nativePlanes & 32u) && (command.tint & 0x80000000u) && (command.tint >> 16) != 0xd100u &&
                     (command.mode == 0u || command.mode == IndexedMode || command.mode == VoxelMode ||
                         (command.mode >= Blend25Mode && command.mode <= Blend75Mode))) {
                 if (command.tint & 0x40000000u) {
@@ -1663,6 +1663,31 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                 for (uint column = max(firstX, x); column < end; ++column)
                     DisturbWater(scanline + column, float2(column, thread.y) -
                         float2(command.baseZ, asint(command.shadeOffset)), command.tint / 255.0, command.paletteOffset);
+            }
+        } else if (!mixed && command.mode == VoxelMode && (command.tint >> 16) == 0xd000u) {
+            // A reflected hull is an image, never a scene draw, even if the
+            // reflection UAV was unavailable. A span owns each destination.
+            // 0x40 wins over concurrent row scatters, 0x80 is reserved for
+            // donors saved by the HUD. Water and dry donors are disjoint.
+            [branch] if (nativePlanes & 32u) {
+                uint start = (command.voxelSlot - voxelBase) * 65536u +
+                    (command.voxelY + row) * 256u + command.voxelX;
+                for (uint col = max(x, firstX); col < end; ++col) {
+                    uint index = projected[start + (col - x)] & 255u;
+                    uint at = scanline + col;
+                    if (!index || !(waterPlane[at] & 0x80000000u)) continue;
+                    uint alpha = SceneAlpha(at);
+                    if (!alpha || alpha >= 256u) continue;
+                    if (command.shadeOffset != 0xffffffffu) index |= tables[command.shadeOffset + alpha];
+                    if (index >= tableCount - command.paletteOffset) continue;
+#ifdef YR_INDEXED_888
+                    uint color = (source888[command.paletteOffset + index] | Promote565(command.tint)) & 0x00ffffffu;
+#else
+                    uint color = (tables[command.paletteOffset + index] | command.tint) & 65535u;
+#endif
+                    uint ignored;
+                    InterlockedExchange(reflectionRows[at], 0x40000000u | color, ignored);
+                }
             }
         } else if (!mixed && (direct || IsSceneEffect(command.mode) || command.mode == 0x403u ||
             command.mode == MaskedLineMode || command.mode == ParametricLineMode ||

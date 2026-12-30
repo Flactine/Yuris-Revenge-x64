@@ -1487,14 +1487,17 @@ int main(int argc, char** argv)
     // The UI itself must remain visible without punching holes into the
     // reflection, tinting it, or suppressing the wave-distorted neighbours.
     const auto withoutUI = draws.size();
+    const auto makeColors = [&](SceneColors888& colors, unsigned red) {
+        colors.Capture(std::span(tables).first(256), 0, SceneColors888::Role::Shades);
+        std::array<BGRA8, 256> palette{};
+        for (unsigned i = 1; i <= 3; ++i) {
+            // Keep low bits that cannot survive a round trip through 565.
+            palette[1] = {i == 1 ? 0xff234183u : i == 2 ? red : 0xff01fe03u};
+            colors.Capture(std::span(tables).first(256*(i+1)), 256*i, SceneColors888::Role::Palette, palette);
+        }
+    };
     SceneColors888 colors;
-    colors.Capture(std::span(tables).first(256), 0, SceneColors888::Role::Shades);
-    std::array<BGRA8, 256> palette{};
-    for (unsigned i = 1; i <= 3; ++i) {
-        // Keep low bits that cannot survive a round trip through 565.
-        palette[1] = {i == 1 ? 0xff234183u : i == 2 ? 0xfffb0107u : 0xff01fe03u};
-        colors.Capture(std::span(tables).first(256*(i+1)), 256*i, SceneColors888::Role::Palette, palette);
-    }
+    makeColors(colors, 0xfffb0107u);
     ColorOutput888 rgb{colors, ColorOutput888::DefaultBudget};
     std::vector<unsigned> detailed;
     CHECK(capture(rough, detailed, false, &rgb));
@@ -1659,5 +1662,72 @@ int main(int argc, char** argv)
     draws.resize(beforeCrane);
     input.commands = draws;
     CHECK(capture(still, off) && off == removed);
+
+    // A one-voxel reflected image is already in screen space. No row
+    // scatter, source-side cutoff, or second reflection below the image.
+    {
+        const std::array<std::uint8_t,13> blob{0,0,0,0,4,0,0,0,0,1,1,0,1};
+        VoxelProjectionInput dot{};
+        dot.bytes = blob;
+        dot.endTable = 4;
+        dot.columnData = 8;
+        dot.xCount = dot.yCount = dot.zCount = 1;
+        dot.strideX = dot.strideY = 1;
+        dot.origin = (128u << 24) | (128u << 8);
+        draws.resize(1); // water
+        input.commands = draws;
+        CHECK(capture(still, removed));
+        std::vector<unsigned> native, high;
+        CHECK(capture(still, high, false, &rgb));
+        CHECK(capture({}, native));
+        rect(32, 32, 96, 96, SceneRasterMode::Voxel, SpriteRasterCommand::HullImage, 512);
+        draws.back().Bind_Voxel(0, 64, 64);
+        CHECK(draws.back().Hull_Image() && !draws.back().Mobile_Water_Contact());
+        input.voxels = {&dot, 1};
+        input.commands = draws;
+        input.rows = rows;
+        CHECK(capture({}, off) && off == native && !raster.Reflection_View());
+        auto disabled = still;
+        disabled.reflection = 0;
+        CHECK(capture(disabled, off) && off == removed && !raster.Reflection_View());
+        CHECK(capture(still, reflected));
+        CHECK(capture(still, detailed, false, &rgb));
+        const unsigned at = 96 * w + 96;
+        CHECK(reflected[at] != removed[at] && detailed[at] != high[at]);
+        CHECK((reflected[at] & 255u) > (removed[at] & 255u));
+        // Exact low-bit comparison is independent of the water's own color.
+        SceneColors888 variant;
+        makeColors(variant, 0xfff80000u);
+        ColorOutput888 other{variant, ColorOutput888::DefaultBudget};
+        CHECK(capture(still, off, false, &other) && off[at] != detailed[at]);
+        // Let a green SHP cast onto the same pixel and its neighbour.
+        // A row scatter must never replace the VXL color, in either order.
+        rect(96, 75, 2, 1, SceneRasterMode::IndexedSprite, 0, 768);
+        draws.back().Set_Water_Line(10);
+        input.commands = draws;
+        input.rows = rows;
+        CHECK(capture(still, off) && off[at] == reflected[at] && off[at+1] != removed[at+1]);
+        std::swap(draws[1], draws[2]);
+        CHECK(capture(still, waves) && waves == off);
+        CHECK(capture(still, off, false, &rgb) && off[at] == detailed[at] && off[at+1] != high[at+1]);
+        std::swap(draws[1], draws[2]);
+        draws.resize(2);
+        reflected[at] = removed[at];
+        detailed[at] = high[at];
+        CHECK(reflected == removed && detailed == high);
+        // A later label or world occluder wins. Never expose the mirror
+        // itself as an opaque scene pixel on a map without visible water.
+        cover(94, 94, 4, 4, 0x07e0);
+        input.commands = draws;
+        input.rows = rows;
+        CHECK(capture(still, reflected) && capture(disabled, off) && off == reflected);
+        draws.resize(2);
+        draws[0].tint = 0;
+        input.commands = draws;
+        CHECK(capture(still, off) && !raster.Reflection_View());
+        input.commands = std::span(draws).first(1);
+        input.voxels = {};
+        CHECK(capture(still, removed) && off == removed);
+    }
     return 0;
 }

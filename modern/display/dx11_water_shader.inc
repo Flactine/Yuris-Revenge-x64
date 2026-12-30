@@ -71,7 +71,12 @@ float3 ApplyWater(float3 base, float2 pixel, uint2 at, uint tag) {
         [branch] if (all(sampleAt >= int2(bloomWorld.xy)) && all(sampleAt < int2(bloomWorld.zw))) {
             uint i = sampleAt.y * frameSize.x + sampleAt.x;
             uint row = reflectionRows[i];
-            [branch] if (row > bloomWorld.y && row <= bloomWorld.w && (waterPlane[i] & 0x80000000u)) {
+            // A mirrored VXL carries its own native color in the row slot.
+            // Test the final receiver again after shroud, scenery and HUD.
+            [branch] if ((row & 0x40000000u) && (waterPlane[i] & 0x80000000u)) {
+                float3 reflected = UnpackFramePixel(row);
+                color = lerp(color, reflected * float3(0.78,0.87,0.97), reflectionStrength * max(light, 0.55));
+            } else if (row > bloomWorld.y && row <= bloomWorld.w && (waterPlane[i] & 0x80000000u)) {
                 uint2 src = uint2(sampleAt.x, row - 1u);
                 // Reject world occlusion. UI covering a donor retains its
                 // original color, while UI covering water still masks the effect.
