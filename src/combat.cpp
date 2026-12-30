@@ -52,6 +52,8 @@
 #include "game/cell_spread.h"
 #include <unordered_set>
 #include "game/extensions/unit_runtime.h"
+#include "game/extensions/sea_coverage.h"
+#include "game/extensions/rules_session.h"
 #include "game/extensions/sling_index.h"
 #include "game/ares_emp.h"
 #include "game/ares_operator.h"
@@ -417,6 +419,9 @@ int __fastcall Explosion_Damage(
 	if (!warhead || Scen->Special.IsInert) return 1;
 	const int oreLevels=GameExtensions::Battle::MapImpact(*warhead,source,house,
 		{coord.X,coord.Y,coord.Z},strength);
+	const auto sea=GameExtensions::Sea::unified && GameExtensions::RulesActive() ?
+		GameExtensions::Sea::Impact(warhead) : GameExtensions::Sea::ImpactRule{};
+	const bool seaPulse=sea.rise && sea.frames!=0;
 	const bool ordinary=strength || warhead->AllowZeroDamage || warhead->EMPDuration || warhead->CurtainDuration || researcher;
 	bool fieldHit=false;
 	int fieldMode=0;
@@ -456,8 +461,10 @@ int __fastcall Explosion_Damage(
 		areaAmmo=Reduce(ask,0,1)!=0;
 	}
 	const bool fracture=GameExtensions::Shield::ProbesBreak(*warhead);
-	const bool onlyBreak=!ordinary && !areaAmmo && !critical;
-	if (onlyBreak && !fracture) return fieldHit ? 0 : 1;
+	// A pure surfacing pulse needs the victim list, not an ordinary blast.
+	// Preserve zero-damage suppression for unrelated recipients and effects.
+	const bool effectsOnly=!ordinary && !areaAmmo && !critical;
+	if (effectsOnly && !fracture && !seaPulse) return fieldHit ? 0 : 1;
 #else
 	if (!strength || Scen->Special.IsInert || warhead == 0) {
 		return 1;
@@ -922,6 +929,21 @@ int __fastcall Explosion_Damage(
 					if (merged) distance=0;
 					if (object->Is_Techno() && GameExtensions::Battle::HitPolicy(YR_B_POLICY_AREA,
 						*static_cast<TechnoClass*>(object),source,house,*warhead,amount,distance).deny) continue;
+					if (GameExtensions::Sea::unified && object->Fetch_RTTI()==RTTI_UNIT) {
+						auto& boat=*static_cast<UnitClass*>(object);
+						// Skip on-hit side effects before they can dispatch extra
+						// damage. Direct and area hits share the same pulse gate.
+						if ((!sea.damage && GameExtensions::Sea::Submerged(boat)) ||
+							(!strength && !warhead->AllowZeroDamage && seaPulse && GameExtensions::Sea::Unified(boat))) {
+							if (affect && seaPulse) {
+								int pulse=0;
+								const int previous=boat.SurfaceDelay;
+								boat.Take_Damage(pulse,distance,warhead,source,false,false,house);
+								if (groups[j].LiveTarget() && boat.SurfaceDelay>previous) hit=true;
+							}
+							continue;
+						}
+					}
 					if (affect && researcher && object->Is_Techno()) {
 						const auto* type=static_cast<TechnoClass*>(object)->Techno_Type_Class();
 						if (type && AresRequirements::Reverse(*researcher,*type)) hit=true;
@@ -930,7 +952,7 @@ int __fastcall Explosion_Damage(
 					// footprint cell with EMP. Do not advance the pulse twice.
 					const bool first=(warhead->EMPDuration || areaAmmo || timing || release || triggerHit || fracture) && object->Is_Techno() &&
 						groups.FirstPulse(object,warhead->MaxAffect);
-					if (!onlyBreak && first && affect && timing) GameExtensions::Battle::TargetTiming(YR_B_AT_DETONATION,
+					if (!effectsOnly && first && affect && timing) GameExtensions::Battle::TargetTiming(YR_B_AT_DETONATION,
 						*static_cast<TechnoClass*>(object),source,house,*warhead,amount,distance,
 						{coord.X,coord.Y,coord.Z});
 					if (first && affect && fracture && GameExtensions::Shield::DetonationBreak(
@@ -938,7 +960,7 @@ int __fastcall Explosion_Damage(
 						hit=true;
 						if (!groups[j].LiveTarget() || !object->IsActive || object->IsInLimbo || object->Strength<=0) continue;
 					}
-					if (onlyBreak) continue;
+					if (effectsOnly) continue;
 					if (first && affect && triggerHit && GameExtensions::Battle::TriggerHit(hitDraws,
 						*static_cast<TechnoClass*>(object),source,house,*warhead,amount,distance,projectile)) {
 						if (source && !attacker.Matches(source)) source=nullptr;

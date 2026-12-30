@@ -722,6 +722,7 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
 }
 void FinalizeRules(const YR_SidebarConfigV2& config) {
     UpgradeWork::Finalize();
+    Sea::Configure(config);
     const auto* weapon = revision ? Lookup<YR_WeaponPolicyV1>(YR_WEAPON_POLICY_SERVICE,1) : nullptr;
     const auto* counters=(revision || counterRevision) ? CounterApi() : nullptr;
     const auto* unit=revision ? Units::Policy() : nullptr;

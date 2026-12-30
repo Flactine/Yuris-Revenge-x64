@@ -747,6 +747,11 @@ void BulletClass::AI(void)
 	// ObjectClass::AI already integrates the vertical fall and caps Riser.
 	// Capture before landing clears IsFalling. No second gravity or fuse.
 	const bool dropping=IsFalling;
+	if (GameExtensions::Sea::unified && TarCom && TarCom->Fetch_RTTI()==RTTI_UNIT &&
+		!GameExtensions::Sea::CanTrack(Firing_Owner(),*static_cast<const TechnoClass*>(TarCom),
+			WeaponType,Payback)) {
+		LoseTarget();
+	}
 #endif
 	BASECLASS::AI();
 	if (!IsActive) return;
@@ -1576,7 +1581,14 @@ void BulletClass::LoseTarget(void)
 		ProjectileEvent(YR_B_LOST,ID,Class,Firing_Owner(),Payback,TarCom,
 			PositionCoord,TargetCoords,Velocity,WeaponType,Warhead,Strength,MaxSpeed);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Do not sample a hidden target to choose a new aim point on lock loss.
+	Cell cell = GameExtensions::Sea::unified && TarCom->Fetch_RTTI()==RTTI_UNIT &&
+		GameExtensions::Sea::Submerged(*static_cast<const TechnoClass*>(TarCom))
+		? TargetCoords.As_Cell() : TarCom->Center_Coord().As_Cell();
+#else
 	Cell cell = TarCom->Center_Coord();
+#endif
 	if (!ScenarioInit && !TarCom->In_Air() && cell != CELL_NONE) {
 		TarCom = &Map[cell];
 	} else {
@@ -2597,9 +2609,13 @@ void BulletClass::Detonate(Coord const & coord)
 			ObjectClass * occupier = Map[Get_Coord()].Cell_Occupier();
 			if (occupier != NULL && occupier->Fetch_RTTI() == RTTI_UNIT) {
 				UnitTypeClass * utype = ((UnitClass *)occupier)->Class;
-				if (utype->Naval && !utype->Underwater) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const auto& hull=*static_cast<UnitClass*>(occupier);
+				if (utype->Naval && (!utype->Underwater || (GameExtensions::Sea::Unified(hull) &&
+					!GameExtensions::Sea::Submerged(hull)))) {
 					surfaceShip=true;
+#else
+				if (utype->Naval && !utype->Underwater) {
 #endif
 					land = LAND_NONE;
 				}

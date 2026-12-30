@@ -1153,6 +1153,10 @@ static int StartBurst(TechnoClass& u,AbstractClass* dest,Borrow& borrow,int inde
     r.layer=layer;
     auto& b=Ensure(u);
     b.bursts.emplace(int64_t(Frame)+r.delay,r);
+    // Keep a successful surfacing burst above water through its scheduled
+    // gaps. Failed or cancelled first rounds never create a lease.
+    if (Sea::Unified(u) && Sea::NeedsSurface(borrow.slot.Weapon))
+        Sea::Hold(static_cast<UnitClass&>(u),int((std::min)(int64_t(INT_MAX),int64_t(r.total-1)*r.delay+1)));
     auto& ready=effect ? effect->ready(layer) : b.extraReady[index];
     ready=(std::max)(ready,int64_t(Frame)+int64_t(r.total-1)*r.delay+1);
     return result;
@@ -1189,11 +1193,11 @@ static bool ContinueBursts(TechnoClass& u)
     }
     return true;
 }
-static void FireExtras(TechnoClass& unit,AbstractClass* target,int which,const YR_ExtraListV1& list)
+static bool FireExtras(TechnoClass& unit,AbstractClass* target,int which,const YR_ExtraListV1& list,bool preview=false)
 {
-    if (!list.shots || !list.count || !target || !unit.IsActive || unit.Strength<=0) return;
+    if (!list.shots || !list.count || !target || !unit.IsActive || unit.Strength<=0) return false;
     const auto ref=YR::Common::Reference(unit);
-    if (!ref.id) return;
+    if (!ref.id) return false;
     const auto* aim=As_Object(target);
     const BurstTarget originalAim(aim);
     // Only the configured list for the current rank and fired slot is
@@ -1204,7 +1208,7 @@ static void FireExtras(TechnoClass& unit,AbstractClass* target,int which,const Y
         const auto it=weaponIDs.find(shot.weapon);
         if (it==weaponIDs.end() || unsigned(it->second)>=unsigned(Weapons.Count())) continue;
         auto* gun=Weapons[it->second];
-        if (!CanMount(unit,gun)) continue;
+        if ((preview && !Sea::NeedsSurface(gun)) || !CanMount(unit,gun)) continue;
         auto* dest=shot.feedback ? &unit : target;
         if (dest->Is_Techno()) {
             auto* victim=static_cast<TechnoClass*>(dest);
@@ -1230,16 +1234,22 @@ static void FireExtras(TechnoClass& unit,AbstractClass* target,int which,const Y
             auto next=unit.Observations->extraReady.find(it->second);
             if (next!=unit.Observations->extraReady.end() && Frame<next->second) continue;
         }
+        if (preview) {
+            if (dest!=&unit && dest->Is_Techno() &&
+                !Sea::CanAim(unit,*static_cast<TechnoClass*>(dest),gun)) continue;
+            return true;
+        }
         const int result=StartBurst(unit,dest,scope,it->second,shot.weapon,nullptr);
-        if (result<0) return;
+        if (result<0) return false;
         if (shot.check_rof && result>0) {
             // The real shot includes native multipliers. A failed launch
             // cannot consume a cooldown or shorten an unfinished burst.
             auto& next=Ensure(unit).extraReady[it->second];
             next=(std::max)(next,int64_t(Frame)+result-1);
         }
-        if (!originalAim.Live() || unit.Strength<=0 || !unit.IsActive) return;
+        if (!originalAim.Live() || unit.Strength<=0 || !unit.IsActive) return false;
     }
+    return false;
 }
 static bool Mounts(TechnoClass& u,int fired=-1,AbstractClass* aim=nullptr)
 {

@@ -70,6 +70,8 @@
 #include "jumpjet.h"
 #include "ship.h"
 #include "game/extensions/sea_traffic.h"
+#include "game/extensions/sea_coverage.h"
+#include "game/extensions/observation_runtime.h"
 #include "persistence/motion_hold.h"
 #include "tunnel.h"
 #include "teleport.h"
@@ -1635,6 +1637,341 @@ static void SpawnPolicies(const YR_SidebarConfigV2& cfg,CellClass& tile,HouseCla
     place=prior;
     U::ResetTypes();
 }
+// Standalone on the real x64 unit policy. All authored values are supplied
+// through an in-memory view so this test never opens a game installation.
+static __declspec(noinline) void UnifiedSeaChecks(YR_SidebarConfigV2& base,UnitTypeClass& sub,
+    Vehicle& boat,CellClass& tile,HouseTypeClass& country) {
+    namespace Sea=GameExtensions::Sea;
+    const int initial=checks;
+    Sea::Configure(base);
+    CHECK(!Sea::unified);
+    YR_SidebarConfigV2 cfg{"dive",&base,[](void* ctx,uint32_t layer,const char* name,
+        const char* key,char* out,uint32_t length)->int32_t {
+        auto& original=*static_cast<YR_SidebarConfigV2*>(ctx);
+        const char* v=nullptr;
+        if (layer==YR_INI_RULES) {
+            if (!strcmp(name,"CombatDamage") && !strcmp(key,"EnhancedUnderwater.Unified")) v="yes";
+            if (!strcmp(name,"A_SONAR")) {
+                if (!strcmp(key,"AntiSubmarine")) v="yes";
+                if (!strcmp(key,"AntiSubmarine.Sight")) v="2";
+            }
+            if (!strcmp(name,"A_DECK")) {
+                if (!strcmp(key,"ExposeToFire")) v="yes";
+                if (!strcmp(key,"CanTarget.Underwater")) v="no";
+                if (!strcmp(key,"Submarine.SurfaceTime")) v="4";
+            }
+            if (!strcmp(name,"A_TORP") && !strcmp(key,"CanTarget.Underwater")) v="yes";
+            if (!strcmp(name,"A_CHARGE") && !strcmp(key,"CanDamage.Underwater")) v="yes";
+            if (!strcmp(name,"A_PULSE") && !strcmp(key,"Submarine.SurfaceOnHit")) v="yes";
+            if (!strcmp(name,"A_PULSE") && !strcmp(key,"Submarine.SurfaceTime")) v="3";
+        }
+        if (!v) return original.read(original.context,layer,name,key,out,length);
+        if (strlen(v)>=length) return 0;
+        strcpy_s(out,length,v);
+        return int(strlen(v));
+    }};
+    Sea::Configure(cfg);
+    CHECK(Sea::Unified(boat));
+    struct Sample {
+        UnitTypeClass sonar{"A_SONAR"};
+        WeaponTypeClass deck{"A_DECK"},torp{"A_TORP"};
+        BulletTypeClass round{"A_SEA_ROUND"};
+        WarheadTypeClass he{"A_REGULAR"},charge{"A_CHARGE"},pulse{"A_PULSE"};
+        Vehicle scout;
+    };
+    auto sample=std::make_unique<Sample>();
+    auto& [sonar,deck,torp,round,he,charge,pulse,scout]=*sample;
+    deck.Bullet=torp.Bullet=&round;
+    round.IsAntiGround=true;
+    deck.WarheadPtr=&he;
+    torp.WarheadPtr=&charge;
+    deck.Attack=torp.Attack=7;
+    deck.Range=torp.Range=6*CELL_LEPTON_W;
+    deck.AmmoCost=torp.AmmoCost=1;
+    deck.OmniFire=torp.OmniFire=true;
+    he.Modifier[sub.Armor]=charge.Modifier[sub.Armor]=pulse.Modifier[sub.Armor]=1.;
+    deck.Burst=torp.Burst=1;
+    auto enemy=std::make_unique<HouseClass>(&country);
+    Sea::Bind(sonar,cfg,-1);
+    Sea::Weapon(cfg,deck.Name(),Weapons.ID(&deck));
+    Sea::Weapon(cfg,torp.Name(),Weapons.ID(&torp));
+    Sea::Warhead(cfg,he);
+    Sea::Warhead(cfg,charge);
+    Sea::Warhead(cfg,pulse);
+    CHECK(Sea::NeedsSurface(&deck) && !Sea::NeedsSurface(&torp));
+    CHECK(!Sea::Impact(&he).damage && !Sea::Impact(&he).rise);
+    CHECK(Sea::Impact(&charge).damage && !Sea::Impact(&charge).rise);
+    CHECK(!Sea::Impact(&pulse).damage && Sea::Impact(&pulse).rise);
+    CHECK(Sea::Allows(&torp,0) && !Sea::Allows(&deck,1) && !Sea::Allows(&torp,6));
+    sonar.NavalTargeting=0;
+    sonar.Weapons[0].Weapon=&deck;
+    sonar.Weapons[1].Weapon=&torp;
+    scout.Class=&sonar;
+    scout.House=enemy.get();
+    scout.Locomotion=new ShipLocomotionClass;
+    CHECK(SUCCEEDED(scout.Locomotion->Link_To_Object(&scout)));
+    scout.IsActive=true;
+    scout.IsInLimbo=false;
+    sonar.MaxStrength=scout.Strength=scout.EstimatedHealth=100;
+    scout.Ammo=3;
+    scout.CurrentMission=MISSION_GUARD;
+    scout.PositionCoord=Coord(Cell(2,1));
+    tile.Land=LAND_WATER;
+    boat.NavCom=nullptr;
+    boat.CurrentMission=MISSION_GUARD;
+    boat.MissionQueue=MISSION_NONE;
+    boat.SurfaceDelay=0;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==7 && Sea::Submerged(boat));
+    boat.CloakDelay=80;
+    CHECK(!Sea::Visible(boat,enemy.get()) && Sea::Visible(boat,boat.House));
+    CHECK(boat.Visual_Character(true,enemy.get())==VISUAL_HIDDEN);
+    CHECK(boat.Visual_Character(false,enemy.get())==VISUAL_HIDDEN);
+    CHECK(!boat.Can_Cloak(true) && !boat.Can_Cloak(false));
+    CHECK(!Sea::CanAim(scout,boat,&torp));
+    CHECK(scout.SelectNavalTargeting(&boat)==-1);
+    CHECK(scout.TechnoClass::Can_Fire(&boat,1,true)==FIRE_ILLEGAL);
+    Sea::Update(scout);
+    CHECK(Sea::Visible(boat,enemy.get()) && boat.Visual_Character(true,enemy.get())==VISUAL_SHADOWY);
+    CHECK(!Sea::CanAim(scout,boat,&deck) && Sea::CanAim(scout,boat,&torp));
+    CHECK(scout.SelectNavalTargeting(&boat)==1 && !boat.SurfaceDelay && boat.DiveDepth==7);
+    CHECK(scout.TechnoClass::Can_Fire(&boat,0,true)==FIRE_ILLEGAL);
+    CHECK(!scout.TechnoClass::Fire_At(&boat,0) && scout.Ammo==3);
+    CHECK(scout.TechnoClass::Can_Fire(&boat,1,true)==FIRE_OK);
+    CHECK(Sea::CanTrack(enemy.get(),boat,&torp,&scout));
+    CHECK(!Sea::CanTrack(enemy.get(),boat,&deck,&scout));
+    WeaponTypeClass native("A_NATIVE");
+    native.Bullet=&round;
+    native.WarheadPtr=&he;
+    sonar.NavalTargeting=1;
+    sonar.Weapons[0].Weapon=&native;
+    CHECK(!Sea::CanAim(scout,boat,&native) && !Sea::CanTrack(enemy.get(),boat,&native,&scout));
+    sonar.Weapons[1].Weapon=&native;
+    CHECK(Sea::CanAim(scout,boat,&native) && Sea::CanTrack(enemy.get(),boat,&native,&scout));
+    CHECK(scout.SelectNavalTargeting(&boat)==1);
+    sonar.NavalTargeting=6;
+    CHECK(!Sea::CanAim(scout,boat,&torp) && !Sea::CanTrack(enemy.get(),boat,&torp,&scout));
+    sonar.Weapons[0].Weapon=&deck;
+    sonar.Weapons[1].Weapon=&torp;
+    sonar.NavalTargeting=0;
+    Sea::Remove(scout);
+    CHECK(!Sea::CanTrack(enemy.get(),boat,&torp,&scout) && !boat.SurfaceDelay && boat.DiveDepth==7);
+    {
+        auto lost=std::make_unique<BulletClass>();
+        lost->Construct(&round,&boat,&scout,7,&charge,40,false);
+        lost->Set_Weapon_Type(&torp);
+        lost->TargetCoords=Coord(Cell(2,1));
+        lost->LoseTarget();
+        CHECK(lost->TarCom==&Map[Cell(2,1)] && lost->TarCom!=&tile);
+    }
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==10);
+    sub.MaxStrength=100;
+    boat.Strength=boat.EstimatedHealth=100;
+    he.Modifier[sub.Armor]=charge.Modifier[sub.Armor]=pulse.Modifier[sub.Armor]=1.;
+    he.PreventScatter=charge.PreventScatter=pulse.PreventScatter=true;
+    auto hit=[&](WarheadTypeClass& wh,int amount) {
+        return boat.Take_Damage(amount,0,&wh,nullptr,false,true,enemy.get());
+    };
+    CHECK(hit(he,7)==RESULT_NONE && boat.Strength==100 && !boat.SurfaceDelay);
+    // Blind anti-submarine damage needs no target lock. Fire on the surface
+    // must not transfer to a submerged recipient, even if damage is nonzero.
+    CHECK(hit(charge,7)!=RESULT_NONE && boat.Strength<100 && !boat.SurfaceDelay);
+    boat.Strength=boat.EstimatedHealth=100;
+    auto splash=[&](WarheadTypeClass& wh,int strength) {
+        const bool original=boat.IsDown;
+        boat.IsDown=true;
+        tile.OccupierPtr=&boat;
+        wh.SpreadFactor=0.5f;
+        wh.PercentAtMax=1;
+        wh.MaxAffect=-1;
+        Explosion_Damage(tile.Center_Coord(),strength,nullptr,&wh,false,enemy.get());
+        tile.OccupierPtr=nullptr;
+        boat.IsDown=original;
+    };
+    splash(he,7);
+    CHECK(boat.Strength==100 && !boat.SurfaceDelay);
+    splash(charge,7);
+    CHECK(boat.Strength<100 && !boat.SurfaceDelay);
+    boat.Strength=boat.EstimatedHealth=100;
+    pulse.AffectsEnemies=false;
+    CHECK(hit(pulse,0)==RESULT_NONE && !boat.SurfaceDelay);
+    pulse.AffectsEnemies=true;
+    pulse.Modifier[sub.Armor]=0.;
+    CHECK(hit(pulse,10)==RESULT_NONE && !boat.SurfaceDelay);
+    pulse.Modifier[sub.Armor]=1.;
+    boat.IronCurtainTimer=100;
+    CHECK(hit(pulse,0)==RESULT_NONE && !boat.SurfaceDelay);
+    boat.IronCurtainTimer=0;
+    splash(pulse,0);
+    CHECK(boat.SurfaceDelay==3 && boat.Strength==100);
+    CHECK(hit(pulse,0)==RESULT_NONE && boat.Strength==100 && boat.SurfaceDelay==3);
+    tile.IsUnderBridge=true;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==10 && boat.SurfaceDelay==3 && Sea::Submerged(boat));
+    tile.IsUnderBridge=false;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==3 && boat.SurfaceDelay==3 && Sea::Submerged(boat));
+    CHECK(hit(he,7)==RESULT_NONE && boat.Strength==100);
+    boat.Update_Dive();
+    CHECK(!boat.DiveDepth && boat.SurfaceDelay==3 && !Sea::Submerged(boat));
+    CHECK(boat.Visual_Character(true,enemy.get())==VISUAL_NORMAL);
+    CHECK(Sea::CanAim(scout,boat,&deck) && scout.SelectNavalTargeting(&boat)==0);
+    CHECK(scout.TechnoClass::Can_Fire(&boat,0,true)==FIRE_OK);
+    sonar.NavalTargeting=2;
+    CHECK(scout.SelectNavalTargeting(&boat)==-1 && !Sea::CanAim(scout,boat,&torp));
+    sonar.NavalTargeting=6;
+    CHECK(scout.SelectNavalTargeting(&boat)==-1 && !Sea::CanAim(scout,boat,&deck));
+    sonar.NavalTargeting=0;
+    CHECK(hit(he,7)!=RESULT_NONE && boat.Strength<100 && boat.SurfaceDelay==3);
+    boat.Strength=boat.EstimatedHealth=100;
+    Sea::Fired(boat,&deck);
+    CHECK(boat.SurfaceDelay==4);
+    Sea::Hold(boat,2);
+    CHECK(boat.SurfaceDelay==4);
+    boat.Update_Dive();
+    CHECK(boat.SurfaceDelay==3 && !boat.DiveDepth);
+    boat.SurfaceDelay=0;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==7 && Sea::Submerged(boat) && !Sea::CanAim(scout,boat,&deck));
+    CHECK(hit(he,7)==RESULT_NONE && boat.Strength==100 && !boat.SurfaceDelay);
+    boat.CloakDelay=0;
+    sub.Weapons[0].Weapon=&deck;
+    sub.NavalTargeting=0;
+    boat.CurrentMission=MISSION_ATTACK;
+    boat.TarCom=&scout;
+    boat.Ammo=3;
+    CHECK(boat.TechnoClass::Can_Fire(&scout,0,true)==FIRE_REARM);
+    CHECK(!boat.TechnoClass::Fire_At(&scout,0) && boat.Ammo==3 && !boat.SurfaceDelay);
+    boat.DiveDepth=10;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==3 && !boat.SurfaceDelay);
+    boat.TarCom=nullptr;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==10 && !boat.SurfaceDelay && boat.Ammo==3);
+    boat.TarCom=&scout;
+    boat.Ammo=0;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==10 && !boat.SurfaceDelay);
+    boat.Ammo=3;
+    boat.Arm=12;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==10 && !boat.SurfaceDelay && boat.Ammo==3);
+    boat.Arm=0;
+    boat.Update_Dive();
+    boat.Update_Dive();
+    CHECK(!boat.DiveDepth && !boat.SurfaceDelay && boat.Ammo==3);
+    CHECK(boat.TechnoClass::Can_Fire(&scout,0,true)==FIRE_OK);
+    boat.Arm=12;
+    boat.Update_Dive();
+    CHECK(!boat.DiveDepth && !boat.SurfaceDelay && boat.Ammo==3);
+    boat.Arm=0;
+    boat.TarCom=nullptr;
+    boat.CurrentMission=MISSION_GUARD;
+    sub.Weapons[0].Weapon=nullptr;
+
+    // Use real map-layer enumeration for extra guns. A deployed shot has
+    // its own slot and must work without SurfaceBeforeDeploy on the hull.
+    auto data=std::make_unique<CCINIClass>();
+    GameExtensions::ConfigView view(data.get(),"pod");
+    auto pod=std::make_unique<UnitTypeClass>("A_POD");
+    pod->Underwater=true;
+    pod->NavalTargeting=0;
+    pod->Locomotor=CLSID_ShipLocomotion;
+    pod->MaxStrength=100;
+    data->Put_String("A_POD","Underwater","yes");
+    data->Put_String("A_POD","Submarine.SubmergeDepth","10");
+    data->Put_String("A_POD","Submarine.SubmergeSpeed","7");
+    data->Put_String("A_POD","ExtraFire.Primary","A_DECK");
+    GameExtensions::ConfigureRuleType(view,*pod);
+    const auto* profile=GameExtensions::Units::Traits("A_POD");
+    CHECK(profile && profile->dive_depth==10 && !(profile->flags&YR_DIVE_DEPLOY));
+    pod->Weapons[0].Weapon=&torp;
+    pod->Weapons[1].Weapon=&deck;
+    pod->DeployFire=true;
+    pod->DeployFireWeapon=1;
+    boat.Class=pod.get();
+    boat.CurrentMission=MISSION_UNLOAD;
+    boat.DiveDepth=10;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==3 && !boat.SurfaceDelay && boat.Ammo==3);
+    boat.Update_Dive();
+    CHECK(!boat.DiveDepth && !boat.SurfaceDelay && boat.Ammo==3);
+    boat.DiveDepth=10;
+    pod->DeployFireWeapon=0;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==10 && !boat.SurfaceDelay);
+    pod->DeployFire=false;
+    boat.CurrentMission=MISSION_ATTACK;
+    boat.TarCom=&scout;
+    // An unregistered extra cannot block a real underwater launch.
+    CHECK(!Sea::AwaitSurface(boat,&scout,0,&torp));
+    N::Engine::Transition playing(N::Phase::Initializing);
+    CHECK(playing.Begin(GAME_NORMAL));
+    playing.Commit();
+    GameExtensions::BindExtraWeapon(deck.Name(),Weapons.ID(&deck));
+    CHECK(Sea::AwaitSurface(boat,&scout,0,&torp));
+    // Visibility and eligibility are also checked when the primary can
+    // shoot but the extra gun has a different surface-only restriction.
+    scout.Strength=0;
+    CHECK(!Sea::AwaitSurface(boat,&scout,0,&torp));
+    scout.Strength=100;
+    CHECK(boat.TechnoClass::Can_Fire(&scout,0,true)==FIRE_REARM);
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==3 && !boat.SurfaceDelay && boat.Ammo==3);
+    boat.TarCom=nullptr;
+    boat.CurrentMission=MISSION_GUARD;
+    boat.Update_Dive();
+    CHECK(boat.DiveDepth==10 && !boat.SurfaceDelay);
+    GameExtensions::ResetObservationWeapons();
+    // Legacy zero-depth types use the same combat rules, but never write Z.
+    auto logical=std::make_unique<UnitTypeClass>("A_INSTANT");
+    data->Put_String("A_INSTANT","Underwater","yes");
+    data->Put_String("A_INSTANT","Submarine.SubmergeDepth","0");
+    logical->Underwater=true;
+    logical->MaxStrength=100;
+    GameExtensions::ConfigureRuleType(view,*logical);
+    boat.Class=logical.get();
+    boat.DiveDepth=0;
+    boat.PositionCoord=Coord(tile.CellID);
+    const auto origin=boat.PositionCoord;
+    CHECK(Sea::Unified(boat) && Sea::Submerged(boat));
+    CHECK(boat.Visual_Character(true,enemy.get())==VISUAL_HIDDEN);
+    CHECK(hit(he,7)==RESULT_NONE && boat.Strength==100);
+    CHECK(hit(pulse,7)==RESULT_NONE && boat.Strength==100 && boat.SurfaceDelay==3);
+    CHECK(!Sea::Submerged(boat) && boat.Visual_Character(true,enemy.get())==VISUAL_NORMAL);
+    boat.Update_Dive();
+    boat.Update_Dive();
+    CHECK(boat.SurfaceDelay==1 && !Sea::Submerged(boat));
+    boat.Update_Dive();
+    CHECK(!boat.SurfaceDelay && Sea::Submerged(boat) && origin==boat.PositionCoord);
+    // The normal finalization pass must actually deliver weapon and warhead
+    // plans. Do not let successful direct bindings mask a missing dispatch.
+    data->Put_String("CombatDamage","EnhancedUnderwater","yes");
+    data->Put_String("CombatDamage","EnhancedUnderwater.Unified","yes");
+    data->Put_String("A_NATIVE","ExposeToFire","yes");
+    data->Put_String("A_NATIVE","Submarine.SurfaceTime","8");
+    data->Put_String("A_REGULAR","CanDamage.Underwater","yes");
+    data->Put_String("A_REGULAR","Submarine.SurfaceOnHit","yes");
+    data->Put_String("A_REGULAR","Submarine.SurfaceTime","5");
+    GameExtensions::FinalizeRules(view);
+    CHECK(Sea::unified && !Sea::NeedsSurface(&deck) && Sea::NeedsSurface(&native));
+    CHECK(Sea::Impact(&he).damage && Sea::Impact(&he).rise && Sea::Impact(&he).frames==5);
+    CHECK(!Sea::Impact(&charge).damage && !Sea::Impact(&pulse).rise);
+    CHECK(hit(he,7)!=RESULT_NONE && boat.Strength<100 && boat.SurfaceDelay==5);
+    Sea::Fired(boat,&native);
+    CHECK(boat.SurfaceDelay==8);
+    N::Engine::Retire();
+    boat.Class=&sub;
+    boat.DiveDepth=0;
+    pod->Weapons[0].Weapon=pod->Weapons[1].Weapon=nullptr;
+    sonar.Weapons[0].Weapon=sonar.Weapons[1].Weapon=nullptr;
+    scout.Locomotion=nullptr;
+    Sea::Configure(base);
+    CHECK(!Sea::unified);
+    std::printf("PASS unified submarine rules (%d checks)\n",checks-initial);
+}
+
 // Keep the large host fixture off the extension loading and I/O call stack.
 static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,ScenarioClass& scenario,
     HouseTypeClass& country,HouseClass& player);
@@ -1755,13 +2092,23 @@ int wmain(int argc,wchar_t** argv) {
     HouseClass player(&country);
     PlayerPtr=&player;
     auto& module=GameExtensions::GameModule();
+    const bool phobosFirst=argc==4 && !wcscmp(argv[1],L"--sea-pk");
+    const bool kaleidoFirst=argc==4 && !wcscmp(argv[1],L"--sea-kp");
     if (argc==4) {
         CHECK(!module.Load(argv[2]));
         CHECK(module.FindService("Phobos.SelectedDisplay",1,1) && !module.FindService("Kaleidoscope.HUD",1,1));
         module.Stop();
         CHECK(!GetModuleHandleW(argv[2]));
-        CHECK(!module.Load(argv[3]));
-        CHECK(module.FindService("Kaleidoscope.HUD",1,1) && !module.FindService("Phobos.SelectedDisplay",1,1));
+        if (phobosFirst || kaleidoFirst) {
+            CHECK(!_wputenv_s(L"YR_X64_AUTOLOAD",L"0"));
+            CHECK(!_wputenv_s(L"YR_X64_EXTENSION",argv[phobosFirst ? 2 : 3]));
+            CHECK(!_wputenv_s(L"YR_X64_EXTENSIONS",argv[phobosFirst ? 3 : 2]));
+            module.Load_Configured();
+            CHECK(module.FindService("Kaleidoscope.HUD",1,1) && module.FindService("Phobos.SelectedDisplay",1,1));
+        } else {
+            CHECK(!module.Load(argv[3]));
+            CHECK(module.FindService("Kaleidoscope.HUD",1,1) && !module.FindService("Phobos.SelectedDisplay",1,1));
+        }
         const auto* crew=static_cast<const YR_CountryCrewV1*>(
             module.FindService(YR_COUNTRY_CREW_SERVICE,1,sizeof(YR_CountryCrewV1)));
         CHECK(crew && crew->struct_size>=sizeof(*crew) && crew->resolve && crew->configure);
@@ -1841,6 +2188,12 @@ int wmain(int argc,wchar_t** argv) {
             boat.IsInLimbo=false;
             boat.Strength=10;
             boat.PositionCoord=Coord(tile.CellID);
+            // Depth is owned by a linked ship locomotor, including during
+            // the first descent and after the route has been released.
+            sub.Locomotor=CLSID_ShipLocomotion;
+            auto* second=new ShipLocomotionClass;
+            boat.Locomotion=second;
+            CHECK(SUCCEEDED(second->Link_To_Object(&boat)));
             const int z=Map.Get_Height_GL(boat.PositionCoord);
             boat.Update_Dive();
             CHECK(boat.DiveDepth==7 && boat.DiveDirection==1 && boat.PositionCoord.Z==z-7);
@@ -1908,9 +2261,6 @@ int wmain(int argc,wchar_t** argv) {
             CellClass corner;
             corner.CellID=Cell(0,2);
             corner.Land=LAND_WATER;
-            auto* second=new ShipLocomotionClass;
-            boat.Locomotion=second;
-            CHECK(SUCCEEDED(second->Link_To_Object(&boat)));
             ship->Force_Track(1,Coord(tile.CellID));
             CHECK(Sea::Reserved(boat,tile) && Sea::Reserved(boat,corner));
             second->Force_Track(0,Coord(tile.CellID));
@@ -1921,7 +2271,6 @@ int wmain(int argc,wchar_t** argv) {
             CHECK(ship->Get_Track_Number()==1 && Sea::Reserved(boat,corner));
             ship->Force_Track(-1,COORD_NONE);
             CHECK(!ship->Is_Moving() && !Sea::Reserved(boat,tile) && !Sea::Reserved(boat,corner));
-            boat.Locomotion=nullptr;
             tile.OccupierPtr=&visitor;
             CHECK(Sea::LowerBlocked(boat,tile) && !Sea::SurfaceBlocked(boat,tile));
             tile.OccupierPtr=nullptr;
@@ -1932,10 +2281,13 @@ int wmain(int argc,wchar_t** argv) {
             tile.Land=LAND_CLEAR;
             boat.Update_Dive();
             CHECK(!boat.DiveDepth && boat.PositionCoord.Z==z);
+            UnifiedSeaChecks(water,sub,boat,tile,country);
+            boat.DiveDepth=0;
             GameExtensions::EndRules();
             tile.Land=LAND_WATER;
             boat.Update_Dive();
             CHECK(!boat.DiveDepth && !GameExtensions::Units::Traits(sub.IniName));
+            boat.Locomotion=nullptr;
             visitor.Locomotion=nullptr;
             home=nullptr;
             Map.Array[slot+1]=priorStart;
@@ -1943,6 +2295,11 @@ int wmain(int argc,wchar_t** argv) {
         }
         module.Stop();
         CHECK(!GetModuleHandleW(argv[3]) && !module.FindService(YR_COUNTRY_CREW_SERVICE,1,sizeof(YR_CountryCrewV1)));
+    }
+    if (phobosFirst || kaleidoFirst || (argc==4 && !wcscmp(argv[1],L"--sea-only"))) {
+        CHECK(!GetModuleHandleW(argv[2]) && !module.FindService("Phobos.SelectedDisplay",1,1));
+        std::printf("PASS submarine modules %s\n",phobosFirst ? "P+K" : kaleidoFirst ? "K+P" : "K");
+        return 0;
     }
     return HostChecks(argv,rules,scenario,country,player);
 }

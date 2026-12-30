@@ -3,15 +3,36 @@
 #include "../map_limits.h"
 #include <algorithm>
 #include <cstdint>
+class AbstractClass;
 class TechnoClass;
 class TechnoTypeClass;
 class UnitClass;
 class WeaponTypeClass;
+class WarheadTypeClass;
 class HouseClass;
 struct YR_SidebarConfigV2;
 
 namespace GameExtensions::Sea {
 inline bool enabled=false;
+inline bool unified=false;
+struct ImpactRule {
+    bool damage=false, rise=false;
+    int frames=-1;
+};
+void Configure(const YR_SidebarConfigV2&);
+void Warhead(const YR_SidebarConfigV2&,const WarheadTypeClass&);
+bool Unified(const TechnoClass&);
+bool CanAim(const TechnoClass& firer,const TechnoClass& target,const WeaponTypeClass* weapon);
+bool CanTrack(const HouseClass* viewer,const TechnoClass& target,const WeaponTypeClass* weapon,const TechnoClass* firer);
+bool PreferSecondary(const TechnoClass& target,int mode);
+bool Allows(const WeaponTypeClass*,int mode,bool nativeSlot=true);
+bool NeedsSurface(const WeaponTypeClass*);
+bool AwaitSurface(const TechnoClass&,AbstractClass*,int,const WeaponTypeClass*);
+bool PrepareShot(UnitClass&,AbstractClass*,int);
+void Fired(UnitClass&,const WeaponTypeClass*);
+ImpactRule Impact(const WarheadTypeClass*);
+void Hold(UnitClass&,int frames);
+
 constexpr bool PerWeaponNaval(bool submerged,int mode) {
     return submerged && (mode==0 || mode==5 || mode==7);
 }

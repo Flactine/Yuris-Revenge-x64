@@ -1023,6 +1023,18 @@ none:
 	TechnoClass * techno = (TechnoClass *)target;
 	unsigned char underwater = techno->TClass->Underwater;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (underwater && GameExtensions::Sea::Unified(*techno)) {
+		// Only the actual water layer changes target class. Sonar only grants sight.
+		if (!GameExtensions::Sea::Submerged(*techno)) underwater=0;
+		else {
+			const int mode=TClass->NavalTargeting;
+			if (!GameExtensions::Sea::Visible(*techno,House)) return -1;
+			const bool second=GameExtensions::Sea::PreferSecondary(*techno,mode);
+			if (second && GameExtensions::Sea::Allows(SecondaryWeapon,mode)) return 1;
+			if (GameExtensions::Sea::Allows(PrimaryWeapon,mode,!second)) return 0;
+			return !second && GameExtensions::Sea::Allows(SecondaryWeapon,mode,mode==0 || mode==5 || mode==7) ? 1 : -1;
+		}
+	}
 	if (underwater && techno->Fetch_RTTI()==RTTI_UNIT &&
 		(TClass->NavalTargeting==0 || TClass->NavalTargeting==5 || TClass->NavalTargeting==7)) {
 		const auto* dive=GameExtensions::Units::Traits(techno->TClass->Name());
@@ -3227,8 +3239,11 @@ bool TechnoClass::CanAutoTargetObject(
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool submerged=GameExtensions::Sea::enabled && GameExtensions::Sea::Submerged(*object);
-	if (submerged && !GameExtensions::Sea::Visible(*object,House)) return false;
-	if (!submerged)
+	const bool unifiedDiver=GameExtensions::Sea::Unified(*object);
+	if (unifiedDiver) {
+		if (!GameExtensions::Sea::CanAim(*this,*object,weapon)) return false;
+	} else if (submerged && !GameExtensions::Sea::Visible(*object,House)) return false;
+	if (!submerged && !unifiedDiver)
 #endif
 	if (object->Cloak == CLOAKED) {
 		if (!Map[object->Center_Coord()].Is_Sensed(House->HeapID)
@@ -4101,6 +4116,20 @@ void TechnoClass::AI(void)
 		GameExtensions::TechnoPolicy::FreezeTimers(*this,true,false);
 	const auto *activeType = Techno_Type_Class();
 	if (GameExtensions::Sea::enabled && activeType->SeaSensorRadius>0) GameExtensions::Sea::Update(*this);
+	if (GameExtensions::Sea::unified && TarCom && TarCom!=this && TarCom->Fetch_RTTI()==RTTI_UNIT &&
+		GameExtensions::Sea::Submerged(*static_cast<const TechnoClass*>(TarCom))) {
+		const auto& boat=*static_cast<const TechnoClass*>(TarCom);
+		bool lost=!GameExtensions::Sea::Visible(boat,House);
+		if (!lost) {
+			const int slot=What_Weapon_Should_I_Use(TarCom);
+			const auto* data=slot>=0 && Is_Valid_Weapon_Index(slot) ? Get_Class_Weapon_Data(slot) : nullptr;
+			lost=!data || !GameExtensions::Sea::CanAim(*this,boat,data->Weapon);
+		}
+		if (lost) {
+			if (SpawnManager) SpawnManager->ResetTarget();
+			Assign_Target(nullptr);
+		}
+	}
 	if (activeType->RadarJamRadius > 0 && RTTI != RTTI_BUILDING) AresRadarJam::Synchronize(*this);
 	if (CounterData) GameExtensions::Counters::UpdatePending(*this);
 	if (GameExtensions::Counters::Active(YR_CT_SUPPLY) && House && IsActive && !IsInLimbo && Strength>0 &&
@@ -4877,6 +4906,9 @@ void TechnoClass::Cloaking_AI(bool)
 // Ares 3.0p1 new/cloak. Loss of self-cloak can still leave generator coverage.
 bool TechnoClass::Can_Cloak(bool allowGenerator) const
 {
+	// A diver already has a sight policy. An independent cloak field would
+	// hide a fully surfaced hull and defeat both sonar and surface targeting.
+	if (GameExtensions::Sea::Unified(*this)) return false;
 	if (Observations && GameExtensions::Obs::PAE::Stats(*this).forceDecloak) return false;
 	const bool active = !DriverKilled && !Deactivated && (Is_Allowed_To_Recloak() || Has_Ability(ABILITY_CLOAK)) && AresOperator::Operated(*this);
 	if (!active && !allowGenerator) return false;
@@ -5050,6 +5082,7 @@ struct CursorFireQuery {
 	int slot;
 	static inline thread_local const CursorFireQuery* current = nullptr;
 	const CursorFireQuery* previous = current;
+	bool checkAsSurfaced=false;
 
 	static bool Matches(const TechnoClass* actor, const AbstractClass* target, int slot)
 	{
@@ -5064,6 +5097,36 @@ bool Cursor_Attack_Allowed(const TechnoClass& actor, const ObjectClass* object, 
 	const CursorFireQuery probe{&actor, object, slot};
 	CursorFireQuery::current = &probe;
 	return actor.Can_Fire(const_cast<ObjectClass*>(object), slot, true) != FIRE_ILLEGAL;
+}
+}
+namespace GameExtensions::Sea {
+bool AwaitSurface(const TechnoClass& actor,AbstractClass* target,int slot,const WeaponTypeClass* weapon)
+{
+	if (NeedsSurface(weapon)) return true;
+	// Borrow only the scoped weapon slot for the existing extra-shot filters.
+	// Preview never launches a projectile, sets a cooldown or spends ammo.
+	auto& unit=const_cast<TechnoClass&>(actor);
+	const auto* list=Obs::Extras(unit,slot);
+	return list && Obs::FireExtras(unit,target,slot,*list,true);
+}
+bool PrepareShot(UnitClass& unit,AbstractClass* target,int slot)
+{
+	if (!target || slot<0 || !unit.Is_Valid_Weapon_Index(slot)) return false;
+	const auto* data=unit.Get_Class_Weapon_Data(slot);
+	if (!data || !data->Weapon || !unit.In_Range(target,slot) ||
+		!AwaitSurface(unit,target,slot,data->Weapon)) return false;
+	// The cursor probe also bypasses rearm. A fresh submerged attack must
+	// wait for readiness; on the surface keep the hull up between shots.
+	const bool underwater=Submerged(unit);
+	if (underwater && unit.Arm.Value()) return false;
+	// Reuse the virtual fire check for power, ammo, range and target legality.
+	// No cursor or weapon-selection query can itself request ascent.
+	CursorFireQuery probe{&unit,target,slot};
+	probe.checkAsSurfaced=true;
+	CursorFireQuery::current=&probe;
+	const auto ready=unit.Can_Fire(target,slot,true);
+	return ready==FIRE_OK || ready==FIRE_FACING || ready==FIRE_ROTATING || ready==FIRE_MUST_DEPLOY ||
+		(ready==FIRE_REARM && !underwater && !unit.DriverKilled && !int(unit.WeaponLock));
 }
 }
 #endif
@@ -5148,6 +5211,11 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 #endif
 			return FIRE_ILLEGAL;
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A general cloak sensor must not grant a submarine attack cursor.
+		if (GameExtensions::Sea::unified && GameExtensions::Sea::Submerged(*techno) &&
+			!GameExtensions::Sea::Visible(*techno,House)) return FIRE_ILLEGAL;
+#endif
 		if (techno->Visual_Character(true, House) == VISUAL_HIDDEN && !cell->Is_Sensed(House->HeapID)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!techno->House->Is_Ally(House)) {
@@ -5188,7 +5256,9 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	if (InOpenToppedTransport && GameExtensions::Modules::cabinActive && GameExtensions::Units::UsesCabinRules(*this) && !GameExtensions::Modules::CabinAllows(*this,*weapon)) return FIRE_REARM;
 	if (RTTI==RTTI_UNIT && static_cast<const UnitClass*>(this)->LiftedUnit>=0 &&
 		!GameExtensions::Units::LiftRules(*static_cast<const UnitClass*>(this)).fire) return FIRE_REARM;
-	if (RTTI==RTTI_UNIT && TClass->Underwater && static_cast<const UnitClass*>(this)->DiveDepth) {
+	if (GameExtensions::Sea::unified && techno && techno!=this &&
+		!GameExtensions::Sea::CanAim(*this,*techno,weapon)) return FIRE_ILLEGAL;
+	if (!GameExtensions::Sea::unified && RTTI==RTTI_UNIT && TClass->Underwater && static_cast<const UnitClass*>(this)->DiveDepth) {
 		const auto* config=GameExtensions::Units::Traits(TClass->Name());
 		const auto* api=GameExtensions::Units::Policy();
 		int seen=0,hold=0;
@@ -5338,8 +5408,8 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const auto* navalApi=GameExtensions::Units::Policy();
-		const bool selectedNaval=navalApi && navalApi->naval &&
-			GameExtensions::Sea::PerWeaponNaval(GameExtensions::Sea::Submerged(*techno),TClass->NavalTargeting);
+		const bool selectedNaval=GameExtensions::Sea::unified ? GameExtensions::Sea::Submerged(*techno) :
+			navalApi && navalApi->naval && GameExtensions::Sea::PerWeaponNaval(GameExtensions::Sea::Submerged(*techno),TClass->NavalTargeting);
 #endif
 		if (techno->In_Air()) {
 			onWater = false;
@@ -5355,7 +5425,7 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 			return FIRE_ILLEGAL;
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (onWater && !techno->IsOnBridge && techno->TClass->Underwater && techno->Fetch_RTTI()==RTTI_UNIT) {
+		if (!GameExtensions::Sea::unified && onWater && !techno->IsOnBridge && techno->TClass->Underwater && techno->Fetch_RTTI()==RTTI_UNIT) {
 			if (GameExtensions::Sea::Submerged(*techno) && !GameExtensions::Sea::Visible(*techno,House)) return FIRE_ILLEGAL;
 			const auto* cfg=GameExtensions::Units::Traits(techno->TClass->Name());
 			const auto* api=GameExtensions::Units::Policy();
@@ -5447,7 +5517,11 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		return FIRE_AMMO;
 	}
 #endif
-	if (weapon->DecloakToFire && Cloak != UNCLOAKED && (Fetch_RTTI() != RTTI_AIRCRAFT || Cloak == CLOAKED)) {
+	if (weapon->DecloakToFire && Cloak != UNCLOAKED &&
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		!GameExtensions::Sea::Unified(*this) &&
+#endif
+		(Fetch_RTTI() != RTTI_AIRCRAFT || Cloak == CLOAKED)) {
 		return FIRE_CLOAKED;
 	}
 	if (Techno_Type_Class()->IsHunterSeeker) {
@@ -5526,6 +5600,9 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DriverKilled || (int)WeaponLock > 0) return FIRE_REARM;
+	if (GameExtensions::Sea::unified && GameExtensions::Sea::Submerged(*this) &&
+		!(CursorFireQuery::Matches(this,target,weaponIndex) && CursorFireQuery::current->checkAsSurfaced) &&
+		GameExtensions::Sea::AwaitSurface(*this,target,weaponIndex,weapon)) return FIRE_REARM;
 #endif
 	return FIRE_OK;
 }
@@ -6206,6 +6283,14 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		return(NULL);
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Some delayed/borrowed slots call Fire_At directly. Check again before
+	// starting a charge, consuming resources or handing off to a spawner.
+	if (GameExtensions::Sea::unified) {
+		if (target!=this && target->Is_Techno() &&
+			!GameExtensions::Sea::CanAim(*this,*static_cast<TechnoClass*>(target),weapon)) return nullptr;
+		if (GameExtensions::Sea::Submerged(*this) &&
+			GameExtensions::Sea::AwaitSurface(*this,target,which,weapon)) return nullptr;
+	}
 	if (BurstIndex>0 && !independent && !reflected && GameExtensions::Battle::Enabled(YR_B_BURST_CONTROL) &&
 		GameExtensions::Battle::RecountBurst(*this,weapon,which,Effects.ROF*GameExtensions::Obs::PAE::Stats(*this).rof))
 		return nullptr;
@@ -6236,6 +6321,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 #endif
 		SpawnManager->SetTarget(target);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (GameExtensions::Sea::Unified(*this)) GameExtensions::Sea::Fired(*static_cast<UnitClass*>(this),weapon);
 		if (independent) GameExtensions::Obs::Borrow::current->assignedSpawn=true;
 #endif
 		if ((!IsOwnedByPlayer && !IsDiscoveredByPlayer) || ((Map.Is_Shrouded(Center_Coord()) || Map.Is_Fogged(Center_Coord())) && (Fetch_RTTI() != RTTI_AIRCRAFT || !IsOwnedByPlayer))) {
@@ -6269,6 +6355,8 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 			GameExtensions::RulesActive()) {
 			auto* site = static_cast<BuildingClass*>(target);
 			strncpy_s(site->DrainWeaponName, weapon->Name(), _TRUNCATE);
+			if (!reflected && GameExtensions::Sea::Unified(*this))
+				GameExtensions::Sea::Fired(*static_cast<UnitClass*>(this),weapon);
 		}
 #endif
 		Assign_Target(NULL);
@@ -6404,6 +6492,8 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 			Arm = ChargeTurretDelay;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			CanCloakDuringRearm = !weapon->DecloakToFire;
+			if (!reflected && GameExtensions::Sea::Unified(*this))
+				GameExtensions::Sea::Fired(*static_cast<UnitClass*>(this),weapon);
 			if (!independent && !reflected) GameExtensions::Battle::BurstFired(*this,*weapon,which,burst);
 			if (TClass->IsChargeTurret) GameExtensions::Battle::WeaponTime(*this,*weapon,which,burst,YR_B_CHARGED,ChargeTurretDelay);
 			GameExtensions::Obs::Charging(*this,YR_CHARGE_SHOT);
@@ -6446,7 +6536,9 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		const uint32_t counterShot=!reflected && GameExtensions::Counters::Active(YR_CT_SHOT) ?
 			GameExtensions::Counters::Shot(House,weapon->Name(),this,target) : 0;
 		if (!reflected && House) House->Commit_Shot_Power(weapon->Name());
-		if (!reflected && RTTI==RTTI_UNIT && TClass->Underwater) {
+		if (!reflected && GameExtensions::Sea::Unified(*this)) {
+			GameExtensions::Sea::Fired(*static_cast<UnitClass*>(this),weapon);
+		} else if (!reflected && RTTI==RTTI_UNIT && TClass->Underwater) {
 			const auto* cfg=GameExtensions::Units::Traits(TClass->Name());
 			const auto* api=GameExtensions::Units::Policy();
 			int visible=0,hold=0;
@@ -8119,6 +8211,32 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 		damage=0;
 		return RESULT_NONE;
 	}
+	// Snapshot the water layer once, before feedback, criticals, shields or
+	// relative-damage callbacks can turn a suppressed hit back into damage.
+	// Forced scripted removals are not weapon impacts.
+	if (!forced && warhead && GameExtensions::Sea::Unified(*this)) {
+		const auto sea=GameExtensions::Sea::Impact(warhead);
+		const bool blocked=!sea.damage && GameExtensions::Sea::Submerged(*this);
+		if (blocked || (!damage && sea.rise)) {
+			// A dedicated, even zero-damage pulse can raise the target. Check
+			// the same recipient protections as a normal zero-damage effect.
+			const auto* type=Techno_Type_Class();
+			if (sea.rise && sea.frames!=0 && Strength>0 && IsActive && !IsInLimbo && !IsSinking &&
+				!IsBeingWarpedOut() && !type->IsImmune && warhead->Versus(type->Armor)>0. &&
+				warhead->Affects_House(source && source->House ? source->House : house,House) &&
+				!GameExtensions::Units::PayloadDamageImmune(*this,damage) &&
+				(!IsIronCurtained() || GameExtensions::Battle::Protection(*this,warhead,source,house,damage,true)>0) &&
+				!(warhead->Radiation && (type->ImmuneToRadiation || Has_Ability(ABILITY_RAD_IMMUNE))) &&
+				!(warhead->PsychicDamage && (type->ImmuneToPsionicWeapons || Has_Ability(ABILITY_PSIONIC_WEAPON_IMMUNE))) &&
+				!(warhead->Poison && (type->ImmuneToPoison || Has_Ability(ABILITY_POISON_IMMUNE))) &&
+				!(source && type->IsTypeImmune && type==source->Techno_Type_Class() && House==source->House))
+				GameExtensions::Sea::Hold(*static_cast<UnitClass*>(this),sea.frames);
+			if (blocked || !warhead->AllowZeroDamage) {
+				damage=0;
+				return RESULT_NONE;
+			}
+		}
+	}
 	GameExtensions::Battle::Wreck::Hit(*this,warhead,damage);
     GameExtensions::Battle::CombatPreview(this,source,house,warhead,damage,distance);
 	if (GameExtensions::Units::PayloadDamageImmune(*this,damage)) {
@@ -9339,11 +9457,13 @@ VisualType TechnoClass::Visual_Character(bool raw, HouseClass const * house) con
 	if (Techno_Type_Class()->IsInvisible && !IsOwnedByPlayer && !Debug_Map) return(VISUAL_HIDDEN);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (GameExtensions::Sea::enabled && !Debug_Map && GameExtensions::Sea::Submerged(*this)) {
-		if (!raw && (!MainWindow || YR::View::SharesCloak(*this))) return VISUAL_SHADOWY;
+		if (!raw && (!GameExtensions::Sea::unified || !house) &&
+			(!MainWindow || YR::View::SharesCloak(*this))) return VISUAL_SHADOWY;
 		return GameExtensions::Sea::Visible(*this,house ? house : PlayerPtr) ? VISUAL_SHADOWY : VISUAL_HIDDEN;
 	}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Sea::Unified(*this)) return VISUAL_NORMAL;
 	// Raw sight/targeting and explicit viewers must never use local art.
 	if (!raw && !house && Cloak==UNCLOAKED && !Debug_Map && GameExtensions::Battle::Enabled(YR_B_DEFAULT_VISUAL))
 		return VisualType(GameExtensions::Battle::DefaultVisual(*this));
@@ -13836,6 +13956,8 @@ bool TechnoClass::Is_Radar_Visible(DetectedType & detected) const
 	bool is_fogged = Scen->Special.IsFogOfWar && Map.Is_Fogged(Get_Coord());
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Sea::Unified(*this) && !GameExtensions::Sea::Submerged(*this))
+		return !is_fogged && !is_shrouded && !ability_radar_invisible && height>=-20;
 	if (GameExtensions::Sea::enabled && GameExtensions::Sea::Submerged(*this)) {
 		if (is_fogged || is_shrouded || ability_radar_invisible ||
 			(!YR::View::SharesCloak(*this) && !GameExtensions::Sea::Visible(*this,PlayerPtr))) return false;

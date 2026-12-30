@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "techno_policy.h"
+#include "sea_coverage.h"
 #include "ordered_layers.h"
 #include "observation_runtime.h"
 #include "drop_crate.h"
@@ -512,6 +513,7 @@ void ConfigureWarheads(const YR_SidebarConfigV2& config,
             if (!type) { rules.warheadsValid = false; return; }
             const char* name = type->Name();
             if (!name || !*name) { rules.warheadsValid = false; return; }
+            if (visit && Sea::unified) Sea::Warhead(config,*type);
             if (visit) visit(&config,name);
             if (!capture) continue;
             if (snapshot && strncmp(name,snapshot->warheads[i].name,sizeof(NativeSave::PolicyEntry::name))) {

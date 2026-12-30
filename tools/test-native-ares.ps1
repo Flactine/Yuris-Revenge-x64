@@ -6,7 +6,7 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
     [switch]$SkipBuild,
-    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'official', 'modules', 'battle', 'joint', 'module-replay', 'ecs', 'assets')]
+    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'official', 'modules', 'submarine', 'battle', 'joint', 'module-replay', 'ecs', 'assets')]
     [string]$Suite = 'all',
     [ValidateSet('Off', 'Time', 'Allocations')]
     [string]$SyncPerf = 'Off',
@@ -95,6 +95,10 @@ if ($Suite -in 'modules','battle') {
         $fixtureArgs += @((Resolve-Path -LiteralPath $PhobosDll).Path,(Resolve-Path -LiteralPath $KaleidoscopeDll).Path)
     }
 }
+if ($Suite -eq 'submarine') {
+    if (!$PhobosDll -or !$KaleidoscopeDll) { throw 'Supply both independent release DLLs.' }
+    $fixtureArgs = @('--sea-only',(Resolve-Path -LiteralPath $PhobosDll).Path,(Resolve-Path -LiteralPath $KaleidoscopeDll).Path)
+}
 if ($Suite -eq 'official') {
     if (!$PhobosDll -or !$KaleidoscopeDll) { throw 'Supply both independent release DLLs.' }
     $fixtureArgs = @('--phase6',(Resolve-Path -LiteralPath $PhobosDll).Path,(Resolve-Path -LiteralPath $KaleidoscopeDll).Path)
@@ -115,6 +119,7 @@ if ($Suite -eq 'phobos') {
 $fixtures = switch ($Suite) {
     'module-replay' { 'native_ares_production_check' }
     'modules' { 'yrpp_a_native_check' }
+    'submarine' { 'yrpp_a_native_check' }
     'battle' { 'yrpp_b_native_check' }
     'joint' { 'yrpp_a_joint_check' }
     'ecs' { 'ecs_check' }
@@ -190,6 +195,13 @@ foreach ($fixture in $fixtures) {
     $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory $runArgs
     $result
     if ($LASTEXITCODE -ne 0) { throw "Native Ares fixture $fixture failed ($LASTEXITCODE)." }
+    if ($Suite -eq 'submarine') {
+        foreach ($order in '--sea-pk','--sea-kp') {
+            $both = @($order,$fixtureArgs[1],$fixtureArgs[2])
+            Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory $both
+            if ($LASTEXITCODE -ne 0) { throw "Submarine fixture $order failed ($LASTEXITCODE)." }
+        }
+    }
     if ($fixture -eq 'ai_team_selection_check') {
         $repeat = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory
         if ($LASTEXITCODE -ne 0 -or ($result -join "`n") -cne ($repeat -join "`n")) {

@@ -922,8 +922,10 @@ void UnitClass::Update_Dive()
 {
 	if (IsSinking || IsInLimbo || Strength<=0 || IsOnBridge || IsBeingWarpedOut() || IsWarpingIn()) return;
 	const auto* p=GameExtensions::Units::Traits(Class->IniName);
-	if (!p || !(p->flags&YR_DIVE_ENABLE) || !p->dive_depth) return;
-	if (!GameExtensions::Sea::ShipControlsDepth(*this)) {
+	if (!p || !(p->flags&YR_DIVE_ENABLE)) return;
+	const bool unified=GameExtensions::Sea::Unified(*this);
+	if (!p->dive_depth && !unified) return;
+	if (p->dive_depth && !GameExtensions::Sea::ShipControlsDepth(*this)) {
 		// The carrier, falling logic or replacement locomotor owns Z. Never
 		// snap it to sea level or leave underwater route reservations behind.
 		if (DiveDepth) {
@@ -938,26 +940,46 @@ void UnitClass::Update_Dive()
 	}
 	const auto* api=GameExtensions::Units::Policy();
 	if (!api || !api->depth) return;
-	const bool deploy=(p->flags&YR_DIVE_DEPLOY) && (CurrentMission==MISSION_UNLOAD || MissionQueue==MISSION_UNLOAD);
+	const bool deploy=(p->flags&YR_DIVE_DEPLOY) && (CurrentMission==MISSION_UNLOAD || MissionQueue==MISSION_UNLOAD) &&
+		(!unified || Class->IsSimpleDeployer || !Class->DeployFire);
 	auto* tile=Get_Cell_Ptr();
 	if (!tile) return;
 	const bool platform=GameExtensions::Environment::UnderPlatform(*this,*tile);
-	const bool water=tile->Land_Type()==LAND_WATER || platform;
+	const bool water=tile->Land_Type()==LAND_WATER || platform ||
+		(unified && !p->dive_depth && tile->Land_Type()==LAND_BEACH);
 	int exposure=0,hold=0;
 	bool firing=false;
-	if (water && TarCom && api->dive && CurrentMission==MISSION_ATTACK) {
+	if (water && unified && MissionQueue==MISSION_NONE && !IsUnderEMP() && !IsDeactivated()) {
+		if (CurrentMission==MISSION_UNLOAD && Class->DeployFire && !Class->IsSimpleDeployer) {
+			int slot;
+			const auto* gun=Deploy_Fire_Weapon(slot);
+			if (gun && (!gun->FireOnce || !DeployFireTimer.Value()))
+				firing=GameExtensions::Sea::PrepareShot(*this,tile,slot);
+		} else if (TarCom && (CurrentMission==MISSION_ATTACK || CurrentMission==MISSION_GUARD ||
+			CurrentMission==MISSION_GUARD_AREA || CurrentMission==MISSION_HUNT || CurrentMission==MISSION_MOVE)) {
+			firing=GameExtensions::Sea::PrepareShot(*this,TarCom,What_Weapon_Should_I_Use(TarCom));
+		}
+	} else if (!unified && water && TarCom && api->dive && CurrentMission==MISSION_ATTACK) {
 		const int slot=What_Weapon_Should_I_Use(TarCom);
 		auto* data=slot>=0 && Is_Valid_Weapon_Index(slot) ? Get_Class_Weapon_Data(slot) : nullptr;
 		if (data && data->Weapon && In_Range(TarCom,slot))
 			firing=api->dive(p,data->Weapon->Name(),nullptr,0,&exposure,&hold)!=0;
 	}
 	const bool stayUp=(p->flags&YR_DIVE_DEPLOY) && Class->IsSimpleDeployer && Deployed;
+	if (!p->dive_depth) {
+		// A logical diver owns no Z or route. One tick while preparing a shot
+		// is enough even when the weapon explicitly requests a zero hold.
+		if (firing || deploy || stayUp) SurfaceDelay=(std::max)(1,SurfaceDelay);
+		else if (SurfaceDelay>0) --SurfaceDelay;
+		return;
+	}
 	const int next=api->depth(p,DiveDepth,SurfaceDelay,deploy || !water || firing || stayUp);
 	if (next<0 || next>32767 || (next>p->dive_depth && next>=DiveDepth)) return;
 	if (!DiveDepth && next && GameExtensions::Sea::LowerBlocked(*this,*tile)) return;
 	if (next<DiveDepth && water) {
 		if (tile->IsUnderBridge || platform) {
-			if (firing && !NavCom && (unsigned(Frame)+unsigned(Fetch_ID()))%15==0) {
+			if ((firing || (unified && (deploy || SurfaceDelay>0))) && !NavCom &&
+				(unsigned(Frame)+unsigned(Fetch_ID()))%15==0) {
 				int x=0,y=0;
 				auto clear=[](int a,int b) {
 					const auto& cell=Map[Cell(a,b)];
@@ -980,7 +1002,11 @@ void UnitClass::Update_Dive()
 	if (dir && dir!=DiveDirection) GameExtensions::Sea::Sound(*this,dir);
 	DiveDirection=dir;
 	if (!next && deploy && DiveDepth) SurfaceDelay=(std::max)(SurfaceDelay,p->surface_delay);
-	if (!next && firing) SurfaceDelay=(std::max)(SurfaceDelay,hold);
+	if (unified) {
+		// The arrival step grants the whole stay. Preparing/cancelling a shot
+		// never grants the full duration. Only a successful launch refreshes it.
+		if (!DiveDepth && !next && !deploy && !stayUp && !firing && SurfaceDelay>0) --SurfaceDelay;
+	} else if (!next && firing) SurfaceDelay=(std::max)(SurfaceDelay,hold);
 	else if (!next && !deploy && SurfaceDelay>0) --SurfaceDelay;
 	Coord pos=PositionCoord;
 	const int z=Map.Get_Height_GL(pos)-next;
@@ -1990,14 +2016,21 @@ ResultType UnitClass::Take_Damage(int & damage, int distance, WarheadTypeClass c
 	if (res!=RESULT_ALREADY_DESTROYED && res!=RESULT_DESTROYED && Strength<beforeHit && Strength>0)
 		GameExtensions::AdvancedDrive::Damaged(*this);
 	if (res!=RESULT_ALREADY_DESTROYED && res!=RESULT_DESTROYED && Strength!=beforeHit && Class->Underwater) {
-		const auto* cfg=GameExtensions::Units::Traits(Class->IniName);
-		const auto* api=GameExtensions::Units::Policy();
-		if (cfg && (cfg->flags&YR_DIVE_ENABLE) && api && api->dive) {
-			int visible=0,hold=0;
-			api->dive(cfg,nullptr,warhead ? warhead->Name() : nullptr,beforeHit-Strength,&visible,&hold);
-			if (visible>0 && Cloak==CLOAKED) Do_Uncloak(true);
-			if (int(CloakDelay)<visible) CloakDelay=visible;
-			if (cfg->dive_depth>0 && hold>SurfaceDelay) SurfaceDelay=hold;
+		if (GameExtensions::Sea::Unified(*this)) {
+			if (Strength>0 && !forced && warhead) {
+				const auto sea=GameExtensions::Sea::Impact(warhead);
+				if (sea.rise) GameExtensions::Sea::Hold(*this,sea.frames);
+			}
+		} else {
+			const auto* cfg=GameExtensions::Units::Traits(Class->IniName);
+			const auto* api=GameExtensions::Units::Policy();
+			if (cfg && (cfg->flags&YR_DIVE_ENABLE) && api && api->dive) {
+				int visible=0,hold=0;
+				api->dive(cfg,nullptr,warhead ? warhead->Name() : nullptr,beforeHit-Strength,&visible,&hold);
+				if (visible>0 && Cloak==CLOAKED) Do_Uncloak(true);
+				if (int(CloakDelay)<visible) CloakDelay=visible;
+				if (cfg->dive_depth>0 && hold>SurfaceDelay) SurfaceDelay=hold;
+			}
 		}
 	}
 #endif
@@ -3735,6 +3768,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	const bool jumpjet=YR::Display::sunLight.shadows && YR::Display::Jumpjet_Caster(*this);
 	const bool sunCaster = YR::Display::sunLight.shadows && visual == VISUAL_NORMAL && DrawShapeShadows &&
 		!drawclass->NoShadow && !Class->NoShadow && !IsSinking && !DiveDepth &&
+		!(GameExtensions::Sea::unified && GameExtensions::Sea::Submerged(*this)) &&
 		(jumpjet || (!HeightAGL && !In_Air())) &&
 		!IsInTransport && Cloak==UNCLOAKED && !partFlags &&
 		Locomotion->Is_To_Have_Shadow() && !IsDisguised() &&
@@ -4177,7 +4211,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		&& !sunDrawn
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		&& !DiveDepth
+		&& !DiveDepth && !(GameExtensions::Sea::unified && GameExtensions::Sea::Submerged(*this))
 #endif
 	) {
 		Point2D shadow_drawpoint = xdrawpoint;
@@ -4385,7 +4419,8 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		const unsigned facing=(SecondaryFacing.Current().As_Dir32()+4)%32U;
 		const auto* turret=GameExtensions::Battle::TurretImage(*this,*art,int(facing));
 		const auto turretFrame = facing + unsigned(art->Facings) * unsigned(art->WalkFrames);
-		if (!art->NoShadow && DrawShapeShadows && shapenum >= 0 && shapenum < shapefile->Get_Count() / 2) {
+		if (!art->NoShadow && DrawShapeShadows && shapenum >= 0 && shapenum < shapefile->Get_Count() / 2 &&
+			!(GameExtensions::Sea::unified && GameExtensions::Sea::Submerged(*this))) {
 			if (Class->JumpJet) drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
 			GameExtensions::Battle::ShapePart part(2);
 			GameExtensions::Battle::ScaleScope scale;
@@ -4919,7 +4954,11 @@ static bool Deploy_Harvester(const UnitClass& u)
 const WeaponTypeClass* UnitClass::Deploy_Fire_Weapon(int& slot) const
 {
 	slot = Class->DeployFireWeapon;
-	if (slot == -1) slot = Can_Fire(&Map[Get_Cell()], 0, true)==FIRE_OK ? 0 : 1;
+	if (slot == -1) {
+		auto* dest=&Map[Get_Cell()];
+		slot = (Can_Fire(dest,0,true)==FIRE_OK || (GameExtensions::Sea::Unified(*this) &&
+			GameExtensions::Sea::PrepareShot(*const_cast<UnitClass*>(this),dest,0))) ? 0 : 1;
+	}
 	if (unsigned(slot)>=TechnoTypeClass::MAX_WEAPONS) return nullptr;
 	const auto* data = Is_Valid_Weapon_Index(slot) ? Get_Class_Weapon_Data(slot) : nullptr;
 	if ((!data || !data->Weapon) && slot > 0) {
@@ -5001,7 +5040,8 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 	if (Cargo.How_Many() && GameExtensions::Counters::Slots::ReleaseOne(*this)) return 15;
 	if (DiveDepth>0) {
 		const auto* cfg=GameExtensions::Units::Traits(Class->IniName);
-		if (cfg && (cfg->flags&YR_DIVE_DEPLOY)) return 1;
+		if (cfg && (cfg->flags&YR_DIVE_DEPLOY) &&
+			(!GameExtensions::Sea::Unified(*this) || Class->IsSimpleDeployer || !Class->DeployFire)) return 1;
 	}
 #endif
 	Cell cell;
