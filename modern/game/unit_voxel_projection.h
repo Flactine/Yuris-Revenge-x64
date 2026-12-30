@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -23,6 +24,48 @@ extern int VoxelRenderDataCount, VoxelShadowRenderDataCount;
 extern Vector3 MinVoxelBounds, MaxVoxelBounds;
 
 namespace YR::Display {
+
+// The bottom face centre and long edge describe the hull's roll axis.
+inline bool Unit_Waterline(int& x, int& y, int& dx, int& dy, bool& longX) noexcept
+{
+    if (VoxelRenderDataCount <= 0) return false;
+    const float cx = 0.5f * (MinVoxelBounds.X + MaxVoxelBounds.X);
+    const float cy = 0.5f * (MinVoxelBounds.Y + MaxVoxelBounds.Y);
+    float mx = 0.f, my = 0.f;
+    float best = -1.f, ux = 0.f, uy = 0.f;
+    bool alongX = false;
+    for (int layer = 0; layer < VoxelRenderDataCount; ++layer) {
+        const auto& corners = VoxelRenderData[layer].BoxCorner;
+        for (int i = 0; i < 4; ++i) {
+            mx += corners[i].X - cx;
+            my += corners[i].Y - cy;
+            const auto& next = corners[(i + 1) & 3];
+            const float ex = next.X - corners[i].X;
+            const float ey = next.Y - corners[i].Y;
+            const float ez = next.Z - corners[i].Z;
+            const float length = ex * ex + ey * ey + ez * ez;
+            if (length > best) {
+                best = length;
+                ux = ex;
+                uy = ey;
+                alongX = (i & 1) != 0;
+            }
+        }
+    }
+    if (!(best > 0.25f)) return false;
+    const float scale = 0.25f / float(VoxelRenderDataCount);
+    const int cx8 = static_cast<int>(std::lround(mx * scale));
+    const int cy8 = static_cast<int>(std::lround(my * scale));
+    const int dirX = static_cast<int>(std::lround(ux));
+    const int dirY = static_cast<int>(std::lround(uy));
+    if (!dirX && !dirY) return false;
+    x = cx8;
+    y = cy8;
+    dx = dirX;
+    dy = dirY;
+    longX = alongX;
+    return true;
+}
 
 struct CachedUnitVoxelPart {
     VoxelProjectionInput layer;
@@ -98,46 +141,51 @@ inline bool Prepare_Unit_Voxel_Part(const VoxelLibrary& model, VoxelProjectionIn
     if (requested > model.Get_Layer_Count() || VoxelDrawSystem::HiddenHVALayers >= requested) return false;
     const auto count = requested - VoxelDrawSystem::HiddenHVALayers;
     if (count == 1 && !useDepth) {
-        return VoxelRenderData[0].VoxLib == &model && VoxelDrawSystem::Prepare_Dx11_Projection(layer, region);
-    }
-    if (!count || count > VoxelExtraLayers::Max + 1
+        if (VoxelRenderData[0].VoxLib != &model
+            || !VoxelDrawSystem::Prepare_Dx11_Projection(layer, region)) return false;
+    } else if (!count || count > VoxelExtraLayers::Max + 1
         || VoxelRenderDataCount != static_cast<int>(count) || VoxelShadowRenderDataCount
         || VoxelDrawSystem::EnableZBuffer) return false;
-
-    // Match _Render's strict exchange order, including tied Z values,
-    // without reordering the active draw or sorting the whole render array.
-    static_assert(VoxelExtraLayers::Max + 1 == std::size(VoxelRenderData));
-    std::array<VoxelRenderStruct*, std::size(VoxelRenderData)> order;
-    // Sorting on a cold pose only, bounded by 64 layers. A stable sort
-    // changes the tie order when an earlier exchange crosses equal Zs.
-    for (unsigned i = 0; i < count; ++i) {
-        if (VoxelRenderData[i].VoxLib != &model) return false;
-        order[i] = &VoxelRenderData[i];
-    }
-    for (unsigned i = 0; i + 1 < count; ++i) {
-        for (unsigned j = i + 1; j < count; ++j) {
-            if (order[i]->MaxBounds.Z > order[j]->MaxBounds.Z) std::swap(order[i], order[j]);
+    else {
+        // Match _Render's strict exchange order, including tied Z values,
+        // without reordering the active draw or sorting the whole render array.
+        static_assert(VoxelExtraLayers::Max + 1 == std::size(VoxelRenderData));
+        std::array<VoxelRenderStruct*, std::size(VoxelRenderData)> order;
+        // Sorting on a cold pose only, bounded by 64 layers. A stable sort
+        // changes the tie order when an earlier exchange crosses equal Zs.
+        for (unsigned i = 0; i < count; ++i) {
+            if (VoxelRenderData[i].VoxLib != &model) return false;
+            order[i] = &VoxelRenderData[i];
         }
+        for (unsigned i = 0; i + 1 < count; ++i) {
+            for (unsigned j = i + 1; j < count; ++j) {
+                if (order[i]->MaxBounds.Z > order[j]->MaxBounds.Z) std::swap(order[i], order[j]);
+            }
+        }
+        // Independent single-layer crops would round the transforms differently.
+        Vector3 center = 0.5f * (MaxVoxelBounds + MinVoxelBounds);
+        const auto prepare = [&](unsigned i, VoxelProjectionInput& out) {
+            auto& draw = *order[useDepth ? count - 1 - i : i];
+            return draw.VoxLib->Prepare_Dx11_Projection(draw, center, out, useDepth);
+        };
+        if (!prepare(0, layer)) return false;
+        std::array<VoxelLayerTransform, VoxelExtraLayers::Max> transforms;
+        for (unsigned i = 1; i < count; ++i) {
+            VoxelProjectionInput next{};
+            if (!prepare(i, next)
+                || !Is_Valid_Voxel_Projection(next)) return false;
+            transforms[i - 1] = VoxelLayerTransform::From(next);
+        }
+        if (!extra.Assign(std::span(transforms).first(count - 1))) return false;
+        const int width = static_cast<int>(MaxVoxelBounds.X - MinVoxelBounds.X) + 8;
+        const int height = static_cast<int>(MaxVoxelBounds.Y - MinVoxelBounds.Y) + 8;
+        region.Bounds = Rect(VOXEL_BITMAP_WIDTH / 2 - width / 2, VOXEL_BITMAP_HEIGHT / 2 - height / 2, width, height);
+        region.Point = Point2D(static_cast<int>(center.X) - width / 2, static_cast<int>(center.Y) - height / 2);
     }
-    // Independent single-layer crops would round the transforms differently.
-    Vector3 center = 0.5f * (MaxVoxelBounds + MinVoxelBounds);
-    const auto prepare = [&](unsigned i, VoxelProjectionInput& out) {
-        auto& draw = *order[useDepth ? count - 1 - i : i];
-        return draw.VoxLib->Prepare_Dx11_Projection(draw, center, out, useDepth);
-    };
-    if (!prepare(0, layer)) return false;
-    std::array<VoxelLayerTransform, VoxelExtraLayers::Max> transforms;
-    for (unsigned i = 1; i < count; ++i) {
-        VoxelProjectionInput next{};
-        if (!prepare(i, next)
-            || !Is_Valid_Voxel_Projection(next)) return false;
-        transforms[i - 1] = VoxelLayerTransform::From(next);
-    }
-    if (!extra.Assign(std::span(transforms).first(count - 1))) return false;
-    const int width = static_cast<int>(MaxVoxelBounds.X - MinVoxelBounds.X) + 8;
-    const int height = static_cast<int>(MaxVoxelBounds.Y - MinVoxelBounds.Y) + 8;
-    region.Bounds = Rect(VOXEL_BITMAP_WIDTH / 2 - width / 2, VOXEL_BITMAP_HEIGHT / 2 - height / 2, width, height);
-    region.Point = Point2D(static_cast<int>(center.X) - width / 2, static_cast<int>(center.Y) - height / 2);
+    if (!Unit_Waterline(layer.waterlineX, layer.waterlineY, layer.waterlineDirX, layer.waterlineDirY,
+            layer.waterlineLongX))
+        layer.waterlineX = layer.waterlineY = VoxelProjectionInput::NoWaterline,
+            layer.waterlineDirX = layer.waterlineDirY = 0, layer.waterlineLongX = false;
     return true;
 }
 
@@ -522,8 +570,17 @@ public:
             std::copy_n(layer.normalShades.begin(), normalShades[count].size(), normalShades[count].begin());
             layer.normalShades = normalShades[count];
         }
-        return Add({layer, region.Point.X, region.Point.Y, region.Bounds.X, region.Bounds.Y,
+        const bool first = count == 0;
+        const bool added = Add({layer, region.Point.X, region.Point.Y, region.Bounds.X, region.Bounds.Y,
             region.Bounds.Width, region.Bounds.Height, extra}, anchor, atlas);
+        if (added && first) {
+            waterlineX = layer.waterlineX;
+            waterlineY = layer.waterlineY;
+            waterlineDirX = layer.waterlineDirX;
+            waterlineDirY = layer.waterlineDirY;
+            waterlineLongX = layer.waterlineLongX;
+        }
+        return added;
     }
 
     bool Add(const CachedUnitVoxelPart& part, const Point2D& anchor, const Rect& atlas)
@@ -532,6 +589,7 @@ public:
         const Rect dest(anchor + Point2D(part.offsetX, part.offsetY), part.width, part.height);
         if (count == parts.size() || !source.Is_Valid() || Intersect(source, atlas) != source
             || Intersect(dest, atlas) != dest) return false;
+        const bool first = count == 0;
         parts[count++] = {part.layer, static_cast<unsigned>(part.sourceX), static_cast<unsigned>(part.sourceY),
             static_cast<unsigned>(part.width), static_cast<unsigned>(part.height),
             static_cast<unsigned>(dest.X), static_cast<unsigned>(dest.Y), part.extra};
@@ -543,6 +601,13 @@ public:
             saved.normalShades = normalShades[count - 1];
         }
         bounds = Union(bounds, dest);
+        if (first) {
+            waterlineX = part.layer.waterlineX;
+            waterlineY = part.layer.waterlineY;
+            waterlineDirX = part.layer.waterlineDirX;
+            waterlineDirY = part.layer.waterlineDirY;
+            waterlineLongX = part.layer.waterlineLongX;
+        }
         return true;
     }
 
@@ -563,11 +628,17 @@ public:
     void Remap_Last() { if (count) parts[count - 1].remapIndex = true; }
     unsigned Part_Count() const { return count; }
     const Rect& Bounds() const { return bounds; }
+    bool Waterline_Long_X() const noexcept { return waterlineLongX; }
     VoxelProjectionInput View(const unsigned char* translation) const
     {
         VoxelProjectionInput input{};
         input.parts = {parts.data(), count};
         input.indexTranslation = {translation, 256};
+        input.waterlineX = waterlineX;
+        input.waterlineY = waterlineY;
+        input.waterlineDirX = waterlineDirX;
+        input.waterlineDirY = waterlineDirY;
+        input.waterlineLongX = waterlineLongX;
         return input;
     }
 
@@ -577,6 +648,11 @@ private:
     unsigned count = 0;
     Rect bounds = RECT_NONE;
     bool useDepth;
+    int waterlineX = VoxelProjectionInput::NoWaterline;
+    int waterlineY = VoxelProjectionInput::NoWaterline;
+    int waterlineDirX = 0;
+    int waterlineDirY = 0;
+    bool waterlineLongX = false;
 };
 
 } // namespace YR::Display

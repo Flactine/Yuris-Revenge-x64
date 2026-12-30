@@ -31,12 +31,14 @@ float BankNear(uint2 at, uint distance) {
 float3 WallNeighbor(int2 at, float3 fallback) {
     if (at.x < int(bloomWorld.x) || at.x >= int(bloomWorld.z)) return fallback;
     uint i = at.y * frameSize.x + at.x;
-    uint row = reflectionRows[i];
-    [branch] if (row > bloomWorld.y && (waterPlane[i] & 0x80000000u)) {
-        uint2 src = uint2(at.x, row - 1u);
-        uint source = waterPlane[src.y * frameSize.x + src.x];
-        if ((source >> 16) && !(source & 0xc0000000u) && (source & 65535u) == uint(at.y) + 1u)
-            return UnpackFramePixel(LoadPixel(src));
+    uint packed = reflectionRows[i];
+    [branch] if (packed && (waterPlane[i] & 0x80000000u)) {
+        uint2 src = uint2(packed & 65535u, (packed >> 16u) - 1u);
+        [branch] if (src.x >= bloomWorld.x && src.x < bloomWorld.z && src.y >= bloomWorld.y && src.y < bloomWorld.w) {
+            uint source = waterPlane[src.y * frameSize.x + src.x];
+            if ((source >> 16) && !(source & 0xc0000000u) && (source & 65535u) == uint(at.y) + 1u)
+                return UnpackFramePixel(LoadPixel(src));
+        }
     }
     return fallback;
 }
@@ -64,12 +66,20 @@ float3 ApplyWater(float3 base, float2 pixel, uint2 at, uint tag) {
         int2 sampleAt = int2(at) + int2(round(clamp(distortion, -5, 5)));
         [branch] if (all(sampleAt >= int2(bloomWorld.xy)) && all(sampleAt < int2(bloomWorld.zw))) {
             uint i = sampleAt.y * frameSize.x + sampleAt.x;
-            uint row = reflectionRows[i];
-            [branch] if (row && row > bloomWorld.y && (waterPlane[i] & 0x80000000u)) {
-                uint2 src = uint2(sampleAt.x, row - 1u);
-                // Reject occluded sources, including later HUD and shroud draws.
-                uint source = waterPlane[src.y * frameSize.x + src.x];
-                if ((source & 65535u) == uint(sampleAt.y) + 1u && !(source & 0xc0000000u)) {
+            uint image = reflectionRows[i + frameSize.x * frameSize.y];
+            [branch] if ((image & 0x80000000u) && (waterPlane[i] & 0x80000000u)) {
+                float3 reflected = Unpack565(image & 65535u);
+                float fade = max(light, 0.55);
+                color = lerp(color, reflected * float3(0.78,0.87,0.97), reflectionStrength * fade);
+            } else {
+            uint packed = reflectionRows[i];
+            [branch] if (packed && (waterPlane[i] & 0x80000000u)) {
+                uint2 src = uint2(packed & 65535u, (packed >> 16u) - 1u);
+                [branch] if (src.x >= bloomWorld.x && src.x < bloomWorld.z &&
+                    src.y >= bloomWorld.y && src.y < bloomWorld.w) {
+                    // Reject occluded sources, including later HUD and shroud draws.
+                    uint source = waterPlane[src.y * frameSize.x + src.x];
+                    [branch] if ((source & 65535u) == uint(sampleAt.y) + 1u && !(source & 0xc0000000u)) {
                     float fade = light * saturate(1 - (sampleAt.y - float(src.y)) / 448.0);
                     float3 reflected = UnpackFramePixel(LoadPixel(src));
                     [branch] if (source >> 16) {
@@ -88,7 +98,9 @@ float3 ApplyWater(float3 base, float2 pixel, uint2 at, uint tag) {
                         }
                     }
                     color = lerp(color, reflected * float3(0.78,0.87,0.97), reflectionStrength * fade);
+                    }
                 }
+            }
             }
         }
     }

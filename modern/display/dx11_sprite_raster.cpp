@@ -38,6 +38,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -160,6 +161,8 @@ StructuredBuffer<uint> source888 : register(t17);
 // words remain the native-color destination in either high-color variant.
 RWStructuredBuffer<uint> receivers : register(u7);
 StructuredBuffer<uint> surfaceNormals : register(t20);
+StructuredBuffer<float4> voxelWaterline : register(t21);
+StructuredBuffer<uint> voxelReflectionOnly : register(t22);
 uint Receiver(uint offset) { return offset + ((nativePlanes & 16384u) ? width*height : 0u); }
 uint Ground(uint offset) { return Receiver(offset) + ((nativePlanes & 2048u) ? 2u : 1u)*width*height; }
 void ResetLights(uint offset) {
@@ -433,16 +436,23 @@ uint Blend565(uint source, uint background, uint blendMode, uint mask) {
 bool CompositePixel(Command command, uint id, uint offset, uint index, int z, uint warpIndex, bool ordered,
     uint reload, bool hidden, uint edgeAlpha, bool resolved = false) {
     if (index == 0u) return true;
-    uint packed;
-    [branch] if (hidden) packed = warpSnapshot[offset];
-    else packed = colorDepth[offset];
+    bool reflectionOnly = false;
+    [branch] if (command.voxelSlot != 0xffffffffu && (nativePlanes & 32u))
+        reflectionOnly = voxelReflectionOnly[command.voxelSlot] != 0u;
+    uint packed = 0;
+    [branch] if (!reflectionOnly) {
+        if (hidden) packed = warpSnapshot[offset];
+        else packed = colorDepth[offset];
+    }
     // CPU surface access has already resolved this opaque SHP into the
     // base. Respect subsequent CPU edits, occlusion and the original Z mode.
     bool lightOnly = !ordered && command.voxelX == 0xffffffffu && command.voxelSlot == 0xffffffffu &&
         (command.mode == 0u || command.mode == IndexedMode);
-    if (lightOnly && command.depthWrite != 0u) {
-        if (z != int(packed >> 16)) return true;
-    } else if (!resolved && z >= int(packed >> 16)) return true;
+    if (!reflectionOnly) {
+        if (lightOnly && command.depthWrite != 0u) {
+            if (z != int(packed >> 16)) return true;
+        } else if (!resolved && z >= int(packed >> 16)) return true;
+    }
 
     uint color;
     uint facadeHeight = 0u;
@@ -611,6 +621,11 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
         }
     }
 
+    if (reflectionOnly) {
+        reflectionRows[offset + width * height] = 0x80000000u | (color & 65535u);
+        return true;
+    }
+
     // A matching CPU pixel still owns its reflection, bloom and weather
     // receiver on retained frames. Never cover a newer CPU edit.
     if (lightOnly && (color & 65535u) != (packed & 65535u)) return true;
@@ -638,14 +653,37 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
                     (command.mode == 0u || command.mode == IndexedMode || command.mode == VoxelMode ||
                         (command.mode >= Blend25Mode && command.mode <= Blend75Mode))) {
                 int y = int(offset / width);
+                int x = int(offset - uint(y) * width);
+                int mirrorX = x;
+                int mirror = -1;
                 int distance = command.y + int((command.tint >> 16) & 32767u) - y;
                 int wall = 224, shift = 0;
                 uint buildingHeight = 0;
+                [branch] if (command.voxelSlot != 0xffffffffu) {
+                    float4 axis = voxelWaterline[command.voxelSlot];
+                    [branch] if (axis.z != 0 || axis.w != 0) {
+                        float2 centre = float2(command.x + 128 - int(command.voxelX),
+                            command.y + 128 - int(command.voxelY)) + float2(axis.x, axis.y);
+                        float2 dir = float2(axis.z, axis.w);
+                        float2 rel = float2(x, y) - centre;
+                        float2 target = round(centre + 2.0 * dot(rel, dir) * dir - rel);
+                        // The superstructure side reflects past the keel; the
+                        // far side would otherwise echo on the wrong water.
+                        [branch] if ((dir.x == 0 || (dir.x * rel.y - dir.y * rel.x) * dir.x < 0) &&
+                            target.x >= 0 && target.x < int(width) && target.y >= 0 && target.y < int(height)) {
+                            mirrorX = int(target.x);
+                            mirror = int(target.y);
+                            distance = 0;
+                        } else mirror = -1;
+                    } else {
+                        mirror = y + 2 * distance + 1;
+                    }
+                } else {
                 // Each wall column meets the water on its own edge of the
                 // isometric foundation. Do not fold the roof into the lake.
-                if (!ordered && command.voxelSlot == 0xffffffffu && (command.voxelY >> 24)) {
+                if (!ordered && (command.voxelY >> 24)) {
                     int tip = asint(command.voxelY << 20) >> 20;
-                    int dx = int(offset - uint(y) * width) - command.x - tip;
+                    int dx = x - command.x - tip;
                     int cells = int((command.voxelY >> (dx < 0 ? 12 : 18)) & 63u);
                     int rise = min(abs(2 * dx + 1) / 4, cells * 15);
                     distance -= rise;
@@ -661,10 +699,13 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
                     wall = min(132 + shift, 15 * int((command.voxelY >> 24) & 15u));
                     buildingHeight = uint(distance - shift + 1) << 16;
                 }
-                int mirror = y + 2 * distance + 1 - shift;
-                if (distance >= 0 && distance < wall && mirror < int(height) && SceneAlpha(offset) > 0) {
+                    mirror = y + 2 * distance + 1 - shift;
+                }
+                if (distance >= 0 && distance < wall && mirror >= 0 && mirror < int(height) &&
+                    mirrorX >= 0 && mirrorX < int(width) && SceneAlpha(offset) > 0) {
                     tag = (uint(mirror) + 1u) | buildingHeight;
-                    InterlockedMax(reflectionRows[offset + uint(mirror - y) * width], uint(y) + 1u);
+                    InterlockedMax(reflectionRows[uint(mirror) * width + uint(mirrorX)],
+                        ((uint(y) + 1u) << 16u) | uint(x));
                 }
             }
             waterPlane[offset] = tag;
@@ -3268,6 +3309,10 @@ struct Dx11SpriteRaster::State {
     Dx11WorldPlanes visible;
     std::unique_ptr<Dx11SurfaceNormals> normalCache;
     InputBuffer normalStream;
+    InputBuffer voxelWaterline;
+    std::vector<std::array<float, 4>> voxelWaterlineWords;
+    InputBuffer voxelReflectionOnly;
+    std::vector<unsigned> voxelReflectionOnlyWords;
     std::unique_ptr<Dx11VisibleWorld> extension;
     // The optional indexed pass shares all geometry, projection, Z, binning
     // and the old output. No resources are created by an ordinary 565 draw.
@@ -4202,7 +4247,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     const bool ground = input.water.surface.Ground();
     const bool water = (waves || ground) && batch.EnsurePlane(batch.water, pixels, 4);
     const bool reflection = water && waves && effects.caster && input.water.reflection > 0 &&
-        batch.EnsurePlane(batch.reflection, pixels, 4);
+        batch.EnsurePlane(batch.reflection, pixels * 2u, 4);
     if (water) {
         constants.nativePlanes |= 16u;
         if (ground) constants.nativePlanes |= 64u;
@@ -4213,6 +4258,31 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         constants.nativePlanes |= 32u;
         context.ClearUnorderedAccessViewUint(batch.reflection.output.Get(), zero);
         context.CSSetUnorderedAccessViews(5, 1, batch.reflection.output.GetAddressOf(), nullptr);
+        if (!input.voxels.empty()) {
+            batch.voxelWaterlineWords.resize(input.voxels.size());
+            batch.voxelReflectionOnlyWords.resize(input.voxels.size());
+            for (std::size_t i = 0; i < input.voxels.size(); ++i) {
+                const auto& waterline = input.voxels[i];
+                const float length = std::sqrt(float(waterline.waterlineDirX) * waterline.waterlineDirX
+                    + float(waterline.waterlineDirY) * waterline.waterlineDirY);
+                batch.voxelWaterlineWords[i] = {float(waterline.waterlineX), float(waterline.waterlineY),
+                    length > 0 ? waterline.waterlineDirX / length : 0.f,
+                    length > 0 ? waterline.waterlineDirY / length : 0.f};
+                batch.voxelReflectionOnlyWords[i] = waterline.reflectionOnly ? 1u : 0u;
+            }
+            if (!batch.voxelWaterline.Ensure(device, static_cast<UINT>(input.voxels.size()), sizeof(int) * 4))
+                return fail(RasterFailure::Allocation);
+            if (!batch.voxelReflectionOnly.Ensure(device, static_cast<UINT>(input.voxels.size()), sizeof(unsigned)))
+                return fail(RasterFailure::Allocation);
+            UploadBuffer(context, *batch.voxelWaterline.buffer.Get(), 0,
+                batch.voxelWaterlineWords.data(),
+                static_cast<UINT>(batch.voxelWaterlineWords.size() * sizeof(batch.voxelWaterlineWords[0])));
+            UploadBuffer(context, *batch.voxelReflectionOnly.buffer.Get(), 0,
+                batch.voxelReflectionOnlyWords.data(),
+                static_cast<UINT>(batch.voxelReflectionOnlyWords.size() * sizeof(unsigned)));
+            context.CSSetShaderResources(21, 1, batch.voxelWaterline.srv.GetAddressOf());
+            context.CSSetShaderResources(22, 1, batch.voxelReflectionOnly.srv.GetAddressOf());
+        }
     }
     // With no emitters, neutral exposure and no debug overlay the final
     // compositor returns the scene unchanged. Do not publish a previous
@@ -4603,6 +4673,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     if (constants.worldEnd) context.CSSetUnorderedAccessViews(7, 1, &nullUav, nullptr);
     if (constants.nativePlanes & 32768u) context.CSSetShaderResources(20, 1, &nullView);
     context.CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
+    context.CSSetShaderResources(21, 1, &nullView);
+    context.CSSetShaderResources(22, 1, &nullView);
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
     batch.uploads.Submitted(device, context);

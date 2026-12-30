@@ -78,6 +78,9 @@ inline bool SameLayer(const VoxelProjectionInput& a, const VoxelProjectionInput&
     const auto* left = a.SourceModel();
     const auto* right = b.SourceModel();
     if ((left || right) && (!left || !right || *left != *right)) return false;
+    if (a.waterlineX != b.waterlineX || a.waterlineY != b.waterlineY ||
+        a.waterlineDirX != b.waterlineDirX || a.waterlineDirY != b.waterlineDirY ||
+        a.waterlineLongX != b.waterlineLongX || a.reflectionOnly != b.reflectionOnly) return false;
     return VoxelLayerTransform::From(a) == VoxelLayerTransform::From(b) &&
         a.lighting == b.lighting && (!a.lighting ||
             (SameBytes(a.normalShades, b.normalShades) && SameBytes(a.palette, b.palette))) &&
@@ -95,6 +98,9 @@ inline bool SameBody(const VoxelProjectionInput& a, const VoxelProjectionInput& 
 {
     if (a.shadow || b.shadow || a.shadowRadius != radius || a.parts.size() != b.parts.size() ||
         !SameLight(a.incident, b.incident) || a.gloss != b.gloss ||
+        a.waterlineX != b.waterlineX || a.waterlineY != b.waterlineY ||
+        a.waterlineDirX != b.waterlineDirX || a.waterlineDirY != b.waterlineDirY ||
+        a.waterlineLongX != b.waterlineLongX || a.reflectionOnly != b.reflectionOnly ||
         !SameBytes(a.indexTranslation, b.indexTranslation)) return false;
     if (a.parts.empty()) return SameLayer(a, b);
     for (std::size_t i = 0; i < a.parts.size(); ++i) {

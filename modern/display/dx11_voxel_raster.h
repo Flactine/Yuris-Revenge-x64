@@ -60,6 +60,14 @@ struct VoxelProjectionInput {
     VoxelIncidentLight incident{}; // Publication only, independent of cached poses.
     VoxelGloss gloss{};
     unsigned shadowRadius{}; // Filter the complete translated pose before any scene clipping.
+    static constexpr int NoWaterline = (-2147483647 - 1);
+    int waterlineX = NoWaterline; // Bottom-face centre at the projection anchor.
+    int waterlineY = NoWaterline;
+    int waterlineDirX{}; // Screen-space bow-axis direction.
+    int waterlineDirY{};
+    bool waterlineLongX{}; // Long edge is model X rather than Y.
+    bool reflectionOnly{}; // Writes the reflected-image plane, not the scene.
+    bool Has_Waterline() const noexcept { return waterlineX != NoWaterline; }
 
     // Borrowed like bytes until publication. The queue rebinds this to its
     // own strong reference. Pose tables never pin an unloaded asset.
@@ -111,6 +119,12 @@ struct VoxelLayerTransform {
         layer.depth = depth;
         layer.colorOnly = colorOnly;
         layer.normalType = normalType;
+        layer.waterlineX = first.waterlineX;
+        layer.waterlineY = first.waterlineY;
+        layer.waterlineDirX = first.waterlineDirX;
+        layer.waterlineDirY = first.waterlineDirY;
+        layer.waterlineLongX = first.waterlineLongX;
+        layer.reflectionOnly = first.reflectionOnly;
         return layer;
     }
 };

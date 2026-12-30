@@ -1226,7 +1226,8 @@ struct ModelProvider {
     }
 };
 
-bool Read_Plane(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11ShaderResourceView* view, Pixels& out)
+bool Read_Buffer(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11ShaderResourceView* view,
+    void* out, UINT bytes)
 {
     if (!view) return false;
     ComPtr<ID3D11Resource> resource;
@@ -1235,7 +1236,7 @@ bool Read_Plane(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11Shader
     if (FAILED(resource.As(&buffer))) return false;
     D3D11_BUFFER_DESC desc{};
     buffer->GetDesc(&desc);
-    if (desc.ByteWidth < sizeof(out)) return false;
+    if (desc.ByteWidth < bytes) return false;
     desc.Usage = D3D11_USAGE_STAGING;
     desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     desc.BindFlags = desc.MiscFlags = desc.StructureByteStride = 0;
@@ -1243,9 +1244,14 @@ bool Read_Plane(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11Shader
     context.CopyResource(staging.Get(), buffer.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context.Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
-    std::memcpy(out.data(), mapped.pData, sizeof(out));
+    std::memcpy(out, mapped.pData, bytes);
     context.Unmap(staging.Get(), 0);
     return true;
+}
+
+bool Read_Plane(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11ShaderResourceView* view, Pixels& out)
+{
+    return Read_Buffer(device, context, view, out.data(), sizeof(out));
 }
 
 void Queue_Sea()
@@ -1287,33 +1293,45 @@ bool Reflected_Pixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
         published.tables, published.projections};
     input.water = published.water;
     RasterFailure why{};
-    Pixels water, mirror;
+    Pixels water;
+    std::vector<unsigned> reflection(2 * Width * Height);
     if (!raster.Render_Checked(device, context, input, why) ||
         !Read_Plane(device, context, raster.Water_View(), water) ||
-        !Read_Plane(device, context, raster.Reflection_View(), mirror)) {
+        !Read_Buffer(device, context, raster.Reflection_View(), reflection.data(),
+            static_cast<UINT>(reflection.size() * sizeof(unsigned)))) {
         std::fprintf(stderr, "Water render failed %u commands=%zu\n", unsigned(why), published.commands.size());
         return false;
     }
     // Verify the actual paired shader too. A successful bind alone can mean
     // the device fell back to 565, so demand its independent colour view.
     ColorOutput888 rgb{published.indexed, ColorOutput888::DefaultBudget};
-    Pixels highWater, highMirror;
+    Pixels highWater;
+    std::vector<unsigned> highReflection(2 * Width * Height);
     if (!raster.Render_Checked(device, context, input, why, &rgb) ||
         rgb.status != ColorStatus888::Ready || !rgb.view ||
         !Read_Plane(device, context, raster.Water_View(), highWater) ||
-        !Read_Plane(device, context, raster.Reflection_View(), highMirror) ||
-        highWater != water || highMirror != mirror) {
+        !Read_Buffer(device, context, raster.Reflection_View(), highReflection.data(),
+            static_cast<UINT>(highReflection.size() * sizeof(unsigned))) ||
+        highWater != water || highReflection != reflection) {
         std::fprintf(stderr, "Water RGB888 failed %u status=%u mode=%u\n",
             unsigned(why), unsigned(rgb.status), rgb.rejectedMode);
         return false;
     }
     // ApplyWater requires both a valid reflected row and its unoccluded source.
     result.fill(0);
-    for (unsigned i = 0; i < mirror.size(); ++i) {
-        if (!mirror[i] || mirror[i] > Height) continue;
-        const auto source = water[(mirror[i] - 1) * Width + i % Width];
+    constexpr unsigned pixels = Width * Height;
+    for (unsigned i = 0; i < pixels; ++i) {
+        if ((reflection[i + pixels] & 0x80000000u) && (water[i] & 0x80000000u)) {
+            result[i] = reflection[i + pixels];
+            continue;
+        }
+        const unsigned fixed = reflection[i];
+        const unsigned srcX = fixed & 65535u;
+        const unsigned srcY = (fixed >> 16u) - 1u;
+        if (!fixed || srcX >= Width || srcY >= Height) continue;
+        const auto source = water[srcY * Width + srcX];
         if ((water[i] & 0x80000000u) && !(source & 0xc0000000u) && (source & 65535u) == i / Width + 1)
-            result[i] = mirror[i];
+            result[i] = fixed;
     }
     return std::ranges::any_of(result, [](unsigned row) { return row != 0; });
 }

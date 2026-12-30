@@ -1498,5 +1498,47 @@ int main(int argc, char** argv)
     for (int y = 200; y < 240; ++y) CHECK(reflected[y*w+160] != removed[y*w+160]);
     CHECK(reflected[270*w+160] != removed[270*w+160]);
     CHECK(reflected[310*w+160] == removed[310*w+160]);
+
+    {
+        // A VXL ship reflects across the bottom-face centreline. Both screen
+        // coordinates must follow the axis instead of a horizontal mirror.
+        const std::array<std::uint8_t,13> blob{0,0,0,0,4,0,0,0,0,1,255,0,1};
+        VoxelProjectionInput dot{};
+        dot.bytes=blob;
+        dot.endTable=4;
+        dot.columnData=8;
+        dot.xCount=dot.yCount=dot.zCount=1;
+        dot.strideX=dot.strideY=1;
+        dot.origin=(128u<<24)|(128u<<8);
+        auto commands = std::vector<SpriteRasterCommand>{draws[0]};
+        rect(32, 32, 96, 96, SceneRasterMode::IndexedSprite, 0, 512);
+        auto body = draws.back();
+        body.mode = SceneRasterMode::Voxel;
+        body.Bind_Voxel(0, 64, 64);
+        body.tint = 0x80000000u | ((150u - 32u) << 16);
+        tables[512 + 255] = 0xf800;
+        commands.push_back(body);
+        dot.waterlineX = 0;
+        dot.waterlineY = 40;
+        dot.waterlineDirX = 2;
+        dot.waterlineDirY = 1;
+        input.voxels = {&dot, 1};
+        input.commands = commands;
+        input.rows = rows;
+        input.bytes = bytes;
+        input.tables = tables;
+        std::vector<unsigned> none, reflected;
+        auto noReflection = still;
+        noReflection.reflection = 0;
+        CHECK(capture(noReflection, none));
+        CHECK(capture(still, reflected));
+        CHECK(reflected[160 * w + 64] != none[160 * w + 64]);
+        CHECK(reflected[205 * w + 96] == none[205 * w + 96]);
+        dot.reflectionOnly = true;
+        dot.waterlineY = -40;
+        CHECK(capture(still, reflected));
+        CHECK(reflected[96 * w + 96] != none[96 * w + 96]);
+        CHECK(reflected[160 * w + 64] == none[160 * w + 64]);
+    }
     return 0;
 }

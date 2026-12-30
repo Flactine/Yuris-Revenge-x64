@@ -181,6 +181,7 @@ namespace Unsorted { }
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
 #include "game/unit_voxel_projection.h"
+#include "display/water_settings.h"
 #include "game/voxel_blit.h"
 #include "game/gpu_shroud.h"
 #include "game/voxel_shadow.h"
@@ -3736,6 +3737,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 #if defined(YR_X64_DX11)
 	const int poseKey=key;
+	const Matrix3D hullViewMatrix = Get_Isometric_View_Matrix() * main_matrix;
 	// The drive locomotor blends its previous and current slope across
 	// cell boundaries. Inspect the hull before turret/barrel transforms.
 	const bool tiltedHull=main_matrix[2].X!=0 || main_matrix[2].Y!=0;
@@ -4176,9 +4178,69 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 					}
 					const auto flags = Unit_Art_Flags(*this, partFlags);
 					const auto area = dest + rect.Top_Left();
-					projected = YR::Display::Queue_Voxel_Area(*old_surface, area, area.Y + area.Height,
-						source + cliprect.Top_Left(), input, converter->RLEBlitter_From_Flags(flags),
-						z, split ? ZGRAD_90DEG : YR::Display::HullGradient(*this), brightness, tint);
+					const bool rollReflection = YR::Display::waterProfile.y >= 0 && input.Has_Waterline()
+						&& (Class->Naval || drawclass->Naval);
+					bool rolled = false;
+					if (rollReflection) {
+						YR::Display::UnitVoxelProjection reflected(Class->UseBuffer);
+						Matrix3D mirrorZ(true);
+						mirrorZ.Scale_Z(-1.f);
+						const Matrix3D hullMirrored = hullViewMatrix * mirrorZ;
+						const Matrix3D worldMirror = hullMirrored *
+							Matrix3D::Orthogonal_Inverse(hullViewMatrix);
+						bool mirrored = true;
+						for (auto& part : std::span(parts).first(partCount)) {
+							const auto& pic = part.picture;
+							if (!pic.model || !pic.model->VoxLib || !pic.model->MotLib) {
+								mirrored = false;
+								break;
+							}
+							const unsigned before = reflected.Part_Count();
+							if (!reflected.Add(*pic.model, pic.frame, worldMirror * part.shadowMatrix,
+									pic.point, cliprect)) {
+								mirrored = false;
+								break;
+							}
+							if (partFlags && reflected.Part_Count() != before) reflected.Remap_Last();
+						}
+						if (mirrored && reflected.Part_Count() && reflected.Bounds().Is_Valid()) {
+							auto mirrorInput = reflected.View(
+								static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
+							mirrorInput.indexTranslation = input.indexTranslation;
+							mirrorInput.reflectionOnly = true;
+							const Rect mirrorDirty = reflected.Bounds();
+							Rect mirrorSource = mirrorDirty;
+							Rect mirrorDest(mirrorDirty.X + xdrawpoint.X - 128,
+								mirrorDirty.Y + xdrawpoint.Y - 128, mirrorDirty.Width, mirrorDirty.Height);
+							if (XSurface::Clip_Software_Copy(mirrorDest, rect, old_surface->Get_Rect(),
+									mirrorSource, cliprect, cliprect)) {
+								{
+									YR::Display::WaterReflectionScope noReflection(YR::Display::WaterProfile{});
+									projected = YR::Display::Queue_Voxel_Area(*old_surface, area, area.Y + area.Height,
+										source + cliprect.Top_Left(), input, converter->RLEBlitter_From_Flags(flags),
+										z, split ? ZGRAD_90DEG : YR::Display::HullGradient(*this), brightness, tint);
+								}
+								if (projected) {
+									const auto mirrorArea = mirrorDest + rect.Top_Left();
+									YR::Display::WaterReflectionScope mirrorReflection(
+										YR::Display::WaterProfile{0, mirrorArea.Y + 1});
+									rolled = YR::Display::Queue_Voxel_Area(*old_surface, mirrorArea,
+										mirrorArea.Y + mirrorArea.Height, mirrorSource + cliprect.Top_Left(),
+										mirrorInput, converter->RLEBlitter_From_Flags(flags),
+										z, split ? ZGRAD_90DEG : YR::Display::HullGradient(*this), brightness, tint);
+								}
+							}
+						}
+					}
+					if (!rolled && !projected) {
+						YR::Display::WaterProfile water = YR::Display::waterProfile;
+						if (YR::Display::waterProfile.y >= 0 && input.Has_Waterline())
+							water = {0, area.Y + 1};
+						YR::Display::WaterReflectionScope reflectionLine(water);
+						projected = YR::Display::Queue_Voxel_Area(*old_surface, area, area.Y + area.Height,
+							source + cliprect.Top_Left(), input, converter->RLEBlitter_From_Flags(flags),
+							z, split ? ZGRAD_90DEG : YR::Display::HullGradient(*this), brightness, tint);
+					}
 					if (projected) UnitCompositeDirtyRect = dirty;
 				} else if (YR::Display::Is_Valid_Voxel_Projection(input)) {
 					// Keep reserved keys and the unclipped sinking anchor. The body
