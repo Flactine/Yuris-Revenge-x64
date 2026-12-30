@@ -24,6 +24,12 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <algorithm>
 #include "house.h"
+#include "game/ecs/wave_turn.h"
+#include "game/ecs/area_hits.h"
+#include "persistence/load_reference.h"
+#include "persistence/reference_kind.h"
+#include "persiststream.h"
+#include "crc.h"
 #endif
 #include "goptions.h"
 #include "logic.h"
@@ -86,13 +92,18 @@ extern int IntensityTable[_INTENSITY_TABLE_SIZE];
 bool _tables_calculated;
 
 static const float WaveLengthFactor[] = { 1.0f, 1.05f, 1.05f, 1.0f };
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace WaveTurn = YR::ECS::WaveTurn;
+constexpr float WaveStep = WaveTurn::Step;
+#else
 const float WaveStep = 0.05f;
+#endif
 
 FacingType Facing_Between_Points(Point2D const & pt1, Point2D const & pt2);
 
 // FUNCTION: GAMEMD 0x0075E950
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target, int slot, WeaponTypeClass *weapon) :
+WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, AbstractClass * target, int slot, WeaponTypeClass *weapon) :
 #else
 WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target) :
 #endif
@@ -110,8 +121,10 @@ WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, Tec
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	WeaponSlot(slot),
 	FiringWeapon(weapon),
-#endif
+    AffectedCells()
+#else
 	AffectedCells(5)
+#endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ObjectLinks::Changed(this);
@@ -187,9 +200,19 @@ WaveClass::WaveClass(void) :
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	WeaponSlot(0),
 	FiringWeapon(nullptr),
-#endif
+    AffectedCells()
+#else
 	AffectedCells(5)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    Type = WAVE_SONIC;
+    WaveCount = 0;
+    Direction = FACING_N;
+    WaveShape.Count = 0;
+    WaveShape.Vertices = &ActiveWave.StartMiddle;
+    DrawData.Points = nullptr;
+#endif
 	Waves.Add(this);
 
 	if (!_tables_calculated) {
@@ -200,6 +223,9 @@ WaveClass::WaveClass(void) :
 // FUNCTION: GAMEMD 0x0075ED30
 WaveClass::~WaveClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    WaveTurn::Retire(this);
+#endif
 	Detach_This_From_All(this, true);
 	Waves.Delete(this);
 	AffectedCells.Clear();
@@ -347,6 +373,9 @@ FacingType Facing_Between_Points(Point2D const & pt1, Point2D const & pt2)
 void WaveClass::Sonic_Damage(Coord const & coord)
 {
 	if (Source != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (!Map.Is_Valid(coord.As_Cell())) return;
+#endif
 		CellClass *cptr = &Map[coord.As_Cell()];
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -363,14 +392,23 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 
 		ObjectClass * obj = cptr->Cell_Occupier(isbridge);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		while (obj != NULL) {
-			auto *next = obj->Next;
-			if (obj != Source && obj->IsActive && obj->IsDown && !obj->IsInLimbo && obj->Strength > 0) {
-				damage = weapon->AmbientDamage;
-				obj->Take_Damage(damage, 0, warhead, Source);
-			}
-			obj = next;
-		}
+        WaveTurn::Impact impact(this);
+        if (obj) {
+            YR::ECS::AreaHits hits;
+            for (;obj;obj=obj->Next) {
+                if (obj!=Source && obj->IsActive && obj->IsDown && !obj->IsInLimbo && obj->Strength>0)
+                    hits.Add(obj,0,-1);
+            }
+            // A synchronous kill may remove the next victim, recycle its
+            // address, retire the source, or release this wave outright.
+            for (int i=0;i<hits.Count();++i) {
+                auto* victim=hits[i].LiveTarget();
+                if (!victim || !victim->IsActive || !victim->IsDown || victim->IsInLimbo || victim->Strength<=0) continue;
+                damage=weapon->AmbientDamage;
+                victim->Take_Damage(damage,0,warhead,Source);
+                if (!impact.Live() || !Source || FiringWeapon!=weapon) return;
+            }
+        }
 #else
 		while (obj != NULL) {
 			if (obj != Source) {
@@ -387,6 +425,9 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 			if (optr->IsChainReaction) {
 				Cell cell = cptr->CellID;
 				Chain_Reaction_Damage(cell);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (!impact.Live() || !Source || FiringWeapon!=weapon) return;
+#endif
 			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (optr->IsWall && warhead->IsWallDestroyer) {
@@ -394,6 +435,9 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 			if (optr->IsWall) {
 #endif
 				cptr->Reduce_Wall(weapon->AmbientDamage);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (!impact.Live() || !Source || FiringWeapon!=weapon) return;
+#endif
 			}
 		}
 
@@ -406,17 +450,16 @@ void WaveClass::Sonic_Damage(Coord const & coord)
 	}
 }
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 // FUNCTION: GAMEMD 0x0075F4C0
 void WaveClass::Sonic_Add_Cell(Cell const & cell)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H || !Map.Is_Valid(cell)) return;
-#endif
 	CellClass * cptr = &Map[cell];
 	if (AffectedCells.ID(cptr) == -1) {
 		AffectedCells.Add(cptr);
 	}
 }
+#endif
 
 // FUNCTION: GAMEMD 0x0075F540
 Coord Lerp(Coord const & a, Coord const & b, float t)
@@ -459,6 +502,11 @@ void WaveClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x0075F650
 HRESULT STDMETHODCALLTYPE WaveClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // OLE creates an empty owner. Never let a raw image orphan an existing
+    // path buffer, or change a wave while it is delivering damage.
+    if (AffectedCells.Length()) return STG_E_INVALIDFUNCTION;
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) WaveClass(NoInitClass());
@@ -469,11 +517,35 @@ HRESULT STDMETHODCALLTYPE WaveClass::Load(IStream * stream)
 			WaveShape.Vertices = &ActiveWave.StartMiddle;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        DrawData.Points = nullptr;
+        DrawData.Count = 0;
+        result = NativeSave::RequestReference(YR_RAW_LINK(Target),NativeSave::SceneReference);
+        if (SUCCEEDED(result)) result = NativeSave::RequestReference(YR_RAW_LINK(Source),NativeSave::TechnoReference);
+        if (SUCCEEDED(result)) result = NativeSave::RequestReference(FiringWeapon,RTTI_WEAPONTYPE);
+        if (FAILED(result)) return result;
+        if (unsigned(Type)>3 || (WaveShape.Count && WaveShape.Count!=(Type==3 ? 4 : 6)) ||
+            !(WaveProgress>=0. && WaveProgress<=1.) || !(FadeProgress>=0. && FadeProgress<=1.1))
+            return STG_E_INVALIDHEADER;
+        int count;
+        result = Read_Object_Count(stream,count);
+        if (FAILED(result) || !count) return result;
+        if (count>WaveTurn::MaxCells) return STG_E_INVALIDHEADER;
+        try {
+            if (!AffectedCells.Resize(count)) return E_OUTOFMEMORY;
+        } catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+        result = Read_Exact(stream,&AffectedCells[0],ULONG(count*sizeof(Cell)));
+        if (FAILED(result)) return result;
+        WaveTurn::CellSet visited;
+        for (int i=0;i<count;++i) {
+            const auto cell=AffectedCells[i];
+            if (unsigned(cell.X)>=MAP_CELL_W || unsigned(cell.Y)>=MAP_CELL_H || !visited.First(cell.X,cell.Y))
+                return STG_E_INVALIDHEADER;
+        }
+        AffectedCells.Set_Active(count);
+#else
 		Swizzle_Pointer(&YR_RAW_LINK(Target));
 		Swizzle_Pointer(&YR_RAW_LINK(Source));
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Swizzle_Pointer(&FiringWeapon);
-#endif
 
 		int index;
 		int count;
@@ -495,6 +567,7 @@ HRESULT STDMETHODCALLTYPE WaveClass::Load(IStream * stream)
 		for (index = 0; index < count; index++) {
 			Swizzle_Pointer(&AffectedCells[index]);
 		}
+#endif
 	}
 	return(result);
 }
@@ -504,6 +577,11 @@ HRESULT STDMETHODCALLTYPE WaveClass::Save(IStream * stream, BOOL cleardirty)
 {
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (FAILED(result)) return result;
+    if (AffectedCells.Count()>WaveTurn::MaxCells) return STG_E_INVALIDHEADER;
+    return Save_Native_Vector(stream,AffectedCells);
+#else
 	int count = AffectedCells.Count();
 	result = stream->Write(&count, sizeof(count), NULL);
 	if (FAILED(result)) {
@@ -517,6 +595,7 @@ HRESULT STDMETHODCALLTYPE WaveClass::Save(IStream * stream, BOOL cleardirty)
 		}
 	}
 	return(result);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0075F840
@@ -1172,18 +1251,36 @@ void WaveClass::Draw_Laser(Point2D const & point, Rect const & cliprect)
 void WaveClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	auto ambient = [this]() {
-		if (!FiringWeapon || !FiringWeapon->AmbientDamage) return;
-		for (int i = 0; i < AffectedCells.Count(); ++i) Sonic_Damage(AffectedCells[i]->Cell_Coord());
-	};
-#endif
+    const bool traveling = Type==WAVE_SONIC || Type==3;
+    if (!IsActive || (!traveling && Type!=WAVE_LASER && Type!=WAVE_BIG_LASER)) return;
+    WaveTurn::Advance turn(this);
+    if (!turn.Live()) return;
+    if (traveling) Update_Wave();
+    if (!turn.Live()) return;
+    // Static laser waves retain the same ordered cells across frames. A
+    // moving wave rebuilds them with its geometry. Resolve occupancy now.
+    if (Source && FiringWeapon && FiringWeapon->AmbientDamage) {
+        for (int i=0;i<AffectedCells.Count();++i) {
+            Sonic_Damage(AffectedCells[i].As_Coord());
+            if (!turn.Live()) return;
+            if (!Source || !FiringWeapon) break;
+        }
+    }
+    if (!traveling) {
+        Laser_AI();
+        return;
+    }
+    if (WaveEC<=0) {
+        Delete_Me();
+        return;
+    }
+    --WaveEC;
+    BASECLASS::AI();
+#else
 	int i;
 	switch (Type) {
 		case 3:
 			Update_Wave();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			ambient();
-#endif
 			WaveEC -= 1;
 			if (WaveEC < 0) {
 				Delete_Me();
@@ -1205,20 +1302,67 @@ void WaveClass::AI(void)
 			return;
 		case WAVE_BIG_LASER:
 		case WAVE_LASER:
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			ambient();
-#endif
 			LaserEC -= 6;
 			if (LaserEC < 32) {
 				Delete_Me();
 			}
 			return;
 	}
+#endif
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void WaveClass::Delete_Me()
+{
+    WaveTurn::Retire(this);
+    if (IsActive) BASECLASS::Delete_Me();
+}
+
+void WaveClass::Compute_CRC(CRCEngine& crc) const
+{
+    BASECLASS::Compute_CRC(crc);
+    Add_Combat_State(crc);
+}
+
+unsigned WaveClass::Sync_Word() const
+{
+    if (!Source || !FiringWeapon || !FiringWeapon->WarheadPtr || !FiringWeapon->AmbientDamage) return 0;
+    CRCEngine crc;
+    Add_Combat_State(crc);
+    return unsigned(crc());
+}
+
+void WaveClass::Add_Combat_State(CRCEngine& crc) const
+{
+    crc(int(Type));
+    crc(WaveEC);
+    crc(LaserEC);
+    crc(int(IsWaveActive));
+    crc(int(ShouldEnd));
+    crc(Source ? Source->Fetch_ID() : -1);
+    crc(Target ? int(Target->Fetch_RTTI()) : int(RTTI_NONE));
+    if (Target && Target->Fetch_RTTI()==RTTI_CELL) {
+        const auto cell = static_cast<CellClass*>(Target)->CellID;
+        crc(cell.X);
+        crc(cell.Y);
+    } else crc(Target ? Target->Fetch_ID() : -1);
+    crc(WeaponSlot);
+    crc(FiringWeapon ? FiringWeapon->Fetch_ID() : -1);
+    crc(AffectedCells.Count());
+    // The compact damage path is ordered and bounded to 42 pairs of shorts.
+    // Never read the occupants again or include the vector's spare capacity.
+    static_assert(sizeof(Cell)==2*sizeof(short));
+    if (const auto n=AffectedCells.Count())
+        crc(static_cast<const void*>(&AffectedCells[0]),int(n*sizeof(Cell)));
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00761030
 void WaveClass::Sonic_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    AI();
+#else
 	Update_Wave();
 	for (int i = 0; i < AffectedCells.Count(); i++) {
 		Sonic_Damage(AffectedCells[i]->Cell_Coord());
@@ -1229,6 +1373,7 @@ void WaveClass::Sonic_AI(void)
 	} else {
 		BASECLASS::AI();
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007610A0
@@ -1246,6 +1391,9 @@ void WaveClass::FUN_007610A0(void)
 // FUNCTION: GAMEMD 0x007610D0
 void WaveClass::Laser_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (LaserEC<6) { Delete_Me(); return; }
+#endif
 	LaserEC -= 6;
 	if (LaserEC < 32) {
 		Delete_Me();
@@ -1270,9 +1418,25 @@ static inline bool _Differs(Cell const & a, Coord const & c)
 // FUNCTION: GAMEMD 0x007610F0
 void WaveClass::Wave_Recalc_Affected_Cells(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // Drawing uses WaveShape, not the ambient damage path. Keep storage
+    // through recalculations and pay for samples only on a live damage path.
+    AffectedCells.Reset_Active();
+    if (!Source || !FiringWeapon || !FiringWeapon->WarheadPtr || !FiringWeapon->AmbientDamage ||
+        !WaveShape.Count || !(WaveProgress >= 0.0 && WaveProgress <= 1.0) ||
+        !(FadeProgress >= 0.0 && FadeProgress <= 1.0)) return;
+    WaveTurn::CellSet visited;
+    const auto Sonic_Add_Cell = [&](Cell cell) {
+        if (unsigned(cell.X) < MAP_CELL_W && unsigned(cell.Y) < MAP_CELL_H &&
+            visited.First(cell.X,cell.Y) && Map.Is_Valid(cell)) AffectedCells.Add(cell);
+    };
+
+    if (IsWaveActive) {
+#else
 	AffectedCells.Clear();
 
 	if (IsWaveActive) {
+#endif
 		Cell start = StartCoord.As_Cell();
 
 		for (double t = WaveStep; t <= ((WaveStep / 2.0) + WaveProgress); t += WaveStep) {

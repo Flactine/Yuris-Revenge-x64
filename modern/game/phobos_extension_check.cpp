@@ -29,6 +29,7 @@
 #include "super.h"
 #include "suprtype.h"
 #include "unit.h"
+#include "temporal.h"
 #include "unittype.h"
 #include "builtype.h"
 #include "factory.h"

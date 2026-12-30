@@ -51,7 +51,7 @@ bool TerrainCost()
     batch.frameActive = true;
     batch.rows.emplace_back();
     for (int i = 0; i < 15215; ++i)
-        batch.Queue({{i % 64, 0, 1, 1, 0, 0, 0, 0, 0, SceneRasterMode::Terrain}, &tile});
+        batch.Queue({{i % 64, 0, 1, 1, 0, 0, 0, 0, 0, SceneRasterMode::Terrain}, {&tile}});
     batch.terrain.Save(batch, &tile, &composite, view);
     // Compare the same real detach/prepare/commit with and without a stale
     // destination identity. No pixel copy or GPU submission in this fixture.
@@ -70,7 +70,7 @@ bool TerrainCost()
             copy.Commit();
             attach += ElapsedUs(start);
             if (!batch.MayTouch(&composite) || batch.pending.size() != 15215 ||
-                batch.pending.back().copy != &composite) return false;
+                batch.pending.back().mirror.surface != &composite) return false;
         }
         std::printf("C3 stale=%d detach/prepare/attach_us=%.3f/%.3f/%.3f\n",
             int(stale), detach / 128, prepare / 128, attach / 128);

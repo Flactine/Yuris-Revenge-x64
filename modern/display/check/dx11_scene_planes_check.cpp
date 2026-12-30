@@ -19,6 +19,9 @@
 extern Rect TacticalDimensions;
 #include "game/gpu_sprite_test.h"
 #include "game/gpu_world_frame.h"
+#include "game/common_scenario.h"
+#include "display/check/actor_replay.h"
+#include "display.h"
 #include "game/gpu_radar.h"
 #include "game/gpu_chrono.h"
 #include "palette_bank.h"
@@ -988,7 +991,7 @@ int BenchmarkPublication(Device& owner, bool sealed)
         const auto prepareAt = Clock::now();
         HRESULT result = E_FAIL;
         if (sealed) {
-            if (!slot.TrySubmit(published, frame, false, result, draw)) {
+            if (!slot.TrySubmit(published, frame, false, WorldFrameTarget::Current(w, h), result, draw)) {
                 dest->Unlock();
                 return Fail("publication bench", "sealed path skipped");
             }
@@ -1692,9 +1695,10 @@ int CheckRowValidation()
     input.rows = spans;
     auto& command = scene.command;
     for (const auto mode : {M::LitSprite, M::ShadowSprite, M::Blend50, M::IndexedSprite, M::GlyphAlpha,
-                            M::GlyphMask, M::HudImage, M::Spotlight, M::TerrainDepth}) {
-        command = {1, 1, 8, 2, 0, 0, mode == M::HudImage ? 0u : 256u, 0, 0, mode, mode == M::TerrainDepth};
-        const unsigned n = mode == M::HudImage ? 16 : mode == M::GlyphMask ? 1 : 8;
+                            M::GlyphMask, M::HudImage, M::ExtensionArgb, M::Spotlight, M::TerrainDepth}) {
+        const bool direct = mode == M::HudImage || mode == M::ExtensionArgb;
+        command = {1, 1, 8, 2, 0, 0, direct ? 0u : 256u, 0, 0, mode, mode == M::TerrainDepth};
+        const unsigned n = mode == M::ExtensionArgb ? 32 : mode == M::HudImage ? 16 : mode == M::GlyphMask ? 1 : 8;
         spans.fill({32 - n, n, SpriteRasterRow::FlatDepth});
         if (mode == M::TerrainDepth) {
             spans[1].depthOffset = 24;
@@ -1754,15 +1758,16 @@ int CheckFlatRows(Device& owner)
     // Tight extent on the last row. Mutate the same backing storage between
     // submissions so stale validation and a missing tail check are visible.
     for (auto mode : {M::IndexedSprite, M::GlyphAlpha, M::GlyphMask, M::Spotlight, M::HudImage,
-                      M::ShadowSprite, M::Blend50}) {
-        scene.command = {9, 3, 10, 2, 0, 0, 256, 0, 0, mode, 0};
+                      M::ExtensionArgb, M::ShadowSprite, M::Blend50}) {
+        const bool argb = mode == M::ExtensionArgb;
+        scene.command = {9, 3, argb ? 7 : 10, 2, 0, 0, argb ? 0u : 256u, 0, 0, mode, 0};
         if (mode == M::HudImage) {
             scene.command.shadeOffset = 5;
             scene.command.paletteOffset = 10;
         }
         const bool raw = mode == M::ShadowSprite || mode == M::Blend50;
         const bool glyph = mode == M::GlyphMask;
-        const unsigned size = glyph ? 3 : 10;
+        const unsigned size = argb ? 28 : glyph ? 3 : 10;
         descriptors.fill({0, size, SpriteRasterRow::FlatDepth, 10, glyph ? 7 : 0, 0, raw ? size : 0});
         auto& row = descriptors.back();
         row.rleOffset = unsigned(input.bytes.size_bytes()) - size;
@@ -1806,6 +1811,20 @@ int CheckFlatRows(Device& owner)
         if (!valid(false)) return Fail("flat rows", "short byte stream");
         input.bytes = data;
         if (!valid(true)) return Fail("flat rows", "retry");
+        if (argb) {
+            // Still within the byte extent but unsafe for an aligned Load.
+            --row.rleOffset;
+            if (!reject()) return Fail("extension tile", "unaligned source");
+            row.firstColumn = 4;
+            if (!reject()) return Fail("extension tile", "unexpected second plane");
+            scene.command.depthWrite = 1;
+            if (!reject()) return Fail("extension tile", "depth write");
+            scene.command.depthWrite = 0;
+            scene.command.paletteOffset = 1;
+            if (!reject()) return Fail("extension tile", "palette alias");
+            scene.command.paletteOffset = 0;
+            if (!valid(true)) return Fail("extension tile", "valid retry");
+        }
     }
     return 0;
 }
@@ -2259,6 +2278,10 @@ int CheckPlanes(Device& owner, D3D_DRIVER_TYPE driver)
 
 int main(int argc, char** argv)
 {
+#ifdef YR_MODERN_BUILD
+    // Use ECS attribution even when the launching shell selects the legacy baseline.
+    SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
+#endif
 #ifdef YR_MODERN_BUILD
     if (argc == 2 && std::strcmp(argv[1], "--world-cpu") == 0) return CheckWorldFrameTransitions();
     YR::Simd::Initialize("Auto");

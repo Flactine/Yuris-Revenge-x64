@@ -64,7 +64,7 @@ Coord SlingPosition(const UnitClass&);
 void RefreshPayloadIndex(const UnitClass&);
 bool HasIndexedPayloads();
 void ForgetPayloadIndex(int carrier);
-void RebuildPayloadIndex();
+void RebuildActorIndexes();
 const std::vector<int>& PayloadBin(int bin);
 void ArmPayload(UnitClass& carrier,FootClass& payload);
 void UpdatePayload(UnitClass& carrier);

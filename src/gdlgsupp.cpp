@@ -182,7 +182,7 @@ void __fastcall FUN_004E3690(HWND dialog, int side)
 	int selection = SendDlgItemMessage(dialog, combo, CB_GETCURSEL, 0, 0);
 	selection = SendDlgItemMessage(dialog, combo, CB_GETITEMDATA, selection, 0);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (selection < -3 || selection == -1 || selection >= 16 || selection >= HouseTypes.Count()) {
+	if (selection < -3 || selection == -1 || selection >= YR::ECS::Country::Slots || selection >= HouseTypes.Count()) {
 #else
 	if (selection < -3 || selection > 9) {
 #endif
@@ -255,7 +255,7 @@ void __fastcall FUN_004E3A00(HWND dialog, int id)
 	int index = SendMessage(item, 0x4c2, 0, (LPARAM)StringTable::LoadString("GUI:RandomEx", NULL, "D:\\ra2mdpost\\GDlgSupp.cpp", 0x114));
 	SendMessage(item, CB_SETITEMDATA, index, -2);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	HouseTypeClass *items[16];
+	HouseTypeClass *items[YR::ECS::Country::Slots];
 	const int count = HouseTypeClass::Menu_Countries(items);
 	for (int i = 0; i < count; ++i) {
 		auto *type = items[i];
@@ -355,7 +355,7 @@ int __fastcall FUN_004E4170(HWND dialog, int combo, int selection)
 	}
 	selection = SendDlgItemMessage(dialog, combo, CB_GETITEMDATA, selection, 0);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (selection < -3 || selection == -1 || selection >= 16 || selection >= HouseTypes.Count()) {
+	if (selection < -3 || selection == -1 || selection >= YR::ECS::Country::Slots || selection >= HouseTypes.Count()) {
 #else
 	if (selection < -3 || selection > 9) {
 #endif

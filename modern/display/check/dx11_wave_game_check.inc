@@ -58,7 +58,7 @@ int CheckWaveGame(Device& owner)
     }
     auto reference = base;
     const Point2D point(w / 2, h / 2);
-    const auto compare = [&](WaveClass& wave, const Rect& clip) -> int {
+    const auto compare = [&](WaveClass& wave, const Rect& clip, bool fromLayer = false) -> int {
         for (const bool capture : {false, true}) {
             Clear_Batch();
             batch.frameActive = false;
@@ -68,7 +68,26 @@ int CheckWaveGame(Device& owner)
                 std::copy_n(base.color.data() + y * base.stride, w, pixels + y * w);
             src->Unlock();
             batch.frameActive = capture;
-            wave.Draw_It(point, clip);
+            if (fromLayer && capture) {
+                auto& layer = DisplayClass::Layer[wave.In_Which_Layer()];
+                // Compare the actual culled draw with the native draw above,
+                // using the same projected origin and full tactical clip.
+                wave.Position = origin;
+                wave.IsInLimbo = false;
+                if (!layer.Submit(&wave, false)) return Fail("wave game", "submit");
+                const auto previous = YR::Common::Detail::current;
+                YR::Common::Detail::current = {53, YR::Common::Phase::Running, 0};
+                const auto foreground = localLights.foreground;
+                localLights.Begin(unsigned(Frame));
+                tactical.Draw_Objects(true);
+                localLights.foreground = foreground;
+                YR::Common::Detail::current = previous;
+                layer.Clear();
+                wave.IsInLimbo = true;
+                if (YR::ECS::activeActorDraw || batch.pending.size() != 1 || batch.pending.front().afterWorld ||
+                    batch.pending.front().actorPass != YR::ECS::ActorPass::Wave || batch.actorSources.mixed)
+                    return Fail("wave game", "lost wave layer");
+            } else wave.Draw_It(point, clip);
             if (!capture) {
                 pixels = static_cast<unsigned short*>(src->Lock());
                 if (!pixels) return Fail("wave game", "reference lock");
@@ -95,10 +114,28 @@ int CheckWaveGame(Device& owner)
             input.planes.depth = published.depth;
             input.planes.alpha = published.alpha;
             const auto bytes = base.PlaneBytes();
-            if (CheckRender(raster, owner, reference, input, {bytes, bytes}, "WaveClass vs CPU")) return 1;
+            if (fromLayer) {
+                if (!published.actors.Has(YR::ECS::ActorPass::Wave)) return Fail("wave game", "missing wave frame");
+                SpriteLockScope inspect(dst.get());
+                const auto* color = dst->Lock();
+                if (!color) return Fail("wave game", "lock for seal");
+                input.planes = {color, std::size_t(dst->Stride()), published.depth, published.alpha};
+                ID3D11ShaderResourceView* view{};
+                const auto old = custom.Effects.WaveColor[0];
+                const bool ok = ReplayActorFrame(*dst, input, [&] {
+                    wave.Position = Coord();
+                    custom.Effects.WaveColor[0] = 240;
+                }, [&](const SpriteRasterInput& owned) {
+                    view = raster.Render(*owner.device.Get(), *owner.context.Get(), owned);
+                    return view;
+                });
+                custom.Effects.WaveColor[0] = old;
+                if (!ok || !view || CheckPixels(owner, *view, reference, "sealed wave")) return 1;
+            } else if (CheckRender(raster, owner, reference, input, {bytes, bytes}, "WaveClass vs CPU")) return 1;
             auto replay = base.color;
             if (!Replay_Published(replay.data(), int(base.stride)) || replay != reference.color)
                 return Fail("wave game", "copy/replay differs");
+            if (fromLayer) std::puts("PASS sealed wave layer, detached weapon color, depth seam and CPU replay.");
         }
         return 0;
     };
@@ -116,6 +153,7 @@ int CheckWaveGame(Device& owner)
         const Coord end = origin + (test < 4 ? forward : backward);
         WaveClass wave(end, origin, &emitter, type, nullptr, 0, test < 4 ? nullptr : &custom);
         if (compare(wave, {49, 33, 149, 66})) return 1;
+        if (test == 4 && compare(wave, full, true)) return 1;
         if (type != WAVE_SONIC) continue;
 
         // Cut across the interior of a real wave in both scan directions,

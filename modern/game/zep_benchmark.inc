@@ -83,7 +83,7 @@ struct Run {
     Scenario scenario = Takeoff;
     // Sized once before timing. Late GPU results refer to the original tick.
     std::vector<VxlBench::Counters> counters;
-    YR::ECS::WorkTotals initialNavigation{}, initialFog{}, initialShroud{};
+    YR::ECS::WorkTotals initialNavigation{}, initialAssault{}, initialFog{}, initialShroud{};
     bool localFog{}, reveal{};
     std::vector<LONGLONG> orderTicks;
     std::vector<LONGLONG> presents;
@@ -227,6 +227,7 @@ struct Run {
     bool Begin() {
         start = Frame;
         initialNavigation = YR::ECS::navigationWork;
+        initialAssault = YR::ECS::assaultWork;
         initialFog = YR::ECS::fogWork;
         initialShroud = YR::ECS::shroudWork;
         YR::ECS::shroudAudit = {};
@@ -449,6 +450,7 @@ bool Tick() {
                     us(b.elapsedTicks - a.elapsedTicks), us(b.joinTicks - a.joinTicks));
             };
             report("navigation", run.initialNavigation, YR::ECS::navigationWork);
+            report("assault", run.initialAssault, YR::ECS::assaultWork);
             report("fog", run.initialFog, YR::ECS::fogWork);
             report("shroud", run.initialShroud, YR::ECS::shroudWork);
         }

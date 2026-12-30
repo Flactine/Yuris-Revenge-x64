@@ -23,6 +23,7 @@
 #include "game/gpu_midpoint_ellipse.h"
 #include "game/gpu_terrain_history.h"
 #include "game/gpu_scene_layers.h"
+#include "game/ecs/actor_layers.h"
 #include "game/gpu_sidebar_hud.h"
 #include "game/sidebar_scale.h"
 #include "display/game_display.h"
@@ -154,24 +155,57 @@ struct OwnedVoxelProjection {
     unsigned layerCount;
 };
 
+// Only the host may borrow these addresses. A null pixels field requests
+// a fresh Lock at replay. Color pitch is in bytes, plane strides in samples.
+struct ReplayTarget {
+    Surface* surface{};
+    unsigned short* pixels{};
+    unsigned short* depth{};
+    unsigned short* alpha{};
+    int pitch{}, depthStride{}, alphaStride{};
+
+    static ReplayTarget Planes(Surface* surface, unsigned short* z, int zStride,
+        unsigned short* a = nullptr, int aStride = 0) noexcept
+    {
+        return {surface, nullptr, z, a, 0, zStride, aStride};
+    }
+
+    // The Z and alpha rings pan separately. Their physical samples stay put.
+    void RebindColor(Surface* dest, unsigned short* base, int bytes, int x, int y) noexcept
+    {
+        surface = dest;
+        pitch = bytes;
+        pixels = base + std::size_t(y) * (bytes / 2) + x;
+    }
+};
+
+// A forwarded draw shares the primary depth test. Only its color is mirrored.
+struct ReplayMirror {
+    Surface* surface{};
+    int x{}, y{};
+
+    Rect Bounds(const SpriteRasterCommand& command) const noexcept
+    {
+        return {x, y, command.width, command.height};
+    }
+};
+
+struct ReplaySelection {
+    unsigned next{}; // Scratch link valid only while building a dependency page.
+    bool selected{};
+};
+
 struct PendingDraw {
     SpriteRasterCommand command;
-    Surface* dest;
-    unsigned short* destPixels;
-    int pitch;
-    unsigned short* depth;
-    int depthStride;
-    unsigned short* alpha;
-    int alphaStride;
-    Surface* copy = nullptr;
-    int copyX = 0;
-    int copyY = 0;
-    bool replay = false;
+    ReplayTarget target;
+    ReplayMirror mirror;
+    ReplaySelection selection;
     bool afterWorld = false; // Stays with the command through partial batch flushes.
     bool retainTerrainMaterial = false; // This paint also stands in for an earlier resolved TMP.
-    unsigned nextReplay = 0; // Scratch in existing x64 padding, valid only during selection.
+    ECS::ActorPass actorPass = ECS::ActorPass::None;
     std::shared_ptr<const OwnedVoxelProjection> voxel;
 };
+static_assert(std::is_trivially_copyable_v<ReplayTarget> && std::is_trivially_copyable_v<ReplayMirror>);
 
 struct SpriteTables {
     std::uintptr_t key;
@@ -522,6 +556,7 @@ struct Batch {
     Microsoft::WRL::ComPtr<ID3D11Device> checkedDevice;
     bool hardware = false;
     std::vector<PendingDraw> pending;
+    ECS::ActorSources actorSources;
     // Non-owning index hints. Revalidate against the current vector on each hit.
     std::array<unsigned, VoxelPose::Buckets> voxelHints{};
     std::vector<SpriteRasterRow> rows;
@@ -556,6 +591,15 @@ struct Batch {
     void Queue(PendingDraw&& draw)
     {
         draw.afterWorld = localLights.foreground;
+        if (const auto* actor = ECS::activeActorDraw) {
+            // Preserve the attribution through partial CPU materialization.
+            // Foreground passes stay after world lighting even when a nested
+            // callback temporarily changes the ambient foreground flag.
+            draw.actorPass = actor->pass;
+            draw.afterWorld |= ECS::AfterWorld(actor->pass);
+            if (pending.empty()) actorSources = {};
+            actorSources.Include(*actor->source);
+        }
         const auto mode = draw.command.mode;
         if (waterProfile.y >= 0 && draw.command.Can_Reflect() && !Is_Hud_Art(draw.command))
             draw.command.Set_Water_Profile(waterProfile);
@@ -570,7 +614,8 @@ struct Batch {
         pending.push_back(std::move(draw));
         FrameCost::Add(FrameCost::QueuedCommands);
         if (pending.size() == 1) targets = {};
-        targets.Add(pending.back().dest);
+        targets.Add(pending.back().target.surface);
+        if (auto* mirror = pending.back().mirror.surface) targets.Add(mirror);
     }
 
     bool MayTouch(const Surface* surface) const
@@ -586,7 +631,7 @@ extern thread_local Batch batch;
 struct ReplayRange {
     std::size_t count{}, first{}, last{};
     void Include(PendingDraw& draw) {
-        draw.replay = true;
+        draw.selection.selected = true;
         last = static_cast<std::size_t>(&draw - batch.pending.data());
         if (!count++) first = last;
     }
@@ -620,6 +665,7 @@ struct CommandBar {
 // Projection spans refer to the immutable voxel owners. Transfer those
 // together, independently of the terrain stream and its lookup tables.
 struct SceneFrameBuffers {
+    ECS::ActorLayers actors;
     std::vector<unsigned short> depth;
     std::vector<unsigned short> alpha;
     std::vector<std::shared_ptr<const OwnedVoxelProjection>> voxels;
@@ -687,6 +733,7 @@ struct PublishedScene : SceneDrawBuffers, SceneStreams {
     // but cannot prove anything about the current visible, Z or alpha planes.
     bool Begin_Streams(bool sameTarget, const Rect& copy, const TerrainStreamPrefix& next, std::size_t surviving)
     {
+        actors = {};
         layers.Reset();
         const bool same = sameTarget && publication.Current();
         const bool retained = same && !commands.empty();
@@ -712,6 +759,7 @@ struct PublishedScene : SceneDrawBuffers, SceneStreams {
     {
         const bool park = afterReplay && publication.Current() && !publication.Detached() && !chrono;
         publication.Replace();
+        actors = {};
         layers.Reset();
         if (park) terrainVersions.Park(*this, Terrain_Map(), prefix, hudStart, publication.Version());
         else terrainVersions.Reset();

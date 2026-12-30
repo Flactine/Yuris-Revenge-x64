@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright 2026 Yuri's Revenge x64 contributors
 #include "ground_redraw.h"
+#include "ecs/battle_view.h"
+#include "ecs/building_surface.h"
 #include <cstdio>
 
 namespace {
@@ -49,6 +51,36 @@ bool Compare(Batch& batch, const std::vector<Box>& bounds, const std::vector<Box
 
 int main()
 {
+    using YR::ECS::BuildingSurface;
+    static_assert(!BuildingSurface::Capture(false, true, true).Making());
+    static_assert(BuildingSurface::Capture(false, false, true).Making());
+    static_assert(BuildingSurface::Capture(true, true, true).Making());
+    static_assert(!BuildingSurface::Capture(true, false, false).Shifted());
+    static_assert(BuildingSurface::Capture(true, true, true).Shifted());
+    constexpr auto open = BuildingSurface::Capture(false, true, true, true);
+    static_assert(open.Gate() && !open.Bib() && open.Valid(true) && !open.Valid(false));
+    static_assert(!BuildingSurface{6}.Valid(true) && !BuildingSurface{8}.Valid(true) && !BuildingSurface{1}.Valid(false));
+    YR::ECS::GroundAudience ground;
+    YR::ECS::BattleView eye{1, 4};
+    const auto repaint = [&](bool fog = true) {
+        return ground.Begin(eye, fog) && !ground.Begin(eye, fog);
+    };
+    if (!repaint()) return 5;
+    eye.fullMap = true;
+    if (!repaint()) return 6;
+    eye.fullMap = false;
+    if (!repaint()) return 7;
+    eye.observer = true;
+    if (!repaint()) return 8;
+    ++eye.player;
+    if (!repaint()) return 9;
+    ++eye.world;
+    if (!repaint() || !repaint(false)) return 10;
+    ground.Invalidate();
+    if (!repaint(false)) return 11;
+    eye.debug = true;
+    if (!repaint(false)) return 12;
+
     // Compare the short-circuit decision to the original branching, including
     // the first pan and a camera coordinate change smaller than one pixel.
     for (unsigned mask = 0; mask < 128; ++mask) {

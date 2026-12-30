@@ -12,6 +12,8 @@
 #include "builtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_sw.h"
+#include "game/ecs/house_grid.h"
+#include "game/building_index.h"
 #include <unordered_map>
 #include <vector>
 #include "game/extensions/techno_policy.h"
@@ -906,6 +908,29 @@ bool BuildingTypeClass::FUN_0045F1D0(ShapeSet const ** shape, int * frame)
 extern char DAT_00889F64[];
 void FUN_005F96B0(char * name, TheaterType theater);
 
+// The normal sheet cache owns this reference. A fog snapshot can outlive
+// the demand-loaded native buffer and must never reinitialize a type timer.
+static const void* Load_Buildup_Sheet(const char* name, TheaterType theater)
+{
+	char fullname[MAX_PATH];
+	_makepath(fullname, NULL, NULL, name, ".SHP");
+	FUN_005F96B0(fullname, theater);
+	if (auto* sheet = FileSystem::LoadFile(fullname, false)) return sheet;
+	FUN_005F9710(fullname);
+	return FileSystem::LoadFile(fullname, false);
+}
+
+#if defined(YR_X64_DX11)
+#include "game/building_shadow.h"
+const void* YR::Display::Frozen_Base_Image(const BuildingTypeClass& type, ECS::BuildingSurface state)
+{
+	if (!state.Making()) return type.Get_Image_Data();
+	if (type.BuildupData || !type.IsDemandLoadBuildup || !Scen || !*static_cast<const char*>(type.BuildupFilename))
+		return type.BuildupData;
+	return Load_Buildup_Sheet(type.BuildupFilename, Scen->Theater);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0045F230
 void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 {
@@ -914,14 +939,7 @@ void BuildingTypeClass::Fetch_Building_Normal_Image(TheaterType theater)
 
 	if (!IsDemandLoadBuildup) {
 		if (strlen(BuildupFilename) != 0) {
-			_makepath(fullname, NULL, NULL, BuildupFilename, ".SHP");
-			FUN_005F96B0(fullname, theater);
-			void const * data = FileSystem::LoadFile(fullname, false);
-			if (data == NULL) {
-				FUN_005F9710(fullname);
-				data = FileSystem::LoadFile(fullname, false);
-			}
-			BuildupData = data;
+			BuildupData = Load_Buildup_Sheet(BuildupFilename, theater);
 			if (BuildupData != NULL) {
 				int timedelay = 1;
 				int count = ((ShapeSet const *)BuildupData)->Get_Count()/2;
@@ -1205,8 +1223,14 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		HasSpotlight = ini.Get_Bool(IniName, "HasSpotlight", HasSpotlight);
 		HalfDamageSmokeLocation1 = ini.Get_Point(IniName, "HalfDamageSmokeLocation1", HalfDamageSmokeLocation1);
 		HalfDamageSmokeLocation2 = ini.Get_Point(IniName, "HalfDamageSmokeLocation2", HalfDamageSmokeLocation2);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool wasReceiver = IsRadar || SpySat;
+#endif
 		IsRadar = ini.Get_Bool(IniName, "Radar", IsRadar);
 		SpySat = ini.Get_Bool(IniName, "SpySat", SpySat);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (wasReceiver != (IsRadar || SpySat)) BuildingIndex::InvalidateRadarSlots();
+#endif
 		Speed = ini.Get_Bool(IniName, "WaterBound", Speed == SPEED_FLOAT) ? SPEED_FLOAT : SPEED_NONE;
 		Adjacent = ini.Get_Int(IniName, "Adjacent", Adjacent);
 		IsCaptureable = ini.Get_Bool(IniName, "Capturable", IsCaptureable);
@@ -1306,7 +1330,13 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		IsHelipad = ini.Get_Bool(IniName, "Helipad", IsHelipad);
 		OrePurifier = ini.Get_Bool(IniName, "OrePurifier", OrePurifier);
 		FactoryPlant = ini.Get_Bool(IniName, "FactoryPlant", FactoryPlant);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto previousFactory = ToBuild;
+#endif
 		ToBuild = ini.Get_RTTIType(IniName, "Factory", ToBuild);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (ToBuild != previousFactory) BuildingIndex::InvalidateBuildables();
+#endif
 		FreeUnit = TGet_Class(ini, IniName, "FreeUnit", FreeUnit);
 		IsHoverPad = ini.Get_Bool(IniName, "HoverPad", IsHoverPad);
 		IsTemple = ini.Get_Bool(IniName, "IsTemple", IsTemple);
@@ -1421,6 +1451,11 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 		IsThreatRatingNode = ini.Get_Bool(IniName, "IsThreatRatingNode", IsThreatRatingNode);
 		ConcentricRadialIndicator = ini.Get_Bool(IniName, "ConcentricRadialIndicator", ConcentricRadialIndicator);
 		Rotation = IsTurretEquipped ? 32 : 1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		using YR::ECS::HouseGrid;
+		HouseGrid::ReadSetting(ini.Get_Int(IniName,"Power",HouseGrid::Setting(Power,Drain)), Power, Drain);
+		HouseGrid::ReadSetting(ini.Get_Int(IniName,"ExtraPower",HouseGrid::Setting(ExtraPower,ExtraDrain)), ExtraPower, ExtraDrain);
+#else
 		Power = ini.Get_Int(IniName, "Power", Power > 0 ? Power : -Drain);
 		if (Power < 0) {
 			Drain = -Power;
@@ -1433,6 +1468,7 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 			ExtraDrain = -ExtraPower;
 			ExtraPower = 0;
 		}
+#endif
 		ZHeight = ArtINI.Get_Int(GraphicName, "Height", ZHeight);
 		OccupyHeight = ArtINI.Get_Int(GraphicName, "OccupyHeight", ZHeight);
 		IsRecoilless = ArtINI.Get_Bool(GraphicName, "Recoilless", IsRecoilless);
@@ -1569,7 +1605,13 @@ bool BuildingTypeClass::Read_INI(CCINIClass &ini)
 			ini.Get_Point(IniName, "VoxelBarrelOffsetToBuildingPivotPoint", VoxelBarrelOffsetToBuildingPivotPoint);
 		VoxelBarrelOffsetToBarrelEnd =
 			ini.Get_Point(IniName, "VoxelBarrelOffsetToBarrelEnd", VoxelBarrelOffsetToBarrelEnd);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool couldUpgrade = Upgrades != 0;
+#endif
 		Upgrades = ini.Get_Int(IniName, "Upgrades", Upgrades);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (couldUpgrade != (Upgrades != 0)) BuildingIndex::InvalidateRadarSlots();
+#endif
 		if (Upgrades > 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Even a single-slot host can use PowerUp2/3 via PowersUpToLevel.

@@ -155,6 +155,7 @@ static int CheckEntry(ID3D11Device& device, ID3D11DeviceContext& context, const 
     bytes.resize(bytes.size() + (samples.pairs.size()+3)/4);
     std::memcpy(reinterpret_cast<unsigned char*>(bytes.data()) + draw.lightOffset, samples.pairs.data(), samples.pairs.size());
     RenderSubmission render{};
+    render.world = YR::ECS::WorldLifetime();
     render.frame = {sizeof(YR_RenderFrameV1), 37, renderScenario.load(), live.Read(), w, h, 0, 0, w, h};
     render.count = render.worldEnd = 1;
     render.passes[0].program = program;
@@ -284,6 +285,7 @@ int main(int argc, char** argv)
     bytes.resize(at + (facade.pairs.size()+3)/4);
     std::memcpy(bytes.data() + at, facade.pairs.data(), facade.pairs.size());
     RenderSubmission render{};
+    render.world = YR::ECS::WorldLifetime();
     render.worldEnd = unsigned(draws.size());
     rect(32, 6, 3, 9, Mode::IndexedSprite, 0, 512); // Same art in foreground.
     rect(36, 6, 3, 9, Mode::Solid, 0x0123, 0);
@@ -627,6 +629,11 @@ int main(int argc, char** argv)
     --render.frame.left;
     CHECK(submit() == native && !raster.Extension_View());
     ++render.frame.left;
+    CHECK(submit() == native && visible() == partial);
+    YR::ECS::RetireWorldViews(); // Seek without a change to scenario or device.
+    CHECK(!raster.Extension_View() && !raster.Extension_High_View());
+    CHECK(submit() == native && !raster.Extension_View());
+    render.world = YR::ECS::WorldLifetime();
     CHECK(submit() == native && visible() == partial);
     renderScenario = 0; // Clearing revokes both a retained result and a queued frame.
     CHECK(!raster.Extension_View() && submit() == native && !raster.Extension_View());

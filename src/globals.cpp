@@ -1611,7 +1611,9 @@ bool DrawShapeShadows = true;
 ParticleSystemClass * GasSystem;
 bool Just4Fun = false;
 int LParam;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 int MapTriggerID;
+#endif
 int NewINIFormat = 0;
 int NewMaxAheadFrame1;
 int ReadyToQuit = 0;
@@ -1629,7 +1631,9 @@ int FPU_FLAG = 0x00000E7F;
 
 TheaterType LastTheater = THEATER_NONE;
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 int LogicTriggerID;
+#endif
 
 bool ScoresPresent;
 

@@ -50,8 +50,8 @@ void Update(BuildingClass& wall)
         wall.End_Anim(BANIM_SPECIAL_ONE);
         wall.End_Anim(BANIM_SPECIAL_TWO);
     } else if (Rule->FirestormActiveAnim && !wall.Anims[BANIM_SPECIAL_ONE]) {
-        auto*& anim = wall.Anims[BANIM_SPECIAL_ONE];
-        anim = new AnimClass(Rule->FirestormActiveAnim, wall.Get_Coord() - Coord(128, 128), 1, 0, ShapeFlags_Type(0x600), -10);
+        auto* anim = new AnimClass(Rule->FirestormActiveAnim, wall.Get_Coord() - Coord(128, 128), 1, 0, ShapeFlags_Type(0x600), -10);
+        wall.Anims[BANIM_SPECIAL_ONE] = anim;
         if (anim) {
             anim->IsBuildingAnim = true;
             anim->ParentBuilding = &wall;
@@ -231,8 +231,8 @@ void Idle(BuildingClass& wall)
 {
     if (!(Frame & 7) || !Rule->FirestormIdleAnim || wall.Anims[BANIM_SPECIAL_TWO] ||
         Straight(wall) || Random_Pick(0, 15)) return;
-    auto*& anim = wall.Anims[BANIM_SPECIAL_TWO];
-    anim = new AnimClass(Rule->FirestormIdleAnim, wall.Get_Coord() - Coord(740, 740), 0, 1, ShapeFlags_Type(0x604), -10);
+    auto* anim = new AnimClass(Rule->FirestormIdleAnim, wall.Get_Coord() - Coord(740, 740), 0, 1, ShapeFlags_Type(0x604), -10);
+    wall.Anims[BANIM_SPECIAL_TWO] = anim;
     if (anim) {
         anim->IsBuildingAnim = true;
         anim->ParentBuilding = &wall;

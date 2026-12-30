@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/campaign_refs.h"
+#include "game/ecs/variable_clocks.h"
 #endif
 #include "globals.h"
 #include "geometry.h"
@@ -57,7 +58,7 @@
 // FUNCTION: GAMEMD 0x00725FA0
 TriggerClass::TriggerClass(TriggerTypeClass * trigtype) :
 	Class(trigtype),
-	LinkedTo(NULL),
+	YR_RAW_LINK(LinkedTo)(NULL),
 	House(NULL),
 	IsToDelete(false),
 	Timer(0),
@@ -65,7 +66,11 @@ TriggerClass::TriggerClass(TriggerTypeClass * trigtype) :
 	IsActive(true)
 {
 	AbstractTypePtrTracker.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Register(this);
+#else
 	TriggerPtrTracker.Add(this);
+#endif
 	Triggers.Add(this);
 
 	if (Class != NULL)
@@ -89,7 +94,11 @@ TriggerClass::~TriggerClass(void)
 	Detach_This_From_All(this, true);
 	Triggers.Delete(this);
 	AbstractTypePtrTracker.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Unregister(this);
+#else
 	TriggerPtrTracker.Delete(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00726250
@@ -142,6 +151,9 @@ void TriggerClass::Reset_Global_Linked_Timed_Events(int global)
 {
 	TriggerClass * tp = this;
 	while (tp != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!tp->Class) { tp = tp->LinkedTo; continue; }
+#endif
 		if (tp->Class->Is_Linked_To_Global(global)) {
 			tp->Reset_All_Timed_Events();
 		}
@@ -154,6 +166,9 @@ void TriggerClass::Reset_Local_Linked_Timed_Events(int local)
 {
 	TriggerClass * tp = this;
 	while (tp != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!tp->Class) { tp = tp->LinkedTo; continue; }
+#endif
 		if (tp->Class->Is_Linked_To_Local(local)) {
 			tp->Reset_All_Timed_Events();
 		}
@@ -301,6 +316,9 @@ void TriggerClass::Detach(AbstractClass const * target, bool all)
 {
 	if (Class == target) {
 		Class = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::ECS::VariableClocks::Invalidate();
+#endif
 	}
 	if (LinkedTo == target) {
 		LinkedTo = LinkedTo->LinkedTo;
@@ -379,12 +397,18 @@ HRESULT STDMETHODCALLTYPE TriggerClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x00726860
 HRESULT STDMETHODCALLTYPE TriggerClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::VariableClocks::Invalidate();
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) TriggerClass(NoInitClass());
 
 		Swizzle_Pointer(&Class);
-		Swizzle_Pointer(&LinkedTo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectLinks::Restoring(this);
+#endif
+		Swizzle_Pointer(&YR_RAW_LINK(LinkedTo));
 		Swizzle_Pointer(&House);
 
 		result = S_OK;

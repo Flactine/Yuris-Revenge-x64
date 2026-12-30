@@ -98,6 +98,27 @@ struct Counter {
     int Peek(int i) const { Check(i==0,"out-of-range lookup"); return value; }
 };
 struct Owner { Counter ABQuantity; };
+void CashSamples() {
+    using GameExtensions::ProductionCallbacks::Cash;
+    struct Provider { unsigned generation{4}; YR_CashOrderV1 entry{500,1}; } state;
+    const auto epoch=[&] { return state.generation; };
+    YR_ProductionCashV1 api{};
+    api.state=&state;
+    Check(!Cash(nullptr,"A",epoch) && !Cash(&api,"A",epoch),"missing cash policy keeps physical delivery");
+    api.order=[](void* context,const char* type) ->const YR_CashOrderV1* {
+        auto& service=*static_cast<Provider*>(context);
+        if (*type=='B') return nullptr;
+        if (*type=='C') ++service.generation;
+        return &service.entry;
+    };
+    auto first=Cash(&api,"A",epoch);
+    state.entry={0,0};
+    auto second=Cash(&api,"A",epoch);
+    Check(first && first->amount==500 && first->free_order && second && !second->amount &&
+        !second->free_order,"the charged installment keeps its own cash facts across reconfiguration");
+    Check(!Cash(&api,"B",epoch) && !Cash(&api,"C",epoch),"declined and revoked cash samples are never retained");
+    Check(Cash(&api,"A",epoch).has_value(),"the next valid provider sample is accepted");
+}
 void Counts() {
     using GameExtensions::ProductionCallbacks::Allows;
     Owner one{{1}}, two{{2}};
@@ -126,5 +147,6 @@ void Counts() {
 int main() {
     Recovery();
     Counts();
-    std::puts("PASS order recovery and borrowed count context");
+    CashSamples();
+    std::puts("PASS order recovery, borrowed count context and cash snapshot");
 }

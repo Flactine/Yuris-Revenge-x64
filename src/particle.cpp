@@ -50,6 +50,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/particle_cost.h"
+#include "game/ecs/particle_turn.h"
+#include "game/ecs/particle_draw.h"
+#include "game/render_effect.h"
 #include "game/spawn_playback.h"
 #include "game/cell_spread.h"
 #include <cmath>
@@ -58,6 +61,7 @@
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_shroud.h"
+#include "shapeset.h"
 #endif
 
 namespace Unsorted { }
@@ -149,7 +153,11 @@ ParticleClass::ParticleClass(ParticleTypeClass const * type, Coord const & origi
 		RemainingEC = Class->MaxEC + abs((Scen->RandomNumber()) % 10);
 	} else {
 		int random = Scen->RandomNumber();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		RemainingEC = Class->MaxEC + abs(YR::ECS::ParticleTurn::Modulo(random, Class->MaxEC));
+#else
 		RemainingEC = Class->MaxEC + abs(random % Class->MaxEC);
+#endif
 	}
 
 	Vector3 normalized;
@@ -193,7 +201,12 @@ ParticleClass::ParticleClass(ParticleTypeClass const * type, Coord const & origi
 			min_time = MIN(min_time, abs(delta.Y) / abs_vy);
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int states = Class->FinalDamageState + 1;
+		StateAIAdvance = states ? (int)(min_time / states + 1.0) : 1;
+#else
 		StateAIAdvance = (int)(min_time / (Class->FinalDamageState + 1) + 1.0);
+#endif
 	}
 
 	if (Class->ColorList.Count() > 0) {
@@ -242,7 +255,11 @@ ParticleClass::ParticleClass(void) :
 // FUNCTION: GAMEMD 0x0062BCC0
 ParticleClass::~ParticleClass(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::RenderEffectScope::Retire(this);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::ParticleTurn::Delivery::Retire(this);
 	if (Class && GameExtensions::Battle::Enabled(YR_B_DESTROY))
 		GameExtensions::Battle::Life(YR_B_DESTROY,YR_B_PARTICLE,ID,-1,
 			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},nullptr,nullptr,-1,Class->Name());
@@ -273,8 +290,55 @@ static inline Point2D Particle_Drift_Displacement(void)
 	return Point2D(dx, dy);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+// Damage can unlink this object or a later cell occupant. Take the original
+// order before entering callbacks, then resolve each registration on use.
+// The common one-cell path keeps up to 12 hits inline, without cap buckets.
+bool Deliver_Particle_Hits(ParticleClass& particle, AreaDamage::Hits& hits, bool fire)
+{
+	if (!hits.Count()) return true;
+	YR::ECS::ParticleTurn::Delivery delivery(&particle);
+	auto* system = particle.System;
+	YR::ECS::ParticleTurn::Emission emitter(system);
+	const auto* type = particle.Class;
+	for (int i = 0; i < hits.Count(); ++i) {
+		auto* object = hits[i].LiveTarget();
+		if (!object || !object->IsActive || object->Strength <= 0) continue;
+		if (fire && system && object == system->Source_Object()) continue;
+		int damage = type->Damage;
+		const int distance = fire ? hits[i].Distance / 10 : TacticalMap->Z_Lepton_To_Pixel(hits[i].Distance);
+		object->Take_Damage(damage, distance, type->Warhead, nullptr, false, false,
+			fire || !system ? nullptr : system->OwnerHouse);
+		if (!delivery.Live() || (system && !emitter.Live()) ||
+			particle.System != system || particle.Class != type) return false;
+	}
+	return true;
+}
+
+bool Damage_Particle_Cell(ParticleClass& particle, ObjectClass* head, bool fire)
+{
+	if (!head) return true;
+	AreaDamage::Hits hits;
+	for (auto* object = head; object; object = object->Next) {
+		if (fire) {
+			hits.Add(object, particle.Distance(object->PositionCoord), -1);
+		} else {
+			const Coord delta = particle.Get_Coord() - object->Get_Coord();
+			hits.Add(object, abs(delta.X) + abs(delta.Y), -1);
+		}
+	}
+	return Deliver_Particle_Hits(particle, hits, fire);
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0062BD50
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool ParticleClass::Gas_Behavior_AI(void)
+#else
 void ParticleClass::Gas_Behavior_AI(void)
+#endif
 {
 	if ((Frame & 1) == 0) {
 		Coord coord = Get_Coord();
@@ -304,9 +368,13 @@ void ParticleClass::Gas_Behavior_AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::ECS::ParticleTurn::Tick(RemainingDC) && Class->Damage) {
+#else
 	RemainingDC--;
 
 	if (RemainingDC == 0 && Class->Damage) {
+#endif
 		RemainingDC = Class->MaxDC;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Class->DamageRange > 0.) {
@@ -328,15 +396,9 @@ void ParticleClass::Gas_Behavior_AI(void)
 					}
 				}
 			}
-			auto *owner = System ? System->OwnerHouse : nullptr;
-			for (int i = 0; i < hits.Count(); ++i) {
-				auto *obj = hits[i].Target;
-				if (!obj || !obj->IsActive || obj->Strength <= 0) continue;
-				int damage = Class->Damage;
-				obj->Take_Damage(damage, TacticalMap->Z_Lepton_To_Pixel(hits[i].Distance), Class->Warhead, nullptr, false, false, owner);
-			}
-		} else
-#endif
+			if (!Deliver_Particle_Hits(*this, hits, false)) return false;
+		} else if (!Damage_Particle_Cell(*this, Map[Get_Coord()].Cell_Occupier(), false)) return false;
+#else
 		{
 		ObjectClass *occupier = Map[Get_Coord()].Cell_Occupier();
 		while (occupier) {
@@ -353,18 +415,30 @@ void ParticleClass::Gas_Behavior_AI(void)
 			occupier = next;
 		}
 		}
+#endif
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::ECS::ParticleTurn::StateDue(Fetch_ID(), Class->MaxEC, RemainingEC, Class->StateAIAdvance)) {
+#else
 	if ((Fetch_ID() + (Class->MaxEC - RemainingEC)) % ((Fetch_ID() & 1) + Class->StateAIAdvance) == 0) {
+#endif
 		StateAI++;
 	}
 	if (StateAI == Class->EndStateAI) {
 		if (Class->DeleteOnStateLimit) {
 			IsToDie = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return true;
+#else
 			return;
+#endif
 		}
 		StateAI = 0;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return true;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062C3A0
@@ -409,7 +483,11 @@ void ParticleClass::Smoke_Behavior_AI(void)
 	}
 
 	if (StateAI < Class->EndStateAI) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::ECS::ParticleTurn::StateDue(Fetch_ID(), Class->MaxEC, RemainingEC, Class->StateAIAdvance)) {
+#else
 		if (((Class->MaxEC - RemainingEC + Fetch_ID()) % (Class->StateAIAdvance + (Fetch_ID() & 1))) == 0) {
+#endif
 			StateAI++;
 		}
 		if (StateAI == Class->EndStateAI && Class->DeleteOnStateLimit) {
@@ -445,7 +523,11 @@ void ParticleClass::Spark_Behavior_AI(void)
 }
 
 // FUNCTION: GAMEMD 0x0062CB10
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool ParticleClass::Fire_Behavior_AI(void)
+#else
 void ParticleClass::Fire_Behavior_AI(void)
+#endif
 {
 	if (Speed > 0.0) {
 		double rndval = (double)(((Scen->RandomNumber() % 10) - 5) / 50.0) + 1.0;
@@ -453,7 +535,11 @@ void ParticleClass::Fire_Behavior_AI(void)
 		Vector3 motion = rndval * MovementDirection;
 		FireMoveDelta = Coord(motion.X * Speed, motion.Y * Speed, motion.Z * Speed);
 		if (StateAI < Class->EndStateAI) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::ECS::ParticleTurn::StateDue(Fetch_ID(), Class->MaxEC, RemainingEC, StateAIAdvance)) {
+#else
 			if (((Class->MaxEC - RemainingEC + Fetch_ID()) % (StateAIAdvance + (Fetch_ID() & 1))) == 0) {
+#endif
 				StateAI++;
 				if (StateAI == Class->Translucent25State) {
 					Translucency = 25;
@@ -465,16 +551,27 @@ void ParticleClass::Fire_Behavior_AI(void)
 			if (StateAI == Class->EndStateAI) {
 				if (Class->DeleteOnStateLimit) {
 					IsToDie = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					return true;
+#else
 					return;
+#endif
 				}
 			}
 		}
 		Speed -= Class->Deacc;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::ECS::ParticleTurn::Tick(RemainingDC) && Class->Damage && StateAI <= (char)Class->FinalDamageState) {
+#else
 		RemainingDC--;
 		if (RemainingDC == 0 && Class->Damage && StateAI <= (char)Class->FinalDamageState) {
+#endif
 			RemainingDC = Class->MaxDC;
 			CellClass *cellptr = &Map[(Coord const &)PositionCoord];
 			bool onbridge = cellptr->IsUnderBridge && PositionCoord.Z >= LEVEL_LEPTON_H * (cellptr->Height + BRIDGE_CELL_HEIGHT);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			return Damage_Particle_Cell(*this, cellptr->Cell_Occupier(onbridge), true);
+#else
 			ObjectClass *optr = cellptr->Cell_Occupier(onbridge);
 			while (optr != NULL) {
 				int dist = Distance(optr->PositionCoord);
@@ -486,25 +583,41 @@ void ParticleClass::Fire_Behavior_AI(void)
 				}
 				optr = optr->Next;
 			}
+#endif
 		}
 	} else {
 		Speed = 0.0;
 		IsToDie = true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return true;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062CE40
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool ParticleClass::Behavior_AI(void)
+#else
 void ParticleClass::Behavior_AI(void)
+#endif
 {
 	switch (Class->BehavesLike) {
 		case BEHAVIOR_GAS:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Gas_Behavior_AI()) return false;
+#else
 			Gas_Behavior_AI();
+#endif
 			break;
 		case BEHAVIOR_SMOKE:
 			Smoke_Behavior_AI();
 			break;
 		case BEHAVIOR_FIRE:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Fire_Behavior_AI()) return false;
+#else
 			Fire_Behavior_AI();
+#endif
 			break;
 		case BEHAVIOR_SPARK:
 			Spark_Behavior_AI();
@@ -516,10 +629,17 @@ void ParticleClass::Behavior_AI(void)
 			break;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::ECS::ParticleTurn::Tick(RemainingEC)) {
+#else
 	RemainingEC--;
 	if (RemainingEC == 0) {
+#endif
 		IsToDie = true;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return true;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062CEC0
@@ -527,9 +647,11 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	using FrameCost::Local::ParticleOp;
-	if (Class && GameExtensions::Battle::Enabled(YR_B_VISIBLE) &&
-		!GameExtensions::Battle::Scene(YR_B_VISIBLE,YR_B_PARTICLE,ID,-1,
-			{point.X,point.Y,0},{0,0,0,0,System ? System->ID : -1,0,0,0,Class->Name()},1,0,1)) return;
+	if (!Class) return;
+	if (GameExtensions::Battle::Enabled(YR_B_VISIBLE) &&
+		(!GameExtensions::Battle::Scene(YR_B_VISIBLE,YR_B_PARTICLE,ID,-1,
+			{point.X,point.Y,0},{0,0,0,0,System ? System->ID : -1,0,0,0,Class->Name()},1,0,1) ||
+		 !YR::Display::EffectCurrent(this))) return;
 	FrameCost::Local::ParticleTimer timing{ParticleOp::DrawShape};
 	if (timing.start && (Class->BehavesLike == BEHAVIOR_SPARK || Class->BehavesLike == BEHAVIOR_RAILGUN))
 		timing.op = ParticleOp::DrawPoint;
@@ -552,10 +674,20 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		if (Debug_Map || MainWindow == 0 || !Scen->Special.IsFogOfWar || !Map.Is_Fogged((Coord const &)PositionCoord)) {
 
 			if (Class->BehavesLike != BEHAVIOR_SPARK && Class->BehavesLike != BEHAVIOR_RAILGUN) {
+#if !defined(YR_X64_DX11)
 				int height_offset = -15 - TacticalMap->Z_Lepton_To_Pixel(Height);
+#endif
 				ShapeSet const * shape = (ShapeSet const *)Get_Image_Data();
 				if (shape != NULL) {
 					ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_ALPHA|SHAPE_ZGRAD);
+#if defined(YR_X64_DX11)
+					const auto sample = YR::ECS::ParticleSprite::Capture(point.X, point.Y, Shape_Number(),
+						TacticalMap->Z_Lepton_To_Pixel(Height), Options.DetailLevel, Translucency);
+					if (sample.blend == 25) flags = ShapeFlags_Type(flags | SHAPE_TRANSLUCENT25);
+					if (sample.blend == 50) flags = ShapeFlags_Type(flags | SHAPE_TRANSLUCENT50);
+					if (sample.blend == 75) flags = ShapeFlags_Type(flags | SHAPE_TRANSLUCENT75);
+					YR::Display::SpriteBatchScope sprites(LogicalSurface);
+#else
 					int shapenum = Shape_Number();
 					if (Options.DetailLevel == 2) {
 						if (Translucency == 25) {
@@ -566,47 +698,62 @@ void ParticleClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 							flags = ShapeFlags_Type(SHAPE_TRANSLUCENT75|SHAPE_ALPHA|SHAPE_ZGRAD);
 						}
 					}
-#if defined(YR_X64_DX11)
-					YR::Display::SpriteBatchScope sprites(LogicalSurface);
 #endif
 					auto *drawer = AnimDrawer;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (Class->ParticlePalette[0]) drawer = AresUI::Palette(Class->ParticlePalette, drawer);
 #endif
+#if defined(YR_X64_DX11)
+					if (!drawer || sample.frame < 0 || sample.frame >= shape->Get_Count()) return;
+					Draw_Shape(*LogicalSurface, *drawer, shape, sample.frame, Point2D(sample.x, sample.y), cliprect,
+						ShapeFlags_Type(flags | SHAPE_CENTER | SHAPE_WIN_REL), 0, sample.depth, ZGRAD_90DEG);
+#else
 					Draw_Shape(*LogicalSurface, *drawer, shape, shapenum, point, cliprect, (ShapeFlags_Type)(flags|SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA), 0, height_offset, ZGRAD_90DEG);
+#endif
 				}
 			} else {
 				Point2D pixel;
+#if defined(YR_X64_DX11)
+				if (!AlphaBuffer || !DepthBuffer || !LogicalSurface ||
+					!YR::ECS::ParticleSpark::Valid(ColorIndex, Class->ColorList.Count(), ColorAccum)) return;
+				if (!YR::Display::RenderEffectScope::Project(this, PositionCoord, pixel))
+					TacticalMap->Coord_To_Pixel(PositionCoord, pixel);
+#else
 				TacticalMap->Coord_To_Pixel(PositionCoord, pixel);
+#endif
 				pixel.Y += TacticalRect.Y;
 				if (cliprect.Is_Point_Within(pixel)) {
 					Point2D alpha_point = pixel - Point2D(0, AlphaBuffer->Get_Bounds().Y);
 #if defined(YR_X64_DX11)
 					auto* aptr = reinterpret_cast<unsigned short*>(YR::Display::Shroud_Offset(
 						*AlphaBuffer, alpha_point, 1, 1, false));
+					if (!aptr) return;
 #else
 					unsigned short * aptr = (unsigned short*)AlphaBuffer->Get_Buffer_Offset(alpha_point);
 #endif
 					int alpha = *aptr;
 					if (alpha != 0) {
 						Point2D depth_point = pixel - Point2D(0, DepthBuffer->Get_Bounds().Y);
-						int zdepth = (unsigned short)(DepthBuffer->Get_Bounds().Y + DepthBuffer->Get_Scroll_Delta(pixel.Y)) - TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z) - 50;
 #if defined(YR_X64_DX11)
-						// Depth is resolved in command order, after preceding sprites.
-						if (ColorIndex >= 0 && ColorIndex < Class->ColorList.Count() - 1) {
+						{
+							const auto spark = YR::ECS::ParticleSpark::Capture(pixel.X, pixel.Y, DepthBuffer->Get_Bounds().Y,
+								DepthBuffer->Get_Scroll_Delta(pixel.Y), TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z),
+								ColorIndex == 0 ? Color : Class->ColorList[ColorIndex], Class->ColorList[ColorIndex + 1], ColorAccum);
+							if (YR::Display::Try_Queue_Spark(*LogicalSurface, spark.x, spark.y, spark.depth,
+								spark.red, spark.green, spark.blue)) return;
+							const YR::Display::SpriteAccessScope scenePixel(LogicalSurface, Rect(spark.x, spark.y, 1, 1));
+							const auto* depth = reinterpret_cast<const unsigned short*>(DepthBuffer->Get_Buffer_Offset(depth_point));
+							if (!depth || spark.depth >= *depth) return;
+							int red = spark.red, green = spark.green, blue = spark.blue;
 #else
+						int zdepth = (unsigned short)(DepthBuffer->Get_Bounds().Y + DepthBuffer->Get_Scroll_Delta(pixel.Y)) - TacticalMap->Z_Lepton_To_Pixel(PositionCoord.Z) - 50;
 						int depth = *(unsigned short*)DepthBuffer->Get_Buffer_Offset(depth_point);
 						if (zdepth < depth) {
-#endif
 							RGBClass color1 = ColorIndex == 0 ? Color : Class->ColorList[ColorIndex];
 							RGBClass color2 = Class->ColorList[ColorIndex + 1];
 							int red = color1.Get_Red() * (1.0 - ColorAccum) + color2.Get_Red() * ColorAccum;
 							int green = color1.Get_Green() * (1.0 - ColorAccum) + color2.Get_Green() * ColorAccum;
 							int blue = color1.Get_Blue() * (1.0 - ColorAccum) + color2.Get_Blue() * ColorAccum;
-#if defined(YR_X64_DX11)
-							if (YR::Display::Try_Queue_Spark(*LogicalSurface, pixel.X, pixel.Y, zdepth, red, green, blue)) return;
-							const YR::Display::SpriteAccessScope scenePixel(LogicalSurface, Rect(pixel.X, pixel.Y, 1, 1));
-							if (zdepth >= *(unsigned short*)DepthBuffer->Get_Buffer_Offset(depth_point)) return;
 #endif
 							if (alpha < 127) {
 								red = (int)(red * alpha) >> 7;
@@ -629,7 +776,11 @@ void ParticleClass::Smoke_Motion_AI(void)
 {
 	Coord coord = Get_Coord();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (YR::ECS::ParticleTurn::WindDue(::Frame, Class->WindEffect)) {
+#else
 	if (Class->WindEffect > 0 && (::Frame % (10 / Class->WindEffect)) == 0) {
+#endif
 		coord += Coord(SmokeWindX[Rule->WindDirection], SmokeWindY[Rule->WindDirection]);
 	}
 

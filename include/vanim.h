@@ -35,6 +35,11 @@ class VoxelAnimClass : public ObjectClass, public BounceClass
 		virtual bool Render(Rect &cliprect, bool forced, bool extras_only) const override;
 		virtual void Draw_It(Point2D const &point, Rect const &cliprect) const override;
 		virtual void AI(void) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR_COLLECT_LINKS;
+		virtual void Detach(AbstractClass const * target, bool all=true) override;
+		virtual void Delete_Me(void) override;
+#endif
 		virtual LayerType In_Which_Layer(void) const override;
 		virtual ObjectTypeClass const * Class_Of(void) const override;
 		virtual Cell const * Occupy_List(bool placement=false) const override;
@@ -50,7 +55,7 @@ class VoxelAnimClass : public ObjectClass, public BounceClass
 
 		VoxelAnimTypeClass * Class;
 
-		ParticleSystemClass * AttachedParticleSys;
+		YR_OBJECT_LINK(ParticleSystemClass, AttachedParticleSys);
 
 		HouseClass * House;
 

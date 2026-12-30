@@ -5,6 +5,7 @@
 #include "display/game_display.h"
 #include "display/gpu_surface_trace.h"
 #include "dsurface.h"
+#include "game/gpu_sprite_batch.h"
 
 #include <bit>
 #include <cstring>
@@ -84,7 +85,6 @@ inline FrameDamage Copy_Menu_Base(DSurface& target, const Surface& source, Rect 
     return damage;
 }
 
-bool Lock_Menu_Frame_Surface(const Surface& surface);
 bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rect& area,
     FrameDamage* pauseDamage = nullptr);
 
@@ -108,8 +108,8 @@ inline FrameDamage Copy_Menu_Frame(Surface& target, const Surface& source, bool 
     const bool whole = bounded && !panelTo && !panelFrom && !source.Is_Locked()
         && to == from && to == target.Get_Rect() && from == source.Get_Rect()
         && typeid(target) == typeid(DSurface) && typeid(source) == typeid(DSurface);
-    const bool output = Lock_Menu_Frame_Surface(target);
-    const bool input = Lock_Menu_Frame_Surface(source);
+    const bool output = Lock_Frame_Copy(target, Point2D(0, 0)) != nullptr;
+    const bool input = Lock_Frame_Copy(source, Point2D(0, 0)) != nullptr;
     const auto copy = [&](Rect dest, Rect src) {
         if (!target.Blit_From(dest, source, src, false, true) || !bounded || !output || !input
             || dest.Width != src.Width || dest.Height != src.Height) return FrameDamage::Full();

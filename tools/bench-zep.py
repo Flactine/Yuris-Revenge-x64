@@ -415,7 +415,8 @@ def vxl_stats(rows, first_tick=1):
     result = dict(ticks=len(rows), headings=headings, mean_per_tick=means, hit_percent=rates, gpu=gpu,
                   model_upload_bytes=total["model_upload_bytes"])
     if "world_sealed" in total:
-        result["frame_events"] = {key: total[key] for key in PIPELINE_FIELDS + HANDOFF_FIELDS if key in total}
+        result["frame_events"] = {key: total[key] for key in FRAME_EVENT_FIELDS
+                                  if key in total}
     return result
 
 
@@ -467,6 +468,16 @@ PIPELINE_FIELDS = ("world_sealed", "world_copy_bytes", "overlay_unlocked", "over
                    "world_revoked", "world_abandoned", "bins_staged", "bins_ready", "bins_late",
                    "bins_changed", "sidebar_refresh", "sidebar_materialized")
 HANDOFF_FIELDS = ("overlay_staged", "cursor_latched", "uncapped_wait", "uncapped_present")
+OVERLAP_FIELDS = ("overlap_started", "overlap_completed", "overlap_discarded", "overlap_busy",
+                  "overlap_join_us", "overlap_work_us")
+# Diagnostics were added after the required overlap protocol. Older binaries
+# and summaries remain usable when these columns are absent.
+OVERLAP_TIMING_FIELDS = ("overlap_schedule_us", "overlap_before_join_us")
+COLOR_COPY_FIELDS = ("color_full_untracked", "color_full_unretained", "color_full_exposed",
+                     "color_full_base_changed", "world_color_delta", "world_color_seed",
+                     "world_color_no_previous", "world_color_owner_changed", "world_color_revision_miss",
+                     "world_color_target_changed", "world_color_scroll", "world_color_full_damage")
+FRAME_EVENT_FIELDS = PIPELINE_FIELDS + HANDOFF_FIELDS + OVERLAP_FIELDS + OVERLAP_TIMING_FIELDS + COLOR_COPY_FIELDS
 
 
 def pipeline_environment(mode):
@@ -474,12 +485,25 @@ def pipeline_environment(mode):
     # baseline unchanged, including the independent ABBA present experiment.
     if mode in (None, "sync"):
         return {}
-    if mode not in ("sealed", "staged"):
+    if mode not in ("sealed", "staged", "overlap"):
         raise ValueError("Unknown frame pipeline")
     settings = {"YR_X64_SEALED_FRAME": "1"}
     if mode == "staged":
         settings.update(YR_X64_GPU_PREPARE="2", YR_X64_DEFER_PRESENT="1")
+    elif mode == "overlap":
+        settings.update(YR_X64_DEFER_PRESENT="1", YR_X64_FRAME_OVERLAP="1")
     return settings
+
+
+def check_pipeline_counts(values):
+    for fields, label in ((OVERLAP_FIELDS + OVERLAP_TIMING_FIELDS, "frame overlap"),
+                          (COLOR_COPY_FIELDS, "frame color"),
+                          (PIPELINE_FIELDS + HANDOFF_FIELDS, "frame pipeline")):
+        if any(type(values[key]) is not int or values[key] < 0 for key in fields if key in values):
+            raise ValueError(f"Invalid {label} counters")
+    if "overlap_before_join_us" in values and (
+            "overlap_work_us" not in values or values["overlap_before_join_us"] > values["overlap_work_us"]):
+        raise ValueError("Invalid frame overlap timing counters")
 
 
 def pipeline_stats(mode, totals):
@@ -487,11 +511,39 @@ def pipeline_stats(mode, totals):
     # production path ran. Layout changes and late jobs are separate events.
     if not totals or any(key not in totals for key in PIPELINE_FIELDS):
         raise ValueError("Missing frame pipeline counters. Rebuild the benchmark executable.")
-    events = {key: totals[key] for key in PIPELINE_FIELDS}
-    events.update((key, totals[key]) for key in HANDOFF_FIELDS if key in totals)
-    return dict(requested=mode, observed=("staged" if events["bins_staged"] else
+    if mode == "overlap" and any(key not in totals for key in OVERLAP_FIELDS):
+        raise ValueError("Missing frame overlap counters. Rebuild the benchmark executable.")
+    check_pipeline_counts(totals)
+    events = {key: totals[key] for key in FRAME_EVENT_FIELDS if key in totals}
+    return dict(requested=mode, observed=("overlap" if events.get("overlap_completed", 0) > 0 else
+                                        "staged" if events["bins_staged"] else
                                         "sealed" if events["world_sealed"] else "sync"),
                 events=events)
+
+
+def checked_pipeline_capture(pipeline, rows, ticks):
+    """Verify saved claims, then expose any newer diagnostics in the raw CSV."""
+    if len(rows) != ticks or any(row["tick"] != i for i, row in enumerate(rows, 1)):
+        raise ValueError("missing or reordered overlap counters")
+    overlap = "overlap" in (pipeline.get("requested"), pipeline.get("observed"))
+    reported = pipeline.get("events")
+    required = PIPELINE_FIELDS + (OVERLAP_FIELDS if overlap else ())
+    if not isinstance(reported, dict) or any(key not in reported for key in required):
+        raise ValueError("inconsistent overlap measurements")
+    fields = set(FRAME_EVENT_FIELDS) | reported.keys()
+    totals = {key: sum(row[key] for row in rows) for key in fields if all(key in row for row in rows)}
+    measured = pipeline_stats(pipeline["requested"], totals)
+    for row in rows:
+        check_pipeline_counts(row)
+        if any(type(row.get(key)) is not int or row[key] < 0 for key in reported):
+            raise ValueError("inconsistent overlap measurements")
+    if pipeline.get("observed") != measured["observed"] or any(
+            type(value) is not int or value < 0 or totals.get(key) != value for key, value in reported.items()):
+        raise ValueError("inconsistent overlap measurements")
+    # Missing optional keys in an older saved summary are not zero claims.
+    # Keep any extra saved metadata and verify, rather than drop, unknown events.
+    measured["events"] = {**reported, **measured["events"]}
+    return {**pipeline, **measured}
 
 
 def pipeline_resolution(log, size):
@@ -572,6 +624,45 @@ def pipeline_cadence(rows, ticks, warmup, scene=None):
                 building_preparation=duration("shadow_project_us", "shadow_warm_us", "shadow_batch_us"))
 
 
+def slow_present_gaps(gaps, sample, counters):
+    """Match the slowest 5% of start-to-start gaps to both adjacent ticks.
+
+    Call only after pipeline_cadence has established a continuous, one-present
+    sequence. The previous call consumes time inside this gap. The next
+    tick's wait for the worker is already part of its input-to-present time.
+    """
+    if not gaps or len(sample) != len(gaps) + 1:
+        return None
+    count = (len(gaps) + 19) // 20
+    selected = sorted(range(len(gaps)), key=gaps.__getitem__, reverse=True)[:count]
+    previous = {}
+    for i in selected:
+        row = sample[i]
+        # Only the accepted call belongs to the following interval. For a
+        # busy flip the earlier failed probe is in the preceding interval.
+        elapsed = row.get("present_us", -1)
+        if row.get("present_deferred"):
+            if (row["present_deferred"] != 1 or row.get("present_fallback") or
+                    not 0 <= row.get("present_retry_us", -1) <= elapsed):
+                return None
+            elapsed = row["present_retry_us"]
+        elif row.get("present_fallback") or row.get("present_retry_us"):
+            return None
+        if elapsed < 0:
+            return None
+        previous[i] = elapsed
+    def mean_ms(values):
+        return round(sum(values) / (1000 * count), 4)
+    joins = None
+    if len(counters) == len(sample) and all("overlap_join_us" in row for row in counters):
+        joins = mean_ms(counters[i + 1]["overlap_join_us"] for i in selected)
+    return dict(samples=count, gap_mean_ms=mean_ms(gaps[i] for i in selected),
+                previous_present_mean_ms=mean_ms(previous.values()),
+                previous_present_majority=sum(2 * previous[i] > gaps[i] for i in selected),
+                input_to_present_mean_ms=mean_ms(sample[i + 1]["input_to_present_us"] for i in selected),
+                join_mean_ms=joins)
+
+
 def compare_pipelines(paths, *, inspect=False):
     """Read existing captures only. Never launch another game to compare runs."""
     warmup = 32
@@ -590,6 +681,16 @@ def compare_pipelines(paths, *, inspect=False):
             raise ValueError(f"{path}: incomplete capture or too short for {warmup} warmup ticks")
         if not result.get("frame_pipeline"):
             raise ValueError(f"{path}: rerun with --frame-pipeline")
+        raw = []
+        if "events" in result["frame_pipeline"] or "overlap" in (
+                result["frame_pipeline"].get("requested"), result["frame_pipeline"].get("observed")):
+            # Check every reported event, including older summaries which did
+            # not yet export all of the diagnostic columns in their raw CSV.
+            raw = read_csv(path / "vxl-counters.csv")
+            try:
+                result["frame_pipeline"] = checked_pipeline_capture(result["frame_pipeline"], raw, ticks)
+            except ValueError as error:
+                raise ValueError(f"{path}: {error}") from error
         log = (path / "debug.log").read_text(encoding="utf8", errors="replace")
         pipeline_resolution(log, result["size"])
         settings = {key: result[key] for key in (
@@ -618,7 +719,8 @@ def compare_pipelines(paths, *, inspect=False):
         if settings["uncapped"] != ("bench-pacing: no local wait, sync interval 0" in log):
             raise ValueError(f"{path}: inconsistent pacing mode")
         if settings["uncapped"] or "uncapped_wait" in result["frame_pipeline"].get("events", {}):
-            raw = read_csv(path / "vxl-counters.csv")
+            if not raw:
+                raw = read_csv(path / "vxl-counters.csv")
             if len(raw) != ticks or any(row["tick"] != i for i, row in enumerate(raw, 1)):
                 raise ValueError(f"{path}: missing or reordered pacing counters")
             check_pacing(settings["uncapped"], raw, log)
@@ -655,9 +757,13 @@ def compare_pipelines(paths, *, inspect=False):
         gaps = [b - a for a, b in zip(stamps, stamps[1:])]
         if stamps[0] < 0 or min(gaps) <= 0:
             raise ValueError(f"{path}: missing or nonmonotonic presentation timestamps")
+        timing = list(records(log.splitlines()))
+        cadence = pipeline_cadence(timing, ticks, warmup, result["scene"])
+        if cadence:
+            cadence["slowest_5pct"] = slow_present_gaps(gaps, timing[-(ticks - warmup):], raw[warmup:])
         runs.append(dict(path=str(path), pipeline=result["frame_pipeline"], ecs=result.get("ecs_work"), shroud=audit,
                          render_workers=result.get("render_workers"), ecs_workers=result.get("ecs_workers"),
-                         cadence=pipeline_cadence(list(records(log.splitlines())), ticks, warmup, result["scene"]),
+                         cadence=cadence,
                          display=stats(gaps, "intervals"), over_50ms=sum(gap > 50000 for gap in gaps)))
     return dict(inputs=reference, warmup=warmup, verified_ticks=[row["tick"] for row in baseline], runs=runs)
 
@@ -1041,8 +1147,8 @@ def main():
                         help="combat/patrol only: enable mission fog and retain normal local vision")
     parser.add_argument("--reveal", action="store_true",
                         help="with --fog, reveal the map once at tick 64 and record the ordered shadow frames")
-    parser.add_argument("--frame-pipeline", choices=("sync", "sealed", "staged"),
-                        help="report observed handoffs for synchronous, sealed or pre-logic staged battle rendering")
+    parser.add_argument("--frame-pipeline", "--pipeline", choices=("sync", "sealed", "staged", "overlap"),
+                        help="report observed handoffs for synchronous, sealed, staged or logic-overlapped battle rendering")
     parser.add_argument("--color", choices=("rgb565", "rgb888"),
                         help="set [Video] UseRGB888 in the temporary ra2md.ini and verify actual composite coverage")
     parser.add_argument("--no-shadows", action="store_true")
@@ -1121,6 +1227,8 @@ def main():
         parser.error("rebuild with measured ECS worker counters for --ecs-workers")
     if args.frame_pipeline and b"world_sealed" not in binary:
         parser.error("rebuild with frame pipeline counters for --frame-pipeline")
+    if args.frame_pipeline == "overlap" and any(key.encode("ascii") not in binary for key in OVERLAP_FIELDS):
+        parser.error("rebuild with frame overlap counters for --pipeline overlap")
     if args.render_workers is not None and "YR_X64_RENDER_WORKERS".encode("utf-16le") not in binary:
         parser.error("rebuild with the render preparation worker option")
     if args.compare_present and b"YR_ZEP_BENCH_PRESENT_ORDER" not in binary:

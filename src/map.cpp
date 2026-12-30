@@ -11,6 +11,8 @@
 #include "game/shroud_changes.h"
 #include "game/ecs/parallel.h"
 #include "game/ecs/shroud_frames.h"
+#include "game/ecs/cell_signals.h"
+#include "game/ecs/ordered_pass.h"
 #ifdef YR_PATH_BENCHMARK
 #include "game/traffic_probe.h"
 #endif
@@ -534,6 +536,10 @@ void MapClass::Set_Map_Dimensions(Rect const & rect, bool reset_cells, int cell_
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	TaggedCells.Reset_Active();
+	YR::ECS::CellSignals::Clear();
+#endif
 	PlayRect = rect;
 	PlayRect.X = 0;
 	PlayRect.Y = 0;
@@ -612,6 +618,11 @@ void MapClass::Set_Map_Dimensions(Rect const & rect, bool reset_cells, int cell_
 				Array[cellindex]->Overlay = OVERLAY_NONE;
 				Array[cellindex]->Height = cell_height;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			else if (cptr->Tag && YR::ECS::CellSignals::Add(c.X, c.Y)) {
+				TaggedCells.Add(c);
+			}
+#endif
 			cptr = Iterate();
 		}
 
@@ -6326,10 +6337,51 @@ bool MapClass::Damage_High_Bridge(Cell const & cell)
 	return(false);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+// Read the restored attachment list once, after pointer fixups. Tag removal
+// uses the same stable compaction without a Delete/search per matching cell.
+// Only the map owns and edits the native roster.
+void CompactCellTags(MapClass& map, DynamicVectorClass<Cell>& roster, TagClass const* retired)
+{
+	namespace Signals = YR::ECS::CellSignals;
+	const int count = roster.Count();
+	int kept = 0;
+	for (int i = 0; i < count; ++i) {
+		const Cell cell = roster[i];
+		if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H) continue;
+		const int slot = cell.X + cell.Y * MAP_CELL_H;
+		auto* site = slot < map.Array.Length() ? map.Array[slot] : nullptr;
+		if (retired && site && site->Tag == retired) {
+			--site->Tag->AttachCount;
+			site->Tag = nullptr;
+		}
+		if (!site || !site->Tag) {
+			if (retired) Signals::Remove(cell.X, cell.Y);
+			continue;
+		}
+		// Older maps could enroll the same cell twice. Restore the first
+		// position only, without changing the actual tag's attachment count.
+		if (retired || Signals::Add(cell.X, cell.Y)) roster[kept++] = cell;
+	}
+	roster.Set_Active(kept);
+}
+}
+
+void MapClass::Rebuild_Cell_Signals()
+{
+	YR::ECS::CellSignals::Clear();
+	CompactCellTags(*this, TaggedCells, nullptr);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00577920
 void MapClass::Detach(AbstractClass const * target, bool all)
 {
 	if (target->RTTI == RTTI_TAG) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CompactCellTags(*this, TaggedCells, static_cast<TagClass const*>(target));
+#else
 		for (int index = 0; index < TaggedCells.Count(); index++) {
 			CellClass *cellptr = &(*this)[TaggedCells[index]];
 			if (cellptr != NULL && cellptr->Tag == (TagClass *)target) {
@@ -6338,11 +6390,16 @@ void MapClass::Detach(AbstractClass const * target, bool all)
 				index--;
 			}
 		}
+#endif
 		InvalidCell.Detach(target);
 	}
 
 	if (target->RTTI == RTTI_TAG) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::ECS::TagPass::RemoveAll(MapTags, static_cast<const TagClass*>(target));
+#else
 		MapTags.Delete((TagClass *)target);
+#endif
 	}
 }
 

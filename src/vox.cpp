@@ -22,6 +22,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include <string>
 #include "game/ares_ui.h"
+#include "game/ecs/country.h"
 #endif
 #include "audplay.h"
 #include <objidl.h>
@@ -485,16 +486,22 @@ void Aux_Stream_Shutdown(void)
 int __fastcall Play_Taunt(char taunt)
 {
 	if (DAT_00B1D4D8 && !DAT_00B1D480) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int country = YR::ECS::Country::Voice(static_cast<unsigned char>(taunt));
+		const int number = YR::ECS::Country::Line(static_cast<unsigned char>(taunt));
+#else
+		const int country = (taunt >> 4) & 0xf;
 		char number = taunt & 0xf;
+#endif
 		if (number >= 1 && number <= 8) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			AresUI::Name custom{};
-			if (AresUI::ForCountry(static_cast<unsigned char>(taunt) >> 4).Taunt(number, custom)) {
+			if (AresUI::ForCountry(country).Taunt(number, custom)) {
 				if (int result = AudioStreamerPlayWAV(DAT_00B1D4D8, custom, 0)) return result;
 			}
 #endif
 			char buffer[20];
-			switch ((taunt >> 4) & 0xf) {
+			switch (country) {
 			case 0:
 				sprintf(buffer, "taunts\\tauam%02i.wav", number);
 				break;

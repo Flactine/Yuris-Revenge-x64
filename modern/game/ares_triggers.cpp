@@ -7,6 +7,7 @@
 #include "ares_status.h"
 #include "game/engine_combat.h"
 #include "game/engine_lifetime.h"
+#include "game/ecs/ordered_pass.h"
 #include "ares_requirements.h"
 #include "globals.h"
 #include "house.h"
@@ -159,20 +160,10 @@ void Pair(TechnoClass &subject, int specific, HouseClass *actor, TechnoClass *so
     if (subject.IsActive) subject.Spring_Tag(TEventType(specific - 1), &subject);
 }
 
-void Damage(ObjectClass &subject, TechnoClass *source, HouseClass *killer, bool fatal)
+void DamageEvent(ObjectClass &subject, int event, HouseClass *actor, TechnoClass *source)
 {
-    auto *actor = source ? source->House : nullptr;
-    const YR::Common::Combat::Engine::Identity victim(&subject), attacker(source);
-    Payload hit(actor);
-    if (actor) subject.Spring_Tag(TEventType(84), &subject, CELL_NONE, false, source);
-    if (!victim.Matches(&subject)) return;
-    if (subject.IsActive) subject.Spring_Tag(TEventType(83), &subject);
-    if (!victim.Matches(&subject)) return;
-    if (source && !attacker.Matches(source)) source = nullptr;
-    if (subject.IsActive && fatal && (killer || actor) && subject.Strength <= 0) {
-        Payload context(killer ? killer : actor);
-        subject.Spring_Tag(TEventType(85), &subject, CELL_NONE, false, source);
-    }
+    Payload context(actor);
+    subject.Spring_Tag(TEventType(event), &subject, CELL_NONE, false, source);
 }
 
 bool Abduct(TechnoClass &victim, TechnoClass &abductor, WeaponTypeClass const &weapon, bool temporal)
@@ -259,13 +250,12 @@ void Super(HouseClass &owner, int superIndex, Cell location, bool active)
     if (superIndex < 0 || superIndex >= SuperWeaponTypes.Count()) return;
     Payload context(&owner, nullptr, superIndex, location);
     const YR::Common::Engine::SuperActivation activation(owner, superIndex);
-    auto dispatch = [&activation](DynamicVectorClass<TagClass *> &tags, int id) {
-        for (int i = tags.Count() - 1; i >= 0; --i)
-            if (i < tags.Count() && tags[i] && tags[i]->Spring(TEventType(id))) {
-                // One notice per handled tag, after legacy actions and detach.
-                // Never touch the tag again or spring it from a notification.
-                activation.Handled(id);
-            }
+    auto dispatch = [&activation](auto &tags, int id) {
+        YR::ECS::TagPass::Run<true>(tags, [&](TagClass& tag) {
+            // One notice per handled tag. Do not touch it after its actions
+            // and detach, or retain a position across a nested notification.
+            if (tag.Spring(TEventType(id))) activation.Handled(id);
+        });
     };
     dispatch(owner.HouseTags, active ? 75 : 76);
     if (active) dispatch(LogicTags, 77);

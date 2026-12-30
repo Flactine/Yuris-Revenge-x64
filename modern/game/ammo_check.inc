@@ -60,6 +60,60 @@ static void AmmoChecks(RulesClass &rules)
     const auto oldRate = rules.ReloadRate;
     const auto savedFrame = Frame;
     Frame = 100;
+    {
+        const YR::ECS::Magazine magazine(unit);
+        const YR::ECS::WeaponTimers clocks(unit);
+        int queries = 0;
+        const auto moving = [&] { ++queries; return true; };
+        unit.ReloadTimer = 0;
+        Check(!magazine.WaitForReload(moving) && !queries, "idle reload needs no locomotor query");
+        unit.ReloadTimer = 6;
+        Check(magazine.WaitForReload(moving) && queries == 1 && unit.ReloadTimer.Value() == 7,
+            "moving with a pending reload defers exactly one tick");
+        unit.Arm = 3;
+        clocks.Pause(true, false);
+        ++Frame;
+        Check(clocks.Running() && unit.Arm.Value() == 3 && unit.ReloadTimer.Value() == 6,
+            "weapon cooldown can pause independently of magazine reload");
+        clocks.Pause(false, true);
+        ++Frame;
+        Check(unit.Arm.Value() == 2 && unit.ReloadTimer.Value() == 6, "reload can pause independently of cooldown");
+        unit.Arm.Stop();
+        unit.ReloadTimer.Stop();
+        Check(!clocks.Running(), "stopped clocks retain positive time without requesting freeze policy");
+
+        vehicle.PipWrap = 2;
+        vehicle.ReloadIncrement = 3;
+        vehicle.EmptyReload = 11;
+        unit.Ammo = 4;
+        unit.StartReloading();
+        Check(unit.ReloadTimer.Value() == 32, "reload increment follows the square of complete pip groups");
+        Product passenger(vehicle, owner, RTTI_UNIT);
+        passenger.Ammo = 3;
+        const YR::ECS::Magazine rider(passenger);
+        const int limit = magazine.ShareLimit(rider, vehicle.MaxAmmo);
+        magazine.Share(rider, limit);
+        Check(limit == 2 && unit.Ammo == 2 && passenger.Ammo == 5 && !magazine.ShareLimit(rider, vehicle.MaxAmmo),
+            "sharing respects magazine capacity and preserves the total");
+        passenger.Ammo = 0;
+        magazine.Share(rider, magazine.ShareLimit(rider, vehicle.MaxAmmo));
+        unit.StartReloading();
+        Check(unit.Ammo == 0 && passenger.Ammo == 2 && unit.ReloadTimer.Value() == 11,
+            "sharing the last round selects empty delay");
+        vehicle.ReloadInTransport = 1;
+        vehicle.IsManualReload = true;
+        Check(!unit.Can_Reload_In_Transport(), "manual reload opts out even with transport permission");
+        vehicle.IsManualReload = false;
+        vehicle.EmptyReloadAmount = 1;
+        vehicle.Reload = vehicle.ReloadIncrement = 0;
+        unit.ReloadTimer = 0;
+        Check(unit.Can_Reload_In_Transport() && YR::ECS::ReloadMagazine(unit, vehicle) &&
+            magazine.FinishSeat(0, vehicle.MaxAmmo) && !YR::ECS::ReloadMagazine(unit, vehicle) && unit.Ammo == 1,
+            "zero-delay seated reload cannot run twice in the same frame");
+        ++Frame;
+        Check(magazine.Due(vehicle), "zero-delay seat becomes eligible on the next frame");
+    }
+    Frame = 100;
     rules.ReloadRate = 0.1;
     ini.Put_String(fast.Name(), "ReloadRate", "0.02");
     Check(fast.Read_INI(ini) && slow.Dock_Reload_Delay() == 90 &&

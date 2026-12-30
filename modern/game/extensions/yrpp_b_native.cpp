@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "directional_hit.h"
+#include "game/ecs/shape_view.h"
 #include <memory>
 #include <algorithm>
 #include <cstring>
@@ -92,6 +93,7 @@
 #include "cell.h"
 #include "display.h"
 #include "game/common_space.h"
+#include "game/engine_combat.h"
 #include "spawnmgr.h"
 #include "yrpp_b_keep.h"
 #include "anim.h"

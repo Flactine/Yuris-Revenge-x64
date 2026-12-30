@@ -12,6 +12,8 @@
 #include "builtype.h"
 #include "building.h"
 #include "game/building_shadow.h"
+#include "game/render_actor.h"
+#include "layer.h"
 #include "display/lighting_controls.h"
 #include "cell.h"
 #include "fog.h"
@@ -393,6 +395,314 @@ bool Run(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& co
     return !dirty || ((cpu[8 * Width + 15] & 0xffffu) == Background && (cpu[10 * Width + 12] & 0xffffu) == Background);
 }
 
+// A red finished sheet and three differently offset green construction
+// frames make a wrong sheet, a wrong stage or a stray foundation visible.
+struct MakeSheet {
+    SHPFile file{};
+    std::array<SHPFrame, 5> other{};
+    std::array<std::array<unsigned char, 8>, 4> rows{};
+    MakeSheet()
+    {
+        file.Count = 6;
+        file.Width = 9;
+        file.Height = 4;
+        rows.fill({8, 0, 2, 0, 2, 2, 2, 2});
+        auto& first = file.Frames[0];
+        first.Width = 6;
+        first.Height = 4;
+        first.Flags = 3;
+        first.Offset = int(reinterpret_cast<char*>(rows.data()) - reinterpret_cast<char*>(&file));
+        for (unsigned i = 0; i < other.size(); ++i) {
+            other[i] = first;
+            other[i].Left = (i + 1) % 3;
+        }
+    }
+};
+
+bool Check_Site_Stages(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context,
+    Tactical& tactical, CellClass& cell, HouseClass& owner, BuildingTypeClass& type)
+{
+    using namespace YR;
+    struct Owner {
+        Common::Detail::Identity prior = Common::Detail::current;
+        Owner() { Common::Detail::current = {23, Common::Phase::Running, 0}; }
+        ~Owner() { Common::Detail::current = prior; }
+    } phase;
+    struct Site : BuildingClass {
+        LayerType In_Which_Layer() const override { return LAYER_GROUND; }
+        Rect Get_Render_Rect() override { return SceneRect; }
+        bool change{};
+        mutable bool bound{};
+        void Draw_It(const Point2D& at, const Rect& clip) const override
+        {
+            bound = RenderActorScope::Bound(this) && !ECS::activeActorDraw;
+            if (change) {
+                const_cast<Site*>(this)->CurrentMission = MISSION_DECONSTRUCTION;
+                IsToDisplay = true;
+            }
+            BuildingClass::Draw_It(at, clip);
+        }
+    } site;
+    auto& layer = DisplayClass::Layer[LAYER_GROUND];
+    MakeSheet make;
+    Shape bib;
+    const auto previousMake = type.Anims[BSTATE_CONSTRUCTION];
+    const auto previousStrength = type.MaxStrength;
+    const bool active = GameActive, mapped = cell.IsMapped, covered = cell.IsFogged;
+    auto* previous = cell.OccupierPtr;
+    type.BuildupData = &make.file;
+    type.BibShape = reinterpret_cast<const ShapeSet*>(&bib.file);
+    type.MaxStrength = 100;
+    type.Anims[BSTATE_CONSTRUCTION].Start = 0;
+    type.Anims[BSTATE_CONSTRUCTION].Count = 3;
+    type.Anims[BSTATE_CONSTRUCTION].Rate = 1;
+    tactical.TacPixelX = -16;
+    tactical.TacPixelY = -10;
+    site.Class = &type;
+    site.House = &owner;
+    site.PositionCoord = Coord(128, 128, 0);
+    site.IsInLimbo = site.IsFogged = site.IsVisible = false;
+    site.IsDown = true;
+    site.Cloak = UNCLOAKED;
+    site.Strength = 100;
+    cell.OccupierPtr = &site;
+    cell.IsMapped = GameActive = true;
+    cell.IsFogged = false;
+    DrawShapeShadows = false;
+    auto clear = [&](bool deferred) {
+        batch.frameActive = false;
+        Clear_Batch();
+        published.commands.clear();
+        LogicalSurface = TileSurface;
+        TileSurface->Fill_Rect(SceneRect, Background);
+        DepthBuffer->Fill(0xffff);
+        AlphaBuffer->Fill(127);
+        Tactical::DirtyAreas.Clear();
+        localLights.Begin(unsigned(Frame));
+        batch.frameActive = deferred;
+        if (deferred) Begin_Terrain_Frame(SceneRect, true);
+    };
+    const auto pose = [&](bool making, bool selling, int stage) {
+        site.BState = making ? BSTATE_CONSTRUCTION : BSTATE_IDLE;
+        site.CurrentMission = selling ? MISSION_DECONSTRUCTION : making ? MISSION_CONSTRUCTION : MISSION_GUARD;
+        site.ActuallyPlacedOnMap = !making || selling;
+        site.Animation.Set_Stage(stage);
+        site.IsToDisplay = true;
+    };
+    const auto compare = [&](bool frozen, bool making, int stage, bool keep, Pixels* gate = nullptr) {
+        Pixels cpu{};
+        for (bool gpu : {false, true}) {
+            clear(gpu);
+            site.bound = false;
+            tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, true);
+            tactical.Render_Buildings(RECT_NONE, RECT_NONE, true);
+            if (site.bound == frozen || ECS::activeActorDraw) {
+                std::fprintf(stderr, "Static site: frozen=%d bound=%d\n", frozen, site.bound);
+                return false;
+            }
+            if (gpu) {
+                const auto count = making || gate ? 1u : 2u;
+                if (batch.pending.size() != count || batch.pending[0].command.x != 12 + stage ||
+                    batch.pending[0].actorPass != ECS::ActorPass::None || batch.actorSources.frame.generation) {
+                    std::fprintf(stderr, "Static site: frozen=%d stage=%d draws=%zu x=%d\n",
+                        frozen, stage, batch.pending.size(), batch.pending.empty() ? -1 : batch.pending[0].command.x);
+                    return false;
+                }
+            }
+            LogicalSurface = CompositeSurface;
+            if (!Copy(CompositeSurface, TileSurface)) return false;
+            if (!gpu) {
+                if (!Read_Composite(cpu)) return false;
+                const auto pixel = cpu[10 * Width + 12 + stage];
+                if (gate) *gate = cpu;
+                const bool green = making || gate;
+                if ((pixel >> 16) == 0xffffu || !(pixel & (green ? 0x7e0u : 0xf800u)) ||
+                        (pixel & (green ? 0xf800u : 0x7e0u))) {
+                    std::fprintf(stderr, "Static site wrong ink: frozen=%d stage=%d pixel=%08x\n", frozen, stage, pixel);
+                    return false;
+                }
+                continue;
+            }
+            if (!Copy(VisibleSurface, CompositeSurface) || !published.actors.Empty() ||
+                !Compare_GPU(raster, device, context, cpu)) return false;
+            if (!keep) continue;
+            const auto id = batch.terrain.id;
+            const auto count = batch.pending.size();
+            const auto version = published.publication.Version();
+            // Reuse a background without calling either building renderer.
+            ++Frame;
+            if (!id || Begin_Terrain_Frame(SceneRect, false) || batch.pending.size() != count ||
+                !Copy(CompositeSurface, TileSurface) || !Copy(VisibleSurface, CompositeSurface) ||
+                batch.terrain.id != id || published.publication.Version() == version ||
+                !published.actors.Empty() || !Compare_GPU(raster, device, context, cpu)) {
+                std::fprintf(stderr, "Static site could not retain %zu sprites, id=%llu\n", count, id);
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const auto exercise = [&] {
+        if (layer.Count() || !layer.Submit(&site, false)) return false;
+        pose(true, false, 2);
+        if (!compare(false, true, 2, true)) return false;
+        // The logical state can leave construction one tick before opening.
+        pose(false, false, 0);
+        site.ActuallyPlacedOnMap = false;
+        if (!compare(false, true, 0, false)) return false;
+        pose(false, false, 0);
+        if (!compare(false, false, 0, true)) return false;
+        // An open gate has a stage of its own. The closed gate uses the
+        // solid depth footprint and bib, the open one must keep neither.
+        const auto wasGate = type.IsGate;
+        const auto stages = type.GateStages;
+        const auto light = type.ExtraLight;
+        const auto image = type.ImageData;
+        type.IsGate = true;
+        type.GateStages = 2;
+        type.ImageData = &make.file;
+        type.ExtraLight = -800;
+        site.CurrentMission = MISSION_OPEN;
+        site.Door.End_Count_Up();
+        Pixels open{}, remembered{};
+        const auto verify = [&] {
+            if (!compare(false, false, 1, false, &open)) return false;
+            FoggedObjectClass lost(&site, true);
+            cell.IsFogged = true;
+            site.Door.End_Count_Down();
+            pose(false, false, 0);
+            if (lost.Records.Count() != 1 || lost.Records[0].FrameNumber != 1 ||
+                !lost.Records[0].SurfaceState.Gate() || lost.Records[0].SurfaceState.Making() ||
+                !compare(true, false, 1, true, &remembered)) return false;
+            // Live and remembered palettes can differ. Depth and coverage cannot.
+            for (size_t i = 0; i < open.size(); ++i) {
+                if ((open[i] >> 16) != (remembered[i] >> 16) ||
+                    ((open[i] & 0xffffu) == Background) != ((remembered[i] & 0xffffu) == Background)) {
+                    std::fprintf(stderr, "Gate depth or coverage at %zu: %08x / %08x\\n", i, open[i], remembered[i]);
+                    return false;
+                }
+            }
+            return true;
+        };
+        const bool same = verify();
+        cell.IsFogged = false;
+        type.IsGate = wasGate;
+        type.GateStages = stages;
+        type.ImageData = image;
+        type.ExtraLight = light;
+        if (!same || site.IsFogged) return false;
+        for (bool selling : {false, true}) {
+            pose(true, selling, 0);
+            const int stage = selling ? 2 : 0;
+            if (!compare(false, true, stage, false)) return false;
+            ComPtr<IStream> stream;
+            {
+                FoggedObjectClass lost(&site, true);
+                cell.IsFogged = true;
+                pose(false, false, 0);
+                if (!site.IsFogged || lost.Records.Count() != 1 || lost.Records[0].FrameNumber != stage ||
+                    !lost.Records[0].SurfaceState.Making() || lost.Records[0].SurfaceState.Shifted() ||
+                    !compare(true, true, stage, true) ||
+                    FAILED(CreateStreamOnHGlobal(nullptr, TRUE, stream.GetAddressOf())) ||
+                    FAILED(lost.Save(stream.Get(), FALSE))) return false;
+                // One record and an empty turret (one trailing count byte).
+                // A malformed load at this very cell must not uncover it.
+                if (selling) {
+                    LARGE_INTEGER index{};
+                    index.QuadPart = -1 - LONGLONG(sizeof(FoggedObjectClass::DrawRecord)) +
+                        LONGLONG(offsetof(FoggedObjectClass::DrawRecord, SurfaceState));
+                    const auto write = [&](unsigned char flags) {
+                        return SUCCEEDED(stream->Seek(index, STREAM_SEEK_END, nullptr)) &&
+                            SUCCEEDED(stream->Write(&flags, 1, nullptr)) &&
+                            SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr));
+                    };
+                    if (!write(0x80)) return false;
+                    {
+                        FoggedObjectClass broken;
+                        const auto rejected = broken.Load(stream.Get());
+                        Swizzler.Discard();
+                        if (rejected != STG_E_INVALIDHEADER || broken.Records.Count()) return false;
+                    }
+                    if (!site.IsFogged || FoggedObjectClass::FoggedObjectIndex.Count() != 1 ||
+                        !write(lost.Records[0].SurfaceState.flags)) return false;
+                }
+            }
+            if (site.IsFogged) return false;
+            {
+                FoggedObjectClass loaded;
+                if (FAILED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) || FAILED(loaded.Load(stream.Get())) ||
+                    FAILED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&owner), &owner)) ||
+                    FAILED(Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&type), &type)) || FAILED(Swizzler.Reset())) {
+                    Swizzler.Discard();
+                    return false;
+                }
+                site.IsFogged = true;
+                Update_Fogged_Objects();
+                if (!compare(true, true, stage, false)) return false;
+                // The map may already be visible when the snapshot retires.
+                cell.IsFogged = false;
+                clear(true);
+                tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, true);
+                if (!batch.pending.empty()) return false;
+            }
+            if (site.IsFogged || !compare(false, false, 0, false)) return false;
+        }
+        // Remove the site between two frames of the same retained tile.
+        // Wipe_Depth must resolve the old local rows before a ground refill.
+        const auto previousID = batch.terrain.id;
+        const Rect damage(8, 5, 18, 12);
+        if (!previousID || Begin_Terrain_Frame(SceneRect, false)) return false;
+        layer.Clear();
+        LogicalSurface = TileSurface;
+        tactical.Register_Dirty_Area(damage);
+        tactical.Wipe_Depth(false, 0, 0, SceneRect);
+        TileSurface->Fill_Rect(damage, Background);
+        tactical.Render_Buildings(RECT_NONE, RECT_NONE, false);
+        LogicalSurface = CompositeSurface;
+        Pixels removed{};
+        if (!Copy(CompositeSurface, TileSurface) || !Read_Composite(removed) ||
+            (removed[10 * Width + 12] & 0xffffu) != Background || batch.terrain.id != previousID) {
+            std::fputs("Retained site survived a local ground wipe or lost its terrain stream.\n", stderr);
+            return false;
+        }
+        if (!layer.Submit(&site, false)) return false;
+        pose(true, false, 1);
+        if (!compare(false, true, 1, false)) return false;
+
+        // Simulate an extension switching phases between dispatch and SHP.
+        clear(true);
+        ECS::groundAudience.Begin(CurrentBattleView(), true);
+        site.change = true;
+        tactical.Render_Buildings(RECT_NONE, RECT_NONE, true);
+        if (!site.bound || !site.IsToDisplay || !batch.pending.empty() ||
+            !ECS::groundAudience.Begin(CurrentBattleView(), true)) return false;
+        site.change = false;
+        layer.Clear();
+        clear(true);
+        tactical.Render_Buildings(RECT_NONE, RECT_NONE, true);
+        return batch.pending.empty() && !RenderActorScope::Bound(&site);
+    };
+    const bool ok = exercise();
+    if (!ok) std::fprintf(stderr, "Static site stage test: state=%d mission=%d fog=%d registered=%d\n",
+        int(site.BState), int(site.CurrentMission), site.IsFogged, site.bound);
+    clear(false);
+    layer.Clear();
+    site.IsDown = false;
+    site.IsInLimbo = true;
+    type.BuildupData = nullptr;
+    type.BibShape = nullptr;
+    type.Anims[BSTATE_CONSTRUCTION] = previousMake;
+    type.MaxStrength = previousStrength;
+    cell.OccupierPtr = previous;
+    cell.IsMapped = mapped;
+    cell.IsFogged = covered;
+    GameActive = active;
+    DrawShapeShadows = true;
+    LogicalSurface = CompositeSurface;
+    if (ok) std::puts("PASS static construction, sale, foundation, gate depth, retained tile, fog save, reveal and interrupted submission.");
+    return ok;
+}
+
 bool Check_Frozen_Turret(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context)
 {
     // Frozen VXLs are owned index images, not a fresh scene projection. Use
@@ -467,6 +777,7 @@ int main(int argc, char** argv)
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
@@ -739,6 +1050,8 @@ int main(int argc, char** argv)
             && Run(raster, *device.Get(), *context.Get(), tactical, cell, snapshot, true, false, true);
         if (!ok) std::fprintf(stderr, "Frozen depth fallback or preceding pixel check failed.\n");
     }
+    building.ZShapePointMove = Point2D(4 - 198, 2 - 446);
+    ok = ok && Check_Site_Stages(raster, *device.Get(), *context.Get(), tactical, cell, owner, building);
     ok = ok && Check_Frozen_Turret(raster, *device.Get(), *context.Get());
     batch.frameActive = false;
     Clear_Batch();
@@ -787,6 +1100,7 @@ int main(int argc, char** argv)
         live->Strength = 100;
         live->Animation.Set_Stage(0);
         live->BState = BSTATE_IDLE;
+        live->ActuallyPlacedOnMap = true;
         FoggedObjectClass saved(live, true);
         if (saved.Records[0].FrameNumber != 0) return 1;
         storage.reset(); // There is no longer a live building to consult.

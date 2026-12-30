@@ -8,7 +8,9 @@ using RuleData=YR_AttachRuleV1;
 using State=Book::Phobos;
 using Instance=Book::Attached;
 constexpr uint32_t Innate=0x20000000u,Passenger=0x30000000u,Low=0x10000000u;
-constexpr uint32_t Dynamic=(1u<<25)|YR_B_WATCH_LAYER|YR_AE_MOVING|YR_AE_STILL|YR_AE_AMMO|YR_AE_HEALTH|YR_AE_DRAIN|YR_AE_SELL|YR_AE_INVOKER_DIE;
+using Inputs=YR::ECS::EffectInputs;
+constexpr uint32_t Poll=Inputs::AlwaysPoll|YR_B_WATCH_LAYER|YR_AE_MOVING|YR_AE_STILL|YR_AE_INVOKER_DIE;
+constexpr uint32_t Dynamic=Poll|Inputs::Conditional|YR_AE_AMMO|YR_AE_HEALTH;
 constexpr uint32_t Power=1u<<24;
 static uint64_t rulesEpoch=1;
 // Candidates are deduplicated by recipient, never pointers or DLL leases.
@@ -957,9 +959,9 @@ static void Seed(TechnoClass& u,bool notify=true) noexcept {
 // Only normal ticks may sleep. A transfer, pending activation, changed type,
 // threshold crossing or explicit event still goes through the original path.
 static bool Sleeping(const TechnoClass& u,const State& p) {
-    constexpr auto poll=Dynamic & ~(YR_AE_AMMO|YR_AE_HEALTH);
     if (VisualChanged(u,p) || p.dirty || p.previewed || p.due<=Frame || p.inputs.rules!=rulesEpoch ||
-        (p.watch&poll) || !p.seeded || p.seeded!=u.TClass->Fetch_ID()) return false;
+        (p.watch&Poll) || !p.seeded || p.seeded!=u.TClass->Fetch_ID()) return false;
+    if ((p.watch&Inputs::Conditional) && Inputs::MayDiscard(u,p.watch)) return false;
     if (!p.low.empty() && (p.health!=u.Strength || p.maximum!=u.TClass->MaxStrength)) return false;
     return !p.inputs.Changed(u,p.watch,(p.watch&Power)!=0);
 }
@@ -1058,10 +1060,11 @@ static bool Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass*& source,H
         if (!b && (!s || !s->attach.ids)) return true;
         // The first effect can start a chain reaction even without an
         // existing book or map tag. Guard actual bindings, not every hit.
-        const YR::Common::Combat::Engine::Identity recipient(&u),attacker(source);
+        const YR::Common::Combat::Engine::Identity recipient(&u);
+        const YR::Common::Combat::Engine::HitSource attacker(source);
         const auto valid=[&] {
             if (!recipient.Matches(&u) || !u.IsActive || u.Strength<=0 || u.DestructionSettled) return false;
-            if (source && !attacker.Matches(source)) source=nullptr;
+            attacker.Refresh(source,u);
             return true;
         };
         if (u.IsIronCurtained()) {

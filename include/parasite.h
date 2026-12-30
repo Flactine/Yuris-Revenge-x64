@@ -20,6 +20,7 @@ class ParasiteClass : public AbstractClass
 		typedef AbstractClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		FootClass * Owner;
 		FootClass * Victim;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -28,7 +29,7 @@ class ParasiteClass : public AbstractClass
 #endif
 		CDTimerClass<FrameTimerClass> SuppressionTimer;
 		CDTimerClass<FrameTimerClass> DamageDeliveryTimer;
-		AnimClass * GrappleAnim;
+		YR_ANIM_LINK(GrappleAnim, true);
 		int GrappleState;
 		int GrappleAnimFrame;
 		int GrappleAnimDelay;

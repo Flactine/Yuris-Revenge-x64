@@ -11,6 +11,13 @@ class TechnoTypeClass;
 // Derived simulation state. Never serialized or used as network identity.
 namespace ProductionIndex {
 void Register(FactoryClass &factory);
+// Derived global production clocks. Local producer lanes have their own tick.
+void ClockChanged(FactoryClass &factory);
+void AwaitChange(FactoryClass &factory);
+void RulesChanged();
+int Advance();
+void Retime(HouseClass const &owner);
+void CancelOwner(HouseClass &owner);
 FactoryClass* Independent(const HouseClass&) noexcept;
 bool BindIndependent(FactoryClass&) noexcept;
 void CancelIndependent(const HouseClass&);

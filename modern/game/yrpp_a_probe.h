@@ -19,7 +19,7 @@ enum { TestGuard=1,TestConvert,TestBoard,TestUnload,TestSpawn,TestMove,TestRelea
 enum { TestMobile=TestChecked+1,TestBoardOwned,TestUnloadOwned,TestStop,TestSweep,TestBuildQuery,TestBuildBegin,TestBuildPause,TestBuildResume,TestBuildCancel,TestBuildPlace,TestGarrison,TestEvacuate,TestLift,TestCancelLift,TestReloadPassenger,TestConsume,TestConsumeCredit,TestSettle,TestScatter,TestExpiry };
 struct YR_TestResult {
     int32_t calls,events,clears,restores,missions,accepted,value,errors,inputs,post,configs,departures,arrivals,lastDistance;
-    int32_t unloads,completed,expiryCalls;
+    int32_t unloads,completed,expiryCalls,cargoTicks,cargoType,cargoSeats;
     int64_t cash;
     float removed[4];
     YR_TechnoRefV1 ref;

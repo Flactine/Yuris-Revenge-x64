@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included once in rules_session.cpp.
 #include "shields.h"
+#include "game/common_counts.h"
+#include "game/ecs/type_components.h"
+#include "game/ecs/shield_clock.h"
 #include "game/attached_visual.h"
 #include "battle_visuals.h"
 #include "scenario.h"
@@ -26,7 +29,7 @@ struct Profile {
     int armor=-1;
     const int* inherited=nullptr;
     int Armor() const noexcept { return inherited && *inherited>=0 ? *inherited : armor; }
-    bool powered{},critImmune{};
+    bool powered{},critImmune{},hasIdle{};
     PH_ShieldIdleV1 idle{};
     mutable int idleType=-2;
 };
@@ -68,7 +71,18 @@ bool OfflineShield(const TechnoClass& unit,const Profile& p) {
         (unit.House && unit.House->Power<unit.House->Drain) ||
         (unit.Fetch_RTTI()==RTTI_BUILDING && !unit.IsPowerOnline()));
 }
-std::unordered_map<int,Profile> profiles;
+// Keep the wire key unchanged. Only configured carriers own a full profile;
+// negative keys belong to warhead-supplied names, outside the type registry.
+struct Carrier {
+    std::unique_ptr<Profile> profile;
+    bool hasIdle{};
+};
+YR::ECS::TypeComponents<Carrier> carriers;
+std::unordered_map<int,Profile> namedRules;
+int CarrierSlot(int key) {
+    if (key<=0) return -1;
+    return YR::Common::TypeKey{RTTIType((key-1)%256),(key-1)/256}.UnscoredIndex();
+}
 // Only native profile keys are written to ShieldProfile. A provider
 // resolves its saved name again after the current bind pass.
 std::map<std::string,int,CaseLess> namedProfiles;
@@ -82,15 +96,18 @@ const auto* Api() {
     const auto* p=Lookup<YR_ShieldPolicyV1>(YR_SHIELD_POLICY_SERVICE,1);
     return p && p->begin && p->bind ? p : nullptr;
 }
-const Profile* Find(int id) {
-    const auto it=profiles.find(id);
-    if (it==profiles.end() || !id) return nullptr;
-    if (id<0) return &it->second;
+const Profile* Find(int id,bool idleOnly=false) {
+    if (id<0) {
+        const auto it=namedRules.find(id);
+        return it==namedRules.end() ? nullptr : &it->second;
+    }
+    const auto* row=carriers.Find(CarrierSlot(id));
+    if (!row || (idleOnly && !row->hasIdle) || !row->profile) return nullptr;
     // A type can leave a registry and its old slot can be reused in
     // the same rules session. Check only the originating type's slot.
     const int index=(id-1)/256;
     auto current=[&](const auto& types) {
-        return index<types.Count() && types[index] && types[index]->Fetch_ID()==it->second.carrierId;
+        return index<types.Count() && types[index] && types[index]->Fetch_ID()==row->profile->carrierId;
     };
     bool valid=false;
     switch ((id-1)%256) {
@@ -99,7 +116,7 @@ const Profile* Find(int id) {
         case RTTI_BUILDINGTYPE: valid=current(BuildingTypes); break;
         case RTTI_AIRCRAFTTYPE: valid=current(AircraftTypes); break;
     }
-    return valid ? &it->second : nullptr;
+    return valid ? row->profile.get() : nullptr;
 }
 int Effective(const TechnoClass& u,int key,bool* rebound=nullptr) {
     if (u.ShieldOverride) key=u.ShieldOverride==INT_MIN ? 0 : u.ShieldOverride;
@@ -125,6 +142,7 @@ bool Bound(const TechnoClass& u,int key,const Profile* p,bool rebound) {
     return prior && !_stricmp(prior->rule.name,p->rule.name);
 }
 static void EndIdle(TechnoClass& u) {
+    if (!u.ShieldAnimation) return;
     idleVisuals.erase(u.ShieldAnimation);
     if (auto* anim=YR::Visuals::Attached(u.ShieldAnimation)) {
         if (anim->OwnerObject==&u) {
@@ -135,9 +153,8 @@ static void EndIdle(TechnoClass& u) {
 }
 static void Idle(TechnoClass& u,const Profile* p) {
     const bool temporal=u.TemporalTargetingMe!=nullptr;
-    if (!p || !u.ShieldPoints || OfflineShield(u,*p) || u.IsInLimbo ||
-        !u.IsActive || u.Strength<=0 || (temporal && p->idle.temporal_action==1) ||
-        !*p->idle.animation || !_stricmp(p->idle.animation,"none")) { EndIdle(u); return; }
+    if (!p || !p->hasIdle || !u.ShieldPoints || OfflineShield(u,*p) || u.IsInLimbo ||
+        !u.IsActive || u.Strength<=0 || (temporal && p->idle.temporal_action==1)) { EndIdle(u); return; }
     auto* anim=YR::Visuals::Attached(u.ShieldAnimation);
     if (anim && (anim->OwnerObject!=&u || anim->TimeToDie)) anim=nullptr;
     if (!anim) {
@@ -193,7 +210,8 @@ void Clear() {
     ClearVisuals();
     namedProfiles.clear();
     overrides.clear();
-    profiles.clear();
+    carriers.Clear();
+    namedRules.clear();
     requestedArmor.clear();
     enabled=reading=haveBreaks=false;
     nextNamed=-1;
@@ -203,7 +221,8 @@ void Begin(const YR_SidebarConfigV2& cfg,YR_ListEntriesV1 values) {
     ClearVisuals();
     namedProfiles.clear();
     overrides.clear();
-    profiles.clear();
+    carriers.Clear();
+    namedRules.clear();
     requestedArmor.clear();
     enabled=haveBreaks=false;
     nextNamed=-1;
@@ -217,6 +236,7 @@ static void IdleProfile(const YR_SidebarConfigV2& cfg,Profile& data) {
         if (api->idle(&cfg,data.rule.name,&idle)==1 && memchr(idle.animation,0,sizeof idle.animation) &&
             unsigned(idle.temporal_action)<=4) data.idle=idle;
     }
+    data.hasIdle=*data.idle.animation && _stricmp(data.idle.animation,"none");
 }
 static int NamedProfile(const YR_SidebarConfigV2& cfg,const char* name) {
     if (!name || !*name || strnlen(name,128)>=128) return 0;
@@ -247,7 +267,7 @@ static int NamedProfile(const YR_SidebarConfigV2& cfg,const char* name) {
         data.critImmune=*immune && std::strchr("1yYtT",*immune);
     IdleProfile(cfg,data);
     const int key=nextNamed--;
-    profiles.emplace(key,data);
+    namedRules.emplace(key,data);
     enabled=true;
     namedProfiles.emplace(name,key);
     return key;
@@ -359,7 +379,12 @@ void Bind(const YR_SidebarConfigV2& cfg,const TechnoTypeClass& t) {
     }
     IdleProfile(cfg,data);
     data.carrierId=t.Fetch_ID();
-    profiles.insert_or_assign(Key(t),data);
+    const int slot=CarrierSlot(Key(t));
+    if (slot<0) return;
+    auto& row=carriers.Ensure(unsigned(slot));
+    if (row.profile) *row.profile=data;
+    else row.profile=std::make_unique<Profile>(data);
+    row.hasIdle=data.hasIdle;
     auto [it,added]=namedProfiles.try_emplace(r.name,Key(t));
     if (!added) {
         const auto* old=Find(it->second);
@@ -503,22 +528,22 @@ void Tick(TechnoClass& u) {
 #endif
     if (u.IsInLimbo || u.Strength<=0 || !RulesActive()) { EndIdle(u); return; }
     const bool temporal=u.TemporalTargetingMe!=nullptr;
-    if (temporal && u.ShieldTemporalAt<0) u.ShieldTemporalAt=Frame;
-    if (!temporal && u.ShieldTemporalAt>=0) {
-        if (u.ShieldDue>0) u.ShieldDue=int((std::min)(int64_t(INT_MAX),int64_t(u.ShieldDue)+Frame-u.ShieldTemporalAt));
-        u.ShieldTemporalAt=-1;
-    }
+    const YR::ECS::ShieldClock clock{u.ShieldDue,u.ShieldTemporalAt};
+    clock.Observe(Frame,temporal);
     const auto* t=u.Techno_Type_Class();
     if (!t) return;
     bool rebound=false;
     const int key=Effective(u,Key(*t),&rebound);
     // Idle art requires only this profile and its tracker ID. Unchanged
     // recovery clocks still sleep; presentation never calls Update.
-    if (u.ShieldProfile==key && (temporal || !u.ShieldDue || u.ShieldDue>Frame)) {
-        Idle(u,Find(key)); return;
+    if (u.ShieldProfile==key && clock.Waiting(Frame)) {
+        if (!u.ShieldPoints && !u.ShieldAnimation) return;
+        const auto* art=Find(key,true);
+        if (art || u.ShieldAnimation) Idle(u,art);
+        return;
     }
     const auto* p=Update(u,key,rebound);
-    if (p && !temporal && u.ShieldDue>0 && u.ShieldDue<=Frame && !OfflineShield(u,*p)) {
+    if (p && clock.Ready(Frame) && !OfflineShield(u,*p)) {
         int hp=u.ShieldPoints,due=u.ShieldDue,hull=0;
         Recover(p->rule,Frame,hp,due);
         Commit(u,nullptr,0,0,hp,due,hull);

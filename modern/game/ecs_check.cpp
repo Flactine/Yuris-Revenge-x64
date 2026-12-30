@@ -23,6 +23,8 @@
 #include "game/engine_lifetime.h"
 #include "game/ecs/lifetime.h"
 #include "game/ecs/shield_deadlines.h"
+#include "game/ecs/shield_clock.h"
+#include "game/ecs/effect_inputs.h"
 #include "game/ecs/threat_query.h"
 #include "game/ecs/threat_batch.h"
 #include "game/ecs/railgun_batch.h"
@@ -31,6 +33,7 @@
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
+#include "astar_edge_check.inc"
 
 namespace YR::Tests {
 struct AStarCapacity {
@@ -39,10 +42,11 @@ struct AStarCapacity {
         UnitTypeClass type("E4_WALKER");
         struct Walker final : UnitClass {
             mutable int checks{};
+            MoveType admission=MOVE_OK;
             Cell Get_Cell() const override { return Cell(8, 8); }
             MoveType Can_Enter_Cell(const CellClass* tile, FacingType, int, const CellClass*, bool) const override {
                 ++checks;
-                return tile->CellID.Y == 8 ? MOVE_OK : MOVE_NO;
+                return tile->CellID.Y == 8 ? admission : MOVE_NO;
             }
             ~Walker() override { Class = nullptr; }
         } walker, blocker;
@@ -117,6 +121,49 @@ struct AStarCapacity {
         check(clean() && !run(stride, false, 1) && clean() && run(stride, false) && clean(),
               "avoidance marks restored after failure and success");
         tiles[2][3].OccupierPtr = nullptr;
+        const auto previousAvoidance=search.Avoidance;
+        search.Avoidance=AStarClass::AVOIDANCE_NONE;
+        walker.admission=MOVE_MOVING_BLOCK;
+        check(run(stride,false) && walker.checks>0,
+            "E9 unchanged terrain still reads a current moving-block admission");
+        walker.admission=MOVE_NO;
+        check(!run(stride,false) && walker.checks>0,
+            "E9 unchanged terrain cannot reuse earlier admission after a live rejection");
+        walker.admission=MOVE_OK;
+        check(run(stride,false) && walker.checks>0,
+            "E9 a later requester observes reopened admission on the same static cells");
+        const bool previousBridgeCost=search.IsAvoidBridges;
+        search.IsAvoidBridges=false;
+        {
+            // Real, opposed movement hints form a cycle until one unit
+            // changes its path. No topology edit or version bump is involved.
+            Walker opposing;
+            opposing.Class=&type;
+            blocker.ObjectClass::Set_Coord(Coord(Cell(9,8)));
+            opposing.ObjectClass::Set_Coord(Coord(Cell(10,8)));
+            blocker.Speed=opposing.Speed=0.0;
+            blocker.Path[0]=FACING_E;
+            opposing.Path[0]=FACING_W;
+            tiles[3][4].OccupierPtr=&blocker;
+            tiles[3][5].OccupierPtr=&opposing;
+            CellClass* origin=&tiles[3][3];
+            CellClass* entry=&tiles[3][4];
+            const auto price=[&](bool bridge) {
+                return search.Get_Movement_Cost(&origin,&entry,bridge,MOVE_MOVING_BLOCK,&walker);
+            };
+            check(price(false)==4.0 && price(true)==1.0,
+                  "E9 occupancy prediction bounds a live cycle and separates bridge from ground");
+            opposing.Path[0]=FACING_NONE;
+            check(price(false)==1.0,"E9 changing a blocker hint clears the same edge without a terrain edit");
+            tiles[3][4].OccupierPtr=tiles[3][5].OccupierPtr=nullptr;
+        }
+        AStarEdgeChecks::Run([&](CellClass** from,CellClass** to,bool bridge,MoveType move,int mode,bool avoid) {
+            search.Avoidance=static_cast<AStarClass::ObstacleAvoidanceType>(mode);
+            search.IsAvoidBridges=avoid;
+            return search.Get_Movement_Cost(from,to,bridge,move,&walker);
+        },check);
+        search.Avoidance=previousAvoidance;
+        search.IsAvoidBridges=previousBridgeCost;
         for (int y = 0; y < 7; ++y) for (int x = 0; x < 7; ++x)
             Map.Array[5 + x + (5 + y) * MAP_CELL_W] = previous[y][x];
         Map.Array.Resize(length);
@@ -424,6 +471,24 @@ void TimerChanges() {
         UnitClass unit;
         const auto ref = Reference(unit);
         unit.Strength = 10;
+        const ShieldClock clock{unit.ShieldDue, unit.ShieldTemporalAt};
+        unit.ShieldTemporalAt = 3; // already frozen when loaded
+        unit.ShieldDue = INT_MAX - 1;
+        clock.Observe(7, true);
+        Check(clock.Waiting(INT_MAX) && !clock.Ready(INT_MAX), "frozen clock blocks even a due shield");
+        clock.Observe(8, false);
+        Check(unit.ShieldDue == INT_MAX && clock.Waiting(INT_MAX - 1) && clock.Ready(INT_MAX),
+              "thaw saturates a restored clock near INT_MAX");
+        unit.ShieldDue = 0;
+        clock.Observe(9, true);
+        clock.Observe(10, false);
+        Check(!unit.ShieldDue && clock.Waiting(10) && !clock.Ready(10), "thaw never arms an idle clock");
+        Check(!EffectInputs::MayDiscard(unit, EffectInputs::Conditional),
+              "passive watches without an active condition can sleep");
+        unit.TarCom = &unit;
+        Check(EffectInputs::MayDiscard(unit, EffectInputs::TargetRange) &&
+              !EffectInputs::MayDiscard(unit, YR_AE_DRAIN | YR_AE_SELL), "wake only subscribed conditions");
+        unit.TarCom = nullptr;
         unit.ShieldDue = 100;
         unit.IsInLimbo = true;
         Enter(unit);

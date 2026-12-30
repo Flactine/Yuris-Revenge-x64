@@ -101,6 +101,9 @@ static void IncomeChecks(RulesClass &rules)
     derrick.CashProductionTimer = 4;
     Install(derrick, 0);
     Install(derrick, 1);
+    Frame = 101;
+    Check(!Tick(derrick) && !owner.Credits && derrick.Cash.Next == 102,
+        "E10 no settlement before either cash clock or display is due");
     Frame = 102;
     Tick(derrick);
     Check(owner.Credits == 7 && derrick.Cash.Shown == 7, "first upgrade produces without startup cash");
@@ -124,6 +127,37 @@ static void IncomeChecks(RulesClass &rules)
     rig.ProduceCashStartup = 100;
     Capture(derrick, rival);
     Check(!rival.Credits, "passive captors never receive startup income");
+    rig.ProduceCashDelay = 0;
+    Uninstall(derrick, 1);
+    derrick.Cash.Pending = 3;
+    derrick.Cash.NextDisplay = 125;
+    derrick.Cash.Shown = 0;
+    Frame = 124;
+    Check(!Tick(derrick) && derrick.Cash.Pending == 3,
+        "E10 pending cash alone sleeps during display cooldown");
+    Frame = 125;
+    Check(Tick(derrick) && !derrick.Cash.Pending && derrick.Cash.Shown == 3 &&
+        derrick.Cash.Since == Frame, "E10 pending cash wakes without a new payout");
+    Frame = 154;
+    const bool visible = Tick(derrick) && derrick.Cash.Shown == 3;
+    Frame = 155;
+    const bool erased = Tick(derrick) && !derrick.Cash.Shown;
+    Frame = 156;
+    Check(visible && erased && !Tick(derrick), "E10 display retires after its final erase turn");
+    // Restore an earning house after the separate neutral-capture checks.
+    faction.IsMultiplayPassive = false;
+    rig.ProduceCashDelay = 4;
+    derrick.IsOn = false;
+    derrick.CashProductionTimer = 0;
+    const int beforeOutage = owner.Credits;
+    Check(Tick(derrick) && owner.Credits == beforeOutage && derrick.CashProductionTimer == 4,
+        "E10 an offline producer consumes its deadline without a payment");
+    derrick.IsOn = true;
+    Frame = 159;
+    Check(!Tick(derrick) && owner.Credits == beforeOutage, "E10 no early payment on reactivation");
+    Frame = 160;
+    Check(Tick(derrick) && owner.Credits == beforeOutage + 5 &&
+        derrick.Cash.Shown == 5, "E10 the next payment skips the missed period and displays immediately");
     rules.DisplayCreditsDelay = savedDelay;
     Frame = savedFrame;
 }

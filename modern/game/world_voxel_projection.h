@@ -7,10 +7,7 @@
 #include "bsurface.h"
 #include "lightcon.h"
 #include "rlerle.h"
-#include "techno.h"
-#include "tactical.h"
-#include "_tactica.h"
-#include "_rect.h"
+#include "game/ecs/voxel_placement.h"
 #include "game/gpu_shroud.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/unit_voxel_projection.h"
@@ -46,79 +43,71 @@ __declspec(noinline) inline StaticBufferClass::Entry* Materialize_World_Voxel(co
     return entry;
 }
 
-inline bool Try_Queue_World_Voxel(const TechnoClass& object, Surface& target, const VoxelDataStruct& model,
-    int frame, const Matrix3D& matrix, const CachedUnitVoxelPart* pose, const VoxelIndexClass* cache, int key,
-    Rect clip, const Point2D& point, ShapeFlags_Type flags, int brightness, unsigned short tint, bool shrouded)
-{
+// Simulation-side asset preparation. These resource references live only
+// until Queue_Voxel_Area owns a projection. No live game actor, locomotor,
+// global camera, or write to simulation state is required by either step.
+struct WorldVoxelProjection {
+    const VoxelDataStruct& model;
+    const Matrix3D& matrix;
+    const VoxelIndexClass* cache;
+    int key;
     VoxelProjectionPart part{};
-    SurfaceRegion region;
-    if (pose) {
-        part.layer = pose->layer;
-        part.extra = pose->extra;
-        region.Point = Point2D(pose->offsetX, pose->offsetY);
-        region.Bounds = Rect(pose->sourceX, pose->sourceY, pose->width, pose->height);
-    } else {
-        if (!model.VoxLib || !model.MotLib
-            || (key != -1 && !UnitVoxelPoses.Can_Remember_Direct(*cache, key, *model.VoxLib))
-            || !Begin_Voxel_Part(*model.VoxLib, *model.MotLib, frame, matrix)) return false;
-        if (!VoxelRenderDataCount) return true;
-        if (!Prepare_Unit_Voxel_Part(*model.VoxLib, part.layer, part.extra, region,
-                object.Techno_Type_Class()->UseBuffer)) return false;
-    }
+    SurfaceRegion region{};
+    ECS::VoxelArea area{};
+    bool cached{}, needsBinding{};
 
-    const Rect atlas(0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height);
-    // Only a freshly rendered object establishes or applies the waterline.
-    // A cached draw uses Techno_Blit_Voxel's original clip and bottom.
-    if (!pose && object.SinkingYOffset > 0) {
-        clip = Intersect(clip, Rect(0, 0, TacticalRect.Width, object.SinkingYOffset - TacticalMap->TacPixelY));
-    }
-    const auto commitWaterline = [&] {
-        if (!pose && object.IsSinking && object.SinkingYOffset <= 0) {
-            const_cast<TechnoClass&>(object).SinkingYOffset =
-                TacticalMap->TacPixelY + point.Y + region.Point.Y + region.Bounds.Height;
+    bool Prepare(Surface& target, int frame, const CachedUnitVoxelPart* pose,
+        const ECS::VoxelPlacement& placement, bool useBuffer)
+    {
+        cached = pose != nullptr;
+        if (pose) {
+            part.layer = pose->layer;
+            part.extra = pose->extra;
+            region.Point = Point2D(pose->offsetX, pose->offsetY);
+            region.Bounds = Rect(pose->sourceX, pose->sourceY, pose->width, pose->height);
+        } else {
+            if (!model.VoxLib || !model.MotLib ||
+                (key != -1 && (!cache || !UnitVoxelPoses.Can_Remember_Direct(*cache, key, *model.VoxLib))) ||
+                !Begin_Voxel_Part(*model.VoxLib, *model.MotLib, frame, matrix)) return false;
+            if (!VoxelRenderDataCount) return true;
+            if (!Prepare_Unit_Voxel_Part(*model.VoxLib, part.layer, part.extra, region, useBuffer)) return false;
         }
-    };
-    Rect source = region.Bounds;
-    Rect dest(region.Point + point, source.Width, source.Height);
-    const int bottom = clip.Y + dest.Y + dest.Height;
-    const bool visible = XSurface::Clip_Software_Copy(dest, clip, target.Get_Rect(), source, atlas, atlas) &&
-        !(shrouded && Fully_Shrouded(dest + clip.Top_Left()));
-    if (!visible && (pose || !cache || key == -1)) {
-        commitWaterline();
+        const Rect atlas(0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height);
+        const Rect clip = placement.Clip(cached);
+        area.Place(placement, cached, region.Bounds, region.Point, clip);
+        if (XSurface::Clip_Software_Copy(area.destination, clip, target.Get_Rect(), area.source, atlas, atlas)) {
+            area.Clipped(cached, clip, region.Bounds.Y);
+            area.visible = !placement.shrouded || !Fully_Shrouded(area.destination);
+        }
+        // Even an entirely clipped cold pose can enter the native pose cache.
+        needsBinding = area.visible || (!cached && cache && key != -1);
         return true;
     }
 
-    auto* converter = object.GetRemapColour();
-    if (!converter) return false;
-    VoxelProjectionInput direct{};
-    if (part.extra.count) {
-        part.width = atlas.Width;
-        part.height = atlas.Height;
-        direct.parts = {&part, 1};
+    void PrepareLight() const
+    {
+        if (!cached && part.layer.lighting)
+            VoxelDrawSystem::Precalculate_Light(model.VoxLib, 0, 0, matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
     }
-    const auto& projection = part.extra.count ? direct : part.layer;
-    if (pose) {
-        return Queue_Voxel_Area(target, dest + clip.Top_Left(), bottom, source, projection,
-            converter->RLEBlitter_From_Flags(flags), object.Get_Z_Adjust(), object.Get_Z_Gradient(), brightness, tint,
-            source.Y - region.Bounds.Y);
+
+    bool Queue(Surface& target, const RLEBlitter* blitter, int adjust, ZGradientType gradient,
+        int brightness, unsigned short tint)
+    {
+        VoxelProjectionInput direct{};
+        if (part.extra.count) {
+            part.width = Dx11VoxelRaster::Width;
+            part.height = Dx11VoxelRaster::Height;
+            direct.parts = {&part, 1};
+        }
+        const auto& projection = part.extra.count ? direct : part.layer;
+        if (area.visible) {
+            if (!Queue_Voxel_Area(target, area.destination, area.bottom, area.source, projection,
+                    blitter, adjust, gradient, brightness, tint, area.topMargin)) return false;
+        } else if (!Is_Valid_Voxel_Projection(projection)) return false;
+        if (!cached && cache && key != -1)
+            UnitVoxelPoses.Remember_Direct(*cache, key, *model.VoxLib, part, region);
+        return true;
     }
-    if (part.layer.lighting) {
-        VoxelDrawSystem::Precalculate_Light(model.VoxLib, 0, 0, matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
-    }
-    if (visible) {
-        const auto area = dest + clip.Top_Left();
-        if (!Queue_Voxel_Area(target, area, area.Y + area.Height, source, projection,
-                converter->RLEBlitter_From_Flags(flags), object.Get_Z_Adjust(), object.Get_Z_Gradient(),
-                brightness, tint)) return false;
-    } else if (!Is_Valid_Voxel_Projection(projection)) {
-        return false;
-    }
-    // Blit_Block can clip away the entire image after the original pose has
-    // already been rasterized. A later same-key draw must see that pose too.
-    if (cache && key != -1) UnitVoxelPoses.Remember_Direct(*cache, key, *model.VoxLib, part, region);
-    commitWaterline();
-    converter->Set_Remap(nullptr);
-    return true;
-}
+};
 
 } // namespace YR::Display

@@ -3,7 +3,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "building_index.h"
+#include "building_shadow.h"
 #include "factory_defense.h"
+#include "game/ecs/mission_targeting.h"
 #include "building.h"
 #include "builtype.h"
 #include "factory.h"
@@ -34,12 +36,19 @@ public:
     Factory(NoInitClass const& n) : BuildingClass(n) {}
     bool Armed = false;
     int Shots = 0;
+    int Searches = 0;
+    AbstractClass* Found = nullptr;
     FireErrorType Error = FIRE_OK;
     bool Is_Weapon_Equipped() const override { return Armed; }
     int What_Weapon_Should_I_Use(AbstractClass*) const override { return 0; }
     FireErrorType Can_Fire(AbstractClass*, int, bool) const override { return Error; }
     BulletClass* Fire_At(AbstractClass*, int) override { ++Shots; return nullptr; }
     void Assign_Target(AbstractClass* target) override { TarCom = target; }
+    bool Target_Something_Nearby(const Coord&, ThreatType threat) override {
+        ++Searches;
+        Assign_Target(Found);
+        return threat == THREAT_RANGE && TarCom;
+    }
     bool Enter_Idle_Mode(bool, bool) override { QueueMission(MISSION_GUARD, false); return false; }
     int Result = 2, Calls = 0;
     bool Borrowed = false;
@@ -59,6 +68,9 @@ public:
 void Setup(BuildingClass& building, BuildingTypeClass& type, HouseClass& owner)
 {
     building.Class = &type; building.House = &owner;
+    // NoInit skips RadioClass's mandatory contact slot. Closing a factory
+    // door queries contact zero even when the produced vehicle has left.
+    building.SetLinkCount(1);
     building.IsActive = true; building.IsInLimbo = false; building.IsOn = true; building.Strength = 100;
     building.CurrentMission = MISSION_GUARD; building.MissionQueue = MISSION_NONE;
 }
@@ -84,6 +96,23 @@ void ExitSharing(HouseClass& owner, HouseClass& other)
     Check(gun.MissionQueue == MISSION_UNLOAD && gun.Ready_To_Next_Mission() && gun.Commence(), "attack cannot steal a reserved exit");
     gun.IsReadyToCommence = false;
     const int doorTimer = gun.Mission_Timer_Value();
+    const int doorPhase = gun.Status;
+    gun.ShouldLoseTargetNow = true;
+    Check(!YR::ECS::MissionTargeting::Release(gun) && gun.TarCom == &first && gun.ShouldLoseTargetNow,
+        "E9 armed factory exit retains its passive target before dispatch");
+    YR::ECS::MissionTargeting::Scan(gun);
+    Check(!gun.Searches && gun.TarCom == &first && gun.CurrentMission == MISSION_UNLOAD &&
+        gun.MissionQueue == MISSION_NONE && gun.Status == doorPhase && gun.Mission_Timer_Value() == doorTimer,
+        "E9 armed factory exit with a target skips reacquisition and preserves the door");
+    gun.TarCom = nullptr;
+    gun.Found = &first;
+    gun.ShouldLoseTargetNow = false;
+    YR::ECS::MissionTargeting::Scan(gun);
+    Check(gun.Searches == 1 && gun.TarCom == &first && gun.ShouldLoseTargetNow &&
+        gun.CurrentMission == MISSION_UNLOAD && gun.MissionQueue == MISSION_NONE && gun.Status == doorPhase &&
+        gun.Mission_Timer_Value() == doorTimer && !gun.IsReadyToCommence,
+        "E9 armed factory exit reacquires through targeting without taking the door mission");
+    gun.ShouldLoseTargetNow = false;
     for (int phase = 0; phase < 5; ++phase) {
         gun.Status = phase;
         gun.QueueMission(MISSION_ATTACK, true);
@@ -124,6 +153,16 @@ void ExitSharing(HouseClass& owner, HouseClass& other)
     auto& factory = Make<FactoryClass>(); source.BuildingClass::Factory = &factory;
     source.CurrentMission = MISSION_UNLOAD;
     auto& product = Make<UnitClass>(); product.Class = &unitType; product.House = &owner;
+    source.RadioLinks[0] = &product;
+    unitType.JumpJet = true;
+    Check(YR::Display::Factory_Art(source).roof, "E7 factory art uses the roof for a jumpjet product");
+    unitType.JumpJet = false;
+    Check(!YR::Display::Factory_Art(source).roof, "E7 changing the product type refreshes the normal door");
+    unitType.BalloonHover = true;
+    Check(YR::Display::Factory_Art(source).roof, "E7 hovering products use the roof by default");
+    source.RadioLinks[0] = nullptr;
+    Check(!YR::Display::Factory_Art(source).roof, "E7 releasing the radio link retires the roof selection");
+    unitType.BalloonHover = false;
     first.Source = second.Source = &source; first.Expected = second.Expected = &factory;
     auto reset = [&] {
         BuildingIndex::Clear(); first.Calls = second.Calls = 0;

@@ -45,6 +45,7 @@
 #include "game/ares_conversion.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/unit_spawn.h"
+#include "game/ecs/object_turn.h"
 #include "game/extensions/unit_parts.h"
 #include "game/extensions/carrier_deck.h"
 #include "game/extensions/unit_hull.h"
@@ -99,7 +100,8 @@ extern CCINIClass ArtINI;
 #include "saveformat.h"
 #include "game/engine_scenario.h"
 #include "game/extensions/techno_ref.h"
-#include "game/extensions/yrpp_a.h"
+#include "game/extensions/type_updates.h"
+#include "game/ecs/type_components.h"
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/yrpp_a_bridges.h"
 #include "game/extensions/rules_session.h"
@@ -763,7 +765,7 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
         CHECK(!H::At(at(2),false) && H::At(at(2),true)==hull.get());
         H::Remove(*hull);
         CHECK(!H::At(at(2),true));
-        U::RebuildPayloadIndex();
+        U::RebuildActorIndexes();
         CHECK(H::At(at(2),true)==hull.get());
         hull->IsInLimbo=true;
         CHECK(!H::At(at(2),true));
@@ -926,7 +928,11 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
         a->CurrentMission=MISSION_SLEEP; // no spin RNG in the synthetic fixture
         a->EMPLockRemaining=1;
         D::Hover(*a,false);
-        CHECK(a->DriveLift<1.);
+        // With clearance 4 < 48/4 the low-altitude term survives EMP.
+        // Lift is (6 + 6/3 - 6) * 0.5, then (1 + 6/3 - 6) * 0.5.
+        CHECK(a->DriveAltitude==10 && a->DriveLift==1.);
+        D::Hover(*a,false);
+        CHECK(a->DriveAltitude==11 && a->DriveLift==-1.5);
         a->EMPLockRemaining=0;
         a->IsDown=false;
         Rule->Gravity=gravity;
@@ -1109,13 +1115,27 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
     U::IndexType(*other,cfg);
     bind();
     CHECK(!U::DeathTick(*unit) && unit->AutoDeathType==-1);
+    auto beforeAI=[](TechnoClass& actor) {
+        LogicClass layer;
+        layer.Submit(&actor);
+        YR::ECS::ObjectTurn turn(layer);
+        CHECK(turn.Take(layer)==&actor);
+        const bool consumed=U::BeforeAI(actor,turn);
+        layer.Remove(&actor);
+        return consumed;
+    };
+    CHECK(!beforeAI(*unit) && unit->AutoDeathType==-1);
     values={{"A_DTH.AutoDeath.Behavior","Vanish"},{"A_DTH.AutoDeath.AfterDelay","1"},{"m.A_DTH.AutoDeath.AfterDelay","3"}};
     bind();
+    CHECK(!beforeAI(*unit) && unit->AutoDeathSince==Frame);
+    unit->Class=other.get();
+    CHECK(!beforeAI(*unit) && unit->AutoDeathSince==-1 && unit->AutoDeathType==-1);
+    unit->Class=model.get();
     CHECK(!U::DeathTick(*unit) && unit->AutoDeathSince==Frame);
     Frame+=2;
-    CHECK(!U::DeathTick(*unit));
+    CHECK(!beforeAI(*unit) && !unit->removed && unit->AutoDeathSince==Frame-2);
     ++Frame;
-    CHECK(U::DeathTick(*unit) && unit->removed==1 && unit->credited==1 && !U::DeathTick(*unit));
+    CHECK(beforeAI(*unit) && unit->removed==1 && unit->credited==1 && !U::DeathTick(*unit));
     values={{"A_DTH.AutoDeath.Behavior","Kill"},{"A_DTH.AutoDeath.OnAmmoDepletion","yes"}};
     auto warhead=std::make_unique<WarheadTypeClass>("A_DTH_WH");
     auto* prior=Rule->C4Warhead;
@@ -1125,7 +1145,7 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
     unit->Ammo=0;
     CHECK(!U::DeathTick(*unit));
     model->MaxAmmo=5;
-    CHECK(U::DeathTick(*unit) && unit->damaged==1 && !U::DeathTick(*unit));
+    CHECK(beforeAI(*unit) && unit->damaged==1 && !U::DeathTick(*unit));
     Rule->C4Warhead=prior;
     values={{"A_DTH.AutoDeath.Behavior","Vanish"},{"A_DTH.AutoDeath.OnOwnerChange.HumanToComputer","yes"},
         {"CombatDamage.AutoDeath.OnOwnerChange.IgnoreRevertOnExit","yes"}};
@@ -1139,7 +1159,7 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
     U::DeathOwner(*unit,&enemy);
     CHECK(unit->AutoDeathSince==-2);
     unit->House=&enemy;
-    CHECK(U::DeathTick(*unit) && unit->removed==1);
+    CHECK(beforeAI(*unit) && unit->removed==1);
     bind();
     unit->House=&enemy;
     U::DeathOwner(*unit,&player);
@@ -1153,7 +1173,7 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
     CHECK(!U::DeathTick(*unit));
     ++Frame;
     player.Credits=50;
-    CHECK(U::DeathTick(*unit));
+    CHECK(beforeAI(*unit));
     player.Credits=51;
     CHECK(U::DeathTick(*sibling));
     ++Frame;
@@ -1204,8 +1224,14 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
     U::TickHiddenDeaths();
     CHECK(!unit->removed && unit->AutoDeathSince==Frame);
     U::ForgetDeath(*unit);
-    U::RebuildPayloadIndex();
+    U::RebuildActorIndexes();
     ++Frame;
+    {
+        LogicClass outer,inner;
+        YR::ECS::ObjectTurn pass(outer);
+        inner.Update_Objects();
+        CHECK(!unit->removed && !unit->credited && sibling->Cargo.How_Many()==1);
+    }
     U::TickHiddenDeaths();
     CHECK(unit->removed==1 && unit->credited==1 && !sibling->Cargo.How_Many() && !unit->Transporter);
     player.RecalcPower=recalc;
@@ -1628,6 +1654,45 @@ static void SpawnPolicies(const YR_SidebarConfigV2& cfg,CellClass& tile,HouseCla
             fort->Occupants.Clear();
             first->SquadHead=next->SpawnParent=next->SpawnSlot=-1;
         }
+        {
+            // The peer supplies only the normal A_BOX gift. Elite actors
+            // must retain its countdown, failed-placement retry and limit.
+            auto elite=std::make_unique<Vehicle>();
+            init(*elite,box.get());
+            elite->Veterancy.Set_Elite(true);
+            const int made=reward->made;
+            place=false;
+            CHECK(!U::SpawnTick(*elite) && elite->SpawnSlot==1 && reward->made==made);
+            CHECK(!U::SpawnTick(*elite) && !elite->SpawnRounds && reward->made==made+1);
+            place=true;
+            CHECK(!U::SpawnTick(*elite) && elite->SpawnRounds==1 && reward->made==made+2);
+            auto* prize=reward->last;
+            CHECK(prize && prize->Strength==37 && prize->Veterancy.Is_Elite() && !prize->IsInLimbo);
+            CHECK(!U::SpawnTick(*elite) && reward->made==made+2);
+            delete prize;
+        }
+        {
+            auto selected=std::make_unique<UnitTypeClass>("A_GIFT_PICK");
+            auto unresolved=std::make_unique<UnitTypeClass>("A_GIFT_FAIL");
+            GameExtensions::ConfigureRuleType(cfg,*selected);
+            GameExtensions::ConfigureRuleType(cfg,*unresolved);
+            auto elite=std::make_unique<Vehicle>();
+            init(*elite,selected.get());
+            elite->Veterancy.Set_Elite(true);
+            const int made=reward->made;
+            CHECK(!U::SpawnTick(*elite) && elite->SpawnRounds==1 && reward->made==made+1);
+            auto* prize=reward->last;
+            CHECK(prize && prize->Strength==73 && prize->Veterancy.Is_Elite());
+            CHECK(!U::SpawnTick(*elite) && reward->made==made+1);
+            delete prize;
+            auto failed=std::make_unique<Vehicle>();
+            init(*failed,unresolved.get());
+            failed->Veterancy.Set_Elite(true);
+            // A present but unresolved elite gift must not borrow the normal
+            // entry, even over enough calls to exhaust its normal countdown.
+            CHECK(!U::SpawnTick(*failed) && !U::SpawnTick(*failed) && !U::SpawnTick(*failed) &&
+                !failed->SpawnRounds && failed->SpawnSlot==-1 && reward->made==made+1);
+        }
     }
     TacticalMap=previous;
     Map.LocalRect=bounds;
@@ -1979,6 +2044,22 @@ int wmain(int argc,wchar_t** argv) {
     std::setvbuf(stdout,nullptr,_IONBF,0);
     CHECK(argc==2 || argc==4);
     {
+        YR::ECS::TypeComponents<int> table;
+        CHECK(!table.Find(-1) && !table.Find(0));
+        table.Ensure(63)=1;
+        table.Ensure(64)=2;
+        table.Ensure(65535)=3;
+        table.Ensure(65536)=4;
+        table.Ensure(INT_MAX-4)=5;
+        CHECK(*table.Find(63)==1 && *table.Find(64)==2 && *table.Find(65535)==3 &&
+            *table.Find(65536)==4 && *table.Find(INT_MAX-4)==5 && !table.Find(128));
+        table.Erase(64);
+        table.Erase(INT_MAX-4);
+        CHECK(!*table.Find(64) && !table.Find(INT_MAX-4) && *table.Find(63)==1);
+        table.Clear();
+        CHECK(!table.Find(63) && !table.Find(65536));
+    }
+    {
         YR::Orders::SpreadIndex group(513);
         for (int i=0;i<513;++i) group.Register(i&1,i/2,i+11);
         group.Register(0,0,999);
@@ -2250,6 +2331,9 @@ int wmain(int argc,wchar_t** argv) {
             Sea::ResetRoutes();
             CHECK(!Sea::Reserved(boat,tile));
             Sea::RestoreRoute(visitor);
+            CHECK(Sea::Reserved(boat,tile) && !Sea::Reserved(visitor,tile));
+            Sea::ResetRoutes();
+            GameExtensions::Units::RebuildActorIndexes();
             CHECK(Sea::Reserved(boat,tile) && !Sea::Reserved(visitor,tile));
             CHECK(ship->Stop_Driver() && !Sea::Reserved(boat,tile));
             boat.Update_Dive();
@@ -2993,6 +3077,46 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
             held.IsInLimbo=false;
             held.Strength=10;
             held.PositionCoord=Coord(tile.CellID);
+            {
+                // E7: same frame, same registration. No stale layer, height,
+                // facing or destination after an in-place change.
+                const auto key=Make(held);
+                const auto* reader=GameExtensions::TechnoRefs::Reader();
+                YR_FootSnapshotV1 foot{};
+                YR_ObjectPoseV1 pose{};
+                const auto read=[&] { return reader->read_foot(&key,YR_TECHNO_ANY_TYPE,&foot); };
+                const auto origin=held.Position;
+                const bool bridge=tile.IsUnderBridge;
+                tile.IsUnderBridge=true;
+                held.IsOnBridge=false;
+                held.Set_Height_AGL(13);
+                const int below=held.Get_Height();
+                CHECK(held.Get_Height_AGL()==13 && held.Get_Cell_Height()==tile.Height);
+                CHECK(read()==YR_TECHNO_OK && foot.flags==YR_FOOT_HAS_BRIDGE && foot.z==below);
+                held.IsOnBridge=true;
+                held.Set_Height_AGL(13);
+                held.NavCom=&tile;
+                CHECK(held.Get_Height()==below+BRIDGE_LEPTON_HEIGHT && held.Get_Height_AGL()==13 &&
+                      held.Get_Cell_Height()==tile.Height+BRIDGE_CELL_HEIGHT);
+                CHECK(read()==YR_TECHNO_OK && foot.cell_height==tile.Height && foot.z==held.Get_Height() &&
+                      foot.flags==(YR_FOOT_HAS_BRIDGE|YR_FOOT_ON_BRIDGE|YR_FOOT_HAS_DESTINATION));
+                held.Set_Height(below+BRIDGE_LEPTON_HEIGHT+9);
+                CHECK(reader->read_pose(&key,YR_TECHNO_ANY_TYPE,&pose)==YR_TECHNO_OK &&
+                      pose.height==held.Get_Height() && held.Get_Height_AGL()==22 &&
+                      (pose.flags&YR_POSE_ON_BRIDGE) && !(pose.flags&YR_POSE_AIRBORNE));
+                held.PrimaryFacing.Set(DIR_W);
+                held.SecondaryFacing.Set(DIR_E);
+                YR_PoseV1 facing{sizeof(facing)};
+                CHECK(M::SpaceService()->pose(&key,&facing)==1 && facing.layer==1 && facing.body==DIR_W &&
+                      facing.turret==DIR_E && facing.z==pose.height);
+                held.NavCom=nullptr;
+                held.IsOnBridge=false;
+                tile.IsUnderBridge=bridge;
+                held.ObjectClass::Set_Coord(Coord(-1,origin.Y,origin.Z));
+                CHECK(read()==YR_TECHNO_INVALID && !foot.flags && !foot.x && !foot.z);
+                held.ObjectClass::Set_Coord(origin);
+                CHECK(read()==YR_TECHNO_OK && foot.x==origin.X && foot.z==origin.Z);
+            }
             held.Locomotion=new DriveLocomotionClass;
             CHECK(SUCCEEDED(held.Locomotion->Link_To_Object(&held)));
             const auto land=tile.Land;
@@ -3414,14 +3538,14 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 fort.TankBunkerState=6;
                 ObjectLinks::Restoring(&fort);
                 ObjectLinks::Restoring(&tank);
-                CHECK(ObjectLinks::ValidateTransport());
+                CHECK(ObjectLinks::ValidateLoadedOwners());
                 tank.BunkerLinkedItem=nullptr;
-                CHECK(!ObjectLinks::ValidateTransport());
+                CHECK(!ObjectLinks::ValidateLoadedOwners());
                 tank.BunkerLinkedItem=&fort;
                 fort.TankBunkerState=4;
-                CHECK(!ObjectLinks::ValidateTransport());
+                CHECK(!ObjectLinks::ValidateLoadedOwners());
                 fort.TankBunkerState=6;
-                CHECK(SUCCEEDED(Swizzler.ResolveChecked(ObjectLinks::ValidateTransport)));
+                CHECK(SUCCEEDED(Swizzler.ResolveChecked(ObjectLinks::ValidateLoadedOwners)));
                 tank.Locomotion=nullptr;
                 CHECK(tank.Do_MISSION_UNLOAD()==1 && tank.BunkerLinkedItem==&fort &&
                     fort.BunkerLinkedItem==&tank && fort.TankBunkerState==6);
@@ -3486,12 +3610,12 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 two.IsSubmittedToLayer && Logic.Count()==beforeGarrison+2);
             fort.FiringOccupantIndex=1;
             ObjectLinks::Restoring(&fort);
-            CHECK(ObjectLinks::ValidateTransport());
+            CHECK(ObjectLinks::ValidateLoadedOwners());
             fort.FiringOccupantIndex=2;
-            CHECK(!ObjectLinks::ValidateTransport());
+            CHECK(!ObjectLinks::ValidateLoadedOwners());
             fort.FiringOccupantIndex=1;
-            CHECK(fort.Occupants.Replace(1,&one) && !ObjectLinks::ValidateTransport());
-            CHECK(fort.Occupants.Replace(1,&two) && SUCCEEDED(Swizzler.ResolveChecked(ObjectLinks::ValidateTransport)));
+            CHECK(fort.Occupants.Replace(1,&one) && !ObjectLinks::ValidateLoadedOwners());
+            CHECK(fort.Occupants.Replace(1,&two) && SUCCEEDED(Swizzler.ResolveChecked(ObjectLinks::ValidateLoadedOwners)));
             const auto occupied=input;
             upgraded.MaxStrength=200;
             upgraded.CanBeOccupied=true;
@@ -4127,6 +4251,9 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
             warp->Move_To(center);
             warp->Process();
             CHECK(!warp->Is_Moving() && actor.PositionCoord==center);
+            YR_FootSnapshotV1 landed{};
+            CHECK(GameExtensions::TechnoRefs::ReadFoot(&ref,YR_TECHNO_ANY_TYPE,&landed)==YR_TECHNO_OK &&
+                landed.x==center.X && landed.y==center.Y && landed.z==center.Z && !(landed.flags&YR_FOOT_MOVING));
             CHECK(api->read(&result) && result.departures==outs+1 && result.arrivals==ins+1 && result.lastDistance==64);
             warp->Process();
             CHECK(api->read(&result) && result.departures==outs+1 && result.arrivals==ins+1);
@@ -5095,7 +5222,8 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 const int identity=armed->Fetch_ID();
                 armed->Strength=0;
                 auto* flight=new RocketLocomotionClass;
-                flight->AddRef();
+                flight->AddRef(); // keep Process alive through the missile's deletion
+                armed->Locomotion=flight; // death weapon queries AircraftClass::In_Air
                 CHECK(SUCCEEDED(flight->Link_To_Object(armed)));
                 CHECK(!flight->Process());
                 flight->Release();
@@ -5629,6 +5757,7 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                     CHECK(M::CabinDamage(head,20,2.)==15 && M::CabinDamage(head,-20,2.)==-15);
                     CHECK(M::CabinRange(head,512,2)==1536 && M::CabinRange(head,INT_MAX,2)==INT_MAX);
                     CHECK(M::CabinFlag(model,YR_CABIN_NO_SHARE) && M::CabinFlag(model,YR_CABIN_NO_DECLOAK));
+                    CHECK(M::CabinFlag(model,YR_CABIN_TRANSPORT_RANGE_MODIFIERS));
                     CHECK(!M::CabinAllows(head,weapon));
                     bus.Deactivated=false;
                     bus.IsAttackedByLocomotor=true;
@@ -6150,10 +6279,18 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 CHECK(guest.FootClass::Do_MISSION_ENTER()==1 && bus.House==&enemy &&
                     !bus.Cargo.How_Many() && !guest.Transporter && !guest.IsInLimbo);
                 bus.House=&player;
+                const auto passenger=Make(guest);
+                YR_FootSnapshotV1 aboard{};
+                const Coord approach=guest.Position;
+                offset(0,0,0);
+                CHECK(GameExtensions::TechnoRefs::ReadFoot(&passenger,YR_TECHNO_ANY_TYPE,&aboard)==YR_TECHNO_OK);
+                guest.ObjectClass::Set_Coord(approach);
                 bus.BoardingRider=guest.Fetch_ID();
                 CHECK(guest.FootClass::Do_MISSION_ENTER()==1 && bus.BoardingRider==-1 &&
                     guest.IsInLimbo && guest.Transporter==&bus && bus.Cargo.Attached_Object()==&guest);
                 CHECK(bus.Cargo.How_Many()==1 && guest.IsInTransport);
+                CHECK(GameExtensions::TechnoRefs::ReadFoot(&passenger,YR_TECHNO_ANY_TYPE,&aboard)==YR_TECHNO_LIMBO &&
+                    !aboard.x && !aboard.y && !aboard.flags);
                 bus.Cargo.Detach(&guest);
                 guest.Transporter=nullptr;
                 guest.IsInTransport=false;
@@ -6455,8 +6592,13 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 finalType.MaxStrength=300;
                 low.MaxAmmo=half.MaxAmmo=10;
                 finalType.MaxAmmo=1;
+                M::Configure(&cfg,YR_TECHNO_UNIT,low.Fetch_Heap_ID(),"A_CAPTURE_ONLY");
+                CHECK(M::transitionsActive && !M::typeTicksActive && M::TransitionFor(low));
                 GameExtensions::ConfigureRuleType(cfg,low);
                 GameExtensions::ConfigureRuleType(cfg,half);
+                GameExtensions::ConfigureRuleType(cfg,finalType);
+                CHECK(M::typeTicksActive && M::cargoWatchActive && api->read(&result) && !result.errors);
+                const auto initialTicks=result.cargoTicks;
                 CHECK(M::transitionsActive && M::TransitionFor(low) && M::TransitionFor(half));
                 CHECK(!M::TransitionFor(finalType) && half.Fetch_Heap_ID()==low.Fetch_Heap_ID()+1 &&
                     finalType.Fetch_Heap_ID()==half.Fetch_Heap_ID()+1);
@@ -6504,7 +6646,9 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 CHECK(!M::ApplyTransitions(mobile));
                 mobile.IsInTransport=false;
                 mobile.Strength=25;
-                CHECK(M::ApplyTransitions(mobile) && mobile.Class==&half && mobile.Strength==50);
+                M::TickTypeComponents(mobile);
+                CHECK(mobile.Class==&half && mobile.Strength==50 && api->read(&result) &&
+                    result.cargoTicks==initialTicks+1 && result.cargoType==half.Fetch_Heap_ID() && !result.cargoSeats);
                 CHECK(!M::ApplyTransitions(mobile));
                 mobile.Strength=101;
                 CHECK(!M::ApplyTransitions(mobile));
@@ -6523,7 +6667,16 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 mobile.TechnoClass::AI();
                 Map.RadarSurface=savedRadar;
                 CHECK(mobile.Class==&finalType && mobile.Strength==150);
+                CHECK(api->read(&result) && result.cargoTicks==initialTicks+2 &&
+                    result.cargoType==finalType.Fetch_Heap_ID() && !result.errors);
                 CHECK(!M::ApplyTransitions(mobile));
+                // Rebinding one type must not erase another provider slot.
+                M::Configure(&cfg,YR_TECHNO_UNIT,finalType.Fetch_Heap_ID(),"A_EMPTY");
+                M::TickTypeComponents(mobile);
+                CHECK(M::cargoWatchActive && api->read(&result) && result.cargoTicks==initialTicks+2);
+                M::Configure(&cfg,YR_TECHNO_UNIT,finalType.Fetch_Heap_ID(),"A_FULL");
+                M::TickTypeComponents(mobile);
+                CHECK(api->read(&result) && result.cargoTicks==initialTicks+3 && !result.errors);
                 CHECK(Convert_Actor_Type(mobile,low));
                 mobile.Strength=100;
                 const bool wasHuman=player.IsHuman;
@@ -6533,6 +6686,11 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
                 CHECK(!mobile.Captured(&enemy,false) && mobile.Class==&half);
                 CHECK(mobile.Captured(&player,false) && mobile.Class==&low && mobile.Strength==100);
                 CHECK(Make(mobile).registration==stable.registration);
+                M::Configure(&cfg,YR_TECHNO_UNIT,low.Fetch_Heap_ID(),"A_EMPTY");
+                M::Configure(&cfg,YR_TECHNO_UNIT,half.Fetch_Heap_ID(),"A_EMPTY");
+                CHECK(!M::transitionsActive && M::cargoWatchActive && M::typeTicksActive);
+                M::Configure(&cfg,YR_TECHNO_UNIT,finalType.Fetch_Heap_ID(),"A_EMPTY");
+                CHECK(!M::cargoWatchActive && !M::typeTicksActive);
                 player.Tracking_Active_Remove(&mobile,false);
                 player.Tracking_Remove(&mobile);
                 player.IsHuman=wasHuman;
@@ -6704,23 +6862,23 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
             }
             second.InOpenToppedTransport=false;
             ObjectLinks::Restoring(&actor);
-            CHECK(ObjectLinks::ValidateTransport());
+            CHECK(ObjectLinks::ValidateLoadedOwners());
             second.Next=nullptr;
-            CHECK(!ObjectLinks::ValidateTransport());
+            CHECK(!ObjectLinks::ValidateLoadedOwners());
             second.Next=&rider;
             rider.Next=&second;
-            CHECK(!ObjectLinks::ValidateTransport());
+            CHECK(!ObjectLinks::ValidateLoadedOwners());
             rider.Next=nullptr;
             second.Transporter=&building;
-            CHECK(!ObjectLinks::ValidateTransport());
+            CHECK(!ObjectLinks::ValidateLoadedOwners());
             second.Transporter=&actor;
             rider.Transporter=nullptr;
-            CHECK(!ObjectLinks::ValidateTransport());
+            CHECK(!ObjectLinks::ValidateLoadedOwners());
             rider.Transporter=&actor;
             actor.LiftedUnit=actor.Fetch_ID();
-            CHECK(!ObjectLinks::ValidateTransport());
+            CHECK(!ObjectLinks::ValidateLoadedOwners());
             actor.LiftedUnit=rider.Fetch_ID();
-            CHECK(SUCCEEDED(Swizzler.ResolveChecked(ObjectLinks::ValidateTransport)));
+            CHECK(SUCCEEDED(Swizzler.ResolveChecked(ObjectLinks::ValidateLoadedOwners)));
             CHECK(GameExtensions::Units::IsPayload(rider) && !GameExtensions::Units::IsPayload(second));
             {
                 // This peer supplies lift but no spawn callback. Exercise the

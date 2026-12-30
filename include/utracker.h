@@ -4,6 +4,12 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #pragma once
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "win.h"
+#include <vector>
+struct IStream;
+#endif
+
 class NoInitClass;
 
 class UnitTrackerClass
@@ -21,12 +27,10 @@ class UnitTrackerClass
 		int Get_Unit_Total(void);
 		int * Get_All_Totals(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		int Get_Unit_Count(void) const
-		{
-			// A restored tracker can bypass Populate_Unit_Count.
-			constexpr int capacity = sizeof(UnitTotals) / sizeof(UnitTotals[0]);
-			return UnitCount < 0 ? 0 : UnitCount > capacity ? capacity : UnitCount;
-		}
+		int Get_Unit_Count() const { return static_cast<int>(UnitTotals.size()); }
+		void ReleaseStorage() { std::vector<int>().swap(UnitTotals); InNetworkFormat = 0; }
+		HRESULT Save(IStream* stream) const;
+		HRESULT Load(IStream* stream);
 #else
 		int Get_Unit_Count(void) { return(UnitCount); };
 #endif
@@ -35,7 +39,13 @@ class UnitTrackerClass
 		void To_PC_Format(void);
 
 	private:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Owned by the house. NoInit reconstructs empty storage over a native image.
+		std::vector<int> UnitTotals;
+		int InNetworkFormat{};
+#else
 		int UnitTotals[512];
 		int UnitCount;
 		int InNetworkFormat;
+#endif
 };

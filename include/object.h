@@ -30,6 +30,7 @@ class ObjectClass;
 class TechnoClass;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace GameExtensions::Obs { struct ShieldHit; }
+namespace YR::Common::Combat { struct HealthChange; }
 #endif
 class TechnoTypeClass;
 class ObjectTypeClass;
@@ -67,7 +68,7 @@ class ObjectClass : public AbstractClass
 
 		YR_OBJECT_LINK(ObjectClass, Next);
 
-		TagClass * Tag;
+		YR_OBJECT_LINK(TagClass, Tag);
 
 		BombClass * AttachedBomb;
 
@@ -99,7 +100,7 @@ class ObjectClass : public AbstractClass
 
 		bool IsAnimAttached;
 
-		AnimClass * Parachute;
+		YR_ANIM_LINK(Parachute, false);
 
 		bool IsOnBridge;
 
@@ -244,8 +245,9 @@ class ObjectClass : public AbstractClass
 		virtual bool In_Range(Coord const & coord, int which=0) const;
 		virtual int Weapon_Range(int =0) const;
 		virtual ResultType Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source=0, bool forced=false, bool=false, HouseClass * = 0);
-		#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		ResultType Take_Hull_Damage(int&,int,const WarheadTypeClass*,TechnoClass*,bool,HouseClass*,GameExtensions::Obs::ShieldHit*);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ResultType Take_Hull_Damage(int&,int,const WarheadTypeClass*,TechnoClass*,bool,HouseClass*,
+			GameExtensions::Obs::ShieldHit*,YR::Common::Combat::HealthChange* settled=nullptr);
 #endif
 		virtual void Destroy(void) {}
 		virtual void Scatter(Coord const &, bool forced=false, bool nokidding=false);

@@ -26,7 +26,7 @@ class TriggerClass : public AbstractClass
 		TriggerTypeClass * Class;
 
 		// The next trigger hanging off the same tag, or NULL if this is the last of them.
-		TriggerClass * LinkedTo;
+		YR_OBJECT_LINK(TriggerClass, LinkedTo);
 
 		HouseClass * House;
 
@@ -41,6 +41,7 @@ class TriggerClass : public AbstractClass
 		bool Spring(ObjectClass * object=0, Cell cell=CELL_NONE);
 		bool Should_Spring(TEventType event=TEVENT_ANY, ObjectClass * object=0, bool forced = false, bool persistent = false, TechnoClass * source=NULL);
 		virtual void Detach(AbstractClass const * target, bool all=true) override;
+		YR_COLLECT_LINKS;
 
 		virtual int Fetch_Object_Size(void) const override {return(sizeof(*this));}
 		virtual void Compute_CRC(CRCEngine & crc) const override;
@@ -56,6 +57,11 @@ class TriggerClass : public AbstractClass
 		void Flag_Event_Tripped(int event);
 		void Flag_Event_Untripped(int event);
 		bool Is_Event_Tripped(int event);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Only valid when the first condition is TIME or RANDOM_TIME. A
+		// remembered condition takes precedence over its current timer.
+		bool First_Timer_Pending() const { return !(IsTripped & 1) && Timer.Value() != 0; }
+#endif
 
 		bool Is_Linked_To_Global(int global) const;
 		void Reset_Global_Linked_Timed_Events(int global);

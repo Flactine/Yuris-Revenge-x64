@@ -809,6 +809,7 @@ static int Finish_Startup(int exit_status)
 				work.assisted, work.items, work.offloaded);
 		};
 		report("navigation", YR::ECS::navigationWork);
+		report("assault", YR::ECS::assaultWork);
 		report("fog", YR::ECS::fogWork);
 		report("shroud", YR::ECS::shroudWork);
 	}
@@ -1234,7 +1235,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		}
 #if defined(YR_X64_DX11)
 		const HRESULT display_result = YR::Display::Start_Game_Display(MainWindow,
-			VisibleSurface->Get_Width(), VisibleSurface->Get_Height(), YR::Display::Video_Renderer(RA2MDINI));
+			VisibleSurface->Get_Width(), VisibleSurface->Get_Height(), YR::Display::Video_Renderer(RA2MDINI), Read_Window_Frame);
 		YR::RestoreSimulationFP();
 		Trace_Startup("Game display attached", display_result);
 		if (FAILED(display_result)) {

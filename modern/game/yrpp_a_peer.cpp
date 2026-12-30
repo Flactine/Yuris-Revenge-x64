@@ -33,8 +33,10 @@ const YR_SpaceV1* spaceApi;
 const YR_ActionsV1* actions;
 const YR_QuickActionsV1* quickActions;
 int32_t __cdecl PlanExpiry(void*,const YR_AnimationEndV1* e,YR_PlacementV1* request) {
+    // Offline placement may append YR_AnimationOriginV1 to this prefix.
+    if (!e || e->struct_size<sizeof(*e)) { ++result.errors; return 0; }
     if (input.command!=TestExpiry || e->type!=input.scene.id) return 0;
-    if (e->struct_size!=sizeof(*e) || request->owner.id!=input.owner.id ||
+    if (request->owner.id!=input.owner.id ||
         request->cell.x!=input.cell.x || request->cell.y!=input.cell.y) ++result.errors;
     request->type=input.type;
     request->facing=192;
@@ -413,6 +415,14 @@ int32_t __cdecl Transition(void* context,const YR_TransitionInputV1* q) {
     ++result.errors;
     return -1;
 }
+void __cdecl ObserveCargo(void*,const YR_CargoNoticeV1* notice) {
+    if (!notice || notice->struct_size<sizeof(*notice)) { ++result.errors; return; }
+    if (notice->reason==YR_CARGO_RETIRED) return;
+    if (notice->reason!=YR_CARGO_TICK || !notice->actor.registration) ++result.errors;
+    ++result.cargoTicks;
+    result.cargoType=notice->type;
+    result.cargoSeats=notice->passengers;
+}
 void __cdecl Configure(void*,const YR_SidebarConfigV2* cfg,int32_t kind,int32_t index,const char* name) {
     if (!cfg) { result.configs=0; seatedType=seatedReload=medType=-1; return; }
     if (kind==YR_TECHNO_INFANTRY && name && !std::strcmp(name,"A_RELOAD")) {
@@ -521,7 +531,11 @@ void __cdecl Configure(void*,const YR_SidebarConfigV2* cfg,int32_t kind,int32_t 
         if (actions->cabin(&c)) ++result.errors;
         ++c.struct_size;
         if (!actions->cabin(nullptr) || !actions->cabin(&c)) ++result.errors;
-        c.flags=1024;
+        // Bit 10 now enables transport range modifiers. Keep the working
+        // cabin rules installed while probing an actually unsupported bit.
+        c.flags |= YR_CABIN_TRANSPORT_RANGE_MODIFIERS;
+        if (!actions->cabin(&c)) ++result.errors;
+        c.flags=0x80000000u;
         if (actions->cabin(&c)) ++result.errors;
         c.flags=YR_CABIN_KEEP_OWNER;
         if (actions->cabin(&c)) ++result.errors;
@@ -614,6 +628,13 @@ void __cdecl Configure(void*,const YR_SidebarConfigV2* cfg,int32_t kind,int32_t 
             if (!actions->initial_health(21+kind,-1,-1) || actions->initial_health(12,0,1)) ++result.errors;
         }
     }
+    if (name && (!std::strcmp(name,"A_HALF") || !std::strcmp(name,"A_FULL"))) {
+        if (!quickActions || !quickActions->base.base.watch_cargo ||
+            !quickActions->base.base.watch_cargo(ObserveCargo) ||
+            quickActions->base.base.watch_cargo(ObserveCargo)) ++result.errors;
+    }
+    if (name && !std::strcmp(name,"A_CAPTURE_ONLY") &&
+        !actions->transitions(YR_TRANSITION_CAPTURE,Transition,&result)) ++result.errors;
     if (name && (!std::strcmp(name,"A_LOW") || !std::strcmp(name,"A_HALF"))) {
         const auto reason=!std::strcmp(name,"A_LOW") ? YR_TRANSITION_AMMO : YR_TRANSITION_HEALTH;
         if (!actions->transitions(reason|YR_TRANSITION_CAPTURE,Transition,&result) ||
@@ -797,7 +818,7 @@ int32_t __cdecl Publish(void*,const YR_ServicesV1* s) {
             return bytes==sizeof(traits) && name && !std::strcmp(name,"A_NEXT") ? &traits : nullptr;
         };
         p.gift=[](const char* name,int32_t elite,uint32_t bytes)->const YR_UnitGiftV1* {
-            if (!name || elite || bytes!=sizeof(YR_UnitGiftV1)) return nullptr;
+            if (!name || bytes!=sizeof(YR_UnitGiftV1)) return nullptr;
             static const auto timed=[] {
                 YR_UnitGiftV1 g{};
                 g.plan.kind=YR_SPAWN_GIFT;
@@ -813,6 +834,20 @@ int32_t __cdecl Publish(void*,const YR_ServicesV1* s) {
                 g.plan.flags=YR_GIFT_DEATH;
                 return g;
             }();
+            static const auto selected=[] {
+                auto g=timed;
+                g.plan.delay=0;
+                g.health_number=73;
+                return g;
+            }();
+            static const auto unresolved=[] {
+                auto g=selected;
+                strcpy_s(g.plan.names[0],"A_GIFT_MISSING");
+                return g;
+            }();
+            if (!std::strcmp(name,"A_GIFT_PICK")) return elite ? &selected : &timed;
+            if (!std::strcmp(name,"A_GIFT_FAIL")) return elite ? &unresolved : &timed;
+            if (elite) return nullptr;
             return !std::strcmp(name,"A_BOX") ? &timed : !std::strcmp(name,"A_DYING") ? &dying : nullptr;
         };
         p.spawn=[](const char* name,uint32_t bytes)->const YR_UnitSpawnV1* {

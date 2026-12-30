@@ -2,7 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "globals.h"
-#include "yrpp_a.h"
+#include "type_updates.h"
 #include "economic_visual_api.h"
 #include "yrpp_a_spawn.h"
 #include "unit_hull.h"
@@ -20,6 +20,7 @@
 #include "overtype.h"
 #include <memory>
 #include "game/common_space.h"
+#include "game/ecs/spatial.h"
 #include "game/engine_lifetime.h"
 #include "aircraft.h"
 #include "airctype.h"
@@ -51,6 +52,7 @@
 #include "_rules.h"
 #include "rules.h"
 #include "game/engine_combat.h"
+#include "game/ecs/ammunition.h"
 #include "parasite.h"
 #include "session.h"
 #include <cmath>
@@ -187,12 +189,13 @@ bool CargoClass::TryUnload(FootClass& host,FootClass& rider,CellClass& cell,bool
         pos=Coord(cell.CellID);
         pos.Z=Map.Get_Height_GL(pos);
     }
-    if (deck) pos.Z+=BRIDGE_CELL_HEIGHT*LEVEL_LEPTON_H;
+    const YR::ECS::SpatialLayer landing{bool(deck)};
+    pos.Z=landing.AboveTerrain(pos.Z);
     if (rider.Fetch_RTTI()==RTTI_INFANTRY) pos=cell.Closest_Free_Spot(pos,false,deck);
     if (pos==COORD_NONE) return false;
     const bool bridge=rider.IsOnBridge;
     rider.IsOnBridge=deck;
-    if (!lifted && rider.Can_Enter_Cell(&cell,FACING_NONE,cell.Height+(deck?BRIDGE_CELL_HEIGHT:0))!=MOVE_OK) {
+    if (!lifted && rider.Can_Enter_Cell(&cell,FACING_NONE,landing.Level(cell.Height))!=MOVE_OK) {
         rider.IsOnBridge=bridge;
         return false;
     }

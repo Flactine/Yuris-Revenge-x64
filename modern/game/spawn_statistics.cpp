@@ -18,6 +18,7 @@
 #include <windows.h>
 #include <ctime>
 #include <memory>
+#include <vector>
 
 #include "spawn_results.inc"
 
@@ -35,21 +36,24 @@ unsigned Outcome(const HouseClass& h, bool complete)
     return h.IsDefeated ? 512 : 256;
 }
 
-// The original WOL sender converts live trackers in place and rebuilds them
-// by walking world objects. Export network-order copies of the per-house
-// counters instead. Only the used prefix of each 512-entry array is on wire.
-void AddTotals(PacketClass& packet, HouseClass& h, char digit)
+}
+
+// WOL and CnCNet both export network-order copies of the per-house
+// counters instead. Only the used prefix of each array is on wire.
+// A chunk and its enclosing packet both have 16-bit lengths. Check before
+// the FieldClass constructor narrows the byte count.
+bool AppendTypeTotals(PacketClass& packet, HouseClass& h, char digit, std::vector<unsigned long>& data)
 {
-    unsigned long data[512];
+    bool fits = true;
     auto counts = [&](const char* prefix, int count, auto value) {
-        int used = 0;
-        for (int i = 0; i < count && i < 512; ++i) {
-            const int n = value(i);
-            data[i] = htonl(n);
-            if (n) used = i + 1;
-        }
+        if (!fits) return;
+        int used = count;
+        while (used > 0 && !value(used - 1)) --used;
+        if (used > int(UINT16_MAX / sizeof(unsigned long))) { fits = false; return; }
+        if (int(data.size()) < used) data.resize(used);
+        for (int i = 0; i < used; ++i) data[i] = htonl(value(i));
         const char id[5]{prefix[0], prefix[1], prefix[2], digit};
-        packet.Add_Field(id, data, used * 4);
+        packet.Add_Field(id, data.data(), used * 4);
     };
     auto tracker = [&](const char* key, UnitTrackerClass& source) {
         const auto values = source.Get_All_Totals();
@@ -71,8 +75,7 @@ void AddTotals(PacketClass& packet, HouseClass& h, char digit)
     counts("UNL", UnitTypes.Count(), [&](int i) { return h.QuantityU(i); });
     counts("PLL", AircraftTypes.Count(), [&](int i) { return h.QuantityA(i); });
     counts("BLL", BuildingTypes.Count(), [&](int i) { return h.QuantityB(i); });
-}
-
+    return fits;
 }
 
 bool SaveStatisticsPacket(const std::string& packet)
@@ -93,8 +96,9 @@ bool SaveStatisticsPacket(const std::string& packet)
     return false;
 }
 
-std::string StatisticsPacket(const Config& cfg, bool completed, unsigned seconds, int fps, int started)
+static std::string EncodeStatistics(const Config& cfg, bool completed, unsigned seconds, int fps, int started, bool detailed)
 {
+    std::vector<unsigned long> scratch(1);
     static_assert(FIELD_HEADER_SIZE == 8 && sizeof(wchar_t) == 2 && sizeof(unsigned long) == 4);
     PacketClass packet;
     packet.Add_Field("IDNO", cfg.gameID);
@@ -163,7 +167,7 @@ std::string StatisticsPacket(const Config& cfg, bool completed, unsigned seconds
         add("ALY", h->Allied_House_Mask());
         add("BSP", unsigned(slot < 8 ? starts[slot] : -1));
         add("HRV", unsigned(h->HarvestedCredits));
-        AddTotals(packet, *h, digit);
+        if (detailed && !AppendTypeTotals(packet, *h, digit, scratch)) return {};
         if (h == PlayerPtr) {
             local = count;
             packet.Add_Field("MYID", int(local));
@@ -179,6 +183,16 @@ std::string StatisticsPacket(const Config& cfg, bool completed, unsigned seconds
     // PacketClass has a 16-bit network length. Never publish a wrapped file.
     if (size > UINT16_MAX) return {};
     return {data.get(), size_t(size)};
+}
+
+std::string StatisticsPacket(const Config& cfg, bool completed, unsigned seconds, int fps, int started)
+{
+    auto bytes = EncodeStatistics(cfg, completed, seconds, fps, started, true);
+    if (!bytes.empty()) return bytes;
+    // Keep results, map and player identities usable even on unusually large mods.
+    // Do not publish a partial ranking where higher type IDs silently disappear.
+    YR::DebugLog::Message("CnCNet: type statistics exceed 16-bit packet capacity, writing match summary only.\n");
+    return EncodeStatistics(cfg, completed, seconds, fps, started, false);
 }
 
 void BeginStatistics()

@@ -83,6 +83,7 @@ void Prepare(RenderSubmission& out) noexcept
         ReadOnlyScope::Active() || !(out.frame.device.capabilities & YR_RENDER_VISIBLE_WORLD)) return;
     const auto scenario = N::Scenario();
     if (scenario.phase != N::Phase::Running || !scenario.generation) return;
+    out.world = YR::ECS::WorldLifetime();
     out.frame.scenario = scenario.generation;
     r.tick = out.frame.tick;
     if (renderScenario.load(std::memory_order_relaxed) != scenario.generation)

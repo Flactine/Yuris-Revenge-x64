@@ -120,6 +120,8 @@ namespace FPSCounter { extern unsigned CurrentFrameRate; }
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_sw.h"
 #include "game/ground_redraw.h"
+#include "game/extension_raster.h"
+#include "game/render_effect.h"
 #include "game/shroud_changes.h"
 #include "game/frame_cost.h"
 #include "weapon.h"
@@ -140,8 +142,17 @@ namespace FPSCounter { extern unsigned CurrentFrameRate; }
 #include "game/view_cull.h"
 #include "game/ground_view.h"
 #include "game/ecs/building_view.h"
+#include "game/ecs/foreground_view.h"
+#include "game/ecs/spatial.h"
 #include "game/ecs/parallel.h"
-#include "game/ecs/visible_draw.h"
+#include "game/draw_projection.h"
+#include "game/render_actor.h"
+#include "bullet.h"
+#include "vanim.h"
+#include "particle.h"
+#include "partsys.h"
+#include <optional>
+#include "game/battle_view.h"
 #include "game/common_object.h"
 #include <vector>
 #endif
@@ -1207,6 +1218,22 @@ void Tactical::Render_Shroud(Rect const & xpanrect, Rect const & ypanrect, Rect 
 	}
 }
 
+#if defined(YR_X64_DX11)
+static void Paint_Ground_Site(BuildingClass& site, Rect clip, bool forced)
+{
+	// Render consumes the pending flag before entering any art callback.
+	// A callback may request another repaint or even replace this slot.
+	if (!YR::ECS::SimulationConfigured()) {
+		site.Render(clip, forced, false);
+		return;
+	}
+	const YR::Display::SiteDrawIdentity sample(site);
+	YR::Display::RenderActorScope owner(site, YR::ECS::ActorPass::None, nullptr, &sample);
+	site.Render(clip, forced, false);
+	if (!YR::Display::ActorCurrent(&site)) YR::ECS::groundAudience.Invalidate();
+}
+#endif
+
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 // Sprite submission may alter IsToDisplay and the caller's clip, but neither
 // determines membership of the forced static terrain/building passes.
@@ -1242,7 +1269,19 @@ static bool Render_Ground_Regions(Tactical & map, Rect const & xpan, Rect const 
 	}
 
 	LayerClass & layer = DisplayClass::Layer[LAYER_GROUND];
+#if defined(YR_X64_DX11)
+	const auto revision = YR::Display::displayLayerRevision;
+	const int count = layer.Count();
+	const auto current = [&] {
+		if (revision == YR::Display::displayLayerRevision && count == layer.Count()) return true;
+		YR::ECS::groundAudience.Invalidate();
+		return false;
+	};
+#endif
 	batch.Replay<Terrain>(layer.Count(), [&](int slot, Rect & bounds) {
+#if defined(YR_X64_DX11)
+		if (!current()) return false;
+#endif
 		ObjectClass * obj = layer[slot];
 		if constexpr (Terrain) {
 			if (obj->RTTI != RTTI_TERRAIN || obj->Is_Inactive() || static_cast<TerrainClass *>(obj)->Is_Animating()) return false;
@@ -1253,8 +1292,22 @@ static bool Render_Ground_Regions(Tactical & map, Rect const & xpan, Rect const 
 		bounds = obj->Get_Render_Rect() + TacticalRect.Top_Left();
 		return true;
 	}, [&](int slot, Rect clip) {
+#if defined(YR_X64_DX11)
+		if (!current()) return;
+		if constexpr (!Terrain) {
+			auto* obj = layer[slot];
+			if (obj->RTTI != RTTI_BUILDING) return;
+			auto& site = *static_cast<BuildingClass*>(obj);
+			if (!site.IsFogged || Debug_Map || YR::Spawn::Replay::drawingFullMap)
+				Paint_Ground_Site(site, clip, true);
+			return;
+		}
+#endif
 		ObjectClass * obj = layer[slot];
 		obj->Render(clip, true, false);
+#if defined(YR_X64_DX11)
+		if (!current()) return;
+#endif
 		obj->IsToDisplay = false;
 	});
 	return true;
@@ -1377,56 +1430,93 @@ bool GameExtensions::Battle::InViewport(YR_BPointV1 p) noexcept {
 	return TacticalMap && TacticalMap->Coord_To_Pixel(Coord(p.x,p.y,p.z),pt) &&
 		unsigned(pt.X)<unsigned(TacticalRect.Width) && unsigned(pt.Y)<unsigned(TacticalRect.Height);
 }
+bool YR::Display::Submit_Extension_Raster(Surface& dest, const Rect& view,
+	const YR_BRasterV1* r, std::uint64_t& remaining) noexcept
+{
+	if (!r || r->struct_size < sizeof(*r) || !r->pixels || r->x < 0 || r->y < 0 ||
+		r->width <= 0 || r->height <= 0 || view.X < 0 || view.Y < 0 || view.Width <= 0 || view.Height <= 0 ||
+		r->width > view.Width - r->x || r->height > view.Height - r->y ||
+		view.Width > dest.Get_Width() - view.X || view.Height > dest.Get_Height() - view.Y ||
+		dest.Bytes_Per_Pixel() != 2 || uint64_t(r->width) * r->height != r->count || r->count > remaining) return false;
+
+	const Rect area(view.X + r->x, view.Y + r->y, r->width, r->height);
+#if defined(YR_X64_DX11)
+	if (Try_Queue_Extension_Raster(dest, area, r->pixels)) {
+		remaining -= r->count;
+		return true;
+	}
+	SpriteLockScope lock(&dest);
+#endif
+	auto* base = static_cast<unsigned char*>(dest.Lock());
+	if (!base) return false;
+	const int pitch = dest.Stride();
+	if (pitch / 2 < dest.Get_Width() || pitch % 2) { dest.Unlock(); return false; }
+	{
+#if defined(YR_X64_DX11)
+		SpriteAccessScope access(&dest, area);
+#endif
+		const auto* in = r->pixels;
+		for (int y = 0; y < area.Height; ++y, in += area.Width) {
+			auto* dst = reinterpret_cast<uint16_t*>(base + size_t(y + area.Y) * pitch) + area.X;
+			Blend_Extension_Row(dst, in, area.Width);
+		}
+	}
+	dest.Unlock();
+	remaining -= r->count;
+	return true;
+}
+
 namespace {
-Surface* battleSurface;
+// Callback capabilities are synchronous. Do not expose a live surface to
+// a different thread calling a cached function address.
+thread_local Surface* battleSurface;
+#if defined(YR_X64_DX11)
+// Only the global render callback borrows this viewport. Actor markers have
+// their own owner and visibility guards. No DLL or worker sees this address.
+struct BattleViewport {
+	const YR::Display::EffectFrame& frame;
+	const Tactical* camera;
+	Rect area;
+};
+thread_local const BattleViewport* battleViewport;
+thread_local const TechnoClass* canvasActor;
+#endif
+bool CurrentBattleCanvas() noexcept
+{
+	if (!battleSurface) return false;
+#if defined(YR_X64_DX11)
+	if (LogicalSurface != battleSurface) return false;
+	if (const auto* view = battleViewport)
+		return view->camera == TacticalMap && view->area == TacticalRect && view->frame.Current();
+	if (canvasActor && !YR::Display::ActorCurrent(canvasActor)) return false;
+	if (const auto* scope = GameExtensions::Battle::Marker::details)
+		return scope->left == TacticalRect.X && scope->top == TacticalRect.Y &&
+			scope->width == TacticalRect.Width && scope->height == TacticalRect.Height;
+#endif
+	return true;
+}
+
+// Check the thread's borrow before touching the simulation-owned channel.
+uint64_t CanvasProvider() noexcept
+{
+	return CurrentBattleCanvas() ? GameExtensions::Battle::LocalProvider() : 0;
+}
+
 bool markerPass;
 uint64_t drawingProvider;
 unsigned remainingPrimitives;
 uint64_t rasterProvider,remainingPixels;
 int32_t __cdecl BattleBlend(const YR_BRasterV1* r) noexcept {
-	const auto key=GameExtensions::Battle::LocalProvider();
-	auto* s=battleSurface;
-	const auto& v=TacticalRect;
-	if (!key || !s || !r || r->struct_size<sizeof(*r) || !r->pixels ||
-		r->x<0 || r->y<0 || r->width<=0 || r->height<=0 ||
-		r->width>v.Width-r->x || r->height>v.Height-r->y ||
-		v.X<0 || v.Y<0 || v.Width>s->Get_Width()-v.X || v.Height>s->Get_Height()-v.Y ||
-		s->Bytes_Per_Pixel()!=2 || uint64_t(r->width)*r->height!=r->count) return 0;
-	if (rasterProvider!=key) { rasterProvider=key; remainingPixels=markerPass ? 65536u : uint64_t(v.Width)*v.Height; }
-	if (r->count>remainingPixels) return 0;
-	const Rect area(v.X+r->x,v.Y+r->y,r->width,r->height);
-#if defined(YR_X64_DX11)
-	YR::Display::SpriteLockScope lock(s);
-#endif
-	auto* base=static_cast<unsigned char*>(s->Lock());
-	if (!base) return 0;
-	const int pitch=s->Stride();
-	if (pitch/2<s->Get_Width() || pitch%2) { s->Unlock(); return 0; }
-	remainingPixels-=r->count;
-	{
-#if defined(YR_X64_DX11)
-		YR::Display::SpriteAccessScope access(s,area);
-#endif
-		// Per-pixel opacity cannot be expressed by a native opaque fill.
-		// Only caller-supplied rectangles, one lock, no full-screen copy.
-		const auto* in=r->pixels;
-		for (int y=0;y<area.Height;++y) {
-			auto* dst=reinterpret_cast<uint16_t*>(base+size_t(y+area.Y)*pitch)+area.X;
-			for (int x=0;x<area.Width;++x) {
-				const unsigned c=*in++,a=c>>24;
-				if (!a) continue;
-				const unsigned d=dst[x];
-				const auto mix=[a](unsigned u,unsigned v) { return (u*a+v*(255-a)+127)/255; };
-				dst[x]=uint16_t(mix((c>>19)&31,d>>11)<<11 |
-					mix((c>>10)&63,(d>>5)&63)<<5 | mix((c>>3)&31,d&31));
-			}
-		}
+	const auto key=CanvasProvider();
+	if (!key) return 0;
+	if (rasterProvider!=key) {
+		rasterProvider=key;
+		remainingPixels=markerPass ? 65536u : uint64_t(TacticalRect.Width)*TacticalRect.Height;
 	}
-	s->Unlock();
-	return 1;
+	return YR::Display::Submit_Extension_Raster(*battleSurface,TacticalRect,r,remainingPixels);
 }
 int32_t __cdecl BattleProject(YR_BPointV1 p,YR_BPointV1* out) noexcept {
-	if (!battleSurface || !GameExtensions::Battle::LocalProvider() || !out || !TacticalMap ||
+	if (!CanvasProvider() || !out || !TacticalMap ||
 		unsigned(p.x)>=MAP_CELL_W*CELL_LEPTON || unsigned(p.y)>=MAP_CELL_H*CELL_LEPTON ||
 		p.z< -32767 || p.z>32767) return 0;
 	Point2D point;
@@ -1439,8 +1529,8 @@ int32_t __cdecl BattleProject(YR_BPointV1 p,YR_BPointV1* out) noexcept {
 	return 1;
 }
 int32_t BattleArt(const YR_BStampV1* rows,uint32_t n,ConvertClass* remap) noexcept {
-	const auto key=GameExtensions::Battle::LocalProvider();
-	if (!key || !battleSurface || !rows || !n) return 0;
+	const auto key=CanvasProvider();
+	if (!key || !rows || !n) return 0;
 	if (drawingProvider!=key) { drawingProvider=key; remainingPrimitives=markerPass ? 128 : 4096; }
 	if (n>remainingPrimitives) return 0;
 	remainingPrimitives-=n;
@@ -1470,8 +1560,8 @@ int32_t __cdecl BattleStamps(const YR_BStampV1* rows,uint32_t n) noexcept {
 }
 #if defined(YR_X64_DX11)
 int32_t __cdecl DrawBattleLasers(const YR_BTrailSegmentV1* rows,uint32_t n) noexcept {
-	const auto key=GameExtensions::Battle::LocalProvider();
-	if (!key || !battleSurface || !TacticalMap || !rows || !n || markerPass) return 0;
+	const auto key=CanvasProvider();
+	if (!key || !TacticalMap || !rows || !n || markerPass) return 0;
 	if (drawingProvider!=key) { drawingProvider=key; remainingPrimitives=4096; }
 	if (n>remainingPrimitives) return 0;
 	remainingPrimitives-=n;
@@ -1497,8 +1587,8 @@ int32_t __cdecl DrawBattleLasers(const YR_BTrailSegmentV1* rows,uint32_t n) noex
 }
 #endif
 int32_t __cdecl DrawBattleBatch(const YR_BPrimitiveV1* rows,uint32_t n) noexcept {
-	const auto key=GameExtensions::Battle::LocalProvider();
-	if (!key || !battleSurface || !rows || !n) return 0;
+	const auto key=CanvasProvider();
+	if (!key || !rows || !n) return 0;
 	if (drawingProvider!=key) { drawingProvider=key; remainingPrimitives=markerPass ? 128 : 4096; }
 	if (n>remainingPrimitives) return 0;
 	remainingPrimitives-=n;
@@ -1509,10 +1599,12 @@ int32_t __cdecl DrawBattleBatch(const YR_BPrimitiveV1* rows,uint32_t n) noexcept
 		const auto& p=rows[i];
 		if (p.color>65535 || unsigned(p.x)>=unsigned(TacticalRect.Width) ||
 			unsigned(p.y)>=unsigned(TacticalRect.Height)) continue;
-		const Point2D a(p.x+TacticalRect.X,p.y+TacticalRect.Y);
-		if (p.shape==YR_B_PIXEL) accepted+=battleSurface->Put_Pixel(a,p.color);
+		// The clipped APIs apply the viewport origin. A callback pixel is
+		// transient overlay art, never a persistent edit to the pan base.
+		const Point2D a(p.x, p.y);
+		if (p.shape==YR_B_PIXEL) accepted+=battleSurface->Fill_Rect(TacticalRect,Rect(a,1,1),p.color);
 		else if (unsigned(p.x2)<unsigned(TacticalRect.Width) && unsigned(p.y2)<unsigned(TacticalRect.Height)) {
-			const Point2D z(p.x2+TacticalRect.X,p.y2+TacticalRect.Y);
+			const Point2D z(p.x2, p.y2);
 			if (p.shape==YR_B_LINE) accepted+=battleSurface->Draw_Line(TacticalRect,a,z,p.color);
 			else if (p.shape==YR_B_FILL && p.x2>=p.x && p.y2>=p.y)
 				accepted+=battleSurface->Fill_Rect(TacticalRect,Rect(a,p.x2-p.x+1,p.y2-p.y+1),p.color);
@@ -1523,7 +1615,7 @@ int32_t __cdecl DrawBattleBatch(const YR_BPrimitiveV1* rows,uint32_t n) noexcept
 }
 namespace GameExtensions::Battle {
 int32_t __cdecl StampOwner(YR_BHouseV1 owner,const YR_BStampV1* rows,uint32_t n) noexcept {
-	if (!LocalProvider() || !battleSurface) return 0;
+	if (!CanvasProvider()) return 0;
 	YR_BReplyV1 reply{};
 	reply.owner=owner;
 	auto* drawer=AnimPalette(reply);
@@ -1532,8 +1624,8 @@ int32_t __cdecl StampOwner(YR_BHouseV1 owner,const YR_BStampV1* rows,uint32_t n)
 const wchar_t* ExistingLabel(const char*);
 int32_t __cdecl Caption(const char* label,int32_t scheme,int32_t x,int32_t y,
     int32_t measure,int32_t* width,int32_t* height) noexcept {
-    const auto key=LocalProvider();
-    if (!key || !battleSurface || !width || !height || unsigned(measure)>1) return 0;
+    const auto key=CanvasProvider();
+    if (!key || !width || !height || unsigned(measure)>1) return 0;
     if (scheme==-1 && PlayerPtr) scheme=PlayerPtr->Scheme;
     if (unsigned(scheme)>=unsigned(ColorSchemes.Count()) || !ColorSchemes[scheme] ||
         (!measure && (unsigned(x)>=unsigned(TacticalRect.Width) || unsigned(y)>=unsigned(TacticalRect.Height)))) return 0;
@@ -1563,6 +1655,52 @@ int32_t __cdecl Caption(const char* label,int32_t scheme,int32_t x,int32_t y,
 #include "game/extensions/visible_art.h"
 #include "game/extensions/garrison_runtime.h"
 #include "game/yrpp_b2_marker.inc"
+
+// Still on the simulation owner. Bolt/beam retirement, visual randomness
+// and provider calls happen once here, never during a replay of the frame.
+void YR::Display::Draw_Tactical_Effects(Tactical& camera, Surface& target)
+{
+	FrameCost::Timer costEffects(FrameCost::Effects);
+	FrameCost::Timer part(FrameCost::FxSpotlight);
+#if defined(YR_X64_DX11)
+	const auto frame = EffectFrame::Capture(CurrentBattleView());
+	ECS::ActorPassScope pass(frame.source.generation ? &frame.source : nullptr, ECS::ActorPass::PostEffect);
+#endif
+	SpotLightClass::Draw_All();
+	part.Next(FrameCost::FxLaser);
+	LaserDrawClass::Draw_All();
+
+	if (GameExtensions::Battle::Enabled(YR_B_RENDER) && !battleSurface) {
+		auto e = GameExtensions::Battle::Native(YR_B_RENDER, sizeof(YR_BRenderV1), PlayerPtr);
+		e.type_index = GameExtensions::Battle::Widget::TargetMode(Map.IsTargettingMode, SuperWeaponTypes.Count());
+		e.kind = Session.MultiplayerObserver ? 1 : 0;
+		e.data.render = {TacticalRect.Width, TacticalRect.Height, camera.TacPixelX, camera.TacPixelY,
+			DrawBattleBatch, BattleStamps, BattleProject, BattleBlend};
+#if defined(YR_X64_DX11)
+		e.data.render.lasers = DrawBattleLasers;
+		const BattleViewport viewport{frame, &camera, TacticalRect};
+		battleViewport = &viewport;
+		ECS::ActorPassScope canvas(ECS::ActorPass::BattleCanvas);
+#endif
+		battleSurface = &target;
+		drawingProvider = rasterProvider = 0;
+		GameExtensions::Battle::Reduce(e);
+		battleSurface = nullptr;
+#if defined(YR_X64_DX11)
+		battleViewport = nullptr;
+#endif
+	}
+
+	part.Next(FrameCost::FxBolt);
+	EBolt::FUN_004C2830();
+	part.Next(FrameCost::FxTrail);
+	LineTrail::Process_All();
+	part.Next(FrameCost::FxBeam);
+	RadBeam::Update_All();
+	part.Stop();
+	costEffects.Stop();
+}
+
 #endif
 void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 {
@@ -1596,6 +1734,10 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 #if defined(YR_X64_DX11)
 		// Propagate a lost background to the following pass just like a large pan.
 		if (scrolled_off_screen) redrawReasons |= FrameCost::LargePan;
+		if (YR::ECS::groundAudience.Begin(YR::Display::CurrentBattleView(), Scen && Scen->Special.IsFogOfWar)) {
+			redrawReasons |= FrameCost::LostTerrain;
+			fullredraw = true;
+		}
 		if (YR::Display::Begin_Terrain_Frame(TacticalRect, fullredraw)) {
 			if (!fullredraw) redrawReasons |= FrameCost::LostTerrain;
 			fullredraw = true;
@@ -1886,44 +2028,13 @@ void Tactical::Render(Surface * surface, bool fullredraw, int drawpass)
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		costDrawObjects.Stop();
-		FrameCost::Timer costEffects(FrameCost::Effects);
-		FrameCost::Timer fx_part(FrameCost::FxSpotlight);
-#endif
+		YR::Display::Draw_Tactical_Effects(*this, *surface);
+#else
 		SpotLightClass::Draw_All();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		fx_part.Next(FrameCost::FxLaser);
-#endif
 		LaserDrawClass::Draw_All();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (GameExtensions::Battle::Enabled(YR_B_RENDER)) {
-			auto e=GameExtensions::Battle::Native(YR_B_RENDER,sizeof(YR_BRenderV1),PlayerPtr);
-			e.type_index=GameExtensions::Battle::Widget::TargetMode(Map.IsTargettingMode,SuperWeaponTypes.Count());
-			e.kind=Session.MultiplayerObserver ? 1 : 0;
-			e.data.render={TacticalRect.Width,TacticalRect.Height,TacPixelX,TacPixelY,DrawBattleBatch,BattleStamps,BattleProject,BattleBlend};
-#if defined(YR_X64_DX11)
-			e.data.render.lasers=DrawBattleLasers;
-#endif
-			battleSurface=surface;
-			drawingProvider=rasterProvider=0;
-			GameExtensions::Battle::Reduce(e);
-			battleSurface=nullptr;
-		}
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		fx_part.Next(FrameCost::FxBolt);
-#endif
 		EBolt::FUN_004C2830();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		fx_part.Next(FrameCost::FxTrail);
-#endif
 		LineTrail::Process_All();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		fx_part.Next(FrameCost::FxBeam);
-#endif
 		RadBeam::Update_All();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		fx_part.Stop();
-		costEffects.Stop();
 #endif
 		Draw_Radial_Indicators();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3538,22 +3649,33 @@ void Tactical::Update_Visible_Cells(void)
 	VisibleCellRect.Height = TacticalDimensions.Height / (ISO_TILE_PIXEL_H / 2) + 4;
 }
 
+static void Draw_Projected_Hooks(ObjectClass* object, Point2D pixel, Rect const& cliprect)
+{
+	object->Draw_Pre_Render(pixel, cliprect);
+#if defined(YR_X64_DX11)
+	if (!YR::Display::ActorCurrent(object)) return;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (object->IsSelected && object->Is_Techno() && GameExtensions::Battle::Enabled(YR_B_UNDERLAY)) {
+		GameExtensions::Battle::Marker::Paint(*static_cast<TechnoClass*>(object),pixel.X,pixel.Y,false,0);
+#if defined(YR_X64_DX11)
+		if (!YR::Display::ActorCurrent(object)) return;
+#endif
+	}
+#endif
+#if defined(YR_X64_DX11)
+	// Keep this first marker pass before the building's own Render call.
+	YR::Display::SpriteBatchScope markers(LogicalSurface);
+#endif
+	object->Draw_Post_Render(pixel, cliprect);
+}
+
 // FUNCTION: GAMEMD 0x006D8C60
 void Tactical::Draw_Render_Hooks(ObjectClass * object, Rect const & cliprect)
 {
 	Point2D pixel;
-	if (TacticalMap->Coord_To_Pixel(object->Center_Coord(), pixel)) {
-		object->Draw_Pre_Render(pixel, cliprect);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (object->IsSelected && object->Is_Techno() && GameExtensions::Battle::Enabled(YR_B_UNDERLAY))
-			GameExtensions::Battle::Marker::Paint(*static_cast<TechnoClass*>(object),pixel.X,pixel.Y,false,0);
-#endif
-#if defined(YR_X64_DX11)
-		// Keep this first marker pass before the building's own Render call.
-		YR::Display::SpriteBatchScope markers(LogicalSurface);
-#endif
-		object->Draw_Post_Render(pixel, cliprect);
-	}
+	if (TacticalMap->Coord_To_Pixel(object->Center_Coord(), pixel))
+		Draw_Projected_Hooks(object, pixel, cliprect);
 }
 
 // Only rejected ground slots need a second comparison against the wider
@@ -3568,6 +3690,133 @@ static inline bool In_Object_View(Rect const & view, Coord const & position, int
 #endif
 	return false;
 }
+
+#if defined(YR_X64_DX11)
+namespace YR::Display {
+EffectFrame EffectFrame::Capture(ECS::BattleView view) noexcept
+{
+    const auto generation = ECS::SimulationConfigured() && Common::Detail::phase == Common::Phase::Running
+        ? Common::Detail::current.generation : 0;
+    return {{view, generation, ::Frame, TacticalMap->TacPixelX, TacticalMap->TacPixelY,
+        TacticalDimensions.Width, TacticalDimensions.Height}, Scen && Scen->Special.IsFogOfWar};
+}
+
+bool EffectFrame::Current() const noexcept
+{
+    return source.view.world == ECS::WorldLifetime() && source.tick == ::Frame &&
+        (!source.generation || (Common::Detail::phase == Common::Phase::Running &&
+         Common::Detail::current.generation == source.generation)) &&
+        TacticalMap && TacticalMap->TacPixelX == source.cameraX && TacticalMap->TacPixelY == source.cameraY &&
+        TacticalDimensions.Width == source.width && TacticalDimensions.Height == source.height &&
+        source.view == CurrentBattleView() && fog == bool(Scen && Scen->Special.IsFogOfWar);
+}
+
+RenderEffectScope::Identity RenderEffectScope::Identity::Read(const ObjectClass& object) noexcept
+{
+    Identity value{};
+    value.id = object.ID;
+    value.active = object.IsActive;
+    value.limbo = object.IsInLimbo;
+    value.x = object.PositionCoord.X;
+    value.y = object.PositionCoord.Y;
+    value.z = object.PositionCoord.Z;
+    const auto kind = object.RTTI;
+    if (kind == RTTI_ANIM) {
+        const auto& anim = static_cast<const AnimClass&>(object);
+        const ObjectClass* anchor = anim.OwnerObject;
+        const BuildingClass* site = anim.ParentBuilding;
+        value.type = anim.Type;
+        value.host = anchor;
+        value.parent = site;
+        value.invoker = anim.AnimationInvoker;
+        value.owner = anim.Owner;
+        value.mode = anim.AnchorMode;
+        value.attached = anim.IsBuildingAnim;
+        value.fogged = anim.IsFogged;
+        value.hidden = anim.Invisible;
+        if (anchor) {
+            value.hostX = anchor->PositionCoord.X;
+            value.hostY = anchor->PositionCoord.Y;
+            value.hostZ = anchor->PositionCoord.Z;
+            if (anchor->Is_Techno()) value.hostHouse = static_cast<const TechnoClass*>(anchor)->House;
+        } else if (site) {
+            value.hostHouse = site->House;
+        }
+    } else if (kind == RTTI_BULLET) {
+        const auto& shot = static_cast<const BulletClass&>(object);
+        value.layer = ECS::ActorPass::Projectile;
+        value.type = shot.Class;
+        value.host = shot.Firing_Unit();
+        value.parent = shot.TarCom;
+        value.invoker = shot.NextAnim;
+        value.owner = shot.Firing_Owner();
+        value.mode = shot.AnimFrame;
+        value.color = shot.InheritedColor;
+        value.attached = shot.IsOnBridge;
+        value.hidden = shot.SpawnNextAnim;
+    } else if (kind == RTTI_VOXELANIM) {
+        const auto& debris = static_cast<const VoxelAnimClass&>(object);
+        value.layer = ECS::ActorPass::Debris;
+        value.type = debris.Class;
+        value.owner = debris.House;
+        value.attached = debris.IsToDie;
+        value.hidden = debris.IsInvisible;
+    } else if (kind == RTTI_WAVE) {
+        // Wave geometry, firing color and phase are resolved in one
+        // callback-free draw. No native source survives that draw.
+        value.layer = ECS::ActorPass::Wave;
+    } else if (kind == RTTI_PARTICLE) {
+        value.layer = ECS::ActorPass::Particle;
+        const auto& particle = static_cast<const ParticleClass&>(object);
+        value.type = particle.Class;
+        value.host = particle.System;
+        if (particle.System) {
+            value.parent = particle.System->Target_Object();
+            value.invoker = particle.System->Source_Object();
+            value.owner = particle.System->OwnerHouse;
+            value.hidden = particle.System->IsMarkedForDeletion;
+        }
+    } else if (kind == RTTI_PARTICLESYSTEM) {
+        value.layer = ECS::ActorPass::Particle;
+        const auto& system = static_cast<const ParticleSystemClass&>(object);
+        value.type = system.Class;
+        value.owner = system.OwnerHouse;
+        value.host = system.Source_Object();
+        value.parent = system.Target_Object();
+        value.hidden = system.IsMarkedForDeletion;
+    }
+    return value;
+}
+
+RenderEffectScope::RenderEffectScope(const EffectFrame& view, const ObjectClass& object,
+    const ECS::EffectProjection* point) noexcept
+    : frame(view), subject(&object), identity(Identity::Read(object)), revision(displayLayerRevision),
+      projection(point ? *point : ECS::EffectProjection{}), projected(point != nullptr),
+      pass(view.source.generation ? &view.source : nullptr, identity.layer)
+{ active = this; }
+
+void RenderEffectScope::Revoke(const ObjectClass* object) noexcept
+{
+    for (auto* slot = active; slot; slot = slot->previous) {
+        const auto& id = slot->identity;
+        if (slot->subject == object || id.host == object || id.parent == object || id.invoker == object)
+            slot->retired = true;
+    }
+}
+
+bool RenderEffectScope::Valid() const noexcept
+{
+    // Test cancellation and world identity before any native dereference.
+    return !retired && revision == displayLayerRevision && frame.Current() &&
+        identity == Identity::Read(*subject);
+}
+
+bool RenderEffectScope::Reuse(const Coord& coord, Point2D& pixel) const noexcept
+{
+    return revision == displayLayerRevision && frame.Current() && projection.Project(coord, pixel);
+}
+} // namespace YR::Display
+#endif
 
 // FUNCTION: GAMEMD 0x006D8DB0
 void Tactical::Draw_Objects(bool forced)
@@ -3587,7 +3836,21 @@ void Tactical::Draw_Objects(bool forced)
 #if defined(YR_X64_DX11)
 	YR::Display::ForegroundSlots<LAYER_COUNT> foreground;
 	int waterActor = 0;
-	YR::ECS::VisibleDrawFrameScope visibleFrame(YR::ECS::SimulationConfigured());
+	const auto frameViewer = YR::Display::CurrentBattleView();
+	const auto effectFrame = YR::Display::EffectFrame::Capture(frameViewer);
+	YR::ECS::VisibleDrawFrameScope visibleFrame(YR::ECS::SimulationConfigured(), frameViewer);
+	// Publish accepted centers in native order. Each record can also retain
+	// one exact render origin. Neither projection authorizes visibility.
+	const auto publishCenter = [&](int ordinal, const ObjectClass& object, const Coord& center,
+		const Point2D& pixel) -> YR::ECS::VisibleDrawRecord* {
+		if (!visibleFrame.active || ordinal < 0) return nullptr;
+		const auto anchor = YR::ECS::SpatialPosition::Read(object);
+		const auto& p = anchor.point;
+		return visibleFrame.active->Publish(ordinal, {
+			object.ID, int(object.RTTI), p.X, p.Y, p.Z, center.X, center.Y, center.Z, pixel.X, pixel.Y,
+			TacPixelX, TacPixelY, TacticalDimensions.Width, TacticalDimensions.Height,
+			YR::Display::displayLayerRevision, anchor.layer.deck}, TargetTracker, YR::Display::CurrentBattleView());
+	};
 	YR::Display::ShroudCullScope cull(YR::Display::ShroudCullScope::world,
 		MainWindow && !Debug_Map && !Scen->Special.IsFogOfWar && !YR::Spawn::Replay::drawingFullMap);
 #endif
@@ -3626,28 +3889,28 @@ void Tactical::Draw_Objects(bool forced)
 					if (TacticalMap->Coord_To_Pixel(center, pixel)) {
 						obj->IsVisible = true;
 #if defined(YR_X64_DX11)
-						const int ordinal = foreground.Add(index);
-						const YR::ECS::VisibleDrawInput* input = nullptr;
-						if (visibleFrame.active && ordinal >= 0) {
-							const auto ref = YR::Common::Reference(*static_cast<TechnoClass*>(obj));
-							const auto& p = obj->PositionCoord;
-							input = visibleFrame.active->Publish(ordinal, {
-								ref.generation, ref.registration, ref.id, int(ref.kind),
-								p.X, p.Y, p.Z, center.X, center.Y, center.Z, pixel.X, pixel.Y,
-								TacPixelX, TacPixelY, TacticalDimensions.Width, TacticalDimensions.Height,
-								YR::Display::displayLayerRevision, bool(obj->IsOnBridge)}, TargetTracker);
-						}
-						YR::ECS::VisibleDrawScope visible(input);
+						auto* record = publishCenter(foreground.Add(index), *obj, center, pixel);
+						YR::ECS::VisibleDrawScope visible(record);
+						std::optional<YR::Display::RenderActorScope> binding;
+						auto* actor = record ? static_cast<TechnoClass*>(obj) : nullptr;
+						if (actor) binding.emplace(*actor, YR::ECS::ActorPass::Underlay, record);
 #endif
 						obj->Draw_Pre_Render(pixel, TacticalRect);
+#if defined(YR_X64_DX11)
+						if (actor && !YR::Display::ActorCurrent(actor)) continue;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (obj->IsSelected && GameExtensions::Battle::Enabled(YR_B_UNDERLAY))
+						if (obj->IsSelected && GameExtensions::Battle::Enabled(YR_B_UNDERLAY)) {
 							GameExtensions::Battle::Marker::Paint(*static_cast<TechnoClass*>(obj),pixel.X,pixel.Y,false,0);
+#if defined(YR_X64_DX11)
+							if (actor && !YR::Display::ActorCurrent(actor)) continue;
+#endif
+						}
 #endif
 #if defined(YR_X64_DX11)
 						// The art pass ends after reflection and sprite scopes.
 						GameExtensions::Battle::Marker::ArtPass art(icons ? static_cast<TechnoClass*>(obj) : nullptr,pixel.X,pixel.Y);
-						// Keep cached aircraft blits in the same ordered stream as direct projections.
+						// Keep SHP, cached blits and direct projections in native draw order.
 						const bool sprite = obj->RTTI == RTTI_INFANTRY || obj->RTTI == RTTI_UNIT || obj->RTTI == RTTI_AIRCRAFT;
 						using Profile = YR::Display::WaterProfile;
 						Profile profile;
@@ -3687,12 +3950,34 @@ void Tactical::Draw_Objects(bool forced)
 				if (In_Object_View(view, position, layer, index)) {
 					obj->IsVisible = true;
 #if defined(YR_X64_DX11)
-					foreground.Add(index);
-#endif
+					const int ordinal = foreground.Add(index);
+					Point2D anchor(0, 0);
+					const auto center = obj->Center_Coord();
+					const bool projected = TacticalMap->Coord_To_Pixel(center, anchor);
+					auto* record = projected ? publishCenter(ordinal, *obj, center, anchor) : nullptr;
+					YR::ECS::VisibleDrawScope visible(record);
+					// The early Post_Render call is part of the world pass.
+					// Only the second traversal publishes final foreground.
+					std::optional<YR::Display::RenderActorScope> binding;
+					if (record) {
+						binding.emplace(*static_cast<TechnoClass*>(obj), YR::ECS::ActorPass::Underlay, record);
+						if (!YR::Display::ActorCurrent(obj)) continue;
+					}
+					if (projected) {
+						Draw_Projected_Hooks(obj, anchor, TacticalRect);
+						if (!YR::Display::ActorCurrent(obj)) continue;
+					}
+					YR::ECS::ActorPassScope extras(YR::ECS::ActorPass::Body);
+					// The native foundation can change independently of its projection.
+					const bool paint = icons && YR::Display::ProjectObject(*obj, obj->Center_Coord(), anchor);
+#else
 					Draw_Render_Hooks(obj, TacticalRect);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					Point2D anchor(0,0);
 					const bool paint=icons && TacticalMap->Coord_To_Pixel(obj->Center_Coord(),anchor);
+#endif
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					GameExtensions::Battle::Marker::ArtPass art(paint ? static_cast<TechnoClass*>(obj) : nullptr,anchor.X,anchor.Y);
 #endif
 					obj->Render(TacticalRect, forced, true);
@@ -3700,18 +3985,23 @@ void Tactical::Draw_Objects(bool forced)
 			} else {
 				RTTIType rtti = obj->Fetch_RTTI();
 				if (rtti == RTTI_ANIM) {
+					// Includes the current host, local attachment and optional ground
+					// height. No callback separates these two culls from projection.
 					position = obj->Center_Coord();
 					if (view.Is_Point_Within(Point2D(position.X, position.Y))) {
 						AnimClass * anim = (AnimClass *)obj;
 						obj->IsVisible = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!anim->Type) continue;
 						if (anim->IsBuildingAnim && anim->IsFogged && Scen && Scen->Special.IsFogOfWar && !Debug_Map && !YR::Spawn::Replay::drawingFullMap) continue;
 #endif
-						if (!anim->IsBuildingAnim && anim->Type->ShouldFogRemove && Map.Is_Fogged(obj->Center_Coord())) {
+						if (!anim->IsBuildingAnim && anim->Type->ShouldFogRemove && Map.Is_Fogged(position)) {
 							continue;
 						}
 #if defined(YR_X64_DX11)
 						YR::Display::SpriteBatchScope sprites(LogicalSurface);
+						YR::Display::RenderEffectScope effect(effectFrame, *obj);
+						YR::Display::AnimationProjectionScope projection(*obj, YR::ECS::AnimationCenter::Capture(position));
 #endif
 						obj->Render(TacticalRect, forced, false);
 					}
@@ -3752,14 +4042,22 @@ void Tactical::Draw_Objects(bool forced)
 					position = obj->PositionCoord;
 					if (In_Object_View(view, position, layer, index)) {
 						Point2D pixel;
-						if (TacticalMap->Coord_To_Pixel(obj->Center_Coord(), pixel)) {
+						const auto center = obj->Center_Coord();
+						if (TacticalMap->Coord_To_Pixel(center, pixel)) {
 							obj->IsVisible = true;
-							obj->Draw_Pre_Render(pixel, TacticalRect);
 #if defined(YR_X64_DX11)
-							// Voxel debris reuses its scratch surface between the shadow and body.
 							const bool sprite = rtti == RTTI_BULLET || rtti == RTTI_VOXELANIM;
-							YR::Display::SpriteBatchScope sprites(sprite ? LogicalSurface : nullptr);
+							if (sprite || rtti == RTTI_WAVE || rtti == RTTI_PARTICLE || rtti == RTTI_PARTICLESYSTEM) {
+								const auto sample = YR::ECS::EffectProjection::Capture(center, pixel);
+								YR::Display::RenderEffectScope effect(effectFrame, *obj, &sample);
+								obj->Draw_Pre_Render(pixel, TacticalRect);
+								// Voxel debris reuses the scratch surface between the shadow and body.
+								YR::Display::SpriteBatchScope sprites(sprite ? LogicalSurface : nullptr);
+								obj->Render(TacticalRect, forced, false);
+								continue;
+							}
 #endif
+							obj->Draw_Pre_Render(pixel, TacticalRect);
 							obj->Render(TacticalRect, forced, false);
 						}
 					}
@@ -3797,10 +4095,14 @@ void Tactical::Draw_Objects(bool forced)
 	for (int layer2 = LAYER_FIRST; layer2 < LAYER_COUNT; layer2++) {
 		int count = DisplayClass::Layer[layer2].Count();
 #if defined(YR_X64_DX11)
+		const auto layerRevision = YR::Display::displayLayerRevision;
 		const int total = count;
 		const int* slots = foreground.Get(layer2, count);
 		if (slots) FrameCost::Add(FrameCost::ForegroundBypassed, total - count);
 		for (int cursor = 0; cursor < count; ++cursor) {
+			// A hook may invalidate even an equal-sized layer. Never restart a
+			// partially submitted layer or replay its already painted markers.
+			if (layerRevision != YR::Display::displayLayerRevision) break;
 			const int index2 = slots ? slots[cursor] : cursor;
 #else
 		for (int index2 = 0; index2 < count; index2++) {
@@ -3813,31 +4115,52 @@ void Tactical::Draw_Objects(bool forced)
 						continue;
 					}
 				}
-				Point2D pixel;
-				const Coord center = obj2->Center_Coord();
-				bool projected = false;
 #if defined(YR_X64_DX11)
-				// Keep Destination_Coord, current fog/visibility and center evaluation
-				// in their original order. Only the repeated pure projection is omitted.
-				const auto* input = visibleFrame.active && slots ?
-					visibleFrame.active->Get(foreground.Ordinal(layer2, cursor)) : nullptr;
-				if (input && obj2->Is_Foot() && input->Position(obj2->PositionCoord, obj2->IsOnBridge) &&
-					input->Center(center) && input->Camera(TacPixelX, TacPixelY,
-						TacticalDimensions.Width, TacticalDimensions.Height, YR::Display::displayLayerRevision) &&
-					input->Identity(TargetTracker, obj2->ID, int(obj2->RTTI))) {
-					pixel = Point2D(input->pixelX, input->pixelY);
-					projected = true;
+				const auto viewer = YR::Display::CurrentBattleView();
+				if (frameViewer != viewer) return;
+				if (obj2->RTTI == RTTI_BUILDING) {
+					const auto& site = *static_cast<const BuildingClass*>(obj2);
+					if (!site.Class || !site.House || site.IsInLimbo ||
+						YR::ECS::HiddenBuilding(site.IsFogged, Scen && Scen->Special.IsFogOfWar, viewer)) continue;
 				}
 #endif
-				if (projected || TacticalMap->Coord_To_Pixel(center, pixel)) {
+				Point2D pixel;
+				const Coord center = obj2->Center_Coord();
+#if defined(YR_X64_DX11)
+				// Validate the current viewer and native slot even if the layer count
+				// has not changed. A redrawn building must still use its live center.
+				auto* record = visibleFrame.active && slots ?
+					visibleFrame.active->Get(foreground.Ordinal(layer2, cursor), viewer) : nullptr;
+				YR::ECS::VisibleDrawScope visible(record);
+				std::optional<YR::Display::RenderActorScope> binding;
+				if (record && record->actor.registration) {
+					auto* actor = static_cast<TechnoClass*>(obj2);
+					binding.emplace(*actor, YR::ECS::ActorPass::Status, record);
+					if (!binding->Accepted() || !YR::Display::ActorCurrent(actor)) continue;
+				}
+				if (YR::Display::ProjectObject(*obj2, center, pixel)) {
+#else
+				if (TacticalMap->Coord_To_Pixel(center, pixel)) {
+#endif
+#if defined(YR_X64_DX11)
+					const bool site = obj2->RTTI == RTTI_BUILDING;
+#endif
 					obj2->Draw_Post_Render(pixel, TacticalRect);
+#if defined(YR_X64_DX11)
+					if (!site) continue;
+					if (layerRevision != YR::Display::displayLayerRevision) break;
+					if (viewer != YR::Display::CurrentBattleView()) return;
+					if (!YR::Display::ActorCurrent(obj2)) continue;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					// Reuse the foreground pass so roof animations cannot cover
 					// the selection tip. No second pass over all buildings.
 					if (obj2->IsSelected && obj2->IsDown && obj2->RTTI == RTTI_BUILDING) {
 						auto* building = static_cast<BuildingClass*>(obj2);
+#if !defined(YR_X64_DX11)
 						const auto* type = building->Class;
 						pixel.Y -= ISO_TILE_PIXEL_H * (type->Height(false) + type->ZHeight) / 4;
+#endif
 						Rect clip = TacticalRect;
 						building->DrawInfoTipAndSpiedSelection(&pixel, &clip);
 					}
@@ -3888,8 +4211,12 @@ void Tactical::Draw_Buildings(bool forced, Rect const & area, Rect const & clipr
 			Rect render = obj->Get_Render_Rect() + Point2D(TacticalRect.X, TacticalRect.Y);
 			if (render.Is_Overlapping(inter)) {
 				Rect clip = cliprect;
+#if defined(YR_X64_DX11)
+				Paint_Ground_Site(*static_cast<BuildingClass*>(obj), clip, forced);
+#else
 				obj->Render(clip, forced, false);
 				obj->IsToDisplay = false;
+#endif
 			}
 		}
 	}
@@ -3949,11 +4276,11 @@ void Tactical::Add_Buildings_To_Selectable(Rect rect)
 	bottom_right.Y = rect.Y + TacPixelY + rect.Height;
 
 #if defined(YR_X64_DX11)
-	const auto consume = [&](BuildingClass *bptr, Point2D point) {
+	const auto consume = [&](BuildingClass *bptr, Point2D point, YR::ECS::BuildingRenderOrigin* origin) {
 		if (YR::Display::sunLight.shadows && DrawShapeShadows &&
 			point.X >= top_left.X-544 && point.X <= bottom_right.X+544 &&
 			point.Y >= top_left.Y-400 && point.Y <= bottom_right.Y+400)
-			YR::Display::Draw_Building_Shadow(*bptr,*LogicalSurface);
+			YR::Display::Draw_Building_Shadow(*bptr,*LogicalSurface,origin);
 		if (point.X >= top_left.X && point.X <= bottom_right.X && point.Y >= top_left.Y && point.Y <= bottom_right.Y)
 			Add_To_Selectables(bptr, point - Point2D(TacPixelX, TacPixelY));
 	};
@@ -3974,16 +4301,16 @@ void Tactical::Add_Buildings_To_Selectable(Rect rect)
 				y = p.Y;
 				return true;
 			},
-			[&](int i, int x, int y) {
+			[&](int i, int x, int y, YR::ECS::BuildingRenderOrigin& origin) {
 				auto* b = Buildings[i];
 				if (b->IsActive && b->IsDown && !b->Class->IsInvisibleInGame)
-					consume(b, Point2D(x, y));
+					consume(b, Point2D(x, y), &origin);
 			});
 	}
 	for (int i = first; i < Buildings.Count(); ++i) {
 		auto* b = Buildings[i];
 		if (b->IsActive && b->IsDown && !b->Class->IsInvisibleInGame)
-			consume(b, Coord_To_Pixel_Absolute(b->PositionCoord));
+			consume(b, Coord_To_Pixel_Absolute(b->PositionCoord), nullptr);
 	}
 #else
 	for (int i = 0; i < Buildings.Count(); i++) {

@@ -86,7 +86,7 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver, bool high = false)
     DSurface tooSmall(2, 2);
     if (Restore_Chrono(tooSmall)) return Fail("chrono game", "accepted undersized restore");
     if (batch.pending.size() != 1) return Fail("chrono game", "missing pending rotation");
-    batch.pending.front().copy = dest.get();
+    batch.pending.front().mirror = {dest.get()};
     batch.targets.Add(dest.get());
     auto savedDepth = std::move(chronoCue.frozen->scene.depth);
     chronoCue.frozen->scene.depth.clear();
@@ -102,7 +102,7 @@ int CheckChronoGame(Device& owner, D3D_DRIVER_TYPE driver, bool high = false)
         if (source->Get_Pixel({0, 0}) != 0 || dest->Get_Pixel({0, 0}) != halfWhite)
             return Fail("chrono game", "failed cut modified a target");
     }
-    batch.pending.front().copy = nullptr;
+    batch.pending.front().mirror = {};
     if (!Try_Queue_White_Blend(*source, h - reserved, 37) ||
         !Try_Queue_Fill(*source, {130, 120, 57, 13}, 0xf800)) return Fail("chrono game", "overlay");
     {

@@ -353,6 +353,7 @@ struct Job {
         else f.LineFrame=yard && !first ? Frame : frames;
         f.LineElapsed=0;
         if (yard) index(f);
+        ProductionIndex::ClockChanged(f);
         refresh(f.House);
         return cfg.max_active>0;
     }
@@ -525,6 +526,7 @@ struct Job {
             }
             f.CoreTarget=packed(target);
             f.CorePlacement=2;
+            ProductionIndex::ClockChanged(f);
             b->ClearSidebarTabObject();
             f.IsDifferent=true;
             index(f);
@@ -629,6 +631,7 @@ struct Job {
         order->LineElapsed=packed(target)|(node ? nodeTag : 0);
         order->LineInterval=1; // 1 = en route, 2 + remaining height = landing
         order->CoreProducerID=producer;
+        ProductionIndex::ClockChanged(*order);
         if (transport) {
             transport->Cargo.Attach(u.get());
             u->Transporter=transport.get();

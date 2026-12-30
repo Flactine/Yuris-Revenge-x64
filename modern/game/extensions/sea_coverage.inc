@@ -205,18 +205,19 @@ void Update(const TechnoClass& obj) {
     live.emplace(&obj,s);
     Coverage(s.x,s.y,s.r,change(s.owner),1);
 }
-void Rebuild() {
+// Unit and sensor restoration share the native Techno list. Neither an
+// inactive game module nor a map without naval rules needs that pass here.
+static bool PrepareRestore(bool rules) {
     ResetRoutes();
     live.clear(); grids={};
-    if (!enabled || !RulesActive()) return;
-    // References have just been restored. Only the native object list survives a save.
-    for (int i=0;i<Technos.Count();++i) {
-        auto* obj=Technos[i];
-        if (!obj || !obj->TClass) continue;
-        if (obj->TClass->SeaSensorRadius>0) Update(*obj);
-        if (obj->TClass->SeaDepth>0 && obj->Fetch_RTTI()==RTTI_UNIT)
-            RestoreRoute(*static_cast<UnitClass*>(obj));
-    }
+    return enabled && rules;
+}
+static void RestoreActor(TechnoClass& actor) {
+    const auto* type=actor.Techno_Type_Class();
+    if (!type) return;
+    if (type->SeaSensorRadius>0) Update(actor);
+    if (type->SeaDepth>0 && actor.Fetch_RTTI()==RTTI_UNIT)
+        RestoreRoute(static_cast<UnitClass&>(actor));
 }
 bool Submerged(const TechnoClass& obj) {
     if (!enabled || obj.Fetch_RTTI()!=RTTI_UNIT || obj.IsOnBridge) return false;

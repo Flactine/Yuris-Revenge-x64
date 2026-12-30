@@ -130,7 +130,7 @@ SuperClass::SuperClass(void) :
 	SpecialSoundDuration(-1),
 	NeedsBuilding(true),
 	ChronoMapCoords(CELL_NONE),
-	Animation(NULL),
+	YR_RAW_LINK(Animation)(NULL),
 	AnimationGotInvalid(false),
 	IsPresent(false),
 	IsOneTime(false),
@@ -158,7 +158,7 @@ SuperClass::SuperClass(SuperWeaponTypeClass * type, HouseClass * owner) :
 	SpecialSoundDuration(-1),
 	NeedsBuilding(true),
 	ChronoMapCoords(CELL_NONE),
-	Animation(NULL),
+	YR_RAW_LINK(Animation)(NULL),
 	AnimationGotInvalid(false),
 	IsPresent(false),
 	IsOneTime(false),
@@ -179,7 +179,10 @@ SuperClass::SuperClass(SuperWeaponTypeClass * type, HouseClass * owner) :
 SuperClass::~SuperClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (GameActive) AresPowers::CancelPulses(*this);
+	if (ObjectLinks::Unresolved(this)) {
+		YR_RAW_LINK(Animation) = nullptr;
+		ObjectLinks::Unregister(this);
+	} else if (GameActive) AresPowers::CancelPulses(*this);
 #endif
 	DetachAnimation();
 	ShowTimers.Delete(this);
@@ -198,10 +201,14 @@ void SuperClass::DetachAnimation(void)
 	if (Animation != NULL) {
 		Animation->RemainingIterations = 0;
 		Animation = NULL;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		AnimPtrTracker.Delete(this);
+#endif
 	}
 	if (AnimationGotInvalid) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		AnimPtrTracker.Delete(this);
+#endif
 		AnimationGotInvalid = false;
 	}
 }
@@ -213,7 +220,9 @@ void SuperClass::CreateChronoAnim(Coord coords)
 	AnimClass * anim = new AnimClass(Rule->ChronoPlacement, coords + Coord(0, 0, 5), 0, 1, (ShapeFlags_Type)0x600, 0, false);
 	if (anim != NULL) {
 		Animation = anim;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		AnimPtrTracker.Add(this);
+#endif
 	}
 }
 
@@ -1320,14 +1329,16 @@ HRESULT STDMETHODCALLTYPE SuperClass::Load(IStream * stream)
 	if (SUCCEEDED(result)) {
 		new (this) SuperClass(NoInitClass());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectLinks::RestoreAnimationWatch(this, Animation != nullptr);
 		Firing = false;
 		if (EMPPulsePending<0 || EMPPulseHolds<0 || EMPPulsePending>65536 || EMPPulseHolds>65536)
 			return STG_E_INVALIDHEADER;
-#endif
+#else
 		if (Animation != NULL) AnimPtrTracker.Add(this);
+#endif
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&House);
-		Swizzle_Pointer(&Animation);
+		Swizzle_Pointer(&YR_RAW_LINK(Animation));
 		BlinkTimer = 0;
 		result = S_OK;
 	}

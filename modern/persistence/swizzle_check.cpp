@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "swizzle.h"
+#include "reference_kind.h"
 #include "saveformat.h"
 #include "persiststream.h"
 #include "typelist.h"
@@ -181,7 +182,11 @@ int main()
 	static_assert(!SaveFormat::Accepts(5, 0x64000024));
 	static_assert(!SaveFormat::Accepts(6, 0x64000025));
 	static_assert(!SaveFormat::Accepts(6, 0x64000026));
-    static_assert(SaveFormat::Accepts(105, 0x64000099));
+    static_assert(SaveFormat::Accepts(106, 0x6400009A));
+    static_assert(!SaveFormat::Accepts(105, 0x6400009A));
+    static_assert(!SaveFormat::Accepts(106, 0x64000099));
+    static_assert(!SaveFormat::Accepts(106, 0x64000095));
+    static_assert(!SaveFormat::Accepts(105, 0x64000099));
     static_assert(!SaveFormat::Accepts(105, 0x64000098));
     static_assert(!SaveFormat::Accepts(104, 0x64000099));
     static_assert(!SaveFormat::Accepts(104, 0x64000097));
@@ -518,6 +523,42 @@ static_assert(!SaveFormat::Accepts(78, 0x64000073));
 	manager.Here_I_Am(5, token(99));
 	manager.Here_I_Am(5, token(100));
 	Require(FAILED(manager.Reset()), "conflicting mapping must fail");
+    // One bad slot must reject every alias, including an earlier valid request.
+    auto checkReference = [&](int requested, int announced, bool allowed) {
+        void *alias = token(4), *slot = token(5);
+        Require(manager.Request(&alias, RTTI_UNIT) == S_OK &&
+            manager.Request(&slot, requested) == S_OK &&
+            manager.Announce(4, token(101), RTTI_UNIT) == S_OK &&
+            manager.Announce(5, token(102), announced) == S_OK, "register effect references");
+        const auto result = manager.Reset();
+        Require(allowed ? result == S_OK && alias == token(101) && slot == token(102) :
+            result == DISP_E_TYPEMISMATCH && !alias && !slot, "typed effect references publish atomically");
+    };
+    for (const int kind : {NativeSave::TechnoReference, NativeSave::SceneReference}) {
+        for (const auto tag : {RTTI_INFANTRY, RTTI_BUILDING, RTTI_AIRCRAFT, RTTI_UNIT})
+            checkReference(kind, tag, true);
+        for (const auto tag : {RTTI_CELL, RTTI_TERRAIN, RTTI_ANIM, RTTI_BULLET})
+            checkReference(kind, tag, kind == NativeSave::SceneReference);
+        checkReference(kind, RTTI_HOUSE, false);
+        checkReference(kind, -1, false);
+        checkReference(kind, kind, false);
+    }
+    for (const auto actual : {RTTI_RADSITE, RTTI_LIGHTSOURCE, RTTI_WAYPOINT, RTTI_SUPERWEAPON,
+            RTTI_CAPTUREMANAGER, RTTI_SPAWNMANAGER, RTTI_SLAVEMANAGER, RTTI_TEMPORAL}) {
+        const int kind = NativeSave::OwnedReference(actual);
+        checkReference(kind, actual, true);
+        checkReference(kind, RTTI_CELL, false);
+        for (bool duplicate : {false, true}) {
+            void *first = token(5), *alias = token(5), *second = token(duplicate ? 5 : 7);
+            Require(manager.Request(&first, kind) == S_OK && manager.Request(&alias, actual) == S_OK &&
+                manager.Request(&second, kind) == S_OK && manager.Announce(7, token(107), actual) == S_OK &&
+                manager.Announce(5, token(105), actual) == S_OK, "register exclusive owner pair");
+            const auto result = manager.Reset();
+            Require(duplicate ? result == STG_E_INVALIDHEADER && !first && !alias && !second :
+                result == S_OK && first == token(105) && alias == first && second == token(107),
+                "exclusive records may coexist with read-only aliases");
+        }
+    }
 	for (int category : {-1, 7, 8}) {
 		void *typed = token(5), *plain = token(5);
 		Require(manager.Request(&typed, 7) == S_OK && manager.Swizzle(&plain) == S_OK &&

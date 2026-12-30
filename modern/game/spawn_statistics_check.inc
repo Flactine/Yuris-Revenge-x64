@@ -30,8 +30,12 @@ static void SpawnStatisticsChecks()
     human.CapturedBuildings.Increment_Unit_Total(-1);
     human.CapturedBuildings.Increment_Unit_Total(512);
     human.CapturedBuildings.Increment_Unit_Total(511);
-    Check(human.CapturedBuildings.Get_Unit_Count() == 512 && human.CapturedBuildings.Get_Unit_Total() == 1,
-        "statistics tracker bounds include type 511 but exclude invalid IDs");
+    human.CapturedBuildings.Increment_Unit_Total(699);
+    human.CapturedBuildings.Increment_Unit_Total(700);
+    human.CapturedBuildings.Decrement_Unit_Total(700);
+    Check(human.CapturedBuildings.Get_Unit_Count() == 700 && human.CapturedBuildings.Get_Unit_Total() == 3 &&
+        human.CapturedBuildings.Get_All_Totals()[512] == 1 && human.CapturedBuildings.Get_All_Totals()[699] == 1,
+        "statistics include 511, 512 and the last registered type only");
     auto bytes = StatisticsPacket(cfg, true, 123, 54, 200);
     if (bytes.size() >= 4) {
         PacketClass packet(bytes.data());
@@ -47,12 +51,28 @@ static void SpawnStatisticsChecks()
             packet.Get_Field("SCEN", title, len) && len == 90 && !wcscmp(title, cfg.mapName) &&
             packet.Get_Field("HASH", hash) && !strcmp(hash, cfg.mapHash),
             "statistics packet retains AI and converted players, skips both initial spectators and maps local ID");
-        unsigned char counters[2048]{};
+        unsigned char counters[2800]{};
         len = sizeof counters;
-        Check(packet.Get_Field("BLC0", counters, len) && len == 2048 && counters[2047] == 1 &&
+        Check(packet.Get_Field("BLC0", counters, len) && len == 2800 && counters[2047] == 1 &&
+            counters[2051] == 1 && counters[2799] == 1 &&
             human.CapturedBuildings.Get_All_Totals()[511] == 1,
             "statistics serializes counts in network order without mutating live trackers");
     } else Check(false, "statistics packet data");
+    human.CapturedBuildings.Populate_Unit_Count(16385);
+    human.CapturedBuildings.Increment_Unit_Total(16384);
+    auto oversized = StatisticsPacket(cfg, true, 123, 54, 200);
+    bool summary = false;
+    if (oversized.size() >= 4 && oversized.size() <= UINT16_MAX) {
+        PacketClass packet(oversized.data());
+        int len = 4;
+        unsigned value = 0;
+        summary = packet.Get_Field("PLRS", value) && value == 2 && !packet.Get_Field("BLC0", &value, len);
+    }
+    Check(summary && human.CapturedBuildings.Get_Unit_Total() == 1,
+        "oversized statistics keep match results without a wrapped field or loss in simulation");
+    human.CapturedBuildings.Populate_Unit_Count(0);
+    Check(!human.CapturedBuildings.Get_Unit_Total() && !human.CapturedBuildings.Get_Unit_Count(),
+        "empty registry clears previous statistics");
     PlayerPtr = &watcher;
     bytes = StatisticsPacket(cfg, false, 0, 0, 200);
     if (bytes.size() >= 4) {

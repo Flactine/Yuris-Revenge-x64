@@ -1002,6 +1002,14 @@ bool Check_Tactical_Art(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     return ok;
 }
 
+// Some side archives reserve frame 0 of POWERP.SHP as a blank.
+// Retention needs a real pip. Keep the red and white flash frames unchanged.
+int Meter_Pip_Frame(const ShapeSet* power)
+{
+    const auto& first = reinterpret_cast<const SHPFile*>(power)->Frames[0];
+    return first.Width == 0 && first.Height == 0 ? 1 : 0;
+}
+
 bool Check_Retained_Commands(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
     PaletteClass& palette, const ShapeSet* power, const ShapeSet* repairArt, std::vector<unsigned char> sellFile)
 {
@@ -1011,10 +1019,23 @@ bool Check_Retained_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     if (sellFile.size() < sizeof(SHPFile)) return false;
     const auto* sellArt = reinterpret_cast<const ShapeSet*>(sellFile.data());
     const auto& sellFrame = reinterpret_cast<const SHPFile*>(sellArt)->Frames[0];
-    if (sellFrame.Width != 64 || sellFrame.Height != 31 || sellFrame.Offset < 0 ||
-        std::size_t(sellFrame.Offset) + 64 * 31 > sellFile.size() ||
-        reinterpret_cast<const SHPStruct*>(sellArt)->HasCompression(0)) return false;
-    auto& first = sellFile[sellFrame.Offset];
+    // Retail and bundled side archives use two different uncompressed buttons.
+    const bool supported = (sellFrame.Width == 64 && sellFrame.Height == 31) ||
+        (sellFrame.Width == 52 && sellFrame.Height == 32);
+    if (!supported || sellFrame.Offset < 0 ||
+        std::size_t(sellFrame.Offset) + sellFrame.Width * sellFrame.Height > sellFile.size() ||
+        reinterpret_cast<const SHPStruct*>(sellArt)->HasCompression(0)) {
+        std::fprintf(stderr, "Unexpected SELL.SHP fixture: frame 0 is %dx%d, offset %d, file size %zu, compressed %d.\n",
+            int(sellFrame.Width), int(sellFrame.Height), int(sellFrame.Offset), sellFile.size(),
+            int(reinterpret_cast<const SHPStruct*>(sellArt)->HasCompression(0)));
+        return false;
+    }
+    // Editing a transparent border would not exercise the hole transition.
+    auto* start = sellFile.data() + sellFrame.Offset;
+    const auto end = start + sellFrame.Width * sellFrame.Height;
+    auto* ink = std::find_if(start, end, [](unsigned char value) { return value != 0; });
+    if (ink == end) return false;
+    auto& first = *ink;
     const auto original = first;
     enum Change { Same, Hole, Press, Move, NewHole, Palette, Cancel, Access, Reenter, Overlap, Borrow };
     struct Peer : ShapeButtonClass {
@@ -1064,10 +1085,10 @@ bool Check_Retained_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
         };
         setup(repair, repairArt, left);
         setup(sell, sellArt, right);
-        const SidebarPipRun run[] = {{0, 1}};
+        const SidebarPipRun run[] = {{Meter_Pip_Frame(power), 1}};
         Draw_Sidebar_Pips(power, pip, 3, bounds, run);
         Draw_Sidebar_Commands(repair, sell);
-        Draw_Shape(ref, ui, power, 0, pip, bounds, SHAPE_WIN_REL);
+        Draw_Shape(ref, ui, power, run[0].frame, pip, bounds, SHAPE_WIN_REL);
         Draw_Shape(ref, ui, repairArt, 0, left, bounds);
         Draw_Shape(ref, ui, sellArt, 0, right, bounds);
         if (!Blit_Sidebar_Hud(visible, bounds, side, bounds) || !sidebarCopy.pass || !sidebarCopy.pass->shapes)
@@ -1199,12 +1220,13 @@ bool Check_Power_Meter(ID3D11Device& device, ID3D11DeviceContext& context,
         return Read(side, base) && std::all_of(base.begin() + start.Y * w, base.end(),
             [](unsigned p) { return (p & 65535u) == Sidebar; });
     };
+    const int steady = Meter_Pip_Frame(power);
     int buttonFrame = 0;
     for (int flash : {3, 4, 3, 3}) {
         if (!ok) break;
         const auto prior = sidebarCopy.pass ? sidebarCopy.pass->shapes : nullptr;
         const auto priorButton = prior ? prior->buttonArt : nullptr;
-        const SidebarPipRun runs[] = {{0, count - 1}, {flash, 1}};
+        const SidebarPipRun runs[] = {{steady, count - 1}, {flash, 1}};
         refresh(power, start, bounds, runs);
         if (!prior || flash == 3) {
             Begin_Sidebar_Commands(side);
@@ -1226,10 +1248,10 @@ bool Check_Power_Meter(ID3D11Device& device, ID3D11DeviceContext& context,
     if (ok) {
         // Late rejection cannot publish a successful prefix or damage the source.
         const auto prior = sidebarPips->shapes;
-        const SidebarPipRun invalid[] = {{0, count - 1}, {-1, 1}};
+        const SidebarPipRun invalid[] = {{steady, count - 1}, {-1, 1}};
         ok = !Try_Replace_Sidebar_Pips(side, ui, power, start, step, bounds, invalid) &&
             sidebarPips && sidebarPips->shapes == prior && unchanged();
-        const SidebarPipRun shorter[] = {{0, count - 1}};
+        const SidebarPipRun shorter[] = {{steady, count - 1}};
         refresh(power, start, bounds, shorter);
         ok = ok && !unchanged() && submit();
     }
@@ -1769,7 +1791,10 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
     const auto pal = load("SIDEBAR.PAL"), repair = load("REPAIR.SHP"), sell = load("SELL.SHP");
     const auto power = load("POWERP.SHP");
     if (power.empty()) return false;
-    if (pal.size() != 768 || repair.empty() || sell.empty()) return false;
+    if (pal.size() != 768 || repair.empty() || sell.empty()) {
+        std::fprintf(stderr, "Sidebar fixture bytes: palette %zu, repair %zu, sell %zu.\n", pal.size(), repair.size(), sell.size());
+        return false;
+    }
     PaletteClass ui;
     for (int i = 0; i < 256; ++i)
         ui[i] = RGBClass(pal[3*i] << 2, pal[3*i+1] << 2, pal[3*i+2] << 2);

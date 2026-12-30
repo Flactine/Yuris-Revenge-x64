@@ -17,6 +17,7 @@ class LogicClass : public LayerClass
 		void AI(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		void Update_Objects();
+        void Init() override;
 #endif
 		virtual bool Submit(ObjectClass const * object, bool sort=false) override;
 		void Remove(ObjectClass * object);
@@ -24,7 +25,9 @@ class LogicClass : public LayerClass
 #ifdef _DEBUG
 		void Debug_Dump(MonoClass *mono) const;
 #endif
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		void Environment_AI(void);
+#endif
 };
 
 extern unsigned FramesThisSecond;

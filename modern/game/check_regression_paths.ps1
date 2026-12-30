@@ -21,11 +21,24 @@ $import = Join-Path $sdk 'lib/avformat.lib'
 '@ | Set-Content -LiteralPath (Join-Path $game 'yr_game_x64.vcxproj') -Encoding UTF8
 
 $deps = Get-X64RegressionDependencies $fixture Release
-if ($deps.Libraries.Count -ne 2 -or $deps.Libraries[0] -ne '"fixture support.lib"' -or
-    $deps.Libraries[1] -ne ('"' + (Resolve-Path -LiteralPath $import).Path + '"')) {
+if ($deps.Libraries.Count -ne 4 -or $deps.Libraries[0] -ne '"fixture support.lib"' -or
+    $deps.Libraries[1] -ne ('"' + (Resolve-Path -LiteralPath $import).Path + '"') -or
+    $deps.Libraries[2] -ne '"d3d11.lib"' -or $deps.Libraries[3] -ne '"dxgi.lib"') {
     throw "Expected one quoted argument per library in the LINK response file. Got $($deps.Libraries)"
 }
 if ($deps.RuntimeDirectory -ne (Join-Path $sdk 'bin')) { throw "Incorrect runtime path: $($deps.RuntimeDirectory)" }
+
+# One project dependency must not become a single concatenated string.
+# When the project already specifies a presenter library, do not add it twice.
+$projectFile = Join-Path $game 'yr_game_x64.vcxproj'
+$project = Get-Content -LiteralPath $projectFile -Raw
+foreach ($inputLib in 'fixture support.lib', 'D3D11.lib') {
+    ($project -replace '<AdditionalDependencies>.*</AdditionalDependencies>', "<AdditionalDependencies>$inputLib</AdditionalDependencies>") |
+        Set-Content -LiteralPath $projectFile -Encoding UTF8
+    $libs = (Get-X64RegressionDependencies $fixture Release).Libraries
+    $expected = if ($inputLib -eq 'D3D11.lib') { '"D3D11.lib";"dxgi.lib"' } else { '"fixture support.lib";"d3d11.lib";"dxgi.lib"' }
+    if (($libs -join ';') -cne $expected) { throw "Unexpected fixture libraries for $inputLib : $libs" }
+}
 
 # A copied build must use its own objects. Keep source-name collisions in
 # separate directories and ignore unrelated OBJ files left by older targets.

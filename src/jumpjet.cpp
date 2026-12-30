@@ -11,6 +11,9 @@
 #include "game/common_space.h"
 #endif
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ecs/spatial.h"
+#endif
 #include "jumpjet.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "anim.h"
@@ -458,11 +461,16 @@ HRESULT STDMETHODCALLTYPE JumpjetLocomotionClass::Save(IStream * stream, BOOL cl
 LayerType STDMETHODCALLTYPE JumpjetLocomotionClass::In_Which_Layer(void)
 {
 	int height = LinkedTo->HeightAGL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	height -= YR::ECS::SpatialLayer{LinkedTo->IsOnBridge}.FlightOffset(height,
+		[this] { return !LinkedTo->IsFalling && Map[LinkedTo->Get_Coord()].IsUnderBridge; });
+#else
 	if (!LinkedTo->IsOnBridge) {
 		if (Map[LinkedTo->Get_Coord()].IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT && !LinkedTo->IsFalling) {
 			height -= BRIDGE_LEPTON_HEIGHT;
 		}
 	}
+#endif
 
 	if (!LinkedTo->In_Air()) {
 		return(LAYER_GROUND);
@@ -512,11 +520,16 @@ void JumpjetLocomotionClass::Process_Ascent(void)
 	const int flightSpeed = Speed;
 #endif
 	int height = LinkedTo->HeightAGL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	height -= YR::ECS::SpatialLayer{LinkedTo->IsOnBridge}.FlightOffset(height,
+		[this] { return Map[LinkedTo->Get_Coord()].IsUnderBridge; });
+#else
 	if (!LinkedTo->IsOnBridge) {
 		if (Map[LinkedTo->Get_Coord()].IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
 			height -= BRIDGE_LEPTON_HEIGHT;
 		}
 	}
+#endif
 
 	Cell cell = LinkedTo->Get_Cell();
 	if (cell != LinkedTo->LastFlightMapCoords) {
@@ -844,11 +857,16 @@ void JumpjetLocomotionClass::Process_Descent(void)
 	FlightLevel = 0;
 
 	int height = LinkedTo->HeightAGL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	height -= YR::ECS::SpatialLayer{LinkedTo->IsOnBridge}.FlightOffset(height,
+		[this] { return Map[LinkedTo->Get_Coord()].IsUnderBridge; });
+#else
 	if (!LinkedTo->IsOnBridge) {
 		if (Map[LinkedTo->Get_Coord()].IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
 			height -= BRIDGE_LEPTON_HEIGHT;
 		}
 	}
+#endif
 
 	if (height == 0) {
 		LinkedTo->Set_Speed(0.0);
@@ -1146,10 +1164,19 @@ void JumpjetLocomotionClass::Movement_AI(void)
 
 	int desired_height = fastmath::sin(CurrentWobble) * Deviation + FlightLevel;
 	int height = LinkedTo->Height;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto sample = YR::ECS::SpatialPosition::Read(*LinkedTo);
+	const auto& terrain = Map[sample.point];
+	const int floorZ = terrain.Get_Height(sample.point);
+	const YR::ECS::SpatialLayer support{terrain.IsUnderBridge &&
+		sample.point.Z >= floorZ + BRIDGE_LEPTON_HEIGHT - Crash};
+	const int ground_height = support.AboveTerrain(floorZ);
+#else
 	int ground_height = Map.Get_Height_GL(LinkedTo->PositionCoord);
 	if (Map[LinkedTo->Get_Coord()].IsUnderBridge && LinkedTo->PositionCoord.Z >= ground_height + BRIDGE_CELL_HEIGHT * LEVEL_LEPTON_H - Crash) {
 		ground_height += BRIDGE_LEPTON_HEIGHT;
 	}
+#endif
 	int height_diff = 0;
 	if (CurrentState != DESCENDING && CurrentState != GROUNDED && (!at_destination || LinkedTo->TClass->BalloonHover)) {
 		height_diff = height - Desired_Flight_Level();
@@ -1169,9 +1196,16 @@ void JumpjetLocomotionClass::Movement_AI(void)
 #endif
 	) {
 		int height_agl = LinkedTo->HeightAGL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Desired_Flight_Level and cargo queries may have run since the
+		// support sample. Read the current position for the takeoff test.
+		height_agl -= YR::ECS::SpatialLayer{LinkedTo->IsOnBridge}.FlightOffset(height_agl,
+			[this] { return Map[LinkedTo->Get_Coord()].IsUnderBridge; });
+#else
 		if (Map[LinkedTo->Get_Coord()].IsUnderBridge && !LinkedTo->IsOnBridge) {
 			if (LinkedTo->PositionCoord.Z >= Map.Get_Height_GL(LinkedTo->PositionCoord) + BRIDGE_LEPTON_HEIGHT) height_agl -= BRIDGE_LEPTON_HEIGHT;
 		}
+#endif
 		if (height_agl == 0) {
 			LinkedTo->Clear_Occupy_Bit(LinkedTo->PositionCoord);
 			LinkedTo->IsOnBridge = false;
@@ -1419,12 +1453,11 @@ Point2DStruct STDMETHODCALLTYPE JumpjetLocomotionClass::Shadow_Point(void)
 	// Airborne units do not reliably carry IsOnBridge. Use the deck only
 	// above its surface and only where the adjacent span is continuous.
 	const Coord position = LinkedTo->Get_Coord();
-	int height = position.Z - Map.Get_Height_GL(position);
-	if (height >= BRIDGE_LEPTON_HEIGHT) {
-		CellClass& cell = Map[position];
-		if (cell.IsUnderBridge && cell.Adjacent_Cell(cell.IsBridgeEastWest ? FACING_N : FACING_W).IsUnderBridge)
-			height -= BRIDGE_LEPTON_HEIGHT;
-	}
+	CellClass& cell = Map[position];
+	int height = position.Z - cell.Get_Height(position);
+	height -= YR::ECS::SpatialLayer{false}.FlightOffset(height, [&cell] {
+		return cell.IsUnderBridge && cell.Adjacent_Cell(cell.IsBridgeEastWest ? FACING_N : FACING_W).IsUnderBridge;
+	});
 	return Point2D(0, Tactical::Z_Lepton_To_Pixel(height));
 }
 #endif

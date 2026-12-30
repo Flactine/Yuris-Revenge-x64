@@ -33,11 +33,20 @@ inline int Picture(const UnitClass& t) {
     auto e=Context(t,true,t.CurrentWeaponNumber,t.TarCom);
     return Layout(e);
 }
-inline Offset At(YR_BEventV1& e,int turret,int barrel) {
+// Each component may call a different provider. Stop before the next
+// one if the native draw was retired, even midway through one pivot.
+template<class Current>
+bool At(YR_BEventV1& e,int turret,int barrel,Offset& offset,Current&& current) {
     e.data.scene.layer=turret;
     e.data.scene.observer=barrel;
-    return {Read(e,12,-32767,32767),Read(e,13,-32767,32767),Read(e,14,-32767,32767),
-        barrel<0 ? 0 : Read(e,15,-32767,32767)};
+    offset.x=Read(e,12,-32767,32767);
+    if (!current()) return false;
+    offset.y=Read(e,13,-32767,32767);
+    if (!current()) return false;
+    offset.z=Read(e,14,-32767,32767);
+    if (!current()) return false;
+    offset.lateral=barrel<0 ? 0 : Read(e,15,-32767,32767);
+    return barrel<0 || current();
 }
 inline Offset Muzzle(const TechnoClass& t,int slot) {
     if (!Enabled(YR_B_ROTATION) || t.Fetch_RTTI()!=RTTI_UNIT || !t.TClass ||
@@ -48,26 +57,34 @@ inline Offset Muzzle(const TechnoClass& t,int slot) {
     const int index=Read(e,11,0,65535,-1);
     const int turret=index&255,barrel=index>>8;
     if (index<0 || turret>=(shape&255) || (barrel && barrel>=(shape>>8))) return {};
-    return At(e,turret,(shape>>8) ? barrel : -1);
+    Offset offset;
+    At(e,turret,(shape>>8) ? barrel : -1,offset,[] { return true; });
+    return offset;
 }
 // Emit exactly the requested parts, all from the same unmodified hull.
 // No pose shares a single-turret cache key. The native 3-part projection
 // must be disabled before drawing the hull for an expanded layout.
-template<class Matrix,class Submit>
-void Draw(const UnitClass& t,int shape,bool hasBarrel,bool ahead,const Matrix& pivot,float scale,Submit submit) {
+template<class Matrix,class Submit,class Current>
+void Draw(const UnitClass& t,int shape,bool hasBarrel,bool ahead,const Matrix& pivot,float scale,Submit submit,Current current) {
     auto e=Context(t,true,t.CurrentWeaponNumber,t.TarCom);
     const int barrels=hasBarrel ? shape>>8 : 0;
     const auto yaw=t.SecondaryFacing.Current().As_Radian32()-t.PrimaryFacing.Current().As_Radian32();
     for (int i=0;i<(shape&255);++i) {
-        auto offset=At(e,i,-1);
+        Offset offset;
+        if (!At(e,i,-1,offset,current)) return;
         Matrix base=pivot;
         base.Translate(offset.x*scale,offset.y*scale,offset.z*scale);
         base.Rotate_Z(yaw);
-        if (ahead) submit(false,base);
+        if (ahead) {
+            submit(false,base);
+            if (!current()) return;
+        }
         for (int j=0;j<barrels;++j) {
             e.data.scene.observer=j;
             const int lateral=Read(e,15,-32767,32767);
+            if (!current()) return;
             const int recoil=Read(e,16,-32767,32767);
+            if (!current()) return;
             Matrix part=base;
             part.Translate(recoil*scale,lateral*scale,0.f);
             const auto center=part.Get_Translation();
@@ -75,8 +92,12 @@ void Draw(const UnitClass& t,int shape,bool hasBarrel,bool ahead,const Matrix& p
             part.Rotate_Y(-t.BarrelPitch.Current().As_Radian32());
             part.Translate(center);
             submit(true,part);
+            if (!current()) return;
         }
-        if (!ahead) submit(false,base);
+        if (!ahead) {
+            submit(false,base);
+            if (!current()) return;
+        }
     }
 }
 inline DirType Direction(const UnitClass& t,const AbstractClass* aim,DirType native,int kind) {

@@ -42,6 +42,7 @@
 #include "techtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/passenger_limbo.h"
+#include "game/ecs/ammunition.h"
 #include "game/ares_hijack.h"
 #include "game/extensions/reactor_power.h"
 #include "game/extensions/observation_runtime.h"
@@ -83,16 +84,15 @@ void CargoClass::Reload_Passengers(TechnoClass& host)
 	bool eligible = false;
 	auto* rider = CargoHold;
 	for (unsigned left = Quantity; rider && left; --left) {
-		if (rider->Can_Reload_In_Transport()) {
+		if (const auto* type = YR::ECS::SeatReloadType(*rider)) {
 			// Cache only type eligibility, never fullness, owner or timer state.
 			eligible = true;
 			if (rider->IsInLimbo && rider->Transporter == &host && rider->IsActive &&
-				rider->Strength > 0 && !rider->DestructionSettled && rider->ReloadTimer == 0) {
+				rider->Strength > 0 && !rider->DestructionSettled) {
 				const int before = rider->Ammo;
-				// The carrier's movement must not pause a seated unit's reload.
-				rider->TechnoClass::Reload();
-				if (rider->Ammo != before && rider->Ammo < rider->Techno_Type_Class()->MaxAmmo &&
-					rider->ReloadTimer == 0) rider->ReloadTimer = 1; // may unload later this tick
+				// A seated unit skips the carrier's movement check.
+				if (YR::ECS::ReloadMagazine(*rider,*type))
+					YR::ECS::Magazine(*rider).FinishSeat(before,rider->Techno_Type_Class()->MaxAmmo);
 			}
 		}
 		rider = rider->Next && rider->Next->Is_Foot() ? static_cast<FootClass*>(rider->Next) : nullptr;

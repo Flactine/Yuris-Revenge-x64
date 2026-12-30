@@ -20,7 +20,7 @@ class SeasonalScope {
 public:
     SeasonalScope(const BuildingClass* owner, const AnimTypeClass* anim = nullptr) noexcept;
     SeasonalScope(const BuildingTypeClass* type, const CompletionStamp& stamp,
-                  const AnimTypeClass* anim) noexcept;
+                  const AnimTypeClass* anim, bool buildup = false) noexcept;
     ~SeasonalScope() { current = previous; }
     SeasonalScope(const SeasonalScope&) = delete;
     SeasonalScope& operator=(const SeasonalScope&) = delete;
@@ -31,6 +31,7 @@ private:
     const BuildingTypeClass* type{};
     const AnimTypeClass* anim{};
     unsigned stage = SeasonalClock::Native;
+    bool frozenBuildup{};
 };
 void Clear_Seasonal_Art() noexcept;
 }

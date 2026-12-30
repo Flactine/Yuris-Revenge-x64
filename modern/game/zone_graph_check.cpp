@@ -69,37 +69,201 @@ void Differential() {
         }
     }
 }
+void ConnectionInputs() {
+    std::vector<Link> current;
+    const auto changed=[&](bool reuse,std::initializer_list<Link> values) {
+        ConnectionPass incoming(current,reuse);
+        for (auto link:values) incoming.Add(link);
+        const bool dirty=incoming.Changed();
+        Require(current==std::vector<Link>(values));
+        return dirty;
+    };
+    Require(changed(false,{})); // first publication, even on an empty graph
+    Require(!changed(true,{}));
+    Require(changed(true,{{1,2},{3,4}}));
+    Require(!changed(true,{{1,2},{3,4}}));
+    Require(changed(true,{{3,4},{1,2}})); // same count, reversed
+    Require(changed(true,{{3,4},{1,5}})); // replace just the final edge
+    Require(changed(true,{{3,4}}));
+    Require(changed(false,{{3,4}})); // same links, different terrain
+    Require(changed(true,{}));
+}
+
+struct CheckLabels : PendingLabels {
+    bool fail=false;
+    unsigned requests=0;
+    unsigned short* prepared=nullptr;
+    unsigned short* Prepare(unsigned count) noexcept {
+        ++requests;
+        return prepared=fail ? nullptr : PendingLabels::Prepare(count);
+    }
+};
+
+template<unsigned N>
+struct LiveLabels {
+    Id* entries[N]{};
+    ~LiveLabels() { for (auto* entry:entries) delete[] entry; }
+};
+
+void PublicationLifetime() {
+    Components movement[2];
+    // Only ground movement is split at cell 3. Amphibious movement already
+    // connects both shores and has no new label work after the first publish.
+    const std::vector<Link> land{{1,2},{2,3},{3,4},{4,5}};
+    movement[0].Build(6,[](int id) { return id!=3; },land);
+    movement[1].Build(6,[](int) { return true; },land);
+    CheckLabels pending[2];
+    LiveLabels<2> data;
+    auto& live=data.entries;
+    LabelBatch<2> plan;
+    pending[1].fail=true;
+    bool refused=false;
+    try { plan.Prepare(movement,pending,live,6,{}); }
+    catch (const std::bad_alloc&) { refused=true; }
+    Require(refused && !live[0] && !live[1]);
+    pending[1].fail=false;
+    plan.Prepare(movement,pending,live,6,{});
+    Require(plan.Count()==2 && plan.Mode(0)==0 && plan.Mode(1)==1);
+    plan.Compute(1,2);
+    plan.Compute(0,1);
+    Require(!live[0] && !live[1]);
+    plan.Commit(movement,pending,live,6);
+    Require(!plan.Count() && live[0][1]!=live[0][5] && live[1][1]==live[1][5]);
+    auto* const initial=live[0];
+    auto* const unchanged=live[1];
+    const auto requests=pending[1].requests;
+    pending[0].fail=true;
+    plan.Prepare(movement,pending,live,6,{{2,4}});
+    Require(plan.Count()==1 && plan.Mode(0)==0 && pending[1].requests==requests);
+    plan.Compute(0,plan.Count());
+    Require(live[0][1]!=live[0][5]); // the fallback cannot write on a worker
+    plan.Commit(movement,pending,live,6);
+    Require(live[0]==initial && live[0][1]==live[0][5] && live[1]==unchanged);
+    pending[0].fail=false;
+    const auto before=pending[0].requests;
+    plan.Prepare(movement,pending,live,6,{{1,5}}); // different edges, same roots
+    Require(!plan.Count() && pending[0].requests==before && pending[1].requests==requests);
+    plan.Prepare(movement,pending,live,6,{});
+    Require(plan.Count()==1);
+    plan.Compute(0,1);
+    Require(live[0]==initial && live[0][1]==live[0][5]);
+    plan.Commit(movement,pending,live,6);
+    Require(live[0]!=initial && live[0][1]!=live[0][5] && live[1]==unchanged);
+}
+void RebuildLifetime() {
+    Components movement[2], serial[2];
+    CheckLabels pending[2];
+    LiveLabels<2> data;
+    auto& live=data.entries;
+    LabelBatch<2> plan;
+    std::vector<Id> expected[2], small[2];
+    Id* retained[2]{};
+    const std::vector<Link> links{{2,4}};
+    int count=0;
+    auto publish=[&](const std::vector<Link>& input) {
+        Id* previous[]{live[0],live[1]};
+        std::vector<Id> before[2];
+        bool changed[2]{};
+        unsigned jobs=0;
+        for (unsigned m=0;m<2;++m) {
+            if (live[m]) before[m].assign(live[m],live[m]+count);
+            changed[m]=serial[m].Publish(input,expected[m].data());
+            jobs+=changed[m];
+        }
+        plan.Prepare(movement,pending,live,count,input);
+        Require(plan.Count()==jobs);
+        unsigned job=0;
+        for (unsigned m=0;m<2;++m) if (changed[m]) {
+            Require(plan.Mode(job++)==m && pending[m].prepared && pending[m].prepared!=live[m]);
+        }
+        // Finish in reverse order, including after a failed preparation. No
+        // live pointer or label may change until the owner commits the batch.
+        for (unsigned i=jobs;i;--i) plan.Compute(i-1,i);
+        for (unsigned m=0;m<2;++m) {
+            Require(live[m]==previous[m]);
+            if (live[m]) Require(std::equal(before[m].begin(),before[m].end(),live[m]));
+        }
+        plan.Commit(movement,pending,live,count);
+        Require(!plan.Count() && live[0]!=live[1]);
+        for (unsigned m=0;m<2;++m) {
+            Require(live[m] && std::equal(expected[m].begin(),expected[m].end(),live[m]));
+            Require(live[m]==(changed[m] ? pending[m].prepared : previous[m]));
+        }
+    };
+    for (unsigned rebuild=0;rebuild<4;++rebuild) {
+        count=rebuild==1 ? 19 : 6;
+        const bool changedRules=rebuild==3;
+        // Model Zone_Reset's ownership boundary without constructing a map:
+        // live arrays are released, while the derived graph and spare capacity
+        // survive. The last rebuild keeps both count and connection stream.
+        for (auto*& entry:live) { delete[] entry; entry=nullptr; }
+        std::vector<Link> base;
+        for (int id=1;id<count-1;++id) base.push_back({Id(id),Id(id+1)});
+        for (unsigned m=0;m<2;++m) {
+            auto allowed=[=](int id) { return id!=3 && (!changedRules || id!=(m ? 2 : 5)); };
+            movement[m].Build(count,allowed,base);
+            serial[m].Build(count,allowed,base);
+            expected[m].resize(count);
+        }
+        if (rebuild==1) {
+            // Mode 0 has already grown its spare when mode 1 refuses the
+            // first publication. A retry must reuse that buffer and still
+            // publish both modes; no component may commit the partial plan.
+            pending[1].fail=true;
+            bool refused=false;
+            try { plan.Prepare(movement,pending,live,count,links); }
+            catch (const std::bad_alloc&) { refused=true; }
+            Require(refused && !live[0] && !live[1] && pending[0].prepared);
+            auto* const prepared=pending[0].prepared;
+            pending[1].fail=false;
+            publish(links);
+            Require(live[0]==prepared);
+        } else {
+            publish(links);
+        }
+        if (rebuild>=2) for (unsigned m=0;m<2;++m) Require(live[m]==retained[m]);
+        if (!rebuild) for (unsigned m=0;m<2;++m) small[m]=expected[m];
+        if (rebuild>=2) for (unsigned m=0;m<2;++m)
+            Require((expected[m]==small[m])!=changedRules);
+        const auto requests0=pending[0].requests, requests1=pending[1].requests;
+        publish(links);
+        Require(pending[0].requests==requests0 && pending[1].requests==requests1);
+        // Retain a spare in each affected mode before the next size change.
+        publish({});
+        for (unsigned m=0;m<2;++m) retained[m]=live[m];
+        publish(links);
+    }
+}
 void MovementBatchDifferential() {
     constexpr unsigned movements=13;
     constexpr int count=65;
     Components serial[movements], batch[movements];
     std::vector<Link> base, links;
     std::vector<Id> expected[movements];
-    std::unique_ptr<Id[]> live[movements];
     PendingLabels pending[movements];
-    Id* output[movements]{};
     int passability[count]{};
     for (int i=1;i<count;++i) passability[i]=i%3;
     for (int i=1;i<count-1;++i) base.push_back({Id(i),Id(i+1)});
     // Normal check stays portable; on x64 run twice with YR_X64_ECS_WORKERS
     // set before process startup (0 and 3) to exercise the shared dispatcher.
-    auto dispatch=[](auto&& fn) {
+    auto dispatch=[](unsigned n,auto&& fn) {
 #if defined(_WIN64)
-        YR::ECS::ParallelFor(movements,1,fn);
+        YR::ECS::ParallelFor(n,1,fn);
 #else
-        fn(0,movements);
+        fn(0,n);
 #endif
     };
     for (int rebuild=0;rebuild<2;++rebuild) {
+        LiveLabels<movements> state;
+        auto& live=state.entries;
         for (unsigned m=0;m<movements;++m) {
             expected[m].resize(count);
-            live[m].reset();
             serial[m].Build(count,[=,&passability](int id) noexcept {
                 return (passability[id]+rebuild)%4 != int(m%4);
             },base);
             batch[m].PrepareBuild(count);
         }
-        dispatch([&](unsigned begin,unsigned end) noexcept {
+        dispatch(movements,[&](unsigned begin,unsigned end) noexcept {
             for (unsigned m=begin;m<end;++m)
                 batch[m].BuildPrepared(count,[=,&passability](int id) noexcept {
                     return (passability[id]+rebuild)%4 != int(m%4);
@@ -109,26 +273,24 @@ void MovementBatchDifferential() {
             if (edit%3==0) links.clear();
             else if (edit%3==1) links.push_back({Id(1+edit),Id(count-1-edit)});
             // Every third edit repeats unchanged inputs and must reuse output.
-            bool changed[movements]{};
+            LabelBatch<movements> plan;
+            plan.Prepare(batch,pending,live,count,links);
+            if (edit%3==2) Require(!plan.Count());
+            if (plan.Count()) dispatch(plan.Count(),[&](unsigned begin,unsigned end) noexcept { plan.Compute(begin,end); });
+            // Completing a task must never publish any part of its result.
+            unsigned work=0;
             for (unsigned m=0;m<movements;++m) {
-                batch[m].PreparePublish(links.size());
-                output[m] = pending[m].Prepare(count);
-                Require(output[m] && output[m]!=live[m].get());
-            }
-            dispatch([&](unsigned begin,unsigned end) noexcept {
-                for (unsigned m=begin;m<end;++m)
-                    changed[m]=batch[m].PublishPrepared(links,output[m]);
-            });
-            for (unsigned m=0;m<movements;++m) {
-                if (edit) Require(std::equal(expected[m].begin(),expected[m].end(),live[m].get()));
-                Require(changed[m]==serial[m].Publish(links,expected[m].data()));
-                if (changed[m]) {
-                    auto* data = live[m].release();
-                    pending[m].Commit(data,count);
-                    live[m].reset(data);
+                if (edit) Require(std::equal(expected[m].begin(),expected[m].end(),live[m]));
+                else Require(!live[m]);
+                if (serial[m].Publish(links,expected[m].data())) {
+                    Require(work<plan.Count() && plan.Mode(work)==m);
+                    ++work;
                 }
-                Require(live[m] && std::equal(expected[m].begin(),expected[m].end(),live[m].get()));
             }
+            Require(work==plan.Count());
+            plan.Commit(batch,pending,live,count);
+            for (unsigned m=0;m<movements;++m)
+                Require(live[m] && std::equal(expected[m].begin(),expected[m].end(),live[m]));
         }
     }
 }
@@ -161,9 +323,12 @@ int main() {
     try {
         Bridge();
         Differential();
+        ConnectionInputs();
+        PublicationLifetime();
+        RebuildLifetime();
         MovementBatchDifferential();
         Corridor();
-        std::puts("PASS zone partition, bridge edits, 6400 graph comparisons, movement batches and corridor invalidation");
+        std::puts("PASS zone partition, bridge edits, 6400 graph comparisons, changed-only movement batches, rebuild lifetime, low-memory publication and corridor invalidation");
     } catch(const std::exception& error) {
         std::puts(error.what());
         return 1;

@@ -21,6 +21,14 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "game/start_roster.h"
 #include "multiplayer.h"
 #include "game/building_index.h"
+#include "game/production_index.h"
+#include "game/engine_disposal.h"
+#include "game/production_admission.h"
+#include "game/ecs/factory_schedule.h"
+#include "game/ecs/factory_turn.h"
+#include "game/ecs/house_grid.h"
+#include "game/extensions/line_job.h"
+#include "game/extensions/site.h"
 #include "game/common_production.h"
 #include "game/extensions/hidden_delivery.h"
 #include "game/extensions/hidden_production.h"
@@ -65,13 +73,17 @@ extern DynamicVectorClass<RadBeam *> RadBeamArray;
 #include "ccini.h"
 #include "factory.h"
 #include "globals.h"
+#include "game/ecs/income_turn.h"
+#include "game/ecs/technology_inputs.h"
 #include "house.h"
 #include "extensions/ai_ini.h"
 #include "extensions/tech_routes.h"
 #include "common_counts.h"
+#include "cameo_statistics.h"
 #include "common_object.h"
 #include "game/engine_commands.h"
 #include "game/engine_combat.h"
+#include "game/ecs/ammunition.h"
 #include "game/engine_lifetime.h"
 #include "game/engine_production.h"
 #include "game/engine_super.h"
@@ -104,6 +116,26 @@ extern DynamicVectorClass<RadBeam *> RadBeamArray;
 #include "bsurface.h"
 #include "game/voxel_shadow_mask.h"
 #include "_rect.h"
+#include "game/ecs/debris_turn.h"
+#include "game/ecs/radiation_schedule.h"
+#include "game/ecs/object_turn.h"
+#include "game/ecs/actor_jobs.h"
+#include "game/ecs/hidden_actor_turn.h"
+#include "game/transport_restore.h"
+#include "radsite.h"
+#include "empulse.h"
+#include "disklaser.h"
+#include "vanim.h"
+#include "_vanim.h"
+#include "vanimtype.h"
+extern Matrix3D SlopeMatrices[];
+#include "game/ecs/particle_turn.h"
+#include "game/ecs/animation_turn.h"
+#include "particle.h"
+#include "ptype.h"
+#include "partsys.h"
+#include "psystype.h"
+#include "parasite.h"
 namespace Game { extern int ObserverMode; }
 #include "cell.h"
 #include "taction.h"
@@ -144,6 +176,10 @@ HRESULT __fastcall Speech_Load(IStream *);
 #include "persistence/path_graph.h"
 #include "persistence/techno_order.h"
 #include "phobos_astar_check.inc"
+#include "game/ecs/movement_path.h"
+#include "game/ecs/team_schedule.h"
+#include "game/ecs/logic_signals.h"
+#include "game/ecs/cell_signals.h"
 #include "phobos_wave_check.inc"
 #include "phobos_terrain_image_check.inc"
 #include "phobos_ai_check.inc"
@@ -182,7 +218,7 @@ void Check(bool result, const char* name)
     failures += !result;
 }
 
-class Product final : public TechnoClass {
+class Product : public TechnoClass {
 public:
     Product(TechnoTypeClass const& type, HouseClass& owner, RTTIType kind)
         : TechnoClass(&owner), type_(&type), kind_(kind)
@@ -490,6 +526,40 @@ void RefineryFunds()
     Check(BuildingStatus::Selected_Funds(site, amount), "observer sees deployed resource gatherer funds");
     type.ResourceGatherer = type.ResourceDestination = false;
     Check(!BuildingStatus::Selected_Funds(site, amount), "unrelated buildings do not disclose funds");
+    // No product or funds to paint. Exercise the native observer anchor
+    // without creating a window, loading a font or touching a surface.
+    auto* previousCamera = TacticalMap;
+    {
+        Tactical camera;
+        type.ToBuild = RTTI_NONE;
+        type.Power = 0;
+        type.Intelligence.Fake = false;
+        const auto oldPosition = site.PositionCoord;
+        const bool down = site.IsDown, visible = site.IsVisible, limbo = site.IsInLimbo;
+        site.IsDown = site.IsVisible = true;
+        site.IsInLimbo = false;
+        site.PositionCoord = Coord(256, 256, 0);
+        Point2D center;
+        Check(camera.Coord_To_Pixel(site.Center_Coord(), center), "observer site projects in test viewport");
+        center.Y -= ISO_TILE_PIXEL_H * (type.Height(false) + type.ZHeight) / 4;
+        Point2D at(-999, -999);
+        Rect clip = TacticalRect;
+        site.DrawInfoTipAndSpiedSelection(&at, &clip);
+        Check(at == center, "observer tip starts at live roof, not the incoming marker");
+        camera.TacPixelX += 13;
+        camera.TacPixelY += 7;
+        site.DrawInfoTipAndSpiedSelection(&at, &clip);
+        Check(at == center - Point2D(13, 7), "camera movement reprojects without stacking the roof offset");
+        site.IsVisible = false;
+        camera.TacPixelX += 5;
+        site.DrawInfoTipAndSpiedSelection(&at, &clip);
+        Check(at == center - Point2D(13, 7), "invisible site rejects a previously accepted anchor");
+        site.IsDown = down;
+        site.IsVisible = visible;
+        site.IsInLimbo = limbo;
+        site.PositionCoord = oldPosition;
+    }
+    TacticalMap = previousCamera;
     type.Capacity = 200;
     Check(BuildingStatus::Selected_Funds(site, amount), "original storage buildings still show funds");
     site.IsSelected = false;
@@ -565,16 +635,19 @@ void ParallelQueues(RulesClass& rules, HouseTypeClass& country)
     cancel(first); cancel(second);
 }
 
-// Default construction registers the unit in Technos, Feet and Units without
-// creating a COM locomotor. The borrowed type and owner have no tracking entry.
-struct RegisteredUnit final : UnitClass {
-    RegisteredUnit(UnitTypeClass& type, HouseClass& owner) {
-        Class = &type;
-        House = &owner;
-        IsInLimbo = false;
+// Default construction registers the mobile object without creating a COM
+// locomotor. The borrowed type and owner have no permanent tracking entry.
+template<class Entity>
+struct RegisteredMobile final : Entity {
+    template<class Type>
+    RegisteredMobile(Type& type, HouseClass& owner, bool limbo = false) {
+        this->Class = &type;
+        this->House = &owner;
+        this->IsInLimbo = limbo;
     }
-    ~RegisteredUnit() override { IsInLimbo = true; Class = nullptr; House = nullptr; }
+    ~RegisteredMobile() override { this->IsInLimbo = true; this->Class = nullptr; this->House = nullptr; }
 };
+using RegisteredUnit = RegisteredMobile<UnitClass>;
 
 void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& country)
 {
@@ -1237,7 +1310,7 @@ static void CountriesChecks()
     b.Read_INI(config);
     c.Read_INI(config);
     a.UIName = b.UIName = c.UIName = L"Selection";
-    HouseTypeClass *pool[16];
+    HouseTypeClass *pool[YR::ECS::Country::Slots];
     Check(HouseTypeClass::Menu_Countries(pool) == 2 && pool[0] == &c && pool[1] == &a &&
         !strcmp(c.MenuStatus, "STT:MyCountry") && !strcmp(c.FlagFile, "testflag.pcx"),
         "country order, status label and flag respect the menu configuration");
@@ -1249,6 +1322,40 @@ static void CountriesChecks()
     c.RandomWeight = a.RandomWeight = INT_MAX;
     const auto pick = HouseTypeClass::Pick_Country(false);
     Check(pick == a.House || pick == b.House || pick == c.House, "large combined country weights stay in range");
+
+    namespace Country = YR::ECS::Country;
+    bool voices = true;
+    for (int id = 0; id < Country::Slots; ++id) for (int line = 1; line <= 8; ++line) {
+        const int code = Country::Taunt(id, line);
+        voices &= unsigned(code) <= 255 && Country::Voice(static_cast<unsigned char>(code)) == id &&
+            Country::Line(static_cast<unsigned char>(code)) == line && (id >= 16 || code == id * 16 + line);
+    }
+    Check(voices && Country::Taunt(-1, 1) < 0 && Country::Taunt(32, 8) < 0 &&
+        Country::Taunt(0, 0) < 0 && Country::Taunt(0, 9) < 0,
+        "all 256 country and taunt combinations round trip and preserve original bytes");
+
+    const int start = HouseTypes.Count();
+    if (start > 16) { Check(false, "country boundary fixture has free slots"); return; }
+    std::unique_ptr<HouseTypeClass> extra[Country::Slots + 1];
+    a.RandomWeight = b.RandomWeight = c.RandomWeight = 0;
+    a.AIRandomWeight = b.AIRandomWeight = c.AIRandomWeight = 0;
+    for (int id = start; id <= Country::Slots; ++id) {
+        char name[24];
+        sprintf_s(name, "SEL_TEST_%d", id);
+        extra[id] = std::make_unique<HouseTypeClass>(name);
+        auto& t = *extra[id];
+        t.IsMultiplay = id == 16 || id == 31 || id == 32;
+        t.UIName = L"High country";
+        t.ListIndex = id + 100;
+        t.RandomWeight = id == 16 || id == 32;
+        t.AIRandomWeight = id == 31 || id == 32;
+    }
+    Check(HouseTypeClass::Menu_Countries(pool) == 4 && pool[2] == extra[16].get() && pool[3] == extra[31].get() &&
+        HouseTypeClass::Pick_Country(false) == 16 && HouseTypeClass::Pick_Country(true) == 31,
+        "menu and both weighted draws include slots 16 and 31 but exclude slot 32");
+    config.Put_String("SEL_MASK", "Owner", "SEL_TEST_16,SEL_TEST_31,SEL_TEST_32");
+    Check(unsigned(config.Get_Owners("SEL_MASK", "Owner", 0)) == 0x80010000u,
+        "owner mask keeps the sign bit without aliasing slot 32 onto slot zero");
 }
 
 #include "ares_ini_check.inc"
@@ -1278,14 +1385,93 @@ static void CountriesChecks()
 #include "conversion_check.inc"
 #include "common_lifetime_check.inc"
 #include "common_contract_check.inc"
+#include "game/common_sync_report.h"
 #include "common_sync_check.inc"
+
+// Keep the real game sampler isolated from the next assertion and from later fixtures.
+static unsigned SampleEffectSync()
+{
+    const auto rng=Scen->RandomNumber;
+    const auto crc=DAT_00AC51FC;
+    const auto random=DAT_00AFA26C;
+    const auto debug=Game::EnableMPSyncDebug;
+    const auto record=YR::Common::SyncReport::latest;
+    Game::EnableMPSyncDebug=0;
+    Compute_Game_CRC();
+    const auto result=DAT_00AC51FC;
+    Scen->RandomNumber=rng;
+    DAT_00AC51FC=crc;
+    DAT_00AFA26C=random;
+    Game::EnableMPSyncDebug=debug;
+    YR::Common::SyncReport::latest=record;
+    return result;
+}
+
+#include "wave_turn_check.inc"
 #include "common_runtime_check.inc"
 #include "common_config_check.inc"
 #include "common_world_check.inc"
 #include "common_house_check.inc"
 #include "common_restore_check.inc"
 #include "common_production_check.inc"
+#include "particle_turn_check.inc"
+#include "debris_turn_check.inc"
+#include "radiation_turn_check.inc"
+#include "pulse_turn_check.inc"
+#include "disk_turn_check.inc"
+#include "object_turn_check.inc"
+#include "animation_watches_check.inc"
+#include "animation_turn_check.inc"
+#include "factory_schedule_check.inc"
+#include "factory_turn_check.inc"
+#include "factory_dispatch_check.inc"
+#include "factory_site_index_check.inc"
+#include "radar_sources_check.inc"
 #include "common_combat_check.inc"
+#include "weapon_range_check.inc"
+#include "threat_candidate_check.inc"
+#include "threat_score_check.inc"
+#include "projectile_launch_check.inc"
+#include "projectile_entry_check.inc"
+#include "projectile_flight_check.inc"
+#include "projectile_contact_check.inc"
+#include "projectile_terminal_check.inc"
+#include "projectile_burst_check.inc"
+#include "projectile_shrapnel_check.inc"
+#include "projectile_impact_check.inc"
+#include "area_entry_check.inc"
+#include "area_delivery_check.inc"
+#include "area_aftermath_check.inc"
+#include "combat_art_check.inc"
+#include "armor_damage_check.inc"
+#include "hull_hit_check.inc"
+#include "hull_damage_check.inc"
+#include "hull_events_check.inc"
+#include "death_settlement_check.inc"
+#include "kill_experience_check.inc"
+#include "hit_reaction_check.inc"
+#include "death_effects_check.inc"
+#include "hit_outcome_check.inc"
+#include "hit_protection_check.inc"
+#include "hit_intake_check.inc"
+#include "mission_state_check.inc"
+#include "team_schedule_check.inc"
+#include "logic_signals_check.inc"
+#include "trigger_pass_check.inc"
+#include "variable_clocks_check.inc"
+#include "tag_links_check.inc"
+#include "trigger_links_check.inc"
+#include "cell_signals_check.inc"
+#include "foot_signals_check.inc"
+#include "team_guard_check.inc"
+#include "team_move_check.inc"
+#include "team_field_check.inc"
+#include "mission_targeting_check.inc"
+#include "target_release_check.inc"
+#include "attack_move_check.inc"
+#include "movement_entry_check.inc"
+#include "movement_path_check.inc"
+#include "assault_objective_check.inc"
 #include "scenario_lifecycle_check.inc"
 #include "emp_check.inc"
 #include "hijack_check.inc"
@@ -1342,6 +1528,7 @@ int main(int argc, char** argv)
     Scen = &scenario;
     YR::Tests::AStarCapacity::WalkReuse(Check);
     RestoreFailures::UnownedRecords();
+    RestoreFailures::OwnedSlots();
     SpawnConfigChecks();
     SpawnStatisticsChecks();
     SpawnReplayChecks();
@@ -1369,6 +1556,32 @@ int main(int argc, char** argv)
     AircraftOrder plane("LIMITPLANE"), padPlane("LIMITPAD"), otherPad("LIMITPAD2");
     HouseClass owner(&country);
     owner.Credits = 10000;
+    CheckWeaponRange(owner);
+    CheckThreatCandidates(owner);
+    CheckThreatScore(country,rules);
+    CheckProjectileLaunch(owner);
+    CheckProjectileEntry();
+    CheckProjectileFlight();
+    CheckProjectileContact();
+    CheckProjectileTerminal();
+    CheckDelayedImpactLinks();
+    CheckProjectileBurst();
+    CheckProjectileShrapnel();
+    CheckProjectileImpact();
+    CheckAreaEntry();
+    CheckAreaDelivery();
+    CheckAreaAftermath();
+    CheckCombatArt();
+    CheckArmorDamage();
+    CheckHullHit();
+    CheckHullDamage();
+    CheckHullEvents();
+    CheckDeathSettlement();
+    CheckHitReaction();
+    CheckDeathEffects();
+    CheckHitOutcome();
+    CheckHitProtection();
+    CheckHitIntake();
     YR::Tests::SpawnerInput::Run(Check, owner);
     YR::Tests::PowerCommand::Run(Check, owner);
     YR::Tests::PowerOverlayCheck::Run(Check, owner, rules);
@@ -1530,10 +1743,52 @@ int main(int argc, char** argv)
     CheckCommonRuntime(owner);
     CheckCommonConfig(owner);
     CheckCommonWorld(owner);
+    CheckMissionState(owner);
+    CheckMissionTargeting(owner);
+    CheckAttackMove(owner);
+    CheckMovementEntry(owner);
+    CheckMovementPath();
+    CheckTeamSchedule(owner);
+    CheckTeamDeparture();
+    CheckLogicSignals();
+    CheckTriggerPass();
+    CheckVariableClocks();
+    CheckTagLinks();
+    CheckTriggerLinks();
+    CheckCellSignals();
+    CheckFootSignals(owner);
+    CheckTeamGuard(owner);
+    CheckTeamMove(owner);
+    CheckTeamField(owner);
+    CheckAssaultObjectives(owner);
     CheckCommonCombat(owner);
+    CheckNativeHullEvents();
+    CheckKillExperience();
+    CheckNativeReturnFire();
+    CheckNativeDeathEffects();
+    CheckNativeHitOutcome();
+    CheckNativeProtection();
     CheckCommonHouse(owner);
     CheckCommonRestore(owner);
     CheckCommonProduction(owner);
+    CheckAnimationWatches(owner);
+    CheckStandaloneAnimationWatches();
+    CheckAnimationTurns();
+    CheckParticleTurns();
+    CheckParticleContacts(owner);
+    CheckDebrisTurn(owner);
+    CheckRadiationTurn();
+    CheckPulseTurn();
+    CheckDiskTurn(owner);
+    YR::Tests::WaveTurns::Run(Check,owner);
+    CheckObjectTurn();
+    CheckTargetRelease(owner);
+    CheckFactorySchedule();
+    CheckFactoryTurn(owner);
+    CheckFactoryDispatch();
+    CheckFactorySiteIndex(owner);
+    CheckBuildableSlots(owner);
+    CheckRadarSources(owner);
     ScenarioLifecycleChecks::Run(owner);
     FoundationChecks(rules);
     FirestormChecks(rules);

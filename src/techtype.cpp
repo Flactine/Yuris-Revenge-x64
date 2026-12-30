@@ -12,6 +12,9 @@
 #include <math.h>
 
 #include "techtype.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/extensions/unit_spawn.h"
+#endif
 #include "voc.h"
 
 #include "_map.h"
@@ -594,6 +597,7 @@ TechnoTypeClass::TechnoTypeClass(NoInitClass const & x) :
 TechnoTypeClass::~TechnoTypeClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    GameExtensions::Units::ForgetTurnType(*this);
 	delete[] GunnerModes;
 #endif
 	if (CameoAllocated && CameoData != NULL) {

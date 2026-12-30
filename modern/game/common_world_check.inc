@@ -77,6 +77,36 @@ static void Tiles(Actor& actor, BuildingClass& site) {
         Coverage::Cross(true,false) == Coverage::Crossing::Leave &&
         Coverage::Cross(false,true) == Coverage::Crossing::Enter &&
         Coverage::Cross(true,true) == Coverage::Crossing::None, "last sensor and region boundaries");
+    const auto last=HousesType(std::size(tile.SensorsOfHouses)-1);
+    const auto outside=HousesType(std::size(tile.SensorsOfHouses));
+    tile.Sensed_By(outside);
+    tile.Disguise_Sensed_By(HOUSE_NONE);
+    Check(!tile.Is_Sensed(outside) && !tile.Is_Disguise_Sensed(HOUSE_NONE) &&
+        !tile.SensorsOfHouses[last] && !tile.DisguiseSensorsOfHouses[0],
+        "E8 invalid detection slots cannot alias adjacent cell fields");
+    tile.Unsensed_By(last);
+    tile.Disguise_Unsensed_By(last);
+    tile.Sensed_By(last);
+    tile.Disguise_Sensed_By(last);
+    tile.Disguise_Sensed_By(last);
+    tile.Disguise_Unsensed_By(last);
+    Check(tile.Is_Sensed(last) && tile.Is_Disguise_Sensed(last) && tile.SensorsOfHouses[last]==1 &&
+        tile.DisguiseSensorsOfHouses[last]==1,"E8 extra leave cannot cancel the next real detection source");
+    tile.Unsensed_By(last);
+    tile.Disguise_Unsensed_By(last);
+    Check(!tile.Is_Sensed(last) && !tile.Is_Disguise_Sensed(last),
+        "E8 last cloak and disguise detector withdraw independently");
+    tile.DisguiseSensorsOfHouses[last]=USHRT_MAX;
+    const bool legacy=!tile.Is_Disguise_Sensed(last);
+    tile.Disguise_Sensed_By(last);
+    Check(legacy && tile.DisguiseSensorsOfHouses[last]==1,"E8 restored sensor underflow recovers at next entry");
+    tile.Cloaked_By(HousesType(31));
+    tile.Cloaked_By(HousesType(32));
+    tile.Uncloaked_By(HOUSE_NONE);
+    Check(tile.Is_Cloaked(HousesType(31)) && !tile.Is_Cloaked(HousesType(32)) &&
+        !tile.Is_Cloaked(HOUSE_NONE) && !tile.Is_Cloaked(HOUSE_FIRST),
+        "E8 invalid cloak masks never alias house zero or bit 31");
+    tile.Uncloaked_By(HousesType(31));
 }
 
 static void Missions(Actor& actor, Actor& other) {

@@ -35,9 +35,11 @@ int32_t __cdecl Pose(const Ref* ref,YR_PoseV1* out) {
     if (!out || out->struct_size<sizeof(*out)) return YR_SIM_BAD_ARGUMENT;
     auto* t=Actor(ref);
     if (!t || !t->House || !t->Techno_Type_Class()) return YR_SIM_EXPIRED;
-    const auto p=t->PositionCoord;
+    const auto anchor=YR::ECS::SpatialPosition::Read(*t);
+    const auto facing=YR::ECS::SpatialFacing::Read(*t);
+    const auto& p=anchor.point;
     *out={sizeof(*out),t->House->Fetch_ID(),t->Techno_Type_Class()->Fetch_Heap_ID(),p.X,p.Y,p.Z,
-        int(t->PrimaryFacing.Current().As_Dir256()),int(t->SecondaryFacing.Current().As_Dir256()),int(t->IsOnBridge)};
+        facing.body,facing.turret,int(anchor.layer.deck)};
     return 1;
 }
 int32_t __cdecl State(const Ref* carrier,YR_TransportStateV1* out) {
@@ -137,17 +139,14 @@ int32_t ReloadSeat(TechnoClass* h,TechnoClass* r,const Ref& carrier,const Ref& m
     const auto* type=r->Techno_Type_Class();
     if (!h->Is_Foot() || !r->IsInLimbo || r->Transporter!=h || !r->IsInTransport ||
         (carrier.kind==YR_TECHNO_UNIT && static_cast<UnitClass*>(h)->LiftedUnit==r->Fetch_ID()) ||
-        !type || type->IsManualReload || type->MaxAmmo<=0 || r->Ammo<0 || r->Ammo>=type->MaxAmmo ||
-        r->ReloadTimer!=0 || r->Deactivated || r->IsUnderEMP() || r->IsBeingWarpedOut() ||
+        !type || !YR::ECS::Magazine::Automatic(*type) || !YR::ECS::Magazine(*r).Due(*type) ||
+        r->Deactivated || r->IsUnderEMP() || r->IsBeingWarpedOut() ||
         r->TemporalTargetingMe || !h->Cargo.Is_Something_Attached()) return YR_SIM_REJECTED;
     const auto before=r->Ammo;
     r->Reload();
     if (Actor(&member,true)!=r || Actor(&carrier)!=h) return YR_SIM_EXPIRED;
-    if (r->Ammo==before) return YR_SIM_REJECTED;
-    // Zero-delay native AI still runs once per tick. Keep the same
-    // boundary across repeated requests from different providers.
-    if (r->Ammo<type->MaxAmmo && r->ReloadTimer==0) r->ReloadTimer=1;
-    return 1;
+    return YR::ECS::Magazine(*r).FinishSeat(before,r->Techno_Type_Class()->MaxAmmo)
+        ? 1 : YR_SIM_REJECTED;
 }
 int32_t __cdecl Transport(uint64_t token,const YR_TransportRequestV1* req) {
     if (!Authorized(token)) return YR_SIM_DENIED;
@@ -408,18 +407,24 @@ const YR_ActionsV1* Actions() noexcept {
     return &table.base.base.base.base;
 }
 bool ApplyTransitions(TechnoClass& actor,const HouseClass* previous) noexcept {
-    if (!N::OnSimulationThread() || !transitionsActive || N::Detail::localAccess ||
-        ReadOnlyScope::Active() || !actor.IsActive || actor.IsInLimbo || actor.Strength<=0 ||
-        actor.DestructionSettled || !actor.House || actor.Transporter || actor.IsInTransport ||
-        actor.IsBeingWarpedOut() || actor.IsWarpingIn() || previous==actor.House ||
-        (previous && !actor.Is_Foot())) return false;
+    if (!N::OnSimulationThread() || !transitionsActive || !actor.IsActive ||
+        actor.IsInLimbo || actor.Strength<=0 || actor.DestructionSettled) return false;
     const auto* type=actor.Techno_Type_Class();
     const auto* plan=type ? TransitionFor(*type) : nullptr;
+    return plan && TypeUpdates::ApplyBoundTransitions(actor,previous,type,plan)!=TypeUpdates::Result::Unchanged;
+}
+
+TypeUpdates::Result TypeUpdates::ApplyBoundTransitions(TechnoClass& actor,const HouseClass* previous,
+    const TechnoTypeClass* type,const TransitionBinding* plan) noexcept {
+    if (N::Detail::localAccess || ReadOnlyScope::Active() ||
+        !actor.House || actor.Transporter || actor.IsInTransport ||
+        actor.IsBeingWarpedOut() || actor.IsWarpingIn() || previous==actor.House ||
+        (previous && !actor.Is_Foot())) return Result::Unchanged;
     const uint32_t reasons=previous ? YR_TRANSITION_CAPTURE : (YR_TRANSITION_AMMO|YR_TRANSITION_HEALTH);
     if (!plan || !(plan->mask & reasons) ||
-        N::Scenario().phase!=N::Phase::Running || !Active()) return false;
+        N::Scenario().phase!=N::Phase::Running || !Active()) return Result::Unchanged;
     const Ref ref=TechnoRefs::Make(actor);
-    if (!ref.registration) return false;
+    if (!ref.registration) return Result::Unchanged;
     ReadOnlyScope guard;
     auto apply=[&](uint32_t reason) {
         if (!plan || !(plan->mask&reason)) return false;
@@ -433,24 +438,25 @@ bool ApplyTransitions(TechnoClass& actor,const HouseClass* previous) noexcept {
         return to && Actor(&ref)==&actor && actor.Techno_Type_Class()==type &&
             actor.House && actor.House->Fetch_ID()==input.owner && Convert_Actor_Type(actor,*to);
     };
-    if (previous) return apply(YR_TRANSITION_CAPTURE);
+    if (previous) return apply(YR_TRANSITION_CAPTURE) ? Result::Converted : Result::Unchanged;
     const bool healthFirst=Battle::UnitRule(YR_B_RULE_HEALTH_FIRST,actor,nullptr,0,0,1,
                                             actor.Ammo,actor.Strength)!=0;
     const bool changed=healthFirst ? apply(YR_TRANSITION_HEALTH) :
                                     type->MaxAmmo>0 && apply(YR_TRANSITION_AMMO);
     if (changed) {
-        if (Actor(&ref)!=&actor) return true;
+        if (Actor(&ref)!=&actor) return Result::Retired;
         type=actor.Techno_Type_Class();
         plan=type ? TransitionFor(*type) : nullptr;
     }
-    return (healthFirst ? (type && type->MaxAmmo>0 && apply(YR_TRANSITION_AMMO)) :
-                          apply(YR_TRANSITION_HEALTH)) || changed;
+    const bool second=healthFirst ? (type && type->MaxAmmo>0 && apply(YR_TRANSITION_AMMO)) :
+                                   apply(YR_TRANSITION_HEALTH);
+    if (second && cargoWatchActive && Actor(&ref)!=&actor) return Result::Retired;
+    return changed || second ? Result::Converted : Result::Unchanged;
 }
 
 void SeatedReload(InfantryClass& rider) noexcept {
     const auto* type=rider.Techno_Type_Class();
-    if (!type || type->IsManualReload || type->MaxAmmo<=0 || rider.Ammo<0 ||
-        rider.Ammo>=type->MaxAmmo || rider.ReloadTimer!=0) return;
+    if (!type || !YR::ECS::Magazine::Automatic(*type) || !YR::ECS::Magazine(rider).Due(*type)) return;
     bool applied=false;
     if (!Parameter(rider,YR_PARAM_SEATED_RELOAD,0,0,1,&applied) || !applied) return;
     auto* host=rider.Transporter;

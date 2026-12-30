@@ -7,6 +7,9 @@
 #include "swizzle.h"
 #include "vector.h"
 #include <new>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persistence/reference_kind.h"
+#endif
 
 SwizzleManagerClass Swizzler;
 
@@ -200,6 +203,7 @@ void SwizzleManagerClass::Process_Tables(void)
 
 	// Validate every reference before publishing any restored addresses.
 	int mapping = 0;
+    int claimed = -1;
 	for (int i = 0; i < RequestTable.Count(); ++i) {
 		while (mapping < PointerTable.Count() && PointerTable[mapping].ID < RequestTable[i].ID) {
 			++mapping;
@@ -212,8 +216,13 @@ void SwizzleManagerClass::Process_Tables(void)
 		if (mapping == PointerTable.Count() || PointerTable[mapping].ID != RequestTable[i].ID) {
 			return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
 		}
-		if (RequestTable[i].Type != -1 && RequestTable[i].Type != PointerTable[mapping].Type) {
-			return DISP_E_TYPEMISMATCH;
+        const int expected = RequestTable[i].Type;
+        if (!NativeSave::AcceptsReference(expected, PointerTable[mapping].Type)) return DISP_E_TYPEMISMATCH;
+        // Requests are grouped by saved ID. Ordinary aliases may interleave,
+        // but two exclusive owners of the same record are never valid.
+        if (NativeSave::ExclusiveReference(expected)) {
+            if (mapping == claimed) return STG_E_INVALIDHEADER;
+            claimed = mapping;
 #else
 
 		int pointer_count = PointerTable.Count();

@@ -28,8 +28,9 @@ struct DetailScope {
     int width,height,left,top;
     uint64_t provider{};
     int reads{},pictures{};
+    bool Current() const noexcept;
     bool Take(uint64_t key,bool image) noexcept {
-        if (!key) return false;
+        if (!key || !Current()) return false;
         if (key!=provider) { provider=key; reads=32; pictures=22; }
         auto& count=image ? pictures : reads;
         if (!count) return false;

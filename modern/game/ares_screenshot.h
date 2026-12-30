@@ -3,6 +3,9 @@
 #pragma once
 
 #include "dsurface.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+#include "game/gpu_sprite_batch.h"
+#endif
 #include "../windows_file.h"
 #include "cpu_policy.h"
 #include "debug_log.h"
@@ -214,9 +217,14 @@ inline bool Capture_Surface(HWND window, DSurface &surface, Image &image)
     }
     const int bytes = surface.Bytes_Per_Pixel();
     if (!image.Prepare(width, height, bytes, r, g, b)) return false;
-    // A normal read lock resolves deferred sprites. The presentation callback
-    // alone would expose the uncomposited base layer.
+    // Resolve all deferred sprites before copying. The writer owns only
+    // image.pixels. Keeping a permanent pixel-borrow tag for this one local
+    // read would disable incremental color updates until surface destruction.
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+    const void *src = YR::Display::Lock_Frame_Copy(surface, Point2D(x, y));
+#else
     const void *src = surface.Lock(Point2D(x, y));
+#endif
     if (!src) return false;
     const bool copied = bytes == surface.Bytes_Per_Pixel() && image.Copy(src, surface.Stride());
     const Rect unchanged(0, 0, 0, 0);

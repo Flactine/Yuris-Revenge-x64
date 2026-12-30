@@ -652,7 +652,13 @@ bool CCINIClass::Put_Owners(char const * section, char const * entry, int value)
 
 	for (HousesType house = HOUSE_FIRST; house < HouseTypes.Count(); house++) {
 		HouseTypeClass * type = HouseTypes[house];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (value & YR::ECS::Country::Bit(type->House)) {
+			const auto used = strlen(buffer);
+			if (used + (used != 0) + strlen(type->Name()) >= sizeof(buffer)) return false;
+#else
 		if ((value & (1 << type->House)) != 0) {
+#endif
 			if (buffer[0] != '\0') {
 				strcat(buffer, ",");
 			}

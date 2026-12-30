@@ -7,6 +7,8 @@ namespace YR::Common::Production::Engine {
 // Engine transitions only. UI input must go through EventClass.
 struct Orders {
     static Phase State(FactoryClass &);
+    static int ClockDelay(FactoryClass const &, bool afterTick = false);
+    static void AdjustRate(FactoryClass &);
     static TechnoTypeClass const *Queued(FactoryClass const &, int offset);
     static bool Enqueue(FactoryClass &, TechnoTypeClass const &);
     static Cancellation Remove(FactoryClass &, int offset, TechnoTypeClass const &expected);

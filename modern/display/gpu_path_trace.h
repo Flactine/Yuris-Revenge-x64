@@ -8,6 +8,8 @@
 
 namespace YR::Display {
 
+inline thread_local bool suppressGpuPathTrace{};
+
 struct GpuReplayAccess {
     const char* caller;
     int x = 0, y = 0, width = 0, height = 0;
@@ -43,6 +45,7 @@ inline bool Fast_Gpu_Trace() noexcept
 inline void Trace_Gpu_Path(const char* operation, const char* reason, std::size_t commands = 0,
     std::size_t pixels = 0, long result = 0, const GpuReplayAccess* access = nullptr) noexcept
 {
+    if (suppressGpuPathTrace) return;
     if (auto* stream = Gpu_Path_Output()) {
         const bool fast = Fast_Gpu_Trace();
         if (access && fast) {

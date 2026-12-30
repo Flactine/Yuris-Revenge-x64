@@ -58,12 +58,17 @@ int CheckWorldFrameReturns()
     std::array<unsigned short, w * h> pixels{};
     const Rgb565FrameView view{pixels.data(), w, h, w * 2};
     const auto target = WorldFrameTarget::Current(w, h);
+    YR::ECS::ActorSources actors;
+    actors.Include({{target.world, 2}, 71, 31, 0, 0, w, h});
     const auto seed = [&](PublishedScene& scene) {
         scene.width = w;
         scene.height = h;
         scene.Dispatch_Base(0, 0);
         scene.hudStart = 1;
         scene.changes = {31, 30};
+        scene.render.worldEnd = 1;
+        scene.actors.Append(YR::ECS::ActorPass::Body, 0, 1, 0);
+        scene.actors.Bind(actors, scene.publication.Version());
     };
     const auto replace = [&](PublishedScene& scene) {
         scene.publication.Replace(); // Before even a failed first append.
@@ -82,6 +87,10 @@ int CheckWorldFrameReturns()
         scene.water.tick = 83;
         scene.prefix.id = 47;
         scene.incomplete = {1, 1, 2, 1};
+        scene.render.worldEnd = 0;
+        scene.actors = {};
+        scene.actors.Append(YR::ECS::ActorPass::Status, 0, 1, 0);
+        scene.actors.Bind(actors, scene.publication.Version());
     };
     const auto accept = [](const auto&, const auto*) { return S_OK; };
     for (unsigned mode = 0; mode != 5; ++mode) {
@@ -108,7 +117,9 @@ int CheckWorldFrameReturns()
                 scene.changes.color == ScenePlaneRect{1, 1, 3, 2} &&
                 scene.changes.scroll.planes == ScenePlaneScroll::All &&
                 scene.bar && scene.bar->resident && scene.uploaded &&
-                scene.water.tick == 83 && scene.prefix.id == 47 && scene.incomplete == Rect(1, 1, 2, 1);
+                scene.water.tick == 83 && scene.prefix.id == 47 && scene.incomplete == Rect(1, 1, 2, 1) &&
+                scene.actors.Has(YR::ECS::ActorPass::Status) && !scene.actors.Has(YR::ECS::ActorPass::Body) &&
+                scene.actors.CanDetach(target.world, scene.publication.Version(), 0, 0, 1, 0, 0);
         };
         HRESULT status = E_ABORT;
         if (mode == 1) slot.Reset();
@@ -132,7 +143,8 @@ int CheckWorldFrameReturns()
         const auto next = slot.Ticket();
         if (next == ticket || slot.ReturnTo(scene, ticket, S_OK) != WorldReturn::Ignored ||
             !slot.Owns(next) || slot.Consume(ticket, target, accept) != E_ABORT ||
-            slot.ReturnTo(scene, next, E_ABORT) != WorldReturn::Retry)
+            slot.ReturnTo(scene, next, E_ABORT) != WorldReturn::Retry ||
+            !scene.actors.Has(YR::ECS::ActorPass::Status) || scene.actors.Has(YR::ECS::ActorPass::Body))
             return Fail(stage, "late ticket disturbed next flight");
     }
     {
@@ -146,9 +158,59 @@ int CheckWorldFrameReturns()
         if (slot.Consume(ticket, target, accept) != S_OK ||
             slot.ReturnTo(scene, ticket, S_OK) != WorldReturn::Superseded ||
             !scene.commands.empty() || !scene.rows.empty() || !scene.depth.empty() ||
-            scene.changes.revision != 31 || scene.uploaded || scene.publication.Detached())
+            !scene.actors.Empty() || scene.changes.revision != 31 || scene.uploaded || scene.publication.Detached())
             return Fail(stage, "empty replacement resurrected old stream");
     }
+    // The producer may resume after the view is handed off. Refusal must
+    // leave these exact bytes available to the in-paint fallback, whereas
+    // acceptance pins the packet until the owner acknowledges the join.
+    for (unsigned mode = 0; mode != 4; ++mode) {
+        PublishedScene scene;
+        seed(scene);
+        WorldFrameSlot slot;
+        const auto* stream = scene.commands.data();
+        pixels[0] = 29;
+        if (!slot.Seal(scene, view, false, target)) return Fail(stage, "seal for handoff");
+        const auto ticket = slot.Ticket();
+        SpriteRasterInput held{};
+        const auto begin = [&](const SpriteRasterInput& packet, const SceneColors888*) noexcept {
+            held = packet;
+            return mode != 0;
+        };
+        if (slot.Dispatch(ticket, begin) != (mode != 0) || held.commands.data() != stream ||
+            held.planes.color == view.pixels || !held.planes.color || held.stagedBins || !scene.actors.Empty())
+            return Fail(stage, "wrong handoff stream");
+        pixels[0] = 61;
+        if (mode == 0) {
+            if (slot.FinishDispatch(ticket, true) || slot.Consume(ticket, target,
+                    [&](const SpriteRasterInput& packet, const SceneColors888*) {
+                        return packet.commands.data() == stream && packet.planes.color == held.planes.color &&
+                            static_cast<const unsigned short*>(packet.planes.color)[0] == 29 ? S_OK : E_FAIL;
+                    }) != S_OK || slot.ReturnTo(scene, ticket, S_OK) != WorldReturn::Confirmed)
+                return Fail(stage, "declined handoff lost the synchronous draw");
+            if (!scene.actors.Has(YR::ECS::ActorPass::Body)) return Fail(stage, "declined handoff lost actor layers");
+            continue;
+        }
+        if (slot.FinishDispatch({}, true) || slot.Dispatch(ticket, begin) ||
+            slot.Consume(ticket, target, accept) != E_ABORT ||
+            slot.ReturnTo(scene, ticket, E_ABORT) != WorldReturn::Ignored)
+            return Fail(stage, "premature release of in-flight view");
+        if (mode == 2) replace(scene);
+        if (mode == 3) slot.Reset();
+        if (held.commands.data() != stream || static_cast<const unsigned short*>(held.planes.color)[0] != 29 ||
+            slot.FinishDispatch(ticket, mode != 2) != (mode == 1) || slot.FinishDispatch(ticket, true))
+            return Fail(stage, "handoff mutated or completed twice");
+        const auto result = slot.ReturnTo(scene, ticket, mode == 1 ? S_OK : E_ABORT);
+        if (slot.Ticket() || scene.publication.Detached() ||
+            (mode == 1 && (result != WorldReturn::Confirmed || scene.commands.data() != stream ||
+                !scene.actors.Has(YR::ECS::ActorPass::Body))) ||
+            (mode == 2 && (result != WorldReturn::Superseded || scene.bytes.size() != 3 || !scene.uploaded ||
+                !scene.actors.Has(YR::ECS::ActorPass::Status) || scene.actors.Has(YR::ECS::ActorPass::Body))) ||
+            (mode == 3 && (result != WorldReturn::Retry || scene.commands.data() != stream ||
+                !scene.actors.Has(YR::ECS::ActorPass::Body))))
+            return Fail(stage, "wrong owner on handoff return");
+    }
+    pixels[0] = 0;
     // TrySubmit must apply the same rule on normal, failed and throwing callbacks.
     for (unsigned mode = 0; mode != 3; ++mode) {
         PublishedScene scene;
@@ -157,7 +219,7 @@ int CheckWorldFrameReturns()
         HRESULT status = E_UNEXPECTED;
         bool threw = false;
         try {
-            if (!slot.TrySubmit(scene, view, false, status, [&](const auto&, const auto*) -> HRESULT {
+            if (!slot.TrySubmit(scene, view, false, target, status, [&](const auto&, const auto*) -> HRESULT {
                     replace(scene);
                     if (mode == 2) throw std::bad_alloc();
                     return mode == 1 ? E_OUTOFMEMORY : S_OK;
@@ -167,7 +229,8 @@ int CheckWorldFrameReturns()
             slot.Ticket() || scene.publication.Detached() || scene.commands.size() != 1 ||
             scene.depth.size() != w * h || scene.depth.front() != 53 ||
             scene.alpha.front() != 19 || scene.changes.revision != 31 || scene.changes.previousRevision != 29 ||
-            !scene.uploaded || !scene.bar || !scene.bar->resident || scene.incomplete != Rect(1, 1, 2, 1))
+            !scene.uploaded || !scene.bar || !scene.bar->resident || scene.incomplete != Rect(1, 1, 2, 1) ||
+            !scene.actors.Has(YR::ECS::ActorPass::Status) || scene.actors.Has(YR::ECS::ActorPass::Body))
             return Fail(stage, "TrySubmit changed replacement or stranded ticket");
     }
     // Independent publishers can issue consecutive revisions at the same
@@ -178,11 +241,11 @@ int CheckWorldFrameReturns()
         seed(second);
         WorldFrameSlot slot;
         HRESULT status = E_UNEXPECTED;
-        if (!slot.TrySubmit(first, view, false, status, accept) || status != S_OK)
+        if (!slot.TrySubmit(first, view, false, target, status, accept) || status != S_OK)
             return Fail(stage, "seed first publisher");
         second.changes = {32, 31};
         pixels.front() = 77;
-        if (!slot.TrySubmit(second, view, false, status, [](const SpriteRasterInput& input, const SceneColors888*) {
+        if (!slot.TrySubmit(second, view, false, target, status, [](const SpriteRasterInput& input, const SceneColors888*) {
                 return static_cast<const unsigned short*>(input.planes.color)[0] == 77 ? S_OK : E_FAIL;
             }) || status != S_OK || slot.CopiedBytes() != w * h * sizeof(unsigned short))
             return Fail(stage, "reused color from another publisher");
@@ -212,6 +275,11 @@ int CheckWorldFrameReturns()
         if (!prepared.Begin(scene.publication, current.device, 30, w, h, scene.commands))
             return Fail(stage, "geometry not released after submit");
         scene.publication.Replace();
+        // A fresh dynamic layer on the replacement publication. Only the
+        // earlier geometry job still carries the previous source version.
+        scene.actors = {};
+        scene.actors.Append(YR::ECS::ActorPass::Body, 0, 1, 0);
+        scene.actors.Bind(actors, scene.publication.Version());
         if (!slot.Seal(scene, view, false, current, &prepared) || prepared.Ticket())
             return Fail(stage, "replacement geometry seal");
         const auto retry = slot.Consume(slot.Ticket(), current,
@@ -533,14 +601,71 @@ int CheckWorldFrameTransitions()
     scene.water.tick = 265;
     scene.prefix.id = 73;
     scene.changes = {1};
+    YR::ECS::ActorSources actorSources;
+    actorSources.Include({{target.world, 2}, 71, 265, 0, 0, w, h});
+    scene.render.worldEnd = 1;
+    scene.actors.Append(YR::ECS::ActorPass::Body, 0, 1, scene.projections.size());
+    scene.actors.Bind(actorSources, scene.publication.Version());
     const auto* stream = scene.commands.data();
     WorldFrameSlot slot;
+    // Exercise rejection at the real detach boundary. None of these proofs
+    // may move the commands or their immutable model/shadow owners away from
+    // the native fallback, and a failed attempt must not claim a ticket.
+    const auto boundActors = scene.actors;
+    const auto rejectedActors = [&](auto mutate) {
+        const auto prefix = scene.prefix;
+        const auto worldEnd = scene.render.worldEnd;
+        const auto* projections = scene.projections.data();
+        mutate();
+        const bool accepted = slot.Seal(scene, view, false, target);
+        const bool intact = !accepted && !slot.Ticket() && !scene.publication.Detached() &&
+            scene.commands.data() == stream && scene.commands.size() == 1 &&
+            scene.projections.data() == projections && scene.projections.size() == 2;
+        if (accepted) slot.ReturnTo(scene, slot.Ticket(), E_ABORT);
+        scene.actors = boundActors;
+        scene.prefix = prefix;
+        scene.render.worldEnd = worldEnd;
+        return intact;
+    };
+    if (!rejectedActors([&] { scene.prefix.commands = 1; }) ||
+        !rejectedActors([&] { scene.render.worldEnd = 0; }) ||
+        !rejectedActors([&] { scene.actors.Append(YR::ECS::ActorPass::Status, 0, 1, 2); }) ||
+        !rejectedActors([&] { scene.actors.Append(YR::ECS::ActorPass::Body, 0, 2, 2); }) ||
+        !rejectedActors([&] { scene.actors.Append(YR::ECS::ActorPass::Body, 0, 1, 3); }) ||
+        !rejectedActors([&] {
+            scene.actors = {};
+            scene.actors.Append(YR::ECS::ActorPass::Body, 1, 1, 2);
+            scene.actors.Bind(actorSources, scene.publication.Version());
+        })) return Fail(stage, "actor command, terrain, status or projection range detached");
+    if (!rejectedActors([&] { scene.actors.Bind(actorSources, scene.publication.Version() + 1); }) ||
+        !rejectedActors([&] {
+            auto stale = actorSources;
+            ++stale.frame.view.world;
+            scene.actors.Bind(stale, scene.publication.Version());
+        }) || !rejectedActors([&] {
+            auto mixed = actorSources;
+            auto next = mixed.frame;
+            ++next.tick;
+            mixed.Include(next);
+            scene.actors = {};
+            scene.actors.Append(YR::ECS::ActorPass::Body, 0, 1, 2);
+            scene.actors.Bind(mixed, scene.publication.Version());
+        }) || !rejectedActors([&] {
+            scene.actors = {};
+            scene.actors.Append(YR::ECS::ActorPass::Body, 0, 1, 2);
+        })) return Fail(stage, "unbound, mixed or stale actor publication detached");
+    auto missingOwner = scene.voxels.back();
+    scene.voxels.pop_back();
+    const bool refusedMissingOwner = rejectedActors([] {});
+    scene.voxels.push_back(std::move(missingOwner));
+    if (!refusedMissingOwner) return Fail(stage, "actor projection detached without its owner");
     unsigned calls = 0;
     const auto draw = [&](const SpriteRasterInput& input, const SceneColors888* colors) {
         ++calls;
         if (input.commands.data() != stream || !colors || !colors->Matches(input.tables) ||
             input.voxels.size() != 2 || input.voxels.front().parts.size() != 2 ||
-            input.water.tick != 265 || input.planes.terrain.id != 73 || input.planes.pitch != w * 2)
+            input.water.tick != 265 || input.planes.terrain.id != 73 || input.planes.pitch != w * 2 ||
+            !scene.actors.Empty())
             return E_FAIL;
         const auto& pose = input.voxels.front();
         const auto layers = pose.parts[0].extra.View();
@@ -557,8 +682,11 @@ int CheckWorldFrameTransitions()
     };
     HRESULT status = E_FAIL;
     const auto check = [&](std::size_t copied) {
-        return slot.TrySubmit(scene, view, false, status, draw) && status == S_OK && slot.CopiedBytes() == copied &&
-            scene.commands.data() == stream && scene.indexed.Matches(scene.tables);
+        return slot.TrySubmit(scene, view, false, target, status, draw) && status == S_OK && slot.CopiedBytes() == copied &&
+            scene.commands.data() == stream && scene.indexed.Matches(scene.tables) &&
+            scene.actors.Has(YR::ECS::ActorPass::Body) &&
+            scene.actors.CanDetach(target.world, scene.publication.Version(), scene.prefix.commands,
+                scene.render.worldEnd, scene.hudStart, scene.voxels.size(), scene.projections.size());
     };
     base[0] = 13;
     if (!check(full)) return Fail(stage, "seed or resource binding");
@@ -588,7 +716,8 @@ int CheckWorldFrameTransitions()
         return Fail(stage, "confirmed stream return");
     scene.water.tick = 265;
     scene.prefix.id = 73;
-    if (status != S_OK) return Fail(stage, "producer changed sealed metadata");
+    if (status != S_OK || !scene.actors.Has(YR::ECS::ActorPass::Body))
+        return Fail(stage, "producer changed sealed metadata or actor layers");
 
     // An unmatched predecessor or a failed submit always needs a fresh seed.
     scene.changes = {5, 4};
@@ -597,12 +726,12 @@ int CheckWorldFrameTransitions()
     scene.changes = {6, 5, {7, 0, 8, 1}};
     base[7] = 60;
     const auto fail = [](const auto&, const auto*) { return E_OUTOFMEMORY; };
-    if (!slot.TrySubmit(scene, view, false, status, fail) || status != E_OUTOFMEMORY ||
+    if (!slot.TrySubmit(scene, view, false, target, status, fail) || status != E_OUTOFMEMORY ||
         slot.CopiedBytes() != 2 || scene.commands.data() != stream || scene.changes.previousRevision != 5 ||
         scene.changes.color.right != 8 || !check(full)) return Fail(stage, "failed submission or retry");
     scene.changes = {7, 6};
     try {
-        slot.TrySubmit(scene, view, false, status, [](const auto&, const auto*) -> HRESULT { throw std::bad_alloc(); });
+        slot.TrySubmit(scene, view, false, target, status, [](const auto&, const auto*) -> HRESULT { throw std::bad_alloc(); });
         return Fail(stage, "exception not propagated");
     } catch (const std::bad_alloc&) {
         if (scene.commands.data() != stream || !check(full)) return Fail(stage, "unwind did not return storage");
@@ -639,7 +768,7 @@ int CheckWorldFrameTransitions()
     if (!check(full)) return Fail(stage, "reset");
     scene.changes = {10, 9};
     const auto skip = [&](bool paused = false) {
-        return !slot.TrySubmit(scene, view, paused, status, draw) && scene.commands.data() == stream;
+        return !slot.TrySubmit(scene, view, paused, target, status, draw) && scene.commands.data() == stream;
     };
     if (!skip(true)) return Fail(stage, "pause");
     scene.bar.emplace();
@@ -678,7 +807,7 @@ int CheckWorldFrameTransitions()
     scene.width = scene.height = 4096;
     if (slot.Seal(scene, {base.data(), 4096, 4096, 8192}, false, WorldFrameTarget::Current(4096, 4096)) ||
         scene.commands.data() != stream) return Fail(stage, "color memory limit");
-    std::puts("PASS sealed world: delayed pixels, sparse copy, resource ownership, retry, generation and fallback.");
+    std::puts("PASS sealed world: delayed pixels, sparse copy, actor layers, resource ownership, retry, generation and fallback.");
     return 0;
 }
 
@@ -713,14 +842,18 @@ int CheckFrameOverlays(Device& owner)
     radar.Replay(reference.color.data() + 2 * reference.stride + 1, reference.stride);
 
     auto& extension = scene.render;
-    extension.frame.width = w;
-    extension.frame.height = h;
-    extension.frame.right = w;
-    extension.frame.bottom = h;
-    extension.frame.scenario = target.scenario;
-    extension.frame.device.generation = target.device;
-    extension.frame.tick = 81;
+    scene.water = {107, -28, 2.f, 0.5f, 0.25f, true, 81};
+    scene.water.screenWidth = 2 * w;
+    scene.water.daylight = 0xcceeffu;
+    scene.water.surface.clouds = 0.25f;
+    scene.water.cloudTime = 3.5f;
+    scene.water.rayX = -0.5f;
+    scene.water.sunStrength = 0.75f;
+    extension.world = target.world;
     extension.worldEnd = extension.count = 1;
+    extension.frame = CaptureWorldView(scene).ExtensionFrame(
+        {sizeof(YR_RenderDeviceInfoV1), YR_RENDER_DX11 | YR_RENDER_VISIBLE_WORLD, target.device});
+    extension.frame.scenario = target.scenario;
     extension.passes[0] = {std::make_shared<RenderProgram>(), {}};
     extension.passes[0].parameters.words[23] = 0x11223344;
     std::weak_ptr<RenderProgram> program = extension.passes[0].program;
@@ -741,6 +874,27 @@ int CheckFrameOverlays(Device& owner)
     target.bloom.intensity = 0.78f;
     target.rgb888 = true;
     scene.layers.Bind(&radar);
+    const auto original = extension.frame;
+    const auto rejected = [&](auto change) {
+        auto changed = target;
+        change(extension.frame, changed);
+        const bool accepted = slot.Seal(scene, view, false, changed);
+        extension.frame = original;
+        return !accepted && !scene.publication.Detached() && scene.commands.size() == 2;
+    };
+    if (!rejected([](auto&, auto& t) { ++t.device; }) ||
+        !rejected([](auto&, auto& t) { ++t.scenario; }) ||
+        !rejected([](auto& f, auto&) { ++f.tick; }) ||
+        !rejected([](auto& f, auto&) { ++f.origin_y; }) ||
+        !rejected([](auto& f, auto&) { --f.right; }) ||
+        !rejected([](auto& f, auto&) { ++f.screen_width; }) ||
+        !rejected([](auto& f, auto&) { f.native_effects ^= YR_RENDER_WATER; }) ||
+        !rejected([](auto& f, auto&) { f.sunlight = 0.f; }) ||
+        !rejected([](auto& f, auto&) { f.cloud_seconds = 0.f; }))
+        return Fail(stage, "mismatched extension view detached stream");
+    ++extension.world;
+    if (slot.Seal(scene, view, false, target)) return Fail(stage, "stale extension world accepted");
+    extension.world = target.world;
     const bool sealed = slot.Seal(scene, view, false, target);
     nativeShake = priorShake;
     const auto& settings = slot.Presentation();
@@ -752,14 +906,23 @@ int CheckFrameOverlays(Device& owner)
     extension.passes[0].program->active = false;
     extension.Clear();
     extension.frame.tick = 90;
+    scene.water = {};
+    scene.water.tick = 90;
     extension.passes[0].parameters.words[23] = 0;
     std::fill(source.begin(), source.end(), 0xdead);
     Dx11SpriteRaster raster;
     const auto draw = [&](const SpriteRasterInput& input, const SceneColors888*) {
         if (!input.radar || input.radar == &radar || input.radar->Resolve(0) != 0x7c09 ||
             input.commands.size() != 2 || input.commands.back().mode != SceneRasterMode::Radar ||
-            !input.render || input.render == &extension || input.render->count != 1 ||
+            !input.render || input.render == &extension || input.render->world != target.world || input.render->count != 1 ||
             input.render->worldEnd != 1 || input.render->frame.tick != 81 ||
+            input.water.tick != 81 || !input.water.enabled || input.water.x != 107 || input.water.y != -28 ||
+            input.render->frame.origin_x != input.water.x || input.render->frame.origin_y != input.water.y ||
+            input.render->frame.screen_width != 2 * w || input.render->frame.screen_height != h ||
+            input.render->frame.daylight_rgb != 0xcceeffu || input.water.daylight != 0xcceeffu ||
+            input.render->frame.sun_ray_x != -0.5f || input.water.sunStrength != 0.75f ||
+            input.water.cloudTime != 3.5f || input.render->frame.cloud_seconds != input.water.cloudTime ||
+            input.planes.world != ScenePlaneRect{0,0,w,h} ||
             input.render->passes[0].parameters.words[23] != 0x11223344 ||
             weather.expired() || input.render->passes[0].impacts != weather.lock() ||
             input.render->passes[0].impactCount != 1 || input.render->passes[0].impacts->events[0].tick != 81 ||

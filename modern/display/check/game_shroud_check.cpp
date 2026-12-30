@@ -242,7 +242,7 @@ bool Compare_GPU(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceCon
         published.changes = changes;
         HRESULT result = E_ABORT;
         const Rgb565FrameView frame{pixels, Width, Height, input.planes.pitch};
-        const bool used = slot.TrySubmit(published, frame, false, result,
+        const bool used = slot.TrySubmit(published, frame, false, WorldFrameTarget::Current(Width, Height), result,
             [&](const SpriteRasterInput& owned, const SceneColors888*) {
                 if (published.shroud.Source() != mask || !owned.planes.alphaSource ||
                     owned.planes.alphaSource == mask || !owned.planes.alpha.empty())

@@ -68,6 +68,8 @@ static void Check_Armor_Types()
     Check(!wh.Versus(ice) && wh.Can_Force_Fire(ice) && wh.Can_Retaliate(ice) && wh.Can_Passive_Acquire(ice) &&
         Modify_Damage(100, &wh, unit.Armor, 0) == 50 && Modify_Damage(100, &wh, ice, 0) == 0,
         "custom armor applies damage separately from all three targeting flags");
+    Check(Modify_Damage(101,&wh,layer,0)==50 && Modify_Damage(-101,&wh,ice,7)==-101 &&
+          !Modify_Damage(-101,&wh,ice,8),"E8 armor alias and legacy repairs before rules overlay");
     Check(!wh.Versus(static_cast<ArmorType>(INT_MIN)) && !wh.Versus_Flags(static_cast<ArmorType>(INT_MAX)) &&
         wh.Versus(Armor_From_Name("Loop")) == 1 && wh.Versus(Armor_From_Name("Missing")) == 1,
         "cycles, missing parents and invalid armor IDs remain bounded");
@@ -87,6 +89,21 @@ static void Check_Armor_Types()
         wh.Versus(layer) == 1.5 && !wh.Can_Passive_Acquire(layer) && wh.Can_Passive_Acquire(late) &&
         wh.Versus_Flags(ice) == AresArmor::All,
         "map damage and targeting overrides propagate to children only");
+    Check(Modify_Damage(101,&wh,layer,0)==151 && Modify_Damage(101,&wh,late,0)==151,
+          "E8 armor hits read refreshed Verses after map override");
+    {
+        const float spread=wh.SpreadFactor,edge=wh.PercentAtMax;
+        const int cap=rules.MaxDamage;
+        wh.SpreadFactor=1.f;
+        wh.PercentAtMax=.5f;
+        rules.MaxDamage=60;
+        Check(Modify_Damage(101,&wh,layer,128)==60 && Modify_Damage(51,&wh,layer,128)==57 &&
+              !Modify_Damage(51,&wh,static_cast<ArmorType>(INT_MAX),128),
+              "E8 custom armor applies after distance and before the damage cap");
+        wh.SpreadFactor=spread;
+        wh.PercentAtMax=edge;
+        rules.MaxDamage=cap;
+    }
     IStream *stream = nullptr;
     bool ok = SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) &&
         SUCCEEDED(rules.Save(stream)) && SUCCEEDED(wh.Save(stream, FALSE)) &&

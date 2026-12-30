@@ -11,6 +11,9 @@
 #endif
 #include "globals.h"
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ecs/spatial.h"
+#endif
 #include "fly.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/unit_runtime.h"
@@ -509,10 +512,16 @@ void FlyLocomotionClass::Movement_AI(void)
 
 		int bridge_height = 0;
 		int current_height = LinkedTo->HeightAGL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bridge_height = YR::ECS::SpatialLayer{LinkedTo->IsOnBridge}.FlightOffset(current_height,
+			[this] { return Map[LinkedTo->Get_Coord()].IsUnderBridge; });
+		current_height -= bridge_height;
+#else
 		if (!LinkedTo->IsOnBridge && current_height >= BRIDGE_LEPTON_HEIGHT && Map[(Coord const &)LinkedTo->PositionCoord].IsUnderBridge) {
 			current_height -= BRIDGE_LEPTON_HEIGHT;
 			bridge_height = BRIDGE_LEPTON_HEIGHT;
 		}
+#endif
 
 		Coord dest = DestinationCoord;
 		Coord cur = LinkedTo->PositionCoord;
@@ -734,9 +743,14 @@ void FlyLocomotionClass::Rotation_AI(void)
 bool FlyLocomotionClass::Process_Take_Off(void)
 {
 	int height = LinkedTo->HeightAGL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	height -= YR::ECS::SpatialLayer{LinkedTo->IsOnBridge}.FlightOffset(height,
+		[this] { return Map[LinkedTo->Get_Coord()].IsUnderBridge; });
+#else
 	if (!LinkedTo->IsOnBridge && Map[(Coord const &)LinkedTo->PositionCoord].IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
 		height -= BRIDGE_LEPTON_HEIGHT;
 	}
+#endif
 
 	IFlyControlPtr flyctrl(LinkedTo);
 	int landing_altitude = 0;

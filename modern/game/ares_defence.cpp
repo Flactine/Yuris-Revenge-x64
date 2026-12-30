@@ -3,6 +3,8 @@
 #include "always.h"
 #include "geometry.h"
 #include "ares_defence.h"
+#include "game/engine_combat.h"
+#include "game/ecs/projectile_impact.h"
 #include "globals.h"
 #include "_rules.h"
 #include "rules.h"
@@ -225,10 +227,12 @@ bool HitOccupant(BulletClass &bullet, BuildingClass &target, int damage, TechnoC
     if (!count || fort.PassThrough <= 0 || (bullet.Class->SubjectToTrenches && !Chance(fort.PassThrough))) return false;
     auto victim = target.Occupants[Scen->RandomNumber(0, count - 1)];
     bool fatal = Chance(fort.FatalRate);
-    const double scaled = static_cast<double>(damage) * fort.Multiplier;
-    int amount = fatal ? victim->Strength : scaled >= INT_MAX ? INT_MAX :
-        scaled <= -INT_MAX ? -INT_MAX : std::isfinite(scaled) ? static_cast<int>(scaled) : 0;
+    int amount = YR::ECS::ProjectileImpact::OccupantDamage(damage,fort.Multiplier,fatal,victim->Strength);
+    const YR::Common::Combat::Engine::Identity building(&target);
+    const bool active = target.IsActive, placed = !target.IsInLimbo;
     if (victim->Take_Damage(amount, 0, bullet.Warhead, source, fatal, true, house) == RESULT_DESTROYED) {
+        // The hit may also have retired or replaced the enclosing building.
+        if (!building.Matches(&target) || (active && !target.IsActive) || (placed && target.IsInLimbo)) return true;
         target.Occupants.Delete(victim);
         target.FiringOccupantIndex = 0;
         SyncRaid(target);

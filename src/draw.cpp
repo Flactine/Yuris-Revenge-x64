@@ -17,9 +17,7 @@
 #include "shapeset.h"
 #if defined(YR_X64_DX11)
 #include "game/gpu_panel.h"
-#include "game/seasonal_art.h"
-#include "game/gpu_shroud.h"
-#include "game/view_cull.h"
+#include "game/shape_submit.h"
 #include "display/bloom_settings.h"
 #endif
 
@@ -43,9 +41,7 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	}
 	if (shp == NULL) return;
 
-	Rect surfrect = surface.Get_Rect();
-	Rect bounds = window;
-	bounds = Intersect(window, surfrect);
+	Rect bounds = Intersect(window, surface.Get_Rect());
 	if (bounds.Width <= 0 || bounds.Height <= 0) return;
 
 	convert.Set_Remap(remap);
@@ -53,21 +49,13 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	if (YR::Display::SidebarPanelScope::current && !remap && !z_shapefile && !tint_color &&
 		YR::Display::Try_Queue_Panel_Art(surface, convert, shapefile, shapenum, point, window, flags)) return;
 	YR::Display::BloomPaletteScope palette(YR::Display::bloomEmission > 0 ? convert.Get_Bloom_Table() : nullptr);
-#endif
+	YR::Display::ShapeSubmit{surface, convert}.Draw(*shp, shapefile, shapenum, point, bounds,
+		remap ? flags | SHAPE_REMAP : flags, height_offset, zgrad, intensity, tint_color,
+		(SHPStruct *)z_shapefile, z_shapenum, z_off);
+#else
 	int x = point.X;
 	int y = point.Y;
 	Rect rect = shp->GetFrameBounds(shapenum);
-#if defined(YR_X64_DX11)
-	std::shared_ptr<const YR::Display::SeasonalFrame> seasonal;
-	if (YR::Display::SeasonalScope::current && !(flags & SHAPE_DARKEN) &&
-		!GameExtensions::Battle::ScaleScope::active(shapefile)) {
-		seasonal = YR::Display::SeasonalScope::current->Select(shapefile, *shp, shapenum);
-		if (seasonal) {
-			if (seasonal->rle.empty()) return;
-			rect = Rect(seasonal->left, seasonal->top, seasonal->width, seasonal->height);
-		}
-	}
-#endif
 	int width = shp->Get_Width();
 	int height = shp->Get_Height();
 	if (flags & SHAPE_CENTER) {
@@ -82,30 +70,7 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 	const int nativeWidth=width,nativeHeight=height;
 #endif
 
-#if defined(YR_X64_DX11)
-	// The actual frame can be much smaller than its centered SHP canvas.
-	// Clip before GetPixels and before allocating an optional Z surface.
-	auto cullRect=rect;
-	int cullX=x,cullY=y;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (accurateScale) {
-		int cullWidth=width,cullHeight=height;
-		if (GameExtensions::Battle::ScaleScope::geometry(cullRect,cullWidth,cullHeight) && (flags&SHAPE_CENTER)) {
-			cullX+=width/2-cullWidth/2;cullY+=height/2-cullHeight/2;
-		}
-	}
-#endif
-	const int left=cullX+cullRect.X,top=cullY+cullRect.Y;
-	if (!YR::Display::FrameInView(left,top,cullRect.Width,cullRect.Height,bounds.Width,bounds.Height)) return;
-	if (YR::Display::ShroudCullScope::sprite && (flags & SHAPE_ALPHA) &&
-		!(flags & (SHAPE_DARKEN | SHAPE_ZWRITE | SHAPE_PREDATOR)) && !tint_color && !z_shapefile &&
-		YR::Display::Fully_Shrouded(Intersect(bounds,Rect(bounds.X+left,bounds.Y+top,cullRect.Width,cullRect.Height)))) return;
-#endif
-	void const * buffer =
-#if defined(YR_X64_DX11)
-		seasonal ? seasonal->rle.data() :
-#endif
-		shp->GetPixels(shapenum);
+	void const * buffer = shp->GetPixels(shapenum);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (activeScale)
 		GameExtensions::Battle::ScaleScope::sample(shp->HasCompression(shapenum),buffer,rect,width,height);
@@ -124,19 +89,6 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 
 	if (zshp != NULL) {
 		z_rect = zshp->GetFrameBounds(z_shapenum);
-#if defined(YR_X64_DX11)
-		// RLE_Blit reads signed depth bytes even on the CPU fallback. Intersecting
-		// a frame doesn't advance a negative lock origin. Keep a legal spill into
-		// the preceding row, but never form a pointer outside the depth plane.
-		const auto start = zpoint - (Point2D(width, height) / 2 - rect.Top_Left()) + z_rect.Top_Left();
-		const auto first = static_cast<long long>(start.Y) * z_rect.Width + start.X;
-		// The right and bottom are clipped below. An invalid first byte,
-		// unlike a partially clipped last row, cannot be fixed by that crop.
-		if (!z_rect.Is_Valid() || first < 0 || start.X >= z_rect.Width || start.Y >= z_rect.Height)
-			zshp = nullptr;
-#endif
-	}
-	if (zshp != NULL) {
 		z_shape = new BSurface(z_rect.Width, z_rect.Height, 1, zshp->GetPixels(z_shapenum));
 	} else {
 		z_shape = NULL;
@@ -163,11 +115,7 @@ void Draw_Shape(Surface & surface, ConvertClass & convert, ShapeSet const * shap
 		flags = ShapeFlags_Type(flags | SHAPE_REMAP);
 	}
 
-	if (
-#if defined(YR_X64_DX11)
-		seasonal ||
-#endif
-		shp->HasCompression(shapenum)) {
+	if (shp->HasCompression(shapenum)) {
 		RLEBlitter const * blitter = convert.RLEBlitter_From_Flags(flags);
 		if (blitter != NULL) {
 			RLE_Blit(surface, bounds, Rect(x, y, rect.Width, rect.Height), shape, rect, rect, *blitter, height_offset, zgrad, intensity, 0, z_shape, zpoint, tint_color);
@@ -183,6 +131,7 @@ done:
 	if (z_shape != NULL) {
 		delete z_shape;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004AF2A0

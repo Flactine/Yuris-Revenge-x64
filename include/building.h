@@ -74,14 +74,14 @@ class BuildingClass : public TechnoClass
 		int LastStrength;
 
 		YR_OBJECT_LINK(AbstractClass, AnimToTrack);
-		AnimClass * PsiWarnAnim;
+		YR_ANIM_LINK(PsiWarnAnim, false);
 
 		CDTimerClass<FrameTimerClass> PlacementDelay;
 
-		AnimClass * Anims[BANIM_COUNT];
+		YR_ANIM_SLOTS(Anims, BANIM_COUNT);
 		bool AnimStates[BANIM_COUNT];
 
-		AnimClass * DamageFireAnims[8];
+		YR_ANIM_SLOTS(DamageFireAnims, 8);
 		bool RequiresDamageFires;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		YR::Display::CompletionStamp ArtCompletion;
@@ -265,7 +265,7 @@ class BuildingClass : public TechnoClass
 		int Power_Output(void) const;
 		int Power_Drain(void) const;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		int Grid_Output(long long* aiSupply,long long* aiDrain) const;
+		int Grid_Output(long long* aiSupply,long long* aiDrain,int* currentDrain=nullptr) const;
 		int Online_Drain() const;
 #endif
 		Cell Check_Point(CheckPointType cp) const;

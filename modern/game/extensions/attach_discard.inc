@@ -3,7 +3,6 @@
 // only for the current synchronous query; no provider or object pointers persist.
 // DiscardRange must read a non-rebuilding range snapshot (never recurse Stats).
 static int DiscardRange(TechnoClass& u);
-static constexpr uint32_t ExtraDiscardDynamic=1u<<25;
 static const YR_AttachLifecycleRuleV1* DiscardLifecycle(const RuleData& r) noexcept {
     return r.struct_size>=sizeof(YR_AttachLifecycleRuleV1) ?
         reinterpret_cast<const YR_AttachLifecycleRuleV1*>(&r) : nullptr;
@@ -14,11 +13,15 @@ static uint32_t ExtraWatch(const RuleData& r) noexcept {
     // lease pass polls only when a rule needs dynamic actor-local facts.
     if (!l) return 0;
     const auto flags=l->discard_extra;
-    const bool poll=(flags&(YR_AE_IN_RANGE|YR_AE_OUT_OF_RANGE|YR_AE_UNDEPLOYING)) ||
-        ((flags&YR_AE_HARVESTING) && !l->harvesting_stationary) ||
+    const bool poll=((flags&YR_AE_HARVESTING) && !l->harvesting_stationary) ||
         ((flags&YR_AE_MISSION) && (l->mission_count || (l->ai_missions_set && l->ai_mission_count))) ||
         ((flags&YR_AE_LAND) && l->land_types) || ((flags&YR_AE_SEQUENCE) && l->sequence_count);
-    return poll ? ExtraDiscardDynamic : 0;
+    // Both sell and undeploy require a building in deconstruction.
+    if (poll) return Inputs::AlwaysPoll;
+    uint32_t watch=0;
+    if (flags&(YR_AE_IN_RANGE|YR_AE_OUT_OF_RANGE)) watch|=Inputs::TargetRange;
+    if (flags&YR_AE_UNDEPLOYING) watch|=YR_AE_SELL;
+    return watch;
 }
 static bool DiscardListHas(const int32_t* values,uint32_t count,int value) noexcept {
     if (!values || count>2048) return false;

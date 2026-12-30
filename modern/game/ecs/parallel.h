@@ -12,7 +12,7 @@ struct WorkTotals {
     std::uint64_t batches{}, submissions{}, assisted{}, items{}, offloaded{};
     std::uint64_t elapsedTicks{}, joinTicks{};
 };
-inline thread_local WorkTotals navigationWork, fogWork, shroudWork;
+inline thread_local WorkTotals navigationWork, assaultWork, fogWork, shroudWork;
 #if defined(YR_ZEP_BENCHMARK)
 // Only count actual owner commits, never include scheduling in the digest.
 struct ShroudAudit {

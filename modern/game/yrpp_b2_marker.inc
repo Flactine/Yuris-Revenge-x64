@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included beside the battle canvas functions in tactical.cpp.
 namespace GameExtensions::Battle::Marker {
+bool DetailScope::Current() const noexcept
+{
+    return details == this && CurrentBattleCanvas();
+}
 static bool Allowed(const TechnoClass& unit,bool apparent=false) noexcept {
     if (battleSurface || !LogicalSurface || !TacticalMap || !unit.House ||
         !unit.IsActive || unit.IsInLimbo || !unit.IsVisible || unit.Strength<=0) return false;
@@ -31,7 +35,7 @@ int32_t __cdecl MarkerSprites(const YR_BMarkerRunV1* row) noexcept try {
         row->step_x< -512 || row->step_x>512 || row->step_y< -512 || row->step_y>512 ||
         row->x< -4096 || row->x>TacticalRect.Width+4096 || row->y< -4096 || row->y>TacticalRect.Height+4096 ||
         !Resource(row->image,".shp") || !Resource(row->palette,".pal")) return 0;
-    const auto key=LocalProvider();
+    const auto key=CanvasProvider();
     if (!key) return 0;
     if (drawingProvider!=key) {drawingProvider=key;remainingPrimitives=128;}
     if (row->count>remainingPrimitives) return 0;
@@ -59,8 +63,8 @@ int32_t __cdecl MarkerSprites(const YR_BMarkerRunV1* row) noexcept try {
     return 1;
 } catch (...) {return 0;}
 int32_t __cdecl LocalSelectionLine(int32_t x,int32_t y,int32_t ex,int32_t ey,uint32_t rgb,int32_t dashed) noexcept {
-    const auto key=LocalProvider();
-    if (!key || !stamping || !battleSurface || (rgb&0xff000000u) || unsigned(dashed)>1 ||
+    const auto key=CanvasProvider();
+    if (!key || !stamping || (rgb&0xff000000u) || unsigned(dashed)>1 ||
         x<0 || y<0 || ex<0 || ey<0 || x>=TacticalRect.Width || ex>=TacticalRect.Width ||
         y>=TacticalRect.Height || ey>=TacticalRect.Height) return 0;
     if (drawingProvider!=key) {drawingProvider=key;remainingPrimitives=128;}
@@ -69,14 +73,16 @@ int32_t __cdecl LocalSelectionLine(int32_t x,int32_t y,int32_t ex,int32_t ey,uin
     const unsigned color=((rgb>>8)&0xf800)|((rgb>>5)&0x7e0)|((rgb>>3)&31);
     if (dashed) {
         bool pattern[16]={true,true,true,true,false,false,false,false,true,true,true,true,false,false,false,false};
-        battleSurface->Draw_Dashed_Line(Point2D(x,y),Point2D(ex,ey),color,pattern,0);
+        // This overload has no clip parameter and takes absolute pixels.
+        const auto origin=TacticalRect.Top_Left();
+        battleSurface->Draw_Dashed_Line(origin+Point2D(x,y),origin+Point2D(ex,ey),color,pattern,0);
         return 1;
     }
     return battleSurface->Draw_Line(TacticalRect,Point2D(x,y),Point2D(ex,ey),color) ? 1 : 0;
 }
 int32_t __cdecl LocalStamp(const YR_BLocalShapeV1* row) noexcept try {
-    const auto key=LocalProvider();
-    if (!key || !stamping || !battleSurface || !row || row->struct_size<sizeof(*row)) return 0;
+    const auto key=CanvasProvider();
+    if (!key || !stamping || !row || row->struct_size<sizeof(*row)) return 0;
     if (drawingProvider!=key) { drawingProvider=key; remainingPrimitives=128; }
     if (!remainingPrimitives) return 0;
     --remainingPrimitives;
@@ -96,6 +102,11 @@ int32_t __cdecl LocalStamp(const YR_BLocalShapeV1* row) noexcept try {
 ArtPass::~ArtPass() noexcept {
     if (!actor) return;
     active=prior;
+#if defined(YR_X64_DX11)
+    // Draw_It and its providers have already returned. The original
+    // registration may be gone even when the layer and address survived.
+    if (!YR::Display::ActorCurrent(actor)) return;
+#endif
     const auto& u=*actor;
     if (!Allowed(u)) return;
     const auto* t=u.TClass;
@@ -128,7 +139,13 @@ ArtPass::~ArtPass() noexcept {
     drawingProvider=0;
     battleSurface=LogicalSurface;
     stamping=true;
+#if defined(YR_X64_DX11)
+    canvasActor=&u;
+#endif
     Reduce(e);
+#if defined(YR_X64_DX11)
+    canvasActor=nullptr;
+#endif
     stamping=false;
     battleSurface=nullptr;
 }
@@ -153,6 +170,9 @@ int Paint(const TechnoClass& unit,int x,int y,bool native,int phase) noexcept {
     drawingProvider=rasterProvider=0;
     battleSurface=LogicalSurface;
     markerPass=true;
+#if defined(YR_X64_DX11)
+    canvasActor=&unit;
+#endif
     DetailScope scope{unit,*LogicalSurface,TacticalRect.Width,TacticalRect.Height,TacticalRect.X,TacticalRect.Y};
     if (phase) details=&scope;
     if (phase) m.measure=ReadMetric;
@@ -175,7 +195,11 @@ int Paint(const TechnoClass& unit,int x,int y,bool native,int phase) noexcept {
     }
     const int mask=Dispatch(e,canvas,phase);
     if (phase==YR_B_MARKER_AFTER && PlayerPtr && !Session.MultiplayerObserver &&
-        unsigned(Map.IsTargettingMode)<unsigned(SuperWeaponTypes.Count()) && Enabled(YR_B_RING)) {
+        unsigned(Map.IsTargettingMode)<unsigned(SuperWeaponTypes.Count()) && Enabled(YR_B_RING)
+#if defined(YR_X64_DX11)
+        && YR::Display::ActorCurrent(&unit)
+#endif
+        ) {
         // Reuse this already visible actor: no per-frame object-list scan.
         const auto* sw=SuperWeaponTypes[Map.IsTargettingMode];
         const auto& cfg=sw->SW;
@@ -186,7 +210,11 @@ int Paint(const TechnoClass& unit,int x,int y,bool native,int phase) noexcept {
         if (eligible && !unit.Deactivated && !unit.IsUnderEMP() &&
             (unit.Fetch_RTTI()!=RTTI_BUILDING || static_cast<const BuildingClass&>(unit).IsPowerOnline())) {
             auto ring=Native(YR_B_RING,0,unit.House,&unit);ring.kind=4;
-            if (Reduce(ring,0,1)) {
+            if (Reduce(ring,0,1)
+#if defined(YR_X64_DX11)
+                && YR::Display::ActorCurrent(&unit)
+#endif
+                ) {
                 const int configured=own ? type->DesignatorRange:type->InhibitorRange;
                 const int radius=configured<0 ? type->SightRange:configured;
                 if (radius>0) DrawRadialIndicator(unit.Center_Coord(),own ? RGBClass(80,220,120):RGBClass(240,80,80),
@@ -196,6 +224,9 @@ int Paint(const TechnoClass& unit,int x,int y,bool native,int phase) noexcept {
     }
     details=nullptr;
     markerPass=false;
+#if defined(YR_X64_DX11)
+    canvasActor=nullptr;
+#endif
     battleSurface=nullptr;
     return mask;
 }

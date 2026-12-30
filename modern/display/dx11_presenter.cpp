@@ -19,6 +19,8 @@
 #include "scene_color.h"
 #include "screenshot_readback.h"
 #include "dx11_bloom.h"
+#include "gpu_path_trace.h"
+#include "../task_workers.h"
 
 #include <dxgi1_6.h>
 
@@ -26,6 +28,7 @@
 #include <new>
 #include <optional>
 #include <utility>
+#include <atomic>
 
 #ifdef YR_UNIT_GLB
 namespace YR::Glb { void DropDevice(ID3D11Device*) noexcept; }
@@ -51,7 +54,8 @@ HRESULT CreateDevice(IDXGIAdapter* adapter, bool warp, ID3D11Device** device, ID
     if (!create) return DXGI_ERROR_UNSUPPORTED;
 #endif
     return create(adapter, kind, nullptr,
-        D3D11_CREATE_DEVICE_SINGLETHREADED | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        (Dx11Presenter::World_Raster_Enabled() ? 0u : D3D11_CREATE_DEVICE_SINGLETHREADED) |
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
         levels, static_cast<UINT>(sizeof(levels) / sizeof(*levels)), D3D11_SDK_VERSION,
         device, nullptr, context);
 }
@@ -61,6 +65,7 @@ HRESULT CreateDevice(IDXGIAdapter* adapter, bool warp, ID3D11Device** device, ID
 struct Dx11Presenter::State {
     ~State()
     {
+        Workers::SharedPool().Close(rasterWork);
         if (!context) return;
         #ifdef YR_UNIT_GLB
         YR::Glb::DropDevice(device.Get());
@@ -159,7 +164,9 @@ struct Dx11Presenter::State {
     bool pending = false;
     bool disabled = false;
 
-    bool BeginTiming()
+    // With begin=false, poll/age existing samples on the owner and report
+    // whether this frame must stay synchronous to start a fresh interval.
+    bool BeginTiming(bool begin = true)
     {
         if ((!FrameCost::active && !renderBudget.observing) || disabled) return false;
         if (pending && cooldown <= 13) {
@@ -186,6 +193,7 @@ struct Dx11Presenter::State {
             --cooldown;
             return false;
         }
+        if (!begin) return true;
         if (!disjoint) {
             const D3D11_QUERY_DESC range{D3D11_QUERY_TIMESTAMP_DISJOINT, 0};
             const D3D11_QUERY_DESC stamp{D3D11_QUERY_TIMESTAMP, 0};
@@ -227,13 +235,245 @@ struct Dx11Presenter::State {
 #endif
     ID3D11ShaderResourceView* scene = nullptr;
     ID3D11ShaderResourceView* scene888 = nullptr; // Borrowed for exactly the same lifetime as scene.
+    HWND window{};
+    std::uint64_t sceneWorld{}, nextComposition{}, awaitingComposition{};
+    // A composed buffer cannot be patched after HUD/cursor drawing. A
+    // revocation must reject that buffer, not a later native page/redraw.
+    bool composedExtension{};
+    bool BackbufferCurrent() const noexcept
+    {
+        return !composedExtension || spriteRaster.Extension_View() != nullptr;
+    }
+
+    void DropScene() noexcept
+    {
+        awaitingComposition = 0;
+        composedExtension = false;
+        scene = scene888 = bloom = nullptr;
+    }
+    void AbandonComposition() noexcept
+    {
+        if (awaitingComposition) DropScene();
+    }
+    PendingSceneComposition Claim() noexcept
+    {
+        if (!++nextComposition) ++nextComposition;
+        awaitingComposition = nextComposition;
+        return {publication.Generation(), awaitingComposition};
+    }
+
     UINT sceneWidth = 0;
     UINT sceneHeight = 0;
     UINT bufferWidth = 0;
     UINT bufferHeight = 0;
     bool minimized = false;
     bool software = false;
+
+    // The owner gates every public state/context access until the callback
+    // returns. Only this packet and the raster caches cross that boundary.
+    PTP_WORK rasterWork{};
+    std::atomic<bool> rasterComplete{true};
+    SpriteRasterInput rasterInput{};
+    const SceneColors888* rasterColors{};
+    ScenePresentation rasterSettings{};
+    unsigned rasterControl{};
+    HRESULT rasterResult = E_UNEXPECTED;
+    struct RasterOutput {
+        ID3D11ShaderResourceView* normal{};
+        ID3D11ShaderResourceView* high{};
+        ID3D11ShaderResourceView* emission{};
+        WaterView water{};
+        RECT world{};
+        ColorStatus888 status{ColorStatus888::MissingTable};
+        unsigned blocked{~0u};
+    } rasterOutput;
+#ifdef YR_ZEP_BENCHMARK
+    VxlBench::Counters rasterCounters{};
+    LARGE_INTEGER rasterQueued{}, rasterStarted{}, rasterFinished{};
+#endif
+
+    // Both paths use the same raster, color policy and failure mapping. Only
+    // the owner may install the output, compose it or touch the swap chain.
+    HRESULT Rasterize(const SpriteRasterInput& input, const SceneColors888* colors,
+        const ScenePresentation& settings, RasterOutput& output)
+    {
+        RasterFailure failure{};
+        std::optional<ColorOutput888> high;
+        if (colors && settings.rgb888)
+            high.emplace(ColorOutput888{*colors, ColorOutput888::DefaultBudget});
+        output.normal = spriteRaster.Render_Checked(*device.Get(), *context.Get(), input, failure,
+            high ? &*high : nullptr, &settings.bloom);
+        output.high = high ? high->view : nullptr;
+        output.status = high ? high->status : ColorStatus888::MissingTable;
+        output.blocked = high ? high->rejectedMode : ~0u;
+        if (!output.normal) {
+            const HRESULT reason = device->GetDeviceRemovedReason();
+            if (FAILED(reason)) return reason;
+            if (failure == RasterFailure::MissingOutput) return MissingSpriteOutput;
+            if (failure == RasterFailure::Allocation) return E_OUTOFMEMORY;
+            return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0x610 + static_cast<unsigned>(failure));
+        }
+        output.water = input.water;
+        output.water.enabled = spriteRaster.Has_Waves();
+        const auto world = input.planes.world;
+        output.world = {LONG(world.left), LONG(world.top), LONG(world.right), LONG(world.bottom)};
+        auto* source = spriteRaster.Emission_View();
+        output.emission = source ? bloomProcessor.Build(*device.Get(), *context.Get(),
+            *source, input.width, input.height, output.world, settings.bloom,
+            spriteRaster.Emission_Bounds()) : nullptr;
+        return S_OK;
+    }
+
+    void Install(const SpriteRasterInput& input, const RasterOutput& output) noexcept
+    {
+        scene = output.normal;
+        scene888 = output.high;
+        bloom = output.emission;
+        sceneWidth = input.width;
+        sceneHeight = input.height;
+        water = output.water;
+        bloomWorld = output.world;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        rasterColor = output.status;
+        blockedMode = output.blocked;
+#endif
+    }
+
+    static void CALLBACK RasterWorld(PTP_CALLBACK_INSTANCE, void* value, PTP_WORK) noexcept
+    {
+        auto& s = *static_cast<State*>(value);
+        Workers::Scope worker(s.rasterControl);
+        struct TraceGuard {
+            bool previous = std::exchange(suppressGpuPathTrace, true);
+            ~TraceGuard() { suppressGpuPathTrace = previous; }
+        } trace;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+        struct FrameCostGuard {
+            bool active = std::exchange(FrameCost::active, false);
+            unsigned level = std::exchange(FrameCost::Local::level, 0);
+            ~FrameCostGuard() { FrameCost::active = active; FrameCost::Local::level = level; }
+        } frameCost;
+#endif
+#ifdef YR_ZEP_BENCHMARK
+        struct CountersGuard {
+            VxlBench::Counters* previous;
+            VxlBench::ProjectionTiming* timing = std::exchange(VxlBench::ProjectionTiming::active, nullptr);
+            explicit CountersGuard(VxlBench::Counters& sample) : previous(std::exchange(VxlBench::current, &sample)) {}
+            ~CountersGuard() { VxlBench::current = previous; VxlBench::ProjectionTiming::active = timing; }
+        } counters(s.rasterCounters);
+        QueryPerformanceCounter(&s.rasterStarted);
+#endif
+        try {
+            s.rasterResult = s.Rasterize(s.rasterInput, s.rasterColors, s.rasterSettings, s.rasterOutput);
+        } catch (const std::bad_alloc&) { s.rasterResult = E_OUTOFMEMORY; }
+        catch (...) { s.rasterResult = E_FAIL; }
+#ifdef YR_ZEP_BENCHMARK
+        QueryPerformanceCounter(&s.rasterFinished);
+#endif
+        s.rasterComplete.store(true, std::memory_order_release);
+    }
 };
+
+bool Dx11Presenter::World_Raster_Enabled() noexcept
+{
+    static const bool enabled = [] {
+        const auto on = [](const char* name) {
+            char option[2]{};
+            return GetEnvironmentVariableA(name, option, sizeof option) == 1 && option[0] == '1';
+        };
+        return on("YR_X64_FRAME_OVERLAP") && on("YR_X64_SEALED_FRAME") &&
+            on("YR_X64_DEFER_PRESENT") && Workers::AllowedHelpers() != 0;
+    }();
+    return enabled;
+}
+
+bool Dx11Presenter::World_Raster_Active() const noexcept
+{
+    return Owner_Thread() && rasterBorrowed;
+}
+
+bool Dx11Presenter::Begin_World_Raster(const SpriteRasterInput& input, const SceneColors888* colors,
+    const ScenePresentation& settings) noexcept
+{
+    if (!Owner_Thread() || resetRequested || rasterBorrowed || !World_Raster_Enabled() ||
+        !input.planes.color || input.stagedBins || input.chrono.source || input.planes.pausePixels ||
+        !state || !state->Idle() || !deferredPresent || *deferredPresent || state->minimized ||
+        !state->target || state->device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 ||
+        (state->device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED)) return false;
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
+    // Sampling frames retain the complete original raster/composite interval.
+    // Poll and age existing queries here, so sampling never starves overlap.
+    if (state->BeginTiming(false)) return false;
+#endif
+    if (!state->rasterWork) state->rasterWork = Workers::SharedPool().Create(State::RasterWorld, state.operator->(), 1);
+    if (!state->rasterWork) return false;
+    state->rasterInput = input;
+    state->rasterColors = colors;
+    state->rasterSettings = settings;
+    state->rasterControl = _mm_getcsr();
+    state->rasterResult = E_UNEXPECTED;
+    state->rasterOutput = {};
+#ifdef YR_ZEP_BENCHMARK
+    state->rasterCounters = {};
+#endif
+    state->renderer.Invalidate_Base();
+    state->DropScene();
+    state->sceneWorld = ECS::WorldLifetime();
+    state->rasterComplete.store(false, std::memory_order_relaxed);
+    rasterBorrowed = true;
+#ifdef YR_ZEP_BENCHMARK
+    QueryPerformanceCounter(&state->rasterQueued);
+#endif
+    SubmitThreadpoolWork(state->rasterWork);
+    return true;
+}
+
+HRESULT Dx11Presenter::Finish_World_Raster(PendingSceneComposition& out, bool cancel) noexcept
+{
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    out = {};
+    if (!rasterBorrowed || !state) return S_FALSE;
+#ifdef YR_ZEP_BENCHMARK
+    LARGE_INTEGER started{}, finished{}, frequency{};
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&started);
+    if (!state->rasterComplete.load(std::memory_order_acquire)) YR_VXL_ADD(overlap_busy, 1);
+#endif
+    WaitForThreadpoolWorkCallbacks(state->rasterWork, FALSE);
+    (void)state->rasterComplete.load(std::memory_order_acquire);
+#ifdef YR_ZEP_BENCHMARK
+    QueryPerformanceCounter(&finished);
+    if (frequency.QuadPart > 0 && VxlBench::current) {
+        // Use the actual intersection of wall-clock intervals. Work minus
+        // join would misreport scheduling delay as lost drawing time.
+        const auto us = [&](LONGLONG start, LONGLONG end) {
+            return end > start ? (end - start) * 1000000 / frequency.QuadPart : 0LL;
+        };
+        const auto begin = state->rasterStarted.QuadPart;
+        const auto end = state->rasterFinished.QuadPart;
+        auto& counters = state->rasterCounters;
+        counters.overlap_schedule_us = us(state->rasterQueued.QuadPart, begin);
+        counters.overlap_work_us = us(begin, end);
+        counters.overlap_before_join_us = us(begin, (std::min)(end, started.QuadPart));
+        counters.overlap_join_us = us(started.QuadPart, finished.QuadPart);
+        VxlBench::current->Merge(counters);
+    }
+    state->rasterCounters = {};
+#endif
+    HRESULT result = state->rasterResult;
+    const auto removed = state->device->GetDeviceRemovedReason();
+    if (FAILED(removed)) result = removed;
+    if (SUCCEEDED(result) && (cancel || resetRequested || state->sceneWorld != ECS::WorldLifetime())) result = E_ABORT;
+    if (result == S_OK) {
+        state->Install(state->rasterInput, state->rasterOutput);
+        out = state->Claim();
+    } else state->DropScene();
+    state->rasterInput = {};
+    state->rasterColors = nullptr;
+    state->rasterOutput = {};
+    rasterBorrowed = false;
+    return result;
+}
 
 bool Dx11Presenter::Owner_Thread() const noexcept
 {
@@ -262,6 +502,7 @@ Dx11Presenter::~Dx11Presenter()
 HRESULT Dx11Presenter::Initialize(HWND window, Dx11Driver driver, GpuPreference preference)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (!window || !IsWindow(window)) return E_INVALIDARG;
     if (GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return RPC_E_WRONG_THREAD;
     if (operations || heldForStop) return E_UNEXPECTED;
@@ -310,6 +551,7 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
     if (FAILED(result)) return result;
     if (requireBattle && next->device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0)
         return DXGI_ERROR_UNSUPPORTED;
+    next->window = window;
     next->software = warp;
     result = next->renderer.Initialize(*next->device.Get());
     if (FAILED(result)) return result;
@@ -395,11 +637,16 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
 HRESULT Dx11Presenter::Resize(std::uint32_t width, std::uint32_t height)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
     if (!state || !state->Idle()) return E_UNEXPECTED;
     if (width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
         return E_INVALIDARG;
+    }
+    if (!width || !height || width != state->bufferWidth || height != state->bufferHeight) {
+        state->AbandonComposition();
+        if (deferredPresent) *deferredPresent = false;
     }
     state->minimized = !width || !height;
     if (state->minimized) return S_FALSE;
@@ -422,12 +669,13 @@ HRESULT Dx11Presenter::Resize(std::uint32_t width, std::uint32_t height)
 HRESULT Dx11Presenter::Submit(Rgb565FrameView frame, FrameDamage damage)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
     if (!state || !state->Idle()) return E_UNEXPECTED;
     const HRESULT result = state->renderer.Upload(*state->device.Get(), *state->context.Get(), frame, damage);
     if (FAILED(result)) return result;
-    state->scene = state->scene888 = nullptr;
+    state->DropScene();
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #ifdef YR_ZEP_BENCHMARK
     if (PerfHud::presentation.drawing) YR_VXL_ADD(color_software, 1);
@@ -441,58 +689,42 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene, const
     const ScenePresentation* snapshot, PendingSceneComposition* pending)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
     if (!state || !state->Idle()) return E_UNEXPECTED;
+    if (pending) *pending = {};
     const bool defer = pending && snapshot && deferredPresent && !state->minimized && state->target;
+    // Even an unsealed submission uses one view through raster and composition.
+    const ScenePresentation settings = snapshot ? *snapshot :
+        ScenePresentation{Frame_Layout(), Get_Bloom_Settings(), requestRgb888.load()};
+    state->DropScene();
+    state->sceneWorld = ECS::WorldLifetime();
     // A later software frame must include changes made during scene rendering.
     state->renderer.Invalidate_Base();
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     const bool timing = state->BeginTiming();
     FrameCost::Timer raster_cost(FrameCost::SceneRaster);
 #endif
-    RasterFailure failure;
-    // Only opt-in batches attempt the extra plane. Bound allocations even if
-    // the texture dimensions pass D3D validation on a low-memory device.
-    std::optional<ColorOutput888> extra;
-    if (colors && (snapshot ? snapshot->rgb888 : requestRgb888.load()))
-        extra.emplace(ColorOutput888{*colors, ColorOutput888::DefaultBudget});
-    state->scene = state->spriteRaster.Render_Checked(*state->device.Get(), *state->context.Get(), scene, failure,
-        extra ? &*extra : nullptr, snapshot ? &snapshot->bloom : nullptr);
-    state->scene888 = extra ? extra->view : nullptr;
-#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
-    state->rasterColor = extra ? extra->status : ColorStatus888::MissingTable;
-    state->blockedMode = extra ? extra->rejectedMode : ~0u;
-    if (!state->scene) state->ReportColor(ColorStatus888::RenderFailed);
-#endif
-    if (!state->scene) {
-#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
-        raster_cost.Stop();
-        if (timing) state->EndTiming();
-#endif
-        const HRESULT reason = state->device->GetDeviceRemovedReason();
-        if (FAILED(reason)) return reason;
-        if (failure == RasterFailure::MissingOutput) return MissingSpriteOutput;
-        if (failure == RasterFailure::Allocation) return E_OUTOFMEMORY;
-        return MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0x610 + static_cast<unsigned>(failure));
-    }
-    state->sceneWidth = scene.width;
-    state->sceneHeight = scene.height;
-    state->water = scene.water;
-    state->water.enabled = state->spriteRaster.Has_Waves();
-    const auto world = scene.planes.world;
-    state->bloomWorld = {LONG(world.left), LONG(world.top), LONG(world.right), LONG(world.bottom)};
-    auto* emission = state->spriteRaster.Emission_View();
-    state->bloom = emission ? state->bloomProcessor.Build(*state->device.Get(), *state->context.Get(),
-        *emission, scene.width, scene.height, state->bloomWorld, snapshot ? snapshot->bloom : Get_Bloom_Settings(),
-        state->spriteRaster.Emission_Bounds()) : nullptr;
+    State::RasterOutput output{};
+    const HRESULT raster = state->Rasterize(scene, colors, settings, output);
+    if (raster == S_OK) state->Install(scene, output);
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     raster_cost.Stop();
+    if (FAILED(raster)) {
+        state->ReportColor(ColorStatus888::RenderFailed);
+        if (timing) state->EndTiming();
+        return raster;
+    }
+#else
+    if (FAILED(raster)) return raster;
+#endif
+#if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     // A whole-frame GPU budget sample includes composition. Keep those
     // samples synchronous so a failed surface unlock cannot strand a query.
     if (timing && (!defer || state->profiling)) {
         state->context->End(state->finish.Get());
-        const HRESULT result = Redraw_Scene(snapshot);
+        const HRESULT result = Redraw_Scene(settings);
         state->EndTiming(true);
         return result;
     }
@@ -500,27 +732,42 @@ HRESULT Dx11Presenter::Submit_Sprite_Scene(const SpriteRasterInput& scene, const
 #endif
     if (defer) {
         *deferredPresent = false;
-        pending->settings = *snapshot;
-        pending->device = state->publication.Generation();
+        state->rasterSettings = settings;
+        *pending = state->Claim();
         return S_OK;
     }
-    return Redraw_Scene(snapshot);
+    return Redraw_Scene(settings);
 }
 
 HRESULT Dx11Presenter::Compose_Scene(PendingSceneComposition& pending)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
-    const auto device = std::exchange(pending.device, 0);
-    if (!device || !state || !deferredPresent || *deferredPresent || !state->scene ||
-        state->publication.Generation() != device) return E_UNEXPECTED;
-    return Redraw_Scene(&pending.settings);
+    const auto claim = std::exchange(pending, {});
+    if (!claim || !state || !deferredPresent || *deferredPresent || !state->scene ||
+        state->publication.Generation() != claim.device || state->awaitingComposition != claim.serial)
+        return E_UNEXPECTED;
+    // Window messages may arrive while the source is released, before the
+    // next Resize. A stale claim above must never revoke a newer scene.
+    RECT client{};
+    if (state->sceneWorld != ECS::WorldLifetime() || IsIconic(state->window) ||
+        !GetClientRect(state->window, &client) || UINT(client.right - client.left) != state->bufferWidth ||
+        UINT(client.bottom - client.top) != state->bufferHeight) {
+        state->DropScene();
+        return E_ABORT;
+    }
+    state->awaitingComposition = 0;
+    const auto result = Redraw_Scene(state->rasterSettings);
+    if (result != S_OK) state->DropScene();
+    return result;
 }
 
 void Dx11Presenter::Allow_Upscale(bool allow) noexcept
 {
     if (!Owner_Thread() || resetRequested) return;
+    if (rasterBorrowed) return;
     allowUpscale = allow;
     if (state) state->renderer.Allow_Upscale(allow);
 }
@@ -529,6 +776,7 @@ HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logica
     ID3D11ShaderResourceView* colors)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
     if (!state || !deferredPresent || !state->target) return E_UNEXPECTED;
@@ -543,6 +791,7 @@ HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logica
     };
     if (!(colors && requestRgb888 && draw(*colors, FrameSceneColor::BGRA8)) && !draw(pixels, FrameSceneColor::RGB565)) return E_FAIL;
     const HRESULT result = state->device->GetDeviceRemovedReason();
+    state->composedExtension = false;
     *deferredPresent = SUCCEEDED(result);
     return result;
 }
@@ -550,6 +799,7 @@ HRESULT Dx11Presenter::Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logica
 HRESULT Dx11Presenter::Draw_Cursor(const CursorView& cursor, SIZE logical)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
     if (!state || !deferredPresent || !*deferredPresent || !state->target) return E_UNEXPECTED;
@@ -560,6 +810,7 @@ HRESULT Dx11Presenter::Draw_Cursor(const CursorView& cursor, SIZE logical)
 HRESULT Dx11Presenter::Draw_Battle_Hud(const BattleHudView& hud)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
     if (!state || !deferredPresent || !*deferredPresent || !state->target) return E_UNEXPECTED;
@@ -570,8 +821,10 @@ HRESULT Dx11Presenter::Draw_Battle_Hud(const BattleHudView& hud)
 bool Dx11Presenter::Capture_Screenshot(const ScreenshotConsumer& consume)
 {
     if (!Owner_Thread() || resetRequested) return false;
+    if (rasterBorrowed) return false;
     const Operation operation(*this);
-    if (!state || !deferredPresent || !*deferredPresent || state->minimized || !state->target) return false;
+    if (!state || !deferredPresent || !*deferredPresent || state->minimized || !state->target ||
+        !state->BackbufferCurrent()) return false;
     ComPtr<ID3D11Resource> resource;
     state->target->GetResource(resource.GetAddressOf());
     ComPtr<ID3D11Texture2D> texture;
@@ -582,7 +835,8 @@ bool Dx11Presenter::Capture_Screenshot(const ScreenshotConsumer& consume)
 bool Dx11Presenter::Retains_Sprite_Scene() const noexcept
 {
     if (!Owner_Thread() || resetRequested) return false;
-    return state && state->scene;
+    if (rasterBorrowed) return false;
+    return state && state->scene && !state->awaitingComposition && state->sceneWorld == ECS::WorldLifetime();
 }
 
 bool Dx11Presenter::Can_Stage_Bins(unsigned width, unsigned height,
@@ -590,14 +844,15 @@ bool Dx11Presenter::Can_Stage_Bins(unsigned width, unsigned height,
 {
     // This is an owner-side cache query only. Never hand out the resident
     // layout or a device/context pointer to the preparation worker.
-    return Owner_Thread() && !resetRequested && !operations && state && state->Idle() &&
+    return Owner_Thread() && !resetRequested && !rasterBorrowed && !operations && state && state->Idle() &&
         state->flip && !state->minimized && state->spriteRaster.Can_Stage_Bins(width, height, commands, rows);
 }
 
 void Dx11Presenter::Update_Clouds(float time, float opacity) noexcept
 {
     if (!Owner_Thread() || resetRequested) return;
-    if (!state || !state->scene) return;
+    if (rasterBorrowed) return;
+    if (!state || !state->scene || state->awaitingComposition) return;
     state->water.cloudTime = time;
     state->water.surface.clouds = SurfaceSettings::Strength(opacity);
     state->water.surface.cloudEnabled = true;
@@ -606,6 +861,7 @@ void Dx11Presenter::Update_Clouds(float time, float opacity) noexcept
 bool Dx11Presenter::Uses_Warp() const noexcept
 {
     if (!Owner_Thread() || resetRequested) return false;
+    if (rasterBorrowed) return false;
     return state && state->software;
 }
 
@@ -623,28 +879,45 @@ HRESULT Dx11Presenter::Probe_Hardware() noexcept
 bool Dx11Presenter::Has_Queued_Present() const noexcept
 {
     if (!Owner_Thread() || resetRequested) return false;
+    if (rasterBorrowed) return false;
     return state && state->phase == State::Phase::Queued;
+}
+
+std::uint64_t Dx11Presenter::Queued_Ticket() const noexcept
+{
+    return Has_Queued_Present() ? flipSerial : 0;
 }
 
 bool Dx11Presenter::Presenting() const noexcept
 {
     if (!Owner_Thread() || resetRequested) return false;
+    if (rasterBorrowed) return false;
     return state && state->phase == State::Phase::Calling;
 }
 
-HRESULT Dx11Presenter::Finish_Queued_Present() noexcept
+bool Dx11Presenter::Queued_Frame_Current() const noexcept
+{
+    if (!Has_Queued_Present() || state->queuedWorld != ECS::WorldLifetime() ||
+        !state->BackbufferCurrent()) return false;
+    RECT bounds{};
+    return !IsIconic(state->window) && GetClientRect(state->window, &bounds) &&
+        UINT(bounds.right - bounds.left) == state->bufferWidth &&
+        UINT(bounds.bottom - bounds.top) == state->bufferHeight;
+}
+
+HRESULT Dx11Presenter::Finish_Queued_Present(bool discard) noexcept
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
     if (!Has_Queued_Present()) return S_FALSE;
-    if (state->queuedWorld != ECS::WorldLifetime()) {
-        // Logic may have switched worlds while the flip chain was busy.
-        // The old image was never accepted. Require a fresh source instead
-        // of submitting this backbuffer against the new world.
+    if (discard || !Queued_Frame_Current()) {
+        // The busy flip never reached DXGI. Resize, dialog entry and world
+        // retirement must release it without retrying the old backbuffer.
         state->phase = State::Phase::Idle;
         state->queuedAt = 0;
-        state->scene = state->scene888 = nullptr;
+        state->DropScene();
         return E_ABORT;
     }
     return Present_Frame(false, true);
@@ -653,6 +926,7 @@ HRESULT Dx11Presenter::Finish_Queued_Present() noexcept
 HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11) && defined(YR_ZEP_BENCHMARK)
@@ -665,6 +939,9 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
     const auto world = probe ? ECS::WorldLifetime() : 0;
     state->phase = State::Phase::Calling;
     const auto issue = [&](IDXGISwapChain1* attempt) {
+        // Recheck after source release, including a nonblocking call which
+        // pumped messages and is about to fall back to a synchronous swap.
+        if (!state->BackbufferCurrent()) return E_ABORT;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
         using namespace std::chrono;
         const auto measured = FrameCost::active ? FrameCost::Now() : 0;
@@ -698,9 +975,11 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
         result = issue(nullptr);
     }
     if (resetRequested || !state || state->swapChain.Get() != chain.Get()) return E_UNEXPECTED;
+    if (result == S_OK && state->composedExtension) state->spriteRaster.Extension_Presented();
     if (probe && state->flip && result == DXGI_ERROR_WAS_STILL_DRAWING) {
         // Only the existing backbuffer is retained. No source or draw
         // callback survives, and the retry cannot enter this branch.
+        if (!++flipSerial) ++flipSerial;
         state->phase = State::Phase::Queued;
         state->queuedWorld = world;
         return Queued;
@@ -713,6 +992,7 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
 HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw, bool allowQueue)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
     if (!state || !state->Idle() || deferredPresent) return E_UNEXPECTED;
@@ -723,8 +1003,9 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw, b
     {
         struct DeferPresent {
             bool*& pending;
-            ~DeferPresent() { pending = nullptr; }
-        } defer{deferredPresent};
+            State& owner;
+            ~DeferPresent() { pending = nullptr; owner.AbandonComposition(); }
+        } defer{deferredPresent, *state.operator->()};
         deferredPresent = &ready;
 
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -745,12 +1026,21 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw, b
 
 HRESULT Dx11Presenter::Redraw()
 {
-    return Redraw_Scene(nullptr);
+    if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed || resetRequested || !state || state->awaitingComposition) return E_UNEXPECTED;
+    // A retained redraw is a new presentation, with the current camera.
+    ScenePresentation settings{Frame_Layout()};
+    if (state->scene) {
+        settings.bloom = Get_Bloom_Settings();
+        settings.rgb888 = requestRgb888.load();
+    }
+    return Redraw_Scene(settings);
 }
 
-HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation* snapshot)
+HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation& settings)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
+    if (rasterBorrowed) return E_UNEXPECTED;
     if (resetRequested) return E_UNEXPECTED;
     const Operation operation(*this);
     if (!state || !state->Idle()) return E_UNEXPECTED;
@@ -764,10 +1054,15 @@ HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation* snapshot)
         const HRESULT reason = state->device->GetDeviceRemovedReason();
         if (FAILED(reason)) return reason;
     }
-    const auto& layout = snapshot ? snapshot->layout : Frame_Layout();
+    const auto& layout = settings.layout;
     if (state->scene) {
-        const auto bloomSettings = snapshot ? snapshot->bloom : Get_Bloom_Settings();
-        auto* composite = state->spriteRaster.Extension_View();
+        if (state->sceneWorld != ECS::WorldLifetime()) {
+            state->DropScene();
+            return E_ABORT;
+        }
+        const auto& bloomSettings = settings.bloom;
+        const auto extension = state->spriteRaster.Extension_Views();
+        auto* composite = extension.normal;
         // Effects can change while the scene is retained. The high-precision
         // path declines unsupported composites before binding or clearing the
         // target. In that case display this submission's complete 565 result.
@@ -781,10 +1076,11 @@ HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation* snapshot)
                 state->spriteRaster.Bloom_Visibility_View(), state->spriteRaster.Water_View(), state->water,
                 state->spriteRaster.Reflection_View(), state->bloomProcessor.Composite_Bounds(), format);
         };
-        auto* highScene = composite ? state->spriteRaster.Extension_High_View() : state->scene888;
-        const bool high = highScene && (snapshot ? snapshot->rgb888 : requestRgb888.load()) &&
+        auto* highScene = composite ? extension.high : state->scene888;
+        const bool high = highScene && settings.rgb888 &&
             draw(*highScene, FrameSceneColor::BGRA8);
         if (!high && !draw(composite ? *composite : *state->scene, FrameSceneColor::RGB565)) return E_FAIL;
+        state->composedExtension = composite != nullptr;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #ifdef YR_ZEP_BENCHMARK
         // Count the view that survived composition. A requested mode or
@@ -811,6 +1107,7 @@ HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation* snapshot)
 bool Dx11Presenter::Calibrate(unsigned width,unsigned height)
 {
     if (!Owner_Thread() || resetRequested) return false;
+    if (rasterBorrowed) return false;
     const Operation operation(*this);
     return state && state->Idle() && !deferredPresent && RenderProbe::Configure(*state->device.Get(),*state->context.Get(),state->renderer,
         width,height,state->software);
@@ -821,7 +1118,8 @@ bool Dx11Presenter::Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& cont
 {
     device = nullptr;
     context = nullptr;
-    if (!Owner_Thread() || resetRequested || (state && !state->Idle())) return false;
+    if (!Owner_Thread() || resetRequested || rasterBorrowed ||
+        (state && (!state->Idle() || state->awaitingComposition))) return false;
     device = state ? state->device.Get() : nullptr;
     context = state ? state->context.Get() : nullptr;
     return device && context;
@@ -830,6 +1128,10 @@ bool Dx11Presenter::Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& cont
 void Dx11Presenter::Suspend_For_Stop() noexcept
 {
     if (!Owner_Thread()) return;
+    if (rasterBorrowed) {
+        PendingSceneComposition discarded;
+        Finish_World_Raster(discarded, true);
+    }
     if (state) state->publication.Revoke();
     heldForStop = resetRequested = true;
 }
@@ -837,6 +1139,10 @@ void Dx11Presenter::Suspend_For_Stop() noexcept
 void Dx11Presenter::Reset() noexcept
 {
     if (!Owner_Thread()) return;
+    if (rasterBorrowed) {
+        PendingSceneComposition discarded;
+        Finish_World_Raster(discarded, true);
+    }
     if (state) state->publication.Revoke();
     if (operations) { resetRequested = true; return; }
     heldForStop = resetRequested = false;

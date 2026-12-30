@@ -3,6 +3,10 @@
 #include "crc.h"
 #include "jumpjet.h"
 #include "teleport.h"
+#include "game/ecs/unit_draw.h"
+#include "game/ecs/aircraft_draw.h"
+#include "game/ecs/infantry_draw.h"
+#include "game/ecs/building_draw.h"
 #include "spawnmgr.h"
 
 namespace YR::Tests {
@@ -40,6 +44,27 @@ struct JumpjetChecks {
         unit.Locomotion = static_cast<ILocomotion *>(jet);
         jet->Link_To_Object(&unit);
         check(jet->Facing.Current() == DirType(DIR_N), "B06 linking preserves jumpjet heading");
+        {
+            const auto oldZ = unit.Position.Z;
+            const bool down = unit.IsDown, span = tile.IsUnderBridge, falling = unit.IsFalling;
+            const bool occupied = unit.IsOnBridge;
+            unit.IsDown = true;
+            unit.IsFalling = unit.IsOnBridge = false;
+            tile.IsUnderBridge = true;
+            unit.Position.Z = Map.Get_Height_GL(unit.Position) + BRIDGE_LEPTON_HEIGHT;
+            check(jet->In_Which_Layer() == LAYER_GROUND, "E7 unregistered jumpjet at deck height touches the deck");
+            unit.IsFalling = true;
+            check(jet->In_Which_Layer() != LAYER_GROUND, "E7 falling jumpjet does not snap to the deck");
+            unit.IsFalling = false;
+            unit.IsOnBridge = true;
+            unit.Position.Z += BRIDGE_LEPTON_HEIGHT;
+            check(jet->In_Which_Layer() != LAYER_GROUND, "E7 registered jumpjet subtracts the deck only once");
+            unit.IsOnBridge = occupied;
+            unit.IsFalling = falling;
+            tile.IsUnderBridge = span;
+            unit.IsDown = down;
+            unit.Position.Z = oldZ;
+        }
         unit.PrimaryFacing.Set(DIR_W);
         jet->Unlimbo();
         check(jet->Facing.Current() == DirType(DIR_W), "B06 placement replaces the previous heading");
@@ -124,6 +149,9 @@ struct JumpjetChecks {
         check(jet->Can_Fire() == FIRE_CANT, "B06 crashing jumpjet cannot fire");
 
         struct Rocketeer final : InfantryClass {
+            ObjectTypeClass* mask = nullptr;
+            bool IsClearlyVisibleTo(HouseClass *) const override { return !mask; }
+            ObjectTypeClass* GetDisguise(bool) const override { return mask; }
             bool inRange = false, stopped = false;
             bool Stop_Driver() override { stopped = true; return false; }
             bool IsCloseEnoughToAttack(AbstractClass *) const override { return inRange; }
@@ -144,6 +172,50 @@ struct JumpjetChecks {
         soldier.inRange = true;
         soldier.Assign_Destination(nullptr, true);
         check(soldier.stopped, "B06 jumpjet infantry stop within attack range");
+        {
+            auto* viewer = PlayerPtr;
+            PlayerPtr = &owner;
+            InfantryTypeClass disguise("E7MASK");
+            soldier.Position = tile.Center_Coord();
+            soldier.Position.X -= 64;
+            soldier.TarCom = &tile;
+            soldier.PrimaryFacing.Set(DIR_N);
+            soldier.Doing = DoType(4);
+            soldier.Animation.Set_Stage(5);
+            auto& firing = infantry.DoControls[4];
+            firing.Frame = 30;
+            firing.Jump = 3;
+            firing.Count = 3;
+            infantry.JumpJetTurn = false;
+            check(soldier.Shape_Number() == 30 + 2 + 3 * 5,
+                "E7 a jumpjet facing north draws its eastward target row when JumpJetTurn is off");
+            infantry.JumpJetTurn = true;
+            check(soldier.Shape_Number() == 30 + 2 + 3 * 7,
+                "E7 turning jumpjet infantry use their own north row");
+            infantry.JumpJetTurn = false;
+            soldier.TarCom = nullptr;
+            check(soldier.Shape_Number() == 53, "E7 loss of target restores the body row");
+            disguise.DoControls[4].Frame = 90;
+            disguise.DoControls[4].Count = 2;
+            soldier.mask = &disguise;
+            check(soldier.Shape_Number() == 91, "E7 disguise selects its own sequence, length and zero stride");
+            soldier.mask = &type;
+            check(soldier.Shape_Number() == 0, "E7 a vehicle disguise cannot be indexed as infantry controls");
+            soldier.mask = nullptr;
+            check(soldier.Shape_Number() == 53, "E7 disguise removal takes effect without a simulation tick");
+            soldier.Doing = DO_NOTHING;
+            infantry.DoControls[DO_STAND_READY].Frame = 72;
+            infantry.DoControls[0x10].Frame = 89;
+            const auto land = tile.Land;
+            tile.Land = LAND_WATER;
+            soldier.IsOnBridge = false;
+            const int swimming = soldier.Shape_Number();
+            soldier.IsOnBridge = true;
+            check(swimming == 89 && soldier.Shape_Number() == 72,
+                "E7 idle infantry switch from treading water to standing on the same bridge tile");
+            tile.Land = land;
+            PlayerPtr = viewer;
+        }
 
         struct Pad final : BuildingClass {
             using BuildingClass::BuildingClass;
@@ -262,7 +334,8 @@ struct ChronoArrival {
     {
         struct Traveller final : UnitClass {
             int marks = 0;
-            void Set_Occupy_Bit(Coord const &) override { ++marks; }
+            Coord reserved{};
+            void Set_Occupy_Bit(Coord const &at) override { reserved = at; ++marks; }
             void Clear_Occupy_Bit(Coord const &) override {}
             Coord Center_Coord() const override { return PositionCoord; }
             ~Traveller() override { Class = nullptr; House = nullptr; IsInLimbo = true; }
@@ -311,11 +384,21 @@ struct ChronoArrival {
         unit.ChronoDestCoords = unit.PositionCoord;
         teleport.Clear_Arrival(unit.PositionCoord, true);
         check(unit.marks == 2, "D288 final arrival reserves the destination exactly once");
+        const int ground = Map.Get_Height_GL(unit.ChronoDestCoords);
+        check(!unit.IsOnBridge && unit.reserved.Z == ground, "E7 reservation follows ground height");
+        tile.IsUnderBridge = true;
+        teleport.Clear_Arrival(unit.ChronoDestCoords, true);
+        check(unit.IsOnBridge && unit.marks == 3 && unit.reserved.Z == ground + BRIDGE_LEPTON_HEIGHT,
+              "E7 bridge reservation raises the destination exactly once");
+        tile.IsUnderBridge = false;
+        teleport.Clear_Arrival(unit.ChronoDestCoords, true);
+        check(!unit.IsOnBridge && unit.marks == 4 && unit.reserved.Z == ground,
+              "E7 next reservation samples the current layer");
         unit.unknown_280 = 4;
         teleport.Process();
         unit.IsInLimbo = true;
         teleport.Process();
-        check(!unit.unknown_280 && unit.marks == 2, "D288 interrupted arrival cannot place an absent unit");
+        check(!unit.unknown_280 && unit.marks == 4, "D288 interrupted arrival cannot place an absent unit");
     }
 };
 
@@ -352,6 +435,253 @@ struct DeployCursor {
         Session.Type = GAME_NORMAL;
         Ground[LAND_CLEAR].Cost[SPEED_TRACK] = 1;
         tile.IsUnderBridge = false;
+        {
+            using YR::ECS::SpatialLayer;
+            struct Surface { int Height; bool IsUnderBridge; };
+            const Surface ramp{BRIDGE_CELL_HEIGHT,false}, span{0,true}, river{0,false};
+            const SpatialLayer ground{false}, deck{true};
+            check(ground.Cross(ramp,span) && deck.Cross(span,span) && !deck.Cross(span,ramp),
+                "E7 ground locomotors enter, cross and leave a level bridge");
+            check(!ground.Cross(river,span) && !ground.Cross(span,span) && !ground.Cross(span,river),
+                "E7 movement under a bridge stays on the lower layer");
+            int reads=0;
+            const auto high=[&] { ++reads; return BRIDGE_LEPTON_HEIGHT; };
+            check(!ground.Hover(false,high) && deck.Hover(true,high) && !deck.Hover(false,high) && !reads,
+                "E7 hover checks altitude only on deck entry");
+            check(ground.Hover(true,high) && reads==1 &&
+                !ground.Hover(true,[] { return BRIDGE_LEPTON_HEIGHT-1; }), "E7 hover deck threshold is inclusive");
+            reads=0;
+            const auto bridge=[&] { ++reads; return true; };
+            check(!ground.FlightOffset(BRIDGE_LEPTON_HEIGHT-1,bridge) &&
+                !deck.FlightOffset(BRIDGE_LEPTON_HEIGHT,bridge) && !reads,
+                "E7 flight below the deck or already deck-relative needs no tile query");
+            check(ground.FlightOffset(BRIDGE_LEPTON_HEIGHT,bridge)==BRIDGE_LEPTON_HEIGHT && reads==1,
+                "E7 airborne unit reaches a deck without occupying it");
+        }
+        {
+            using namespace YR::ECS;
+            const Point2D pixel(94,42);
+            const auto ground = UnitDrawOrigin::Read(pixel, 6, false);
+            const auto aboard = UnitDrawOrigin::Read(pixel, 6, true);
+            const auto unloaded = UnitDrawOrigin::Read(pixel, 6, false);
+            check(aboard.raw == ground.raw && aboard.raw.Y == 36 && aboard.body.Y == 50 &&
+                unloaded.body == ground.raw && aboard.body.Y - UnitDrawOrigin::TransportOffset(true) == 36,
+                "E7 transport offsets disappear on unload at an unchanged projected center");
+            check(aboard.Hook(Point2D(100,80), Point2D(96,97)) == Point2D(90,67),
+                "E7 suspended art retains clip, ion blast and relative hook offsets");
+            struct Direction { DirType value; DirType Current() const { return value; } };
+            struct Actor { Direction PrimaryFacing, SecondaryFacing; };
+            Actor actor{{DirType(0)}, {DirType(1023)}};
+            const auto before = UnitDrawFacing::Read(actor);
+            actor.SecondaryFacing.value = DirType(1024);
+            const auto after = UnitDrawFacing::Read(actor);
+            check(before.RelativeYaw() == 0 && after.RelativeYaw() != 0 &&
+                UnitDrawFacing::ShapeFacing(before.turret) == 4 &&
+                UnitDrawFacing::ShapeFacing(after.turret) == 5 &&
+                UnitDrawFacing::ShapeFacing(DirType(65535)) == 4,
+                "E7 native facing keeps the exact 32-way boundary across a pivot callback and wrap");
+            check(!UnitDrawFacing::BarrelAbove(DirType(8191)) && UnitDrawFacing::BarrelAbove(DirType(8192)) &&
+                UnitDrawFacing::BarrelAbove(DirType(40959)) && !UnitDrawFacing::BarrelAbove(DirType(40960)),
+                "E7 barrel ordering uses native quadrants independently of shape frames");
+            struct Surface {
+                bool IsUnderBridge, IsBridgeEastWest, IsOvershadowed;
+                int Brightness;
+                FacingType neighbor;
+                Surface Adjacent_Cell(FacingType which) const {
+                    auto next = *this;
+                    next.IsUnderBridge = which == neighbor;
+                    return next;
+                }
+            };
+            Surface span{true,true,false,120,FACING_N};
+            const Surface terrain{false,false,true,900,FACING_W};
+            int weatherReads=0, airReads=0;
+            auto sample = [&](bool deck, int agl, bool flying) {
+                return UnitDrawLight::Read(SpatialLayer{deck}, agl, span, terrain,
+                    [&] { ++weatherReads; return 25; }, [&] { ++airReads; return flying; });
+            };
+            const auto below = sample(false,0,false);
+            const auto above = sample(true,0,false);
+            check(above.Brightness(8) == 1008 && below.Brightness(8) == 408 && weatherReads == 1 && airReads == 1,
+                "E7 a deck change alone selects span lighting and retains the virtual cell brightness");
+            span.IsBridgeEastWest = false;
+            check(sample(true,0,true).Brightness(0) == 900 && weatherReads == 1 && airReads == 2,
+                "E7 incomplete west span falls back to airborne terrain light");
+            span.neighbor = FACING_W;
+            check(!UnitDrawLight::OverSpan({true},-1,span) &&
+                !UnitDrawLight::OverSpan({false},BRIDGE_LEPTON_HEIGHT-1,span) &&
+                UnitDrawLight::OverSpan({false},BRIDGE_LEPTON_HEIGHT,span),
+                "E7 carried vehicle shadow and lighting share the continuous span height");
+        }
+        {
+            using namespace YR::ECS;
+            const auto origin = AircraftDrawOrigin::Read({50,61}, {2,-3}, 77, 40);
+            check(origin.body == Point2D(52,58) && origin.frame == 37 &&
+                AircraftDrawOrigin::Read({0,0}, {0,0}, 9, 0).frame < 0 &&
+                AircraftDrawOrigin::Read({0,0}, {0,0}, 9, -1).frame < 0,
+                "E7 aircraft keep long HVA frames and reject empty clips before modulo");
+            struct Span {
+                bool IsUnderBridge, IsBridgeEastWest;
+                FacingType neighbor;
+                mutable int heights = 0, adjacent = 0;
+                int Get_Height(const Coord& p) const { ++heights; return p.X == 75 && p.Y == 31 ? 33 : 0; }
+                Span Adjacent_Cell(FacingType face) const {
+                    ++adjacent;
+                    return {face == neighbor, false, FACING_N};
+                }
+            } span{true,true,FACING_N};
+            const int bridge = BRIDGE_LEPTON_HEIGHT;
+            const auto read = [&](bool deck, int aboveGround) {
+                return AircraftReceiver::Read({Coord(75,31,33 + aboveGround), {deck}}, span);
+            };
+            const auto below = read(false,bridge-1);
+            check(!below.span && below.Z() == 33 && below.clearance == bridge-1 &&
+                span.heights == 1 && !span.adjacent,
+                "E7 low aircraft sample their slope once without a neighbor query");
+            const auto over = read(false,bridge+9);
+            const auto on = read(true,bridge);
+            check(over.span && over.Z() == 33 + bridge && over.clearance == 9 &&
+                on.span && !on.clearance && span.heights == 3 && span.adjacent == 2,
+                "E7 airborne and deck occupants lift the receiver exactly once");
+            check(!read(true,bridge-1).span && span.adjacent == 2,
+                "E7 negative deck-relative altitude falls back to terrain");
+            span.IsBridgeEastWest = false;
+            const auto broken = read(true,bridge+4);
+            span.neighbor = FACING_W;
+            check(!broken.span && broken.clearance == bridge+4 && read(false,bridge).span,
+                "E7 broken and intact west spans at the inclusive deck threshold");
+            struct Camera {
+                int projects = 0, lifts = 0;
+                bool Coord_To_Pixel(const Coord& p, Point2D& pixel) {
+                    ++projects;
+                    pixel = Point2D(p.X, p.Y+p.Z);
+                    return false;
+                }
+                int Z_Lepton_To_Pixel(int z) { ++lifts; return z == BRIDGE_LEPTON_HEIGHT ? 17 : 0; }
+            } camera;
+            check(over.Project(camera) == Point2D(75,47) && below.Project(camera) == Point2D(75,64) &&
+                camera.projects == 2 && camera.lifts == 1,
+                "E7 shadow projects terrain before rounded deck lift even outside the viewport");
+            const AircraftLight lowLight{2*LEVEL_LEPTON_H-1, 37, 610};
+            const AircraftLight high{2*LEVEL_LEPTON_H, 37, 610};
+            check(lowLight.Native() == 610 && high.Native() == 647 && lowLight.base == high.base,
+                "E7 aircraft lighting rounds altitude before applying level light");
+        }
+        {
+            using namespace YR::ECS;
+            int directions = 0;
+            auto facing = [&] { ++directions; return 3; };
+            DoInfoStruct sequence{};
+            sequence.Frame = 16;
+            const auto stationary = InfantryFrame::Read(sequence, 11, facing);
+            check(stationary.Number() == 16 && !directions, "E7 zero stride and count require no direction lookup");
+            sequence.Count = 4;
+            sequence.Jump = 7;
+            int stage = 11;
+            const InfantryWalkFrame walk{stage, sequence.Count, 6, 64};
+            check(walk.Try([](int s, int n, int row, int limit) {
+                return s == 11 && n == 4 && row == 6 ? limit-1 : -1;
+            }) == 63, "E7 walking fire receives a raw stage and accepts the final SHP frame");
+            const int rejected = walk.Try([&](int, int, int, int limit) { stage = 12; return limit; });
+            const auto native = InfantryFrame::Read(sequence, stage, facing);
+            sequence.Frame = 0;
+            check(rejected == -1 && walk.Try([](int,int,int,int) { return -2; }) == -1 &&
+                native.Number() == 37 && directions == 1,
+                "E7 rejected walking frames fall back to a detached post-callback sequence");
+            int levels = 0, tiles = 0;
+            auto level = [&] { ++levels; return 15; };
+            const int half = BRIDGE_LEPTON_HEIGHT / 2;
+            const auto low = InfantryLighting::Read({false}, half, 810, true, level);
+            check(low.Brightness(7) == 317 && !levels, "E7 infantry exactly at half span remain shaded");
+            const auto high = InfantryLighting::Read({false}, half+1, 810, true, level);
+            check(high.Brightness(7) == 832 && levels == 1, "E7 airborne infantry use target light and complete height levels");
+            const auto deck = InfantryLighting::Read({true}, 0, 810, true, level);
+            check(deck.Brightness(7) == 817 && levels == 1, "E7 deck infantry bypass ground shade and zero-level weather");
+            struct Span {
+                bool IsUnderBridge, IsBridgeEastWest;
+                Span Adjacent_Cell(FacingType f) const { return {f == FACING_N, false}; }
+            } span{true,true};
+            auto surface = [&]() -> const Span& { ++tiles; return span; };
+            const auto jet = InfantryLighting::Read({false}, BRIDGE_LEPTON_HEIGHT+9, 810, false, level);
+            check(low.ShadowHeight(surface) == half && !tiles && jet.ShadowHeight(surface) == 9 && tiles == 1,
+                "E7 low infantry shadows skip terrain and high shadows land on continuous spans");
+            span.IsUnderBridge = false;
+            check(jet.ShadowHeight(surface) == jet.height && jet.Brightness(7) == 817 && levels == 1,
+                "E7 shadow uses the post-callback span without changing the captured brightness");
+        }
+        {
+            using YR::ECS::BuildingFrame;
+            using YR::ECS::BuildingDoorFrame;
+            const auto yellow = Rule->ConditionYellow, red = Rule->ConditionRed;
+            Rule->ConditionYellow = 0.5;
+            Rule->ConditionRed = 0.25;
+            BuildingTypeClass art("E7POSE");
+            art.MaxStrength = 100;
+            struct Site final : BuildingClass {
+                using BuildingClass::BuildingClass;
+                int occupants = 0;
+                int GetOccupantCount() const override { return occupants; }
+            } site(&art, &owner);
+            site.Strength = 100;
+            site.BState = BSTATE_CONSTRUCTION;
+            site.CurrentMission = MISSION_CONSTRUCTION;
+            art.Anims[BSTATE_CONSTRUCTION] = {4, 8, 1};
+            site.Animation.Set_Stage(3);
+            check(site.Shape_Number() == 3, "E7 construction retains the original animation stage");
+            site.CurrentMission = MISSION_DECONSTRUCTION;
+            check(site.Shape_Number() == 8, "E7 selling reverses the actual buildup range");
+            art.IsGate = true;
+            check(site.Shape_Number() == 3, "E7 selling a gate reverses the reversed buildup");
+            site.CurrentMission = MISSION_CONSTRUCTION;
+            check(site.Shape_Number() == 8, "E7 gate construction starts from the opposite end");
+            site.CurrentMission = MISSION_GUARD;
+            site.BState = BSTATE_IDLE;
+            art.GateStages = 6;
+            site.Strength = 50;
+            check(site.Shape_Number() == 7, "E7 damaged gate skips the separator frame");
+            art.IsGate = false;
+            art.CanBeOccupied = true;
+            art.Level = 1;
+            site.occupants = 1;
+            check(site.Shape_Number() == 3, "E7 leveled occupied building changes at yellow health");
+            art.Level = -1;
+            check(site.Shape_Number() == 2, "E7 civilian garrison keeps normal art above red health");
+            site.Strength = 25;
+            check(site.Shape_Number() == 1, "E7 damaged civilian garrison uses the vacant damaged frame");
+            site.occupants = 0;
+            site.Strength = 100;
+            check(site.Shape_Number() == 0, "E7 an empty repaired garrison clears the occupancy frame");
+            art.CanBeOccupied = false;
+            site.Strength = 50;
+            check(site.Shape_Number() == 4, "E7 damaged idle buildings advance by only one frame");
+            art.Anims[BSTATE_IDLE] = {0, 4, 1};
+            art.Anims[BSTATE_ACTIVE] = {4, 3, 1};
+            art.Anims[BSTATE_AUX1] = {11, 6, 1};
+            art.Anims[BSTATE_AUX2] = {8, 2, 1};
+            site.BState = BSTATE_ACTIVE;
+            check(site.Shape_Number() == 20, "E7 damage strip starts after the longest animation range");
+            site.LaserFenceFrame = 6;
+            site.FirestormWallFrame = 9;
+            art.IsLaserFence = art.IsFirestormWall = true;
+            check(site.Shape_Number() == 6, "E7 laser fence bypasses animation and damage");
+            art.IsLaserFence = false;
+            check(site.Shape_Number() == 9, "E7 firestorm bypasses animation and damage");
+            check(BuildingFrame::Body(20, 16) == 8 && BuildingFrame::Body(-1, 16) == -1 &&
+                BuildingFrame::Body(4, 16) == 4, "E7 only body submission applies the native half-image limit");
+            const BuildingDoorFrame closing{6, 2, true, false};
+            check(closing.Number(false, 6) == 10 && closing.Number(false, 7) == 11,
+                "E7 closing factory and gate use distinct damaged strips");
+            check(BuildingDoorFrame{6, 3, false, true}.Number(false, 0) == 0 &&
+                BuildingDoorFrame{6, 1, false, false}.Number(true, 0) == 5 &&
+                BuildingDoorFrame{6, 6, false, false}.Number(false, 0) == 5,
+                "E7 closed, fully open and terminal door stages preserve their endpoints");
+            art.IsFirestormWall = false;
+            // The offline fixture constructs a tracked site outside GameActive.
+            // Its native destructor only retires the house count in a live game.
+            if (!GameActive && site.CountedAsOwned) owner.Tracking_Remove(&site);
+            Rule->ConditionYellow = yellow;
+            Rule->ConditionRed = red;
+        }
         ChronoArrival::Run(check, owner, tile);
         JumpjetChecks::Run(check, owner, tile, slot);
         UnitTypeClass unitType("F06MCV");

@@ -23,6 +23,9 @@
 #include "cd.h"
 #include "cell.h"
 #include "drive.h"
+#include "infantry.h"
+#include "infatype.h"
+#include "walk.h"
 #include "isotype.h"
 #include "terrain/dx11_tile.h"
 #include "ship.h"
@@ -30,6 +33,8 @@
 #include "game/extensions/yrpp_b.h"
 #include "bullet.h"
 #include "bullettype.h"
+#include "vanim.h"
+#include "vanimtype.h"
 #include "jumpjet.h"
 #include "fly.h"
 #include "ilocos.h"
@@ -52,13 +57,17 @@
 #include "voxdrsys.h"
 #include "voxfacing.h"
 
-#include "game/gpu_sprite_test.h"
+#include "display/check/actor_replay.h"
+#include "game/render_actor.h"
+#include "game/ecs/vehicle_draw.h"
+#include "game/ecs/infantry_draw.h"
 #include "voxel_bake_check.h"
 #include "../voxel_settings.h"
 #include <dxgi1_6.h>
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_shadow.h"
 #include "game/building_shadow.h"
+#include "game/ecs/aircraft_render_pose.h"
 #include "display/building_shadow.h"
 #include "display/unit_projection.h"
 #include "draw.h"
@@ -68,10 +77,12 @@
 #include "palette_bank.h"
 
 #include <cstddef>
+#include <climits>
 #include <float.h>
 #include <memory>
 
 extern const char Keys[];
+extern const ShapeSet* DAT_00A8F244;
 extern "C" unsigned char VoxelPaletteTranslateTable[MAX_PALETTE_LOOKUP_ENTRIES][VOXEL_PALETTE_SIZE];
 extern void Init_Voxel_Matrices();
 
@@ -217,8 +228,18 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context,
         published.rows, published.bytes, published.tables, published.projections,
         {pixels, static_cast<std::size_t>(surface.Stride()), published.depth, published.alpha}};
     RasterFailure failure{};
-    auto* scene = raster.Render_Checked(device, context, input, failure);
-    surface.Unlock();
+    ID3D11ShaderResourceView* scene{};
+    if (published.actors.Empty()) {
+        scene = raster.Render_Checked(device, context, input, failure);
+        surface.Unlock();
+    } else {
+        if (!ReplayActorFrame(surface, input,
+                [] { ObjectTypeClass::Clear_Voxel_Indexes(); },
+                [&](const SpriteRasterInput& owned) {
+                    scene = raster.Render_Checked(device, context, owned, failure);
+                    return scene;
+                })) return false;
+    }
     if (!scene) {
         std::fprintf(stderr,"Raster failed %u, commands=%zu\n",unsigned(failure),published.commands.size());
         return false;
@@ -308,6 +329,44 @@ bool Check_Snapshot_Lifetime(const MotionLibrary& motion)
     return lifetime.expired();
 }
 
+// Real RLE poses must also use the free neighbor. Otherwise the next
+// barrel pitch can discard a live turret merely because of its address.
+bool Check_Materialized_Bindings(const MotionLibrary& motion)
+{
+    UnitVoxelPoseCacheCheck::Pair<StaticBufferClass::Entry> entries;
+    UnitVoxelPoseCacheCheck::Pair<VoxelLibrary> models;
+    if (!entries.Create() || !models.Create()) return false;
+    CCFileClass a("HTNK.VXL"), b("HTNK.VXL");
+    if (!models.a->Read_File(a, 0) || !models.b->Read_File(b, 0)) return false;
+    const auto remember = [&](StaticBufferClass::Entry& entry, VoxelLibrary& model) {
+        VoxelProjectionInput layer{};
+        VoxelExtraLayers extra{};
+        SurfaceRegion region;
+        if (!Begin_Voxel_Part(model, motion, 0, Get_Isometric_View_Matrix()) ||
+            !Prepare_Unit_Voxel_Part(model, layer, extra, region, false)) return false;
+        UnitVoxelPoses.Remember(entry, model, region, false);
+        return UnitVoxelPoses.Find(entry, &model) != nullptr;
+    };
+    UnitVoxelPoses.Invalidate();
+    const bool poses = remember(*entries.a, *models.a) && remember(*entries.b, *models.a) &&
+        UnitVoxelPoses.Find(*entries.a, models.a);
+    UnitVoxelPoses.Invalidate();
+    StaticBufferClass::Entry separate[2]{};
+    const bool libraries = remember(separate[0], *models.a) && remember(separate[1], *models.b) &&
+        UnitVoxelPoses.Find(separate[0], models.a);
+    if (!poses || !libraries) {
+        std::fprintf(stderr, "Materialized collision lost a live binding: entries=%d models=%d\n", poses, libraries);
+        return false;
+    }
+    // Invalidation and rebinding must not resurrect the old generation.
+    UnitVoxelPoses.Invalidate_Model(*models.a);
+    if (UnitVoxelPoses.Find(separate[0], models.a) || !UnitVoxelPoses.Find(separate[1], models.b)) return false;
+    if (!remember(*entries.a, *models.a) || UnitVoxelPoses.Find(separate[0], models.a) ||
+        !UnitVoxelPoses.Find(separate[1], models.b)) return false;
+    UnitVoxelPoses.Invalidate();
+    return !UnitVoxelPoses.Find(*entries.a, models.a) && !UnitVoxelPoses.Find(separate[1], models.b);
+}
+
 bool Check_Secondary_Bindings(const MotionLibrary& motion)
 {
     UnitVoxelPoseCacheCheck::Pair<VoxelIndexClass> index;
@@ -373,8 +432,13 @@ bool Check_Bands(const Vehicle& unit, Bands bands)
     return true;
 }
 
+struct ActorSubmission {
+    unsigned world{}, markers{};
+    bool payload{}, underlay{};
+};
+
 bool Check_Submission(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
-    const Pixels& blank, const Pixels& expected, unsigned draws, bool writesDepth=false)
+    const Pixels& blank, const Pixels& expected, unsigned draws, bool writesDepth=false, ActorSubmission actor={})
 {
     // The draw must own both the shared VPL and the mutable normals of each part.
     std::array<std::uint8_t, sizeof(VoxelPaletteTranslateTable)> vpl;
@@ -390,7 +454,17 @@ bool Check_Submission(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Sp
             if (copied) copy.Commit();
         }
     }
-    const bool gpu = copied && published.voxels.size() == draws
+    const auto markers = actor.markers;
+    const bool layers = !actor.world || (published.actors.Has(YR::ECS::ActorPass::Payload) == actor.payload &&
+        published.actors.Has(YR::ECS::ActorPass::Underlay) == actor.underlay &&
+        published.actors.Has(YR::ECS::ActorPass::Shadow) && published.actors.Has(YR::ECS::ActorPass::Body) &&
+        published.actors.Has(YR::ECS::ActorPass::Status) == (markers != 0) &&
+        published.render.worldEnd == actor.world && published.hudStart == actor.world + markers);
+    if (actor.world && (!layers || published.voxels.size() != draws))
+        std::fprintf(stderr, "Actor boundaries: world=%u HUD=%zu owners=%zu mixed=%d status=%d markers=%u\n",
+            unsigned(published.render.worldEnd), std::size_t(published.hudStart), published.voxels.size(),
+            batch.actorSources.mixed, published.actors.Has(YR::ECS::ActorPass::Status), markers);
+    const bool gpu = copied && layers && published.voxels.size() == draws
         && Compare_GPU(device, context, raster, *VisibleSurface, expected);
     // VisibleSurface is a colour copy. The live depth ring still belongs
     // to LogicalSurface until Flush_Sprite_Batch replays the pending draw.
@@ -497,6 +571,13 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         || (withShadow && batch.pending.back().command.mode != SceneRasterMode::ShadowSprite)) {
         std::fprintf(stderr, "Vehicle failed to queue %u parts, %u hull layers, shadow=%d (pending=%zu)\n",
             partsExpected, bodyLayers, withShadow, batch.pending.size());
+        if (!batch.pending.empty()) {
+            const auto& draw = batch.pending.front();
+            std::fprintf(stderr, "First draw mode=%u projected=%d parts=%zu layers=%u\n",
+                unsigned(draw.command.mode), int(bool(draw.voxel)),
+                draw.voxel ? draw.voxel->projection.parts.size() : std::size_t(0),
+                draw.voxel ? unsigned(draw.voxel->layerCount) : 0u);
+        }
         return false;
     }
     const bool gpuShadow = withShadow && bool(batch.pending.back().voxel);
@@ -527,13 +608,91 @@ bool Run_Pose(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRast
         const auto& barrel = parts[Is_Barrel_Ahead(unit.SecondaryFacing) ? 2 : 1].layer;
         if (barrel.bytes.size() != static_cast<unsigned>(unit.Class->AuxVoxel2.VoxLib->Get_Data_Size())
             || Projection_Transform(barrel) != firstBarrelTransform) {
-            std::fputs("The GPU barrel used the current pitch instead of the indexed pose\n", stderr);
+            std::fputs("The GPU barrel dropped the indexed transform within a pitch sector\n", stderr);
             return false;
         }
         if (barrelPixels) Replay_Voxel_Projection(barrel, *barrelPixels);
     }
     if (captured) *captured = batch.pending.front().voxel;
     return Check_Submission(device, context, raster, blank, expected, 1 + unsigned(gpuShadow));
+}
+
+// Successive shots keep the same hull, turret heading and HVA frame.
+// Compare a changed pitch against a cold CPU pose and a warmed RLE entry;
+// comparing two paths that share the same bad key would hide a frozen gun.
+bool Check_Vehicle_Mounts(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, Vehicle& tank)
+{
+    struct Transform {
+        std::array<std::uint32_t, 4> local;
+        int x, y;
+        bool operator==(const Transform&) const = default;
+    };
+    // A pure translation can move only the atlas destination while all
+    // local voxel steps remain unchanged.
+    const auto placed = [](const VoxelProjectionPart& part) {
+        return Transform{Projection_Transform(part.layer), int(part.destX) - int(part.sourceX),
+            int(part.destY) - int(part.sourceY)};
+    };
+    struct Pose { Transform hull, turret, barrel; };
+    const DirType north(DIR_N << 8), east(DIR_E << 8), raised((DIR_E << 8) - 4096);
+    tank.PrimaryFacing.Set(north);
+    tank.SecondaryFacing.Set(north);
+    tank.BarrelPitch.Set(east);
+    auto& type = *tank.Class;
+    const bool noShadow = type.NoShadow;
+    type.NoShadow = true;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    auto images = std::make_unique<std::array<Pixels, 3>>();
+    auto& [flat, hot, cold] = *images;
+    const auto sample = [&](Pose& pose, Pixels& pixels) {
+        std::shared_ptr<const OwnedVoxelProjection> copy;
+        if (!Run_Pose(device, context, raster, tank, north, {43,38}, Area, pixels, false,
+                nullptr, nullptr, Bands::Normal, CacheStart::Current, SceneRasterMode::Voxel, &copy)) return false;
+        const auto& parts = copy->projection.parts;
+        const bool ahead = Is_Barrel_Ahead(tank.SecondaryFacing);
+        pose = {placed(parts[0]), placed(parts[ahead ? 1 : 2]), placed(parts[ahead ? 2 : 1])};
+        return true;
+    };
+    Pose base{}, elevated{}, reset{}, recoil{}, recovered{};
+    const auto failure = [&](const char* phase) {
+        std::fprintf(stderr, "Mount %s: hull=%d turret=%d barrel=%d keys=%d/%d/%d, pitch=%d, equal=%d/%d\n",
+            phase, base.hull == elevated.hull, base.turret == elevated.turret,
+            base.barrel == elevated.barrel, type.VoxelIndex.Count(), type.AuxVoxelIndex.Count(),
+            type.AuxVoxel2Index.Count(), int(tank.BarrelPitch.Current().As_Dir32()), flat == hot, hot == cold);
+        return false;
+    };
+    if (!sample(base, flat)) return failure("flat");
+    auto* hull = type.VoxelIndex[0];
+    auto* fixed = type.AuxVoxelIndex[0];
+    auto* barrel = type.AuxVoxel2Index[0];
+    tank.BarrelPitch.Set(raised);
+    const auto mount = YR::ECS::VehicleMount::Read(tank);
+    const auto key = mount.BarrelKey(0);
+    if (!hull || !fixed || !barrel || key <= 0 || mount.TurretKey(0, false, 256, 0, false) != -1 ||
+        mount.TurretKey(0, false, 0, 128, false) != -1 || mount.TurretKey(2048, false, 0, 0, false) != -1 ||
+        mount.TurretKey(0, false, 0, 0, true) != -1 || mount.BarrelKey(-1) != -1 ||
+        !sample(elevated, hot) || hot == flat || base.hull != elevated.hull ||
+        base.turret != elevated.turret || base.barrel == elevated.barrel ||
+        type.VoxelIndex[0] != hull || type.AuxVoxelIndex[0] != fixed ||
+        type.AuxVoxel2Index[0] != barrel || !type.AuxVoxel2Index[key]) return failure("warm pitch");
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    if (!sample(reset, cold) || hot != cold || reset.barrel != elevated.barrel) return failure("cold pitch");
+    tank.TurretRecoil.State = tank.BarrelRecoil.State = 1;
+    tank.TurretRecoil.TravelSoFar = 2.f;
+    tank.BarrelRecoil.TravelSoFar = 4.f;
+    if (!sample(recoil, cold) || hot == cold || recoil.hull != reset.hull ||
+        recoil.turret == reset.turret || recoil.barrel == reset.barrel ||
+        type.AuxVoxelIndex.Count() != 1 || type.AuxVoxel2Index.Count() != 1) return failure("recoil");
+    tank.TurretRecoil.State = tank.BarrelRecoil.State = 0;
+    if (!sample(recovered, cold) || hot != cold || recovered.turret != reset.turret ||
+        recovered.barrel != reset.barrel) return failure("recovery");
+    tank.TurretRecoil.TravelSoFar = tank.BarrelRecoil.TravelSoFar = 0;
+    tank.BarrelPitch.Set(east);
+    type.NoShadow = noShadow;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    std::puts("PASS vehicle pitch sector transition, stable hull, independent recoil and cached recovery.");
+    return true;
 }
 
 // Capture the actual vehicle draw. Keep one tile per part/direction, never
@@ -662,25 +821,30 @@ bool Check_Baked_Atlas(ID3D11Device& device, ID3D11DeviceContext& context,
     return true;
 }
 
+struct ActorDepthTile {
+    std::array<unsigned, 5> header{1, 1, 60, 30, 20};
+    IsoTileRecord record{};
+    std::array<unsigned char, TerrainDiamondBytes> indices{}, z{};
+    std::array<unsigned char, 60*30> extra{}, extraZ{};
+    ActorDepthTile()
+    {
+        record.IsHasZData = true;
+        record.ZDataOffset = sizeof(record) + TerrainDiamondBytes;
+        record.ExtraOffset = record.ZDataOffset + TerrainDiamondBytes;
+        record.ExtraZOffset = record.ExtraOffset + int(extra.size());
+        record.ExtraWidth = 60;
+        record.ExtraHeight = 30;
+        record.ExtraY = -8;
+        record.IsHasExtraData = true;
+        indices.fill(1);
+    }
+};
+
 bool Check_Ramp_Shadow(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Vehicle& unit)
 {
     // One loaded TMP diamond. Populate Z independently of the shadow receiver
     // and put a nearer, occluding stripe through its uphill half.
-    struct Tile {
-        std::array<unsigned, 5> header{1, 1, 60, 30, 20};
-        IsoTileRecord record{};
-        std::array<unsigned char, TerrainDiamondBytes> indices{}, z{};
-        std::array<unsigned char, 60*30> extra{}, extraZ{};
-    } tile;
-    tile.record.IsHasZData = true;
-    tile.record.ZDataOffset = sizeof(tile.record) + TerrainDiamondBytes;
-    tile.record.ExtraOffset = tile.record.ZDataOffset + TerrainDiamondBytes;
-    tile.record.ExtraZOffset = tile.record.ExtraOffset + int(tile.extra.size());
-    tile.record.ExtraWidth = 60;
-    tile.record.ExtraHeight = 30;
-    tile.record.ExtraY = -8;
-    tile.record.IsHasExtraData = true;
-    tile.indices.fill(1);
+    ActorDepthTile tile;
     IsometricTileTypeClass ground(ISOTILE_CLEAR, 0, 0, "RAMP");
     ground.ImageData = IsoTileSet::From_File_Data(&tile, sizeof(tile));
     if (!ground.ImageData) return false;
@@ -1266,7 +1430,7 @@ void Queue_Sea()
         60000, SpriteRasterCommand::Tile_Material(9), SceneRasterMode::Terrain, 0};
     tile.voxelY = SpriteRasterCommand::MaterializedLight;
     batch.rows.insert(batch.rows.end(), Height, {start, Width, SpriteRasterRow::FlatDepth, 60000, 0, 0, Width});
-    batch.Queue(PendingDraw{tile, LogicalSurface});
+    batch.Queue(PendingDraw{tile, {LogicalSurface}});
 }
 
 bool Reflected_Pixels(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, Pixels& result,
@@ -1520,6 +1684,177 @@ bool Check_Missile_Ship(ID3D11Device& device, ID3D11DeviceContext& context, Dx11
     cell.IsMapped = mapped;
     sunLight = saved;
     return ok;
+}
+
+// Exercise the public drawing callbacks. A provider can veto a
+// shadow, change the scheme and animation palette independently, or
+// invalidate the current draw before shared voxel scratch is touched.
+struct OrdnanceProvider {
+    std::uint64_t scheme{}, palette{}, shadow{};
+    int selected{}, animation{}, schemes{}, palettes{}, shadows{};
+    BulletClass* retireShot{};
+    VoxelAnimClass* hideDebris{};
+    bool cast = true;
+    static int32_t __cdecl Decide(void* ctx, const YR_BEventV1* event, YR_BReplyV1* reply)
+    {
+        auto& self = *static_cast<OrdnanceProvider*>(ctx);
+        if (event->kind == YR_B_PROJECTILE && event->stage == YR_B_VOXEL_PALETTE) {
+            ++self.schemes;
+            if (self.retireShot) self.retireShot->Class = nullptr;
+            reply->value = self.selected;
+        } else if (event->kind == YR_B_PROJECTILE && event->stage == YR_B_PROJECTILE_PALETTE) {
+            ++self.palettes;
+            reply->value = self.animation;
+        } else if (event->kind == YR_B_DEBRIS && event->stage == YR_B_EXTRA_SHADOW) {
+            ++self.shadows;
+            if (self.hideDebris) self.hideDebris->Make_Invisible();
+            reply->value = self.cast;
+        } else return YR_B_PASS;
+        return YR_B_SET;
+    }
+    OrdnanceProvider()
+    {
+        namespace B = GameExtensions::Battle;
+        B::Connecting(true);
+        scheme = B::Service()->subscribe(YR_B_VOXEL_PALETTE, 0, 17, Decide, this);
+        palette = B::Service()->subscribe(YR_B_PROJECTILE_PALETTE, 0, 17, Decide, this);
+        shadow = B::Service()->subscribe(YR_B_EXTRA_SHADOW, 0, 17, Decide, this);
+        B::Connecting(false);
+    }
+    ~OrdnanceProvider()
+    {
+        const auto* service = GameExtensions::Battle::Service();
+        service->unsubscribe(shadow);
+        service->unsubscribe(palette);
+        service->unsubscribe(scheme);
+    }
+};
+
+bool Check_Ordnance(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster, HouseClass& owner)
+{
+    using YR::ECS::ActorPass;
+    BulletTypeClass bomb("ECSBOMB");
+    VoxelAnimTypeClass shard("ECSSHARD");
+    if (!Load_Part(bomb.Voxel, "ZBOMB.VXL", "ZBOMB.HVA") ||
+        !Load_Part(shard.Voxel, "HTNKTUR.VXL", "HTNKTUR.HVA")) return false;
+    bomb.IsVoxel = true;
+    bomb.Flat = bomb.IsInvisible = false;
+    bomb.Color = owner.Scheme;
+    BulletClass shot;
+    shot.Class = &bomb;
+    shot.Velocity = TVelocity3D<double>(1., 1., -1.);
+    VoxelAnimClass debris;
+    debris.Class = &shard;
+    debris.House = &owner;
+    const Coord origin(1664, 1664, 64);
+    shot.Position = debris.Position = origin;
+    const auto where = TacticalMap->Coord_To_Pixel_Absolute(origin);
+    PaletteClass alternate(RGBClass(36, 246, 68));
+    alternate[0] = RGBClass(0, 0, 0);
+    ColorScheme overrideScheme;
+    overrideScheme.Converter = new LightConvertClass(alternate, alternate, *LogicalSurface);
+    struct Restore {
+        YR::Common::Detail::Identity phase = YR::Common::Detail::current;
+        Rect window = TacticalDimensions;
+        int x = TacticalMap->TacPixelX, y = TacticalMap->TacPixelY;
+        ConvertClass *voxels = VoxelDrawer, *animation = AnimDrawer;
+        bool foreground = localLights.foreground;
+        ~Restore()
+        {
+            batch.frameActive = false;
+            Clear_Batch();
+            ObjectTypeClass::Clear_Voxel_Indexes();
+            YR::Common::Detail::current = phase;
+            TacticalDimensions = window;
+            TacticalMap->TacPixelX = x;
+            TacticalMap->TacPixelY = y;
+            VoxelDrawer = voxels;
+            AnimDrawer = animation;
+            localLights.foreground = foreground;
+        }
+    } restore;
+    YR::Common::Detail::current = {57, YR::Common::Phase::Running, 0};
+    TacticalDimensions = Area;
+    TacticalMap->TacPixelX = where.X - Width / 2;
+    TacticalMap->TacPixelY = where.Y - Height / 2;
+    AnimDrawer = VoxelDrawer = NormalDrawer;
+    OrdnanceProvider provider;
+    if (!provider.scheme || !provider.palette || !provider.shadow) return false;
+    provider.selected = ColorSchemes.Count() - 1;
+    auto& layer = DisplayClass::Layer[LAYER_AIR];
+    const auto draw = [&](ObjectClass& object, bool capture) {
+        batch.frameActive = false;
+        Clear_Batch();
+        LogicalSurface->Fill_Rect(Area, Background);
+        DepthBuffer->Fill(65535);
+        AlphaBuffer->Fill(127);
+        localLights.Begin(unsigned(Frame));
+        provider.schemes = provider.palettes = provider.shadows = 0;
+        object.IsInLimbo = false;
+        if (layer.Count() || !layer.Submit(&object, false)) return false;
+        batch.frameActive = capture;
+        TacticalMap->Draw_Objects(true);
+        layer.Clear();
+        object.IsInLimbo = true;
+        return !YR::ECS::activeActorDraw && !batch.actorSources.mixed;
+    };
+    Pixels blank, expected, first;
+    LogicalSurface->Fill_Rect(Area, Background);
+    DepthBuffer->Fill(65535);
+    if (!Read(*LogicalSurface, blank)) return false;
+    for (int mode : {0, 1}) {
+        provider.animation = mode;
+        if (!draw(shot, false) || provider.schemes != 1 || provider.palettes != 1 ||
+            !Read(*LogicalSurface, expected) || expected == blank || (mode && expected == first)) {
+            std::fprintf(stderr,"Projectile CPU palette %d, callbacks %d/%d\n",mode,provider.schemes,provider.palettes);
+            return false;
+        }
+        first = expected;
+        if (!draw(shot, true) || provider.schemes != 1 || provider.palettes != 1 || batch.pending.size() != 1 ||
+            !batch.pending.front().voxel || batch.pending.front().actorPass != ActorPass::Projectile ||
+            batch.pending.front().afterWorld) {
+            std::fprintf(stderr,"Projectile GPU palette %d, callbacks %d/%d draws=%zu\n",
+                mode,provider.schemes,provider.palettes,batch.pending.size());
+            return false;
+        }
+        shot.Class = nullptr;
+        const bool ok = Check_Submission(device,context,raster,blank,expected,1);
+        shot.Class = &bomb;
+        if (!ok) return false;
+    }
+    provider.retireShot = &shot;
+    const bool stopped = draw(shot, true) && provider.schemes == 1 && !provider.palettes && batch.pending.empty();
+    shot.Class = &bomb;
+    provider.retireShot = nullptr;
+    if (!stopped) return false;
+    for (int mode : {0, 1, 2}) {
+        provider.cast = mode != 0;
+        shard.IsTranslucent = mode == 2;
+        if (!draw(debris, false) || provider.shadows != 1 || !Read(*LogicalSurface, expected) ||
+            expected == blank || (mode && expected == first)) {
+            std::fprintf(stderr,"Debris CPU mode %d, callbacks %d\n",mode,provider.shadows);
+            return false;
+        }
+        first = expected;
+        if (!draw(debris, true) || provider.shadows != 1 || batch.pending.size() != 1u + provider.cast ||
+            batch.pending.back().actorPass != ActorPass::Debris || batch.pending.back().afterWorld ||
+            (provider.cast && batch.pending.front().actorPass != ActorPass::Shadow)) {
+            std::fprintf(stderr,"Debris mode %d, callbacks %d draws=%zu\n",mode,provider.shadows,batch.pending.size());
+            return false;
+        }
+        debris.Class = nullptr;
+        const bool ok = Check_Submission(device,context,raster,blank,expected,0);
+        debris.Class = &shard;
+        if (!ok) return false;
+    }
+    provider.hideDebris = &debris;
+    if (!draw(debris, true) || provider.shadows != 1 || !batch.pending.empty()) return false;
+    debris.Make_Visible();
+    provider.hideDebris = nullptr;
+    shard.VoxelIndex = -1;
+    if (!draw(debris, true) || provider.shadows || !batch.pending.empty()) return false;
+    std::puts("PASS ZBOMB palette and animation overrides, HTNKTUR debris, shadow veto, translucent body, interrupted callbacks and detached frames.");
+    return true;
 }
 
 bool Check_Rocking_Ship(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
@@ -1969,6 +2304,112 @@ struct AircraftProbe : AircraftClass {
     int Get_Z_Adjust() const override { return -50; } // No terrain tiles in the fixture.
 };
 
+bool Check_Aircraft_Pose()
+{
+    using namespace YR::ECS;
+    // Independent 3x3 composition checks the transform as well as the cache
+    // flags. Do not use Matrix3D rotations to construct the reference: swapping
+    // pitch/bank order in the preparation helper must change the result.
+    struct Rotation {
+        float m[3][3];
+    };
+    const auto rotate = [](int axis, float angle) {
+        Rotation out{{{1,0,0},{0,1,0},{0,0,1}}};
+        const int a = (axis + 1) % 3, b = (axis + 2) % 3;
+        const float s = float(fastmath::sin(angle)), c = float(fastmath::cos(angle));
+        out.m[a][a] = out.m[b][b] = c;
+        out.m[a][b] = -s;
+        out.m[b][a] = s;
+        return out;
+    };
+    const auto multiply = [](const Rotation& a, const Rotation& b) {
+        Rotation out{};
+        for (int row = 0; row != 3; ++row)
+            for (int col = 0; col != 3; ++col)
+                for (int i = 0; i != 3; ++i) out.m[row][col] += a.m[row][i] * b.m[i][col];
+        return out;
+    };
+    const auto equal = [](const Matrix3D& actual, const Rotation& expected) {
+        for (int row = 0; row != 3; ++row) {
+            for (int col = 0; col != 3; ++col)
+                if (!(fabsf(actual[row][col] - expected.m[row][col]) <= 0.000002f)) return false;
+            if (actual[row][3] != 0.0f) return false;
+        }
+        return true;
+    };
+    struct Case {
+        const char* name;
+        AircraftPoseInput input;
+        float pitch, bank;
+        int flags;
+        bool crashOrder;
+    };
+    const Case cases[] = {
+        {"below ground", {INT_MIN,0,0,true,true,true,true,.31,.27,.19f,-.23f}, 0,0,0,false},
+        {"ground boundary", {0,0,0,true,true,true,true,.31,.27,.19f,-.23f}, 0,0,0,false},
+        {"pitch speed boundary", {1,0,0,false,false,true,true,.31,.27,0,0}, 0,0,0,false},
+        {"level flight", {1,0,0,false,true,false,false,0,0,0,0}, 0,0,0,false},
+        {"pitch only", {1,0,0,false,true,false,false,.31,.27,0,0}, .31f,0,4,false},
+        {"clockwise bank", {1,0,0,false,true,true,false,.31,.27,0,0}, .31f,.27f,5,false},
+        {"counterclockwise bank", {1,0,0,false,true,false,true,.31,.27,0,0}, .31f,-.27f,6,false},
+        {"clockwise priority", {1,0,0,false,true,true,true,.31,.27,0,0}, .31f,.27f,5,false},
+        {"zero bank", {1,0,0,false,true,true,true,-.31,0,0,0}, -.31f,0,4,false},
+        {"bank without pitch", {INT_MAX,0,0,false,true,false,true,0,-.27,0,0}, 0,.27f,2,false},
+        {"crash below pitch speed", {1,0,0,true,false,true,true,.31,.27,.19f,-.23f}, -.23f,.19f,-1,true},
+        {"crash above pitch speed", {INT_MAX,0,0,true,true,true,true,.31,.27,.19f,-.23f}, float(-.23f + .31),.19f,-1,true}
+    };
+    unsigned count = 0;
+    for (const auto& test : cases) for (int direction = 0; direction != 32; ++direction) {
+        auto input = test.input;
+        input.direction32 = direction;
+        input.facingRadians = float(direction * (2.0 * M_PI / 32.0));
+        const auto yaw = rotate(2, input.facingRadians);
+        const auto pitch = rotate(1, test.pitch), bank = rotate(0, test.bank);
+        const auto expected = test.crashOrder ? multiply(multiply(yaw, bank), pitch) :
+            multiply(multiply(yaw, pitch), bank);
+        for (int seed : {0, 0x400, -1}) {
+            const auto actual = Prepare_Aircraft_Pose(input, seed);
+            const int key = test.flags == -1 ? -1 : seed | (direction * 8) | test.flags;
+            if (actual.key != key || !equal(actual.matrix, expected)) {
+                std::fprintf(stderr, "FAIL aircraft pure pose: %s direction=%d seed=%d key=%d expected=%d\n",
+                    test.name, direction, seed, actual.key, key);
+                return false;
+            }
+            ++count;
+        }
+    }
+    // A nonidentity, translated slope catches an accidental replacement by yaw
+    // or mutation of the captured slope. -1 must bypass the packed-key shifts.
+    Matrix3D slope(true);
+    slope.Rotate_X(.23f);
+    slope.Rotate_Y(-.17f);
+    slope.Translate(7,-11,13);
+    for (int direction = 0; direction != 32; ++direction) for (int ramp : {0,1,19}) {
+        const float facing = float(direction * (2.0 * M_PI / 32.0));
+        Rotation base{};
+        for (int row = 0; row != 3; ++row)
+            for (int col = 0; col != 3; ++col) base.m[row][col] = slope[row][col];
+        const auto expected = multiply(base, rotate(2, facing));
+        for (int seed : {0,31,0x1fff,-1}) {
+            const auto actual = Prepare_Aircraft_Shadow_Pose(slope, ramp, direction, facing, seed);
+            const int key = seed == -1 ? -1 : 32 * (ramp + seed * 64) + direction;
+            Matrix3D unshifted = actual.matrix;
+            for (int row = 0; row != 3; ++row) {
+                if (actual.matrix[row][3] != slope[row][3]) return false;
+                unshifted[row][3] = 0;
+            }
+            if (actual.key != key || !equal(unshifted, expected)) {
+                std::fprintf(stderr, "FAIL aircraft pure shadow pose: direction=%d ramp=%d seed=%d\n",
+                    direction, ramp, seed);
+                return false;
+            }
+            ++count;
+        }
+    }
+    std::printf("PASS %u aircraft pure pose/shadow matrices and cache keys, height and pitch-speed boundaries.\n", count);
+    return true;
+}
+
 bool Check_World_Model(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
     TechnoClass& object, VoxelDataStruct& model, VoxelIndexClass& cache)
 {
@@ -2237,23 +2678,37 @@ bool Check_Beam(ID3D11Device& device, ID3D11DeviceContext& context,
         AlphaBuffer->Fill(127);
     };
     const auto draw = [&] { lamp.Draw_It({0,0},TacticalRect); };
-    clear();
-    if (!Read(*LogicalSurface,blank)) return false;
     // Reuse the two mapped cells for a vertical weapon beam. Exercise the
     // real Draw_It entry point as well as the standalone line primitive.
     {
+        // Give all five falloff samples enough contrast to survive RGB565.
+        const auto clearLaser = [&] {
+            clear();
+            LogicalSurface->Fill_Rect(Area,0xffff);
+        };
+        clearLaser();
+        if (!Read(*LogicalSurface,blank)) return false;
         const RGBClass black(0,0,0);
         LaserDrawClass laser(b.PositionCoord,lamp.PositionCoord,0,true,black,black,black,10,false,true,1.f,0.f);
         laser.Thickness = 6;
         laser.Draw_It();
         if (!Read(*LogicalSurface,expected)) return false;
-        int count = 0;
-        for (int x = 0; x < Width; ++x) count += (expected[55*Width+x] & 65535u) == 0;
-        if (count != 11) {
-            std::fprintf(stderr,"Expected 11 black laser pixels, got %d\n",count);
-            return false;
+        // The two cells project onto x=48 plus TacticalRect.X. Radius 6
+        // covers 11 pixels, with only the center fully opaque.
+        const int center = 48 + TacticalRect.X;
+        const auto pixel = [&](int x) { return expected[55*Width+x] & 65535u; };
+        for (int x = 0; x < Width; ++x) {
+            const int distance = std::abs(x-center);
+            const auto color = pixel(x);
+            const bool valid = distance >= laser.Thickness ? color == 0xffffu :
+                distance == 0 ? color == 0 :
+                color == pixel(2*center-x) && color < 0xffffu && color > pixel(center+distance-1);
+            if (!valid) {
+                std::fprintf(stderr,"Invalid laser falloff at x=%d, color=%04x\n",x,color);
+                return false;
+            }
         }
-        clear();
+        clearLaser();
         batch.frameActive = true;
         {
             PrimitiveBatchScope prim(LogicalSurface);
@@ -2261,16 +2716,18 @@ bool Check_Beam(ID3D11Device& device, ID3D11DeviceContext& context,
             laser.Draw_It();
         }
         if (!Check_Submission(device,context,raster,blank,expected,0)) return false;
-        clear();
+        clearLaser();
         laser.IsHouseColor = true;
         laser.Draw_It();
         if (!Read(*LogicalSurface,actual) || actual != expected) return false;
-        clear();
+        clearLaser();
         laser.BlinkState = true;
         laser.Draw_It();
         if (!Read(*LogicalSurface,actual) || actual != blank) return false;
         std::puts("PASS IsLaser black core, custom and house width, blink and GPU replay.");
     }
+    clear();
+    if (!Read(*LogicalSurface,blank)) return false;
     const auto height = type.Defence.StartHeight;
     type.Defence.StartHeight = 0;
     draw();
@@ -2444,6 +2901,838 @@ bool Check_Fogged_Turret(ID3D11Device& device, ID3D11DeviceContext& context,
     return true;
 }
 
+// Exercise the actual aircraft dispatch, including the nested payload.
+// Record the body before rasterization so a second locomotor offset cannot
+// be hidden by clipping or by a previously cached voxel image.
+bool Check_Aircraft_Origin(AircraftTypeClass& type, HouseClass& owner)
+{
+    using YR::ECS::activeActorDraw;
+    using YR::ECS::ActorPass;
+    struct Bob : DriveLocomotionClass {
+        int calls = 0;
+        Point2DStruct STDMETHODCALLTYPE Draw_Point() override { ++calls; return {3, -5}; }
+        boolean STDMETHODCALLTYPE Is_To_Have_Shadow() override { return false; }
+        Matrix3DStruct STDMETHODCALLTYPE Draw_Matrix(int*) override { return {}; }
+        Matrix3DStruct STDMETHODCALLTYPE Shadow_Matrix(int*) override { return {}; }
+    };
+    struct Carrier : AircraftProbe {
+        mutable Point2D body{-1, -1};
+        mutable int draws = 0;
+        mutable bool bound = true;
+        void Draw_Voxel(const VoxelDataStruct&, int, int, VoxelIndexClass*, const Rect&,
+            const Point2D& point, const Matrix3D&, int, unsigned short, ShapeFlags_Type) const override {
+            ++draws;
+            body = point;
+            bound &= activeActorDraw && activeActorDraw->pass == ActorPass::Body;
+        }
+    } carrier;
+    struct Payload : AircraftProbe {
+        mutable Point2D anchor{-1, -1};
+        mutable int draws = 0;
+        AircraftClass* transfer{};
+        mutable bool bound = true;
+        void Draw_It(const Point2D& point, const Rect&) const override {
+            anchor = point;
+            ++draws;
+            bound &= activeActorDraw && activeActorDraw->pass == ActorPass::Payload;
+            if (transfer) transfer->House = nullptr;
+        }
+    } cargo;
+    const bool voxel = type.IsVoxel, carryall = type.IsCarryall;
+    type.IsVoxel = type.IsCarryall = true;
+    carrier.Class = cargo.Class = &type;
+    carrier.House = cargo.House = &owner;
+    carrier.Cloak = UNCLOAKED;
+    carrier.PositionCoord = Coord(1664, 1664, 256);
+    auto* bob = new Bob;
+    carrier.Locomotion.Attach(bob);
+    bob->Link_To_Object(&carrier);
+    CellClass tile;
+    tile.CellID = Cell(6, 6);
+    tile.Height = tile.Ramp = 0;
+    tile.IsUnderBridge = false;
+    auto& slot = Map.Array[6 + 6 * MAP_CELL_W];
+    auto* old = slot;
+    slot = &tile;
+    const int count = TacticalMap->SelectableCount;
+    const auto saved = Tactical::SelectableObjects[0];
+    TacticalMap->SelectableCount = 0;
+    carrier.Cargo.Attach(&cargo);
+    // A nested payload draw can invalidate the current owner. No carrier
+    // shadow, selection or body may use that pre-callback sample.
+    cargo.transfer = &carrier;
+    carrier.Draw_It({40, 30}, TacticalRect);
+    const bool retired = !carrier.House && !carrier.draws && !TacticalMap->SelectableCount &&
+        cargo.draws == 1 && !activeActorDraw;
+    cargo.transfer = nullptr;
+    carrier.House = &owner;
+    cargo.draws = bob->calls = 0;
+    carrier.Draw_It({40, 30}, TacticalRect);
+    const Point2D expected(43, 25);
+    const auto& hit = Tactical::SelectableObjects[0];
+    const bool attached = bob->calls == 1 && cargo.draws == 1 && carrier.draws == 1 &&
+        carrier.body == expected && cargo.anchor == expected && TacticalMap->SelectableCount == 1 &&
+        hit.Object == &carrier && hit.Position == expected + Point2D(TacticalMap->TacPixelX, TacticalMap->TacPixelY);
+    const bool detached = carrier.Cargo.Detach_Object() == &cargo;
+    TacticalMap->SelectableCount = 0;
+    carrier.Draw_It({41, 31}, TacticalRect);
+    const bool solo = bob->calls == 2 && cargo.draws == 1 && carrier.draws == 2 &&
+        carrier.body == Point2D(44, 26) && carrier.Position.Z == 256 && !carrier.IsOnBridge;
+    TacticalMap->SelectableCount = count;
+    Tactical::SelectableObjects[0] = saved;
+    slot = old;
+    type.IsVoxel = voxel;
+    type.IsCarryall = carryall;
+    if (!retired || !carrier.bound || !cargo.bound || activeActorDraw || !attached || !detached || !solo) {
+        std::fprintf(stderr, "Aircraft anchor mismatch: attached=%d detached=%d solo=%d offsets=%d body=%d cargo=%d\n",
+            attached, detached, solo, bob->calls, carrier.draws, cargo.draws);
+        return false;
+    }
+    std::puts("PASS aircraft body, cargo and selection share a single draw offset, including same-frame detach.");
+    return true;
+}
+
+// Both native traversals must publish the board after all world draws.
+template<class Actor, class Render>
+bool Check_Selected_Actor(TechnoTypeClass& type, Actor& carrier, LayerType target, Render render)
+{
+    ActorMarkerShapes markers(true);
+    const auto* pips = ObjectTypeClass::PipShapes;
+    const auto* selection = ObjectTypeClass::SelectShapes;
+    const auto* pips2 = ObjectTypeClass::Pip2Shapes;
+    const auto window = TacticalDimensions;
+    const auto strength = type.MaxStrength;
+    const auto rounds = type.MaxAmmo;
+    const auto scale = type.PipScale;
+    const auto delta = type.PixelSelectionBracketDelta;
+    const auto passengers = type.MaxPassengers;
+    const auto yellow = Rule->ConditionYellow, red = Rule->ConditionRed;
+    ObjectTypeClass::PipShapes = ObjectTypeClass::SelectShapes = ObjectTypeClass::Pip2Shapes = &markers.file;
+    TacticalDimensions = Area;
+    type.MaxStrength = 100;
+    type.MaxAmmo = 8;
+    type.PipScale = PIPSCALE_AMMO;
+    type.MaxPassengers = type.PixelSelectionBracketDelta = 0;
+    Rule->ConditionYellow = 0.5;
+    Rule->ConditionRed = 0.25;
+    carrier.Group = -1;
+    carrier.IsInLimbo = false;
+    carrier.IsSelected = carrier.IsDown = carrier.IsOwnedByPlayer = true;
+    carrier.Strength = 47;
+    carrier.Ammo = 3;
+    auto& layer = DisplayClass::Layer[target];
+    const bool submitted = layer.Submit(&carrier, false);
+    const bool ok = submitted && render(false, 11) && render(true, 11);
+    if (submitted) layer.Clear();
+    carrier.IsInLimbo = true;
+    carrier.IsSelected = carrier.IsDown = false;
+    type.MaxStrength = strength;
+    type.MaxAmmo = rounds;
+    type.PipScale = scale;
+    type.PixelSelectionBracketDelta = delta;
+    type.MaxPassengers = passengers;
+    Rule->ConditionYellow = yellow;
+    Rule->ConditionRed = red;
+    TacticalDimensions = window;
+    ObjectTypeClass::PipShapes = pips;
+    ObjectTypeClass::SelectShapes = selection;
+    ObjectTypeClass::Pip2Shapes = pips2;
+    return ok;
+}
+
+bool Begin_Actor_Draw(bool deferred, Pixels& blank)
+{
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    batch.frameActive = false;
+    Clear_Batch();
+    LogicalSurface->Fill_Rect(Area, Background);
+    for (int y = 0; y < Height; ++y) {
+        DepthBuffer->Set(DepthBuffer->Get_Buffer_Offset({0, y}), Width, 0xffff);
+        AlphaBuffer->Set(AlphaBuffer->Get_Buffer_Offset({0, y}), Width, 127);
+    }
+    if (!Read(*LogicalSurface, blank)) return false;
+    TacticalMap->SelectableCount = 0;
+    // The fixture enters below Tactical's frame start. Reset the world
+    // phase before each draw, including the software reference.
+    localLights.Begin(unsigned(Frame));
+    batch.frameActive = deferred;
+    YR::Common::Detail::current.phase = deferred ? YR::Common::Phase::Running : YR::Common::Phase::Idle;
+    return true;
+}
+
+// Draw a real SHAD body and its ground cast through AircraftClass::Draw_It.
+// The suspended probe draws a second real pose, at the normal sling offset.
+// Only the order of *surviving* commands is compared; no duplicate frame walk.
+bool Check_Aircraft_Submission(AircraftTypeClass& type, HouseClass& owner,
+    ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    using YR::ECS::ActorPass;
+    struct Payload : AircraftProbe {
+        void Draw_It(const Point2D& point, const Rect& clip) const override {
+            Draw_Voxel(Class->Voxel, 1, -1, &Class->VoxelIndex, clip, point + Point2D(-13, 14),
+                Get_Isometric_View_Matrix(), 1000, 0, SHAPE_NORMAL);
+        }
+    } cargo;
+    struct Carrier : AircraftProbe {
+        Coord Destination_Coord(TechnoClass*) const override { return Center_Coord(); }
+        LayerType In_Which_Layer() const override { return LAYER_TOP; }
+    } carrier;
+    struct Motion : FlyLocomotionClass {
+        Point2DStruct STDMETHODCALLTYPE Draw_Point() override { return {3, -4}; }
+        boolean STDMETHODCALLTYPE Is_To_Have_Shadow() override { return true; }
+    };
+    const bool wasVoxel = type.IsVoxel, carryall = type.IsCarryall, noShadow = type.NoShadow;
+    const auto savedIndex = type.ShadowIndex;
+    const auto oldX = TacticalMap->TacPixelX, oldY = TacticalMap->TacPixelY;
+    const auto count = TacticalMap->SelectableCount;
+    const auto saved = Tactical::SelectableObjects[0];
+    const auto sun = sunLight;
+    sunLight.shadows = false;
+    type.IsCarryall = type.IsVoxel = true;
+    type.NoShadow = false;
+    type.ShadowIndex = 0;
+    carrier.Class = cargo.Class = &type;
+    carrier.House = cargo.House = &owner;
+    carrier.PositionCoord = Coord(1664, 1664, 96);
+    cargo.PositionCoord = carrier.PositionCoord;
+    carrier.Cloak = cargo.Cloak = UNCLOAKED;
+    carrier.TotalFramesWalked = 0;
+    carrier.Locomotion.Attach(new Motion);
+    carrier.Locomotion->Link_To_Object(&carrier);
+    carrier.Cargo.Attach(&cargo);
+    CellClass tile;
+    tile.CellID = Cell(6, 6);
+    tile.Height = tile.Ramp = 0;
+    tile.Brightness = 1000;
+    tile.IsUnderBridge = false;
+    tile.IsMapped = true;
+    auto& slot = Map.Array[6 + 6 * MAP_CELL_W];
+    auto* old = slot;
+    slot = &tile;
+    const auto ground = TacticalMap->Coord_To_Pixel_Absolute(Coord(1664, 1664, 0));
+    TacticalMap->TacPixelX = ground.X - 48;
+    TacticalMap->TacPixelY = ground.Y - 53;
+
+    auto buffers = std::make_unique<std::array<Pixels, 2>>();
+    auto& [blank, expected] = *buffers;
+    bool loadedTank = false;
+    const auto render = [&](bool deferred, unsigned markers) {
+        if (!Begin_Actor_Draw(deferred, blank)) return false;
+        if (markers) {
+            PrimitiveBatchScope primitives(LogicalSurface);
+            TacticalMap->Draw_Objects(true);
+        } else {
+            SpriteBatchScope sprites(deferred ? LogicalSurface : nullptr);
+            carrier.Draw_It({45, 32}, TacticalRect);
+        }
+        YR::Common::Detail::current.phase = YR::Common::Phase::Running;
+        if (YR::ECS::activeActorDraw || TacticalMap->SelectableCount != 1 ||
+            Tactical::SelectableObjects[0].Object != &carrier) {
+            std::fprintf(stderr, "Aircraft traversal: markers=%u selected=%d\n", markers, TacticalMap->SelectableCount);
+            return false;
+        }
+        if (!deferred) return Read(*LogicalSurface, expected) && expected != blank;
+        if (batch.pending.size() != 3 + markers || batch.pending[0].actorPass != ActorPass::Payload ||
+            batch.pending[1].actorPass != ActorPass::Shadow || batch.pending[2].actorPass != ActorPass::Body ||
+            !batch.pending[0].voxel || !batch.pending[1].voxel || !batch.pending[2].voxel ||
+            !batch.pending[1].voxel->projection.shadow ||
+            (loadedTank && batch.pending[0].voxel->projection.parts.size() != 3)) {
+            std::fprintf(stderr, "Aircraft payload/cast/body order, count=%zu\n", batch.pending.size());
+            return false;
+        }
+        for (const auto& draw : std::span(batch.pending).first(3))
+            if (draw.afterWorld) return false;
+        for (const auto& draw : std::span(batch.pending).subspan(3))
+            if (draw.actorPass != ActorPass::Status || !draw.afterWorld || draw.command.depthWrite)
+                return false;
+        return Check_Submission(device, context, raster, blank, expected, 3, false, {3, markers, true});
+    };
+    bool ok = render(false, 0) && render(true, 0);
+
+    // Same aircraft, this time through both native traversals. A real body
+    // and a synthetic SHP board share one detached command stream. The board
+    // follows the world and keeps existing depth. No separate HUD slot.
+    ok = ok && Check_Selected_Actor(type, carrier, LAYER_TOP, render);
+    carrier.Cargo.Detach_Object();
+    // Exercise the real nested UnitClass::Draw_It with the same flags
+    // used after PassengerLimbo::Enter. Only the aircraft is selectable.
+    UnitTypeClass lifted("LIFTBOARD");
+    lifted.IsTurretEquipped = lifted.IsVoxel = lifted.NoShadow = true;
+    lifted.Speed = SPEED_TRACK;
+    if (ok) ok = Load_Part(lifted.Voxel, "MTNK.VXL", "MTNK.HVA") &&
+        Load_Part(lifted.AuxVoxel, "MTNKTUR.VXL", "MTNKTUR.HVA") &&
+        Load_Part(lifted.AuxVoxel2, "MTNKBARL.VXL", "MTNKBARL.HVA");
+    if (ok) {
+        Vehicle load(lifted, owner);
+        load.IsInTransport = load.IsInLimbo = true;
+        load.Transporter = &carrier;
+        carrier.Cargo.Attach(&load);
+        loadedTank = true;
+        ok = Check_Selected_Actor(type, carrier, LAYER_TOP, render);
+        carrier.Cargo.Detach_Object();
+        load.Transporter = nullptr;
+        load.IsInTransport = false;
+        if (ok) std::puts("PASS suspended MTNK payload, one selectable carrier and one HUD.");
+    }
+    TacticalMap->SelectableCount = count;
+    Tactical::SelectableObjects[0] = saved;
+    TacticalMap->TacPixelX = oldX;
+    TacticalMap->TacPixelY = oldY;
+    slot = old;
+    type.IsVoxel = wasVoxel;
+    type.IsCarryall = carryall;
+    type.NoShadow = noShadow;
+    type.ShadowIndex = savedIndex;
+    sunLight = sun;
+    if (!ok) std::fputs("FAIL registered aircraft world publication\n", stderr);
+    else std::puts("PASS registered aircraft payload, shadow, body and HUD, delayed seal, pose release and replay.");
+    return ok;
+}
+
+// Two different native objects in one layer. A per-actor flush would
+// place the first health board before the second body, which is invalid
+// even when isolated actors individually match their reference pictures.
+bool Check_Foot_Formation(Vehicle& tank, ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    using YR::ECS::ActorPass;
+    InfantryTypeClass type("GIBOARD");
+    SHPReference image("GI.SHP");
+    type.ImageData = &image;
+    type.ImageAllocated = false;
+    type.MaxStrength = 100;
+    type.MaxAmmo = -1;
+    type.NoShadow = false;
+    type.DoControls[DO_STAND_READY].Count = 1;
+    type.DoControls[DO_STAND_READY].Jump = 1;
+    struct Soldier : InfantryClass {
+        Coord Destination_Coord(TechnoClass*) const override { return Center_Coord(); }
+        LayerType In_Which_Layer() const override { return LAYER_GROUND; }
+    } soldier;
+    soldier.Class = &type;
+    soldier.House = tank.House;
+    soldier.Doing = DO_STAND_READY;
+    soldier.Locomotion = static_cast<ILocomotion*>(new WalkLocomotionClass);
+    soldier.Locomotion->Link_To_Object(&soldier);
+    const Coord origin(1744,1584,0);
+    soldier.PositionCoord = origin;
+    soldier.Cloak = UNCLOAKED;
+    soldier.IsInLimbo = false;
+    soldier.IsDown = soldier.IsSelected = soldier.IsOwnedByPlayer = true;
+    soldier.Group = -1;
+    soldier.Strength = 50;
+    soldier.IonBlastYDrawOffset = 4;
+    soldier.PrimaryFacing.Set(DirType(DIR_N << 8));
+    // The minimal fixture has no theater. Exercise the real base depth
+    // lookup with an invalid clear tile, a missing image, then a tall TMP.
+    const auto savedTile = TILE_CLEAR;
+    IsometricTileTypeClass floor(ISOTILE_CLEAR, 0, 0, "BOARD");
+    floor.IsFileLoaded = false;
+    TILE_CLEAR = static_cast<IsometricTileType>(IsometricTileTypes.Count());
+    const int flat = soldier.TechnoClass::Get_Z_Adjust();
+    TILE_CLEAR = static_cast<IsometricTileType>(IsometricTileTypes.ID(&floor));
+    const int missing = soldier.TechnoClass::Get_Z_Adjust();
+    ActorDepthTile sample;
+    floor.ImageData = IsoTileSet::From_File_Data(&sample, sizeof(sample));
+    const int tall = soldier.TechnoClass::Get_Z_Adjust();
+    soldier.PrimaryFacing.Set(DirType(DIR_NE << 8));
+    const int diagonal = soldier.TechnoClass::Get_Z_Adjust();
+    const bool depth = floor.ImageData && flat == missing && tall == flat - 1 && flat == diagonal;
+    if (!depth) std::fprintf(stderr, "Ground TMP: flat=%d missing=%d tall=%d diagonal=%d\n", flat, missing, tall, diagonal);
+    soldier.PrimaryFacing.Set(DirType(DIR_N << 8));
+    const auto saved = Tactical::SelectableObjects[1];
+    const auto* savedShadow = DAT_00A8F244;
+    ActorMarkerShapes cast(true);
+    DAT_00A8F244 = reinterpret_cast<const ShapeSet*>(&cast.file);
+    auto buffers = std::make_unique<std::array<Pixels, 2>>();
+    auto& [blank, expected] = *buffers;
+    auto& layer = DisplayClass::Layer[LAYER_GROUND];
+    const auto render = [&](bool deferred, unsigned markers) {
+        if (!Begin_Actor_Draw(deferred, blank)) return false;
+        {
+            PrimitiveBatchScope primitives(LogicalSurface);
+            TacticalMap->Draw_Objects(true);
+        }
+        YR::Common::Detail::current.phase = YR::Common::Phase::Running;
+        if (YR::ECS::activeActorDraw || TacticalMap->SelectableCount != 2) {
+            std::fprintf(stderr, "Mixed layer selected=%d\n", TacticalMap->SelectableCount);
+            return false;
+        }
+        const bool first = Tactical::SelectableObjects[0].Object == &soldier;
+        const auto& hit = Tactical::SelectableObjects[first ? 0 : 1];
+        if (hit.Object != &soldier || Tactical::SelectableObjects[first ? 1 : 0].Object != &tank ||
+            hit.Position != TacticalMap->Coord_To_Pixel_Absolute(soldier.Render_Coord())) return false;
+        if (!deferred) return Read(*LogicalSurface, expected) && expected != blank;
+        const auto& pending = batch.pending;
+        markers += 5; // Infantry board and four yellow HP pips.
+        // Some theaters have an empty GI shadow frame. Empty frames must
+        // not produce a draw. The airborne case always has its own cast.
+        if (!image.Loaded || !image.Data) return false;
+        const bool airborne = soldier.Get_Height_AGL() > 0;
+        const auto box = image.Data->GetFrameBounds(soldier.Shape_Number() + image.Data->Get_Count() / 2);
+        const bool shadow = airborne || (box.Width > 0 && box.Height > 0);
+        const unsigned world = 3 + unsigned(shadow);
+        if (pending.size() != world + markers) {
+            std::fprintf(stderr, "Mixed layer: flying=%d draws=%zu expected=%u\\n", airborne, pending.size(), world + markers);
+            return false;
+        }
+        const unsigned foot = first ? 0 : 2, hull = first ? world - 2 : 0;
+        const auto& body = pending[foot + unsigned(airborne)];
+        if (body.actorPass != ActorPass::Body || body.voxel ||
+            pending[hull].actorPass != ActorPass::Body || !pending[hull].voxel ||
+            pending[hull + 1].actorPass != ActorPass::Shadow || !pending[hull + 1].voxel) return false;
+        if (shadow) {
+            const auto& ground = pending[foot + unsigned(!airborne)];
+            if (ground.actorPass != ActorPass::Shadow || ground.voxel) return false;
+        }
+        for (const auto& draw : std::span(pending).subspan(world))
+            if (draw.actorPass != ActorPass::Status || !draw.afterWorld || draw.command.depthWrite) return false;
+        return Check_Submission(device, context, raster, blank, expected, 2, false, {world, markers});
+    };
+    bool ok = depth;
+    for (int altitude : {0, 64}) {
+        soldier.PositionCoord = Coord(origin.X, origin.Y, altitude);
+        if (soldier.Get_Height_AGL() != altitude || !layer.Submit(&soldier, false) ||
+            !Check_Selected_Actor(*tank.Class, tank, LAYER_GROUND, render)) {
+            std::fprintf(stderr, "Mixed layer failed at altitude %d\\n", altitude);
+            ok = false;
+            if (layer.Count()) layer.Clear();
+            break;
+        }
+    }
+    DAT_00A8F244 = savedShadow;
+    floor.ImageData = nullptr;
+    TILE_CLEAR = savedTile;
+    Tactical::SelectableObjects[1] = saved;
+    soldier.IsInLimbo = true;
+    soldier.IsDown = soldier.IsSelected = false;
+    type.ImageData = nullptr;
+    if (!ok) std::fputs("FAIL registered infantry and tank in the same layer\n", stderr);
+    else std::puts("PASS GI and HTNK in one sealed frame, ground and airborne casts and 16 foreground draws.");
+    return ok;
+}
+
+// Run the two real producers in the same viewport. A hidden, rotating
+// factory may contribute its last-seen turret, never a second live turret,
+// a door, an exiting product or a repair marker. This fixture has no static
+// body sprite, so its frozen image consists of exactly two saved parts.
+bool Check_Factory_Fog(BuildingClass& site, ID3D11Device& device,
+    ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    auto& cell = Map[site.Get_Cell()];
+    auto* previous = cell.OccupierPtr;
+    const auto before = MainWindow;
+    const bool fog = Scen->Special.IsFogOfWar, covered = cell.IsFogged;
+    MainWindow = HWND_MESSAGE;
+    Scen->Special.IsFogOfWar = true;
+    cell.OccupierPtr = &site;
+    auto buffers = std::make_unique<std::array<Pixels, 3>>();
+    auto& [blank, expected, rotated] = *buffers;
+    const auto pose = [&](Pixels& image) {
+        if (!Begin_Actor_Draw(false, blank)) return false;
+        Point2D anchor;
+        const bool visible = TacticalMap->Coord_To_Pixel(site.Render_Coord(), anchor);
+        if (visible) site.Draw_Voxel_Turret(anchor, Area, 0, nullptr);
+        YR::Common::Detail::current.phase = YR::Common::Phase::Running;
+        return visible && Read(*LogicalSurface, image) && image != blank;
+    };
+    // Cell_Building only resolves a live occupant during gameplay.
+    // Let snapshot retirement restore visibility through that native path.
+    const bool active = GameActive;
+    GameActive = true;
+    bool ok = pose(expected);
+    {
+        FoggedObjectClass snapshot(&site, true);
+        cell.IsFogged = true;
+        site.PrimaryFacing.Set(DirType(DIR_E << 8));
+        if (!site.IsFogged || !Begin_Actor_Draw(true, blank)) ok = false;
+        if (ok) {
+            {
+                PrimitiveBatchScope primitives(LogicalSurface);
+                {
+                    SpriteBatchScope sprites(LogicalSurface);
+                    Draw_Fogged_Objects(Area);
+                }
+                TacticalMap->Draw_Objects(true);
+            }
+            ok = !site.IsVisible && !TacticalMap->SelectableCount && batch.pending.size() == 2 &&
+                !YR::ECS::activeActorDraw;
+            for (const auto& draw : batch.pending)
+                if (draw.actorPass != YR::ECS::ActorPass::None || draw.afterWorld) ok = false;
+            if (!ok) std::fprintf(stderr, "Fogged factory: visible=%d selected=%d draws=%zu\n",
+                site.IsVisible, TacticalMap->SelectableCount, batch.pending.size());
+            if (ok) ok = Check_Submission(device, context, raster, blank, expected, 0);
+        }
+        // A cell can be revealed before the old record is destroyed.
+        cell.IsFogged = false;
+        if (ok && Begin_Actor_Draw(true, blank)) {
+            SpriteBatchScope sprites(LogicalSurface);
+            Draw_Fogged_Objects(Area);
+            ok = batch.pending.empty();
+        } else ok = false;
+        batch.frameActive = false;
+        Clear_Batch();
+    }
+    if (site.IsFogged) std::fputs("Factory still fogged after retiring the last snapshot\n", stderr);
+    ok = ok && !site.IsFogged && pose(rotated) && rotated != expected;
+    GameActive = active;
+    cell.OccupierPtr = previous;
+    cell.IsFogged = covered;
+    Scen->Special.IsFogOfWar = fog;
+    MainWindow = before;
+    Tactical::DirtyAreas.Clear();
+    if (!ok) std::fputs("FAIL factory live/frozen handoff\n", stderr);
+    else std::puts("PASS hidden factory retains the previous heading, no live HUD or exit, reveal drops the old turret.");
+    return ok;
+}
+
+// Use a test footprint, wrench and door with the native renderer, real
+// vehicle and paired turret. Never redraw TileSurface for these extras.
+template<class Product>
+bool Check_Factory_Assembly(Product& product, ID3D11Device& device,
+    ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    using YR::ECS::ActorPass;
+    ActorMarkerShapes shapes(true);
+    BuildingTypeClass type("EXITBOARD");
+    if (!Load_Part(type.AuxVoxel, "HTNKTUR.VXL", "HTNKTUR.HVA") ||
+        !Load_Part(type.AuxVoxel2, "HTNKBARL.VXL", "HTNKBARL.HVA")) return false;
+    type.IsTurretAnimAVoxel = type.NoShadow = true;
+    type.MaxStrength = 100;
+    type.DoorStages = 4;
+    type.DoorAnim = reinterpret_cast<ShapeSet*>(&shapes.file);
+    struct Factory : BuildingClass {
+        LayerType In_Which_Layer() const override { return LAYER_GROUND; }
+        Rect Get_Render_Rect() override { return Area; }
+    } site;
+    site.Class = &type;
+    site.House = product.House;
+    site.PositionCoord = product.PositionCoord;
+    site.IsInLimbo = site.IsFogged = false;
+    site.IsDown = site.IsRepairing = site.IsTethered = true;
+    site.CurrentMission = MISSION_UNLOAD;
+    site.Cloak = UNCLOAKED;
+    site.Group = -1;
+    site.Strength = 100;
+    site.BarrelPitch.Set(DirType(DIR_E << 8));
+    site.link_RadioLinks.Resize(1);
+    site.link_RadioLinks[0] = &product;
+    product.IsInLimbo = false;
+    product.IsDown = true;
+
+    const auto* wrench = BuildingTypeClass::WrenchShapes;
+    auto* mouse = MouseDrawer;
+    const auto window = TacticalDimensions;
+    BuildingTypeClass::WrenchShapes = &shapes.file;
+    MouseDrawer = NormalDrawer;
+    TacticalDimensions = Area;
+    auto buffers = std::make_unique<std::array<Pixels, 2>>();
+    auto& [blank, expected] = *buffers;
+    auto& layer = DisplayClass::Layer[LAYER_GROUND];
+    const auto render = [&](bool deferred) {
+        if (!Begin_Actor_Draw(deferred, blank)) return false;
+        {
+            PrimitiveBatchScope primitives(LogicalSurface);
+            TacticalMap->Draw_Objects(true);
+        }
+        YR::Common::Detail::current.phase = YR::Common::Phase::Running;
+        if (YR::ECS::activeActorDraw || LogicalSurface != CompositeSurface ||
+            TacticalMap->SelectableCount != 1 || Tactical::SelectableObjects[0].Object != &product) {
+            std::fprintf(stderr, "Factory exit: selected=%d visible=%d\n", TacticalMap->SelectableCount, site.IsVisible);
+            return false;
+        }
+        if (!deferred) {
+            if (Read(*LogicalSurface, expected) && expected != blank) return true;
+            std::fputs("Factory assembly: empty native reference\n", stderr);
+            return false;
+        }
+        const auto& pending = batch.pending;
+        const unsigned mount = type.NoShadow ? 4 : 5;
+        const unsigned world = mount + 2;
+        if (pending.size() != world + 1) {
+            std::fprintf(stderr, "Factory assembly: %zu commands\n", pending.size());
+            for (const auto& draw : pending)
+                std::fprintf(stderr, "factory pass=%d voxel=%d mode=%u\n", int(draw.actorPass),
+                    int(bool(draw.voxel)), unsigned(draw.command.mode));
+            return false;
+        }
+        for (std::size_t i = 0; i < pending.size(); ++i) {
+            const auto& draw = pending[i];
+            const auto pass = !i ? ActorPass::Underlay : i == world ? ActorPass::Status :
+                i == 2 || (i == 4 && !type.NoShadow) ? ActorPass::Shadow : ActorPass::Body;
+            const bool voxel = i == 1 || i == 2 || i == mount || i == mount + 1;
+            if (draw.actorPass != pass || draw.afterWorld != (i == world) || bool(draw.voxel) != voxel) {
+                std::fprintf(stderr, "Factory slot=%zu pass=%d voxel=%d late=%d mode=%u\n", i,
+                    int(draw.actorPass), int(bool(draw.voxel)), draw.afterWorld, unsigned(draw.command.mode));
+                return false;
+            }
+        }
+        const bool ahead = Is_Barrel_Ahead(site.PrimaryFacing);
+        const auto model = [&](int at, const VoxelDataStruct& part) {
+            // A building submits the two parts individually. Single-layer
+            // projections carry the model directly, unlike a tank assembly.
+            const auto& picture = pending[at].voxel->projection;
+            if (picture.parts.empty() && picture.bytes.size() == unsigned(part.VoxLib->Get_Data_Size()))
+                return true;
+            std::fprintf(stderr, "Factory part=%d size=%zu bytes=%zu expected=%u\n", at, picture.parts.size(),
+                picture.bytes.size(), unsigned(part.VoxLib->Get_Data_Size()));
+            return false;
+        };
+        return model(mount + !ahead, type.AuxVoxel) && model(mount + ahead, type.AuxVoxel2) &&
+            Check_Submission(device, context, raster, blank, expected, 4, false, {world, 1, false, true});
+    };
+    const bool joined = layer.Submit(&site, false);
+    bool ok = joined;
+    for (auto heading : {DIR_N, DIR_E}) {
+        type.NoShadow = heading == DIR_N;
+        site.PrimaryFacing.Set(DirType(heading << 8));
+        if (!ok || !render(false) || !render(true)) {
+            std::fprintf(stderr, "Factory heading=%d joined=%d\n", int(heading), joined);
+            ok = false;
+            break;
+        }
+        if (heading == DIR_N && !Check_Factory_Fog(site, device, context, raster)) {
+            ok = false;
+            break;
+        }
+    }
+    // The nested exit can retire the building. Its door, turret and
+    // late wrench must then be absent, without dropping the tank.
+    if (ok && Begin_Actor_Draw(true, blank)) {
+        product.retireAtExit = &site;
+        {
+            PrimitiveBatchScope primitives(LogicalSurface);
+            TacticalMap->Draw_Objects(true);
+        }
+        const auto& pending = batch.pending;
+        ok = !site.House && !YR::ECS::activeActorDraw && pending.size() == 3 &&
+            pending[0].actorPass == ActorPass::Underlay && pending[1].actorPass == ActorPass::Body &&
+            pending[2].actorPass == ActorPass::Shadow && pending[1].voxel && pending[2].voxel;
+        if (!ok) std::fprintf(stderr, "Factory retirement: %zu commands\n", pending.size());
+        product.retireAtExit = nullptr;
+        site.House = product.House;
+        batch.frameActive = false;
+        Clear_Batch();
+    } else ok = false;
+    if (joined) layer.Clear();
+    site.link_RadioLinks[0] = nullptr;
+    site.IsTethered = site.IsRepairing = site.IsDown = product.IsDown = false;
+    site.IsInLimbo = product.IsInLimbo = true;
+    type.DoorAnim = nullptr;
+    BuildingTypeClass::WrenchShapes = wrench;
+    MouseDrawer = mouse;
+    TacticalDimensions = window;
+    if (!ok) std::fputs("FAIL registered factory, exit and turret assembly\n", stderr);
+    else std::puts("PASS registered factory, exiting tank, door and cast, both turret orders, two repair markers and mid-exit retirement.");
+    return ok;
+}
+
+// The same registered vehicle enters the real ground traversal in both
+// directions. A charge mode changes both models; an unmapped mode may only
+// publish the hull. Evict voxel indexes before delayed rasterization.
+bool Check_Vehicle_Submission(HouseClass& owner, ID3D11Device& device,
+    ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+{
+    using YR::ECS::ActorPass;
+    UnitTypeClass type("VXLBOARD");
+    type.IsVoxel = type.IsTurretEquipped = true;
+    type.NoShadow = false;
+    type.Speed = SPEED_TRACK;
+    type.ShadowIndex = 0;
+    type.ChargerCount = 2;
+    type.ChargerTurrets = new VoxelDataStruct[2];
+    type.ChargerBarrels = new VoxelDataStruct[2];
+    if (!Load_Part(type.Voxel, "HTNK.VXL", "HTNK.HVA") ||
+        !Load_Part(type.AuxVoxel, "HTNKTUR.VXL", "HTNKTUR.HVA") ||
+        !Load_Part(type.AuxVoxel2, "HTNKBARL.VXL", "HTNKBARL.HVA") ||
+        !Load_Part(type.ChargerTurrets[1], "MTNKTUR.VXL", "MTNKTUR.HVA") ||
+        !Load_Part(type.ChargerBarrels[1], "MTNKBARL.VXL", "MTNKBARL.HVA")) return false;
+    struct GroundTank : Vehicle {
+        using Vehicle::Vehicle;
+        BuildingClass* retireAtExit{};
+        void Draw_It(const Point2D& point, const Rect& clip) const override {
+            Vehicle::Draw_It(point, clip);
+            if (retireAtExit) retireAtExit->House = nullptr;
+        }
+        Coord Destination_Coord(TechnoClass*) const override { return Center_Coord(); }
+        LayerType In_Which_Layer() const override { return LAYER_GROUND; }
+    } tank(type, owner);
+    struct Drive : DriveLocomotionClass {
+        int calls{};
+        UnitClass* transfer{};
+        bool reuse{}, replaced{};
+        Point2DStruct STDMETHODCALLTYPE Draw_Point() override {
+            ++calls;
+            if (transfer && reuse) {
+                const int id = transfer->ID;
+                replaced = TargetTracker.Remove_Index(id) && TargetTracker.Add_Index(id, transfer);
+            } else if (transfer) transfer->House = nullptr;
+            return {2, -1};
+        }
+    };
+    auto* drive = new Drive;
+    tank.Locomotion = static_cast<ILocomotion*>(drive);
+    tank.Locomotion->Link_To_Object(&tank);
+    const auto oldX = TacticalMap->TacPixelX, oldY = TacticalMap->TacPixelY;
+    const auto count = TacticalMap->SelectableCount;
+    const auto saved = Tactical::SelectableObjects[0];
+    const auto sun = sunLight;
+    sunLight.shadows = false;
+    CellClass tile;
+    tile.CellID = Cell(6, 6);
+    tile.Height = tile.Ramp = 0;
+    tile.Brightness = 1000;
+    tile.IsUnderBridge = false;
+    tile.IsMapped = true;
+    auto& slot = Map.Array[6 + 6 * MAP_CELL_W];
+    auto* old = slot;
+    slot = &tile;
+    const auto ground = TacticalMap->Coord_To_Pixel_Absolute(tank.PositionCoord);
+    TacticalMap->TacPixelX = ground.X - 45;
+    TacticalMap->TacPixelY = ground.Y - 45;
+    auto buffers = std::make_unique<std::array<Pixels, 2>>();
+    auto& [blank, expected] = *buffers;
+    const auto render = [&](bool deferred, unsigned markers) {
+        if (!Begin_Actor_Draw(deferred, blank)) return false;
+        drive->calls = 0;
+        {
+            PrimitiveBatchScope primitives(LogicalSurface);
+            TacticalMap->Draw_Objects(true);
+        }
+        YR::Common::Detail::current.phase = YR::Common::Phase::Running;
+        if (YR::ECS::activeActorDraw || tank.TerrainPalette || LogicalSurface != CompositeSurface ||
+            TacticalMap->SelectableCount != 1 || Tactical::SelectableObjects[0].Object != &tank) {
+            std::fprintf(stderr, "Ground traversal: selected=%d palette=%d calls=%d\n",
+                TacticalMap->SelectableCount, tank.TerrainPalette, drive->calls);
+            return false;
+        }
+        if (!deferred) return Read(*LogicalSurface, expected) && expected != blank;
+        const auto& pending = batch.pending;
+        if (!type.IsVoxel) {
+            const unsigned body = type.IsTurretEquipped ? 1u : 0u;
+            if (pending.size() != markers + 2 || pending[body].actorPass != ActorPass::Body ||
+                pending[1 - body].actorPass != ActorPass::Shadow || pending[body].voxel ||
+                pending[0].afterWorld || pending[1].afterWorld) {
+                std::fprintf(stderr, "SHP composite=%d draws=%zu body=%d cast=%d\n",
+                    type.IsTurretEquipped, pending.size(), pending.empty() ? -1 : int(pending[0].actorPass),
+                    pending.size() < 2 ? -1 : int(pending[1].actorPass));
+                return false;
+            }
+            for (const auto& draw : std::span(pending).subspan(2))
+                if (draw.actorPass != ActorPass::Status || !draw.afterWorld || draw.command.depthWrite) return false;
+            return Check_Submission(device, context, raster, blank, expected, 0, false, {2, markers});
+        }
+        if (drive->calls != 1 || pending.size() != 2 + markers ||
+            pending[0].actorPass != ActorPass::Body || pending[1].actorPass != ActorPass::Shadow ||
+            pending[0].afterWorld || pending[1].afterWorld || !pending[0].voxel || !pending[1].voxel ||
+            !pending[1].voxel->projection.shadow || !pending[1].voxel->projection.shadow->contour) {
+            std::fprintf(stderr, "Ground body/cast/HUD order: draws=%zu origin calls=%d\n", pending.size(), drive->calls);
+            return false;
+        }
+        const auto& parts = pending[0].voxel->projection.parts;
+        if (type.TurretCount && (tank.CurrentTurretNumber == -1 || !type.ChargerBarrels)) {
+            if (parts.size() != 1) return false;
+        } else {
+            const auto& turret = type.TurretCount ? type.ChargerTurrets[1] : type.AuxVoxel;
+            const auto& barrel = type.TurretCount ? type.ChargerBarrels[1] : type.AuxVoxel2;
+            const bool ahead = Is_Barrel_Ahead(tank.SecondaryFacing);
+            if (parts.size() != 3 || parts[0].layer.bytes.size() != unsigned(type.Voxel.VoxLib->Get_Data_Size()) ||
+                parts[ahead ? 1 : 2].layer.bytes.size() != unsigned(turret.VoxLib->Get_Data_Size()) ||
+                parts[ahead ? 2 : 1].layer.bytes.size() != unsigned(barrel.VoxLib->Get_Data_Size())) return false;
+        }
+        for (const auto& draw : std::span(pending).subspan(2))
+            if (draw.actorPass != ActorPass::Status || !draw.afterWorld || draw.command.depthWrite) return false;
+        return Check_Submission(device, context, raster, blank, expected, 2, false, {2, markers});
+    };
+    bool ok = true;
+    for (int mode : {0, 1, -1}) {
+        type.TurretCount = mode ? 2 : 0;
+        tank.CurrentTurretNumber = mode;
+        tank.SecondaryFacing.Set(DirType((mode ? DIR_E : DIR_N) << 8));
+        tank.BarrelPitch.Set(DirType((DIR_E << 8) - (mode ? 4096 : 0)));
+        tank.BarrelRecoil.State = mode == 1;
+        tank.BarrelRecoil.TravelSoFar = 3;
+        if (!Check_Selected_Actor(type, tank, LAYER_GROUND, render)) {
+            std::fprintf(stderr, "FAIL registered vehicle mode=%d\n", mode);
+            ok = false;
+            break;
+        }
+    }
+    // A different art set can lack an entire companion table. Keep the
+    // chassis visible and restore the table before destroying the type.
+    auto* companion = type.ChargerBarrels;
+    type.ChargerBarrels = nullptr;
+    tank.CurrentTurretNumber = 1;
+    if (ok) ok = Check_Selected_Actor(type, tank, LAYER_GROUND, render);
+    type.ChargerBarrels = companion;
+    type.TurretCount = 0;
+    tank.CurrentTurretNumber = 0;
+    tank.BarrelRecoil.State = 0;
+    if (ok) ok = Check_Foot_Formation(tank, device, context, raster);
+    if (ok) ok = Check_Factory_Assembly(tank, device, context, raster);
+    // The ordinary SHP body precedes its cast. A mixed SHP/VXL vehicle
+    // submits the shadow first, then copies its final 8-bit composite.
+    ActorMarkerShapes panel(true);
+    type.IsVoxel = false;
+    type.ImageAllocated = false;
+    type.ImageData = &panel.file;
+    type.Facings = FACING_COUNT;
+    type.WalkFrames = 0;
+    type.StandingFrames = 1;
+    type.StartStandFrame = 0;
+    tank.FiringSyncDelay = tank.DeathCounter = -1;
+    tank.BarrelRecoil.State = 0;
+    tank.PrimaryFacing.Set(DirType(DIR_N << 8));
+    tank.SecondaryFacing.Set(DirType(DIR_N << 8));
+    for (bool turret : {false, true}) {
+        type.IsTurretEquipped = turret;
+        if (ok && !Check_Selected_Actor(type, tank, LAYER_GROUND, render)) {
+            std::fprintf(stderr, "FAIL registered SHP vehicle turret=%d\n", turret);
+            ok = false;
+        }
+    }
+    type.ImageData = nullptr;
+    type.IsVoxel = true;
+    if (ok) std::puts("PASS native SHP body, mixed SHP+VXL barrel, both shadow orders and delayed HUD replay.");
+    // Lose ownership while borrowing both the unloading art and the
+    // eight-bit canvas. No body, shadow or stale foreground may escape.
+    UnitTypeClass harvester("OREBOARD");
+    harvester.Harvester = true;
+    harvester.UnloadingClass = &type;
+    tank.IsDumping = true;
+    drive->transfer = &tank;
+    for (bool reuse : {false, true}) {
+        if (!ok || !Begin_Actor_Draw(true, blank)) { ok = false; break; }
+        tank.House = &owner;
+        tank.Class = &harvester;
+        drive->reuse = reuse;
+        {
+            SpriteBatchScope sprites(LogicalSurface);
+            tank.Draw_It({45,45}, TacticalRect);
+        }
+        // An owner transfer still needs native cleanup. A new registration
+        // at the same address owns its own attributes, even if identical.
+        ok = (reuse ? drive->replaced && tank.House == &owner && tank.TerrainPalette && tank.Class == &type
+                    : !tank.House && !tank.TerrainPalette && tank.Class == &harvester) &&
+            LogicalSurface == CompositeSurface && !YR::ECS::activeActorDraw && batch.pending.empty();
+        if (!ok) std::fprintf(stderr, "FAIL interrupted unloading art or indexed canvas, reuse=%d\n", reuse);
+    }
+    tank.TerrainPalette = false;
+    batch.frameActive = false;
+    Clear_Batch();
+    tank.Class = &type;
+    tank.IsDumping = false;
+    tank.House = &owner;
+    TacticalMap->SelectableCount = count;
+    Tactical::SelectableObjects[0] = saved;
+    TacticalMap->TacPixelX = oldX;
+    TacticalMap->TacPixelY = oldY;
+    slot = old;
+    sunLight = sun;
+    ObjectTypeClass::Clear_Voxel_Indexes();
+    if (ok) std::puts("PASS registered vehicle hull, turret/barrel order, charge switch, missing table, shadow, HUD, interrupted unload and same-slot reuse.");
+    return ok;
+}
+
 bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, HouseClass& owner)
 {
@@ -2452,6 +3741,16 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
     if (!Load_Part(airType.Voxel, "SHAD.VXL", "SHAD.HVA")
         || !Load_Part(buildingType.AuxVoxel, "SCHP.VXL", "SCHP.HVA")
         || !Load_Part(buildingType.AuxVoxel2, "HTNKTUR.VXL", "HTNKTUR.HVA")) return false;
+    {
+        struct OwnerPhase {
+            YR::Common::Detail::Identity previous = YR::Common::Detail::current;
+            OwnerPhase() { YR::Common::Detail::current = {37, YR::Common::Phase::Running, 0}; }
+            ~OwnerPhase() { YR::Common::Detail::current = previous; }
+        } phase;
+        if (!Check_Aircraft_Origin(airType, owner) ||
+            !Check_Aircraft_Submission(airType, owner, device, context, raster) ||
+            !Check_Vehicle_Submission(owner, device, context, raster)) return false;
+    }
     AircraftProbe plane;
     plane.Class = &airType;
     plane.House = &owner;
@@ -2635,6 +3934,7 @@ int main(int argc, char** argv)
     if (!SetCurrentDirectoryA(argv[2])) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
     // Exercise ordinary launches even if a parent shell forced a baseline.
     SetEnvironmentVariableA("YR_X64_VXL_SHARED_MODELS", nullptr);
     SetEnvironmentVariableA("YR_X64_VXL_ATLAS", nullptr);
@@ -2657,6 +3957,7 @@ int main(int argc, char** argv)
     // Round-to-nearest changes the north-facing PTRUCK crop from 51 to 52 pixels.
     unsigned control;
     if (_controlfp_s(&control, _RC_CHOP, _MCW_RC)) return 1;
+    if (!Check_Aircraft_Pose()) return 1;
     CD::Override_Swap(true);
     RAMFileClass keys(const_cast<char*>(Keys), static_cast<int>(std::strlen(Keys)));
     INIClass ini;
@@ -2738,6 +4039,8 @@ int main(int argc, char** argv)
         return 1;
     }
     std::printf("PASS %s: queued VXL replay through reload and destruction.\n", argv[1]);
+    if (!Check_Materialized_Bindings(*type.Voxel.MotLib)) return 1;
+    std::puts("PASS colliding RLE pose and model bindings, isolated invalidation and rebind.");
     if (!Check_Secondary_Bindings(*type.Voxel.MotLib)) {
         std::fputs("Secondary model or index binding lost its first pose or survived reuse\n", stderr);
         return 1;
@@ -2995,6 +4298,10 @@ int main(int argc, char** argv)
         std::fputs("Ship model, selection or rocking failed\n",stderr);
         return 1;
     }
+    if (!Check_Ordnance(*device.Get(), *context.Get(), raster, owner)) {
+        std::fputs("Sealed projectile or debris failed\n",stderr);
+        return 1;
+    }
     std::puts("PASS 130 shared shadow draws, rocking DEST/AEGIS, ZBOMB, reflection tags and RGB565/Z replay.");
     if (!Check_Factory_Exit(owner,grizzly)) {
         std::fputs("Factory exit failed\n",stderr);
@@ -3011,12 +4318,17 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    // Warm every default key without a frame batch, then draw with a new pitch
-    // that shares the same key. The projected parameters must come from the cache.
+    if (!Check_Vehicle_Mounts(*device.Get(), *context.Get(), raster, grizzly)) {
+        std::fputs("FAIL vehicle mount state or cache isolation\n", stderr);
+        return 1;
+    }
+    // A change inside a 32-way pitch sector still draws the original pose.
+    // Keep this distinct from an actual pitch change, checked above.
+    const DirType samePitch((DIR_E << 8) + 256);
     Pixels firstPose, reusedPose;
     BarrelPixels firstBarrel, reusedBarrel;
     ObjectTypeClass::Clear_Voxel_Indexes();
-    if (!Run_Pose(*device.Get(), *context.Get(), raster, grizzly, north, {43, 38}, Area, firstPose, true, &north, &firstBarrel)) return 1;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, grizzly, north, {43, 38}, Area, firstPose, true, &samePitch, &firstBarrel)) return 1;
     const auto* hull = grizzlyType.VoxelIndex[0];
     const auto* turret = grizzlyType.AuxVoxelIndex[0];
     const auto* barrel = grizzlyType.AuxVoxel2Index[0];
@@ -3086,7 +4398,7 @@ int main(int argc, char** argv)
     // at the same addresses with the replacement data and compare the barrel independently.
     grizzly.BarrelPitch.Set(east);
     ObjectTypeClass::Clear_Voxel_Indexes();
-    if (!Run_Pose(*device.Get(), *context.Get(), raster, grizzly, north, {43, 38}, Area, reusedPose, true, &north, &reusedBarrel)) return 1;
+    if (!Run_Pose(*device.Get(), *context.Get(), raster, grizzly, north, {43, 38}, Area, reusedPose, true, &samePitch, &reusedBarrel)) return 1;
     if (grizzlyType.VoxelIndex[0] != hull || grizzlyType.AuxVoxel2Index[0] != barrel || firstBarrel == reusedBarrel) {
         std::fprintf(stderr, "Reset asset check: hull reused = %d, barrel reused = %d, barrel pixels changed = %d\n",
             grizzlyType.VoxelIndex[0] == hull, grizzlyType.AuxVoxel2Index[0] == barrel, firstBarrel != reusedBarrel);

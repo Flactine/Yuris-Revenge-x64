@@ -144,7 +144,7 @@ class BulletClass : public ObjectClass
 
 		int DamageMultiplier;
 
-		AnimClass * NextAnim;
+		YR_OBJECT_LINK(AnimClass, NextAnim);
 
 		bool SpawnNextAnim;
 

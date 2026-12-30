@@ -2,6 +2,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "production_index.h"
+#include "ecs/factory_schedule.h"
+#include "ecs/factory_turn.h"
+#include "extensions/rules_session.h"
 #include "production_admission.h"
 #include "extensions/airport_exit.h"
 #include "extensions/core_delivery.h"
@@ -25,9 +28,14 @@
 namespace ProductionIndex {
 namespace {
 using Order = std::uint64_t;
+using Schedule = YR::ECS::FactorySchedule;
+namespace Turns = YR::ECS::FactoryTurn;
+using Orders = YR::Common::Production::Engine::Orders;
 using Key = std::tuple<HouseClass const *, ObjectTypeClass const *, Order>;
 struct Record {
-    Order order{};
+    Schedule::Slot clock;
+    // Survives a gap between products, unlike the product key below.
+    HouseClass const *bound{};
     TechnoClass const *product{};
     HouseClass const *owner{};
     TechnoTypeClass const *type{};
@@ -41,6 +49,20 @@ struct Record {
     int coreSide{-1}, queuedCores{};
 };
 Order lastOrder{};
+Schedule clocks;
+bool rulesActive{};
+using OwnerOrder = std::pair<HouseClass const*, Order>;
+std::map<OwnerOrder, FactoryClass*> lanes;
+
+void Bind(Record& record, const HouseClass* owner) {
+    if (record.bound == owner) return;
+    if (record.bound) {
+        Turns::Erase(record.clock.factory);
+        lanes.erase({record.bound,record.clock.order});
+    }
+    record.bound = owner;
+    if (owner) lanes.emplace(OwnerOrder{owner,record.clock.order},record.clock.factory);
+}
 std::unordered_map<HouseClass const*,int> defenses;
 // Only active independent orders. Stable house IDs also define teardown order.
 std::map<int,FactoryClass*> independent;
@@ -99,8 +121,8 @@ struct PadRules {
 
 void Unlink(Record &r) {
     if (!r.product) return;
-    products.erase({r.owner, r.type, r.order});
-    if (r.gatherer) products.erase({r.owner, nullptr, r.order});
+    products.erase({r.owner, r.type, r.clock.order});
+    if (r.gatherer) products.erase({r.owner, nullptr, r.clock.order});
     if (r.defense) {
         auto it=defenses.find(r.owner);
         if (it!=defenses.end() && !--it->second) defenses.erase(it);
@@ -189,19 +211,82 @@ bool ValidateIndependent(bool (*registered)(std::uint64_t)) noexcept {
     return true;
 }
 void Register(FactoryClass &factory) {
-    records[&factory].order = ++lastOrder;
+    auto [it,created] = records.try_emplace(&factory);
+    if (created) it->second.clock = {&factory,++lastOrder};
+}
+void ClockChanged(FactoryClass& factory) {
+    Turns::Rate::Retire(&factory);
+    const auto it = records.find(&factory);
+    if (it != records.end() && it->second.bound)
+        clocks.Set(it->second.clock,Frame,Orders::ClockDelay(factory));
+}
+void AwaitChange(FactoryClass& factory) {
+    const auto it = records.find(&factory);
+    if (it == records.end() || !it->second.bound) return;
+    if (!clocks.HasWaiters()) rulesActive = GameExtensions::RulesActive();
+    clocks.Set(it->second.clock,Frame,Schedule::AwaitRuleOrPlacement);
+}
+void RulesChanged() {
+    clocks.RulesChanged(Frame);
+}
+int Advance() {
+    if (clocks.HasWaiters() && rulesActive != GameExtensions::RulesActive()) RulesChanged();
+    return clocks.Run(Frame,
+        [](Schedule::Slot& slot) { slot.factory->AI(); },
+        [](const Schedule::Slot& slot) { return Orders::ClockDelay(*slot.factory,true); });
+}
+void Retime(const HouseClass& owner) {
+    // Speed queries run in native registration order. No other house or
+    // secondary gatherer key participates in this power-change pass.
+    Turns::Retime pass(&owner);
+    if (!pass.Live()) return;
+    const auto end=lastOrder;
+    auto it=lanes.lower_bound({&owner,0});
+    while (it!=lanes.end() && it->first.first==&owner && it->first.second<=end) {
+        const auto order=it->first.second;
+        Turns::Lane lane(it->second);
+        Orders::AdjustRate(*it->second);
+        if (!pass.Live()) return;
+        if (lane.Live()) ++it;
+        else it=lanes.upper_bound({&owner,order});
+    }
+}
+void CancelOwner(HouseClass& owner) {
+    // AI takeover and emergency liquidation cancel from the tail. Abandon
+    // can remove a queue or add a new one, so no iterator crosses it.
+    Turns::Cancel pass(&owner);
+    if (!pass.Live()) return;
+    Order before = lastOrder;
+    while (before) {
+        auto it = lanes.upper_bound({&owner,before});
+        if (it == lanes.begin() || (--it)->first.first != &owner) break;
+        const Order order = it->first.second;
+        before = order-1;
+        auto* f = it->second;
+        Turns::Lane lane(f);
+        f->Suspend();
+        f->Abandon();
+        if (!pass.Live()) return;
+        if (lane.Live()) delete f;
+        if (!pass.Live()) return;
+    }
 }
 void Remove(FactoryClass &factory) {
+    Turns::Erase(&factory);
     if (factory.ModuleProvider && !independent.empty()) {
         auto* h=factory.Get_House();
         if (h && Independent(*h)==&factory) independent.erase(h->Fetch_ID());
     }
     auto it = records.find(&factory);
     if (it == records.end()) return;
-    Unlink(it->second);
+    auto& r = it->second;
+    clocks.Remove(r.clock);
+    Bind(r,nullptr);
+    Unlink(r);
     records.erase(it);
 }
 void ProductChanged(FactoryClass &factory) {
+    Turns::Changed(&factory);
     if (!factory.Get_Object() && GameExtensions::Core::AwaitingExit(factory))
         GameExtensions::Core::Forget(factory);
     else if (!factory.Get_Object() && (GameExtensions::Core::Delivery(factory) || GameExtensions::Core::Fabricating(factory)))
@@ -209,6 +294,8 @@ void ProductChanged(FactoryClass &factory) {
     auto it = records.find(&factory);
     if (it == records.end()) return;
     auto &r = it->second;
+    Bind(r,factory.Get_House());
+    clocks.Set(r.clock,Frame,Orders::ClockDelay(factory));
     Unlink(r);
     auto *product = factory.Get_Object();
     if (!product || !factory.Get_House()) return;
@@ -222,8 +309,8 @@ void ProductChanged(FactoryClass &factory) {
     r.defense=type->Fetch_RTTI()==RTTI_BUILDINGTYPE && static_cast<const BuildingTypeClass*>(type)->BuildCat==5;
     if (r.defense) ++defenses[r.owner];
     r.gatherer = product->Fetch_RTTI() == RTTI_UNIT && r.type->ResourceGatherer;
-    products.emplace(Key{r.owner, r.type, r.order}, &factory);
-    if (r.gatherer) products.emplace(Key{r.owner, nullptr, r.order}, &factory);
+    products.emplace(Key{r.owner, r.type, r.clock.order}, &factory);
+    if (r.gatherer) products.emplace(Key{r.owner, nullptr, r.clock.order}, &factory);
     byProduct[product] = &factory;
 }
 void Converted(TechnoClass &product) {
@@ -292,10 +379,17 @@ void AdjustQueue(FactoryClass &factory, TechnoTypeClass const &type, int delta) 
     auto it = records.find(&factory);
     if (it == records.end()) return;
     auto &r = it->second;
+    const bool wasEmpty = !r.waiting || r.waiting->empty();
     if (!r.waiting) r.waiting.emplace();
     auto &value = (*r.waiting)[&type];
     value += delta;
     if (!value) r.waiting->erase(&type);
+    // The first preorder may bind a brand-new lane without ever creating
+    // a product. The final cancellation must retire its retry deadline.
+    if (!factory.Get_Object() && (wasEmpty != r.waiting->empty() || r.bound != factory.Get_House())) {
+        Bind(r,factory.Get_House());
+        clocks.Set(r.clock,Frame,Orders::ClockDelay(factory));
+    }
     if (r.padRevision == pads.revision && pads.rules)
         r.queuedPads += std::int64_t(delta) * pads.Weight(&type);
     if (r.coreRevision && r.coreRevision==GameExtensions::Core::RuleRevision()) {
@@ -356,24 +450,31 @@ std::int64_t Pads(HouseClass const &owner, FactoryClass const *factory) {
     return it->second + r.queuedPads + pads.Weight(r.type);
 }
 void Forget(HouseClass const &owner) {
+    Turns::Forget(&owner);
     if (!independent.empty()) independent.erase(owner.Fetch_ID());
     GameExtensions::Core::Forget(owner);
     hidden.erase(&owner);
     pads.active.erase(&owner.AAQuantity);
-    // Only this house's surviving orders on teardown. Unlink also erases
-    // the optional gatherer alias, so reacquire the first remaining key.
-    while (true) {
-        auto it = products.lower_bound({&owner, nullptr, 0});
-        if (it == products.end() || std::get<0>(it->first) != &owner) break;
-        GameExtensions::Core::Forget(*it->second);
-        Unlink(records.at(it->second));
+    // Include empty queues between products as well as paid orders.
+    for (auto it = lanes.lower_bound({&owner,0}); it != lanes.end() && it->first.first == &owner;) {
+        auto* f = it->second;
+        auto& r = records.at(f);
+        Turns::Erase(f);
+        clocks.Remove(r.clock);
+        GameExtensions::Core::Forget(*f);
+        Unlink(r);
+        r.bound = nullptr;
+        it = lanes.erase(it);
     }
 }
 void Clear() {
+    Turns::Clear();
     GameExtensions::Core::Clear();
     independent.clear();
     badIndependent=false;
     defenses.clear();
+    clocks.Clear();
+    lanes.clear();
     records.clear();
     products.clear();
     byProduct.clear();

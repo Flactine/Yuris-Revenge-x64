@@ -31,6 +31,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
 #include "game/particle_cost.h"
+#include "game/ecs/particle_turn.h"
+#include "game/ecs/particle_draw.h"
+#include "game/render_effect.h"
 #ifdef YR_ECS_RAILGUN_TRACE
 #include "game/ecs/railgun_probe.h"
 #endif
@@ -170,6 +173,9 @@ ParticleSystemClass::ParticleSystemClass(void) :
 	SparkRadius(0),
 	IsMarkedForDeletion(false),
 	IsRandomSparkDirection(false)
+#if defined(YR_X64_DX11)
+	, OwnerHouse(nullptr)
+#endif
 {
 	SystemParticles.Clear();
 	ParticleSystems.Add(this);
@@ -181,7 +187,11 @@ ParticleSystemClass::ParticleSystemClass(void) :
 // FUNCTION: GAMEMD 0x0062E070
 ParticleSystemClass::~ParticleSystemClass(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::RenderEffectScope::Retire(this);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::ParticleTurn::Emission::Retire(this);
 	if (Class && GameExtensions::Battle::Enabled(YR_B_DESTROY))
 		GameExtensions::Battle::Life(YR_B_DESTROY,YR_B_SYSTEM,ID,Class->Fetch_ID(),
 			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z});
@@ -226,22 +236,25 @@ ParticleSystemClass::~ParticleSystemClass(void)
 void ParticleSystemClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Class && GameExtensions::Battle::Enabled(YR_B_VISIBLE) &&
-		!GameExtensions::Battle::Scene(YR_B_VISIBLE,YR_B_SYSTEM,ID,Class->Fetch_ID(),
-			{point.X,point.Y,0},{},1,0,1)) return;
+	if (!Class) return;
+	if (GameExtensions::Battle::Enabled(YR_B_VISIBLE) &&
+		(!GameExtensions::Battle::Scene(YR_B_VISIBLE,YR_B_SYSTEM,ID,Class->Fetch_ID(),
+			{point.X,point.Y,0},{},1,0,1) || !YR::Display::EffectCurrent(this))) return;
 	FrameCost::Local::ParticleTimer timing{FrameCost::Local::ParticleOp::DrawSystem};
 	if (timing.start) timing.name = Class->Name();
 #endif
 	if (Class->OneFrameLight) {
 		if (Class->LightSize > 0 && SystemParticles.Count() > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const YR::ECS::ParticleLight sample{PositionCoord.X, PositionCoord.Y, PositionCoord.Z,
+				YR::ECS::ParticleLight::Size(SystemParticles.Count(), Class->ParticleCap, Class->LightSize), SparkRadius};
+			SpotLightClass light(Coord(sample.x, sample.y, sample.z), sample.size, 0);
+			light.Set_Radius(sample.radius);
+			light.Draw_It();
+#else
 			float cap = (float)SystemParticles.Count() / (float)Class->ParticleCap;
 			float fullness = MAX(0.4, MIN(1, cap));
 			int spotsize = (int)(fullness * Class->LightSize);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			SpotLightClass light(PositionCoord, spotsize, 0);
-			light.Set_Radius(SparkRadius);
-			light.Draw_It();
-#else
 			SpotLightClass * spotlight = new SpotLightClass(PositionCoord, spotsize);
 			spotlight->Set_Radius(SparkRadius);
 			spotlight->Draw_It();
@@ -251,9 +264,32 @@ void ParticleSystemClass::Draw_It(Point2D const & point, Rect const & cliprect) 
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Resolve only the named slot. A missing definition must neither make a
+// half-owned particle nor prevent the source from completing its turn.
+static ParticleTypeClass* Particle_Definition(int slot)
+{
+	return slot >= 0 && slot < ParticleTypes.Count() ? ParticleTypes[slot] : nullptr;
+}
+
+static ParticleClass* Add_System_Particle(ParticleSystemClass& system,
+	DynamicVectorClass<ParticleClass*>& group, ParticleTypeClass* type, Coord const& from, Coord const& to)
+{
+	if (!type) return nullptr;
+	auto* particle = new ParticleClass(type, from, to, &system);
+	if (!particle || group.Add(particle)) return particle;
+	particle->System = nullptr;
+	delete particle;
+	return nullptr;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0062E380
 ParticleClass * ParticleSystemClass::Spawn_Held_Particle(Coord const & coord1, Coord const & coord2)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Add_System_Particle(*this, SystemParticles, Class ? Particle_Definition(Class->HoldsWhat) : nullptr, coord1, coord2);
+#else
 	if (Class->HoldsWhat == PARTICLE_NONE) {
 		return(NULL);
 	}
@@ -264,22 +300,32 @@ ParticleClass * ParticleSystemClass::Spawn_Held_Particle(Coord const & coord1, C
 		return(particle);
 	}
 	return(NULL);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062E430
 ParticleClass * ParticleSystemClass::Spawn_Particle(ParticleTypeClass * type, Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Add_System_Particle(*this, SystemParticles, type, coord, COORD_NONE);
+#else
 	ParticleClass * particle = new ParticleClass(type, coord, COORD_NONE, this);
 	if (particle != NULL) {
 		SystemParticles.Add(particle);
 		return(particle);
 	}
 	return(NULL);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0062E4C0
 ParticleClass * ParticleSystemClass::Spawn_Held_Particle_Random(Coord const & coord1, Coord const & coord2, int v)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (v <= 0) return nullptr;
+	auto* particle = Spawn_Held_Particle(coord1, coord2);
+	if (!particle) return nullptr;
+#else
 	if (Class->HoldsWhat == PARTICLE_NONE) {
 		return(NULL);
 	}
@@ -290,6 +336,7 @@ ParticleClass * ParticleSystemClass::Spawn_Held_Particle_Random(Coord const & co
 	}
 
 	SystemParticles.Add(particle);
+#endif
 
 	int active_count = SystemParticles.Count();
 	ParticleClass **vector = &SystemParticles[0];
@@ -298,7 +345,11 @@ ParticleClass * ParticleSystemClass::Spawn_Held_Particle_Random(Coord const & co
 	if (active_count < random_range) {
 		random_range = active_count;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	int random_offset = abs(Scen->RandomNumber() % random_range);
+#else
 	int random_offset = abs(Scen->RandomNumber()) % random_range;
+#endif
 
 	int source_index = active_count - 2;
 	int stop_index = active_count - random_offset - 2;
@@ -324,6 +375,7 @@ bool ParticleSystemClass::Delete_Particle(int index)
 	auto* particle = SystemParticles[index];
 	SystemParticles.Delete_Index(index);
 	if (!particle) return false;
+	YR::ECS::ParticleTurn::Delivery::Retire(particle);
 	particle->System = nullptr;
 	particle->Delete_Me();
 	return true;
@@ -351,7 +403,12 @@ void ParticleSystemClass::Gas_AI(void)
 	int i;
 
 	for (i = SystemParticles.Count()-1; i >= 0; i--) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto* particle = SystemParticles[i];
+		if (!particle->Behavior_AI() || i >= SystemParticles.Count() || SystemParticles[i] != particle) return;
+#else
 		SystemParticles[i]->Behavior_AI();
+#endif
 	}
 
 	for (i = SystemParticles.Count()-1; i >= 0; i--) {
@@ -360,11 +417,15 @@ void ParticleSystemClass::Gas_AI(void)
 			ParticleType nt = spart->Class->NextParticle;
 			if (nt != PARTICLE_NONE) {
 				Coord const & coord = spart->PositionCoord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (auto* npart = Spawn_Particle(Particle_Definition(nt), coord + spart->Class->NextParticleOffset)) {
+#else
 				ParticleTypeClass *next = ParticleTypes[nt];
 				Coord ncoord = coord + spart->Class->NextParticleOffset;
 				ParticleClass *npart = new ParticleClass(next, ncoord, COORD_NONE, this);
 				if (npart != NULL) {
 					SystemParticles.Add(npart);
+#endif
 					npart->Speed = spart->Speed;
 					npart->GasDrift = spart->GasDrift;
 				}
@@ -385,17 +446,16 @@ void ParticleSystemClass::Gas_AI(void)
 // Select the common behavior once per system. NextParticle replacements
 // of another type still use the full dispatcher in their original order.
 template<int Behavior, void (ParticleClass::*Step)()>
-static void Update_Held_Particles(ParticleSystemClass &system, DynamicVectorClass<ParticleClass *> &particles)
+static bool Update_Held_Particles(ParticleSystemClass &system, DynamicVectorClass<ParticleClass *> &particles)
 {
-	const int id = system.Class->HoldsWhat;
-	const auto *held = id >= 0 && id < ParticleTypes.Count() ? ParticleTypes[id] : nullptr;
+	const auto* held = Particle_Definition(system.Class->HoldsWhat);
 	const bool direct = held && held->BehavesLike == Behavior && !held->AlphaImageData && !held->UseLineTrail;
 #ifdef YR_ECS_RAILGUN_BATCH
 	if constexpr (Behavior == BEHAVIOR_RAILGUN) {
 		if (direct && particles.Count() >= 4) {
 			// Probe only: 0 packs the same four lanes in C++, 1 uses SSE2.
 			YR::ECS::Railgun::Update<YR_ECS_RAILGUN_BATCH != 0>(particles, held);
-			return;
+			return true;
 		}
 	}
 #endif
@@ -403,9 +463,12 @@ static void Update_Held_Particles(ParticleSystemClass &system, DynamicVectorClas
 		auto *particle = particles[i];
 		if (direct && particle->Class == held) {
 			(particle->*Step)();
-			if (!--particle->RemainingEC) particle->IsToDie = true;
-		} else particle->Behavior_AI();
+			if (YR::ECS::ParticleTurn::Tick(particle->RemainingEC)) particle->IsToDie = true;
+		} else if (!particle->Behavior_AI() || i >= particles.Count() || particles[i] != particle) {
+			return false;
+		}
 	}
+	return true;
 }
 #endif
 
@@ -413,32 +476,59 @@ void ParticleSystemClass::Spark_AI(void)
 {
 	if (SparkSpawnFrames > 0) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto* held = Particle_Definition(Class->HoldsWhat);
+		if (held && (SparkSpawnFrames == 1 || Random_Double(0.0, 1.0) <= Class->SpawnSparkPercentage)) {
+#else
 		if (SparkSpawnFrames == 1 || Random_Double(0.0, 1.0) <= Class->SpawnSparkPercentage) {
+#endif
 
 			int random = Scen->RandomNumber();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int half = Class->ParticleCap / 2;
+			int count = half > 0 ? half + abs(YR::ECS::ParticleTurn::Modulo(random, half)) : 0;
+#else
 			int count = Class->ParticleCap / 2 + abs(random) % (Class->ParticleCap / 2);
 
 			ParticleTypeClass * held = ParticleTypes[Class->HoldsWhat];
+#endif
 
 			Random2Class & rng = Scen->RandomNumber;
 			int rand_a = rng();
 			int rand_b = Scen->RandomNumber();
 
 			Vector3 spark;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			float zvel = (float)(YR::ECS::ParticleTurn::Modulo(rng(), held->ZVelocityRange));
+			spark.X = (float)(YR::ECS::ParticleTurn::Modulo(rand_b, held->XVelocity));
+			spark.Y = (float)(YR::ECS::ParticleTurn::Modulo(rand_a, held->YVelocity));
+#else
 			float zvel = (float)(rng() % held->ZVelocityRange);
 			spark.X = (float)(rand_b % held->XVelocity);
 			spark.Y = (float)(rand_a % held->YVelocity);
+#endif
 			spark.Z = zvel;
 
 			while (count > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto* particle = Add_System_Particle(*this, SystemParticles, held, PositionCoord, PositionCoord);
+				if (!particle) break;
+#else
 				ParticleClass * particle = Spawn_Held_Particle(PositionCoord, PositionCoord);
+#endif
 
 				ParticleTypeClass const * ptype = particle->Class;
 				Vector3 & dir = particle->MovementDirection;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				particle->MovementDirection.X = (float)(YR::ECS::ParticleTurn::Modulo(Scen->RandomNumber, ptype->XVelocity));
+				particle->MovementDirection.Y = (float)(YR::ECS::ParticleTurn::Modulo(Scen->RandomNumber, ptype->YVelocity));
+				particle->MovementDirection.Z = (float)(ptype->MinZVelocity + abs(YR::ECS::ParticleTurn::Modulo(Scen->RandomNumber, ptype->ZVelocityRange)));
+#else
 				particle->MovementDirection.X = (float)(Scen->RandomNumber % ptype->XVelocity);
 				particle->MovementDirection.Y = (float)(Scen->RandomNumber % ptype->YVelocity);
 				particle->MovementDirection.Z = (float)(ptype->MinZVelocity + abs(Scen->RandomNumber) % ptype->ZVelocityRange);
+#endif
 
 				float speed = dir.Length();
 				if (IsRandomSparkDirection) {
@@ -484,7 +574,7 @@ void ParticleSystemClass::Spark_AI(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	Update_Held_Particles<BEHAVIOR_SPARK, &ParticleClass::Spark_Behavior_AI>(*this, SystemParticles);
+	if (!Update_Held_Particles<BEHAVIOR_SPARK, &ParticleClass::Spark_Behavior_AI>(*this, SystemParticles)) return;
 #else
 	for (int i = 0; i < SystemParticles.Count(); i++) {
 		SystemParticles[i]->Behavior_AI();
@@ -519,7 +609,7 @@ void ParticleSystemClass::Smoke_AI(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	Update_Held_Particles<BEHAVIOR_SMOKE, &ParticleClass::Smoke_Behavior_AI>(*this, SystemParticles);
+	if (!Update_Held_Particles<BEHAVIOR_SMOKE, &ParticleClass::Smoke_Behavior_AI>(*this, SystemParticles)) return;
 #else
 	for (i = 0; i < SystemParticles.Count(); i++) {
 		SystemParticles[i]->Behavior_AI();
@@ -531,19 +621,31 @@ void ParticleSystemClass::Smoke_AI(void)
 		if (spart->IsToDie) {
 			if (spart->Class->NextParticle != PARTICLE_NONE) {
 				Coord coord = spart->Get_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				int xrand = YR::ECS::ParticleTurn::Modulo(Scen->RandomNumber, spart->Class->Radius >> 3);
+#else
 				int xrand = Scen->RandomNumber % (spart->Class->Radius >> 3);
+#endif
 				if (xrand <= 0) {
 					xrand = xrand - (spart->Class->Radius >> 3);
 				} else {
 					xrand = (spart->Class->Radius >> 3) + xrand;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				int yrand = YR::ECS::ParticleTurn::Modulo(Scen->RandomNumber, spart->Class->Radius >> 3);
+#else
 				int yrand = Scen->RandomNumber % (spart->Class->Radius >> 3);
+#endif
 				if (yrand <= 0) {
 					yrand = yrand - (spart->Class->Radius >> 3);
 				} else {
 					yrand = (spart->Class->Radius >> 3) + yrand;
 				}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				auto* next = Particle_Definition(spart->Class->NextParticle);
+#else
 				ParticleTypeClass *next = ParticleTypes[spart->Class->NextParticle];
+#endif
 				Point2D offset(xrand, yrand);
 				ParticleClass *npart = Spawn_Particle(next, coord + offset);
 				if (npart != NULL) {
@@ -566,14 +668,26 @@ void ParticleSystemClass::Smoke_AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsMarkedForDeletion && IsActive && YR::ECS::ParticleTurn::Due(Frame, SpawnFrames)) {
+#else
 	if (!IsMarkedForDeletion && IsActive && (Frame % (int)SpawnFrames) == 0) {
+#endif
 		FootClass *foot = As_Foot(Source);
 		if (foot == NULL || foot->CurrentTube < 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			Coord scoord = Get_Coord() + Coord(YR::ECS::ParticleTurn::SpawnOffset(Scen->RandomNumber, Class->SpawnRadius), YR::ECS::ParticleTurn::SpawnOffset(Scen->RandomNumber, Class->SpawnRadius), 10);
+#else
 			Coord scoord = Get_Coord() + Coord(Scen->RandomNumber % (Class->SpawnRadius + 1), Scen->RandomNumber % (Class->SpawnRadius + 1), 10);
+#endif
 			if (Class->HoldsWhat != PARTICLE_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (auto* npart = Spawn_Held_Particle(scoord, SpawnCoord)) {
+#else
 				ParticleClass *npart = new ParticleClass(ParticleTypes[Class->HoldsWhat], scoord, SpawnCoord, this);
 				if (npart != NULL) {
 					SystemParticles.Add(npart);
+#endif
 					if (SpawnFrames > Class->SpawnTranslucencyCutoff) {
 						npart->Translucency += 25;
 					}
@@ -700,7 +814,7 @@ void ParticleSystemClass::Railgun_AI(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	Update_Held_Particles<BEHAVIOR_RAILGUN, &ParticleClass::Railgun_Behavior_AI>(*this, SystemParticles);
+	if (!Update_Held_Particles<BEHAVIOR_RAILGUN, &ParticleClass::Railgun_Behavior_AI>(*this, SystemParticles)) return;
 #ifdef YR_ECS_RAILGUN_TRACE
 	YR::ECS::RailProbe::trace.Record(SystemParticles, YR::ECS::RailProbe::processed);
 	YR::ECS::RailProbe::processed = 0;
@@ -727,7 +841,11 @@ void ParticleSystemClass::Fire_AI(void)
 
 	for (i = SystemParticles.Count()-1; i >= 0; i--) {
 		ParticleClass *spart = SystemParticles[i];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!spart->Behavior_AI() || i >= SystemParticles.Count() || SystemParticles[i] != spart) return;
+#else
 		spart->Behavior_AI();
+#endif
 		spart->Motion_AI();
 	}
 
@@ -769,7 +887,11 @@ void ParticleSystemClass::Fire_AI(void)
 		Delete_Me();
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsMarkedForDeletion && YR::ECS::ParticleTurn::FireDue(::Frame, Class->SpawnFrames, reaimed)) {
+#else
 	if (!IsMarkedForDeletion && (!(::Frame % Class->SpawnFrames) || (!(::Frame % 3) && reaimed))) {
+#endif
 		int index = ::Frame % 500;
 
 		Coord delta = Get_Coord() - SpawnCoord;
@@ -794,6 +916,7 @@ void ParticleSystemClass::Fire_AI(void)
 void ParticleSystemClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::ParticleTurn::Emission emission(this);
 	if (Class && GameExtensions::Battle::Enabled(YR_B_SYSTEM_MOVE)) {
 		auto e=GameExtensions::Battle::Native(YR_B_SYSTEM_MOVE,0,OwnerHouse,Source,Target);
 		e.kind=YR_B_SYSTEM;
@@ -803,6 +926,7 @@ void ParticleSystemClass::AI(void)
 		e.data.path.destination={SpawnCoord.X,SpawnCoord.Y,SpawnCoord.Z};
 		e.data.path.range=Lifetime;
 		const auto r=GameExtensions::Battle::Decide(e);
+		if (!emission.Live()) return;
 		if (r.value==YR_B_SEGMENT && unsigned(r.dx)<MAP_CELL_W*CELL_LEPTON &&
 			unsigned(r.dy)<MAP_CELL_H*CELL_LEPTON && int32_t(r.count)>=-32767 && int32_t(r.count)<=32767 &&
 			Map.Is_Valid(Coord(r.dx,r.dy,int32_t(r.count)).As_Cell()))
@@ -813,6 +937,7 @@ void ParticleSystemClass::AI(void)
 			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},Source,OwnerHouse);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!emission.Live() || !Class) return;
 	using FrameCost::Local::ParticleOp;
 	static_assert(PSYS_BEHAVIOR_SMOKE == int(ParticleOp::Smoke) && PSYS_BEHAVIOR_GAS == int(ParticleOp::Gas) &&
 		PSYS_BEHAVIOR_FIRE == int(ParticleOp::Fire) && PSYS_BEHAVIOR_SPARK == int(ParticleOp::Spark) &&
@@ -842,8 +967,13 @@ void ParticleSystemClass::AI(void)
 			break;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!emission.Live()) return;
+	if (YR::ECS::ParticleTurn::Tick(Lifetime)) {
+#else
 	Lifetime--;
 	if (Lifetime == 0) {
+#endif
 		Delete_Me();
 	}
 	if (IsActive && (IsMarkedForDeletion && SystemParticles.Count() == 0)) {
@@ -875,7 +1005,10 @@ void ParticleSystemClass::Detach(AbstractClass const * target, bool all)
 			{PositionCoord.X,PositionCoord.Y,PositionCoord.Z},target,OwnerHouse,target==Source ? 1 : 2);
 	if (target && target->RTTI == RTTI_PARTICLE) {
 		auto* particle = (ParticleClass*)target;
-		if (particle->System == this && SystemParticles.Delete(particle)) particle->System = nullptr;
+		if (particle->System == this && SystemParticles.Delete(particle)) {
+			YR::ECS::ParticleTurn::Delivery::Retire(particle);
+			particle->System = nullptr;
+		}
 	}
 #else
 	SystemParticles.Delete((ParticleClass *)target);
@@ -988,6 +1121,9 @@ HRESULT STDMETHODCALLTYPE ParticleSystemClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x006301E0
 void ParticleSystemClass::Delete_Me(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::RenderEffectScope::Retire(this);
+#endif
 	IsMarkedForDeletion = true;
 }
 

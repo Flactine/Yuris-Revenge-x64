@@ -8,6 +8,7 @@
 #include "scheme.h"
 bool failPublication = false;
 #include "game/gpu_sprite_test.h"
+#include "game/water_impacts.h"
 
 namespace {
 using namespace YR::Display;
@@ -444,8 +445,7 @@ bool Check_Base_Recovery()
     batch.chrono = std::make_shared<FrozenScene>();
     batch.rows.push_back({});
     const SpriteRasterCommand blend{0, 0, 1, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0};
-    batch.Queue({blend, &source, nullptr, 0, nullptr, 0, nullptr, 0, &copy});
-    batch.targets.Add(&copy);
+    batch.Queue({blend, {&source}, {&copy}});
     copy.fail = true;
     CHECK(!Freeze_Chrono(source, 0) && batch.pending.size() == 1 && !chronoCue.frozen);
     copy.fail = false;
@@ -548,7 +548,7 @@ bool Check_Pan_Failure()
     CompositeSurface = &composite;
     batch.frameActive = true;
     composite.rejectBlit = true;
-    batch.Queue({{0, 0, 2, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0}, &tile});
+    batch.Queue({{0, 0, 2, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0}, {&tile}});
     Set_Scene_Pan(1, 0);
     CHECK(!Move_Terrain_Color({1, 0, 2, 1}, {0, 0, 2, 1}));
     CHECK(composite.blits == 1 && batch.pending.empty() && !batch.pan.X && !batch.reusingTerrain);
@@ -578,7 +578,7 @@ bool Check_Publication_Repair(bool failFlush, bool failBlit)
     visible.blits = 0;
     batch.rows.push_back({});
     const SpriteRasterCommand blend{0, 0, 1, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0};
-    batch.Queue({blend, &source});
+    batch.Queue({blend, {&source}});
     Publish(&visible, world, &source, world, false, published);
     CHECK(!sidebarCopy.pending && published.hudStart == 1 && published.commands.size() == 2);
     auto& bar = published.bar.emplace();
@@ -626,6 +626,120 @@ bool Check_Publication_Repair(bool failFlush, bool failBlit)
     return true;
 }
 
+bool Check_Translated_Camera()
+{
+    Clear_Batch();
+    ReplaySurface source, visible;
+    PublishedScene scene;
+    const auto savedCamera = waterCamera;
+    auto* savedVisible = VisibleSurface;
+    const auto savedPrepare = prepareWorldPasses;
+    VisibleSurface = &visible;
+    waterCamera = {107, -28, 2.f, 1.f, 0.5f, true, 81};
+    waterCamera.screenWidth = 123;
+    waterCamera.theater = YR_RENDER_SNOW;
+    waterImpacts.Clear();
+    waterImpacts.Add(113, -21, 40, 81); // source (6,7) becomes (10,9)
+    prepareWorldPasses = [](RenderSubmission& submission) noexcept { submission.frame.scenario = 42; };
+    batch.rows.push_back({});
+    batch.Queue({{6, 7, 1, 1, 0, 0, 0, 0, 0, SceneRasterMode::Terrain}, {&source}});
+    Publish(&visible, {9,8,8,5}, &source, {5,6,8,5}, false, scene);
+    prepareWorldPasses = savedPrepare;
+    VisibleSurface = savedVisible;
+    waterCamera = savedCamera;
+    waterImpacts.Clear();
+    Clear_Batch();
+
+    const auto& frame = scene.render.frame;
+    CHECK(frame.scenario == 42 && frame.tick == 81 && frame.origin_x == 103 && frame.origin_y == -30);
+    CHECK(frame.origin_x == scene.water.x && frame.origin_y == scene.water.y);
+    CHECK(frame.left == 9 && frame.top == 8 && frame.right == 17 && frame.bottom == 13);
+    CHECK(frame.screen_width == 123 && frame.screen_height == 5 && (frame.native_effects & YR_RENDER_WATER));
+    CHECK((frame.native_effects & YR_RENDER_THEATER_MASK) == (YR_RENDER_SNOW << YR_RENDER_THEATER_SHIFT));
+    CHECK(scene.commands.size() == 2 && scene.render.worldEnd == 1 && scene.hudStart == 2);
+    const auto& hit = scene.commands.back();
+    CHECK(hit.mode == SceneRasterMode::WaterWake && hit.baseZ == 10 && hit.shadeOffset == 9);
+    return true;
+}
+
+bool Check_Publication_Order()
+{
+    Clear_Batch();
+    ReplaySurface source, other, visible;
+    PublishedScene scene;
+    CHECK(AlphaBuffer->Fill(127));
+    batch.rows.push_back({});
+    const Rect from(5, 6, 8, 5), to(9, 8, 8, 5);
+    const auto planes = [](int x, int y, unsigned short z, unsigned short a, Surface* target) {
+        auto* depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({x, y}));
+        auto* alpha = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({x, y}));
+        *depth = z;
+        *alpha = a;
+        return ReplayTarget::Planes(target, depth, Width, alpha, Width);
+    };
+    // Neither a different surface nor a clipped foreground draw closes the world.
+    SpriteRasterCommand solid{6, 7, 1, 1, 0, 0, 0, 0, 1, SceneRasterMode::Solid, 0};
+    batch.Queue({solid, {&other}});
+    batch.pending.back().afterWorld = true;
+    solid.x = 4;
+    solid.width = 2;
+    batch.Queue({solid, {&source}});
+    batch.pending.back().afterWorld = true;
+    // Mirror only. The next, canonical draw overlaps the first sample.
+    // A second remapped sample must survive at the adjacent coordinate.
+    SpriteRasterCommand spark{1, 2, 1, 1, 0, 0, 0, 42, 0xabcdef, SceneRasterMode::Spark, 0};
+    batch.Queue({spark, planes(18, 17, 111, 11, &other), {&source, 6, 7}});
+    batch.Queue({spark, planes(19, 17, 222, 22, &other), {&source, 7, 7}});
+    spark.x = 6;
+    spark.y = 7;
+    batch.Queue({spark, planes(6, 7, 333, 33, &source)});
+    solid.x = 8;
+    batch.Queue({solid, {&source}});
+    batch.pending.back().afterWorld = true;
+    Publish(&visible, to, &source, from, false, scene);
+    CHECK(scene.commands.size() == 4 && scene.render.worldEnd == 3 && scene.foreground == 2);
+    CHECK(scene.commands[0].x == 10 && scene.commands[0].y == 9 && scene.commands[1].x == 11 &&
+        scene.commands[2].x == 10 && scene.commands[3].x == 12);
+    constexpr auto p = 9 * Width + 10;
+    CHECK(scene.depth.size() > p + 1 && scene.alpha.size() > p + 1);
+    CHECK(scene.depth[p] == 333 && scene.alpha[p] == 33 &&
+        scene.depth[p + 1] == 222 && scene.alpha[p + 1] == 22);
+    CHECK(batch.pending.front().command.x == 6 && batch.pending[2].command.x == 1);
+    Clear_Batch();
+    CHECK(DepthBuffer->Fill(Depth) && AlphaBuffer->Fill(127));
+    return true;
+}
+
+bool Check_Replay_Retirement()
+{
+    Clear_Batch();
+    ReplaySurface primary, old, replacement;
+    CHECK(primary.Fill(0) && old.Fill(0) && replacement.Fill(0));
+    batch.rows.push_back({});
+    const SpriteRasterCommand blend{0, 0, 1, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0};
+    // Lose a primary and a mirror in one retirement. The surviving command
+    // must no longer inherit the removed copy's offset or lock requirement.
+    batch.Queue({blend, {&old}});
+    batch.Queue({blend, {&primary}, {&old, 3, 1}});
+    auto offset = blend;
+    offset.x = 1;
+    batch.Queue({offset, {&primary}, {&replacement, 2, 1}});
+    CHECK(batch.MayTouch(&old) && batch.MayTouch(&replacement));
+    Forget_Sprite_Surface(&old);
+    CHECK(batch.pending.size() == 2 && !batch.MayTouch(&old));
+    const auto& detached = batch.pending.front().mirror;
+    CHECK(!detached.surface && !detached.x && !detached.y);
+    old.fail = true;
+    const Rect sample(2, 1, 1, 1);
+    CHECK(Materialize(&replacement, &sample, "check.replacement") && batch.pending.size() == 1);
+    CHECK(batch.pending.front().command.x == 0 && replacement.Get_Pixel({2,1}) == 0x7bef);
+    CHECK(Materialize(&primary, nullptr, "check.detached") && batch.pending.empty());
+    old.fail = false;
+    CHECK(primary.Get_Pixel({0,0}) == 0x7bef && primary.Get_Pixel({1,0}) == 0x7bef &&
+        old.Get_Pixel({3,1}) == 0 && old.Get_Pixel({0,0}) == 0);
+    return true;
+}
+
 bool Check_Replay_Failure(bool failMain, bool failCopy, bool flush)
 {
     Clear_Batch();
@@ -640,12 +754,11 @@ bool Check_Replay_Failure(bool failMain, bool failCopy, bool flush)
     if (!flush) {
         auto separate = blend;
         separate.x = 4;
-        batch.Queue({separate, &first});
+        batch.Queue({separate, {&first}});
     }
-    batch.Queue({blend, &first, nullptr, 0, nullptr, 0, nullptr, 0, &copy, 1, 0});
-    batch.Queue({blend, &target, nullptr, 0, nullptr, 0, nullptr, 0, &copy});
-    batch.Queue({blend, &target, nullptr, 0, nullptr, 0, nullptr, 0, &copy, 2, 0});
-    batch.targets.Add(&copy);
+    batch.Queue({blend, {&first}, {&copy, 1, 0}});
+    batch.Queue({blend, {&target}, {&copy}});
+    batch.Queue({blend, {&target}, {&copy, 2, 0}});
     target.fail = failMain;
     copy.fail = failCopy;
     if (flush) Flush_Sprite_Batch();
@@ -671,8 +784,7 @@ bool Check_Partial_Replay()
     CHECK(source.Fill(0) && copy.Fill(0) && dest.Fill(0));
     batch.rows.push_back({});
     const SpriteRasterCommand blend{0, 0, 2, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0};
-    batch.Queue({blend, &source, nullptr, 0, nullptr, 0, nullptr, 0, &copy});
-    batch.targets.Add(&copy);
+    batch.Queue({blend, {&source}, {&copy}});
     const Rect part(0, 0, 1, 1);
     batch.frameActive = true;
     copy.fail = true;
@@ -742,8 +854,7 @@ bool Check_Replay_Depth()
     batch.bytes.push_back(1);
     batch.rows.push_back({0, 1, SpriteRasterRow::FlatDepth, 42, 0, 0, 1});
     const SpriteRasterCommand shadow{0, 0, 1, 1, 0, 0, 0, 42, 0x7bef, SceneRasterMode::ShadowSprite, 1};
-    batch.Queue({shadow, &target, pixels, target.Stride(), z, Width, alpha, Width, &copy});
-    batch.targets.Add(&copy);
+    batch.Queue({shadow, {&target, pixels, z, alpha, target.Stride(), Width, Width}, {&copy}});
     copy.fail = true;
     Flush_Sprite_Batch();
     CHECK(batch.pending.size() == 1 && *pixels == 0xffff && *z == Depth);
@@ -766,7 +877,7 @@ bool Check_Plane_Release(Plane*& active)
         auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0, 0}));
         auto* alpha = reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({0, 0}));
         const SpriteRasterCommand spark{0, 0, 1, 1, 0, 0, 0, 42, 0xffff, SceneRasterMode::Spark, 0};
-        batch.Queue({spark, &target, nullptr, 0, z, Width, alpha, Width});
+        batch.Queue({spark, ReplayTarget::Planes(&target, z, Width, alpha, Width)});
         target.fail = true;
     }
     active = previous;
@@ -781,6 +892,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(depth.Fill(Depth));
     DepthBuffer = &depth;
     AlphaBuffer = &alpha;
+    CHECK(Check_Translated_Camera() && Check_Publication_Order() && Check_Replay_Retirement());
     CHECK(Check_Replay_Failure(true, false, false) && Check_Replay_Failure(false, true, false) &&
         Check_Replay_Failure(true, true, false) && Check_Replay_Failure(true, false, true) &&
         Check_Replay_Failure(false, true, true) && Check_Partial_Replay() && Check_Replay_Depth() && Check_Weather_Replay());

@@ -119,8 +119,10 @@ extern int NewINIFormat;
 extern MissionControlClass			MissionControl[MISSION_COUNT];
 extern IndexClass<int, char *> 		TutorialText;
 extern GetCDClass					CDList;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 extern int							MapTriggerID;
 extern int							LogicTriggerID;
+#endif
 extern RandomStraw					CryptRandom;
 extern ScenarioClass *				Scen;
 extern VersionClass					VerNum;

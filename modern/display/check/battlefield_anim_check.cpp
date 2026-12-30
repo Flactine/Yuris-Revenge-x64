@@ -22,6 +22,7 @@
 #include "lightcon.h"
 #include "msanim.h"
 #include "particle.h"
+#include "partsys.h"
 #include "ptype.h"
 #include "rules.h"
 #include "tactical.h"
@@ -32,6 +33,13 @@
 #include "game/gpu_sprite_test.h"
 #include "game/gpu_shroud.h"
 #include "game/view_cull.h"
+#include "game/common_scenario.h"
+#include "game/battle_view.h"
+#include "game/ecs/particle_draw.h"
+#include "game/render_effect.h"
+#include "display/check/actor_replay.h"
+#include <optional>
+#include "game/extensions/battle_visuals.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <array>
@@ -127,7 +135,13 @@ bool Require(bool passed, const char* message)
     return passed;
 }
 
-bool Render_Queued(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible, ScenePixels& frame)
+struct EffectReplay {
+    AnimClass* animation{};
+    ParticleClass* particle{};
+};
+
+bool Render_Queued(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible,
+    ScenePixels& frame, EffectReplay replay)
 {
     SpriteLockScope lock(&visible);
     const auto* pixels = visible.Lock();
@@ -136,8 +150,40 @@ bool Render_Queued(ID3D11Device& device, ID3D11DeviceContext& context, Surface& 
     const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
         published.rows, published.bytes, published.tables, {},
         {pixels, static_cast<std::size_t>(visible.Stride()), published.depth, published.alpha}};
-    auto* scene = raster.Render(device, context, input);
-    visible.Unlock();
+    ID3D11ShaderResourceView* scene{};
+    if (replay.particle) {
+        using YR::ECS::ActorPass;
+        if (!published.actors.Has(ActorPass::Animation) || !published.actors.Has(ActorPass::Particle) ||
+            published.actors.Has(ActorPass::Status)) {
+            visible.Unlock();
+            return Require(false, "published animation and particle layers were not retained");
+        }
+        auto& anim = *replay.animation;
+        auto& point = *replay.particle;
+        ObjectClass* anchor = anim.OwnerObject;
+        if (!anchor) anchor = &anim;
+        const auto native = anchor->PositionCoord;
+        const auto position = point.PositionCoord;
+        const auto color = point.Color;
+        const auto opacity = point.Translucency;
+        const auto moved = ReplayActorFrame(visible, input, [&] {
+            anchor->PositionCoord = native + Coord(2048, 0, 0);
+            point.PositionCoord = position + Coord(0, 1536, 0);
+            point.Color = RGBClass(255, 0, 0);
+            point.Translucency = 75;
+        }, [&](const SpriteRasterInput& owned) {
+            scene = raster.Render(device, context, owned);
+            return scene;
+        });
+        anchor->PositionCoord = native;
+        point.PositionCoord = position;
+        point.Color = color;
+        point.Translucency = opacity;
+        if (!Require(moved, "sealed effects did not survive changes to anchor and particle")) return false;
+    } else {
+        scene = raster.Render(device, context, input);
+        visible.Unlock();
+    }
     if (!scene) return false;
 
     ComPtr<ID3D11Resource> result;
@@ -172,6 +218,7 @@ struct Scene {
     ABuffer alpha{Bounds};
     int uniformAlpha = -1;
     int nearerZ = 32;
+    EffectReplay effectReplay{};
 
     Scene()
     {
@@ -218,14 +265,32 @@ struct Scene {
 
         // WARP is excluded by the game's device policy. Open only the frame gate in this fixture.
         batch.frameActive = capture;
+        // The production call is inside the tactical pan, which starts a
+        // new light pass before drawing the world and its final markers.
+        localLights.Begin(unsigned(Frame));
         tactical.Draw_Objects(true);
+        if (!Require(!YR::ECS::activeActorDraw, "effect pass leaked out of Draw_Objects")) return false;
+        if (capture && !replay && effectReplay.particle) {
+            using YR::ECS::ActorPass;
+            if (!Require(batch.pending.size() == 2 && batch.pending.front().actorPass == ActorPass::Animation &&
+                    batch.pending.back().actorPass == ActorPass::Particle && !batch.pending.back().afterWorld &&
+                    !batch.actorSources.mixed && batch.actorSources.frame.generation == 43 &&
+                    batch.actorSources.frame.tick == Frame, "effect owner, pass or append order differs")) {
+                std::fprintf(stderr, "Effect count=%zu first=%d last=%d post=%d mixed=%d scene=%llu tick=%d/%d\n",
+                    batch.pending.size(), batch.pending.empty() ? -1 : int(batch.pending.front().actorPass),
+                    batch.pending.empty() ? -1 : int(batch.pending.back().actorPass),
+                    !batch.pending.empty() && batch.pending.back().afterWorld, batch.actorSources.mixed,
+                    batch.actorSources.frame.generation, batch.actorSources.frame.tick, Frame);
+                return false;
+            }
+        }
         if (batch.pending.size() != expected.size()) {
             std::fprintf(stderr, "expected %zu queued draws, got %zu\n", expected.size(), batch.pending.size());
             return false;
         }
         auto next = expected.begin();
         for (const auto& pending : batch.pending) {
-            if (!Require(pending.dest == target.get() && pending.command.mode == next->mode
+            if (!Require(pending.target.surface == target.get() && pending.command.mode == next->mode
                     && pending.command.depthWrite == next->depthWrite, "queued sprite mode or order differs")) return false;
             ++next;
         }
@@ -236,7 +301,7 @@ struct Scene {
             if (!visible->Blit_From(Bounds, *target, Bounds)) return false;
             copy.Commit();
             return Require(published.commands.size() == expected.size(), "sprite commands lost on copy")
-                && Render_Queued(device, context, *visible, frame);
+                && Render_Queued(device, context, *visible, frame, effectReplay);
         }
         const auto* pixels = static_cast<const unsigned short*>(target->Lock());
         if (!pixels) return false;
@@ -259,6 +324,209 @@ bool Compare(const ScenePixels& expected, const ScenePixels& actual)
             expected[i], actual[i]);
         return false;
     }
+    return true;
+}
+
+// Exercise the actual AnimClass virtual coordinate and tactical draw paths.
+// Deliberately separate the host's native origin from its visual center.
+bool Check_Animation_Anchors(ID3D11Device& device, ID3D11DeviceContext& context, Scene& scene)
+{
+    struct Host : AnimClass {
+        Coord Center_Coord() const override { return Get_Coord() + Coord(16, 0, 8); }
+    } host;
+    host.PositionCoord = Coord(624, 624, 8);
+    host.IsInLimbo = false;
+    Animation attached("ANCHORATTACHED", 1, 0, false);
+    Animation independent("ANCHORINDEPENDENT", 1, 0, false);
+    const Coord local(0, 16, 4);
+    attached.anim.PositionCoord = local;
+    attached.anim.OwnerObject = &host;
+    CellClass ground;
+    ground.CellID = Cell(2, 2);
+    ground.Height = 0;
+    ground.Ramp = 0;
+    auto& slot = Map.Array[2 + 2 * MAP_CELL_W];
+    auto* previous = std::exchange(slot, &ground);
+    const auto run = [&]() {
+        if (!Require(Map.Is_Valid(ground.CellID), "anchor fixture ground cell is invalid")) return false;
+        for (int moved : {0, 1}) {
+            host.PositionCoord = Coord(624 + moved * 16, 624 + moved * 16, 8);
+            for (unsigned char mode : {0, 1, 2}) {
+                attached.anim.AnchorMode = mode;
+                // These values are independent of AnimClass::Center_Coord and
+                // of the production render/cull coordinate helper.
+                const Coord expected(624 + moved * 16 + (mode == 0 ? 16 : 0),
+                    640 + moved * 16, mode == 0 ? 20 : mode == 1 ? 12 : 0);
+                if (!Require(attached.anim.Center_Coord() == expected,
+                        "attached animation lost host origin, local offset or ground anchor") ||
+                    !Require(attached.anim.Get_Coord() == local,
+                        "moving the host changed the animation's local offset")) return false;
+                independent.anim.PositionCoord = expected;
+                if (!Require(independent.anim.Center_Coord() == expected,
+                        "independent animation coordinate changed")) return false;
+                ScenePixels reference{}, cpu{}, gpu{}, replay{}, empty{};
+                if (!scene.Draw(device, context, {}, false, {}, empty, false) ||
+                    !scene.Draw(device, context, {&independent.anim}, false, {}, reference, false) ||
+                    !Require(reference != empty, "anchor reference did not draw inside the viewport") ||
+                    !scene.Draw(device, context, {&attached.anim}, false, {}, cpu, false) ||
+                    !Compare(reference, cpu) ||
+                    !scene.Draw(device, context, {&attached.anim}, true, {{false}}, gpu, false) ||
+                    !Compare(reference, gpu) ||
+                    !scene.Draw(device, context, {&attached.anim}, true, {{false}}, replay, true) ||
+                    !Compare(reference, replay)) return false;
+            }
+        }
+        return true;
+    };
+    const bool ok = run();
+    DisplayClass::Layer[LAYER_GROUND].Clear();
+    attached.anim.OwnerObject = nullptr;
+    slot = previous;
+    if (ok) std::puts("PASS: Independent and attached animation anchors, local offsets and host movement match CPU, GPU and replay.");
+    return ok;
+}
+
+// A hand-authored Draw_Shape oracle keeps the submission contract independent
+// of AnimClass::Draw_It: a shared CPU/GPU placement bug must fail this check.
+bool Check_Animation_Submission(ID3D11Device& device, ID3D11DeviceContext& context, Scene& scene)
+{
+    Animation normal("SUBMITNORMAL", 1, -7, true);
+    normal.shape.Add_Shadow();
+    normal.type.Shadow = true;
+    normal.type.YDrawOffset = 4;
+    Animation tiled("SUBMITTILED", 2, -7, true);
+    tiled.type.Tiled = true;
+    tiled.type.YDrawOffset = 4;
+    const auto snapshot = [&](ScenePixels& frame) {
+        const auto* pixels = static_cast<const unsigned short*>(scene.target->Lock());
+        if (!pixels) return false;
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                const auto z = *reinterpret_cast<const unsigned short*>(scene.depth.Get_Buffer_Offset({x, y}));
+                frame[y * Width + x] = (static_cast<unsigned>(z) << 16)
+                    | pixels[y * (scene.target->Stride() / 2) + x];
+            }
+        }
+        scene.target->Unlock();
+        return true;
+    };
+    const auto flags = ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER | SHAPE_ZWRITE | SHAPE_ALPHA);
+    for (bool isTiled : {false, true}) {
+        auto& fixture = isTiled ? tiled : normal;
+        const auto* image = reinterpret_cast<const ShapeSet*>(&fixture.shape.file);
+        ScenePixels empty{}, expected{}, cpu{}, gpu{}, replay{};
+        if (!scene.Draw(device, context, {}, false, {}, empty, false)) return false;
+        // The fixture world origin projects to (16,10). Height is zero.
+        // Tiled draws start half a frame above that origin and advance by
+        // three pixels, with a four-unit depth step (3 + floor(3/2)).
+        if (isTiled) {
+            for (const auto [y, z] : {std::pair{13, -53}, {10, -57}, {7, -61}, {4, -65}, {1, -69}}) {
+                Draw_Shape(*scene.target, *AnimDrawer, image, 0, {16, y}, Bounds,
+                    ShapeFlags_Type(flags | SHAPE_ZGRAD), 0, z, ZGRAD_90DEG, 1000, 0, 0, 0, {0, 0});
+            }
+        } else {
+            Draw_Shape(*scene.target, *AnimDrawer, image, 0, {16, 14}, Bounds,
+                ShapeFlags_Type(flags | SHAPE_ZGRAD), 0, -5, ZGRAD_90DEG, 1000, 0, 0, 0, {0, 0});
+            // Stock shadows retain the unshifted ground point and ignore
+            // both the body's YDrawOffset and its ZAdjust.
+            Draw_Shape(*scene.target, *AnimDrawer, image, 1, {16, 10}, Bounds,
+                ShapeFlags_Type(flags | SHAPE_DARKEN), 0, -2, ZGRAD_GROUND, 1000, 0, 0, 0, {0, 0});
+        }
+        if (!snapshot(expected) || !Require(expected != empty, "submission oracle did not draw")) return false;
+        const std::initializer_list<ExpectedSprite> normalCommands{{true}, {true, SceneRasterMode::ShadowSprite}};
+        const std::initializer_list<ExpectedSprite> tiledCommands{{true}, {true}, {true}, {true}, {true}};
+        const auto commands = isTiled ? tiledCommands : normalCommands;
+        if (!scene.Draw(device, context, {&fixture.anim}, false, {}, cpu, false) || !Compare(expected, cpu)
+            || !scene.Draw(device, context, {&fixture.anim}, true, commands, gpu, false) || !Compare(expected, gpu)
+            || !scene.Draw(device, context, {&fixture.anim}, true, commands, replay, true) || !Compare(expected, replay)) return false;
+    }
+    std::puts("PASS: Tiled and normal/shadow submission matches independent positions, depth and order on CPU, GPU and replay.");
+    return true;
+}
+
+// Compare exact scaling against authored, already enlarged RLE, without using
+// the production geometry or sampling helpers to construct the reference.
+bool Check_Scaled_Shape(ID3D11Device& device, ID3D11DeviceContext& context, Scene& scene)
+{
+    struct Enlarged {
+        SHPFile file{};
+        std::array<std::array<unsigned char, 12>, 6> rows;
+        explicit Enlarged(unsigned char ink) {
+            file.Width = 16; file.Height = 10; file.Count = 1;
+            auto& frame = file.Frames[0];
+            frame.Left = frame.Top = 2;
+            frame.Width = 12; frame.Height = 6; frame.Flags = 3;
+            frame.Offset = static_cast<int>(reinterpret_cast<const char*>(rows.data()) -
+                reinterpret_cast<const char*>(&file));
+            rows.fill({12, 0, ink, ink, 0, 4, ink, ink, ink, ink, ink, ink});
+        }
+    } referenceOne(1), referenceTwo(2);
+    Shape one(1), two(2);
+    for (auto* shape : {&one, &two}) {
+        shape->file.Width = 8; shape->file.Height = 5;
+        shape->file.Frames[0].Left = shape->file.Frames[0].Top = 1;
+    }
+    // A two-row depth plane crops a third, unscaled draw. The reference
+    // has two rows from the outset and no depth plane.
+    Shape cropped(3);
+    cropped.file.Frames[0].Height = 2;
+    Shape body(3), plane(0);
+    plane.file.Frames[0].Height = 2;
+    plane.file.Frames[0].Flags = 0;
+    plane.rows = {};
+    const Rect clip(5, 4, 20, 15);
+    const auto flags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE);
+    const auto render = [&](bool enlarged, bool capture, bool replay, ScenePixels& picture) {
+        ScenePixels empty{};
+        if (!scene.Draw(device, context, {}, false, {}, empty, false)) return false;
+        batch.frameActive = capture;
+        {
+            SpriteBatchScope sprites(scene.target.get());
+            const auto draw = [&](const SHPFile& file, Point2D point) {
+                const auto* image = reinterpret_cast<const ShapeSet*>(&file);
+                GameExtensions::Battle::ScaleScope scale;
+                if (!enlarged) scale.set(image, 2000, true);
+                Draw_Shape(*scene.target, *AnimDrawer, image, 0, point, clip, flags,
+                    nullptr, -5, ZGRAD_90DEG, 1000, 0, nullptr, 0, {0, 0});
+            };
+            // First frame crosses the top/left; second crosses the right.
+            // Queue both before consuming either: the sampler reuses TLS storage.
+            draw(enlarged ? referenceOne.file : one.file, {3, 2});
+            draw(enlarged ? referenceTwo.file : two.file, {16, 9});
+            const auto* image = reinterpret_cast<const ShapeSet*>(enlarged ? &cropped.file : &body.file);
+            const auto* depth = enlarged ? nullptr : reinterpret_cast<const ShapeSet*>(&plane.file);
+            GameExtensions::Battle::ScaleScope disabledByDepth;
+            if (depth) disabledByDepth.set(image, 2000, true);
+            Draw_Shape(*scene.target, *AnimDrawer, image, 0, {5, 11}, clip, flags,
+                nullptr, -5, ZGRAD_90DEG, 1000, 0, depth, 0, {3, 1});
+        }
+        if (!Require(batch.pending.size() == (capture ? 3u : 0u),
+                "scaled Draw_Shape lost a partially clipped submission")) return false;
+        if (replay) Flush_Sprite_Batch();
+        if (capture && !replay) {
+            SpriteCopyScope copy(scene.visible.get(), Bounds, scene.target.get(), Bounds);
+            if (!scene.visible->Blit_From(Bounds, *scene.target, Bounds)) return false;
+            copy.Commit();
+            return Require(published.commands.size() == 3, "scaled commands lost on copy")
+                && Render_Queued(device, context, *scene.visible, picture, {});
+        }
+        const auto* pixels = static_cast<const unsigned short*>(scene.target->Lock());
+        if (!pixels) return false;
+        for (int y = 0; y < Height; ++y) {
+            for (int x = 0; x < Width; ++x) {
+                const auto z = *reinterpret_cast<const unsigned short*>(scene.depth.Get_Buffer_Offset({x, y}));
+                picture[y * Width + x] = (static_cast<unsigned>(z) << 16)
+                    | pixels[y * (scene.target->Stride() / 2) + x];
+            }
+        }
+        scene.target->Unlock();
+        return Require(picture != empty, "scaled shape reference drew no pixels");
+    };
+    ScenePixels expected{}, cpu{}, gpu{}, replay{};
+    if (!render(true, false, false, expected) || !render(false, false, false, cpu) || !Compare(expected, cpu)
+        || !render(false, true, false, gpu) || !Compare(expected, gpu)
+        || !render(false, true, true, replay) || !Compare(expected, replay)) return false;
+    std::puts("PASS: Exact ScaleScope geometry, partial clipping, depth crop and consecutive samples match authored RLE on CPU, GPU and replay.");
     return true;
 }
 
@@ -452,7 +720,8 @@ bool Check_Tech_Animation(ID3D11Device& device, ID3D11DeviceContext& context, Sc
     const bool ok = run();
     DisplayClass::Layer[LAYER_GROUND].Clear();
     for (const auto slot : {BANIM_ACTIVE_ONE, BANIM_ACTIVE_TWO, BANIM_ACTIVE_THREE}) {
-        auto* anim = std::exchange(building.Anims[slot], nullptr);
+        AnimClass* anim = building.Anims[slot];
+        building.Anims[slot] = nullptr;
         delete anim;
     }
     // No ordinary building lifetime began. Its zeroed fixture storage has no
@@ -461,6 +730,81 @@ bool Check_Tech_Animation(ID3D11Device& device, ID3D11DeviceContext& context, Sc
     if (ok) std::puts("PASS: uncaptured tech art, stopped damage/repair replacements, capture resume, GPU and replay.");
     return ok;
 }
+struct RunningEffects {
+    YR::Common::Detail::Identity previous = YR::Common::Detail::current;
+    RunningEffects() { YR::Common::Detail::current = {43, YR::Common::Phase::Running, 0}; }
+    ~RunningEffects() { YR::Common::Detail::current = previous; }
+};
+
+bool Check_Effect_Borrows(Scene& scene)
+{
+    using namespace YR::ECS;
+    Animation a("EFFECT", 3, 0, false);
+    AnimClass host;
+    host.PositionCoord = Coord(640, 640, 0);
+    a.anim.OwnerObject = &host;
+    const auto view = EffectFrame::Capture(CurrentBattleView());
+    if (!Require(view.source.generation == 43 && view.Current(), "effect fixture did not bind the live scene")) return false;
+    const auto run = [&] {
+        RenderEffectScope outer(view, a.anim);
+        if (!EffectCurrent(&a.anim) || !activeActorDraw || activeActorDraw->pass != ActorPass::Animation) return false;
+        host.PositionCoord = Coord(641, 640, 0);
+        const bool rejected = !EffectCurrent(&a.anim);
+        host.PositionCoord = Coord(640, 640, 0);
+        if (!rejected) return false;
+        a.anim.OwnerObject = nullptr;
+        if (EffectCurrent(&a.anim)) return false;
+        a.anim.OwnerObject = &host;
+        a.anim.IsFogged = true;
+        if (EffectCurrent(&a.anim)) return false;
+        a.anim.IsFogged = false;
+        ++scene.tactical.TacPixelX;
+        const bool stale = !EffectCurrent(&a.anim);
+        --scene.tactical.TacPixelX;
+        if (!stale || !EffectCurrent(&a.anim)) return false;
+
+        ParticleSystemClass system;
+        system.OwnerHouse = nullptr;
+        system.PositionCoord = Coord(640, 640, 0);
+        std::optional<ParticleClass> point{std::in_place};
+        point->PositionCoord = system.PositionCoord;
+        point->System = &system;
+        const auto sample = EffectProjection::Capture(point->PositionCoord, Point2D(13, 16));
+        Point2D pixel(0, 0);
+        {
+            RenderEffectScope inner(view, *point, &sample);
+            if (!activeActorDraw || activeActorDraw->pass != ActorPass::Particle ||
+                !RenderEffectScope::Project(&*point, point->PositionCoord, pixel) || pixel != Point2D(13, 16) ||
+                RenderEffectScope::Project(&*point, Coord(640, 640, 1), pixel)) return false;
+            ++Frame;
+            const bool expired = !RenderEffectScope::Project(&*point, point->PositionCoord, pixel);
+            --Frame;
+            if (!expired || !EffectCurrent(&*point)) return false;
+            system.Delete_Me();
+            if (EffectCurrent(&*point)) return false;
+        }
+        if (!activeActorDraw || activeActorDraw->pass != ActorPass::Animation) return false;
+        point->System = nullptr;
+        {
+            const auto* before = &*point;
+            RenderEffectScope old(view, *point, &sample);
+            point.emplace();
+            point->PositionCoord = system.PositionCoord;
+            if (before != &*point || EffectCurrent(&*point) ||
+                RenderEffectScope::Project(&*point, point->PositionCoord, pixel)) return false;
+            RenderEffectScope fresh(view, *point, &sample);
+            if (!EffectCurrent(&*point)) return false;
+        }
+        return ParticleLight::Size(0, 0, 90) == 0 && ParticleLight::Size(4, 0, 90) == 90 &&
+            ParticleLight::Size(2, 8, 90) == 36 && ParticleLight::Size(6, 8, 100) == 75 &&
+            !ParticleSpark::Valid(1, 2, .1) && !ParticleSpark::Valid(-1, 2, .2) &&
+            !ParticleSpark::Valid(0, 2, std::numeric_limits<double>::quiet_NaN()) &&
+            ParticleSpark::Capture(1, 2, 65533, 6, 4, RGBClass(0, 0, 0), RGBClass(1, 1, 1), .5).depth == -51;
+    };
+    const bool ok = run();
+    a.anim.OwnerObject = nullptr;
+    return Require(ok && !activeActorDraw, "effect borrow leaked or accepted changed owner, camera or reused address");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -468,6 +812,7 @@ int main(int argc, char** argv)
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warpDevice = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     const auto driver = warpDevice ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
@@ -491,6 +836,9 @@ int main(int argc, char** argv)
     ConvertClass drawer(palette, palette, *scene.target, 5, false);
     AnimDrawer = &drawer;
 
+    if (!Check_Animation_Anchors(*device.Get(), *context.Get(), scene)) return 1;
+    if (!Check_Animation_Submission(*device.Get(), *context.Get(), scene)) return 1;
+    if (!Check_Scaled_Shape(*device.Get(), *context.Get(), scene)) return 1;
     if (!Check_Building_Reveal(scene)) return 1;
     if (!Check_Tech_Animation(*device.Get(), *context.Get(), scene)) return 1;
 
@@ -622,6 +970,9 @@ int main(int argc, char** argv)
 
     // Scene::Draw replaces only the ground layer. Keep the same particle above it on the air layer.
     Shape smokeFrame(3);
+    RunningEffects running;
+    if (!Check_Effect_Borrows(scene)) return 1;
+    std::puts("PASS: Effect projection, anchors, fog, camera, nested retirement and same-address reuse.");
     ParticleTypeClass smokeType("SMOKE");
     smokeType.BehavesLike = BEHAVIOR_SMOKE;
     smokeType.ImageData = &smokeFrame.file;
@@ -642,6 +993,7 @@ int main(int argc, char** argv)
             std::pair{25, SceneRasterMode::Blend25}, std::pair{50, SceneRasterMode::Blend50},
             std::pair{75, SceneRasterMode::Blend75}}) {
         smoke.Translucency = static_cast<signed char>(percent);
+        scene.effectReplay = percent == 25 ? EffectReplay{&first.anim, &smoke} : EffectReplay{};
         const std::initializer_list<ExpectedSprite> expected{{true}, {false, mode}};
         if (!draw({&first.anim}, false, {}, blended)
             || !Require(blended != cpu, "airborne smoke did not affect the ground sprite")
@@ -707,9 +1059,18 @@ int main(int argc, char** argv)
         if (!air.Submit(&spark, false)) return 1;
         auto expected = cpu;
         if (adjustment == 0) expected[spot] = (expected[spot] & 0xffff0000u) | 0xcdceu;
-        if (!draw({&first.anim}, false, {}, blended) || !Compare(expected, blended)
-            || !draw({&first.anim}, true, overlap, gpu) || !Compare(blended, gpu)
-            || !draw({&first.anim}, true, overlap, fallback, true) || !Compare(blended, fallback)) return 1;
+        AnimClass host;
+        host.PositionCoord = first.anim.PositionCoord;
+        first.anim.PositionCoord = Coord(0, 0, 0);
+        first.anim.OwnerObject = &host;
+        scene.effectReplay = {&first.anim, &spark};
+        const bool same = draw({&first.anim}, false, {}, blended) && Compare(expected, blended)
+            && draw({&first.anim}, true, overlap, gpu) && Compare(blended, gpu)
+            && draw({&first.anim}, true, overlap, fallback, true) && Compare(blended, fallback);
+        scene.effectReplay = {};
+        first.anim.OwnerObject = nullptr;
+        first.anim.PositionCoord = host.PositionCoord;
+        if (!same) return 1;
     }
     first.anim.ZAdjust = 0;
     Options.DetailLevel = 0;

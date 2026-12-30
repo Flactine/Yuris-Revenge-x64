@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ai_field_runtime.h"
+#include "ai_assault.h"
 #include "ai_field_api.h"
 #include "rule_views.h"
 #include "placement_forms.h"
@@ -7,6 +8,8 @@
 #include "ai_frontline.h"
 #include "yrpp_b_api.h"
 #include "game/production_admission.h"
+#include "game/ecs/assault_routes.h"
+#include "game/ecs/callback_registration.h"
 #include "bullettype.h"
 #include "game/common_lifetime.h"
 #include "dbgprint.h"
@@ -683,34 +686,99 @@ bool Eligible(const FootClass& f) {
     if ((f.Fetch_RTTI()==RTTI_AIRCRAFT || type->ConsideredAircraft) && type->MaxAmmo>0 && f.Ammo<=0) return false;
     return f.Fetch_RTTI()!=RTTI_INFANTRY || !static_cast<const InfantryClass&>(f).Class->IsEngineer;
 }
-bool ControlRouteRisk(const FootClass& unit,const TechnoClass& target) {
-    if (!config.avoid || !observing || unit.TClass->ImmuneToPsionics || unit.TClass->ImmuneToPsionicWeapons) return false;
-    const auto from=unit.Get_Coord(),to=target.Get_Coord();
-    const double dx=double(to.X)-from.X,dy=double(to.Y)-from.Y,length=dx*dx+dy*dy;
-    for (const auto& [id,controller]:controllers) {
-        if (controller==&target || !Live(controller) || controller->IsInLimbo || unit.House->Is_Ally(controller->House) ||
-            !controller->IsDiscoveredByComputer) continue;
-        const auto* data=controller->Get_Class_Weapon_Data(0);const auto* weapon=data ? data->Weapon:nullptr;
-        if (!weapon || weapon->Range<=0) continue;
-        const auto at=controller->Get_Coord();
-        const double t=length>0 ? (std::clamp)(((at.X-from.X)*dx+(at.Y-from.Y)*dy)/length,0.,1.):0.;
-        const double x=from.X+t*dx-at.X,y=from.Y+t*dy-at.Y;
-        if (x*x+y*y<double(weapon->Range)*weapon->Range) return true;
-    }
-    return false;
+namespace Routes=YR::ECS::AssaultRoutes;
+
+Routes::Point PointOf(const TechnoClass& actor) {
+    const auto at=actor.Get_Coord();
+    return {at.X,at.Y};
 }
+
+bool ControlField(const HouseClass& owner,const TechnoClass* controller,Routes::Field& field) {
+    if (!Live(controller) || controller->IsInLimbo || owner.Is_Ally(controller->House) ||
+        !controller->IsDiscoveredByComputer) return false;
+    const auto* data=controller->Get_Class_Weapon_Data(0);
+    const auto* weapon=data ? data->Weapon : nullptr;
+    if (!weapon || weapon->Range<=0) return false;
+    field={PointOf(*controller),controller->Fetch_ID(),weapon->Range};
+    return true;
+}
+
+struct Objectives {
+    HouseClass& house;
+    HouseClass& enemy;
+    FootClass& unit;
+    const std::map<int,TechnoClass*>& threats;
+    int count,limit;
+
+    BuildingClass* Candidate() const {
+        const int index=Routes::Next(house.AIJobs.assault_cursor,count);
+        auto* site=enemy.Buildings[index];
+        return Live(site) && !site->IsInLimbo && site->IsDiscoveredByComputer &&
+            TeamCombatOrders::CanAttack(unit,*site) ? site : nullptr;
+    }
+    void Score(Routes::Choice& best,int index,const BuildingClass& site) const {
+        best.Consider(index,site.Class->IsConstructionYard,site.Class->ToBuild!=RTTI_NONE,unit.Distance(&site));
+    }
+    bool Unsafe(const BuildingClass& target) const {
+        const Routes::Segment route(PointOf(unit),{PointOf(target),target.Fetch_ID()});
+        for (const auto& [id,controller]:threats) {
+            Routes::Field field;
+            if (controller!=&target && ControlField(*unit.House,controller,field) && route.Crosses(field)) return true;
+        }
+        return false;
+    }
+    BuildingClass* Direct(bool avoid) const {
+        Routes::Choice best;
+        BuildingClass* target=nullptr;
+        for (int n=0;n<limit;++n) {
+            auto* site=Candidate();
+            if (!site || (avoid && Unsafe(*site))) continue;
+            Score(best,n,*site);
+            if (best.index==n) target=site;
+        }
+        return target;
+    }
+    BuildingClass* Planned() const {
+        Routes::Batch batch;
+        BuildingClass* candidates[Routes::Batch::MaxGoals];
+        const auto* allegiance=unit.House;
+        const YR::ECS::CallbackRegistration source(unit,TargetTracker);
+        // Native attack rules, including passengers and extension weapons,
+        // run in roster order. Battle::Dispatch holds ReadOnlyScope during
+        // weapon selection. Workers never query a DLL or the live roster.
+        for (int n=0;n<limit;++n) {
+            auto* site=Candidate();
+            if (!source.Current(TargetTracker) || !unit.IsActive || unit.House!=allegiance) return nullptr;
+            if (!site) continue;
+            candidates[batch.sites]=site;
+            batch.goals[batch.sites++]={PointOf(*site),site->Fetch_ID()};
+        }
+        if (!batch.sites) return nullptr;
+        const bool direct=batch.sites==1 || threats.size()>Routes::Batch::MaxFields;
+        if (!direct) {
+            batch.origin=PointOf(unit);
+            // Reuse the existing controller-only index. No map or techno scan.
+            for (const auto& [id,controller]:threats)
+                if (ControlField(*unit.House,controller,batch.fields[batch.threats])) ++batch.threats;
+            batch.Evaluate(&YR::ECS::assaultWork);
+        }
+        Routes::Choice best;
+        // The join precedes all reads of blocked[]. Distance still uses
+        // native building footprints. The first equal-ranked candidate wins.
+        for (unsigned i=0;i<batch.sites;++i) {
+            auto* site=candidates[i];
+            if (!source.Current(TargetTracker,site,batch.goals[i].id) ||
+                (direct ? Unsafe(*site) : batch.Blocked(i))) continue;
+            Score(best,int(i),*site);
+        }
+        return best.index<0 ? nullptr : candidates[best.index];
+    }
+};
 TechnoClass* Objective(HouseClass& h,FootClass& unit) {
     auto* enemy=unsigned(h.Enemy)<unsigned(Houses.Count()) ? Houses[h.Enemy]:nullptr;
     if (!enemy || enemy->IsDefeated || h.Is_Ally(enemy) || !enemy->Buildings.Count()) return nullptr;
-    auto& cursor=h.AIJobs.assault_cursor;const int count=enemy->Buildings.Count();
-    TechnoClass* best=nullptr;double value=-1.e308;
-    for (int n=0;n<(std::min)(count,config.assault_budget);++n) {
-        auto* b=enemy->Buildings[cursor++%count];if (cursor>=count) cursor%=count;
-        if (!Live(b) || b->IsInLimbo || !b->IsDiscoveredByComputer || !TeamCombatOrders::CanAttack(unit,*b) || ControlRouteRisk(unit,*b)) continue;
-        const double rank=(b->Class->IsConstructionYard ? 4000000.:b->Class->ToBuild!=RTTI_NONE ? 2000000.:1000000.)-unit.Distance(b);
-        if (!best || rank>value) {best=b;value=rank;}
-    }
-    return best;
+    return ChooseObjective(h,*enemy,unit,controllers,config.assault_budget,config.avoid && observing,
+        YR::ECS::SimulationConfigured());
 }
 static bool Assault(FootClass& unit) {
     if (!config.assault_period || !Eligible(unit) || !Active(unit.House)) return false;
@@ -735,6 +803,18 @@ static bool Assault(FootClass& unit) {
     return false;
 }
 #include "ai_deploy_runtime.inc"
+}
+BuildingClass* ChooseObjective(HouseClass& house,HouseClass& enemy,FootClass& unit,
+    const std::map<int,TechnoClass*>& threats,int budget,bool avoid,bool planned) {
+    const int count=enemy.Buildings.Count();
+    const int limit=(std::min)(count,budget);
+    if (limit<=0 || !unit.House) return nullptr;
+    const auto* type=unit.TClass;
+    if (!type) return nullptr;
+    const bool check=avoid && !threats.empty() && !type->ImmuneToPsionics && !type->ImmuneToPsionicWeapons;
+    const Objectives query{house,enemy,unit,threats,count,limit};
+    if (check && planned && Routes::Batch::Fits(limit,threats.size())) return query.Planned();
+    return query.Direct(check);
 }
 bool MapActive() {return config.mode==2 && config.map_adapt && Service();}
 int MapWeight(HouseClass& h,int roles,int native) {

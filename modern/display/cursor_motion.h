@@ -60,6 +60,20 @@ public:
             latest.fetch_and(~Live, std::memory_order_relaxed);
     }
     bool Opened() const noexcept { return held; }
+    // Preserve the same sequence while ownership moves from the paint stack
+    // to the pending battle. Polling must see no gap or new origin.
+    void TransferTo(CursorMotion& dest) noexcept
+    {
+        if (!held || dest.held) return;
+        dest.origin = origin;
+        dest.held = true;
+        held = false;
+    }
+    void Cancel() noexcept
+    {
+        if (held) latest.exchange(0, std::memory_order_relaxed);
+        held = false;
+    }
     bool Take(CursorView& image) noexcept
     {
         if (!held) return false;

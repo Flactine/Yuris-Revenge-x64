@@ -4,14 +4,22 @@
 #include "alphashp.h"
 #include "anim.h"
 #include "blight.h"
+#include "disklaser.h"
+#include "radsite.h"
+#include "empulse.h"
 #include "builtype.h"
 #include "game/transport_restore.h"
+#include "game/ecs/target_release.h"
+#include "game/ecs/ordered_pass.h"
+#include "cast.h"
 #include "game/extensions/selected_display.h"
 #include "game/extensions/water_art.h"
 #include "bullet.h"
 #include "game/extensions/observation_runtime.h"
 #include "bullettype.h"
 #include "particle.h"
+#include "parasite.h"
+#include "super.h"
 #include "capmgr.h"
 #include "cell.h"
 #include "spawnmgr.h"
@@ -20,7 +28,10 @@
 #include "house.h"
 #include "swizzle.h"
 #include "team.h"
+#include "tag.h"
+#include "trigger.h"
 #include "wave.h"
+#include "vanim.h"
 #include <map>
 #include <memory_resource>
 #include <unordered_map>
@@ -29,6 +40,10 @@
 namespace ObjectLinks {
 namespace {
 using Order = unsigned long long;
+// Ordinary receivers are ascending. Disks and animation slots have separate
+// native notification phases. The rank bits never enter object IDs or files.
+constexpr Order DiskPhase = Order{1} << 62;
+constexpr Order AnimationPhase = Order{1} << 63;
 using Key = std::pair<std::uintptr_t, Order>;
 // One callback per (target, receiver), even if several lists and ordinary
 // fields refer to the same target. Map iterators survive other insert/erase.
@@ -84,12 +99,17 @@ struct Registry {
     Receiver* loading{};
     Order last{};
 
-    Incoming::iterator Connect(Receiver& r, const void* value) {
-        const Key key{reinterpret_cast<std::uintptr_t>(value), r.order};
+    Order Rank(const AbstractClass* actor) const {
+        const auto it = receivers.find(actor);
+        return it != receivers.end() && !it->second.loading ? it->second.order : 0;
+    }
+
+    Incoming::iterator Connect(Receiver& r, const void* value, Order phase = 0) {
+        const Key key{reinterpret_cast<std::uintptr_t>(value), r.order | phase};
         return incoming.try_emplace(key, Edge{r.object}).first;
     }
-    void Append(Receiver& r, const void* value, unsigned roster) {
-        auto it = Connect(r, value);
+    void Append(Receiver& r, const void* value, unsigned roster, Order phase = 0) {
+        auto it = Connect(r, value, phase);
         auto& edge = it->second;
         const unsigned before = edge.listRefs;
         if (roster) edge.listRefs |= roster | ((before & roster) << Edge::DuplicateShift);
@@ -100,8 +120,8 @@ struct Registry {
         r.targets.push_back(it);
         std::swap(r.targets[slot], r.targets.back());
     }
-    void Drop(Receiver& r, const void* value, unsigned roster, unsigned count) {
-        auto it = incoming.find({reinterpret_cast<std::uintptr_t>(value), r.order});
+    void Drop(Receiver& r, const void* value, unsigned roster, unsigned count, Order phase = 0) {
+        auto it = incoming.find({reinterpret_cast<std::uintptr_t>(value), r.order | phase});
         if (it == incoming.end()) return;
         auto& edge = it->second;
         if (roster) {
@@ -190,6 +210,11 @@ void FinishRestore(bool resolved) {
                 if (const auto* b=dynamic_cast<const BuildingClass*>(t);b && b->IsActive && !b->IsInLimbo &&
                     GameExtensions::WaterArt::active) GameExtensions::WaterArt::Change(*b,b->Get_Cell(),false);
             }
+            switch (r->object->Fetch_RTTI()) {
+            case RTTI_RADSITE: static_cast<RadSiteClass*>(r->object)->Restore_Clocks(); break;
+            case RTTI_EMPULSE: static_cast<EMPulseClass*>(r->object)->Restore_Clocks(); break;
+            default: break;
+            }
             r->Queue(registry.dirty);
         }
     }
@@ -201,9 +226,9 @@ class Collector {
     Receiver& r;
 public:
     Collector(Registry& registry, Receiver& receiver) : registry(registry), r(receiver) {}
-    void Link(const void* p, bool cargo = false) {
+    void Link(const void* p, bool cargo = false, Order phase = 0) {
         if (!p) return;
-        auto it = registry.Connect(r, p);
+        auto it = registry.Connect(r, p, phase);
         auto& edge = it->second;
         if (!edge.scalar) {
             r.targets.push_back(it);
@@ -214,6 +239,16 @@ public:
             registry.Passenger(it, true);
         }
     }
+    void Disk(const void* p) { Link(p,false,DiskPhase); }
+    // Rebuild the fixed animation slots only following pointer fixups or a
+    // bulk list change. Normal scalar refreshes do not visit the arrays.
+    void Animation(const void* value) {
+        if (r.rebuildLists && value) registry.Append(r, value, 0, AnimationPhase);
+    }
+    template<std::size_t N> void Animations(AnimClass* const (&slots)[N]) {
+        if (r.rebuildLists)
+            for (auto* value : slots) if (value) registry.Append(r, value, 0, AnimationPhase);
+    }
     template<class List> void Entries(const List& list) {
         if (!r.rebuildLists) return;
         for (int i = 0; i < list.Count(); ++i) {
@@ -223,6 +258,15 @@ public:
 };
 
 void Link(Collector& links, const void* target) { links.Link(target); }
+void TagErased(const HouseClass* owner, int slot) {
+    YR::ECS::TagPass::Erased(owner->HouseTags, slot);
+}
+void TagPrepended(const HouseClass* owner) {
+    YR::ECS::TagPass::Prepended(&owner->HouseTags);
+}
+void TagsTruncated(const HouseClass* owner, int count) {
+    YR::ECS::TagPass::Truncated(&owner->HouseTags, count);
+}
 
 static AbstractClass* QueueChanged(const AbstractClass* receiver) {
     auto& registry = State();
@@ -298,11 +342,39 @@ void Unregister(AbstractClass* receiver) {
     registry.receivers.erase(it);
 }
 
+void AnimationChanged(AbstractClass* receiver, const void* previous, const void* value, bool sole) {
+    // Super weapons and parasites have no other edges. Assign their rank on
+    // subscription, as on the original list, and release it on cancellation.
+    if (sole) {
+        if (previous) Unregister(receiver);
+        if (!value) return;
+        Register(receiver);
+        previous = nullptr;
+    }
+    auto& registry = State();
+    const auto it = registry.receivers.find(receiver);
+    if (it == registry.receivers.end()) return;
+    auto& r = it->second;
+    if (r.loading || r.rebuildLists) return;
+    if (previous) registry.Drop(r, previous, 0, 1, AnimationPhase);
+    if (value) registry.Append(r, value, 0, AnimationPhase);
+}
+
+void RestoreAnimationWatch(AbstractClass* receiver, bool present) {
+    // An in-place load may replace an active watch. Never register a disk
+    // token as an address. FinishRestore queues the real slot once resolved.
+    Unregister(receiver);
+    if (present) {
+        Register(receiver);
+        Restoring(receiver);
+    }
+}
+
 void Changed(const AbstractClass* receiver) {
     QueueChanged(receiver);
 }
 
-bool ValidateTransport() noexcept {
+bool ValidateLoadedOwners() noexcept {
     // Only staged owners after swizzling. A cargo list has no independent
     // length or ownership index on disk. Validate each actual member once,
     // sharing the transient owner table with garrisons. A nested carrier
@@ -323,7 +395,15 @@ bool ValidateTransport() noexcept {
             }
             return seats.emplace(passenger,owner).second;
         };
+        // Exclusive center and lamp claims were checked in the sorted
+        // request stream. Verify the reverse owner without a map walk.
         for (auto* r=State().loading;r;r=r->next) {
+            if (r->object->Fetch_RTTI()==RTTI_RADSITE) {
+                const auto& site=*static_cast<RadSiteClass*>(r->object);
+                if (!site.Valid_Field() || !Map.Is_Valid(site.BaseCell) ||
+                    Map[site.BaseCell].Get_Rad_Site()!=&site) return false;
+                continue;
+            }
             if (!r->object->Is_Techno()) continue;
             const auto& host=*static_cast<TechnoClass*>(r->object);
             const auto kind=host.Fetch_RTTI();
@@ -457,17 +537,14 @@ static void WallRemoved(const CellClass& cell) {
         cursor=order-1;
         auto* receiver=it->second.object;
         if (receiver->RTTI==RTTI_TEAM) {
-            auto* team=static_cast<TeamClass*>(receiver);
-            if (team->MissionTarget==target) team->MissionTarget=nullptr;
-            if (team->Target==target) team->Target=nullptr;
+            YR::ECS::TargetRelease::Forget(*static_cast<TeamClass*>(receiver), target);
             continue;
         }
         if (!receiver->Is_Techno()) continue;
         auto* actor=static_cast<TechnoClass*>(receiver);
         // Restoring an interrupted order can invalidate the receiver or rebuild the wall.
         const auto current=[&] {
-            auto found=registry.receivers.find(receiver);
-            return found!=registry.receivers.end() && found->second.order==order && cell.Overlay==OVERLAY_NONE;
+            return registry.Rank(receiver)==order && cell.Overlay==OVERLAY_NONE;
         };
         if (actor->SuspendedTarCom==target) actor->SuspendedTarCom=nullptr;
         if (auto* manager=actor->SpawnManager) {
@@ -480,20 +557,54 @@ static void WallRemoved(const CellClass& cell) {
                 if (!current()) continue;
             }
         }
-        if (actor->TarCom!=target) continue;
-        actor->Restore_Mission();
-        if (!current()) continue;
-        if (actor->RTTI==RTTI_AIRCRAFT && actor->CurrentMission==MISSION_PATROL) {
-            actor->Status=0;
-            static_cast<AircraftClass*>(actor)->IsLockedStraight=false;
-        }
-        if (actor->TarCom==target) actor->Assign_Target(nullptr);
+        if (actor->TarCom==target) YR::ECS::TargetRelease::Restore(*actor, target, current);
     }
+}
+
+// This phase runs after bomb and kamikaze notifications. Disks visit only
+// matching endpoints in reverse creation order, even when both coincide.
+void DispatchDisks(const AbstractClass* target) {
+    if (!DiskLasers.Count()) return;
+    auto& registry = State();
+    const auto key = reinterpret_cast<std::uintptr_t>(target);
+    auto before = (DiskPhase | registry.last)+1;
+    for (;;) {
+        registry.Flush();
+        auto it = registry.incoming.lower_bound({key,before});
+        if (it == registry.incoming.begin()) break;
+        --it;
+        if (it->first.first != key || it->first.second <= DiskPhase) break;
+        before = it->first.second;
+        static_cast<DiskLaserClass*>(it->second.object)->PointerGotInvalid(const_cast<AbstractClass*>(target));
+    }
+}
+
+// Wall removal leaves a valid ground target. Only an actual cell lifetime
+// boundary revokes beams. Do not issue movement or team orders from ~Cell.
+void RetireCellEffects(const CellClass& cell) {
+    if (!Waves.Count() && !DiskLasers.Count()) return;
+    const auto* target=static_cast<const AbstractClass*>(&cell);
+    if (Waves.Count()) {
+        auto& registry=State();
+        const auto key=reinterpret_cast<std::uintptr_t>(target);
+        const auto cutoff=registry.last;
+        Order cursor=0;
+        for (;;) {
+            registry.Flush();
+            const auto it=registry.incoming.upper_bound({key,cursor});
+            if (it==registry.incoming.end() || it->first.first!=key || it->first.second>cutoff) break;
+            cursor=it->first.second;
+            auto* receiver=it->second.object;
+            if (receiver->RTTI==RTTI_WAVE) receiver->Detach(target,true);
+        }
+    }
+    DispatchDisks(target);
 }
 
 unsigned Dispatch(const AbstractClass* target, bool all) {
     auto& registry = State();
-    const auto cutoff = registry.last;
+    const bool animation = target->RTTI == RTTI_ANIM;
+    auto cutoff = registry.last;
     const auto strike = target->Is_Techno()
         ? reinterpret_cast<std::uintptr_t>(static_cast<const TechnoClass*>(target)->Airstrike) : 0;
     // Particles already carry a swizzled parent pointer. Rebuilding every
@@ -526,11 +637,17 @@ unsigned Dispatch(const AbstractClass* target, bool all) {
                 order = it->second.order;
             }
         }
-        if (!next) break;
+        if (!next) {
+            if (!animation || (cutoff & AnimationPhase)) break;
+            cursor = AnimationPhase;
+            cutoff |= AnimationPhase;
+            continue;
+        }
         cursor = order;
-        // House rosters survive temporary hiding. ToCapture, an ordinary
-        // reference, still receives temporary invalidation.
-        if (!all && next->RTTI == RTTI_HOUSE && static_cast<HouseClass*>(next)->ToCapture != target)
+        // Building rosters survive temporary hiding. Tag detachment and
+        // ToCapture also receive non-destructive invalidations.
+        if (!all && next->RTTI == RTTI_HOUSE && target->RTTI != RTTI_TAG &&
+            static_cast<HouseClass*>(next)->ToCapture != target)
             continue;
         ++calls;
         next->Detach(target, all);
@@ -539,11 +656,79 @@ unsigned Dispatch(const AbstractClass* target, bool all) {
 }
 } // namespace ObjectLinks
 
+// Both native arrays are visited backwards, with teams strictly last. The
+// load path reassigns techno ranks in the saved mixed-type order. Relative
+// ordering between a team and a techno is deliberately never consulted.
+void YR::ECS::TargetRelease::Run(AbstractClass& target) {
+    using namespace ObjectLinks;
+    auto* self = As_Techno(&target);
+    if (self) {
+        self->SuspendedTarCom = nullptr;
+        if (auto* foot = As_Foot(&target)) foot->SuspendedNavCom = nullptr;
+    }
+    auto& registry = State();
+    const auto* subject = &target;
+    const auto key = reinterpret_cast<std::uintptr_t>(subject);
+    const auto rank = self ? registry.Rank(subject) : 0;
+    const auto sameTarget = [&] { return !rank || registry.Rank(subject) == rank; };
+    auto before = registry.last + 1;
+    for (;;) {
+        registry.Flush();
+        bool resume = false;
+        auto it = registry.incoming.lower_bound({key, before});
+        while (it != registry.incoming.begin() && (--it)->first.first == key) {
+            auto* receiver = it->second.object;
+            if (!receiver->Is_Techno()) continue;
+            const auto order = it->first.second;
+            const auto current = [&] { return sameTarget() && registry.Rank(receiver) == order; };
+            if (!Release(*static_cast<TechnoClass*>(receiver), &target, self, current)) continue;
+            // Restoring an order can retire either endpoint or redirect a
+            // lower-ranked attacker. Never keep a cursor across that call.
+            if (!sameTarget()) return;
+            before = order;
+            resume = true;
+            break;
+        }
+        if (!resume) break;
+    }
+    if (!Teams.Count()) return;
+    registry.Flush();
+    // Start this phase after all actor callbacks, including new teams.
+    // Neither team property assignment dispatches an engine callback.
+    auto it = registry.incoming.lower_bound({key, DiskPhase});
+    while (it != registry.incoming.begin() && (--it)->first.first == key) {
+        auto* receiver = it->second.object;
+        if (receiver->RTTI == RTTI_TEAM) Forget(*static_cast<TeamClass*>(receiver), subject);
+    }
+}
+
 using ObjectLinks::Collector;
+
+void TagClass::Collect_Object_Links(Collector& links) const
+{
+    links.Link(Trigger);
+}
+
+void TriggerClass::Collect_Object_Links(Collector& links) const
+{
+    links.Link(LinkedTo);
+}
 
 void ObjectClass::Collect_Object_Links(Collector& links) const
 {
+    links.Link(Tag);
     links.Link(Next);
+    links.Animation(Parachute);
+}
+
+void SuperClass::Collect_Object_Links(Collector& links) const
+{
+    links.Animation(Animation);
+}
+
+void ParasiteClass::Collect_Object_Links(Collector& links) const
+{
+    links.Animation(GrappleAnim);
 }
 
 void AnimClass::Collect_Object_Links(Collector& links) const
@@ -567,6 +752,23 @@ void BuildingLightClass::Collect_Object_Links(Collector& links) const
     links.Link(Owner);
 }
 
+void DiskLaserClass::Collect_Object_Links(Collector& links) const
+{
+    links.Disk(Owner);
+    links.Disk(Target);
+}
+
+void RadSiteClass::Collect_Object_Links(Collector& links) const
+{
+    links.Link(LightSource);
+}
+
+void VoxelAnimClass::Collect_Object_Links(Collector& links) const
+{
+    ObjectClass::Collect_Object_Links(links);
+    links.Link(AttachedParticleSys);
+}
+
 void WaveClass::Collect_Object_Links(Collector& links) const
 {
     ObjectClass::Collect_Object_Links(links);
@@ -579,6 +781,7 @@ void BulletClass::Collect_Object_Links(Collector& links) const
     ObjectClass::Collect_Object_Links(links);
     links.Link(Payback);
     links.Link(TarCom);
+    links.Link(NextAnim);
 }
 
 void FactoryClass::Collect_Object_Links(Collector& links) const
@@ -618,6 +821,7 @@ void UnitClass::Collect_Object_Links(Collector& links) const
 
 void HouseClass::Collect_Object_Links(Collector& links) const
 {
+    links.Entries(HouseTags);
     links.Link(AIPredictedThreat);
     links.Link(AIAttacker);
     links.Link(AIVictim);
@@ -637,6 +841,7 @@ void HouseClass::Collect_Object_Links(Collector& links) const
 
 void TeamClass::Collect_Object_Links(Collector& links) const
 {
+    links.Link(Tag);
     links.Link(Member);
     links.Link(ClosestMember);
     links.Link(Target);
@@ -650,6 +855,12 @@ void TeamClass::Collect_Object_Links(Collector& links) const
 void TechnoClass::Collect_Object_Links(Collector& links) const
 {
     RadioClass::Collect_Object_Links(links);
+    links.Animation(BehindAnim);
+    links.Animation(DeployAnim);
+    links.Animation(DrainAnim);
+    links.Animation(MindControlRingAnim);
+    links.Animation(EMPAnim);
+    links.Animation(SquadMarker);
     links.Link(Transporter);
     links.Link(DrainTarget);
     links.Link(DrainingMe);
@@ -707,6 +918,9 @@ void BuildingClass::Collect_Object_Links(Collector& links) const
     links.Link(SecondaryRally);
     links.Link(WhomToRepay);
     links.Link(AnimToTrack);
+    links.Animation(PsiWarnAnim);
+    links.Animations(YR_RAW_LINK(Anims));
+    links.Animations(YR_RAW_LINK(DamageFireAnims));
     links.Link(PrismSupportTarget);
     links.Link(BuildingLight);
     links.Entries(Overpowerers);

@@ -43,38 +43,56 @@ inline void Created(const TechnoClass& object, bool registered) {
     if (ref.registration) Detail::objects.Publish(Snapshot(object, ObjectEvent::Created, ref));
 }
 
-// Control managers finish linking or unlinking the controller after Captured.
-// Let that outer operation publish. Nested transfers of other subjects retain
-// their own snapshots. The pointer is used only for scope identity.
+// Control managers and dependent transfers publish after their links settle.
+// Before entering native capture, wrappers for that object share one notice.
+// A transfer triggered *inside* capture can succeed while its caller aborts.
 class OwnerTransfer {
-    inline static const TechnoClass* pending{};
-    const TechnoClass* prior = nullptr;
+    inline static OwnerTransfer* pending{};
+    OwnerTransfer* prior{};
     TechnoRef subject{};
     int oldId = -1;
     int expectedId = -1;
     OwnerReason reason;
+    bool entered{};
+    bool superseded{};
+
+    bool Same(TechnoRef ref) const noexcept {
+        return subject.generation == ref.generation && subject.registration == ref.registration &&
+            subject.id == ref.id && subject.kind == ref.kind;
+    }
 public:
     OwnerTransfer(const TechnoClass& object, const HouseClass* next, OwnerReason cause = OwnerReason::Capture)
         : reason(cause) {
-        if (!Observed(object) || !next || !object.House || object.House == next || pending == &object) return;
-        subject = Reference(object);
-        if (!subject.registration) return;
+        if (!Observed(object) || !next || !object.House || object.House == next) return;
+        const auto ref = Reference(object);
+        if (!ref.registration || (pending && !pending->entered && pending->Same(ref))) return;
+        subject = ref;
         oldId = object.House->Fetch_ID();
         expectedId = next->Fetch_ID();
         prior = pending;
-        pending = &object;
+        pending = this;
     }
     OwnerTransfer(const OwnerTransfer&) = delete;
+    OwnerTransfer& operator=(const OwnerTransfer&) = delete;
     ~OwnerTransfer() { if (subject.generation) pending = prior; }
+
+    static void EnterCapture(const TechnoClass& object) noexcept {
+        if (pending && pending->subject.id == object.Fetch_ID()) pending->entered = true;
+    }
 
     void Commit() {
         if (!subject.generation) return;
         const auto ref = subject;
         subject = {};
         pending = prior;
-        if (Detail::objects.Empty()) return;
+        if (superseded || Detail::objects.Empty()) return;
         const auto* object = Resolve(ref).object;
         if (!object || !object->House || object->House->Fetch_ID() != expectedId || oldId == expectedId) return;
+        // Only nested synchronous operations have parents. A map action on
+        // another object can intervene, so the matching caller need not be
+        // the immediate parent. A rejected transfer never consumes its notice.
+        for (auto* outer = prior; outer; outer = outer->prior)
+            if (outer->oldId == oldId && outer->Same(ref)) outer->superseded = true;
         auto notice = Snapshot(*object, ObjectEvent::OwnerChanged, ref);
         notice.previousOwnerId = oldId;
         notice.ownership = reason;

@@ -2,6 +2,8 @@
 #include "../display/building_preparation.h"
 #include "ecs/parallel.h"
 #include "ecs/building_view.h"
+#include "ecs/building_parts.h"
+#include "ecs/animation_draw.h"
 #include <cstdio>
 #include <climits>
 
@@ -88,6 +90,52 @@ int CheckForward(ShadowShape body, const BuildingCast& source, const ShadowAtlas
     return 0;
 }
 
+int CheckBuildingParts()
+{
+    using namespace YR::ECS;
+    struct Pixel { int X, Y; };
+    const Pixel view{12, 40}, clip{24, 52};
+    Pixel projected{31, 22};
+    const auto pose = FrozenBuildingOrigin::Read(projected, view, clip, 13);
+    projected = {0, 0};
+    CHECK(pose.screenX == 43 && pose.screenY == 62);
+    CHECK(pose.localX == 19 && pose.localY == 10);
+    const AnimationDraw draw{{clip.X, clip.Y, 64, 48}, 15, 0, pose.localX, pose.localY, 830, 0};
+    AnimationCommand last{};
+    int emitted = 0;
+    auto consume = [&](AnimationCommand cmd) { last = cmd; ++emitted; };
+    draw.FrozenBody(true, -3, -24, pose.heightPixels, consume);
+    CHECK(emitted == 1 && last.layer == AnimationLayer::Flat && last.depth == -42);
+    CHECK(last.x + last.clip.x == pose.screenX && last.y + last.clip.y == pose.screenY - 3);
+    CHECK(last.frame == 15 && last.brightness == 830);
+    draw.FrozenBody(false, -3, -24, pose.heightPixels, consume);
+    CHECK(emitted == 2 && last.layer == AnimationLayer::Upright && last.depth == -42);
+    draw.FrozenBody(false, INT_MAX, 0, 0, consume);
+    draw.FrozenBody(true, 0, INT_MIN, 1, consume);
+    CHECK(emitted == 2);
+
+    int reads = 0, stage = 8;
+    auto current = [&] { ++reads; return stage; };
+    using Turret = BuildingTurretPose;
+    CHECK(Turret::Visible(false, false, false, 9, current) && !reads);
+    CHECK(Turret::Visible(true, false, true, 9, current) && !reads);
+    CHECK(!Turret::Visible(true, false, false, 9, current) && reads == 1);
+    stage = 9;
+    CHECK(Turret::Visible(true, false, false, 9, current));
+    CHECK(!Turret::Visible(false, true, false, 9, current));
+    stage = 0;
+    CHECK(Turret::Visible(false, true, false, 9, current));
+    CHECK(!Turret::Visible(true, true, false, 9, current) && reads == 5);
+    const Turret turret{31, 259, true}, uncached{31, 259, false};
+    CHECK(turret.Frame(0) == 0 && turret.Frame(8) == 3 && turret.Frame(300) == 259);
+    CHECK(turret.Key(3) == (31 | (3 << 16)) && turret.Key(259) == -1 && uncached.Key(0) == -1);
+    CHECK(turret.Key(0, 8) != turret.Key(0, 9) && turret.Key(0, 31) != turret.Key(1, 0));
+    CHECK(!Turret::BarrelAhead(0) && Turret::BarrelAhead(1) && Turret::BarrelAhead(2) && !Turret::BarrelAhead(3));
+    CHECK(!Turret::MixedBarrelAhead(3) && Turret::MixedBarrelAhead(4) &&
+        Turret::MixedBarrelAhead(20) && !Turret::MixedBarrelAhead(21));
+    return 0;
+}
+
 int CheckBuildingView()
 {
     YR::ECS::BuildingView view;
@@ -101,7 +149,9 @@ int CheckBuildingView()
         {0, 0, false}, {45, 0, true}, {-810, 250, true}
     }};
     constexpr int count = 6;
-    unsigned projected{}, hits{};
+    struct World { int X, Y, Z; } anchor{32, 10, 0};
+    struct Pixel { int X, Y; } shadow{};
+    unsigned projected{}, hits{}, shadowProjects{};
     auto run = [&](Area area, int stop = -1) {
         hits = 0;
         return view.Visit(area, count, [&](int i, int& x, int& y) {
@@ -109,13 +159,32 @@ int CheckBuildingView()
             x = sample[i].x;
             y = sample[i].y;
             return sample[i].down;
-        }, [&](int i, int x, int y) {
-            if (sample[i].down && area.Contains(x, y)) hits = hits * 10 + i + 1;
+        }, [&](int i, int x, int y, YR::ECS::BuildingRenderOrigin& origin) {
+            if (sample[i].down && area.Contains(x, y)) {
+                hits = hits * 10 + i + 1;
+                if (!i) {
+                    const auto absolute = origin.Absolute(anchor, [&](World p) {
+                        ++shadowProjects;
+                        return Pixel{p.X, p.Y - p.Z};
+                    });
+                    shadow = {absolute.X - int(area.left), absolute.Y - int(area.top)};
+                }
+            }
             if (i == stop) view.Invalidate();
         });
     };
     CHECK(run(centre) == count && hits == 13 && projected == count);
+    CHECK(shadowProjects == 1 && shadow.X == 64 && shadow.Y == 35);
     CHECK(run({0,-25,64,25}) == count && hits == 15 && projected == count);
+    CHECK(shadowProjects == 1 && shadow.X == 32 && shadow.Y == 35);
+    // Same selection pixel. A new render height or attachment changes the
+    // shadow origin without invalidating the whole candidate rectangle.
+    anchor.Z = 5;
+    CHECK(run(centre) == count && shadowProjects == 2 && shadow.Y == 30);
+    anchor.X = 31;
+    CHECK(run(centre) == count && shadowProjects == 3 && shadow.X == 63);
+    anchor.Y = 8;
+    CHECK(run(centre) == count && shadowProjects == 4 && shadow.Y == 28);
     sample[2].down = false;
     CHECK(run(centre) == count && hits == 1 && projected == count);
     CHECK(run({-576,-425,576,425}) == count && hits == 15 && projected == 2 * count);
@@ -131,6 +200,12 @@ int CheckBuildingView()
     sample[5].x = 600; // A new world may have the same slot count and camera.
     YR::ECS::RetireWorldViews();
     CHECK(run({-830,240,-790,260}) == count && !hits && projected == before + count);
+    CHECK(run(centre) == count);
+    const auto shadowsBefore = shadowProjects;
+    YR::ECS::RetireWorldViews();
+    CHECK(run(centre) == count && shadowProjects == shadowsBefore + 1);
+    view.Invalidate();
+    CHECK(run(centre) == count && shadowProjects == shadowsBefore + 2);
     return 0;
 }
 
@@ -279,7 +354,8 @@ int main()
     SetEnvironmentVariableW(L"YR_X64_RENDER_WORKERS", L"1");
     const unsigned state = _mm_getcsr();
     _mm_setcsr((state & ~_MM_ROUND_MASK) | _MM_ROUND_TOWARD_ZERO);
-    int result = CheckBuildingView();
+    int result = CheckBuildingParts();
+    if (!result) result = CheckBuildingView();
     if (!result) result = CheckParallel();
     if (!result && YR::Workers::RenderLimit()) result = Run();
     YR::ECS::ShutdownParallelWork();

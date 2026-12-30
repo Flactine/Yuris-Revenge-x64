@@ -114,6 +114,7 @@ namespace ZepBenchmark { void RecordShot(HouseClass const* house); }
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_lifetime.h"
+#include "game/ecs/capture_exit.h"
 #include "persistence/techno_load.h"
 #include "game/engine_conversion.h"
 #include "game/engine_relations.h"
@@ -174,6 +175,12 @@ namespace ZepBenchmark { void RecordShot(HouseClass const* house); }
 #include "cast.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_combat.h"
+#include "game/ecs/ammunition.h"
+#include "game/ecs/detection.h"
+#include "game/ecs/projectile_launch.h"
+#include "game/ecs/weapon_range.h"
+#include "game/ecs/unit_draw.h"
+#include "game/ecs/vehicle_draw.h"
 #endif
 namespace Unsorted { }
 #include "bench.hh"
@@ -183,6 +190,9 @@ namespace Unsorted { }
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
 #include "game/unit_voxel_projection.h"
+#include "game/draw_projection.h"
+#include "game/render_actor.h"
+#include "game/vehicle_projection.h"
 #include "game/voxel_blit.h"
 #include "game/gpu_shroud.h"
 #include "game/voxel_shadow.h"
@@ -276,6 +286,7 @@ static bool Add_Sun_Model(UnitVoxelProjection& projection,const TechnoClass* act
 	if (actor && !part) {
 		if (Enabled(YR_B_SHADOW)) {
 			const auto opt=GameExtensions::Battle::Picture(YR_B_SHADOW,actor,layer,NORMAL_LIGHT);
+			if (!ActorCurrent(actor)) return true;
 			if (!opt.visible) return true;
 			if (unsigned(opt.frame)<unsigned(layers) && opt.frame!=layer) {
 				layer=opt.frame;
@@ -288,6 +299,7 @@ static bool Add_Sun_Model(UnitVoxelProjection& projection,const TechnoClass* act
 		if (Enabled(YR_B_SHADOW_LAYERS)) {
 			ShadowSelection selected;
 			const int n=selected.Read(actor,layer,layers,frames);
+			if (!ActorCurrent(actor)) return true;
 			if (n<0) return true; // An explicitly empty set suppresses the legacy cast too.
 			if (unsigned(n)>samples.size()) return false;
 			// Read validates unique indices and frames. Never retain extension storage.
@@ -706,15 +718,6 @@ void UnitClass::Tunnel_AI(void)
 
 // FUNCTION: GAMEMD 0x007360C0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-Coord GameExtensions::Units::SlingPosition(const UnitClass& carrier)
-{
-	const auto opts=Sling(carrier);
-	const auto dir=carrier.PrimaryFacing.Current();
-	auto pos=Move_Coord(carrier.PositionCoord,dir,-opts.forward);
-	pos=Move_Coord(pos,DirType(dir.As_Int()+16384),-opts.lateral);
-	pos.Z-=opts.height;
-	return pos;
-}
 GameExtensions::Units::LiftState GameExtensions::Units::LiftRules(const UnitClass& carrier)
 {
 	if (carrier.LiftedUnit<0 || !LiftRulesActive()) return {};
@@ -1233,6 +1236,7 @@ void UnitClass::AI(void)
 	BASECLASS::AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	base_cost.Stop();
+	if (!IsActive) return;
 	if (Class->Underwater) Update_Dive();
 #endif
 
@@ -1464,13 +1468,17 @@ void UnitClass::Reload(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Class->IsManualReload) return;
-#endif
+	const YR::ECS::Magazine magazine(*this);
+	if (!Class->MobileFire && magazine.WaitForReload([&] { return Locomotion->Is_Moving(); })) return;
+	YR::ECS::ReloadMagazine(*this,*Class);
+#else
 	if (!Class->MobileFire && Locomotion->Is_Moving()) {
 		if (ReloadTimer > 0) {
 			ReloadTimer = ReloadTimer + 1;
 		}
 	}
 	TechnoClass::Reload();
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00736D50
@@ -3527,6 +3535,82 @@ static ShapeFlags_Type Unit_Art_Flags(const UnitClass& unit, unsigned partFlags)
 #ifdef YR_UNIT_GLB
 #include "game/glb/draw.inc"
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+inline bool Vehicle_Draw_Current(const UnitClass* unit)
+{
+#if defined(YR_X64_DX11)
+	return YR::Display::ActorCurrent(unit);
+#else
+	return true;
+#endif
+}
+#if defined(YR_X64_DX11)
+// Both the mixed SHP/VXL path and a native voxel fallback borrow this
+// indexed canvas. A callback can retire the unit before the final blit.
+// Release the palette before drawing its shadow, but keep its silhouette
+// until the last contour consumer has returned.
+class VehicleCanvas {
+	UnitClass* unit;
+	Surface* const scratch = EightBitSurface;
+	const bool palette;
+	Rect occupied = RECT_NONE;
+	const std::uint64_t world = YR::ECS::WorldLifetime();
+
+public:
+	Surface* const previous = LogicalSurface;
+	bool projected = false, composited = false;
+
+	explicit VehicleCanvas(UnitClass& actor) : unit(&actor), palette(actor.TerrainPalette)
+	{
+		LogicalSurface = scratch;
+		unit->TerrainPalette = true;
+		UnitCompositeDirtyRect = RECT_NONE;
+	}
+
+	bool CurrentWorld() const noexcept { return world == YR::ECS::WorldLifetime(); }
+
+	void Restore()
+	{
+		if (!unit) return;
+		occupied = UnitCompositeDirtyRect;
+		if (LogicalSurface == scratch) LogicalSurface = previous;
+		if (YR::Display::RenderActorScope::SameRegistration(unit)) unit->TerrainPalette = palette;
+		unit = nullptr;
+	}
+
+	~VehicleCanvas()
+	{
+		Restore();
+		if ((!projected || composited) && occupied.Is_Valid() && EightBitSurface == scratch &&
+			CurrentWorld()) scratch->Fill_Rect(occupied, 0);
+	}
+	VehicleCanvas(const VehicleCanvas&) = delete;
+};
+
+// Avoid clobbering a replacement type installed by a draw callback.
+class UnloadingArt {
+	UnitClass* const actor;
+	UnitTypeClass* const original;
+	UnitTypeClass* replacement;
+public:
+	explicit UnloadingArt(UnitClass& unit) : actor(&unit), original(unit.Class),
+		replacement(original->Harvester && unit.IsDumping ? original->UnloadingClass : nullptr)
+	{
+		if (replacement) unit.Class = replacement;
+	}
+	void Restore()
+	{
+		if (replacement && YR::Display::RenderActorScope::SameRegistration(actor) &&
+			actor->Class == replacement) actor->Class = original;
+		replacement = nullptr;
+	}
+	~UnloadingArt() { Restore(); }
+	UnloadingArt(const UnloadingArt&) = delete;
+};
+#endif
+} // namespace
+#endif
 
 // FUNCTION: GAMEMD 0x0073B140
 void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect cliprect, int brightness, WORD tint)
@@ -3579,7 +3663,9 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (GameExtensions::Modules::BlinkVisible(*this)) {
+	const bool blink = GameExtensions::Modules::BlinkVisible(*this);
+	if (!Vehicle_Draw_Current(this)) return;
+	if (blink) {
 #else
 	if (House->Is_Player_Control() && IsDisguised()) {
 #endif
@@ -3587,6 +3673,7 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ConvertClass * converter = (Class->Palette || IsDisguised()) ? GetRemapColour() : ColorSchemes[House->Scheme]->Converter;
+	if (!Vehicle_Draw_Current(this)) return;
 #else
 	ConvertClass * converter = ColorSchemes[House->Scheme]->Converter;
 #endif
@@ -3602,6 +3689,7 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 	// reuses the existing scratch; the view itself owns no pixel allocation.
 	if (TerrainPalette && !Class->IsVoxel && compositeRect.Width>0 && compositeRect.Height>0) {
 		const double factor=GameExtensions::PhobosSHPScale(*this);
+		if (!Vehicle_Draw_Current(this)) return;
 		if (factor!=1.) {
 			const auto nativeRect=compositeRect;
 			const auto sourceBounds=LogicalSurface->Get_Rect();
@@ -3611,6 +3699,7 @@ void UnitClass::Unit_Blit_Voxel(Surface * surface, Point2D drawpoint, Rect clipr
 			if (compositeRect.Width>0 && compositeRect.Height>0) {
 				GameExtensions::Battle::ScaleScope scope;
 				scope.set(LogicalSurface,GameExtensions::Battle::Picture(YR_B_SHP,this,0,brightness,factor).scale,true);
+				if (!Vehicle_Draw_Current(this)) return;
 				const void* pixels=LogicalSurface->Lock(compositeRect.Top_Left());
 				const auto* original=pixels;
 				int width=LogicalSurface->Get_Width(),height=LogicalSurface->Get_Height();
@@ -3685,15 +3774,20 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 #endif
 	int frame = TotalFramesWalked % drawclass->Voxel.MotLib->Get_Frame_Count();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const bool multiTurret=Has_Turret_Weapons() && !Class->IsGattling;
-	const int mode=multiTurret ? GameExtensions::Battle::Mount::Model(*this,*drawclass,FUN_0070DCF0()) : -1;
-	const auto* motion=multiTurret ?
-		(unsigned(mode)<unsigned(drawclass->ChargerCount) ? drawclass->ChargerTurrets[mode].MotLib : nullptr) :
+	const bool multiTurret = Has_Turret_Weapons() && !Class->IsGattling;
+	// The disguise or deployment art may not have the carrier's full
+	// model set. Validate both arrays before even asking for a model.
+	const bool paired = multiTurret && drawclass->ChargerTurrets && drawclass->ChargerBarrels;
+	const int mode = paired ? GameExtensions::Battle::Mount::Model(*this, *drawclass, FUN_0070DCF0()) : -1;
+	if (paired && !Vehicle_Draw_Current(this)) return;
+	const bool hasMode = mode >= 0 && mode < drawclass->ChargerCount;
+	const auto* motion = multiTurret ? (hasMode ? drawclass->ChargerTurrets[mode].MotLib : nullptr) :
 		drawclass->AuxVoxel.MotLib;
 	const int frames=motion ? motion->Get_Frame_Count() : 0;
 	const int original=multiTurret || frame!=0 ? frame : frames>0 ? TurretAnimFrame%frames : 0;
 	const int turretframe=frames>0 ? GameExtensions::Battle::TurretFrame(*this,drawclass->Fetch_Heap_ID(),
 		frame,TurretAnimFrame,frames,original) : 0;
+	if (frames > 0 && !Vehicle_Draw_Current(this)) return;
 #else
 	int turretframe = 0;
 	if (frame != 0) {
@@ -3706,11 +3800,18 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	Rect cliprect = xcliprect;
 	int key = 0;
 
+#if defined(YR_X64_DX11)
+	VehicleCanvas canvas(*this);
+	auto* old_surface = canvas.previous;
+	auto& projected = canvas.projected;
+	auto& composited = canvas.composited;
+#else
 	Surface * old_surface = LogicalSurface;
 	LogicalSurface = EightBitSurface;
+	TerrainPalette = true;
+#endif
 	drawpoint = Point2D(128, 128);
 	cliprect = LogicalSurface->Get_Rect();
-	TerrainPalette = true;
 
 	if (UseVoxelCache) {
 		key = 0;
@@ -3725,6 +3826,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 #endif
 	main_matrix = Locomotion->Draw_Matrix(&key);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Vehicle_Draw_Current(this)) return;
 	// A suspended vehicle is drawn from its carrier. Preserve the cargo's
 	// heading and use the live carrier pitch/roll for body and turret parts.
 	if (Transporter && Transporter->Fetch_RTTI()==RTTI_UNIT &&
@@ -3736,8 +3838,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	}
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int poseKey = key;
+#endif
 #if defined(YR_X64_DX11)
-	const int poseKey=key;
 	// The drive locomotor blends its previous and current slope across
 	// cell boundaries. Inspect the hull before turret/barrel transforms.
 	const bool tiltedHull=main_matrix[2].X!=0 || main_matrix[2].Y!=0;
@@ -3748,10 +3852,13 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 	int shadowbits = (key >> 5) & 0x3ff;
 	Rect rect = cliprect;
+#if !defined(YR_X64_DX11)
 	UnitCompositeDirtyRect = RECT_NONE;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int rigLayout=drawclass==Class && !multiTurret && drawclass->AuxVoxel.VoxLib && frames>0 ?
 		GameExtensions::Battle::Rig::Picture(*this) : 0;
+	if (!Vehicle_Draw_Current(this)) return;
 #endif
 
 #if defined(YR_X64_DX11)
@@ -3764,52 +3871,40 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	unsigned partFlags = 0;
 	if (canCapture) {
 		if (IsBeingWarpedOut() || IsWarpingIn()) partFlags |= SHAPE_TRANSLUCENT50;
-		if (GameExtensions::Modules::BlinkVisible(*this)) partFlags = GetDisguiseFlags(partFlags);
+		const bool blink = GameExtensions::Modules::BlinkVisible(*this);
+		if (!Vehicle_Draw_Current(this)) return;
+		if (blink) partFlags = GetDisguiseFlags(partFlags);
 	}
 
 	const bool jumpjet=YR::Display::sunLight.shadows && YR::Display::Jumpjet_Caster(*this);
-	const bool sunCaster = YR::Display::sunLight.shadows && visual == VISUAL_NORMAL && DrawShapeShadows &&
+	const bool queryShadow = YR::Display::sunLight.shadows && visual == VISUAL_NORMAL && DrawShapeShadows &&
 		!drawclass->NoShadow && !Class->NoShadow && !IsSinking && !DiveDepth &&
 		!(GameExtensions::Sea::unified && GameExtensions::Sea::Submerged(*this)) &&
-		(jumpjet || (!HeightAGL && !In_Air())) &&
-		!IsInTransport && Cloak==UNCLOAKED && !partFlags &&
-		Locomotion->Is_To_Have_Shadow() && !IsDisguised() &&
-		!Map[Center_Coord().As_Cell()].Is_Shrouded();
+		(jumpjet || (!HeightAGL && !In_Air())) && !IsInTransport && Cloak==UNCLOAKED && !partFlags;
+	const bool castsShadow = queryShadow && Locomotion->Is_To_Have_Shadow();
+	if (queryShadow && !Vehicle_Draw_Current(this)) return;
+	const bool sunCaster = castsShadow && !IsDisguised() && !Map[Center_Coord().As_Cell()].Is_Shrouded();
 	// Resolve subscribed pictures once. A pass-through provider must not
 	// disable the entire vehicle projection, its sun cast or reflection.
 	const bool canProject = canCapture && !rigLayout;
-	bool composited = false;
-
-	struct PartDraw {
-		YR::Display::UnitVoxelPicture picture;
-		VoxelIndexClass* cache;
-		Rect clip;
-		Matrix3D shadowMatrix;
-		ShapeFlags_Type flags;
-		bool reserved = false;
-	};
-	std::array<PartDraw, YR::Display::Dx11VoxelRaster::MaxParts> parts;
-	YR::Display::UnitVoxelProjection projection(Class->UseBuffer);
+	YR::Display::VehicleProjection vehicle(Class->UseBuffer);
+	auto& parts = vehicle.parts;
+	auto& projection = vehicle.projection;
+	auto& partCount = vehicle.count;
 	const Point2D anchor = canProject ? Point2D(Locomotion->Draw_Point()) + drawpoint : drawpoint;
-	unsigned partCount = 0;
+	if (!Vehicle_Draw_Current(this)) return;
 	bool cachedMatrices = false;
-	const int partBrightness = brightness;
 	const auto draw_pending_parts = [&] {
-		// Roll back the entire draw before RLE insertion can clear another
-		// key. Only the failed vehicle's (at most three) parts are involved.
-		for (const auto& part : std::span(parts).first(partCount)) {
-			if (part.reserved) YR::Display::UnitVoxelPoses.Drop_Direct(*part.cache, part.picture.key);
-		}
+		// Replay exactly the sampled drawing origin, HVA and provider
+		// decisions. Do not query the locomotor again on a CPU retry.
+		vehicle.Rollback();
 		for (auto& part : std::span(parts).first(partCount)) {
-			auto& pic=part.picture;
-			if (pictureOverride) {
-				YR::Display::UnitVoxelPictureScope replay(this,pic,true);
-				TechnoClass::Draw_Voxel(*pic.model,pic.frame,pic.key,part.cache,part.clip,pic.point,pic.matrix,
-					pic.brightness,0,part.flags);
-			} else {
-				Draw_A_VXL(*pic.model,pic.frame,pic.key,part.cache,part.clip,drawpoint,pic.matrix,
-					partBrightness,part.flags,0);
-			}
+			auto& pic = part.picture;
+			std::optional<YR::Display::UnitVoxelPictureScope> replay;
+			if (pictureOverride) replay.emplace(this, pic, true);
+			TechnoClass::Draw_Voxel(*pic.model, pic.frame, pic.key, part.cache, part.clip, pic.point,
+				pic.matrix, pic.brightness, 0, part.flags);
+			if (!YR::Display::ActorCurrent(this)) break;
 		}
 	};
 	const auto draw_part = [&](const VoxelDataStruct& voxel, int partFrame, int partKey, VoxelIndexClass* cache,
@@ -3823,7 +3918,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			if (pictureOverride) {
 				YR::Display::UnitVoxelPictureScope capture(this,part.picture,false);
 				TechnoClass::Draw_Voxel(voxel,partFrame,partKey,cache,partClip,anchor,matrix,light,partTint,flags);
-				if (!part.picture.model) return;
+				if (!part.picture.model || !Vehicle_Draw_Current(this)) return;
 			} else {
 				part.picture={&voxel,partFrame,partKey,light,anchor,matrix};
 			}
@@ -3842,6 +3937,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto* stage=drawclass==Class && Observations ? GameExtensions::ChargeModel(*this) : nullptr;
+	if (!Vehicle_Draw_Current(this)) return;
 	const bool spawnAlt=!stage && drawclass==Class && Class->NoSpawnAlt && SpawnManager &&
 		drawclass->SpawnAltVoxel.VoxLib && drawclass->SpawnAltVoxel.MotLib &&
 		drawclass->SpawnAltVoxel.MotLib->Get_Frame_Count()>0 && SpawnManager->CountDockedSpawns()==0;
@@ -3861,116 +3957,138 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		Draw_A_VXL(drawclass->Voxel, frame, key, &drawclass->VoxelIndex, rect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, ShapeFlags_Type(0x2800), 0);
 	}
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int tkey = key;
 	if (key != -1) {
 		tkey = (tkey & ~0x1f) | SecondaryFacing.Current().As_Dir32();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (drawclass->TurretOffset == 0) {
-#else
-		if (Techno_Type_Class()->TurretOffset == 0) {
-#endif
-			tkey &= ~0x3e0;
-		}
+		if (Techno_Type_Class()->TurretOffset == 0) tkey &= ~0x3e0;
 		tkey |= (turretframe & 0xff) << 16;
 	}
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (GameExtensions::Battle::Enabled(YR_B_PIVOT) || turretframe>255) tkey=-1;
+#else
+	if (!Vehicle_Draw_Current(this)) return;
 	// An unmapped mode (-1) has no turret. The render type may also differ
 	// from Class when disguised, so use the loaded model count as the bound.
-	if (multiTurret && unsigned(mode)>=unsigned(drawclass->ChargerCount)) {
+	if (multiTurret && !hasMode) {
 		// Preserve the hull and all subsequent compositing.
 	} else
 #endif
 	if (!drawclass->IsTurretEquipped && (!Has_Turret_Weapons() || !FUN_0070DCE0())) {
 		voxl = &drawclass->AuxVoxel2;
 		if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// This unmounted barrel follows the weapon FLH and hull pitch,
+			// not a turret. Neither fits a static mounted-barrel cache key.
+			const auto* weapon = Get_Class_Weapon_Data(0);
+			if (!Vehicle_Draw_Current(this)) return;
+			main_matrix.Rotate_Y(-(BarrelPitch.Current().As_Radian32() - main_matrix.Get_Y_Rotation()));
+			if (weapon) main_matrix.Translate(weapon->FireFLH.X * PIXELS_PER_LEPTON, 0, weapon->FireFLH.Z * PIXELS_PER_LEPTON);
+			if (BarrelRecoil.State) main_matrix.Translate_X(-BarrelRecoil.TravelSoFar);
+			Draw_A_VXL(*voxl, frame, -1, &drawclass->AuxVoxel2Index, cliprect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, SHAPE_NORMAL, 0);
+#else
 			main_matrix.Rotate_Y(-(BarrelPitch.Current().As_Radian32() - main_matrix.Get_Y_Rotation()));
 			main_matrix.Translate(Get_Class_Weapon_Data(0)->FireFLH.X * PIXELS_PER_LEPTON, 0, Get_Class_Weapon_Data(0)->FireFLH.Z * PIXELS_PER_LEPTON);
 			Draw_A_VXL(*voxl, frame, tkey, &drawclass->AuxVoxel2Index, cliprect, drawpoint, Get_Isometric_View_Matrix() * main_matrix, brightness, SHAPE_NORMAL, 0);
+#endif
 		}
 	} else {
-		int charger = 0;
-		bool has_barrel;
-		if (Has_Turret_Weapons() && !Class->IsGattling) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			charger = mode;
-#else
-			charger = FUN_0070DCF0();
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (charger>127) tkey=-1;
-			else
-#endif
-				tkey |= charger << 24;
-			has_barrel = drawclass->ChargerBarrels[charger].VoxLib != NULL && drawclass->ChargerBarrels[charger].MotLib != NULL;
-		} else {
-			has_barrel = drawclass->AuxVoxel2.VoxLib != NULL && drawclass->AuxVoxel2.MotLib != NULL;
-		}
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int charger = multiTurret ? mode : 0;
+		auto& turret = multiTurret ? drawclass->ChargerTurrets[charger] : drawclass->AuxVoxel;
+		auto& barrel = multiTurret ? drawclass->ChargerBarrels[charger] : drawclass->AuxVoxel2;
+		const bool has_barrel = barrel.VoxLib && barrel.MotLib;
 		if (GameExtensions::Battle::Enabled(YR_B_PART_SHADOW)) {
-			const bool multi=Has_Turret_Weapons() && !Class->IsGattling;
-			shadowTurret=multi ? &drawclass->ChargerTurrets[charger] : &drawclass->AuxVoxel;
-			shadowTurretFrame=turretframe;
-			if (has_barrel) shadowBarrel=multi ? &drawclass->ChargerBarrels[charger] : &drawclass->AuxVoxel2;
+			shadowTurret = &turret;
+			if (has_barrel) shadowBarrel = &barrel;
 		}
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (rigLayout) {
 			Matrix3D pivot=main_matrix;
 			GameExtensions::Battle::Pivot(pivot,*this,drawclass->TurretOffset,PIXELS_PER_LEPTON,3);
+			if (!Vehicle_Draw_Current(this)) return;
 			const bool ahead=GameExtensions::Battle::Mount::Choice(*this,true,1,Is_Barrel_Ahead(SecondaryFacing),0,1,charger)!=0;
+			if (!Vehicle_Draw_Current(this)) return;
 			GameExtensions::Battle::Rig::Draw(*this,rigLayout,has_barrel,ahead,pivot,PIXELS_PER_LEPTON,
-				[&](bool barrel,const Matrix3D& pose) {
-					Draw_A_VXL(barrel ? drawclass->AuxVoxel2 : drawclass->AuxVoxel,barrel ? 0 : turretframe,-1,
-						barrel ? &drawclass->AuxVoxel2Index : &drawclass->AuxVoxelIndex,cliprect,drawpoint,
+				[&](bool tube,const Matrix3D& pose) {
+					Draw_A_VXL(tube ? barrel : turret,tube ? 0 : turretframe,-1,
+						tube ? &drawclass->AuxVoxel2Index : &drawclass->AuxVoxelIndex,cliprect,drawpoint,
 						Get_Isometric_View_Matrix()*pose,brightness,ShapeFlags_Type(0x2800),0);
-				});
-		} else
-#endif
-		{
-		bool turret_cached = Is_Cached(&drawclass->AuxVoxelIndex, tkey);
-		bool barrel_cached = has_barrel ? Is_Cached(&drawclass->AuxVoxel2Index, tkey) : false;
-
-		Matrix3D turret_matrix;
-		Matrix3D barrel_matrix;
-		if (turret_cached && (!has_barrel || barrel_cached)
-#if defined(YR_X64_DX11)
-			&& !sunCaster && !pictureOverride
-#endif
-		) {
-#if defined(YR_X64_DX11)
-			cachedMatrices = true;
-#endif
-			turret_matrix = main_matrix;
-			barrel_matrix = main_matrix;
+				}, [this] { return Vehicle_Draw_Current(this); });
 		} else {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			GameExtensions::Battle::Pivot(main_matrix,*this,drawclass->TurretOffset,PIXELS_PER_LEPTON,3);
+			const bool customPivot = GameExtensions::Battle::Enabled(YR_B_PIVOT);
+			auto mount = YR::ECS::VehicleMount::Read(*this);
+			const int tkey = mount.TurretKey(poseKey, drawclass->TurretOffset != 0, turretframe, charger, customPivot);
+			const int barrelKey = mount.BarrelKey(tkey);
 #else
-			main_matrix.Translate_X(drawclass->TurretOffset * PIXELS_PER_LEPTON);
+			int charger = 0;
+			bool has_barrel;
+			if (Has_Turret_Weapons() && !Class->IsGattling) {
+				charger = FUN_0070DCF0();
+				tkey |= charger << 24;
+				has_barrel = drawclass->ChargerBarrels[charger].VoxLib != NULL && drawclass->ChargerBarrels[charger].MotLib != NULL;
+			} else {
+				has_barrel = drawclass->AuxVoxel2.VoxLib != NULL && drawclass->AuxVoxel2.MotLib != NULL;
+			}
+			const int barrelKey = tkey;
 #endif
-			main_matrix.Rotate_Z(SecondaryFacing.Current().As_Radian32() - PrimaryFacing.Current().As_Radian32());
+			const bool turret_cached = Is_Cached(&drawclass->AuxVoxelIndex, tkey);
+			const bool barrel_cached = has_barrel && Is_Cached(&drawclass->AuxVoxel2Index, barrelKey);
 
-			Matrix3D bmatrix = main_matrix;
-			Vector3 vec2 = main_matrix.Get_Translation();
-			bmatrix.Translate(-vec2);
-			bmatrix.Rotate_Y(-BarrelPitch.Current().As_Radian32());
-			bmatrix.Translate(vec2);
+			Matrix3D turret_matrix;
+			Matrix3D barrel_matrix;
+			if (turret_cached && (!has_barrel || barrel_cached)
+#if defined(YR_X64_DX11)
+				&& !sunCaster && !pictureOverride
+#endif
+			) {
+#if defined(YR_X64_DX11)
+				cachedMatrices = true;
+#endif
+				turret_matrix = main_matrix;
+				barrel_matrix = main_matrix;
+			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				GameExtensions::Battle::Pivot(main_matrix,*this,drawclass->TurretOffset,PIXELS_PER_LEPTON,3);
+				if (customPivot) {
+					if (!Vehicle_Draw_Current(this)) return;
+					mount = YR::ECS::VehicleMount::Read(*this);
+				}
+				Matrix3D bmatrix;
+				mount.Apply(main_matrix, bmatrix);
+#else
+				main_matrix.Translate_X(drawclass->TurretOffset * PIXELS_PER_LEPTON);
+				main_matrix.Rotate_Z(SecondaryFacing.Current().As_Radian32() - PrimaryFacing.Current().As_Radian32());
 
-			turret_matrix = Get_Isometric_View_Matrix() * main_matrix;
-			barrel_matrix = Get_Isometric_View_Matrix() * bmatrix;
+				Matrix3D bmatrix = main_matrix;
+				Vector3 vec2 = main_matrix.Get_Translation();
+				bmatrix.Translate(-vec2);
+				bmatrix.Rotate_Y(-BarrelPitch.Current().As_Radian32());
+				bmatrix.Translate(vec2);
+
+#endif
+				turret_matrix = Get_Isometric_View_Matrix() * main_matrix;
+				barrel_matrix = Get_Isometric_View_Matrix() * bmatrix;
+			}
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool nativeAhead = Is_Barrel_Ahead(SecondaryFacing);
+			const bool ahead = drawclass == Class
+				? GameExtensions::Battle::Mount::Choice(*this,true,1,nativeAhead,0,1,charger) != 0 : nativeAhead;
+			if (!Vehicle_Draw_Current(this)) return;
+			const auto drawBarrel = [&] {
+				Draw_A_VXL(barrel, 0, barrelKey, &drawclass->AuxVoxel2Index, cliprect, drawpoint,
+					barrel_matrix, brightness, ShapeFlags_Type(0x2800), 0);
+			};
+			if (has_barrel && !ahead) {
+				drawBarrel();
+				if (!Vehicle_Draw_Current(this)) return;
+			}
+			Draw_A_VXL(turret, turretframe, tkey, &drawclass->AuxVoxelIndex, cliprect, drawpoint,
+				turret_matrix, brightness, ShapeFlags_Type(0x2800), 0);
+			if (has_barrel && ahead && Vehicle_Draw_Current(this)) drawBarrel();
 		}
-
+#else
 		if (Has_Turret_Weapons() && !Class->IsGattling) {
 			bool draw_barrel;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (drawclass==Class ? GameExtensions::Battle::Mount::Choice(*this,true,1,Is_Barrel_Ahead(SecondaryFacing),0,1,charger)!=0 :
-				Is_Barrel_Ahead(SecondaryFacing)) {
-#else
 			if (Is_Barrel_Ahead(SecondaryFacing)) {
-#endif
 				draw_barrel = true;
 			} else {
 				draw_barrel = false;
@@ -3979,11 +4097,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				}
 			}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			Draw_A_VXL(drawclass->ChargerTurrets[charger], turretframe, tkey,
-#else
 			Draw_A_VXL(drawclass->ChargerTurrets[charger], frame, tkey,
-#endif
 				&drawclass->AuxVoxelIndex, cliprect, drawpoint, turret_matrix, brightness, ShapeFlags_Type(0x2800), 0);
 
 			if (draw_barrel && has_barrel) {
@@ -3991,12 +4105,7 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			}
 		} else {
 			bool draw_barrel;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (drawclass==Class ? GameExtensions::Battle::Mount::Choice(*this,true,1,Is_Barrel_Ahead(SecondaryFacing),0,1,charger)!=0 :
-				Is_Barrel_Ahead(SecondaryFacing)) {
-#else
 			if (Is_Barrel_Ahead(SecondaryFacing)) {
-#endif
 				draw_barrel = true;
 			} else {
 				draw_barrel = false;
@@ -4015,20 +4124,26 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				}
 			}
 		}
-		}
+#endif
 	}
 #if defined(YR_X64_DX11)
 #undef Draw_A_VXL
 #endif
-
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Vehicle_Draw_Current(this)) return;
+#endif
+#if defined(YR_X64_DX11)
+	const YR::ECS::VehiclePlacement placement{{xcliprect, xdrawpoint, TacticalRect.Width,
+		TacticalMap->TacPixelY, SinkingYOffset, IsSinking, false}};
+	rect = placement.view.Clip(false);
+#else
 	rect = xcliprect;
 	if (SinkingYOffset > 0) {
 		rect = Intersect(rect, Rect(0, 0, TacticalRect.Width, SinkingYOffset - TacticalMap->TacPixelY));
-#if !defined(YR_X64_DX11)
 	} else if (IsSinking) {
 		SinkingYOffset = TacticalMap->TacPixelY + xdrawpoint.Y + UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 128;
-#endif
 	}
+#endif
 
 	brightness = Apparent_Brightness(brightness);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4077,12 +4192,17 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 #endif
 
 #if defined(YR_X64_DX11)
-	if (GameExtensions::Battle::Enabled(YR_B_TINT)) tint=GameExtensions::Battle::Tint(*this,tint);
-	if (GameExtensions::Battle::Enabled(YR_B_COLORIZE))
+	if (GameExtensions::Battle::Enabled(YR_B_TINT)) {
+		tint=GameExtensions::Battle::Tint(*this,tint);
+		if (!Vehicle_Draw_Current(this)) return;
+	}
+	if (GameExtensions::Battle::Enabled(YR_B_COLORIZE)) {
 		GameExtensions::Battle::Colorize(*this,YR_B_COLOR_VEHICLE,Map[Center_Coord().As_Cell()].Is_Shrouded(),brightness,tint);
-	bool projected = false;
+		if (!Vehicle_Draw_Current(this)) return;
+	}
 	bool sunDrawn=sunCaster && canProject && pictureOverride && !partCount;
 	if (sunCaster && partCount) {
+		YR::ECS::ActorPassScope shadow(YR::ECS::ActorPass::Shadow);
 		using namespace YR::Display;
 		sunDrawn=sunLight.opacity<=0;
 		if (!sunDrawn) {
@@ -4091,11 +4211,10 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 			for (const auto& part:std::span(parts).first(partCount)) {
 				const auto& pic=part.picture;
 				const int kind=part.cache==&drawclass->AuxVoxelIndex ? 1 : part.cache==&drawclass->AuxVoxel2Index ? 2 : 0;
-				if (!Add_Sun_Model(shade,this,kind,kind ? 0 : drawclass->ShadowIndex,*pic.model,pic.frame,pic.key,
-					part.shadowMatrix,anchor,cliprect)) {
-					ready=false;
-					break;
-				}
+				ready = Add_Sun_Model(shade,this,kind,kind ? 0 : drawclass->ShadowIndex,*pic.model,pic.frame,pic.key,
+					part.shadowMatrix,anchor,cliprect);
+				if (!Vehicle_Draw_Current(this)) return;
+				if (!ready) break;
 			}
 			// Ground Z is independent of the body gradient and its column /
 			// cliff fudge. Match the bias used by projected SHP casters.
@@ -4108,72 +4227,35 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 	}
 	// A clipped body has no scene command. Keep its input alive through the
 	// independent shadow pass, including the optional first-pose remap.
-	std::array<unsigned char, 512> tables;
 	std::optional<YR::Display::VoxelProjectionInput> clippedBody;
 	if (canProject) {
 		if (useCachedParts || !cachedMatrices) {
-			bool ready = true;
-			bool remap = false;
-			for (auto& part : std::span(parts).first(partCount)) {
-				const auto& pic=part.picture;
-				const bool keyed = useCachedParts && part.cache && pic.key != -1;
-				const auto* entry = keyed ? (*part.cache)[pic.key] : nullptr;
-				const auto* model = pic.model->VoxLib;
-				auto& poses = YR::Display::UnitVoxelPoses;
-				const auto* cached = !keyed ? nullptr : entry ? poses.Find(*entry, model)
-					: poses.Find_Direct(*part.cache, pic.key, model);
-				if (entry || cached) {
-					ready = cached && projection.Add(*cached, pic.point, cliprect);
-				} else if (model && pic.model->MotLib) {
-					const unsigned previous = projection.Part_Count();
-					ready = projection.Add(*pic.model, pic.frame, pic.matrix, pic.point, cliprect);
-					// An entirely hidden HVA part has no palette or cache entry.
-					if (ready && previous == projection.Part_Count()) continue;
-					if (ready && keyed) {
-						part.reserved = projection.Reserve_Last(*model, *part.cache, pic.key, pic.point);
-						ready = part.reserved;
-					}
-					if (ready && partFlags) {
-						projection.Remap_Last();
-						remap = true;
-					}
-				}
-				if (!ready) break;
-			}
-			auto input = projection.View(static_cast<const unsigned char*>(EightBitDrawer->Get_Translate_Table()));
-			if (ready && remap) {
-				// Techno_Render_Voxel_Object applies the eight-bit remap on a
-				// cold part only. Resolve the mutable palette once (256 entries)
-				// rather than transforming any model pixels on the CPU.
-				static constexpr auto indices = [] {
-					std::array<unsigned char, 256> values{};
-					for (unsigned i = 0; i < values.size(); ++i) values[i] = static_cast<unsigned char>(i);
-					return values;
-				}();
-				std::memcpy(tables.data(), input.indexTranslation.data(), 256);
-				tables[256] = 0;
-				EightBitDrawer->Blitter_From_Flags(ShapeFlags_Type(partFlags))->BlitForward(
-					tables.data() + 256, indices.data(), 256);
-				input.indexTranslation = tables;
-			}
+			YR::Display::VoxelProjectionInput input{};
+			const bool ready = vehicle.Prepare(input, useCachedParts, partFlags, cliprect, *EightBitDrawer);
 			// A fully collapsed pose has no dirty bounds and needs no CPU retry.
 			if (ready && partCount && input.parts.empty()) projected = true;
 			if (ready && !input.parts.empty() && projection.Bounds().Is_Valid()) {
 				const Rect dirty = projection.Bounds();
 				Rect source = dirty;
-				Rect dest(dirty.X + xdrawpoint.X - 128, dirty.Y + xdrawpoint.Y - 128, dirty.Width, dirty.Height);
+				Rect dest = placement.Destination(dirty);
 				const bool inView = XSurface::Clip_Software_Copy(dest, rect, old_surface->Get_Rect(), source, cliprect, cliprect);
 				const bool shrouded = inView && Map[Center_Coord().As_Cell()].Is_Shrouded();
 				if (inView && !(shrouded && visual == VISUAL_NORMAL && !partFlags &&
 					YR::Display::Fully_Shrouded(dest + rect.Top_Left()))) {
 					if (shrouded) tint = 0;
 					auto* converter = (Class->Palette || IsDisguised()) ? GetRemapColour() : ColorSchemes[House->Scheme]->Converter;
+					if (!Vehicle_Draw_Current(this)) {
+						// The type owns the cache, so a retired instance must
+						// also release its reservations in this same world.
+						if (canvas.CurrentWorld()) vehicle.Rollback();
+						return;
+					}
 					const int z = Get_Z_Adjust();
 					const bool split = dirty.Height > 16 && Unit_Art_Bridge_Fudge(*this);
 					if (split) {
 						// The seam is 16 rows above the original bottom, even
 						// when the clip removes part or all of either band.
-						input.groundRows = std::clamp(dirty.Y + dirty.Height - 16 - source.Y, 0, source.Height);
+						input.groundRows = placement.GroundRows(dirty, source);
 						input.groundZAdjust = z - 5;
 					}
 					const auto flags = Unit_Art_Flags(*this, partFlags);
@@ -4191,22 +4273,31 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 				}
 			}
 		}
-		if (!projected && !composited) draw_pending_parts();
+		if (!projected && !composited) {
+			draw_pending_parts();
+			if (!Vehicle_Draw_Current(this)) return;
+		}
 	}
 	// A deferred part has no CPU dirty rectangle until projection or
 	// fallback has resolved every component. Use its full, unclipped bottom.
 	if (IsSinking && SinkingYOffset <= 0 && UnitCompositeDirtyRect.Is_Valid()) {
-		SinkingYOffset = TacticalMap->TacPixelY + xdrawpoint.Y + UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 128;
+		SinkingYOffset = placement.Waterline(UnitCompositeDirtyRect);
 	}
 	if (!projected && UnitCompositeDirtyRect.Is_Valid()) Unit_Blit_Voxel(old_surface, xdrawpoint, rect, brightness, tint);
 #else
 	Unit_Blit_Voxel(old_surface, xdrawpoint, rect, brightness, tint);
 #endif
 
+#if defined(YR_X64_DX11)
+	Surface* composite = LogicalSurface;
+	canvas.Restore();
+	if (!Vehicle_Draw_Current(this)) return;
+#else
 	Rect dirty = UnitCompositeDirtyRect;
 	Surface * composite = LogicalSurface;
 	LogicalSurface = old_surface;
 	TerrainPalette = false;
+#endif
 
 	if (!IsSinking
 #if defined(YR_X64_DX11)
@@ -4216,15 +4307,20 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 		&& !DiveDepth && !(GameExtensions::Sea::unified && GameExtensions::Sea::Submerged(*this))
 #endif
 	) {
+#if defined(YR_X64_DX11)
+		YR::ECS::ActorPassScope shadow(YR::ECS::ActorPass::Shadow);
+#endif
 		Point2D shadow_drawpoint = xdrawpoint;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// A lifted hovercraft no longer uses its bobbing locomotor. Reuse
 		// the projected offset for the hull, turret and barrel.
 		const auto shadowOffset = Locomotion->Shadow_Point();
+		if (!Vehicle_Draw_Current(this)) return;
 		const bool plainShadow = IsAttackedByLocomotor || Class->BalloonHover ||
 			Class->Speed == SPEED_TRACK || Class->Speed == SPEED_WHEEL;
 		key = plainShadow ? shadowbits : (shadowbits << 5) | ((shadowOffset.Y - 16) & 0x1f);
 		main_matrix = Locomotion->Shadow_Matrix(&key);
+		if (!Vehicle_Draw_Current(this)) return;
 #else
 		if (Class->BalloonHover) goto plain;
 		if (Class->Speed == SPEED_TRACK) goto plain;
@@ -4249,6 +4345,15 @@ plain:
 #endif
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const bool carried = IsInTransport;
+		shadow_drawpoint.Y -= YR::ECS::UnitDrawOrigin::TransportOffset(carried);
+		const int height = Get_Height_AGL();
+		if (carried && !IsOnBridge && height >= BRIDGE_LEPTON_HEIGHT &&
+			YR::ECS::UnitDrawLight::OverSpan({false}, height, Map[Get_Coord()])) {
+			shadow_drawpoint.Y -= 60;
+		}
+#else
 		if (IsInTransport) {
 			shadow_drawpoint.Y -= 14;
 		}
@@ -4264,6 +4369,7 @@ plain:
 				}
 			}
 		}
+#endif
 
 		Surface * shadow_surface;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4314,7 +4420,7 @@ plain:
 		}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (shadowTurret && IsClearlyVisibleTo(PlayerPtr)) {
+		if (shadowTurret && Vehicle_Draw_Current(this) && IsClearlyVisibleTo(PlayerPtr)) {
 			auto drawShadow=[&](const VoxelDataStruct* v,int part,int f,const Matrix3D& transform) {
 				if (!v || !v->VoxLib || !v->MotLib) return;
 				GameExtensions::PartShadowScope scope(part,f);
@@ -4324,22 +4430,16 @@ plain:
 			};
 			Matrix3D pivot=main_matrix;
 			GameExtensions::Battle::Pivot(pivot,*this,drawclass->TurretOffset,PIXELS_PER_LEPTON,4);
-			pivot.Rotate_Z(SecondaryFacing.Current().As_Radian32()-PrimaryFacing.Current().As_Radian32());
+			if (!Vehicle_Draw_Current(this)) return;
+			Matrix3D barrel;
+			YR::ECS::VehicleMount::Read(*this).Apply(pivot, barrel);
 			drawShadow(shadowTurret,1,shadowTurretFrame,pivot);
-			if (shadowBarrel) {
-				const Vector3 center=pivot.Get_Translation();
-				pivot.Translate(-center);
-				pivot.Rotate_Y(-BarrelPitch.Current().As_Radian32());
-				pivot.Translate(center);
-				drawShadow(shadowBarrel,2,0,pivot);
-			}
+			if (shadowBarrel && Vehicle_Draw_Current(this)) drawShadow(shadowBarrel,2,0,barrel);
 		}
 #endif
 	}
 
-#if defined(YR_X64_DX11)
-	if ((!projected || composited) && dirty.Is_Valid()) composite->Fill_Rect(dirty, 0);
-#else
+#if !defined(YR_X64_DX11)
 	composite->Fill_Rect(dirty, 0);
 #endif
 }
@@ -4366,6 +4466,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		(art == Class ? Get_Image_Data() : art->Get_Image_Data()));
 	if (!shapefile || shapefile->Get_Count() <= 0) return;
 	const double aeSHPScale=GameExtensions::PhobosSHPScale(*this);
+	if (!Vehicle_Draw_Current(this)) return;
 	const bool aeSHPGeometry=aeSHPScale!=1.;
 	// A terrain disguise is already the final SHP. Never composite the real turret over it.
 	if (disguise && disguise->Fetch_RTTI() != RTTI_UNITTYPE) {
@@ -4427,22 +4528,24 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 	if (art->IsTurretEquipped) {
 
 		Point2D drawpoint = xdrawpoint;
-		if (IsInTransport) {
-			drawpoint.Y -= 14;
-		}
-
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		const unsigned facing=(SecondaryFacing.Current().As_Dir32()+4)%32U;
+		drawpoint.Y -= YR::ECS::UnitDrawOrigin::TransportOffset(IsInTransport);
+		const unsigned facing=YR::ECS::UnitDrawFacing::ShapeFacing(SecondaryFacing.Current());
 		const auto* turret=GameExtensions::Battle::TurretImage(*this,*art,int(facing));
+		if (!Vehicle_Draw_Current(this)) return;
 		const auto turretFrame = facing + unsigned(art->Facings) * unsigned(art->WalkFrames);
 		if (!art->NoShadow && DrawShapeShadows && shapenum >= 0 && shapenum < shapefile->Get_Count() / 2 &&
 			!(GameExtensions::Sea::unified && GameExtensions::Sea::Submerged(*this))) {
+#if defined(YR_X64_DX11)
+			YR::ECS::ActorPassScope shadow(YR::ECS::ActorPass::Shadow);
+#endif
 			if (Class->JumpJet) drawpoint.Y += TacticalMap->Z_Lepton_To_Pixel(Get_Height_AGL());
 			GameExtensions::Battle::ShapePart part(2);
 			GameExtensions::Battle::ScaleScope scale;
 			const bool composite=TerrainPalette && aeSHPGeometry;
 			if (!composite && (aeSHPGeometry || GameExtensions::Battle::Enabled(YR_B_SHP))) {
 				const auto opt=GameExtensions::Battle::Picture(YR_B_SHP,this,shapenum+shapefile->Get_Count()/2,brightness,aeSHPScale);
+				if (!Vehicle_Draw_Current(this)) return;
 				scale.set(shapefile,opt.scale,aeSHPGeometry);
 			}
 #if defined(YR_X64_DX11)
@@ -4461,6 +4564,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 					GameExtensions::Battle::ScaleScope turretScale;
 					if (!composite && (aeSHPGeometry || GameExtensions::Battle::Enabled(YR_B_SHP))) {
 						const auto opt=GameExtensions::Battle::Picture(YR_B_SHP,this,int(facing)+32,brightness,aeSHPScale);
+						if (!Vehicle_Draw_Current(this)) return;
 						turretScale.set(turret,opt.scale,aeSHPGeometry);
 					}
 					Draw_Shape(*LogicalSurface,*NormalDrawer,turret,int(facing)+32,drawpoint,xcliprect,flags,NULL,Get_Z_Adjust()-2);
@@ -4468,28 +4572,38 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			}
 		}
 #else
+		if (IsInTransport) {
+			drawpoint.Y -= 14;
+		}
 		Draw_Shape(*LogicalSurface, *NormalDrawer, shapefile, shapenum + shapefile->Get_Count() / 2, drawpoint, xcliprect, ShapeFlags_Type(SHAPE_DARKEN | SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZGRAD), NULL, Get_Z_Adjust() - 2);
 #endif
 
+#if defined(YR_X64_DX11)
+		VehicleCanvas canvas(*this);
+		auto* old_surface = canvas.previous;
+#else
 		Surface * old_surface = LogicalSurface;
 		LogicalSurface = EightBitSurface;
-		Point2D pt = Point2D(128,128);
-
-		Matrix3D nmtx;
-		Rect srect = LogicalSurface->Get_Rect();
 		TerrainPalette = true;
 		UnitCompositeDirtyRect = RECT_NONE;
+#endif
+		Point2D pt = Point2D(128,128);
+		Matrix3D nmtx;
+		Rect srect = LogicalSurface->Get_Rect();
 
 		voxl = &art->AuxVoxel2;
 		if (voxl->VoxLib != NULL && voxl->MotLib != NULL) {
 			int key = -1;
 			Matrix3D mtx = Locomotion->Draw_Matrix(&key);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Vehicle_Draw_Current(this)) return;
 			GameExtensions::Battle::Pivot(mtx,*this,art->TurretOffset,.125f,5);
+			if (!Vehicle_Draw_Current(this)) return;
+			mtx.Rotate_Z(YR::ECS::UnitDrawFacing::Read(*this).RelativeYaw());
 #else
 			mtx.Translate_X(art->TurretOffset / 8);
-#endif
 			mtx.Rotate_Z(SecondaryFacing.Current().As_Radian32() - PrimaryFacing.Current().As_Radian32());
+#endif
 
 			nmtx = mtx;
 
@@ -4500,6 +4614,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// A borrowed turret does not grant its weapons to the vehicle.
 			const auto* weapon = Get_Class_Weapon_Data();
+			if (!Vehicle_Draw_Current(this)) return;
 			Vector3 flh = weapon ? Vector3(weapon->FireFLH.X / -8, 0, weapon->FireFLH.Z / -8) : Vector3(0, 0, 0);
 			nmtx.Translate(-flh);
 			FacingClass face = BarrelPitch;
@@ -4525,15 +4640,26 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 			nmtx.Rotate_Y(-face.Current().As_Radian32());
 			nmtx.Translate(flh);
 			nmtx.Translate(trans);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A payload weapon provider may have run since the pivot sample.
+			barrel_above_turret = YR::ECS::UnitDrawFacing::BarrelAbove(SecondaryFacing.Current());
+#else
 			barrel_above_turret = SecondaryFacing.Current().As_Dir4() > 0 && SecondaryFacing.Current().As_Dir4() < 3;
+#endif
 		}
 
 		// Draw the main shape.
 		Draw_Object(shapefile, shapenum, pt, srect, DIR_N, 256, 0, ZGRAD_GROUND, 0, brightness, 0, NULL, 0, Point2D(0, 0), ShapeFlags_Type(SHAPE_ALPHA|SHAPE_ZGRAD));
+#if defined(YR_X64_DX11)
+		if (!Vehicle_Draw_Current(this)) return;
+#endif
 
 		voxl = &art->AuxVoxel2;
 		if (voxl->VoxLib != NULL && voxl->MotLib != NULL && !barrel_above_turret) {
 			Draw_A_VXL(art->AuxVoxel2, 0, -1, 0, srect, pt, Get_Isometric_View_Matrix() * nmtx, brightness, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_ALPHA), 0);
+#if defined(YR_X64_DX11)
+			if (!Vehicle_Draw_Current(this)) return;
+#endif
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4550,6 +4676,7 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 					e.type_index = Class->Fetch_Heap_ID();
 					e.position = {Class->TurretOffset,0,0};
 					const auto r = GameExtensions::Battle::Decide(e);
+					if (!Vehicle_Draw_Current(this)) return;
 					const float x = r.value == 1 ? float(r.vx) : 0.f;
 					const float y = r.value == 1 ? float(r.vy) : 0.f;
 					const float z = r.value == 1 ? float(r.vz) : 0.f;
@@ -4574,12 +4701,16 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 #endif
 			Draw_Object(turretArt, drawnTurretFrame, turretPoint, srect, DIR_N, 256, 0, ZGRAD_GROUND, false, brightness, 0, NULL, 0, Point2D(0, 0), ShapeFlags_Type(SHAPE_NOTRANS|SHAPE_ALPHA|SHAPE_ZGRAD));
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!Vehicle_Draw_Current(this)) return;
 		}
 #endif
 
 		voxl = &art->AuxVoxel2;
 		if (voxl->VoxLib != NULL && voxl->MotLib != NULL && barrel_above_turret) {
 			Draw_A_VXL(art->AuxVoxel2, 0, -1, 0, srect, pt, Get_Isometric_View_Matrix() * nmtx, brightness, ShapeFlags_Type(SHAPE_NOTRANS|SHAPE_ZGRAD|SHAPE_ALPHA), 0);
+#if defined(YR_X64_DX11)
+			if (!Vehicle_Draw_Current(this)) return;
+#endif
 		}
 
 		int apparent_brightness = Apparent_Brightness(brightness);
@@ -4590,18 +4721,24 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 		if (IsIronCurtained()) compositeTint |= YR::View::ProtectionTint(*this);
 		if (Targeting_Airstrike()) compositeTint |= YR::View::AirstrikeTint(*this);
 		if (TechnoClass::Berzerk) compositeTint |= YR::View::ColorAddTint(Rule->BerserkColor);
-		if (GameExtensions::Battle::Enabled(YR_B_TINT))
+		if (GameExtensions::Battle::Enabled(YR_B_TINT)) {
 			compositeTint=GameExtensions::Battle::Tint(*this,compositeTint);
-		if (GameExtensions::Battle::Enabled(YR_B_COLORIZE))
+			if (!Vehicle_Draw_Current(this)) return;
+		}
+		if (GameExtensions::Battle::Enabled(YR_B_COLORIZE)) {
 			GameExtensions::Battle::Colorize(*this,YR_B_COLOR_TURRET,Map[Center_Coord().As_Cell()].Is_Shrouded(),
 				apparent_brightness,compositeTint);
+			if (!Vehicle_Draw_Current(this)) return;
+		}
 		Unit_Blit_Voxel(old_surface,xdrawpoint,xcliprect,apparent_brightness,compositeTint);
 #else
 		Unit_Blit_Voxel(old_surface, xdrawpoint, xcliprect, apparent_brightness, tint);
 #endif
+#if !defined(YR_X64_DX11)
 		LogicalSurface->Fill_Rect(UnitCompositeDirtyRect, 0);
 		LogicalSurface = old_surface;
 		TerrainPalette = false;
+#endif
 
 	} else {
 		if (Class->TooBigToFitUnderBridge && Is_Z_Fudge_Bridge() && Get_Z_Fudge_Column() == 0) {
@@ -4644,11 +4781,28 @@ int JumpjetLight(const FootClass& unit,int nativeBrightness,int height,int extra
 }
 #endif
 
+static int UnitDrawLevelLight()
+{
+	if (IonStormClass::Is_Ion_Storm_Active()) return Scen->IonLighting.LevelLight;
+	if (PsyDom::Active()) return Scen->DominatorLighting.LevelLight;
+	if (NukeFlash::IsFadingIn()) return Scen->NukeLighting.LevelLight;
+	return Scen->NormalLighting.LevelLight;
+}
+
 // FUNCTION: GAMEMD 0x0073CEC0
 void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 {
+#if defined(YR_X64_DX11)
+	YR::Display::RenderBodyScope body(*this);
+	if (!YR::Display::ActorCurrent(this)) return;
+#endif
 	static ShapeSet const * harvesting_shape = (ShapeSet const *)FileSystem::LoadFile("OREGATH.SHP", false);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto origin = YR::ECS::UnitDrawOrigin::Read(point, IonBlastYDrawOffset, IsInTransport);
+	const auto& raw_point = origin.raw;
+	const auto& adjusted_point = origin.body;
+#else
 	Point2D adjusted_point = point;
 	adjusted_point.Y -= IonBlastYDrawOffset;
 	Point2D raw_point = adjusted_point;
@@ -4656,6 +4810,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	if (IsInTransport) {
 		adjusted_point.Y += carryallOffsetY;
 	}
+#endif
 
 	Cell cell = PositionCell;
 
@@ -4668,7 +4823,22 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 	if (Visual_Character(false, NULL) != VISUAL_HIDDEN && !Deploying && !Undeploying) {
 #endif
 
-		TacticalMap->Add_To_Selectables((ObjectClass *)this, adjusted_point);
+#if defined(YR_X64_DX11)
+		// The carryall renders an off-map passenger only as attached art.
+		// It must not compete with the carrier for the player's click.
+		if (!IsInTransport || !IsInLimbo)
+#endif
+			TacticalMap->Add_To_Selectables((ObjectClass *)this, adjusted_point);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int height = Get_Height_AGL();
+		const auto position = YR::ECS::SpatialPosition::Read(*this);
+		auto* cptr = &Map[position.point];
+		const auto light = YR::ECS::UnitDrawLight::Read(position.layer, height, *cptr,
+			Map[cell], UnitDrawLevelLight, [this] { return In_Air(); });
+		const int extra = Rule->ExtraUnitLight;
+		const int brightness = GameExtensions::Battle::AirArt::JumpjetLight(*this, light.Brightness(extra), height, extra);
+		if (!Vehicle_Draw_Current(this)) return;
+#else
 		int height = Get_Height_AGL();
 		CellClass * cptr = &Map[Get_Coord()];
 
@@ -4677,17 +4847,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			(cptr->IsUnderBridge &&
 				(cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_N).IsUnderBridge ||
 				!cptr->IsBridgeEastWest && cptr->Adjacent_Cell(FACING_W).IsUnderBridge))) {
-			int light;
-			if (IonStormClass::Is_Ion_Storm_Active()) {
-				light = Scen->IonLighting.LevelLight;
-			} else if (PsyDom::Active()) {
-				light = Scen->DominatorLighting.LevelLight;
-			} else if (NukeFlash::IsFadingIn()) {
-				light = Scen->NukeLighting.LevelLight;
-			} else {
-				light = Scen->NormalLighting.LevelLight;
-			}
-			brightness = Map[cell].Brightness + 4 * light;
+			brightness = Map[cell].Brightness + 4 * UnitDrawLevelLight();
 		} else {
 			int offset = 0;
 			if (Map[cell].IsOvershadowed) {
@@ -4705,8 +4865,6 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			brightness = Map[cell].Brightness + offset;
 		}
 		brightness += Rule->ExtraUnitLight;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		brightness=GameExtensions::Battle::AirArt::JumpjetLight(*this,brightness,height,Rule->ExtraUnitLight);
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4717,8 +4875,12 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			Point2D pixel;
 			FacingType face = (FacingType)PrimaryFacing.Current().As_Dir8();
 			Coord_Pixel(Move_Coord(Render_Coord(), face, 30), pixel);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int row = 7 - face;
+#else
 			FacingType face2 = (FacingType)PrimaryFacing.Current().As_Dir8();
 			int row = 7 - face2;
+#endif
 			if (TemporalTargetingMe == NULL) {
 				if (!IsBeingWarpedOut()) {
 					if (!IsWarpingIn()) {
@@ -4729,13 +4891,16 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 						if (GameExtensions::Battle::Enabled(YR_B_AIR_DRAW) && IsClearlyVisibleTo(PlayerPtr)) {
 							const int ore=int(cptr->Tiberium_Type_Here());
 							const int id=GameExtensions::Battle::AirArt::Draw(*this,3,-2,ore,frame,row);
+							if (!Vehicle_Draw_Current(this)) return;
 							if (id==-1) shape=nullptr;
 							if (unsigned(id)<unsigned(AnimTypes.Count()) && AnimTypes[id]) {
 								const auto* art=static_cast<const ShapeSet*>(AnimTypes[id]->Get_Image_Data());
 								if (art && art->Get_Count()>0) {
 									shape=art;
 									drawer=GameExtensions::Battle::AirArt::GatherPalette(*AnimTypes[id],drawer);
+									if (!Vehicle_Draw_Current(this)) return;
 									frame=GameExtensions::Battle::AirArt::Draw(*this,4,frame%art->Get_Count(),ore,frame,row,art->Get_Count());
+									if (!Vehicle_Draw_Current(this)) return;
 								}
 							}
 						}
@@ -4750,11 +4915,15 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		}
 
 		UnitTypeClass * oldclass = Class;
+#if defined(YR_X64_DX11)
+		UnloadingArt artOverride(*const_cast<UnitClass*>(this));
+#else
 		if (Class->Harvester && IsDumping) {
 			if (Class->UnloadingClass != NULL) {
 				((UnitClass *)this)->Class = Class->UnloadingClass;
 			}
 		}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Select art once using the cell already queried for lighting. An
@@ -4771,6 +4940,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				IsClearlyVisibleTo(PlayerPtr) && Visual_Character()==VISUAL_NORMAL) {
 				if (auto* art=GameExtensions::Battle::UnitArt(*this,cptr->Land_Type()==LAND_WATER))
 					water=static_cast<UnitTypeClass*>(art);
+				if (!Vehicle_Draw_Current(this)) return;
 			}
 			if (water) drawclass = water;
 			else if (Deployed && Class->UnloadingClass && !(Observations && GameExtensions::ChargeModel(*this))) drawclass = Class->UnloadingClass;
@@ -4784,10 +4954,23 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			if (cargo && cargo->Transporter==this && cargo->Fetch_ID()==LiftedUnit && cargo->Techno_Type_Class() &&
 				cargo->Locomotion && GameExtensions::LiftRulesActive()) {
 				const auto pos=GameExtensions::Units::SlingPosition(*this);
+#if defined(YR_X64_DX11)
+				if (!Vehicle_Draw_Current(this)) return;
+				YR::ECS::ActorPassScope payload(YR::ECS::ActorPass::Payload);
+				std::optional<YR::Display::RenderActorScope> load;
+				if (YR::Display::RenderActorScope::Bound(this)) {
+					load.emplace(*cargo, YR::ECS::ActorPass::Payload, nullptr);
+					if (!YR::Display::ActorCurrent(cargo)) return;
+				}
+#endif
 				Point2D a,b;
-				TacticalMap->Coord_To_Pixel(PositionCoord,a);
-				TacticalMap->Coord_To_Pixel(pos,b);
-				auto hook=adjusted_point+(b-a);
+#if defined(YR_X64_DX11)
+				YR::Display::ProjectObject(*this, PositionCoord, a);
+#else
+				TacticalMap->Coord_To_Pixel(PositionCoord, a);
+#endif
+				TacticalMap->Coord_To_Pixel(pos, b);
+				auto hook = origin.Hook(a, b);
 				if (cargo->Fetch_RTTI()==RTTI_AIRCRAFT) {
 					// A suspended aircraft draws itself at the hook, like the
 					// native carryall draws its cargo.
@@ -4798,7 +4981,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 				else {
 					auto* ucargo=static_cast<UnitClass*>(cargo);
 					// The art-only call skips Draw_It's native sling offset.
-					if (ucargo->IsInTransport) hook.Y+=carryallOffsetY;
+					hook.Y += YR::ECS::UnitDrawOrigin::TransportOffset(ucargo->IsInTransport);
 					if (ucargo->Class->IsVoxel) {
 #ifdef YR_UNIT_GLB
 						if (auto* mesh=YR::Glb::Find(ucargo->Class))
@@ -4809,6 +4992,7 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 					} else ucargo->Unit_Draw_Shape(hook,cliprect,brightness,0,ucargo->Class);
 				}
 			}
+			if (!Vehicle_Draw_Current(this)) return;
 		}
 		if (CurrentTube == TUBE_NONE) {
 			auto* unit = const_cast<UnitClass*>(this);
@@ -4844,13 +5028,21 @@ void UnitClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 		}
 #endif
 
+#if defined(YR_X64_DX11)
+		artOverride.Restore();
+		if (!Vehicle_Draw_Current(this)) return;
+#else
 		((UnitClass *)this)->Class = oldclass;
+#endif
 
 		if (Flagged != HOUSE_NONE) {
 			Draw_Shape(*LogicalSurface, *ColorSchemes[Houses[Flagged]->Scheme]->Converter, (ShapeSet const *)FileSystem::LoadFile("FLAGFLY.SHP", false), Frame % 14, raw_point, cliprect, ShapeFlags_Type(0xa00), NULL, 0, ZGRAD_GROUND, brightness);
 		}
 
 		BASECLASS::Draw_It(raw_point, cliprect);
+#if defined(YR_X64_DX11)
+		if (!Vehicle_Draw_Current(this)) return;
+#endif
 
 		if (TargetingLaserTimer != 0) {
 			Draw_Target_Laser();
@@ -6919,12 +7111,20 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which, bool check_
 BulletClass * UnitClass::Fire_At(AbstractClass * target, int which)
 {
 	BulletClass * bullet = NULL;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* weap = YR::ECS::WeaponAt(*this,which);
+#else
 	WeaponTypeClass const * weap = Get_Class_Weapon_Data(which)->Weapon;
+#endif
 	if (weap == NULL) return(NULL);
 
 	bool sync = false;
 	if (which == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int burst = YR::ECS::LaunchPattern::SyncPhase(BurstIndex,weap->Burst);
+#else
 		int burst = BurstIndex % weap->Burst;
+#endif
 		int frame = burst < 2 ? Class->FiringSyncFrame[burst] : -1;
 		sync = FiringSyncDelay != -1 && frame != -1;
 	}
@@ -8198,6 +8398,7 @@ void UnitClass::Detach(AbstractClass const * target, bool all)
 // FUNCTION: GAMEMD 0x00744720
 void UnitClass::RegisterDestruction(TechnoClass * source)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (Tag != NULL) {
 		if (EnteredByInfType == INFANTRY_NONE || !Tag->Is_To_Inherit()) {
 			if (source != NULL) {
@@ -8211,6 +8412,7 @@ void UnitClass::RegisterDestruction(TechnoClass * source)
 			}
 		}
 	}
+#endif
 	BASECLASS::RegisterDestruction(source);
 }
 
@@ -8601,15 +8803,29 @@ bool UnitClass::INoticeSink_Unknown(DWORD unknown, DWORD unknown2)
 // UnitClass::Captured
 bool UnitClass::Captured(HouseClass * newowner, bool announce)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!newowner || !House) return false;
+#endif
 	if (newowner != House) {
 		UnitClass * follower = FollowingMe;
 		IsFollowing = false;
 		if (follower != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			YR::Common::Engine::CaptureDependent(*follower, newowner, true, [this, follower] {
-				FollowingMe = follower;
-				follower->IsFollowing = true;
-			});
+			if (follower==this || YR::ECS::CaptureTrain::Visiting(follower)) {
+				FollowingMe=nullptr;
+			} else if (!YR::ECS::CaptureTrain::Visiting(this)) {
+				const auto* before=House;
+				const YR::ECS::CaptureTurn leader(*this), car(*follower);
+				const YR::ECS::CaptureTrain chain(leader);
+				YR::Common::Engine::CaptureDependent(*follower, newowner, true, [&] {
+					// A trigger can attach another car or move this one to
+					// another leader. Do not resurrect the old relationship.
+					if (!leader.Current(before) || FollowingMe!=follower) return;
+					if (car.Current(newowner)) follower->IsFollowing=true;
+					else FollowingMe=nullptr;
+				});
+				if (!leader.Current(before)) return false;
+			}
 #else
 			follower->Captured(newowner, true);
 			FollowingMe = follower;
@@ -8803,6 +9019,11 @@ void UnitClass::ClearDisguise(void)
 // FUNCTION: GAMEMD 0x00746750
 bool UnitClass::IsDisguisedAs(HouseClass * house) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::Detection::Fooled(*this,house,[this](HousesType slot) {
+		return Map[Center_Coord().As_Cell()].Is_Disguise_Sensed(slot);
+	});
+#else
 	if (IsDisguised()) {
 		CellClass * cell = &Map[Center_Coord().As_Cell()];
 		if (!House->Is_Ally(house) && !cell->Is_Disguise_Sensed(house->HeapID)) {
@@ -8813,6 +9034,7 @@ bool UnitClass::IsDisguisedAs(HouseClass * house) const
 		}
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00746810

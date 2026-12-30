@@ -3,6 +3,7 @@
 #include "game/engine_relations.h"
 #include "examples/active_buildings.h"
 #include "capmgr.h"
+#include "slavemgr.h"
 #include "partsys.h"
 #include "particle.h"
 #include "ptype.h"
@@ -417,6 +418,205 @@ void Run(HouseClass& a, HouseClass& b)
 }
 }
 
+// Exercise native transfer, registration and house tracking. Only the
+// synchronous loss action and map sensor writes are replaced.
+static void CheckCaptureTurns(HouseClass& from, HouseClass& to)
+{
+    struct Car : UnitClass {
+        int lost{}, added{}, removed{};
+        UnitClass *leader{}, *replacement{};
+        void (*action)(Car&){};
+        bool replaceOnAdd{};
+        static bool Replace(UnitClass& actor) {
+            return TargetTracker.Remove_Index(actor.Fetch_ID()) &&
+                TargetTracker.Add_Index(actor.Fetch_ID(), &actor);
+        }
+        void RegisterDestruction(TechnoClass* attacker) override {
+            ++lost;
+            if (action) action(*this);
+            else UnitClass::RegisterDestruction(attacker);
+        }
+        void AddSensorsAt(Cell) override {
+            ++added;
+            if (replaceOnAdd) Check(Replace(*this), "E12 replace registration during sensor activation");
+        }
+        void RemoveSensorsAt(Cell) override { ++removed; }
+    };
+    UnitTypeClass type("API_CHAIN");
+    type.SensorsSight = 1;
+    TransferObject<Car> engine, car, extra;
+    const auto key = TypeKey::From(type);
+    for (auto* u : {&engine, &car, &extra}) {
+        u->Class = &type;
+        u->IsActive = true;
+        u->Strength = 100;
+        u->Set_Owner(&from);
+        from.Tracking_Add(u);
+    }
+    count = 0;
+    Check(!engine.Captured(nullptr, false) && !engine.Captured(&from, false) &&
+        !engine.lost && !engine.removed && !engine.added && !count,
+        "E12 empty and same-owner capture leave sensors and notices alone");
+
+    engine.FollowingMe = &car;
+    car.IsFollowing = true;
+    car.leader = &engine;
+    car.action = [](Car& c) { Check(Car::Replace(c), "E12 retire and reuse car address and ID"); };
+    const auto original = Reference(car);
+    Check(engine.Captured(&to, false) && car.lost == 1 && car.removed == 1 && !car.added &&
+        !engine.FollowingMe && !car.IsFollowing && car.House == &from &&
+        Resolve(original).status == LookupStatus::Expired && count == 1 &&
+        events[0].subject.id == engine.Fetch_ID(),
+        "E12 the previous car registration cannot restore sensors, relink, or emit ownership");
+    Check(Owned(from, key) == 2 && Owned(to, key) == 1 && engine.added == 1 && engine.removed == 1,
+        "E12 rejected dependent changes only the leader's owner and sensor accounting");
+
+    count = 0;
+    Check(engine.Captured(&from, false), "E12 return the engine for a new independent handoff");
+    car.action = [](Car& c) { c.IsActive = false; };
+    engine.FollowingMe = &car;
+    car.IsFollowing = true;
+    Check(engine.Captured(&to, false) && !car.added && !engine.FollowingMe &&
+        !car.IsFollowing && !car.IsActive && count == 2,
+        "E12 an inactive dependent without a new registration is not reattached");
+    car.IsActive = true;
+    Check(engine.Captured(&from, false), "E12 restore the leader after a retired dependent");
+
+    count = 0;
+    car.action = [](Car& c) {
+        c.leader->FollowingMe = c.replacement;
+        c.replacement->IsFollowing = true;
+    };
+    car.replacement = &extra;
+    engine.FollowingMe = &car;
+    car.IsFollowing = true;
+    Check(engine.Captured(&to, false) && engine.FollowingMe == &extra &&
+        extra.IsFollowing && extra.House == &from && !extra.lost && !car.IsFollowing &&
+        car.House == &to && count == 2 && events[0].ownership == OwnerReason::Dependent &&
+        events[1].ownership == OwnerReason::Capture,
+        "E12 an attachment changed by the loss action wins and is not traversed again");
+
+    count = 0;
+    engine.FollowingMe = &car;
+    car.IsFollowing = true;
+    extra.IsFollowing = false;
+    car.action = [](Car& c) { Check(Car::Replace(*c.leader), "E12 re-register leader during car loss"); };
+    const int prior = engine.lost;
+    engine.RetainMoveTarget = 7;
+    Check(!engine.Captured(&from, false) && engine.lost == prior && engine.RetainMoveTarget == 7 &&
+        engine.House == &to && !car.IsFollowing && car.House == &from && count == 1,
+        "E12 a replaced leader cannot continue the pending move order or take ownership");
+    engine.FollowingMe = nullptr;
+    car.action = nullptr;
+    count = 0;
+    engine.replaceOnAdd = true;
+    Check(!engine.Captured(&from, false) && engine.House == &from && engine.RetainMoveTarget == 7 &&
+        !count && Owned(from, key) == 3 && Owned(to, key) == 0,
+        "E12 a replaced sensor recipient cannot inherit a notification or order reset");
+    engine.replaceOnAdd = false;
+
+    count = 0;
+    engine.FollowingMe = &car;
+    car.FollowingMe = &extra;
+    extra.FollowingMe = &engine;
+    Check(engine.Captured(&to, false) && count == 3 &&
+        events[0].subject.id == extra.Fetch_ID() && events[1].subject.id == car.Fetch_ID() &&
+        events[2].subject.id == engine.Fetch_ID() && !engine.IsFollowing &&
+        engine.FollowingMe == &car && car.IsFollowing && car.FollowingMe == &extra &&
+        extra.IsFollowing && !extra.FollowingMe && !engine.RetainMoveTarget &&
+        Owned(to, key) == 3 && !Owned(from, key),
+        "E12 terminate a back edge and complete each original train member once in tail-first order");
+    Check(engine.Captured(&from, false) && count == 6 && car.IsFollowing && extra.IsFollowing &&
+        Owned(from, key) == 3 && !Owned(to, key),
+        "E12 a subsequent train transfer starts with an empty recursion path");
+    for (auto* u : {&engine, &car, &extra}) {
+        u->FollowingMe = nullptr;
+        u->IsFollowing = false;
+        u->House->Tracking_Remove(u);
+        u->Class = nullptr;
+    }
+}
+
+// The owner's House changes before its dependent actors. During that gap
+// an active unit is no longer counted by A, and not yet counted by B.
+static void CheckRecapturedMiner(HouseClass& from, HouseClass& intermediate)
+{
+    struct Worker : InfantryClass {
+        HouseClass* destination{};
+        bool nested{};
+        void RegisterDestruction(TechnoClass* attacker) override {
+            if (!destination) return InfantryClass::RegisterDestruction(attacker);
+            auto* next = destination;
+            destination = nullptr;
+            nested = SlaveOwner->Captured(next, false);
+        }
+    };
+    HouseTypeClass lastType("API_LAST");
+    HouseClass last(&lastType);
+    UnitTypeClass type("API_MINER");
+    InfantryTypeClass workerType("API_WORKER");
+    type.MaxStrength = type.Cost = 100;
+    const auto key = TypeKey::From(type);
+    const int before = intermediate.TotalOwnedVehicleCost;
+    const int initial = from.TotalOwnedVehicleCost;
+    const int final = last.TotalOwnedVehicleCost;
+    TransferUnit stay, move;
+    TransferObject<Worker> worker;
+    SlaveManagerClass manager;
+    for (auto* u : {&stay, &move}) {
+        auto& house = u == &stay ? intermediate : from;
+        u->Class = &type;
+        u->Set_Owner(&house);
+        u->IsActive = u->IsDown = true;
+        u->Strength = 100;
+        u->LastAdjacencyCell = Cell(0, 0);
+        house.Tracking_Add(u);
+        u->IsInLimbo = false;
+        house.Tracking_Active_Add(u, false);
+    }
+    const int withStay = intermediate.TotalOwnedVehicleCost;
+    worker.Class = &workerType;
+    worker.Set_Owner(&from);
+    from.Tracking_Add(&worker);
+    worker.SlaveOwner = &move;
+    worker.destination = &last;
+    manager.Owner = &move;
+    manager.SlaveType = &workerType;
+    manager.SlaveCount = 1;
+    auto* node = new SlaveManagerClass::SlaveControl{};
+    node->Slave = &worker;
+    node->State = 0;
+    manager.SlaveNodes.Add(node);
+    move.SlaveManager = &manager;
+    count = 0;
+    Check(!move.Captured(&intermediate, false) && worker.nested && worker.House == &last &&
+        move.House == &last && count == 2 && events[0].subject.id == worker.Fetch_ID() &&
+        events[1].subject.id == move.Fetch_ID() && events[0].ownerId == last.Fetch_ID() &&
+        events[1].ownerId == last.Fetch_ID(),
+        "E12 nested slave loss commits the final ownership pair without an intermediate notice");
+    Check(!Active(from, key) && !Owned(from, key) && Active(intermediate, key) == 1 &&
+        Owned(intermediate, key) == 1 && Active(last, key) == 1 && Owned(last, key) == 1,
+        "E12 an intermediate house cannot debit its existing miner for a pending arrival");
+    Check(withStay > before && intermediate.TotalOwnedVehicleCost == withStay &&
+        from.TotalOwnedVehicleCost == initial && last.TotalOwnedVehicleCost == final + type.Cost_Of(&last),
+        "E12 recapture preserves all three active vehicle budgets");
+    move.SlaveManager = nullptr;
+    node->Slave = nullptr;
+    worker.SlaveOwner = nullptr;
+    worker.House->Tracking_Remove(&worker);
+    worker.Class = nullptr;
+    for (auto* u : {&stay, &move}) {
+        u->House->Tracking_Active_Remove(u, false);
+        u->House->Tracking_Remove(u);
+        u->IsInLimbo = true;
+        u->IsDown = false;
+        u->Class = nullptr;
+    }
+    Check(intermediate.TotalOwnedVehicleCost == before && last.TotalOwnedVehicleCost == final &&
+        !Active(intermediate, key) && !Active(last, key),
+        "E12 retiring both miners after recapture leaves no active ownership debt");
+}
+
 void CheckTransfers()
 {
     HouseTypeClass fromType("API_FROM"), toType("API_TO");
@@ -516,6 +716,10 @@ void CheckTransfers()
     CheckFootCapture<AircraftClass>(from, to, plane);
     CheckBuilding(from, to);
     Check(StopObservingObjects(2, CheckOwnerNotice) && valid, "ownership snapshots resolve during callback");
+    count = 0;
+    CheckCaptureTurns(from, to);
+    count = 0;
+    CheckRecapturedMiner(from, to);
     count = 0;
     RiderReturn::Run(from, to);
     Check(valid, "P01 N073 all rider notifications have live registrations until removal");

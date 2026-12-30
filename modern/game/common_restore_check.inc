@@ -109,6 +109,8 @@ static void TechnoOrder() {
     struct Spy : UnitClass {
         int *sequence{};
         int called{};
+        bool Restore_Mission() override { called = ++*sequence; return false; }
+        void Assign_Target(AbstractClass* next) override { TarCom = next; }
         void Detach(AbstractClass const *, bool) override { called = ++*sequence; }
     };
     UnitClass target;
@@ -142,8 +144,69 @@ static void TechnoOrder() {
         loaded[0] == &first && feet[0] == &first && loaded[1] == &second && feet[1] == &second &&
         ObjectLinks::Dispatch(&target, true) == 2 && first.called == 1 && second.called == 2,
         "loaded selection, mobile and target invalidation order follows the saved list");
-    first.TarCom = nullptr;
-    second.TarCom = nullptr;
+    sequence = 0;
+    target.BecomeUntargetable();
+    Check(sequence == 2 && second.called == 1 && first.called == 2 && !second.TarCom && !first.TarCom,
+        "E12 attack release follows reverse saved techno order, not allocation order");
+}
+
+// Rebuild both sides from native images. Malformed requests must fail before
+// a destructor can see a saved address or a partially fixed-up ownership graph.
+static void OwnedSlots() {
+    enum class Image { Planner, PathTwice, SuperTwice, WrongType, Good };
+    auto restore = [](Image mode) {
+        HouseClass source;
+        source.Paths[0] = new WaypointPathClass;
+        auto* power = new SuperClass;
+        power->House = &source;
+        source.SuperWeapon.Add(power);
+        if (mode == Image::PathTwice) source.Paths[1] = source.Paths[0];
+        if (mode == Image::SuperTwice) source.SuperWeapon.Add(power);
+        if (mode == Image::Planner) source.Expansion.step = 1025;
+        StreamFixture image;
+        const bool stored = SUCCEEDED(source.Save(&image, FALSE));
+        source.Paths[1] = nullptr;
+        if (mode == Image::SuperTwice) source.SuperWeapon.Delete_Index(source.SuperWeapon.Count() - 1);
+        if (!stored || FAILED(source.Paths[0]->Save(&image, FALSE)) || FAILED(power->Save(&image, FALSE)) ||
+            FAILED(image.Seek({}, STREAM_SEEK_SET, nullptr))) return false;
+
+        WaypointPathClass path;
+        SuperClass restored;
+        HouseClass copy;
+        SwizzleLoadScope scope;
+        const auto loaded = copy.Load(&image);
+        bool ok = !copy.Paths[0] && !copy.Paths[1];
+        if (mode == Image::Planner) {
+            ok = ok && loaded == STG_E_INVALIDHEADER && Swizzler.Reset() == STG_E_INVALIDHEADER;
+        } else {
+            ok = ok && SUCCEEDED(loaded) && SUCCEEDED(path.Load(&image)) &&
+                copy.SuperWeapon.Count() == 1 + int(mode == Image::SuperTwice) && !copy.SuperWeapon[0];
+            if (mode == Image::WrongType) {
+                ok = ok && SUCCEEDED(Swizzler.Announce(reinterpret_cast<SwizzleID>(power), &source, RTTI_HOUSE));
+            } else {
+                ok = ok && SUCCEEDED(restored.Load(&image));
+            }
+            const auto result = Swizzler.Reset();
+            if (mode == Image::Good) {
+                ok = ok && SUCCEEDED(result) && copy.Paths[0] == &path &&
+                    copy.SuperWeapon[0] == &restored && restored.House == &copy;
+            } else {
+                ok = ok && result == (mode == Image::WrongType ? DISP_E_TYPEMISMATCH : STG_E_INVALIDHEADER) &&
+                    !copy.Paths[0] && !copy.Paths[1] && !copy.SuperWeapon[0] && !restored.House &&
+                    (mode != Image::SuperTwice || !copy.SuperWeapon[1]);
+            }
+        }
+        // The fixture owns the replacements on its stack.
+        copy.Paths[0] = copy.Paths[1] = nullptr;
+        copy.SuperWeapon.Clear();
+        restored.House = nullptr;
+        return ok;
+    };
+    Check(restore(Image::Planner), "E12 early planner rejection disarms saved path addresses");
+    Check(restore(Image::PathTwice), "E12 duplicate house paths leave all ownership slots unbound");
+    Check(restore(Image::SuperTwice), "E12 duplicate supers reject the entire ownership graph");
+    Check(restore(Image::WrongType), "E12 a wrong super type cannot publish a valid sibling path");
+    Check(restore(Image::Good), "E12 retry rebinds paths, supers and the reciprocal house link");
 }
 
 static void HouseState() {
@@ -162,7 +225,12 @@ static void HouseState() {
             test(h.PBQuantity) && test(h.PUQuantity) && test(h.PIQuantity) && test(h.PAQuantity);
     };
     all(source, [](CounterClass &c) { c.Increment(3); return true; });
-    EachField("house propagates base, twelve counters, graph and startup field failures and can reload",
+    source.CapturedBuildings.Populate_Unit_Count(700);
+    source.CapturedBuildings.Increment_Unit_Total(699);
+    source.DestroyedUnits.Populate_Unit_Count(513);
+    source.DestroyedUnits.Increment_Unit_Total(512);
+    source.DestroyedUnits.Increment_Unit_Total(512);
+    EachField("house propagates truncated statistics, counters, graph and startup fields and can reload",
         [&](IStream *stream) { return source.Save(stream, FALSE); },
         [&](IStream *stream, bool complete) {
             HouseClass copy;
@@ -178,6 +246,10 @@ static void HouseState() {
                 copy.Base.OuterCells.Count() == 1 && copy.ScoutNodes.Count() == 1 &&
                 copy.ScoutNodes[0].House == &copy && copy.StartingUnits.Count() == 1 &&
                 copy.StartingUnits[0]->CellID == Cell(9, 10) &&
+                copy.CapturedBuildings.Get_Unit_Count() == 700 &&
+                copy.CapturedBuildings.Get_All_Totals() != source.CapturedBuildings.Get_All_Totals() &&
+                copy.CapturedBuildings.Get_All_Totals()[699] == 1 &&
+                copy.DestroyedUnits.Get_Unit_Count() == 513 && copy.DestroyedUnits.Get_All_Totals()[512] == 2 &&
                 all(copy, [](CounterClass &c) { return c.Value(3) == 1 && c.Total() == 1; });
         });
 }
@@ -953,15 +1025,66 @@ static void UnownedRecords() {
     new TEventClass;
     new WaypointPathClass;
     auto *super = new SuperClass;
-    AnimPtrTracker.Add(super); // Load subscribed, but its animation was never fixed up.
+    // No fixed-up animation exists, as in a failed in-place load.
+    ObjectLinks::RestoreAnimationWatch(super, true);
     new SlaveManagerClass;
     Check(Actions.Count() == 1 && Events.Count() == 1 && WaypointPaths.Count() == 1 &&
-        SuperWeapons.Count() == 1 && SlaveManagers.Count() == 1 && AnimPtrTracker.Count() == 1,
+        SuperWeapons.Count() == 1 && SlaveManagers.Count() == 1 && ObjectLinks::Unresolved(super) && !AnimPtrTracker.Count(),
         "unresolved records exist before owner fixups");
-    NativeSave::DiscardUnownedRecords();
+    NativeSave::DiscardWorldRecords(NativeSave::RestoreOwnership::Pending, [&] {
+        Check(empty(), "E12 a rejected fixup discards unowned records before map disposal");
+    });
     Check(empty(), "failed world releases unowned triggers, paths, supers and slave managers");
     NativeSave::DiscardUnownedRecords();
     Check(empty(), "repeated cleanup leaves no unowned records");
+
+    // A later refusal leaves each restored link live. Exercise the engine
+    // destructors in their actual order, without initializing graphics.
+    const bool wasActive = GameActive;
+    GameActive = false;
+    HouseTypeClass faction("ROLLBACK");
+    auto* house = new HouseClass(&faction);
+    auto* trigger = new TriggerTypeClass("ROLLBACK_TR");
+    trigger->FirstAction = new TActionClass;
+    trigger->FirstEvent = new TEventClass;
+    house->Paths[0] = new WaypointPathClass;
+    auto* power = new SuperClass;
+    power->House = house;
+    house->SuperWeapon.Add(power);
+    auto* carrier = new UnitClass;
+    auto* manager = new SlaveManagerClass;
+    carrier->SlaveManager = manager;
+    manager->Owner = carrier;
+    // Stand in for a slot whose prior occupant was already retired. No
+    // manager is allowed to write a release into the replacement worker.
+    UnitClass other;
+    InfantryClass replacement;
+    replacement.SlaveOwner = &other;
+    auto* slot = new SlaveManagerClass::SlaveControl{};
+    slot->Slave = &replacement;
+    slot->State = 0;
+    manager->SlaveCount = 1;
+    manager->SlaveNodes.Add(slot);
+    new TActionClass;
+    new TEventClass;
+    new WaypointPathClass;
+    new SuperClass;
+    new SlaveManagerClass;
+    NativeSave::DiscardWorldRecords(NativeSave::RestoreOwnership::Linked, [&] {
+        YR::Common::Engine::MapDisposal disposal;
+        Check(Actions.Count() == 2 && Events.Count() == 2 && WaypointPaths.Count() == 2 &&
+            SuperWeapons.ID(power) >= 0 && SlaveManagers.ID(manager) >= 0,
+            "E12 linked owners retain their live children when a module rejects activation");
+        delete carrier;
+        delete house;
+        delete trigger;
+        Check(Actions.Count() == 1 && Events.Count() == 1 && WaypointPaths.Count() == 1 &&
+            SuperWeapons.Count() == 1 && SlaveManagers.Count() == 1 && replacement.SlaveOwner == &other,
+            "E12 inactive world disposal releases only owned records without gameplay writes");
+    });
+    replacement.SlaveOwner = nullptr;
+    Check(empty(), "E12 linked rollback drains remaining orphan records after their owners");
+    GameActive = wasActive;
 }
 
 static void RestoreRegistries() {
@@ -1214,6 +1337,7 @@ static void CheckCommonRestore(HouseClass& other) {
     RestoreFailures::OreSchedule();
     RestoreFailures::TypeRetirement(other);
     HouseTypeClass country("RG_COUNTRY");
+    TagTypeClass label("RG_SIGNAL");
     BuildingTypeClass type("RG_PLANT"), upgrade("RG_UP");
     type.MaxStrength = 100;
     type.ToBuild = RTTI_UNITTYPE;
@@ -1275,6 +1399,8 @@ static void CheckCommonRestore(HouseClass& other) {
         start.Commit();
         HouseClass source;
         source.Class = &country;
+        TagClass marker(&label);
+        source.HouseTags.Add(&marker);
         source.Credits = 731;
         source.DidRepair = true;
         source.RepairTimer = 37;
@@ -1282,6 +1408,7 @@ static void CheckCommonRestore(HouseClass& other) {
         source.ScoutNodes.Add(ScoutStruct(&other));
         source.ScoutNodes[0].IsScouted = true;
         CommonSyncChecks::Site building(type, source);
+        building.Attach_Tag(&marker);
         building.Strength = 67;
         building.ShieldProfile = 42;
         building.ShieldPoints = 13;
@@ -1300,8 +1427,11 @@ static void CheckCommonRestore(HouseClass& other) {
         before = Reference(building);
         auto* root = &source;
         saved = before.generation && SUCCEEDED(Write_Exact(stream, &root, sizeof(root))) &&
-            SUCCEEDED(source.Save(stream, FALSE)) && SUCCEEDED(building.Save(stream, FALSE));
+            SUCCEEDED(source.Save(stream, FALSE)) && SUCCEEDED(building.Save(stream, FALSE)) &&
+            SUCCEEDED(marker.Save(stream, FALSE));
         continuous = replay(building);
+        source.HouseTags.Clear();
+        building.Attach_Tag(nullptr);
         source.Buildings.Delete(&building);
         building.Upgrades[0] = nullptr;
         building.UpgradeLevel = 0;
@@ -1314,6 +1444,7 @@ static void CheckCommonRestore(HouseClass& other) {
         load.Begin(GAME_NORMAL);
         SwizzleLoadScope scope;
         // Heap destinations cannot reuse the source objects' stack addresses.
+        auto marker = std::make_unique<TagClass>(&label);
         auto house = std::make_unique<HouseClass>();
         auto image = std::make_unique<unsigned char[]>(sizeof(BuildingClass));
         auto* site = new (image.get()) BuildingClass(NoInitClass());
@@ -1324,15 +1455,18 @@ static void CheckCommonRestore(HouseClass& other) {
         GasSystem = nullptr;
         const bool read = SUCCEEDED(stream->Seek({}, STREAM_SEEK_SET, nullptr)) &&
             SUCCEEDED(NativeSave::ReadSwizzledReference(stream, PlayerPtr, RTTI_HOUSE, NativeSave::Presence::Required)) &&
-            SUCCEEDED(house->Load(stream)) && SUCCEEDED(site->Load(stream));
-        const bool slots = read && house->ScoutNodes.Count() == 2 && house->Buildings.Count() == 1 &&
+            SUCCEEDED(house->Load(stream)) && SUCCEEDED(site->Load(stream)) && SUCCEEDED(marker->Load(stream));
+        const bool slots = read && house->HouseTags.Count() == 1 &&
+            house->ScoutNodes.Count() == 2 && house->Buildings.Count() == 1 &&
             site->CurrentTargets.Count() == 1 && site->CurrentTargetThreatValues.Count() == 1 &&
             site->AttackedTargets.Count() == 1;
-        Check(slots && !PlayerPtr && !house->ScoutNodes[0].House && !house->ScoutNodes[1].House &&
+        Check(slots && !PlayerPtr && !site->Tag && !house->HouseTags[0] && !marker->Class &&
+            !house->ScoutNodes[0].House && !house->ScoutNodes[1].House &&
             !site->CurrentTargets[0] && !site->AttackedTargets[0] &&
             !house->Buildings[0] && !site->House && !site->ArchivedTarget && !site->Class && !site->Upgrades[0] &&
             !Reference(*site).generation, "native graph holds all references until swizzle");
         Swizzle_Here_I_Am(reinterpret_cast<SwizzleID>(&country), &country);
+        Swizzle_Here_I_Am(reinterpret_cast<SwizzleID>(&label), &label);
         Swizzler.Announce(reinterpret_cast<SwizzleID>(&type), &type,
             fixture == Fixture::WrongClass ? RTTI_UNITTYPE : type.Fetch_RTTI());
         if (read) site->Effects.Tick(*site); // Unresolved definition must never be dereferenced.
@@ -1385,17 +1519,24 @@ static void CheckCommonRestore(HouseClass& other) {
                 Resolve(after).object == site, "restore graph invalidates same-ID references across loads");
             Check(replay(*site) == continuous && !site->Effects.Query(effect).stacks,
                 "each post-load distributed selection and CRC matches uninterrupted play");
+            const bool sameTag = marker->Class == &label && marker->AttachCount == 1 &&
+                site->Tag == marker.get() && house->HouseTags[0] == marker.get();
+            Detach_This_From_All(marker.get(), true);
+            Check(sameTag && !site->Tag && !house->HouseTags.Count() && !marker->AttachCount,
+                "E12 restored house and factory detach from the relocated shared tag exactly once");
             const bool self = site->ArchivedTarget == site;
             ObjectLinks::Dispatch(site, true);
             Check(self && !site->ArchivedTarget, "restored receiver subscribes to relocated address");
             PlayerPtr = nullptr;
         } else {
-            Check(slots && !PlayerPtr && !site->House && !site->Class && !site->Upgrades[0] && !site->CurrentTargets[0] &&
+            Check(slots && !PlayerPtr && !site->Tag && !house->HouseTags[0] && !marker->Class &&
+                !site->House && !site->Class && !site->Upgrades[0] && !site->CurrentTargets[0] &&
                 !house->Buildings[0] && !Index::Upgrade(*house, upgrade.HeapID),
                 "failed relocation publishes neither roots, target slots nor derived indexes");
             NativeSave::DiscardScenarioReferences();
             Check(!complete && !PlayerPtr && !GasSystem, "native graph failure discards roots");
         }
+        house->HouseTags.Clear(); // Marker lifetime belongs to the fixture.
         // No world placement took place. Failed loads must be destructible as-is.
         house->Buildings.Clear();
         if (SUCCEEDED(status)) {

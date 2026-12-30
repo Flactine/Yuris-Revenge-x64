@@ -15,12 +15,12 @@ struct ScenePresentation {
     bool rgb888{};
 };
 
-// Lives on the window stack for one Draw_Then_Present callback. Only the
-// final compositor settings travel out of the source borrow. Raster output
-// remains owned by the presenter that created it.
+// One-shot claim on an installed raster. Neither the views nor their
+// immutable composition settings leave the presenter. A worker result can
+// be collected just before Draw_Then_Present, a sync result inside it.
 struct PendingSceneComposition {
-    ScenePresentation settings{};
-    std::uint64_t device{};
+    std::uint64_t device{}, serial{};
+    explicit operator bool() const noexcept { return device && serial; }
 };
 
 inline bool UseSealedFrame() noexcept

@@ -65,6 +65,11 @@
 #include "debugpage.h"
 #include "dsurface.h"
 #include "empulse.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "radsite.h"
+#include "disklaser.h"
+#include "wave.h"
+#endif
 #include "factory.h"
 #include "getcpu.h"
 #include "globals.h"
@@ -2578,6 +2583,7 @@ void Compute_Game_CRC(void)
 		Add_CRC(&DAT_00AC51FC, rulesCRC());
 	}
 	Add_CRC(&DAT_00AC51FC, TargetTracker.PowerSequence());
+    if (const auto dose=RadSiteClass::Sync_Word()) Add_CRC(&DAT_00AC51FC,dose);
 	if (const auto high=GameExtensions::LayerOrder::Watermark()) {
 		Add_CRC(&DAT_00AC51FC,uint32_t(high));
 		Add_CRC(&DAT_00AC51FC,uint32_t(high>>32));
@@ -2650,6 +2656,15 @@ void Compute_Game_CRC(void)
 				Add_CRC(&DAT_00AC51FC, bullet->FiringOwnerSlot);
 				Add_CRC(&DAT_00AC51FC, bullet->FiringOwnerID);
 			}
+		} else if (objp->RTTI==RTTI_VOXELANIM) {
+			const auto& piece=*static_cast<const VoxelAnimClass*>(objp);
+			Add_CRC(&DAT_00AC51FC, piece.Class ? piece.Class->Fetch_ID() : -1);
+			Add_CRC(&DAT_00AC51FC, piece.House ? piece.House->Fetch_ID() : -1);
+			Add_CRC(&DAT_00AC51FC, piece.ECCounter);
+			Add_CRC(&DAT_00AC51FC, int(piece.IsToDie));
+		} else if (objp->RTTI==RTTI_WAVE) {
+			if (const auto wave=static_cast<const WaveClass*>(objp)->Sync_Word())
+				Add_CRC(&DAT_00AC51FC, wave);
 		}
 #endif
 	}
@@ -3366,6 +3381,23 @@ void __fastcall Print_CRCs(EventClass *ev)
 	delete crc;
 	crc = new CRCEngine;
 	CRC_OBJECTS(EMPulseClass::EMPulses);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    fprintf(fp, "\n\n*************** Radiation CRCs**************\n\n");
+    fprintf(fp, "Index     CRC\n");
+    delete crc;
+    crc = new CRCEngine;
+    CRC_OBJECTS(RadSites);
+    fprintf(fp, "\n\n*************** Disk laser CRCs**************\n\n");
+    fprintf(fp, "Index     CRC\n");
+    delete crc;
+    crc = new CRCEngine;
+    CRC_OBJECTS(DiskLasers);
+    fprintf(fp, "\n\n*************** Wave CRCs**************\n\n");
+    fprintf(fp, "Index     CRC\n");
+    delete crc;
+    crc = new CRCEngine;
+    CRC_OBJECTS(Waves);
+#endif
 
 	delete crc;
 

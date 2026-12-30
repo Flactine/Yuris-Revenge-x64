@@ -23,6 +23,11 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "game/common_scenario.h"
+#include "game/battle_view.h"
+#include "game/render_effect.h"
+#include "display/check/actor_replay.h"
+#include <optional>
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <array>
@@ -74,7 +79,7 @@ struct Shape {
 };
 
 bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
-    const Pixels& expected)
+    const Pixels& expected, BulletClass& shot)
 {
     SpriteCopyScope copy(VisibleSurface, SceneRect, LogicalSurface, SceneRect);
     if (!VisibleSurface->Blit_From(SceneRect, *LogicalSurface, SceneRect)) return false;
@@ -85,8 +90,23 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteR
     const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
         published.rows, published.bytes, published.tables, {},
         {pixels, static_cast<std::size_t>(VisibleSurface->Stride()), published.depth, published.alpha}};
-    auto* view = raster.Render(device, context, input);
-    VisibleSurface->Unlock();
+    if (!published.actors.Has(YR::ECS::ActorPass::Projectile) || published.actors.Has(YR::ECS::ActorPass::Status)) {
+        VisibleSurface->Unlock();
+        return false;
+    }
+    ID3D11ShaderResourceView* view{};
+    const auto old = shot.PositionCoord;
+    auto* kind = shot.Class;
+    const bool replayed = ReplayActorFrame(*VisibleSurface, input, [&] {
+        shot.PositionCoord = old + Coord(768, 0, 256);
+        shot.Class = nullptr;
+    }, [&](const SpriteRasterInput& owned) {
+        view = raster.Render(device, context, owned);
+        return view;
+    });
+    shot.PositionCoord = old;
+    shot.Class = kind;
+    if (!replayed) return false;
     if (!view) return false;
 
     // Test-only readback, including all untouched RGB565 pixels and depth values.
@@ -107,6 +127,52 @@ bool Compare_GPU(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteR
     const bool equal = std::memcmp(expected.data(), mapped.pData, sizeof(expected)) == 0;
     context.Unmap(staging.Get(), 0);
     return equal;
+}
+
+bool CheckBorrow(BulletTypeClass& type)
+{
+    using namespace YR::ECS;
+    // At deck height a non-occupant projects onto the span. A deck
+    // occupant has already paid the deck adjustment in relative height.
+    const int terrain = 21, span = BRIDGE_LEPTON_HEIGHT;
+    int probes = 0;
+    const auto plane = [&](int above, bool occupant, bool hasDeck) {
+        return EffectAltitude::Projectile({Coord(1, 1, terrain + above), {occupant}}, terrain,
+            [&] { ++probes; return hasDeck; });
+    };
+    const auto under = plane(span - 1, false, true);
+    const auto on = plane(span, true, true);
+    if (probes || under.relative != span - 1 || under.base != terrain || on.relative || on.base != terrain) return false;
+    const auto at = plane(span, false, true);
+    const auto over = plane(span + 40, false, true);
+    const auto clear = plane(span + 40, false, false);
+    if (probes != 3 || at.relative || at.base != terrain + span ||
+        over.relative != 40 || over.base != terrain + span || clear.base != terrain || clear.relative != span + 40 ||
+        EffectAltitude::DebrisDeck(terrain + span, terrain, true) != span ||
+        EffectAltitude::DebrisDeck(terrain + span - 1, terrain, true) ||
+        EffectAltitude::DebrisDeck(terrain + span + 1, terrain, false)) return false;
+
+    const auto frame = EffectFrame::Capture(CurrentBattleView());
+    std::optional<BulletClass> shot(std::in_place);
+    shot->Class = &type;
+    const auto center = EffectProjection::Capture(shot->PositionCoord, Point2D(2, 3));
+    Point2D out;
+    RenderEffectScope scope(frame, *shot, &center);
+    if (!EffectCurrent(&*shot) || !activeActorDraw || activeActorDraw->pass != ActorPass::Projectile ||
+        !RenderEffectScope::Project(&*shot, shot->PositionCoord, out) || out != Point2D(2, 3)) return false;
+    ++shot->AnimFrame;
+    if (EffectCurrent(&*shot)) return false;
+    --shot->AnimFrame;
+    shot->SpawnNextAnim = true;
+    if (EffectCurrent(&*shot)) return false;
+    shot->SpawnNextAnim = false;
+    if (!EffectCurrent(&*shot)) return false;
+    const int id = shot->ID;
+    shot.emplace().Class = &type;
+    shot->ID = id;
+    if (EffectCurrent(&*shot) || RenderEffectScope::Project(&*shot, shot->PositionCoord, out)) return false;
+    RenderEffectScope replacement(frame, *shot, &center);
+    return EffectCurrent(&*shot);
 }
 
 bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, BulletClass& sprite)
@@ -131,12 +197,18 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
                 }
             }
             batch.frameActive = pass != 0;
+            localLights.Begin(unsigned(Frame));
             tactical.Draw_Objects(true);
+            if (YR::ECS::activeActorDraw) return false;
             if (batch.pending.size() != (pass ? count : 0)) {
                 std::fprintf(stderr, "Expected %zu queued draws, got %zu on pass %d.\n", count, batch.pending.size(), pass);
                 return false;
             }
             if (pass && count) {
+                using YR::ECS::ActorPass;
+                if (batch.pending.back().actorPass != ActorPass::Projectile ||
+                    batch.pending.back().afterWorld || batch.actorSources.mixed ||
+                    (count == 2 && batch.pending.front().actorPass != ActorPass::Shadow)) return false;
                 const auto& body = batch.pending.back().command;
                 if (body.mode != SceneRasterMode::LitSprite || body.depthWrite ||
                     (clipped && (body.x != 0 || batch.rows[body.firstRow].leadSkip != 2))) return false;
@@ -145,7 +217,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
                     if (shadow.mode != SceneRasterMode::ShadowSprite || shadow.depthWrite || shadow.y <= body.y) return false;
                 }
                 if (pass == 1) {
-                    if (!Compare_GPU(device, context, raster, cpu)) return false;
+                    if (!Compare_GPU(device, context, raster, cpu, sprite)) return false;
                     continue;
                 }
                 Flush_Sprite_Batch();
@@ -171,6 +243,9 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
     sprite.Class->IsInvisible = true;
     if (!draw(0, hidden)) return false;
     sprite.Class->IsInvisible = false;
+    sprite.SpawnNextAnim = true;
+    if (!draw(0, surface) || surface != hidden) return false;
+    sprite.SpawnNextAnim = false;
     sprite.Class->IsShadow = false;
     if (sprite.In_Which_Layer() != LAYER_AIR || !draw(1, body) || body == hidden) return false;
     // The first row starts at x=13. Two transparent pixels precede an opaque index behind nearer Z.
@@ -180,6 +255,11 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
         std::fprintf(stderr, "SHP transparent run or depth rejection did not affect the reference pixels.\n");
         return false;
     }
+    sprite.Class->FirersPalette = true;
+    sprite.InheritedColor = 500000;
+    if (!draw(1, surface) || surface != body) return false;
+    sprite.Class->FirersPalette = false;
+    sprite.InheritedColor = -1;
     sprite.Class->IsShadow = true;
     if (!draw(2, shadow) || shadow == body) return false;
     sprite.Class->IsAnimPalette = true;
@@ -198,6 +278,7 @@ int main(int argc, char** argv)
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
@@ -237,7 +318,10 @@ int main(int argc, char** argv)
     sprite.PositionCoord = Coord(640, 640, 0);
     sprite.HeightAGL = 48;
     sprite.IsInLimbo = false;
-    const bool ok = Run(*device.Get(), *context.Get(), tactical, sprite);
+    const auto previous = YR::Common::Detail::current;
+    YR::Common::Detail::current = {52, YR::Common::Phase::Running, 0};
+    const bool ok = CheckBorrow(type) && Run(*device.Get(), *context.Get(), tactical, sprite);
+    YR::Common::Detail::current = previous;
     batch.frameActive = false;
     Clear_Batch();
     published.commands.clear();

@@ -115,7 +115,7 @@ struct ColorWindow {
     }
 };
 
-// Like PendingDraw::destPixels, native memory addresses remain stable through
+// Like ReplayTarget::pixels, native memory addresses remain stable through
 // Unlock and retire before destruction. Until publication the old screen is
 // readable. The new tile sees the pan immediately, the composite after copy.
 struct DeferredTerrainColor {

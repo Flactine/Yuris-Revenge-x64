@@ -19,6 +19,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/factory_defense.h"
 #include "game/common_orders.h"
+#include "game/ecs/mission_state.h"
+#include "game/ecs/mission_dispatch.h"
 #include "game/extensions/placing.h"
 #include "game/extensions/yrpp_a.h"
 #endif
@@ -235,16 +237,30 @@ int MissionClass::Do_MISSION_SPYPLANE_OVERFLY(void)
 	return(TICKS_PER_SECOND*30);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void YR::ECS::MissionState::Notice(const MissionClass& actor,MissionType previous,Event event)
+{
+	if (!GameExtensions::Modules::missionActive) return;
+	const auto reason=event==Event::Begin ? YR_MISSION_BEGIN : event==Event::Cancel ? YR_MISSION_CANCEL :
+		event==Event::Override ? YR_MISSION_OVERRIDE : YR_MISSION_RESUME;
+	GameExtensions::Modules::Mission(actor,previous,reason);
+}
+
+void YR::ECS::MissionState::EndDeploy(const MissionClass& actor)
+{
+	GameExtensions::Placing::EndAuto(actor);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005B2FD0
 void MissionClass::Set_Mission(MissionType mission)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::MissionState{*this,Timer}.Set(mission,::Frame);
+#else
 	if (CurrentMission == MISSION_WAIT && mission == MISSION_GUARD) {
 		return;
 	}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    const auto previous=CurrentMission;
-    if (CurrentMission==MISSION_UNLOAD && RTTI==RTTI_UNIT) GameExtensions::Placing::EndAuto(*this);
-#endif
 	CurrentMission = mission;
 	MissionQueue = MISSION_NONE;
 	IsMissionUnloadStandby = false;
@@ -252,9 +268,6 @@ void MissionClass::Set_Mission(MissionType mission)
 	CurrentMissionStartTime = ::Frame;
 	MissionAccumulateTime = 0;
 	Timer = 0;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    if (GameExtensions::Modules::missionActive && previous!=mission)
-        GameExtensions::Modules::Mission(*this,previous,YR_MISSION_BEGIN);
 #endif
 }
 
@@ -271,6 +284,17 @@ MissionType MissionClass::Get_Mission(void) const
 // FUNCTION: GAMEMD 0x005B3060
 void MissionClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Landing can run on-enter scripts even when the mission is not due.
+	if (IsFalling) {
+		const YR::ECS::CallbackRegistration fall(*this,TargetTracker);
+		BASECLASS::AI();
+		if (!fall.Current(TargetTracker)) return;
+	} else {
+		BASECLASS::AI();
+	}
+	YR::ECS::MissionDispatch::Run(*this,Timer,TargetTracker);
+#else
 	BASECLASS::AI();
 
 	if (!IsActive) {
@@ -323,28 +347,16 @@ void MissionClass::AI(void)
 				break;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B3570
 bool MissionClass::Commence(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::MissionState{*this,Timer}.Commence(::Frame);
+#else
 	if (MissionQueue != MISSION_NONE) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// Initial placement can set up a mission in limbo. A world
-		// actor that died between QueueMission and Commence cannot start it.
-		if (YR::Common::Orders::Settled(*this) ||
-			(Is_Techno() && !IsInLimbo && (!IsActive || Strength <= 0))) {
-            const auto cancelled=MissionQueue;
-			MissionQueue = MISSION_NONE;
-            if (GameExtensions::Modules::missionActive)
-                GameExtensions::Modules::Mission(*this,cancelled,YR_MISSION_CANCEL);
-			return false;
-		}
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    const auto previous=CurrentMission;
-    if (CurrentMission==MISSION_UNLOAD && RTTI==RTTI_UNIT) GameExtensions::Placing::EndAuto(*this);
-#endif
 		CurrentMission = MissionQueue;
 		MissionQueue = MISSION_NONE;
 		Timer = 0;
@@ -352,23 +364,17 @@ bool MissionClass::Commence(void)
 		CurrentMissionStartTime = ::Frame;
 		MissionAccumulateTime = 0;
 		IsMissionUnloadStandby = false;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        if (GameExtensions::Modules::missionActive)
-            GameExtensions::Modules::Mission(*this,previous,YR_MISSION_BEGIN);
-#endif
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B35E0
 void MissionClass::QueueMission(MissionType mission, bool start)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!YR::Common::Orders::Accepts(*this, mission)) return;
-	// Attack orders assign TarCom separately. Never replace a reserved or active door.
-	if (mission == MISSION_ATTACK && (MissionQueue == MISSION_UNLOAD ||
-		CurrentMission == MISSION_UNLOAD) && FactoryDefense::Armed(*this)) return;
+	YR::ECS::MissionState::Queue(*this,mission,start);
 #else
 	if (CurrentMission == MISSION_WAIT && mission == MISSION_GUARD) {
 		return;
@@ -376,7 +382,6 @@ void MissionClass::QueueMission(MissionType mission, bool start)
 	if (CurrentMission == MISSION_DECONSTRUCTION) {
 		return;
 	}
-#endif
 	if (mission != MISSION_NONE && (CurrentMission != mission || MissionQueue != mission && MissionQueue != MISSION_NONE)) {
 		MissionQueue = mission;
 		IsMissionUnloadStandby = false;
@@ -384,13 +389,14 @@ void MissionClass::QueueMission(MissionType mission, bool start)
 	if (start && Ready_To_Next_Mission()) {
 		Commence();
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B3650
 void MissionClass::Override_Mission(MissionType mission, AbstractClass *, AbstractClass *)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!YR::Common::Orders::Accepts(*this, mission)) return;
+	YR::ECS::MissionState::Override(*this,mission,nullptr,nullptr);
 #else
 	if (CurrentMission == MISSION_WAIT && mission == MISSION_GUARD) {
 		return;
@@ -398,49 +404,43 @@ void MissionClass::Override_Mission(MissionType mission, AbstractClass *, Abstra
 	if (CurrentMission == MISSION_DECONSTRUCTION) {
 		return;
 	}
-#endif
 	if (MissionQueue != MISSION_NONE) {
 		SuspendedMission = MissionQueue;
 	} else {
 		SuspendedMission = CurrentMission;
 	}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    const auto previous=CurrentMission;
-#endif
 	CurrentMission = mission;
 	IsMissionUnloadStandby = false;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    if (GameExtensions::Modules::missionActive)
-        GameExtensions::Modules::Mission(*this,previous,YR_MISSION_OVERRIDE);
 #endif
 }
 
 // FUNCTION: GAMEMD 0x005B36B0
 bool MissionClass::Restore_Mission(void)
 {
-	if (SuspendedMission != MISSION_NONE) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        const auto previous=CurrentMission;
-#endif
+	return YR::ECS::MissionState::Resume(*this);
+#else
+	if (SuspendedMission != MISSION_NONE) {
 		CurrentMission = SuspendedMission;
 		SuspendedMission = MISSION_NONE;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        if (GameExtensions::Modules::missionActive)
-            GameExtensions::Modules::Mission(*this,previous,YR_MISSION_RESUME);
-#endif
 		IsMissionUnloadStandby = false;
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B36E0
 bool MissionClass::Is_Recruitable_Mission(MissionType mission)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return mission==MISSION_NONE || (YR::ECS::MissionPolicy::Valid(mission) && MissionControl[mission].IsRecruitable);
+#else
 	if (mission == MISSION_NONE) {
 		return(true);
 	}
 	return(MissionControl[mission].IsRecruitable);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B3700
@@ -460,10 +460,14 @@ MissionControlClass::MissionControlClass(void) :
 // FUNCTION: GAMEMD 0x005B3740
 char const * MissionControlClass::Name(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return MissionClass::Mission_Name(Mission);
+#else
 	if (Mission == MISSION_NONE) {
 		return("<none>");
 	}
 	return(Missions[Mission]);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B3760
@@ -505,7 +509,11 @@ MissionType MissionClass::Mission_From_Name(char const * name)
 // FUNCTION: GAMEMD 0x005B3950
 char const * MissionClass::Mission_Name(MissionType mission)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::MissionPolicy::Valid(mission) ? Missions[mission] : "<none>";
+#else
 	return(mission != MISSION_NONE ? Missions[mission] : "<none>");
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B3970
@@ -523,7 +531,12 @@ void MissionClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x005B3A00
 MissionControlClass const & MissionClass::Current_Mission_Control(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Dispatch also falls back to sleep during an empty or invalid mission.
+	return MissionControl[YR::ECS::MissionPolicy::Valid(CurrentMission) ? CurrentMission : MISSION_SLEEP];
+#else
 	return(MissionControl[CurrentMission]);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005B3A10

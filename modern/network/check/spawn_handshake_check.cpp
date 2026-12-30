@@ -265,6 +265,13 @@ void NegativeCases()
     };
     Handshake future(guest, 1, 2, 3);
     Handshake prior(guest, 1, 2, 3);
+    Handshake oldFields(guest, 1, 2, 3);
+    Check(rejectVersion(oldFields, 0x640700BBu), "reject engine predating ordered map tags and cell crossings");
+    Check(rejectVersion(oldFields, 0x640700BAu), "reject engine predating exact radiation and guarded debris");
+    Handshake oldFactories(guest, 1, 2, 3);
+    Check(rejectVersion(oldFactories, 0x640700B9u), "reject engine predating ordered factory clocks and independent docks");
+    Handshake oldTeamTurn(guest, 1, 2, 3);
+    Check(rejectVersion(oldTeamTurn, 0x640700B8u), "reject engine predating ordered team steps and GUARD deadlines");
     Handshake oldGroups(guest, 1, 2, 3);
     Check(rejectVersion(oldGroups, 0x64030017u), "reject engine without reinforcement preflight");
     Handshake oldTerrain(guest, 1, 2, 3);

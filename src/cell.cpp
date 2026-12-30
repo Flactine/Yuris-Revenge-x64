@@ -12,6 +12,8 @@
 #include <cmath>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/phase3_rules.h"
+#include "persistence/load_reference.h"
+#include "persistence/reference_kind.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
@@ -48,6 +50,7 @@
 #include "cell.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/common_coverage.h"
+#include "game/ecs/cell_signals.h"
 #endif
 #include "lightstorm.h"
 #include "_alpha.h"
@@ -225,6 +228,7 @@ LEPTON CellClass::Get_Height(Point2D const & point) const
 CellClass::~CellClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    ObjectLinks::RetireCellEffects(*this);
     GameExtensions::SmudgeFade::Remove(*this);
 #endif
 	if (FoggedObjects) {
@@ -1266,7 +1270,7 @@ static inline void Set_Bridge_Traversal(CellClass& cell, bool state)
 	if (!state && cell.IsBridgeTraversable && claimed) {
 		// Invalidate the one swept footprint, never a dock or the ground below.
 		auto& claims = Reservations();
-		const auto key = (1u << 18) + 512u * cell.CellID.Y + cell.CellID.X;
+		const auto key = ClaimCells::Encode({cell.CellID.X, cell.CellID.Y, 1});
 		if (const auto actor = claims.At(key)) {
 			claims.ReleaseCells(actor);
 			claimed = !claims.Empty();
@@ -2663,6 +2667,7 @@ int CellClass::Clear_Icon(IsometricTileType type, int seq_length) const
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_combat.h"
+#include "game/ecs/detection.h"
 #include <vector>
 
 bool FootClass::Is_Yielding() const
@@ -3708,7 +3713,11 @@ HRESULT STDMETHODCALLTYPE CellClass::Load(IStream * stream)
 		Swizzle_Pointer(&Jumpjet);
 		Swizzle_Pointer(&OccupierPtr);
 		Swizzle_Pointer(&BridgeOccupierPtr);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (FAILED(result = NativeSave::RequestReference(RadSite, NativeSave::RadiationCenter))) return result;
+#else
 		Swizzle_Pointer(&RadSite);
+#endif
 		Swizzle_Pointer(&Rubble);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -4324,11 +4333,15 @@ LEPTON CellClass::Occupier_Height(void) const
 void CellClass::Detach(AbstractClass const * target)
 {
 	if (Tag == target) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Attach_Tag(nullptr);
+#else
 		if (Tag != NULL) {
 			Tag->AttachCount--;
 		}
 		Tag = NULL;
 		Map.TaggedCells.Delete(CellID);
+#endif
 	}
 	if (BridgeDeckCell == target) {
 		BridgeDeckCell = NULL;
@@ -4360,15 +4373,29 @@ void CellClass::Set_CellID(Cell const & cell)
 // FUNCTION: GAMEMD 0x00485250
 void CellClass::Attach_Tag(TagClass *tag)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool attached = Tag != nullptr;
+#endif
 	if (Tag != NULL) {
 		Tag->AttachCount--;
 	}
 
 	Tag = tag;
 	if (Tag != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!attached) Map.TaggedCells.Add(CellID);
+		YR::ECS::CellSignals::Add(CellID.X,CellID.Y);
+#else
 		Map.TaggedCells.Add(CellID);
+#endif
 		Tag->AttachCount++;
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	else {
+		if (attached) Map.TaggedCells.Delete(CellID);
+		YR::ECS::CellSignals::Remove(CellID.X,CellID.Y);
+	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004852D0
@@ -5018,55 +5045,91 @@ bool CellClass::Can_Burrow_Here(void) const
 // FUNCTION: GAMEMD 0x004870B0
 bool CellClass::Is_Cloaked(HousesType house) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return (CloakedBy & YR::ECS::Detection::Mask(unsigned(house)))!=0;
+#else
 	return((CloakedBy & (1 << house)) != 0);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004870D0
 bool CellClass::Is_Sensed(HousesType house) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::Detection::Sensed(SensorsOfHouses,unsigned(house));
+#else
 	return((short)SensorsOfHouses[house] > 0);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004870F0
 bool CellClass::Is_Disguise_Sensed(HousesType house) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::Detection::Sensed(DisguiseSensorsOfHouses,unsigned(house));
+#else
 	return((short)DisguiseSensorsOfHouses[house] > 0);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00487110
 void CellClass::Cloaked_By(HousesType house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CloakedBy |= YR::ECS::Detection::Mask(unsigned(house));
+#else
 	CloakedBy |= (1 << house);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00487130
 void CellClass::Uncloaked_By(HousesType house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CloakedBy &= ~YR::ECS::Detection::Mask(unsigned(house));
+#else
 	CloakedBy &= ~(1 << house);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00487150
 void CellClass::Sensed_By(HousesType house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::Detection::Enter(SensorsOfHouses,unsigned(house));
+#else
 	SensorsOfHouses[house]++;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00487160
 void CellClass::Unsensed_By(HousesType house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::Detection::Leave(SensorsOfHouses,unsigned(house));
+#else
 	SensorsOfHouses[house]--;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00487170
 void CellClass::Disguise_Sensed_By(HousesType house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::Detection::Enter(DisguiseSensorsOfHouses,unsigned(house));
+#else
 	DisguiseSensorsOfHouses[house]++;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00487180
 void CellClass::Disguise_Unsensed_By(HousesType house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::Detection::Leave(DisguiseSensorsOfHouses,unsigned(house));
+#else
 	DisguiseSensorsOfHouses[house]--;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00487190

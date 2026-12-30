@@ -119,22 +119,12 @@ bool TravelContacts(BulletClass& b,const Coord& end,FlowRef& blocker,bool& last)
     }
     return true;
 }
-bool TravelObstacle(BulletClass& b,const FlowRef& blocker,bool last,Coord& end,bool& forced,bool& collided,bool& clipped) {
+bool TravelObstacle(BulletClass& b,const FlowRef& blocker,bool last,YR::ECS::ProjectileContact& contact) {
     // The volley may have removed or recycled the candidate.
     auto* t=static_cast<TechnoClass*>(blocker.live());
     if (!t || !t->IsActive || t->IsInLimbo || t->Strength<=0) return true;
     b.Assign_Target(t);
-    if (last) {
-        const Coord start=b.PositionCoord;
-        const auto delta=end-start;
-        const double step=start.Distance_To(end);
-        const double distance=start.Distance_To(t->Get_Coord());
-        if (step>0. && distance<step) {
-            const double scale=distance/step;
-            end=start+Coord(int(delta.X*scale),int(delta.Y*scale),int(delta.Z*scale));
-        }
-        forced=clipped=true;collided=false;
-    }
+    if (last) contact.LastContact(b.PositionCoord,t->Get_Coord());
     if (!b.Flow.impacts) return true;
     const auto* rule=GameExtensions::Phase3Rules::Travel(b.Class);
     if (!rule) return true;

@@ -19,6 +19,8 @@
 #include "game/extensions/yrpp_b.h"
 #include "game/extensions/yrpp_b3_early.inc"
 #include "game/production_index.h"
+#include "game/building_index.h"
+#include "game/ecs/technology_inputs.h"
 #include "game/client_assets.h"
 #include <climits>
 #include <cmath>
@@ -992,6 +994,9 @@ RulesClass::RulesClass(void) :
 // FUNCTION: GAMEMD 0x00667A30
 RulesClass::~RulesClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresRequirements::ForgetInputs(*this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006686C0
@@ -2032,7 +2037,13 @@ bool RulesClass::General(CCINIClass const & ini)
 		GDIGateTwo = TGet_Class(ini, GENERAL, "GDIGateTwo", GDIGateTwo);
 		NodGateOne = TGet_Class(ini, GENERAL, "NodGateOne", NodGateOne);
 		NodGateTwo = TGet_Class(ini, GENERAL, "NodGateTwo", NodGateTwo);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto* previousTower = WallTower;
+#endif
 		WallTower = TGet_Class(ini, GENERAL, "WallTower", WallTower);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (previousTower != WallTower) BuildingIndex::InvalidateRadarSlots();
+#endif
 		Shipyard = TGet_TypeList<BuildingTypeClass>(ini, GENERAL, "Shipyard", Shipyard);
 		GDIPowerPlant = TGet_Class(ini, GENERAL, "GDIPowerPlant", GDIPowerPlant);
 		NodRegularPower = TGet_Class(ini, GENERAL, "NodRegularPower", NodRegularPower);
@@ -3084,6 +3095,7 @@ void RulesClass::Load(IStream * stream)
 #endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresRequirements::ForgetInputs(*this);
 	// Release live list storage before replacing the saved native object image.
 	ArmorTypes.Clear();
 	auto clear = [](auto &... lists) { (lists.Clear(), ...); };

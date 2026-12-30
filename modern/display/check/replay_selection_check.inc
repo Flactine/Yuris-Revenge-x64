@@ -5,16 +5,16 @@ std::size_t Reference_Predecessors(std::size_t selected)
     const auto count = batch.pending.size();
     for (auto i = count; selected < count && i-- > 0;) {
         const auto& draw = batch.pending[i];
-        if (!draw.replay) continue;
-        const auto area = Coverage_On(draw, draw.dest);
-        const auto copy = Coverage_On(draw, draw.copy);
+        if (!draw.selection.selected) continue;
+        const auto area = Coverage_On(draw, draw.target.surface);
+        const auto copy = Coverage_On(draw, draw.mirror.surface);
         for (std::size_t j = 0; j < i; ++j) {
             auto& earlier = batch.pending[j];
-            if (earlier.replay) continue;
-            if ((draw.depth && earlier.depth && Overlaps(area, Coverage_On(earlier, earlier.dest))) ||
-                Overlaps(area, Coverage_On(earlier, draw.dest)) ||
-                (draw.copy && Overlaps(copy, Coverage_On(earlier, draw.copy)))) {
-                earlier.replay = true;
+            if (earlier.selection.selected) continue;
+            if ((draw.target.depth && earlier.target.depth && Overlaps(area, Coverage_On(earlier, earlier.target.surface))) ||
+                Overlaps(area, Coverage_On(earlier, draw.target.surface)) ||
+                (draw.mirror.surface && Overlaps(copy, Coverage_On(earlier, draw.mirror.surface)))) {
+                earlier.selection.selected = true;
                 if (++selected == count) break;
             }
         }
@@ -47,17 +47,17 @@ bool Check_Partial_Paint(Surface& first, Surface& second, bool benchmark)
             draw.command.mode = SceneRasterMode::Solid;
             draw.command.tint = 1 + 31 * i;
             draw.command.shadeOffset = (i & 1) ? 128 : 0;
-            draw.replay = i == 959;
+            draw.selection.selected = i == 959;
         }
         const auto run = [&](Surface& target, bool reference) {
             batch.pending = input;
-            for (auto& draw : batch.pending) draw.dest = &target;
+            for (auto& draw : batch.pending) draw.target.surface = &target;
             LARGE_INTEGER start, end;
             QueryPerformanceCounter(&start);
             if (reference) {
                 Reference_Predecessors(1);
-                for (const auto& draw : batch.pending) if (draw.replay) Replay(draw);
-                std::erase_if(batch.pending, [](const auto& draw) { return draw.replay; });
+                for (const auto& draw : batch.pending) if (draw.selection.selected) Replay(draw);
+                std::erase_if(batch.pending, [](const auto& draw) { return draw.selection.selected; });
             } else Replay_Selected({1, 959, 959}, "fixture");
             QueryPerformanceCounter(&end);
             return (end.QuadPart - start.QuadPart) * 1e6 / freq.QuadPart;
@@ -84,7 +84,7 @@ bool Check_Partial_Paint(Surface& first, Surface& second, bool benchmark)
         run(second, false);
         if (kept.size() != batch.pending.size() || !equal()) return false;
         for (std::size_t i = 0; i < kept.size(); ++i) {
-            if (kept[i].command.tint != batch.pending[i].command.tint || batch.pending[i].replay) return false;
+            if (kept[i].command.tint != batch.pending[i].command.tint || batch.pending[i].selection.selected) return false;
             Replay(kept[i]);
             Replay(batch.pending[i]);
         }
@@ -117,19 +117,19 @@ bool Check_Replay_Selection()
             std::size_t n = 0;
             for (auto i = queue.size(); i-- > 0;) {
                 const auto reverse = queue.size() - 1 - i;
-                queue[i].replay = reverse >= skipTail && (reverse - skipTail) % stride == 0;
-                n += queue[i].replay;
+                queue[i].selection.selected = reverse >= skipTail && (reverse - skipTail) % stride == 0;
+                n += queue[i].selection.selected;
             }
             return n;
         };
         const auto expected = Reference_Predecessors(reset());
         std::vector<bool> flags;
-        for (const auto& draw : queue) flags.push_back(draw.replay);
+        for (const auto& draw : queue) flags.push_back(draw.selection.selected);
         const auto selected = reset();
         auto first = queue.size();
         auto last = std::size_t{};
         for (std::size_t i = 0; i < queue.size(); ++i) {
-            if (!queue[i].replay) continue;
+            if (!queue[i].selection.selected) continue;
             first = (std::min)(first, i);
             last = i;
         }
@@ -138,28 +138,28 @@ bool Check_Replay_Selection()
             std::find(flags.begin(), flags.begin() + first, true) != flags.begin() + first)) return false;
         if (expected != actual) return false;
         for (std::size_t i = 0; i < queue.size(); ++i)
-            if (queue[i].replay != flags[i]) return false;
+            if (queue[i].selection.selected != flags[i]) return false;
         return true;
     };
     // Long transitive chains cross multiple generations of 64 buckets.
     for (int i = 0; i < 240; ++i) {
         PendingDraw draw{};
-        draw.dest = first.get();
+        draw.target.surface = first.get();
         draw.command = {i * 15 - 30, 12, 16, 4};
         batch.pending.push_back(draw);
     }
-    if (!verify(240) || !batch.pending.front().replay || !verify(240, 239) || !verify(1, 240)) return false;
+    if (!verify(240) || !batch.pending.front().selection.selected || !verify(240, 239) || !verify(1, 240)) return false;
 
     // More than 1024 selected commands share index bits. The earliest
     // draw must still match the older member of a collision chain.
     batch.pending.clear();
     for (int i = 0; i <= 2050; ++i) {
         PendingDraw draw{};
-        draw.dest = first.get();
+        draw.target.surface = first.get();
         draw.command = {i == 1 ? 2050 : i, 0, 1, 1};
         batch.pending.push_back(draw);
     }
-    if (!verify(2) || !batch.pending[1].replay) return false;
+    if (!verify(2) || !batch.pending[1].selection.selected) return false;
 
     // Both surfaces, shared Z, terrain holes, Warp row wrap, and coordinates
     // separated by the width of the folded index. Repeat with fresh queues.
@@ -169,13 +169,13 @@ bool Check_Replay_Selection()
         const unsigned width = sample % 2 ? 256 : 4096;
         for (int i = 0; i < count; ++i) {
             PendingDraw draw{};
-            draw.dest = random(2) ? first.get() : second.get();
-            draw.depth = random(2) ? &depth : nullptr;
+            draw.target.surface = random(2) ? first.get() : second.get();
+            draw.target.depth = random(2) ? &depth : nullptr;
             draw.command = {int(random(width - 31)), int(random(1248)), 32, 32};
             if (!random(4)) {
-                draw.copy = draw.dest == first.get() ? second.get() : first.get();
-                draw.copyX = random(width - 31);
-                draw.copyY = random(1248);
+                draw.mirror.surface = draw.target.surface == first.get() ? second.get() : first.get();
+                draw.mirror.x = random(width - 31);
+                draw.mirror.y = random(1248);
             }
             if (!random(4)) draw.command.mode = SceneRasterMode::Terrain;
             else if (!random(8)) {
@@ -196,8 +196,8 @@ bool Check_Replay_Selection()
             batch.pending.clear();
             for (int i = 0; i < 2500; ++i) {
                 PendingDraw draw{};
-                draw.dest = first.get();
-                draw.depth = &depth;
+                draw.target.surface = first.get();
+                draw.target.depth = &depth;
                 const int spacing = stride == 2501 ? 32 : 30;
                 draw.command = {(i % 64) * spacing, (i / 64) * spacing, 32, 32};
                 draw.command.mode = SceneRasterMode::Terrain;
@@ -210,8 +210,8 @@ bool Check_Replay_Selection()
                 unsigned total = 0;
                 QueryPerformanceCounter(&start);
                 for (unsigned repeat = 0; repeat < repeats; ++repeat) {
-                    for (auto& draw : batch.pending) draw.replay = false;
-                    for (int i = 2499; i >= 0; i -= int(stride)) batch.pending[i].replay = true;
+                    for (auto& draw : batch.pending) draw.selection.selected = false;
+                    for (int i = 2499; i >= 0; i -= int(stride)) batch.pending[i].selection.selected = true;
                     total += unsigned(select((2499 / stride) + 1));
                 }
                 QueryPerformanceCounter(&end);

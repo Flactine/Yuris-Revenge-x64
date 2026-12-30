@@ -20,7 +20,7 @@
 namespace {
 BattleResults stats{};
 uint32_t crumbleSounds,landSiteCalls;
-uint32_t timingCalls[175]{};
+uint32_t timingCalls[179]{};
 uint64_t marchActor{},marchSite{};
 YR_TechnoRefV1 fallingCandidate{},fallingScanner{};
 YR_BFieldHitV1 pendingField{};
@@ -33,7 +33,7 @@ struct PairSample {
 YR_TechnoRefV1 sampleBody{};
 int sampleTick{};
 bool testImpact{};
-uint32_t __cdecl Timing(uint32_t phase) { return phase<175 ? timingCalls[phase] : 0; }
+uint32_t __cdecl Timing(uint32_t phase) { return phase<179 ? timingCalls[phase] : 0; }
 const YR_BEventsV1* events;
 const YR_BOperationsV1* ops;
 const YR_BOperationsV1* linkOps;
@@ -113,6 +113,170 @@ int32_t __cdecl Receive(void*,const YR_BEventV1* e,YR_BReplyV1* r) {
         r->actions=rows;
         r->value=1;
         return YR_B_STOP;
+    }
+    if (selection==53010) {
+        // Record the order of registered callbacks, including skipped paths.
+        auto& sequence=timingCalls[175];
+        switch (e->stage) {
+        case YR_B_AREA:
+            sequence=1;
+            r->value=0;
+            return YR_B_STOP;
+        case YR_B_MAP_IMPACT:
+            sequence=sequence*10+2;
+            break;
+        case YR_B_FIELD_AMMO:
+            if (e->kind==YR_B_FIELD_QUERY) {
+                sequence=sequence*10+3;
+                if (e->data.impact_ammo.damage!=0 || (blocked!=1 && blocked!=3)) break;
+                r->value=YR_B_FIELD_CYLINDER;
+                return YR_B_STOP;
+            }
+            sequence=sequence*10+4;
+            if (blocked==3) break;
+            r->value=e->current+1;
+            return YR_B_STOP;
+        case YR_B_SPREAD_AMMO:
+            sequence=sequence*10+5;
+            r->value=blocked==2;
+            return YR_B_STOP;
+        case YR_B_AREA_VIEW:
+            sequence=sequence*10+6;
+            break;
+        case YR_B_BLAST_SHAPE:
+            sequence=sequence*10+7;
+            break;
+        case YR_B_IMPACT_AMMO:
+            sequence=sequence*10+8;
+            r->value=e->current+1;
+            return YR_B_STOP;
+        }
+        return YR_B_PASS;
+    }
+    if (selection==53009) {
+        static bool attributed=false, notified=false;
+        if (e->stage==YR_B_ATTRIBUTION) {
+            attributed=e->owner.slot>=0 && e->actor.registration && e->target.registration;
+            notified=false;
+            r->value=YR_B_NO_OWNER;
+            return YR_B_STOP;
+        }
+        if (e->stage==YR_B_HIT) {
+            notified=attributed && e->owner.slot<0 && e->original==16;
+            r->value=999; // observation, never a second multiplier
+            return YR_B_STOP;
+        }
+        if (e->stage==YR_B_HIT_POLICY && e->kind==YR_B_POLICY_DIRECT && !blocked &&
+            notified && e->data.hit_policy.amount==16) {
+            r->value=YR_B_POLICY_SINGLE;
+            r->dx=0;
+            return YR_B_STOP;
+        }
+        return YR_B_PASS;
+    }
+    if (selection==53008) {
+        switch (e->stage) {
+        case YR_B_INITIAL:
+            r->value=YR_B_MANAGED;
+            r->vx=e->data.flight.vx; r->vy=e->data.flight.vy; r->vz=e->data.flight.vz;
+            return YR_B_STOP;
+        case YR_B_SHRAPNEL:
+            if (blocked<2) return YR_B_PASS;
+            r->value=blocked==3 ? 3 : 1;
+            return YR_B_STOP;
+        case YR_B_FRAGMENT:
+            if (!blocked) return YR_B_PASS;
+            r->value=e->data.fragment.initial.registration && e->data.fragment.initial.id==e->actor.id &&
+                (blocked==1 ? (!e->original && !e->data.fragment.building && !e->data.fragment.ordinal &&
+                    e->data.fragment.limit==1) : (e->data.fragment.building && e->data.fragment.limit==2));
+            return YR_B_STOP;
+        default: return YR_B_PASS;
+        }
+    }
+    if (selection==53007) {
+        switch (e->stage) {
+        case YR_B_INITIAL:
+            r->value=YR_B_MANAGED;
+            r->vx=e->data.flight.vx; r->vy=e->data.flight.vy; r->vz=e->data.flight.vz;
+            return YR_B_STOP;
+        case YR_B_CHILD:
+            // Veto just the first child, not the remaining volley.
+            r->value=blocked++!=0;
+            return YR_B_STOP;
+        case YR_B_CLUSTER_RANGE:
+            r->value=(16<<16)|16;
+            return YR_B_STOP;
+        default: return YR_B_PASS;
+        }
+    }
+    if (selection==53006) {
+        static YR_BPointV1 initial{};
+        switch (e->stage) {
+        case YR_B_INITIAL:
+            r->value=YR_B_MANAGED; r->vx=20.;
+            return YR_B_STOP;
+        case YR_B_PATH:
+            initial=e->position;
+            r->value=YR_B_END_SEGMENT;
+            r->dx=e->position.x+20; r->dy=e->position.y; r->count=unsigned(e->position.z);
+            r->vx=20.;
+            return YR_B_STOP;
+        case YR_B_TERMINAL:
+            // A moving animation follows its last position unless fuel clipped
+            // the original contact. A repeat terminal call fails the probe.
+            blocked=(blocked==0 || blocked==1) && e->position.x==initial.x+(blocked ? 6 : 75) &&
+                e->position.y==initial.y+(blocked ? 0 : 8) &&
+                e->position.z==initial.z+(blocked ? 0 : 15) ? 2 : -1;
+            r->value=2;
+            return YR_B_STOP;
+        case YR_B_UNIT_RULE:
+            if (e->kind==YR_B_RULE_PURSUIT) {
+                r->value=blocked==2;
+                return YR_B_SET;
+            }
+            return YR_B_PASS;
+        default: return YR_B_PASS;
+        }
+    }
+    if (selection==53005) {
+        // A 40-lepton step is first limited by fuel, then halved by the ray.
+        // The second collision requests piercing too, but is out of fuel.
+        switch (e->stage) {
+        case YR_B_INITIAL:
+            r->value=YR_B_MANAGED; r->vx=40.;
+            return YR_B_STOP;
+        case YR_B_PATH:
+            r->value=YR_B_MANAGED;
+            r->dx=e->position.x+40; r->dy=e->position.y; r->count=unsigned(e->position.z);
+            r->vx=40.;
+            return YR_B_STOP;
+        case YR_B_RAY:
+            r->value=500000;
+            return YR_B_SET;
+        case YR_B_COLLISION:
+            r->value=YR_B_PIERCE;
+            return YR_B_STOP;
+        case YR_B_PATH_RESULT: {
+            const auto& p=e->data.path;
+            if (!blocked && e->original && !p.forced && !p.exhausted && p.range==12 &&
+                e->position.x-p.source.x==20) blocked=1;
+            else if (blocked==1 && !e->original && p.forced && p.exhausted && !p.range &&
+                e->position.x-p.source.x==6) blocked=2;
+            else blocked=-1;
+            return YR_B_PASS;
+        }
+        case YR_B_TERMINAL:
+            blocked=blocked==2 ? 3 : -1;
+            r->value=2;
+            return YR_B_STOP;
+        case YR_B_UNIT_RULE:
+            if (e->kind==YR_B_RULE_PURSUIT) {
+                r->value=blocked==3;
+                return YR_B_SET;
+            }
+            return YR_B_PASS;
+        default: return YR_B_PASS;
+        }
     }
 #include "yrpp_b3_p5_peer.inc"
 #include "yrpp_b3_final_peer.inc"
@@ -559,6 +723,11 @@ int32_t __cdecl Receive(void*,const YR_BEventV1* e,YR_BReplyV1* r) {
             p.count=2;
             ids[0]=ops->asset(e->owner.generation,YR_TYPE_ANIM,"B_SMALL_FX",-1);
             p.damage_step=35;
+            if (d.resource==811) { p.mode=YR_B_ART_OMIT; p.count=0; }
+            if (d.resource==812) { p.mode=YR_B_ART_PICK; ids[1]=INT32_MAX; }
+            if (d.resource==813) { p.mode=YR_B_ART_PICK; p.count=1; }
+            if (d.resource==814) p.mode=YR_B_ART_PICK;
+            if (d.resource==815) p.damage_step=0;
         } else if (e->kind==YR_B_FRAGMENTS) {
             if (d.resource==4 && (d.layer&YR_B_WET_CELL)) p.mode=YR_B_ART_OMIT;
             else if (d.resource==4) { p.mode=YR_B_ART_PICK; p.count=1; }
@@ -1303,6 +1472,11 @@ int32_t __cdecl Receive(void*,const YR_BEventV1* e,YR_BReplyV1* r) {
         r->count=2;
         return YR_B_STOP;
     }
+    case YR_B_DAMAGED:
+        ++timingCalls[176];
+        timingCalls[177]=timingCalls[178];
+        timingCalls[178]=uint32_t(e->original);
+        return YR_B_PASS;
     case YR_B_DAMAGE:
         recipient=e->target;
         invoker=e->actor;
@@ -1342,6 +1516,14 @@ int32_t __cdecl Receive(void*,const YR_BEventV1* e,YR_BReplyV1* r) {
         r->value=0;
         return YR_B_SET;
     case YR_B_PATH:
+        if (selection==53004) {
+            r->value=YR_B_MANAGED_ORIGIN;
+            r->dx=e->position.x+12;
+            r->dy=e->position.y;
+            r->count=61;
+            r->vx=r->vy=r->vz=0.;
+            return YR_B_STOP;
+        }
         if (e->data.path.damage!=174) return YR_B_PASS;
         r->value=YR_B_MANAGED;
         r->dx=e->position.x+19; r->dy=e->position.y; r->count=0;
@@ -1379,6 +1561,12 @@ int32_t __cdecl Receive(void*,const YR_BEventV1* e,YR_BReplyV1* r) {
             ++stats.calls[PROBE_TERMINAL];
         return YR_B_PASS;
     case YR_B_FLIGHT:
+        if (selection==53004) {
+            r->value=YR_B_RETARGET;
+            r->target=e->actor;
+            if (blocked) ++r->target.generation;
+            return YR_B_STOP;
+        }
         if (e->data.flight.damage==177) return YR_B_PASS;
         if (e->data.flight.damage==174) {
             r->value=YR_B_RETARGET_POINT;

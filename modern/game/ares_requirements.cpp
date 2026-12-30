@@ -10,6 +10,9 @@
 #include "ares_triggers.h"
 #include "geometry.h"
 #include "ares_requirements.h"
+#include "ecs/technology_inputs.h"
+#include <unordered_map>
+#include <unordered_set>
 #include "common_production.h"
 #include "ares_factories.h"
 #include "building_index.h"
@@ -41,6 +44,19 @@ namespace {
 constexpr char const *Names[] = {"Power", "Factory", "Barracks", "Radar", "Tech", "Proc"};
 constexpr int End = INT_MIN, Unknown = INT_MAX;
 constexpr int Unit = 0x10000000, Infantry = 0x20000000, Aircraft = 0x30000000;
+// Encoded IDs include the category. Only membership is queried, never
+// iteration order. No per-product or per-house copy of the rules.
+using Inputs = std::unordered_set<int>;
+auto& InputSets()
+{
+    static std::unordered_map<RulesClass const*, Inputs> sets;
+    return sets;
+}
+void Observe(Inputs& inputs, int member)
+{
+    if (member >= Unit && member < 0x40000000) inputs.insert(member);
+}
+
 unsigned Bit(int id) { return static_cast<unsigned>(id) < 32 ? 1u << id : 0; }
 template<class F>
 void Tokens(CCINIClass const &ini, char const *section, char const *key, F emit)
@@ -141,6 +157,44 @@ bool Test(HouseClass const &owner, int value, DynamicVectorClass<BuildingTypeCla
 }
 }
 
+void ForgetInputs(RulesClass const& rules)
+{
+    InputSets().erase(&rules);
+}
+
+void RestoreInputs(RulesClass const& rules)
+{
+    // Saves contain the flat list, not the reverse index. One pass over those
+    // IDs after fixups replaces reparsing layered INIs or walking every type.
+    auto& inputs = InputSets()[&rules];
+    inputs.clear();
+    for (int i = 0; i < rules.RequirementMembers.Count(); ++i)
+        Observe(inputs, rules.RequirementMembers[i]);
+}
+
+void MobilePresenceChanged(HouseClass& owner, TechnoTypeClass const& type, int id)
+{
+    if (owner.IsRecalcNeeded || !Rule || unsigned(id) >= unsigned(Unit)) return;
+    int category;
+    switch (type.Fetch_RTTI()) {
+        case RTTI_UNITTYPE: category = Unit; break;
+        case RTTI_INFANTRYTYPE: category = Infantry; break;
+        case RTTI_AIRCRAFTTYPE: category = Aircraft; break;
+        default: return;
+    }
+    // The legacy Proc fallback can be detached independently of the groups.
+    // Do not retain a pointer, or read it while restoring the rules image.
+    if (category == Unit && Rule->PrerequisiteProcAlternate == &type &&
+        (Rule->RequirementGroups.Count() <= 5 || !Rule->RequirementGroups[5].OverrideAlternates)) {
+        owner.Production_Status_Changed();
+        return;
+    }
+    auto const& sets = InputSets();
+    const auto active = sets.find(Rule);
+    if (active != sets.end() && active->second.contains(category | id))
+        owner.Production_Status_Changed();
+}
+
 void ReadGroups(RulesClass &rules, CCINIClass const &ini)
 {
     constexpr char section[] = "GenericPrerequisites";
@@ -163,6 +217,11 @@ void ReadGroups(RulesClass &rules, CCINIClass const &ini)
         else strcpy_s(groups[index].Name, key);
     }
     TypeList<int> merged;
+    auto& inputs = InputSets()[&rules];
+    inputs.clear();
+    auto append = [&](int member) {
+        if (merged.Add(member)) Observe(inputs, member);
+    };
     for (int i = 0; i < groups.Count(); ++i) {
         auto &group = groups[i];
         group.Name[sizeof(group.Name) - 1] = 0;
@@ -179,22 +238,22 @@ void ReadGroups(RulesClass &rules, CCINIClass const &ini)
         const int start = merged.Count();
         for (int j = 0; j < group.Count; ++j) {
             const int value = data[group.Start + j];
-            if (!(value >= Unit ? alternates : buildings)) merged.Add(value);
+            if (!(value >= Unit ? alternates : buildings)) append(value);
         }
         if (buildings) {
             group.OverrideBuildings = true;
             Tokens(ini, section, group.Name, [&](char const *name) {
                 int id = BuildingTypeClass::From_Name(name);
-                if (id >= 0) merged.Add(id);
+                if (id >= 0) append(id);
             });
         }
         if (alternates) {
             group.OverrideAlternates = true;
             Tokens(ini, "General", key, [&](char const *name) {
                 int id = UnitTypeClass::From_Name(name);
-                if (id >= 0) merged.Add(Unit | id);
-                else if ((id = InfantryTypeClass::From_Name(name)) >= 0) merged.Add(Infantry | id);
-                else if ((id = AircraftTypeClass::From_Name(name)) >= 0) merged.Add(Aircraft | id);
+                if (id >= 0) append(Unit | id);
+                else if ((id = InfantryTypeClass::From_Name(name)) >= 0) append(Infantry | id);
+                else if ((id = AircraftTypeClass::From_Name(name)) >= 0) append(Aircraft | id);
             });
         }
         group.Start = start;

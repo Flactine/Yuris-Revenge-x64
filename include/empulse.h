@@ -32,6 +32,10 @@ class EMPulseClass : public AbstractClass
 		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;
 		virtual HRESULT STDMETHODCALLTYPE Save(IStream * stream, BOOL cleardirty) override;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // Load restores only the expiry. The original strike already happened.
+        void Restore_Clocks();
+#endif
 		static void Update_All(void);
 		static void Reset(void);
 

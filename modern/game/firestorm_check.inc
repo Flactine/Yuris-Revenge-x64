@@ -65,6 +65,7 @@ static void FirestormChecks(RulesClass& rules)
         Map.Firestorm_On_Path(Coord(Cell(11, 11)), Coord(Cell(5, 5)), &enemy).As_Cell() == wall.Get_Cell() &&
         Map.Firestorm_On_Path(wall.Position, wall.Position, &enemy) != COORD_NONE,
         "Firestorm catches hostile swept, diagonal and stationary shots but admits friendly fire");
+    CheckEntryInterception(cells[2],cells[1],cells[0],enemy);
     const auto coefficient = rules.DamageToFirestormDamageCoefficient;
     rules.DamageToFirestormDamageCoefficient = 0.5;
     int damage = 100;

@@ -60,11 +60,11 @@ bool CheckClosure()
         for (auto& flag : expected) {
             const auto dest = pick(3);
             PendingDraw draw{};
-            draw.dest = surfaces[dest];
-            draw.depth = pick(2) ? &z : nullptr;
-            if (pick(2)) draw.copy = surfaces[(dest + 1 + pick(2)) % 3];
-            draw.copyX = int(pick(61));
-            draw.copyY = int(pick(7));
+            draw.target.surface = surfaces[dest];
+            draw.target.depth = pick(2) ? &z : nullptr;
+            if (pick(2)) draw.mirror.surface = surfaces[(dest + 1 + pick(2)) % 3];
+            draw.mirror.x = int(pick(61));
+            draw.mirror.y = int(pick(7));
             draw.command = {int(pick(61)), int(pick(7)), 4, 1};
             draw.command.mode = pick(3) ? SceneRasterMode::Solid :
                 pick(2) ? SceneRasterMode::Terrain : SceneRasterMode::Warp25;
@@ -75,18 +75,18 @@ bool CheckClosure()
         for (auto i = expected.size(); i-- > 0;) {
             if (!expected[i]) continue;
             const auto& later = batch.pending[i];
-            const auto area = Coverage_On(later, later.dest);
+            const auto area = Coverage_On(later, later.target.surface);
             for (std::size_t j = 0; j < i; ++j) {
                 const auto& earlier = batch.pending[j];
                 expected[j] = expected[j] ||
-                    (later.depth && earlier.depth && overlaps(area, Coverage_On(earlier, earlier.dest))) ||
-                    overlaps(area, Coverage_On(earlier, later.dest)) ||
-                    (later.copy && overlaps(Coverage_On(later, later.copy), Coverage_On(earlier, later.copy)));
+                    (later.target.depth && earlier.target.depth && overlaps(area, Coverage_On(earlier, earlier.target.surface))) ||
+                    overlaps(area, Coverage_On(earlier, later.target.surface)) ||
+                    (later.mirror.surface && overlaps(Coverage_On(later, later.mirror.surface), Coverage_On(earlier, later.mirror.surface)));
             }
         }
         auto count = Select_Predecessors(hits.count, hits.first, hits.last);
         for (std::size_t i = 0; i < expected.size(); ++i) {
-            if (batch.pending[i].replay != expected[i]) return false;
+            if (batch.pending[i].selection.selected != expected[i]) return false;
             count -= expected[i];
         }
         if (count) return false;
@@ -122,10 +122,10 @@ bool RunCase(DSurface& surface, int n, Pattern pattern)
             PendingDraw draw{};
             // Same coordinates but no shared color or depth. Spatial tests
             // alone cannot reject this prefix of unrelated commands.
-            draw.dest = pattern == OtherSurface && !hit ? &mirror : &surface;
+            draw.target.surface = pattern == OtherSurface && !hit ? &mirror : &surface;
             if (pattern == Gap && hit) {
-                draw.copy = &mirror;
-                draw.copyX = 4;
+                draw.mirror.surface = &mirror;
+                draw.mirror.x = 4;
             }
             draw.command = {pattern == Chain ? i : (hit || pattern == OtherSurface) ? 0 : 2,
                 0, pattern == Chain ? 2 : 1,
@@ -147,7 +147,7 @@ bool RunCase(DSurface& surface, int n, Pattern pattern)
     const bool correct = (!hits || pixels[read.X] == (pattern == FirstHalf ? half : n))
         && (pattern != Chain || pixels[0] == 1);
     if (!surface.Unlock() || !correct || (pattern == Gap && mirror.Get_Pixel({4, 0}) != n)) return false;
-    if (pattern == OtherSurface && (batch.pending.front().dest != &mirror ||
+    if (pattern == OtherSurface && (batch.pending.front().target.surface != &mirror ||
         batch.pending.back().command.tint != half)) return false;
 #ifdef C1_COUNT
     const auto played = n - batch.pending.size();

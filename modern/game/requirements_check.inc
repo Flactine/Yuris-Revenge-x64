@@ -32,6 +32,179 @@ static void RequirementsChecks(RulesClass &rules)
     AresRequirements::ReadGroups(rules, ini);
     Check(item.TechnoTypeClass::Read_INI(ini) && item.Prerequisite.Count() == 2 &&
         item.Requirements.Alternatives.Count() == 2, "List0 replaces primary prerequisites and keeps independent clauses");
+    {
+        TypeList<AresRequirements::Group> savedGroups;
+        TypeList<int> savedMembers;
+        savedGroups = rules.RequirementGroups;
+        savedMembers = rules.RequirementMembers;
+        const auto* savedProc = rules.PrerequisiteProcAlternate;
+        const bool savedOwnerRecalc = owner.IsRecalcNeeded, savedRivalRecalc = rival.IsRecalcNeeded;
+        const bool savedMinerUnscored = miner.DontScore, savedWorkerUnscored = worker.DontScore;
+        struct RestoreActivityRules {
+            RulesClass& rules;
+            TypeList<AresRequirements::Group>& groups;
+            TypeList<int>& members;
+            const UnitTypeClass* proc;
+            HouseClass& owner;
+            HouseClass& rival;
+            bool ownerRecalc, rivalRecalc;
+            ~RestoreActivityRules() {
+                rules.RequirementGroups = groups;
+                rules.RequirementMembers = members;
+                rules.PrerequisiteProcAlternate = proc;
+                CCINIClass unchanged;
+                AresRequirements::ReadGroups(rules, unchanged);
+                owner.IsRecalcNeeded = ownerRecalc;
+                rival.IsRecalcNeeded = rivalRecalc;
+            }
+        } restore{rules, savedGroups, savedMembers, savedProc, owner, rival,
+            savedOwnerRecalc, savedRivalRecalc};
+        AircraftTypeClass watchedPlane("RQWATCHPLANE");
+        UnitTypeClass unobserved("RQUNOBSERVED");
+        rules.PrerequisiteProcAlternate = &item;
+        CCINIClass activityRules;
+        activityRules.Put_String("General", "PrerequisiteRqyardAlternate", "RQMINER,RQWORKER,RQWATCHPLANE");
+        AresRequirements::ReadGroups(rules, activityRules);
+
+        // These objects remain in limbo: no map placement, mission or object AI
+        // participates. Each explicit active gain has exactly one active loss.
+        const auto transitions = [&](TechnoClass& a, TechnoClass& b, CounterClass& counts,
+                bool watched, bool counted, const char* message) {
+            const int id = a.Techno_Type_Class()->Fetch_Heap_ID();
+            const int initial = counts.Peek(id);
+            bool ok = initial == 0 && a.IsInLimbo && b.IsInLimbo;
+            const auto clear = [&] { owner.IsRecalcNeeded = rival.IsRecalcNeeded = false; };
+            clear();
+            owner.Tracking_Active_Add(&a, false);
+            ok &= counts.Peek(id) == initial + int(counted) &&
+                owner.IsRecalcNeeded == (watched && counted) && !rival.IsRecalcNeeded;
+            clear();
+            owner.Tracking_Active_Add(&b, false);
+            ok &= counts.Peek(id) == initial + 2 * int(counted) &&
+                !owner.IsRecalcNeeded && !rival.IsRecalcNeeded;
+            clear();
+            owner.Tracking_Active_Remove(&a, false);
+            ok &= counts.Peek(id) == initial + int(counted) &&
+                !owner.IsRecalcNeeded && !rival.IsRecalcNeeded;
+            clear();
+            owner.Tracking_Active_Remove(&b, false);
+            ok &= counts.Peek(id) == initial &&
+                owner.IsRecalcNeeded == (watched && counted) && !rival.IsRecalcNeeded;
+            Check(ok, message);
+        };
+        const auto vehicles = [&](UnitTypeClass& type, bool watched, bool counted, const char* message) {
+            RegisteredMobile<UnitClass> a(type, owner, true), b(type, owner, true);
+            transitions(a, b, owner.AUQuantity, watched, counted, message);
+        };
+        const auto infantry = [&](bool watched, bool counted, bool technician, const char* message) {
+            RegisteredMobile<InfantryClass> a(worker, owner, true), b(worker, owner, true);
+            a.IsTechnician = b.IsTechnician = technician;
+            transitions(a, b, owner.AIQuantity, watched, counted, message);
+        };
+        const auto aircraft = [&](bool watched, bool counted, const char* message) {
+            RegisteredMobile<AircraftClass> a(watchedPlane, owner, true), b(watchedPlane, owner, true);
+            transitions(a, b, owner.AAQuantity, watched, counted, message);
+        };
+        vehicles(miner, true, true,
+            "E10 generic vehicle prerequisite refreshes only on active zero crossings");
+        infantry(true, true, false,
+            "E10 generic infantry prerequisite refreshes only on active zero crossings");
+        aircraft(true, true,
+            "E10 generic aircraft prerequisite refreshes only on active zero crossings");
+        vehicles(item, true, true,
+            "E10 default Proc alternate refreshes only on active zero crossings");
+        vehicles(unobserved, false, true,
+            "E10 unobserved active vehicle zero crossings do not request technology refresh");
+        miner.DontScore = worker.DontScore = watchedPlane.DontScore = true;
+        vehicles(miner, true, false, "E10 DontScore vehicle cannot wake generic prerequisite refresh");
+        infantry(true, false, false, "E10 DontScore infantry cannot wake generic prerequisite refresh");
+        aircraft(true, false, "E10 DontScore aircraft cannot wake generic prerequisite refresh");
+        miner.DontScore = savedMinerUnscored;
+        worker.DontScore = savedWorkerUnscored;
+        watchedPlane.DontScore = false;
+        infantry(true, false, true, "E10 technicians do not count as generic prerequisite infantry");
+        {
+            RegisteredUnit homeMiner(miner, owner, true), foreignMiner(miner, rival, true);
+            const auto clear = [&] { owner.IsRecalcNeeded = rival.IsRecalcNeeded = false; };
+            clear();
+            owner.Tracking_Active_Add(&homeMiner, false);
+            bool ok = owner.IsRecalcNeeded && !rival.IsRecalcNeeded &&
+                owner.AUQuantity.Peek(miner.HeapID) == 1 && !rival.AUQuantity.Peek(miner.HeapID);
+            clear();
+            rival.Tracking_Active_Add(&foreignMiner, false);
+            ok &= !owner.IsRecalcNeeded && rival.IsRecalcNeeded &&
+                owner.AUQuantity.Peek(miner.HeapID) == 1 && rival.AUQuantity.Peek(miner.HeapID) == 1;
+            clear();
+            owner.Tracking_Active_Remove(&homeMiner, false);
+            ok &= owner.IsRecalcNeeded && !rival.IsRecalcNeeded &&
+                !owner.AUQuantity.Peek(miner.HeapID) && rival.AUQuantity.Peek(miner.HeapID) == 1;
+            clear();
+            rival.Tracking_Active_Remove(&foreignMiner, false);
+            ok &= !owner.IsRecalcNeeded && rival.IsRecalcNeeded &&
+                !owner.AUQuantity.Peek(miner.HeapID) && !rival.AUQuantity.Peek(miner.HeapID);
+            Check(ok, "E10 prerequisite activity zero crossings invalidate only their own house");
+        }
+        {
+            // Exercise the native path with the offline rules service disabled.
+            const auto mode = Session.Type;
+            Session.Type = GAME_IPX;
+            RegisteredUnit minerInTransit(miner, owner, true);
+            const int yard = item.Prerequisite[0];
+            owner.IsRecalcNeeded = rival.IsRecalcNeeded = false;
+            owner.Tracking_Active_Add(&minerInTransit, false);
+            const bool arrived = owner.IsRecalcNeeded && AresRequirements::Owns(owner, yard);
+            owner.IsRecalcNeeded = false;
+            owner.Tracking_Active_Remove(&minerInTransit, false);
+            minerInTransit.House = &rival;
+            rival.Tracking_Active_Add(&minerInTransit, true);
+            const bool transferred = owner.IsRecalcNeeded && rival.IsRecalcNeeded &&
+                !AresRequirements::Owns(owner, yard) && AresRequirements::Owns(rival, yard);
+            rival.IsRecalcNeeded = false;
+            rival.Tracking_Active_Remove(&minerInTransit, false);
+            Check(arrived && transferred && rival.IsRecalcNeeded && !AresRequirements::Owns(rival, yard),
+                "E10 native active transfer invalidates and re-evaluates both houses outside skirmish");
+            Session.Type = mode;
+        }
+        CCINIClass replaceAlternates;
+        replaceAlternates.Put_String("General", "PrerequisiteRqyardAlternate", watchedPlane.Name());
+        AresRequirements::ReadGroups(rules, replaceAlternates);
+        vehicles(miner, false, true, "E10 layered alternate replacement removes the previous vehicle listener");
+        infantry(false, true, false, "E10 layered alternate replacement removes the previous infantry listener");
+        aircraft(true, true, "E10 layered alternate replacement retains its aircraft listener");
+        vehicles(item, true, true, "E10 unrelated group override preserves the default Proc listener");
+        CCINIClass replaceProc;
+        replaceProc.Put_String("General", "PrerequisiteProcAlternate", miner.Name());
+        AresRequirements::ReadGroups(rules, replaceProc);
+        vehicles(item, false, true, "E10 explicit Proc alternates replace the default Proc listener");
+        vehicles(miner, true, true, "E10 explicit Proc alternates install the replacement vehicle listener");
+        aircraft(true, true, "E10 Proc override preserves the unrelated generic aircraft listener");
+        AresRequirements::ForgetInputs(rules);
+        aircraft(false, true, "E10 removing the rules image drops old mobile listeners");
+        AresRequirements::RestoreInputs(rules);
+        aircraft(true, true, "E10 restoring effective groups rebuilds aircraft listeners without INI parsing");
+        infantry(false, true, false, "E10 restore does not resurrect a replaced group member");
+        {
+            const int savedPads = rules.PadAircraft.Count();
+            rules.PadAircraft.Add(&watchedPlane);
+            ProductionIndex::InvalidatePads();
+            RegisteredMobile<AircraftClass> plane(watchedPlane, owner, true);
+            const auto before = ProductionIndex::Pads(owner, nullptr);
+            owner.IsRecalcNeeded = false;
+            owner.Tracking_Active_Add(&plane, false);
+            const bool arrived = owner.IsRecalcNeeded && ProductionIndex::Pads(owner, nullptr) == before + 1;
+            owner.IsRecalcNeeded = false;
+            owner.Tracking_Active_Remove(&plane, false);
+            Check(arrived && owner.IsRecalcNeeded && ProductionIndex::Pads(owner, nullptr) == before,
+                "E10 aircraft technology and the warm airport capacity index change together");
+            rules.PadAircraft.Set_Active(savedPads);
+            ProductionIndex::InvalidatePads();
+        }
+        CCINIClass clearAlternates;
+        clearAlternates.Put_String("General", "PrerequisiteRqyardAlternate", "none");
+        AresRequirements::ReadGroups(rules, clearAlternates);
+        aircraft(false, true, "E10 cleared generic alternates remove the previous aircraft listener");
+        vehicles(miner, true, true, "E10 clearing a generic group preserves the independent Proc listener");
+    }
     auto available = [&]() { return owner.Can_Build(&item, false, false) == 1; };
     {
         BuildingTypeClass factory("RQFACT"), deployed("RQDEPLOY");
@@ -305,6 +478,7 @@ static void RequirementsChecks(RulesClass &rules)
         clauses.Count() == 2 && clauses[0] == blocker.HeapID && clauses[1] == INT_MIN;
     if (stream) stream->Release();
     Check(roundTrip, "group records and alternative boundaries survive native list serialization");
+    AresRequirements::ForgetInputs(rules);
     rules.RequirementGroups.Clear();
     rules.RequirementMembers.Clear();
     Session.Type = savedMode;

@@ -94,7 +94,7 @@ bool Queue_Scene_Art(Surface& target, const HudShapeDraw& art)
         // or its explicit displayed-565 fallback, before Draw_It may mutate it.
         const auto command = Hud_Shape_Command(art, append.firstRow, SpriteRasterCommand::NoShade,
             Store_Table(art.palette, 256, SceneColors888::Role::Hud));
-        batch.Queue({command, &target, nullptr, 0, nullptr, 0, nullptr, 0});
+        batch.Queue({command, {&target}});
         append.committed = true;
         return true;
     } catch (const std::bad_alloc&) {

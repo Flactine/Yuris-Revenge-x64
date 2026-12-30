@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <map>
 #include "rtti.hh"
+#include "ecs/buildable_slots.h"
 
 class Coord;
 class TechnoClass;
 class BuildingClass;
+class BuildingTypeClass;
 class HouseClass;
 class TechnoTypeClass;
 
@@ -30,12 +32,24 @@ void Remove(BuildingClass const* building);
 void Forget(HouseClass const* owner);
 void Clear();
 void Rebuild();
+void InvalidateBuildables();
+void InvalidateRadarSlots();
+void RadarTypeChanged(HouseClass const& owner, BuildingTypeClass const& before, BuildingTypeClass const& after);
+int NextRadarSlot(HouseClass const& owner, YR::ECS::BuildableSlots::Cursor& cursor);
+int NextBuildableSlot(HouseClass const& owner, YR::ECS::BuildableSlots::Cursor& cursor);
 int BonusFactories(HouseClass const* owner, RTTIType type, bool naval, int active);
 unsigned FactoryCountries(HouseClass const* owner, RTTIType type, bool naval);
+unsigned UnscoredCount(HouseClass const* owner, int type);
 bool HasUnscored(HouseClass const* owner, int type);
 bool HasUpgrade(HouseClass const* owner, int type);
 unsigned UpgradeCount(HouseClass const* owner, int type);
 bool HasBoon(HouseClass const* owner, TechnoTypeClass const* type);
+// Merge live physical providers into caller-owned states (0 absent, 1 offline,
+// 2 online). Existing online states win; virtual/Always grants stay with caller.
+void SuperProviders(HouseClass const& owner, unsigned char* states, int count);
+// Follow actual House::Buildings membership separately from generic roles.
+// An unenrollment needs no live type; enrollment rechecks all three upgrades.
+void SuperMembership(HouseClass const& owner, BuildingClass const& site, bool enrolled);
 Candidate NextProvider(HouseClass const* owner, bool academy, std::uint64_t after);
 Candidate NextWall(HouseClass const* owner, std::uint64_t after);
 std::uint64_t LastToken();

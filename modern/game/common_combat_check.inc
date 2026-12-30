@@ -275,14 +275,23 @@ static void CheckCommonCombat(HouseClass& owner)
         delayed.CountDown = 50;
         const int initial = owner.PointTotal;
         damage = 20;
-        auto strike = [&] {
-            return delayed.TechnoClass::Take_Damage(damage, 0, &wh, nullptr, true, true, &owner);
+        auto strike = [&](int distance=0) {
+            return delayed.TechnoClass::Take_Damage(damage, distance, &wh, nullptr, true, true, &owner);
         };
         Check(strike() == RESULT_ALREADY_DESTROYED && delayed.Strength == 1 && delayed.DestructionSettled &&
             delayed.CountDown.Value() == 10 && owner.PointTotal == initial + 100,
             "combat unrelated countdown does not suppress first delayed kill");
         Check(strike() == RESULT_ALREADY_DESTROYED && owner.PointTotal == initial + 100,
             "combat repeated delayed lethal damage cannot score twice");
+        wh.SpreadFactor=0.5f;
+        wh.DelayKillAtMax=0.5f;
+        damage=20;
+        Check(strike(CELL_LEPTON/4)==RESULT_ALREADY_DESTROYED && delayed.CountDown.Value()==7 &&
+            owner.PointTotal==initial+100,"E8 closer deadline from fractional blast spread replaces the active timer");
+        wh.DelayKillAtMax=2.f;
+        damage=20;
+        Check(strike(CELL_LEPTON/4)==RESULT_ALREADY_DESTROYED && delayed.CountDown.Value()==7 &&
+            owner.PointTotal==initial+100,"E8 further delayed fatal hits cannot postpone the first deadline");
         delayed.IronCurtain(5, &owner, false);
         Check(strike() == RESULT_ALREADY_DESTROYED && owner.PointTotal == initial + 200,
             "combat new forced lethal hit after cancellation earns its own score");

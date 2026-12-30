@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/gpu_sprite_state.h"
 #include "game/rgb_sprite.h"
+#include "game/extension_raster.h"
+#include "game/blit_binding.h"
+#include "game/ecs/publication_view.h"
 #include "game/gpu_world_frame.h"
 #include "display/raster_upload_trace.h"
 #include "display/vxl_benchmark.h"
@@ -202,6 +205,10 @@ void Replace_Span(unsigned short* dest, const unsigned short* src, unsigned coun
 
 bool Acquire_Mouse_Mutex(void*& mutex, DWORD timeout)
 {
+    // A legacy software read/destruction during logic needs the frozen
+    // vectors back. Do not wait while holding our surface acquisition.
+    if (rasterInFlight.load(std::memory_order_acquire) && Game_Display_Owner())
+        Cancel_Battle_Raster();
     mutex = DAT_00B78168;
     if (mutex) {
         FrameCost::Timer cost(FrameCost::MouseWait);
@@ -248,23 +255,18 @@ Rect Bounds(const SpriteRasterCommand& command)
 
 Rect Bounds_On(const PendingDraw& pending, const Surface* surface)
 {
-    if (surface == pending.dest) return Bounds(pending.command);
-    if (surface && surface == pending.copy) {
-        return {pending.copyX, pending.copyY, pending.command.width, pending.command.height};
+    if (surface == pending.target.surface) return Bounds(pending.command);
+    if (surface && surface == pending.mirror.surface) {
+        return pending.mirror.Bounds(pending.command);
     }
     return {0, 0, 0, 0};
-}
-
-unsigned Max_Warp_Offset(unsigned first, int height)
-{
-    return height == 1 ? first : (std::max)(first, first ^ 3u);
 }
 
 Rect Warp_Access(Rect bounds, const Surface& surface, unsigned phase)
 {
     const int width = surface.Get_Width();
     const int right = bounds.X + bounds.Width;
-    const int distance = static_cast<int>(Max_Warp_Offset(phase, bounds.Height));
+    const int distance = static_cast<int>(ECS::SpriteView::MaxWarpOffset(phase, bounds.Height));
     if (right + distance <= width) {
         bounds.Width += distance;
         return bounds;
@@ -335,7 +337,7 @@ bool Can_Copy_Warp(const PendingDraw& pending, const Surface& source, const Rect
     const auto bounds = Bounds_On(pending, &source);
     const auto phase = batch.rows[pending.command.firstRow].firstColumn;
     if (!Contains(sourceRect, Warp_Access(bounds, source, phase))) return false;
-    const auto distance = Max_Warp_Offset(phase, bounds.Height);
+    const auto distance = ECS::SpriteView::MaxWarpOffset(phase, bounds.Height);
     // Only an identical horizontal mapping preserves linear row-wrap samples.
     return bounds.X + bounds.Width + static_cast<int>(distance) <= source.Get_Width()
         || (source.Get_Width() == dest.Get_Width() && sourceRect.X == destRect.X
@@ -397,6 +399,7 @@ void Clear_Batch(bool keepCleanBase = false)
     batch.pan = {0, 0};
     batch.chrono.reset();
     batch.pending.clear();
+    batch.actorSources = {};
     batch.rows.clear();
     batch.bytes.clear();
     batch.tables.clear();
@@ -601,15 +604,6 @@ unsigned short* Alpha_Row(unsigned short* start, int pitch, int row)
     return reinterpret_cast<unsigned short*>(address);
 }
 
-void Advance_Row_Depth(const SpriteDraw& draw, int& baseZ, int& zFraction)
-{
-    zFraction += draw.zStepDenominator;
-    if (zFraction >= draw.zStepNumerator) {
-        baseZ += draw.zWrapIncrement;
-        zFraction -= draw.zStepNumerator;
-    }
-}
-
 // Alpha can be edited through borrowed pointers. Validate the same live
 // samples, using the high byte of eight words at once on contiguous rows.
 static bool Byte_Alpha_Row(unsigned short* alpha, unsigned width)
@@ -633,41 +627,15 @@ static bool Byte_Alpha_Row(unsigned short* alpha, unsigned width)
     return true;
 }
 
-bool Can_Queue(const SpriteDraw& draw)
+bool Can_Queue(const SpriteDraw& submission)
 {
-    const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
-    const bool warp = Is_Warp(draw.mode);
-    if (draw.unlitBlend && !Is_Blend(draw.mode)) return false;
-    const bool unlit = Is_Unlit_Warp(draw.mode) || draw.unlitBlend;
-    if (draw.mode == SceneRasterMode::IndexedSprite || draw.indexStride) {
-        if (draw.mode != SceneRasterMode::IndexedSprite && !shadow && !Is_Blend(draw.mode)) return false;
-        if (draw.indexStride < draw.width || draw.zShape || draw.leadSkip ||
-            (draw.depthWrite && !shadow && draw.mode != SceneRasterMode::IndexedSprite)) return false;
-    } else if (!shadow && !warp && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)) return false;
-    if (!batch.capturing || draw.dest != batch.surface || !draw.destPixels ||
-        !draw.alpha || !draw.depth ||
-        (!shadow && ((!draw.shadeTable && !unlit) || !draw.palette || draw.paletteSize < 256)) ||
-        draw.width <= 0 || draw.height <= 0 || draw.x < 0 || draw.y < 0 || draw.leadSkip < 0 ||
-        (draw.zShape && draw.width > draw.zStride) ||
-        draw.width > draw.dest->Get_Width() - draw.x || draw.height > draw.dest->Get_Height() - draw.y ||
-        draw.pitch < 2 * draw.dest->Get_Width()) return false;
-    if (draw.depthStride != DepthBuffer->Get_Buffer_Width() ||
+    const auto& [draw, input, output] = submission;
+    if (!batch.capturing || !output.dest || output.dest != batch.surface || !output.destPixels ||
+        !output.alpha || !output.depth || !DepthBuffer || !AlphaBuffer ||
+        (draw.NeedsShade() && !input.shadeTable) || (!draw.Shadow() && !input.palette) ||
+        !draw.Fits(output.dest->Get_Width(), output.dest->Get_Height(), input.zShape != nullptr) ||
+        draw.depthStride != DepthBuffer->Get_Buffer_Width() ||
         draw.alphaStride != AlphaBuffer->Get_Buffer_Width()) return false;
-    if (warp) {
-        if (draw.depthWrite || draw.warpOffset > 3) return false;
-        const int width = draw.dest->Get_Width();
-        const int right = draw.x + draw.width;
-        if (right + static_cast<int>(Max_Warp_Offset(draw.warpOffset, draw.height)) > width) {
-            // Native planes contain the visible pixels of each row. A padded
-            // source can sample storage outside those pixels at the right edge.
-            if (draw.pitch != 2 * width) return false;
-            const auto last = static_cast<std::int64_t>(draw.y + draw.height - 1) * width + right;
-            const auto limit = static_cast<std::int64_t>(draw.dest->Get_Height()) * width;
-            const auto lastPhase = draw.warpOffset ^ ((draw.height & 1) ? 0u : 3u);
-            if (last + lastPhase > limit
-                || (draw.height > 1 && last - width + (lastPhase ^ 3u) > limit)) return false;
-        }
-    }
     // The mask is produced from byte sources and saturated subtraction. No CPU
     // pixel scan is necessary, but its logical origin must match the command.
     if (Shroud_Deferred()) {
@@ -675,14 +643,14 @@ bool Can_Queue(const SpriteDraw& draw)
         // Both ring offsets and the published mask use absolute screen X.
         // A left-hand sidebar shifts the viewport, not the storage origin.
         if (!Contains({0, bounds.Y, bounds.Width, bounds.Height}, {draw.x, draw.y, draw.width, draw.height}) ||
-            reinterpret_cast<RasterBufferAddress>(draw.alpha) != Shroud_Offset(*AlphaBuffer,
+            reinterpret_cast<RasterBufferAddress>(output.alpha) != Shroud_Offset(*AlphaBuffer,
                 {draw.x, draw.y - bounds.Y}, draw.width, draw.height, true)) return false;
         return true;
     }
     // Warp checks alpha at opaque, depth-passing pixels during raster or replay.
-    if (!shadow && !warp && !unlit) {
+    if (draw.NeedsShade() && !Is_Warp(draw.mode)) {
         for (int y = 0; y < draw.height; ++y) {
-            if (!Byte_Alpha_Row(Alpha_Row(draw.alpha, draw.alphaStride, y), draw.width)) return false;
+            if (!Byte_Alpha_Row(Alpha_Row(output.alpha, draw.alphaStride, y), draw.width)) return false;
         }
     }
     return true;
@@ -838,7 +806,8 @@ void Decode_Scene_Row(const SpriteRasterCommand& command, const SpriteRasterRow&
 
 bool Is_Color_Mask(SceneRasterMode mode)
 {
-    return mode == SceneRasterMode::Spotlight || mode == SceneRasterMode::GlyphMask || mode == SceneRasterMode::GlyphAlpha ||
+    return mode == SceneRasterMode::ExtensionArgb || mode == SceneRasterMode::Spotlight ||
+        mode == SceneRasterMode::GlyphMask || mode == SceneRasterMode::GlyphAlpha ||
         mode == SceneRasterMode::Solid || mode == SceneRasterMode::HudImage || mode == SceneRasterMode::HudShade;
 }
 
@@ -901,6 +870,10 @@ void Replay_Mask_Row(unsigned short* dest, const unsigned char* bytes, const Spr
                 if (color) dest[x] = color;
             }
         }
+        return;
+    }
+    if (command.mode == SceneRasterMode::ExtensionArgb) {
+        Blend_Extension_Row(dest, reinterpret_cast<const std::uint32_t*>(mask), command.width);
         return;
     }
     if (command.mode == SceneRasterMode::GlyphAlpha) {
@@ -1043,7 +1016,7 @@ unsigned short Resolve_Color(const SpriteRasterCommand& command, const std::vect
 // published snapshots have separate storage. Borrow the unused alpha bits
 // under their normal exclusive access, then restore the immutable prefix.
 static void Replay_Cropped_RLE(const SpriteRasterCommand& cmd, unsigned short* pixels, int pitch,
-    const PendingDraw* pending, PublishedScene* scene, unsigned short* copy = nullptr, int copyPitch = 0)
+    const ReplayTarget* pending, PublishedScene* scene, unsigned short* copy = nullptr, int copyPitch = 0)
 {
     const auto& rows = pending ? batch.rows : scene->rows;
     auto& words = pending ? batch.bytes : scene->bytes;
@@ -1142,33 +1115,28 @@ static unsigned Keep_Reflected_Rows(const SpriteRasterCommand& cmd, const unsign
     return unsigned(rows);
 }
 
-void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, unsigned short* pixels, int pitch,
+static void Replay_Locked(const SpriteRasterCommand& command, const OwnedVoxelProjection* projection,
+    const ReplayTarget& target, const unsigned short* snapshot, unsigned short* pixels, int pitch,
     unsigned short* copyPixels, int stride, unsigned* reflectedRow)
 {
-    // A warp can sample from the next scanline beyond its write bounds.
-    if (batch.base.deferred && Is_Warp(pending.command.mode) && batch.base.Tracks(pending.dest))
-        batch.base.deferred.Restore();
-    Damage_Terrain_Base(pending.dest, Bounds(pending.command));
-    if (pending.copy) Damage_Terrain_Base(pending.copy, Bounds_On(pending, pending.copy));
-    const auto& command = pending.command;
     if (Is_Depth_Line(command.mode)) {
         if (command.mode == SceneRasterMode::RgbMultiplyingLine) {
             const int back = Line_Alpha_Back(command, batch.rows[command.firstRow]);
             Shroud_Read(Rect(command.x - back, command.y, 1, command.height));
-        } else if (pending.alpha) {
+        } else if (target.alpha) {
             auto alphaArea = Bounds(command);
             alphaArea.X -= int(Line_Alpha_Back(command, batch.rows[command.firstRow]));
             Shroud_Read(alphaArea);
         }
         Replay_Depth_Line(command, batch.rows[command.firstRow], pixels, pitch,
             [&](int x, int y) -> unsigned short& {
-                return *Blit_Wrap_Z_Buffer(Depth_Row(pending.depth, pending.depthStride, y) + x);
+                return *Blit_Wrap_Z_Buffer(Depth_Row(target.depth, target.depthStride, y) + x);
             }, [&](int x, int y) {
-                return *Blit_Wrap_A_Buffer(Alpha_Row(pending.alpha, pending.alphaStride, y) + x);
+                return *Blit_Wrap_A_Buffer(Alpha_Row(target.alpha, target.alphaStride, y) + x);
             }, copyPixels, stride);
         return;
     }
-    if (pending.alpha && command.mode != SceneRasterMode::ShadowSprite && !command.Unlit()) {
+    if (target.alpha && command.mode != SceneRasterMode::ShadowSprite && !command.Unlit()) {
         Shroud_Read(Bounds(command));
     }
     if (Is_Transition(command.mode)) {
@@ -1178,7 +1146,7 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
     }
     if (Is_Scene_Effect(command.mode)) {
         Replay_Scene_Effect(command, batch.rows, batch.bytes, pixels, pitch,
-            [&](int x, int y) { return *Blit_Wrap_Z_Buffer(Depth_Row(pending.depth, pending.depthStride, y) + x); },
+            [&](int x, int y) { return *Blit_Wrap_Z_Buffer(Depth_Row(target.depth, target.depthStride, y) + x); },
             copyPixels, stride);
         return;
     }
@@ -1187,20 +1155,20 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
         return;
     }
     if (command.mode == SceneRasterMode::Spark) {
-        if (command.baseZ < *pending.depth && *pending.alpha) {
-            *pixels = Resolve_Color(command, batch.tables, 0, *pending.alpha, 0);
+        if (command.baseZ < *target.depth && *target.alpha) {
+            *pixels = Resolve_Color(command, batch.tables, 0, *target.alpha, 0);
             if (copyPixels) *copyPixels = *pixels;
         }
         return;
     }
     // An unlit RLE blend with base Z -1 still has a live depth plane.
-    if (Is_Color_Mask(command.mode) || (!pending.depth && Is_Hud_Art(command))) {
+    if (Is_Color_Mask(command.mode) || (!target.depth && Is_Hud_Art(command))) {
         Replay_Mask(pixels, pitch, command);
         if (copyPixels) Replay_Mask(copyPixels, stride, command);
         return;
     }
     if (command.Cropped_RLE()) {
-        Replay_Cropped_RLE(command, pixels, pitch, &pending, nullptr, copyPixels, stride);
+        Replay_Cropped_RLE(command, pixels, pitch, &target, nullptr, copyPixels, stride);
         return;
     }
     const auto* bytes = reinterpret_cast<const unsigned char*>(batch.bytes.data());
@@ -1208,16 +1176,16 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
     const unsigned lampDaylight=command.Has_Emission_RGB() ? sunLight.Tint() : 0;
     const bool readsAlpha = command.mode != SceneRasterMode::ShadowSprite && !command.Unlit();
     VoxelPixels voxelPixels;
-    const auto* voxel = Replay_Voxel(pending.voxel.get(), voxelPixels, command);
+    const auto* voxel = Replay_Voxel(projection, voxelPixels, command);
     // Ordinary opaque writes do not read the destination or sample it as
     // live RLE input. Hoist mode, table and ring checks out of their pixels.
     const bool writeDepth = command.depthWrite != 0;
-    const bool direct = pending.depth && !command.Ordered_RLE();
+    const bool direct = target.depth && !command.Ordered_RLE();
     const bool shadow = direct && command.mode == SceneRasterMode::ShadowSprite;
-    const bool blend = direct && !command.lightStride && Is_Blend(command.mode) && (pending.alpha || !readsAlpha);
-    const bool flat = !pending.depth && !writeDepth &&
+    const bool blend = direct && !command.lightStride && Is_Blend(command.mode) && (target.alpha || !readsAlpha);
+    const bool flat = !target.depth && !writeDepth &&
         (command.mode == SceneRasterMode::Terrain || command.mode == SceneRasterMode::TerrainExtra);
-    const bool opaque = (direct || flat) && !command.lightStride && pending.alpha && !Is_Hud_Art(command) &&
+    const bool opaque = (direct || flat) && !command.lightStride && target.alpha && !Is_Hud_Art(command) &&
         (command.mode == SceneRasterMode::LitSprite || command.mode == SceneRasterMode::IndexedSprite ||
          command.mode == SceneRasterMode::Voxel || Is_Terrain(command.mode));
     const auto* palette = opaque ? batch.tables.data() + command.paletteOffset : nullptr;
@@ -1227,11 +1195,11 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
     unsigned cursor = 0;
     for (int y = 0; y < command.height; ++y) {
         auto* dest = pixels + pitch * y;
-        auto* depth = pending.depth ? Depth_Row(pending.depth, pending.depthStride, y) : nullptr;
-        auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
+        auto* depth = target.depth ? Depth_Row(target.depth, target.depthStride, y) : nullptr;
+        auto* alpha = Alpha_Row(target.alpha, target.alphaStride, y);
         const auto* voxelRow = voxel ? voxel + Dx11VoxelRaster::Width * y : nullptr;
         const auto& row = batch.rows[command.firstRow + y];
-        auto* sun=pendingSun.Receiver(pending.dest,command,y);
+        auto* sun=pendingSun.Receiver(target.surface,command,y);
         if ((opaque || shadow || blend) &&
             (flat || reinterpret_cast<RasterBufferAddress>(depth) + rowBytes <= DepthBuffer->Get_Buffer_End()) &&
             (!readsAlpha || reinterpret_cast<RasterBufferAddress>(alpha) + rowBytes <= AlphaBuffer->Get_Buffer_End())) {
@@ -1292,31 +1260,45 @@ void Replay_Locked(const PendingDraw& pending, const unsigned short* snapshot, u
     if (reflectedRow && voxel) *reflectedRow = Keep_Reflected_Rows(command, voxel);
 }
 
+// Acquire both surfaces before writing either color or the shared Z plane.
+// Borrowed spans already have an owner and must not be unlocked here.
+class ReplayLock {
+    Surface* locked;
+public:
+    unsigned short* const pixels;
+
+    ReplayLock(Surface* surface, int x, int y, unsigned short* borrowed = nullptr)
+        : locked(borrowed ? nullptr : surface),
+          pixels(locked ? static_cast<unsigned short*>(locked->Lock({x, y})) : borrowed) {}
+    ReplayLock(const ReplayLock&) = delete;
+    ReplayLock& operator=(const ReplayLock&) = delete;
+    ~ReplayLock() { if (locked && pixels) locked->Unlock(); }
+};
+
 static bool Replay_Draw(const PendingDraw& pending, unsigned* reflectedRow)
 {
-    if (pending.command.Light_Only()) return true;
-    // Sprites already have a stable pixel span. Acquire all remaining targets
-    // before changing either color or shared depth, so retry is per draw.
     const auto& command = pending.command;
+    if (command.Light_Only()) return true;
     const unsigned short* snapshot = nullptr;
     if (command.mode == SceneRasterMode::Chrono) {
         if (!batch.chrono || !(snapshot = batch.chrono->Software())) return false;
     }
-    const SpriteLockScope suppress(pending.dest, pending.copy);
-    auto* pixels = pending.destPixels;
-    if (!pixels) {
-        pixels = static_cast<unsigned short*>(pending.dest->Lock({command.x, command.y}));
-        if (!pixels) return false;
-    }
-    auto* copy = pending.copy ? static_cast<unsigned short*>(pending.copy->Lock({pending.copyX, pending.copyY})) : nullptr;
-    if (pending.copy && !copy) {
-        if (!pending.destPixels) pending.dest->Unlock();
-        return false;
-    }
-    Replay_Locked(pending, snapshot, pixels, (pending.destPixels ? pending.pitch : pending.dest->Stride()) / 2,
-        copy, copy ? pending.copy->Stride() / 2 : 0, reflectedRow);
-    if (copy) pending.copy->Unlock();
-    if (!pending.destPixels) pending.dest->Unlock();
+    const auto& target = pending.target;
+    const auto& mirror = pending.mirror;
+    const SpriteLockScope suppress(target.surface, mirror.surface);
+    const ReplayLock primary(target.surface, command.x, command.y, target.pixels);
+    if (!primary.pixels) return false;
+    const ReplayLock copy(mirror.surface, mirror.x, mirror.y);
+    if (mirror.surface && !copy.pixels) return false;
+
+    // A warp can sample from the next scanline beyond its write bounds.
+    if (batch.base.deferred && Is_Warp(command.mode) && batch.base.Tracks(target.surface))
+        batch.base.deferred.Restore();
+    Damage_Terrain_Base(target.surface, Bounds(command));
+    if (mirror.surface) Damage_Terrain_Base(mirror.surface, mirror.Bounds(command));
+    Replay_Locked(command, pending.voxel.get(), target, snapshot, primary.pixels,
+        (target.pixels ? target.pitch : target.surface->Stride()) / 2,
+        copy.pixels, copy.pixels ? mirror.surface->Stride() / 2 : 0, reflectedRow);
     return true;
 }
 
@@ -1381,7 +1363,7 @@ struct ReplayPage {
 
     Mask Add(unsigned index, PendingDraw& draw, unsigned bucket, ReplayBox& box)
     {
-        draw.nextReplay = head[bucket];
+        draw.selection.next = head[bucket];
         head[bucket] = index;
         const Mask bit = Mask{1} << bucket;
         const auto insert = [&](TerrainRect r) {
@@ -1390,8 +1372,8 @@ struct ReplayPage {
             Mark(rows, r.y, r.height, bit);
             return Columns(r);
         };
-        auto covered = insert(Coverage_On(draw, draw.dest).bounds);
-        if (draw.copy) covered |= insert(Coverage_On(draw, draw.copy).bounds);
+        auto covered = insert(Coverage_On(draw, draw.target.surface).bounds);
+        if (draw.mirror.surface) covered |= insert(Coverage_On(draw, draw.mirror.surface).bounds);
         return covered;
     }
 
@@ -1416,8 +1398,8 @@ struct ReplayIndex {
 
     bool MayTouch(const PendingDraw& draw, TerrainRect dest, TerrainRect copy) const
     {
-        if (!(depth && draw.depth) && !targets.Contains(draw.dest) &&
-            !(draw.copy && targets.Contains(draw.copy))) return false;
+        if (!(depth && draw.target.depth) && !targets.Contains(draw.target.surface) &&
+            !(draw.mirror.surface && targets.Contains(draw.mirror.surface))) return false;
         return (columns & (ReplayPage::Columns(dest) | ReplayPage::Columns(copy))) != 0;
     }
 
@@ -1425,9 +1407,9 @@ struct ReplayIndex {
     {
         const unsigned page = (slot / 64) % Pages;
         if (page == used) pages[used++] = {};
-        targets.Add(draw.dest);
-        if (draw.copy) targets.Add(draw.copy);
-        depth |= draw.depth != nullptr;
+        targets.Add(draw.target.surface);
+        if (draw.mirror.surface) targets.Add(draw.mirror.surface);
+        depth |= draw.target.depth != nullptr;
         columns |= pages[page].Add(index, draw, slot++ & 63, box);
     }
 };
@@ -1435,12 +1417,12 @@ struct ReplayIndex {
 bool Needs_Earlier_Draw(const PendingDraw& later, const Coverage<SpriteRasterRow>& area, const PendingDraw& earlier)
 {
     if (earlier.command.Light_Only() || later.command.Light_Only()) return false;
-    if ((later.dest == earlier.dest || (later.depth && earlier.depth)) &&
-        Overlaps(area, Coverage_On(earlier, earlier.dest))) return true;
-    if (later.dest != earlier.dest && later.dest == earlier.copy &&
-        Overlaps(area, Coverage_On(earlier, later.dest))) return true;
-    return later.copy && (later.copy == earlier.dest || later.copy == earlier.copy) &&
-        Overlaps(Coverage_On(later, later.copy), Coverage_On(earlier, later.copy));
+    if ((later.target.surface == earlier.target.surface || (later.target.depth && earlier.target.depth)) &&
+        Overlaps(area, Coverage_On(earlier, earlier.target.surface))) return true;
+    if (later.target.surface != earlier.target.surface && later.target.surface == earlier.mirror.surface &&
+        Overlaps(area, Coverage_On(earlier, later.target.surface))) return true;
+    return later.mirror.surface && (later.mirror.surface == earlier.target.surface || later.mirror.surface == earlier.mirror.surface) &&
+        Overlaps(Coverage_On(later, later.mirror.surface), Coverage_On(earlier, later.mirror.surface));
 }
 
 // Only a partial CPU read needs the transitive closure. Visit each earlier
@@ -1456,14 +1438,14 @@ std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::s
 
     auto i = last;
     auto& tail = batch.pending[last];
-    if (selected == 1 && !tail.copy) {
+    if (selected == 1 && !tail.mirror.surface) {
         // A single isolated read needs no index. Test its bounds directly
         // until a second draw is needed, then continue from there.
-        const auto area = Coverage_On(tail, tail.dest);
+        const auto area = Coverage_On(tail, tail.target.surface);
         while (i) {
             const auto& earlier = batch.pending[i - 1];
             const auto& c = earlier.command;
-            if (earlier.copy || Is_Warp(c.mode) ||
+            if (earlier.mirror.surface || Is_Warp(c.mode) ||
                 (c.y < area.bounds.y + area.bounds.height && area.bounds.y < c.y + c.height &&
                  c.x < area.bounds.x + area.bounds.width && area.bounds.x < c.x + c.width)) {
                 if (Needs_Earlier_Draw(tail, area, earlier)) break;
@@ -1472,7 +1454,7 @@ std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::s
         }
         if (!i) return selected;
         first = i - 1;
-        batch.pending[first].replay = true;
+        batch.pending[first].selection.selected = true;
         ++selected;
         remaining = i - 1;
         if (!remaining) return selected;
@@ -1482,45 +1464,45 @@ std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::s
     index.Add(static_cast<unsigned>(last), tail);
     for (; i-- > 0;) {
         auto& draw = batch.pending[i];
-        if (!draw.replay) {
+        if (!draw.selection.selected) {
             --remaining;
             // Only selected predecessors expand this envelope. Distant
             // commands need no page probes, even when folded bins collide.
             const auto& c = draw.command;
             if (!Is_Warp(c.mode) && !index.box.Hits(c.x, c.y, c.width, c.height) &&
-                (!draw.copy || !index.box.Hits(draw.copyX, draw.copyY, c.width, c.height))) continue;
-            const auto dest = Coverage_On(draw, draw.dest).bounds;
-            const auto copy = draw.copy ? Coverage_On(draw, draw.copy).bounds : TerrainRect{};
+                (!draw.mirror.surface || !index.box.Hits(draw.mirror.x, draw.mirror.y, c.width, c.height))) continue;
+            const auto dest = Coverage_On(draw, draw.target.surface).bounds;
+            const auto copy = draw.mirror.surface ? Coverage_On(draw, draw.mirror.surface).bounds : TerrainRect{};
             if (!index.MayTouch(draw, dest, copy)) continue;
             // Adjacent overlapping commands form long chains. Try the newest
             // occupied bucket first, including after the page ring wraps.
             const auto newest = index.slot - 1;
-            for (unsigned p = 0; p < index.used && !draw.replay; ++p) {
+            for (unsigned p = 0; p < index.used && !draw.selection.selected; ++p) {
                 const auto& bins = index.pages[(newest / 64 - p) % ReplayIndex::Pages];
                 auto bits = bins.Candidates(dest);
-                if (draw.copy) bits |= bins.Candidates(copy);
-                while (bits && !draw.replay) {
+                if (draw.mirror.surface) bits |= bins.Candidates(copy);
+                while (bits && !draw.selection.selected) {
                     const auto recent = newest & 63;
                     const auto bit = !p && (bits & (ReplayPage::Mask{1} << recent))
                         ? recent : std::countr_zero(bits);
                     auto next = bins.head[bit];
                     do {
                         const auto& later = batch.pending[next];
-                        if (Needs_Earlier_Draw(later, Coverage_On(later, later.dest), draw)) {
-                            draw.replay = true;
+                        if (Needs_Earlier_Draw(later, Coverage_On(later, later.target.surface), draw)) {
+                            draw.selection.selected = true;
                             first = (std::min)(first, i);
                             ++selected;
                             break;
                         }
-                        next = later.nextReplay;
+                        next = later.selection.next;
                     } while (next);
                     bits &= ~(ReplayPage::Mask{1} << bit);
                 }
             }
-            if (!draw.replay) continue;
+            if (!draw.selection.selected) continue;
         }
         if (!remaining) break;
-        if (draw.replay) index.Add(static_cast<unsigned>(i), draw);
+        if (draw.selection.selected) index.Add(static_cast<unsigned>(i), draw);
     }
     return selected;
 }
@@ -1543,24 +1525,24 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
     for (auto i = kept; i < count; ++i) {
         auto& pending = batch.pending[i];
         auto& command = pending.command;
-        const bool mirror = (command.tint & 0x80000000u) && pending.dest == CompositeSurface &&
-            pending.depth && pending.alpha && !pending.copy && !command.Ordered_RLE() &&
+        const bool mirror = (command.tint & 0x80000000u) && pending.target.surface == CompositeSurface &&
+            pending.target.depth && pending.target.alpha && !pending.mirror.surface && !command.Ordered_RLE() &&
             (command.mode == SceneRasterMode::Voxel || command.mode == SceneRasterMode::IndexedSprite ||
                 command.mode == SceneRasterMode::LitSprite);
         unsigned reflectedRow = UINT_MAX;
-        if ((!all && !pending.replay) || command.Light_Only()) {
-            pending.replay = false;
+        if ((!all && !pending.selection.selected) || command.Light_Only()) {
+            pending.selection.selected = false;
             if (kept != i) batch.pending[kept] = std::move(pending);
             ++kept;
         } else if (!Replay_Draw(pending, mirror && pending.voxel ? &reflectedRow : nullptr)) {
             // Drop only completed draws. Keep the failed draw and the suffix
             // in submission order, unmarked for the next independent access.
-            for (auto rest = i; rest < count; ++rest) batch.pending[rest].replay = false;
+            for (auto rest = i; rest < count; ++rest) batch.pending[rest].selection.selected = false;
             batch.pending.erase(batch.pending.begin() + kept, batch.pending.begin() + i);
             return false;
         } else if ((mirror && (!pending.voxel || reflectedRow != UINT_MAX)) ||
-                   (prepareWorldPasses && !pending.afterWorld && pending.depth && pending.alpha &&
-                    (pending.dest == CompositeSurface || pending.dest == TileSurface) &&
+                   (prepareWorldPasses && !pending.afterWorld && pending.target.depth && pending.target.alpha &&
+                    (pending.target.surface == CompositeSurface || pending.target.surface == TileSurface) &&
                     (command.mode == SceneRasterMode::LitSprite || command.mode == SceneRasterMode::IndexedSprite) &&
                     command.shadeOffset != SpriteRasterCommand::NoShade &&
                     command.voxelSlot == SpriteRasterCommand::NoVoxel && !command.Ordered_RLE())) {
@@ -1573,31 +1555,31 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
                 pending.voxel.reset();
             }
             command.voxelX = SpriteRasterCommand::MaterializedLight;
-            pending.replay = false;
+            pending.selection.selected = false;
             if (kept != i) batch.pending[kept] = std::move(pending);
             ++kept;
-        } else if (Is_Terrain(command.mode) && ((pending.dest == TileSurface && TileSurface &&
+        } else if (Is_Terrain(command.mode) && ((pending.target.surface == TileSurface && TileSurface &&
                    (surfaceSettings.Ground() || pending.retainTerrainMaterial)) ||
                    ((prepareWorldPasses || (waterCamera.enabled && command.Water_Material())) &&
-                    (pending.dest==TileSurface || pending.dest==CompositeSurface)))) {
+                    (pending.target.surface==TileSurface || pending.target.surface==CompositeSurface)))) {
             // Wipe_Depth resolves whole intersecting diamonds before it
             // redraws only a subrectangle. Keep the original TMP samples
             // for the untouched fringe, with the normal history budget.
             pending.command.voxelY=SpriteRasterCommand::MaterializedLight;
-            pending.replay=false;
+            pending.selection.selected=false;
             if (kept!=i) batch.pending[kept]=std::move(pending);
             ++kept;
         } else if (pending.command.emission > 0 && bloomSettings.enabled.load(std::memory_order_relaxed)) {
-            const bool background = TileSurface && (pending.dest == TileSurface || pending.copy == TileSurface);
+            const bool background = TileSurface && (pending.target.surface == TileSurface || pending.mirror.surface == TileSurface);
             auto& cmd = pending.command;
-            const bool recover = (background || pending.dest == CompositeSurface) && pending.depth && pending.alpha &&
+            const bool recover = (background || pending.target.surface == CompositeSurface) && pending.target.depth && pending.target.alpha &&
                 (cmd.mode == SceneRasterMode::LitSprite || cmd.mode == SceneRasterMode::IndexedSprite) &&
                 !cmd.Ordered_RLE() && cmd.voxelSlot == SpriteRasterCommand::NoVoxel &&
                 cmd.emissionPaletteOffset != SpriteRasterCommand::NoShade &&
                 (cmd.emissionPaletteOffset & SpriteRasterCommand::BuildingEmission);
             // A surviving tile command stays in the retained prefix. Save
             // and Matches already reject invalid mappings and budget loss.
-            if (background && (!recover || pending.dest != TileSurface)) {
+            if (background && (!recover || pending.target.surface != TileSurface)) {
                 const bool firstLoss = !batch.bloomBackgroundLost;
                 batch.bloomBackgroundLost = true;
                 if (!batch.frameActive && firstLoss) {
@@ -1607,7 +1589,7 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
             }
             if (recover) {
                 cmd.voxelX = SpriteRasterCommand::MaterializedLight;
-                pending.replay = false;
+                pending.selection.selected = false;
                 if (kept != i) batch.pending[kept] = std::move(pending);
                 ++kept;
             }
@@ -2060,7 +2042,7 @@ bool Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
 static bool Transparent_Sprite_Area(const PendingDraw& draw, const ReplayBox& box, int x, int y)
 {
     const auto& c = draw.command;
-    if (!draw.depth || draw.voxel || draw.dest == draw.copy ||
+    if (!draw.target.depth || draw.voxel || draw.target.surface == draw.mirror.surface ||
         (c.mode != SceneRasterMode::IndexedSprite && c.mode != SceneRasterMode::LitSprite &&
             c.mode != SceneRasterMode::ShadowSprite && !Is_Blend(c.mode)) ||
         c.voxelSlot != SpriteRasterCommand::NoVoxel || c.Ordered_RLE() || Is_Hud_Art(c) ||
@@ -2156,17 +2138,16 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
     if (region) box.Include(region->bounds);
     const bool tinyAccess = region && !region->rows && region->bounds.width <= 8 && region->bounds.height <= 8;
     for (auto& pending : batch.pending) {
-        if (pending.dest != surface && pending.copy != surface) continue;
+        if (pending.target.surface != surface && pending.mirror.surface != surface) continue;
         const auto& c = pending.command;
         if (c.Light_Only()) continue;
         if (region && !Is_Warp(c.mode)) {
-            const bool dest = pending.dest == surface;
-            if (!box.Hits(dest ? c.x : pending.copyX, dest ? c.y : pending.copyY, c.width, c.height)) continue;
+            const Rect bounds = Bounds_On(pending, surface);
+            if (!box.Hits(bounds.X, bounds.Y, c.width, c.height)) continue;
             // Keep the exact opaque rows for terrain and expanded warp reads.
             if (!region->rows && !Is_Terrain(c.mode)) {
                 if (c.width > 0 && c.height > 0 && region->bounds.width > 0 && region->bounds.height > 0 &&
-                    !(tinyAccess && Transparent_Sprite_Area(pending, box, dest ? c.x : pending.copyX,
-                        dest ? c.y : pending.copyY)))
+                    !(tinyAccess && Transparent_Sprite_Area(pending, box, bounds.X, bounds.Y)))
                     selected.Include(pending);
                 continue;
             }
@@ -2361,6 +2342,7 @@ struct Publication {
     bool retained;
     bool sidebar;
     std::size_t leading;
+    std::size_t first;
 };
 
 std::optional<Publication> Begin_Publication(Surface* dest, const Rect& destRect, const Surface* source,
@@ -2394,13 +2376,38 @@ std::optional<Publication> Begin_Publication(Surface* dest, const Rect& destRect
     published.foregroundLit = 0;
     published.terrain = published.commands.size();
     const bool sidebar = sidebarCopy.Can_Publish(dest, destRect);
-    if (!leading && !sidebar && !published.bar && std::none_of(batch.pending.begin(), batch.pending.end(), [&](const auto& pending) {
-            return Contains(sourceRect, Bounds_On(pending, source));
-        })) {
-        published.Restore_Color();
-        return std::nullopt;
+    auto first = published.commands.size();
+    if (!leading && !sidebar && !published.bar) {
+        // Preserve the first match from the empty-frame check. Rejected
+        // draws are not part of the retained terrain prefix.
+        const auto window = FrameBounds(sourceRect);
+        const auto it = std::find_if(batch.pending.begin(), batch.pending.end(), [&](const auto& pending) {
+            return ECS::PublicationView::Contains(window, FrameBounds(Bounds_On(pending, source)));
+        });
+        if (it == batch.pending.end()) {
+            published.Restore_Color();
+            return std::nullopt;
+        }
+        first = (std::max)(first, std::size_t(it - batch.pending.begin()));
     }
-    return Publication{retained, sidebar, leading};
+    return Publication{retained, sidebar, leading, first};
+}
+
+// Read the live camera, shading controls and clock only on the game thread.
+static WaterView Capture_World_Camera(const Rect& source, const Rect& dest, bool extension) noexcept
+{
+    auto camera = ECS::WorldSceneView::ForCopy(waterCamera, dest.X - source.X, dest.Y - source.Y);
+    camera.daylight = sunLight.Tint();
+    camera.surface = surfaceSettings;
+    camera.cloudTime = cloudMotion.Seconds();
+    const int minutes = (sunLight.enabled || sunLight.shadows) ? sunLight.ShadowMinutes() : 720;
+    camera.sunStrength = weatherSun * std::clamp((420.f - std::abs(minutes-720)) / 120.f, 0.f, 1.f);
+    if (extension || camera.surface.Ground() || camera.surface.Clouds() > 0 || camera.surface.metal > 0) {
+        const auto ray = SunRay::At(minutes);
+        camera.rayX = ray.x;
+        camera.rayY = ray.y * 2.f;
+    }
+    return camera;
 }
 
 struct PlaneMapping {
@@ -2418,17 +2425,6 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
     published.height = height;
     published.uploaded = false;
     published.worldCopy = destRect;
-    published.water = waterCamera;
-    published.water.daylight = sunLight.Tint();
-    published.water.surface = surfaceSettings;
-    published.water.cloudTime = cloudMotion.Seconds();
-    const int minutes = (sunLight.enabled || sunLight.shadows) ? sunLight.ShadowMinutes() : 720;
-    published.water.sunStrength = weatherSun * std::clamp((420.f - std::abs(minutes-720)) / 120.f, 0.f, 1.f);
-    if (prepareWorldPasses || surfaceSettings.Ground() || surfaceSettings.Clouds() > 0 || surfaceSettings.metal > 0) {
-        const auto ray = SunRay::At(minutes);
-        published.water.rayX = ray.x;
-        published.water.rayY = ray.y * 2.f;
-    }
     published.visibleDamage = trackedColor ? ScenePlaneRect{} : ScenePlaneRect{0, 0, width, height};
     FrameCost::Timer planesCost(FrameCost::PublishPlanes);
     // Keep a complete snapshot for replay and device recovery. Only changed
@@ -2453,8 +2449,16 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
     // An old visible pointer can make both CPU copies agree while the GPU
     // still holds the previous color. The tactical surfaces outlive the
     // retained prefix (budget exhaustion, unmapped draws or invalidation).
-    if (!trackedColor || !retained || (TileSurface && pixelBorrows.Exposed(dest)))
+    if (!trackedColor || !retained || (TileSurface && pixelBorrows.Exposed(dest))) {
+#ifdef YR_ZEP_BENCHMARK
+        // Independent causes: a replacement can also have an escaped pixel
+        // alias. Count only this conservative full-color assignment.
+        YR_VXL_ADD(color_full_untracked, !trackedColor);
+        YR_VXL_ADD(color_full_unretained, !retained);
+        YR_VXL_ADD(color_full_exposed, TileSurface && pixelBorrows.Exposed(dest));
+#endif
         changes.color = {0, 0, width, height};
+    }
     if (!retained || published.outsideMapping || !planes.Is_Valid() ||
         published.mapped.X != mapped.X || published.mapped.Y != mapped.Y ||
         published.mapped.Width != mapped.Width || published.mapped.Height != mapped.Height) {
@@ -2488,19 +2492,8 @@ PlaneMapping Publish_Planes(Surface* dest, const Rect& destRect, const Rect& sou
     return {mappedZ, mappedA, mask};
 }
 
-void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect& destRect,
-    PlaneMapping mapping, PublishedScene& published)
+static void Publish_Inputs(PublishedScene& published)
 {
-    auto [mappedZ, mappedA, mask] = mapping;
-    const auto& mapped = published.mapped;
-    const auto& zBounds = DepthBuffer->Get_Bounds();
-    const auto& aBounds = AlphaBuffer->Get_Bounds();
-    const auto width = published.width;
-    const auto area = std::size_t(width) * published.height;
-    auto& changes = published.changes;
-    auto& content = published.depthContent;
-    FrameCost::Timer commandsCost(FrameCost::PublishCommands);
-    const auto reuse = published.commands.size();
     auto prefix = batch.terrain.Prefix();
     // Begin_Streams independently validated the immutable inputs. A replay
     // or an outstanding consumer always requires fresh mutable planes.
@@ -2514,99 +2507,179 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
     static const bool tableCache = Enabled("YR_X64_GPU_TABLE_CACHE");
     published.PublishInputs(batch.rows, batch.bytes, batch.tables, batch.indexed, prior, prefix, tableCache);
     published.prefix = prefix;
-    if (reuse) FrameCost::Add(FrameCost::TerrainReused, unsigned(reuse));
-    // Lights are collected through the end of tactical rendering (including
-    // lasers), but must shade the world before markers, text and the HUD.
-    VoxelGloss gloss{};
-    const auto& view = published.water;
-    if (view.surface.metal > 0 && view.sunStrength > 0) {
-        // Rotate the ground-space sun into the 30-degree camera basis.
-        const float x = -view.rayX, y = -0.5f*view.rayY - 0.8660254f, z = 0.5f - 0.8660254f*view.rayY;
-        const float hz = z + std::sqrt(x*x+y*y+z*z);
-        const float inv = 1.f/std::sqrt(x*x+y*y+hz*hz);
-        gloss = {x*inv,y*inv,hz*inv,view.surface.metal*view.sunStrength};
-    }
+}
+
+// The atlas and its slot hints live for exactly one publication. Never
+// carry a hint past an atlas switch without checking the new lower bound.
+struct PublicationVoxels {
     VoxelWindow window;
-    unsigned firstSlot = 0;
+    unsigned firstSlot{};
     std::array<unsigned, VoxelPose::Buckets> slots{};
-    bool lightsPending = localLights.count != 0 && DepthBuffer;
-    // The existing draw stream knows exactly where markers and foreground
-    // overlays start. Do not rescan commands or infer it from screen position.
-    unsigned worldEnd = UINT_MAX;
-    const auto publishLights = [&] {
-        lightsPending = false;
-        if (!published.terrain) return;
-        Publish_Lights(localLights, destRect.X - sourceRect.X, destRect.Y - sourceRect.Y,
-            DepthBuffer->Get_Scroll() + DepthBuffer->Bounds.Y, published.World_Rect(), published.Kept_Color(),
-            [&](const SpriteRasterCommand& cmd) { published.commands.push_back(cmd); });
-    };
-    const bool replayedSun = pendingSun.Active(source);
-    for (const auto& pending : std::span(batch.pending).subspan(reuse)) {
-        const Rect bounds = Bounds_On(pending, source);
-        if (!Contains(sourceRect, bounds)) continue;
-        if (pending.afterWorld && !Is_Terrain(pending.command.mode)) {
-            if (lightsPending) publishLights();
-            if (worldEnd == UINT_MAX) worldEnd = unsigned(published.commands.size());
+    VoxelGloss gloss{};
+
+    explicit PublicationVoxels(const PublishedScene& published)
+    {
+        const auto& view = published.water;
+        if (view.surface.metal > 0 && view.sunStrength > 0) {
+            // Rotate the ground-space sun into the 30-degree camera basis.
+            const float x = -view.rayX, y = -0.5f*view.rayY - 0.8660254f, z = 0.5f - 0.8660254f*view.rayY;
+            const float hz = z + std::sqrt(x*x+y*y+z*z);
+            const float inv = 1.f/std::sqrt(x*x+y*y+hz*hz);
+            gloss = {x*inv,y*inv,hz*inv,view.surface.metal*view.sunStrength};
         }
+    }
+
+    void Bind(SpriteRasterCommand& command, const Rect& bounds,
+        const std::shared_ptr<const OwnedVoxelProjection>& owned, bool lightsPending,
+        int zOrigin, PublishedScene& published)
+    {
+        const auto& pose = *owned;
+        const auto& input = pose.projection;
+        const auto highlight = command.mode == SceneRasterMode::Voxel ? gloss : input.gloss;
+        auto incident = input.incident;
+        // Sample once for the complete pose, before any GPU projection
+        // splits. Never alter the cached body or its shadow contour.
+        if (lightsPending && command.mode == SceneRasterMode::Voxel) {
+            const int row = command.height / 2;
+            const int x = bounds.X + command.width / 2;
+            const int y = bounds.Y + row;
+            const int depth = published.rows[command.firstRow + row].baseZ;
+            const auto rise = std::int16_t(DepthBuffer->Get_Scroll_Delta(y - zOrigin) - depth);
+            const auto light = localLights.Incident(x, y, rise);
+            // Three unit basis rows can amplify length by at most sqrt(3).
+            // Sub-half-step signals cannot change a VPL lookup. Leave
+            // these poses eligible for the static UseBuffer cache.
+            if (light.x*light.x + light.y*light.y + light.z*light.z >= 0.08f)
+                incident = light;
+        }
+        // Keep position, Z gradients, shade tables and draw order per
+        // instance. Only the projected index plane is shared. A pass that
+        // switches atlases cannot address slots from an earlier window.
+        auto& hint = slots[VoxelPose::Bucket(input, input.shadowRadius)];
+        unsigned slot = hint - 1;
+        if (slot < firstSlot || slot >= published.voxels.size() ||
+            published.voxels[slot] != owned || published.projections[slot].gloss != highlight ||
+            !VoxelPose::SameLight(published.projections[slot].incident, incident)) {
+            slot = unsigned(published.voxels.size());
+            if (!window.Append(pose.layerCount, pose.rawSize)) {
+                firstSlot = slot;
+                window = {};
+                window.Append(pose.layerCount, pose.rawSize);
+            }
+            hint = slot + 1;
+            published.voxels.push_back(owned);
+            auto& projection = published.projections.emplace_back(input);
+            projection.gloss = highlight;
+            projection.incident = incident;
+        }
+        command.Bind_Voxel(slot, pose.x, pose.y);
+    }
+};
+
+// Resolve native addresses synchronously. Only copied samples and damage
+// regions are published. A shroud mask supersedes the native alpha plane.
+struct PublicationRings {
+    PlaneMapping mapping;
+    ECS::PublicationPlanes planes;
+    const Rect zBounds, aBounds;
+
+    explicit PublicationRings(PlaneMapping initial)
+        : mapping(initial), planes{initial.depth != 0, initial.alpha != 0, initial.mask},
+          zBounds(DepthBuffer->Get_Bounds()), aBounds(AlphaBuffer->Get_Bounds()) {}
+
+    void Capture(const SpriteRasterCommand& command, const ReplayTarget& target, PublishedScene& published)
+    {
+        const auto& mapped = published.mapped;
+        const bool inside = ECS::PublicationView::Contains(FrameBounds(mapped), FrameBounds(Bounds(command)));
+        if (!inside) published.outsideMapping = true;
+        const auto matches = [&](const auto& buffer, RasterBufferAddress origin,
+            const unsigned short* samples, int stride, int width) {
+            if (!inside || stride != width) return false;
+            const auto offset = std::size_t(command.y - mapped.Y) * width + (command.x - mapped.X);
+            return reinterpret_cast<RasterBufferAddress>(samples) ==
+                buffer.Wrap_Overflow(origin + offset * sizeof(unsigned short));
+        };
+        const bool sameZ = planes.directDepth &&
+            matches(*DepthBuffer, mapping.depth, target.depth, target.depthStride, zBounds.Width);
+        const bool sameA = planes.directAlpha &&
+            matches(*AlphaBuffer, mapping.alpha, target.alpha, target.alphaStride, aBounds.Width);
+        if (planes.directDepth && !sameZ) published.depthBands = 0;
+        if (planes.directAlpha && !sameA) published.alphaBands = 0;
+        planes.Observe(sameZ, sameA);
+        const bool copyZ = planes.CopyDepth(), copyA = planes.CopyAlpha();
+        if (!copyZ && !copyA) return;
+        const auto width = published.width;
+        const auto area = std::size_t(width) * published.height;
+        // A noncanonical command can still reference a live, non-far Z span.
+        if (copyZ && published.depth.empty()) published.depth.assign(area, 0xffffu);
+        if (copyA && published.alpha.empty()) published.alpha.assign(area, 127);
+        for (int y = 0; y < command.height; ++y) {
+            const auto start = static_cast<std::size_t>(command.y + y) * width + command.x;
+            if (copyZ) {
+                auto* depth = Depth_Row(target.depth, target.depthStride, y);
+                Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, command.width,
+                    command.x, command.y + y, published.changes.depth, published.depthPatches, &published.depthContent);
+            }
+            if (copyA) {
+                auto* alpha = Alpha_Row(target.alpha, target.alphaStride, y);
+                Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, command.width,
+                    command.x, command.y + y, published.changes.alpha, published.alphaPatches);
+            }
+        }
+    }
+};
+
+void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect& destRect,
+    std::size_t first, PlaneMapping mapping, PublishedScene& published)
+{
+    FrameCost::Timer commandsCost(FrameCost::PublishCommands);
+    Publish_Inputs(published);
+    const auto reuse = published.commands.size();
+    if (reuse) FrameCost::Add(FrameCost::TerrainReused, unsigned(reuse));
+    const ECS::PublicationView view{FrameBounds(sourceRect), destRect.X, destRect.Y};
+    ECS::PublicationOrder order{localLights.count != 0 && DepthBuffer};
+    PublicationRings rings(mapping);
+    PublicationVoxels voxels(published);
+    const bool replayedSun = pendingSun.Active(source);
+
+    // World light commands belong before the first marker or HUD draw.
+    // With no foreground, finish after the final world draw and its wake.
+    const auto closeWorld = [&] {
+        if (order.lightsPending && published.terrain) {
+            Publish_Lights(localLights, destRect.X - sourceRect.X, destRect.Y - sourceRect.Y,
+                DepthBuffer->Get_Scroll() + rings.zBounds.Y, published.World_Rect(), published.Kept_Color(),
+                [&](const SpriteRasterCommand& cmd) { published.commands.push_back(cmd); });
+        }
+        order.CloseWorld(unsigned(published.commands.size()));
+    };
+    for (const auto& pending : std::span(batch.pending).subspan(first)) {
+        const Rect bounds = Bounds_On(pending, source);
+        ECS::ShapeRect placed;
+        if (!view.Place(FrameBounds(bounds), placed)) continue;
+        if (order.StartsForeground(pending.afterWorld, pending.command.mode)) closeWorld();
+
         auto command = pending.command;
-        command.x = bounds.X + destRect.X - sourceRect.X;
-        command.y = bounds.Y + destRect.Y - sourceRect.Y;
+        command.x = placed.x;
+        command.y = placed.y;
         if (replayedSun && command.Light_Only() && Is_Terrain(command.mode) &&
             (prepareWorldPasses || command.Water_Material()))
             pendingSun.Publish_Receiver(command, bounds, published);
-        if (pending.voxel) {
-            const auto& pose = *pending.voxel;
-            const auto& input = pose.projection;
-            const auto highlight = command.mode == SceneRasterMode::Voxel ? gloss : input.gloss;
-            auto incident = input.incident;
-            // Sample once for the complete pose, before any GPU projection
-            // splits. Never alter the cached body or its shadow contour.
-            if (lightsPending && command.mode == SceneRasterMode::Voxel) {
-                const int row = command.height / 2;
-                const int x = bounds.X + command.width / 2;
-                const int y = bounds.Y + row;
-                const int depth = published.rows[command.firstRow + row].baseZ;
-                const auto rise = std::int16_t(DepthBuffer->Get_Scroll_Delta(y - zBounds.Y) - depth);
-                const auto light = localLights.Incident(x, y, rise);
-                // Three unit basis rows can amplify length by at most sqrt(3).
-                // Sub-half-step signals cannot change a VPL lookup. Leave
-                // these poses eligible for the static UseBuffer cache.
-                if (light.x*light.x + light.y*light.y + light.z*light.z >= 0.08f)
-                    incident = light;
-            }
-            // Keep position, Z gradients, shade tables and draw order per
-            // instance. Only the projected index plane is shared. A pass that
-            // switches atlases cannot address slots from an earlier window.
-            auto& hint = slots[VoxelPose::Bucket(input, input.shadowRadius)];
-            unsigned slot = hint - 1;
-            if (slot < firstSlot || slot >= published.voxels.size() ||
-                published.voxels[slot] != pending.voxel || published.projections[slot].gloss != highlight ||
-                !VoxelPose::SameLight(published.projections[slot].incident, incident)) {
-                slot = unsigned(published.voxels.size());
-                if (!window.Append(pose.layerCount, pose.rawSize)) {
-                    firstSlot = slot;
-                    window = {};
-                    window.Append(pose.layerCount, pose.rawSize);
-                }
-                hint = slot + 1;
-                published.voxels.push_back(pending.voxel);
-                auto& projection = published.projections.emplace_back(input);
-                projection.gloss = highlight;
-                projection.incident = incident;
-            }
-            command.Bind_Voxel(slot, pose.x, pose.y);
-        }
+        const auto begin = published.commands.size();
+        if (pending.voxel)
+            voxels.Bind(command, bounds, pending.voxel, order.lightsPending, rings.zBounds.Y, published);
         published.commands.push_back(command);
         if (command.Has_Wake() && published.water.enabled) {
             published.commands.push_back(command.Wake_Area(destRect.X, destRect.Y,
                 destRect.X + destRect.Width, destRect.Y + destRect.Height));
         }
+        if (pending.actorPass != ECS::ActorPass::None)
+            published.actors.Append(pending.actorPass, begin, published.commands.size(), published.projections.size());
         if (Is_Terrain(command.mode)) {
             // Terrain capture verifies that its Z/A pointers map to the planes copied above.
             ++published.terrain;
             continue;
         }
-        if (source == pending.dest) {
+        if (source == pending.target.surface) {
             ++published.foreground;
             if (command.mode == SceneRasterMode::LitSprite) ++published.foregroundLit;
         }
@@ -2620,60 +2693,21 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
         if (Is_Scene_Effect(command.mode)) continue;
         // Masked lines use the mapped scene alpha directly and never own a Z span.
         if (Is_Color_Mask(command.mode) || Is_Integer_Primitive(command.mode) ||
-            (!pending.depth && Is_Hud_Art(command))) continue;
-        const bool inside = Contains(mapped, Bounds(command));
-        if (!inside) published.outsideMapping = true;
-        // A standard command already has its exact ring spans in the snapshot.
-        // After any remapping, preserve the original overwrite order for overlaps.
-        if (mappedZ && (!inside || pending.depthStride != zBounds.Width ||
-            reinterpret_cast<RasterBufferAddress>(pending.depth) != DepthBuffer->Wrap_Overflow(mappedZ +
-                (std::size_t(command.y - mapped.Y) * zBounds.Width + command.x - mapped.X) * sizeof(unsigned short)))) {
-            mappedZ = 0;
-            published.depthBands = 0; // Later spans may override arbitrary logical rows.
-        }
-        if (mappedA && (!inside || pending.alphaStride != aBounds.Width ||
-            reinterpret_cast<RasterBufferAddress>(pending.alpha) != AlphaBuffer->Wrap_Overflow(mappedA +
-                (std::size_t(command.y - mapped.Y) * aBounds.Width + command.x - mapped.X) * sizeof(unsigned short)))) {
-            mappedA = 0;
-            published.alphaBands = 0; // An in-bounds command can still read a different ring span.
-        }
-        if (mappedZ && (mask || mappedA)) continue;
-        // A noncanonical command can still reference a live, non-far Z span.
-        if (!mappedZ && published.depth.empty()) published.depth.assign(area, 0xffffu);
-        if (!mask && !mappedA && published.alpha.empty()) published.alpha.assign(area, 127);
-        for (int y = 0; y < command.height; ++y) {
-            const auto start = static_cast<std::size_t>(command.y + y) * width + command.x;
-            if (!mappedZ) {
-                auto* depth = Depth_Row(pending.depth, pending.depthStride, y);
-                Copy_Plane_Row(published.depth.data() + start, *DepthBuffer, depth, command.width,
-                    command.x, command.y + y, changes.depth, published.depthPatches, &content);
-            }
-            if (!mask && !mappedA) {
-                auto* alpha = Alpha_Row(pending.alpha, pending.alphaStride, y);
-                Copy_Plane_Row(published.alpha.data() + start, *AlphaBuffer, alpha, command.width,
-                    command.x, command.y + y, changes.alpha, published.alphaPatches);
-            }
-        }
+            (!pending.target.depth && Is_Hud_Art(command))) continue;
+        rings.Capture(command, pending.target, published);
     }
-    if (lightsPending) publishLights();
-    published.render.worldEnd = (std::min)(worldEnd, unsigned(published.commands.size()));
+    closeWorld();
+    published.render.worldEnd = order.worldEnd;
+    published.actors.Bind(batch.actorSources, published.publication.Version());
 }
 
-void Publish_Render_Passes(PublishedScene& scene, const Rect& source, const Rect& dest)
+void Publish_Render_Passes(PublishedScene& scene, YR_RenderDeviceInfoV1 device)
 {
-    if (!prepareWorldPasses || !scene.render.worldEnd || !scene.terrain || scene.chrono ||
+    if (!prepareWorldPasses || !scene.terrain || scene.chrono ||
         scene.outsideMapping || !scene.mapped.Is_Valid()) return;
-    const auto world = scene.World_Rect();
-    const auto& water = scene.water;
-    auto& frame = scene.render.frame;
-    frame = {sizeof(frame), water.tick, 0, RenderDevicePublication::Read(), scene.width, scene.height,
-        world.left, world.top, world.right, world.bottom, water.x + source.X - dest.X, water.y + source.Y - dest.Y,
-        water.screenWidth ? water.screenWidth : world.right - world.left,
-        water.screenHeight ? water.screenHeight : world.bottom - world.top,
-        unsigned((water.enabled ? YR_RENDER_WATER : 0) | (water.surface.Ground() ? YR_RENDER_GROUND : 0) |
-            (water.surface.Clouds() > 0 ? YR_RENDER_CLOUDS : 0) | (water.daylight ? YR_RENDER_DAYLIGHT : 0) |
-            (water.theater << YR_RENDER_THEATER_SHIFT)),
-        water.daylight ? water.daylight : 0xffffffu, water.rayX, water.rayY, water.sunStrength, water.cloudTime};
+    const auto view = CaptureWorldView(scene);
+    if (!view.HasWorld()) return;
+    scene.render.frame = view.ExtensionFrame(device);
     prepareWorldPasses(scene.render);
 }
 
@@ -2729,10 +2763,15 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
 {
     const auto plan = Begin_Publication(dest, destRect, source, sourceRect, published);
     if (!plan) return;
+    // Pin the device generation with the same camera used for the native
+    // commands. A device switch during preparation cannot retag old work.
+    const bool extension = dest == VisibleSurface && prepareWorldPasses;
+    const auto device = extension ? RenderDevicePublication::Read() : YR_RenderDeviceInfoV1{};
+    published.water = Capture_World_Camera(sourceRect, destRect, prepareWorldPasses != nullptr);
     const auto previous = published.prefix;
     const auto reused = published.commands.size();
     const auto mapping = Publish_Planes(dest, destRect, sourceRect, trackedColor, plan->retained, published);
-    Publish_Commands(source, sourceRect, destRect, mapping, published);
+    Publish_Commands(source, sourceRect, destRect, plan->first, mapping, published);
 #if defined(YR_DX11_PUBLICATION_CHECK)
     if (failPublication) throw std::bad_alloc();
 #endif
@@ -2740,8 +2779,9 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         const auto world = published.World_Rect();
         const auto kept = published.Kept_Color();
         waterImpacts.Publish(published.water, [&](int x, int y, int radius, unsigned phase) {
-            auto cmd = SpriteRasterCommand::Impact_Area(x + destRect.X - sourceRect.X,
-                y + destRect.Y - sourceRect.Y, radius, phase, world.left, world.top, world.right, world.bottom);
+            // WaterImpacts already projects through the translated camera.
+            auto cmd = SpriteRasterCommand::Impact_Area(x, y, radius, phase,
+                world.left, world.top, world.right, world.bottom);
             if (cmd.width <= 0 || cmd.height <= 0) return;
             if (unsigned(cmd.y) < kept.bottom && unsigned(cmd.y + cmd.height) > kept.top &&
                 unsigned(cmd.x) < kept.right && unsigned(cmd.x + cmd.width) > kept.left) return;
@@ -2768,7 +2808,7 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
     }
     if (dest == VisibleSurface) {
         batch.terrain.publishedPrefix = plan->leading;
-        if (prepareWorldPasses && (mapping.mask || mapping.alpha)) Publish_Render_Passes(published, sourceRect, destRect);
+        if (extension && (mapping.mask || mapping.alpha)) Publish_Render_Passes(published, device);
     }
 }
 
@@ -3337,7 +3377,7 @@ static bool Keep_Ordered_Edges(PendingDraw& pending, const Rect& kept)
     // TerrainHistory::Mapped excludes Warp and noncanonical ring mappings,
     // and later shared reads must themselves resolve any overlapping draw.
     const bool lit = cmd.mode != SceneRasterMode::ShadowSprite && !cmd.Unlit();
-    if (!pending.depth || Is_Hud_Art(cmd) || (lit && Shroud_Deferred())) return false;
+    if (!pending.target.depth || Is_Hud_Art(cmd) || (lit && Shroud_Deferred())) return false;
     OrderedRleCrop old{cmd.voxelX, unsigned(cmd.width)};
     if (cmd.Cropped_RLE()) std::memcpy(&old, batch.bytes.data() + cmd.Crop_Word(), sizeof(old));
     const OrderedRleCrop crop{old.pitch, old.width, old.left + kept.X - cmd.x, old.top + kept.Y - cmd.y};
@@ -3368,9 +3408,9 @@ static bool Keep_Ordered_Edges(PendingDraw& pending, const Rect& kept)
     const auto bottom = crop.top + (crop.width == unsigned(kept.Width) ? 0 : kept.Height);
     for (unsigned y = old.top; y < bottom; ++y) {
         const int dy = int(y - old.top);
-        const auto* colorRow = pending.destPixels + dy * (pending.pitch / 2);
-        auto* depthRow = Depth_Row(pending.depth, pending.depthStride, dy);
-        auto* alphaRow = lit ? Alpha_Row(pending.alpha, pending.alphaStride, dy) : nullptr;
+        const auto* colorRow = pending.target.pixels + dy * (pending.target.pitch / 2);
+        auto* depthRow = Depth_Row(pending.target.depth, pending.target.depthStride, dy);
+        auto* alphaRow = lit ? Alpha_Row(pending.target.alpha, pending.target.alphaStride, dy) : nullptr;
         for (unsigned x = 0; x < crop.width;) {
             if (y >= crop.top && x == crop.left) {
                 x += kept.Width;
@@ -3401,8 +3441,8 @@ static bool Keep_Ordered_Edges(PendingDraw& pending, const Rect& kept)
 bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
 {
     auto& draw = pending.command;
-    if (pending.dest != TileSurface || pending.copy || pending.voxel || !pending.destPixels ||
-        !pending.alpha || (!Is_Terrain(draw.mode) && draw.mode != SceneRasterMode::LitSprite &&
+    if (pending.target.surface != TileSurface || pending.mirror.surface || pending.voxel || !pending.target.pixels ||
+        !pending.target.alpha || (!Is_Terrain(draw.mode) && draw.mode != SceneRasterMode::LitSprite &&
         draw.mode != SceneRasterMode::IndexedSprite && draw.mode != SceneRasterMode::ShadowSprite &&
         !Is_Blend(draw.mode))) return false;
     const Rect kept = Intersect(Bounds(draw), source);
@@ -3433,9 +3473,9 @@ bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
         first = append.firstRow;
         append.committed = true;
     }
-    pending.destPixels += top * (pending.pitch / 2) + left;
-    if (pending.depth) pending.depth = Blit_Wrap_Z_Buffer(Depth_Row(pending.depth, pending.depthStride, top) + left);
-    pending.alpha = Blit_Wrap_A_Buffer(Alpha_Row(pending.alpha, pending.alphaStride, top) + left);
+    pending.target.pixels += top * (pending.target.pitch / 2) + left;
+    if (pending.target.depth) pending.target.depth = Blit_Wrap_Z_Buffer(Depth_Row(pending.target.depth, pending.target.depthStride, top) + left);
+    pending.target.alpha = Blit_Wrap_A_Buffer(Alpha_Row(pending.target.alpha, pending.target.alphaStride, top) + left);
     draw.x = kept.X;
     draw.Clip_Water_Profile(int(left), int(top));
     if (draw.lightStride) draw.lightOffset=draw.Light_Byte(left,top);
@@ -3533,19 +3573,19 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
              pending.command.mode == SceneRasterMode::DepthAntialiasLine) && area.Is_Overlapping(sourceRect) &&
             area.X - int(Line_Alpha_Back(pending.command, batch.rows[pending.command.firstRow])) < sourceRect.X) {
             // The copy would lose part of the line's original alpha footprint.
-            pending.replay = true;
+            pending.selection.selected = true;
         } else if ((pending.command.mode == SceneRasterMode::MaskedLine || Is_Depth_Line(pending.command.mode)) &&
             dest != VisibleSurface &&
             (destRect.X != sourceRect.X || destRect.Y != sourceRect.Y) && area.Is_Overlapping(sourceRect)) {
             // Only the final visible copy translates the scene planes with the color.
-            pending.replay = true;
+            pending.selection.selected = true;
         } else if (Is_Warp(pending.command.mode) && area.Is_Valid()) {
             if (Overlaps(Rect_Coverage(area), Rect_Coverage(sourceRect))
-                && !Can_Copy_Warp(pending, *source, sourceRect, *dest, destRect)) pending.replay = true;
+                && !Can_Copy_Warp(pending, *source, sourceRect, *dest, destRect)) pending.selection.selected = true;
         } else if (!Contains(sourceRect, area) && Overlaps(Coverage_On(pending, source), Rect_Coverage(sourceRect))) {
-            pending.replay = !pan || !Clip_For_Pan(pending, sourceRect);
+            pending.selection.selected = !pan || !Clip_For_Pan(pending, sourceRect);
         }
-        if (pending.replay) selected.Include(pending);
+        if (pending.selection.selected) selected.Include(pending);
     }
     selection.Stop();
     const GpuReplayAccess access{"SpriteCopyScope.partial_copy", sourceRect.X, sourceRect.Y,
@@ -3601,6 +3641,7 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
     // predecessors have already been consumed by a CPU surface read.
     while (!batch.pending.empty() && batch.pending.back().command.firstRow >= saved.rows)
         batch.pending.pop_back();
+    batch.actorSources = {}; // The retained prefix contains terrain only.
     saved.Changed_From(batch.pending.size());
     saved.forwarded = 0;
     batch.rows.resize(saved.rows);
@@ -3615,8 +3656,8 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
     // Rebuild the two identities during the required detach, including pans.
     batch.targets = {};
     for (auto& pending : batch.pending) {
-        pending.copy = nullptr;
-        batch.targets.Add(pending.dest);
+        pending.mirror = {};
+        batch.targets.Add(pending.target.surface);
     }
     saved.tile = nullptr; // A failed or skipped background copy cannot be reused.
     batch.reusingTerrain = true;
@@ -3767,13 +3808,13 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
         if (!Contains(sourceRect, Bounds(draw))) continue;
         draw.x += shift.X;
         draw.y += shift.Y;
-        pending.dest = dest;
-        pending.pitch = pitch;
-        pending.destPixels = pixels + std::size_t(draw.y) * (pitch / 2) + draw.x;
+        pending.target.RebindColor(dest, pixels, pitch, draw.x, draw.y);
+        pending.mirror = {};
         if (&pending != &batch.pending[kept]) batch.pending[kept] = std::move(pending);
         ++kept;
     }
     batch.pending.resize(kept);
+    batch.targets = {};
     if (kept) batch.targets.Add(dest);
     return true;
 }
@@ -4078,6 +4119,7 @@ static void Finish_Software_Repair()
         // stream without allocating or painting onto the underlying base.
         auto& art = published.bar->art;
         published.publication.Replace();
+        published.actors = {};
         published.render.Clear();
         published.worldCopy = art.bounds;
         published.commands = std::move(art.commands);
@@ -4181,7 +4223,7 @@ struct TerrainPacking {
         for (unsigned i = 0; i < count; ++i) {
             const auto& draw = b.pending[i];
             const auto& c = draw.command;
-            if (draw.dest != source || draw.copy || draw.replay || draw.afterWorld || draw.voxel ||
+            if (draw.target.surface != source || draw.mirror.surface || draw.selection.selected || draw.afterWorld || draw.voxel ||
                 c.mode != SceneRasterMode::TerrainDepth || c.Water_Material() ||
                 c.voxelSlot != SpriteRasterCommand::NoVoxel || c.voxelX ||
                 (c.voxelY && !c.Light_Only())) {
@@ -4468,7 +4510,7 @@ void SpriteCopyScope::Commit()
     std::size_t forwarded = 0, firstResolvedWater = SIZE_MAX, firstResolvedTile = SIZE_MAX;
     if (!batch.pending.empty()) batch.targets.Add(dest);
     for (auto& pending : batch.pending) {
-        if (pending.dest != source || !Contains(sourceRect, Bounds(pending.command))) {
+        if (pending.target.surface != source || !Contains(sourceRect, Bounds(pending.command))) {
             if (background) batch.terrain.tile = nullptr;
             continue;
         }
@@ -4482,9 +4524,8 @@ void SpriteCopyScope::Commit()
             }
             ++forwarded;
         }
-        pending.copy = dest;
-        pending.copyX = pending.command.x + destRect.X - sourceRect.X;
-        pending.copyY = pending.command.y + destRect.Y - sourceRect.Y;
+        pending.mirror = {dest, pending.command.x + destRect.X - sourceRect.X,
+            pending.command.y + destRect.Y - sourceRect.Y};
     }
     if (background) {
         batch.terrain.forwarded = batch.terrain.tile ? forwarded : 0;
@@ -4582,33 +4623,38 @@ HRESULT PublishedScene::Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView 
     const auto color = window.Input(frame, changes.color);
     const bool hasPause = pause.remaining.Is_Valid() && pause.owner == VisibleSurface;
     const auto submit = [&]() {
-        if (tables.empty() && (requestRgb888 || PaletteBank888::Active()) && !indexed.Matches(tables))
+        const auto target = WorldFrameTarget::Current(width, height);
+        if (tables.empty() && (target.rgb888 || PaletteBank888::Active()) && !indexed.Matches(tables))
             indexed.BindBase(tables);
         const auto* radar = commands.size() > hudStart ? Sidebar_Radar() : nullptr;
         if (UseSealedFrame()) {
             HRESULT status;
             if (pending) {
-                if (worldFrame.Seal(*this, color, hasPause, WorldFrameTarget::Current(width, height),
+                if (worldFrame.Seal(*this, color, hasPause, target,
                         std::exchange(pending->geometry, nullptr))) {
                     pending->ticket = worldFrame.Ticket();
                     YR_VXL_ADD(world_copy_bytes, worldFrame.CopiedBytes());
                     rasterInFlight.store(pending->ticket.serial, std::memory_order_release);
                     return S_OK; // Accepted for this paint, not yet uploaded.
                 }
-            } else if (worldFrame.TrySubmit(*this, color, hasPause, status,
+            } else if (worldFrame.TrySubmit(*this, color, hasPause, target, status,
                 [&](const SpriteRasterInput& input, const SceneColors888* colors) {
                     return presenter.Submit_Sprite_Scene(input, colors, &worldFrame.Presentation());
                 })) return status;
         }
+        const auto settings = target.Presentation();
+        const auto view = CaptureWorldView(*this);
+        const bool usePasses = render.count && !hasPause && !chrono && !outsideMapping &&
+            publication.Current() && CurrentPasses(view, render, target);
         const SpriteRasterInput input{width, height, {}, {}, commands, rows, bytes, tables, projections,
             {color.pixels, color.pitch, depth,
                 mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(alpha), changes, mask,
-                depthContent, World_Rect(), prefix, Kept_Color(),
+                depthContent, view.bounds, prefix, Kept_Color(),
                 hasPause ? pause.spare.get() : nullptr, hasPause ? Color_Box(pause.remaining) : ScenePlaneRect{}},
             radar,
-            chrono ? chrono->Resolve(presenter) : ChronoView{}, water,
-            render.count && !hasPause && !chrono && !outsideMapping ? &render : nullptr};
-        return presenter.Submit_Sprite_Scene(input, indexed.Matches(tables) ? &indexed : nullptr);
+            chrono ? chrono->Resolve(presenter) : ChronoView{}, view.camera,
+            usePasses ? &render : nullptr};
+        return presenter.Submit_Sprite_Scene(input, indexed.Matches(tables) ? &indexed : nullptr, &settings);
     };
     Prepare_Bar(presenter.Retains_Sprite_Scene());
     const auto version = publication.Version();
@@ -4715,10 +4761,54 @@ PendingWorldRaster::~PendingWorldRaster()
     if (Return_Raster_Inputs(ticket, E_ABORT) != WorldReturn::Ignored) Release_Raster_Ticket(ticket);
 }
 
+static bool Raster_Owned(WorldTicket ticket) noexcept
+{
+    return ticket && rasterInFlight.load(std::memory_order_acquire) == ticket.serial && worldFrame.Owns(ticket);
+}
+
+static bool Raster_Current(WorldTicket ticket) noexcept
+{
+    return published.publication.Holds(ticket) && published.changes.revision == ticket.revision &&
+        published.surface.load(std::memory_order_acquire) && !pendingDeviceReset.load(std::memory_order_acquire);
+}
+
+bool PendingWorldRaster::Dispatch(Dx11Presenter& presenter, PendingWorldRaster& pending) noexcept
+{
+    // Upload tracing reads the calling thread's query record and command list.
+    // Preserve its synchronous semantics rather than handing the trace to a worker.
+    if (pending || traceStart || !Raster_Owned(ticket) || !Raster_Current(ticket)) return false;
+    if (!worldFrame.Dispatch(ticket, [&](const SpriteRasterInput& input, const SceneColors888* colors) {
+            return presenter.Begin_World_Raster(input, colors, worldFrame.Presentation());
+        })) return false;
+    pending.ticket = std::exchange(ticket, {});
+    return true;
+}
+
+HRESULT PendingWorldRaster::Collect(Dx11Presenter& presenter, PendingSceneComposition& composite,
+    bool cancel) noexcept
+{
+    if (!Raster_Owned(ticket)) return E_UNEXPECTED;
+    const auto active = std::exchange(ticket, {});
+    // No surface lock, mouse mutex or widget borrow survives until the join.
+    // The frame is pinned independently of a stop or an intervening seek.
+    cancel = cancel || !Raster_Current(active) || !worldFrame.MatchesCurrent();
+    HRESULT result = presenter.Finish_World_Raster(composite, cancel);
+    const bool accepted = worldFrame.FinishDispatch(active, result == S_OK && !cancel && Raster_Current(active));
+    if (result == S_OK && !accepted) result = E_ABORT;
+    const auto outcome = Return_Raster_Inputs(active, result);
+    if (outcome == WorldReturn::Confirmed || outcome == WorldReturn::Retry) {
+        if (result == S_OK && outcome != WorldReturn::Confirmed) result = E_ABORT;
+        Finish_Sprite_Attempt(result, active.revision, 0);
+    } else if (!Device_Lost(result)) result = E_ABORT;
+    if (result != S_OK) composite = {};
+    Release_Raster_Ticket(active);
+    return result;
+}
+
 HRESULT PendingWorldRaster::Submit(Dx11Presenter& presenter, PendingSceneComposition& composite)
 {
     if (!ticket) return E_UNEXPECTED;
-    if (rasterInFlight.load(std::memory_order_acquire) != ticket.serial || !worldFrame.Owns(ticket)) {
+    if (!Raster_Owned(ticket)) {
         ticket = {};
         return E_ABORT;
     }
@@ -4737,11 +4827,7 @@ HRESULT PendingWorldRaster::Submit(Dx11Presenter& presenter, PendingSceneComposi
     if (traceStart) uploads.emplace(true);
     // A destructor can revoke the primary even while its stream is in
     // flight. Only test the identity for revocation; never read surface data.
-    const auto valid = [&] {
-        return published.publication.Holds(active) && published.changes.revision == active.revision &&
-            published.surface.load(std::memory_order_acquire) &&
-            !pendingDeviceReset.load(std::memory_order_acquire);
-    };
+    const auto valid = [&] { return Raster_Current(active); };
     HRESULT result = E_ABORT;
     if (valid()) {
         try {
@@ -4759,7 +4845,7 @@ HRESULT PendingWorldRaster::Submit(Dx11Presenter& presenter, PendingSceneComposi
         if (result == S_OK && outcome != WorldReturn::Confirmed) result = E_ABORT;
         Finish_Sprite_Attempt(result, active.revision, traceStart, traceReady);
     } else if (!Device_Lost(result)) result = E_ABORT;
-    if (result != S_OK) composite.device = 0;
+    if (result != S_OK) composite = {};
     guard.value = {};
     Release_Raster_Ticket(active);
     return result;
@@ -4811,6 +4897,7 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         auto& changes = published.changes;
         attempt = changes.revision = revision;
         if (baseChanged && published.uploaded && !changes.color.right) {
+            YR_VXL_ADD(color_full_base_changed, 1);
             changes.color = {0, 0, published.width, published.height};
         }
         try {
@@ -4944,10 +5031,19 @@ void Forget_Sprite_Surface(const Surface* surface)
     }
     if (!batch.MayTouch(surface)) return;
     batch.terrain.Changed_From(0);
-    std::erase_if(batch.pending, [&](const PendingDraw& pending) { return pending.dest == surface; });
+    // Retire primary bindings and detach mirrors in the same stable compaction.
+    // Rebuild identity hints here so a reused surface address starts clean.
+    batch.targets = {};
+    std::size_t kept = 0;
     for (auto& pending : batch.pending) {
-        if (pending.copy == surface) pending.copy = nullptr;
+        if (pending.target.surface == surface) continue;
+        if (pending.mirror.surface == surface) pending.mirror = {};
+        batch.targets.Add(pending.target.surface);
+        if (pending.mirror.surface) batch.targets.Add(pending.mirror.surface);
+        if (&pending != &batch.pending[kept]) batch.pending[kept] = std::move(pending);
+        ++kept;
     }
+    batch.pending.resize(kept);
 }
 
 SpriteBatchScope::SpriteBatchScope(Surface* target)
@@ -5028,17 +5124,17 @@ bool Flush_Before_Surface_Access(const Surface* surface)
     return Resolve_Unbounded_Access(surface);
 }
 
-bool Lock_Menu_Frame_Surface(const Surface& surface)
+const void* Lock_Frame_Copy(const Surface& surface, const Point2D& point)
 {
-    // Copy_Menu_Frame discards this address immediately. Only native memory
-    // surfaces have the matching Can_Lock/Lock checks and no virtual callback
-    // after the flush. Keep replay and all subsequent blits outside the scope.
+    // Menus, screenshots and save thumbnails consume their addresses locally.
+    // Only a native memory surface has a known Lock implementation after
+    // the flush. Keep replay and all subsequent blits outside the scope.
     if (typeid(surface) != typeid(DSurface) || surface.Is_Direct_Draw() || !Requires_Access(&surface))
-        return surface.Lock() != nullptr;
-    if (!surface.Can_Lock()) return false;
-    if (!Resolve_Unbounded_Access(&surface)) return false;
+        return surface.Lock(point);
+    if (!surface.Get_Rect().Is_Point_Within(point) || !surface.Can_Lock() ||
+        !Resolve_Unbounded_Access(&surface)) return nullptr;
     const SpriteLockScope suppress(&surface);
-    return surface.Lock() != nullptr;
+    return surface.Lock(point);
 }
 
 bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rect& area, FrameDamage* pauseDamage)
@@ -5269,8 +5365,8 @@ static bool Queue_Terrain(const TerrainDraw& draw, const Rect& area, const Terra
             first, shade, palette, draw.baseZ, SpriteRasterCommand::Tile_Material(draw.tileType, water),
             mode, draw.zShape ? 1u : 0u};
         if (diamond) command.lightOffset = SpriteRasterCommand::Tile_Geometry(draw.level, draw.ramp);
-        batch.Queue({command, draw.dest, draw.destPixels, draw.pitch,
-            draw.zShape ? draw.depth : nullptr, draw.depthStride, draw.alpha, draw.alphaStride});
+        batch.Queue({command, {draw.dest, draw.destPixels, draw.zShape ? draw.depth : nullptr,
+            draw.alpha, draw.pitch, draw.depthStride, draw.alphaStride}});
         append.committed = true;
         return true;
     } catch (const std::bad_alloc&) {
@@ -5302,15 +5398,6 @@ bool Try_Queue_Terrain_Extra(const TerrainDraw& draw, const Rect& bounds, int im
 
 // Does a byte interval intersect a written span through this row? At
 // most the start row and the next row need testing, even across padding.
-static bool Hits_RLE_Write(std::ptrdiff_t start, unsigned bytes, int row, const SpriteDraw& draw)
-{
-    const auto width = 2 * draw.width;
-    if (start >= std::ptrdiff_t(row) * draw.pitch + width || start + bytes <= 0) return false;
-    if (start <= 0) return true;
-    const auto x = start % draw.pitch;
-    return x < width || x + bytes > draw.pitch;
-}
-
 // Once a header is writable the next row no longer has a fixed address.
 // Check every distinct reachable header before accepting the asynchronous
 // draw. The two common outcomes need just two comparisons. Wider forks
@@ -5320,11 +5407,12 @@ static bool Hits_RLE_Write(std::ptrdiff_t start, unsigned bytes, int row, const 
 // Bound validation independently of path count and capture only the used
 // prefix of the resolved input, once. The GPU follows exactly one cursor.
 // Failure leaves Blit responsible for its synchronous partial-write result.
-static unsigned Capture_RLE_Headers(const SpriteDraw& draw, const unsigned char* source,
+static unsigned Capture_RLE_Headers(const SpriteDraw& submission, const unsigned char* source,
     std::size_t available, std::size_t capacity, int first, unsigned limit)
 {
+    const auto& [draw, input, output] = submission;
     if (Is_Warp(draw.mode)) return 0;
-    const auto* target = reinterpret_cast<const unsigned char*>(draw.destPixels);
+    const auto* target = reinterpret_cast<const unsigned char*>(output.destPixels);
     const auto start = source - target;
     const auto bound = (std::min)(available, std::size_t(OrderedRleCrop::StreamWords) * 4);
     const bool shadow = draw.mode == SceneRasterMode::ShadowSprite;
@@ -5361,10 +5449,10 @@ static unsigned Capture_RLE_Headers(const SpriteDraw& draw, const unsigned char*
             // Only a literal first index can prove a palette result without
             // decoding the row. Record agreement at joins for later writers.
             const unsigned index = shadow || draw.leadSkip ||
-                (row && Hits_RLE_Write(address + 2, 1, row - 1, draw)) ? unknown : source[at + 2];
+                (row && draw.HitsWrite(address + 2, 1, row - 1)) ? unknown : source[at + 2];
             if (!h) common = index;
             else if (common != index) common = unknown;
-            if (!Hits_RLE_Write(address, 2, row, draw)
+            if (!draw.HitsWrite(address, 2, row)
                 || (last && address >= std::ptrdiff_t(row) * draw.pitch)) continue;
 
             if (address & 1) {
@@ -5374,7 +5462,7 @@ static unsigned Capture_RLE_Headers(const SpriteDraw& draw, const unsigned char*
                 unsigned both = length;
                 for (unsigned n = 0; n != 2; ++n) {
                     const auto byte = address + n;
-                    if (!Hits_RLE_Write(byte, 1, row, draw)) continue;
+                    if (!draw.HitsWrite(byte, 1, row)) continue;
                     const auto aligned = byte & ~std::ptrdiff_t(1);
                     const auto* p = target + aligned;
                     // An odd header may start in the high byte of the
@@ -5407,14 +5495,14 @@ static unsigned Capture_RLE_Headers(const SpriteDraw& draw, const unsigned char*
             unsigned shade = 0;
             if (!draw.unlitBlend) {
                 if (Shroud_Deferred()) return 0;
-                const auto alpha = *Blit_Wrap_A_Buffer(Alpha_Row(draw.alpha, draw.alphaStride, writer) + column);
+                const auto alpha = *Blit_Wrap_A_Buffer(Alpha_Row(output.alpha, draw.alphaStride, writer) + column);
                 if (alpha >= 256) return 0;
-                shade = draw.shadeTable[alpha];
+                shade = input.shadeTable[alpha];
             }
             const auto check = [&](unsigned value) {
                 const unsigned entry = shade | value;
                 if (entry >= unsigned(draw.paletteSize)) return false;
-                const unsigned color = draw.palette[entry];
+                const unsigned color = input.palette[entry];
                 if (!Is_Blend(draw.mode)) return enqueue(color | draw.tint);
                 return enqueue(Blend565(draw.mode, draw.tint)(color, length));
             };
@@ -5438,18 +5526,19 @@ static unsigned Capture_RLE_Headers(const SpriteDraw& draw, const unsigned char*
     return extent;
 }
 
-static bool Capture_Shared_Row(const SpriteDraw& draw, const unsigned char* source, int row,
+static bool Capture_Shared_Row(const SpriteDraw& submission, const unsigned char* source, int row,
     std::size_t available, std::size_t capacity, SpriteRasterRow& data, SpriteRasterRow& stream)
 {
-    const auto start = source - reinterpret_cast<const unsigned char*>(draw.destPixels);
+    const auto& [draw, input, output] = submission;
+    const auto start = source - reinterpret_cast<const unsigned char*>(output.destPixels);
     const auto length = data.rleSize + 2;
     if (length > capacity || (row + 1 < draw.height && length > available)) return false;
     // A nonempty SHP run costs at most two bytes per source pixel.
     const auto limit = 2 * (std::size_t(draw.leadSkip) + draw.width);
-    if (Hits_RLE_Write(start, 2, row, draw)
+    if (draw.HitsWrite(start, 2, row)
         && (row + 1 < draw.height || start < std::ptrdiff_t(row) * draw.pitch)) {
         if (limit > SpriteRasterCommand::OrderedByteLimit) return false;
-        data.firstColumn = Capture_RLE_Headers(draw, source, available, capacity, row, unsigned(limit));
+        data.firstColumn = Capture_RLE_Headers(submission, source, available, capacity, row, unsigned(limit));
         if (!data.firstColumn) return false;
         data.rleOffset = Store_Bytes(source, data.firstColumn);
         data.rleSize = unsigned(limit);
@@ -5457,7 +5546,7 @@ static bool Capture_Shared_Row(const SpriteDraw& draw, const unsigned char* sour
         stream = data;
         return true;
     }
-    const bool live = Hits_RLE_Write(start + 2, data.rleSize, row, draw);
+    const bool live = draw.HitsWrite(start + 2, data.rleSize, row);
     if (live || length > available) {
         if (limit > available - 2 || limit > SpriteRasterCommand::OrderedByteLimit) return false;
         data.rleSize = unsigned(limit);
@@ -5466,25 +5555,34 @@ static bool Capture_Shared_Row(const SpriteDraw& draw, const unsigned char* sour
     return true;
 }
 
-template<bool shared>
-static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sharedDepth, std::size_t capacity = 0)
+// No entry point here accepts source pixels, temporary depth art or palette
+// addresses. Replay retains only the target bindings and owned batch offsets.
+static PendingDraw Bind_Pending(const SpriteRasterCommand& command, const ECS::SpriteView& draw,
+    const SpriteTarget& output)
 {
-    if (!draw.encoded || !Can_Queue(draw)) return false;
+    return {command, {output.dest, output.destPixels, output.depth, output.alpha,
+        draw.pitch, draw.depthStride, draw.alphaStride}};
+}
+
+template<bool shared>
+static bool Queue_Sprite(const SpriteDraw& submission, std::size_t available, bool sharedDepth, std::size_t capacity = 0)
+{
+    const auto& [draw, input, output] = submission;
+    if (!input.encoded || !Can_Queue(submission)) return false;
     BatchAppend append;
     try {
-        auto* source = draw.encoded;
+        auto* source = input.encoded;
         const bool sharedSource = available != 0;
-        const auto* target = reinterpret_cast<const unsigned char*>(draw.destPixels);
+        const auto* target = reinterpret_cast<const unsigned char*>(output.destPixels);
         SpriteRasterRow stream{};
         unsigned depthOrigin = 0;
         bool ordered = false;
-        int baseZ = draw.baseZ;
-        int zFraction = draw.zFraction;
-        const bool warp = Is_Warp(draw.mode);
+        auto depth = draw.depth;
         // Snapshot the clipped index or depth plane once. Rows have byte offsets,
         // so only the end of the block needs padding. Aliased RLE must still
         // capture its depth in order with each source row.
-        const bool packDepth = !shared && draw.zShape;
+        const auto plane = draw.Plane(shared, input.zShape != nullptr);
+        const bool packDepth = plane.kind == ECS::SpritePlane::Kind::Depth;
         const unsigned char* lift=nullptr;
         if (draw.indexStride && draw.mode==SceneRasterMode::ShadowSprite && shadowReceiver.lift) {
             const auto start=reinterpret_cast<std::uintptr_t>(source)-reinterpret_cast<std::uintptr_t>(shadowReceiver.coverage);
@@ -5492,15 +5590,13 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
                 lift=shadowReceiver.lift+start;
         }
         unsigned planeOffset = 0;
-        if (draw.indexStride || packDepth) {
-            const auto size = std::size_t(draw.width) * draw.height;
-            const auto start = batch.bytes.size() * sizeof(unsigned);
-            if (start + size > UINT_MAX) return false;
-            planeOffset = unsigned(start);
-            batch.bytes.resize((start + size + 3) / 4);
-            if (draw.indexStride == draw.width || (packDepth && draw.zStride == draw.width)) {
-                const void* pixels = packDepth ? static_cast<const void*>(draw.zShape) : source;
-                std::memcpy(reinterpret_cast<unsigned char*>(batch.bytes.data()) + start, pixels, size);
+        if (plane.kind != ECS::SpritePlane::Kind::None) {
+            std::size_t endWords;
+            if (!plane.Reserve(batch.bytes.size(), planeOffset, endWords)) return false;
+            batch.bytes.resize(endWords);
+            if (plane.stride == draw.width) {
+                const void* pixels = packDepth ? static_cast<const void*>(input.zShape) : source;
+                std::memcpy(reinterpret_cast<unsigned char*>(batch.bytes.data()) + planeOffset, pixels, plane.bytes);
             }
         }
         for (int row = 0; row < draw.height; ++row) {
@@ -5509,26 +5605,26 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
                 if (draw.indexStride != draw.width)
                     std::memcpy(reinterpret_cast<unsigned char*>(batch.bytes.data()) + planeOffset,
                         source + std::size_t(row) * draw.indexStride, width);
-                const unsigned depth=lift ? Store_Bytes(lift+std::size_t(row)*draw.indexStride,width) : SpriteRasterRow::FlatDepth;
-                batch.rows.push_back({planeOffset, width, depth, baseZ, 0, 0,
+                const unsigned liftOffset=lift ? Store_Bytes(lift+std::size_t(row)*draw.indexStride,width) : SpriteRasterRow::FlatDepth;
+                batch.rows.push_back({planeOffset, width, liftOffset, depth.z, 0, 0,
                     draw.mode == SceneRasterMode::IndexedSprite ? 0u : width});
                 planeOffset += width;
-                Advance_Row_Depth(draw, baseZ, zFraction);
+                depth.Advance();
                 continue;
             }
             auto data = stream;
             if (!stream.firstColumn) {
-                const auto offset = std::size_t(source - draw.encoded);
+                const auto offset = std::size_t(source - input.encoded);
                 if constexpr (shared) {
                     if (sharedSource && offset + 2 > available) return false;
                 }
                 const unsigned length = source[0] | (unsigned(source[1]) << 8);
                 if (length < 3) return false;
                 data.rleSize = length - 2;
-                data.firstColumn = warp ? draw.warpOffset ^ (3u * (row & 1)) : 0u;
+                data.firstColumn = draw.WarpPhase(row);
                 if constexpr (shared) {
                     if (sharedSource) {
-                        if (!Capture_Shared_Row(draw, source, row, available - offset, capacity - offset,
+                        if (!Capture_Shared_Row(submission, source, row, available - offset, capacity - offset,
                                 data, stream)) return false;
                         ordered |= data.pixelCount != 0;
                     }
@@ -5538,8 +5634,8 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
             }
             if constexpr (shared) {
                 if (sharedDepth && !depthOrigin) {
-                    const auto start = reinterpret_cast<const unsigned char*>(draw.zShape) - target;
-                    if (Hits_RLE_Write(start + std::ptrdiff_t(row) * draw.zStride, draw.width, row, draw)) {
+                    const auto start = reinterpret_cast<const unsigned char*>(input.zShape) - target;
+                    if (draw.HitsWrite(start + std::ptrdiff_t(row) * draw.zStride, draw.width, row)) {
                         depthOrigin = SpriteRasterCommand::AliasOrigin + unsigned(start);
                         ordered = true;
                     }
@@ -5549,30 +5645,30 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
                 // Storing the RLE row can reallocate the stream. Reacquire its base.
                 if (draw.zStride != draw.width)
                     std::memcpy(reinterpret_cast<unsigned char*>(batch.bytes.data()) + planeOffset,
-                        draw.zShape + std::size_t(row) * draw.zStride, draw.width);
+                        input.zShape + std::size_t(row) * draw.zStride, draw.width);
                 data.depthOffset = planeOffset;
                 planeOffset += draw.width;
             } else {
-                data.depthOffset = draw.zShape ? Store_Bytes(draw.zShape + row * draw.zStride, draw.width)
+                data.depthOffset = input.zShape ? Store_Bytes(input.zShape + row * draw.zStride, draw.width)
                                               : SpriteRasterRow::FlatDepth;
             }
-            data.baseZ = baseZ;
+            data.baseZ = depth.z;
             data.leadSkip = draw.leadSkip;
             batch.rows.push_back(data);
-            if (!draw.zShape) Advance_Row_Depth(draw, baseZ, zFraction);
+            if (!input.zShape) depth.Advance();
         }
         unsigned shade = 0;
         unsigned palette = 0;
         if (draw.mode != SceneRasterMode::ShadowSprite) {
             if (draw.unlitBlend) shade = SpriteRasterCommand::NoShade;
-            else if (!Is_Unlit_Warp(draw.mode)) shade = Store_Table(draw.shadeTable, 256, SceneColors888::Role::Shades);
-            palette = Store_Table(draw.palette, draw.paletteSize);
+            else if (!Is_Unlit_Warp(draw.mode)) shade = Store_Table(input.shadeTable, 256, SceneColors888::Role::Shades);
+            palette = Store_Table(input.palette, draw.paletteSize);
         }
         SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height, append.firstRow, shade, palette,
-            draw.baseZ, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
+            draw.depth.z, draw.tint, draw.mode, draw.depthWrite ? 1u : 0u};
         const auto* rgb=SpriteRGB::current;
         const auto* color=draw.mode==SceneRasterMode::IndexedSprite && !ordered && draw.indexStride && rgb
-            ? rgb->Match(draw.encoded,draw.indexStride,draw.width,draw.height) : nullptr;
+            ? rgb->Match(input.encoded,draw.indexStride,draw.width,draw.height) : nullptr;
         if (color) {
             const size_t rowWords=size_t(draw.width)*rgb->words;
             const size_t start=batch.bytes.size(), count=rowWords*draw.height;
@@ -5595,15 +5691,14 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
         if (!command.Has_Emission_RGB() && bloomEmission > 0 && (draw.mode == SceneRasterMode::LitSprite ||
             draw.mode == SceneRasterMode::IndexedSprite || Is_Blend(draw.mode)))
             command.emissionPaletteOffset = Store_Table(bloomPalette ? bloomPalette :
-                draw.palette + ((draw.paletteSize / 256 - 1) / 2) * 256, 256, SceneColors888::Role::Emission) |
+                input.palette + ((draw.paletteSize / 256 - 1) / 2) * 256, 256, SceneColors888::Role::Emission) |
                 (bloomBuilding ? SpriteRasterCommand::BuildingEmission : 0u);
         if constexpr (shared) {
             if (ordered) {
                 command.Bind_Ordered_RLE(unsigned(draw.pitch), depthOrigin);
             }
         }
-        batch.Queue({command, draw.dest, draw.destPixels, draw.pitch,
-            draw.depth, draw.depthStride, draw.alpha, draw.alphaStride});
+        batch.Queue(Bind_Pending(command, draw, output));
         append.committed = true;
         if (draw.mode == SceneRasterMode::IndexedSprite && draw.depthWrite)
             FrameCost::Add(FrameCost::IndexedDepthQueued);
@@ -5613,25 +5708,26 @@ static bool Queue_Sprite(const SpriteDraw& draw, std::size_t available, bool sha
     }
 }
 
-bool Try_Queue_Sprite(const SpriteDraw& draw)
+bool Try_Queue_Sprite(const SpriteDraw& submission)
 {
-    return Queue_Sprite<false>(draw, 0, false);
+    return Queue_Sprite<false>(submission, 0, false);
 }
 
-bool Try_Queue_Shared_RLE(const SpriteDraw& draw, std::size_t available, bool sharedDepth, std::size_t capacity)
+bool Try_Queue_Shared_RLE(const SpriteDraw& submission, std::size_t available, bool sharedDepth, std::size_t capacity)
 {
+    const auto& [draw, input, output] = submission;
     constexpr int maxSide = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
     // Standard rows fit in the resolved prefix. A padded or redirected
     // stream can safely extend past it on an already materialized world
     // surface. Never resolve another command or copy a whole surface here.
     if (available && available < capacity && batch.pending.empty() && !batch.base.deferred
-        && (draw.dest == TileSurface || draw.dest == CompositeSurface) && draw.dest != VisibleSurface
-        && draw.dest != SidebarSurface && draw.dest != radarSource.surface
-        && (!sidebarPips || draw.dest != sidebarPips->target)) available = capacity;
+        && (output.dest == TileSurface || output.dest == CompositeSurface) && output.dest != VisibleSurface
+        && output.dest != SidebarSurface && output.dest != radarSource.surface
+        && (!sidebarPips || output.dest != sidebarPips->target)) available = capacity;
     return !draw.indexStride && draw.mode != SceneRasterMode::IndexedSprite && draw.pitch > 0 && draw.pitch <= 2 * maxSide
         && draw.height <= maxSide && (available || sharedDepth)
-        && (!sharedDepth || (draw.zShape && draw.zStride * 2LL == draw.pitch))
-        && available <= capacity && Queue_Sprite<true>(draw, available, sharedDepth, capacity);
+        && (!sharedDepth || (input.zShape && draw.zStride * 2LL == draw.pitch))
+        && available <= capacity && Queue_Sprite<true>(submission, available, sharedDepth, capacity);
 }
 
 static bool Can_Queue_Primitive(const Surface* dest)
@@ -5680,7 +5776,7 @@ void Append_Solid(Surface& dest, const Rect& bounds, unsigned short color, unsig
     batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth});
     const SpriteRasterCommand command{bounds.X, bounds.Y, bounds.Width, bounds.Height,
         first, mix, 0, 0, color, SceneRasterMode::Solid, 0};
-    batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+    batch.Queue({command, {&dest}});
 }
 
 static bool Queue_Fill(Surface& dest, const Rect& bounds, unsigned short color, unsigned mix)
@@ -5771,7 +5867,7 @@ static bool Queue_Integer_Line(bool masked, Surface& dest, const Point2D& start,
             const int height = steep ? count : high - low + 1;
             const SpriteRasterCommand command{x, y, width, height, append.firstRow, dashes, flags,
                 numerator - low * divisor, color, masked ? SceneRasterMode::MaskedLine : SceneRasterMode::ParametricLine, 0};
-            batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+            batch.Queue({command, {&dest}});
         }
         append.committed = true;
         return true;
@@ -5834,6 +5930,8 @@ void Draw_Laser(Surface& dest, const Rect& clip, Point2D start, Point2D end, int
     const int first = (std::max)(origin, (std::min)(a,b)-pad);
     const int past = (std::min)(origin + (steep ? view.Height : view.Width), (std::max)(a,b)+pad+1);
     const int step = (std::max)(32, radius*2);
+    const bool defer = Can_Queue_Primitive(&dest) && CompositeSurface->Can_Defer_Primitive() &&
+        ab.Width == zb.Width && DSurface::RedRight == 11 && DSurface::GreenRight == 5 && DSurface::BlueRight == 0;
     for (int i = first; i < past; i += step) {
         const int j = (std::min)(i + step, past);
         const int m = minor + int(std::lround((i-a)*slope));
@@ -5851,13 +5949,12 @@ void Draw_Laser(Surface& dest, const Rect& clip, Point2D start, Point2D end, int
         auto* alpha = reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer,
             {box.X,box.Y-ab.Y}, box.Width, box.Height, true));
         if (!depth || !alpha) continue;
-        if (Can_Queue_Primitive(&dest) && ab.Width == zb.Width && DSurface::RedRight == 11 &&
-            DSurface::GreenRight == 5 && DSurface::BlueRight == 0) {
+        if (defer) {
             BatchAppend append;
             try {
                 c.firstRow = append.firstRow;
                 batch.rows.push_back(row);
-                batch.Queue({c, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
+                batch.Queue({c, ReplayTarget::Planes(&dest, depth, zb.Width, alpha, ab.Width)});
                 append.committed = true;
                 continue;
             } catch (const std::bad_alloc&) {
@@ -5928,7 +6025,7 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
             const SpriteRasterCommand c{bounds.X, bounds.Y, bounds.Width, bounds.Height, append.firstRow,
                 intensity == 0 ? 0 : std::bit_cast<unsigned>(intensity), (parameter << 1) | unsigned(up),
                 z0, tint, mode, unsigned(writeDepth)};
-            batch.Queue({c, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
+            batch.Queue({c, ReplayTarget::Planes(&dest, depth, zb.Width, alpha, ab.Width)});
             append.committed = true;
             return true;
         }
@@ -5944,7 +6041,7 @@ bool Try_Queue_Depth_Line(Surface& dest, const Point2D& start, const Point2D& en
                 first | (past << 16), unsigned(up), z0, tint, mode, unsigned(writeDepth)};
             auto* z = Blit_Wrap_Z_Buffer(Depth_Row(depth, zb.Width, y - bounds.Y) + x0);
             auto* a = lit ? Blit_Wrap_A_Buffer(Alpha_Row(alpha, ab.Width, y - bounds.Y) + (multiply ? 0 : x0)) : nullptr;
-            batch.Queue({c, &dest, nullptr, 0, z, zb.Width, a, ab.Width});
+            batch.Queue({c, ReplayTarget::Planes(&dest, z, zb.Width, a, ab.Width)});
         }
         append.committed = true;
         return true;
@@ -5987,7 +6084,7 @@ bool Try_Queue_Gradient_Line(Surface& dest, const Point2D& start, const Point2D&
         Build_Gradient_Line(start, end, from, to, step, position, append.firstRow,
             [&](const SpriteRasterCommand& c, const SpriteRasterRow& slope, bool first) {
                 if (first) batch.rows.push_back(slope);
-                batch.Queue({c, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+                batch.Queue({c, {&dest}});
             });
         append.committed = true;
         return true;
@@ -6033,7 +6130,7 @@ bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
                         const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height,
                             append.firstRow, unsigned(center.Y - area.Y), unsigned(steep), center.X - area.X,
                             color, SceneRasterMode::MidpointEllipse, 0};
-                        batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+                        batch.Queue({command, {&dest}});
                     };
                     reflect(false, false);
                     reflect(true, false);
@@ -6050,6 +6147,36 @@ bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
         batch.pending.resize(pendingBefore);
         return false;
     }
+}
+
+bool Try_Queue_Extension_Raster(Surface& dest, const Rect& area, const std::uint32_t* pixels)
+{
+    // Can_Queue_Primitive pins this to the composite. Permit its own tactical
+    // lock, exactly like built-in primitives, but never defer a CPU borrow.
+    if (!Can_Queue_Primitive(&dest) || !pixels || dest.Is_Direct_Draw() ||
+        !CompositeSurface->Can_Defer_Primitive() ||
+        area.X < 0 || area.Y < 0 || area.Width <= 0 || area.Height <= 0 ||
+        area.Width > dest.Get_Width() - area.X || area.Height > dest.Get_Height() - area.Y) return false;
+    const auto count = std::uint64_t(area.Width) * area.Height;
+    if (count + batch.bytes.size() > UINT_MAX / 4u ||
+        batch.rows.size() + unsigned(area.Height) > UINT_MAX) return false;
+
+    BatchAppend append;
+    try {
+        // The DLL commonly passes a stack buffer and can reuse it on its
+        // very next marker. Store_Bytes copies contiguous, aligned words.
+        const auto offset = Store_Bytes(pixels, static_cast<unsigned>(count * 4u));
+        const auto stride = unsigned(area.Width) * 4u;
+        for (unsigned row = 0; row < unsigned(area.Height); ++row)
+            batch.rows.push_back({offset + row * stride, stride, SpriteRasterRow::FlatDepth});
+        const SpriteRasterCommand command{area.X, area.Y, area.Width, area.Height, append.firstRow,
+            0, 0, 0, 0, SceneRasterMode::ExtensionArgb, 0};
+        batch.Queue({command, {&dest}});
+        append.committed = true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    return true;
 }
 
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
@@ -6079,7 +6206,7 @@ bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
         }
         const SpriteRasterCommand command{x, y, width, height, append.firstRow, 0, 0, 0, color,
             mode, 0};
-        batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        batch.Queue({command, {&dest}});
         append.committed = true;
     } catch (const std::bad_alloc&) {
         return false;
@@ -6107,7 +6234,7 @@ bool Try_Queue_Spark(Surface& dest, int x, int y, int z, int red, int green, int
         const unsigned rgb = (red << 16) | (green << 8) | blue;
         const SpriteRasterCommand command{x, y, 1, 1, append.firstRow, 0, 0, z, rgb, SceneRasterMode::Spark, 0};
         batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth});
-        batch.Queue({command, &dest, nullptr, 0, depth, zb.Width, alpha, ab.Width});
+        batch.Queue({command, ReplayTarget::Planes(&dest, depth, zb.Width, alpha, ab.Width)});
         append.committed = true;
     } catch (const std::bad_alloc&) {
         return false;
@@ -6147,7 +6274,7 @@ bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
         }
         const SpriteRasterCommand command{destPoint.X, destPoint.Y, destRect.Width, destRect.Height,
             append.firstRow, 0, 0, 0, flags, SceneRasterMode::Spotlight, 0};
-        batch.Queue({command, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        batch.Queue({command, {&dest}});
         append.committed = true;
         FrameCost::Add(FrameCost::SpotlightQueued);
     } catch (const std::bad_alloc&) {
@@ -6174,9 +6301,10 @@ std::shared_ptr<const VoxelProjectionInput> Last_Unit_Projection()
     return {owner, &owner->projection};
 }
 
-bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection, const Rect& sourceBounds,
+bool Try_Queue_Voxel(const SpriteDraw& submission, const VoxelProjectionInput& projection, const Rect& sourceBounds,
     std::span<const unsigned char> receiver)
 {
+    const auto& [draw, input, output] = submission;
     const Rect atlas{0, 0, Dx11VoxelRaster::Width, Dx11VoxelRaster::Height};
     // Projected blends require the lighting table. Unlit RLE stays on the original blitter.
     if (draw.unlitBlend) return false;
@@ -6188,11 +6316,11 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
         && projection.indexTranslation.size()==256;
     if (shadow != (directional || bool(projection.shadow))) return false;
     if (!receiver.empty() && (!directional || receiver.size() != std::size_t(draw.width) * draw.height)) return false;
-    if (draw.zShape || (!shadow && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)
+    if (input.zShape || (!shadow && draw.mode != SceneRasterMode::LitSprite && !Is_Blend(draw.mode)
         && (!Is_Warp(draw.mode) || Is_Unlit_Warp(draw.mode))) || draw.depthWrite || draw.leadSkip ||
         draw.width != sourceBounds.Width || draw.height != sourceBounds.Height ||
         projection.groundRows < 0 || projection.groundRows > draw.height ||
-        !Contains(atlas, sourceBounds) || !Can_Queue(draw) || !Is_Valid_Voxel_Projection(projection, &newLayers)) return false;
+        !Contains(atlas, sourceBounds) || !Can_Queue(submission) || !Is_Valid_Voxel_Projection(projection, &newLayers)) return false;
 
     // Only surviving draws need atlas space. Split them at submission, after
     // clipping, copies and software accesses have selected the actual commands.
@@ -6215,8 +6343,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
             snapshot->projection.shadowRadius = radius;
             voxel = std::move(snapshot);
         } else YR_VXL_ADD(queue_hits,1);
-        int baseZ = draw.baseZ;
-        int zFraction = draw.zFraction;
+        auto depth = draw.depth;
         // Terrain belongs to this draw, never to the shared VXL pose. The
         // CPU replay and both GPU shadow paths consume the same row lift.
         const auto lift = receiver.empty() ? SpriteRasterRow::FlatDepth
@@ -6227,7 +6354,7 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
                 return;
             }
             // The parity phase also matches a second blit starting at the bridge seam.
-            const unsigned offset = Is_Warp(draw.mode) ? draw.warpOffset ^ (3u * (y & 1)) : 0u;
+            const unsigned offset = draw.WarpPhase(y);
             batch.rows.push_back({0, 0, SpriteRasterRow::FlatDepth, z, 0, offset});
         };
         if (projection.groundRows) {
@@ -6238,22 +6365,21 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
             const int groundZ = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(top)) + projection.groundZAdjust;
             for (int y = 0; y < projection.groundRows; ++y) {
                 pushRow(y, groundZ - y);
-                Advance_Row_Depth(draw, baseZ, zFraction);
+                depth.Advance();
             }
         }
         for (int y = projection.groundRows; y < draw.height; ++y) {
-            pushRow(y, baseZ);
-            Advance_Row_Depth(draw, baseZ, zFraction);
+            pushRow(y, depth.z);
+            depth.Advance();
         }
-        const auto shade = shadow ? 0 : Store_Table(draw.shadeTable, 256, SceneColors888::Role::Shades);
-        const auto palette = shadow ? 0 : Store_Table(draw.palette, draw.paletteSize);
+        const auto shade = shadow ? 0 : Store_Table(input.shadeTable, 256, SceneColors888::Role::Shades);
+        const auto palette = shadow ? 0 : Store_Table(input.palette, draw.paletteSize);
         const SpriteRasterCommand command{draw.x, draw.y, draw.width, draw.height,
-            append.firstRow, shade, palette, draw.baseZ,
+            append.firstRow, shade, palette, draw.depth.z,
             // The atlas already contains the penumbra. Preserve only opacity.
             draw.tint | (directional ? (dynamicShadowOpacity & 511u) << 16 : 0u),
             draw.mode == SceneRasterMode::LitSprite ? SceneRasterMode::Voxel : draw.mode, 0};
-        PendingDraw pending{command, draw.dest, draw.destPixels, draw.pitch,
-            draw.depth, draw.depthStride, draw.alpha, draw.alphaStride};
+        auto pending = Bind_Pending(command, draw, output);
         pending.voxel = std::move(voxel);
         batch.Queue(std::move(pending));
         hint = unsigned(batch.pending.size()-1);

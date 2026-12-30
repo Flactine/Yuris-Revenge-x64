@@ -37,7 +37,9 @@ struct ImpactArt {
         if (ship) s.layer|=YR_B_SURFACE_SHIP;
         if (wh.IsConventional) {
             s.layer|=YR_B_CONVENTIONAL;
-            if (land==LAND_WATER && !tile.IsUnderBridge && origin.Z<Map.Get_Height_GL(origin)+LEVEL_LEPTON_H*2)
+            if (YR::ECS::CombatArt::SplashEligible(land==LAND_WATER,wh.IsConventional,origin.Z,
+                    [&] {return bool(tile.IsUnderBridge);},
+                    [&] {return Map.Get_Height_GL(origin)+LEVEL_LEPTON_H*2;}))
                 s.layer|=YR_B_NATIVE_SPLASH;
         }
         if (shot && shot->Class->IsInvisible) s.layer|=YR_B_INVISIBLE_SHOT;
@@ -57,11 +59,7 @@ struct ImpactArt {
             }
         } else if (p.count) {
             std::memcpy(animations,p.animations,p.count*sizeof(animations[0]));
-            for (unsigned i=0;i<p.count;++i) {
-                const int id=animations[i];
-                auto* type=unsigned(id)<unsigned(AnimTypes.Count()) ? AnimTypes[id] : nullptr;
-                if (!type || (type->End<0 && !type->Get_Image_Data())) return;
-            }
+            if (!YR::ECS::CombatArt::ValidList(animations,p.count,AnimTypes)) return;
         }
         depth=p.z_adjust;
         low=p.scatter_min;
@@ -82,10 +80,11 @@ struct ImpactArt {
         // Each requested effect creates one independent native animation.
         for (unsigned i=0;i<n && (!shot || shot->IsActive);++i) {
             unsigned at=i;
-            if (mode==YR_B_ART_PICK && count>1) at=Random_Pick(0,int(count)-1);
+            if (mode==YR_B_ART_PICK)
+                at=YR::ECS::CombatArt::Pick(int(count),[](int lo,int hi) {return Random_Pick(lo,hi);});
             if (mode==YR_B_ART_DAMAGE) {
                 const unsigned damage=strength<0 ? 0u-unsigned(strength) : unsigned(strength);
-                at=std::min<unsigned>(count-1,damage/unsigned(step));
+                at=YR::ECS::CombatArt::Band(damage,step,int(count));
             }
             Coord pos=blast;
             if (low>=0) {

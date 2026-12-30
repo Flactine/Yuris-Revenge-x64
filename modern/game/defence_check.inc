@@ -206,7 +206,10 @@ static void DefenceChecks(RulesClass &rules)
         Check(!gun.TemporalTargetingMe && !gun.BeingWarpedOut && !field.Target && !manager.Target &&
             !gun.SuspendedNavCom && !gun.SuspendedTarCom && !man.SuspendedTarCom,
             "D270 owner change releases temporal, carrier and suspended orders");
-        manager.NewTarget = &gun;
+        // Enqueue the order through the real manager so the carrier
+        // publishes its new reference even after the previous flush.
+        manager.SetTarget(&gun);
+        Check(manager.NewTarget == &gun, "E12 carrier queues its next target through SetTarget");
         gun.BecomeUntargetable();
         Check(!manager.NewTarget, "D270 a queued carrier order cannot reacquire a captured target");
         a.SpawnManager = nullptr;
@@ -432,6 +435,9 @@ static void DefenceChecks(RulesClass &rules)
             instant.TarCom == &b && instant.PositionCell == middle.CellID,
             "instant projectile stops at the solid obstacle instead of snapping back to the original target");
         instant.Limbo();
+        CheckEntryObstacles(left,middle,right,round);
+        CheckContactBuilding(left,middle,right,round,vehicle);
+        CheckEntryTerrain(left,middle,right,owner);
         round.IsInvisible = false;
     }
     Map.Array[9 + 8 * MAP_CELL_H] = savedRight;

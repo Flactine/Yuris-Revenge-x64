@@ -20,6 +20,7 @@
 #include "unittype.h"
 #include "infatype.h"
 #include "infantry.h"
+#include "game/common_combat.h"
 #include "slavemgr.h"
 #include "spawnmgr.h"
 #include "builtype.h"
@@ -124,6 +125,9 @@ VocClass * __fastcall Audio_Event_Type_Find(const char *);
 #include "jumpjet.h"
 #include "isotype.h"
 #include "terrain.h"
+#include "_logic.h"
+#include "logic.h"
+#include "game/ecs/terrain_turn.h"
 #include "terrtype.h"
 #include "tiberium.h"
 #include "overlay.h"
@@ -933,6 +937,37 @@ int wmain(int argc,wchar_t** argv) {
         CHECK(Modify_Damage(-900,&scaled,ArmorType(0),0)==500);
         scaled.Modifier[0]=4.0;
         CHECK(Modify_Damage(-INT_MAX,&scaled,ArmorType(0),0)==-INT_MAX);
+        RunCase([&] {
+            const auto prior=type.Armor;
+            type.Armor=ArmorType(0);
+            scaled.Modifier[0]=2.5;
+            BattleResults base{},after{};
+            probe->read(&base);
+            const auto seed=Scen->RandomNumber.Diagnostic_State_Hash();
+            CHECK(B::EstimateDamage(15,&scaled,actor,128)==27);
+            CHECK(B::EstimateDamage(-101,&scaled,actor,128)==0);
+            CHECK(B::EstimateDamage(-101,&scaled,actor,7)==-101);
+            CHECK(!B::EstimateDamage(15,nullptr,actor,0));
+            CHECK(!Modify_Damage(0,&scaled,type.Armor,0) && !Modify_Damage(15,nullptr,type.Armor,0));
+            const bool inert=Scen->Special.IsInert;
+            Scen->Special.IsInert=true;
+            CHECK(!B::EstimateDamage(15,&scaled,actor,0) && !Modify_Damage(-101,&scaled,type.Armor,0));
+            Scen->Special.IsInert=inert;
+            probe->read(&after);
+            CHECK(after.calls[YR_B_ARMOR]==base.calls[YR_B_ARMOR] &&
+                  after.calls[YR_B_SIGNED_ARMOR]==base.calls[YR_B_SIGNED_ARMOR]);
+            // The probe leaves 15 alone and replaces 10 with -4, which
+            // explicitly declines signed scaling. Check dispatch after replacement.
+            CHECK(Modify_Damage(15,&scaled,type.Armor,128)==27);
+            CHECK(Modify_Damage(10,&scaled,type.Armor,7)==-4);
+            CHECK(Modify_Damage(10,&scaled,type.Armor,8)==0);
+            CHECK(Modify_Damage(-101,&scaled,type.Armor,128)==-187);
+            probe->read(&after);
+            CHECK(after.calls[YR_B_ARMOR]==base.calls[YR_B_ARMOR]+4 &&
+                  after.calls[YR_B_SIGNED_ARMOR]==base.calls[YR_B_SIGNED_ARMOR]+3);
+            CHECK(Scen->RandomNumber.Diagnostic_State_Hash()==seed);
+            type.Armor=prior;
+        });
     }
     Reset_Radar_Event_Cells();
     {
@@ -1535,6 +1570,44 @@ int wmain(int argc,wchar_t** argv) {
     tile.CellID=Cell(10,10);
     auto old=Map.Array[slot];
     Map.Array[slot]=&tile;
+    RunCase([&] {
+        struct Cyborg final : InfantryClass {
+            int crawls{};
+            bool Do_Action(DoType action,bool force,bool) override {
+                if (action==DO_CRAWL && force && IsProne && Strength==10) ++crawls;
+                return true;
+            }
+            ~Cyborg() override {Class=nullptr;House=nullptr;IsInLimbo=true;}
+        };
+        InfantryTypeClass body("E8_CYBORG");
+        body.MaxStrength=43;
+        body.Armor=ARMOR_NONE;
+        body.IsCyborg=true;
+        body.IsImmune=false;
+        WarheadTypeClass weapon("E8_CRAWL");
+        weapon.Modifier[ARMOR_NONE]=1.;
+        Cyborg target;
+        target.Class=&body;
+        target.House=&computer;
+        target.IsActive=true;
+        target.Strength=12;
+        target.Position=Coord(tile.CellID,0);
+        const auto* art=rules.InfantryExplode;
+        rules.InfantryExplode=nullptr;
+        int amount=15;
+        YR::Common::Combat::HealthChange settled{};
+        CHECK(target.Take_Hull_Damage(amount,0,&weapon,nullptr,false,&player,nullptr,&settled)==RESULT_MAJOR);
+        CHECK(amount==12 && target.Strength==10 && target.crawls==1 && target.IsProne);
+        CHECK(settled.before==12 && settled.after==10 && settled.Delta()==-2);
+        rules.InfantryExplode=art;
+        Process_Deferred_Deletion();
+        amount=-5;
+        CHECK(target.Take_Hull_Damage(amount,0,&weapon,nullptr,true,&player,nullptr,&settled)==RESULT_NONE &&
+            settled.before==10 && settled.after==15 && settled.reason==YR::Common::Combat::Change::Heal);
+        amount=0;
+        CHECK(target.Take_Hull_Damage(amount,0,&weapon,nullptr,false,&player,nullptr,&settled)==RESULT_NONE &&
+            settled.before==15 && settled.after==15);
+    });
     {
         auto* previous=TacticalMap;
         auto display=std::make_unique<Tactical>();
@@ -2621,6 +2694,34 @@ int wmain(int argc,wchar_t** argv) {
                 attacker.Strength=hp;
                 attacker.CurrentMission=mission;
             }
+            RunCase([&] {
+                // The same target occupies two chains. A field must apply just
+                // once even when the native damage cap is zero.
+                const int originalAmmo=attacker.Ammo;
+                const auto seed=Scen->RandomNumber.Diagnostic_State_Hash();
+                const bool inert=Scen->Special.IsInert;
+                attacker.Ammo=1;
+                probe->pulse(53010,0,nullptr);
+                Scen->Special.IsInert=true;
+                CHECK(Explosion_Damage(cell,92,&actor,&wh,false,&player)==1 && probe->timing(175)==1);
+                Scen->Special.IsInert=inert;
+                CHECK(Explosion_Damage(cell,92,&actor,&wh,false,&player)==1 && probe->timing(175)==1235);
+                wh.MaxAffect=0;
+                probe->pulse(53010,1,nullptr);
+                CHECK(Explosion_Damage(cell,92,&actor,&wh,false,&player)==0);
+                CHECK(probe->timing(175)==1234 && attacker.Ammo==2);
+                probe->pulse(53010,3,nullptr);
+                CHECK(Explosion_Damage(cell,92,&actor,&wh,false,&player)==1 &&
+                    probe->timing(175)==1234 && attacker.Ammo==2);
+                wh.MaxAffect=-1;
+                probe->pulse(53010,2,nullptr);
+                CHECK(Explosion_Damage(cell,92,&actor,&wh,false,&player)==0);
+                CHECK(probe->timing(175)==123578 && attacker.Ammo==3);
+                CHECK(attacker.Strength==hp && Scen->RandomNumber.Diagnostic_State_Hash()==seed);
+                probe->pulse(0,0,nullptr);
+                attacker.Ammo=originalAmmo;
+                std::puts("E8 native area zero damage, field/spread ordering, caps and dual-chain ammo OK");
+            });
             CHECK(Explosion_Damage(cell,0,&actor,&wh,false,&player)==0);
             CHECK(attacker.Ammo==4 && attacker.Strength==hp && attacker.ReloadTimer.Value()==timer);
             attacker.Ammo=6;
@@ -2705,6 +2806,51 @@ int wmain(int argc,wchar_t** argv) {
             };
             place(block);
             place(other);
+            RunCase([&] {
+                struct RockSite final : TargetSite {
+                    int calls{};
+                    float force{};
+                    Coord origin{};
+                    void vt_entry_3D8(const Coord& p,float f,bool) override {
+                        ++calls;
+                        origin=p;
+                        force=f;
+                    }
+                } center,edge,deck;
+                place(center);
+                place(edge);
+                place(deck);
+                TargetSite firer;
+                place(firer);
+                firer.Position=at+Coord(100,0,0);
+                CellClass west;
+                west.CellID=Cell(9,10);
+                const auto priorWest=Map.Array[slot-1];
+                auto* ground=tile.OccupierPtr;
+                auto* upper=tile.BridgeOccupierPtr;
+                Map.Array[slot-1]=&west;
+                west.OccupierPtr=&edge;
+                tile.OccupierPtr=&center;
+                tile.BridgeOccupierPtr=&deck;
+                WarheadTypeClass rocker("E8_ROCK");
+                rocker.MaxAffect=0;
+                rocker.SpreadFactor=0.f;
+                rocker.IsRocker=true;
+                Explosion_Damage(at,30,&firer,&rocker,false,&player);
+                Explosion_Damage(at,55,nullptr,&rocker,false,&player);
+                CHECK(!center.calls && !edge.calls && !deck.calls);
+                Explosion_Damage(at,901,&firer,&rocker,false,&player);
+                CHECK(center.calls==1 && center.force==2.75f && !edge.calls && !deck.calls);
+                CHECK(center.origin.X>at.X && center.origin.X<=at.X+10 && center.origin.Y==at.Y);
+                rocker.SpreadFactor=.001f;
+                Explosion_Damage(at,902,nullptr,&rocker,false,&player);
+                CHECK(center.calls==2 && center.force==4.f && edge.calls==1 && !deck.calls);
+                CHECK(center.origin==at && edge.origin==at);
+                tile.OccupierPtr=ground;
+                tile.BridgeOccupierPtr=upper;
+                west.OccupierPtr=nullptr;
+                Map.Array[slot-1]=priorWest;
+            });
             {
                 WarheadTypeClass shape("B_SHAPE");
                 shape.SpreadFactor=.001f;
@@ -3045,6 +3191,25 @@ int wmain(int argc,wchar_t** argv) {
                 });
                 auto detonate=[&](int value) {return Explosion_Damage(at,value,&actor,&depth,false,&player);};
                 CHECK(detonate(10)==1 && detonate(11)==1 && detonate(13)==1 && !buried.hits);
+                RunCase([&] {
+                    // Both candidates exist at collection time. A ground hit
+                    // withdraws the tunnel unit before the below-ground pass.
+                    struct Withdraw final : TargetSite {
+                        UnitClass* next=nullptr;
+                        ResultType Take_Damage(int&,int,const WarheadTypeClass*,TechnoClass*,bool,bool,HouseClass*) override {
+                            ++hits;
+                            next->IsInLimbo=true;
+                            return RESULT_LIGHT;
+                        }
+                    } above;
+                    place(above);
+                    above.next=&buried;
+                    CHECK(!tile.OccupierPtr && !tile.BridgeOccupierPtr);
+                    tile.OccupierPtr=&above;
+                    CHECK(detonate(12)==0 && above.hits==1 && buried.IsInLimbo && !buried.hits);
+                    tile.OccupierPtr=nullptr;
+                    buried.IsInLimbo=false;
+                });
                 CHECK(detonate(12)==0 && buried.hits==1 && !buried.distance);
                 buried.IronCurtainTimer=10;
                 CHECK(detonate(12)==1 && buried.hits==1);
@@ -3781,6 +3946,33 @@ int wmain(int argc,wchar_t** argv) {
                 block.total==50 && probe->timing(3)==1);
             block.hits-=2;
             block.total-=20;
+            RunCase([&] {
+                TargetSite recycled;
+                place(recycled);
+                const int id=recycled.Fetch_ID();
+                YR::ECS::AreaHits hits;
+                hits.Add(&recycled,0,1,true);
+                CHECK(hits[0].identity.registration && hits.FirstPulse(hits[0]));
+                CHECK(TargetTracker.Remove_Index(id) && TargetTracker.Add_Index(id,&recycled));
+                hits.Add(&recycled,128,1,true);
+                CHECK(hits.Count()==2 && !hits[0].LiveTarget() && hits[1].LiveTarget()==&recycled);
+                hits.MergeBuildings(256,0.);
+                CHECK(hits.MergedDamage(&recycled,40)==20 && hits.LastCurtain(&recycled,1));
+                CHECK(hits.FirstPulse(hits[1]) && !hits.FirstPulse(hits[1]));
+
+                // A nearer cell evicts the later equal-distance entry.
+                // One-shot effects start at the first accepted record.
+                YR::ECS::AreaHits footprint;
+                footprint.Add(&recycled,64,2,true);
+                footprint.Add(&other,0,2,true);
+                footprint.Add(&recycled,64,2,true);
+                footprint.Add(&recycled,32,2,true);
+                CHECK(footprint.Count()==4 && !footprint[2].LiveTarget() &&
+                    footprint[0].LiveTarget()==&recycled && footprint.LastCurtain(&recycled,3));
+                CHECK(footprint.FirstPulse(footprint[0]) && footprint.FirstPulse(footprint[1]) &&
+                    !footprint.FirstPulse(footprint[3]));
+                std::puts("E8 area hit registration reuse, footprint eviction and pulse ownership OK");
+            });
             AreaDamage::Hits capped;
             capped.Add(&block,240,2,true);
             capped.Add(&other,256,2,true);
@@ -3817,6 +4009,72 @@ int wmain(int argc,wchar_t** argv) {
             CHECK(probe->timing(1)==1);
             CHECK(block.hits==3 && !other.hits);
             tile.OccupierPtr=nullptr;
+            RunCase([&] {
+                struct Garrison final : InfantryClass {
+                    int taken=0;
+                    HouseClass* credit=nullptr;
+                    TechnoClass* attacker=nullptr;
+                    BuildingClass* retire=nullptr;
+                    ResultType Take_Damage(int& amount,int,const WarheadTypeClass*,TechnoClass* source,
+                                           bool,bool,HouseClass* house) override {
+                        taken+=amount;
+                        credit=house;
+                        attacker=source;
+                        if (retire) {
+                            retire->IsInLimbo=true;
+                            return RESULT_DESTROYED;
+                        }
+                        return RESULT_LIGHT;
+                    }
+                    ~Garrison() override { IsInLimbo=true; Class=nullptr; House=nullptr; }
+                } guard;
+                guard.Strength=100;
+                TargetSite fort;
+                place(fort);
+                const auto oldGame=GameActive;
+                GameActive=true;
+                const auto oldFort=site.Fort;
+                site.Fort.PassThrough=1.f;
+                site.Fort.FatalRate=0.f;
+                site.Fort.Multiplier=1.5f;
+                fort.Occupants.Add(&guard);
+                tile.OccupierPtr=&fort;
+                CHECK(tile.Cell_Building()==&fort);
+                WarheadTypeClass wh("E8_ROUTING");
+                wh.SpreadFactor=.001f;
+                wh.MaxAffect=1;
+                Shot round;
+                round.Construct(&projectile,&fort,&actor,11,&wh,20,false);
+                round.IsActive=true;
+                round.PositionCoord=at;
+                round.DamageMultiplier=384;
+                probe->pulse(53009,0,nullptr);
+                round.Detonate(at);
+                CHECK(fort.hits==1 && fort.total==16 && fort.credit==-1 &&
+                    fort.firer==actor.Fetch_ID() && !guard.taken);
+                fort.Position.X+=4096;
+                round.Detonate(at);
+                CHECK(fort.hits==1 && !guard.taken); // direct miss, no fallback
+                fort.Position=at;
+                probe->pulse(53009,1,nullptr);
+                round.Detonate(at);
+                CHECK(fort.hits==1 && guard.taken==24 && !guard.credit && guard.attacker==&actor);
+                TargetSite adjacent;
+                place(adjacent);
+                tile.OccupierPtr=&adjacent;
+                round.Detonate(at);
+                CHECK(guard.taken==24 && !adjacent.airborne && adjacent.hits==1 && adjacent.total==16);
+                tile.OccupierPtr=&fort;
+                guard.retire=&fort;
+                round.Detonate(at);
+                CHECK(guard.taken==48 && fort.IsInLimbo && fort.Occupants.Count()==1 && fort.hits==1);
+                fort.Occupants.Delete_All();
+                tile.OccupierPtr=nullptr;
+                site.Fort=oldFort;
+                GameActive=oldGame;
+                probe->pulse(0,0,nullptr);
+                std::puts("E8 native impact attribution, direct miss, garrison retirement and area dispatch OK");
+            });
             RunCase([&] {
                 TargetSite defender;
                 place(defender);
@@ -4933,12 +5191,22 @@ int wmain(int argc,wchar_t** argv) {
                     RunCase([&] {
                         namespace S=GameExtensions::Shield;
                         struct Guard final : UnitClass {
-                            int shots{},blocked{},forcedHits{};
+                            int shots{},blocked{},forcedHits{},nested{};
+                            const WarheadTypeClass* nestedWh{};
                             ResultType Take_Damage(int&,int,const WarheadTypeClass*,TechnoClass* src,bool forced,bool,HouseClass*) override {
                                 if (forced) { ++forcedHits; Strength=0; return RESULT_DESTROYED; }
                                 if (src==this) {
                                     ++shots;
                                     if (shots==1 && !B::EmitShieldWeapon(*this,"B_FEEDBACK")) ++blocked;
+                                    if (nested==INT_MAX) { Strength=0; return RESULT_DESTROYED; }
+                                    if (nested) {
+                                        int amount=nested;
+                                        if (nestedWh) {
+                                            --amount; // peer adds one for both signs
+                                            return TechnoClass::Take_Damage(amount,0,nestedWh,nullptr,true,false,House);
+                                        }
+                                        return ObjectClass::Take_Damage(amount,0,nullptr,nullptr,true,false,nullptr);
+                                    }
                                 }
                                 return RESULT_LIGHT;
                             }
@@ -4994,6 +5262,44 @@ int wmain(int argc,wchar_t** argv) {
                         // No map provider in this peer. Event 600 must stay inactive.
                         CHECK(!guard.forcedHits && guard.Strength==100 && guard.shots==3);
                         guard.Tag=nullptr;
+                        // Deliver actual nested damage and repair from the break weapon.
+                        // The outer hit must use the health left by that callback.
+                        carrier.Armor=ARMOR_NONE;
+                        pulse.Modifier[ARMOR_NONE]=1.;
+                        pulse.PercentAtMax=1.f;
+                        const auto fracture=[&](int health,int nested) {
+                            guard.Strength=health;
+                            guard.ShieldPoints=100;
+                            guard.ShieldDue=0;
+                            guard.nested=nested;
+                            int amount=15;
+                            return guard.ObjectClass::Take_Damage(amount,0,&pulse,nullptr,false,false,&computer);
+                        };
+                        CHECK(fracture(100,28)==RESULT_LIGHT && guard.Strength==57 && guard.shots==4);
+                        CHECK(fracture(55,-20)==RESULT_LIGHT && guard.Strength==60 && guard.shots==5);
+                        CHECK(fracture(100,INT_MAX)==RESULT_ALREADY_DESTROYED && guard.Strength==0 && guard.shots==6);
+                        // Observe both calls through the SDK, including a nested
+                        // repair larger than the damage of the outer hit.
+                        guard.House=&computer;
+                        guard.nestedWh=&pulse;
+                        auto observe=[&](int hp,int nested,int expected) {
+                            guard.Strength=hp;
+                            guard.ShieldPoints=100;
+                            guard.ShieldDue=0;
+                            guard.nested=nested;
+                            const auto prior=probe->timing(176);
+                            int amount=14; // the peer adds one at YR_B_DAMAGE
+                            const auto result=guard.TechnoClass::Take_Damage(amount,0,&pulse,nullptr,false,false,&player);
+                            CHECK(result==RESULT_LIGHT && guard.Strength==expected && amount==15);
+                            CHECK(probe->timing(176)==prior+2 && probe->timing(177)==uint32_t(nested) &&
+                                  probe->timing(178)==15);
+                        };
+                        observe(100,28,57);
+                        observe(55,-20,60);
+                        guard.House=&player;
+                        guard.nestedWh=nullptr;
+                        guard.Strength=100;
+                        guard.nested=0;
                         tile.OccupierPtr=nullptr;
                         std::puts("N005 actual zero blast, ordinary depletion and nested emission OK");
                     });
@@ -5443,7 +5749,16 @@ int wmain(int argc,wchar_t** argv) {
             plane.IsActive=true;
             plane.IsInLimbo=false;
             plane.Position=actor.Position;
-            CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==1);
+            // The shared projectile makes both slots AA-capable. Permitting
+            // fallback does not force the secondary when the primary works.
+            CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==0);
+            {
+                BulletTypeClass groundOnly("B_GROUND_ONLY");
+                groundOnly.IsAntiAircraft=false;
+                mainGun.Bullet=&groundOnly;
+                CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==1);
+                mainGun.Bullet=&projectile;
+            }
             projectile.IsAntiAircraft=false;
             CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==0);
             const auto priorDrain=gun.DrainWeapon;
@@ -5453,7 +5768,7 @@ int wmain(int argc,wchar_t** argv) {
             gun.DrainWeapon=priorDrain;
             armed.Drainable=allowDrain;
             probe->read(&stats);
-            CHECK(stats.calls[YR_B_FALLBACK]==first+3);
+            CHECK(stats.calls[YR_B_FALLBACK]==first+4);
             gun.AreaFire=priorArea;
             gun.AmmoCost=priorCost;
             projectile.IsAntiAircraft=priorAA;
@@ -5950,6 +6265,190 @@ int wmain(int argc,wchar_t** argv) {
         CHECK(!B::AnimPalette(palette));
         sample->Delete_Me();
         Process_Deferred_Deletion();
+        RunCase([&] {
+            BulletTypeClass parentType("E8_BURST"),childType("E8_CHILD");
+            WeaponTypeClass payload("E8_PAYLOAD");
+            WarheadTypeClass inert("E8_INERT");
+            payload.Bullet=&childType;
+            payload.WarheadPtr=&inert;
+            payload.Attack=31;
+            payload.MaxSpeed=MPHType(40);
+            parentType.AirburstWeapon=&payload;
+            parentType.IsAirburst=parentType.Splits=false;
+            parentType.Cluster=3;
+            childType.IsArcing=childType.IsInvisible=false;
+            Shot parent;
+            parent.Construct(&parentType,&tile,&actor,0,&inert,40,false);
+            const Coord from(tile.CellID,400);
+            parent.IsActive=true;
+            parent.SourceCoords=parent.TargetCoords=from;
+            parent.PositionCoord=from;
+            parent.Flow.firepower=1.25;
+            parent.Flow.critFirepower=1.5;
+            const int before=Bullets.Count();
+            probe->pulse(53007,0,nullptr);
+            probe->read(&stats);
+            const auto hits=stats.calls[YR_B_DETONATE], issued=stats.calls[YR_B_CHILD];
+            auto expected=Scen->RandomNumber;
+            expected(); expected(); expected(); // direction after every detonation, including the last
+            parent.Bullet_Explodes(true);
+            probe->read(&stats);
+            CHECK(stats.calls[YR_B_DETONATE]==hits+3 && stats.calls[YR_B_CHILD]==issued);
+            CHECK(Scen->RandomNumber.Diagnostic_State_Hash()==expected.Diagnostic_State_Hash());
+            parentType.Splits=true;
+            parentType.RetargetAccuracy=1.;
+            parent.Bullet_Explodes(true);
+            probe->read(&stats);
+            CHECK(stats.calls[YR_B_DETONATE]==hits+4 && stats.calls[YR_B_CHILD]==issued+3);
+            CHECK(Bullets.Count()==before+2);
+            auto* firstChild=Bullets[before];
+            auto* secondChild=Bullets[before+1];
+            CHECK(firstChild->Class==&childType && secondChild->WeaponType==&payload &&
+                firstChild->TarCom==&tile && secondChild->Firing_Unit()==&actor);
+            CHECK(firstChild->Strength==31 && secondChild->Flow.firepower==1.25 &&
+                firstChild->Flow.critFirepower==1.5 && secondChild->SourceCoords==from);
+            secondChild->Release();
+            firstChild->Release();
+            parentType.Splits=false;
+            parentType.IsAirburst=true;
+            parentType.AirburstSpread=0.;
+            parentType.Cluster=0;
+            parent.Bullet_Explodes(true);
+            probe->read(&stats);
+            CHECK(stats.calls[YR_B_DETONATE]==hits+5 && stats.calls[YR_B_CHILD]==issued+4);
+            CHECK(Bullets.Count()==before+1 && Bullets[before]->TarCom==&tile);
+            Bullets[before]->Release();
+            CHECK(Bullets.Count()==before);
+            probe->pulse(0,0,nullptr);
+            std::puts("E8 native cluster RNG, split veto, payload inheritance and default airburst OK");
+        });
+        RunCase([&] {
+            BulletTypeClass parentType("E8_SHRAPNEL"), childType("E8_FRAGMENT");
+            WeaponTypeClass payload("E8_FRAG_W");
+            WarheadTypeClass inert("E8_FRAG_WH");
+            payload.Bullet=&childType;
+            payload.WarheadPtr=&inert;
+            payload.Attack=17;
+            payload.MaxSpeed=MPHType(40);
+            payload.Range=CELL_LEPTON;
+            parentType.ShrapnelWeapon=&payload;
+            parentType.ShrapnelCount=1;
+            childType.IsArcing=childType.IsInvisible=false;
+            const auto rng=Scen->RandomNumber;
+            CellClass west,north;
+            west.CellID=Cell(9,10);
+            north.CellID=Cell(10,9);
+            auto* oldWest=Map.Array[slot-1];
+            auto* oldNorth=Map.Array[slot-MAP_CELL_W];
+            auto* oldOccupier=tile.OccupierPtr;
+            Map.Array[slot-1]=&west;
+            Map.Array[slot-MAP_CELL_W]=&north;
+            struct FilterTarget final : UnitClass {
+                ObjectClass* withdraw=nullptr;
+                Shot* retire=nullptr;
+                ObjectTypeClass const* Class_Of() const override {
+                    if (withdraw) withdraw->IsInLimbo=true;
+                    if (retire && retire->IsActive) retire->Delete_Me();
+                    return UnitClass::Class_Of();
+                }
+                ~FilterTarget() override { IsInLimbo=true; Class=nullptr; House=nullptr; }
+            } ally;
+            ally.Class=&type;
+            ally.House=actor.House;
+            ally.PositionCoord=Coord(west.CellID,0);
+            ally.IsActive=true;
+            ally.IsInLimbo=false;
+            ally.Strength=100;
+            BuildingTypeClass wall("E8_FOOTPRINT");
+            struct Site final : BuildingClass {
+                ~Site() override { IsInLimbo=true; Class=nullptr; House=nullptr; }
+            } site;
+            site.Class=&wall;
+            site.House=&computer;
+            site.PositionCoord=Coord(north.CellID,0);
+            site.IsActive=true;
+            site.IsInLimbo=false;
+            site.Strength=100;
+            Shot parent;
+            parent.Construct(&parentType,&tile,&actor,0,&inert,40,false);
+            parent.IsActive=true;
+            parent.PositionCoord=Coord(tile.CellID,400);
+            const int before=Bullets.Count();
+            auto fragments=[&] { probe->read(&stats); return stats.calls[YR_B_FRAGMENT]; };
+            auto clear=[&] {
+                for (int i=Bullets.Count()-1;i>=before;--i) Bullets[i]->Release();
+                CHECK(Bullets.Count()==before);
+            };
+            const auto calls=fragments();
+            probe->pulse(53008,0,nullptr);
+            tile.OccupierPtr=nullptr;
+            west.OccupierPtr=&ally;
+            parent.Shrapnel();
+            tile.OccupierPtr=&site;
+            parent.Shrapnel();
+            CHECK(fragments()==calls && Bullets.Count()==before);
+            tile.OccupierPtr=&actor;
+            parent.Shrapnel();
+            CHECK(fragments()==calls+1 && (Bullets.Count()==before || Bullets[before]->TarCom!=&ally));
+            clear();
+            // A provider may opt an ally back in. The primary and ordinal are visible to it.
+            probe->pulse(53008,1,nullptr);
+            parent.Shrapnel();
+            CHECK(fragments()==calls+2 && Bullets.Count()==before+1);
+            auto* child=Bullets[before];
+            CHECK(child->TarCom==&ally && child->Firing_Unit()==&actor && child->WeaponType==&payload &&
+                child->Strength==17 && child->Class==&childType && child->SourceCoords==parent.PositionCoord);
+            clear();
+            west.OccupierPtr=north.OccupierPtr=&site;
+            tile.OccupierPtr=&site;
+            probe->pulse(53008,3,nullptr);
+            parent.Shrapnel();
+            CHECK(fragments()==calls+2 && (Bullets.Count()==before || Bullets[before]->TarCom!=&site));
+            clear();
+            tile.OccupierPtr=&actor;
+            parentType.ShrapnelCount=2;
+            parent.Shrapnel();
+            CHECK(fragments()==calls+3 && Bullets.Count()>=before+1 && Bullets[before]->TarCom==&site);
+            CHECK(Bullets.Count()==before+1 || Bullets[before+1]->TarCom!=&site);
+            clear();
+            probe->pulse(53008,2,nullptr);
+            parent.Shrapnel();
+            CHECK(fragments()==calls+5 && Bullets.Count()==before+2 &&
+                Bullets[before]->TarCom==&site && Bullets[before+1]->TarCom==&site);
+            clear();
+            // A type query during filtering can reenter game code. The candidate
+            // is still registered but no longer on the map by the time we fire.
+            parentType.ShrapnelCount=1;
+            probe->pulse(53008,1,nullptr);
+            west.OccupierPtr=&ally;
+            north.OccupierPtr=nullptr;
+            int rolls[250]={0,0,1,2}; // invalid (-2,-2), then west (-1,0)
+            CHECK(Scen->RandomNumber.Restore_Replay_State(0,103,rolls));
+            auto expected=Scen->RandomNumber;
+            expected(-2,2); expected(-2,2);
+            ally.withdraw=&ally;
+            parent.Shrapnel();
+            CHECK(ally.IsInLimbo && Bullets.Count()==before &&
+                Scen->RandomNumber.Diagnostic_State_Hash()==expected.Diagnostic_State_Hash());
+            ally.withdraw=nullptr;
+            parent.Shrapnel();
+            CHECK(Bullets.Count()==before+1 && Bullets[before]->TarCom==&west &&
+                Bullets[before]->WeaponType==&payload && Bullets[before]->Firing_Unit()==&actor);
+            clear();
+            ally.IsInLimbo=false;
+            ally.retire=&parent;
+            const auto stop=Scen->RandomNumber.Diagnostic_State_Hash();
+            parent.Shrapnel();
+            CHECK(parent.retired==1 && Bullets.Count()==before && Scen->RandomNumber.Diagnostic_State_Hash()==stop);
+            ally.retire=nullptr;
+            tile.OccupierPtr=oldOccupier;
+            west.OccupierPtr=north.OccupierPtr=nullptr;
+            Map.Array[slot-1]=oldWest;
+            Map.Array[slot-MAP_CELL_W]=oldNorth;
+            Scen->RandomNumber=rng;
+            probe->pulse(0,0,nullptr);
+            std::puts("E8 native shrapnel gate, ally override, footprints, callback retirement and ground RNG OK");
+        });
         CHECK(SUCCEEDED(CoRevokeClassObject(cookie)));
         CoUninitialize();
     }
@@ -5978,13 +6477,88 @@ int wmain(int argc,wchar_t** argv) {
         CHECK(!virtualShot.retired && virtualShot.PositionCoord.X==origin.X+30 && virtualShot.PositionCoord.Z==0);
         CHECK(virtualShot.TargetCoords==Coord(2612,2675,47));
         projectile.IsFueled=true;
+        // Rebase twice with less remaining fuel than the origin displacement.
+        // A stale reference must leave the previous precise point in place.
         virtualShot.Range=5;
+        probe->pulse(53004,1,nullptr);
+        virtualShot.AI();
+        CHECK(!virtualShot.retired && virtualShot.Range==5 && virtualShot.TargetCoords==Coord(2612,2675,47));
+        CHECK(virtualShot.PositionCoord==Coord(origin.X+42,origin.Y,61) && virtualShot.SourceCoords==origin);
+        CHECK(virtualShot.LastMapCoords==virtualShot.PositionCoord.As_Cell() && virtualShot.Velocity.Magnitude()==0.);
+        probe->pulse(53004,0,nullptr);
+        virtualShot.AI();
+        CHECK(!virtualShot.retired && virtualShot.Range==5 && virtualShot.PositionCoord==Coord(origin.X+54,origin.Y,61));
+        CHECK(virtualShot.TarCom==&actor && virtualShot.TargetCoords==actor.Center_Coord());
+        probe->pulse(0,0,nullptr);
         virtualShot.AI();
         CHECK(virtualShot.retired==1 && virtualShot.Range==0);
         Map.Remove(&virtualShot);
 #include "yrpp_b3_final_shot.inc"
 #include "yrpp_b3_p5_shot.inc"
         projectile.IsInvisible=false;
+        RunCase([&] {
+            Shot through;
+            projectile.IsFueled=true;
+            probe->pulse(53005,0,nullptr);
+            through.Construct(&projectile,&tile,&actor,177,&wh,20,false);
+            through.IsActive=true;
+            CHECK(through.Unlimbo(origin,TVelocity3D<double>(40.,0.,0.)));
+            through.Range=52;
+            probe->read(&stats);
+            const auto collisions=stats.calls[YR_B_COLLISION];
+            through.AI();
+            CHECK(!through.retired && !through.ImpactClipped && through.Range==12);
+            CHECK(through.PositionCoord==Coord(origin.X+20,origin.Y,origin.Z));
+            through.AI();
+            CHECK(through.retired==1 && through.ImpactClipped && !through.Range);
+            CHECK(through.PositionCoord==Coord(origin.X+26,origin.Y,origin.Z));
+            probe->read(&stats);
+            CHECK(stats.calls[YR_B_COLLISION]==collisions+2);
+            CHECK(B::UnitRule(YR_B_RULE_PURSUIT,actor,nullptr,0,0,1)==1);
+            Map.Remove(&through);
+            probe->pulse(0,0,nullptr);
+            std::puts("E8 two clipped segments, pierce then terminal at fuel limit OK");
+        });
+        RunCase([&] {
+            AnimTypeClass pre("E8_PREIMPACT");
+            pre.End=pre.LoopEnd=2;
+            const auto saved=wh.Impact;
+            wh.Impact.HasPreAnim=wh.Impact.Moves=true;
+            wh.Impact.PreAnim=&pre;
+            const int tracked=AnimPtrTracker.Count();
+            const int effects=Anims.Count();
+            for (int clipped : {0,1}) {
+                Shot delayed;
+                projectile.IsFueled=clipped!=0;
+                probe->pulse(53006,clipped,nullptr);
+                delayed.Construct(&projectile,&tile,&actor,177,&wh,20,false);
+                delayed.IsActive=true;
+                CHECK(delayed.Unlimbo(origin,TVelocity3D<double>(20.,0.,0.)));
+                delayed.Range=6;
+                delayed.AI();
+                auto* anim=delayed.NextAnim;
+                CHECK(anim && anim->Type==&pre && delayed.SpawnNextAnim && !delayed.retired);
+                CHECK(delayed.ImpactClipped==clipped && AnimPtrTracker.Count()==tracked && Anims.Count()==effects+1);
+                const Coord contact(origin.X+(clipped ? 6 : 20),origin.Y,origin.Z);
+                const Coord moved(origin.X+75,origin.Y+8,origin.Z+15);
+                anim->PositionCoord=moved;
+                delayed.Assign_Target(nullptr);
+                delayed.AI();
+                CHECK(delayed.NextAnim==anim && !delayed.retired && delayed.PositionCoord==contact);
+                anim->Delete_Me();
+                Process_Deferred_Deletion();
+                CHECK(!delayed.NextAnim && delayed.SpawnNextAnim && Anims.Count()==effects);
+                CHECK(delayed.PositionCoord==(clipped ? contact : moved));
+                CHECK(clipped ? delayed.TarCom==nullptr : delayed.TarCom==&tile);
+                delayed.AI();
+                CHECK(delayed.retired==1 && !delayed.SpawnNextAnim && AnimPtrTracker.Count()==tracked);
+                CHECK(B::UnitRule(YR_B_RULE_PURSUIT,actor,nullptr,0,0,1)==1);
+                Map.Remove(&delayed);
+                probe->pulse(0,0,nullptr);
+            }
+            wh.Impact=saved;
+            std::puts("E8 delayed shot follows detached animation unless range clipped OK");
+        });
         projectile.ROT=rot;
         projectile.Level=level;
         projectile.IsFueled=fuel;
@@ -6030,6 +6604,14 @@ int wmain(int argc,wchar_t** argv) {
             CHECK(SpotLights.Count()==count+1);
             delete SpotLights[count];
             CHECK(SpotLights.Count()==count && Scen->RandomNumber.Diagnostic_State_Hash()==rng);
+            unsigned mixed=0xAEu;
+            CHECK(B::LightStyle(&wh,{},671,false,false,mixed) && mixed==0xA1u);
+            Combat_Lighting(Coord(tile.CellID,128),671,nullptr,false,1);
+            CHECK(SpotLights.Count()==count);
+            Combat_Lighting(Coord(tile.CellID,128),671,nullptr,true,1);
+            CHECK(SpotLights.Count()==count+1);
+            if (SpotLights.Count()>count) delete SpotLights[count];
+            CHECK(SpotLights.Count()==count && Scen->RandomNumber.Diagnostic_State_Hash()==rng);
         }
         Map.Remove(&impact);
         probe->read(&stats);
@@ -6054,6 +6636,40 @@ int wmain(int argc,wchar_t** argv) {
         CHECK(Combat_Anim(34,&artWH,LAND_WATER,origin)==&smallFx);
         CHECK(Combat_Anim(-35,&artWH,LAND_WATER,origin)==&fx);
         CHECK(Combat_Anim(34,&artWH,LAND_NONE,origin)==&fx);
+        RunCase([&] {
+            const auto saved=Scen->RandomNumber;
+            auto expected=saved;
+            const auto splashCount=Rule->SplashList.Count();
+            Rule->SplashList.Add(&fx);
+            const auto* fallback=Rule->SplashList[std::min<int>(812/35,splashCount)];
+            CHECK(!Combat_Anim(811,&artWH,LAND_WATER,origin));
+            CHECK(Combat_Anim(812,&artWH,LAND_WATER,origin)==fallback);
+            CHECK(Combat_Anim(813,&artWH,LAND_WATER,origin)==&smallFx);
+            CHECK(Combat_Anim(815,&artWH,LAND_WATER,origin)==Rule->SplashList[std::min<int>(815/35,splashCount)]);
+            CHECK(Combat_Anim(INT_MIN,&artWH,LAND_WATER,origin)==&fx);
+            CHECK(!Combat_Anim(0,&artWH,LAND_WATER,origin) && !Combat_Anim(1,nullptr,LAND_WATER,origin));
+            const auto previousBridge=tile.IsUnderBridge;
+            tile.IsUnderBridge=true;
+            CHECK(Combat_Anim(34,&artWH,LAND_WATER,origin)==&fx);
+            tile.IsUnderBridge=previousBridge;
+            Coord air=origin;
+            air.Z=Map.Get_Height_GL(origin)+LEVEL_LEPTON_H*2;
+            CHECK(Combat_Anim(34,&artWH,LAND_WATER,air)==&fx);
+            CHECK(Scen->RandomNumber.Diagnostic_State_Hash()==expected.Diagnostic_State_Hash());
+            const auto* selected=expected(0,1) ? &fx : &smallFx;
+            CHECK(Combat_Anim(814,&artWH,LAND_WATER,origin)==selected);
+            CHECK(Scen->RandomNumber.Diagnostic_State_Hash()==expected.Diagnostic_State_Hash());
+            const auto* priorLightning=Rule->LightningWarhead;
+            const auto* priorBolt=Rule->WeatherConBoltExplosion;
+            Rule->LightningWarhead=&artWH;
+            Rule->WeatherConBoltExplosion=&smallFx;
+            CHECK(Combat_Anim(35,&artWH,LAND_WATER,origin)==&fx);
+            CHECK(Combat_Anim(35,&artWH,LAND_CLEAR,origin)==&smallFx);
+            Rule->LightningWarhead=priorLightning;
+            Rule->WeatherConBoltExplosion=priorBolt;
+            Rule->SplashList.Delete_Index(splashCount);
+            Scen->RandomNumber=saved;
+        });
         const int n=Anims.Count();
         auto hit=[&](int damage) {
             Shot shot;
@@ -7006,6 +7622,35 @@ int wmain(int argc,wchar_t** argv) {
             CHECK(plant.Fetch_Stage()==2);
             advance(2);
             CHECK(!plant.Fetch_Stage() && !plant.Fetch_Rate());
+            {
+                namespace T=YR::ECS::TerrainTurn;
+                int queries=0;
+                const auto subscribe=[&] { ++queries; return true; };
+                CHECK(!T::OnPlacement(false,false,subscribe) && T::OnPlacement(true,true,subscribe) && !queries);
+                CHECK(T::OnPlacement(false,true,subscribe) && queries==1);
+                CHECK(T::FireSlot(0,0)<0 && !T::FireSlot(1,1) && !T::FireSlot(2,2) && T::FireSlot(3,-1)==1);
+                const auto probability=tree.AnimationProbability;
+                const auto rate=tree.AnimationRate;
+                const auto prior=Scen->RandomNumber;
+                auto reference=prior;
+                tree.AnimationProbability=0;
+                plant.AI();
+                reference();
+                CHECK(!plant.Fetch_Rate() && !plant.Has_Changed() &&
+                    Scen->RandomNumber.Diagnostic_State_Hash()==reference.Diagnostic_State_Hash());
+                tree.AnimationProbability=1;
+                tree.AnimationRate=5;
+                plant.AI();
+                reference();
+                CHECK(plant.Fetch_Rate()==5 && !plant.Fetch_Stage() &&
+                    Scen->RandomNumber.Diagnostic_State_Hash()==reference.Diagnostic_State_Hash());
+                plant.AI();
+                CHECK(!plant.Has_Changed() && Scen->RandomNumber.Diagnostic_State_Hash()==reference.Diagnostic_State_Hash());
+                Scen->RandomNumber=prior;
+                tree.AnimationProbability=probability;
+                tree.AnimationRate=rate;
+                plant.Set_Rate(0);
+            }
             tree.IsTiberiumSpawn=true;
             auto stream=Scen->RandomNumber;
             advance(2);
@@ -7087,6 +7732,41 @@ int wmain(int argc,wchar_t** argv) {
             Process_Deferred_Deletion();
             probe->read(&stats);
             CHECK(stats.calls[YR_B_BREAK_SOUND]==sound+1 && stats.calls[YR_B_BREAK_ANIM]==anim+1);
+            {
+                // Two image frames cannot define a custom crumble segment.
+                // Let the last real fire animation wake a dormant native tree.
+                struct FireFrames : ShapeSet { FireFrames() { Flags=0; Count=2; Width=Height=32; } } fallback;
+                tree.ImageData=reinterpret_cast<SHPStruct*>(&fallback);
+                tree.Armor=ARMOR_WOOD;
+                const auto prior=Scen->RandomNumber;
+                const int count=Anims.Count(), awake=Logic.Count();
+                const auto customSounds=probe->crumble();
+                AnimTypeClass ember("B_TREE_FIRE");
+                ember.End=ember.LoopEnd=2;
+                ember.MiddleFrameIndex=-1;
+                auto* burnt=new TerrainClass(&tree,CELL_NONE);
+                burnt->PositionCoord=plant.PositionCoord;
+                burnt->IsActive=true;
+                burnt->IsInLimbo=false;
+                CHECK(!rules.TreeFire.Count() && !burnt->Catch_Fire() && Anims.Count()==count);
+                CHECK(rules.TreeFire.Add(&ember) && burnt->Catch_Fire() && !burnt->Catch_Fire());
+                CHECK(Anims.Count()==count+1 && Anims[count]->OwnerObject==burnt && !burnt->IsSubmittedToLayer);
+                burnt->Strength=0;
+                Anims[count]->Delete_Me();
+                Process_Deferred_Deletion();
+                CHECK(Anims.Count()==count && burnt->IsSubmittedToLayer && burnt->Is_Animating() &&
+                    burnt->Fetch_Rate()==2 && !burnt->Fetch_Stage() && Logic.Count()==awake+1);
+                burnt->Fire_Out();
+                CHECK(Logic.Count()==awake+1 && probe->crumble()==customSounds);
+                burnt->IsInLimbo=true; // CELL_NONE did not acquire an actual map footprint.
+                burnt->Timer=0;
+                burnt->AI();
+                CHECK(!burnt->IsActive && !burnt->IsSubmittedToLayer && Logic.Count()==awake);
+                Process_Deferred_Deletion();
+                rules.TreeFire.Delete_Index(0);
+                Scen->RandomNumber=prior;
+                tree.ImageData=reinterpret_cast<SHPStruct*>(&art);
+            }
             --ScenarioInit;
             rules.CliffBackImpassability=cliff;
             Map.CellZoneCount=zones;
@@ -7614,7 +8294,10 @@ int wmain(int argc,wchar_t** argv) {
         AudioIDXData::Instance=saved;
         AresDebug::Logging=logging;
         bank->Destroy();
+        // This probe created the empty subdirectory and its single sample log.
+        CHECK(DeleteFileW(L"debug.log"));
         CHECK(SetCurrentDirectoryW(cwd));
+        CHECK(RemoveDirectoryW(folder));
     }
 #include "yrpp_b2_pcx_check.inc"
 #include "yrpp_b2_mouse_check.inc"

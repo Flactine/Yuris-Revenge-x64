@@ -7,6 +7,10 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/battle_scene.h"
+#include "game/ecs/effect_turn.h"
+#include "game/ecs/ordered_pass.h"
+#include "persistence/load_reference.h"
+#include "persistence/reference_kind.h"
 #endif
 #include "combat.h"
 #include "weapon.h"
@@ -59,6 +63,19 @@ extern DynamicVectorClass<AbstractClass *> ObjectsToDelete;
 // _$E70
 DynamicVectorClass<DiskLaserClass *> DiskLasers;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+using DiskTurn = YR::ECS::EffectTurn<DiskLaserClass,true>;
+using YR::ECS::DiskPass;
+}
+void DiskLaserClass::Update_All()
+{
+    // The rim advances every other turn. Keep its one-turn skip and
+    // process only the original live range, even if a callback erases it.
+    DiskPass::Run<true>(DiskLasers, [](DiskLaserClass& disk) { disk.AI(); });
+}
+#endif
+
 // SYNTHETIC: GAMEMD 0x004A6CF0 SYMBOL
 // _$E75
 Point2D DiskLaserClass::DrawCoords[16] = {
@@ -81,8 +98,16 @@ Point2D DiskLaserClass::DrawCoords[16] = {
 };
 
 // FUNCTION: GAMEMD 0x004A71A0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void DiskLaserClass::Fire(TechnoClass * owner, AbstractClass * target, WeaponTypeClass * weapon, int damage)
+#else
 void DiskLaserClass::Fire(TechnoClass * owner, TechnoClass * target, WeaponTypeClass * weapon, int damage)
+#endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (Delay == Queued) return;
+    DiskTurn::Retire(this);
+#endif
 	if (owner == NULL) {
 		Mark_For_Removal();
 		return;
@@ -124,6 +149,15 @@ void DiskLaserClass::Fire(TechnoClass * owner, TechnoClass * target, WeaponTypeC
 // FUNCTION: GAMEMD 0x004A7340
 void DiskLaserClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    DiskTurn turn(this);
+    if (!turn.Live() || Delay == Queued) return;
+    if (!Owner || !Target || !Weapon) {
+        if (ObjectLinks::Unresolved(this)) return;
+        Mark_For_Removal();
+        return;
+    }
+#endif
 	if (Delay < 0) {
 		Mark_For_Removal();
 		return;
@@ -188,6 +222,7 @@ void DiskLaserClass::AI(void)
 		e.position={fire.X,fire.Y,fire.Z};
 		e.instance=ID;
 		radius=GameExtensions::Battle::Reduce(e,0,32767);
+        if (!turn.Live() || Delay < 0) return;
 	}
 	// Use the original sectors, and evaluate only the 1 or 4 requested
 	// coordinates. Never overwrite the shared table for a different weapon.
@@ -204,7 +239,11 @@ void DiskLaserClass::AI(void)
 		Coord start = fire + rim(ia);
 		Coord end;
 		if (Target != NULL && (Target->AbstractFlags & 2)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            end = static_cast<ObjectClass*>(Target)->Target_Coord();
+#else
 			end = Target->Target_Coord();
+#endif
 		} else {
 			end = Target->As_Coord();
 		}
@@ -215,18 +254,30 @@ void DiskLaserClass::AI(void)
 				if (auto *anim = Combat_Anim(Damage, warhead, LAND_CLEAR, end))
 					Mark_Bright_Anim(new AnimClass(anim, end), warhead, Weapon->IsBright);
 			}
+            if (!turn.Live() || Delay < 0) return;
 			if (Weapon->IsBright) {
 				const unsigned flags = (warhead->CLDisableRed ? 2u : 0u) |
 					(warhead->CLDisableGreen ? 4u : 0u) | (warhead->CLDisableBlue ? 8u : 0u);
 				Combat_Lighting(end, Damage, warhead, true, flags);
+                if (!turn.Live() || Delay < 0) return;
 			}
 		}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // A lethal impact can retire either endpoint or re-enter this disk.
+        // Commit the shot first. Keep the firing sound if just the victim died.
+        Delay = -1;
+#endif
 		Explosion_Damage(end, Damage, Owner, Weapon->WarheadPtr, true, NULL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (!turn.Live() || !Owner) return;
+#endif
 		if (Weapon->Sound.Count() > 0) {
 			VocClass::PlayAt(Weapon->Sound.Pick(Owner->SoundRandomSeed), start);
 		}
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		Delay = -1;
+#endif
 		return;
 	}
 
@@ -254,6 +305,12 @@ void DiskLaserClass::AI(void)
 // FUNCTION: GAMEMD 0x004A7900
 void DiskLaserClass::PointerGotInvalid(AbstractClass * invalid)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (!invalid || (invalid != Owner && invalid != Target)) return;
+    if (invalid == Owner) Owner = nullptr;
+    if (invalid == Target) Target = nullptr;
+    Mark_For_Removal();
+#else
 	if (invalid == Owner) {
 		Delay = -1;
 		ObjectsToDelete.Add(this);
@@ -262,21 +319,33 @@ void DiskLaserClass::PointerGotInvalid(AbstractClass * invalid)
 		Delay = -1;
 		ObjectsToDelete.Add(this);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A79D0
 void DiskLaserClass::Mark_For_Removal(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (Delay == Queued) return;
+    Delay = ObjectsToDelete.Add(this) ? Queued : -1;
+#else
 	Delay = -1;
 	ObjectsToDelete.Add(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A7A30
 DiskLaserClass::DiskLaserClass(void) :
 	BASECLASS()
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    YR_RAW_LINK(Owner) = nullptr;
+    YR_RAW_LINK(Target) = nullptr;
+    ObjectLinks::Register(this);
+#else
 	Owner = NULL;
 	Target = NULL;
+#endif
 	Weapon = NULL;
 	Delay = 0;
 	Facing = 0;
@@ -294,24 +363,67 @@ DiskLaserClass::DiskLaserClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x004A7B00
 DiskLaserClass::~DiskLaserClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    DiskTurn::Retire(this);
+    ObjectLinks::Unregister(this);
+    if (Delay == Queued) ObjectsToDelete.Delete(this);
+    const int slot = DiskLasers.ID(this);
+    if (slot >= 0 && DiskLasers.Delete_Index(slot)) DiskPass::Erased(DiskLasers, slot);
+#else
 	DiskLasers.Delete(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A7B80
 void DiskLaserClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    crc(Delay < 0 ? -1 : Delay);
+    if (Delay < 0 || ObjectLinks::Unresolved(this)) return;
+    crc(Facing);
+    crc(Progress);
+    crc(Damage);
+    crc(Owner ? Owner->Fetch_ID() : -1);
+    crc(Target ? int(Target->Fetch_RTTI()) : int(RTTI_NONE));
+    if (Target && Target->Fetch_RTTI()==RTTI_CELL) {
+        auto cell = Target->Center_Coord().As_Cell();
+        crc(cell.X);
+        crc(cell.Y);
+    } else crc(Target ? Target->Fetch_ID() : -1);
+    crc(Weapon ? Weapon->Fetch_ID() : -1);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004A7B90
 HRESULT STDMETHODCALLTYPE DiskLaserClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (Delay == Queued) return STG_E_INVALIDFUNCTION;
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) DiskLaserClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        DiskTurn::Retire(this);
+        ObjectLinks::Restoring(this);
+        // The transient deletion queue is not serialized.
+        if (Delay < 0) Delay = -1;
+        if (unsigned(Facing) >= 16 || unsigned(Progress) > 8 ||
+            (Delay >= 0 && (!Owner || !Target || !Weapon))) {
+            YR_RAW_LINK(Owner) = nullptr;
+            YR_RAW_LINK(Target) = nullptr;
+            Weapon = nullptr;
+            return STG_E_INVALIDHEADER;
+        }
+        result = NativeSave::RequestReference(YR_RAW_LINK(Owner),NativeSave::TechnoReference);
+        if (SUCCEEDED(result)) result = NativeSave::RequestReference(YR_RAW_LINK(Target),NativeSave::SceneReference);
+        if (SUCCEEDED(result)) result = NativeSave::RequestReference(Weapon,RTTI_WEAPONTYPE);
+#else
 		Swizzle_Pointer(&Owner);
 		Swizzle_Pointer(&Target);
 		Swizzle_Pointer(&Weapon);
+#endif
 	}
 	return(result);
 }

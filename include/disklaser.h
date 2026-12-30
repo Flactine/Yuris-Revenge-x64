@@ -15,8 +15,14 @@ class DiskLaserClass : public AbstractClass
 		typedef AbstractClass BASECLASS;
 
 	public:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        YR_OBJECT_LINK(TechnoClass, Owner);
+        YR_OBJECT_LINK(AbstractClass, Target);
+        YR_COLLECT_LINKS;
+#else
 		TechnoClass * Owner;
 		TechnoClass * Target;
+#endif
 		WeaponTypeClass * Weapon;
 		int Delay;
 		int Facing;
@@ -38,7 +44,13 @@ class DiskLaserClass : public AbstractClass
 
 		void Mark_For_Removal(void);
 		void PointerGotInvalid(AbstractClass * invalid);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        void Fire(TechnoClass * owner, AbstractClass * target, WeaponTypeClass * weapon, int damage);
+        static void Update_All();
+        static constexpr int Queued = -2;
+#else
 		void Fire(TechnoClass * owner, TechnoClass * target, WeaponTypeClass * weapon, int damage);
+#endif
 
 		static Point2D DrawCoords[16];
 };

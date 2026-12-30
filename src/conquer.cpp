@@ -1092,7 +1092,11 @@ int Owner_From_Name(char const * text)
 	int ownable = 0;
 	HousesType h = HouseTypeClass::From_Name(text);
 	if (h != HOUSE_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ownable |= YR::ECS::Country::Bit(h);
+#else
 		ownable |= (1 << h);
+#endif
 	}
 	return(ownable);
 }

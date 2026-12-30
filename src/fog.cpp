@@ -36,6 +36,8 @@
 #include "persiststream.h"
 #include "game/spawn_playback.h"
 #include "game/ground_redraw.h"
+#include "game/animation_submit.h"
+#include "game/ecs/building_parts.h"
 #include "scenario.h"
 #include "overtype.h"
 #endif
@@ -123,6 +125,14 @@ static int Fog_Sort_Key(Cell cell, int kind)
 #endif
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static Coord Frozen_Anchor(const FoggedObjectClass& data)
+{
+	return data.Position - Coord(CELL_LEPTON_W / 2, CELL_LEPTON_H / 2, 0);
+}
+
+#endif
+
 #if defined(YR_X64_DX11)
 namespace {
 // Key by the immutable projected anchor, independent of the current camera.
@@ -133,11 +143,6 @@ struct FrozenBuilding {
 	YR::Display::FrozenTurret turret;
 };
 std::map<CasterKey, FrozenBuilding> frozenCasters;
-
-Coord Frozen_Anchor(const FoggedObjectClass& data)
-{
-	return data.Position - Coord(CELL_LEPTON_W / 2, CELL_LEPTON_H / 2, 0);
-}
 
 CasterKey Frozen_Key(const FoggedObjectClass& data)
 {
@@ -389,6 +394,12 @@ FoggedObjectClass::FoggedObjectClass(BuildingClass * object, bool fade) :
 	int shapenum = object->Shape_Number();
 
 	DrawRecord record(object->Class, shapenum, 0, 0);
+#if defined(YR_X64_DX11)
+	record.SurfaceState = YR::Display::Building_Surface(*object);
+	if (record.SurfaceState.Gate()) {
+		record.FrameNumber = YR::Display::Gate_Frame(*object);
+	}
+#endif
 	if (object->Class->IsLaserFence && (object->LaserFenceFrame == 12 || object->LaserFenceFrame == 8)) {
 		record.HeightAdjust = 1;
 	} else {
@@ -398,10 +409,18 @@ FoggedObjectClass::FoggedObjectClass(BuildingClass * object, bool fade) :
 		}
 	}
 	Records.Add(record);
-
+#if defined(YR_X64_DX11)
+	// The body and each attached animation have independent sheets. A
+	// sale hides the attachments even before the next ground repaint.
+	record.SurfaceState = {};
+	const bool selling = object->BState == BSTATE_CONSTRUCTION && object->Mission == MISSION_DECONSTRUCTION;
+#endif
 	for (int i = 0; i < BANIM_COUNT; i++) {
 		if (object->Anims[i] != NULL) {
 			object->Anims[i]->IsFogged = true;
+#if defined(YR_X64_DX11)
+			if (selling || object->Anims[i]->Invisible || !object->Anims[i]->Type) continue;
+#endif
 			AnimTypeClass *atype = object->Anims[i]->Type;
 			BoundingRect = Union(BoundingRect, object->Anims[i]->Get_Visual_Rect());
 			record.TypeClass = atype;
@@ -480,7 +499,9 @@ FoggedObjectClass::~FoggedObjectClass(void)
 	Cell cell = Position.As_Cell();
 	int id = Fog_Sort_Key(cell, RTTI);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	FoggedObjectIndex.Remove_Exact(id, this);
+	// A failed load can already contain the position and RTTI of a
+	// live snapshot. It never acquired coverage and cannot reveal it.
+	if (!FoggedObjectIndex.Remove_Exact(id, this)) return;
 #else
 	FoggedObjectIndex.Remove_Index(id);
 #endif
@@ -597,7 +618,17 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 			if ((!colors || !colors->Converter) && unsigned(scheme) < unsigned(ColorSchemes.Count()))
 				colors = ColorSchemes[scheme];
 			if (!colors || !colors->Converter) return;
+			if (building->IsInvisibleInGame) return;
 			auto* converter = colors->Converter;
+			// Resolve the saved base once. No live building, current owner,
+			// attachment or turret lookup is needed while replaying parts.
+			Point2D projected;
+			TacticalMap->Coord_To_Pixel(Frozen_Anchor(*data), projected);
+			const auto pose = YR::ECS::FrozenBuildingOrigin::Read(projected, TacticalRect, rect,
+				TacticalMap->Z_Lepton_To_Pixel(data->Position.Z));
+			const Point2D local(pose.localX, pose.localY);
+			auto* cellptr = &Map[data->Position];
+			const int terrainLight = cellptr->Brightness;
 #endif
 			for (int record = 0; record < data->Records.Count(); record++) {
 
@@ -609,13 +640,19 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 				auto* recordType = type;
 #endif
 				int shapenum = data->Records[record].FrameNumber;
+#if defined(YR_X64_DX11)
+				const auto surface = data->Records[record].SurfaceState;
+				const auto* shape = static_cast<const ShapeSet*>(record ? recordType->Get_Image_Data() :
+					YR::Display::Frozen_Base_Image(*building, surface));
+#else
 				ShapeSet const * shape = (ShapeSet const *)recordType->Get_Image_Data();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (!shape || unsigned(shapenum) >= unsigned(shape->Get_Count())) continue;
 #endif
 #if defined(YR_X64_DX11)
 				YR::Display::SeasonalScope season(building, data->ArtCompletion,
-					record ? static_cast<const AnimTypeClass*>(recordType) : nullptr);
+					record ? static_cast<const AnimTypeClass*>(recordType) : nullptr, surface.Making());
 #endif
 				unsigned char heightadjust = data->Records[record].HeightAdjust;
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
@@ -625,7 +662,8 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 				if (record == 0) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					const auto* type = building;
-#endif
+					const auto drawpoint = local;
+#else
 
 					Coord * position = &data->Position;
 					Point2D drawpoint;
@@ -636,16 +674,20 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 					if (type->IsInvisibleInGame) {
 						break;
 					}
+#endif
 
 					int zadjust = type->NormalZAdjust;
 
 					Point2D shapepoint = drawpoint;
 #if defined(YR_X64_DX11)
 					const Rect& cliprect = rect;
-					Point2D zdrawpoint;
-					const auto* zshapefile = YR::Display::Building_Depth_Shape(*type, zdrawpoint, true);
+					Point2D zdrawpoint(0, 0);
+					// Moving gates return immediately after their sprite. They have
+					// neither the solid footprint Z shape nor the normal bib.
+					const auto* zshapefile = surface.Gate() ? nullptr :
+						YR::Display::Building_Depth_Shape(*type, zdrawpoint, surface.Shifted());
 					const bool drawStatic = DrawShapeShadows && shapenum < shape->Get_Count() / 2 &&
-						!YR::Display::Replaces_Frozen_Shadow(*type, shape, shapenum);
+						!YR::Display::Replaces_Frozen_Shadow(*type, shape, shapenum, surface.Making());
 #else
 					int height = drawpoint.Y + shape->Get_Height() / 2;
 					Rect cliprect = rect;
@@ -661,8 +703,13 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 					ShapeSet const * zshapefile = (ShapeSet const *)BuildingTypeClass::BuildingZShape;
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					const int zlepton = -pose.heightPixels;
+					int brightness = terrainLight + (data->Records[record].SurfaceState.Gate() ? 0 : type->ExtraLight);
+#else
 					int zlepton = -TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z);
 					int brightness = Map[(Coord)*position].Brightness + type->ExtraLight;
+#endif
 
 					if (cellptr->Drawer == NULL) {
 						cellptr->Init_Drawer(NULL, 0x10000, 0, NORMAL_LIGHT, NORMAL_LIGHT, NORMAL_LIGHT);
@@ -694,7 +741,7 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 					}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (type->BibShape && shapenum < type->BibShape->Get_Count()) {
+					if (data->Records[record].SurfaceState.Bib() && type->BibShape && shapenum < type->BibShape->Get_Count()) {
 #else
 					if (type->BibShape != NULL) {
 #endif
@@ -707,6 +754,9 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 
 					if (anim != NULL && anim->Fetch_RTTI() == RTTI_ANIMTYPE && anim->DetailLevel <= Options.DetailLevel && shape != NULL) {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						const int brightness = anim->UseNormalLight ? NORMAL_LIGHT : terrainLight;
+#else
 						Point3D * position = &data->Position;
 						Point2D drawpoint;
 						TacticalMap->Coord_To_Pixel((Coord)*position - Coord(CELL_LEPTON_W / 2, CELL_LEPTON_H / 2, 0), drawpoint);
@@ -716,6 +766,7 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 						if (!anim->UseNormalLight) {
 							brightness = Map[(Coord)*position].Brightness;
 						}
+#endif
 
 						ConvertClass * animconvert;
 						if (converter != NULL && anim->ShouldUseCellDrawer) {
@@ -729,27 +780,27 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 							ColorSchemes[0] && ColorSchemes[0]->Converter) animconvert = ColorSchemes[0]->Converter;
 						if (anim->CustomPalette[0]) animconvert = AresUI::Palette(anim->CustomPalette, animconvert);
 						if (!animconvert) continue;
-						drawpoint.Y += anim->YDrawOffset;
-						int zadjust = data->Records[record].ZAdjust + anim->YDrawOffset;
+						const auto draw = YR::Display::CaptureAnimationDraw(rect, local, shapenum,
+							SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA, brightness);
+						draw.FrozenBody(anim->Flat, anim->YDrawOffset, data->Records[record].ZAdjust,
+							pose.heightPixels, YR::Display::AnimationSubmit{*LogicalSurface, *animconvert, shape});
 #else
 						int zadjust = data->Records[record].ZAdjust;
-#endif
 
 						if (anim->Flat) {
 							Draw_Shape(*LogicalSurface, *animconvert, shape, shapenum, drawpoint, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), NULL, zadjust - TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z) - 2, ZGRAD_GROUND, brightness);
 						} else {
 							Draw_Shape(*LogicalSurface, *animconvert, shape, shapenum, drawpoint, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZGRAD), NULL, zadjust - TacticalMap->Z_Lepton_To_Pixel(((Coord)*position).Z) - 2, ZGRAD_90DEG, brightness);
 						}
+#endif
 					}
 				}
 			}
 #if defined(YR_X64_DX11)
-			if (!building->IsInvisibleInGame && (building->IsTurretAnimAVoxel || building->IsBarrelAnimAVoxel)) {
+			if (building->IsTurretAnimAVoxel || building->IsBarrelAnimAVoxel) {
 				const auto it = frozenCasters.find(Frozen_Key(*data));
 				if (it != frozenCasters.end() && !it->second.turret.parts.empty()) {
-					Point2D origin;
-					TacticalMap->Coord_To_Pixel(Frozen_Anchor(*data), origin);
-					it->second.turret.Paint(*converter, origin + TacticalRect.Top_Left(), rect);
+					it->second.turret.Paint(*converter, Point2D(pose.screenX, pose.screenY), rect);
 				}
 			}
 #endif
@@ -892,6 +943,7 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Save(IStream * stream, BOOL cleardi
 	if (FAILED(result)) return result;
 
 	for (int i = 0; i < count; ++i) {
+		if (!Records[i].SurfaceState.Valid(!i && RTTI == RTTI_BUILDING)) return STG_E_INVALIDHEADER;
 		result = Write_Exact(stream, &Records[i], sizeof(Records[i]));
 		if (FAILED(result)) return result;
 	}
@@ -950,6 +1002,8 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 		if (!Records.Resize(count)) return E_OUTOFMEMORY;
 		for (int i = 0; i < count; ++i) {
 			result = Read_Exact(stream, &Records[i], sizeof(Records[i]));
+			if (SUCCEEDED(result) && !Records[i].SurfaceState.Valid(!i && RTTI == RTTI_BUILDING))
+				result = STG_E_INVALIDHEADER;
 			if (FAILED(result)) {
 				Records.Clear();
 				return result;

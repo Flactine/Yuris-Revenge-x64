@@ -8,6 +8,10 @@
 #include "game/extensions/battle_scene.h"
 #endif
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ecs/spatial.h"
+#include "game/ecs/movement_path.h"
+#endif
 #include "hover.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rule_views.h"
@@ -326,12 +330,17 @@ boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 				LinkedTo->Set_Coord(coord);
 				LinkedTo->Set_Height(height);
 				CellClass * cellptr = &Map[coord];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				LinkedTo->IsOnBridge = YR::ECS::SpatialLayer{LinkedTo->IsOnBridge}.Hover(
+					cellptr->IsUnderBridge, [this] { return LinkedTo->Get_Height_AGL(); });
+#else
 				if (!LinkedTo->IsOnBridge && cellptr->IsUnderBridge && LinkedTo->Get_Height_AGL() >= BRIDGE_LEPTON_HEIGHT) {
 					LinkedTo->IsOnBridge = true;
 				}
 				if (LinkedTo->IsOnBridge == true && !cellptr->IsUnderBridge) {
 					LinkedTo->IsOnBridge = false;
 				}
+#endif
 				LinkedTo->Mark(MARK_DOWN);
 			} else {
 				bool wasdown = LinkedTo->IsDown;
@@ -482,9 +491,14 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 			TubeClass * tube = Tubes[tubenum];
 			Cell exit = tube->Get_Exit();
 			HeadToCoord = exit.As_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::ECS::MovementPath::Consume<1>(LinkedTo->Path);
+			LinkedTo->LastPathingCell = HeadToCoord.As_Cell();
+#else
 			memcpy((char*)&LinkedTo->Path, (char*)&LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX-1));
 			LinkedTo->LastPathingCell = HeadToCoord.As_Cell();
 			LinkedTo->Path[CONQUER_PATH_MAX-1] = FACING_NONE;
+#endif
 			LinkedTo->CurrentTube = tubenum;
 			LinkedTo->CurrentTubeDir = FACING_FIRST;
 			Coord enter = (Cell)tube->Enter;
@@ -584,8 +598,12 @@ MoveType HoverLocomotionClass::While_Moving(bool first_pass)
 			if (LinkedTo->IsInPlayfield) {
 				LinkedTo->Set_Occupy_Bit(HeadToCoord);
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::ECS::MovementPath::Consume<1>(LinkedTo->Path);
+#else
 			memcpy((char *)&LinkedTo->Path, (char *)&LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX - 1));
 			LinkedTo->Path[CONQUER_PATH_MAX - 1] = FACING_NONE;
+#endif
 			LinkedTo->LastPathingCell = HeadToCoord.As_Cell();
 			break;
 

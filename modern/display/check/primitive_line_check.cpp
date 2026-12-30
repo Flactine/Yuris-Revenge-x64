@@ -208,7 +208,7 @@ bool Compare_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& 
     if (!Check(count > 80 && count < 160 && batch.bytes.empty(), "unexpected command count")) return false;
     for (const auto& draw : batch.pending) {
         const auto& cmd = draw.command;
-        if (!Check(!cmd.depthWrite && !draw.depth && !draw.alpha &&
+        if (!Check(!cmd.depthWrite && !draw.target.depth && !draw.target.alpha &&
             (cmd.mode == SceneRasterMode::Solid || cmd.mode == SceneRasterMode::ParametricLine ||
              cmd.mode == SceneRasterMode::MidpointEllipse), "invalid primitive bounds/depth")) return false;
     }
@@ -422,7 +422,7 @@ bool Compare_Masked(ID3D11Device& device, ID3D11DeviceContext& context, Surface&
             "masked lines need one slope per nonempty line and no pixel masks")) return false;
         for (const auto& draw : batch.pending) {
             if (!Check(draw.command.mode == SceneRasterMode::MaskedLine && !draw.command.depthWrite &&
-                !draw.depth && !draw.alpha, "masked line borrowed scene planes or used a different mode")) return false;
+                !draw.target.depth && !draw.target.alpha, "masked line borrowed scene planes or used a different mode")) return false;
         }
         {
             SpriteLockScope inspect(&target);
@@ -566,7 +566,7 @@ bool Compare_Depth_Lines(ID3D11Device& device, ID3D11DeviceContext& context,
         return false;
     bool found = false;
     for (const auto& p : batch.pending) {
-        if (p.command.mode == mode && p.depth) found = true;
+        if (p.command.mode == mode && p.target.depth) found = true;
         else if (!Check(mixed && (p.command.mode == SceneRasterMode::Solid || Is_Depth_Line(p.command.mode)),
             "unexpected depth line command")) return false;
     }
@@ -736,6 +736,18 @@ bool Check_Laser(ID3D11Device& device, ID3D11DeviceContext& context, DSurface& t
         at(265,80) == at(275,80) && at(264,80) == Background &&
         at(32,95) == 0x18e3 && at(32,96) == Background && at(6,112) == 0x07e0 &&
         at(77,121) == 0x07e0 && at(78,121) == Background, "laser width, fade, rim or clip")) return false;
+    // A caller that still holds the surface must see every strip of a
+    // multi-strip laser, including the middle, before it unlocks.
+    if (!target.Fill_Rect(Area, Background)) return false;
+    batch.frameActive = true;
+    const auto* row = static_cast<const unsigned short*>(target.Lock({0, 36}));
+    if (!row) return false;
+    Draw_Laser(target, Area, {8,36}, {230,36}, 0, 0, 15, 0, 0x9020ff, 1.f);
+    const bool immediate = batch.pending.empty() && row[24] == at(24,36) &&
+        row[112] == at(112,36) && row[216] == at(216,36);
+    target.Unlock();
+    batch.frameActive = false;
+    if (!Check(immediate, "deferred laser behind a borrowed surface")) return false;
     return Compare_Depth_Lines(device, context, target, visible, SceneRasterMode::Laser, [&] {
         Draw_Laser(target, Area, {-150,1}, {370,130}, -45, 82, 6, 0, 0x7720ff, .88f);
         Draw_Laser(target, Area, {260,27}, {5,114}, 22, -17, 1, 0xff0000, 0, 1.f);

@@ -85,11 +85,15 @@ class Dx11VisibleWorld {
     std::array<Slot, YR_RENDER_MAX_PASSES> slots;
     std::array<unsigned, YR_RENDER_MAX_PASSES> order{};
     unsigned count{}, inputs{};
-    std::uint64_t generation{}, scenario{};
+    std::uint64_t generation{}, scenario{}, world{};
+    // There is at most one weather provider. Its slot already owns the
+    // host program, and is not recycled before the next Begin.
+    std::uint64_t flash{};
+    unsigned flashSlot{};
 
     bool ValidWorld() const noexcept
     {
-        return scenario && scenario == renderScenario.load(std::memory_order_acquire) &&
+        return world == ECS::WorldLifetime() && scenario && scenario == renderScenario.load(std::memory_order_acquire) &&
             generation && generation == RenderDevicePublication::Read().generation;
     }
     Ptr<ID3D11ComputeShader> filter, shadow, stack, resolve;
@@ -117,6 +121,8 @@ public:
     bool Begin(ID3D11Device& device, const RenderSubmission& input)
     {
         count = inputs = 0;
+        flash = 0;
+        world = input.world;
         generation = input.frame.device.generation;
         scenario = input.frame.scenario;
         if (!ValidWorld() || !input.count || input.count > slots.size()) return false;
@@ -241,16 +247,22 @@ public:
             const bool final = i + 1 == count;
             dispatch(final ? resolve.Get() : stack.Get(), final ? native : nullptr, ink, final ? native888 : nullptr, result);
             pass.program->status.store(YR_RENDER_SUBMITTED, std::memory_order_relaxed);
+            if (pass.flash) {
+                flash = pass.flash;
+                flashSlot = index;
+            }
         }
         ID3D11Buffer* empty[3]{};
         context.CSSetConstantBuffers(0, 3, empty);
         context.CSSetShader(nullptr, nullptr, 0);
-        if (!Current()) return false;
-        for (unsigned i=0; i<count; ++i) {
-            const auto& pass=input.passes[slots[order[i]].dispatch];
-            if (pass.flash) pass.program->submittedFlash.store(pass.flash,std::memory_order_release);
-        }
-        return true;
+        return Current();
+    }
+
+    void Presented() noexcept
+    {
+        if (!flash || !Current()) return;
+        slots[flashSlot].program->submittedFlash.store(flash, std::memory_order_release);
+        flash = 0;
     }
 };
 } // namespace YR::Display

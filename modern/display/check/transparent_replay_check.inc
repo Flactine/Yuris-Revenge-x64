@@ -26,9 +26,9 @@ struct ReplayPlane {
     PendingDraw Draw(Surface& target, SceneRasterMode mode, int w, int h)
     {
         const Point2D at{20, 8};
-        return {{at.X, at.Y, w, h, 0, 0, 256, 20, 0, mode, 1}, &target, nullptr, 0,
+        return {{at.X, at.Y, w, h, 0, 0, 256, 20, 0, mode, 1}, ReplayTarget::Planes(&target,
             reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset(at)), width,
-            reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset(at)), width};
+            reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset(at)), width)};
     }
 };
 
@@ -68,9 +68,9 @@ bool CheckTransparentReplay()
             batch.rows.assign(2, SpriteRasterRow{0, 8, packed ? SpriteRasterRow::FlatDepth : 8u,
                 20, packed ? 0 : 2, packed ? 0u : 1u, packed && !indexed ? 8u : 0u});
             auto draw = plane.Draw(target, mode, 8, 2);
-            draw.copy = &copy;
-            draw.copyX = 7;
-            draw.copyY = 3;
+            draw.mirror.surface = &copy;
+            draw.mirror.x = 7;
+            draw.mirror.y = 3;
             if (mode == SceneRasterMode::ShadowSprite) {
                 draw.command.tint = 0x7bef;
                 draw.command.depthWrite = 0;
@@ -83,7 +83,7 @@ bool CheckTransparentReplay()
                 for (int i = 0; i < 16; ++i) {
                     out[i] = target.Get_Pixel({20 + i % 8, 8 + i / 8});
                     out[i + 16] = copy.Get_Pixel({7 + i % 8, 3 + i / 8});
-                    out[i + 32] = draw.depth[(i / 8) * plane.width + i % 8];
+                    out[i + 32] = draw.target.depth[(i / 8) * plane.width + i % 8];
                 }
                 return out;
             };
@@ -95,13 +95,12 @@ bool CheckTransparentReplay()
             copy.Fill(0x1234);
             plane.depth.Fill(65535);
             batch.Queue(PendingDraw(draw));
-            batch.targets.Add(&copy);
             copy.reject = true;
             CHECK_TRANSPARENT(Materialize(&target, &hole, "check.left"));
             CHECK_TRANSPARENT(Materialize(&copy, &copyHole, "check.copy"));
             CHECK_TRANSPARENT(!Materialize(&copy, &ink, "check.reject"));
             copy.reject = false;
-            CHECK_TRANSPARENT(batch.pending.size() == 1 && !batch.pending.front().replay && sample() == before);
+            CHECK_TRANSPARENT(batch.pending.size() == 1 && !batch.pending.front().selection.selected && sample() == before);
             // A real CPU write in a gap must survive the later replay, but
             // must not become a write to the mirrored target or the Z ring.
             CHECK_TRANSPARENT(target.Put_Pixel({20, 8}, 0x3210) && batch.pending.size() == 1);
@@ -155,7 +154,7 @@ bool TransparentCost(bool checkCounts)
                 target.Fill(0);
                 plane.depth.Fill(65535);
                 for (unsigned j = 0; j < count - overlap; ++j)
-                    batch.Queue({{int(j % 16), int(j % 40), 1, 1, 0, 0, 0, 0, 9, SceneRasterMode::Solid}, &target});
+                    batch.Queue({{int(j % 16), int(j % 40), 1, 1, 0, 0, 0, 0, 9, SceneRasterMode::Solid}, {&target}});
                 for (unsigned j = 0; j < overlap; ++j) batch.Queue(PendingDraw(draw));
                 const auto start = CostClock::now();
                 const auto color = target.Get_Pixel({ink ? 36 : 35, 14});

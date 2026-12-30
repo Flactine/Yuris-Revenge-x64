@@ -51,6 +51,9 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/frame_cost.h"
+#include "game/ecs/ordered_pass.h"
+#include "game/ecs/logic_signals.h"
+#include "game/production_index.h"
 #include "simulation_fp.h"
 #include "animtype.h"
 #include "unittype.h"
@@ -138,18 +141,11 @@ bool FUN_0053A120(void);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/unit_spawn.h"
+#include "game/ecs/object_turn.h"
 #include "game/extensions/ordered_layers.h"
 #include "game/extensions/heading.h"
 #include "game/extensions/rule_views.h"
 namespace {
-struct LogicPass {
-	LogicClass *layer;
-	int next = 0;
-	int stop = -1;
-	ObjectClass *current = nullptr;
-};
-LogicPass *activePass = nullptr;
-
 FrameCost::Stage AiStage(RTTIType kind)
 {
 	switch (kind) {
@@ -167,34 +163,40 @@ FrameCost::Stage AiStage(RTTIType kind)
 }
 }
 
+void LogicClass::Init()
+{
+    YR::ECS::ObjectTurn::Cleared(*this);
+    BASECLASS::Init();
+}
+
 void LogicClass::Update_Objects()
 {
-	GameExtensions::Units::TickHiddenDeaths();
-	LogicPass pass {this};
-	auto *previous = activePass;
-	activePass = &pass;
-	while (pass.next < Count() && (pass.stop < 0 || pass.next < pass.stop)) {
-		pass.current = (*this)[pass.next++];
-		if (pass.current->Is_Techno()) {
-			auto& actor=*static_cast<TechnoClass*>(pass.current);
-			if ((!actor.IsInLimbo && GameExtensions::Units::DeathTick(actor)) || GameExtensions::Units::SpawnTick(actor)) continue;
-			if (actor.Cargo.Is_Something_Attached() && actor.Cargo.ReloadersPresent)
-				actor.Cargo.Reload_Passengers(actor);
-		}
+    YR::ECS::ObjectTurn turn(*this);
+    if (turn.Interrupted()) return;
+    // The hidden roster is global. A nested layer owns only its own actors.
+    if (turn.Root()) GameExtensions::Units::TickHiddenDeaths();
+    while (auto* object=turn.Take(*this)) {
+        if (object->Is_Techno()) {
+            auto& actor=*static_cast<TechnoClass*>(object);
+            if (GameExtensions::Units::BeforeAI(actor,turn) || !turn.Live()) continue;
+            if (actor.Cargo.Is_Something_Attached() && actor.Cargo.ReloadersPresent) {
+                actor.Cargo.Reload_Passengers(actor);
+                if (!turn.Live()) continue;
+            }
+        }
 		if (FrameCost::active || FrameCost::Local::level >= 2) {
-			const auto kind = pass.current->Fetch_RTTI();
-			const auto anim = kind == RTTI_ANIM ? static_cast<AnimClass*>(pass.current)->Type : nullptr;
+			const auto kind = object->Fetch_RTTI();
+			const auto anim = kind == RTTI_ANIM ? static_cast<AnimClass*>(object)->Type : nullptr;
 			FrameCost::CallTimer cost(AiStage(kind), static_cast<unsigned>(kind), anim ? unsigned(anim->HeapID) + 1 : 0);
 			if (kind == RTTI_UNIT) {
-				const auto* unit = static_cast<UnitClass*>(pass.current);
+				const auto* unit = static_cast<UnitClass*>(object);
 				cost.unit = {unit->Class ? unsigned(unit->Class->HeapID) + 1 : 0, unsigned(unit->CurrentMission) + 1};
 			}
-			pass.current->AI();
+			object->AI();
 		} else {
-			pass.current->AI();
+			object->AI();
 		}
-	}
-	activePass = previous;
+    }
 }
 #endif
 
@@ -204,6 +206,27 @@ static int Fog_Interval()
 	// Zero means the next tick, never disable the recovery loop.
 	const double interval = TICKS_PER_MINUTE * Rule->FogRate;
 	return interval >= 2147483647.0 ? 2147483647 : interval > 1 ? int(interval) : 1;
+}
+#endif
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void YR::ECS::LogicSignals::Run()
+{
+	if (Debug_Map || !LogicTags.Count()) return;
+	TagPass::Run(LogicTags, [](TagClass& tag) {
+		if (Poll(tag, *Scen)) return;
+		// Re-read each group after callbacks. A script can change globals,
+		// lighting or the mission timer without waiting for the next tag.
+		if (Scen->IsCrateBeenPickedUp && tag.Spring(TEVENT_PICKUP_CRATE_ANY)) return;
+		if (Scen->IsGlobalChanged && (tag.Spring(TEVENT_GLOBAL_SET) ||
+			tag.Spring(TEVENT_GLOBAL_CLEAR) || tag.Spring(TEVENT_LOCAL_SET) ||
+			tag.Spring(TEVENT_LOCAL_CLEAR))) return;
+		if (Scen->IsAmbientLightChanged && (tag.Spring(TEVENT_AMBIENT_LESS_THAN) ||
+			tag.Spring(TEVENT_AMBIENT_GREATER_THAN))) return;
+		if (tag.Spring(TEVENT_TIME) || tag.Spring(TEVENT_RANDOM_TIME)) return;
+		if (Scen->MissionTimer.Is_Active() && Scen->MissionTimer == 0)
+			tag.Spring(TEVENT_MISSION_TIMER_EXPIRED);
+	});
 }
 #endif
 
@@ -223,6 +246,9 @@ void LogicClass::AI(void)
 #endif
 	FramesThisSecond++;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::LogicSignals::Run();
+#else
 	for (LogicTriggerID = 0; LogicTriggerID < LogicTags.Count(); LogicTriggerID++) {
 		TagClass * trig = LogicTags[LogicTriggerID];
 
@@ -249,6 +275,7 @@ void LogicClass::AI(void)
 			if (trig->Spring(TEVENT_MISSION_TIMER_EXPIRED)) continue;
 		}
 	}
+#endif
 
 	if (Scen->MissionTimer.Is_Active() && Scen->MissionTimer == 0) {
 		Scen->MissionTimer.Stop();
@@ -323,33 +350,30 @@ void LogicClass::AI(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	resource_cost.Stop();
 	FrameCost::Timer team_cost(FrameCost::Teams);
-	// Snapshot first: TeamClass::AI can mutate Teams. Small games stay on the stack.
-	TeamClass* local[128];
-	const int count = Teams.Count();
-	DynamicVectorClass<TeamClass *> teams(count, count <= 128 ? local : nullptr);
-	if (count) {
-		memcpy(&teams[0], &Teams[0], sizeof(TeamClass*) * count);
-		teams.Set_Active(count);
-	}
+	YR::ECS::TeamPass::Run(Teams, [](TeamClass& team) { team.AI(); });
 #else
 	DynamicVectorClass<TeamClass *> teams;
 	for (index = 0; index < Teams.Count(); index++) {
 		teams.Add(Teams[index]);
 	}
-#endif
 
 	for (index = 0; index < teams.Count(); index++) {
 		teams[index]->AI();
 	}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	team_cost.Stop();
 	FrameCost::Timer effect_cost(FrameCost::LogicEffects);
 	FrameCost::Timer part_cost(FrameCost::EffectDisks);
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DiskLaserClass::Update_All();
+#else
 	for (index = DiskLasers.Count() - 1; index >= 0; index--) {
 		DiskLasers[index]->AI();
 	}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	part_cost.Next(FrameCost::EffectSpotlights);
@@ -367,9 +391,13 @@ void LogicClass::AI(void)
 	FrameCost::Timer rad_cost(FrameCost::EffectRadiation);
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RadSiteClass::Update_All();
+#else
 	for (index = RadSites.Count() - 1; index >= 0; index--) {
 		RadSites[index]->AI();
 	}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	rad_cost.Stop();
@@ -413,9 +441,13 @@ void LogicClass::AI(void)
 	FrameCost::Timer factory_cost(FrameCost::LogicFactories);
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionIndex::Advance();
+#else
 	for (index = 0; index < Factories.Count(); index++) {
 		Factories[index]->AI();
 	}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	factory_cost.Stop();
@@ -436,6 +468,7 @@ void LogicClass::AI(void)
 	}
 }
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 // FUNCTION: GAMEMD 0x0055B720
 void LogicClass::Environment_AI(void)
 {
@@ -444,13 +477,8 @@ void LogicClass::Environment_AI(void)
 		Map.Encroach_Shadow();
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Scen->Special.IsFogOfWar && Scen->FogTimer == 0) {
-		Scen->FogTimer = Fog_Interval();
-#else
 	if (Scen->Special.IsFogOfWar && Rule->FogRate != 0 && Scen->FogTimer == 0) {
 		Scen->FogTimer = TICKS_PER_MINUTE * Rule->FogRate;
-#endif
 		Map.Encroach_Fog();
 	}
 
@@ -462,19 +490,26 @@ void LogicClass::Environment_AI(void)
 	}
 }
 
+#endif
+
 // FUNCTION: GAMEMD 0x0055B880
 void LogicClass::Detach(AbstractClass const * target, bool all)
 {
 	if (Is_Target_Tag(target)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::ECS::TagPass::RemoveAll(LogicTags, static_cast<const TagClass*>(target));
+#else
 		for (int index = 0; index < LogicTags.Count(); index++) {
 			if (target == (AbstractClass *)LogicTags[index]) {
 				LogicTags.Delete_Index(index);
 				index--;
 			}
 		}
+#endif
 	}
 }
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 // FUNCTION: GAMEMD 0x0055B8F0
 void FUN_0055B8F0(void)
 {
@@ -525,6 +560,8 @@ void FUN_0055B8F0(void)
 	}
 }
 
+#endif
+
 // FUNCTION: GAMEMD 0x0055BAA0
 bool LogicClass::Submit(ObjectClass const * object, bool sort)
 {
@@ -534,9 +571,7 @@ bool LogicClass::Submit(ObjectClass const * object, bool sort)
 
 	if (BASECLASS::Submit(object, sort)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// A self-removal followed by re-submission must not loop forever.
-		if (activePass && activePass->layer == this && activePass->current == object &&
-			activePass->stop < 0 && !sort) activePass->stop = Count() - 1;
+        if (!sort) YR::ECS::ObjectTurn::Inserted(*this,Count()-1,object);
 #endif
 		((ObjectClass *)object)->IsSubmittedToLayer = true;
 		return(true);
@@ -553,10 +588,7 @@ void LogicClass::Remove(ObjectClass * object)
 		// Reuse the index lookup from Delete. Deleting a later object must
 		// not replay the current one, even if multiple objects leave at once.
 		const int removed = ID(object);
-		if (removed >= 0 && Delete_Index(removed) && activePass && activePass->layer == this) {
-			if (removed < activePass->next) --activePass->next;
-			if (removed < activePass->stop) --activePass->stop;
-		}
+        if (removed >= 0 && Delete_Index(removed)) YR::ECS::ObjectTurn::Erased(*this,removed,object);
 #else
 		Delete(object);
 #endif

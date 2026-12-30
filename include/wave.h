@@ -13,12 +13,13 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 class WeaponTypeClass;
-namespace YR::Tests { struct WaveBounds; struct TemporaryReferences; }
+namespace YR::Tests { struct WaveBounds; struct TemporaryReferences; struct WaveTurns; }
 #endif
 class WaveClass : public ObjectClass
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
         friend struct YR::Tests::WaveBounds;
+        friend struct YR::Tests::WaveTurns;
         friend struct YR::Tests::TemporaryReferences;
 #endif
 		typedef ObjectClass BASECLASS;
@@ -27,7 +28,7 @@ class WaveClass : public ObjectClass
 		YR_COLLECT_LINKS;
 		WaveClass(NoInitClass const & x) : BASECLASS(x), WaveShape(x), DrawData(x), AffectedCells() {}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target, int slot, WeaponTypeClass *weapon);
+		WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, AbstractClass * target, int slot, WeaponTypeClass *weapon);
 #else
 		WaveClass(Coord const & source_coord, Coord const & target_coord, TechnoClass * source, WaveType type, TechnoClass * target);
 #endif
@@ -54,6 +55,14 @@ class WaveClass : public ObjectClass
 		void FUN_007602E0(Point2D const & point, Rect const & cliprect);
 
 		virtual void AI(void) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        virtual void Delete_Me(void) override;
+        virtual void Compute_CRC(CRCEngine& crc) const override;
+        unsigned Sync_Word() const;
+    private:
+        void Add_Combat_State(CRCEngine& crc) const;
+    public:
+#endif
 
 		static void Init_Statics(void);
 
@@ -75,13 +84,19 @@ class WaveClass : public ObjectClass
 		void Update_Wave(void);
 		void Wave_Shape_AI(void);
 		void Sonic_Damage(Coord const & coord);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		void Sonic_Add_Cell(Cell const & cell);
+#endif
 
 		void Init_Offset_Tables(void);
 
 	private:
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        YR_OBJECT_LINK(AbstractClass, Target);
+#else
 		YR_OBJECT_LINK(TechnoClass, Target);
+#endif
 
 		WaveType Type;
 
@@ -144,7 +159,11 @@ class WaveClass : public ObjectClass
 
 		FacingClass Facing;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        DynamicVectorClass<Cell> AffectedCells;
+#else
 		DynamicVectorClass<CellClass *> AffectedCells;
+#endif
 
 		int WaveIntensityTable[13];
 };

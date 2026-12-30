@@ -10,7 +10,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/battle_visuals.h"
-#include "game/ecs/aircraft_render_pose.h"
+#include "game/ecs/aircraft_draw.h"
 #include "game/extensions/yrpp_a_spawn.h"
 #include "game/extensions/yrpp_a_loss.h"
 #endif
@@ -98,12 +98,16 @@
 #include "cast.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_combat.h"
+#include "game/ecs/ammunition.h"
+#include "game/ecs/mission_state.h"
 #include "game/extensions/yrpp_b_native.h"
 #endif
 
 #include "velocity.h"
 #if defined(YR_X64_DX11)
 #include "game/building_shadow.h"
+#include "game/render_actor.h"
+#include <optional>
 #include "display/lighting_controls.h"
 #endif
 
@@ -245,7 +249,7 @@ void AircraftClass::Init(void)
 		Ammo = (Class->InitialAmmo == -1) ? Class->MaxAmmo : Class->InitialAmmo;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// A fresh aircraft can spawn directly on a dock without RADIO_IM_IN.
-		ReloadTimer.Stop();
+		YR::ECS::Magazine(*this).timer.Stop();
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		EstimatedHealth = Strength = GameExtensions::Modules::InitialStrength(*Class);
@@ -382,8 +386,15 @@ bool AircraftClass::Unlimbo(Coord const & coord, Dir256 dir)
 #endif
 void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 {
+#if defined(YR_X64_DX11)
+	YR::Display::RenderBodyScope body(*this);
+	if (!YR::Display::ActorCurrent(this)) return;
+#endif
 	if (!Debug_Map && MainWindow && Scen->Special.IsFogOfWar) {
 		Coord headto = (Coord)Locomotion->Head_To_Coord();
+#if defined(YR_X64_DX11)
+		if (!YR::Display::ActorCurrent(this)) return;
+#endif
 		headto.Z = Get_Coord().Z;
 		if (Map.Is_Fogged(headto) && Map.Is_Fogged(Get_Coord()) && !House->Is_Player_Control()) {
 			return;
@@ -394,53 +405,60 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 	if (!IsClearlyVisibleTo(PlayerPtr)) {
 		type = GetDisguise(true);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* motion = type ? type->Voxel.MotLib : nullptr;
 #ifdef YR_UNIT_GLB
-	auto* mesh=Class->IsVoxel ? YR::Glb::Find(Class) : nullptr;
-	const int frames=mesh ? int(mesh->model.parts[0].frames.size()) :
-		type && type->Voxel.MotLib ? int(type->Voxel.MotLib->Get_Frame_Count()) : 0;
-	const int frame=frames ? TotalFramesWalked%frames : 0;
+	auto* mesh = Class->IsVoxel ? YR::Glb::Find(Class) : nullptr;
+	const int frames = mesh ? int(mesh->model.parts[0].frames.size()) :
+#else
+	const int frames =
+#endif
+		motion && !motion->Load_Failed() ? motion->Get_Frame_Count() : 0;
+	const int clock = TotalFramesWalked;
+	const auto origin = YR::ECS::AircraftDrawOrigin::Read(xpoint, Locomotion->Draw_Point(), clock, frames);
+#if defined(YR_X64_DX11)
+	if (!YR::Display::ActorCurrent(this)) return;
+#endif
+	const int frame = origin.frame;
+	const auto& point = origin.body;
 #else
 	int frame = TotalFramesWalked % type->Voxel.MotLib->Get_Frame_Count();
-#endif
 
 	Point2D point = xpoint;
 	point += Locomotion->Draw_Point();
+#endif
 
 	if (Cargo.Is_Something_Attached() && Class->IsCarryall) {
+#if defined(YR_X64_DX11)
+		YR::ECS::ActorPassScope payload(YR::ECS::ActorPass::Payload);
+#endif
 		Cargo.Attached_Object()->Draw_It(point, cliprect);
+#if defined(YR_X64_DX11)
+		if (!YR::Display::ActorCurrent(this)) return;
+#endif
 	}
 
-	Get_Cell();
-
-	if (Class->IsVoxel && (Class->Voxel.VoxLib != NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool voxelReady = Class->Voxel.VoxLib && Class->Voxel.MotLib &&
+		!Class->Voxel.MotLib->Load_Failed() && Class->Voxel.MotLib->Get_Frame_Count() > 0;
+	if (frame >= 0 && Class->IsVoxel && (voxelReady
 #ifdef YR_UNIT_GLB
 		|| mesh
 #endif
 	)) {
+		const auto position = YR::ECS::SpatialPosition::Read(*this);
+		const auto receiver = YR::ECS::AircraftReceiver::Read(position, Map[position.point]);
+		const auto shadow = receiver.Project(*TacticalMap);
+		int key = frame & 0x1f;
+#else
+	Get_Cell();
+
+	if (Class->IsVoxel && Class->Voxel.VoxLib != NULL) {
 		Coord coord = Position;
 		coord.Z = Map.Get_Height_GL(coord);
 
 		Point2D shadow;
 		TacticalMap->Coord_To_Pixel(coord, shadow);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// Project once without changing the aircraft's height or occupancy.
-		int key = frame & 0x1f;
-#if defined(YR_X64_DX11)
-		int receiverZ=coord.Z;
-#endif
-		const int receiverHeight = HeightAGL;
-		if (receiverHeight >= (IsOnBridge ? 0 : BRIDGE_LEPTON_HEIGHT)) {
-			CellClass* cell = &Map[Get_Coord()];
-			if (YR::ECS::Aircraft_Shadow_On_Bridge(receiverHeight, IsOnBridge, BRIDGE_LEPTON_HEIGHT,
-				cell->IsUnderBridge, cell->IsUnderBridge &&
-				cell->Adjacent_Cell(cell->IsBridgeEastWest ? FACING_N : FACING_W).IsUnderBridge)) {
-				shadow.Y -= TacticalMap->Z_Lepton_To_Pixel(BRIDGE_LEPTON_HEIGHT);
-#if defined(YR_X64_DX11)
-				receiverZ+=BRIDGE_LEPTON_HEIGHT;
-#endif
-			}
-		}
-#else
 		shadow += Locomotion->Shadow_Point();
 
 		int key = 0;
@@ -477,37 +495,56 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		Matrix3D matrix;
 #if defined(YR_X64_DX11)
 		int poseKey=0;
-		const Matrix3D pose=Get_Isometric_View_Matrix()*Matrix3D(Locomotion->Draw_Matrix(&poseKey));
-		poseKey=YR::Display::Animated_Voxel_Key(poseKey,frame);
-		// Share the body's pitch, banking and current HVA frame. The point
-		// above is already on the receiving plane, even for a dragged plane.
+		const auto pose = Get_Isometric_View_Matrix() * Matrix3D(Locomotion->Draw_Matrix(&poseKey));
+		if (!YR::Display::ActorCurrent(this)) return;
+		const YR::ECS::AircraftProjection projection{origin, shadow, receiver.Z(), receiver.clearance,
+			YR::Display::Animated_Voxel_Key(poseKey, frame), pose};
 #ifdef YR_UNIT_GLB
 		if (!mesh) {
 #endif
-		const bool projected=YR::Display::sunLight.shadows && !IsSinking && DrawShapeShadows &&
-			!Class->NoShadow && Cloak==UNCLOAKED && !IsInTransport && !IsDisguised() &&
-			Locomotion->Is_To_Have_Shadow() && Visual_Character()==VISUAL_NORMAL &&
-			!IsBeingWarpedOut() && !IsWarpingIn() && !Map[coord].Is_Shrouded() &&
-			YR::Display::Draw_Aircraft_Shadow(Class->Voxel,frame,poseKey,pose,cliprect,
-				shadow,receiverZ,Position.Z-receiverZ,this,Class->ShadowIndex);
+		body.BeginShadow();
+		// Share the body's pitch, banking and current HVA frame. The point
+		// above is already on the receiving plane, even for a dragged plane.
+		const bool queryShadow = YR::Display::sunLight.shadows && !IsSinking && DrawShapeShadows &&
+			!Class->NoShadow && Cloak==UNCLOAKED && !IsInTransport && !IsDisguised();
+		const bool castsShadow = queryShadow && Locomotion->Is_To_Have_Shadow();
+		if (queryShadow && !YR::Display::ActorCurrent(this)) return;
+		const bool projected = castsShadow && Visual_Character()==VISUAL_NORMAL &&
+			!IsBeingWarpedOut() && !IsWarpingIn() && !Map[receiver.ground].Is_Shrouded() &&
+			YR::Display::Draw_Aircraft_Shadow(Class->Voxel, projection.origin.frame, projection.key,
+				projection.matrix, cliprect, projection.shadow, projection.receiverZ, projection.clearance,
+				this, Class->ShadowIndex);
+		if (!YR::Display::ActorCurrent(this)) return;
 		if (!projected)
 #endif
 		{
 			matrix = Locomotion->Shadow_Matrix(&key);
+#if defined(YR_X64_DX11)
+			if (!YR::Display::ActorCurrent(this)) return;
+#endif
 			if (!IsSinking) {
 				Draw_Voxel_Shadow(Class->Voxel, Class->ShadowIndex, key, &Class->ShadowVoxelIndex, cliprect, shadow, Get_Isometric_View_Matrix() * matrix, true, NULL, 0, 0);
 			}
 		}
 
+#if defined(YR_X64_DX11)
+		body.Resume();
 #ifdef YR_UNIT_GLB
 		}
+#endif
+		if (!YR::Display::ActorCurrent(this)) return;
 #endif
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		((AircraftClass &)*this).HeightAGL = height;
 		((AircraftClass &)*this).IsOccupyingCell = occupies_cell;
 #endif
 
-		TacticalMap->Add_To_Selectables((AircraftClass *)this, point);
+#if defined(YR_X64_DX11)
+		// The carryall renders an off-map passenger only as attached art.
+		// It must not compete with the carrier for the player's click.
+		if (!IsInTransport || !IsInLimbo)
+#endif
+			TacticalMap->Add_To_Selectables((AircraftClass *)this, point);
 
 		int brightness;
 		if (IonStormClass::Is_Ion_Storm_Active()) {
@@ -517,41 +554,54 @@ void AircraftClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		brightness=GameExtensions::Battle::AirArt::AircraftLevel(brightness);
-		const int altitudeLevelLight=brightness;
-#endif
+		// Shadow providers run between the receiver sample and body light.
+		// Sample the live AGL and terrain again at this boundary only.
+		const YR::ECS::AircraftLight light{HeightAGL,
+			GameExtensions::Battle::AirArt::AircraftLevel(brightness),
+			Map[Position].Brightness + Rule->ExtraAircraftLight};
+		int newbrightness = light.Native();
+		if (light.altitude > 0 && GameExtensions::Battle::Enabled(YR_B_AIR_DRAW))
+			newbrightness = GameExtensions::Battle::AirArt::Query(*this,nullptr,YR_B_AIR_DRAW,2,newbrightness,
+				0,4096,LEVEL_LEPTON_H,0,light.level,light.base,light.altitude);
+#else
 		const int altitude=HeightAGL;
 		brightness *= (altitude / (2 * LEVEL_LEPTON_H));
 		int newbrightness = brightness + Map[coord].Brightness + Rule->ExtraAircraftLight;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// Keep legacy rounding as the no-provider fallback only.
-		if (altitude>0 && GameExtensions::Battle::Enabled(YR_B_AIR_DRAW))
-			newbrightness=GameExtensions::Battle::AirArt::Query(*this,nullptr,YR_B_AIR_DRAW,2,newbrightness,
-				0,4096,LEVEL_LEPTON_H,0,altitudeLevelLight,
-				Map[coord].Brightness+Rule->ExtraAircraftLight,altitude);
 #endif
 
 #if defined(YR_X64_DX11)
+		// Draw_A_VXL applies Draw_Point to an unadjusted point. This point
+		// already includes it, just like the payload and selection anchor.
+		if (!YR::Display::ActorCurrent(this)) return;
 #ifdef YR_UNIT_GLB
 		if (mesh) {
+			const bool moving = mesh->hasMove && Locomotion && Locomotion->Is_Moving_Now();
+			if (!YR::Display::ActorCurrent(this)) return;
+			const bool casts = !IsSinking && DrawShapeShadows && !Class->NoShadow && Cloak==UNCLOAKED &&
+				!IsInTransport && !IsDisguised() && Locomotion->Is_To_Have_Shadow();
+			if (!YR::Display::ActorCurrent(this)) return;
 			YR::Glb::RigidScope draw(this,*mesh);
-			draw.action=YR::Glb::Action::At(Frame,LastFireBulletFrame,
-				mesh->hasMove && Locomotion && Locomotion->Is_Moving_Now());
-			draw.receiver=shadow;
-			draw.receiverZ=receiverZ;
-			draw.altitude=Position.Z-receiverZ;
-			draw.cast=!IsSinking && DrawShapeShadows && !Class->NoShadow && Cloak==UNCLOAKED &&
-				!IsInTransport && !IsDisguised() && Locomotion->Is_To_Have_Shadow() &&
-				Visual_Character()==VISUAL_NORMAL && !IsBeingWarpedOut() && !IsWarpingIn() &&
-				!Map[coord].Is_Shrouded();
-			TechnoClass::Draw_Voxel(Class->Voxel,frame,-1,nullptr,cliprect,point,pose,newbrightness,0,SHAPE_NORMAL);
+			draw.action=YR::Glb::Action::At(Frame,LastFireBulletFrame,moving);
+			draw.receiver=projection.shadow;
+			draw.receiverZ=projection.receiverZ;
+			draw.altitude=projection.clearance;
+			draw.cast=casts && Visual_Character()==VISUAL_NORMAL && !IsBeingWarpedOut() &&
+				!IsWarpingIn() && !Map[receiver.ground].Is_Shrouded();
+			TechnoClass::Draw_Voxel(Class->Voxel,projection.origin.frame,-1,nullptr,cliprect,
+				projection.origin.body,projection.matrix,newbrightness,0,SHAPE_NORMAL);
 		} else
 #endif
-		Draw_A_VXL(Class->Voxel, frame, poseKey, &Class->VoxelIndex, cliprect, point, pose, newbrightness, SHAPE_NORMAL, 0);
+		Draw_Voxel(Class->Voxel, projection.origin.frame, projection.key, &Class->VoxelIndex, cliprect,
+			projection.origin.body, projection.matrix, newbrightness, 0, SHAPE_NORMAL);
+		if (!YR::Display::ActorCurrent(this)) return;
 #else
 		key = frame & 0x1f;
 		matrix = Locomotion->Draw_Matrix(&key);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Draw_Voxel(Class->Voxel, frame, key, &Class->VoxelIndex, cliprect, point, Get_Isometric_View_Matrix() * matrix, newbrightness, 0, SHAPE_NORMAL);
+#else
 		Draw_A_VXL(Class->Voxel, frame, key, &Class->VoxelIndex, cliprect, point, Get_Isometric_View_Matrix() * matrix, newbrightness, SHAPE_NORMAL, 0);
+#endif
 #endif
 	}
 
@@ -4178,6 +4228,9 @@ void AircraftClass::Set_Mission(MissionType mission)
 // FUNCTION: GAMEMD 0x0041BA90
 void AircraftClass::QueueMission(MissionType mission, bool start)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::ECS::MissionPolicy::Aircraft(CurrentMission,mission,Airstrike!=0)) return;
+#else
 	switch (CurrentMission) {
 		case MISSION_RETREAT:
 		case MISSION_PARADROP_APPROACH:
@@ -4199,12 +4252,16 @@ void AircraftClass::QueueMission(MissionType mission, bool start)
 			}
 			break;
 	}
+#endif
 	BASECLASS::QueueMission(mission, start);
 }
 
 // FUNCTION: GAMEMD 0x0041BB30
 void AircraftClass::Override_Mission(MissionType mission, AbstractClass * tarcom, AbstractClass * navcom)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::ECS::MissionPolicy::Aircraft(CurrentMission,mission,Airstrike!=0)) return;
+#else
 	switch (CurrentMission) {
 		case MISSION_RETREAT:
 		case MISSION_PARADROP_APPROACH:
@@ -4226,6 +4283,7 @@ void AircraftClass::Override_Mission(MissionType mission, AbstractClass * tarcom
 			}
 			break;
 	}
+#endif
 	BASECLASS::Override_Mission(mission, tarcom, navcom);
 }
 

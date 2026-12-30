@@ -16,6 +16,7 @@
 #include "display/rle_blend.h"
 #include "display/gpu_path_trace.h"
 #include "game/frame_cost.h"
+#include "game/blit_binding.h"
 #include "display/gpu_surface_trace.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/gpu_shroud.h"
@@ -74,30 +75,32 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	int zbuffer_offset = 0;
 	int abuffer_offset = 0;
 #endif
-	int current_z = 0;
 	int zbuffer_pitch = 0;
 	int abuffer_pitch = 0;
+	int warp_offset = 0;
+#if defined(YR_X64_DX11)
+	YR::ECS::BlitDepth depth{};
+	auto& current_z = depth.z;
+	// Capture and fallback consume the same clipped pair. Locking before
+	// capture would force CPU access to overlapping pending draws.
+	if (!XSurface::Clip_Software_Copy(drect, dcliprect, dest.Get_Rect(), srect, scliprect, source.Get_Rect()))
+		return false;
+	if (YR::Display::Is_Sprite_Capture_Active(&dest) && source.Bytes_Per_Pixel() == 1 &&
+		Queue_Lit_Blit(dest, dcliprect, drect.Top_Left(), srect + scliprect.Top_Left(),
+			nullptr, &source, &blitter, zdepth, zgrad, alpha, tint)) return true;
+	if (!YR::Display::LockClippedCopy(dest, dcliprect, drect, source, scliprect, srect,
+		overlapped, dbuffer, sbuffer)) return false;
+#else
+	int current_z = 0;
 	int z_fraction = 0;
 	int z_step_denominator = 0;
 	int z_step_numerator = 0;
 	int z_step_ratio = 0;
-	int warp_offset = 0;
 	ZGradStruct * gradient = &ZGradients[zgrad];
-	Rect origdrect = ddrect;
-
-#if defined(YR_X64_DX11)
-	// Capture before Prep_For_Blit requests CPU access to overlapping draws.
-	if (YR::Display::Is_Sprite_Capture_Active(&dest) && source.Bytes_Per_Pixel() == 1) {
-		Rect clippedDest = ddrect;
-		Rect clippedSource = ssrect;
-		if (XSurface::Clip_Software_Copy(clippedDest, dcliprect, dest.Get_Rect(), clippedSource, scliprect, source.Get_Rect())
-			&& Queue_Lit_Blit(dest, dcliprect, clippedDest.Top_Left(), clippedSource + scliprect.Top_Left(),
-				nullptr, &source, &blitter, zdepth, zgrad, alpha, tint)) return true;
-	}
-#endif
 	if (!XSurface::Prep_For_Blit(dest, dcliprect, drect, source, scliprect, srect, overlapped, dbuffer, sbuffer)) {
 		return(false);
 	}
+#endif
 
 	if (AlphaBuffer != NULL) {
 		Point2D pt = dcliprect.Top_Left() + drect.Top_Left();
@@ -119,7 +122,11 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 #else
 		abuffer_offset = AlphaBuffer->Get_Buffer_Offset(pt);
 #endif
+#if defined(YR_X64_DX11)
+		warp_offset = YR::ECS::WarpPhase(pt.X, pt.Y);
+#else
 		warp_offset = ((pt.Y ^ pt.X) & 1) | ((pt.Y & 1) << 1);
+#endif
 	}
 
 	if (DepthBuffer != NULL) {
@@ -127,6 +134,9 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		pt.Y -= DepthBuffer->Bounds.Y;
 		zbuffer_offset = DepthBuffer->Get_Buffer_Offset(pt);
 
+#if defined(YR_X64_DX11)
+		depth = YR::Display::CaptureGradient(zgrad).Begin(DepthBuffer->Get_Scroll(), pt.Y, pt.Y + drect.Height, zdepth, false);
+#else
 		z_fraction = 0;
 		z_step_denominator = gradient->StepDenominator;
 		z_step_numerator = gradient->StepNumerator;
@@ -151,6 +161,7 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 				current_z += gradient->WrapIncrement;
 			}
 		}
+#endif
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -206,11 +217,15 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 				if (DepthBuffer != NULL) {
 					zbuffer_offset += 2 * zbuffer_pitch;
 					zbuffer_offset = DepthBuffer->Wrap_Underflow(zbuffer_offset);
+#if defined(YR_X64_DX11)
+					depth.Advance();
+#else
 					z_fraction += z_step_denominator;
 					if (z_fraction >= z_step_numerator) {
 						current_z += gradient->WrapIncrement;
 						z_fraction -= z_step_numerator;
 					}
+#endif
 				}
 				if (AlphaBuffer != NULL) {
 					abuffer_offset += 2 * abuffer_pitch;
@@ -230,11 +245,15 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 				if (DepthBuffer != NULL) {
 					zbuffer_offset += 2 * zbuffer_pitch;
 					zbuffer_offset = DepthBuffer->Wrap_Overflow(zbuffer_offset);
+#if defined(YR_X64_DX11)
+					depth.Advance();
+#else
 					z_fraction += z_step_denominator;
 					if (z_fraction >= z_step_numerator) {
 						current_z += gradient->WrapIncrement;
 						z_fraction -= z_step_numerator;
 					}
+#endif
 				}
 				if (AlphaBuffer != NULL) {
 					abuffer_offset += 2 * abuffer_pitch;
@@ -254,7 +273,7 @@ bool Bit_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 }
 
 #if defined(YR_X64_DX11)
-bool YR::Display::Configure_Sprite(SpriteDraw& draw, RLEBlitter const& blitter, int alpha, unsigned short tint)
+bool YR::Display::Configure_Sprite(SpriteDraw& draw, RLEBlitter const& blitter, int alpha, unsigned short tint, SpriteBlit path)
 {
 	using YR::Display::SceneRasterMode;
 	const auto& type = typeid(blitter);
@@ -262,21 +281,21 @@ bool YR::Display::Configure_Sprite(SpriteDraw& draw, RLEBlitter const& blitter, 
 		using Format = Blit<unsigned short>;
 		if (type != typeid(Format)) return false;
 		const auto& format = static_cast<Format const&>(blitter);
-		draw.mode = mode;
-		draw.depthWrite = write;
+		draw.view.mode = mode;
+		draw.view.depthWrite = write;
 		if constexpr (requires { format.Gpu_Palette(); }) {
-			draw.palette = format.Gpu_Palette();
+			draw.input.palette = format.Gpu_Palette();
 			if constexpr (requires { format.Gpu_Alpha_Table(alpha); }) {
-				draw.shadeTable = format.Gpu_Alpha_Table(alpha);
-				draw.paletteSize = format.Gpu_Palette_Size();
+				draw.input.shadeTable = format.Gpu_Alpha_Table(alpha);
+				draw.view.paletteSize = format.Gpu_Palette_Size();
 			} else {
-				draw.paletteSize = 256;
-				draw.unlitBlend = YR::Display::Is_Blend(mode);
+				draw.view.paletteSize = 256;
+				draw.view.unlitBlend = YR::Display::Is_Blend(mode);
 			}
 		}
-		if constexpr (requires { format.Gpu_Mask(); }) draw.tint = format.Gpu_Mask();
-		else draw.tint = tint;
-		if (Is_Blend(mode) || Is_Warp(mode)) draw.tint = RleBlendMask(draw.tint);
+		if constexpr (requires { format.Gpu_Mask(); }) draw.view.tint = format.Gpu_Mask();
+		else draw.view.tint = tint;
+		if (path == SpriteBlit::Rle && (Is_Blend(mode) || Is_Warp(mode))) draw.view.tint = RleBlendMask(draw.view.tint);
 		return true;
 	};
 
@@ -315,54 +334,6 @@ static bool RLE_Reads_Neighbor_Pixels(RLEBlitter const & blitter)
 		|| mode == typeid(RLEBlitTransLucent75AlphaZReadWarp<unsigned short>);
 }
 
-// Only the packed memory surface guarantees that nested locks name the same
-// storage. Resolve prior writes to the input before copying any RLE or Z bytes.
-struct SharedRleInput {
-	Rect area;
-	std::size_t prefix = 0;
-	std::size_t capacity = 0;
-};
-
-static bool Shared_RLE_Input(Surface& dest, Surface const& source, Surface const* zshape,
-	Point2D origin, int width, int height, Point2D zpoint, int left, int top, int sourceWidth, SharedRleInput& input)
-{
-	if (origin.X < 0 || origin.Y < 0 || width > dest.Get_Width() - origin.X
-		|| height > dest.Get_Height() - origin.Y) return false;
-	const int pitch = dest.Stride();
-	const auto capacity = std::int64_t(dest.Get_Height()) * pitch;
-	if (&source == &dest) {
-		input.capacity = capacity;
-		// A standard SHP run consumes at most two bytes per pixel. Resolve
-		// one packed prefix, including skipped rows. Padded streams beyond
-		// it still take the bounded fallback, never another walk per row.
-		const auto rows = std::size_t(MAX(0, top)) + height;
-		const auto extent = rows * (2ull + 2ull * unsigned(sourceWidth));
-		const auto lines = (std::min)(std::size_t(dest.Get_Height()), (extent + pitch - 1) / pitch);
-		input.area = Rect(0, 0, dest.Get_Width(), int(lines));
-		input.prefix = lines * pitch;
-	}
-	if (zshape != &dest) return true;
-
-	// Lock uses RGB565 coordinates, then the native blitter steps by one
-	// signed byte per sample and Get_Width() bytes per row, even here.
-	const auto x = std::int64_t(zpoint.X) + left;
-	const auto y = std::int64_t(zpoint.Y) + top;
-	if (x < 0 || x >= dest.Get_Width() || y < 0 || y >= dest.Get_Height()) return false;
-	const auto begin = y * pitch + 2 * x;
-	const auto end = begin + std::int64_t(height - 1) * dest.Get_Width() + width;
-	if (end > capacity) return false;
-	const int last = int((end - 1) / pitch);
-	if (&source == &dest) {
-		// Both read regions are resolved in the same access scope.
-		input.area = Rect(0, 0, dest.Get_Width(), MAX(input.area.Height, last + 1));
-		input.prefix = std::size_t(input.area.Height) * pitch;
-	} else {
-		input.area = last == y ? Rect(int(x), int(y), int((end - begin + 1) / 2), 1)
-			: Rect(0, int(y), dest.Get_Width(), last - int(y) + 1);
-	}
-	return true;
-}
-
 bool Try_Queue_Voxel_Blit(Surface& dest, const Rect& clip, const Point2D& point, const Rect& source,
 	const YR::Display::VoxelProjectionInput& projection, const Blitter* blitter,
 	int zdepth, ZGradientType zgrad, int alpha, unsigned short tint)
@@ -384,15 +355,15 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 		using Format = Blit<unsigned short>;
 		if (type != typeid(Format)) return false;
 		const auto& format = static_cast<const Format&>(*blitter);
-		draw.mode = mode;
-		draw.depthWrite = writeDepth;
+		draw.view.mode = mode;
+		draw.view.depthWrite = writeDepth;
 		if constexpr (requires { format.Gpu_Palette(); }) {
-			draw.shadeTable = format.Gpu_Alpha_Table(alpha);
-			draw.palette = format.Gpu_Palette();
-			draw.paletteSize = format.Gpu_Palette_Size();
+			draw.input.shadeTable = format.Gpu_Alpha_Table(alpha);
+			draw.input.palette = format.Gpu_Palette();
+			draw.view.paletteSize = format.Gpu_Palette_Size();
 		}
-		if constexpr (requires { format.Gpu_Mask(); }) draw.tint = format.Gpu_Mask();
-		else draw.tint = tint;
+		if constexpr (requires { format.Gpu_Mask(); }) draw.view.tint = format.Gpu_Mask();
+		else draw.view.tint = tint;
 		return true;
 	};
 	const bool noDepth = projection && match.operator()<BlitTransXlatAlpha>(SceneRasterMode::LitSprite);
@@ -404,7 +375,7 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 			&& !match.operator()<BlitTransLucent50AlphaZRead>(SceneRasterMode::Blend50)
 			&& !match.operator()<BlitTransLucent75AlphaZRead>(SceneRasterMode::Blend75)))) return false;
 	// The depth-writing blitter delegates tinted calls to its untinted BlitForward.
-	if (draw.mode == SceneRasterMode::IndexedSprite && draw.depthWrite) draw.tint = 0;
+	if (draw.view.mode == SceneRasterMode::IndexedSprite && draw.view.depthWrite) draw.view.tint = 0;
 
 	const Point2D origin = clip.Top_Left() + point;
 	const Rect area(origin, source.Width, source.Height);
@@ -421,57 +392,40 @@ static bool Queue_Lit_Blit(Surface& dest, const Rect& clip, const Point2D& point
 
 	const Point2D zPoint(origin.X, origin.Y - zBounds.Y);
 	const Point2D aPoint(origin.X, origin.Y - aBounds.Y);
-	const auto& grad = ZGradients[zgrad];
-	draw.dest = &dest;
-	draw.destPixels = pixels;
-	draw.pitch = dest.Stride();
-	draw.x = origin.X;
-	draw.y = origin.Y;
-	draw.width = source.Width;
-	draw.height = source.Height;
-	draw.depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset(zPoint));
-	draw.depthStride = DepthBuffer->Get_Buffer_Width();
-	draw.alpha = reinterpret_cast<unsigned short*>(YR::Display::Shroud_Offset(
-		*AlphaBuffer, aPoint, draw.width, draw.height, true));
-	draw.alphaStride = AlphaBuffer->Get_Buffer_Width();
-	draw.zStepDenominator = grad.StepDenominator;
-	draw.zStepNumerator = grad.StepNumerator;
-	draw.zWrapIncrement = grad.WrapIncrement;
-
-	// Match Bit_Blit after clipping the source and destination together.
+	const auto grad = YR::Display::CaptureGradient(zgrad);
+	draw.target.dest = &dest;
+	draw.target.destPixels = pixels;
+	draw.view.pitch = dest.Stride();
+	draw.view.x = origin.X;
+	draw.view.y = origin.Y;
+	draw.view.width = source.Width;
+	draw.view.height = source.Height;
+	draw.target.depth = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset(zPoint));
+	draw.view.depthStride = DepthBuffer->Get_Buffer_Width();
+	draw.target.alpha = reinterpret_cast<unsigned short*>(YR::Display::Shroud_Offset(
+		*AlphaBuffer, aPoint, draw.view.width, draw.view.height, true));
+	draw.view.alphaStride = AlphaBuffer->Get_Buffer_Width();
 	if (noDepth) {
-		// SHAPE_ALPHA projectiles ignore Z and tint. A signed -1 passes every
-		// unsigned 16-bit scene depth, including 0, without writing it.
-		draw.tint = 0;
-		draw.zWrapIncrement = 0;
-		draw.baseZ = -1;
-	} else if (grad.IsTopDown) {
-		draw.baseZ = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(zPoint.Y)) + zdepth;
-		draw.baseZ = (draw.baseZ / grad.LineIncrement) * grad.LineIncrement;
+		// SHAPE_ALPHA projectiles pass even zero depth, without writing it.
+		draw.view.tint = 0;
+		draw.view.depth = {-1, 0, grad.denominator, grad.numerator, 0};
 	} else {
-		const int ratio = grad.StepNumerator / grad.StepDenominator;
-		draw.baseZ = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(zPoint.Y + area.Height - 1)) + zdepth;
-		draw.baseZ = (draw.baseZ / ratio) * ratio - area.Height / ratio;
-		draw.zFraction = grad.StepNumerator - area.Height % ratio;
-		if (draw.zFraction == grad.StepNumerator) {
-			draw.zFraction = 0;
-			draw.baseZ += grad.WrapIncrement;
-		}
+		draw.view.depth = grad.Begin(DepthBuffer->Get_Scroll(), zPoint.Y, zPoint.Y + area.Height, zdepth, false);
 	}
 
 	bool queued = false;
 	if (projection) {
 		queued = YR::Display::Try_Queue_Voxel(draw, *projection, source);
 	} else if (indices) {
-		draw.encoded = static_cast<const unsigned char*>(indices->Lock(source.Top_Left()));
-		if (draw.encoded) {
-			draw.indexStride = indices->Stride();
+		draw.input.encoded = static_cast<const unsigned char*>(indices->Lock(source.Top_Left()));
+		if (draw.input.encoded) {
+			draw.view.indexStride = indices->Stride();
 			// A BSurface can wrap the destination's storage. Keep live reads
 			// on the original path, including reads of earlier queued writes.
-			const auto first = reinterpret_cast<std::uintptr_t>(pixels) - origin.Y * draw.pitch - 2 * origin.X;
-			const auto data = reinterpret_cast<std::uintptr_t>(draw.encoded);
-			if (draw.indexStride >= draw.width && (data >= first + std::size_t(draw.pitch) * dest.Get_Height()
-				|| (data < first && first - data >= std::size_t(draw.indexStride) * (draw.height - 1) + draw.width)))
+			const auto first = reinterpret_cast<std::uintptr_t>(pixels) - origin.Y * draw.view.pitch - 2 * origin.X;
+			const auto data = reinterpret_cast<std::uintptr_t>(draw.input.encoded);
+			if (draw.view.indexStride >= draw.view.width && (data >= first + std::size_t(draw.view.pitch) * dest.Get_Height()
+				|| (data < first && first - data >= std::size_t(draw.view.indexStride) * (draw.view.height - 1) + draw.view.width)))
 				queued = YR::Display::Try_Queue_Sprite(draw);
 			indices->Unlock();
 		}
@@ -506,20 +460,21 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	char * zshapelock = NULL;
 	int zbuffer_pitch = 0;
 	int abuffer_pitch = 0;
-	int current_z = 0;
-
 	Rect srect = ssrect;
 	Rect drect = ddrect;
-
+	int zshapew = 0;
+	int warp_offset = 0;
+#if defined(YR_X64_DX11)
+	YR::ECS::BlitDepth depth{};
+	auto& current_z = depth.z;
+#else
+	int current_z = 0;
 	int z_fraction = 0;
 	int z_step_denominator = 0;
 	int z_step_numerator = 0;
 	int z_step_ratio;
-
-	int zshapew = 0;
-	int warp_offset = 0;
-
 	ZGradStruct * grad = &ZGradients[zgrad];
+#endif
 
 	if (!Blit_Clip(drect, dcliprect, srect, scliprect)) {
 		return(false);
@@ -531,33 +486,29 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 #if defined(YR_X64_DX11)
 	const Point2D origin = dcliprect.Top_Left() + drect.Top_Left();
 	const bool sharedSurface = &source == &dest || zshape == &dest;
-	SharedRleInput shared;
+	const YR::ECS::RleView view{{origin.X, origin.Y, srect.Width, MIN(srect.Height, drect.Height)},
+		leftmargin, topmargin, scliprect.Width};
+	YR::ECS::SharedRleInput shared;
 	const bool packed = sharedSurface && typeid(dest) == typeid(DSurface) && !dest.Is_Direct_Draw()
 		&& dest.Stride() > 0 && dest.Stride() == 2LL * dest.Get_Width();
-	if (packed && !Shared_RLE_Input(dest, source, zshape, origin, srect.Width,
-		MIN(srect.Height, drect.Height), zpoint, leftmargin, topmargin, scliprect.Width, shared)) return false;
+	if (packed && !view.SharedInput(dest.Get_Width(), dest.Get_Height(), dest.Stride(),
+		&source == &dest, zshape == &dest, zpoint.X, zpoint.Y, shared)) return false;
+	const auto sharedArea = YR::Display::ShapeBounds(shared.area);
 	const bool canCapture = DepthBuffer && AlphaBuffer
 		&& (zshape || srect.Width <= static_cast<int>(sizeof(_temp_buf)))
 		&& dest.Bytes_Per_Pixel() == sizeof(unsigned short) && YR::Display::Is_Sprite_Capture_Active(&dest)
-		&& (!sharedSurface || (packed && !dest.Is_Locked() && shared.area.Is_Valid()));
+		&& (!sharedSurface || (packed && !dest.Is_Locked() && sharedArea.Is_Valid()));
 	YR::Display::SpriteDraw sprite{};
-	YR::Display::SpriteCaptureGuard capture(dest, canCapture && Configure_Sprite(sprite, blitter, alpha, tint));
+	YR::Display::SpriteCaptureGuard capture(dest, canCapture && Configure_Sprite(sprite, blitter, alpha, tint, YR::Display::SpriteBlit::Rle));
 	const bool cpuFallback = !capture && YR::Display::Is_Sprite_Capture_Active(&dest);
 	if (cpuFallback)
 		YR::Display::Trace_Gpu_Path("rle_cpu", canCapture ? "format" : "surface", 1);
-	Rect destAccess = sharedSurface ? dest.Get_Rect()
-		: Rect(origin.X, origin.Y, srect.Width, MIN(srect.Height, drect.Height));
-	if (!sharedSurface && (capture ? YR::Display::Is_Warp(sprite.mode) : RLE_Reads_Neighbor_Pixels(blitter))) {
-		// Warp samples up to three pixels later in memory, possibly on the next row.
-		constexpr int neighbors = 3;
-		if (destAccess.X + destAccess.Width <= dest.Get_Width() - neighbors) {
-			destAccess.Width += neighbors;
-		} else {
-			destAccess = dest.Get_Rect();
-		}
-	}
+	const bool warp = !sharedSurface && (capture ? YR::Display::Is_Warp(sprite.view.mode) : RLE_Reads_Neighbor_Pixels(blitter));
+	// A warp can sample three pixels later in memory, crossing a row.
+	const auto destAccess = view.NeedsFullAccess(sharedSurface, warp, warp ? dest.Get_Width() : 0)
+		? dest.Get_Rect() : YR::Display::ShapeBounds(view.LocalAccess(warp));
 	YR::Display::SpriteAccessScope cpuAccess(capture ? nullptr : &dest, destAccess,
-		capture && sharedSurface ? &dest : nullptr, &shared.area);
+		capture && sharedSurface ? &dest : nullptr, &sharedArea);
 	bool gpuShapeFits = capture && zshape == &dest;
 #endif
 
@@ -569,6 +520,10 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		pt.Y -= DepthBuffer->Bounds.Y;
 		zbuffer_offset = DepthBuffer->Get_Buffer_Offset(pt);
 		zbuffer_pitch = DepthBuffer->Get_Buffer_Width();
+#if defined(YR_X64_DX11)
+		const int bottom = dcliprect.Y + ddrect.Y + ddrect.Height - DepthBuffer->Bounds.Y;
+		depth = YR::Display::CaptureGradient(zgrad).Begin(DepthBuffer->Get_Scroll(), pt.Y, bottom, zdepth, zshape != nullptr);
+#else
 		z_fraction = 0;
 		z_step_denominator = grad->StepDenominator;
 		z_step_numerator = grad->StepNumerator;
@@ -592,6 +547,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 				}
 			}
 		}
+#endif
 		if (zshape != NULL) {
 			Rect zrect = zshape->Get_Rect();
 			zshapew = zrect.Width;
@@ -604,17 +560,8 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 			if (capture && zshape->Bytes_Per_Pixel() == 1 && zshape->Stride() == zshapew) {
 				const int shapeX = zpoint.X + leftmargin;
 				const int shapeY = zpoint.Y + topmargin;
-				if (shapeY >= 0 && MIN(srect.Height, drect.Height) <= zrect.Height - shapeY) {
-					if (shapeX >= 0) {
-						gpuShapeFits = srect.Width <= zrect.Width - shapeX;
-					} else {
-						// Draw_Shape can clip the SHP but leave its Z origin to the
-						// left. A packed BSurface lock then starts in the previous
-						// row. Keep that exact byte address and the original pitch.
-						gpuShapeFits = shapeY > 0 && shapeX >= -zshapew && srect.Width <= zshapew
-							&& typeid(*zshape) == typeid(BSurface);
-					}
-				}
+				gpuShapeFits = view.DepthFits(shapeX, shapeY, zrect.Width, zrect.Height,
+					shapeX < 0 && typeid(*zshape) == typeid(BSurface));
 			}
 #endif
 		} else {
@@ -640,7 +587,11 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 		abuffer_offset = AlphaBuffer->Get_Buffer_Offset(pt);
 #endif
 		abuffer_pitch = AlphaBuffer->Get_Buffer_Width();
+#if defined(YR_X64_DX11)
+		warp_offset = YR::ECS::WarpPhase(pt.X, pt.Y);
+#else
 		warp_offset = ((pt.Y ^ pt.X) & 1) | ((pt.Y & 1) << 1);
+#endif
 	}
 
 	void * sbuffer = source.Lock();
@@ -692,31 +643,27 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 
 #if defined(YR_X64_DX11)
 	if (capture && (!zshape || gpuShapeFits)) {
-		sprite.dest = &dest;
-		sprite.destPixels = static_cast<unsigned short*>(dbuffer);
-		sprite.pitch = dstride;
-		sprite.x = origin.X;
-		sprite.y = origin.Y;
-		sprite.width = srect.Width;
-		sprite.height = height;
+		sprite.target.dest = &dest;
+		sprite.target.destPixels = static_cast<unsigned short*>(dbuffer);
+		sprite.view.pitch = dstride;
+		sprite.view.x = origin.X;
+		sprite.view.y = origin.Y;
+		sprite.view.width = srect.Width;
+		sprite.view.height = height;
 		// A nonzero source window can yield a negative margin. The RLE
 		// blitters skip tokens only for positive margins. Keep the signed
 		// value above when locating the independently offset Z shape.
-		sprite.leadSkip = leftmargin > 0 ? leftmargin : 0;
-		sprite.encoded = static_cast<const unsigned char*>(sbuffer);
-		sprite.zShape = zshape ? reinterpret_cast<const signed char*>(zshapelock) : nullptr;
-		sprite.zStride = zshapew;
-		sprite.depth = reinterpret_cast<unsigned short*>(zbuffer_offset);
-		sprite.depthStride = zbuffer_pitch;
-		sprite.alpha = reinterpret_cast<unsigned short*>(abuffer_offset);
-		sprite.alphaStride = abuffer_pitch;
-		sprite.baseZ = current_z;
-		sprite.zFraction = z_fraction;
-		sprite.zStepDenominator = z_step_denominator;
-		sprite.zStepNumerator = z_step_numerator;
-		sprite.zWrapIncrement = grad->WrapIncrement;
-		sprite.warpOffset = warp_offset;
-		const auto skipped = std::size_t(sprite.encoded - start);
+		sprite.view.leadSkip = view.LeadSkip();
+		sprite.input.encoded = static_cast<const unsigned char*>(sbuffer);
+		sprite.input.zShape = zshape ? reinterpret_cast<const signed char*>(zshapelock) : nullptr;
+		sprite.view.zStride = zshapew;
+		sprite.target.depth = reinterpret_cast<unsigned short*>(zbuffer_offset);
+		sprite.view.depthStride = zbuffer_pitch;
+		sprite.target.alpha = reinterpret_cast<unsigned short*>(abuffer_offset);
+		sprite.view.alphaStride = abuffer_pitch;
+		sprite.view.depth = depth;
+		sprite.view.warpOffset = warp_offset;
+		const auto skipped = std::size_t(sprite.input.encoded - start);
 		const bool queued = sharedSurface
 			? (!shared.capacity || skipped < shared.prefix) && YR::Display::Try_Queue_Shared_RLE(
 				sprite, shared.capacity ? shared.prefix - skipped : 0, zshape == &dest,
@@ -729,7 +676,7 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 	YR::Display::SpriteAccessScope captureFallback(capture ? &dest : nullptr, destAccess);
 	if (capture) {
 		YR::Display::Trace_Gpu_Path("rle_cpu", zshape && !gpuShapeFits ? "z_clip" : "queue", 1);
-		if (!sprite.unlitBlend) YR::Display::Shroud_Read(destAccess);
+		if (!sprite.view.unlitBlend) YR::Display::Shroud_Read(destAccess);
 	}
 #endif
 
@@ -767,11 +714,15 @@ bool RLE_Blit(Surface & dest, Rect const & dcliprect, Rect const & ddrect, Surfa
 			if (zshape != NULL) {
 				zshapelock += zshapew;
 			} else {
+#if defined(YR_X64_DX11)
+				depth.Advance();
+#else
 				z_fraction += z_step_denominator;
 				if (z_fraction >= z_step_numerator) {
 					current_z += grad->WrapIncrement;
 					z_fraction -= z_step_numerator;
 				}
+#endif
 			}
 			abuffer_offset += 2 * abuffer_pitch;
 			abuffer_offset = AlphaBuffer->Wrap_Overflow(abuffer_offset);

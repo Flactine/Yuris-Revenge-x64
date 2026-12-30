@@ -77,6 +77,10 @@ ParasiteClass::ParasiteClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	WeaponSlot = 0;
+	Owner = Victim = nullptr;
+	YR_RAW_LINK(GrappleAnim) = nullptr;
+	GrappleAnimGotInvalid = false;
+	GrappleAnimFrame = GrappleAnimDelay = GrappleState = 0;
 #endif
 	Parasites.Add(this);
 }
@@ -94,7 +98,7 @@ ParasiteClass::ParasiteClass(FootClass * owner)
 	GrappleAnimGotInvalid = false;
 	GrappleAnimFrame = 0;
 	GrappleAnimDelay = 0;
-	GrappleAnim = NULL;
+	YR_RAW_LINK(GrappleAnim) = NULL;
 	GrappleState = 0;
 	Parasites.Add(this);
 }
@@ -111,6 +115,12 @@ ParasiteClass::ParasiteClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x006293E0
 ParasiteClass::~ParasiteClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ObjectLinks::Unresolved(this)) {
+		YR_RAW_LINK(GrappleAnim) = nullptr;
+		ObjectLinks::Unregister(this);
+	}
+#endif
 	Clear_Grapple();
 	Parasites.Delete(this);
 }
@@ -151,7 +161,9 @@ void ParasiteClass::Clear_Grapple(void)
 		GrappleAnim = NULL;
 	}
 	if (GrappleAnimGotInvalid) {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		AnimPtrTracker.Delete(this);
+#endif
 		GrappleAnimGotInvalid = false;
 	}
 }
@@ -162,12 +174,16 @@ HRESULT STDMETHODCALLTYPE ParasiteClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (result >= 0) {
 		new (this) ParasiteClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectLinks::RestoreAnimationWatch(this, GrappleAnim != nullptr);
+#else
 		if (GrappleAnim != NULL) {
 			AnimPtrTracker.Add(this);
 		}
+#endif
 		Swizzle_Pointer(&Owner);
 		Swizzle_Pointer(&Victim);
-		Swizzle_Pointer(&GrappleAnim);
+		Swizzle_Pointer(&YR_RAW_LINK(GrappleAnim));
 	}
 	return(result);
 }
@@ -283,7 +299,9 @@ void ParasiteClass::UpdateSquid(void)
                     AnimClass * grapple = new AnimClass(type, coord, 0, 1, ShapeFlags_Type(0x600), 0, false);
 					if (grapple != NULL) {
 						GrappleAnim = grapple;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 						AnimPtrTracker.Add(this);
+#endif
 					}
 				}
 			}

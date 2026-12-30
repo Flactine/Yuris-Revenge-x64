@@ -15,6 +15,10 @@
 #endif
 #include "globals.h"
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ecs/spatial.h"
+#include "game/ecs/movement_path.h"
+#endif
 #include "rect.h"
 #include "drive.h"
 #include "_map.h"
@@ -861,8 +865,12 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 			TubeClass * tube = Tubes[tubenum];
 			Cell c = tube->Exit;
 			HeadToCoord = c.As_Coord();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::ECS::MovementPath::Consume<1>(LinkedTo->Path);
+#else
 			memcpy((char*)&LinkedTo->Path, (char*)&LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX-1));
 			LinkedTo->Path[CONQUER_PATH_MAX-1] = FACING_NONE;
+#endif
 			LinkedTo->CurrentTube = tubenum;
 			LinkedTo->CurrentTubeDir = FACING_FIRST;
 			Cell entry = tube->Enter;
@@ -947,12 +955,16 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 					LinkedTo->PositionCoord = newcoord;
 					CellClass * oldcellptr = &Map[oldcell];
 					CellClass * newcellptr = &Map[newcell];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					LinkedTo->IsOnBridge = YR::ECS::SpatialLayer{LinkedTo->IsOnBridge}.Cross(*oldcellptr, *newcellptr);
+#else
 					if (newcellptr->Height == oldcellptr->Height - BRIDGE_CELL_HEIGHT && newcellptr->IsUnderBridge) {
 						LinkedTo->IsOnBridge = true;
 					}
 					if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {
 						LinkedTo->IsOnBridge = false;
 					}
+#endif
 					if (LinkedTo->TClass->IsTrain) {
 						UnitClass * unit = (UnitClass *)LinkedTo;
 						if (!unit->IsFollowing) {
@@ -1083,8 +1095,12 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 								if (!LinkedTo->IsActive || LinkedTo->IsInLimbo || LinkedTo->IsFalling) return(false);
 								if (Start_Driver(c)) {
 									LinkedTo->Set_Speed(oldspeed);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+									YR::ECS::MovementPath::Consume<1>(LinkedTo->Path);
+#else
 									memcpy((char*)&LinkedTo->Path, (char*)&LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX-1));
 									LinkedTo->Path[CONQUER_PATH_MAX-1] = FACING_NONE;
+#endif
 								}
 								break;
 
@@ -1263,12 +1279,16 @@ bool DriveLocomotionClass::While_Moving(bool just_started)
 			if (coord.As_Cell() != LinkedTo->PositionCoord.As_Cell()) {
 				LinkedTo->Mark(MARK_UP);
 				LinkedTo->PositionCoord = coord;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				LinkedTo->IsOnBridge = YR::ECS::SpatialLayer{LinkedTo->IsOnBridge}.Cross(*oldcellptr, *newcellptr);
+#else
 				if (newcellptr->Height == oldcellptr->Height - BRIDGE_CELL_HEIGHT && newcellptr->IsUnderBridge) {
 					LinkedTo->IsOnBridge = true;
 				}
 				if (!newcellptr->IsUnderBridge && oldcellptr->IsUnderBridge) {
 					LinkedTo->IsOnBridge = false;
 				}
+#endif
 				LinkedTo->Mark(MARK_DOWN);
 			} else {
 				bool down = LinkedTo->IsDown;
@@ -1867,12 +1887,20 @@ bool DriveLocomotionClass::Start_Of_Move(bool &stop_processing, bool retry, bool
 					return Start_Of_Move(stop_processing, retry, true);
 				}
 			} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				YR::ECS::MovementPath::Consume<2>(LinkedTo->Path);
+#else
 				memcpy(&LinkedTo->Path[0], &LinkedTo->Path[2], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX - 2));
 				LinkedTo->Path[CONQUER_PATH_MAX - 2] = FACING_NONE;
+#endif
 				LinkedTo->IsPlanningToLook = true;
 			}
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::ECS::MovementPath::Consume<1>(LinkedTo->Path);
+#else
 			memcpy(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX - 1));
+#endif
 		}
 
 		LinkedTo->Path[CONQUER_PATH_MAX - 1] = FACING_NONE;

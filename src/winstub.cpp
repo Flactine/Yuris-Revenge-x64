@@ -606,7 +606,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #if defined(YR_X64_DX11)
-			if (WindowPresentation::GameWindow.On_Paint(hwnd, Read_Window_Frame)) return 0;
+			if (WindowPresentation::GameWindow.On_Paint(hwnd)) return 0;
 			if (hwnd == MainWindow) {
 				ValidateRect(hwnd, nullptr);
 				return 0;

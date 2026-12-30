@@ -123,6 +123,64 @@ static void CheckCommonProduction(HouseClass &owner)
     const auto spent = owner.CreditsSpent;
     const int credits = owner.Credits;
     {
+        // Enter via an actual duration query so rate calculation, ownership
+        // indexing and the native order timer all participate in the callback.
+        struct TimedOrder final : UnitTypeClass {
+            enum class Change { None, Pause, Remove, Reset, Forget };
+            mutable Change action{};
+            mutable int queries{};
+            HouseClass* owner{};
+            FactoryClass* current{};
+            using UnitTypeClass::UnitTypeClass;
+            ObjectClass* Create_One_Of(HouseClass* h) const override { return new Product(*this,*h,RTTI_UNIT); }
+            int Time_To_Build() const override {
+                ++queries;
+                const auto request=action;
+                action=Change::None;
+                if (request==Change::Pause) current->Suspend(true);
+                if (request==Change::Remove) {
+                    ProductionIndex::Retime(*owner);
+                    ProductionIndex::Remove(*current);
+                    ProductionIndex::Register(*current);
+                    ProductionIndex::ProductChanged(*current);
+                }
+                if (request==Change::Reset) ProductionIndex::Rebuild();
+                if (request==Change::Forget) ProductionIndex::Forget(*owner);
+                return 108;
+            }
+        } timed("E12_RATE");
+        timed.Cost=100;
+        timed.BuildLimit=INT_MAX;
+        timed.owner=&owner;
+        FactoryClass first,later;
+        timed.current=&first;
+        Check(first.Set(timed,owner,false) && later.Set(timed,owner,false),
+            "E12 two native orders share the callback rate policy");
+        timed.action=TimedOrder::Change::Pause;
+        Check(Orders::TryStart(first,false)==P::StartResult::Rejected && first.Is_Suspended() &&
+            !first.Is_Building() && !first.Completion(),"E12 pausing in a speed query revokes its pending start");
+        Check(Orders::Start(first,false) && Orders::Start(later,false),
+            "E12 paused orders can start normally after the callback");
+        timed.queries=0;
+        timed.action=TimedOrder::Change::Remove;
+        ProductionIndex::Retime(owner);
+        Check(timed.queries==2 && owner.Factory_Producing_This(&timed)==&later,
+            "E12 nested power refresh cannot repeat the old lane or visit a replacement in the same pass");
+        timed.queries=0;
+        timed.action=TimedOrder::Change::Reset;
+        ProductionIndex::Retime(owner);
+        Check(timed.queries==1 && owner.Factory_Producing_This(&timed)==&first,
+            "E12 restore during a rate query stops the detached owner pass");
+        timed.queries=0;
+        timed.action=TimedOrder::Change::Forget;
+        ProductionIndex::Retime(owner);
+        Check(timed.queries==1 && !owner.Factory_Producing_This(&timed),
+            "E12 owner retirement stops the active rate query before the remaining lanes");
+        ProductionIndex::Rebuild();
+        Check(first.Abandon() && later.Abandon() && owner.Credits==credits && owner.CreditsSpent==spent,
+            "E12 re-entrant speed queries leave both unbilled orders cancellable");
+    }
+    {
         HouseClass rival(owner.Class);
         InfantryOrder thief("IDXTHIEF");
         thief.IsVehicleThief = true;

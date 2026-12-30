@@ -22,6 +22,7 @@
 #include "map.h"
 #include "cell.h"
 #include "ccrand.h"
+#include "ecs/income_turn.h"
 #include <climits>
 #include <cmath>
 
@@ -298,19 +299,21 @@ int Withdraw(HouseClass &owner, int amount)
     const int before = owner.Available_Money();
     if (amount <= 0 || before <= 0) return 0;
     const int target = amount < before ? before - amount : 0;
-    while (owner.StorageSupply && owner.Available_Money() > target) {
+    int remaining = before;
+    while (owner.StorageSupply && remaining > target) {
         auto &b = *owner.StorageSupply;
         const int slot = b.Storage.First_Used_Slot();
         if (slot < 0 || slot >= Tiberiums.Count()) break;
         const double rate = Tiberiums[slot]->CreditValue * double(owner.Class->IncomeMult);
-        const float take = rate > 0 ? float(std::ceil((owner.Available_Money() - target) / rate))
+        const float take = rate > 0 ? float(std::ceil((remaining - target) / rate))
             : b.Storage.Get_Amount(slot);
         const float removed = b.Storage.Decrease_Amount(take, slot);
         if (!(removed > 0)) break;
         owner.Tiberium.Decrease_Amount(removed, slot);
         Changed(owner, b);
+        // Storage valuation rounds by resource. Refresh once per actual change.
+        remaining = owner.Available_Money();
     }
-    const int remaining = owner.Available_Money();
     const int change = remaining < target
         ? YR::Common::Economy::Engine::SettleCredits(owner, target - remaining).actual : 0;
     return before - remaining - change;
@@ -373,15 +376,15 @@ void Capture(BuildingClass &b, HouseClass &newOwner)
     Adjust(newOwner, b, startup);
 }
 
-void Tick(BuildingClass &b)
+void Settle(BuildingClass& b, bool baseDue, bool upgradesDue)
 {
     auto &cash = b.Cash;
     long long total = 0;
-    if (b.Class->ProduceCashDelay > 0 && b.CashProductionTimer == 0) {
+    if (baseDue) {
         total = b.Class->ProduceCashAmount;
         b.CashProductionTimer = b.Class->ProduceCashDelay;
     }
-    if (cash.Next && Frame >= cash.Next) {
+    if (upgradesDue) {
         for (int i = 0; i < BUILDING_UPGRADE_MAX; ++i) {
             auto &due = cash.Due[i];
             if (due && Frame >= due) {

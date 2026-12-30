@@ -752,6 +752,8 @@ Rect YR::PerfHud::Panel::Draw(Surface& destination, const Rect& view, int bottom
 #include "bench.hh"
 #if defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "game/battle_view.h"
+#include "game/ecs/view_transition.h"
 #include "game/gpu_chrono.h"
 #include "game/menu_blit.h"
 #include "globals.h"
@@ -1091,6 +1093,16 @@ void GScreenClass::Render(void)
     YR::Common::Engine::PresentationScope displayScope;
 #endif
 #if defined(YR_X64_DX11)
+	// Retire the old perspective before any frame can borrow its retained
+	// terrain, radar, sidebar or prepared draw commands. Nested renders of
+	// the same perspective must not revoke the outer frame.
+	static thread_local YR::ECS::ViewTransition perspective;
+	const bool activeWorld = GameActive && ScenarioActive && TacticalActive;
+	if (activeWorld && perspective.Observe(YR::Display::CurrentBattleView(),
+			PlayerPtr ? PlayerPtr->Fetch_ID() : -1, Scen && Scen->Special.IsFogOfWar)) {
+		YR::Display::battleHud.mask = 0;
+		if (DrawFlags != GS_REDRAW_ALL) Flag_To_Redraw(GS_REDRAW_ALL);
+	}
 	Begin_Cinema_Frame();
 	if (YR::Display::lightingPanel.ReadyToSave()) YR::Display::Save_Lighting_Settings();
 	const bool drawTactical = !FUN_0053BAE0();

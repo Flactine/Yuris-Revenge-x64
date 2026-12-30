@@ -49,6 +49,9 @@ class XSurface : public Surface
 		virtual void * Lock(Point2D = Point2D(0, 0)) const override {LockCount++;return(NULL);}
 		virtual bool Unlock(void) const override {LockCount--;return(true);}
 		virtual bool Is_Locked(void) const override {return(LockCount != 0);}
+#if defined(YR_X64_DX11)
+		bool Can_Defer_Primitive() const noexcept;
+#endif
 
 		virtual int Bytes_Per_Pixel(void) const override = 0;
 		virtual int Stride(void) const override = 0;

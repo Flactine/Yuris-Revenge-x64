@@ -50,6 +50,12 @@
 #include "mouse.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/cell_spread.h"
+#include "game/ecs/area_entry.h"
+#include "game/ecs/area_delivery.h"
+#include "game/ecs/area_aftermath.h"
+#include "game/ecs/combat_art.h"
+#include "game/ecs/armor_damage.h"
+#include "game/common_space.h"
 #include <unordered_set>
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/sea_coverage.h"
@@ -107,9 +113,9 @@
 // SYNTHETIC: GAMEMD 0x00489160 SYMBOL
 // _$E80
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 static int DamageAfterArmor(int,WarheadTypeClass const*,ArmorType,int,bool=false);
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#else
 namespace {
 thread_local const WarheadTypeClass* particleOrigin;
 struct ParticleOrigin {
@@ -133,10 +139,8 @@ bool GameExtensions::Battle::LightStyle(const WarheadTypeClass* wh,YR_BPointV1 p
 	e.data.scene.brightness=fps;
 	e.data.scene.type_name=wh ? wh->Name() : nullptr;
 	const auto r=Decide(e);
-	if (r.value<0) return detail;
-	if (!r.value || r.vx==1. || (r.vx>0. && Sim_Random_Pick(0,999999)<r.vx*1000000.)) return false;
-	if (r.value==2) flags=(flags&~15u)|1u;
-	return true;
+	return YR::ECS::CombatLight::Style(r.value,r.vx,detail,flags,
+		[](int lo,int hi) {return Sim_Random_Pick(lo,hi);});
 }
 bool GameExtensions::Battle::AllowFlash(unsigned kind,const WarheadTypeClass* wh,
     YR_BPointV1 p,int damage,unsigned flags) noexcept
@@ -181,11 +185,22 @@ bool GameExtensions::Battle::AllowAlpha(const ObjectClass& obj) noexcept
         particleOrigin->Fetch_ID() : -1;
     return Reduce(e,0,1)!=0;
 }
+namespace {
+int ResolveArmor(YR::ECS::ArmorHit hit,const WarheadTypeClass& warhead,ArmorType armor)
+{
+	return hit.Resolve([&] {
+		return YR::ECS::ArmorProfile{warhead.SpreadFactor,warhead.PercentAtMax,
+			warhead.Versus(armor),Rule->MaxDamage};
+	});
+}
+} // namespace
+
 int GameExtensions::Battle::EstimateDamage(int raw,const WarheadTypeClass* wh,
     const TechnoClass& t,int distance) noexcept
 {
-    return Scen && Rule && !Scen->Special.IsInert && wh && t.TClass && raw
-        ? DamageAfterArmor(raw,wh,t.TClass->Armor,distance) : 0;
+	if (!raw || !wh || !Scen || !Rule || Scen->Special.IsInert) return 0;
+	const auto* type=t.TClass;
+	return type ? ResolveArmor({raw,distance},*wh,type->Armor) : 0;
 }
 void GameExtensions::Battle::CombatPreview(const TechnoClass* victim,const TechnoClass* source,
     const HouseClass* owner,const WarheadTypeClass* wh,int raw,int distance) noexcept
@@ -201,22 +216,27 @@ void GameExtensions::Battle::CombatPreview(const TechnoClass* victim,const Techn
 // FUNCTION: GAMEMD 0x00489180
 int Modify_Damage(int damage, WarheadTypeClass const * warhead, ArmorType armor, int distance)
 {
-	if (!damage || Scen->Special.IsInert || warhead == NULL) return(0);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (GameExtensions::Battle::Enabled(YR_B_ARMOR))
-		damage=GameExtensions::Battle::Damage(YR_B_ARMOR,nullptr,nullptr,nullptr,damage,
-			warhead->Fetch_ID(),distance,int(armor));
-    if (damage<0 && GameExtensions::Battle::Enabled(YR_B_SIGNED_ARMOR)) {
-        using namespace GameExtensions::Battle;
-        auto e=Native(YR_B_SIGNED_ARMOR,0,nullptr);
-        e.owner.generation=YR::Common::Scenario().generation;
-        e.data.signed_damage={damage,warhead->Fetch_ID(),int(armor),distance};
-        if (Reduce(e,0,1)) return DamageAfterArmor(damage,warhead,armor,distance,true);
-    }
-#endif
+	using namespace GameExtensions::Battle;
+	if (!damage || !warhead || !Scen || !Rule || Scen->Special.IsInert) return 0;
+	const auto hit=YR::ECS::ArmorHit::Adjust(damage,distance,[&](int raw) {
+		if (!Enabled(YR_B_ARMOR)) return raw;
+		return Damage(YR_B_ARMOR,nullptr,nullptr,nullptr,raw,warhead->Fetch_ID(),distance,int(armor));
+	},[&](int amount) {
+		if (!Enabled(YR_B_SIGNED_ARMOR)) return false;
+		auto e=Native(YR_B_SIGNED_ARMOR,0,nullptr);
+		e.owner.generation=YR::Common::Scenario().generation;
+		e.data.signed_damage={amount,warhead->Fetch_ID(),int(armor),distance};
+		return Reduce(e,0,1)!=0;
+	});
+	return ResolveArmor(hit,*warhead,armor);
+#else
+	if (!damage || Scen->Special.IsInert || warhead == NULL) return(0);
     return DamageAfterArmor(damage,warhead,armor,distance);
+#endif
 }
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 static int DamageAfterArmor(int damage,WarheadTypeClass const* warhead,ArmorType armor,int distance,bool signedScale)
 {
 	if (damage < 0 && !signedScale) {
@@ -226,33 +246,16 @@ static int DamageAfterArmor(int damage,WarheadTypeClass const* warhead,ArmorType
 
 	float fdamage = (float)damage;
 	float fmin = fdamage * warhead->PercentAtMax;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    if (signedScale) {
-        // Preserve both native truncation points. Avoid negating INT_MIN
-        // and avoid converting out-of-range products to signed integers.
-        const auto truncate=[](double v) {
-            if (v!=v) return 0;
-            return v>=INT_MAX ? INT_MAX : v<=-INT_MAX ? -INT_MAX : int(v);
-        };
-        const int span=truncate(warhead->SpreadFactor*256.0f);
-        if (span && fmin!=fdamage)
-            damage=truncate((fdamage-fmin)*float(int64_t(span)-distance)/span+fmin);
-        return (std::min)(truncate(damage*warhead->Versus(armor)),int(Rule->MaxDamage));
-    }
-#endif
 	int spread = (int)(warhead->SpreadFactor * 256.0f);
 	if (fmin != fdamage && spread) {
 		damage = (int)((fdamage - fmin) * (spread - distance) / spread + fmin);
 	}
 
 	damage = MAX(damage, 0);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	damage = (int)(damage * warhead->Versus(armor));
-#else
 	damage = (int)(damage * warhead->Modifier[armor]);
-#endif
 	return(MIN(damage, Rule->MaxDamage));
 }
+#endif
 
 // FUNCTION: GAMEMD 0x00489270
 void Chain_Reaction_Damage(Cell const & cell)
@@ -260,18 +263,20 @@ void Chain_Reaction_Damage(Cell const & cell)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (unsigned(cell.X) >= MAP_CELL_W || unsigned(cell.Y) >= MAP_CELL_H || !Map.Is_Valid(cell)) return;
 	auto &tile = Map[cell];
-	if (tile.Overlay < 0 || tile.OverlayData <= 1 || !OverlayTypes[tile.Overlay]->IsChainReaction) return;
+	if (unsigned(tile.Overlay)>=unsigned(OverlayTypes.Count()) || tile.OverlayData <= 1 || !OverlayTypes[tile.Overlay]->IsChainReaction) return;
 	const int id = tile.Tiberium_Type_Here();
-	if (id < 0 || id >= Tiberiums.Count() || Scen->RandomNumber(0, 99) >= 5 * tile.OverlayData) return;
+	if (id < 0 || id >= Tiberiums.Count()) return;
+	using YR::ECS::SpreadOverlay;
+	const auto draw=[](int lo,int hi) {return Scen->RandomNumber(lo,hi);};
+	const int levels=SpreadOverlay::Consume(tile.OverlayData,draw);
+	if (!levels) return;
 	const auto *ore = Tiberiums[id];
-	const int levels = tile.OverlayData / 2;
 	const auto *warhead = ore->ExplosionWarhead ? ore->ExplosionWarhead : Rule->C4Warhead;
 	const auto pos = tile.Center_Coord();
 	tile.Reduce_Tiberium(levels); // also schedules regrowth of previously full cells
-	const auto power = static_cast<long long>(ore->Power) * levels;
-	if (warhead && power > 0) {
-		const int damage = power > INT_MAX ? INT_MAX : int(power);
-		if (const auto *anim = Combat_Anim(damage > INT_MAX / 4 ? INT_MAX : damage * 4, warhead, tile.Land_Type(), pos))
+	const int damage=SpreadOverlay::Power(ore->Power,levels);
+	if (warhead && damage>0) {
+		if (const auto *anim = Combat_Anim(SpreadOverlay::ArtPower(damage), warhead, tile.Land_Type(), pos))
 			Mark_Bright_Anim(new AnimClass(anim, pos, 0, 1, ShapeFlags_Type(0x600), 0), warhead);
 		Explosion_Damage(pos, damage, nullptr, warhead, false);
 	}
@@ -281,8 +286,9 @@ void Chain_Reaction_Damage(Cell const & cell)
 		const Cell next = ::Adjacent_Cell(cell, FacingType(dir));
 		if (unsigned(next.X) >= MAP_CELL_W || unsigned(next.Y) >= MAP_CELL_H || !Map.Is_Valid(next)) continue;
 		auto &neighbor = Map[next];
-		if (neighbor.OverlayData > 2 && neighbor.Tiberium_Type_Here() != TIBERIUM_NONE && Scen->RandomNumber(0, 99) < 80)
-			new AnimClass(Rule->ChainReactionAnim, neighbor.Center_Coord(), Scen->RandomNumber(15, 120), 1, ShapeFlags_Type(0x600), 0);
+		const int delay=SpreadOverlay::Delay(neighbor.OverlayData>2 && neighbor.Tiberium_Type_Here()!=TIBERIUM_NONE,draw);
+		if (delay)
+			new AnimClass(Rule->ChainReactionAnim, neighbor.Center_Coord(), delay, 1, ShapeFlags_Type(0x600), 0);
 	}
 #endif
 }
@@ -331,8 +337,7 @@ static bool FieldAmmo(const Coord& center, int damage, TechnoClass* source,
                       const WarheadTypeClass& wh, HouseClass* owner, int mode)
 {
 	using namespace GameExtensions::Battle;
-	const bool flat=mode==YR_B_FIELD_CYLINDER;
-	const double radius=double(wh.SpreadFactor)*CELL_LEPTON_W;
+	const YR::ECS::AmmoVolume volume{center,double(wh.SpreadFactor)*CELL_LEPTON_W,mode==YR_B_FIELD_CYLINDER};
 	const auto origin=center.As_Cell();
 	const int rings=AreaDamage::Radius(wh.SpreadFactor);
 	std::optional<std::unordered_set<int>> seen;
@@ -343,16 +348,9 @@ static bool FieldAmmo(const Coord& center, int damage, TechnoClass* source,
 		const bool building=unit.Fetch_RTTI()==RTTI_BUILDING;
 		if (building && (!tile || static_cast<BuildingClass&>(unit).Class->IsInvisibleInGame)) return;
 		const Coord point=building ? tile->Center_Coord() : unit.PositionCoord;
-		const double dx=double(point.X)-center.X,dy=double(point.Y)-center.Y;
-		const double dz=flat ? 0. : double(point.Z)-center.Z;
-		double squared=dx*dx+dy*dy+dz*dz;
-		double reach=radius;
-		if (building && tile->CellID==origin) {
-			if (-dz<=LEVEL_LEPTON_H) squared=0.;
-			else reach+=LEVEL_LEPTON_H;
-		}
-		if (!tile && unit.Fetch_RTTI()==RTTI_AIRCRAFT) squared*=.25;
-		if (squared>reach*reach) return;
+		const double squared=volume.SquaredDistance(point,building && tile->CellID==origin,
+			!tile && unit.Fetch_RTTI()==RTTI_AIRCRAFT);
+		if (squared<0.) return;
 		if (!seen) seen.emplace();
 		if (!seen->insert(unit.Fetch_ID()).second) return;
 		if (ImpactAmmo(mode,unit,source,owner,wh,damage,int(std::sqrt(squared)),
@@ -363,23 +361,259 @@ static bool FieldAmmo(const Coord& center, int damage, TechnoClass* source,
 	while (cells.Next(at)) {
 		if (!Map.Is_Valid(at)) continue;
 		auto& tile=Map[at];
-		auto* deck=tile.Cell_Bridge_Occupier();
-		for (auto* item=tile.Cell_Occupier();item || deck;item=item->Next) {
-			if (!item) { item=deck; deck=nullptr; }
+		YR::ECS::BlastOccupiers<ObjectClass> occupants{tile.Cell_Occupier(),tile.Cell_Bridge_Occupier()};
+		while (auto* item=occupants.Next()) {
 			if (item->Is_Techno()) visit(*static_cast<TechnoClass*>(item),&tile);
 		}
 	}
-	const int extent=(std::max)(1,AreaDamage::Radius(wh.SpreadFactor*2.f));
-	const int lo=AircraftTracker.GetVectorIndex(Cell(origin.X-extent,origin.Y-extent));
-	const int hi=AircraftTracker.GetVectorIndex(Cell(origin.X+extent,origin.Y+extent));
-	for (int y=lo/20;y<=hi/20;++y) {
-		for (int x=lo%20;x<=hi%20;++x) {
-			auto& bin=AircraftTracker.TrackerVectors[x+y*20];
-			for (int i=0;i<bin.Count();++i) if (bin[i]) visit(*bin[i],nullptr);
-		}
-	}
+	YR::ECS::VisitBlastAir(AircraftTracker,origin,AreaDamage::Radius(wh.SpreadFactor*2.f),
+		[&](TechnoClass* unit) { visit(*unit,nullptr); });
 	return changed;
 }
+
+namespace {
+// Synchronous entry adapter. Each nested explosion gets its own critical
+// draw slots and actor identity; the original house remains attributable.
+struct NativeAreaEntry {
+	const Coord& at;
+	const WarheadTypeClass& wh;
+	TechnoClass*& source;
+	HouseClass* owner;
+	int damage;
+	bool research;
+	const GameExtensions::Directional::Shot* projectile;
+	GameExtensions::Battle::BlastDraws& draws;
+	const YR::Common::Combat::Engine::Identity& attacker;
+
+	void RefreshSource() const {
+		if (source && !attacker.Matches(source)) source=nullptr;
+	}
+
+	int MapEffects() const {
+		using namespace GameExtensions::Battle;
+		if (!Enabled(YR_B_MAP_IMPACT) && !Enabled(YR_B_HIT_CREDITS)) return -1;
+		const int ore=MapImpact(wh,source,owner,{at.X,at.Y,at.Z},damage);
+		RefreshSource();
+		return ore;
+	}
+
+	bool Ordinary() const {
+		return YR::ECS::AreaEntry::Ordinary(wh,damage,research);
+	}
+
+	int AmmoQuery(bool field) const {
+		using namespace GameExtensions::Battle;
+		auto e=Native(field ? YR_B_FIELD_AMMO : YR_B_SPREAD_AMMO,0,
+			owner ? owner : source ? source->House : nullptr,source);
+		if (field) e.kind=YR_B_FIELD_QUERY;
+		e.position={at.X,at.Y,at.Z};
+		e.data.impact_ammo.warhead=wh.Fetch_ID();
+		e.data.impact_ammo.spread=wh.SpreadFactor;
+		e.data.impact_ammo.damage=damage;
+		return Reduce(e,0,field ? YR_B_FIELD_CYLINDER : 1);
+	}
+
+	int FieldMode() const {
+		return wh.SpreadFactor>0 && std::isfinite(wh.SpreadFactor) &&
+			GameExtensions::Battle::Enabled(YR_B_FIELD_AMMO) && Map.Is_Valid(at.As_Cell()) ? AmmoQuery(true) : 0;
+	}
+
+	bool ApplyField(int mode) const {
+		const bool hit=FieldAmmo(at,damage,source,wh,owner,mode);
+		RefreshSource();
+		return hit;
+	}
+
+	bool Critical() const {
+		using namespace GameExtensions::Battle;
+		draws.center={at.X,at.Y,at.Z};
+		draws.positioned=true;
+		if (!MayDetonateCritical(wh)) return false;
+		const bool active=BeginCriticalBlast(draws,draws.center,source,owner,wh,damage,projectile);
+		RefreshSource();
+		return active;
+	}
+
+	bool SpreadAmmo() const {
+		using namespace GameExtensions::Battle;
+		return wh.SpreadFactor>0 && Enabled(YR_B_SPREAD_AMMO) && Enabled(YR_B_IMPACT_AMMO) && AmmoQuery(false);
+	}
+
+	bool BreakShield() const { return GameExtensions::Shield::ProbesBreak(wh); }
+};
+
+bool Burrowed(ObjectClass* object) {
+	return object && object->Is_Foot() &&
+		YR::ECS::AreaPresence::Underground(*static_cast<FootClass*>(object),LAYER_UNDERGROUND);
+}
+
+struct NativeAreaTarget {
+	const NativeAreaEntry& blast;
+	const YR::ECS::AreaHit& record;
+	const GameExtensions::Directional::ImpactArt* art;
+	ObjectClass* object;
+	TechnoClass* unit;
+	HouseClass* curtainOwner;
+	int amount, distance;
+	bool underground;
+
+	bool Present() const {
+		if (underground) return Burrowed(object);
+		if (record.carrier<0) return object->IsDown && !object->IsInLimbo;
+		const auto* host=TargetTracker.Find_Index(record.carrier);
+		if (!host || host->Registration!=record.carrierRegistration || !host->Data ||
+			host->Data->Fetch_RTTI()!=RTTI_UNIT || object->Fetch_RTTI()!=RTTI_UNIT) return false;
+		return YR::ECS::AreaPresence::Suspended(*static_cast<UnitClass*>(object),
+			*static_cast<const UnitClass*>(host->Data),GameExtensions::Units::IsPayload);
+	}
+
+	bool Refresh() const {
+		blast.RefreshSource();
+		return record.LiveTarget() && object->IsActive && object->Strength>0 && Present();
+	}
+
+	void Timing() const {
+		GameExtensions::Battle::TargetTiming(YR_B_AT_DETONATION,*unit,blast.source,blast.owner,blast.wh,
+			amount,distance,blast.draws.center);
+	}
+	bool Fracture() const {
+		return GameExtensions::Shield::DetonationBreak(*unit,blast.source,blast.wh,amount,distance);
+	}
+	bool Trigger() const {
+		return GameExtensions::Battle::TriggerHit(blast.draws,*unit,blast.source,blast.owner,
+			blast.wh,amount,distance,blast.projectile);
+	}
+	bool Release() const {
+		return GameExtensions::Battle::ReleaseHit(*unit,blast.source,blast.owner,blast.wh,amount);
+	}
+	bool Ammo() const {
+		// Per-hit ammo uses raw blast strength even for a merged building.
+		return GameExtensions::Battle::ImpactAmmo(YR_B_AREA_HIT,*unit,blast.source,blast.owner,
+			blast.wh,blast.damage,distance,blast.draws.center);
+	}
+	bool Emp() const { return AresEMP::Apply(*unit,blast.wh,blast.source,blast.owner); }
+	bool Damage() const {
+		int value=amount;
+		GameExtensions::Directional::Hit bearing(blast.projectile,object,value,art);
+		const Cell cell=blast.at.As_Cell();
+		GameExtensions::Counters::BlastLocation center(object,&blast.wh,cell.X,cell.Y);
+		const auto result=object->Take_Damage(value,distance,&blast.wh,blast.source,false,false,blast.owner);
+		return result==RESULT_DESTROYED || result==RESULT_ALREADY_DESTROYED;
+	}
+	void Curtain() const { AresOperator::Curtain(*unit,blast.wh,curtainOwner); }
+};
+
+// Commit world mutations in place. A collapse or a barrel detonation can
+// change the terrain seen by the very next step of the same explosion.
+struct NativeAftermath {
+	const NativeAreaEntry& blast;
+	Cell cell;
+	int ground;
+	bool bridge;
+
+	void Rock() const {
+		using YR::ECS::BlastRock;
+		if (!blast.wh.IsRocker) return;
+		const auto& at=blast.at;
+		blast.RefreshSource();
+		const double force=GameExtensions::Battle::Rock(blast.wh,blast.source,{at.X,at.Y,at.Z},
+			blast.damage,BlastRock::Force(blast.damage));
+		if (!(force>0.3)) return;
+		blast.RefreshSource();
+		BlastRock::Cells(cell,blast.wh.SpreadFactor>0.f,blast.source!=nullptr,[&](Cell id,bool directed) {
+			const auto* tile=YR::Common::Space::Lookup(Map,id);
+			if (!tile) return;
+			for (auto* obj=tile->Cell_Occupier(bridge);obj;obj=obj->Next) {
+				if (auto* unit=Dynamic_Cast<TechnoClass*>(obj)) {
+					const auto origin=directed ? BlastRock::Offset(unit->PositionCoord,blast.source->PositionCoord) : at;
+					unit->vt_entry_3D8(origin,float(force),false);
+				}
+			}
+		});
+	}
+
+	void Cliff() const {
+		if (Rule->FixDestroyableCliffs && Map[cell].Is_Tile_Destroyable_Cliff() && Percent_Chance(Rule->CollapseChance))
+			Map.Collapse_Cliff(&Map[cell]);
+	}
+
+	void Water() const {
+#if defined(YR_X64_DX11)
+		// A single visual impulse, independent of the number of targets.
+		const auto& at=blast.at;
+		if (blast.damage>0 && YR::Display::waterSettings.enabled.load(std::memory_order_relaxed) &&
+			YR::Display::waterSettings.waves.load(std::memory_order_relaxed)>0 &&
+			YR::ECS::BlastAftermath::Wave(Map[cell],at.Z,ground) && TacticalMap) {
+			const auto pixel=TacticalMap->Coord_To_Pixel_Absolute(Coord(at.X,at.Y,ground));
+			YR::Display::waterImpacts.Add(pixel.X,pixel.Y,blast.damage,unsigned(Frame));
+		}
+#endif
+	}
+
+	void Bridges() const {
+		using YR::ECS::BridgeStrike;
+		using Tile=IsometricTileTypeClass;
+		if (!Scen->Special.IsDestroyBridges || !blast.wh.IsWallDestroyer) return;
+		auto& tile=Map[cell];
+		const BridgeStrike strike{blast.wh.Impact.DestroysBridge(&blast.wh==Rule->IonCannonWarhead),blast.damage};
+		const auto draw=[] {return Random_Pick(1,Rule->BridgeStrength);};
+		const auto clear=[&] {tile.BecomeUntargetable();};
+		const auto elevated=[&](bool rail) {
+			if (tile.IsUnderBridge && !tile.IsBridgeDeck && !tile.BridgeDeckCell) return;
+			const auto* deck=tile.Get_Bridge_Deck_CellClass();
+			const int part=tile.ITType-(rail ? Tile::TrainBridgeSet : Tile::BridgeSet)+1;
+			if (!(deck && (rail ? deck->Is_Overlay_Rail_Bridge() : deck->Is_Overlay_Bridge())) &&
+				!BridgeStrike::Middle(part,Tile::BridgeMiddle1,Tile::BridgeMiddle2)) return;
+			if (tile.IsUnderBridge && !BridgeStrike::InHeight(blast.at.Z,tile.Height)) return;
+			strike.Apply(true,draw,[&] {return Map.Damage_Bridge(cell);},clear,[&] {
+				if (!TacticalMap) return;
+				Point2D point;
+				TacticalMap->Coord_To_Pixel(blast.at,point);
+				const int half=rail ? 96 : 128;
+				TacticalMap->Register_Dirty_Area(Rect(point.X-half,point.Y-half,half*2,half*2),false);
+			});
+		};
+		elevated(false);
+		elevated(true);
+		if (tile.Is_Overlay_Low_Bridge())
+			strike.Apply(false,draw,[&] {return Map.Damage_Low_Bridge(cell);},clear,[]{});
+		if (tile.Overlay>=0xCD && tile.Overlay<=0xE6)
+			strike.Apply(false,draw,[&] {return Map.FUN_0057CCF0(cell);},clear,[]{});
+	}
+
+	bool Explosive() const {
+		const int id=Map[cell].Overlay;
+		return unsigned(id)<unsigned(OverlayTypes.Count()) && blast.damage>Rule->OverlayExplodeThreshold &&
+			OverlayTypes[id]->IsExplosive;
+	}
+	void RemoveBarrel() const {
+		auto& tile=Map[cell];
+		tile.Register_For_Redraw();
+		tile.Overlay=OVERLAY_NONE;
+		tile.Recalc_Attributes(-1);
+		Map.Update_Cell_Zone(tile.CellID);
+		Map.Update_Cell_Subzones(tile.CellID);
+		tile.BecomeUntargetable();
+	}
+	void DetonateBarrel() const {
+		Mark_Bright_Anim(new AnimClass(Rule->BarrelExplode,blast.at,0,1,
+			ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER),0,false),Rule->C4Warhead);
+		Explosion_Damage(blast.at,Rule->AmmoCrateDamage,nullptr,Rule->C4Warhead,true,blast.owner);
+	}
+	int DebrisCount() const {return Rule->BarrelDebris.Count();}
+	bool Chance(int percent) const {return Percent_Chance(percent);}
+	void Debris(int i) const {new VoxelAnimClass(Rule->BarrelDebris[i],blast.at,0);}
+	void Smoke() const {
+		(new ParticleSystemClass(Rule->BarrelParticle,blast.at,0,0,COORD_NONE))->Spawn_Held_Particle(blast.at,blast.at);
+	}
+	void Particles() const {
+		if (!blast.wh.Particle) return;
+		const ParticleOrigin origin(&blast.wh);
+		auto* psys=new ParticleSystemClass(blast.wh.Particle,blast.at,0,0,COORD_NONE,blast.owner);
+		psys->Spawn_Held_Particle(blast.at,blast.at);
+	}
+};
+} // namespace
 #endif
 
 // FUNCTION: GAMEMD 0x00489280
@@ -391,21 +625,23 @@ int __fastcall Explosion_Damage(
 	bool chain,
 	HouseClass *house)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	int distance;
+#endif
 	ObjectClass *object;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	AreaDamage::Hits groups;
 	const GameExtensions::Directional::ImpactArt* impactArt=nullptr;
 	const auto* projectile=GameExtensions::Directional::Explosion::Take(&impactArt);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (warhead && GameExtensions::Battle::Enabled(YR_B_AREA))
+	const YR::Common::Combat::Engine::Identity attacker(source);
+	if (warhead && GameExtensions::Battle::Enabled(YR_B_AREA)) {
 		strength=GameExtensions::Battle::Damage(YR_B_AREA,source,nullptr,house,strength,
 			warhead->Fetch_ID(),0);
-#endif
+		if (source && !attacker.Matches(source)) source=nullptr;
+	}
 #else
 	DynamicVectorClass<DamageGroup *> groups;
-#endif
 	int i;
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto* policy=warhead ? GameExtensions::RuleViews::Impact(warhead->Name()) : nullptr;
@@ -417,54 +653,18 @@ int __fastcall Explosion_Damage(
 	}
 	if (researcher && (!researcher->Class || researcher->Class->IsMultiplayPassive)) researcher=nullptr;
 	if (!warhead || Scen->Special.IsInert) return 1;
-	const int oreLevels=GameExtensions::Battle::MapImpact(*warhead,source,house,
-		{coord.X,coord.Y,coord.Z},strength);
+	GameExtensions::Battle::BlastDraws hitDraws;
+	NativeAreaEntry request{coord,*warhead,source,house,strength,researcher!=nullptr,projectile,hitDraws,attacker};
+	const auto entry=YR::ECS::AreaEntry::Begin(request);
 	const auto sea=GameExtensions::Sea::unified && GameExtensions::RulesActive() ?
 		GameExtensions::Sea::Impact(warhead) : GameExtensions::Sea::ImpactRule{};
 	const bool seaPulse=sea.rise && sea.frames!=0;
-	const bool ordinary=strength || warhead->AllowZeroDamage || warhead->EMPDuration || warhead->CurtainDuration || researcher;
-	bool fieldHit=false;
-	int fieldMode=0;
-	if (warhead->SpreadFactor>0 && std::isfinite(warhead->SpreadFactor) &&
-		GameExtensions::Battle::Enabled(YR_B_FIELD_AMMO) && Map.Is_Valid(coord.As_Cell())) {
-		using namespace GameExtensions::Battle;
-		auto query=Native(YR_B_FIELD_AMMO,0,house ? house : source ? source->House : nullptr,source);
-		query.kind=YR_B_FIELD_QUERY;
-		query.position={coord.X,coord.Y,coord.Z};
-		query.data.impact_ammo.warhead=warhead->Fetch_ID();
-		query.data.impact_ammo.spread=warhead->SpreadFactor;
-		query.data.impact_ammo.damage=strength;
-		fieldMode=Reduce(query,0,YR_B_FIELD_CYLINDER);
-		if (fieldMode) fieldHit=FieldAmmo(coord,strength,source,*warhead,house,fieldMode);
-	}
+	// A surfacing-only pulse needs recipients, not ordinary damage or side effects.
+	if (!entry.Collect() && !seaPulse) return entry.EarlyResult();
+	YR::ECS::AreaHits groups;
 	const bool timing=GameExtensions::Battle::Enabled(YR_B_TARGET_TIMING);
 	const bool triggerHit=GameExtensions::Battle::Enabled(YR_B_TRIGGER_PLAN);
-	GameExtensions::Battle::BlastDraws hitDraws;
-	hitDraws.center={coord.X,coord.Y,coord.Z};
-	hitDraws.positioned=true;
-	bool critical=false;
-	if (GameExtensions::Battle::MayDetonateCritical(*warhead)) {
-		const YR::Common::Combat::Engine::Identity criticalSource(source);
-		critical=GameExtensions::Battle::BeginCriticalBlast(hitDraws,{coord.X,coord.Y,coord.Z},source,house,*warhead,strength,projectile);
-		if (source && !criticalSource.Matches(source)) source=nullptr;
-	}
 	const bool release=GameExtensions::Battle::Enabled(YR_B_HIT_RELEASE) || GameExtensions::Battle::Enabled(YR_B_HIT_CHANGE);
-	bool areaAmmo=false;
-	if (!fieldMode && warhead->SpreadFactor>0 && GameExtensions::Battle::Enabled(YR_B_SPREAD_AMMO) &&
-		GameExtensions::Battle::Enabled(YR_B_IMPACT_AMMO)) {
-		using namespace GameExtensions::Battle;
-		auto ask=Native(YR_B_SPREAD_AMMO,0,house ? house : source ? source->House : nullptr,source);
-		ask.position={coord.X,coord.Y,coord.Z};
-		ask.data.impact_ammo.warhead=warhead->Fetch_ID();
-		ask.data.impact_ammo.spread=float(warhead->SpreadFactor);
-		ask.data.impact_ammo.damage=strength;
-		areaAmmo=Reduce(ask,0,1)!=0;
-	}
-	const bool fracture=GameExtensions::Shield::ProbesBreak(*warhead);
-	// A pure surfacing pulse needs the victim list, not an ordinary blast.
-	// Preserve zero-damage suppression for unrelated recipients and effects.
-	const bool effectsOnly=!ordinary && !areaAmmo && !critical;
-	if (effectsOnly && !fracture && !seaPulse) return fieldHit ? 0 : 1;
 #else
 	if (!strength || Scen->Special.IsInert || warhead == 0) {
 		return 1;
@@ -472,7 +672,7 @@ int __fastcall Explosion_Damage(
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    if (ordinary && GameExtensions::Battle::Enabled(YR_B_AREA_VIEW)) {
+    if (entry.ordinary && GameExtensions::Battle::Enabled(YR_B_AREA_VIEW)) {
         using namespace GameExtensions::Battle;
         auto* owner=house ? house : source ? source->House : nullptr;
         if (owner && !owner->IsDefeated) {
@@ -525,7 +725,7 @@ int __fastcall Explosion_Damage(
 	CellClass *cptr = &Map[cell];
 	bool isbridge = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	bool hit = fieldHit;
+	bool hit = entry.fieldHit;
 #else
 	bool hit = false;
 #endif
@@ -549,8 +749,8 @@ int __fastcall Explosion_Damage(
 		e.data.hit_policy.amount=strength;
 		shape=Reduce(e,0,YR_B_BLAST_CYLINDER|YR_B_BLAST_SKIP_AIR|YR_B_BLAST_SKIP_GROUND);
 	}
-	const bool flat=(shape&YR_B_BLAST_CYLINDER)!=0;
-	const bool nativeEffects=flat && (warhead->EMPDuration || warhead->CurtainDuration);
+	const YR::ECS::AreaShape coverage{coord,shape};
+	const bool nativeEffects=coverage.Flat() && (warhead->EMPDuration || warhead->CurtainDuration);
 	// A cylinder can admit additional footprint cells. Record native
 	// eligibility before the hit cap selects the closest projected cells.
 	std::optional<std::unordered_set<int>> spherical, expandedHulls;
@@ -560,62 +760,46 @@ int __fastcall Explosion_Damage(
 			spherical->insert(target->Fetch_ID());
 		}
 	};
-	auto projected=[&](Coord point) {
-		if (flat) point.Z=coord.Z;
-		return point;
-	};
 	const bool trackedAir = warhead->Affects_Air(coord.Z - cell_height, cptr->IsUnderBridge, Rule->DamageAirConsiderBridges);
 	// Exact eligibility and distance are shared by spatially indexed sling candidates.
 	auto collectPayload=[&](ObjectClass* candidate) {
 		if (candidate->Fetch_RTTI()!=RTTI_UNIT) return;
 		auto& carrier=*static_cast<UnitClass*>(candidate);
-		if (carrier.LiftedUnit<0 || carrier.IsInLimbo || !carrier.IsActive ||
-			!carrier.IsDown || carrier.Strength<=0 || !warhead->MaxAffect) return;
+		if (!warhead->MaxAffect || !YR::ECS::AreaPresence::Carrier(carrier)) return;
 		auto* link=TargetTracker.Find_Index(carrier.LiftedUnit);
 		if (!link || !link->Data || link->Data->Fetch_RTTI()!=RTTI_UNIT) return;
 		auto* cargo=static_cast<UnitClass*>(link->Data);
-		if (cargo->Transporter!=&carrier || !cargo->IsInLimbo || !cargo->IsActive ||
-			!cargo->Class || cargo->Strength<=0 || !GameExtensions::Units::IsPayload(*cargo)) return;
+		if (!YR::ECS::AreaPresence::Suspended(*cargo,carrier,GameExtensions::Units::IsPayload)) return;
 		if (cargo==source && !GameExtensions::AreaDamageAllowsSelf(cargo->Class->DamageSelf,
 			GameExtensions::WarheadPolicy::AllowDamageOnSelf(warhead),crush)) return;
 		if (Scen->Special.IsHarvesterImmune && Rule->HarvesterUnit.Is_In_List(cargo->Class)) return;
 		const auto point=GameExtensions::Units::SlingPosition(carrier);
-		const int d=coord.Distance_To(projected(point));
+		const int d=coord.Distance_To(coverage.Project(point));
 		if (nativeEffects) remember(cargo,coord.Distance_To(point));
 		if (d>range) return;
 		if (close && d<0x55 && cargo->IsIronCurtained() && !cargo->ForceShielded &&
 			GameExtensions::Battle::Protection(*cargo,warhead,source,house,strength)<=0) blocked=true;
-		groups.Add(cargo,d,1,warhead->CurtainDuration!=0,carrier.Fetch_ID());
+		const YR::Common::Combat::Engine::Identity host(&carrier);
+		if (host.registration) groups.Add(cargo,d,1,warhead->CurtainDuration!=0,host.id,host.registration);
 	};
 	if (trackedAir) {
 #else
 	if (cell_height < coord.Z) {
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// Visit each overlapping aircraft bin once, including off-diagonal
-		// bins outside the small native stencil. Do not drain shared scratch.
-		const int extent = MAX(1, rings);
-		const int lo = AircraftTracker.GetVectorIndex(Cell(cell.X - extent, cell.Y - extent));
-		const int hi = AircraftTracker.GetVectorIndex(Cell(cell.X + extent, cell.Y + extent));
-		for (int y = lo / 20; y <= hi / 20; ++y) {
-			for (int x = lo % 20; x <= hi % 20; ++x) {
-				auto& bin = AircraftTracker.TrackerVectors[x + y * 20];
-				for (int index = 0; index < bin.Count(); ++index) {
-					auto* techno = bin[index];
-					if (!techno || !techno->IsActive || !techno->IsDown || techno->Strength <= 0) continue;
-					collectPayload(techno);
-					if (techno == source && !GameExtensions::AreaDamageAllowsSelf(
-						source->Techno_Type_Class()->DamageSelf,
-						GameExtensions::WarheadPolicy::AllowDamageOnSelf(warhead), false)) continue;
-					distance = coord.Distance_To(projected(techno->PositionCoord));
-					if (distance > range) continue;
-					if (nativeEffects) remember(techno,coord.Distance_To(techno->PositionCoord));
-					if (close && distance < 0x55 && techno->IsIronCurtained() && !techno->ForceShielded &&
-						GameExtensions::Battle::Protection(*techno,warhead,source,house,strength)<=0) blocked = true;
-					groups.Add(techno, distance, warhead->MaxAffect, warhead->CurtainDuration != 0);
-				}
-			}
-		}
+		YR::ECS::VisitBlastAir(AircraftTracker,cell,rings,[&](TechnoClass* techno) {
+			if (!techno->IsActive || !techno->IsDown || techno->Strength<=0) return;
+			collectPayload(techno);
+			if (techno==source && !GameExtensions::AreaDamageAllowsSelf(
+				source->Techno_Type_Class()->DamageSelf,
+				GameExtensions::WarheadPolicy::AllowDamageOnSelf(warhead),false)) return;
+			const int d=coord.Distance_To(coverage.Project(techno->PositionCoord));
+			if (d>range) return;
+			if (nativeEffects) remember(techno,coord.Distance_To(techno->PositionCoord));
+			if (close && d<0x55 && techno->IsIronCurtained() && !techno->ForceShielded &&
+				GameExtensions::Battle::Protection(*techno,warhead,source,house,strength)<=0) blocked=true;
+			groups.Add(techno,d,warhead->MaxAffect,warhead->CurtainDuration!=0);
+		});
 #else
 		AircraftTracker.FillCurrentVector(
 			cptr, (int)warhead->SpreadFactor);
@@ -667,29 +851,30 @@ int __fastcall Explosion_Damage(
 		cptr = &Map[tcell];
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if ((strength || warhead->AllowZeroDamage) && cptr->Overlay != -1) {
+		if ((strength || warhead->AllowZeroDamage) && unsigned(cptr->Overlay)<unsigned(OverlayTypes.Count())) {
 #else
 		if (cptr->Overlay != -1) {
 #endif
 			OverlayTypeClass *overlay = OverlayTypes[cptr->Overlay];
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			// Same spread cells as the native chain. A replacement amount
-			// never also starts a second, random ore chain on this tile.
-			if (oreLevels>=0 && overlay->IsTiberium) {
-				if (oreLevels && TacticalMap) cptr->Reduce_Tiberium(oreLevels);
-			} else
-#endif
+			using YR::ECS::SpreadOverlay;
+			const auto action=SpreadOverlay::Action(entry.oreLevels,overlay->IsTiberium,overlay->IsChainReaction,
+				warhead->IsTiberiumDestroyer,chain);
+			if (action==SpreadOverlay::Ore::Replace && TacticalMap) {
+				cptr->Reduce_Tiberium(entry.oreLevels);
+			} else if (action==SpreadOverlay::Ore::Chain) {
+				Chain_Reaction_Damage(tcell);
+				request.RefreshSource();
+			}
+#else
 			if (overlay->IsChainReaction &&
 				(!overlay->IsTiberium ||
 				 warhead->IsTiberiumDestroyer) &&
 				chain) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				Chain_Reaction_Damage(tcell);
-#else
 				cptr->Reduce_Tiberium(strength / 10);
-#endif
 			}
+#endif
 
 			if (overlay->IsWall) {
 				if (warhead->WallAbsoluteDestroyer) {
@@ -710,13 +895,9 @@ int __fastcall Explosion_Damage(
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// The deck and ground have independent occupant chains. Keep the
 		// original 3D distance test and process terrain only once per cell.
-		ObjectClass* heads[]={cptr->Cell_Occupier(),cptr->Cell_Bridge_Occupier(),
+		YR::ECS::BlastOccupiers<ObjectClass> occupants{cptr->Cell_Occupier(),cptr->Cell_Bridge_Occupier(),
 			GameExtensions::Hull::At(cptr->CellID,false,true),GameExtensions::Hull::At(cptr->CellID,true,true)};
-		int chain=0;
-		// Virtual hull cells are singletons. Never follow Next into the origin's chain.
-		for (object=heads[0];chain<4;object=chain<2 ? object->Next : nullptr) {
-			while (!object && ++chain<4) object=heads[chain];
-			if (!object) break;
+		while ((object=occupants.Next())!=nullptr) {
 			// During takeoff a tracked aircraft can still be linked to its cell.
 			// The bin pass already considered it. Don't consume another hit.
 			if (trackedAir && object->Is_Techno() &&
@@ -762,12 +943,8 @@ int __fastcall Explosion_Damage(
 					point.X=center.X;
 					point.Y=center.Y;
 				}
-				auto radiusTo=[&](const Coord& to) {
-					if (building && !m)
-						return coord.Z-to.Z>LEVEL_LEPTON_H*2 ? Distance(coord,to)-LEVEL_LEPTON_H*2 : 0;
-					return Distance(coord,to);
-				};
-				group->Distance=radiusTo(projected(point));
+				auto radiusTo=[&](const Coord& to) { return coverage.GroundDistance(to,building && !m); };
+				group->Distance=radiusTo(coverage.Project(point));
 				if (nativeEffects && object->Is_Techno()) {
 					const int d=radiusTo(point);
 					remember(object,object->Fetch_RTTI()==RTTI_AIRCRAFT && object->In_Air() ? d/2 : d);
@@ -819,7 +996,7 @@ int __fastcall Explosion_Damage(
 						if (!Map.In_Radar(pos)) continue;
 						auto hitPoint=Map[pos].Center_Coord();
 						hitPoint.Z=point.Z;
-						groups.Add(object,(std::min)(range,int(radiusTo(projected(hitPoint)))),-1,warhead->CurtainDuration!=0);
+						groups.Add(object,(std::min)(range,int(radiusTo(coverage.Project(hitPoint)))),-1,warhead->CurtainDuration!=0);
 					}
 					continue;
 				}
@@ -851,11 +1028,6 @@ int __fastcall Explosion_Damage(
 	// Snapshot only the existing underground layer into the native hit list.
 	// Earlier hits may remove a later candidate. Revalidate at delivery.
 	const int belowStart=groups.Count();
-	auto burrowed=[](ObjectClass* obj) {
-		return obj && obj->Layer==LAYER_UNDERGROUND && obj->IsActive && !obj->IsDown &&
-			!obj->IsInLimbo && obj->Is_Foot() && obj->Strength>0 && !static_cast<FootClass*>(obj)->IsSinking &&
-			!obj->IsIronCurtained() && obj->In_Which_Layer()==LAYER_UNDERGROUND;
-	};
 	auto& below=DisplayClass::Layer[LAYER_UNDERGROUND];
 	if (!blocked && below.Count() && range>=0 && warhead->MaxAffect &&
 		(strength || warhead->AllowZeroDamage) && GameExtensions::Battle::Enabled(YR_B_BLAST_DEPTH)) {
@@ -869,29 +1041,70 @@ int __fastcall Explosion_Damage(
 		const double reach=double(warhead->SpreadFactor)*CELL_LEPTON;
 		if (mode && reach>=0 && reach<=INT_MAX) for (int k=0;k<below.Count();++k) {
 			auto* target=below[k];
-			if (!burrowed(target)) continue;
-			const Coord p=target->Get_Coord();
-			const double dx=double(p.X)-coord.X,dy=double(p.Y)-coord.Y,dz=mode==2 ? 0. : double(p.Z)-coord.Z;
-			const double squared=dx*dx+dy*dy+dz*dz;
-			if (squared<=reach*reach) groups.Add(target,int(std::sqrt(squared)),-1);
+			if (!Burrowed(target)) continue;
+			const int d=YR::ECS::AreaPresence::DepthDistance(coord,target->Get_Coord(),reach,mode==2);
+			if (d>=0) groups.Add(target,d,-1);
 		}
 	}
-	const YR::Common::Combat::Engine::Identity attacker(source);
+	request.RefreshSource();
 	const bool combine=groups.Count() && strength && std::isfinite(warhead->PercentAtMax) &&
 		GameExtensions::Battle::BlastMode(YR_B_POLICY_FOOTPRINT,*warhead,source,house,nullptr,
 			{coord.X,coord.Y,coord.Z},strength)>=0;
 	if (combine) groups.MergeBuildings(range,warhead->PercentAtMax);
-#endif
-	for (int j = 0; j < groups.Count(); j++) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		object = groups[j].LiveTarget();
-		if (source && !attacker.Matches(source)) source = nullptr;
-		if (!object) continue;
-		distance = groups[j].Distance;
+	const YR::ECS::AreaDelivery delivery{timing,entry.fracture,triggerHit,release,entry.areaAmmo,
+		warhead->EMPDuration!=0,entry.onlyBreak,strength!=0 || warhead->AllowZeroDamage};
+	for (int j=0;j<groups.Count();++j) {
+		const auto& record=groups[j];
+		object=record.LiveTarget();
+		request.RefreshSource();
+		if (!object || !object->IsActive || object->Strength<=0) continue;
+		const auto kind=object->Fetch_RTTI();
+		if (kind==RTTI_BUILDING) {
+			const auto* type=static_cast<BuildingClass*>(object)->Class;
+			if (!type || type->IsInvisibleInGame) continue;
+		}
+		auto* unit=object->Is_Techno() ? static_cast<TechnoClass*>(object) : nullptr;
+		if (blocked && (!unit || !unit->IsIronCurtained())) continue;
+		const int d=kind==RTTI_AIRCRAFT && object->In_Air() ? record.Distance/2 : record.Distance;
+		if (d>range) continue;
+		const bool underground=j>=belowStart;
+		NativeAreaTarget target{request,record,impactArt,object,unit,curtainOwner,strength,d,underground};
+		if (!target.Present()) continue;
+		const bool effects=!underground && (!nativeEffects || (spherical && spherical->contains(object->Fetch_ID())));
+		const bool affect=coverage.Affects(underground,[&] { return object->In_Air(); });
+		if (!affect && (!effects || !(warhead->EMPDuration || warhead->CurtainDuration))) continue;
+		if (combine && kind==RTTI_BUILDING) {
+			target.amount=groups.MergedDamage(object,strength);
+			target.distance=0;
+		}
+		if (unit && GameExtensions::Battle::HitPolicy(YR_B_POLICY_AREA,*unit,source,house,
+			*warhead,target.amount,target.distance).deny) continue;
+		if (GameExtensions::Sea::unified && kind==RTTI_UNIT) {
+			auto& boat=*static_cast<UnitClass*>(object);
+			if ((!sea.damage && GameExtensions::Sea::Submerged(boat)) ||
+				(!strength && !warhead->AllowZeroDamage && seaPulse && GameExtensions::Sea::Unified(boat))) {
+				if (affect && seaPulse) {
+					int pulse=0;
+					const int previous=boat.SurfaceDelay;
+					boat.Take_Damage(pulse,target.distance,warhead,source,false,false,house);
+					if (record.LiveTarget() && boat.SurfaceDelay>previous) hit=true;
+				}
+				continue;
+			}
+		}
+		if (affect && researcher && unit) {
+			const auto* type=unit->Techno_Type_Class();
+			if (type && AresRequirements::Reverse(*researcher,*type)) hit=true;
+		}
+		const bool first=unit && delivery.NeedsPulse() && groups.FirstPulse(record);
+		const bool curtain=unit && effects && warhead->CurtainDuration && groups.LastCurtain(object,j);
+		if (delivery.Commit(target,first,affect,effects,curtain)) hit=true;
+	}
+	request.RefreshSource();
 #else
+	for (int j = 0; j < groups.Count(); j++) {
 		object = groups[j]->Target;
 		distance = groups[j]->Distance;
-#endif
 
 		if (object->IsActive &&
 			(object->Fetch_RTTI() != RTTI_BUILDING ||
@@ -905,105 +1118,8 @@ int __fastcall Explosion_Damage(
 				}
 
 				bool present=object->IsDown && !object->IsInLimbo;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				const bool underground=j>=belowStart;
-				if (underground) present=burrowed(object);
-				else if (groups[j].carrier>=0) {
-					const auto* host=TargetTracker.Find_Index(groups[j].carrier);
-					const auto* cargo=static_cast<UnitClass*>(object);
-					const auto* carrier=host && host->Data && host->Data->Fetch_RTTI()==RTTI_UNIT
-						? static_cast<const UnitClass*>(host->Data) : nullptr;
-					present=carrier && cargo->Transporter==carrier && cargo->IsInLimbo &&
-						carrier->IsActive && carrier->IsDown && !carrier->IsInLimbo && carrier->Strength>0 &&
-						GameExtensions::Units::IsPayload(*cargo);
-				}
-#endif
 				if (object->Strength > 0 && present && distance <= range) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					const bool effects=!underground && (!nativeEffects || (spherical && spherical->contains(object->Fetch_ID())));
-					const bool affect=underground || !(shape&(YR_B_BLAST_SKIP_AIR|YR_B_BLAST_SKIP_GROUND)) ||
-						!(shape & (object->In_Air() ? YR_B_BLAST_SKIP_AIR : YR_B_BLAST_SKIP_GROUND));
-					if (!affect && (!effects || !(warhead->EMPDuration || warhead->CurtainDuration))) continue;
-					const bool merged=combine && object->Fetch_RTTI()==RTTI_BUILDING;
-					const int amount=merged ? groups.MergedDamage(object,strength) : strength;
-					if (merged) distance=0;
-					if (object->Is_Techno() && GameExtensions::Battle::HitPolicy(YR_B_POLICY_AREA,
-						*static_cast<TechnoClass*>(object),source,house,*warhead,amount,distance).deny) continue;
-					if (GameExtensions::Sea::unified && object->Fetch_RTTI()==RTTI_UNIT) {
-						auto& boat=*static_cast<UnitClass*>(object);
-						// Skip on-hit side effects before they can dispatch extra
-						// damage. Direct and area hits share the same pulse gate.
-						if ((!sea.damage && GameExtensions::Sea::Submerged(boat)) ||
-							(!strength && !warhead->AllowZeroDamage && seaPulse && GameExtensions::Sea::Unified(boat))) {
-							if (affect && seaPulse) {
-								int pulse=0;
-								const int previous=boat.SurfaceDelay;
-								boat.Take_Damage(pulse,distance,warhead,source,false,false,house);
-								if (groups[j].LiveTarget() && boat.SurfaceDelay>previous) hit=true;
-							}
-							continue;
-						}
-					}
-					if (affect && researcher && object->Is_Techno()) {
-						const auto* type=static_cast<TechnoClass*>(object)->Techno_Type_Class();
-						if (type && AresRequirements::Reverse(*researcher,*type)) hit=true;
-					}
-					// Share the existing hit cap table and the first eligible
-					// footprint cell with EMP. Do not advance the pulse twice.
-					const bool first=(warhead->EMPDuration || areaAmmo || timing || release || triggerHit || fracture) && object->Is_Techno() &&
-						groups.FirstPulse(object,warhead->MaxAffect);
-					if (!effectsOnly && first && affect && timing) GameExtensions::Battle::TargetTiming(YR_B_AT_DETONATION,
-						*static_cast<TechnoClass*>(object),source,house,*warhead,amount,distance,
-						{coord.X,coord.Y,coord.Z});
-					if (first && affect && fracture && GameExtensions::Shield::DetonationBreak(
-						*static_cast<TechnoClass*>(object),source,*warhead,amount,distance)) {
-						hit=true;
-						if (!groups[j].LiveTarget() || !object->IsActive || object->IsInLimbo || object->Strength<=0) continue;
-					}
-					if (effectsOnly) continue;
-					if (first && affect && triggerHit && GameExtensions::Battle::TriggerHit(hitDraws,
-						*static_cast<TechnoClass*>(object),source,house,*warhead,amount,distance,projectile)) {
-						if (source && !attacker.Matches(source)) source=nullptr;
-						if (!groups[j].LiveTarget() || !object->IsActive || object->IsInLimbo || object->Strength<=0) {
-							hit=true;
-							continue;
-						}
-					}
-					if (first && affect && release && GameExtensions::Battle::ReleaseHit(
-						*static_cast<TechnoClass*>(object),source,house,*warhead,amount)) {
-						hit=true;
-						if (source && !attacker.Matches(source)) source=nullptr;
-						if (!groups[j].LiveTarget() || object->IsInLimbo || object->Strength<=0) continue;
-					}
-					if (first && affect && areaAmmo && GameExtensions::Battle::ImpactAmmo(YR_B_AREA_HIT,
-						*static_cast<TechnoClass*>(object),source,house,*warhead,strength,distance,
-						{coord.X,coord.Y,coord.Z})) hit=true;
-					if (first && effects && warhead->EMPDuration) {
-						hit = true;
-						if (AresEMP::Apply(*static_cast<TechnoClass*>(object), *warhead, source, house) || !groups[j].LiveTarget()) continue;
-						if (source && !attacker.Matches(source)) source = nullptr;
-					}
-					if (effects && warhead->CurtainDuration && object->Is_Techno() && groups.LastCurtain(object, j)) {
-						hit = true;
-						if (affect && (strength || warhead->AllowZeroDamage)) {
-							int damage = amount;
-							GameExtensions::Directional::Hit bearing(projectile,object,damage,impactArt);
-							GameExtensions::Counters::BlastLocation center(object,warhead,coord.As_Cell().X,coord.As_Cell().Y);
-							const auto result = object->Take_Damage(damage, distance, warhead, source, false, false, house);
-							if (result == RESULT_DESTROYED || result == RESULT_ALREADY_DESTROYED || !groups[j].LiveTarget()) continue;
-						}
-						AresOperator::Curtain(*static_cast<TechnoClass*>(object), *warhead, curtainOwner);
-						continue;
-					}
-					if (!affect || (!strength && !warhead->AllowZeroDamage)) continue;
-					int damage = amount;
-#else
 					int damage = strength;
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					GameExtensions::Directional::Hit bearing(projectile,object,damage,impactArt);
-					GameExtensions::Counters::BlastLocation center(object,warhead,coord.As_Cell().X,coord.As_Cell().Y);
-#endif
 					object->Take_Damage(
 						damage, distance, warhead,
 						source, false, false, house);
@@ -1013,30 +1129,24 @@ int __fastcall Explosion_Damage(
 		}
 	}
 
-#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	for (int k = 0; k < groups.Count(); k++) {
 		delete groups[k];
 	}
 
 	groups.Delete_All();
-#else
-	if (source && !attacker.Matches(source)) source = nullptr;
 #endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	NativeAftermath world{request,cell,cell_height,isbridge};
+	return YR::ECS::BlastAftermath::Apply(world,blocked,hit,strength,warhead->AllowZeroDamage);
+#else
 	if (blocked) {
 		return 2;
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!strength && !warhead->AllowZeroDamage) return hit ? 0 : 1;
-#endif
 	double force =
 		strength * 0.01 < 4.0 ? strength * 0.01 : 4.0;
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (warhead->IsRocker)
-		force=GameExtensions::Battle::Rock(*warhead,source,{coord.X,coord.Y,coord.Z},strength,force);
-#endif
 	if (warhead->IsRocker && force > 0.3) {
 		for (int x = cell.X - 3; x <= cell.X + 3; x++) {
 			for (int y = cell.Y - 3; y <= cell.Y + 3; y++) {
@@ -1075,30 +1185,9 @@ int __fastcall Explosion_Damage(
 		}
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// The original wave and particle paths have their own collapse rolls.
-	if (Rule->FixDestroyableCliffs && Map[cell].Is_Tile_Destroyable_Cliff() && Percent_Chance(Rule->CollapseChance)) {
-		Map.Collapse_Cliff(&Map[cell]);
-	}
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const bool ion = warhead->Impact.DestroysBridge(warhead == Rule->IonCannonWarhead);
-#else
 	bool ion = warhead == Rule->IonCannonWarhead;
-#endif
 	cptr = &Map[cell];
 
-#if defined(YR_X64_DX11)
-	// One visual impulse per unblocked blast, regardless of target count.
-	// Leave Combat_Anim and the mod's SplashList entirely in charge of spray.
-	if (strength > 0 && YR::Display::waterSettings.enabled.load(std::memory_order_relaxed) &&
-		YR::Display::waterSettings.waves.load(std::memory_order_relaxed) > 0 &&
-		coord.Z < cell_height + LEVEL_LEPTON_H * 2 && !cptr->IsUnderBridge && !cptr->IsBridgeDeck &&
-		cptr->Land_Type() == LAND_WATER && !cptr->IsFogged && !cptr->Is_Shrouded() && TacticalMap) {
-		const auto at = TacticalMap->Coord_To_Pixel_Absolute(Coord(coord.X, coord.Y, cell_height));
-		YR::Display::waterImpacts.Add(at.X, at.Y, strength, unsigned(Frame));
-	}
-#endif
 
 	if (Scen->Special.IsDestroyBridges &&
 		warhead->IsWallDestroyer) {
@@ -1129,11 +1218,7 @@ int __fastcall Explosion_Damage(
 				 coord.Z > BRIDGE_LEPTON_HEIGHT +
 					LEVEL_LEPTON_H * (cptr->Height - 2))) {
 				if (warhead->IsWallDestroyer &&
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					(ion ||
-#else
 					(warhead == Rule->IonCannonWarhead ||
-#endif
 					 Random_Pick(1, Rule->BridgeStrength) < strength)) {
 					bool damaged = Map.Damage_Bridge(cell);
 					int tries = 3;
@@ -1174,11 +1259,7 @@ int __fastcall Explosion_Damage(
 				 coord.Z > BRIDGE_LEPTON_HEIGHT +
 					LEVEL_LEPTON_H * (cptr->Height - 2))) {
 				if (warhead->IsWallDestroyer &&
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					(ion ||
-#else
 					(warhead == Rule->IonCannonWarhead ||
-#endif
 					 Random_Pick(1, Rule->BridgeStrength) < strength)) {
 					bool damaged = Map.Damage_Bridge(cell);
 					int tries = 3;
@@ -1202,11 +1283,7 @@ int __fastcall Explosion_Damage(
 		}
 
 		if (cptr->Overlay >= OVERLAY_LOWBRIDGE_01 && cptr->Overlay <= OVERLAY_LOWBRIDGE_26) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (ion ||
-#else
 			if (warhead == Rule->IonCannonWarhead ||
-#endif
 				Random_Pick(1, Rule->BridgeStrength) < strength) {
 				if (Map.Damage_Low_Bridge(cell)) {
 					cptr->BecomeUntargetable();
@@ -1215,11 +1292,7 @@ int __fastcall Explosion_Damage(
 		}
 
 		if (cptr->Overlay >= 0xCD && cptr->Overlay <= 0xE6) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (ion ||
-#else
 			if (warhead == Rule->IonCannonWarhead ||
-#endif
 				Random_Pick(1, Rule->BridgeStrength) < strength) {
 				if (Map.FUN_0057CCF0(cell)) {
 					cptr->BecomeUntargetable();
@@ -1229,9 +1302,6 @@ int __fastcall Explosion_Damage(
 	}
 
 	if (cptr->Overlay != -1 &&
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		strength > Rule->OverlayExplodeThreshold &&
-#endif
 		OverlayTypes[cptr->Overlay]->IsExplosive) {
 		cptr->Register_For_Redraw();
 		cptr->Overlay = OVERLAY_NONE;
@@ -1264,15 +1334,13 @@ int __fastcall Explosion_Damage(
 	}
 
 	if (warhead->Particle != 0) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        const ParticleOrigin origin(warhead);
-#endif
 		ParticleSystemClass *psys = new ParticleSystemClass(
 			warhead->Particle, coord, 0, 0, COORD_NONE, house);
 		psys->Spawn_Held_Particle(coord, coord);
 	}
 
 	return !hit;
+#endif
 }
 
 
@@ -1280,16 +1348,17 @@ int __fastcall Explosion_Damage(
 AnimTypeClass const * Combat_Anim(int damage, WarheadTypeClass const * warhead, LandType land, Coord const & coord)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (damage < 0) damage = damage == INT_MIN ? INT_MAX : -damage;
-#endif
-	if (damage == 0 || warhead == NULL) {
-		return(NULL);
-	}
-
-	if (land == LAND_WATER && warhead->IsConventional && !Map[coord].IsUnderBridge && coord.Z < Map.Get_Height_GL(coord) + LEVEL_LEPTON_H * 2) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (GameExtensions::Battle::Enabled(YR_B_IMPACT_STYLE)) {
-			using namespace GameExtensions::Battle;
+	using YR::ECS::CombatArt;
+	if (!damage || !warhead) return nullptr;
+	damage=CombatArt::Magnitude(damage);
+	const auto pick=[](int lo,int hi) {return Random_Pick(lo,hi);};
+	CombatArt art;
+	if (CombatArt::SplashEligible(land==LAND_WATER,warhead->IsConventional,coord.Z,
+			[&] {return bool(Map[coord].IsUnderBridge);},
+			[&] {return Map.Get_Height_GL(coord)+LEVEL_LEPTON_H*2;})) {
+		using namespace GameExtensions::Battle;
+		const YR_BImpactStyleV1* choice=nullptr;
+		if (Enabled(YR_B_IMPACT_STYLE)) {
 			auto e=Native(YR_B_IMPACT_STYLE,0);
 			e.kind=YR_B_WATER_ART;
 			e.owner.generation=YR::Common::Scenario().generation;
@@ -1299,27 +1368,28 @@ AnimTypeClass const * Combat_Anim(int damage, WarheadTypeClass const * warhead, 
 			e.data.scene.frame=land;
 			e.data.scene.layer=YR_B_WET_CELL|YR_B_NATIVE_SPLASH|YR_B_CONVENTIONAL;
 			e.data.scene.resource=damage;
-			if (const auto* choice=Decide(e).impact_style) {
-				if (choice->mode==YR_B_ART_OMIT) return nullptr;
-				if (choice->count) {
-					const int last=int(choice->count)-1;
-					// Check this borrowed list once at splash selection. Reject the
-					// whole plan before drawing a random index from a malformed list.
-					bool valid=true;
-					for (int i=0;i<=last;++i) {
-						const int id=choice->animations[i];
-						auto* type=unsigned(id)<unsigned(AnimTypes.Count()) ? AnimTypes[id] : nullptr;
-						if (!type || (type->End<0 && !type->Get_Image_Data())) { valid=false; break; }
-					}
-					if (valid) {
-						const int index=choice->mode==YR_B_ART_DAMAGE ? MIN(last,damage/choice->damage_step) :
-							last ? Random_Pick(0,last) : 0;
-						return AnimTypes[choice->animations[index]];
-					}
-				}
-			}
+			choice=Decide(e).impact_style;
 		}
-#endif
+		art=CombatArt::Water(damage,Rule->SplashList.Count(),choice && choice->mode==YR_B_ART_OMIT,
+			choice ? choice->animations : nullptr,choice ? choice->count : 0,
+			choice && choice->mode==YR_B_ART_DAMAGE ? choice->damage_step : 0,AnimTypes,pick);
+	} else {
+		art=CombatArt::Ground(damage,warhead==Rule->LightningWarhead,warhead->ExplosionSet.Count(),
+			warhead->IsEMEffect,pick);
+	}
+	switch (art.source) {
+		case CombatArt::Source::Splash: return Rule->SplashList[art.index];
+		case CombatArt::Source::Lightning: return Rule->WeatherConBoltExplosion;
+		case CombatArt::Source::Explosion: return warhead->ExplosionSet[art.index];
+		case CombatArt::Source::Custom: return AnimTypes[art.index];
+		default: return nullptr;
+	}
+#else
+	if (damage == 0 || warhead == NULL) {
+		return(NULL);
+	}
+
+	if (land == LAND_WATER && warhead->IsConventional && !Map[coord].IsUnderBridge && coord.Z < Map.Get_Height_GL(coord) + LEVEL_LEPTON_H * 2) {
 		if (Rule->SplashList.Count()) {
 			int val = MIN(damage, 35 * Rule->SplashList.Count() - 1);
 			return(Rule->SplashList[val / 35]);
@@ -1340,6 +1410,7 @@ AnimTypeClass const * Combat_Anim(int damage, WarheadTypeClass const * warhead, 
 	}
 
 	return(NULL);
+#endif
 }
 
 namespace FPSCounter { extern unsigned CurrentFrameRate; }
@@ -1361,21 +1432,24 @@ void Combat_Lighting(Coord coord, int damage, WarheadTypeClass const * warhead, 
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!forced && (!warhead || !warhead->IsBright)) return;
+	const YR_BPointV1 at{coord.X,coord.Y,coord.Z};
 	const bool fps=FPSCounter::CurrentFrameRate>=Detail::GetMinFrameRate();
-	const bool detail=(Options.DetailLevel && fps) || (disable_flags&15);
-	if (GameExtensions::Battle::LightStyle(warhead,{coord.X,coord.Y,coord.Z},damage,detail,fps,disable_flags)) {
+	const auto choice=YR::ECS::CombatLight::Select(damage,warhead ? warhead->CombatLightSize : 0.f,
+		disable_flags,Options.DetailLevel!=0,fps,
+		[&](bool detail,bool enoughFrames,unsigned& flags) {
+			return GameExtensions::Battle::LightStyle(warhead,at,damage,detail,enoughFrames,flags);
+		},
+		[&](unsigned flags) {
+			return GameExtensions::Battle::AllowFlash(YR_B_COMBAT_LIGHT,warhead,at,damage,flags);
+		});
+	if (choice.size<0) return;
+	auto* light=new SpotLightClass(coord,choice.size);
+	light->Disable(choice.flags);
 #else
 	if ((Options.DetailLevel && FPSCounter::CurrentFrameRate >= Detail::GetMinFrameRate()) || (disable_flags & 0xF)) {
-#endif
 		if (forced || warhead != NULL && warhead->IsBright) {
 			int size;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (!GameExtensions::Battle::AllowFlash(YR_B_COMBAT_LIGHT,warhead,
-					{coord.X,coord.Y,coord.Z},damage,disable_flags)) return;
-			float scale = warhead ? warhead->CombatLightSize : 0.0f;
-#else
 			float scale = warhead->CombatLightSize;
-#endif
 			if (scale > 0.0f) {
 				if (scale > 1.0f) scale = 1.0f;
 				size = (int)(scale * 63.0f);
@@ -1391,6 +1465,7 @@ void Combat_Lighting(Coord coord, int damage, WarheadTypeClass const * warhead, 
 			light->Disable(disable_flags);
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0048A700

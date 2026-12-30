@@ -94,6 +94,7 @@ static const uint Blend75Mode = 10u;
 static const uint SparkMode = 11u;
 static const uint GlyphMode = 12u;
 static const uint GlyphAlphaMode = 24u;
+static const uint ExtensionArgbMode = 25u;
 static const uint IndexedMode = 13u;
 static const uint SolidMode = 14u;
 static const uint Warp25Mode = 15u;
@@ -819,7 +820,7 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
     for (uint column = max(x, firstX); column < end; ++column) {
         uint offset = scanline + column;
         uint packed = colorDepth[offset];
-        uint color, spark888 = 0u;
+        uint color, spark888 = 0u, coverage = 0u;
         if (command.mode == SparkMode) {
             uint alpha = SceneAlpha(offset);
             if (alpha == 0u || command.baseZ >= int(packed >> 16)) continue;
@@ -875,17 +876,30 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
                 result888[offset] = spriteBytes.Load(data.rleOffset + data.firstColumn + sourceX * 4u);
             else result888[offset] = Promote565(color);
 #endif
-        } else if (command.mode == GlyphAlphaMode) {
-            uint a = ReadByte(data.rleOffset + column - x);
-            if (!a) continue;
-            CoverWater(offset);
+        } else if (command.mode == GlyphAlphaMode || command.mode == ExtensionArgbMode) {
+            // Extension tiles carry straight alpha and independent ink per
+            // pixel. Preserve full precision on the optional RGB888 plane.
             uint3 shift = uint3(11, 5, 0), mask = uint3(31, 63, 31);
-            uint3 ink = (command.tint >> shift) & mask;
+            uint3 ink;
+            uint src = 0u;
+            [branch] if (command.mode == ExtensionArgbMode) {
+                src = spriteBytes.Load(data.rleOffset + (column - x) * 4u);
+                coverage = src >> 24u;
+                ink = (src >> uint3(19, 10, 3)) & mask;
+            } else {
+                coverage = ReadByte(data.rleOffset + column - x);
+                ink = (command.tint >> shift) & mask;
+#ifdef YR_INDEXED_888
+                src = Promote565(command.tint);
+#endif
+            }
+            if (!coverage) continue;
+            CoverWater(offset);
             uint3 under = (packed >> shift) & mask;
-            uint3 rgb = (ink * a + under * (255u - a) + 127u) / 255u;
+            uint3 rgb = (ink * coverage + under * (255u - coverage) + 127u) / 255u;
             color = (rgb.x << 11u) | (rgb.y << 5u) | rgb.z;
 #ifdef YR_INDEXED_888
-            result888[offset] = MixCoverage8(Promote565(command.tint), result888[offset], a);
+            result888[offset] = MixCoverage8(src, result888[offset], coverage);
 #endif
         } else if (command.mode == GlyphMode) {
             uint bit = uint(data.leadSkip) + (column - x);
@@ -911,7 +925,7 @@ void DrawDirect(Command command, Row data, uint row, uint firstX, uint end, uint
         else if (command.mode == SolidMode || command.mode == HudImageMode || command.mode == GlyphMode)
             BlockBloom(offset, command.mode == SolidMode && command.shadeOffset ? (256.0 - command.shadeOffset) / 256.0 : 0, true);
         else if (command.mode == HudShadeMode) BlockBloom(offset, command.tint / 256.0, true);
-        else if (command.mode == GlyphAlphaMode) BlockBloom(offset, 1.0 - ReadByte(data.rleOffset + column - x) / 255.0, true);
+        else if (coverage) BlockBloom(offset, 1.0 - coverage / 255.0, true);
         else if (command.mode == WhiteBlendMode) BlockBloom(offset, (256.0 - command.tint) / 256.0);
         colorDepth[offset] = (packed & 0xffff0000u) | color;
     }
@@ -1640,7 +1654,7 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
             command.mode == TrailLineMode || command.mode == RgbMultiplyingLineMode || command.mode == LaserMode;
         const bool constantRect = command.mode == SolidMode || command.mode == HudShadeMode || command.mode == WhiteBlendMode;
         const bool direct = command.mode == SpotlightMode || command.mode == SparkMode || command.mode == GlyphMode ||
-            command.mode == GlyphAlphaMode || constantRect || command.mode == HudImageMode;
+            command.mode == GlyphAlphaMode || command.mode == ExtensionArgbMode || constantRect || command.mode == HudImageMode;
         if (!mixed && command.mode == LocalLightMode) {
             for (uint column = max(firstX, x); column < end; ++column)
                 Illuminate(command, column, thread.y, scanline + column);
@@ -2002,6 +2016,7 @@ static_assert(static_cast<unsigned>(SceneRasterMode::Blend75) == 10);
 static_assert(static_cast<unsigned>(SceneRasterMode::Spark) == 11);
 static_assert(static_cast<unsigned>(SceneRasterMode::GlyphMask) == 12);
 static_assert(static_cast<unsigned>(SceneRasterMode::GlyphAlpha) == 24);
+static_assert(static_cast<unsigned>(SceneRasterMode::ExtensionArgb) == 25);
 static_assert(static_cast<unsigned>(SceneRasterMode::IndexedSprite) == 13);
 static_assert(static_cast<unsigned>(SceneRasterMode::Solid) == 14);
 static_assert(static_cast<unsigned>(SceneRasterMode::Warp25) == 15);
@@ -2831,7 +2846,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
             using Mode = SceneRasterMode;
             const auto mode = command.mode;
             const bool direct = mode == Mode::Solid || mode == Mode::HudShade || mode == Mode::HudImage ||
-                mode == Mode::GlyphMask || mode == Mode::GlyphAlpha || mode == Mode::WhiteBlend ||
+                mode == Mode::GlyphMask || mode == Mode::GlyphAlpha || mode == Mode::ExtensionArgb || mode == Mode::WhiteBlend ||
                 mode == Mode::Spark || mode == Mode::Spotlight || mode == Mode::LocalLight ||
                 mode == Mode::WaterWake || mode == Mode::Radar || mode == Mode::RadarAlarm ||
                 mode == Mode::MaskedLine || mode == Mode::ParametricLine || mode == Mode::MidpointEllipse ||
@@ -2920,6 +2935,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
         // Ordinary tiles, masks and raw rows do not use projections or special passes.
         const bool isIndexed = command.mode == SceneRasterMode::IndexedSprite;
         const bool isImage = command.mode == SceneRasterMode::HudImage;
+        const bool isArgb = command.mode == SceneRasterMode::ExtensionArgb;
         const bool isGlyph = command.mode == SceneRasterMode::GlyphMask;
         // Only an opaque suffix can be resolved back-to-front without
         // changing a later blend, projection window or depth consumer.
@@ -2931,7 +2947,7 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 effects->hud.Include(command, false);
             } else effects->hudCount = 0;
         }
-        if (terrain || isIndexed || isGlyph || isImage ||
+        if (terrain || isIndexed || isGlyph || isImage || isArgb ||
             command.mode == SceneRasterMode::GlyphAlpha || command.mode == SceneRasterMode::Spotlight) {
             if (command.voxelSlot != SpriteRasterCommand::NoVoxel || command.firstRow >= input.rows.size()
                 || walkHeight > input.rows.size() - command.firstRow || command.depthWrite > 1) return false;
@@ -2969,12 +2985,15 @@ bool IsValid(const SpriteRasterInput& input, UINT& warpPixels, bool& hasAA, bool
                 }
                 continue;
             }
-            const unsigned size = isImage ? Hud_Image_Row_Bytes(command) : unsigned(command.width);
+            if (isArgb && (command.tint || command.baseZ || command.shadeOffset || command.paletteOffset ||
+                std::uint64_t(command.width) * 4u > byteCount)) return false;
+            const unsigned size = isImage ? Hud_Image_Row_Bytes(command) : unsigned(command.width) * (isArgb ? 4u : 1u);
             if (!size || size > byteCount) return false;
             const auto last = byteCount - size;
             for (const auto& row : commandRows) {
                 if (row.rleOffset > last || row.rleSize != size || row.leadSkip != 0 ||
                     row.depthOffset != SpriteRasterRow::FlatDepth) return false;
+                if (isArgb && ((row.rleOffset & 3u) || row.firstColumn)) return false;
                 if (isImage && row.firstColumn) {
                     const auto start = std::uint64_t(row.rleOffset) + row.firstColumn;
                     if (row.firstColumn < size || (start & 3u) || start + 2ull * size > byteCount) return false;
@@ -3940,15 +3959,15 @@ struct Dx11SpriteRaster::State {
 Dx11SpriteRaster::Dx11SpriteRaster() = default;
 Dx11SpriteRaster::~Dx11SpriteRaster() = default;
 
-ID3D11ShaderResourceView* Dx11SpriteRaster::Extension_View() const noexcept
+Dx11SpriteRaster::ExtensionViews Dx11SpriteRaster::Extension_Views() const noexcept
 {
-    return state && state->visible.ready && state->extension && state->extension->Current()
-        ? state->visible.view.Get() : nullptr;
+    if (!state || !state->visible.ready || !state->extension || !state->extension->Current()) return {};
+    return {state->visible.view.Get(), state->visible.high.Get()};
 }
 
-ID3D11ShaderResourceView* Dx11SpriteRaster::Extension_High_View() const noexcept
+void Dx11SpriteRaster::Extension_Presented() noexcept
 {
-    return Extension_View() ? state->visible.high.Get() : nullptr;
+    if (state && state->visible.ready && state->extension) state->extension->Presented();
 }
 
 ID3D11ShaderResourceView* Dx11SpriteRaster::Emission_View() const noexcept

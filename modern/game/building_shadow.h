@@ -2,6 +2,7 @@
 #pragma once
 #include <cstddef>
 #include <span>
+#include "ecs/building_surface.h"
 
 class AnimClass;
 class Matrix3D;
@@ -18,6 +19,7 @@ template<class T> class TRect;
 typedef TRect<int> Rect;
 class SHPStruct;
 class ShapeSet;
+namespace YR::ECS { struct BuildingRenderOrigin; }
 namespace YR::Display {
 // Keep locomotor heading/roll/pitch independent of the HVA clock. Preserve
 // the five low frame bits for existing short clips, with room for long rotors.
@@ -45,6 +47,9 @@ struct FactoryArt {
     bool roof{};
 };
 FactoryArt Factory_Art(const BuildingClass&);
+ECS::BuildingSurface Building_Surface(const BuildingClass& site);
+int Gate_Frame(const BuildingClass& site);
+const void* Frozen_Base_Image(const BuildingTypeClass& type, ECS::BuildingSurface state);
 struct FacadeLight;
 struct FacadeSamples;
 struct FacadeView {
@@ -69,8 +74,8 @@ bool Read_Building_Silhouette(BuildingSilhouette&, SHPStruct*, int frame, int wi
 bool Replaces_Building_Shadow(const BuildingClass&, const void* image, int frame);
 const ShapeSet* Building_Depth_Shape(const BuildingTypeClass&, Point2D& origin, bool shifted);
 bool Hits_Garrison_Art(const BuildingClass&, const Point2D&);
-void Draw_Building_Shadow(const BuildingClass&, Surface&);
-bool Replaces_Frozen_Shadow(const BuildingTypeClass&, const void* image, int frame);
+void Draw_Building_Shadow(const BuildingClass&, Surface&, ECS::BuildingRenderOrigin*);
+bool Replaces_Frozen_Shadow(const BuildingTypeClass&, const void* image, int frame, bool buildup = false);
 void Draw_Frozen_Shadow(const FoggedObjectClass&, Surface&, Point2D point);
 void Draw_Fogged_Shadows(Surface&);
 // A null target probes the pose while painting retained terrain.

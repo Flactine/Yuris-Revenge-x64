@@ -9,13 +9,19 @@
 
 #include <math.h>
 #include <winsock.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "persiststream.h"
+#include <new>
+#endif
 
 // FUNCTION: GAMEMD 0x00748FD0
 UnitTrackerClass::UnitTrackerClass(void)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	UnitCount = 512;
 	Clear_Unit_Total();
 	InNetworkFormat = 0;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00749010
@@ -50,14 +56,43 @@ void UnitTrackerClass::Decrement_Unit_Total(int unit_type)
 // FUNCTION: GAMEMD 0x00749060
 void UnitTrackerClass::Populate_Unit_Count(int count)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	UnitTotals.assign(count > 0 ? count : 0, 0);
+	InNetworkFormat = 0;
+#else
 	UnitCount = 512;
 	Clear_Unit_Total();
 	UnitCount = count;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	UnitCount = Get_Unit_Count();
-	InNetworkFormat = 0;
 #endif
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Same serialized element bound as the house's quantity vectors. Never
+// deserialize the allocation or length held in the raw native image.
+HRESULT UnitTrackerClass::Save(IStream* stream) const
+{
+	if (UnitTotals.size() > 1048576 || InNetworkFormat) return STG_E_INVALIDHEADER;
+	const int count = Get_Unit_Count();
+	HRESULT hr = Write_Exact(stream, &count, sizeof(count));
+	if (FAILED(hr) || !count) return hr;
+	return Write_Exact(stream, UnitTotals.data(), ULONG(count * sizeof(int)));
+}
+
+HRESULT UnitTrackerClass::Load(IStream* stream)
+{
+	int count = 0;
+	HRESULT hr = Read_Exact(stream, &count, sizeof(count));
+	if (FAILED(hr)) return hr;
+	if (unsigned(count) > 1048576u) return STG_E_INVALIDHEADER;
+	try {
+		std::vector<int> restored(count);
+		if (count && FAILED(hr = Read_Exact(stream, restored.data(), ULONG(count * sizeof(int))))) return hr;
+		UnitTotals.swap(restored);
+		InNetworkFormat = 0;
+		return S_OK;
+	} catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+}
+#endif
 
 // FUNCTION: GAMEMD 0x007490A0
 int UnitTrackerClass::Get_Unit_Total(void)
@@ -76,7 +111,11 @@ int UnitTrackerClass::Get_Unit_Total(void)
 // FUNCTION: GAMEMD 0x007490C0
 int * UnitTrackerClass::Get_All_Totals(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return UnitTotals.data();
+#else
 	return UnitTotals;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007490D0

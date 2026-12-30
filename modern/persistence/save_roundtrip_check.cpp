@@ -46,6 +46,9 @@ static unsigned preparations{};
 void Prepare() { ++preparations; }
 }
 
+enum class RejectLinked { None, Layers, World, Modules };
+static RejectLinked reject = RejectLinked::None;
+
 // This fixture has no TechnoClass registry or attached layers. Match the
 // empty-watermark path and verify that the loader ends each transaction.
 namespace GameExtensions::LayerOrder {
@@ -58,7 +61,7 @@ void BeginRestore(uint64_t high) noexcept {
 bool Restore(uint64_t high) noexcept {
     const bool empty = loading && high == 0;
     Clear();
-    return empty;
+    return empty && reject != RejectLinked::Layers;
 }
 }
 
@@ -70,6 +73,7 @@ bool restoredModules{};
 bool NetworkState() noexcept { return false; }
 bool Preflight(const Bytes& bytes,bool offline) noexcept { return fixtureHub.Decode(bytes,offline); }
 bool Restore(const Bytes& bytes,bool offline) noexcept {
+    if (reject == RejectLinked::Modules) return false;
     return restoredModules=fixtureHub.Restore(bytes,offline,[](YR_SavedActorV1,YR_TechnoRefV1*) -> int32_t { return 0; });
 }
 }
@@ -609,7 +613,8 @@ void CheckLoadBoundary(const ScenarioNotice& notice) noexcept
     } else if (notice.event == ScenarioEvent::RestoreFailed) {
         Require(matchSeed == scenario->priorSeed && matchRandom.Diagnostic_State_Hash() == scenario->priorRandom,
             "failure observers see the previous random stream even after cleanup");
-        Require(!scenario->radarRebuilds && !scenario->rebuilds && scenario->discards == 1 && !scenario->derived &&
+        const unsigned activated = reject == RejectLinked::World || reject == RejectLinked::Modules;
+        Require(!scenario->radarRebuilds && scenario->rebuilds == activated && scenario->discards == 1 && !scenario->derived &&
             notice.state.phase == Phase::Idle && notice.state.mode == -1 && !scenario->finished &&
             !scenario->active && !scenario->graph.first.next && !scenario->graph.second.next,
             "N06 leaves failed references unpublished");
@@ -679,13 +684,23 @@ bool NativeSave::ValidateScenarioRoots()
     return ValidRoot(graph.first.next, category, Presence::Required);
 }
 
-void NativeSave::DiscardScenarioRestore()
+void NativeSave::DiscardScenarioRestore(RestoreOwnership ownership)
 {
     Require(!GameExtensions::LayerOrder::loading, "incomplete load clears layer restore state");
-    Require(!scenario->graph.first.next && !scenario->graph.second.next,
-        "the load barrier revokes resolved references before world cleanup");
-    for (int i = 0; i < scenario->graph.references.Count(); ++i)
-        Require(!scenario->graph.references[i], "no reference-vector entry survives root rejection");
+    Require((ownership == RestoreOwnership::Linked) == (reject != RejectLinked::None),
+        "rollback must distinguish pending slots from a linked graph");
+    if (ownership == RestoreOwnership::Linked) {
+        CheckGraph(scenario->graph);
+        Require(scenario->active == (reject == RejectLinked::Modules),
+            "only the module fixture refuses the load after the world is active");
+        scenario->graph.first.next = scenario->graph.second.next = nullptr;
+        scenario->finished = scenario->active = false;
+    } else {
+        Require(!scenario->graph.first.next && !scenario->graph.second.next,
+            "the load barrier revokes resolved references before world cleanup");
+        for (int i = 0; i < scenario->graph.references.Count(); ++i)
+            Require(!scenario->graph.references[i], "no reference-vector entry survives root rejection");
+    }
     ++scenario->discards;
     matchSeed = 0;
     matchRandom = Random2Class(0);
@@ -707,6 +722,7 @@ bool NativeSave::FinishScenarioLoad(const LineSnapshot& lines)
     CheckGraph(scenario->graph);
     ++scenario->rebuilds;
     scenario->derived = scenario->graph.first.next;
+    if (reject == RejectLinked::World) return false;
     scenario->finished = true;
     scenario->active = true;
     return true;
@@ -959,15 +975,18 @@ void CheckProductionLoad(const SaveFixture &file)
         late.wrongCategory = wrongCategory;
         late.derived = &late.graph.first;
         scenario = &late;
+        const auto warmed = YR::BattleAssets::preparations;
         Require(!Load_Game(file.name.c_str()),
-            "a failed reference restore or unlink is reported after the scenario has started");
+            "a failed reference restore, unlink or activation is reported after load started");
+        Require(YR::BattleAssets::preparations == warmed && !GameExtensions::Modules::restoredModules &&
+            !NativeSave::restoringPolicy, "an aborted world cannot publish module state or warm assets");
         Require(recorded == before + (running ? 2 : 1) && notices[recorded - 1].event == ScenarioEvent::RestoreFailed &&
             (!running || (notices[before].event == ScenarioEvent::Clearing &&
                 notices[before].state.generation == prior.generation)) &&
             Scenario().generation != prior.generation && Scenario().phase == Phase::Idle,
             "late failure closes queries and never publishes restoration");
         Require(late.paused && !late.active && !late.finished && late.objectReads == 2,
-            "an incomplete scenario does not reach post-load activation");
+            "an incomplete scenario leaves no active world");
         Require(late.graph.first.next == nullptr && late.graph.second.next == nullptr,
             "an incomplete load does not publish queued references");
         Require(COMRefCount == 0 && Swizzler.Reset() == S_OK,
@@ -986,6 +1005,13 @@ void CheckProductionLoad(const SaveFixture &file)
     policyMismatch = false;
     factory.fault = StreamFault::Unlink;
     expectIncomplete();
+    factory.fault = StreamFault::None;
+    for (auto stage : {RejectLinked::Layers, RejectLinked::World, RejectLinked::Modules}) {
+        reject = stage;
+        expectIncomplete();
+    }
+    reject = RejectLinked::None;
+    std::puts("E12 linked layer, activation and module failures roll back without publication");
 
     const auto failed = Scenario();
     const auto beforeRetry = recorded;

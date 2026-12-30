@@ -33,6 +33,7 @@ class TagClass : public AbstractClass
 		virtual RTTIType Fetch_RTTI(void) const override {return(RTTI_TAG);}
 		virtual void Compute_CRC(CRCEngine & crc) const override;
 		virtual void Detach(AbstractClass const * target, bool all=true) override;
+		YR_COLLECT_LINKS;
 
 		void Mark_To_Delete(void);
 		bool Is_Marked_To_Delete(void) const;
@@ -67,7 +68,7 @@ class TagClass : public AbstractClass
 
 		TagTypeClass *Class;
 
-		TriggerClass *Trigger;
+		YR_OBJECT_LINK(TriggerClass, Trigger);
 
 		int AttachCount;
 

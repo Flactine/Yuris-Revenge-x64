@@ -13,9 +13,9 @@ static void BuildingDefaults(const YR_BindSourceV1& src) {
         for (int i=0;i<Rule->EWGates.Count();++i) if (auto* gate=Rule->EWGates[i]) session.gates[gate]|=1;
         for (int i=0;i<Rule->NSGates.Count();++i) if (auto* gate=Rule->NSGates[i]) session.gates[gate]|=2;
     }
-    // Country indices 0..15 are the only authored slots. Resolve their mask
+    // Resolve the native country mask
     // once, then touch only opted-in slots when binding an actual academy.
-    for (int id=0;id<HouseTypes.Count() && id<16;++id) {
+    for (int id=0;id<HouseTypes.Count() && id<YR::ECS::Country::Slots;++id) {
         const auto* type=HouseTypes[id];
         if (type && session.policy->country(&src,type->Name()))
             session.academyCountries|=1u<<id;
@@ -29,14 +29,26 @@ static bool ReadBuilding(const YR_SidebarConfigV2& cfg,const BuildingTypeClass& 
     if (session.policy && t.FactoryRules.IsAcademy()) for (unsigned mask=session.academyCountries;mask;mask&=mask-1) {
         struct Query { const BuildingTypeClass& type; const CCINIClass* map; int id; };
         Query q{t,local.map,std::countr_zero(mask)};
-        session.policy->training(q.id,&q,[](void* context,const char* key,int32_t ignore) {
+        const auto read=[](void* context,const char* key,int32_t ignore) {
             const auto& q=*static_cast<Query*>(context);
             const auto* name=q.type.Name();
             const auto* ini=q.map && q.map->Is_Present(name,key) ? q.map : RuleINI;
             if (!ini || !ini->Is_Present(name,key)) return;
             auto& rule=session.training[&q.type][q.id];
             (ignore ? rule.ignore : rule.allow).Read(*ini,name,key,true);
-        });
+        };
+        if (q.id < 16) {
+            session.policy->training(q.id,&q,read);
+        } else {
+            // The original provider only accepts IDs 0..15. Resolve its documented
+            // key format in the host for bank two, keeping opt-in and evaluation
+            // with the provider and the V1 callback range unchanged.
+            char key[48];
+            sprintf_s(key,"Academy.Country.Types.%d",q.id);
+            read(&q,key,0);
+            sprintf_s(key,"Academy.Country.Ignore.%d",q.id);
+            read(&q,key,1);
+        }
     }
     const int result=session.factory_rules(&cfg,t.Name(),&x.base,sizeof(x));
     if (result<0) return false;
@@ -57,7 +69,7 @@ const BuildingOptions* BuildingPolicy(const BuildingTypeClass* t) {
     return it==session.buildingOptions.end() ? &session.buildingDefaults : &it->second;
 }
 int AcademyFilter(const BuildingTypeClass* t,int country,const TechnoTypeClass& product) {
-    if (unsigned(country)>=16 || !(session.academyCountries&(1u<<country)) || !Active()) return -1;
+    if (unsigned(country)>=YR::ECS::Country::Slots || !(session.academyCountries&(1u<<country)) || !Active()) return -1;
     const auto* byCountry=Find(session.training,t);
     if (!byCountry) return 1;
     const auto* rule=Find(*byCountry,country);

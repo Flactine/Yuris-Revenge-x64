@@ -41,15 +41,18 @@ struct LineRetirement {
 #include "unittype.h"
 #include "game/extensions/build_limits.h"
 #include "game/extensions/service_lookup.h"
-#include "game/extensions/production_cash.h"
+#include "game/extensions/production_callbacks.h"
 #include "_map.h"
 #include "map.h"
 #include "game/building_index.h"
 #include "game/production_index.h"
+#include "game/ecs/factory_schedule.h"
+#include "game/ecs/factory_turn.h"
 #include "game/engine_economy.h"
 #include "builtype.h"
 #include "game/extensions/upgrade_work.h"
 namespace ProductionAPI = YR::Common::Production;
+namespace FactoryTurn = YR::ECS::FactoryTurn;
 #endif
 #include "rules.h"
 #include "sun.h"
@@ -127,6 +130,7 @@ FactoryClass::FactoryClass(void) :
 FactoryClass::~FactoryClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    FactoryTurn::Erase(this);
 	GameExtensions::Battle::LineChange(*this,YR_B_FACTORY_GONE);
 	LineRetirement retire(this);
 	GameExtensions::Core::Forget(*this);
@@ -148,17 +152,18 @@ FactoryClass::~FactoryClass(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace {
-const YR_CashOrderV1* Cash_Order(TechnoClass const* product)
+std::optional<YR_CashOrderV1> Cash_Order(TechnoClass const* product)
 {
-	if (!product || !product->IsInLimbo || !GameExtensions::RulesActive()) return nullptr;
+	if (!product || !product->IsInLimbo || !GameExtensions::RulesActive()) return {};
 	const auto* type = product->Techno_Type_Class();
-	if (!type) return nullptr;
+	if (!type) return {};
 	switch (type->Fetch_RTTI()) {
 	case RTTI_INFANTRYTYPE: case RTTI_UNITTYPE: case RTTI_AIRCRAFTTYPE: break;
-	default: return nullptr;
+	default: return {};
 	}
 	const auto* api = GameExtensions::Lookup<YR_ProductionCashV1>(YR_PRODUCTION_CASH_SERVICE, 1);
-	return api && api->order ? api->order(api->state, type->Name()) : nullptr;
+	return GameExtensions::ProductionCallbacks::Cash(api,type->Name(),
+        [] { return GameExtensions::GameModule().ServiceRevision(); });
 }
 
 TechnoClass* Income_Origin(FactoryClass& queue, HouseClass& owner, TechnoClass& product, const TechnoTypeClass& type)
@@ -186,8 +191,13 @@ TechnoClass* Income_Origin(FactoryClass& queue, HouseClass& owner, TechnoClass& 
 bool FactoryClass::Redeem_Production(TechnoClass* producer)
 {
 	if (!House || !Object || !Has_Completed()) return false;
+    FactoryTurn::Delivery delivery(this);
+    if (!delivery.Live()) return true;
+    FactoryTurn::Lane lane(this);
+    FactoryTurn::Payee payee(House);
 	const auto* finishedType=Object->Techno_Type_Class();
     const auto* placement=finishedType ? GameExtensions::RuleViews::Type(finishedType) : nullptr;
+    if (!delivery.Live()) return true;
     if (GameExtensions::RulesActive() && Object->Fetch_RTTI()==RTTI_BUILDING &&
         placement && placement->limbo_build) {
         // Complete the paid native product exactly once. No map placement,
@@ -197,10 +207,11 @@ bool FactoryClass::Redeem_Production(TechnoClass* producer)
         const int type=finishedType->Fetch_Heap_ID(),group=placement->limbo_build_id;
         const int before=GameExtensions::Counters::VirtualCount(*owner,type);
         if (!GameExtensions::Counters::GrantVirtual(*owner,type,group)) return true;
+        if (!payee.Live()) return true;
         const bool granted=GameExtensions::Counters::VirtualCount(*owner,type)>before;
         int ignored=0;
-        if (!Cancel_Current(ignored,true) || Object) {
-            if (granted) GameExtensions::Counters::RevokeVirtual(*owner,type,group,1,true);
+        if (!delivery.Live() || !Cancel_Current(ignored,true) || !lane.Live() || !payee.Live() || Object) {
+            if (granted && payee.Live()) GameExtensions::Counters::RevokeVirtual(*owner,type,group,1,true);
             return true;
         }
         if (!owner->Is_Human_Player() && GameExtensions::Counters::VirtualCount(*owner,type)>0) {
@@ -212,35 +223,40 @@ bool FactoryClass::Redeem_Production(TechnoClass* producer)
         }
         if (GameExtensions::Counters::Active(YR_CT_PRODUCED))
             GameExtensions::Counters::Run(YR_CT_PRODUCED,owner,finishedType->Name(),nullptr,nullptr,1);
+        if (!lane.Live() || !payee.Live() || Object) return true;
         if (!LineInterval && owner==PlayerPtr) Map.Abandon_Production(finishedType->Fetch_RTTI(),type,this);
-        Resume_Queue();
+        if (lane.Live() && payee.Live() && !Object) Resume_Queue();
         return true;
     }
-	const auto* order = Cash_Order(Object);
+	const auto order = Cash_Order(Object);
+    if (!delivery.Live()) return true;
 	if (!order || order->amount < 0) return false;
 	const int amount = order->amount;
 	const auto* type = Object->Techno_Type_Class();
 	auto* owner = House;
 	if (!producer && amount && owner->Is_Player_Control())
 		producer = Income_Origin(*this, *owner, *Object, *type);
+    if (!delivery.Live()) return true;
 
 	// Retire the limbo product through the same native AI/index cleanup as
 	// cancellation, but never refund a consumed invoice. No completed product
 	// remains when the sidebar detaches or a second exit event arrives.
+    const auto origin=producer && amount ? YR::Common::Reference(*producer) : YR::Common::TechnoRef{};
 	int ignored = 0;
-	if (!Cancel_Current(ignored, true) || Object) return true;
+	if (!Cancel_Current(ignored, true) || !payee.Live() || (lane.Live() && Object)) return true;
 	if (GameExtensions::Counters::Active(YR_CT_PRODUCED))
 		GameExtensions::Counters::Run(YR_CT_PRODUCED,owner,type->Name(),nullptr,nullptr,1);
-	if (!LineInterval && owner == PlayerPtr) Map.Abandon_Production(type->Fetch_RTTI(), type->Fetch_Heap_ID(), this);
-	if (amount) {
+    if (payee.Live() && lane.Live() && !Object && !LineInterval && owner == PlayerPtr)
+        Map.Abandon_Production(type->Fetch_RTTI(), type->Fetch_Heap_ID(), this);
+    if (payee.Live() && amount) {
 		// Use the same settlement as Refund_Money and its actual receipt.
 		// A full treasury can accept less than the configured award. A
 		// missing or capped cosmetic notice must never retry the order.
 		const int posted = YR::Common::Economy::Engine::SettleCredits(*owner, amount).actual;
-		if (posted > 0 && producer && producer->House == owner)
-			GameExtensions::ShowIncome(producer, posted, true);
+        if (posted>0 && payee.Live() && producer && YR::Common::Resolve(origin).object==producer &&
+            producer->House==owner) GameExtensions::ShowIncome(producer,posted,true);
 	}
-	Resume_Queue();
+    if (lane.Live() && payee.Live() && !Object) Resume_Queue();
 	return true;
 }
 #endif
@@ -250,30 +266,43 @@ void FactoryClass::AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// A queue with no product has no completion event to wake it. Only
-	// idle human lanes poll, staggered at most once per 15 simulation ticks.
+	// the reserved lane wakes at its staggered 15-tick deadline.
 	if (!Object && House && !LineInterval && QueuedObjects.Count() && SpecialItem==SUPER_NONE &&
 		(unsigned(Frame)+unsigned(Fetch_ID()))%15==0 && House->Is_Human_Player() && GameExtensions::RulesActive()) {
 		Resume_Queue();
 		return;
 	}
-	if (!LineInterval && !GameExtensions::Core::Advance(*this) && !GameExtensions::Site::Waiting(this)) Advance_Production(nullptr);
+	if (LineInterval || GameExtensions::Core::Advance(*this)) return;
+	if (GameExtensions::Site::Waiting(this)) {
+		ProductionIndex::AwaitChange(*this);
+		return;
+	}
+	Advance_Production(nullptr);
 }
 
 void FactoryClass::Advance_Production(TechnoClass* producer)
 {
-#endif
+    FactoryTurn::Advance bill(this);
+    if (!bill.Live()) return;
+	if (!IsSuspended && (Object || SpecialItem != SUPER_NONE)) {
+#else
 	if (!IsSuspended && (Object != NULL || SpecialItem)) {
+#endif
 		if (!Is_Finished() && Production.Graphic_Logic()) {
 			IsDifferent = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			const auto* cash = Cash_Order(Object);
+			const auto cash = Cash_Order(Object);
+            if (!bill.Live()) return;
 			if (Object && GameExtensions::Counters::Active(YR_CT_BUY)) {
 				// The receipt belongs to this product, not the queue. Only the
 				// first production step debits it, even across a pause or reload.
 				YR_CounterValueV1 paid{};
-				if (!GameExtensions::Counters::Inspect(*Object,"$Bill",paid) || !paid.value) {
+                const bool settled=GameExtensions::Counters::Inspect(*Object,"$Bill",paid) && paid.value;
+                if (!bill.Live()) return;
+                if (!settled) {
 					const auto result=GameExtensions::Counters::Run(YR_CT_BUY,House,
 						Object->Techno_Type_Class()->Name(),Object,nullptr,1);
+                    if (!bill.Live()) return;
 					if (result&YR_CT_DENY) {
 						Production.Set_Stage(Production.Fetch_Stage()-1);
 						OnHold=true;
@@ -297,6 +326,7 @@ void FactoryClass::Advance_Production(TechnoClass* producer)
 			} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				const int paid = House->Spend_Money(cost);
+                if (!bill.Live()) return;
 				if (paid < cost && (cash || LineInterval || (Object && !Object->IsInLimbo &&
 					Object->Fetch_RTTI()==RTTI_BUILDING))) {
 					// An ore withdrawal can fall short after rounding. Retain
@@ -319,12 +349,18 @@ void FactoryClass::Advance_Production(TechnoClass* producer)
 				if (!cash || Balance)
 #endif
 					House->Spend_Money(Balance);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (!bill.Live()) return;
+#endif
 				Balance = 0;
 			}
 		}
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (Object && Has_Completed()) Redeem_Production(producer);
+	// A physical delivery waits for its existing exit/PLACE path. A failed
+	// virtual grant returns true and keeps its paid product for the next tick.
+	if (Object && Has_Completed() && !Redeem_Production(producer) && bill.Live() && !LineInterval)
+		ProductionIndex::AwaitChange(*this);
 #endif
 }
 
@@ -417,10 +453,15 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 		House = Object->House;
 		Balance = object.Cost_Of(House);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (const auto* cash = Cash_Order(Object); cash && cash->free_order) Balance = OriginalBalance = 0;
-		if (GameExtensions::Counters::Active(YR_CT_PRICE) &&
-			(GameExtensions::Counters::Run(YR_CT_PRICE,House,object.Name(),Object)&YR_CT_HANDLED))
-			Balance=OriginalBalance=0;
+        FactoryTurn::Invoice invoice(this);
+        const auto cash=Cash_Order(Object);
+        if (!invoice.Live()) return false;
+        if (cash && cash->free_order) Balance = OriginalBalance = 0;
+        if (GameExtensions::Counters::Active(YR_CT_PRICE)) {
+            const auto result=GameExtensions::Counters::Run(YR_CT_PRICE,House,object.Name(),Object);
+            if (!invoice.Live()) return false;
+            if (result&YR_CT_HANDLED) Balance=OriginalBalance=0;
+        }
 #endif
 		Object->PurchasePrice = Balance;
 	}
@@ -459,6 +500,9 @@ bool FactoryClass::Suspend(bool onhold)
 		IsOnHold = onhold;
 		IsSuspended = true;
 		Production.Set_Rate(0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ProductionIndex::ClockChanged(*this);
+#endif
 		return(true);
 	}
 	return(false);
@@ -519,23 +563,31 @@ bool FactoryClass::Cancel_Current(int &refund, bool consume)
 #endif
 		DebugString("Abandoning production of %s\n", (char const *)Object->Class_Of()->GivenName);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        FactoryTurn::Refund cancellation(this);
+        if (!cancellation.Live()) return false;
 		// Yard loss consumes paid construction. The factory index may
 		// already have been retired when destruction reaches Abandon.
 		if (Is_AI_Site() && !Object->IsInLimbo) consume=true;
 		GameExtensions::Site::Cancelling site(Is_AI_Site() ? this : GameExtensions::Site::Cancelling::current);
 		if (!consume && GameExtensions::Counters::Active(YR_CT_BUY)) {
 			YR_CounterValueV1 paid{};
-			if (GameExtensions::Counters::Inspect(*Object,"$Bill",paid) && paid.value &&
-				unsigned(paid.extra)<unsigned(Houses.Count()) && Houses[paid.extra] && int(Houses[paid.extra]->HeapID)==paid.extra)
-				GameExtensions::Counters::Run(YR_CT_BUY,Houses[paid.extra],Object->Techno_Type_Class()->Name(),Object,nullptr,-1);
+            const bool charged=GameExtensions::Counters::Inspect(*Object,"$Bill",paid) && paid.value;
+            if (!cancellation.Live()) return false;
+            if (charged && unsigned(paid.extra)<unsigned(Houses.Count()) && Houses[paid.extra] &&
+                int(Houses[paid.extra]->HeapID)==paid.extra) {
+                GameExtensions::Counters::Run(YR_CT_BUY,Houses[paid.extra],Object->Techno_Type_Class()->Name(),Object,nullptr,-1);
+                if (!cancellation.Live()) return false;
+            }
 		}
 		// Set normally zeroes a free invoice. A restored queue may be
 		// cancelled before the first AI update has refreshed that invoice.
 		if (!consume && Object->PurchasePrice > Balance) {
-			const auto* cash = Cash_Order(Object);
-			consume = cash && cash->free_order;
+            const auto cash = Cash_Order(Object);
+            if (!cancellation.Live()) return false;
+            consume = cash && cash->free_order;
 		}
 		refund = consume ? 0 : YR::Common::Economy::Engine::CancelPayment(*House, Object->PurchasePrice, Balance).actual;
+        if (!cancellation.Live()) return true;
 #else
 		int money = Object->Class_Of()->Cost_Of(Object->House);
 		House->Refund_Money(money - Balance);
@@ -574,10 +626,22 @@ bool FactoryClass::Cancel_Current(int &refund, bool consume)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (retiringLine!=this)
 			GameExtensions::Battle::LineChange(*this,consume ? YR_B_CONSUMED : YR_B_CANCELLED);
+        if (!cancellation.Live()) {
+            --ScenarioInit;
+            return true;
+        }
 		LineRetirement retire(this);
 		YR::Common::Engine::AbandonScope abandoning(Object);
 #endif
 		delete Object;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // Detach may already have completed cleanup or installed a new
+        // product from a callback. Do not clear the new order a second time.
+        if (!cancellation.Live()) {
+            --ScenarioInit;
+            return true;
+        }
+#endif
 		Object = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		ProductionIndex::ProductChanged(*this);
@@ -797,7 +861,9 @@ void FactoryClass::Detach(AbstractClass const * target, bool all)
 		if ((Is_AI_Site() || GameExtensions::Core::Yard(*this)) && House && Object &&
 			House->BuildStructure==Object->Techno_Type_Class()->Fetch_Heap_ID())
 			House->BuildStructure=STRUCT_NONE;
-		if (Object && !LineInterval && !Object->IsInLimbo && Object->Fetch_RTTI()==RTTI_BUILDING) {
+		// A detached product must not leave a phantom running lane. Its
+		// former price is not a second cancellation or refund.
+		if (Object && SpecialItem==SUPER_NONE) {
 			Production.Set_Rate(0);
 			Production.Set_Stage(0);
 			Balance=0;
@@ -917,6 +983,9 @@ bool FactoryClass::Is_Queued(const TechnoTypeClass *type)
 // FUNCTION: GAMEMD 0x004CA6E0
 void Recalc_House_Factories(HouseClass *house)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (house) ProductionIndex::Retime(*house);
+#else
 	for (int i = 0; i < Factories.Count(); i++) {
 		FactoryClass *fptr = Factories[i];
 		if (fptr->Get_House() == house) {
@@ -924,6 +993,7 @@ void Recalc_House_Factories(HouseClass *house)
 			fptr->Production.Adjust_Rate(rate);
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CA750
@@ -967,6 +1037,43 @@ void Recalc_House_Factories(HouseClass *house)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace YR::Common::Production::Engine {
+// Derive deadlines from the existing native timer. OnHold can also mean
+// a rejected counter invoice, and neither kind of refusal changes the
+// retry interval. Core billing is frame-based. A local line bills itself.
+int Orders::ClockDelay(FactoryClass const& f, bool afterTick)
+{
+    using Schedule = YR::ECS::FactorySchedule;
+    if (!f.House || f.LineInterval) return Schedule::Sleep;
+    if (!f.Object && f.SpecialItem == SUPER_NONE) {
+        // A reserved preorder has no production timer. Preserve the stagger
+        // used by AI() without visiting every idle factory on every frame.
+        if (!f.QueuedObjects.Count() || !f.House->Is_Human_Player()) return Schedule::Sleep;
+        const int phase = (unsigned(Frame) + unsigned(f.Fetch_ID())) % 15;
+        return phase || afterTick ? 15 - phase : 0;
+    }
+    if (GameExtensions::Core::Fabricating(f))
+        return f.IsSuspended || f.CorePlacement == 1 || GameExtensions::Core::AwaitingExit(f) ||
+            f.Production.Fetch_Stage() == FactoryClass::STEP_COUNT ? Schedule::Sleep : 0;
+    if (f.Production.Fetch_Stage() == FactoryClass::STEP_COUNT)
+        return f.Object ? 0 : Schedule::Sleep; // One automatic-delivery check, including after restore.
+    if (!f.Is_Building()) return Schedule::Sleep;
+    const int left = f.Production.Timer.Value();
+    // A stopped timer with a nonzero remainder cannot expire. Never
+    // interpret a malformed saved remainder as a scheduler sentinel.
+    return left < 0 || (left && !f.Production.Timer.Is_Active()) ? Schedule::Sleep : left;
+}
+
+void Orders::AdjustRate(FactoryClass& f)
+{
+    // Start installs a fresh rate after a pause. Active orders keep the
+    // current installment's deadline, even when the grid changes mid-step.
+    if (!f.Object || !f.Is_Building() || f.LineInterval || GameExtensions::Core::Fabricating(f)) return;
+    FactoryTurn::Rate sample(&f);
+    if (!sample.Live()) return;
+    const int rate=f.Build_Rate();
+    if (sample.Live()) f.Production.Adjust_Rate(rate);
+}
+
 Phase Orders::State(FactoryClass &f)
 {
     if (f.Has_Completed()) return Phase::Ready;
@@ -1037,11 +1144,20 @@ StartResult Orders::TryStart(FactoryClass &f, bool onHold)
 {
     if (!f.House || (!f.Object && f.SpecialItem == SUPER_NONE) || !f.IsSuspended || f.Is_Finished())
         return StartResult::Rejected;
-    f.IsSuspended = false;
-    f.Production.Set_Rate(f.Build_Rate());
+    {
+        FactoryTurn::Rate sample(&f);
+        if (!sample.Live()) return StartResult::Rejected;
+        f.IsSuspended = false;
+        const int rate=f.Build_Rate();
+        if (!sample.Live()) return StartResult::Rejected;
+        f.Production.Set_Rate(rate);
+    }
+    ProductionIndex::ClockChanged(f);
     // Legacy Start arms production even when the first payment must wait.
     if (f.House->Available_Money() < f.Cost_Per_Tick()) {
-        const auto* cash = Cash_Order(f.Object);
+        FactoryTurn::Invoice invoice(&f);
+        const auto cash = Cash_Order(f.Object);
+        if (!invoice.Live() || f.IsSuspended) return StartResult::Rejected;
         if (!cash || !cash->free_order) return StartResult::WaitingForFunds;
     }
     f.IsOnHold = true;
@@ -1108,6 +1224,7 @@ Delivery Orders::Deliver(FactoryClass &f)
     f.IsSuspended = f.IsDifferent = true;
     f.Production.Set_Stage(0);
     f.Production.Set_Rate(0);
+    if (kind == Delivery::Special) ProductionIndex::ClockChanged(f);
     return kind;
 }
 }

@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
+#include "game/ecs/terrain_turn.h"
 #include "scheme.h"
 #include "house.h"
 #include "tiberium.h"
@@ -133,14 +134,22 @@ int Crumble_Length(const TerrainClass& tree,const ShapeSet* art,int first)
     if(reply.count==0x43524d31u && reply.value>0 && reply.value<=art->Get_Count()/2)return reply.value;
     return art->Get_Count()/2-first;
 }
-bool Begin_Crumble(TerrainClass& tree)
+enum class CrumbleCause { Damage, FireOut };
+bool Begin_Crumble(TerrainClass& tree, CrumbleCause cause)
 {
-    if (!tree.IsActive || !GameExtensions::Battle::Enabled(YR_B_CRUMBLE)) return false;
-    const auto* art=static_cast<const ShapeSet*>(tree.Get_Image_Data());
-    if (Crumble_First(tree,art)<1 || !Logic.Submit(&tree,false)) return false;
+    if (!tree.IsActive || !tree.Class) return false;
+    const auto* art = GameExtensions::Battle::Enabled(YR_B_CRUMBLE)
+        ? static_cast<const ShapeSet*>(tree.Get_Image_Data()) : nullptr;
+    const bool custom = Crumble_First(tree, art) > 0;
+    // A direct kill without a custom sequence still breaks immediately.
+    // Fire_Out always starts a sequence, even for dormant native scenery.
+    if (!custom && cause == CrumbleCause::Damage) return false;
+    if (!tree.IsActive || !tree.Class || !Logic.Submit(&tree, false)) return false;
     tree.Start_To_Crumble();
-    const int sound=Terrain_Event(tree,YR_B_CRUMBLE_SOUND,art->Get_Count(),-1,VocArray.Count()-1);
-    if (sound>=0) VocClass::PlayAt(sound,tree.PositionCoord);
+    if (custom) {
+        const int sound = Terrain_Event(tree, YR_B_CRUMBLE_SOUND, art->Get_Count(), -1, VocArray.Count()-1);
+        if (sound >= 0) VocClass::PlayAt(sound, tree.PositionCoord);
+    }
     return true;
 }
 void Terrain_Break(const TerrainClass& tree)
@@ -170,7 +179,7 @@ ResultType TerrainClass::Take_Damage(int & damage, int distance, WarheadTypeClas
 
 		if (res == RESULT_DESTROYED) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			const bool delay=!IsCrumbling && Begin_Crumble(*this);
+			const bool delay=!IsCrumbling && Begin_Crumble(*this, CrumbleCause::Damage);
 			if (!delay) Terrain_Break(*this);
 			if (IsActive && Class && GameExtensions::Battle::Enabled(YR_B_DESTROY))
 				GameExtensions::Battle::Life(YR_B_DESTROY,YR_B_GROUND,ID,Class->Fetch_Heap_ID(),
@@ -533,12 +542,23 @@ MoveType TerrainClass::Can_Enter_Cell(CellClass const * cell, FacingType, int ce
 // FUNCTION: GAMEMD 0x0071C5B0
 bool TerrainClass::Catch_Fire(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Class || !Rule) return false;
+#endif
 	if (!IsCrumbling && !IsOnFire && Class->Armor == ARMOR_WOOD && !Class->IsTiberiumSpawn) {
 		int randomnum = Scen->RandomNumber();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const int slot = YR::ECS::TerrainTurn::FireSlot(Rule->TreeFire.Count(), randomnum);
+		if (slot < 0 || !Rule->TreeFire[slot]) return false;
+		auto* anim = new AnimClass(Rule->TreeFire[slot], Center_Coord() + Coord(0, 0, 80), 0, 255);
+		if (!anim || !anim->IsActive) return false;
+		anim->Attach_To(this);
+#else
 		AnimClass * anim = new AnimClass(Rule->TreeFire[randomnum & 1], Center_Coord() + Coord(0, 0, 80), 0, 255);
 		if (anim) {
 			anim->Attach_To(this);
 		}
+#endif
 		anim->ZAdjust -= 20;
 		IsOnFire = true;
 		return(true);
@@ -553,12 +573,18 @@ void TerrainClass::Fire_Out(void)
 	if (IsOnFire) {
 		IsOnFire = false;
 		if (!IsCrumbling && !Strength) {
-			Detach_All();
-			Mark(MARK_CHANGE);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (Begin_Crumble(*this)) return;
+			if (!IsActive || IsInLimbo || !Class) return;
 #endif
+			Detach_All();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!IsActive || IsInLimbo || !Class) return;
+			Mark(MARK_CHANGE);
+			if (!Begin_Crumble(*this, CrumbleCause::FireOut) && IsActive) Delete_Me();
+#else
+			Mark(MARK_CHANGE);
 			Start_To_Crumble();
+#endif
 		}
 	}
 }
@@ -631,6 +657,10 @@ void TerrainClass::AI(void)
 {
 	BASECLASS::AI();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsActive || !Class) return;
+	if (YR::ECS::TerrainTurn::Advance(*this, *Class, Scen->RandomNumber)) {
+#else
 	if (Class->IsAnimated) {
 		if (Fetch_Rate() == 0) {
 			double r = (abs(Scen->RandomNumber()) % 1000000) / 1000000.0;
@@ -642,6 +672,7 @@ void TerrainClass::AI(void)
 	}
 
 	if (StageClass::Graphic_Logic()) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (IsCrumbling) {
 			const auto* image=static_cast<const ShapeSet*>(Class->Get_Image_Data());

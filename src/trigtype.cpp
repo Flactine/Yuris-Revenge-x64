@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/campaign_refs.h"
+#include "game/ecs/variable_clocks.h"
 #endif
 #include "globals.h"
 #include "geometry.h"
@@ -223,6 +224,9 @@ void TriggerTypeClass::Detach(AbstractClass const * target, bool all)
 	}
 	if (FirstEvent == target) {
 		FirstEvent = FirstEvent->Next;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::ECS::VariableClocks::Invalidate();
+#endif
 	}
 }
 
@@ -548,6 +552,9 @@ HRESULT STDMETHODCALLTYPE TriggerTypeClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x00727BF0
 HRESULT STDMETHODCALLTYPE TriggerTypeClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::VariableClocks::Invalidate();
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) TriggerTypeClass(NoInitClass());

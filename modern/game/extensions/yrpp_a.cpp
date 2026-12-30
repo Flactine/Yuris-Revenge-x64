@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "geometry.h"
-#include "yrpp_a.h"
+#include "type_updates.h"
+#include "game/ecs/type_components.h"
 #include "choice_route.h"
 #include "counter_replay.h"
 #include "choice_command.h"
@@ -120,7 +121,6 @@ std::unordered_map<int,BoardingRules> boardingRules;
 std::unordered_map<int,uint32_t> survivorRules;
 struct HealthPlan { int32_t initial; double low,high; };
 std::unordered_map<int,HealthPlan> healthPlans;
-std::unordered_map<int,TransitionBinding> transitions;
 struct LocalClock {
     YR_TechnoRefV1 hover{};
     uint64_t revision{},generation{};
@@ -138,11 +138,43 @@ struct CargoWatch {
     unsigned types{};
 };
 std::map<uint64_t,CargoWatch> cargoProviders;
-std::unordered_map<int,CargoWatch*> cargoTypes;
+// One shared component row per configured type. Keep the provider table
+// ordered for retirement, but never consult it on a normal unit tick.
+struct TypeUpdate {
+    TransitionBinding transition{};
+    CargoWatch* cargo{};
+};
+YR::ECS::TypeComponents<TypeUpdate> typeUpdates;
+constexpr uint32_t TickReasons = YR_TRANSITION_AMMO | YR_TRANSITION_HEALTH;
+unsigned transitionTypes{}, periodicTypes{}, carrierTypes{};
+void RefreshActivity() noexcept {
+    transitionsActive=transitionTypes!=0;
+    cargoWatchActive=carrierTypes!=0;
+    typeTicksActive=periodicTypes!=0 || cargoWatchActive;
+}
+void SetTransition(TypeUpdate& row,TransitionBinding plan) noexcept {
+    if (row.transition.mask) --transitionTypes;
+    if (row.transition.mask & TickReasons) --periodicTypes;
+    row.transition=plan;
+    if (plan.mask) ++transitionTypes;
+    if (plan.mask & TickReasons) ++periodicTypes;
+}
+void UnbindType(int key) noexcept {
+    auto* row=typeUpdates.Find(key);
+    if (!row || (!row->transition.mask && !row->cargo)) return;
+    if (row->cargo) {
+        --row->cargo->types;
+        --carrierTypes;
+    }
+    SetTransition(*row,{});
+    typeUpdates.Erase(key);
+    RefreshActivity();
+}
 void ClearBindings() noexcept {
     localClock={};
-    cargoWatchActive=false;
-    cargoTypes.clear();
+    transitionTypes=periodicTypes=carrierTypes=0;
+    RefreshActivity();
+    typeUpdates.Clear();
     cargoProviders.clear();
     bindingProvider=nullptr;
     ports.clear();
@@ -177,8 +209,6 @@ void ClearBindings() noexcept {
     boardDistances.clear();
     fastBoardActive=false;
     healthPlans.clear();
-    transitions.clear();
-    transitionsActive=false;
     bindingType=-1;
 }
 bool crewActive{},warpActive{},watching{},restoring{},needsTypes{},badOwner{},loadedState{};
@@ -971,16 +1001,19 @@ int32_t __cdecl BindTransitions(uint32_t mask,YR_TransitionQueryV1 query,void* u
     if (!N::OnSimulationThread() || !P::binding || bindingType<0 || (mask&~7u) ||
         bool(mask)!=bool(query) || (!mask && user) ||
         ((mask&YR_TRANSITION_CAPTURE) && bindingType%4==YR_TECHNO_BUILDING)) return 0;
-    if (mask) transitions.insert_or_assign(bindingType,TransitionBinding{mask,query,user});
-    else transitions.erase(bindingType);
-    transitionsActive=!transitions.empty();
+    if (mask) SetTransition(typeUpdates.Ensure(bindingType),{mask,query,user});
+    else if (auto* row=typeUpdates.Find(bindingType)) {
+        SetTransition(*row,{});
+        if (!row->cargo) typeUpdates.Erase(bindingType);
+    }
+    RefreshActivity();
     if (P::ready) { P::Mix(0x54524e53u); P::Mix(mask); }
     return 1;
 } catch (...) { return 0; }
 
 const TransitionBinding* TransitionFor(const TechnoTypeClass& type) noexcept {
-    const auto it=transitions.find(N::TypeKey::From(type).UnscoredIndex());
-    return it==transitions.end() ? nullptr : &it->second;
+    const auto* row=typeUpdates.Find(N::TypeKey::From(type).UnscoredIndex());
+    return row && row->transition.mask ? &row->transition : nullptr;
 }
 
 int32_t __cdecl BindParasite(const YR_ParasiteV1* v) noexcept try {
@@ -1783,30 +1816,61 @@ int32_t __cdecl WatchRetirement(uint64_t key,YR_RetiredV1 fn) noexcept {
 
 int32_t __cdecl WatchCargo(YR_CargoWatchV1 fn) noexcept try {
     if (!N::OnSimulationThread() || !P::binding || bindingType<0 || !bindingProvider ||
-        !bindingProvider->after || !fn || cargoTypes.contains(bindingType)) return 0;
+        !bindingProvider->after || !fn) return 0;
+    if (const auto* row=typeUpdates.Find(bindingType); row && row->cargo) return 0;
     const auto& api=bindingProvider->api;
     auto& watcher=cargoProviders.try_emplace(api.key,CargoWatch{api.user,fn,bindingProvider->retired!=nullptr}).first->second;
-    if (watcher.callback!=fn || !cargoTypes.emplace(bindingType,&watcher).second) return 0;
+    if (watcher.callback!=fn) return 0;
+    typeUpdates.Ensure(bindingType).cargo=&watcher;
     ++watcher.types;
-    cargoWatchActive=true;
+    ++carrierTypes;
+    RefreshActivity();
     if (P::ready) { P::Mix(0x43415247u); P::Mix(api.key); P::Mix(uint32_t(bindingType)); }
     return 1;
 } catch (...) { return 0; }
 
-void CargoTick(const TechnoClass& actor) noexcept {
-    if (!cargoWatchActive || !N::OnSimulationThread() || !hub.enabled || hub.busy ||
+static void NotifyCargo(const TechnoClass& actor,const CargoWatch& watch,int typeId) noexcept {
+    if (!hub.enabled || hub.busy ||
         !actor.IsActive || actor.IsInLimbo || actor.Strength<=0 || actor.DestructionSettled ||
-        !actor.TClass || ReadOnlyScope::Active() || N::Detail::localAccess ||
+        ReadOnlyScope::Active() || N::Detail::localAccess ||
         N::Scenario().phase!=N::Phase::Running || !Approved()) return;
-    const auto it=cargoTypes.find(N::TypeKey::From(*actor.TClass).UnscoredIndex());
-    if (it==cargoTypes.end()) return;
     const auto ref=TechnoRefs::Make(actor);
     if (!ref.registration) return;
     const YR_CargoNoticeV1 event{sizeof(event),YR_CARGO_TICK,ref,
-        int(actor.TClass->Fetch_Heap_ID()),int(N::Scenario().frame),int(actor.Cargo.How_Many()),
+        typeId,int(N::Scenario().frame),int(actor.Cargo.How_Many()),
         int(actor.IsUnderEMP()),int(actor.Deactivated)};
     ReadOnlyScope guard;
-    try { it->second->callback(it->second->user,&event); } catch (...) {}
+    try { watch.callback(watch.user,&event); } catch (...) {}
+}
+
+void CargoTick(const TechnoClass& actor) noexcept {
+    if (!cargoWatchActive || !N::OnSimulationThread()) return;
+    const auto* type=actor.Techno_Type_Class();
+    if (!type) return;
+    const auto key=N::TypeKey::From(*type);
+    const auto* row=typeUpdates.Find(key.UnscoredIndex());
+    if (row && row->cargo) NotifyCargo(actor,*row->cargo,key.id);
+}
+
+void TickTypeComponents(TechnoClass& actor) noexcept {
+    if (!typeTicksActive || !N::OnSimulationThread() || !actor.IsActive || actor.IsInLimbo ||
+        actor.Strength<=0 || actor.DestructionSettled) return;
+    // TClass is a property backed by Techno_Type_Class. Resolve once.
+    const auto* type=actor.Techno_Type_Class();
+    if (!type) return;
+    const auto key=N::TypeKey::From(*type);
+    const auto* row=typeUpdates.Find(key.UnscoredIndex());
+    if (!row) return;
+    if (row->transition.mask & TickReasons) {
+        const auto result=TypeUpdates::ApplyBoundTransitions(actor,nullptr,type,&row->transition);
+        if (result==TypeUpdates::Result::Retired) return;
+        // Rebind after both transitions, even if the old type had no watcher.
+        if (result==TypeUpdates::Result::Converted) {
+            if (cargoWatchActive) CargoTick(actor);
+            return;
+        }
+    }
+    if (row->cargo) NotifyCargo(actor,*row->cargo,key.id);
 }
 
 void CargoRetired(int32_t id) noexcept {
@@ -1829,13 +1893,7 @@ void Configure(const YR_SidebarConfigV2* cfg,int32_t kind,int32_t index,const ch
     if (!cfg) { P::bound=P::Declared(); ClearBindings(); }
     const int current=cfg && unsigned(kind)<4 && unsigned(index)<INT_MAX/4 ? 4*index+kind : -1;
     if (current>=0) {
-        if (cargoWatchActive) {
-            if (auto it=cargoTypes.find(current);it!=cargoTypes.end()) {
-                --it->second->types;
-                cargoTypes.erase(it);
-                cargoWatchActive=!cargoTypes.empty();
-            }
-        }
+        if (cargoWatchActive || transitionsActive) UnbindType(current);
         if (!ports.empty()) ports.erase(current);
         if (!disguises.empty()) disguises.erase(current);
         if (!spawnPlans.empty()) spawnPlans.erase(current);
@@ -1855,7 +1913,6 @@ void Configure(const YR_SidebarConfigV2* cfg,int32_t kind,int32_t index,const ch
         if (quickUnloadActive && quickBindings.erase(current)) quickUnloadActive=!quickBindings.empty();
         if (fastBoardActive && boardDistances.erase(current)) fastBoardActive=!boardDistances.empty();
         if (!healthPlans.empty()) healthPlans.erase(current);
-        if (transitionsActive && transitions.erase(current)) transitionsActive=!transitions.empty();
     }
     if (!needsTypes || (cfg && !OfflineSession() && !P::ready)) return;
     ReadOnlyScope guard;

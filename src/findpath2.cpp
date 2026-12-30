@@ -12,6 +12,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "building.h"
 #include "builtype.h"
+#include "game/ecs/projectile_path.h"
 #endif
 #include "weapon.h"
 #include "warhead.h"
@@ -67,14 +68,32 @@
 // SYNTHETIC: GAMEMD 0x004CC0E0 SYMBOL
 // _$E41
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+// All three native tests are read-only. Rechecking the very same tile at
+// the same height cannot change a wall or cliff hit.
+bool BlocksProjectile(const CellClass* source, const CellClass* target, const CellClass* previous,
+	const CellClass* tile, int height, const BulletTypeClass* type, const HouseClass* owner)
+{
+	return AresDefence::Obstacle(source,target,tile,height,type,owner) ||
+		(type->SubjectToCliffs && TrajectoryHelper::IsCliffHit(source,previous,tile)) ||
+		(type->SubjectToWalls && TrajectoryHelper::IsWallHit(source,tile,target,owner));
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004CC100
 CellClass * TrajectoryHelper::FindFirstObstacle(Coord const & source, Coord const & target, BulletTypeClass const * type, HouseClass const * owner)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (type->SubjectToCliffs || type->SubjectToWalls || type->SubjectToBuildings) {
+	if (!type->SubjectToCliffs && !type->SubjectToWalls && !type->SubjectToBuildings) return nullptr;
+	return YR::ECS::ProjectilePath::First(source,target,[](Cell cell) { return &Map[cell]; },
+		[type,owner](auto* start, auto* end, auto* previous, auto* tile, int height) {
+			return BlocksProjectile(start,end,previous,tile,height,type,owner);
+		});
 #else
 	if (type->SubjectToCliffs || type->SubjectToWalls) {
-#endif
+
 		Cell scell = source.As_Cell();
 		Cell tcell = target.As_Cell();
 		int dx = abs(scell.X - tcell.X);
@@ -104,6 +123,7 @@ CellClass * TrajectoryHelper::FindFirstObstacle(Coord const & source, Coord cons
 		}
 	}
 	return(NULL);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CC310
@@ -130,8 +150,8 @@ CellClass * TrajectoryHelper::GetObstacle(CellClass const * source, CellClass co
 	Cell cell = current.As_Cell();
 	CellClass * first = &Map[cell];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (AresDefence::Obstacle(source, target, first, current.Z, type, owner)) return first;
-#endif
+	return BlocksProjectile(source,target,bullet,first,current.Z,type,owner) ? first : nullptr;
+#else
 	if ((type->SubjectToCliffs && IsCliffHit(source, bullet, first)) ||
 		(type->SubjectToWalls && IsWallHit(source, first, target, owner))) {
 		Coord center = first->Center_Coord();
@@ -157,6 +177,7 @@ CellClass * TrajectoryHelper::GetObstacle(CellClass const * source, CellClass co
 		return(first);
 	}
 	return(NULL);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004CC680

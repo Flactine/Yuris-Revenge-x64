@@ -75,7 +75,7 @@ class TeamClass : public AbstractClass
 
 		CDTimerClass<FrameTimerClass> SuspendTimer;
 
-		TagClass * Tag;
+		YR_OBJECT_LINK(TagClass, Tag);
 
 		bool IsDeleteTypeWhenDone;
 

@@ -142,7 +142,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 	file_cost.Stop();
 	if (!loaded) {
 		GameExtensions::LayerOrder::Clear();
-		NativeSave::DiscardScenarioRestore();
+		NativeSave::DiscardScenarioRestore(NativeSave::RestoreOwnership::Pending);
 		NativeSave::RestoreRandom(*previous);
 		return false;
 	}
@@ -152,7 +152,7 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 		NativeSave::PolicyRestore restoring(policy);
 		const auto watermark=(uint64_t(policy.header.layerSerialHigh)<<32)|policy.header.layerSerialLow;
 		if (!GameExtensions::LayerOrder::Restore(watermark) || !NativeSave::FinishScenarioLoad(lines) || !GameExtensions::Modules::Restore(modules.bytes,!network || GameExtensions::Modules::NetworkState())) {
-			NativeSave::DiscardScenarioRestore();
+			NativeSave::DiscardScenarioRestore(NativeSave::RestoreOwnership::Linked);
 			NativeSave::RestoreRandom(*previous);
 			return false;
 		}

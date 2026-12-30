@@ -1889,8 +1889,9 @@ bool FireReplacement(TechnoClass& victim,const DeathLoadout& choice) noexcept {
     shot->FiringOwnerID=choice.owner.id;
     shot->Set_Weapon_Type(w);
     shot->Limbo();
+    const YR::Common::Combat::Engine::Identity issued(shot);
     shot->Detonate(point);
-    shot->Release();
+    if (issued.Matches(shot)) shot->Release();
     return true;
 }
 int ShotDamage(const TechnoClass& actor,const AbstractClass* target,const WeaponTypeClass& w,

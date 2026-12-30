@@ -22,7 +22,6 @@
 #include "game/extensions/battle_orders.h"
 #include "game/extensions/ordered_layers.h"
 #include "game/extensions/construction_cover.h"
-#include "game/extensions/sea_coverage.h"
 #include "game/extensions/unit_runtime.h"
 #include "game/extensions/service_lookup.h"
 #include "game/recording_rules.h"
@@ -47,8 +46,9 @@ extern int WestwoodOnline_GameID;
 #include "game/building_index.h"
 #include "game/battle_assets.h"
 #include "game/production_index.h"
-#include "game/ares_sw.h"
-#include "game/ares_radar_jam.h"
+#include "game/ecs/technology_inputs.h"
+#include "game/ecs/logic_signals.h"
+#include "game/ecs/variable_clocks.h"
 #include "game/frame_cost.h"
 #include "game/load_probe.h"
 #include "game/performance_options.h"
@@ -258,6 +258,41 @@ CDTimerClass<SystemTimerClass> ScenUnusedTimer;
 #include <charconv>
 #include <map>
 #include <iterator>
+#include <unordered_map>
+
+void YR::ECS::LogicSignals::Bind(const DynamicVectorClass<TagTypeClass*>& definitions)
+{
+	// Only during fresh scenario setup. Earlier cell/object placement may
+	// already have instantiated a tag. Find_Or_Make uses the first match,
+	// including when the input contains several instances of the same type.
+	std::unordered_map<TagTypeClass*, TagClass*> first;
+	int scanned = 0;
+	const auto acquire = [&](TagTypeClass* type) -> TagClass* {
+		if (const auto it = first.find(type); it != first.end()) return it->second;
+		while (scanned < Tags.Count()) {
+			auto* const tag = Tags[scanned++];
+			if (!tag || !tag->Class) continue;
+			first.try_emplace(tag->Class, tag);
+			if (tag->Class == type) return tag;
+		}
+		// The constructor appends to Tags. Index the new tail on the next
+		// miss, without moving timer initialization ahead of its definition.
+		return new TagClass(type);
+	};
+	for (int i = 0; i < definitions.Count(); ++i) {
+		auto* const type = definitions[i];
+		if (!type) continue;
+		const auto roles = type->Attaches_To();
+		if (!(roles & (ATTACH_MAP | ATTACH_GENERAL | ATTACH_HOUSE))) continue;
+		auto* const tag = acquire(type);
+		if (roles & ATTACH_MAP) MapTags.Add(tag);
+		if (roles & ATTACH_GENERAL) LogicTags.Add(tag);
+		if ((roles & ATTACH_HOUSE) && type->FirstTrigger) {
+			if (auto* owner = CampaignRefs::Owner(*type->FirstTrigger)) owner->HouseTags.Add(tag);
+		}
+	}
+}
+
 namespace {
 // Preserve the legacy inline prefix. Only scenarios with extended keys pay
 // for a side table. Never copy allocator state into the native object image.
@@ -1199,6 +1234,9 @@ void Fill_In_Data(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::LogicSignals::Bind(TagTypes);
+#else
 	for (index = 0; index < TagTypes.Count(); index++) {
 		TagTypeClass * tp = TagTypes[index];
 
@@ -1212,16 +1250,13 @@ void Fill_In_Data(void)
 
 		if (tp->Attaches_To() & 8) {
 			TagClass * tt = Find_Or_Make(tp);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			HouseClass * house = CampaignRefs::Owner(*tt->Class->FirstTrigger);
-#else
 			HouseClass * house = HouseClass::FindByCountryIndex(tt->Class->FirstTrigger->House->House);
-#endif
 			if (house != NULL) {
 				house->HouseTags.Add(tt);
 			}
 		}
 	}
+#endif
 
 	ScenarioInit--;
 
@@ -1298,9 +1333,16 @@ void Fill_In_Data(void)
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-void NativeSave::RebuildScenarioIndexes()
+void NativeSave::RebuildScenarioIndexes(void (*bindRules)())
 {
+	YR::ECS::VariableClocks::Invalidate();
+	Map.Rebuild_Cell_Signals();
+	if (Rule) AresRequirements::RestoreInputs(*Rule);
+	// FinalizeRules retimes the restored production lanes. BeginRules
+	// clears type bindings and station membership, so wait until the
+	// callback has finished before publishing per-building state.
 	ProductionIndex::Rebuild();
+	if (bindRules) bindRules();
 	BuildingIndex::Rebuild();
 
 	// Older saves could retain a stale or duplicate reference in the origin
@@ -1317,15 +1359,10 @@ void NativeSave::RebuildScenarioIndexes()
 		if (seen.insert(aircraft).second) origin[kept++] = aircraft;
 	}
 	origin.Set_Active(kept);
-	// The radar grid also depends on the restored simulation provider.
 }
-#endif
 
-// FUNCTION: GAMEMD 0x00685120
-void Post_Load_Game(void)
+static void RestoreScenarioRules()
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	NativeSave::RebuildScenarioIndexes();
 	// Native saves restore cell values without calling Recalc_Attributes.
 	// Rebuild derived data once, after all references have been restored.
 	PrepareBankIndex();
@@ -1340,8 +1377,16 @@ void Post_Load_Game(void)
 	}
 	GameExtensions::ResetDisplay();
 	GameExtensions::RestoreScenarioDisplay(Scen->ScenarioName);
-	GameExtensions::Sea::Rebuild();
-	GameExtensions::Units::RebuildPayloadIndex();
+}
+#endif
+
+// FUNCTION: GAMEMD 0x00685120
+void Post_Load_Game(void)
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	NativeSave::RebuildScenarioIndexes(RestoreScenarioRules);
+	// The radar grid also depends on the restored simulation provider.
+	GameExtensions::Units::RebuildActorIndexes();
 #endif
 	BuildingTypeClass::Post_Load_Game();
 	TiberiumClass::Post_Load_Game();
@@ -1384,11 +1429,6 @@ void Clear_Scenario(void)
 	NativeSave::WaitForAutoSave(false);
 	GameTrace::Flush();
 	FrameCost::Flush();
-	BuildingIndex::Clear();
-	ProductionIndex::Clear();
-	AresSW::ResetHover();
-	AresRadarJam::Clear();
-	AresBounty::Clear();
 #endif
 	int index;
 

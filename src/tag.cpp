@@ -25,6 +25,10 @@
 #include "trigtype.h"
 #include "vector.h"
 #include <math.h>
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "tevent.h"
+#include "game/ecs/variable_clocks.inc"
+#endif
 
 // SYNTHETIC: GAMEMD 0x006E4B50 SYMBOL
 // _$E2
@@ -66,7 +70,7 @@ DynamicVectorClass<TagClass *> Tags;
 TagClass::TagClass(TagTypeClass *type) :
 	BASECLASS(),
 	Class(type),
-	Trigger(NULL),
+	YR_RAW_LINK(Trigger)(NULL),
 	AttachCount(0),
 	CellID(CELL_NONE),
 	IsToDie(false),
@@ -74,7 +78,11 @@ TagClass::TagClass(TagTypeClass *type) :
 {
 	Tags.Add(this);
 	AbstractTypePtrTracker.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Register(this);
+#else
 	TriggerPtrTracker.Add(this);
+#endif
 
 	if (type != NULL) {
 		TriggerTypeClass *tt = type->FirstTrigger;
@@ -82,12 +90,21 @@ TagClass::TagClass(TagTypeClass *type) :
 
 			TriggerClass *trigger = new TriggerClass(tt);
 
-			trigger->LinkedTo = Trigger;
-			Trigger = trigger;
+			// Assemble before publishing the new tag. Only an edit to a
+			// published chain invalidates pre-existing clock dependencies.
+			trigger->YR_RAW_LINK(LinkedTo) = Trigger;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (Trigger) ObjectLinks::Changed(static_cast<AbstractClass*>(trigger));
+#endif
+			YR_RAW_LINK(Trigger) = trigger;
 
 			tt = tt->LinkedTo;
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Trigger) ObjectLinks::Changed(static_cast<AbstractClass*>(this));
+	YR::ECS::VariableClocks::Added(*this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006E4F60
@@ -95,6 +112,7 @@ TagClass::~TagClass(void)
 {
 	Detach_This_From_All(this, true);
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	if (GameActive && ScenarioActive &&
 		Class != NULL && (Class->Attaches_To() & ATTACH_GENERAL) != 0) {
 		if (LogicTriggerID >= LogicTags.ID(this)) {
@@ -114,6 +132,8 @@ TagClass::~TagClass(void)
 			}
 		}
 	}
+
+#endif
 
 	if (GameActive && ScenarioActive &&
 		Trigger != NULL && Trigger->Class != NULL && Trigger->Class->House != NULL && Class->Is_Allow_Win()) {
@@ -139,10 +159,18 @@ TagClass::~TagClass(void)
 	}
 
 	AbstractTypePtrTracker.Delete(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ObjectLinks::Unregister(this);
+#else
 	TriggerPtrTracker.Delete(this);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::VariableClocks::Removed(*this);
+#endif
 	Tags.Delete(this);
-
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Detach_This_From_All(this, true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006E5230
@@ -376,12 +404,18 @@ void TagClass::Compute_CRC(CRCEngine & crc) const
 // FUNCTION: GAMEMD 0x006E5730
 HRESULT STDMETHODCALLTYPE TagClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::VariableClocks::Invalidate();
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) TagClass(NoInitClass());
 
 		Swizzle_Pointer(&Class);
-		Swizzle_Pointer(&Trigger);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectLinks::Restoring(this);
+#endif
+		Swizzle_Pointer(&YR_RAW_LINK(Trigger));
 
 		result = S_OK;
 	}
@@ -414,17 +448,25 @@ bool TagClass::Is_To_Inherit(void) const
 // FUNCTION: GAMEMD 0x006E57F0
 void TagClass::All_Timer_Global_Reset(int global)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::VariableClocks::Changed(true, global);
+#else
 	for (int index = 0; index < Tags.Count(); index++) {
 		Tags[index]->Timer_Global_Reset(global);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006E5820
 void TagClass::All_Timer_Local_Reset(int local)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::VariableClocks::Changed(false, local);
+#else
 	for (int index = 0; index < Tags.Count(); index++) {
 		Tags[index]->Timer_Local_Reset(local);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006E5850

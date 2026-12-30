@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "../game/extensions/render_api.h"
+#include "../game/ecs/world_lifetime.h"
 
 #include <array>
 #include <atomic>
@@ -52,8 +53,8 @@ inline std::atomic<std::uint64_t> renderScenario{};
 // never obtains an extension callback, borrowed DXBC pointer or user data.
 struct RenderProgram {
     std::vector<unsigned char> dxbc, impactDxbc;
-    // The game thread schedules sound only after the presenter has actually
-    // dispatched the corresponding flash. Tokens never reference game objects.
+    // The game thread schedules sound only after a successful Present.
+    // Raster completion alone may be cancelled. No game pointer crosses threads.
     std::atomic<std::uint64_t> submittedFlash{};
     std::uint64_t handle{};
     unsigned inputs{}, cacheSlot{}; // Independent of transient per-frame draw order.
@@ -82,11 +83,14 @@ struct RenderSubmission {
     YR_RenderFrameV1 frame{};
     std::array<RenderDispatch, YR_RENDER_MAX_PASSES> passes;
     unsigned count{}, worldEnd{};
+    // Host only. Replay seeks can retire views without changing the scenario.
+    std::uint64_t world{};
 
     void Clear() noexcept
     {
         while (count) passes[--count] = {};
         worldEnd = 0;
+        world = 0;
     }
 };
 

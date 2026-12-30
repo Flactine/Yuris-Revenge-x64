@@ -12,6 +12,7 @@ int __fastcall Planning_Event_Result(PlanningTokenClass*,EventClass const&);
 #include "game/extensions/yrpp_simulation.hpp"
 #include "game/extensions/yrpp_read.hpp"
 #include "persistence/stream_fixture.h"
+#include "persistence/load_scenario.h"
 #include "game/extensions/placement_forms.h"
 #include "game/ares_sw.h"
 #include "game/enhancer_preview.h"
@@ -398,9 +399,9 @@ static void CheckEffectRestore(HouseClass& owner, UnitTypeClass& type, Vehicle& 
             put(replacement) && SUCCEEDED(data.Seek({},STREAM_SEEK_SET,nullptr)) &&
             Obs::Load(restored,&data) == STG_E_INVALIDHEADER && !restored.Observations && put(before);
     };
-    // AE version, tag, layer count, level count, seed and SHP tween,
-    // followed by id[64], start, end, invoker, origin and duration.
-    constexpr int invokerOffset = 5*sizeof(uint32_t) + sizeof(AttachSHPTween) + 64 + 2*sizeof(int64_t);
+    // AE v3: version, tag, layer count, level count, seed, SHP tween, then layer.
+    constexpr int invokerOffset = 5*sizeof(uint32_t) + sizeof(GameExtensions::AttachSHPTween)
+        + 64 + 2*sizeof(int64_t);
     Verify(corrupt(invokerOffset,source.Fetch_ID(),-1) &&
         corrupt(invokerOffset+4,0,-1) && corrupt(invokerOffset+8,30,31) &&
         corrupt(invokerOffset+8,30,-1) && sdk.ReadEffects(old,count) == YR_TECHNO_OK && count == 1,
@@ -626,6 +627,10 @@ static void CheckSimulationBridge(HouseClass& player)
     rules.Put_String("E3WATCH","DiscardOn","Health,Ammo");
     rules.Put_String("E3WATCH","DiscardOn.Health.BelowPercent","0.40");
     rules.Put_String("E3WATCH","DiscardOn.Ammo.MinimumAmount","3");
+    rules.Put_String("AttachEffectTypes","4","E6PASSIVE");
+    rules.Put_String("E6PASSIVE","Duration","12");
+    rules.Put_String("E6PASSIVE","DiscardOn","Drain,Selling,InRange");
+    rules.Put_String("E6PASSIVE","DiscardOn.RangeOverride","256");
     rules.Put_String("SIM_TEST","Passenger.AttachEffect.AttachTypes","FX");
     rules.Put_String("LATEFX","Duration","12");
     rules.Put_String("LATEFX","ROFMultiplier","0.5");
@@ -915,6 +920,15 @@ static void CheckSimulationBridge(HouseClass& player)
     auto& college=sites->academy;
     college.FactoryRules.Vehicle=.75f;
     rules.Put_String(collegeCountry.Name(),"Academy.AllowCountryFilter","yes");
+    std::unique_ptr<HouseTypeClass> extraCountries[32];
+    for (int id = HouseTypes.Count(); id < 32; ++id) {
+        char key[24];
+        sprintf_s(key, "SIM_COUNTRY_%d", id);
+        extraCountries[id] = std::make_unique<HouseTypeClass>(key);
+    }
+    rules.Put_String("SIM_COUNTRY_31","Academy.AllowCountryFilter","yes");
+    rules.Put_String(college.Name(),"Academy.Country.Types.31","SIM_TEST,SIM_GUN");
+    map.Put_String(college.Name(),"Academy.Country.Ignore.31","SIM_TEST");
     const auto slotName=std::to_string(int(collegeCountry.HeapID));
     rules.Put_String(college.Name(),("Academy.Country.Types."+slotName).c_str(),"SIM_TEST,SIM_GUN");
     map.Put_String(college.Name(),("Academy.Country.Ignore."+slotName).c_str(),"SIM_GUN");
@@ -1019,6 +1033,9 @@ static void CheckSimulationBridge(HouseClass& player)
                 !AcademyFilter(&college,collegeCountry.HeapID,soldier) &&
                 AcademyFilter(&college,16,gun)==-1 && AcademyFilter(&college,-1,soldier)==-1,
                 "N013 opted-in country uses the academy type list with map deny priority");
+            Verify(AcademyFilter(&college,31,gun)==1 && !AcademyFilter(&college,31,type) &&
+                !AcademyFilter(&college,31,soldier) && AcademyFilter(&college,32,gun)==-1,
+                "country 31 supports independent academy lists and map deny priority");
             const auto* view=PreviewArt(&shapeA);
             const auto* def=PreviewArt(&shapeC);
             const auto* grid=GridStyle();
@@ -1313,9 +1330,13 @@ static void CheckSimulationBridge(HouseClass& player)
                 "truncated gattling delay does not publish an incomplete book");
             GameExtensions::Obs::ResetRateDown(two);
             STATSTG info{};
+            uint32_t header[2]{};
+            ULONG bytesRead = 0;
             Verify(SUCCEEDED(stream->SetSize({0})) && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
                 SUCCEEDED(GameExtensions::Obs::Save(two,stream)) && SUCCEEDED(stream->Stat(&info,STATFLAG_NONAME)) &&
                 info.cbSize.QuadPart==headerBytes && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
+                SUCCEEDED(stream->Read(header,sizeof(header),&bytesRead)) && bytesRead==sizeof(header) &&
+                header[0]==3 && !header[1] && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
                 SUCCEEDED(GameExtensions::Obs::Load(broken,stream)) && !broken.Observations,
                 "reset drops the optional rate-down state from the stream");
             two.FUN_0070DE40(2);
@@ -2238,7 +2259,32 @@ static void CheckSimulationBridge(HouseClass& player)
         GameExtensions::ConfigureScenarioDisplay(&map);
         Verify(!GameExtensions::Phase3Rules::LimboKill(&kill),"read failure cannot retain a previously bound kill rule");
         map.Put_String("SIM_KILL","LimboKill.IDs","4");
-        GameExtensions::ConfigureScenarioDisplay(&map);
+        {
+            HouseTypeClass country("SIM_RESTORE_OWNER");
+            HouseClass owner(&country);
+            BuildingClass site(&restricted,&owner);
+            site.IsActive=true;
+            site.IsInLimbo=false;
+            site.Strength=100;
+            owner.Buildings.Add(&site);
+            // Reuse the real rule-binding pass at this existing reload point.
+            // The callback has no borrowed context after synchronous restore.
+            static CCINIClass* restoredMap;
+            restoredMap=&map;
+            const auto bindRules=+[] { GameExtensions::ConfigureScenarioDisplay(restoredMap); };
+            map.Put_String("SIM_FILTER","ExcludeFromMultipleFactoryBonus","no");
+            NativeSave::RebuildScenarioIndexes(bindRules);
+            Verify(BuildingIndex::BonusFactories(&owner,RTTI_UNITTYPE,false,2)==2,
+                "E12 restored factory indexes consume the newly bound map bonus exclusion");
+            map.Put_String("SIM_FILTER","ExcludeFromMultipleFactoryBonus","");
+            NativeSave::RebuildScenarioIndexes(bindRules);
+            Verify(BuildingIndex::BonusFactories(&owner,RTTI_UNITTYPE,false,2)==1,
+                "E12 repeated restore rebuilds the rule bonus exclusion exactly once");
+            restoredMap=nullptr;
+            owner.Buildings.Delete(&site);
+            site.IsInLimbo=true;
+            BuildingIndex::Remove(&site);
+        }
         Verify(GameExtensions::Phase3Rules::LimboKill(&kill) &&
             GameExtensions::Phase3Rules::LimboKill(&kill)->groups[0]==4,"restore rebuilds kill rules without persistent pointers");
     }
@@ -2368,6 +2414,22 @@ static void CheckSimulationBridge(HouseClass& player)
         timers.Sync(entity, actor);
         Verify(timers.Size() == 1 && actor.ShieldPoints == 10 && actor.ShieldDue == Frame + 45,
             "E1 conversion back binds the original profile");
+        {
+            TemporalClass freeze(&actor);
+            actor.TemporalTargetingMe=&freeze;
+            Shield::Tick(actor);
+            Frame+=50;
+            Shield::Tick(actor);
+            Verify(actor.ShieldPoints==10 && actor.ShieldTemporalAt==startFrame &&
+                actor.ShieldDue==startFrame+45,"E6 frozen shield keeps its original deadline");
+            actor.TemporalTargetingMe=nullptr;
+            Shield::Tick(actor);
+            Shield::Tick(actor);
+            Verify(actor.ShieldPoints==10 && actor.ShieldTemporalAt==-1 && actor.ShieldDue==Frame+45,
+                "E6 thaw shifts the deadline exactly once");
+            Frame=startFrame;
+            actor.ShieldDue=startFrame+45;
+        }
         // Leave the rest of the bridge fixture at its original S0 checkpoint.
         Frame += 45;
         Shield::Tick(actor);
@@ -2517,15 +2579,43 @@ static void CheckSimulationBridge(HouseClass& player)
             PauseForObservation(actor);
             return HasPhobosEffect(actor,"E3WATCH");
         };
+        const auto passive=[](TechnoClass& recipient) {
+            ++Frame;
+            PauseForObservation(recipient);
+            return HasPhobosEffect(recipient,"E6PASSIVE");
+        };
+        Verify(ApplyPhobosEffect(actor,"E6PASSIVE") && passive(actor) && passive(actor),
+            "E6 no target or drain keeps a passive lease");
+        actor.DrainingMe=&other;
+        Verify(!passive(actor),"E6 drain wakes the recipient before expiry");
+        actor.DrainingMe=nullptr;
+        Verify(ApplyPhobosEffect(actor,"E6PASSIVE") && passive(actor),"E6 rearm range watch");
+        actor.TarCom=&other;
+        Verify(!passive(actor),"E6 acquiring a target wakes the range check");
+        actor.TarCom=nullptr;
+        {
+            BuildingClass site(&restricted,&player);
+            site.Strength=50;
+            site.IsInLimbo=false;
+            site.IsActive=true;
+            Verify(ApplyPhobosEffect(site,"E6PASSIVE") && passive(site),"E6 building awaits sale");
+            site.CurrentMission=MISSION_DECONSTRUCTION;
+            site.ArchiveTarget=&other;
+            Verify(passive(site),"E6 undeploy does not satisfy a selling rule");
+            site.ArchiveTarget=nullptr;
+            Verify(!passive(site),"E6 sale wakes the same building in deconstruction");
+            site.IsInLimbo=true;
+        }
+        Frame=savedFrame;
         Verify(ApplyPhobosEffect(actor,"E3WATCH") && tick() && tick() && PhobosSpeed(actor)==1.5,
             "E3 unchanged powered effect retains its factor");
-        // Phobos OnlineCheck consults base power only for buildings. On
-        // this vehicle the local EMP or deactivation state is authoritative.
+        // Phobos OnlineCheck consults grid power only for buildings. Vehicles
+        // respond to their own EMP and deactivation conditions.
         --player.Power;
-        Verify(tick() && PhobosSpeed(actor)==1.5,"E3 vehicle stays online during base power loss");
+        Verify(tick() && PhobosSpeed(actor)==1.5,"E3 grid deficit alone keeps a vehicle online");
         ++player.Power;
-        actor.EMPLockRemaining=1;
-        Verify(!tick() && PhobosSpeed(actor)==1.,"E3 EMP suspends the factor");
+        actor.EMPLockRemaining=2;
+        Verify(!tick() && PhobosSpeed(actor)==1.,"E3 EMP suspends the vehicle factor");
         actor.EMPLockRemaining=0;
         Verify(tick() && PhobosSpeed(actor)==1.5,"E3 EMP recovery wakes the same lease");
         actor.Deactivated=true;

@@ -3,6 +3,9 @@
 #define INCLUDE_COM
 #include "../dxgi_present.h"
 #include "../window_presentation.h"
+#include "../game_display.h"
+#include "game/gpu_sprite_test.h"
+#include "game/ares_screenshot.h"
 #include <array>
 #include <algorithm>
 #include <chrono>
@@ -10,20 +13,34 @@
 #include <cstring>
 #include <cwchar>
 #include <thread>
+// Only the synthetic provider uses the compiler. Host shaders are embedded.
+#include <d3dcompiler.h>
+#pragma comment(lib, "d3dcompiler.lib")
 
 namespace {
 HRESULT CheckedSwap(IDXGISwapChain&, IDXGISwapChain1*) noexcept;
 BOOL PaintHidden(HWND, const RECT*, HRGN, UINT);
+bool injectMouse{}, checkLayers{}, coverAfterBorrow{};
+unsigned char pointerIndex = 1;
+unsigned short pointerPalette[256]{};
+YR::Display::CursorView FixtureMouse(POINT* point = nullptr) noexcept
+{
+    if (!injectMouse) return YR::Display::Get_Game_Cursor(point);
+    if (point) *point = {43, 25};
+    return {42, 24, 1, 1, &pointerIndex, pointerPalette};
+}
 }
 
-// Only this translation unit intercepts DXGI and synchronous window invalidation.
+// Only this fixture intercepts DXGI, window invalidation and the input cursor.
 // Device, sprite renderer, actual swap buffers, frame borrow and HUD use the Release paths.
 #define SubmitSwapChain CheckedSwap
 #include "../dx11_presenter.cpp"
 #undef SubmitSwapChain
 #define RedrawWindow PaintHidden
 #define YR_DX11_PUBLICATION_CHECK
+#define Get_Game_Cursor FixtureMouse
 #include "../game_display.cpp"
+#undef Get_Game_Cursor
 #undef YR_DX11_PUBLICATION_CHECK
 #undef RedrawWindow
 
@@ -40,6 +57,7 @@ bool compareHud{}, replaceHudAfterBorrow{};
 void PublishHud(unsigned short color);
 HWND window{};
 std::array<std::uint16_t,Width * Height> pixels{};
+DSurface* rasterSource{};
 bool borrowed{}, bad{}, reenter{}, refuseRead{}, compare{};
 unsigned reads{}, probes{}, syncs{}, accepted{}, busy{}, mismatches{};
 unsigned expected = Red;
@@ -54,41 +72,65 @@ Clock::time_point lastAccepted{};
 bool Match(const ScreenshotFrame& frame)
 {
     if (frame.width != Width || frame.height != Height) return false;
+    if (checkLayers) {
+        const auto pixel = [&](int x, int y) {
+            const auto* data = static_cast<const unsigned char*>(frame.pixels) + y * frame.pitch;
+            return reinterpret_cast<const unsigned*>(data)[x] & 0xffffff;
+        };
+        if (pixel(110, 16) != Green || pixel(62, 60) != Green ||
+            pixel(42, 24) != Red || pixel(46, 29) != Blue) {
+            std::fprintf(stderr, "drawer=%06x subtitle=%06x origin=%06x pointer=%06x\n",
+                pixel(110, 16), pixel(62, 60), pixel(42, 24), pixel(46, 29));
+            return false;
+        }
+    }
     auto* row = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(frame.pixels) + Y * frame.pitch);
     auto* hudRow = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(frame.pixels) + HudY * frame.pitch);
     return (row[X] & 0xffffff) == expected && (row[X + 1] & 0xffffff) == Red &&
         (!compareHud || (hudRow[HudX] & 0xffffff) == expectedHud);
 }
 
+unsigned hiddenRedraws{};
+bool ReadFrame(const WindowPresentation::FrameConsumer& consume)
+{
+    if (borrowed || display.presenter.Presenting() || display.presenter.Has_Queued_Present()) bad = true;
+    if (refuseRead) return false;
+    ++reads;
+    borrowed = true;
+    if (rasterSource) {
+        const SpriteLockScope raw(rasterSource);
+        const auto* base = static_cast<const std::uint16_t*>(rasterSource->Lock());
+        if (!base) { borrowed = false; return false; }
+        consume({base, Width, Height, static_cast<std::size_t>(rasterSource->Stride())});
+        if (!rasterSource->Unlock()) bad = true;
+    } else consume({pixels.data(), logicalWidth, Height, Width * sizeof(std::uint16_t)});
+    if (std::exchange(coverAfterBorrow, false)) display.movie.dialog = window;
+    if (std::exchange(replaceHudAfterBorrow, false)) {
+        Clear_Battle_Hud();
+        // The previous image is sealed. Let two newer HUD publications
+        // reach the real owner entry without borrowing the primary again.
+        const auto before = reads;
+        PublishHud(0xf800);
+        Request_Cursor_Present();
+        Present_Game_Window(window);
+        PublishHud(0x001f);
+        Present_Game_Window(window);
+        if (!display.overlayFrame.Pending() || !display.overlayFrame.Active() ||
+            !framePending.load() || reads != before) bad = true;
+    }
+    borrowed = false;
+    return true;
+}
+
 bool Paint()
 {
-    return WindowPresentation::GameWindow.On_Paint(window, [](const auto& consume) {
-        if (borrowed || display.presenter.Presenting() || display.presenter.Has_Queued_Present()) bad = true;
-        if (refuseRead) return false;
-        ++reads;
-        borrowed = true;
-        consume({pixels.data(), logicalWidth, Height, Width * sizeof(std::uint16_t)});
-        if (std::exchange(replaceHudAfterBorrow, false)) {
-            Clear_Battle_Hud();
-            // The previous image is sealed. Let two newer HUD publications
-            // reach the real owner entry without borrowing the primary again.
-            const auto before = reads;
-            PublishHud(0xf800);
-            Request_Cursor_Present();
-            Present_Game_Window(window);
-            PublishHud(0x001f);
-            Present_Game_Window(window);
-            if (!display.overlayFrame.Pending() || !display.overlayFrame.Active() ||
-                !framePending.load() || reads != before) bad = true;
-        }
-        borrowed = false;
-        return true;
-    });
+    return WindowPresentation::GameWindow.On_Paint(window);
 }
 
 BOOL PaintHidden(HWND target, const RECT*, HRGN, UINT flags)
 {
     if (target != window || !(flags & RDW_UPDATENOW)) return FALSE;
+    ++hiddenRedraws;
     return Paint();
 }
 
@@ -302,6 +344,14 @@ bool CheckOverlayQueue()
     Battle(&tail);
     tail.Finish();
     CHECK(!bad && !mismatches && !display.overlayFrame.Pending() && !display.overlayFrame.CopiedBytes());
+    // A menu appeared while releasing the frame. No stale HUD or immediate
+    // second borrow can displace it, even without an offscreen worker.
+    const auto swaps = syncs + probes, beforeReads = reads;
+    coverAfterBorrow = true;
+    Battle(nullptr);
+    CHECK(display.movie.dialog == window && reads == beforeReads + 1 && probes + syncs == swaps);
+    CHECK(!display.overlayFrame.Active() && framePending.load());
+    display.movie.dialog = nullptr;
     Clear_Battle_Hud();
     compare = compareHud = false;
     YR::PerfHud::presentation.Take();
@@ -388,6 +438,7 @@ bool CheckQueue(bool warp)
 {
     auto& p = display.presenter;
     auto& sample = YR::PerfHud::presentation;
+    const auto initialRedraws = hiddenRedraws;
     CHECK(!display.presented && !IsWindowVisible(window) && display.deferBattle);
     BattlePresentTail tail;
     pixels.fill(0xf800);
@@ -395,7 +446,7 @@ bool CheckQueue(bool warp)
     Battle(&tail);
     CHECK(display.presented && !p.Has_Queued_Present() && !probes && syncs == 1 && sample.Take() >= 0);
     Battle(nullptr);
-    CHECK(!probes && syncs == 2 && sample.Take() >= 0);
+    CHECK(!probes && syncs == 2 && sample.Take() >= 0 && hiddenRedraws == initialRedraws);
     refuseRead = true;
     Battle(&tail);
     CHECK(!probes && syncs == 2 && sample.Take() < 0 && framePending.load());
@@ -422,6 +473,12 @@ bool CheckQueue(bool warp)
     const auto before = reads;
     pixels[Sample] = 0x07e0;
     Request_Game_Present({X, Y, X + 1, Y + 1});
+    // Map.Input's timer cannot retry the flip and draw a second frame
+    // before the simulation returns. Preserve the one-pixel update.
+    const auto queued = Pending_Battle_Work();
+    CHECK(queued.stage == BattleStage::Flip && queued.serial == p.Queued_Ticket());
+    CHECK(Handle_Game_Present_Timer(window, presentTimer) && reads == before && syncs == 2);
+    CHECK(Pending_Battle_Work() == queued && framePending.load());
     reenter = true;
     tail.Finish();
     tail.Finish();
@@ -441,6 +498,7 @@ bool CheckQueue(bool warp)
     CHECK(Capture_Game_Screenshot(window, [&](const ScreenshotFrame& image) { ++shots; return Match(image); }));
     requestRgb888 = false;
     tail.Finish();
+    CHECK(hiddenRedraws == initialRedraws);
     CHECK(!p.Has_Queued_Present() && shots == 1 && probes == 2 && syncs == 6 && !mismatches);
     sample.Take();
 
@@ -448,14 +506,17 @@ bool CheckQueue(bool warp)
     probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
     Battle(&tail);
     CHECK(p.Has_Queued_Present());
-    CHECK(Paint() && !p.Has_Queued_Present() && syncs == 8 && probes == 3);
-    tail.Finish();
+    const auto retired = p.Queued_Ticket();
+    CHECK(retired && Paint() && !p.Queued_Ticket() && syncs == 8 && probes == 3);
     CHECK(!bad && !mismatches && sample.Take() >= 0);
     {
         BattlePresentTail early;
         probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
         Battle(&early);
-        CHECK(p.Has_Queued_Present());
+        const auto next = p.Queued_Ticket();
+        CHECK(next && next != retired);
+        tail.Finish();
+        CHECK(p.Queued_Ticket() == next && syncs == 8);
     }
     CHECK(!p.Has_Queued_Present() && syncs == 9 && sample.Take() >= 0);
 
@@ -523,6 +584,26 @@ bool CheckQueue(bool warp)
     Present_Game_Window(window);
     CHECK(syncs == oldSyncs + 1 && !framePending.load());
     CHECK(!bad && !mismatches && display.lastFailure == S_OK);
+    // A busy backbuffer has never been displayed. Do not put it on top
+    // of a dialog or publish it with a new window-to-logical mapping.
+    const auto beforeDiscard = syncs;
+    probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
+    Battle(&tail);
+    CHECK(p.Has_Queued_Present());
+    display.movie.dialog = window;
+    tail.Finish();
+    display.movie.dialog = nullptr;
+    CHECK(!Pending_Battle_Work() && syncs == beforeDiscard && framePending.load());
+    probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
+    Battle(&tail);
+    CHECK(p.Has_Queued_Present());
+    CHECK(SetWindowPos(window, nullptr, 0, 0, Width + 3, Height, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE));
+    tail.Finish();
+    CHECK(!Pending_Battle_Work() && syncs == beforeDiscard && framePending.load());
+    CHECK(SetWindowPos(window, nullptr, 0, 0, Width, Height, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE));
+    Present_Game_Window(window);
+    CHECK(syncs == beforeDiscard + 1 && !framePending.load() && !bad && !mismatches);
+    std::puts("PASS busy flip: timer leaves dirty data for tick, dialog and resize discard without Present.");
     std::puts("PASS probe, busy, reentry, one-pixel damage, screenshot, early return, occlusion, fallback, device recovery, resize, loading and logical resolution.");
     return true;
 }
@@ -563,12 +644,378 @@ bool CheckGeometryTail()
     CHECK(reads == before + 3 && !display.geometry.Ticket());
     CHECK(begin());
     YR::ECS::RetireWorldViews();
+    CHECK(Handle_Game_Present_Timer(window, presentTimer));
+    CHECK(!Pending_Battle_Work() && framePending.load() && reads == before + 3);
     Finish_Battle_Present();
     CHECK(framePending.load() && !display.geometry.Ticket() && reads == before + 3);
     Present_Game_Window(window);
     CHECK(reads == before + 4 && !framePending.load() && !bad && !mismatches);
     YR::PerfHud::presentation.Take();
-    std::puts("PASS staged geometry: timer, preemption, repeated tail and world retirement.");
+    CHECK(!scene.Current());
+    scene.Replace(); // The old publication cannot start work in the new world.
+    CHECK(begin());
+    const auto previous = Pending_Battle_Work();
+    CHECK(previous.stage == BattleStage::Geometry);
+    // Failed readback still owns the interruption. It must release the
+    // staged job without consuming a later geometry request.
+    refuseRead = requestRgb888 = true;
+    CHECK(!Capture_Game_Screenshot(window, Match));
+    refuseRead = requestRgb888 = false;
+    CHECK(!Pending_Battle_Work() && reads == before + 4);
+    CHECK(begin());
+    const auto current = Pending_Battle_Work();
+    CHECK(current.serial != previous.serial);
+    End_Battle_Work(previous, BattleEnd::Complete);
+    End_Battle_Work({BattleStage::Flip, current.generation, current.serial}, BattleEnd::Discard);
+    End_Battle_Work({current.stage, current.generation + 1, current.serial}, BattleEnd::Complete);
+    Cancel_Battle_Raster();
+    CHECK(Pending_Battle_Work() == current && reads == before + 4 && framePending.load());
+    Finish_Battle_Present();
+    CHECK(!Pending_Battle_Work() && reads == before + 5 && !bad && !mismatches);
+    std::puts("PASS staged geometry: timer, failed screenshot, stale stage/serial/display and world retirement.");
+    return true;
+}
+
+bool CheckCaptureRead()
+{
+    // A local CPU copy may resolve deferred pixels, but its address never
+    // escapes to the writer. A normal external Lock must stay conservative.
+    std::unique_ptr<DSurface> source(DSurface::Create_Memory_Surface(Width, Height));
+    CHECK(source);
+    {
+        const SpriteLockScope base(source.get());
+        auto* bits = static_cast<unsigned short*>(source->Lock());
+        CHECK(bits);
+        bits[Sample] = 0x576d;
+        CHECK(source->Unlock());
+    }
+    AresScreenshot::Image image;
+    CHECK(!pixelBorrows.Exposed(source.get()));
+    CHECK(AresScreenshot::Capture_Surface(window, *source, image) && image.pixels);
+    CHECK(image.header.info.biBitCount == 16 && image.pixels[Sample * 2] == 0x6d &&
+        image.pixels[Sample * 2 + 1] == 0x57 && !source->Is_Locked());
+    CHECK(!pixelBorrows.Exposed(source.get()));
+    const auto* crop = static_cast<const unsigned short*>(Lock_Frame_Copy(*source, Point2D(X, Y)));
+    CHECK(crop && *crop == 0x576d && source->Unlock() && !pixelBorrows.Exposed(source.get()));
+    CHECK(!Lock_Frame_Copy(*source, Point2D(Width, Y)) && !source->Is_Locked());
+    auto* external = static_cast<unsigned short*>(source->Lock());
+    CHECK(external);
+    external[Sample] = 0x8b04;
+    CHECK(source->Unlock() && pixelBorrows.Exposed(source.get()));
+    CHECK(AresScreenshot::Capture_Surface(window, *source, image) && !source->Is_Locked() &&
+        image.pixels[Sample * 2] == 4 && image.pixels[Sample * 2 + 1] == 0x8b);
+    CHECK(pixelBorrows.Exposed(source.get()));
+    std::puts("PASS scoped CPU screenshot and preserved external pixel exposure.");
+    return true;
+}
+
+bool CheckWorldOverlap()
+{
+    auto& p = display.presenter;
+    if (!YR::Workers::AllowedHelpers()) {
+        std::puts("SKIP world overlap: no permitted helper thread; existing synchronous checks still ran.");
+        return true;
+    }
+    CHECK(Dx11Presenter::World_Raster_Enabled());
+    CHECK(RasterBins::Mode() != RasterBins::PreparationMode::BeforeLogic);
+    struct Format final : DSurface {
+        static void Set565() {
+            RedLeft = BlueLeft = 3;
+            GreenLeft = 2;
+            RedRight = 11;
+            GreenRight = 5;
+            BlueRight = 0;
+            PrimaryColorMode = COLORMODE_565;
+        }
+    };
+    Format::Set565();
+    std::unique_ptr<DSurface> storage(DSurface::Create_Memory_Surface(Width, Height));
+    CHECK(storage);
+    auto& source = *storage;
+    VisibleSurface = &source;
+    rasterSource = &source;
+    struct Cleanup {
+        ~Cleanup() {
+            Cancel_Battle_Raster();
+            Finish_Battle_Present();
+            Forget_Sprite_Surface(VisibleSurface);
+            rasterSource = nullptr;
+            VisibleSurface = nullptr;
+            Clear_Battle_Hud();
+            hudSubmissionCheck = {};
+            compare = compareHud = false;
+            YR::PerfHud::presentation.Take();
+        }
+    } cleanup;
+    BattlePresentTail tail;
+    const SpriteRasterCommand* stream{};
+    std::uint64_t revision{};
+    unsigned acceptedAtDispatch{};
+    const auto seed = [&]() -> bool {
+        CHECK(!Sprite_Raster_In_Flight() && !p.World_Raster_Active());
+        // This is the linked queue's real publication, not a second TLS or
+        // a stand-in worker. The source callback borrows this memory surface.
+        Forget_Sprite_Surface(&source);
+        const SpriteLockScope raw(&source);
+        auto* base = static_cast<unsigned short*>(source.Lock());
+        CHECK(base);
+        for (int y = 0; y < Height; ++y)
+            std::fill_n(base + y * (source.Stride() / 2), Width, 0xf800);
+        CHECK(source.Unlock());
+        published.rows.clear();
+        published.bytes.clear();
+        published.tables.clear();
+        published.indexed.Reset();
+        published.depth.clear();
+        published.alpha.clear();
+        published.width = Width;
+        published.height = Height;
+        published.worldCopy = published.mapped = Rect(0, 0, Width, Height);
+        published.outsideMapping = false;
+        published.surface = &source;
+        published.rows.push_back({});
+        // A visible real raster command distinguishes this from a raw upload.
+        published.commands.push_back({X, Y, 1, 1, 0, 0, 0, 0, 0x07e0, SceneRasterMode::Solid, 0});
+        published.Close_Foreground();
+        stream = published.commands.data();
+        expected = expectedHud = Green;
+        compare = compareHud = true;
+        PublishHud(0x07e0);
+        Request_Game_Present();
+        return true;
+    };
+    const auto begin = [&]() -> bool {
+        // GPU timestamp sample frames are intentionally synchronous. Advance
+        // actual draws rather than changing that gate or faking dispatch.
+        for (unsigned attempt = 0; attempt != 64; ++attempt) {
+            CHECK(seed());
+            const auto started = display.overlap.started;
+            acceptedAtDispatch = accepted;
+            Battle(&tail);
+            if (display.overlap.raster) {
+                revision = published.changes.revision;
+                CHECK(display.overlap.started == started + 1 && p.World_Raster_Active());
+                CHECK(Sprite_Raster_In_Flight() && published.publication.Detached());
+                CHECK(published.commands.empty() && !source.Is_Locked() && !borrowed);
+                CHECK(accepted == acceptedAtDispatch && !p.Has_Queued_Present());
+                return true;
+            }
+            tail.Finish();
+            CHECK(!Sprite_Raster_In_Flight() && !published.publication.Detached());
+            CHECK(!bad && !mismatches && display.lastFailure == S_OK);
+        }
+        CHECK(false); // Enabling the switch alone is not a passing async test.
+    };
+    const auto released = [&]() -> bool {
+        ID3D11Device* device{};
+        ID3D11DeviceContext* context{};
+        CHECK(!display.overlap.raster && !p.World_Raster_Active() && !Sprite_Raster_In_Flight());
+        CHECK(!published.publication.Detached() && !display.overlayFrame.Active());
+        CHECK(p.Get_Device(device, context) && device && context);
+        return true;
+    };
+
+    CHECK(begin());
+    const auto completed = display.overlap.completed;
+    ID3D11Device* device{};
+    ID3D11DeviceContext* context{};
+    CHECK(!p.Get_Device(device, context) && !device && !context);
+    CHECK(!p.Begin_World_Raster({}, nullptr, {}));
+    CHECK(p.Initialize(window) == E_UNEXPECTED);
+    CHECK(p.Resize(Width, Height) == E_UNEXPECTED && p.Redraw() == E_UNEXPECTED);
+    CHECK(p.Submit({pixels.data(), Width, Height, Width * sizeof(std::uint16_t)}) == E_UNEXPECTED);
+    CHECK(p.Submit_Sprite_Scene({}) == E_UNEXPECTED);
+    CHECK(p.Draw_Then_Present([] { return S_OK; }) == E_UNEXPECTED);
+    unsigned screenshots{};
+    CHECK(!p.Capture_Screenshot([&](const ScreenshotFrame&) { ++screenshots; return true; }) && !screenshots);
+    {
+        BattlePresentScope nested(true);
+        CHECK(!nested.Local());
+    }
+    const auto beforeReads = reads;
+    Request_Cursor_Present();
+    CHECK(Handle_Game_Present_Timer(window, presentTimer) && reads == beforeReads);
+    // Only overwrite the original unlocked CPU inputs. The worker's sealed
+    // vectors remain exclusively owned until Collect returns them.
+    {
+        const SpriteLockScope raw(&source);
+        auto* base = static_cast<unsigned short*>(source.Lock());
+        CHECK(base);
+        base[Y * (source.Stride() / 2) + X + 1] = 0x001f;
+        CHECK(source.Unlock());
+    }
+    hudPixel = 0x001f;
+    tail.Finish();
+    CHECK(released() && display.overlap.completed == completed + 1 && accepted == acceptedAtDispatch + 1);
+    CHECK(published.uploaded && !published.changes.revision && published.changes.previousRevision == revision);
+    CHECK(published.commands.data() == stream && published.commands.size() == 1);
+    CHECK(!bad && !mismatches && display.lastFailure == S_OK);
+    const auto once = accepted;
+    tail.Finish();
+    CHECK(accepted == once);
+    CHECK(begin());
+    tail.Finish();
+    CHECK(released() && display.overlap.completed == completed + 2 && !bad && !mismatches);
+
+    // The old drawer and subtitle remain paired with their world while the
+    // producer reuses both buffers. Only the pointer position may advance.
+    const RECT world{0, 0, Width, Height};
+    Set_Battle_Presentation({{Width, Height}, {Width, Height}, world, world});
+    unsigned short drawer[]{0x07e0, 0x07e0}, subtitle = 0x07e0;
+    const auto updateHud = [&](unsigned width) {
+        battlePresentation.drawerWidth = width;
+        Set_Battle_Hud(drawer, sizeof drawer, {110,16,112,17}, BattleHud::DrawerSlot);
+        Set_Battle_Hud(&subtitle, sizeof subtitle, {62,60,63,61}, BattleHud::SubtitleSlot);
+    };
+    updateHud(2);
+    injectMouse = true;
+    pointerPalette[1] = 0x001f;
+    const auto moved = display.overlays.moved;
+    CHECK(begin());
+    CHECK(display.overlap.Current(OverlayEpoch(), {Width, Height}, {Width, Height}));
+    CHECK(!display.overlap.Current(OverlayEpoch(), {Width - 1, Height}, {Width, Height}));
+    drawer[0] = drawer[1] = subtitle = 0x001f;
+    updateHud(0);
+    CHECK(display.overlayFrame.Stage(OverlayEpoch(), {Width, Height}, BattleHudView::Current()));
+    pointerPalette[1] = 0x07e0;
+    pointerIndex = 0;
+    bool polled{};
+    std::thread([&] { polled = CursorMotion::Publish(47, 30); }).join();
+    CHECK(polled);
+    checkLayers = true;
+    tail.Finish();
+    checkLayers = false;
+    CHECK(released() && accepted == acceptedAtDispatch + 1 && !bad && !mismatches);
+    CHECK(display.overlays.moved == moved + 1 && !CursorMotion::Publish(1, 1));
+    CHECK(display.overlayFrame.Pending());
+    Set_Battle_Presentation();
+    pointerIndex = 1;
+    CHECK(begin());
+    CHECK(CursorMotion::Publish(49, 30));
+    display.movie.dialog = window;
+    const auto beforeMenu = accepted;
+    tail.Finish();
+    display.movie.dialog = nullptr;
+    injectMouse = false;
+    CHECK(released() && accepted == beforeMenu && framePending.load() && !CursorMotion::Publish(45, 25));
+    CHECK(display.overlays.moved == moved + 1 && !display.overlayFrame.Pending());
+    std::puts("PASS paired world, drawer, subtitle, late pointer motion and menu cancellation.");
+
+    // The worker really completes, but a persistent required-HUD failure
+    // must reject both this composite and the owner's synchronous retry.
+    CHECK(begin());
+    auto discarded = display.overlap.discarded;
+    const auto beforeHudFailure = accepted;
+    hudSubmissionCheck = {E_FAIL, -1};
+    tail.Finish();
+    CHECK(released() && display.overlap.discarded == discarded + 1 && accepted == beforeHudFailure);
+    CHECK(hudSubmissionCheck.unlocked == 1 && hudSubmissionCheck.locked == 1 && hudSubmissionCheck.calls == 2);
+    CHECK(display.lastFailure == E_FAIL && !p.Has_Queued_Present() && !bad && !mismatches);
+    hudSubmissionCheck = {};
+    CHECK(seed());
+    Battle(nullptr);
+    CHECK(released() && display.lastFailure == S_OK && !bad && !mismatches);
+
+    // The RGB565 screenshot has to take the pending scene back, materialize
+    // the green command over the red base, and prevent the stale tail swap.
+    CHECK(begin());
+    discarded = display.overlap.discarded;
+    const auto beforeCapture = accepted;
+    AresScreenshot::Image screen;
+    CHECK(!pixelBorrows.Exposed(&source));
+    CHECK(AresScreenshot::Capture_Surface(window, source, screen) && screen.pixels);
+    CHECK(screen.pixels[Sample * 2] == 0xe0 && screen.pixels[Sample * 2 + 1] == 0x07);
+    CHECK(released() && !source.Is_Locked() && !pixelBorrows.Exposed(&source));
+    tail.Finish();
+    CHECK(display.overlap.discarded == discarded + 1 && accepted == beforeCapture);
+
+    CHECK(begin());
+    const auto staleRaster = Pending_Battle_Work();
+    CHECK(staleRaster.stage == BattleStage::Raster && staleRaster.serial == display.overlap.raster.Serial());
+    const auto beforeCancel = accepted;
+    Cancel_Battle_Raster();
+    CHECK(released() && accepted == beforeCancel && !Pending_Battle_Work());
+    CHECK(begin());
+    const auto currentRaster = Pending_Battle_Work();
+    CHECK(currentRaster.stage == BattleStage::Raster && currentRaster != staleRaster);
+    End_Battle_Work(staleRaster, BattleEnd::Complete);
+    CHECK(Pending_Battle_Work() == currentRaster && p.World_Raster_Active());
+    tail.Finish();
+    CHECK(released() && accepted == acceptedAtDispatch + 1 && !bad && !mismatches);
+    std::puts("PASS urgent CPU barrier and stale raster tail leave successor untouched.");
+
+    // No tail owner, invalid publication and loading all retain a real
+    // synchronous path. None may leave a worker/context borrowed.
+    CHECK(seed());
+    auto started = display.overlap.started;
+    Battle(nullptr);
+    CHECK(released() && display.overlap.started == started && !bad && !mismatches);
+    CHECK(seed());
+    published.width = Width - 1;
+    compare = compareHud = false;
+    Battle(&tail);
+    tail.Finish();
+    CHECK(released() && display.overlap.started == started);
+    Set_Loading_Presentation(true);
+    CHECK(seed());
+    Battle(&tail);
+    tail.Finish();
+    CHECK(released() && display.overlap.started == started && !bad && !mismatches);
+    Set_Loading_Presentation(false);
+
+    CHECK(begin());
+    discarded = display.overlap.discarded;
+    const auto beforeRetire = accepted;
+    const auto readsAtRetire = reads;
+    YR::ECS::RetireWorldViews();
+    CHECK(Handle_Game_Present_Timer(window, presentTimer));
+    CHECK(released() && reads == readsAtRetire && framePending.load());
+    tail.Finish();
+    CHECK(released() && display.overlap.discarded == discarded + 1 && accepted == beforeRetire);
+    CHECK(framePending.load() && !published.uploaded);
+    CHECK(begin());
+    tail.Finish();
+    CHECK(released() && !bad && !mismatches);
+
+    // Reset joins the real raster worker before releasing device resources;
+    // the stale tail can return storage but cannot present its old result.
+    const bool wasWarp = p.Uses_Warp();
+    wchar_t preference[32]{};
+    GetEnvironmentVariableW(L"YR_X64_GPU_PREFERENCE", preference, 32);
+    const auto gpuPreference = !std::wcscmp(preference, L"power-saving")
+        ? GpuPreference::MinimumPower : GpuPreference::HighPerformance;
+    CHECK(begin());
+    discarded = display.overlap.discarded;
+    const auto beforeReset = accepted;
+    p.Reset();
+    CHECK(!p.World_Raster_Active() && !RenderDevicePublication::Read().generation);
+    tail.Finish();
+    CHECK(!display.overlap.raster && !Sprite_Raster_In_Flight() && !published.publication.Detached());
+    CHECK(display.overlap.discarded == discarded + 1 && accepted == beforeReset);
+    CHECK(p.Initialize(window, wasWarp ? Dx11Driver::WarpOnly : Dx11Driver::HardwareOnly, gpuPreference) == S_OK);
+    CHECK(seed());
+    Battle(nullptr);
+    CHECK(released() && !bad && !mismatches);
+    CHECK(begin());
+    tail.Finish();
+    CHECK(released() && !bad && !mismatches);
+
+    CHECK(begin());
+    const auto beforeStop = accepted;
+    const auto generation = displayGeneration;
+    Stop_Game_Display();
+    tail.Finish();
+    CHECK(!display.window && !display.overlap.raster && !p.World_Raster_Active() && !Sprite_Raster_In_Flight());
+    CHECK(!published.publication.Detached() && !display.overlayFrame.Active() && accepted == beforeStop);
+    CHECK(Start_Game_Display(window, Width, Height, YR::Display::RenderMode::Auto, ReadFrame) == S_OK && displayGeneration != generation);
+    if (wasWarp) CHECK(p.Initialize(window, Dx11Driver::WarpOnly) == S_OK);
+    CHECK(seed());
+    Battle(nullptr);
+    CHECK(released() && !bad && !mismatches);
+    CHECK(begin());
+    tail.Finish();
+    CHECK(released() && !bad && !mismatches && display.lastFailure == S_OK);
+    std::puts("PASS real world overlap: immutable pixels/HUD, exclusive context, tail return/reuse, refusals, world retirement, device reset and display restart.");
     return true;
 }
 
@@ -634,10 +1081,10 @@ bool CheckRestart()
         ID3D11Device* device{};
         ID3D11DeviceContext* gpu{};
         CHECK(stopPending && display.window == window && !display.presenter.Get_Device(device, gpu));
-        CHECK(!RenderDevicePublication::Read().generation && FAILED(Start_Game_Display(window, Width, Height)));
+        CHECK(!RenderDevicePublication::Read().generation && FAILED(Start_Game_Display(window, Width, Height, YR::Display::RenderMode::Auto, ReadFrame)));
     }
     CHECK(!display.window && !stopPending && !WindowPresentation::GameWindow.Is_Attached(window));
-    CHECK(Start_Game_Display(window, Width, Height) == S_OK);
+    CHECK(Start_Game_Display(window, Width, Height, YR::Display::RenderMode::Auto, ReadFrame) == S_OK);
     CHECK(displayGeneration != generation && presentTimer != previous &&
         !Handle_Game_Present_Timer(window, previous) && display.window == window);
     std::thread([] { Stop_Game_Display(); }).join();
@@ -646,9 +1093,185 @@ bool CheckRestart()
     return true;
 }
 
+bool CheckSceneComposition()
+{
+    auto& p = display.presenter;
+    std::array<unsigned, Width * Height> base{};
+    base.fill(0xf800);
+    const SpriteRasterCommand mark{X - 3, Y, 1, 1, 0, 0, 0, 0, 0x07e0, SceneRasterMode::Solid, 0};
+    const SpriteRasterRow row{};
+    const SpriteRasterInput input{Width, Height, base, {}, {&mark, 1}, {&row, 1}, {}, {}};
+    const RECT world{0, 0, Width, Height};
+    CHECK(Set_Battle_Shake({Width, Height}, world, {3, 0}));
+    const ScenePresentation view{Frame_Layout(), Get_Bloom_Settings(), false};
+    // Read the real swap target, then decline Present to leave queue counters intact.
+    const auto inspect = [&](auto draw) {
+        return p.Draw_Then_Present([&]() -> HRESULT { return draw() ? S_FALSE : E_FAIL; }) == S_FALSE;
+    };
+    expected = Green;
+    CHECK(inspect([&] { return p.Submit_Sprite_Scene(input) == S_OK && p.Capture_Screenshot(Match); }));
+    Clear_Battle_Shake();
+    PendingSceneComposition abandoned{};
+    CHECK(inspect([&] {
+        return p.Submit_Sprite_Scene(input, nullptr, &view, &abandoned) == S_OK && abandoned &&
+            !p.Retains_Sprite_Scene() && p.Redraw() == E_UNEXPECTED;
+    }));
+    CHECK(!p.Retains_Sprite_Scene());
+    CHECK(inspect([&] {
+        auto changed = view;
+        PendingSceneComposition old{}, current{};
+        CHECK(p.Submit_Sprite_Scene(input, nullptr, &changed, &old) == S_OK && old);
+        CHECK(p.Submit_Sprite_Scene(input, nullptr, &changed, &current) == S_OK && current);
+        changed.layout = {};
+        changed.bloom.exposure = 0.1f;
+        auto otherDevice = current;
+        ++otherDevice.device;
+        CHECK(p.Compose_Scene(otherDevice) == E_UNEXPECTED && !otherDevice);
+        CHECK(p.Compose_Scene(abandoned) == E_UNEXPECTED && !abandoned);
+        CHECK(p.Compose_Scene(old) == E_UNEXPECTED && !old);
+        CHECK(p.Resize(Width, Height) == S_OK);
+        ID3D11Device* device{};
+        ID3D11DeviceContext* context{};
+        CHECK(!p.Get_Device(device, context) && !device && !context);
+        CHECK(p.Compose_Scene(current) == S_OK && !current && p.Capture_Screenshot(Match));
+        return true;
+    }));
+    expected = Red;
+    CHECK(inspect([&] { return p.Redraw() == S_OK && p.Capture_Screenshot(Match); }));
+    const auto size = [](int w) {
+        return SetWindowPos(window, nullptr, 0, 0, w, Height, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE);
+    };
+    CHECK(inspect([&] {
+        PendingSceneComposition claim{};
+        CHECK(p.Submit_Sprite_Scene(input, nullptr, &view, &claim) == S_OK && claim);
+        CHECK(size(Width + 1));
+        CHECK(p.Compose_Scene(claim) == E_ABORT && !p.Retains_Sprite_Scene());
+        CHECK(size(Width));
+        CHECK(p.Submit_Sprite_Scene(input, nullptr, &view, &claim) == S_OK && claim);
+        CHECK(p.Resize(0, 0) == S_FALSE && p.Resize(Width, Height) == S_OK);
+        CHECK(p.Compose_Scene(claim) == E_UNEXPECTED && !p.Retains_Sprite_Scene());
+        CHECK(p.Submit_Sprite_Scene(input, nullptr, &view, &claim) == S_OK && claim);
+        YR::ECS::RetireWorldViews();
+        CHECK(p.Compose_Scene(claim) == E_ABORT && !p.Retains_Sprite_Scene());
+        return true;
+    }));
+    std::puts("PASS scene composition: captured shake, live redraw, supersession, device, resize and world retirement.");
+    return true;
+}
+
+bool CheckExtensionLifetime()
+{
+    auto& p = display.presenter;
+    const auto device = RenderDevicePublication::Read();
+    if (!(device.capabilities & YR_RENDER_VISIBLE_WORLD)) return true;
+    // Write blue everywhere. A native redraw must still return red.
+    static constexpr char shader[] = R"(
+        RWStructuredBuffer<uint> ink : register(u0);
+        [numthreads(8,8,1)]
+        void Main(uint3 id : SV_DispatchThreadID) {
+            if (id.x < 128 && id.y < 72) ink[id.y * 128 + id.x] = 0xff0000ff;
+        }
+    )";
+    Microsoft::WRL::ComPtr<ID3DBlob> code;
+    CHECK(SUCCEEDED(D3DCompile(shader, sizeof(shader)-1, nullptr, nullptr, nullptr, "Main",
+        "cs_5_0", D3DCOMPILE_ENABLE_STRICTNESS, 0, &code, nullptr)));
+    const auto old = renderScenario.exchange(71);
+    RenderSubmission passes{};
+    passes.world = YR::ECS::WorldLifetime();
+    passes.frame = {sizeof(YR_RenderFrameV1), 37, 71, device, Width, Height, 0, 0, Width, Height};
+    passes.count = passes.worldEnd = 1;
+    auto& pass = passes.passes[0];
+    const auto install = [&] {
+        auto program = std::make_shared<RenderProgram>();
+        const auto bytes = static_cast<const unsigned char*>(code->GetBufferPointer());
+        program->dxbc.assign(bytes, bytes + code->GetBufferSize());
+        pass.program = program;
+        return program;
+    };
+    std::array<unsigned short, Width * Height> base{}, alpha{};
+    base.fill(0xf800);
+    alpha.fill(127);
+    // Only terrain coverage is eligible for an extension. A colored CPU
+    // page on its own cannot establish visibility.
+    const SpriteRasterCommand mark{0, Y, 16, 1, 0, 0, 256, 10, 0, SceneRasterMode::Terrain, 0};
+    const SpriteRasterRow row{0, 16, SpriteRasterRow::FlatDepth, 10, 0, 0, 16};
+    std::array<unsigned, 4> indices{};
+    indices.fill(0x01010101);
+    std::array<unsigned, 512> palette{};
+    palette[257] = 0xf800;
+    SpriteRasterInput input{Width, Height, {}, {}, {&mark, 1}, {&row, 1}, indices, palette};
+    input.planes.color = base.data();
+    input.planes.pitch = Width * 2;
+    input.planes.alpha = alpha;
+    input.planes.world = {0, 0, Width, Height};
+    input.render = &passes;
+    const auto pixel = [&](unsigned color) {
+        return p.Capture_Screenshot([&](const ScreenshotFrame& frame) {
+            auto* data = static_cast<const unsigned char*>(frame.pixels) + frame.pitch * Y;
+            const auto actual = reinterpret_cast<const unsigned*>(data)[X] & 0xffffff;
+            if (actual != color) std::fprintf(stderr, "extension pixel %06x expected %06x\n", actual, color);
+            return actual == color;
+        });
+    };
+    auto program = install();
+    pass.flash = 41;
+    const auto before = accepted;
+    CHECK(p.Draw_Then_Present([&]() -> HRESULT {
+        if (p.Submit_Sprite_Scene(input) != S_OK || !pixel(Blue) || program->submittedFlash) return E_FAIL;
+        program->active = false; // Unloaded after composition but before Present.
+        bool exposed = false;
+        const bool captured = p.Capture_Screenshot([&](const ScreenshotFrame&) {
+            exposed = true;
+            return true;
+        });
+        return captured || exposed ? E_FAIL : S_OK;
+    }) == E_ABORT);
+    CHECK(!program->submittedFlash && accepted == before);
+    CHECK(p.Draw_Then_Present([&] { return p.Redraw() == S_OK && pixel(Red) ? S_OK : E_FAIL; }) == S_OK);
+    CHECK(!program->submittedFlash);
+    program = install(); // Reuse the same host slot with a different provider.
+    const auto draw = [&]() -> HRESULT {
+        return p.Submit_Sprite_Scene(input) == S_OK && pixel(Blue) ? S_OK : E_FAIL;
+    };
+    pass.flash = 42;
+    syncStatus = DXGI_STATUS_OCCLUDED;
+    CHECK(p.Draw_Then_Present(draw) == DXGI_STATUS_OCCLUDED && !program->submittedFlash);
+    CHECK(p.Draw_Then_Present(draw) == S_OK && program->submittedFlash == 42);
+    if (!p.Uses_Warp() && probes) {
+        pass.flash = 43;
+        probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
+        CHECK(p.Draw_Then_Present(draw, true) == Dx11Presenter::Queued);
+        CHECK(p.Queued_Frame_Current() && program->submittedFlash == 42);
+        CHECK(p.Finish_Queued_Present() == S_OK && program->submittedFlash == 43);
+        pass.flash = 44;
+        probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
+        CHECK(p.Draw_Then_Present(draw, true) == Dx11Presenter::Queued);
+        const auto swaps = syncs;
+        program->active = false;
+        CHECK(!p.Queued_Frame_Current() && p.Finish_Queued_Present() == E_ABORT);
+        CHECK(!p.Has_Queued_Present() && syncs == swaps && program->submittedFlash == 43);
+        std::puts("PASS extension flip: successful retry confirms once, withdrawal prevents old swap and thunder.");
+    }
+    // A seek can leave both the provider and device live, with the same
+    // scenario id. Retiring the view alone must veto the pending composite.
+    program = install();
+    pass.flash = 45;
+    const auto prior = accepted;
+    CHECK(p.Draw_Then_Present([&]() -> HRESULT {
+        if (draw() != S_OK) return E_FAIL;
+        YR::ECS::RetireWorldViews();
+        return S_OK;
+    }) == E_ABORT);
+    CHECK(!program->submittedFlash && accepted == prior && !p.Has_Queued_Present());
+    renderScenario = old;
+    Request_Game_Present();
+    std::puts("PASS extension composition: revoked screenshot, native fallback, slot replacement, flash after Present and seek cancellation.");
+    return true;
+}
+
 bool Run(bool warp)
 {
-    CHECK(Start_Game_Display(window, Width, Height) == S_OK);
+    CHECK(Start_Game_Display(window, Width, Height, YR::Display::RenderMode::Auto, ReadFrame) == S_OK);
     auto& p = display.presenter;
     if (warp) CHECK(p.Initialize(window, Dx11Driver::WarpOnly) == S_OK);
     ID3D11Device* device{};
@@ -661,8 +1284,10 @@ bool Run(bool warp)
     std::printf("adapter=%04X:%04X warp=%u\n", desc.VendorId, desc.DeviceId, p.Uses_Warp());
     adapter.Reset();
     dxgi.Reset();
+    CHECK(CheckSceneComposition());
     CHECK(CheckOverlayLifetime() && CheckOverlayExchange() && CheckQueue(p.Uses_Warp()) &&
-        CheckOverlayQueue() && CheckHudFailures() && CheckGeometryTail());
+        CheckOverlayQueue() && CheckHudFailures() && CheckGeometryTail() && CheckCaptureRead() && CheckWorldOverlap());
+    CHECK(CheckExtensionLifetime());
     if (!probes) return CheckRestart();
     wchar_t bench[16]{};
     if (const auto size = GetEnvironmentVariableW(L"YR_X64_PRESENT_BENCH", bench, 16); size && size < 16) {
@@ -693,6 +1318,10 @@ int main(int argc, char** argv)
     SetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", low ? "power-saving" : "high-performance");
     SetEnvironmentVariableA("YR_X64_DEFER_PRESENT", "1");
     SetEnvironmentVariableA("YR_X64_SEALED_FRAME", "1");
+    SetEnvironmentVariableA("YR_X64_FRAME_OVERLAP", "1");
+    SetEnvironmentVariableA("YR_X64_GPU_PREPARE", "0");
+    SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_GPU_SPRITE_TRACE", nullptr);
     window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, Width, Height, nullptr, nullptr, nullptr, nullptr);
     if (!window) return 1;
     const bool ok = Run(warp);

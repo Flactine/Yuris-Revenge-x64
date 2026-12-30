@@ -32,6 +32,11 @@ public:
         scale=factor;
         accurateGeometry=accurate;
     }
+    struct Settings { int factor; bool accurate; };
+    static Settings capture(const void* shape) noexcept {
+        return current && current->image==shape ? Settings{current->scale,current->accurateGeometry} : Settings{};
+    }
+    static bool sampleInto(bool rle,const void*& pixels,int width,int height,int w,int h,int sourceStride=0) noexcept;
     static bool active(const void* shape) noexcept { return current && current->image==shape; }
     static bool accurate(const void* shape) noexcept { return active(shape) && current->accurateGeometry; }
     static bool geometry(TRect<int>&,int&,int&) noexcept;

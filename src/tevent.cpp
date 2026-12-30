@@ -7,6 +7,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/campaign_refs.h"
+#include "game/ecs/variable_clocks.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_triggers.h"
@@ -96,6 +97,9 @@ TEventClass::TEventClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x0071E830
 TEventClass::~TEventClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::VariableClocks::Invalidate();
+#endif
 	Detach_This_From_All(this, true);
 	EventActionPtrTracker.Delete(this);
 	AbstractTypePtrTracker.Delete(this);
@@ -479,6 +483,9 @@ void TEventClass::Build_INI_Entry(char * ptr) const
 void TEventClass::Read_INI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::VariableClocks::Invalidate();
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ResolvedType = nullptr;
 	TypeLookedUp = false;
 	Team = nullptr;
@@ -756,6 +763,9 @@ void TEventClass::Detach(AbstractClass const * target, bool all)
 #endif
 	if (Next == target) {
 		Next = Next->Next;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::ECS::VariableClocks::Invalidate();
+#endif
 	}
 	if (Team == target) {
 		Team = NULL;
@@ -787,6 +797,9 @@ HRESULT STDMETHODCALLTYPE TEventClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x0071F8C0
 HRESULT STDMETHODCALLTYPE TEventClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::VariableClocks::Invalidate();
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) TEventClass(NoInitClass());

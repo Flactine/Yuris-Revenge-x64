@@ -40,7 +40,6 @@ void Bind(const TechnoTypeClass&,const YR_SidebarConfigV2&,int depth);
 void Weapon(const YR_SidebarConfigV2&,const char*,int);
 bool Tracks(const WeaponTypeClass*);
 void Reset();
-void Rebuild();
 void Update(const TechnoClass&);
 void Remove(const TechnoClass&);
 bool Submerged(const TechnoClass&);

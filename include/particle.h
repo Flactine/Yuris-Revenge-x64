@@ -36,13 +36,26 @@ class ParticleClass : public ObjectClass
 
 		virtual int Shape_Number(void) const;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// False ends the borrowed turn when damage removed the particle.
+		bool Gas_Behavior_AI(void);
+#else
 		void Gas_Behavior_AI(void);
+#endif
 		void Railgun_Behavior_AI(void);
 		void Smoke_Behavior_AI(void);
 		void Spark_Behavior_AI(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Fire_Behavior_AI(void);
+#else
 		void Fire_Behavior_AI(void);
+#endif
 		void Web_Behavior_AI(void);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Behavior_AI(void);
+#else
 		void Behavior_AI(void);
+#endif
 
 		void Smoke_Motion_AI(void);
 		void Gas_Motion_AI(void);

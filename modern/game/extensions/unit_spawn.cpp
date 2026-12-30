@@ -7,6 +7,10 @@
 #include "attach_effect.h"
 #include "../debug_log.h"
 #include "game/extensions/unit_parts.h"
+#include "game/ecs/object_turn.h"
+#include "game/ecs/actor_jobs.h"
+#include "game/ecs/hidden_actor_turn.h"
+#include "game/ecs/effect_turn.h"
 #include "game/extensions/carrier_deck.h"
 #include "combat.h"
 #include "upgrade_work.h"
@@ -931,8 +935,15 @@ static void InheritPassengers(TechnoClass& source,TechnoClass& child)
 bool GiftTick(TechnoClass& actor,bool dying=false)
 {
 	const auto* type=actor.Techno_Type_Class();
-	const int level=actor.Veterancy.Is_Elite() && gifts[1].contains(type) ? 1 : 0;
-	const auto it=gifts[level].find(type);
+	int level=0;
+	// Reuse the elite lookup: this gate runs even while the gift is waiting.
+	// A missing elite entry still falls back to the normal gift.
+	auto it=gifts[1].end();
+	if (actor.Veterancy.Is_Elite()) {
+		it=gifts[1].find(type);
+		if (it!=gifts[1].end()) level=1;
+	}
+	if (!level) it=gifts[0].find(type);
 	if (it==gifts[level].end() || !Resolve(it->second)) return false;
 	const auto& gift=it->second;
 	const auto& data=gift.data;
@@ -1103,14 +1114,29 @@ void DrawHubs(HubStatus status,HubLink link)
 #include "unit_auto_death.inc"
 #include "unit_parts.inc"
 #include "carrier_deck.inc"
+
+namespace {
+using Jobs = YR::ECS::ActorJobs;
+Jobs jobs;
+Jobs::Selection JobsFor(const TechnoClass& actor) {
+    return jobs.Empty() ? Jobs::Selection{} : jobs.Select(actor.Techno_Type_Class());
+}
+}
+
+void ForgetTurnType(const TechnoTypeClass& type) noexcept
+{
+    if (!jobs.Empty()) jobs.Remove(&type);
+    if (!Death::types.empty() && Death::types.erase(&type)) ++Death::revision;
+}
 void ClearHubTimers() { Deck::Clear(); Parts::live.clear(); Hull::Clear(); Death::Clear(); slingIndex.Clear(); patrolTimers.clear(); hubTimers.clear(); hubRespawnTotals.clear(); hubSites.clear(); hubVisuals.clear(); ClearDraft(); ClearDeployMarkers(); }
 void ResetTypes() {
+    jobs.Clear();
 	FlightPath::flights.clear();
 	Hull::Clear(); Hull::specs.clear();
 	AdvancedDrive::types.clear();
 	Deck::Clear(); Deck::plans.clear();
 	Parts::live.clear(); Parts::plans.clear(); Parts::levels.clear();
-	Death::types.clear(); Death::hidden.clear();
+	Death::types.clear(); Death::Clear();
 	Death::overrideReady=B3::ResetDeathOverride(true);
 	ClearDraft();
 	slingIndex.Clear();
@@ -1157,6 +1183,18 @@ bool IsPayload(const TechnoClass& unit) { return Suspended(unit)!=nullptr; }
 bool HasIndexedPayloads() { return !slingIndex.Empty(); }
 void ForgetPayloadIndex(int carrier) { if (!slingIndex.Empty()) slingIndex.Erase(carrier); }
 const std::vector<int>& PayloadBin(int bin) { return slingIndex.At(bin); }
+static Coord SlingPosition(const UnitClass& carrier,const SlingOptions& opts)
+{
+	const auto dir=carrier.PrimaryFacing.Current();
+	auto pos=Move_Coord(carrier.PositionCoord,dir,-opts.forward);
+	pos=Move_Coord(pos,DirType(dir.As_Int()+16384),-opts.lateral);
+	pos.Z-=opts.height;
+	return pos;
+}
+Coord SlingPosition(const UnitClass& carrier)
+{
+    return SlingPosition(carrier,Sling(carrier));
+}
 void RefreshPayloadIndex(const UnitClass& carrier)
 {
 	const auto offset=Sling(carrier);
@@ -1164,26 +1202,38 @@ void RefreshPayloadIndex(const UnitClass& carrier)
 		ForgetPayloadIndex(carrier.Fetch_ID());
 		return;
 	}
-	const auto pos=SlingPosition(carrier);
+	const auto pos=SlingPosition(carrier,offset);
 	slingIndex.Set(carrier.Fetch_ID(),Transport::SlingBin(pos.X,pos.Y));
 }
-void RebuildPayloadIndex()
+void RebuildActorIndexes()
 {
-	Hull::Clear();
-	// After swizzling the object IDs are final. One rebuild only for games with hulls.
-	if (!Hull::specs.empty() && RulesActive())
-		for (int i=0;i<::Units.Count();++i)
-			if (auto* unit=::Units[i]) Hull::Place(*unit);
-	Death::Clear();
-	if (!Death::types.empty() && RulesActive())
-		for (int i=0;i<Technos.Count();++i)
-			if (auto* unit=Technos[i];unit && unit->AutoDeathType>=0 && unit->IsInLimbo) HiddenDeath(*unit);
-	slingIndex.Clear();
-	if (slingOptions.empty() || !LiftRulesActive()) return;
-	// Once after successful reference restoration: saved links require all loaded units;
-	// rebuilding avoids persistent fields and any carrier scan during explosions.
-	for (int i=0;i<::Units.Count();++i)
-		if (const auto* unit=::Units[i];unit && unit->LiftedUnit>=0) RefreshPayloadIndex(*unit);
+    // No secondary index is saved. Reconstruct each from its native roster
+    // exactly once after all references have committed. Vehicle order can
+    // differ from Techno order and decides overlapping hull registrations.
+    const bool rules=RulesActive();
+    const bool sea=Sea::PrepareRestore(rules);
+    const bool hidden=rules && !Death::types.empty();
+    const bool hulls=rules && !Hull::specs.empty();
+    const bool lifts=!slingOptions.empty() && LiftRulesActive();
+    Death::Clear();
+    Hull::Clear();
+    slingIndex.Clear();
+    if (sea || hidden) {
+        for (int i=0;i<Technos.Count();++i) {
+            auto* actor=Technos[i];
+            if (!actor) continue;
+            if (sea) Sea::RestoreActor(*actor);
+            if (hidden && actor->AutoDeathType>=0 && actor->IsInLimbo) HiddenDeath(*actor);
+        }
+    }
+    if (hulls || lifts) {
+        for (int i=0;i<::Units.Count();++i) {
+            auto* vehicle=::Units[i];
+            if (!vehicle) continue;
+            if (hulls) Hull::Place(*vehicle);
+            if (lifts && vehicle->LiftedUnit>=0) RefreshPayloadIndex(*vehicle);
+        }
+    }
 }
 bool PayloadDamageImmune(const TechnoClass& unit,int damage)
 {
@@ -1702,7 +1752,7 @@ void BindSharedLift(const TechnoTypeClass& type,const YR_SidebarConfigV2& config
 	names.emplace(type.Name(),&type);
 	BindSlingIni(type,config,api->traits(type.Name(),sizeof(YR_UnitTraitsV1)));
 }
-void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
+static void BindTypePlans(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 {
 	const auto* api=Units::Policy();
 	if (!api) return;
@@ -1849,6 +1899,25 @@ void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 	if ((spec->kind==YR_SPAWN_SQUAD && (spec->flags&YR_SQUAD_SUCCESSOR)) || spec->kind==YR_SPAWN_HUB)
 		squadTypes.emplace(SquadKey(type),&type);
 }
+void IndexType(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
+{
+    // A missing optional spawn plan must not hide earlier death, deck,
+    // parts or gift bindings. Publish once after all early exits.
+    BindTypePlans(type,config);
+    const auto death=Death::types.find(&type);
+    Jobs::DeathClock clock;
+    if (death!=Death::types.end()) {
+        const auto& rule=death->second;
+        // Owner changes already set the pending sentinel synchronously.
+        // Never sleep an external policy or a rule that samples live facts.
+        if (rule.legacy && !rule.external && !rule.ammo && !Death::ReadsOwner(rule))
+            clock={Death::Key(type),rule.delay};
+    }
+    jobs.Bind(&type,death!=Death::types.end(),Parts::plans.contains(&type),
+        Deck::plans.contains(&type),gifts[0].contains(&type) || gifts[1].contains(&type),
+        plans.contains(&type),clock);
+}
+
 void ForgetPatrol(const TechnoClass& host)
 {
 	if (!patrolTimers.empty()) patrolTimers.erase(&host);
@@ -2041,16 +2110,30 @@ static void RemoveMember(TechnoClass& member,int* knownLink)
 	parent->SpawnMask&=~(1ull<<(member.SpawnSlot&SlotMask));
 	parent->SpawnDelay=delay;
 }
-bool SpawnTick(TechnoClass& actor)
+static bool RunSpawnJobs(TechnoClass& actor,Jobs::Selection work,const YR::ECS::ObjectTurn* turn)
 {
-	if (Parts::Tick(actor) || Deck::Tick(actor)) return true;
+    // A callback can remove the actor, promote it or replace its type.
+    // Re-select only after a participating system may have called out.
+    if (work.Has(Jobs::Parts)) {
+        if (Parts::Tick(actor) || (turn && !turn->Live())) return true;
+        jobs.Refresh(work,actor.Techno_Type_Class());
+    }
+    if (work.Has(Jobs::Deck)) {
+        if (Deck::Tick(actor) || (turn && !turn->Live())) return true;
+        jobs.Refresh(work,actor.Techno_Type_Class());
+    }
+    if (!work.SpawnWork(actor.SpawnParent,actor.SquadPlan)) return false;
 	if ((plans.empty() && gifts[0].empty() && gifts[1].empty()) || !RulesActive() || !actor.IsActive || actor.IsInLimbo || !actor.House ||
 		actor.Strength<=0 || actor.IsBeingWarpedOut()) return false;
 	if (actor.SpawnParent>=0) return MemberTick(actor);
 	if ((actor.SpawnRounds<0 && actor.SquadPlan<0) || actor.CurrentMission==MISSION_CONSTRUCTION ||
 		actor.CurrentMission==MISSION_DECONSTRUCTION || actor.MissionQueue==MISSION_DECONSTRUCTION) return false;
-	if (actor.SpawnRounds>=0 && (!gifts[0].empty() || !gifts[1].empty()) && GiftTick(actor)) return true;
-	if (plans.empty()) return false;
+    if (actor.SpawnRounds>=0 && work.Has(Jobs::Gift)) {
+        if (GiftTick(actor) || (turn && !turn->Live())) return true;
+        if (plans.empty()) return false;
+        jobs.Refresh(work,actor.Techno_Type_Class());
+    }
+    if (!work.Has(Jobs::Spawn) && actor.SquadPlan<0) return false;
 	auto* plan=Find(actor);
 	if (!plan) return false;
 	const auto& data=plan->data;
@@ -2126,5 +2209,24 @@ bool SpawnTick(TechnoClass& actor)
 		}
 	}
 	return false;
+}
+
+bool SpawnTick(TechnoClass& actor)
+{
+    return RunSpawnJobs(actor,JobsFor(actor),nullptr);
+}
+
+bool BeforeAI(TechnoClass& actor,const YR::ECS::ObjectTurn& turn)
+{
+    if (actor.IsInLimbo || !actor.IsActive || !actor.House || actor.Strength<=0) return false;
+    auto work=JobsFor(actor);
+    // A conversion out of a timed type still owes its cleanup, even if
+    // there is no job registered for the replacement type.
+    if ((work.Has(Jobs::Death) || actor.AutoDeathType!=-1) &&
+        !work.clock.Waiting(actor.AutoDeathType,actor.AutoDeathSince,Frame)) {
+        if (DeathTick(actor) || !turn.Live()) return true;
+        jobs.Refresh(work,actor.Techno_Type_Class());
+    }
+    return RunSpawnJobs(actor,work,&turn);
 }
 }

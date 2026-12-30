@@ -2,6 +2,7 @@
 #pragma once
 
 #include "dx11_cursor_view.h"
+#include "window_presentation.h"
 #include "screenshot_frame.h"
 #include "render_budget.h"
 #include <windows.h>
@@ -13,7 +14,8 @@ struct ID3D11DeviceContext;
 namespace YR::Display {
 
 // Display state and GPU APIs belong to the process entry/window thread.
-HRESULT Start_Game_Display(HWND window, int width, int height, RenderMode mode = RenderMode::Auto);
+HRESULT Start_Game_Display(HWND window, int width, int height, RenderMode mode = RenderMode::Auto,
+    WindowPresentation::FrameReader reader = nullptr);
 bool Game_Display_Owner() noexcept;
 void Bind_Preparation_Lifetime() noexcept;
 // Foreign callers request asynchronous shutdown through the existing timer;
@@ -39,7 +41,7 @@ bool Handle_Game_Present_Timer(HWND window, WPARAM timer);
 // unrelated paints must never wait for the polling thread.
 inline thread_local bool allowBattleBorrowRetry = false;
 
-// Bridge only the synchronous local Render -> WM_PAINT gap. Transfer the
+// Bridge only the synchronous local Render -> frame borrow gap. Transfer the
 // existing recursive mutex acquisition, never a surface or cursor pointer.
 // Nested paints cannot take the outer render's handoff.
 class BattleMouseHandoff {
@@ -70,21 +72,32 @@ public:
     }
 };
 
+// Non-owning identity only. Serials are local to their respective queues.
+// The window thread resolves this against the actual owner before acting.
+struct BattlePresentTicket {
+    enum class Stage : std::uint8_t { None, Geometry, Raster, Flip };
+    Stage stage{};
+    std::uint64_t generation{}, serial{};
+    explicit operator bool() const noexcept { return serial != 0; }
+    bool operator==(const BattlePresentTicket&) const = default;
+};
+
 // Belongs to one simulation tick. Normally drained immediately after logic.
 // Keep the fallback for early returns and never store a pointer in the renderer.
 class BattlePresentTail {
     friend class BattlePresentScope;
-    bool queued{};
-    std::uint64_t generation{};
-    std::uint64_t geometry{};
+    BattlePresentTicket work{};
 public:
     BattlePresentTail() = default;
     BattlePresentTail(const BattlePresentTail&) = delete;
     BattlePresentTail& operator=(const BattlePresentTail&) = delete;
     void Finish() noexcept;
-    ~BattlePresentTail() { if (queued) Finish(); }
+    ~BattlePresentTail() { if (work) Finish(); }
 };
 void Finish_Battle_Present() noexcept;
+// Owner only, before taking the scene mutex for an urgent CPU access.
+// Does not paint, call DXGI Present or invoke game callbacks.
+void Cancel_Battle_Raster() noexcept;
 
 // The main window thread owns both the input message pump and presentation.
 class BattlePresentScope {

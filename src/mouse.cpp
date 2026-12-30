@@ -16,6 +16,7 @@
 #include "mouse.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "_map.h"
+#include "game/ecs/cell_signals.h"
 #include "_rules.h"
 #include "rules.h"
 #endif
@@ -333,6 +334,9 @@ HRESULT MouseClass::Load(IStream * stream)
 	int i;
 
 	TaggedCells.Clear();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::CellSignals::Clear();
+#endif
 	PendingBridgeCells.Clear();
 
 	HRESULT result = BASECLASS::Load(stream);

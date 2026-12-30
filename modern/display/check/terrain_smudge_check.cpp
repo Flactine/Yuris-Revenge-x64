@@ -560,9 +560,19 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         zRow[1] = 100;
         zRow[2] = 97;
         zRow[3] = 94;
-        SpriteDraw drawShadow{&tile, pixels + 68, tile.Stride(), 68, view.Y, 4, 1, 0, mask, nullptr, 0,
-            zRow, view.Width, a + 28, view.Width, 100, nullptr, 0x7bef, nullptr, 0, SceneRasterMode::ShadowSprite};
-        drawShadow.indexStride = 4;
+        SpriteDraw drawShadow{};
+        drawShadow.target = {&tile, pixels + 68, zRow, a + 28};
+        drawShadow.input.encoded = mask;
+        auto& shadowView = drawShadow.view;
+        shadowView.x = 68;
+        shadowView.y = view.Y;
+        shadowView.width = shadowView.indexStride = 4;
+        shadowView.height = 1;
+        shadowView.pitch = tile.Stride();
+        shadowView.depthStride = shadowView.alphaStride = view.Width;
+        shadowView.depth.z = 100;
+        shadowView.tint = 0x7bef;
+        shadowView.mode = SceneRasterMode::ShadowSprite;
         const unsigned char lift[]{0,0,0,9};
         shadowReceiver={mask,lift,sizeof(mask)};
         // A softer caster first, then two equal casters on the same
@@ -575,8 +585,8 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         // A flying SHP can shade the lower receiver at 97 but must not
         // darken the higher one at 94, even with a stronger opacity.
         const unsigned char flying[]{0,0,255,255};
-        drawShadow.encoded=flying;
-        drawShadow.baseZ=104+Air_Shadow_Adjust(0,3);
+        drawShadow.input.encoded=flying;
+        shadowView.depth.z=104+Air_Shadow_Adjust(0,3);
         dynamicShadowOpacity=192;
         CHECK(Try_Queue_Sprite(drawShadow) && tile.Unlock());
         dynamicShadowOpacity=0;
@@ -1993,7 +2003,7 @@ struct Fixture {
                     batch.reusingTerrain, batch.pending.size(), remaining, batch.rows.size(), rows);
             CHECK(batch.reusingTerrain && batch.pending.size() == remaining);
             CHECK(clippedEdge ? batch.rows.size() > rows : batch.rows.size() == rows);
-            CHECK(batch.pending.front().dest == TileSurface);
+            CHECK(batch.pending.front().target.surface == TileSurface);
             CHECK(!batch.terrain.publishedPrefix);
             const auto beforePan = published.prefix.commandId;
             CHECK(publish(expected));

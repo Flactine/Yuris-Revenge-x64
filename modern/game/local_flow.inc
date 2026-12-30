@@ -31,8 +31,8 @@ if (tryFlow && regular) {
         ++PathBench::Traffic::flowZone;
 #endif
     } else if (field.Request(target,length,offset)) {
-        const auto price=[&](int dir) { return 1000u+unsigned(_facing_costs[dir&7]*1000+0.5f); };
-        const unsigned edge[]={price(axis+7),price(axis),price(axis+1)};
+        using Edge = YR::ECS::AStarEdge;
+        const unsigned edge[]{Edge::Flow(axis+7), Edge::Flow(axis), Edge::Flow(axis+1)};
         const int samples=field.Extend(length,edge,[&](int n,int t) {
             const int x=to.X-n*forward.X+t*right.X, y=to.Y-n*forward.Y+t*right.Y;
             if (unsigned(x)>=MAP_CELL_W || unsigned(y)>=MAP_CELL_H) return false;

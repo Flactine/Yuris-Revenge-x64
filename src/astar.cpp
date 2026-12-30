@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/path_edges.h"
+#include "game/ecs/astar_edge.h"
 #include "game/frame_cost.h"
 #include "game/approach_walk.h"
 #include "game/subzone_routes.h"
@@ -135,6 +136,9 @@ static Cell Follow_Path2(Cell const & cell, int count, FacingType const * path)
 // FUNCTION: GAMEMD 0x00429830
 double AStarClass::Get_Movement_Cost(CellClass **from, CellClass **to, bool bridge, MoveType move, FootClass * foot)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::AStarEdge edge{move};
+#else
 	static float _costs[MOVE_COUNT] = {
 		1.0,
 		1000.0,
@@ -145,13 +149,16 @@ double AStarClass::Get_Movement_Cost(CellClass **from, CellClass **to, bool brid
 		8.0,
 		10000.0
 	};
+#endif
 
 	CellClass ** from_cells = from;
 	CellClass ** to_cells = to;
 	CellClass * from_cell = from_cells[0];
 	CellClass * to_cell = to_cells[0];
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	float cost = _costs[move];
+#endif
 
 	FootClass *next_occupier;
 	FootClass * occupier;
@@ -204,17 +211,25 @@ double AStarClass::Get_Movement_Cost(CellClass **from, CellClass **to, bool brid
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		edge.traffic = YR::ECS::AStarEdge::Moving(clear, Avoidance != AVOIDANCE_NONE, Avoidance == AVOIDANCE_HARD);
+#else
 		if (!clear || Avoidance != AVOIDANCE_NONE) {
 			cost = 4.0f;
 		}
 		if (Avoidance == AVOIDANCE_HARD) {
 			cost = 1000.0f;
 		}
+#endif
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	edge.predicted = to_cell->IsPredictedPath;
+#else
 	if (to_cell->IsPredictedPath) {
 		cost = cost * 4.0f;
 	}
+#endif
 
 	if (bridge && IsAvoidBridges) {
 
@@ -253,11 +268,17 @@ double AStarClass::Get_Movement_Cost(CellClass **from, CellClass **to, bool brid
 			multiplier = 2.0f;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		edge.bridge = multiplier;
+	}
+	return edge.Cost();
+#else
 		float result = cost * multiplier;
 		return(result);
 
 	}
 	return(cost);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00429A90
@@ -269,6 +290,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 {
 	FacingType face;
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	static float _facing_costs[FACING_COUNT] = {
 		0.001f,
 		0.005f,
@@ -279,6 +301,7 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 		0.004f,
 		0.008f,
 	};
+#endif
 
 	int tries = 0;
 
@@ -544,11 +567,16 @@ PathStruct * AStarClass::Find_Path_Regular(Cell const & from, Cell const & to, F
 			if (move == MOVE_OK && base_level && face != TUNNEL) {
 				// The base MOVE_OK cost is exactly one. Occupancy prediction
 				// and bridge multipliers cannot apply to this edge.
-				movement_cost = (neighbor_cell->IsPredictedPath ? 4.0 : 1.0) * MovementCostMultiplier + _facing_costs[face];
+				movement_cost = YR::ECS::AStarEdge::Score(neighbor_cell->IsPredictedPath ? 4.0 : 1.0, MovementCostMultiplier, face);
 			} else
 #endif
 			if (face != TUNNEL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const double cost = Get_Movement_Cost(working_from, working_to, base_level == 0, move, foot);
+				movement_cost = YR::ECS::AStarEdge::Score(cost, MovementCostMultiplier, face);
+#else
 				movement_cost = Get_Movement_Cost(working_from, working_to, base_level == 0, move, foot) * MovementCostMultiplier + _facing_costs[face];
+#endif
 			} else {
 				Cell & from_cell = working_from[0]->CellID;
 				int dx = from_cell.X - neighbor_id.X;

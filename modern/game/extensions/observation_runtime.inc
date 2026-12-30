@@ -294,7 +294,8 @@ struct VisualStarts {
     }
     bool Flush(TechnoClass& unit,TechnoClass** source=nullptr) const {
         if (!first.id) return true;
-        const YR::Common::Combat::Engine::Identity receiver(&unit),attacker(source ? *source : nullptr);
+        const YR::Common::Combat::Engine::Identity receiver(&unit);
+        const YR::Common::Combat::Engine::HitSource attacker(source ? *source : nullptr);
         const auto start=[&](const Entry& entry) {
             auto* anim=YR::Visuals::Attached(entry.id);
             if (!anim || anim->OwnerObject!=&unit || anim->TimeToDie || anim->Type!=entry.type ||
@@ -303,7 +304,7 @@ struct VisualStarts {
             anim->Start();
             if (!receiver.Matches(&unit) || !unit.IsActive || unit.DestructionSettled ||
                 unit.IsInLimbo || unit.Strength<=0) return false;
-            if (source && *source && !attacker.Matches(*source)) *source=nullptr;
+            if (source) attacker.Refresh(*source,unit);
             return true;
         };
         if (!start(first)) return false;
@@ -1583,7 +1584,8 @@ static bool EchoDamage(TechnoClass& victim,const std::vector<const Def*>& groups
 {
     const auto subject=YR::Common::Reference(victim);
     if (!subject.id || !wh || damage<=0) return true;
-    const YR::Common::Combat::Engine::Identity sourceID(source);
+    const YR::Common::Combat::Engine::HitSource sourceID(source);
+    const bool settled=victim.DestructionSettled;
     struct Guard { Guard(){ echo=true; } ~Guard(){ echo=false; } } guard;
     const int total=damage;
     std::set<int> seen;
@@ -1621,8 +1623,9 @@ static bool EchoDamage(TechnoClass& victim,const std::vector<const Def*>& groups
             auto* u=const_cast<TechnoClass*>(YR::Common::Resolve(ref).object);
             if (!u || u->Strength<=0 || u->IsInLimbo || !u->IsActive) continue;
             u->Take_Damage(amount,0,wh,source,forced,noCrew,owner);
-            if (YR::Common::Resolve(subject).object!=&victim || victim.Strength<=0 || victim.IsInLimbo) return false;
-            if (source && !sourceID.Matches(source)) source=nullptr;
+            if (YR::Common::Resolve(subject).object!=&victim || victim.Strength<=0 || !victim.IsActive ||
+                victim.IsInLimbo || (!settled && victim.DestructionSettled)) return false;
+            sourceID.Refresh(source,victim);
         }
     }
     return true;

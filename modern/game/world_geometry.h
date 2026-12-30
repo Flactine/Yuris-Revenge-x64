@@ -19,6 +19,7 @@ public:
 
     std::uint64_t Ticket() const noexcept { return ticket; }
     bool Current() const noexcept { return ticket && world == ECS::WorldLifetime(); }
+    bool Current(std::uint64_t generation) const noexcept { return Current() && device == generation; }
 
     // A rejected second request must leave the first one intact. A busy
     // worker, over-budget layout or allocation failure uses the normal draw.

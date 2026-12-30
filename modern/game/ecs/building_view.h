@@ -6,6 +6,24 @@
 #include <vector>
 
 namespace YR::ECS {
+// The selectable uses PositionCoord. The shadow uses virtual Render_Coord,
+// usually half a cell away. Cache only its absolute projection, never a
+// camera offset, sprite, viewer decision or entity pointer.
+struct BuildingRenderOrigin {
+    int x{}, y{}, z{}, px{}, py{};
+    bool ready{};
+
+    template<class World, class Project>
+    auto Absolute(const World& anchor, Project&& project) {
+        using Pixel = decltype(project(anchor));
+        if (ready && x == anchor.X && y == anchor.Y && z == anchor.Z)
+            return Pixel{px, py};
+        const auto pixel = project(anchor);
+        *this = {anchor.X, anchor.Y, anchor.Z, pixel.X, pixel.Y, true};
+        return pixel;
+    }
+};
+
 // Host-only. Slots are in the native Buildings order, never pointer order.
 // No identity, visibility, ownership or surface survives in this projection.
 // The candidate rectangle is conservative. The consumer still applies all
@@ -23,7 +41,7 @@ struct BuildingArea {
 };
 
 class BuildingView {
-    struct Entry { int slot, x, y; };
+    struct Entry { int slot, x, y; BuildingRenderOrigin origin; };
     static constexpr int Limit = 65536;
     static constexpr int Travel = 256;
     std::vector<Entry> entries;
@@ -50,8 +68,8 @@ public:
         } reset{*this};
         const auto current = WorldLifetime();
         if (valid && current == lifetime && count == size && area.Covers(requested)) {
-            for (const auto& entry : entries) {
-                submit(entry.slot, entry.x, entry.y);
+            for (auto& entry : entries) {
+                submit(entry.slot, entry.x, entry.y, entry.origin);
                 if (!valid || current != WorldLifetime()) return entry.slot + 1;
             }
             return count;
@@ -73,8 +91,8 @@ public:
         for (int i = 0; i < count; ++i) {
             int x{}, y{};
             if (project(i, x, y) && area.Contains(x, y)) {
-                entries.push_back({i, x, y});
-                submit(i, x, y);
+                entries.push_back({i, x, y, {}});
+                submit(i, x, y, entries.back().origin);
             }
             if (!collecting || current != WorldLifetime()) return i + 1;
         }

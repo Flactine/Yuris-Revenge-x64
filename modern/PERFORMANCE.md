@@ -21,7 +21,7 @@
 <a id="sealed-composition"></a>
 ## x64 战场快照与解锁后合成
 
-实验开关 `YR_X64_SEALED_FRAME=1` 在进程启动前设置。未设置或设为 `0` 时仍使用原有同步绘制。它与音乐管理、并行分箱和非阻塞呈现相互独立。当前由窗口线程依次完成以下工作。
+实验开关 `YR_X64_SEALED_FRAME=1` 在进程启动前设置。未设置或设为 `0` 时仍使用原有同步绘制。它与音乐管理、并行分箱和非阻塞呈现相互独立。单独使用封帧时，由窗口线程依次完成以下工作。
 
 1. [战场发布](game/gpu_world_frame.h)通过交换缓冲移交指令、行、材质和深度。生产端与提交端共享不可变的迷雾图像，只移交设备缓存的独占使用权。底色镜像上限 16 MiB。发布来源、目标、设备、颜色模式、场景和上一版匹配时按脏矩形复制，首帧、底色平移和历史失效时用当前画面重建。平移只标记露出的边条，直接沿用旧镜像会错位。失败、缺失侧栏和设备变更按原路径重试。不会逐帧复制所有命令或遍历模拟对象。
 2. 雷达沿用写时复制的地形和光点。只保留已提交的扩展绘制参数，每次发布最多 4 项，宿主程序引用仍受撤销标记约束。插件的回调、用户指针和游戏对象不会进入合成步骤。侧栏指令与最终叠层分开计数。
@@ -44,11 +44,24 @@
 
 `YR_X64_GPU_SPRITE_TRACE` 指向 CSV 时，`raster_after_unlock=1` 标记该次提交已转入解锁后路径。`locked_submit_us` 从精灵提交入口计至完成移交，同步路径等于 `cpu_us`。后者计至光栅化返回，包含解锁、归还指令等时间，单独延后的合成另计。两个数都不代表整段鼠标持锁时间或 GPU 执行时间。交接点只在跟踪时读时钟。上传计时及完成标记的额外开销见[上传跟踪](#upload-trace)。正常运行没有新增按指令、地块或游戏对象的遍历。比较玩家观感应看整帧工作时间及实际呈现间隔。详见[战场光栅化交接记录](RENDER-ARCHITECTURE.md#frame-raster)。
 
+<a id="world-raster-switch"></a>
+### 逻辑与战场绘制并行
+
+实验时在启动进程前同时设置 `YR_X64_SEALED_FRAME=1`、`YR_X64_DEFER_PRESENT=1` 和 `YR_X64_FRAME_OVERLAP=1`，保持 `YR_X64_GPU_PREPARE` 未设或为 `0`。删除 `YR_X64_FRAME_OVERLAP` 并重启即可退回原封帧策略。全部未设置时沿用同步默认值。设备创建前读取一次设置。没有可用辅助核心时不借出设备上下文。
+
+只在本地限速的正常战场尝试。主画面解锁后，[窗口线程](display/game_display.cpp)把一份封存数据和 DX11 即时上下文交给[共享池](task_workers.h)的一个任务，同时执行游戏逻辑。帧尾先收回，再在原窗口合成并呈现。输入、消息、交换链和扩展回调均留在原线程。提前分箱模式若已获得本次任务，保留其原有调度。录像、联机、菜单、过场、设备重建、CPU 路径及需要完整 GPU 采样的帧使用原路径。启动日志开关 `-LOG` 后，显示关闭时的 `world-overlap` 只统计实际交接、完成及放弃的次数。
+
+[CPU 截图](game/ares_screenshot.h)和[存档缩略图](../src/saveload.cpp)在本次读取内完成复制。原生内存表面仍先回放尚未合成的绘制命令，再短暂借用像素，异步写盘只拿自有副本。外部原始指针、派生表面和 DirectDraw 沿用原有保护。已经交给外部的像素地址不会因截图或存档而恢复成可信的增量底图。
+
 ### 离线对照
 
-使用启用 `YR_ZEP_BENCHMARK` 的独立 Release 构建。给 [bench-zep.py](../tools/bench-zep.py) 加 `--frame-pipeline sync`、`sealed` 或 `staged`。三者分别保留原同步路径、开启封帧、同时开启封帧与逻辑前分箱和延期呈现。脚本只改子进程的环境。和 `--compare-present` 分开使用，后者自行切换呈现策略。
+使用启用 `YR_ZEP_BENCHMARK` 的独立 Release 构建。给 [bench-zep.py](../tools/bench-zep.py) 加 `--frame-pipeline sync`、`sealed`、`staged` 或 `overlap`。四者分别对应原同步、同步封帧、提前分箱和延期呈现、离屏绘制与逻辑并行。脚本只改子进程的环境。和 `--compare-present` 分开使用，后者自行切换呈现策略。
 
 - `summary.json` 的 `frame_pipeline` 区分指定模式与实际走过的路径。在没有合适任务的场景，指定 `staged` 也可能只观察到 `sealed`。`bins_staged` 仅说明提前排过任务，真正使用的次数看 `bins_ready`，来迟或布局变化分别看 `bins_late`、`bins_changed`。取消、缓存命中等情况也可能令这些数字不相加。
+- `overlap_started`、`overlap_completed`、`overlap_discarded` 分别统计实际交接、成功呈现和放弃的帧。只有出现完成帧才判为 `observed=overlap`。开始回收时任务仍未结束记为 `overlap_busy`。设备重置或窗口关闭也要收回任务。
+- `overlap_schedule_us` 从入队到工作线程准备好绘制，`overlap_work_us` 为工作线程在离屏绘制函数内的墙钟时间，`overlap_before_join_us` 为该区间截至窗口线程开始回收的部分，`overlap_join_us` 为窗口线程实际等待回调退出的时间。按实际交接数求均值。这些时间有重叠，不能相加，也不能当作 GPU 耗时、纯逻辑耗时或节省的帧时间。
+- 对照报告中的 `cadence.slowest_5pct` 选择最长的 5% 连续提交间隔，向上取整。间隔从本轮成功提交开始到下一轮成功提交开始。若发生重试，只将本轮 `present_retry_us` 计入该间隔，先前的忙碌探测属于上一个间隔。`previous_present_majority` 是成功调用耗时超过间隔一半的次数。`join_mean_ms` 已包含在下一轮的输入至提交时间中，不能重复相加。无法核实调用或缺少计数时，相应明细留空。实测见[并行对照](RENDER-ARCHITECTURE.md#world-raster-overlap)。
+- `world_color_seed` 和 `world_color_delta` 记录新建与沿用颜色基底的次数。沿用时仍可能有整屏损伤，见 `world_color_full_damage`。重建原因见 `world_color_no_previous`、`world_color_owner_changed`、`world_color_revision_miss`、`world_color_target_changed` 和 `world_color_scroll`。整屏损伤原因另计无法跟踪、未保留、像素地址外借和底图改变，对应 `color_full_untracked`、`color_full_unretained`、`color_full_exposed` 和 `color_full_base_changed`。原因可以同时出现，实际写入量以 `world_copy_bytes` 为准。
 - `world_sealed` 记录解锁后光栅化成功次数，`overlay_unlocked` 记录解锁后处理完叠层的次数，含复用上次战场。`world_copy_bytes` 是封存颜色副本写入量，`overlay_copy_bytes` 包含提前准备与最终提交实际拷贝的 HUD 像素，两者均不代表显存流量。`overlay_staged` 计入随后可能被替换的预备 HUD。`cursor_latched` 只统计真正应用到封帧光标上的位置变更。无鼠标输入时为零。`overlay_retry` 包含光栅化、合成或 HUD 发起的同步重试。`sidebar_materialized` 也包含正常 CPU 访问。
 - `--ecs-workers` 留空沿用原模拟路径，`0` 启用新串行路径，`1` 至 `4` 指定辅助线程上限。可与 `--render-workers` 及上述呈现设置搭配。`ecs_work` 分列导航、局部迷雾及全图重建，排除载入与遭遇战预热。`assisted` 和 `offloaded` 统计实际分担的批次及元素，全图重建以对角行计。主线程经历的批次总时间 `elapsed_us` 已含回收任务的 `join_us`，不能相加。这些计数不参与模拟。
 - `--uncapped` 只在独立离线基准的计时段跳过本地帧尾等待，并把 DXGI 提交同步间隔设为 0。仍用五速和原有模拟步长。逐 tick 核对 `uncapped_wait` 和 `uncapped_present` 各为 1。不能同时使用 `--compare-present`。窗口合成、驱动排队和 GPU 忙碌仍可引起等待。这里的 FPS 按相邻提交时刻计算，屏幕显示帧数可能更低。该开关不进入玩家程序。

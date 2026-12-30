@@ -21,10 +21,14 @@ struct RuleSet {
     Verdict cache[32]{};
 };
 std::unordered_map<const TechnoTypeClass*,RuleSet> types;
-std::set<int> hidden;
+YR::ECS::HiddenActorTurn hidden;
+using Decision = YR::ECS::EffectTurn<TechnoClass,true>;
+std::uint64_t revision{};
+constexpr int Invalidated=-2; // different from the provider declining a decision
 bool overrideReady=false;
 void Clear() {
-    hidden.clear();
+    ++revision;
+    hidden.Clear();
     for (auto& entry:types) for (auto& v:entry.second.cache) v={};
 }
 void BindLegacy(const TechnoTypeClass& type,const YR_SidebarConfigV2& cfg) {
@@ -107,6 +111,7 @@ void BindLegacy(const TechnoTypeClass& type,const YR_SidebarConfigV2& cfg) {
     types.emplace(&type,std::move(r));
 }
 void Bind(const TechnoTypeClass& type,const YR_SidebarConfigV2& cfg) {
+    ++revision;
     YR_DeathPlanV1 plan{};
     const auto valid=[&] {
         return (plan.enabled|plan.limbo|plan.money|plan.power)<=1 && B3::Text(plan.vanish_animation);
@@ -151,7 +156,7 @@ static int32_t __cdecl Owned(void* ctx,const char* id,uint32_t limbo) {
     const auto row=names.find(id);
     return row==names.end() ? -1 : int(Present(*row->second,**static_cast<HouseClass**>(ctx),limbo!=0));
 }
-int Decide(const RuleSet& r,TechnoClass& actor,HouseClass* next) {
+int QueryDecision(const RuleSet& r,TechnoClass& actor,HouseClass* next) {
     HouseClass* owner=actor.House;
     YR_UnitFactsV1 facts{sizeof(facts),uint32_t(next ? YR_DECIDE_OWNER : YR_DECIDE_DEATH),
         actor.Techno_Type_Class()->Name(),actor.Fetch_ID(),int(Frame),-1,{}};
@@ -181,6 +186,19 @@ int Decide(const RuleSet& r,TechnoClass& actor,HouseClass* next) {
             unsigned(answer.value)<=(next ? 1u : 3u) && B3::Plans()==api ? answer.value : -1;
     } catch (...) { return -1; }
 }
+int Decide(const RuleSet& r,TechnoClass& actor,HouseClass* next) {
+    // Only external rules enter here. Do not interpret a stale reply as
+    // permission to consult a rule removed during the callback.
+    Decision turn(&actor);
+    if (!turn.Live()) return Invalidated;
+    const auto epoch=revision;
+    const auto* owner=actor.House;
+    const auto* type=actor.Techno_Type_Class();
+    const auto result=QueryDecision(r,actor,next);
+    if (!turn.Live() || epoch!=revision || owner!=actor.House ||
+        type!=actor.Techno_Type_Class()) return Invalidated;
+    return result;
+}
 bool Test(const Query& q,HouseClass& owner,bool missing) {
     if (q.ids.empty() || !q.houses) return false;
     for (const auto& id:q.ids) {
@@ -196,8 +214,11 @@ bool Test(const Query& q,HouseClass& owner,bool missing) {
     }
     return !q.any;
 }
+bool ReadsOwner(const RuleSet& r) {
+    return r.power || r.low!=-1 || r.high!=-1 || !r.exists.ids.empty() || !r.missing.ids.empty();
+}
 bool OwnerTest(RuleSet& r,HouseClass& owner) {
-    if (!r.power && r.low==-1 && r.high==-1 && r.exists.ids.empty() && r.missing.ids.empty()) return false;
+    if (!ReadsOwner(r)) return false;
     auto& cache=r.cache[unsigned(owner.HeapID)&31];
     if (cache.frame==Frame && cache.owner==owner.ID) return cache.value;
     bool due=r.power && (r.power>0 ? owner.Power_Fraction()>=1. : Frame && owner.Power_Fraction()<1.);
@@ -215,9 +236,11 @@ int Key(const TechnoTypeClass& type) {
 }
 
 void ForgetDeath(TechnoClass& actor) {
-    if (!Death::hidden.empty()) Death::hidden.erase(actor.Fetch_ID());
+    Death::Decision::Retire(&actor);
+    if (!Death::hidden.Empty()) Death::hidden.Remove(actor.Fetch_ID());
 }
 void HiddenDeath(TechnoClass& actor) {
+    Death::Decision::Retire(&actor);
     if (Death::types.empty() || !actor.IsInLimbo || !actor.IsActive || actor.DestructionSettled ||
         actor.Strength<=0 || actor.AutoDeathSince==-3 || !RulesActive()) return;
     auto it=Death::types.find(actor.Techno_Type_Class());
@@ -226,7 +249,7 @@ void HiddenDeath(TechnoClass& actor) {
         actor.AutoDeathType=Death::Key(*it->first);
         actor.AutoDeathSince=Frame;
     }
-    Death::hidden.insert(actor.Fetch_ID());
+    Death::hidden.Add(actor.Fetch_ID());
 }
 void DeathOwner(TechnoClass& actor,HouseClass* next) {
     if (Death::types.empty() || !next || !actor.House || actor.House==next ||
@@ -236,6 +259,7 @@ void DeathOwner(TechnoClass& actor,HouseClass* next) {
     const auto& r=it->second;
     if (r.external) {
         const int intent=Death::Decide(r,actor,next);
+        if (intent==Death::Invalidated) return;
         if (intent==2 && actor.AutoDeathSince==-2) actor.AutoDeathSince=-1;
         if (intent==1) {
             actor.AutoDeathType=Death::Key(*it->first);
@@ -338,7 +362,7 @@ void EffectDeath(TechnoClass& actor,uint32_t behavior,const char* const* art,uin
 bool DeathTick(TechnoClass& actor) {
     // Reentrant capture or conversion during Sell/Take_Damage must not
     // re-arm the same removal before the original callback returns.
-    if (Death::types.empty() || actor.AutoDeathSince==-3 || !actor.IsActive || !actor.House || actor.Strength<=0 ||
+    if (actor.AutoDeathSince==-3 || !actor.IsActive || !actor.House || actor.Strength<=0 ||
         actor.DestructionSettled || !RulesActive()) return false;
     auto* type=actor.Techno_Type_Class();
     auto it=Death::types.find(type);
@@ -355,7 +379,7 @@ bool DeathTick(TechnoClass& actor) {
         actor.AutoDeathSince=Frame;
     }
     const int intent=r.external ? Death::Decide(r,actor,nullptr) : -1;
-    if (intent==0) return false;
+    if (intent==0 || intent==Death::Invalidated) return false;
     if (intent<0 && (!r.legacy || (hidden && !r.limbo))) return false;
     if (intent<0 && actor.AutoDeathSince!=-2 && !(r.ammo && type->MaxAmmo>0 && actor.Ammo<=0) &&
         !(r.delay>0 && unsigned(Frame)-unsigned(actor.AutoDeathSince)>=unsigned(r.delay)) &&
@@ -366,20 +390,12 @@ bool DeathTick(TechnoClass& actor) {
                         intent>0 ? nullptr : &r.animations,-2);
 }
 void TickHiddenDeaths() {
-    if (Death::hidden.empty() || !RulesActive()) return;
-    // Stable ID order also after rebinding. Callbacks can erase the current
-    // object or any future entry. Re-seek only after destructive dispatch.
-    for (auto it=Death::hidden.begin();it!=Death::hidden.end();) {
-        const int id=*it;
+    if (Death::hidden.Empty() || !RulesActive()) return;
+    Death::hidden.Run([](int id) {
         const auto* entry=TargetTracker.Find_Index(id);
         auto* raw=entry ? entry->Data : nullptr;
-        if (!raw || !raw->Is_Techno() || raw->Fetch_ID()!=id || !static_cast<TechnoClass*>(raw)->IsInLimbo) {
-            it=Death::hidden.erase(it);
-            continue;
-        }
-        if (DeathTick(*static_cast<TechnoClass*>(raw))) {
-            Death::hidden.erase(id);
-            it=Death::hidden.upper_bound(id);
-        } else ++it;
-    }
+        if (!raw || !raw->Is_Techno() || raw->Fetch_ID()!=id ||
+            !static_cast<TechnoClass*>(raw)->IsInLimbo) return true;
+        return DeathTick(*static_cast<TechnoClass*>(raw));
+    });
 }

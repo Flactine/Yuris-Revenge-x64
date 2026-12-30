@@ -355,10 +355,14 @@ private:
         if (modelSlot.model != &model) {
             modelSlot.model = &model;
             ++modelSlot.generation;
-            modelSlot.directGeneration = 0;
+            modelSlot.direct = false;
+        }
+        if (modelSlot.resident != generation) {
+            modelSlot.resident = generation;
+            modelSlot.direct = false;
         }
         if (key != -1) {
-            modelSlot.directGeneration = generation;
+            modelSlot.direct = true;
             auto& indexSlot = Owner_Slot(owner);
             if (indexSlot.index != owner) {
                 indexSlot.index = owner;
@@ -415,8 +419,12 @@ private:
     struct ModelSlot {
         const VoxelLibrary* model;
         std::uint64_t generation;
-        std::uint64_t directGeneration;
+        // A cached RLE pose occupies a slot but is recoverable from pixels.
+        // A direct pose must survive until its owner is explicitly retired.
+        std::uint64_t resident : 63;
+        std::uint64_t direct : 1;
     };
+    static_assert(sizeof(ModelSlot) == 3 * sizeof(std::uint64_t));
 
     static std::size_t Index(const void* pointer, int key = -1)
     {
@@ -437,13 +445,11 @@ private:
         return model.model == slot.model && model.generation == slot.modelGeneration;
     }
 
-    bool Protected(const Slot& slot) const
-    {
-        return slot.generation == generation && slot.key != -1 && Bound(slot);
-    }
-
+    bool Live(const Slot& slot) const { return slot.generation == generation && Bound(slot); }
+    bool Live(const ModelSlot& slot) const { return slot.model && slot.resident == generation; }
+    bool Protected(const Slot& slot) const { return slot.key != -1 && Live(slot); }
     bool Protected(const OwnerSlot& slot) const { return slot.index && slot.generation == generation; }
-    bool Protected(const ModelSlot& slot) const { return slot.model && slot.directGeneration == generation; }
+    bool Protected(const ModelSlot& slot) const { return slot.direct && Live(slot); }
 
     // Each original bucket has one fixed neighbor. Keep primary hits at one
     // probe. Check the neighbor for an existing binding before recycling a
@@ -454,7 +460,11 @@ private:
         auto& primary = slots[i];
         if (primary.owner == owner && primary.key == key) return primary;
         auto& other = slots[i ^ 1u];
-        return (other.owner == owner && other.key == key) || Protected(primary) ? other : primary;
+        if (other.owner == owner && other.key == key) return other;
+        // A second materialized part (e.g. another pitch of a barrel)
+        // should consume an empty neighbor before evicting a live RLE pose.
+        if (!Live(primary)) return primary;
+        return primary.key != -1 || !Live(other) ? other : primary;
     }
 
     OwnerSlot& Owner_Slot(const void* index)
@@ -472,7 +482,9 @@ private:
         auto& primary = models[i];
         if (primary.model == &model) return primary;
         auto& other = models[i ^ 1u];
-        return other.model == &model || Protected(primary) ? other : primary;
+        if (other.model == &model) return other;
+        if (!Live(primary)) return primary;
+        return primary.direct || !Live(other) ? other : primary;
     }
 
     friend struct UnitVoxelPoseCacheCheck;

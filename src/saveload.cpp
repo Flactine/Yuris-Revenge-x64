@@ -28,17 +28,12 @@
 #include "game/extensions/control_session.h"
 #include "persistence/autosave_job.h"
 #include "game/autosave.h"
-#include "game/engine_scenario.h"
+#include "game/engine_disposal.h"
 #include "game/save_cost.h"
 #include "game/frame_cost.h"
 #include "persistence/load_scenario.h"
 #include "persistence/load_reference.h"
-#include "game/building_index.h"
-#include "game/production_index.h"
 #include "game/ares_ui.h"
-#include "game/ares_sw.h"
-#include "game/ares_radar_jam.h"
-#include "game/ares_bounty.h"
 #include "game/common_rule_config.h"
 #include "game/spawn_save.h"
 #include "persistence/network_save.h"
@@ -164,7 +159,12 @@ SavePreview::Image SavePreview::Capture()
         if ((!rgb565 && fmt.dwGBitMask!=0x3e0) || fmt.dwBBitMask!=31 || fmt.dwRBitMask!=(rgb565 ? 0xf800 : 0x7c00)) return {};
     }
     Image image;
+#if defined(YR_X64_DX11)
+    // Sample consumes the cropped source here. Only owned pixels enter the save.
+    const auto* data=YR::Display::Lock_Frame_Copy(*surface,Point2D(area.X,area.Y));
+#else
     auto* data=surface->Lock(Point2D(area.X,area.Y));
+#endif
     if (!data) return {};
     const bool ok=Sample(image,data,surface->Stride(),area.Width,area.Height,config.width,rgb565);
     const Rect unchanged(0,0,0,0);
@@ -295,6 +295,11 @@ CRCEngine Object_CRCs(void)
 	DO_OBJ_CRC(Sides);
 	DO_OBJ_CRC(Tiberiums);
 	DO_OBJ_CRC(EMPulseClass::EMPulses);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    DO_OBJ_CRC(RadSites);
+    DO_OBJ_CRC(DiskLasers);
+    DO_OBJ_CRC(Waves);
+#endif
 	DO_OBJ_CRC(SuperWeaponTypes);
 	DO_OBJ_CRC(SuperWeapons);
 	DO_OBJ_CRC(TerrainTypes);
@@ -995,7 +1000,7 @@ bool NativeSave::ValidateScenarioRoots()
 {
 	return ValidRoot(PlayerPtr, Houses, Presence::Required)
 		&& ValidRoot(GasSystem, ParticleSystems, Presence::Optional)
-		&& ObjectLinks::ValidateTransport();
+		&& ObjectLinks::ValidateLoadedOwners();
 }
 
 void NativeSave::DiscardScenarioReferences()
@@ -1013,21 +1018,13 @@ void NativeSave::DiscardScenarioReferences()
 	DAT_008B41E0.Clear();
 	Logic.Init();
 	for (auto &layer : Map.Layer) layer.Init();
-	BuildingIndex::Clear();
-	ProductionIndex::Clear();
-	AresSW::ResetHover();
-	AresRadarJam::Clear();
-	AresBounty::Clear();
+	YR::Common::Engine::WorldDisposal::ClearIndices();
 }
 
 void NativeSave::DiscardUnownedRecords()
 {
-	// Bullets, parasites and supers subscribe before their animation slots
-	// are fixed up. With null slots their destructors cannot infer membership.
-	// No subscriptions from the failed world may run during animation teardown.
-	AnimPtrTracker.Clear();
-	// Normal cleanup reaches these records through their owners. Failed
-	// fixups left the owning slots empty. Each destructor unregisters itself.
+	// Only disconnected records remain here. Each destructor unregisters
+	// itself. Never walk these tables while live owners can still free them.
 	auto discardOrphans = [](auto &records) {
 		while (records.Count()) delete records[records.Count() - 1];
 	};
@@ -1038,19 +1035,20 @@ void NativeSave::DiscardUnownedRecords()
 	discardOrphans(SlaveManagers);
 }
 
-void NativeSave::DiscardScenarioRestore()
+void NativeSave::DiscardScenarioRestore(RestoreOwnership ownership)
 {
 	GameExtensions::UpgradeWork::DiscardBatches();
-	// ReadScenario has already retired the previous world. Unresolved objects
-	// were never active, so their destructors must not run gameplay logic.
+	// An extension may reject the restored world after FinishScenarioLoad
+	// enabled the map. Do not run gameplay during either kind of rollback.
+	ScenarioActive = false;
+	TacticalActive = false;
 	struct InactiveWorld {
 		bool active = GameActive;
 		InactiveWorld() { GameActive = false; }
 		~InactiveWorld() { GameActive = active; }
 	} inactive;
 	DiscardScenarioReferences();
-	DiscardUnownedRecords();
-	Clear_Scenario();
+	DiscardWorldRecords(ownership, Clear_Scenario);
 	UserInputLocked = false;
 	ScenarioClass::WasGameSaved = false;
 	::Frame = 0;

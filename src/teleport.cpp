@@ -5,6 +5,9 @@
 
 #include "always.h"
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ecs/spatial.h"
+#endif
 #include "teleport.h"
 #include "foot.h"
 #include "techno.h"
@@ -208,6 +211,14 @@ bool TeleportLocomotionClass::Clear_Arrival(Coord to, bool flag)
 			LinkedTo->Clear_Occupy_Bit(LinkedTo->PositionCoord);
 		}
 		LastCoords = LinkedTo->ChronoDestCoords;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Sample the selected destination once, after clearing the old
+		// reservation. Keep the native layer choice separate from terrain.
+		const auto& tile = Map[LastCoords];
+		const YR::ECS::SpatialLayer arrival{tile.IsUnderBridge && !LinkedTo->IsOnBridge};
+		LastCoords.Z = arrival.AboveTerrain(tile.Get_Height(LastCoords));
+		LinkedTo->IsOnBridge = arrival.deck;
+#else
 		LastCoords.Z = Map.Get_Height_GL(LastCoords);
 		if (Map[LastCoords].IsUnderBridge && !LinkedTo->IsOnBridge) {
 			LinkedTo->IsOnBridge = true;
@@ -215,7 +226,6 @@ bool TeleportLocomotionClass::Clear_Arrival(Coord to, bool flag)
 		} else {
 			LinkedTo->IsOnBridge = false;
 		}
-#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		LinkedTo->Set_Occupy_Bit(LastCoords);
 #endif
 	}

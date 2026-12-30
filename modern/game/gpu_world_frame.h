@@ -3,6 +3,7 @@
 
 #include "game/gpu_sprite_state.h"
 #include "game/world_geometry.h"
+#include "game/ecs/world_scene_view.h"
 #include "display/battle_hud_frame.h"
 #include "display/dx11_radar.h"
 
@@ -29,8 +30,22 @@ struct WorldFrameTarget {
             Get_Bloom_Settings(), ECS::WorldLifetime()};
     }
 
+    ScenePresentation Presentation() const noexcept { return {Frame_Layout(), bloom, rgb888}; }
     bool operator==(const WorldFrameTarget&) const = default;
 };
+
+inline ECS::WorldSceneView CaptureWorldView(const PublishedScene& scene) noexcept
+{
+    return {scene.width, scene.height, scene.World_Rect(), scene.water, scene.render.worldEnd, scene.hudStart};
+}
+
+inline bool CurrentPasses(const ECS::WorldSceneView& view, const RenderSubmission& passes,
+    const WorldFrameTarget& current) noexcept
+{
+    return passes.count && passes.count <= passes.passes.size() && passes.world == current.world &&
+        view.width == current.width && view.height == current.height &&
+        view.Matches(passes.frame, current.scenario, current.device);
+}
 
 // Seal under the presentation mutex. The window may then exclusively own
 // this slot until ReturnTo. No surface, live command list, patch pointer or
@@ -71,6 +86,8 @@ public:
             current.world != ECS::WorldLifetime() || paused || scene.chrono || scene.outsideMapping ||
             scene.incomplete.Is_Valid() || scene.commands.empty() || scene.hudStart > scene.commands.size() ||
             !scene.changes.revision || (sidebar && scene.commands.size() == scene.hudStart) ||
+            !scene.actors.CanDetach(current.world, scene.publication.Version(), scene.prefix.commands,
+                scene.render.worldEnd, scene.hudStart, scene.voxels.size(), scene.projections.size()) ||
             !frame.pixels || !frame.width || !frame.height || frame.width != scene.width ||
             frame.height != scene.height || current.width != frame.width || current.height != frame.height ||
             frame.width > MaxColorBytes / sizeof(unsigned short) / frame.height ||
@@ -95,10 +112,8 @@ public:
         if (scene.bar && !scene.bar->attached && (!scene.bar->resident || !scene.changes.previousRevision ||
                 !Inside(keep, frame))) return false;
         const auto& passes = scene.render;
-        if (passes.count && (passes.count > passes.passes.size() || !passes.worldEnd ||
-                passes.worldEnd > scene.hudStart || !current.scenario || !current.device ||
-                passes.frame.scenario != current.scenario || passes.frame.device.generation != current.device ||
-                passes.frame.width != frame.width || passes.frame.height != frame.height)) return false;
+        const auto view = CaptureWorldView(scene);
+        if (passes.count && !CurrentPasses(view, passes, current)) return false;
 
         const auto area = std::size_t(frame.width) * frame.height;
         // Scroll damage describes the exposed strips, not the moved interior.
@@ -106,6 +121,22 @@ public:
         const bool incremental = previous && previousOwner == scene.publication.Owner() &&
             previous == scene.changes.previousRevision && current == target &&
             !(scroll.planes & ScenePlaneScroll::Color);
+#ifdef YR_ZEP_BENCHMARK
+        // These describe the CPU snapshot decision, independently of GPU
+        // upload damage. Seed causes can coincide and are counted separately.
+        YR_VXL_ADD(world_color_delta, incremental);
+        YR_VXL_ADD(world_color_seed, !incremental);
+        if (!incremental) {
+            YR_VXL_ADD(world_color_no_previous, !previous);
+            YR_VXL_ADD(world_color_owner_changed, previous && previousOwner != scene.publication.Owner());
+            YR_VXL_ADD(world_color_revision_miss, previous && previous != scene.changes.previousRevision);
+            YR_VXL_ADD(world_color_target_changed, previous && current != target);
+            YR_VXL_ADD(world_color_scroll, (scroll.planes & ScenePlaneScroll::Color) != 0);
+        } else {
+            YR_VXL_ADD(world_color_full_damage,
+                (ScenePlaneRect(scene.changes.color) == ScenePlaneRect{0, 0, frame.width, frame.height}));
+        }
+#endif
         if (capacity < area) {
             std::unique_ptr<unsigned short[]> pixels(new (std::nothrow) unsigned short[area]);
             if (!pixels) return false;
@@ -132,16 +163,15 @@ public:
         if (!flight.Acquire(scene.publication, scene.changes.revision)) return false;
         requiredSurface = scene.surface.load(std::memory_order_acquire) != nullptr;
         target = current;
-        presentation = {Frame_Layout(), target.bloom, target.rgb888};
+        presentation = target.Presentation();
         changes = scene.changes;
         Hold(changes.color, colorPatches);
         Hold(changes.depth, depthPatches);
         Hold(changes.alpha, alphaPatches);
         depthContent = scene.depthContent;
-        world = scene.World_Rect();
+        world = view;
         terrain = scene.prefix;
         overlay = cut;
-        water = scene.water;
         keepColor = keep;
         // HUD draws are part of the same command/row/table stream. Its map
         // holds immutable COW layers, independent of the next SidebarHudCopy.
@@ -151,7 +181,8 @@ public:
         // callback, user pointer or registry lookup crosses this boundary.
         if (passes.count) {
             render.frame = passes.frame;
-            render.worldEnd = passes.worldEnd;
+            render.world = passes.world;
+            render.worldEnd = world.worldEnd;
             render.count = passes.count;
             std::copy_n(passes.passes.begin(), passes.count, render.passes.begin());
         }
@@ -174,18 +205,26 @@ public:
             bool accepted{};
             ~Complete() { flight.Finish(accepted); }
         } completion{flight};
-        auto* mask = buffers.shroud.Source();
-        const auto& streams = terrainFlight.Read();
-        const SpriteRasterInput input{target.width, target.height, {}, {}, streams.commands, streams.rows,
-            streams.bytes, streams.tables, buffers.projections,
-            {color.get(), std::size_t(target.width) * sizeof(unsigned short), buffers.depth,
-                mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(buffers.alpha),
-                changes, mask, depthContent, world, terrain, keepColor},
-            radar ? &*radar : nullptr, {}, water, render.count ? &render : nullptr,
-            geometry.Active() ? &geometry : nullptr};
-        const HRESULT status = submit(input, streams.indexed.Matches(streams.tables) ? &streams.indexed : nullptr);
+        const HRESULT status = WithInput(submit);
         completion.accepted = status == S_OK;
         return completion.accepted && flight.Revoked() ? E_ABORT : status;
+    }
+
+    // The producer changes the ticket state on the window thread only.
+    // The worker receives a value copy of the view, with all backing streams
+    // pinned here until FinishDispatch, including the private shroud cache.
+    template<class Start>
+    bool Dispatch(WorldTicket ticket, Start&& start) noexcept
+    {
+        if (geometry.Active() || !flight.Begin(ticket, MatchesCurrent())) return false;
+        if (WithInput(start)) return true;
+        flight.Decline(ticket);
+        return false;
+    }
+
+    bool FinishDispatch(WorldTicket ticket, bool success) noexcept
+    {
+        return Owns(ticket) && flight.Finish(success) && success && !flight.Revoked() && MatchesCurrent();
     }
 
     // Same producer and intact destination: restore the vector allocations
@@ -199,7 +238,7 @@ public:
             (!requiredSurface || scene.surface.load(std::memory_order_acquire)) &&
             scene.commands.empty() && scene.rows.empty() && scene.depth.empty() && scene.alpha.empty() &&
             scene.tables.empty() && scene.bytes.empty() && !scene.indexed.Revision() &&
-            scene.voxels.empty() && scene.projections.empty();
+            scene.actors.Empty() && scene.voxels.empty() && scene.projections.empty();
         const bool revoked = flight.Revoked();
         const bool sameMask = scene.shroud.Same_Loan(buffers.shroud);
         const bool sameOverlay = overlay.revision == scene.layers.Revision() &&
@@ -236,9 +275,10 @@ public:
     }
 
     template<class Submit>
-    bool TrySubmit(PublishedScene& scene, Rgb565FrameView frame, bool paused, HRESULT& result, Submit&& submit)
+    bool TrySubmit(PublishedScene& scene, Rgb565FrameView frame, bool paused,
+        WorldFrameTarget current, HRESULT& result, Submit&& submit)
     {
-        if (!Seal(scene, frame, paused, WorldFrameTarget::Current(frame.width, frame.height))) return false;
+        if (!Seal(scene, frame, paused, current)) return false;
         struct ReturnOnExit {
             WorldFrameSlot& slot;
             PublishedScene& scene;
@@ -254,6 +294,21 @@ public:
     }
 
 private:
+    template<class Submit>
+    auto WithInput(Submit&& submit)
+    {
+        auto* mask = buffers.shroud.Source();
+        const auto& streams = terrainFlight.Read();
+        const SpriteRasterInput input{target.width, target.height, {}, {}, streams.commands, streams.rows,
+            streams.bytes, streams.tables, buffers.projections,
+            {color.get(), std::size_t(target.width) * sizeof(unsigned short), buffers.depth,
+                mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(buffers.alpha),
+                changes, mask, depthContent, world.bounds, terrain, keepColor},
+            radar ? &*radar : nullptr, {}, world.camera, render.count ? &render : nullptr,
+            geometry.Active() ? &geometry : nullptr};
+        return submit(input, streams.indexed.Matches(streams.tables) ? &streams.indexed : nullptr);
+    }
+
     static bool Inside(ScenePlaneRect box, Rgb565FrameView frame) noexcept
     {
         return box.left < box.right && box.right <= frame.width &&
@@ -300,12 +355,12 @@ private:
     ScenePresentation presentation{};
     NativeSceneChanges changes{};
     ScenePlanePatches colorPatches, depthPatches, alphaPatches;
-    ScenePlaneRect depthContent{}, world{}, keepColor{};
+    ScenePlaneRect depthContent{}, keepColor{};
     std::optional<RadarMap> radar;
     RenderSubmission render{};
     TerrainStreamPrefix terrain{};
     SidebarTicket overlay{};
-    WaterView water{};
+    ECS::WorldSceneView world{};
     WorldFlight flight;
     bool requiredSurface{};
 };

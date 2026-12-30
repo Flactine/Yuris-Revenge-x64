@@ -7,6 +7,9 @@
 #include "geometry.h"
 #include "object.h"
 #include "layer.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ecs/object_turn.h"
+#endif
 #include "swizzle.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "persiststream.h"
@@ -102,6 +105,7 @@ int LayerClass::Sorted_Add(ObjectClass const * const object)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const int slot = AresLayer::Insert(Vector, ActiveCount, const_cast<ObjectClass*>(object));
+    YR::ECS::ObjectTurn::Inserted(*this,slot,object);
 #if defined(YR_X64_DX11)
 	if (this == &DisplayClass::Layer[LAYER_GROUND]) YR::Display::groundView.Insert(slot, ActiveCount);
 #endif

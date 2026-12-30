@@ -12,6 +12,7 @@ struct YR_SidebarConfigV2;
 struct IStream;
 struct YR_UnitSpawnDisplayV1;
 
+namespace YR::ECS { class ObjectTurn; }
 namespace GameExtensions::Units {
 inline const TechnoClass* restoringPassenger=nullptr;
 bool WaitingForMagazine(AircraftClass&);
@@ -41,12 +42,14 @@ void ForgetHub(const BuildingClass&);
 long SaveHub(const BuildingClass&,IStream*);
 long LoadHub(const BuildingClass&,IStream*);
 void ResetTypes();
+void ForgetTurnType(const TechnoTypeClass& type) noexcept;
 void ClearHubTimers();
 void ForgetPatrol(const TechnoClass&);
 long SavePatrol(const TechnoClass&,IStream*);
 long LoadPatrol(const TechnoClass&,IStream*);
 void ClearDeployMarkers();
 bool SpawnTick(TechnoClass& actor);
+bool BeforeAI(TechnoClass& actor,const YR::ECS::ObjectTurn&);
 void OnDestroyed(TechnoClass& actor);
 void MemberRemoved(TechnoClass& member);
 void InitialLift(TechnoClass& host);

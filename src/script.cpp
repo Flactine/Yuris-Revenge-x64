@@ -86,7 +86,13 @@ void ScriptClass::Compute_CRC(CRCEngine &crc) const
 // FUNCTION: GAMEMD 0x00691500
 TeamMissionClass ScriptClass::Get_Current_Mission(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A loop or extension can leave the cursor immediately before a row.
+	// Center/AI queries happen before Next_Mission and must not index it.
+	if (!Has_Missions_Remaining()) {
+#else
 	if (CurrentLineNumber == -1) {
+#endif
 		return(TeamMissionClass(TMISSION_NONE, 0));
 	}
 	return(Class->MissionList[CurrentLineNumber]);
@@ -95,7 +101,12 @@ TeamMissionClass ScriptClass::Get_Current_Mission(void)
 // FUNCTION: GAMEMD 0x00691540
 TeamMissionClass ScriptClass::Get_Next_Mission(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!Class || CurrentLineNumber < -1 || CurrentLineNumber >= MAX_TEAM_MISSIONS - 1 ||
+		CurrentLineNumber + 1 >= Class->MissionCount) {
+#else
 	if (CurrentLineNumber + 1 >= Class->MissionCount) {
+#endif
 		return(TeamMissionClass(TMISSION_NONE, 0));
 	}
 	return(Class->MissionList[CurrentLineNumber + 1]);
@@ -118,6 +129,9 @@ bool ScriptClass::Set_Line(int linenum)
 // FUNCTION: GAMEMD 0x006915B0
 bool ScriptClass::Next_Mission(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (CurrentLineNumber < -1 || CurrentLineNumber >= MAX_TEAM_MISSIONS) return false;
+#endif
 	CurrentLineNumber++;
 	return(Has_Missions_Remaining());
 }
@@ -125,7 +139,11 @@ bool ScriptClass::Next_Mission(void)
 // FUNCTION: GAMEMD 0x006915D0
 bool ScriptClass::Has_Missions_Remaining(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return Class && unsigned(CurrentLineNumber) < MAX_TEAM_MISSIONS && CurrentLineNumber < Class->MissionCount;
+#else
 	return((unsigned)CurrentLineNumber < (unsigned)Class->MissionCount);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006915F0

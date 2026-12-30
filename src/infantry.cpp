@@ -137,6 +137,12 @@
 #include "cast.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_combat.h"
+#include "game/ecs/ammunition.h"
+#include "game/ecs/detection.h"
+#include "game/ecs/infantry_draw.h"
+#endif
+#if defined(YR_X64_DX11)
+#include "game/render_actor.h"
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -751,25 +757,50 @@ int InfantryClass::Shape_Number(void) const
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A disguise may refer to non-infantry art. Never index such an
+	// object as a sequence table or show the real walking-fire frames.
+	const InfantryTypeClass* type = Class;
+	if (PlayerPtr && !IsClearlyVisibleTo(PlayerPtr)) {
+		const auto* mask = GetDisguise(true);
+		if (!mask || mask->Fetch_RTTI() != RTTI_INFANTRYTYPE) return 0;
+		type = static_cast<const InfantryTypeClass*>(mask);
+	}
+	if (!type || !type->DoControls || unsigned(doit) >= sizeof(MasterDoControls) / sizeof(*MasterDoControls))
+		return 0;
+
+	if (type == Class && StandingFire(doit)) {
+		const auto* rule = WalkingOrder(*this, TarCom);
+		if (rule && rule->walk_count > 0 && WalkingNow(*this)) {
+			const auto* api = GameExtensions::WeaponPolicy::Service();
+			const auto* shape = static_cast<const ShapeSet*>(type->Get_Image_Data());
+			if (api && api->walk_frame && shape) {
+				const YR::ECS::InfantryWalkFrame walk{Animation.Fetch_Stage(), type->DoControls[doit].Count,
+					HumanShape[PrimaryFacing.Current().As_Dir32()], int(shape->Get_Count())};
+				const int frame = walk.Try([&](int stage, int count, int row, int frames) {
+					return api->walk_frame(rule, stage, count, row, frames);
+				});
+#if defined(YR_X64_DX11)
+				if (!YR::Display::ActorCurrent(this)) return 0;
+#endif
+				if (frame >= 0) return frame;
+			}
+		}
+	}
+
+	// A provider can decline. Re-read the stage and direction here, and
+	// only ask the locomotor for a target-facing directional sequence.
+	return YR::ECS::InfantryFrame::Read(type->DoControls[doit], Animation.Fetch_Stage(), [this] {
+		const auto direction = TarCom && !Class->JumpJetTurn && Is_JumpJet()
+			? GetTargetDirection(TarCom) : PrimaryFacing.Current();
+		return HumanShape[direction.As_Dir32()];
+	}).Number();
+#else
 	InfantryTypeClass const * type = Class;
 	if (!IsClearlyVisibleTo(PlayerPtr)) {
 		type = (InfantryTypeClass const *)GetDisguise(true);
 	}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (type == Class && StandingFire(doit)) {
-		const auto* rule = WalkingOrder(*this,TarCom);
-		if (rule && rule->walk_count > 0 && WalkingNow(*this)) {
-			const auto* api = GameExtensions::WeaponPolicy::Service();
-			const auto* shape = static_cast<ShapeSet const *>(type->Get_Image_Data());
-			if (api && api->walk_frame && shape) {
-				const int frame = api->walk_frame(rule,Animation.Fetch_Stage(),type->DoControls[doit].Count,
-					HumanShape[PrimaryFacing.Current().As_Dir32()],shape->Get_Count());
-				if (unsigned(frame) < unsigned(shape->Get_Count())) return frame;
-			}
-		}
-	}
-#endif
 	int shapenum = Animation.Fetch_Stage() % MAX(type->DoControls[doit].Count, 1);
 
 	if (Is_JumpJet() && TarCom != NULL && !Class->JumpJetTurn) {
@@ -784,6 +815,7 @@ int InfantryClass::Shape_Number(void) const
 
 	shapenum += type->DoControls[doit].Frame;
 	return(shapenum);
+#endif
 }
 
 #include "filesystem.h"
@@ -799,10 +831,16 @@ ShapeSet const * DAT_00A8F244;
 #endif
 void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 {
+#if defined(YR_X64_DX11)
+	YR::Display::RenderBodyScope body(*this);
+	if (!YR::Display::ActorCurrent(this)) return;
+#endif
 	static int _zadj = -10;
 
 	Point2D point = xpoint;
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Cell cell = Get_Target_Cell();
+#endif
 
 	WORD tint = 0;
 	if (TechnoClass::Berzerk) {
@@ -825,13 +863,29 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 		IPersistPtr persist = Locomotion;
 		CLSID clsid;
 		persist->GetClassID(&clsid);
+#if defined(YR_X64_DX11)
+		if (!YR::Display::ActorCurrent(this)) return;
+#endif
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (clsid == CLSID_BallisticLocomotion && HeightAGL > 0) {
+#else
 		if (HeightAGL > 0 && clsid == CLSID_BallisticLocomotion) {
+#endif
 			const int podFrame=Locomotion->Drawing_Code();
+#if defined(YR_X64_DX11)
+			if (!YR::Display::ActorCurrent(this)) return;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			const ShapeSet* shapefile=GameExtensions::Battle::PodImage(*this,podFrame);
+#if defined(YR_X64_DX11)
+			if (!YR::Display::ActorCurrent(this)) return;
+#endif
 			if (!shapefile) {
 				const int id=GameExtensions::Battle::AirArt::Query(*this,nullptr,YR_B_AIR_DRAW,7,-1,0,AnimTypes.Count()-1);
+#if defined(YR_X64_DX11)
+				if (!YR::Display::ActorCurrent(this)) return;
+#endif
 				if (unsigned(id)<unsigned(AnimTypes.Count()) && AnimTypes[id]) {
 					const auto* art=static_cast<const ShapeSet*>(AnimTypes[id]->Get_Image_Data());
 					if (art && unsigned(podFrame)<unsigned(art->Get_Count())) shapefile=art;
@@ -843,6 +897,10 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			ShapeSet const * shapefile = (ShapeSet const *)FileSystem::LoadFile("POD.SHP", false);
 #endif
 			Point2D spoint = xpoint + Point2D(Locomotion->Shadow_Point());
+#if defined(YR_X64_DX11)
+			if (!YR::Display::ActorCurrent(this)) return;
+			body.BeginShadow();
+#endif
 			Draw_Shape(
 				*LogicalSurface,
 				*NormalDrawer,
@@ -858,8 +916,12 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				tint
 			);
 
+#if defined(YR_X64_DX11)
+			body.Resume();
+#elif !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 			Map[cell];
 			Map[cell];
+#endif
 
 			Draw_Object(shapefile, podFrame, xpoint, cliprect, DIR_N, 256, 0, ZGRAD_90DEG, false, 1000);
 		} else {
@@ -868,9 +930,29 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			if (shapefile == NULL) return;
 
 			Cell tcell = Get_Target_Cell();
+#if defined(YR_X64_DX11)
+			if (!YR::Display::ActorCurrent(this)) return;
+#endif
 
 			TacticalMap->Add_To_Selectables((ObjectClass *)this, point);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto pose = YR::ECS::SpatialPosition::Read(*this);
+			const int agl = Get_Height_AGL();
+			const auto light = YR::ECS::InfantryLighting::Read(pose.layer, agl, Map[tcell].Brightness,
+				!pose.layer.deck && Map[pose.point].IsOvershadowed, [] {
+					return IonStormClass::Is_Ion_Storm_Active() ? Scen->IonLighting.LevelLight :
+						GameExtensions::Battle::AirArt::AircraftLevel(Scen->NormalLighting.LevelLight);
+				});
+			const int extra = Rule->ExtraInfantryLight;
+			const int brightness = GameExtensions::Battle::AirArt::JumpjetLight(*this,
+				light.Brightness(extra), light.height, extra);
+#if defined(YR_X64_DX11)
+			if (!YR::Display::ActorCurrent(this)) return;
+#endif
+			const auto placement = YR::ECS::InfantryPlacement::Read(point, IonBlastYDrawOffset);
+			const int height = light.ShadowHeight([this]() -> const CellClass& { return Map[Get_Coord()]; });
+#else
 			int level;
 			if (IonStormClass::Is_Ion_Storm_Active()) {
 				level = Scen->IonLighting.LevelLight;
@@ -899,9 +981,6 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 			brightness += Rule->ExtraInfantryLight;
 
 			int height = HeightAGL;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			brightness=GameExtensions::Battle::AirArt::JumpjetLight(*this,brightness,height,Rule->ExtraInfantryLight);
-#endif
 			CellClass *cellptr = &Map[(Coord const &)PositionCoord];
 
 			if (cellptr->IsUnderBridge && height >= BRIDGE_LEPTON_HEIGHT) {
@@ -910,6 +989,7 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 					height -= BRIDGE_LEPTON_HEIGHT;
 				}
 			}
+#endif
 
 			if (height > 0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -920,12 +1000,19 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 					DAT_00A8F244 = (ShapeSet const *)FileSystem::LoadFile("INFSHDW.SHP", false);
 				}
 				if (DAT_00A8F244 != NULL) {
+#if defined(YR_X64_DX11)
+					YR::ECS::ActorPassScope cast(YR::ECS::ActorPass::Shadow);
+#endif
 					Draw_Shape(
 						*LogicalSurface,
 						*NormalDrawer,
 						DAT_00A8F244,
 						1,
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						placement.Shadow(TacticalMap->Z_Lepton_To_Pixel(height)),
+#else
 						point + Point2D(0, -IonBlastYDrawOffset) + Point2D(0, TacticalMap->Z_Lepton_To_Pixel(height)),
+#endif
 						cliprect,
 						ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_DARKEN),
 						NULL,
@@ -934,12 +1021,23 @@ void InfantryClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) const
 				}
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const int frame = Shape_Number();
+#if defined(YR_X64_DX11)
+			if (!YR::Display::ActorCurrent(this)) return;
+#endif
+			Draw_Object(shapefile, frame, placement.body, cliprect, DIR_N, 256, _zadj, ZGRAD_90DEG, false, brightness, tint);
+#else
 			Draw_Object(shapefile, Shape_Number(), point + Point2D(0, -IonBlastYDrawOffset), cliprect, DIR_N, 256, _zadj, ZGRAD_90DEG, false, brightness, tint);
+#endif
 		}
 	} else {
 		TacticalMap->Add_To_Selectables((ObjectClass *)this, point);
 	}
 
+#if defined(YR_X64_DX11)
+	if (!YR::Display::ActorCurrent(this)) return;
+#endif
 	BASECLASS::Draw_It(point, cliprect);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (CaptureFrames > 0 && Same_Capture_Order() && LogicalSurface && NormalDrawer &&
@@ -2058,7 +2156,7 @@ void InfantryClass::AI(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (AutoDeployCell) Check_Planned_Deploy();
-	if (Class->MaxAmmo > 0 && !Class->IsManualReload) {
+	if (YR::ECS::Magazine::Automatic(*Class)) {
 		if (IsInLimbo && Transporter && Transporter->Is_Foot()) {
 			// The host updates ReloadInTransport seats, even when this infantry
 			// also runs AI via OpenTopped or UpdateInLimbo.NormalPassenger.
@@ -5250,6 +5348,11 @@ void InfantryClass::ClearDisguise(void)
 // FUNCTION: GAMEMD 0x005227F0
 bool InfantryClass::IsDisguisedAs(HouseClass * house) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::Detection::Fooled(*this,house,[this](HousesType slot) {
+		return Map[Center_Coord().As_Cell()].Is_Disguise_Sensed(slot);
+	});
+#else
 	if (IsDisguised()) {
 		CellClass * cell = &Map[Center_Coord().As_Cell()];
 		if (!House->Is_Ally(house) && !cell->Is_Disguise_Sensed(house->HeapID)) {
@@ -5260,6 +5363,7 @@ bool InfantryClass::IsDisguisedAs(HouseClass * house) const
 		}
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005228B0

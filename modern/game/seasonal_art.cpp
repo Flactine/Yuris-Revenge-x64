@@ -141,7 +141,8 @@ SeasonalScope::SeasonalScope(const BuildingClass* owner, const AnimTypeClass* an
 }
 
 SeasonalScope::SeasonalScope(const BuildingTypeClass* building, const CompletionStamp& stamp,
-                             const AnimTypeClass* animation) noexcept : type(building), anim(animation) {
+                             const AnimTypeClass* animation, bool buildup) noexcept
+    : type(building), anim(animation), frozenBuildup(buildup) {
     if (type && Enabled()) stage = seasonalClock.Stage(stamp, Frame);
     current = type && stage < SeasonalClock::Native ? this : nullptr;
 }
@@ -153,7 +154,8 @@ std::shared_ptr<const SeasonalFrame> SeasonalScope::Select(const void* image,
     if (anim) {
         if (image != anim->ImageData) return {};
         part = Part::Animation;
-    } else if (image == type->ImageData) part = Part::Body;
+    } else if (frozenBuildup) part = Part::Make;
+    else if (image == type->ImageData) part = Part::Body;
     else if (image == type->BibShape) part = Part::Bib;
     else if (image == type->BuildupData) part = Part::Make;
     else if (image == type->DoorAnim) part = Part::Door;

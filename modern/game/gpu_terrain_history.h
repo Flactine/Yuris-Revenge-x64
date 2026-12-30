@@ -66,7 +66,7 @@ struct TerrainHistory {
         // may use an unrelated ring position even when their bounds fit.
         const auto& command = pending.command;
         if (Is_Terrain(command.mode)) return true;
-        if (!pending.destPixels || !pending.alpha || !pending.depth || pending.voxel || Is_Warp(command.mode))
+        if (!pending.target.pixels || !pending.target.alpha || !pending.target.depth || pending.voxel || Is_Warp(command.mode))
             return false;
         const auto maps = [&](const auto& buffer, RasterBufferAddress first, const unsigned short* data, int pitch) {
             const auto& b = buffer.Get_Bounds();
@@ -74,8 +74,8 @@ struct TerrainHistory {
                 reinterpret_cast<RasterBufferAddress>(data) == buffer.Wrap_Overflow(first +
                     (std::size_t(command.y - b.Y) * pitch + command.x) * sizeof(unsigned short));
         };
-        return maps(*depth, firstZ, pending.depth, pending.depthStride) &&
-            maps(*alpha, firstA, pending.alpha, pending.alphaStride);
+        return maps(*depth, firstZ, pending.target.depth, pending.target.depthStride) &&
+            maps(*alpha, firstA, pending.target.alpha, pending.target.alphaStride);
     }
 
     bool Matches(const Surface* currentTile, const Surface* currentComposite, const Rect& viewport) const

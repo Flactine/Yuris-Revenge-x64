@@ -21,11 +21,25 @@ namespace VxlBench {
     X(video_local_samples) X(video_local_bytes) X(video_shared_samples) X(video_shared_bytes) \
     X(world_sealed) X(world_copy_bytes) X(overlay_unlocked) X(overlay_copy_bytes) X(overlay_fallback) X(overlay_retry) \
     X(world_revoked) X(world_abandoned) X(bins_staged) X(bins_ready) X(bins_late) X(bins_changed) \
-    X(sidebar_refresh) X(sidebar_materialized) X(overlay_staged) X(cursor_latched) X(uncapped_wait) X(uncapped_present)
+    X(sidebar_refresh) X(sidebar_materialized) X(overlay_staged) X(cursor_latched) X(uncapped_wait) X(uncapped_present) \
+    X(overlap_started) X(overlap_completed) X(overlap_discarded) X(overlap_busy) X(overlap_join_us) X(overlap_work_us) X(overlap_schedule_us) X(overlap_before_join_us) \
+    X(color_full_untracked) X(color_full_unretained) X(color_full_exposed) X(color_full_base_changed) \
+    X(world_color_delta) X(world_color_seed) X(world_color_no_previous) X(world_color_owner_changed) \
+    X(world_color_revision_miss) X(world_color_target_changed) X(world_color_scroll) X(world_color_full_damage)
 struct Counters {
 #define YR_FIELD(name) unsigned long long name{};
     YR_VXL_FIELDS(YR_FIELD)
 #undef YR_FIELD
+    void Merge(const Counters& other) noexcept {
+        // Worker timings and event counts add; the allocation high-water
+        // mark remains a peak across both producers.
+        const auto planes_peak = color_planes_peak_bytes > other.color_planes_peak_bytes
+            ? color_planes_peak_bytes : other.color_planes_peak_bytes;
+#define YR_MERGE(name) name += other.name;
+        YR_VXL_FIELDS(YR_MERGE)
+#undef YR_MERGE
+        color_planes_peak_bytes = planes_peak;
+    }
     static void Header(FILE* file) {
 #define YR_LABEL(name) "," #name
         std::fputs("tick" YR_VXL_FIELDS(YR_LABEL) "\n",file);

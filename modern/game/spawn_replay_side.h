@@ -33,7 +33,8 @@ inline bool Valid(const SideRecord& record)
             unsigned(record.y) < MapLimits::Pitch * 256 && record.z >= -MapLimits::Pitch * 256 && record.z < MapLimits::Pitch * 256;
     case SideType::Delete: case SideType::Text: return unsigned(record.aux) < 3;
     case SideType::Taunt:
-        return unsigned(record.aux) <= 255 && (record.aux & 15) >= 1 && (record.aux & 15) <= 8;
+        // Two banks of 16 countries x 8 lines use all 256 command bytes.
+        return unsigned(record.aux) <= 255;
     default: return false;
     }
 }

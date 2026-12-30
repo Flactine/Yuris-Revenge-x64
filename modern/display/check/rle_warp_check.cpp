@@ -487,8 +487,20 @@ struct Fixture {
                 "late signed Z ignored hidden write")) return false;
         packed = saved;
         const auto before = published.bytes;
+        const auto prefix = published.prefix;
+        const auto* storage = published.bytes.data();
+        const auto unchanged = [&] {
+            // CPU replay transfers the immutable stream to the terrain
+            // cache. Check the actual backing after recovering its prefix.
+            if (!published.terrainVersions.HasIdle()) return false;
+            YR::Display::SpriteDetail::SceneStreams parked;
+            const auto proof = published.terrainVersions.Resume(parked, published.Terrain_Map(),
+                prefix, published.publication, 0);
+            return proof.id == prefix.id && parked.bytes.data() == storage && parked.bytes == before;
+        };
         const bool ok = Readback(device, context, *actual) && Compare(*expected, *actual)
-            && Read_CPU(*visible, *actual, true) && Compare(*expected, *actual) && published.bytes == before
+            && Read_CPU(*visible, *actual, true) && Compare(*expected, *actual)
+            && Require(unchanged(), "replay did not retain the original cropped RLE bytes")
             && Read_CPU(*TileSurface, *actual) && Compare(*expected, *actual)
             && Read_CPU(*CompositeSurface, *actual) && Compare(*expected, *actual) && batch.bytes == before;
         TileSurface = nullptr;
@@ -955,7 +967,7 @@ struct Fixture {
                 // still succeed on retry, with its immutable prefix intact.
                 auto& draw = batch.pending.front();
                 const auto bytes = batch.bytes.size();
-                auto& a = *Blit_Wrap_A_Buffer(draw.alpha + ShapeWidth - 1);
+                auto& a = *Blit_Wrap_A_Buffer(draw.target.alpha + ShapeWidth - 1);
                 const auto saved = a;
                 a = 256;
                 const bool clipped = Clip_For_Pan(draw, from);

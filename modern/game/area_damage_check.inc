@@ -255,6 +255,20 @@ static void AreaChecks(RulesClass& rules)
     Check(sling.Count()==2 && sling[0].Target==&a && sling[0].carrier==7 &&
         sling[1].Target==&b && sling[1].carrier==-1 && sling.LastCurtain(&a,0),
         "sling index supplement preserves carrier hit order and curtain while deduplicating the same external payload");
+    // Whole-hull expansion bypasses the weapon cap. It must not bypass
+    // pulse ownership, even if the original MaxAffect was one.
+    Hits expanded;
+    expanded.Add(&a,32,-1,true);
+    expanded.Add(&a,16,-1,true);
+    Check(expanded.Count()==2 && expanded.FirstPulse(expanded[0]) &&
+        !expanded.FirstPulse(expanded[1]) && !expanded.LastCurtain(&a,0) && expanded.LastCurtain(&a,1),
+        "E8 full hull retains per-cell hits, one pulse and last-cell curtain");
+    Hits delayed;
+    delayed.Add(&a,20,1,true,7,123);
+    delayed.Add(&a,8,1,true,8,456);
+    Check(!delayed[0].LiveTarget() && delayed[1].LiveTarget()==&a && delayed[1].carrier==8 &&
+        delayed[1].carrierRegistration==456 && delayed.LastCurtain(&a,1),
+        "E8 replaced sling hit retains the winning carrier identity");
     Hits unlimited;
     for (int i = 0; i < 80; ++i) unlimited.Add(&a, i, -1);
     Check(unlimited.Count() == 80 && unlimited[79].Distance == 79, "unlimited hits preserve encounter order across inline storage");

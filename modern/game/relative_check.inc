@@ -15,7 +15,14 @@ static void RelativeChecks(RulesClass &rules)
     VehicleOrder type("REL_UNIT");
     type.MaxStrength = 400;
     type.VeteranAbilities[ABILITY_STRONGER] = true;
-    Product target(type, owner, RTTI_UNIT), firer(type, owner, RTTI_UNIT);
+    // Stop this synthetic victim at the native death callback. A retired
+    // object is rejected before damage and cannot exercise culling.
+    struct CullVictim final : Product {
+        using Product::Product;
+        void RegisterDestruction(TechnoClass*) override { IsActive = false; }
+    };
+    CullVictim target(type, owner, RTTI_UNIT);
+    Product firer(type, owner, RTTI_UNIT);
     target.Strength = 320;
     WarheadTypeClass wh("REL_WH");
     Check(!wh.Uses_Relative_Damage() && !wh.Culling, "relative damage and culling are opt-in");
@@ -58,6 +65,43 @@ static void RelativeChecks(RulesClass &rules)
     damage = 7;
     target.Take_Damage(damage, 0, &wh, nullptr, true);
     Check(target.Strength == 313 && damage == 7, "forced damage bypasses relative conversion");
+    {
+        struct RepairSite final : BuildingClass {
+            int flashed=0;
+            void Clicked_As_Target(int frames) override {flashed=frames;}
+            ~RepairSite() override {Class=nullptr;House=nullptr;IsInLimbo=true;}
+        };
+        BuildingTypeClass pad("E8_PAD");
+        pad.MaxStrength=100;
+        pad.Armor=ARMOR_NONE;
+        pad.IsImmune=false;
+        pad.CanC4=false;
+        RepairSite site;
+        site.Class=&pad;
+        site.House=&owner;
+        site.IsActive=true;
+        site.Strength=90;
+        WarheadTypeClass hull("E8_HULL");
+        hull.Modifier[ARMOR_NONE]=0.;
+        hull.FlashDuration=11;
+        auto apply=[&](int amount,int distance=0,bool forced=false) {
+            return site.ObjectClass::Take_Damage(amount,distance,&hull,nullptr,forced,false,nullptr);
+        };
+        Check(apply(8)==RESULT_LIGHT && site.Strength==89,"E8 non-C4 building receives one point after zero Verses");
+        pad.CanC4=true;
+        Check(apply(8)==RESULT_NONE && site.Strength==89,"E8 C4 building keeps zero armor result");
+        pad.CanC4=false;
+        Check(apply(-5,7)==RESULT_NONE && site.Strength==94 && site.flashed==11,
+              "E8 non-C4 building keeps normal repair and requested flash");
+        site.flashed=0;
+        Check(apply(-5,8)==RESULT_NONE && site.Strength==94 && !site.flashed,
+              "E8 repair miss does not cause minimum building damage");
+        hull.RelativeDamage=true;
+        Check(apply(8)==RESULT_NONE && site.Strength==94,"E8 relative hit bypasses building minimum");
+        pad.IsImmune=true;
+        Check(apply(9)==RESULT_NONE && site.Strength==94 && apply(9,0,true)==RESULT_LIGHT && site.Strength==85,
+              "E8 forced hull hit bypasses native immunity and armor");
+    }
     wh.Temporal = true;
     Check(!wh.Uses_Relative_Damage(), "temporal weapons keep their native special damage");
     wh.Temporal = false;
@@ -104,10 +148,14 @@ static void RelativeChecks(RulesClass &rules)
     Check(target.Strength == 99 && !damage, "an ineffective hit cannot cull a target");
     cull.Modifier[type.Armor] = 1;
     damage = 1;
-    // Stop at the health transition, before destruction callbacks on this synthetic unit.
     target.IsActive = false;
+    Check(target.ObjectClass::Take_Damage(damage, 0, &cull) == RESULT_ALREADY_DESTROYED &&
+        target.Strength == 99, "a retired target cannot be culled");
+    target.IsActive = true;
+    damage = 1;
     target.ObjectClass::Take_Damage(damage, 0, &cull);
-    Check(!target.Strength && damage == 99, "a successful conventional cull deals the remaining health");
+    Check(!target.Strength && damage == 99 && !target.IsActive,
+        "a successful conventional cull deals the remaining health");
     rules.ConditionRed = red;
     rules.ConditionYellow = yellow;
     rules.VeteranArmor = veteranArmor;

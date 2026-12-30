@@ -149,6 +149,22 @@ inline bool CheckOverlays(ID3D11Device& device, ID3D11DeviceContext& ctx)
     for (unsigned i : {0u, 2u, 3u, 5u}) expected[pos(2 + i, 6)] = display(Ink);
     OVERLAY888_REQUIRE(verify("grayscale glyph and clipped MSB mask crossing byte"));
 
+    // Same-565 colors must keep their independent low bits. Transparent
+    // pixels expose the exact preceding world, including non-565 colors.
+    while (byteCount & 3u) byte(0);
+    const auto tileStart = byteCount;
+    constexpr std::array overlay{0x00ffffffu, 0x01fcd392u, 0x7feb4cafu, 0x8057e611u,
+        0xfe132b0bu, 0xff000000u, 0xff102808u, 0xff112909u};
+    for (unsigned i = 0; i < overlay.size(); ++i) {
+        const auto word = overlay[i];
+        for (unsigned shift : {0u, 8u, 16u, 24u}) byte(word >> shift);
+        auto& under = expected[pos(i + 2, 5)];
+        under = blend(word, under, word >> 24, 255);
+    }
+    add(2, 5, unsigned(overlay.size()), SceneRasterMode::ExtensionArgb, 0, 0,
+        {tileStart, unsigned(overlay.size()) * 4, SpriteRasterRow::FlatDepth});
+    OVERLAY888_REQUIRE(verify("extension ARGB over glyphs, zero alpha, black and low bits"));
+
     const auto hudRaw = append({0, 1, 2, 0, 3, 4});
     auto& hud = add(2, 7, 6, SceneRasterMode::IndexedSprite, 0, SpriteRasterCommand::NoShade,
                     {hudRaw, 6, SpriteRasterRow::FlatDepth, -1});

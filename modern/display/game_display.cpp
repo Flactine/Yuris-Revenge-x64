@@ -76,11 +76,87 @@ struct FullscreenMovie {
 
 struct ScreenshotRequest { const ScreenshotConsumer& consume; bool attempted = false, copied = false, completed = false; };
 
+// Window-only ownership of one battle paint. The worker receives only the
+// sealed world input. Its HUD and cursor must travel together on dispatch,
+// and remain independent of any replacement staged during the next tick.
+class BattlePaint {
+    BattleOverlayExchange& exchange;
+    BattleOverlayExchange::Ticket overlay{};
+    CursorMotion motion;
+    SIZE logical{}, client{};
+
+public:
+    PendingWorldRaster raster;
+
+    explicit BattlePaint(BattleOverlayExchange& owner, SpriteDetail::WorldGeometry* geometry = nullptr) noexcept
+        : exchange(owner), raster(geometry) {}
+    ~BattlePaint() { ReleaseLayers(); }
+
+    bool Capture(BattleOverlayEpoch epoch, SIZE size, SIZE bounds, const BattleHudView& hud,
+        const CursorView& cursor, POINT origin) noexcept
+    {
+        if (overlay || bounds.cx <= 0 || bounds.cy <= 0) return false;
+        overlay = exchange.Capture(epoch, size, hud, cursor);
+        if (!overlay) return false;
+        logical = size;
+        client = bounds;
+        if (cursor.indices && cursor.palette && cursor.width && cursor.height)
+            motion.Open(origin.x, origin.y);
+        return true;
+    }
+
+    bool Current(BattleOverlayEpoch epoch, SIZE size, SIZE bounds) const noexcept
+    {
+        return size.cx == logical.cx && size.cy == logical.cy &&
+            bounds.cx == client.cx && bounds.cy == client.cy && exchange.Current(overlay, epoch);
+    }
+
+    bool Dispatch(Dx11Presenter& presenter, BattlePaint& pending) noexcept
+    {
+        if (!overlay || pending.overlay || &exchange != &pending.exchange ||
+            !raster.Dispatch(presenter, pending.raster)) return false;
+        pending.logical = logical;
+        pending.client = client;
+        pending.overlay = std::exchange(overlay, {});
+        motion.TransferTo(pending.motion);
+        return true;
+    }
+
+    void ReleaseLayers() noexcept
+    {
+        if (!overlay) return;
+        exchange.Cancel(std::exchange(overlay, {}));
+        // If the draw never took the last point, polling may have suppressed
+        // a paint request. Close the old sequence before asking for another.
+        if (motion.Opened()) {
+            motion.Cancel();
+            Request_Cursor_Present();
+        }
+    }
+
+    template<class Draw>
+    HRESULT SubmitLayers(BattleOverlayEpoch epoch, const Draw& draw)
+    {
+        return exchange.Submit(overlay, epoch,
+            [&](const BattleHudView& hud, const CursorView& cursor, SIZE size) -> HRESULT {
+                if (size.cx != logical.cx || size.cy != logical.cy) return E_ABORT;
+                return draw(hud, cursor, logical, motion);
+            });
+    }
+};
+
 struct GameDisplay {
     Dx11Presenter presenter;
     CpuPresenter cpu;
     SpriteDetail::WorldGeometry geometry;
     BattleOverlayExchange overlayFrame;
+    // One submitted world plus its overlays. The simulation is free to
+    // advance, but a second submission cannot overtake this ticket.
+    struct PendingBattle : BattlePaint {
+        using BattlePaint::BattlePaint;
+        bool finishing{};
+        unsigned started{}, completed{}, discarded{};
+    } overlap{overlayFrame};
     struct OverlayStats {
         unsigned released{}, fallback{}, composed{}, retries{};
         unsigned rasterized{}, rasterRetries{}, revoked{}, abandoned{};
@@ -115,7 +191,6 @@ struct GameDisplay {
     HWND fallbackDialog{};
     bool presented = false;
     bool deferBattle = false;
-    bool queueNextPaint = false;
     SIZE presentedClient{}, presentedLogical{};
     bool gpuMenu = false;
     bool loadingPresentation = false;
@@ -172,10 +247,15 @@ bool UncoveredBattle() noexcept
 
 bool BattleOwnsPresent() noexcept { return battleFrameOpen && UncoveredBattle(); }
 
+bool BattleOutputAvailable() noexcept
+{
+    return !display.loadingPresentation && !display.screenshot && !display.radar.visible &&
+        !display.fullscreen.active && !display.recovery.rebuild && !display.recovery.retryAt;
+}
+
 bool CanDelayBattlePaint() noexcept
 {
-    return display.presented && display.allowUpscale && !display.loadingPresentation && !display.screenshot &&
-        !display.radar.visible && !display.fullscreen.active && !display.recovery.rebuild && !display.recovery.retryAt;
+    return display.presented && display.allowUpscale && BattleOutputAvailable();
 }
 
 BattleOverlayEpoch OverlayEpoch() noexcept
@@ -243,6 +323,7 @@ ColorLimit Color_Support(GameDisplay& game)
 {
     ID3D11Device* device{};
     ID3D11DeviceContext* context{};
+    Cancel_Battle_Raster();
     if (!game.presenter.Get_Device(device, context)) return ColorLimit::Software;
     UINT support{};
     const bool bgra = SUCCEEDED(device->CheckFormatSupport(DXGI_FORMAT_B8G8R8A8_UNORM, &support))
@@ -301,12 +382,12 @@ bool Lost_Presenter(GameDisplay& game, HRESULT status) noexcept
         FAILED(device->GetDeviceRemovedReason());
 }
 
-void Finish_Pending_Frame(GameDisplay& game) noexcept
+void Finish_Pending_Frame(GameDisplay& game, bool discard) noexcept
 {
     if (!Display_Thread() || stopPending || !game.presenter.Has_Queued_Present()) return;
     const DisplayOperation operation;
     const HWND window = game.window;
-    const HRESULT result = game.presenter.Finish_Queued_Present();
+    const HRESULT result = game.presenter.Finish_Queued_Present(discard);
     if (stopPending || !window || game.window != window) return;
     if (result == E_ABORT) {
         baseDirty.Invalidate();
@@ -389,12 +470,219 @@ SIZE Present_CPU_Frame(GameDisplay& game, HWND window, SIZE client, const Window
     return game.presentedLogical;
 }
 
-SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPresentation::FrameSource& source)
+HRESULT Draw_Hud_Layer(GameDisplay& game, const BattleHudView& hud, bool detached)
+{
+    if (!hud.mask) return S_OK;
+    HRESULT status = game.presenter.Draw_Battle_Hud(hud);
+#if defined(YR_DX11_PUBLICATION_CHECK)
+    ++hudSubmissionCheck.calls;
+    ++(detached ? hudSubmissionCheck.unlocked : hudSubmissionCheck.locked);
+    if (hudSubmissionCheck.remaining) {
+        if (hudSubmissionCheck.remaining > 0) --hudSubmissionCheck.remaining;
+        if (SUCCEEDED(status)) status = hudSubmissionCheck.status;
+    }
+#else
+    (void)detached;
+#endif
+    return FAILED(status) ? status : S_OK;
+}
+
+HRESULT Draw_Cursor_Layer(GameDisplay& game, const CursorView& cursor, SIZE logical)
+{
+    const HRESULT status = game.presenter.Draw_Cursor(cursor, logical);
+    if (FAILED(status) && !Device_Lost(status) && status != game.lastCursorFailure)
+        Trace_Startup("DX11 cursor failed", status);
+    game.lastCursorFailure = status;
+    return Device_Lost(status) ? status : S_OK;
+}
+
+// Draw only sealed data. A screenshot, a modal transition or a revoked
+// display takes priority over a pending battle. A producer access which
+// needs the primary back drains the offscreen work without presenting it.
+bool Battle_Paint_Current(const GameDisplay& game, const BattlePaint& paint, SIZE logical, SIZE client) noexcept
+{
+    return !stopPending && !stopping && UncoveredBattle() && !game.screenshot && !game.loadingPresentation &&
+        !game.fullscreen.active && !game.radar.visible && paint.Current(OverlayEpoch(), logical, client);
+}
+
+HRESULT Compose_Battle(GameDisplay& game, BattlePaint& paint, PendingSceneComposition& composite,
+    SIZE logical, SIZE client)
+{
+    if (!Battle_Paint_Current(game, paint, logical, client)) return E_ABORT;
+    if (composite) {
+        const auto result = game.presenter.Compose_Scene(composite);
+        if (result != S_OK) return result;
+        ++game.overlays.composed;
+    } else {
+        // Retained, sampled or CPU frames may already have a backbuffer.
+        // They do not pass through Compose_Scene's window check.
+        RECT bounds{};
+        if (IsIconic(game.window) || !GetClientRect(game.window, &bounds) ||
+            bounds.right - bounds.left != client.cx || bounds.bottom - bounds.top != client.cy) return E_ABORT;
+    }
+    const HRESULT result = paint.SubmitLayers(OverlayEpoch(),
+        [&](const BattleHudView& hud, const CursorView& cursor, SIZE size, CursorMotion& motion) -> HRESULT {
+            const auto status = Draw_Hud_Layer(game, hud, true);
+            if (FAILED(status)) return status;
+            auto latest = cursor;
+            if (motion.Take(latest)) {
+                ++game.overlays.moved;
+                YR_VXL_ADD(cursor_latched, 1);
+            }
+            return Draw_Cursor_Layer(game, latest, size);
+        });
+    if (result == S_OK) {
+        ++game.overlays.released;
+        game.overlays.copied += game.overlayFrame.CopiedBytes();
+        YR_VXL_ADD(overlay_unlocked, 1);
+        YR_VXL_ADD(overlay_copy_bytes, game.overlayFrame.CopiedBytes());
+    }
+    return result;
+}
+
+void Finish_Overlapped_Battle(GameDisplay& game, bool cancel) noexcept
+{
+    auto& pending = game.overlap;
+    if (!pending.raster || pending.finishing) return;
+    const DisplayOperation operation;
+    pending.finishing = true;
+    const auto window = game.window;
+    RECT bounds{};
+    cancel = cancel || !window || !CanDelayBattlePaint() ||
+        !Battle_Paint_Current(game, pending, game.presentedLogical, game.presentedClient) ||
+        IsIconic(window) || !GetClientRect(window, &bounds) ||
+        game.presentedClient.cx != bounds.right - bounds.left || game.presentedClient.cy != bounds.bottom - bounds.top;
+    PendingSceneComposition composite{};
+    HRESULT result = pending.raster.Collect(game.presenter, composite, cancel);
+    if (result == S_OK && !cancel && !stopPending && game.window == window) {
+        ++game.overlays.rasterized;
+        YR_VXL_ADD(world_sealed, 1);
+        // Match the normal battle sample even when the original paint ended
+        // before Logic.AI. The swap chain and its message pump stay here.
+        struct Drawing {
+            bool before = std::exchange(PerfHud::presentation.drawing, true);
+            ~Drawing() { PerfHud::presentation.drawing = before; }
+        } drawing;
+        try {
+            result = game.presenter.Draw_Then_Present([&]() -> HRESULT {
+                if (!composite) return E_ABORT;
+                return Compose_Battle(game, pending, composite, game.presentedLogical, game.presentedClient);
+            });
+        } catch (const std::bad_alloc&) {
+            result = E_OUTOFMEMORY;
+        }
+    }
+    pending.ReleaseLayers();
+    pending.finishing = false;
+    if (result == S_OK && !cancel && !stopPending) {
+        ++pending.completed;
+        YR_VXL_ADD(overlap_completed, 1);
+        game.lastFailure = S_OK;
+        game.recovery.Restored();
+        return;
+    }
+    ++pending.discarded;
+    YR_VXL_ADD(overlap_discarded, 1);
+    if (stopping || stopPending || !window || game.window != window) return;
+
+    // A cancelled predecessor may have partially updated GPU state. Force
+    // the existing owner retry path to reacquire an independent base.
+    baseDirty.Invalidate();
+    Request_Cursor_Present();
+    if (FAILED(result) && result != E_ABORT) {
+        if (Lost_Presenter(game, result)) game.recovery.rebuild = true;
+        if (result != game.lastFailure) Trace_Startup("DX11 overlapped scene failed", result);
+        game.lastFailure = result;
+        // Retry at most once, without another asynchronous handoff. Never
+        // enter the window pump from a CPU access or a teardown barrier.
+        if (!cancel && !battleFrameOpen && UncoveredBattle()) {
+            ++game.overlays.retries;
+            YR_VXL_ADD(overlay_retry, 1);
+            Present_Game_Window(window);
+        }
+    }
+}
+
+using BattleStage = BattlePresentTicket::Stage;
+enum class BattleEnd { Complete, Discard };
+
+// Only one stage can own a tick. Read its existing serial instead of keeping
+// a second queue, and never look for another stage after a reentrant draw.
+BattlePresentTicket Pending_Battle_Work() noexcept
+{
+    if (const auto job = display.geometry.Ticket())
+        return {BattleStage::Geometry, displayGeneration, job};
+    if (const auto raster = display.overlap.raster.Serial())
+        return {BattleStage::Raster, displayGeneration, raster};
+    if (const auto flip = display.presenter.Queued_Ticket())
+        return {BattleStage::Flip, displayGeneration, flip};
+    return {};
+}
+
+void End_Battle_Work(BattlePresentTicket work, BattleEnd action) noexcept
+{
+    if (!work || work != Pending_Battle_Work()) return;
+    const bool discard = action == BattleEnd::Discard || stopping || stopPending || !UncoveredBattle() ||
+        display.loadingPresentation || display.fullscreen.active || display.radar.visible || display.recovery.rebuild;
+    switch (work.stage) {
+    case BattleStage::Geometry:
+        // No surface or mouse loan survives Logic.AI. Borrow at most once,
+        // only for a still-current job, and do not promote a replacement.
+        if (discard || !display.geometry.Current(RenderDevicePublication::Read().generation))
+            baseDirty.Invalidate();
+        else if (!battleFrameOpen && !displayOperations && CanDelayBattlePaint()) {
+            BattlePresentScope late(true);
+            if (late.Local() && BattleOwnsPresent()) {
+                struct Drawing {
+                    bool before = std::exchange(PerfHud::presentation.drawing, true);
+                    ~Drawing() { PerfHud::presentation.drawing = before; }
+                } drawing;
+                late.Present();
+            }
+        }
+        if (work.generation == displayGeneration && work.serial == display.geometry.Ticket()) {
+            display.geometry.Cancel(work.serial);
+            display.overlayFrame.DropPending();
+            if (!stopping && !stopPending) Request_Cursor_Present();
+        }
+        break;
+    case BattleStage::Raster:
+        Finish_Overlapped_Battle(display, discard);
+        break;
+    case BattleStage::Flip:
+        Finish_Pending_Frame(display, discard);
+        break;
+    case BattleStage::None:
+        break;
+    }
+}
+
+// A timer may maintain the device or service a covering page. An ordinary
+// mouse update cannot steal a valid tick's pending presentation.
+bool Battle_Work_Current(BattleStage stage) noexcept
+{
+    switch (stage) {
+    case BattleStage::Geometry:
+        return display.geometry.Current(RenderDevicePublication::Read().generation);
+    case BattleStage::Raster:
+        return Battle_Paint_Current(display, display.overlap, display.presentedLogical, display.presentedClient);
+    case BattleStage::Flip:
+        return display.presenter.Queued_Frame_Current();
+    case BattleStage::None:
+        return false;
+    }
+    return false;
+}
+
+SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPresentation::FrameSource& source,
+    WindowPresentation::FrameIntent intent = WindowPresentation::FrameIntent::Repaint)
 {
     if (!Display_Thread() || stopPending) return {};
     auto& game = *static_cast<GameDisplay*>(context);
     if (stopPending || game.window != window) return {};
     const DisplayOperation operation;
+    if (game.overlap.raster && !Battle_Paint_Current(game, game.overlap, game.presentedLogical, client))
+        Cancel_Battle_Raster();
     // A tick-tail Present can pump messages outside Host::On_Paint.
     // Do not borrow, resize or redraw the backbuffer while DXGI owns it.
     if (game.Presenting() || game.overlayFrame.Active()) {
@@ -415,12 +703,13 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         game.overlayFrame.DropPending();
         game.geometry.Cancel(staged.ticket);
     }
-    const bool allowQueue = std::exchange(game.queueNextPaint, false) && game.presented &&
+    const bool allowQueue = intent == WindowPresentation::FrameIntent::Deferred && game.presented &&
         game.presentedClient.cx == client.cx && game.presentedClient.cy == client.cy &&
         game.allowUpscale && !game.loadingPresentation && !game.screenshot && BattleOwnsPresent() &&
         !game.recovery.rebuild && !game.recovery.retryAt;
     // A dialog, screenshot or resize may have arrived before the tick tail.
-    Finish_Pending_Frame(game);
+    if (game.presenter.Has_Queued_Present())
+        End_Battle_Work(Pending_Battle_Work(), BattleEnd::Complete);
     if (stopPending || game.window != window) return {};
     if (game.recovery.retryAt && !game.recovery.Due(GetTickCount64())) return {};
     SIZE logical{};
@@ -466,40 +755,9 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         }
         HRESULT result = S_FALSE;
         bool detached = false;
-        BattleOverlayExchange::Ticket overlayTicket;
-        CursorMotion motion;
-        struct EndOverlay {
-            BattleOverlayExchange& frame;
-            BattleOverlayExchange::Ticket& ticket;
-            CursorMotion& motion;
-            ~EndOverlay() {
-                frame.Cancel(ticket);
-                // A move accepted before a failed borrow or revoked world
-                // must still request a paint, even if there is no next tick.
-                if (motion.Opened()) Request_Cursor_Present();
-            }
-        } overlay{game.overlayFrame, overlayTicket, motion};
-        PendingWorldRaster raster(game.geometry.Ticket() ? &game.geometry : nullptr);
+        BattlePaint paint(game.overlayFrame, game.geometry.Ticket() ? &game.geometry : nullptr);
+        auto& raster = paint.raster;
         PendingSceneComposition composite;
-        const auto drawHud = [&](const BattleHudView& hud) {
-            if (!hud.mask) return;
-            HRESULT status = game.presenter.Draw_Battle_Hud(hud);
-#if defined(YR_DX11_PUBLICATION_CHECK)
-            ++hudSubmissionCheck.calls;
-            ++(detached ? hudSubmissionCheck.unlocked : hudSubmissionCheck.locked);
-            if (hudSubmissionCheck.remaining) {
-                if (hudSubmissionCheck.remaining > 0) --hudSubmissionCheck.remaining;
-                if (SUCCEEDED(status)) status = hudSubmissionCheck.status;
-            }
-#endif
-            if (FAILED(status)) result = status;
-        };
-        const auto drawCursor = [&](const CursorView& cursor) {
-            const HRESULT status = game.presenter.Draw_Cursor(cursor, logical);
-            if (Device_Lost(status)) result = status;
-            else if (FAILED(status) && status != game.lastCursorFailure) Trace_Startup("DX11 cursor failed", status);
-            game.lastCursorFailure = status;
-        };
         const bool read = source([&](const WindowPresentation::FrameView& frame) {
             Rgb565FrameView rgb565{frame.pixels, static_cast<std::uint32_t>(frame.width),
                 static_cast<std::uint32_t>(frame.height), frame.pitch};
@@ -523,10 +781,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                 !game.loadingPresentation && !game.screenshot && !page) {
                 POINT origin{};
                 const auto cursor = Get_Game_Cursor(&origin);
-                overlayTicket = game.overlayFrame.Capture(OverlayEpoch(), logical, currentHud(), cursor);
-                detached = bool(overlayTicket);
-                if (detached && cursor.indices && cursor.palette && cursor.width && cursor.height)
-                    motion.Open(origin.x, origin.y);
+                detached = paint.Capture(OverlayEpoch(), logical, client, currentHud(), cursor, origin);
                 if (!detached) ++game.overlays.fallback;
                 YR_VXL_ADD(overlay_fallback, !detached);
             }
@@ -574,7 +829,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         game.radar.traced = true;
                     }
                 }
-                drawHud(currentHud());
+                result = Draw_Hud_Layer(game, currentHud(), false);
                 if (result != S_OK) return;
                 if (screen.active) {
                     ID3D11Device* device;
@@ -644,12 +899,26 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                     request.attempted = true;
                     request.copied = game.presenter.Capture_Screenshot(request.consume);
                 }
-                drawCursor(Get_Game_Cursor());
+                result = Draw_Cursor_Layer(game, Get_Game_Cursor(), logical);
             }
         });
         if (read) {
             if (detached && result == S_OK) {
+                // Source release can synchronously enter a menu or retire the
+                // display. Never dispatch or reborrow this paint in that case.
+                if (!Battle_Paint_Current(game, paint, logical, client)) return E_ABORT;
                 if (raster) {
+                    // The primary, the mouse handoff and the source callback
+                    // have all returned. Only an ordinary, stable local draw
+                    // with a tick-tail owner may lend its raster context.
+                    if (allowQueue && Dx11Presenter::World_Raster_Enabled() &&
+                        logical.cx == game.presentedLogical.cx && logical.cy == game.presentedLogical.cy &&
+                        CanDelayBattlePaint() && !game.overlap.finishing &&
+                        paint.Dispatch(game.presenter, game.overlap)) {
+                        ++game.overlap.started;
+                        YR_VXL_ADD(overlap_started, 1);
+                        return S_FALSE; // No backbuffer was touched by this draw.
+                    }
                     result = raster.Submit(game.presenter, composite);
                     YR_VXL_ADD(world_sealed, result == S_OK);
                     if (result == S_OK) ++game.overlays.rasterized;
@@ -670,40 +939,9 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         }
                     }
                 }
-                if (result == S_OK && composite.device) {
-                    result = game.presenter.Compose_Scene(composite);
-                    if (result == S_OK) ++game.overlays.composed;
-                    else {
-                        baseDirty.Invalidate();
-                        if (FAILED(result) && !Device_Lost(result)) {
-                            ++game.overlays.retries;
-                            YR_VXL_ADD(overlay_retry, 1);
-                            retryLocked = true;
-                            return result;
-                        }
-                    }
-                }
                 if (result == S_OK) {
-                    result = game.overlayFrame.Submit(overlayTicket, OverlayEpoch(),
-                        [&](const BattleHudView& hud, const CursorView& cursor, SIZE size) {
-                            if (size.cx != logical.cx || size.cy != logical.cy) return E_ABORT;
-                            drawHud(hud);
-                            if (result == S_OK) {
-                                auto latest = cursor;
-                                if (motion.Take(latest)) {
-                                    ++game.overlays.moved;
-                                    YR_VXL_ADD(cursor_latched, 1);
-                                }
-                                drawCursor(latest);
-                            }
-                            return result;
-                        });
-                    if (result == S_OK) {
-                        ++game.overlays.released;
-                        game.overlays.copied += game.overlayFrame.CopiedBytes();
-                        YR_VXL_ADD(overlay_unlocked, 1);
-                        YR_VXL_ADD(overlay_copy_bytes, game.overlayFrame.CopiedBytes());
-                    } else {
+                    result = Compose_Battle(game, paint, composite, logical, client);
+                    if (result != S_OK) {
                         baseDirty.Invalidate();
                         if (FAILED(result) && result != E_ABORT && !Device_Lost(result)) {
                             ++game.overlays.retries;
@@ -860,7 +1098,8 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
 
 bool Game_Display_Owner() noexcept { return Display_Thread(); }
 
-HRESULT Start_Game_Display(HWND window, int width, int height, RenderMode mode)
+HRESULT Start_Game_Display(HWND window, int width, int height, RenderMode mode,
+    WindowPresentation::FrameReader reader)
 {
     if (!Display_Thread()) return RPC_E_WRONG_THREAD;
     if (!window || !IsWindow(window)) return E_INVALIDARG;
@@ -890,7 +1129,7 @@ HRESULT Start_Game_Display(HWND window, int width, int height, RenderMode mode)
     renderBudget.useGPU = !display.cpu.Active();
     renderBudget.Path(renderBudget.useGPU);
     renderBudget.profile = {};
-    if (!WindowPresentation::GameWindow.Attach(window, {width, height}, Present_Game_Frame, &display)) {
+    if (!WindowPresentation::GameWindow.Attach(window, {width, height}, Present_Game_Frame, &display, reader)) {
         display.presenter.Reset();
         display.cpu.Reset();
         return E_FAIL;
@@ -1003,7 +1242,7 @@ bool Try_Upload_Vqa_Movie(VQHandle* movie, const VqaPlane& frame,
     if (screen.vqa != movie) return false;
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    if (!screen.enabled || !display.presenter.Get_Device(device, context)
+    if (!screen.enabled || !Get_Game_D3D11_Device(device, context)
         || !screen.layer.Upload_Vqa(*device, *context, frame, {x, y}, {width, height})
         || !screen.caption.Update(screen.layer, *device, *context, subtitles,
             canvasWidth, canvasHeight, sourceX, sourceY)) {
@@ -1055,7 +1294,7 @@ bool Try_Upload_Radar_Movie(BinkInfo* movie, int x, int y)
     ID3D11Device* device;
     ID3D11DeviceContext* context;
     if (display.window && (display.radar.owner == movie || Gpu_Movie_Enabled())
-        && display.presenter.Get_Device(device, context)
+        && Get_Game_D3D11_Device(device, context)
         && display.radar.Upload(*device, *context, movie, {x, y})) return true;
     Clear_Radar_Movie();
     return false;
@@ -1068,7 +1307,7 @@ bool Try_Upload_Radar_Vqa(VQHandle* movie, const VqaPlane& plane, int x, int y)
     ID3D11Device* device;
     ID3D11DeviceContext* context;
     if (display.window && (display.radar.vqa == movie || Gpu_Movie_Enabled())
-        && display.presenter.Get_Device(device, context)
+        && Get_Game_D3D11_Device(device, context)
         && display.radar.Upload_Vqa(*device, *context, movie, plane, {x, y})) return true;
     Clear_Radar_Movie();
     return false;
@@ -1123,7 +1362,7 @@ bool Try_Upload_Fullscreen_Movie(BinkInfo* movie, int x, int y)
     LegacyBink::VideoPlanes frame{};
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    if (!LegacyBink::Frame_Planes(movie, frame) || !display.presenter.Get_Device(device, context)
+    if (!LegacyBink::Frame_Planes(movie, frame) || !Get_Game_D3D11_Device(device, context)
         || !screen.layer.Upload(*device, *context, frame, {x, y})
         || (screen.player && !Update_Bink_Caption(screen.caption, screen.layer, *device, *context, *screen.player))) {
         // Never leave the previous GPU frame on top of a software fallback.
@@ -1150,7 +1389,7 @@ bool Try_Upload_Menu_Movie(BinkInfo* movie, int x, int y)
     ID3D11Device* device;
     ID3D11DeviceContext* context;
     if (control && IsWindowVisible(control) && LegacyBink::Frame_Planes(movie, frame)
-        && display.presenter.Get_Device(device, context)
+        && Get_Game_D3D11_Device(device, context)
         && layer.layer.Upload(*device, *context, frame, {x, y})) {
         if (layer.dialog != dialog && !display.menu.Has_Backdrop(dialog)) InvalidateRect(dialog, nullptr, FALSE);
         layer.dialog = dialog;
@@ -1182,7 +1421,7 @@ bool Upload_Menu_Grip(HWND dialog, SIZE size, const void* pixels, unsigned pitch
     const DisplayOperation operation;
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    return display.gpuMenu && display.presenter.Get_Device(device, context)
+    return display.gpuMenu && Get_Game_D3D11_Device(device, context)
         && display.menu.Upload_Grip(*context, dialog, size, pixels, pitch);
 }
 
@@ -1204,7 +1443,7 @@ bool Upload_Menu_Number_Art(HWND dialog, const MenuNumberArt& art)
     const DisplayOperation operation;
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    return display.gpuMenu && display.presenter.Get_Device(device, context)
+    return display.gpuMenu && Get_Game_D3D11_Device(device, context)
         && display.menu.Upload_Number_Art(*context, dialog, art);
 }
 
@@ -1215,7 +1454,7 @@ bool Set_Menu_Track(HWND dialog, HWND control, MenuItem item, POINT position,
     const DisplayOperation operation;
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    return display.gpuMenu && display.presenter.Get_Device(device, context)
+    return display.gpuMenu && Get_Game_D3D11_Device(device, context)
         && display.menu.Set_Track(*context, dialog, control, item, position, track, disabledAlpha, pixels, pitch);
 }
 
@@ -1226,7 +1465,7 @@ bool Set_Menu_Decoration(HWND dialog, HWND control, RECT area, const std::uint8_
     const DisplayOperation operation;
     ID3D11Device* device;
     ID3D11DeviceContext* context;
-    if (!display.gpuMenu || !display.presenter.Get_Device(device, context)
+    if (!display.gpuMenu || !Get_Game_D3D11_Device(device, context)
         || !display.menu.Set_Decoration(*context, dialog, control, area, indices, palette)) return false;
     Request_Cursor_Present();
     return true;
@@ -1278,7 +1517,7 @@ bool Set_Menu_Paint(HWND dialog, HWND window, const MenuPaint& paint, MenuPlane 
     ID3D11Device* device;
     ID3D11DeviceContext* context;
     if (!display.gpuMenu || (plane == MenuPlane::Backdrop && dialog == display.fallbackDialog)
-        || !display.presenter.Get_Device(device, context)
+        || !Get_Game_D3D11_Device(device, context)
         || !display.menu.Set_Paint(*context, dialog, window, paint, plane)) return false;
     Request_Cursor_Present();
     return true;
@@ -1379,7 +1618,7 @@ bool Show_Pause_Art(bool popup)
     ID3D11Device* device;
     ID3D11DeviceContext* gpu;
     auto& image = popup ? display.confirmation : display.pause;
-    if (!display.presenter.Get_Device(device, gpu) || !image.Commit(*device, *gpu)) return false;
+    if (!Get_Game_D3D11_Device(device, gpu) || !image.Commit(*device, *gpu)) return false;
     Request_Cursor_Present();
     return true;
 }
@@ -1427,7 +1666,7 @@ bool Show_Game_Panel()
     const DisplayOperation operation;
     ID3D11Device* device;
     ID3D11DeviceContext* gpu;
-    if (!display.presenter.Get_Device(device, gpu) || !display.panels.Commit(*device, *gpu)) return false;
+    if (!Get_Game_D3D11_Device(device, gpu) || !display.panels.Commit(*device, *gpu)) return false;
     Request_Cursor_Present();
     return true;
 }
@@ -1462,6 +1701,7 @@ void Configure_Battle_Renderer(unsigned width,unsigned height)
 
 bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept
 {
+    Cancel_Battle_Raster();
     return display.presenter.Get_Device(device, context);
 }
 
@@ -1480,7 +1720,7 @@ bool Begin_Game_Page(PageType type, int width, int height)
     Close_Game_Page();
     ID3D11Device* device;
     ID3D11DeviceContext* gpu;
-    if (!display.gpuMenu || !display.presenter.Get_Device(device, gpu)
+    if (!display.gpuMenu || !Get_Game_D3D11_Device(device, gpu)
         || !display.page.Begin(*device, {width, height})) return false;
     gamePage.type = type;
     gamePage.size = {width, height};
@@ -1493,7 +1733,7 @@ bool Show_Game_Page()
     const DisplayOperation operation;
     ID3D11Device* device;
     ID3D11DeviceContext* gpu;
-    if (!display.presenter.Get_Device(device, gpu) || !display.page.Render(*device, *gpu, gamePage)) return false;
+    if (!Get_Game_D3D11_Device(device, gpu) || !display.page.Render(*device, *gpu, gamePage)) return false;
     // Keep earlier writes even if another page replaces this one before paint.
     baseDirty.Cover_With_Page();
     gamePage.visible = true;
@@ -1529,6 +1769,13 @@ void Stop_Game_Display() noexcept
     }
     stopping = true;
     stopPending = false;
+    End_Battle_Work(Pending_Battle_Work(), BattleEnd::Discard);
+    auto& overlap = display.overlap;
+    if (overlap.started) {
+        DebugLog::Write("world-overlap: started=%u completed=%u discarded=%u",
+            overlap.started, overlap.completed, overlap.discarded);
+        overlap.started = overlap.completed = overlap.discarded = 0;
+    }
     publishedDisplay.store(0, std::memory_order_release);
     const auto geometry = std::exchange(RasterBins::stagedCounts, RasterBins::StagedCounts{});
     if (geometry.staged) {
@@ -1550,7 +1797,6 @@ void Stop_Game_Display() noexcept
         KillTimer(display.window, presentTimer);
         WindowPresentation::GameWindow.Detach(display.window);
     }
-    display.geometry.Cancel(display.geometry.Ticket());
     RasterBins::SharedPreparation().Drain();
     BuildingPreparation().Drain();
     BuildingForwardPreparation().Drain();
@@ -1590,7 +1836,7 @@ void Stop_Game_Display() noexcept
     display.presented = false;
     display.presentedClient = {};
     display.presentedLogical = {};
-    display.deferBattle = display.queueNextPaint = false;
+    display.deferBattle = false;
     display.gpuMenu = false;
     framePending.store(false, std::memory_order_relaxed);
     baseDirty.Reset();
@@ -1631,6 +1877,19 @@ void Request_Cursor_Present() noexcept
     framePending.store(true, std::memory_order_relaxed);
 }
 
+// The engine owns battle submission. Native control pages and hosts that
+// supply their source only during WM_PAINT keep their existing paint entry.
+static void Submit_Game_Frame(HWND window, WindowPresentation::FrameIntent intent)
+{
+    using namespace WindowPresentation;
+    if (UncoveredBattle() && !display.loadingPresentation) {
+        const auto result = GameWindow.Submit(window, intent);
+        if (result == DispatchResult::Busy) Request_Cursor_Present();
+        if (result != DispatchResult::NoReader) return;
+    }
+    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN);
+}
+
 bool Capture_Game_Screenshot(HWND window, const ScreenshotConsumer& consume)
 {
     // The CPU presenter also owns the transformed, HUD-complete image.
@@ -1638,16 +1897,21 @@ bool Capture_Game_Screenshot(HWND window, const ScreenshotConsumer& consume)
         !consume || !window || display.window != window ||
         display.screenshot || IsIconic(window) || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId() ||
         display.Presenting()) return false;
+    // A read needs a fresh borrow. Release CPU preparation or borrowed
+    // raster inputs even if the later screenshot borrow is refused. A
+    // complete flip is drained by the ordinary paint before drawing.
+    const auto work = Pending_Battle_Work();
+    if (work.stage != BattleStage::Flip) End_Battle_Work(work, BattleEnd::Discard);
     ScreenshotRequest request{consume};
     struct Reset { GameDisplay& game; ~Reset() { game.screenshot = nullptr; } } reset{display};
     display.screenshot = &request;
     // Repaint through the normal source borrow and overlay ordering. No
     // cached backbuffer read: it may contain a cursor or a prior swap image.
-    RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN);
+    Submit_Game_Frame(window, WindowPresentation::FrameIntent::Immediate);
     return request.completed;
 }
 
-void Present_Game_Window(HWND window)
+static void Submit_Pending_Frame(HWND window, WindowPresentation::FrameIntent intent)
 {
     if (!Display_Thread()) {
         if (WindowPresentation::GameWindow.Is_Attached(window)) Request_Cursor_Present();
@@ -1655,19 +1919,26 @@ void Present_Game_Window(HWND window)
     }
     if (stopPending || stopping || !window || display.window != window) return;
     const DisplayOperation operation;
+    if (!UncoveredBattle()) End_Battle_Work(Pending_Battle_Work(), BattleEnd::Discard);
     // Keep the dirty bit set if DXGI pumps a nested timer during a flip.
     if (display.Presenting() || display.overlayFrame.Active()) {
         if (framePending.load(std::memory_order_relaxed)) Stage_Battle_Hud(display);
         return;
     }
     if (framePending.exchange(false, std::memory_order_relaxed) && !IsIconic(window)) {
-        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOCHILDREN);
+        Submit_Game_Frame(window, intent);
     }
+}
+
+void Present_Game_Window(HWND window)
+{
+    Submit_Pending_Frame(window, WindowPresentation::FrameIntent::Immediate);
 }
 
 BattlePresentScope::BattlePresentScope(bool enabled) noexcept
 {
     if (Display_Thread() && !stopPending && enabled && display.window && !battleFrameOpen &&
+        !display.overlap.raster && !display.overlap.finishing &&
         !display.presenter.Has_Queued_Present() && !display.Presenting()) {
         window = display.window;
         generation = displayGeneration;
@@ -1680,38 +1951,26 @@ BattlePresentScope::~BattlePresentScope()
     if (Display_Thread() && window && generation == displayGeneration) battleFrameOpen = false;
 }
 
+void Cancel_Battle_Raster() noexcept
+{
+    // Urgent CPU access only needs the borrowed context/command storage.
+    // Do not draw, consume geometry or call Present from this barrier.
+    if (Display_Thread() && display.overlap.raster)
+        End_Battle_Work({BattleStage::Raster, displayGeneration, display.overlap.raster.Serial()}, BattleEnd::Discard);
+}
+
 void Finish_Battle_Present() noexcept
 {
     if (!Display_Thread() || stopPending || stopping) return;
-    if (const auto pending = display.geometry.Ticket()) {
-        // No surface, frame loan or mouse mutex survived Logic.AI. Borrow
-        // the latest pixels and overlay state only inside the normal paint.
-        // A replacement can still paint, but cannot adopt the older job.
-        if (!display.geometry.Current()) baseDirty.Invalidate();
-        else if (!battleFrameOpen && !displayOperations) {
-            BattlePresentScope late(true);
-            if (late.Local() && BattleOwnsPresent()) {
-                struct Drawing {
-                    bool before = std::exchange(PerfHud::presentation.drawing, true);
-                    ~Drawing() { PerfHud::presentation.drawing = before; }
-                } drawing;
-                late.Present();
-            }
-        }
-        if (pending == display.geometry.Ticket()) {
-            display.geometry.Cancel(pending);
-            display.overlayFrame.DropPending();
-            Request_Cursor_Present();
-        }
-    }
-    Finish_Pending_Frame(display);
+    End_Battle_Work(Pending_Battle_Work(), BattleEnd::Complete);
 }
 
 void BattlePresentTail::Finish() noexcept
 {
-    if (!std::exchange(queued, false) || !Display_Thread() || generation != displayGeneration) return;
-    if (!geometry) Finish_Pending_Frame(display);
-    else if (geometry == display.geometry.Ticket()) Finish_Battle_Present();
+    if (!work || !Display_Thread()) return;
+    // Consume before a draw can pump nested events. A screenshot, load or
+    // redraw may have retired this job and queued a different one.
+    End_Battle_Work(std::exchange(work, {}), BattleEnd::Complete);
 }
 
 void BattlePresentScope::Present(BattlePresentTail* tail) const
@@ -1729,21 +1988,14 @@ void BattlePresentScope::Present(BattlePresentTail* tail) const
             ++RasterBins::stagedCounts.staged;
             YR_VXL_ADD(bins_staged, 1);
             Trace_Gpu_Path("world_geometry", "staged");
-            tail->generation = generation;
-            tail->geometry = display.geometry.Ticket();
-            tail->queued = true;
+            tail->work = {BattleStage::Geometry, generation, display.geometry.Ticket()};
             return;
         }
         allowBattleBorrowRetry = true;
-        display.queueNextPaint = tail && display.deferBattle;
-        Present_Game_Window(window);
-        display.queueNextPaint = false;
+        Submit_Pending_Frame(window, tail && display.deferBattle
+            ? WindowPresentation::FrameIntent::Deferred : WindowPresentation::FrameIntent::Immediate);
         allowBattleBorrowRetry = false;
-        if (tail) {
-            tail->generation = generation;
-            tail->geometry = 0;
-            tail->queued = display.presenter.Has_Queued_Present();
-        }
+        if (tail && generation == displayGeneration) tail->work = Pending_Battle_Work();
     }
 }
 
@@ -1770,13 +2022,22 @@ bool Handle_Game_Present_Timer(HWND window, WPARAM timer)
             display.hardware.Schedule(GetTickCount64(), true);
         }
     }
-    // WM_TIMER often arrives in Map.Input, before the new scene exists.
-    // Leave its pending bit for the completed scene. Device maintenance
-    // above, nested dialogs and playback outside the battle still run.
-    // The tick tail owns a staged local paint. A real WM_PAINT can still
-    // preempt it. A cursor timer must not take away its overlap with logic.
-    if (!BattleOwnsPresent() &&
-        !(display.geometry.Ticket() && UncoveredBattle() && CanDelayBattlePaint())) Present_Game_Window(window);
+    // Map.Input and a nested DXGI message must leave the dirty bit for
+    // their owner. Maintenance above still runs during a pending draw.
+    if (BattleOwnsPresent() || displayOperations > 1 || display.overlap.finishing) return true;
+    if (const auto work = Pending_Battle_Work()) {
+        // A prior loading page may still have disabled upscaling. That
+        // affects admission, not the lifetime of the scene being retired.
+        const bool battle = UncoveredBattle() && BattleOutputAvailable();
+        const bool stale = battle && !Battle_Work_Current(work.stage);
+        if (battle && !stale && CanDelayBattlePaint()) return true;
+        End_Battle_Work(work, BattleEnd::Discard);
+        // A retired world has no replacement pixels yet. Leave the request
+        // pending rather than borrowing its old primary in this same timer.
+        // Covering pages and device recovery still paint immediately.
+        if (stale) return true;
+    }
+    Present_Game_Window(window);
     return true;
 }
 

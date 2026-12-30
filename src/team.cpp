@@ -70,6 +70,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_delivery.h"
 #include "game/engine_relations.h"
+#include "game/ecs/team_schedule.h"
+#include "game/ecs/callback_registration.h"
 #include "game/ares_triggers.h"
 #endif
 #include "swizzle.h"
@@ -176,26 +178,20 @@ FootClass * TeamClass::Fetch_A_Leader(void) const
 	return(leader);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ecs/team_coordination.inc"
+#endif
+
 static inline bool _Conscript(TeamClass * team, FootClass * unit)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return unit && YR::ECS::Formation::Conscript(*team,*unit) != YR::ECS::Formation::Join::Ready;
+#else
 	if (_Is_It_Breathing(unit) && !unit->IsInitiated) {
 		TeamMissionType action = team->Script->Get_Current_Mission().Mission;
 		int stray = (action == (TeamMissionType)0x36 || action == (TeamMissionType)0x35) ? Rule->RelaxedStray : Rule->StrayDistance;
 		const int distance=unit->Distance(team->Zone);
 		bool outside=distance>stray;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (outside && team->Zone && stray>0) {
-			const YR_PlanItemV1 item{0,team->Fetch_ID(),unit->Fetch_ID(),distance,stray,0,nullptr};
-			const int answer=GameExtensions::Pipeline::Ask(GameExtensions::Pipeline::Get(),YR_PLAN_RALLY,&item,1,0,2,-1);
-			if (answer==1) outside=false;
-			else if (answer==2 || (answer<0 && GameExtensions::Battle::Enabled(YR_B_ECONOMY) &&
-			GameExtensions::B2::Choose(YR_B2_STRAY_RANGE,team->Fetch_ID(),distance,stray,0,
-				distance<=12*CELL_LEPTON_W && stray<=12*CELL_LEPTON_W))) {
-			const Cell goal=team->Zone->Center_Coord().As_Cell();
-			outside=!GameExtensions::Battle::Rally::Close(team->House,unit,team->Fetch_ID(),goal.X,goal.Y,stray,false);
-			}
-		}
-#endif
 		if (outside) {
 			if (unit->NavCom == NULL) {
 				unit->QueueMission(MISSION_MOVE, false);
@@ -208,6 +204,7 @@ static inline bool _Conscript(TeamClass * team, FootClass * unit)
 		}
 	}
 	return(false);
+#endif
 }
 
 bool TeamClass::Coordinate_Conscript(FootClass * unit)
@@ -247,7 +244,7 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 	HouseToScout(NULL),
 	YR_RAW_LINK(UnusedPtr1)(unknown),
 	CreationFrame(Frame),
-	Tag(NULL),
+	YR_RAW_LINK(Tag)(NULL),
 	IsDeleteTypeWhenDone(false),
 	IsRegrouping(false),
 	NeedsReinforcement(false)
@@ -266,7 +263,9 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 #endif
 	Teams.Add(this);
 	AbstractTypePtrTracker.Add(this);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	TagPtrTracker.Add(this);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ObjectLinks::Register(this);
 	ObjectLinks::Changed(this);
@@ -300,6 +299,7 @@ TeamClass::TeamClass(TeamTypeClass const * type, HouseClass * owner, void * unkn
 TeamClass::~TeamClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::TeamTurn::Retire(this);
     GameExtensions::AIField::TeamRetire(*this);
     GameExtensions::TeamDecisions::Ended(*this);
 	GameExtensions::Battle::Schedule::Notify(*this,YR_B_SCHED_ENDED,
@@ -351,8 +351,15 @@ TeamClass::~TeamClass(void)
 	ObjectPtrTracker.Delete(this);
 #endif
 	AbstractTypePtrTracker.Delete(this);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	TagPtrTracker.Delete(this);
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int slot = Teams.ID(this);
+	if (slot >= 0 && Teams.Delete_Index(slot)) YR::ECS::TeamPass::Erased(Teams, slot);
+#else
 	Teams.Delete(this);
+#endif
 
 	if (IsDeleteTypeWhenDone) {
 		delete Class;
@@ -362,6 +369,9 @@ TeamClass::~TeamClass(void)
 // FUNCTION: GAMEMD 0x006E9050
 void TeamClass::Assign_Mission_Target(AbstractClass * new_target)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::Formation::SetTarget(*this,new_target);
+#else
 	if (new_target != MissionTarget) {
 		FootClass * unit = Member;
 		if (MissionTarget != NULL) {
@@ -400,6 +410,7 @@ void TeamClass::Assign_Mission_Target(AbstractClass * new_target)
 			IsLeaveMap = false;
 		}
 	}
+#endif
 }
 
 void __cdecl FUN_004068E0(char const * text, ...);
@@ -417,6 +428,10 @@ void TeamClass::AI(void)
 		Suspended = false;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::ECS::TeamTurn turn(*this);
+	if (!Class || !House || !Script) return;
+#endif
 	if (IsAltered) {
 		if (!Recalc_Strength()) {
 			return;
@@ -424,14 +439,20 @@ void TeamClass::AI(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    if (GameExtensions::AIField::TeamTick(*this)) return;
-    if (GameExtensions::TeamDecisions::Update(*this)) return;
-    if (GameExtensions::TeamDecisions::Review(*this)) return;
+	using CenterUse = YR::ECS::Formation::CenterUse;
+	auto centerUse = CenterUse::None;
+	if (GameExtensions::AIField::TeamTick(*this) || !turn.Continuing()) return;
+	if (GameExtensions::TeamDecisions::Update(*this) || !turn.Continuing()) return;
+	if (GameExtensions::TeamDecisions::Review(*this) || !turn.Continuing()) return;
 	if (GameExtensions::Battle::Schedule::Notify(*this,YR_B_SCHED_UPDATE,
-		GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH)) return;
+		GameActive && !ScenarioInit && Session.Type==GAME_SKIRMISH) || !turn.Continuing()) return;
+	if (!Class || !House || !Script || !Script->Current_Type()) return;
 #endif
 	if (IsMoving && IsUnderStrength) {
 		Regroup();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!turn.Continuing()) return;
+#endif
 	}
 
 	if (!IsMoving && (IsFullStrength || IsForcedActive)) {
@@ -439,11 +460,16 @@ void TeamClass::AI(void)
 	}
 
 	if (IsReforming || IsMoving || Zone == NULL || ClosestMember == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!YR::ECS::Formation::UpdateCenter(*this,turn,centerUse)) return;
+#else
 		Update_Center();
+#endif
 	}
 
 	if ((!IsMoving || (!IsFullStrength && Class->IsReinforcable)) && (!House->Is_Human_Player() || !IsHasBeen)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Class->TaskForce) return;
 		TeamProduction::RecruitPass pass;
 #endif
 		for (int index = 0; index < Class->TaskForce->ClassCount; index++) {
@@ -454,6 +480,7 @@ void TeamClass::AI(void)
 				const auto category = kind == RTTI_INFANTRYTYPE || kind == RTTI_INFANTRY ? Pass::Soldiers :
 					kind == RTTI_AIRCRAFTTYPE || kind == RTTI_AIRCRAFT ? Pass::Planes : Pass::ExactType;
 				pass.Try(category, [&] { return Recruit(index); });
+				if (!turn.Continuing()) return;
 #else
 				Recruit(index);
 #endif
@@ -463,6 +490,9 @@ void TeamClass::AI(void)
 
 	if (Member == NULL && (IsHasBeen || Session.Type != GAME_NORMAL && Frame - CreationFrame > Rule->DissolveUnfilledTeamDelay)) {
 		if (IsLeaveMap) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!YR::ECS::Formation::AnnounceDeparture<false>(*this)) return;
+#else
 			for (int index = 0; index < LogicTags.Count(); index++) {
 				TagClass * trig = LogicTags[index];
 				if (trig->Spring(TEVENT_LEAVES_MAP)) {
@@ -470,6 +500,7 @@ void TeamClass::AI(void)
 					if (LogicTags.Count() == 0) break;
 				}
 			}
+#endif
 		}
 		delete this;
 		return;
@@ -503,8 +534,12 @@ void TeamClass::AI(void)
 			}
 
 			if (Script->Has_Missions_Remaining()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!YR::ECS::Formation::ClearForRow(*this,turn,true)) return;
+#else
 				Assign_Mission_Target(NULL);
 				Target = NULL;
+#endif
 			} else {
 				delete this;
 				return;
@@ -518,30 +553,42 @@ void TeamClass::AI(void)
 		if (TargetNotAssigned) {
 			is_next = true;
 			TargetNotAssigned = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!YR::ECS::Formation::ClearForRow(*this,turn,false)) return;
+#else
 			Assign_Mission_Target(NULL);
 			Target = NULL;
+#endif
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (Flow.period && GameExtensions::TeamFlow::Timeout(*this)) return;
+		if (Flow.period && (GameExtensions::TeamFlow::Timeout(*this) || !turn.Continuing())) return;
 #endif
 		TeamMissionClass mission = Script->Get_Current_Mission();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Raid.phase && started && !(Raid.phase==2 &&
-		    (mission.Mission==TMISSION_UNLOAD || int(mission.Mission)==20003)))
+		    (mission.Mission==TMISSION_UNLOAD || int(mission.Mission)==20003))) {
 			GameExtensions::TeamRaid::Cancel(*this);
-        if (GameExtensions::Battle::Enabled(YR_B_STEP)) {
-            const int disposition=GameExtensions::Battle::ScriptStep(this,int(mission.Mission),mission.Data.Value,is_next);
-            if (disposition) {
-                IsNextMission=disposition==2;
-                return;
-            }
-        }
-        if (GameExtensions::Battle::Enabled(YR_B_SCRIPT) &&
-            GameExtensions::Battle::Team(YR_B_SCRIPT,ID,int(mission.Mission),mission.Data.Value,is_next,Member,0)) {
-            IsNextMission=true;
-            return;
-        }
+			if (!turn.Continuing()) return;
+		}
+		if (GameExtensions::Battle::Enabled(YR_B_STEP)) {
+			centerUse = CenterUse::None;
+			const int disposition = GameExtensions::Battle::ScriptStep(this,int(mission.Mission),mission.Data.Value,is_next);
+			if (!turn.Continuing()) return;
+			if (disposition) {
+				IsNextMission = disposition == 2;
+				return;
+			}
+		}
+		if (GameExtensions::Battle::Enabled(YR_B_SCRIPT)) {
+			centerUse = CenterUse::None;
+			const bool handled = GameExtensions::Battle::Team(YR_B_SCRIPT,ID,int(mission.Mission),mission.Data.Value,is_next,Member,0) != 0;
+			if (!turn.Continuing()) return;
+			if (handled) {
+				IsNextMission = true;
+				return;
+			}
+		}
 #endif
 
 		#define INVOKE(e) case TMISSION_ ## e: TMission_ ## e (&mission, is_next); break;
@@ -565,10 +612,27 @@ void TeamClass::AI(void)
 			INVOKE(ATTACK);
 			INVOKE(LOAD);
 			INVOKE(DEPLOY);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			case TMISSION_GUARD:
+				if (centerUse == CenterUse::StandingGuard && turn.Stable() && !is_next) {
+					IsRegrouping = false;
+					if (TimeOut == 0) IsNextMission = true;
+				} else TMission_GUARD(&mission,started);
+				break;
+#else
 			INVOKE(GUARD);
+#endif
 			INVOKE(DO);
 			INVOKE(SET_GLOBAL);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			case TMISSION_HOUND_DOG:
+				if (centerUse == CenterUse::Escort && turn.Stable() && !is_next)
+					YR::ECS::Formation::Escort(*this);
+				else TMission_HOUND_DOG(&mission,is_next);
+				break;
+#else
 			INVOKE(HOUND_DOG);
+#endif
 			INVOKE(PANIC);
 			INVOKE(IDLE_ANIM);
 			INVOKE(LOOP);
@@ -754,7 +818,12 @@ void TeamClass::AI(void)
 	} else {
 
 		if (IsMoving) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool ready = Coordinate_Regroup();
+			if (turn.Continuing()) IsReforming = !ready;
+#else
 			IsReforming = !Coordinate_Regroup();
+#endif
 		} else {
 			Coordinate_Move();
 		}
@@ -768,6 +837,11 @@ void TeamClass::Flag_Into_Action(void)
 	IsHasBeen = true;
 	IsUnderStrength = false;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsReforming || IsForcedActive) {
+		for (FootClass* member = Member; member; member = member->Member) member->IsInitiated = true;
+	}
+#else
 	FootClass * member = Member;
 	while (member != NULL) {
 		if (IsReforming || IsForcedActive) {
@@ -775,6 +849,7 @@ void TeamClass::Flag_Into_Action(void)
 		}
 		member = member->Member;
 	}
+#endif
 
 	Script->Stop_Script();
 	IsNextMission = true;
@@ -831,7 +906,11 @@ void TeamClass::Regroup(void)
 bool TeamClass::Recalc_Strength(void)
 {
 	bool old_under = IsUnderStrength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int desired = Total > 0 && Class->TaskForce ? Class->TaskForce->Required_Object_Count() : 0;
+#else
 	int desired = Class->TaskForce->Required_Object_Count();
+#endif
 
 	if (Total > 0) {
 		IsFullStrength = (Total == desired);
@@ -866,12 +945,16 @@ bool TeamClass::Recalc_Strength(void)
 
 		if (IsHasBeen) {
 			if (IsLeaveMap) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!YR::ECS::Formation::AnnounceDeparture<true>(*this)) return(false);
+#else
 				for (int index = LogicTags.Count() - 1; index >= 0; index--) {
 					TagClass * tag = LogicTags[index];
 					if (tag->Spring(TEVENT_LEAVES_MAP)) {
 						if (LogicTags.Count() == 0) break;
 					}
 				}
+#endif
 			}
 			delete this;
 			return(false);
@@ -921,6 +1004,9 @@ bool TeamClass::AddMember(FootClass * obj, bool flag)
 	obj->Member = Member;
 	Member = obj;
 	obj->Team = this;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::TeamTurn::RosterChanged(this);
+#endif
 	obj->Group = Class->Get_Group();
 
 	if (Tag != NULL && (!Class->OnTransOnly || obj->TClass->MaxPassengers > 0)) {
@@ -1105,6 +1191,9 @@ bool TeamClass::Remove(FootClass * obj, int typeindex, bool flag)
 			curr->SuspendedTarCom = NULL;
 			curr = temp;
 			Total--;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::ECS::TeamTurn::RosterChanged(this);
+#endif
 			found = true;
 			Risk -= obj->Risk();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1318,6 +1407,9 @@ void TeamClass::Detach(AbstractClass const * target, bool all)
 	if (target == Member) {
 		if (all) {
 			Member = Member->Member;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::ECS::TeamTurn::RosterChanged(this);
+#endif
 		}
 	}
 
@@ -1372,7 +1464,11 @@ void TeamClass::Calc_Center(AbstractClass *& center, AbstractClass *& close_memb
 	FootClass * team_member = Member;
 	if (team_member == NULL) return;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Script && Script->Get_Current_Mission().Mission == TMISSION_HOUND_DOG) {
+#else
 	if (Script->Get_Current_Mission().Mission == TMISSION_HOUND_DOG) {
+#endif
 		if (!team_member) return;
 
 		FootClass * closest = NULL;
@@ -1416,6 +1512,9 @@ void TeamClass::Calc_Center(AbstractClass *& center, AbstractClass *& close_memb
 
 	} else {
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::ECS::Formation::Center<false>(*this,center,close_member);
+#else
 		int x = 0;
 		int y = 0;
 		int dist = 0;
@@ -1463,6 +1562,7 @@ void TeamClass::Calc_Center(AbstractClass *& center, AbstractClass *& close_memb
 		if (closest != NULL) {
 			close_member = closest;
 		}
+#endif
 	}
 }
 
@@ -1555,7 +1655,11 @@ void TeamClass::Coordinate_Attack(void)
 		bool has_attacker = false;
 		FootClass * unit = Member;
 		while (unit != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (YR::ECS::Formation::Conscript(*this,*unit) == YR::ECS::Formation::Join::Interrupted) return;
+#else
 			Coordinate_Conscript(unit);
+#endif
 
 			if (_Is_It_Playing(unit)) {
 				if (mission.Mission == TMISSION_SPY && unit->RTTI == RTTI_INFANTRY && ((InfantryClass *)unit)->Class->IsCapture) {
@@ -1604,11 +1708,11 @@ void TeamClass::Coordinate_Attack(void)
 // FUNCTION: GAMEMD 0x006EB870
 bool TeamClass::Coordinate_Regroup(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::Formation::Regroup(*this);
+#else
 	FootClass * unit = Member;
 	bool retval = true;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    GameExtensions::TeamDecisions::Area strayArea;
-#endif
 
 	while (unit != NULL) {
 		Coordinate_Conscript(unit);
@@ -1617,10 +1721,6 @@ bool TeamClass::Coordinate_Regroup(void)
 			TeamMissionType action = Script->Get_Current_Mission().Mission;
 			int stray = (action == (TeamMissionType)0x36 || action == (TeamMissionType)0x35) ? Rule->RelaxedStray : Rule->StrayDistance;
             bool close=unit->Distance(Zone)<=stray;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-            if (!close && Zone && Zone->Fetch_RTTI()==RTTI_CELL)
-                close=GameExtensions::TeamDecisions::Close(*unit,static_cast<CellClass*>(Zone),stray,false,strayArea);
-#endif
 			if (!close) {
 				if (unit->Mission == MISSION_GUARD_AREA && unit->TarCom != NULL) {
 					goto hold;
@@ -1646,19 +1746,20 @@ hold:
 		IsRegrouping = false;
 	}
 	return(retval);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006EBAD0
 void TeamClass::Coordinate_Move(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::Formation::Move(*this);
+#else
 	FootClass * unit = Member;
 	bool finished = true;
 	bool found = false;
 
 	if (unit == NULL) return;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    GameExtensions::TeamDecisions::Area strayArea;
-#endif
 
 	if (Target == NULL) {
 		Target = MissionTarget;
@@ -1681,15 +1782,6 @@ void TeamClass::Coordinate_Move(void)
 				if (_Is_It_Playing(unit) && unit->Mission != MISSION_UNLOAD && unit->MissionQueue != MISSION_UNLOAD) {
 					TeamMissionType action = Script->Get_Current_Mission().Mission;
 					int stray = (action == (TeamMissionType)0x36 || action == (TeamMissionType)0x35) ? Rule->RelaxedStray : Rule->StrayDistance;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					const bool airborne = unit->In_Air();
-					if (airborne) stray *= 2;
-					found = true;
-					// Ignore hover height without doubling the horizontal arrival radius.
-					// Aircraft retain their own map-cell and return-to-dock checks.
-					int dist = airborne && unit->RTTI != RTTI_AIRCRAFT
-						? unit->Planar_Distance(Target) * 2 : unit->Distance(Target);
-#else
 					if (unit->In_Air()) {
 						stray *= 2;
 					}
@@ -1697,22 +1789,6 @@ void TeamClass::Coordinate_Move(void)
 					found = true;
 
 					int dist = unit->Distance(Target);
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        if (dist>stray && Target && Target->Fetch_RTTI()==RTTI_CELL &&
-            GameExtensions::TeamDecisions::Close(*unit,static_cast<CellClass*>(Target),stray,true,strayArea)) dist=stray;
-		if (dist>stray && stray>0 && Target && Target->Fetch_RTTI()==RTTI_CELL) {
-			const YR_PlanItemV1 item{1,Fetch_ID(),unit->Fetch_ID(),dist,stray,0,nullptr};
-			const int answer=GameExtensions::Pipeline::Ask(GameExtensions::Pipeline::Get(),YR_PLAN_RALLY,&item,1,0,2,-1);
-			if (answer==1) dist=stray;
-			else if (answer==2 || (answer<0 && GameExtensions::Battle::Enabled(YR_B_ECONOMY) &&
-						GameExtensions::B2::Choose(YR_B2_STRAY_RANGE,Fetch_ID(),dist,stray,1,
-				dist<=12*CELL_LEPTON_W && stray<=12*CELL_LEPTON_W))) {
-						const Cell goal=Target->Center_Coord().As_Cell();
-						if (GameExtensions::Battle::Rally::Close(House,unit,Fetch_ID(),goal.X,goal.Y,stray,true)) dist=stray;
-			}
-					}
-#endif
 
 					if (dist > stray ||
 						(unit->HeightAGL < 0 && Script->Get_Next_Mission().Mission != TMISSION_MOVE) ||
@@ -1774,11 +1850,17 @@ void TeamClass::Coordinate_Move(void)
 	if (finished && IsMoving) {
 		IsNextMission = true;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006EBF50
 bool TeamClass::Lagging_Units(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!IsLagging) return false;
+	const YR::ECS::TeamOrders orders(*this);
+	return YR::ECS::Formation::Lagging(*this,orders,YR::ECS::Formation::Stray(*this));
+#else
 	FootClass * unit = Member;
 	bool lag = false;
 
@@ -1815,6 +1897,7 @@ bool TeamClass::Lagging_Units(void)
 
 	IsLagging = lag;
 	return(lag);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006EC130
@@ -1887,6 +1970,7 @@ void TeamClass::Scan_Limit(void)
 HRESULT STDMETHODCALLTYPE TeamClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::TeamTurn::Retire(this);
 	GameExtensions::TeamFlow::Clear(Flow);
 #endif
 	HRESULT result = BASECLASS::Load(stream);
@@ -1903,7 +1987,7 @@ HRESULT STDMETHODCALLTYPE TeamClass::Load(IStream * stream)
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&Script);
 		Swizzle_Pointer(&House);
-		Swizzle_Pointer(&Tag);
+		Swizzle_Pointer(&YR_RAW_LINK(Tag));
 		Swizzle_Pointer(&YR_RAW_LINK(Member));
 		Swizzle_Pointer(&YR_RAW_LINK(ClosestMember));
 		Swizzle_Pointer(&YR_RAW_LINK(Target));
@@ -2039,16 +2123,16 @@ void TeamClass::TMission_MOVECELL(TeamMissionClass * mission, bool first_time)
         YR_BPointV1 p{};
         if (!GameExtensions::Battle::Service()->decode_cell(NewINIFormat,mission->Data.Value,
                 MAP_CELL_W,MAP_CELL_H,&p) || !Map.Is_Valid(Cell(p.x,p.y))) {
-            Assign_Mission_Target(nullptr);
-            IsNextMission=true;
+            if (YR::ECS::Formation::SetTarget(*this,nullptr)) IsNextMission=true;
             return;
         }
         cell=Cell(p.x,p.y);
+        if (!YR::ECS::Formation::SetTarget(*this,&Map[cell])) return;
 #else
 		cell.X = mission->Data.Value % 128;
 		cell.Y = mission->Data.Value / 128;
-#endif
 		Assign_Mission_Target(&Map[cell]);
+#endif
 	}
 	Coordinate_Move();
 }
@@ -2056,6 +2140,40 @@ void TeamClass::TMission_MOVECELL(TeamMissionClass * mission, bool first_time)
 // FUNCTION: GAMEMD 0x006EC7D0
 void TeamClass::TMission_MOVE(TeamMissionClass * mission, bool first_time)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (first_time) {
+		Cell cell;
+		if (!Scen || !Scen->WaypointAt(mission->Data.Value,cell)) {
+			if (YR::ECS::Formation::SetTarget(*this,nullptr)) IsNextMission = true;
+			return;
+		}
+		// Off-radar exit waypoints are valid. Do not project them back
+		// into the playfield just because the leader cannot enter them.
+		FootClass* leader = Fetch_A_Leader();
+		if (!leader) {
+			TargetNotAssigned = true;
+			return;
+		}
+		const YR::ECS::TeamOrders orders(*this);
+		auto* goal = &Map[cell];
+		if (!YR::ECS::Formation::SetTarget(*this,goal)) return;
+		if (!IsLeaveMap) {
+			const YR::ECS::TeamOrders::Member action(orders,*leader,goal);
+			const auto access = leader->Can_Enter_Cell(goal,FACING_NONE,-1,nullptr,false);
+			if (!action.Current()) return;
+			if (access != MOVE_OK) {
+				cell = Map.Nearby_Location(cell,leader->TClass->Speed);
+				if (!action.Current()) return;
+				if (cell == CELL_NONE) {
+					if (YR::ECS::Formation::SetTarget(*this,nullptr)) TargetNotAssigned = true;
+					return;
+				}
+				if (&Map[cell] != goal && !YR::ECS::Formation::SetTarget(*this,&Map[cell])) return;
+			}
+		}
+	}
+	Coordinate_Move();
+#else
 	if (first_time) {
 		FootClass * leader = Fetch_A_Leader();
 		Cell movecell = Scen->Get_Waypoint_Cell(mission->Data.Value);
@@ -2072,6 +2190,7 @@ void TeamClass::TMission_MOVE(TeamMissionClass * mission, bool first_time)
 		}
 	}
 	Coordinate_Move();
+#endif
 }
 
 inline bool TeamClass::Ammo_Check(void) const
@@ -2358,8 +2477,12 @@ void TeamClass::TMission_ATTACK(TeamMissionClass * mission, bool)
 
 		ThreatType threat = FUN_00645BB0(mission->Data.Quarry);
 		AbstractClass * found = candidate->Greatest_Threat(threat, candidate->PositionCoord, Class->OnlyTargetHouseEnemy);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!YR::ECS::Formation::SetTarget(*this,found)) return;
+#else
 		Assign_Mission_Target(found);
 		if (MissionTarget == NULL || !Ammo_Check()) IsNextMission = true;
+#endif
 	}
 	if (MissionTarget == NULL || !Ammo_Check()) IsNextMission = true;
 	Coordinate_Attack();
@@ -2395,14 +2518,27 @@ void TeamClass::TMission_LOAD(TeamMissionClass * mission, bool)
 	bool finished = true;
 	unit = Member;
 	while (unit != NULL && Total > 1) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::ECS::Formation::Conscript(*this,*unit) == YR::ECS::Formation::Join::Interrupted) return;
+#else
 		Coordinate_Conscript(unit);
+#endif
 
 		if (_Is_It_Playing(unit) && unit != trans) {
 			finished = false;
 			if (unit->Mission != MISSION_ENTER) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const YR::ECS::TeamOrders orders(*this);
+				const YR::ECS::TeamOrders::Member action(orders,*unit,trans);
+				if (!action.Queue(MISSION_ENTER)) return;
+				unit->Assign_Target(nullptr);
+				if (!action.Current()) return;
+				unit->Assign_Destination(trans);
+#else
 				unit->QueueMission(MISSION_ENTER, false);
 				unit->Assign_Target(NULL);
 				unit->Assign_Destination(trans);
+#endif
 				break;
 			}
 		}
@@ -2430,7 +2566,11 @@ void TeamClass::TMission_DEPLOY(TeamMissionClass * mission, bool)
 #endif
 
 	while (obj != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::ECS::Formation::Conscript(*this,*obj) == YR::ECS::Formation::Join::Interrupted) return;
+#else
 		Coordinate_Conscript(obj);
+#endif
 
 		if (_Is_It_Playing(obj)) {
 			bool deploys = obj->RTTI == RTTI_UNIT && ((UnitClass *)obj)->Class->DeploysInto != NULL;
@@ -2473,6 +2613,12 @@ void TeamClass::TMission_DEPLOY(TeamMissionClass * mission, bool)
 // FUNCTION: GAMEMD 0x006ED770
 void TeamClass::TMission_GUARD(TeamMissionClass * mission, bool first_time)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (first_time) TimeOut = YR::ECS::TeamGuard::Ticks(mission->Data.Value,TICKS_PER_SECOND);
+	const YR::ECS::TeamTurn guard(*this);
+	Coordinate_Regroup();
+	if (guard.Continuing() && TimeOut == 0) IsNextMission = true;
+#else
 	if (first_time) {
 		TimeOut = TICKS_PER_SECOND * mission->Data.Value;
 	}
@@ -2482,11 +2628,15 @@ void TeamClass::TMission_GUARD(TeamMissionClass * mission, bool first_time)
 	if (TimeOut == 0) {
 		IsNextMission = true;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006ED7E0
 void TeamClass::TMission_DO(TeamMissionClass * mission, bool)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::Formation::IndividualOrder(*this,mission->Data.Mission);
+#else
 	FootClass * unit = Member;
 	MissionType do_mission = mission->Data.Mission;
 
@@ -2517,6 +2667,7 @@ void TeamClass::TMission_DO(TeamMissionClass * mission, bool)
 
 		unit = unit->Member;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006EDA90
@@ -2550,6 +2701,10 @@ void TeamClass::TMission_CLEAR_LOCAL(TeamMissionClass * mission, bool)
 // FUNCTION: GAMEMD 0x006EDB50
 void TeamClass::TMission_HOUND_DOG(TeamMissionClass * mission, bool)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Update_Center();
+	YR::ECS::Formation::Escort(*this);
+#else
 	Update_Center();
 	Target = Zone;
 	Coordinate_Move();
@@ -2572,6 +2727,7 @@ void TeamClass::TMission_HOUND_DOG(TeamMissionClass * mission, bool)
 			unit = unit->Member;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x006EDC70
@@ -2641,7 +2797,14 @@ void TeamClass::TMission_IDLE_ANIM(TeamMissionClass * mission, bool)
 // FUNCTION: GAMEMD 0x006EDE10
 void TeamClass::TMission_LOOP(TeamMissionClass * mission, bool)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// LOOP is one-based. A malformed line must not underflow the cursor.
+	const int row = mission->Data.Value;
+	if (row > 0 && row <= Script->Current_Type()->MissionCount && row <= MAX_TEAM_MISSIONS)
+		Script->Set_Line(row-2);
+#else
 	Script->Set_Line(mission->Data.Value-2);
+#endif
 	IsNextMission = true;
 }
 
@@ -2973,6 +3136,10 @@ void TeamClass::TMission_MOVETO_FRIENDLY_BUILDING_WITH_PROPERTY(TeamMissionClass
 // FUNCTION: GAMEMD 0x006EE800
 void TeamClass::TMission_SCOUT(TeamMissionClass * mission, bool)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::ECS::TeamTurn turn(*this);
+	if (!Member) return;
+#endif
 	int i;
 	FootClass * leader;
 
@@ -3036,7 +3203,13 @@ void TeamClass::TMission_SCOUT(TeamMissionClass * mission, bool)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!turn.Continuing()) return;
+#endif
 	Coordinate_Move();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!turn.Continuing()) return;
+#endif
 
 	if (should_continue) {
 		IsNextMission = false;
@@ -3158,7 +3331,11 @@ void TeamClass::TMission_UNLOAD(TeamMissionClass * mission, bool)
 
 		FootClass *next = unit->Member;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (YR::ECS::Formation::Conscript(*this,*unit) == YR::ECS::Formation::Join::Interrupted) return;
+#else
 		_Conscript(this, unit);
+#endif
 
 		if (_Is_It_Playing(unit)) {
 			if (unit->Cargo.Is_Something_Attached()) {

@@ -22,6 +22,34 @@ struct Link {
     bool operator==(const Link&) const = default;
 };
 
+// Merge input collection and change detection. The map still restores its
+// adjacency suffix on every reset. The labels need work only if the ordered
+// stream changed, or if this is the first publication of new terrain.
+class ConnectionPass {
+    std::vector<Link>& records;
+    std::size_t filled=0;
+    bool same;
+public:
+    ConnectionPass(std::vector<Link>& storage,bool reuse) : records(storage),same(reuse) {}
+    void Add(Link value) {
+        if (filled==records.size()) {
+            records.push_back(value);
+            same=false;
+        } else if (records[filled]!=value) {
+            records[filled]=value;
+            same=false;
+        }
+        ++filled;
+    }
+    bool Changed() noexcept {
+        if (filled!=records.size()) {
+            records.resize(filled);
+            same=false;
+        }
+        return !same;
+    }
+};
+
 // The current map retains every live label until all movement classes have
 // completed. Only the simulation owner exchanges storage, in MZONE order.
 // No copying of a finished zone array or allocation on worker threads.
@@ -88,19 +116,19 @@ public:
         BuildPrepared(count,allowed,edges);
     }
 
-    void PreparePublish(std::size_t linkCount) { current.reserve(linkCount); }
-
-    // PreparePublish(links.size()) is mandatory: push_back cannot allocate here.
-    bool PublishPrepared(const std::vector<Link>& links, Id* output) noexcept {
+    // Filter dynamic links once on the owner. A bridge joining two already
+    // connected zones, or water that this movement cannot enter, has no job.
+    bool Stage(const std::vector<Link>& links) {
         current.clear();
         for (auto edge : links) {
-            const auto a = terrain[edge.a], b = terrain[edge.b];
-            if (a && b && a != b) current.push_back({a,b});
+            const auto a=terrain[edge.a], b=terrain[edge.b];
+            if (a && b && a!=b) current.push_back({a,b});
         }
-        if (published && current == previous) return false;
-        previous.swap(current);
+        return !published || current!=previous;
+    }
+    void Compute(Id* output) const noexcept {
         std::copy(terrain.begin(),terrain.end(),output);
-        for (auto edge : previous) Join(output,edge);
+        for (auto edge : current) Join(output,edge);
         // Original DFS labels components from 2 in first-zone order.
         // Each non-root already refers to a labelled predecessor.
         unsigned next = 2;
@@ -110,13 +138,63 @@ public:
             output[i] = parent == i ? Id(next++) : output[parent];
         }
         output[0] = 0xffff;
-        published = true;
+    }
+    void Commit() noexcept {
+        previous.swap(current);
+        published=true;
+    }
+    bool Publish(const std::vector<Link>& links,Id* output) {
+        if (!Stage(links)) return false;
+        Compute(output);
+        Commit();
         return true;
     }
+};
 
-    bool Publish(const std::vector<Link>& links, Id* output) {
-        PreparePublish(links.size());
-        return PublishPrepared(links,output);
+// A frame-local plan in native movement order. Only modes with changed
+// effective links borrow a spare array. A worker sees just a const component
+// and its exclusive scratch buffer, never an owner of live labels.
+template<unsigned Modes>
+class LabelBatch {
+    using Id=unsigned short;
+    struct Job {
+        const Components* source;
+        Id* scratch;
+        unsigned mode;
+    };
+    Job jobs[Modes];
+    unsigned size=0;
+public:
+    unsigned Count() const noexcept { return size; }
+    unsigned Mode(unsigned job) const noexcept { return jobs[job].mode; }
+    template<class Buffer>
+    void Prepare(Components (&components)[Modes],Buffer (&pending)[Modes],
+        Id* const (&live)[Modes],unsigned count,const std::vector<Link>& links) {
+        size=0;
+        for (unsigned m=0;m<Modes;++m) {
+            if (!components[m].Stage(links)) continue;
+            auto* scratch=pending[m].Prepare(count);
+            if (!scratch && !live[m]) throw std::bad_alloc{};
+            jobs[size++]={&components[m],scratch,m};
+        }
+    }
+    void Compute(unsigned begin,unsigned end) const noexcept {
+        for (unsigned i=begin;i<end;++i) {
+            const auto& job=jobs[i];
+            if (job.scratch) job.source->Compute(job.scratch);
+        }
+    }
+    template<class Buffer>
+    void Commit(Components (&components)[Modes],Buffer (&pending)[Modes],
+        Id* (&live)[Modes],unsigned count) noexcept {
+        for (unsigned i=0;i<size;++i) {
+            const auto& job=jobs[i];
+            const unsigned m=job.mode;
+            if (job.scratch) pending[m].Commit(live[m],count);
+            else job.source->Compute(live[m]); // low-memory fallback on owner
+            components[m].Commit();
+        }
+        size=0;
     }
 };
 }

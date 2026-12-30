@@ -25,7 +25,7 @@ class RadSiteClass : public AbstractClass
 		typedef AbstractClass BASECLASS;
 
 	public:
-		LightSourceClass * LightSource;
+		YR_OBJECT_LINK(LightSourceClass, LightSource);
 		CDTimerClass<FrameTimerClass> RadLevelTimer;
 		CDTimerClass<FrameTimerClass> RadLightTimer;
 		Cell BaseCell;
@@ -38,7 +38,26 @@ class RadSiteClass : public AbstractClass
 		int IntensitySteps;
 		int IntensityDecrement;
 		int RadDuration;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        // The native image contains remaining turns, never queue positions.
+        int SavedTimeLeft;
+        int RemainingSteps;
+        int Time_Left() const;
+        __declspec(property(get=Time_Left)) int RadTimeLeft;
+        static int Update_All();
+        static unsigned Sync_Word();
+        void Restore_Clocks();
+        bool Valid_Field() const;
+        YR_COLLECT_LINKS;
+        virtual void Detach(AbstractClass const * target, bool all=true) override;
+
+    private:
+        void Step(int left);
+        void Schedule();
+    public:
+#else
 		int RadTimeLeft;
+#endif
 
 		RadSiteClass(void);
 		RadSiteClass(NoInitClass const & x);

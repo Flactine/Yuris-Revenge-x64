@@ -7,6 +7,7 @@
 #include "abstract.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/seasonal_stamp.h"
+#include "game/ecs/building_surface.h"
 #endif
 #include "coord.h"
 #include "index.h"
@@ -66,6 +67,9 @@ class FoggedObjectClass : public AbstractClass
 			int FrameNumber;
 
 			unsigned char HeightAdjust;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::ECS::BuildingSurface SurfaceState{};
+#endif
 
 			int ZAdjust;
 
@@ -81,6 +85,9 @@ class FoggedObjectClass : public AbstractClass
 				TypeClass(that.TypeClass),
 				FrameNumber(that.FrameNumber),
 				HeightAdjust(that.HeightAdjust),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				SurfaceState(that.SurfaceState),
+#endif
 				ZAdjust(that.ZAdjust)
 			{
 			}

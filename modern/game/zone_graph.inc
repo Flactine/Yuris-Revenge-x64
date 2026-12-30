@@ -83,7 +83,9 @@ struct TerrainGraph {
     }
 
     int Connect(MapClass& map) {
-        links.clear();
+        ConnectionPass changes(links,terrainValid);
+        // A failed allocation or aborted build must never reuse staged input.
+        terrainValid=false;
         for (int i=map.ZoneConnections.Count()-1;i>=0;--i) {
             auto& link = map.ZoneConnections[i];
             if (!link.IsPassable) continue;
@@ -91,7 +93,11 @@ struct TerrainGraph {
             if (a == b) continue;
             if (a>b) swap(a,b);
             if (map.ZoneAdjacency->Add_Object(ZONE_PAIR_HASH_SET::ObjectType(a,b)))
-                links.push_back({static_cast<unsigned short>(a),static_cast<unsigned short>(b)});
+                changes.Add({static_cast<unsigned short>(a),static_cast<unsigned short>(b)});
+        }
+        if (!changes.Changed()) {
+            terrainValid=true;
+            return best;
         }
         if (!batched) {
             for (int m=0;m<MZONE_COUNT;++m) {
@@ -105,30 +111,16 @@ struct TerrainGraph {
             terrainValid = true;
             return best;
         }
-        unsigned short* output[MZONE_COUNT];
-        bool updated[MZONE_COUNT]{};
-        for (int m=0;m<MZONE_COUNT;++m) {
-            components[m].PreparePublish(links.size());
-            output[m] = pending[m].Prepare(zoneCount);
-            // First publication needs the same storage as the serial engine.
-            // On later edits an optional spare can fail; use the live array
-            // only on the owner, after the worker phase has finished.
-            if (!output[m] && !map.Zones[m]) throw std::bad_alloc{};
-        }
-        auto* const results = components;
-        const auto& connections = links;
-        // Workers own disjoint component/output slots. All graph edits above
-        // and publication bookkeeping below retain simulation-thread order.
-        YR::ECS::ParallelFor(MZONE_COUNT,1,[=,&output,&updated,&connections](unsigned begin,unsigned end) noexcept {
-            for (unsigned m=begin;m<end;++m)
-                if (output[m]) updated[m] = results[m].PublishPrepared(connections,output[m]);
-        }, &YR::ECS::navigationWork);
-        for (int m=0;m<MZONE_COUNT;++m) {
-            if (!output[m]) updated[m] = components[m].PublishPrepared(links,map.Zones[m]);
-            else if (updated[m]) pending[m].Commit(map.Zones[m],zoneCount);
+        LabelBatch<MZONE_COUNT> plan;
+        plan.Prepare(components,pending,map.Zones,zoneCount,links);
+        if (plan.Count()) {
+            YR::ECS::ParallelFor(plan.Count(),1,[&plan](unsigned begin,unsigned end) noexcept {
+                plan.Compute(begin,end);
+            }, &YR::ECS::navigationWork);
 #ifdef YR_PATH_BENCHMARK
-            publications += updated[m];
+            publications+=plan.Count();
 #endif
+            plan.Commit(components,pending,map.Zones,zoneCount);
         }
         terrainValid = true;
         return best;

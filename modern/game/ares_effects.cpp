@@ -80,10 +80,14 @@ struct Entry : Record {
         const auto &d = Settings();
         if (!d.Animation || target.IsInLimbo || target.Cloak == CLOAKED || target.Cloak == CLOAKING ||
             (d.TemporalHide && target.IsBeingWarpedOut())) {
-            if (Anim) Stop();
+            if (Anim) {
+                ObjectLinks::Changed(&target);
+                Stop();
+            }
         } else if (!Anim && Remaining) {
             Anim = new AnimClass(d.Animation, target.Center_Coord());
             if (Anim) {
+                ObjectLinks::Changed(&target);
                 Anim->RemainingIterations = UCHAR_MAX;
                 Anim->Owner = target.House;
                 Anim->Attach_To(&target);
@@ -111,7 +115,10 @@ static void Accumulate(List &list, Definition const &d)
 
 void List::CollectSources(ObjectLinks::Collector& links) const
 {
-    for (auto *p = Head; p; p = p->Next) ObjectLinks::Link(links, p->Source);
+    for (auto *p = Head; p; p = p->Next) {
+        ObjectLinks::Link(links, p->Source);
+        ObjectLinks::Link(links, p->Anim);
+    }
 }
 
 void List::Recalculate()
@@ -254,7 +261,10 @@ void List::Hide(bool transport)
             Remove(*link, End::Discarded);
             dirty = true;
         } else {
-            if (transport || d.TemporalHide) p->Stop();
+            if (p->Anim && (transport || d.TemporalHide)) {
+                ObjectLinks::EmbeddedChanged(this, offsetof(TechnoClass, Effects));
+                p->Stop();
+            }
             link = &p->Next;
         }
     }
@@ -271,7 +281,10 @@ void List::Expired(AbstractClass const *target)
             p->Source = nullptr;
             ObjectLinks::EmbeddedChanged(this, offsetof(TechnoClass, Effects));
         }
-        if (p->Anim == target) p->Anim = nullptr;
+        if (p->Anim && p->Anim == target) {
+            p->Anim = nullptr;
+            ObjectLinks::EmbeddedChanged(this, offsetof(TechnoClass, Effects));
+        }
         if (target && (p->Warhead == target || p->Self == target)) {
             Remove(*link, End::DefinitionLost);
             dirty = true;

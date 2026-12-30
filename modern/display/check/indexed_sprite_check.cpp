@@ -7,6 +7,7 @@
 #include "bsurface.h"
 #include "dsurface.h"
 #include "blitblit.h"
+#include "rlerle.h"
 #include "abuffer.h"
 #include "zbuffer.h"
 #include "_surface.h"
@@ -213,21 +214,75 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, ZGradientType gradi
         indices.fill(1);
         return Bit_Blit(*target, Rect(x, 3, 1, 1), source, Rect(2, 1, 1, 1), lit, -50, gradient, 2000);
     };
-    OffscreenSpriteFrame frame;
     {
-        SpriteBatchScope scope(target.get());
-        if (!edge(13) || !draw() || !edge(0)) return false;
+        OffscreenSpriteFrame frame;
+        {
+            SpriteBatchScope scope(target.get());
+            if (!edge(13) || !draw() || !edge(0)) return false;
+        }
+        if (!Check(frame.Pending_Count() == 4, "expected four deferred draws") || !frame.Replay_Pending(2)) return false;
+        if (!Check(frame.Pending_Count() == 2 && frame.Pending_Command(0).x == 13
+            && frame.Pending_Command(1).x == 0, "partial replay changed surviving order")) return false;
+        {
+            SpriteLockScope inspect(target.get());
+            if (!Read(*target, actual) || !Check(expected == actual, "partial replay lost a predecessor")) return false;
+        }
+        if (!Flush_Before_Surface_Access(target.get()) || frame.Pending_Count() || !Read(*target, actual)) return false;
+        if (!Check((actual[3 * Width + 13] & 0xffff) == 0x0501 && (actual[3 * Width] & 0xffff) == 0x0501,
+            "whole-surface replay lost an edge")) return false;
     }
-    if (!Check(frame.Pending_Count() == 4, "expected four deferred draws") || !frame.Replay_Pending(2)) return false;
-    if (!Check(frame.Pending_Count() == 2 && frame.Pending_Command(0).x == 13
-        && frame.Pending_Command(1).x == 0, "partial replay changed surviving order")) return false;
-    {
-        SpriteLockScope inspect(target.get());
-        if (!Read(*target, actual) || !Check(expected == actual, "partial replay lost a predecessor")) return false;
+    if (write && gradient == ZGRAD_90DEG) {
+        // Clip one row from both ends. Heights 2, 3 and 4 straddle the
+        // bottom-anchored gradient's three-row phase boundary.
+        constexpr unsigned short rowDepths[3][4]{{48, 48}, {48, 48, 48}, {44, 45, 45, 45}};
+        // RLE keeps the original bottom. Check no gradient, upright, then
+        // upright with an independent zero-valued depth plane.
+        constexpr unsigned short rleDepths[3][4]{{50, 50}, {44, 45, 45}, {46, 46, 46, 46}};
+        unsigned char rowsRle[6][3]{{3,0,1}, {3,0,1}, {3,0,1}, {3,0,1}, {3,0,1}, {3,0,1}};
+        signed char zeros[6]{};
+        BSurface compressed(1, 6, 1, rowsRle), plane(1, 6, 1, zeros);
+        RLEBlitTransXlatAlphaZReadWrite<unsigned short> encoded(palette.data(), 2);
+        for (int height = 2; height <= 4; ++height) {
+            const Rect full(0, 0, 1, height + 2), dest(0, -1, 1, height + 2);
+            const auto clipped = [&] {
+                indices.fill(1);
+                return Bit_Blit(*target, Rect(1, 3, 1, height), dest, source, source.Get_Rect(),
+                    full, writer, -50, ZGRAD_90DEG, 2000)
+                    && RLE_Blit(*target, Rect(13, 3, 1, height), dest, compressed, full, full, encoded,
+                        -50, height == 2 ? ZGRAD_NONE : ZGRAD_90DEG, 2000, 0, height == 4 ? &plane : nullptr);
+            };
+            resetDepth();
+            target->Fill_Rect(Area, Background);
+            if (!clipped() || !Read(*target, expected)) return false;
+            for (int row = 0; row < height; ++row)
+                if (!Check((expected[(3 + row) * Width + 1] >> 16) == rowDepths[height - 2][row],
+                    "90DEG clipped row has wrong independent depth") ||
+                    !Check((expected[(3 + row) * Width + 13] >> 16) == rleDepths[height - 2][row],
+                    "RLE clipped row has wrong independent depth")) return false;
+            if (!Check((expected[2 * Width + 1] & 0xffff) == Background
+                && (expected[(3 + height) * Width + 1] & 0xffff) == Background,
+                "90DEG painted a top or bottom clipped row")) return false;
+
+            resetDepth();
+            target->Fill_Rect(Area, Background);
+            OffscreenSpriteFrame frame;
+            {
+                SpriteBatchScope scope(target.get());
+                if (!clipped()) return false;
+            }
+            if (!Check(frame.Pending_Count() == 2 && frame.Pending_Command(0).y == 3
+                && frame.Pending_Command(0).height == height, "wrong doubly clipped indexed geometry")) return false;
+            {
+                SpriteLockScope inspect(target.get());
+                SpriteCopyScope copy(visible.get(), Area, target.get(), Area);
+                if (!visible->Blit_From(Area, *target, Area)) return false;
+                copy.Commit();
+            }
+            if (!Check(Render(device, context, *visible, expected, frame), "clipped 90DEG GPU mismatch")) return false;
+            Flush_Sprite_Batch();
+            if (!Read(*target, actual) || !Check(expected == actual, "clipped 90DEG replay mismatch")) return false;
+        }
     }
-    if (!Flush_Before_Surface_Access(target.get()) || frame.Pending_Count() || !Read(*target, actual)) return false;
-    if (!Check((actual[3 * Width + 13] & 0xffff) == 0x0501 && (actual[3 * Width] & 0xffff) == 0x0501,
-        "whole-surface replay lost an edge")) return false;
     LogicalSurface = CompositeSurface = nullptr;
     VisibleSurface = nullptr;
     DepthBuffer = nullptr;

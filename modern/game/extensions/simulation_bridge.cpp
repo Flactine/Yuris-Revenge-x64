@@ -17,6 +17,7 @@
 #include "foot.h"
 #include "parasite.h"
 #include "game/common_space.h"
+#include "game/ecs/spatial.h"
 #include "game/common_house.h"
 #include "game/common_economy.h"
 #include "weapon.h"
@@ -260,6 +261,27 @@ int32_t __cdecl ReadStatus(const YR_TechnoRefV1* ref,int32_t expected,int32_t sl
     return YR_TECHNO_OK;
 }
 
+// Both SDK readers resolve identity/phase first. The playable anchor can
+// differ from a building's center. Validate leptons before narrowing to Cell.
+// Neither the tile nor an entity pointer leaves this synchronous lookup.
+struct PlayableAnchor {
+    YR::ECS::SpatialPosition position;
+    Cell cell;
+    int terrain;
+    bool hasDeck;
+
+    bool Read(const TechnoClass& actor) {
+        position=YR::ECS::SpatialPosition::Read(actor);
+        const auto* tile=YR::Common::Space::Lookup(Map,position.point);
+        if (!tile) return false;
+        cell=position.point.As_Cell();
+        if (!Map.In_Radar(cell)) return false;
+        terrain=tile->Height;
+        hasDeck=tile->IsUnderBridge;
+        return true;
+    }
+};
+
 int32_t __cdecl ReadPose(const YR_TechnoRefV1* ref,int32_t expected,YR_ObjectPoseV1* out) noexcept
 {
     if (!out) return YR_TECHNO_INVALID;
@@ -270,14 +292,14 @@ int32_t __cdecl ReadPose(const YR_TechnoRefV1* ref,int32_t expected,YR_ObjectPos
     if (status!=YR_TECHNO_OK) return status;
     if (!(OfflineSession() || Modules::Coordinated())) return YR_TECHNO_WRONG_PHASE;
     // In_Air may read ground height at the object's location.
-    if (!YR::Common::Space::Lookup(Map,actor->Position)) return YR_TECHNO_INVALID;
-    const auto at=actor->Position.As_Cell();
-    if (!Map.In_Radar(at)) return YR_TECHNO_INVALID;
+    PlayableAnchor anchor;
+    if (!anchor.Read(*actor)) return YR_TECHNO_INVALID;
+    const auto at=anchor.cell;
     const auto center=actor->Center_Coord();
     uint32_t flags=0;
     if (actor->IsDown) flags|=YR_POSE_ON_MAP;
     if (actor->In_Air()) flags|=YR_POSE_AIRBORNE;
-    if (actor->IsOnBridge) flags|=YR_POSE_ON_BRIDGE;
+    if (anchor.position.layer.deck) flags|=YR_POSE_ON_BRIDGE;
     if (actor->IsMindControlled()) flags|=YR_POSE_MIND_CONTROLLED;
     *out={snapshot,center.X,center.Y,center.Z,at.X,at.Y,actor->Get_Height(),
         actor->Techno_Type_Class()->MaxStrength,flags};
@@ -339,16 +361,16 @@ int32_t __cdecl ReadFoot(const YR_TechnoRefV1* ref,int32_t expected,YR_FootSnaps
     if (status != YR_TECHNO_OK) return status;
     if (!actor->Is_Foot()) return YR_TECHNO_INVALID;
     const auto& foot = static_cast<const FootClass&>(*actor);
-    const auto point = foot.Position;
-    const auto* tile = YR::Common::Space::Lookup(Map,point);
-    if (!tile || !Map.In_Radar(point.As_Cell())) return YR_TECHNO_INVALID;
-    const Cell cell = point.As_Cell();
+    PlayableAnchor anchor;
+    if (!anchor.Read(foot)) return YR_TECHNO_INVALID;
+    const auto& point = anchor.position.point;
+    const auto motion = YR::ECS::SpatialMotion::Read(foot);
     uint32_t flags = 0;
-    if (foot.IsOnBridge) flags |= YR_FOOT_ON_BRIDGE;
-    if (tile->IsUnderBridge) flags |= YR_FOOT_HAS_BRIDGE;
-    if (foot.NavCom) flags |= YR_FOOT_HAS_DESTINATION;
-    if (foot.Locomotion && foot.Locomotion->Is_Moving_Now()) flags |= YR_FOOT_MOVING;
-    *out = {basic,point.X,point.Y,point.Z,cell.X,cell.Y,tile->Height,flags};
+    if (anchor.position.layer.deck) flags |= YR_FOOT_ON_BRIDGE;
+    if (anchor.hasDeck) flags |= YR_FOOT_HAS_BRIDGE;
+    if (motion.destination) flags |= YR_FOOT_HAS_DESTINATION;
+    if (motion.moving) flags |= YR_FOOT_MOVING;
+    *out = {basic,point.X,point.Y,point.Z,anchor.cell.X,anchor.cell.Y,anchor.terrain,flags};
     return YR_TECHNO_OK;
 }
 

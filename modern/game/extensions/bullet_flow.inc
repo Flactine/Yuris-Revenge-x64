@@ -112,27 +112,27 @@ bool ClipFlight(BulletClass& b,Coord& end,TechnoClass*& blocker) {
     const auto source=Map.Is_Valid(b.SourceCoords.As_Cell()) ? &Map[b.SourceCoords] : &Map[start];
     const auto target=Map.Is_Valid(b.TargetCoords.As_Cell()) ? &Map[b.TargetCoords] : &Map[end];
     auto* owner=b.Firing_Owner();
-    auto* last=&Map[start];
-    const Coord delta=end-start;
-    const int dx=std::abs(delta.X),dy=std::abs(delta.Y);
-    const int sx=delta.X<0 ? -1:1, sy=delta.Y<0 ? -1:1;
-    int nx=delta.X<0 ? start.X%CELL_LEPTON+1 : CELL_LEPTON-start.X%CELL_LEPTON;
-    int ny=delta.Y<0 ? start.Y%CELL_LEPTON+1 : CELL_LEPTON-start.Y%CELL_LEPTON;
-    Cell cell=start.As_Cell();
-    const Cell dest=end.As_Cell();
-    Coord at=start;
-    for (;;) {
-        if (!Map.Is_Valid(cell)) return false;
+    auto* first=&Map[start];
+    auto* last=first;
+    const bool descending=end.Z<start.Z;
+    using Sweep = YR::ECS::ProjectileSweep;
+    const auto result=Sweep::Boundaries(start,end,[&](Cell cell,const Coord& at) {
+        if (!Map.Is_Valid(cell)) return Sweep::Visit::Invalid;
         auto* tile=&Map[cell];
         if (tile!=last && ((type->SubjectToWalls && TrajectoryHelper::IsWallHit(source,tile,target,owner)) ||
             (type->SubjectToCliffs && TrajectoryHelper::IsCliffHit(source,last,tile)))) {
-            end=at;return true;
+            end=at;
+            return Sweep::Visit::Hit;
         }
         // Mix Missile::CanHitGroundAt exempts only the water floor at
         // this sample. Keep walls, cliffs and occupants on the same ray.
-        if ((mask&4) && (tile!=&Map[start] || delta.Z<0) && hitsFloor(tile)) {
+        if ((mask&4) && (tile!=first || descending) && hitsFloor(tile)) {
             const int floor=Map.Get_Height_GL(at);
-            if (at.Z<floor || (at.Z==floor && delta.Z<0)) {end=at;end.Z=floor;return true;}
+            if (at.Z<floor || (at.Z==floor && descending)) {
+                end=at;
+                end.Z=floor;
+                return Sweep::Visit::Hit;
+            }
         }
         if (mask&3) {
             for (int deck=0;deck<2;++deck) {
@@ -144,21 +144,16 @@ bool ClipFlight(BulletClass& b,Coord& end,TechnoClass*& blocker) {
                         if (static_cast<BuildingClass*>(t)->Class->IsInvisibleInGame ||
                             !(mask&(t->IsStrange() ? 2:1))) continue;
                     } else if (!(mask&2) || (t->Fetch_RTTI()!=RTTI_UNIT && t->Fetch_RTTI()!=RTTI_AIRCRAFT)) continue;
-                    blocker=t;end=at;return true;
+                    blocker=t;
+                    end=at;
+                    return Sweep::Visit::Hit;
                 }
             }
         }
-        if (cell==dest) break;
         last=tile;
-        const auto a=int64_t(nx)*dy, c=int64_t(ny)*dx;
-        const bool x=cell.X!=dest.X && (cell.Y==dest.Y || a<=c);
-        const bool y=cell.Y!=dest.Y && (cell.X==dest.X || c<=a);
-        const int num=x ? nx:ny, den=x ? dx:dy;
-        if (!den) return false;
-        if (x) {cell.X+=sx;nx+=CELL_LEPTON;}
-        if (y) {cell.Y+=sy;ny+=CELL_LEPTON;}
-        at=start+Coord(int(int64_t(delta.X)*num/den),int(int64_t(delta.Y)*num/den),int(int64_t(delta.Z)*num/den));
-    }
+        return Sweep::Visit::Next;
+    });
+    if (result!=Sweep::Visit::Next) return result==Sweep::Visit::Hit;
     return endpoint();
 }
 // One synchronized range draw and one angle draw per inaccurate launch.
@@ -349,6 +344,7 @@ struct FlowRef {
     AbstractClass* object;
     int id;
     uint64_t serial;
+    FlowRef() = default; // Unused inline candidate slots are never read.
     explicit FlowRef(AbstractClass* o) : object(o),id(0),serial(0) {
         if (o && o->Fetch_RTTI()!=RTTI_CELL) {
             id=o->Fetch_ID();
@@ -412,26 +408,10 @@ double ChildGravity(const BulletClass& shot,const Coord& start) {
     return (std::max)(0.,gravity);
 }
 TVelocity3D<double> ChildVelocity(const BulletClass& shot,const Coord& start,const Coord& end,bool head) {
-    const double x=double(end.X)-start.X,y=double(end.Y)-start.Y,z=double(end.Z)-start.Z;
-    if (shot.Class->IsArcing) {
-        const double flat=std::sqrt(x*x+y*y);
-        const double g=ChildGravity(shot,start);
-        const double scale=shot.WeaponType->IsLobber || std::trunc(flat)<z ? .45 : z>0. ? .68 : 1.;
-        const double speed=scale*std::sqrt(flat*g*1.2);
-        if (flat<1.e-10 || speed<1.e-10) return {0.,0.,speed};
-        const double factor=speed/flat;
-        return {x*factor,y*factor,z*factor+g*flat/(2.*speed)};
-    }
-    if (head) {
-        const double length=std::sqrt(x*x+y*y+z*z);
-        const double k=length>0. ? shot.MaxSpeed/length:0.;
-        return {x*k,y*k,z*k};
-    }
-    // Mix consumes one scenario draw even if a custom trajectory will
-    // replace this downward vector during Unlimbo. Preserve its XY facing.
-    const double angle=(8-Random_Pick(0,31))*(6.283185307179586/32.);
-    const double flat=-2.44921270764e-16*shot.MaxSpeed;
-    return {std::cos(angle)*flat,std::sin(angle)*flat,-double(shot.MaxSpeed)};
+    const bool arcing=shot.Class->IsArcing;
+    return YR::ECS::ChildFlight::Velocity(start,end,shot.MaxSpeed,arcing,
+        arcing && shot.WeaponType->IsLobber,arcing ? ChildGravity(shot,start) : 0.,head,
+        [] { return Random_Pick(0,31); });
 }
 void PrepareDisperseChild(const BulletClass& parent,BulletClass& child,int ordinal,int count) {
     auto& f=child.Flow;

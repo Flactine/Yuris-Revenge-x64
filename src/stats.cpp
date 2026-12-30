@@ -137,6 +137,7 @@ void Queue_Send(void)
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn.h"
+#include "game/spawn_statistics.h"
 #endif
 #include "houstype.h"
 #include "infantry.h"
@@ -203,6 +204,9 @@ void __fastcall Send_Statistics_Packet(bool wdt)
 	static char	field_player_color[5]				= { "COL?" };
 	static char	field_player_country[5]				= { "CTY?" };
 	static char field_player_credits[5]				= { "CRD?" };
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	std::vector<unsigned long> scratch(1);
+#else
 	static char field_player_units_left[5]			= { "UNL?" };
 	static char field_player_infantry_left[5]		= { "INL?" };
 	static char field_player_planes_left[5]			= { "PLL?" };
@@ -217,6 +221,7 @@ void __fastcall Send_Statistics_Packet(bool wdt)
 	static char field_player_buildings_killed[5]	= { "BLK?" };
 	static char field_player_buildings_captured[5]	= { "BLC?" };
 	static char field_player_crates_found[5]		= { "CRA?" };
+#endif
 	static char field_player_harvested[5]			= { "HRV?" };
 	static char field_player_completion[5]			= { "CMP?" };
 	static char field_player_ip[5]					= { "IPA?" };
@@ -440,6 +445,10 @@ void __fastcall Send_Statistics_Packet(bool wdt)
 		field_player_credits[3] = digit;
 		stats.Add_Field(field_player_credits, (int)player->Available_Money());
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Keep live house components in host order and preserve lifetime totals.
+		if (!YR::Spawn::AppendTypeTotals(stats, *player, digit, scratch)) return;
+#else
 		field_player_infantry_bought[3] = digit;
 		field_player_units_bought[3] = digit;
 		field_player_planes_bought[3] = digit;
@@ -530,6 +539,7 @@ void __fastcall Send_Statistics_Packet(bool wdt)
 		player->TotalCrates.To_Network_Format();
 		stats.Add_Field(field_player_crates_found, GET_UNIT_TOTALS(TotalCrates));
 
+#endif
 		field_player_harvested[3] = digit;
 		stats.Add_Field(field_player_harvested, (unsigned int)player->HarvestedCredits);
 
@@ -573,6 +583,12 @@ void __fastcall Send_Statistics_Packet(bool wdt)
 	}
 
 	packet = stats.Create_Comms_Packet(packet_size);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (packet_size > 65535) {
+		delete [] packet;
+		return;
+	}
+#endif
 
 	if (g_pNetUtil != NULL) {
 		if (wdt) {

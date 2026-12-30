@@ -12,6 +12,13 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
     if (!sidebar || !visible || !reference || !image || anim->Get_Count() < 33 ||
         first->Get_Count() < 2 || second->Get_Count() < 2 ||
         !sidebar->Fill(Sidebar) || !visible->Fill(Sidebar) || !reference->Fill(Sidebar)) return false;
+    // Some mods deliberately supply 33 empty SHP records. No frame may
+    // enqueue a layer or erase the live map in that case. A broken frame
+    // in an otherwise populated movie still fails the normal sequence.
+    const auto* frames = reinterpret_cast<const SHPFile*>(anim)->Frames;
+    const bool hasAnimation = std::any_of(frames, frames + 33, [](const SHPFrame& f) {
+        return f.Width || f.Height || f.Offset;
+    });
     ConvertClass ui(uiPalette, uiPalette, *sidebar, 1, false);
     ConvertClass colors(radarPalette, radarPalette, *sidebar, 1, false);
     ShapeButtonClass briefing, options;
@@ -46,13 +53,15 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
     const auto shape = [](const SHPReference& ref) { return reinterpret_cast<const ShapeSet*>(&ref); };
     const auto cold = [&]() {
         const Point2D meter(side ? 0 : 5, 227);
+        // Keep this a cold MIX lookup. Frame 1 is populated in both archives.
+        constexpr int pipFrame = 1;
         setup(briefing, shape(diplo), position.X);
         setup(options, shape(opt), position.X + 72);
         SurfaceWork work;
         surfaceWork = &work;
         Begin_Sidebar_Pips(*sidebar);
-        if (!Try_Queue_Sidebar_Pip(*sidebar, ui, shape(pip), 0, meter, bounds))
-            Draw_Shape(*sidebar, ui, shape(pip), 0, meter, bounds, SHAPE_WIN_REL);
+        if (!Try_Queue_Sidebar_Pip(*sidebar, ui, shape(pip), pipFrame, meter, bounds))
+            Draw_Shape(*sidebar, ui, shape(pip), pipFrame, meter, bounds, SHAPE_WIN_REL);
         if (!Queue_Radar_Header(*sidebar, ui, shape(topRef), header, briefing, options)) {
             Draw_Shape(*sidebar, ui, shape(topRef), 0, header, bounds);
             briefing.Draw_Me(true);
@@ -63,9 +72,15 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
         surfaceWork = nullptr;
         std::printf("Side %d first MIX references: %zu bit blits, %zu pixels.\n", side, work.blit.calls, work.blit.pixels);
         if (work.blit.calls || !pip.Loaded || !topRef.Loaded || !diplo.Loaded || !opt.Loaded || !movie.Loaded ||
-            !sidebarPips || !sidebarPips->shapes || !sidebarPips->header || !sidebarPips->animation ||
-            sidebarPips->header->commands.size() != 3 || !briefing.IsDrawn || !options.IsDrawn) return false;
-        Draw_Shape(*reference, ui, shape(pip), 0, meter, bounds, SHAPE_WIN_REL);
+            !sidebarPips || !sidebarPips->shapes || !sidebarPips->header || bool(sidebarPips->animation) != hasAnimation ||
+            sidebarPips->header->commands.size() != 3 || !briefing.IsDrawn || !options.IsDrawn) {
+            std::fprintf(stderr, "Side %d cold HUD: pips %d, header %d, animation %d, header commands %zu.\n",
+                side, int(sidebarPips && sidebarPips->shapes), int(sidebarPips && sidebarPips->header),
+                int(sidebarPips && sidebarPips->animation),
+                sidebarPips && sidebarPips->header ? sidebarPips->header->commands.size() : std::size_t(0));
+            return false;
+        }
+        Draw_Shape(*reference, ui, shape(pip), pipFrame, meter, bounds, SHAPE_WIN_REL);
         setup(briefing, first, position.X);
         setup(options, second, position.X + 72);
         // Neither the deferred upload nor replay may depend on an open MIX buffer.
@@ -76,9 +91,12 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
         movie.Unload();
         return true;
     };
+    std::vector<unsigned> expectedBase(w * h);
+    bool baked = false, headerDeferred = true;
     const auto check = [&](int step) {
-        const bool changed = step == 0 || step == 16 || step == 48;
+        const bool changed = step == 0 || step == 16 || step == 48 || (baked && step == 64);
         if (changed) {
+            headerDeferred = true;
             briefing.IsPressed = step == 16;
             options.IsPressed = step == 48;
             SidebarSurface = reference.get();
@@ -90,17 +108,29 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
                 !briefing.IsDrawn || !options.IsDrawn)) return false;
         }
         const int index = step <= 32 ? step : 64 - step;
+        // A custom sequence of transparent frames can exhaust the bounded
+        // overlay stack. The following frame must preserve the accumulated
+        // pixels, as must a transparent frame over a live radar map.
+        const bool flatten = hasAnimation && (frames[index].Flags & 1) && sidebarPips &&
+            (sidebarPips->map.Is_Valid() || (sidebarPips->animation &&
+                sidebarPips->animation->layers == RadarPanel::MaxLayers));
+        if (flatten && !Read(*reference, expectedBase)) return false;
         Draw_Shape(*reference, colors, anim, index, window.Top_Left(), bounds);
-        if (step && !Queue_Radar_Animation(*sidebar, colors, anim, index, window.Top_Left())) {
+        if (step && Queue_Radar_Animation(*sidebar, colors, anim, index, window.Top_Left()) != hasAnimation) {
             std::fprintf(stderr, "queue failed\n");
             return false;
         }
         // A forced redraw between timer ticks repeats the same transparent
         // frame. It must neither deepen the stack nor bake it into the base.
-        if (!sidebarPips || !sidebarPips->animation) return false;
+        if (!sidebarPips || bool(sidebarPips->animation) != hasAnimation) return false;
+        if (flatten) {
+            if (sidebarPips->animation->layers != 1 || sidebarPips->header || sidebarPips->map.Is_Valid()) return false;
+            baked = true;
+            headerDeferred = false;
+        }
         const auto retained = sidebarPips->animation;
         for (int tick = 1; tick < 4; ++tick) {
-            if (!Queue_Radar_Animation(*sidebar, colors, anim, index, window.Top_Left()) ||
+            if (Queue_Radar_Animation(*sidebar, colors, anim, index, window.Top_Left()) != hasAnimation ||
                 !sidebarPips || sidebarPips->animation != retained) return false;
         }
         if (step == 32) {
@@ -109,11 +139,13 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
             reference->Draw_Rect(view, 0xdefa);
             reference->Draw_Rect(frame, 0xdefa);
         }
-        const Rect dirty = changed ? bounds : window;
-        if (!Read(*reference, expected) || !Blit_Sidebar_Hud(*visible, dirty, *sidebar, dirty) ||
-            !sidebarCopy.pending || !sidebarCopy.pass || !sidebarCopy.pass->animation ||
-            !sidebarCopy.pass->header || sidebarCopy.pass->header->commands.size() != 3 ||
-            bool(sidebarCopy.Radar()) != (step == 32)) {
+        const Rect dirty = changed || flatten ? bounds : window;
+        if (!Read(*reference, expected) || !Blit_Sidebar_Hud(*visible, dirty, *sidebar, dirty) || !sidebarPips ||
+            !sidebarCopy.pending || !sidebarCopy.pass || bool(sidebarCopy.pass->animation) != hasAnimation ||
+            sidebarCopy.pass->header != sidebarPips->header ||
+            bool(sidebarCopy.pass->header) != headerDeferred ||
+            (sidebarCopy.pass->header && sidebarCopy.pass->header->commands.size() != 3) ||
+            bool(sidebarCopy.Radar()) != (hasAnimation ? step == 32 : step >= 32)) {
             const auto& f = reinterpret_cast<const SHPFile*>(anim)->Frames[index];
             std::fprintf(stderr, "%d,%d %dx%d flags%d pending%d source%d header%d\n", f.Left, f.Top,
                 f.Width, f.Height, f.Flags, int(sidebarCopy.pending), int(bool(sidebarPips)),
@@ -126,19 +158,23 @@ bool Check_Radar_Sequence(ID3D11Device& device, ID3D11DeviceContext& context,
         sidebarCopy.pass->Publish(sidebarCopy.shift, commands, rows, bytes, tables);
         SpriteLockScope lock(visible.get(), sidebar.get());
         if (!Read(*visible, base)) return false;
-        for (unsigned packed : base) if ((packed & 65535u) != Sidebar) {
-            std::fprintf(stderr, "prepainted\n");
+        if (base != expectedBase) {
+            std::fprintf(stderr, "unexpected pixels in the retained radar base\n");
             return false;
         }
         return Compare(device, context, raster,
             {w, h, base, {}, commands, rows, bytes, tables, {}, {}, sidebarCopy.Radar()}, expected);
     };
-    bool ok = cold();
+    bool ok = Read(*reference, expectedBase) && cold();
     for (int step = 0; ok && step <= 64; ++step) {
         ok = check(step);
         if (!ok) std::fprintf(stderr, "Radar side %d, activation cycle step %d failed.\n", side, step);
     }
-    if (ok && sidebarPips && sidebarPips->animation) {
+    if (ok && !hasAnimation) {
+        Resolve_Sidebar_Area(window);
+        ok = sidebarPips && sidebarPips->header && !sidebarPips->animation &&
+            sidebarCopy.pass && sidebarCopy.pass->header && !sidebarCopy.pass->animation && sidebarCopy.Radar();
+    } else if (ok && sidebarPips && sidebarPips->animation) {
         // A partial source write must preserve the separate button strip
         // and the visible copy of the animation.
         const auto dirty = sidebarPips->animation->bounds;
@@ -186,7 +222,8 @@ bool Check_Radar_Panels(ID3D11Device& device, ID3D11DeviceContext& context,
         const auto ui = load("SIDEBAR.PAL"), pal = load(side == 2 ? "RADARYURI.PAL" : "SIDEBAR.PAL");
         const auto top = load("TOP.SHP"), anim = load(side == 2 ? "RADARY.SHP" : "RADAR.SHP");
         const auto first = load("DIPLOBTN.SHP"), second = load("OPTBTN.SHP");
-        if (ui.size() != 768 || pal.size() != 768 || top.empty() || anim.empty() ||
+        if (ui.size() != 768 || pal.size() != 768 || top.empty() ||
+            anim.size() < sizeof(SHPFile) + 32 * sizeof(SHPFrame) ||
             first.empty() || second.empty()) return false;
         PaletteClass header, animation;
         for (int i = 0; i < 256; ++i) {

@@ -21,6 +21,7 @@ class SuperClass : public AbstractClass
 		typedef AbstractClass BASECLASS;
 
 	public:
+		YR_COLLECT_LINKS;
 		SuperClass(void);
 		SuperClass(SuperWeaponTypeClass * type, HouseClass * owner);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -121,7 +122,7 @@ class SuperClass : public AbstractClass
 
 		unsigned char unused_66[2];
 
-		AnimClass * Animation;
+		YR_ANIM_LINK(Animation, true);
 
 		bool AnimationGotInvalid;
 

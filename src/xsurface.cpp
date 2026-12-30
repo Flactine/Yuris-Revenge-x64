@@ -18,6 +18,7 @@
 #include "raster_rows.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/blit_binding.h"
 #include <algorithm>
 #include <cstdint>
 #endif
@@ -40,9 +41,11 @@ const int CODE_TOP = 8;
 OutCode Compute_Code(double x, double y, Rect const & rect);
 
 #if defined(YR_X64_DX11)
-static bool Can_Defer_Primitive(XSurface const * surface, int locks)
+// The tactical pass keeps its outer lock only to avoid mapping the surface
+// for every draw. An actual pixel borrower always needs immediate writes.
+bool XSurface::Can_Defer_Primitive() const noexcept
 {
-	return !locks || (locks == 1 && YR::Display::PrimitiveBatchScope::Covers(surface));
+	return !LockCount || (LockCount == 1 && YR::Display::PrimitiveBatchScope::Covers(this));
 }
 
 // After clipping and ordering by X, the diagonal loop stops one step
@@ -89,7 +92,7 @@ bool XSurface::Draw_Line(Rect const & xcliprect, Point2D const & startpoint, Poi
 
 	int bpp = Bytes_Per_Pixel();
 #if defined(YR_X64_DX11)
-	if (bpp == 2 && Can_Defer_Primitive(this, LockCount) &&
+	if (bpp == 2 && Can_Defer_Primitive() &&
 		YR::Display::Try_Queue_Line(*this, start, end, static_cast<unsigned short>(color))) return true;
 	YR::Display::SpriteAccessScope access(bpp == 2 ? this : nullptr, Line_Access_Bounds(start, end));
 #endif
@@ -205,7 +208,7 @@ int XSurface::Draw_Dashed_Line(Point2D const & startpoint, Point2D const & endpo
 
 	int bpp = Bytes_Per_Pixel();
 #if defined(YR_X64_DX11)
-	if (bpp == 2 && Can_Defer_Primitive(this, LockCount) &&
+	if (bpp == 2 && Can_Defer_Primitive() &&
 		YR::Display::Try_Queue_Line(*this, start, end, static_cast<unsigned short>(color),
 			pattern, offset, initial_offset)) {
 		const int dx = end.X - start.X;
@@ -494,7 +497,7 @@ int XSurface::Get_Pixel(Point2D const & point) const
 bool XSurface::Put_Pixel(Point2D const & point, int color)
 {
 #if defined(YR_X64_DX11)
-	if (Can_Defer_Primitive(this, LockCount) &&
+	if (Can_Defer_Primitive() &&
 		YR::Display::Try_Queue_Surface_Pixel(*this, point, static_cast<unsigned short>(color))) return true;
 	void * pointer = YR::Display::Lock_Sprite_Pixel(*this, point, YR::Display::PixelAccess::Write);
 #else
@@ -605,7 +608,7 @@ bool XSurface::Fill_Rect(Rect const & cliprect, Rect const & fillrect, int color
 
 #if defined(YR_X64_DX11)
 	// An ordinary lock promises immediate writes to the caller's pixel pointer.
-	if (Can_Defer_Primitive(this, LockCount) &&
+	if (Can_Defer_Primitive() &&
 		YR::Display::Try_Queue_Fill(*this, crect, static_cast<unsigned short>(color))) return true;
 	YR::Display::SpriteAccessScope access(this, crect);
 #endif
@@ -700,7 +703,7 @@ bool XSurface::Draw_Ellipse(Point2D point, int radx, int rady, Rect cliprect, in
 	}
 	if (!cliprect.Is_Valid()) return true;
 	if (!radx && !rady) return Draw_Line(point, point, color);
-	if (Can_Defer_Primitive(this, LockCount) &&
+	if (Can_Defer_Primitive() &&
 		YR::Display::Try_Queue_Ellipse(*this, point, radx, rady, cliprect, static_cast<unsigned short>(color))) return true;
 	YR::Display::SpriteAccessScope access(this, cliprect);
 #endif
@@ -901,7 +904,7 @@ bool XSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 		return(Bit_Blit(*this, dcliprect, destrect, source, scliprect, sourcerect, BlitPlain<unsigned char>()));
 	}
 #if defined(YR_X64_DX11)
-	if (Can_Defer_Primitive(this, LockCount) &&
+	if (Can_Defer_Primitive() &&
 		YR::Display::Try_Queue_Surface_Copy(*this, dcliprect, destrect, source, scliprect, sourcerect, trans)) return true;
 #endif
 	if (trans) {
@@ -931,6 +934,13 @@ bool XSurface::Blit_From(Rect const & dcliprect, Rect const & destrect, Surface 
 bool Blit_Clip(Rect & drect, Rect const & dwindow, Rect & srect, Rect const & swindow)
 {
 	if (drect.Width == srect.Width && drect.Height == srect.Height) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		using namespace YR::Display;
+		YR::ECS::BlitRegion pair{FrameBounds(drect), FrameBounds(srect)};
+		if (!pair.ClipEqual(FrameBounds(dwindow), FrameBounds(swindow))) return false;
+		drect = ShapeBounds(pair.dest);
+		srect = ShapeBounds(pair.source);
+#else
 		if (drect.X < 0) {
 			srect.X += -drect.X;
 			srect.Width -= -drect.X;
@@ -979,6 +989,7 @@ bool Blit_Clip(Rect & drect, Rect const & dwindow, Rect & srect, Rect const & sw
 			drect.Height -= bottomspill;
 		}
 
+#endif
 	} else {
 		drect = Intersect(drect, dwindow);
 		srect = Intersect(srect, swindow);
@@ -988,45 +999,16 @@ bool Blit_Clip(Rect & drect, Rect const & dwindow, Rect & srect, Rect const & sw
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-namespace {
-
-struct CopyLimits {
-	std::int64_t First;
-	std::int64_t End;
-};
-
-CopyLimits Get_Copy_Limits(int position, int clipOrigin, int clipSize, int surfaceOrigin, int surfaceSize)
-{
-	const auto origin = static_cast<std::int64_t>(clipOrigin) + position;
-	const auto start = (std::max)(clipOrigin, surfaceOrigin);
-	const auto end = (std::min)(static_cast<std::int64_t>(clipOrigin) + clipSize,
-		static_cast<std::int64_t>(surfaceOrigin) + surfaceSize);
-	return{start - origin, end - origin};
-}
-
-} // namespace
-
 bool XSurface::Clip_Software_Copy(Rect& dest, const Rect& destClip, const Rect& destBounds,
 	Rect& source, const Rect& sourceClip, const Rect& sourceBounds)
 {
-	// Both rectangles are relative to their clip windows. Restrict the shared
-	// pixel offsets to the intersection without moving either window's origin.
-	const auto destX = Get_Copy_Limits(dest.X, destClip.X, destClip.Width, destBounds.X, destBounds.Width);
-	const auto destY = Get_Copy_Limits(dest.Y, destClip.Y, destClip.Height, destBounds.Y, destBounds.Height);
-	const auto sourceX = Get_Copy_Limits(source.X, sourceClip.X, sourceClip.Width, sourceBounds.X, sourceBounds.Width);
-	const auto sourceY = Get_Copy_Limits(source.Y, sourceClip.Y, sourceClip.Height, sourceBounds.Y, sourceBounds.Height);
-	const auto left = (std::max)({std::int64_t{0}, destX.First, sourceX.First});
-	const auto top = (std::max)({std::int64_t{0}, destY.First, sourceY.First});
-	const auto right = (std::min)({std::int64_t{dest.Width}, std::int64_t{source.Width}, destX.End, sourceX.End});
-	const auto bottom = (std::min)({std::int64_t{dest.Height}, std::int64_t{source.Height}, destY.End, sourceY.End});
-	if (left >= right || top >= bottom) {
-		return(false);
-	}
-
-	dest.Set(static_cast<int>(dest.X + left), static_cast<int>(dest.Y + top),
-		static_cast<int>(right - left), static_cast<int>(bottom - top));
-	source.Set(static_cast<int>(source.X + left), static_cast<int>(source.Y + top), dest.Width, dest.Height);
-	return(true);
+	using namespace YR::Display;
+	YR::ECS::BlitRegion pair{FrameBounds(dest), FrameBounds(source)};
+	if (!pair.ClipCopy(FrameBounds(destClip), FrameBounds(destBounds),
+		FrameBounds(sourceClip), FrameBounds(sourceBounds))) return false;
+	dest = ShapeBounds(pair.dest);
+	source = ShapeBounds(pair.source);
+	return true;
 }
 
 #endif
@@ -1051,19 +1033,8 @@ bool XSurface::Prep_For_Blit(Surface & dest, Rect const & dcliprect, Rect & drec
 		return(false);
 	}
 
-	const auto destPoint = dcliprect.Top_Left() + drect.Top_Left();
-	const auto sourcePoint = scliprect.Top_Left() + srect.Top_Left();
-	if (&source == &dest && (srect + scliprect.Top_Left()).Is_Overlapping(drect + dcliprect.Top_Left())) {
-		overlapped = sourcePoint.Y < destPoint.Y || (sourcePoint.Y == destPoint.Y && sourcePoint.X < destPoint.X);
-	}
-#if defined(YR_X64_DX11)
-	const Rect destAccess(destPoint.X, destPoint.Y, drect.Width, drect.Height);
-	const Rect sourceAccess(sourcePoint.X, sourcePoint.Y, srect.Width, srect.Height);
-	YR::Display::SpriteAccessScope access(&dest, destAccess, &source, &sourceAccess);
-#endif
-	dbuffer = dest.Lock(destPoint);
-	if (dbuffer == NULL) return(false);
-	sbuffer = source.Lock(sourcePoint);
+	return YR::Display::LockClippedCopy(dest, dcliprect, drect, source, scliprect, srect,
+		overlapped, dbuffer, sbuffer);
 #else
 	if (!Blit_Clip(drect, dcliprect, srect, scliprect)) {
 		return(false);
@@ -1079,13 +1050,13 @@ bool XSurface::Prep_For_Blit(Surface & dest, Rect const & dcliprect, Rect & drec
 	dbuffer = dest.Lock(dcliprect.Top_Left() + drect.Top_Left());
 	if (dbuffer == NULL) return(false);
 	sbuffer = source.Lock(scliprect.Top_Left() + srect.Top_Left());
-#endif
 	if (sbuffer == NULL) {
 		dest.Unlock();
 		return(false);
 	}
 
 	return(true);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x007BC1F0

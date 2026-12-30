@@ -11,6 +11,7 @@
 #include "weapon.h"
 #include "warhead.h"
 #include "game/extensions/site.h"
+#include "game/building_index.h"
 #include "building.h"
 #include "builtype.h"
 #endif
@@ -427,7 +428,7 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
         // Fixed native attachment slots have no active-count index. Check
         // only this building at conversion time, before touching its counters.
         for (auto* upgrade:b.Upgrades) if (upgrade) return false;
-        for (auto* anim:b.Anims) if (anim) return false;
+        for (int i=0;i<BANIM_COUNT;++i) if (b.Anims[i]) return false;
         const bool owned=b.CountedAsOwned;
         auto& owner=*b.House;
         const YR::Common::Conversion::Change change{b,b,*old};
@@ -438,6 +439,8 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
         const bool refreshArt=GameExtensions::WaterArt::active && b.IsActive && !b.IsInLimbo;
         if (refreshArt) GameExtensions::WaterArt::Change(b,b.Get_Cell(),true);
         b.Class=&next;
+        BuildingIndex::RadarTypeChanged(owner,*old,next);
+        BuildingIndex::SuperMembership(owner,b,true);
         if (refreshArt) GameExtensions::WaterArt::Change(b,b.Get_Cell(),false);
         b.EstimatedHealth=b.Strength=health;
         if (b.Ammo<0 || b.Ammo>next.MaxAmmo) b.Ammo=next.MaxAmmo;

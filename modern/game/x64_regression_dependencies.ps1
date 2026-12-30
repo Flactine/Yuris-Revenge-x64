@@ -62,8 +62,14 @@ function Get-X64RegressionDependencies(
         $dependencies = $configurationGroup.Link.AdditionalDependencies
         if (!$dependencies) { throw "$Configuration x64 link dependencies are absent from $projectFile." }
 
-        $libraries = foreach ($dependency in ($dependencies -split ';' | Select-Object -Unique)) {
-            $library = $dependency.Trim().Trim('"')
+        # The game loads these APIs at runtime. Regression presenters create
+        # their own devices, so include any missing SDK libraries only here.
+        $inputs = @($dependencies -split ';' | ForEach-Object { $_.Trim().Trim('"') } | Select-Object -Unique)
+        $names = foreach ($item in $inputs) { [IO.Path]::GetFileName($item) }
+        foreach ($sdkLibrary in 'd3d11.lib', 'dxgi.lib') {
+            if ($names -notcontains $sdkLibrary) { $inputs += $sdkLibrary }
+        }
+        $libraries = @(foreach ($library in $inputs) {
             if (!$library -or $library -eq '%(AdditionalDependencies)' -or
                 [IO.Path]::GetFileName($library) -eq 'yr_modern_core.lib') {
                 continue
@@ -78,11 +84,7 @@ function Get-X64RegressionDependencies(
             # LINK splits response files on whitespace, including bare names
             # looked up via LIB. Emit exactly one pair of quotes per library.
             '"' + $library + '"'
-        }
-        # Presenter fixtures create independent D3D11/WARP devices and DXGI
-        # factories directly. The game now resolves those symbols at runtime.
-        if ($dependencies -notmatch 'd3d11[.]lib') { $libraries += 'd3d11.lib' }
-        if ($dependencies -notmatch 'dxgi[.]lib') { $libraries += 'dxgi.lib' }
+        })
 
         # Native fixtures link the same delayed codecs as the game. MSVC
         # import archives can live in the build tree, separate from the SDK.

@@ -71,14 +71,18 @@ DynamicVectorClass<AbstractClass *> AbstractTypePtrTracker;
 
 // SYNTHETIC: GAMEMD 0x007253D0 SYMBOL
 // _$E138
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 DynamicVectorClass<AbstractClass *> TagPtrTracker;
+#endif
 
 // SYNTHETIC: GAMEMD 0x00725410 SYMBOL
 // _$E136
 
 // SYNTHETIC: GAMEMD 0x00725450 SYMBOL
 // _$E143
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 DynamicVectorClass<AbstractClass *> TriggerPtrTracker;
+#endif
 
 // SYNTHETIC: GAMEMD 0x00725490 SYMBOL
 // _$E141
@@ -156,6 +160,10 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 	RTTIType rtti = target->RTTI;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (all && rtti==RTTI_LIGHTSOURCE) {
+        ObjectLinks::Dispatch(target, true);
+        return;
+    }
 	if (all && rtti==RTTI_CELL) {
 		ObjectLinks::WallRemoved(*static_cast<const CellClass*>(target));
 		return;
@@ -184,13 +192,14 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 
 	if (rtti == RTTI_ANIM) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// This early-return branch skips the normal object path. Notify only
-		// the reverse links of this animation, including particle endpoints.
+		// Ordinary endpoints first, then this animation's subscribed slots.
 		ObjectLinks::Dispatch(target, all);
-#endif
+        ObjectLinks::DispatchDisks(target);
+#else
 		for (index = 0; index < AnimPtrTracker.Count(); index++) {
 			AnimPtrTracker[index]->Detach(target, all);
 		}
+#endif
 		return;
 	}
 
@@ -212,9 +221,13 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 		BombListInstance.PointerGotInvalid((AbstractClass *)target);
 #endif
 		KamikazeInstance.Remove((AbstractClass *)target);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ObjectLinks::DispatchDisks(target);
+#else
 		for (index = DiskLasers.Count() - 1; index >= 0; index--) {
 			DiskLasers[index]->PointerGotInvalid((AbstractClass *)target);
 		}
+#endif
 		if (rtti == RTTI_INFANTRY || rtti == RTTI_UNIT || rtti == RTTI_AIRCRAFT) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Temporary hiding is not destruction: cloaked aircraft stay indexed.
@@ -242,17 +255,25 @@ void Detach_This_From_All(AbstractClass const * target, bool all)
 	switch (rtti)
 	{
 		case RTTI_TAG:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			ObjectLinks::Dispatch(target, all);
+#else
 			for (index = 0; index < TagPtrTracker.Count(); index++) {
 				TagPtrTracker[index]->Detach(target, all);
 			}
+#endif
 			Map.Detach(target, true);
 			Logic.Detach(target, all);
 			break;
 
 		case RTTI_TRIGGER:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			ObjectLinks::Dispatch(target, all);
+#else
 			for (index = 0; index < TriggerPtrTracker.Count(); index++) {
 				TriggerPtrTracker[index]->Detach(target, all);
 			}
+#endif
 			break;
 
 		case RTTI_FACTORY:
@@ -296,6 +317,15 @@ void Process_Deferred_Deletion(void)
 	while (index < ObjectsToDelete.Count()) {
 		AbstractClass *obj = ObjectsToDelete[index];
 		if (obj->Is_Inactive()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+            // Disk retirement is idempotent. Consume its sole queue entry
+            // directly and leave the destructor no outstanding ticket.
+            if (DiskLasers.Count() && obj->RTTI == RTTI_DISKLASER &&
+                static_cast<DiskLaserClass*>(obj)->Delay == DiskLaserClass::Queued) {
+                ObjectsToDelete.Delete_Index(index);
+                static_cast<DiskLaserClass*>(obj)->Delay = -1;
+            } else
+#endif
 			while (true) {
 				if (!ObjectsToDelete.Delete(obj)) {
 					break;

@@ -116,6 +116,10 @@ public:
     BattleOverlayExchange(const BattleOverlayExchange&) = delete;
     BattleOverlayExchange& operator=(const BattleOverlayExchange&) = delete;
     bool Active() const noexcept { return bool(lease); }
+    bool Current(Ticket ticket, BattleOverlayEpoch epoch) const noexcept
+    {
+        return !submitting && ticket.content == lease.content && current->Current(ticket, epoch);
+    }
     bool Pending() const noexcept { return bool(pending); }
     std::size_t CopiedBytes() const noexcept { return copied; }
     std::size_t AllocatedBytes() const noexcept

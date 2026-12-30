@@ -34,11 +34,24 @@ bool ValidateScenarioRoots();
 // Batch aborts leave caller-owned objects alone. The file loader also owns
 // the world created by ReadScenario and must dispose of the remaining registries.
 void DiscardScenarioReferences();
-// Only for an aborted whole world, before destroying its animations.
+// Until ResolveChecked succeeds, the registries own disconnected records.
+// After it succeeds the owning objects must go first. Any orphan left in
+// the registries can then be destroyed exactly once.
+enum class RestoreOwnership { Pending, Linked };
 void DiscardUnownedRecords();
-void DiscardScenarioRestore();
+template<class Dispose>
+void DiscardWorldRecords(RestoreOwnership ownership, Dispose dispose)
+{
+    if (ownership == RestoreOwnership::Pending) DiscardUnownedRecords();
+    dispose();
+    if (ownership == RestoreOwnership::Linked) DiscardUnownedRecords();
+}
+void DiscardScenarioRestore(RestoreOwnership ownership);
 // Post_Load_Game invokes this once, after resolving and validating roots.
-void RebuildScenarioIndexes();
+// Production state must exist while rules bind. Building roles (including
+// supply stations and factory exclusions) need the completed rule tables.
+// A caller with already-bound rules can omit the synchronous setup step.
+void RebuildScenarioIndexes(void (*bindRules)() = nullptr);
 struct LineSnapshot;
 bool FinishScenarioLoad(const LineSnapshot&);
 

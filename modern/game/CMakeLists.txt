@@ -414,6 +414,12 @@ if(BUILD_TESTING)
     endforeach()
     # The ECS world check also compares intentionally reversed chunk completion.
     set_tests_properties(yr_ecs_world_check yr_zone_graph_check PROPERTIES ENVIRONMENT "YR_X64_ECS_WORKERS=3")
+    # The simulation budget is read once per process. Run the same deterministic
+    # kernels with no helpers as well as the shared-pool configuration.
+    foreach(kernel IN ITEMS ecs_world zone_graph)
+        add_test(NAME yr_${kernel}_serial_check COMMAND yr_${kernel}_check)
+        set_tests_properties(yr_${kernel}_serial_check PROPERTIES TIMEOUT 45 ENVIRONMENT "YR_X64_ECS_WORKERS=0")
+    endforeach()
     # Differential tests only. Benchmark modes remain explicit command-line options.
     add_executable(yr_cpu05c_check cpu05c_check.cpp ../../src/fastmath.cpp)
     target_link_libraries(yr_cpu05c_check PRIVATE yr_modern_core)

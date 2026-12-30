@@ -638,10 +638,10 @@ void HouseTypeClass::Detach(AbstractClass const *target, bool all)
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-int HouseTypeClass::Menu_Countries(HouseTypeClass *(&items)[16])
+int HouseTypeClass::Menu_Countries(HouseTypeClass *(&items)[YR::ECS::Country::Slots])
 {
 	int count = 0;
-	for (int i = 0; i < HouseTypes.Count() && i < 16; ++i) {
+	for (int i = 0; i < HouseTypes.Count() && i < YR::ECS::Country::Slots; ++i) {
 		auto *type = HouseTypes[i];
 		if (type && type->IsMultiplay && type->ListIndex >= 0 && type->UIName && *type->UIName) items[count++] = type;
 	}
@@ -653,10 +653,10 @@ int HouseTypeClass::Menu_Countries(HouseTypeClass *(&items)[16])
 
 int HouseTypeClass::Pick_Country(bool ai)
 {
-	struct Entry { int ID; unsigned long long End; } pool[16];
+	struct Entry { int ID; unsigned long long End; } pool[YR::ECS::Country::Slots];
 	unsigned long long total = 0;
 	int count = 0, fallback = -1;
-	for (int i = 0; i < HouseTypes.Count() && i < 16; ++i) {
+	for (int i = 0; i < HouseTypes.Count() && i < YR::ECS::Country::Slots; ++i) {
 		auto *type = HouseTypes[i];
 		if (!type || !type->IsMultiplay) continue;
 		if (fallback < 0) fallback = i;

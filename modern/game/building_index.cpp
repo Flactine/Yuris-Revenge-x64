@@ -24,6 +24,10 @@
 #include "building.h"
 #include "builtype.h"
 #include "house.h"
+#include "rules.h"
+#include "_rules.h"
+#include "super.h"
+#include "suprtype.h"
 #include "globals.h"
 #include <array>
 #include <bit>
@@ -46,7 +50,7 @@ struct Record {
     int CoreExit = -1;
     int Source = -1, Tunnel = 0, Enhancer = -1;
     bool FirestormWall = false, Station = false, Dock = false;
-    std::uint64_t Token = 0;
+    std::uint64_t Token = 0, FactoryToken = 0;
 };
 struct OwnerState {
     AresRequirements::OwnerPlans Plans;
@@ -73,12 +77,25 @@ struct OwnerState {
     std::unordered_set<BuildingClass const*> Buildings;
 };
 struct Index {
+    YR::ECS::BuildableSlots buildables;
+    std::unordered_map<HouseClass const*,YR::ECS::BuildableSlots> receivers;
+    std::uint64_t receiverGeneration = 1;
     std::map<int, BuildingClass*> Forwarders;
     std::unordered_map<BuildingClass const*, Record> Buildings;
     std::unordered_map<HouseClass const*, OwnerState> Owners;
+    std::unordered_map<HouseClass const*, std::map<int, BuildingClass const*>> SuperOwners;
     std::uint64_t Sequence = 0, Revision = 1, PowerConfig = 1;
 };
 Index& State() { static Index state; return state; }
+bool PotentialReceiver(BuildingTypeClass const& type)
+{
+    // Upgrades can be installed inside a callback, before Synchronize.
+    return type.IsRadar || type.SpySat || type.Upgrades || (Rule && Rule->WallTower == &type);
+}
+bool SuppliesSuper(BuildingTypeClass const* type)
+{
+    return type && (type->SuperWeapon != SUPER_NONE || type->SuperWeapon2 != SUPER_NONE || type->ExtraSupers.Count());
+}
 int FactorySlot(RTTIType type, bool naval)
 {
     int slot;
@@ -276,7 +293,7 @@ void Remove(BuildingClass const* building)
             }
         }
         Adjust(owner->second, record->second, false);
-        if (record->second.FactorySlot >= 0) owner->second.Factories[record->second.FactorySlot].erase(record->second.Token);
+        if (record->second.FactorySlot >= 0) owner->second.Factories[record->second.FactorySlot].erase(record->second.FactoryToken);
         if (record->second.CoreExit>=0) {
             auto& groups=owner->second.CoreExits;
             if (auto it=groups.find(record->second.CoreExit);it!=groups.end()) {
@@ -359,6 +376,12 @@ void Synchronize(BuildingClass* building)
         previous->second.Plans = next.Plans;
         return;
     }
+    // Other roles can change without removing this factory from its owner's
+    // Buildings order. Keep its existing lane position, but let newly added
+    // providers/exits receive a fresh Token for their bounded enumerations.
+    if (previous != index.Buildings.end() && previous->second.Owner == next.Owner &&
+        previous->second.FactorySlot == next.FactorySlot)
+        next.FactoryToken = previous->second.FactoryToken;
     Remove(building);
     auto& owner = index.Owners[next.Owner];
     if (next.Enhancer>=0) {
@@ -375,7 +398,8 @@ void Synchronize(BuildingClass* building)
         MoveCargo(old, first);
         MoveCargo(building, first); // Restored occupants may register after an empty entrance.
     }
-    if (next.CoreExit>=0 || next.FirestormWall || next.FactorySlot >= 0 || next.Academy || next.Cloner) next.Token = ++index.Sequence;
+    if (next.Dock || next.CoreExit>=0 || next.FirestormWall || next.FactorySlot >= 0 || next.Academy || next.Cloner)
+        next.Token = ++index.Sequence;
     if (next.FirestormWall) owner.Walls.emplace(next.Token, building);
     if (next.Academy) owner.Academies.emplace(next.Token, building);
     if (next.Dock) owner.Docks.emplace(next.Token,building);
@@ -384,7 +408,8 @@ void Synchronize(BuildingClass* building)
     if (next.Station) GameExtensions::Counters::TrackStation(*building);
     if (next.CoreExit>=0) owner.CoreExits[next.CoreExit].emplace(next.Token,building);
     if (next.FactorySlot >= 0) {
-        owner.Factories[next.FactorySlot].emplace(next.Token, building);
+        if (!next.FactoryToken) next.FactoryToken = next.Token;
+        owner.Factories[next.FactorySlot].emplace(next.FactoryToken, building);
     }
     owner.Buildings.insert(building);
     index.Buildings.emplace(building, next);
@@ -456,11 +481,67 @@ bool HasBoon(HouseClass const* owner, TechnoTypeClass const* type)
     return found != State().Owners.end() && found->second.Boons.contains(type);
 }
 
-bool HasUnscored(HouseClass const* owner, int type)
+void SuperMembership(HouseClass const& owner, BuildingClass const& site, bool enrolled)
+{
+    // This identity follows the owner's actual building list. A foundation is
+    // visible there before generic economic roles are registered; a selling
+    // tunnel may retire those roles before leaving that list.
+    bool supplies = enrolled && SuppliesSuper(site.Class);
+    if (enrolled && !supplies)
+        for (int slot = 0; slot < BUILDING_UPGRADE_MAX; ++slot)
+            if (SuppliesSuper(site.Upgrades[slot])) { supplies = true; break; }
+    auto& owners = State().SuperOwners;
+    if (supplies) {
+        owners[&owner].insert_or_assign(site.Fetch_ID(), &site);
+    } else if (auto found = owners.find(&owner); found != owners.end()) {
+        found->second.erase(site.Fetch_ID());
+        if (found->second.empty()) owners.erase(found);
+    }
+}
+
+void SuperProviders(HouseClass const& owner, unsigned char* states, int count)
+{
+    if (!states || count <= 0) return;
+    const int limit = (std::min)(count, owner.SuperWeapon.Count());
+    if (!limit) return;
+    const auto found = State().SuperOwners.find(&owner);
+    if (found == State().SuperOwners.end()) return;
+    // Sidebar/power refresh needs current IsOn, EMP and Firestorm power, not a
+    // cached readiness answer. Visit only this owner's physical suppliers;
+    // maintaining every power/EMP dependency would cost more events/storage.
+    // The pure 0/1/2 fold is commutative: stable IDs never choose a game action.
+    for (const auto& [id, site] : found->second) {
+        if (!site->IsActive || site->IsInLimbo || site->House != &owner) continue;
+        const auto provide = [&](int slot) {
+            if (unsigned(slot) >= unsigned(limit) || states[slot] == 2) return;
+            const bool online = site->IsOn && !site->EMPLockRemaining &&
+                (owner.SuperWeapon[slot]->Class->Type != SUPER_FIRESTORM ||
+                    (site->Class && site->IsPoweredOn && site->IsPowerOnline()));
+            states[slot] = online ? 2 : 1;
+        };
+        const auto slots = [&](BuildingTypeClass const* type) {
+            if (!type) return;
+            provide(type->SuperWeapon);
+            provide(type->SuperWeapon2);
+            for (int n = 0; n < type->ExtraSupers.Count(); ++n) provide(type->ExtraSupers[n]);
+        };
+        slots(site->Class);
+        for (int n = 0; n < BUILDING_UPGRADE_MAX; ++n) slots(site->Upgrades[n]);
+    }
+}
+
+unsigned UnscoredCount(HouseClass const* owner, int type)
 {
     const auto& owners = State().Owners;
     const auto it = owners.find(owner);
-    return it != owners.end() && it->second.Unscored.contains(type);
+    if (it == owners.end()) return 0;
+    const auto count = it->second.Unscored.find(type);
+    return count != it->second.Unscored.end() ? count->second : 0;
+}
+
+bool HasUnscored(HouseClass const* owner, int type)
+{
+    return UnscoredCount(owner, type) != 0;
 }
 
 bool HasUpgrade(HouseClass const* owner, int type)
@@ -520,10 +601,64 @@ Candidate NextWall(HouseClass const* owner, std::uint64_t after)
     return next == walls.end() ? Candidate{} : Candidate{next->second, next->first};
 }
 
+void EditBuildableSlots(HouseClass const* owner, int first, bool erased)
+{
+    auto& index = State();
+    index.buildables.Edit(owner, first, erased);
+    const auto it = index.receivers.find(owner);
+    if (it != index.receivers.end()) it->second.Edit(owner, first, erased);
+}
+void InvalidateBuildables() { State().buildables.Reset(); }
+void InvalidateRadarSlots()
+{
+    auto& index = State();
+    if (index.receivers.empty()) return;
+    ++index.receiverGeneration;
+    index.receivers.clear();
+}
+
+void RadarTypeChanged(HouseClass const& owner, BuildingTypeClass const& before, BuildingTypeClass const& after)
+{
+    // In-place conversion keeps the physical list intact. Only a change of
+    // eligibility needs a new projection; radar <-> satellite is a live read.
+    if (PotentialReceiver(before) == PotentialReceiver(after)) return;
+    auto& rows = State().receivers;
+    if (const auto it = rows.find(&owner); it != rows.end()) it->second.Reset(&owner);
+}
+
+int NextRadarSlot(HouseClass const& owner, YR::ECS::BuildableSlots::Cursor& cursor)
+{
+    auto& index = State();
+    if (cursor.roster != index.receiverGeneration) {
+        // A rebuilt row can have the same local revision. Resume by numeric
+        // position, never by an offset from the discarded list.
+        cursor.revision = 0;
+        cursor.roster = index.receiverGeneration;
+    }
+    if (!owner.Buildings.Count()) return -1;
+    return index.receivers[&owner].Next(owner, owner.Buildings.Count(), cursor, [&](int slot) {
+        const auto* site = owner.Buildings[slot];
+        const auto* type = site ? site->Class : nullptr;
+        // Keep all possible hosts. Each consumer tests the live slot contents.
+        return type && (site->UpgradeLevel || PotentialReceiver(*type));
+    });
+}
+
+int NextBuildableSlot(HouseClass const& owner, YR::ECS::BuildableSlots::Cursor& cursor)
+{
+    return State().buildables.Next(owner, owner.Buildings.Count(), cursor, [&](int slot) {
+        const auto* site = owner.Buildings[slot];
+        return site && site->Class && FactorySlot(site->Class->ToBuild, false) >= 0;
+    });
+}
+
 void Forget(HouseClass const* owner)
 {
     AresFirestorm::Forget(owner);
     auto& index = State();
+    index.buildables.Forget(owner);
+    if (index.receivers.erase(owner)) ++index.receiverGeneration;
+    index.SuperOwners.erase(owner);
     auto found = index.Owners.find(owner);
     if (found == index.Owners.end()) return;
     // Drop only this owner's indexed records before its address can be reused.
@@ -534,7 +669,19 @@ void Forget(HouseClass const* owner)
     }
     index.Owners.erase(found);
 }
-void Clear() { GameExtensions::Counters::ClearStations(); State().Forwarders.clear(); State().Buildings.clear(); State().Owners.clear(); State().Sequence = 0; AresFirestorm::Clear(); }
+void Clear()
+{
+    GameExtensions::Counters::ClearStations();
+    auto& index = State();
+    index.buildables.Reset();
+    InvalidateRadarSlots();
+    index.Forwarders.clear();
+    index.Buildings.clear();
+    index.Owners.clear();
+    index.SuperOwners.clear();
+    index.Sequence = 0;
+    AresFirestorm::Clear();
+}
 void Rebuild()
 {
     Clear();
@@ -549,6 +696,7 @@ void Rebuild()
             for (int n = 0; n < owner->Buildings.Count(); ++n) {
                 auto* building = owner->Buildings[n];
                 Synchronize(building);
+                if (building) SuperMembership(*owner, *building, true);
 #if defined(YR_X64_DX11)
                 if (!building || !building->Class || !YR::Display::waterSettings.Reflecting()) continue;
                 const auto* type = building->Class;

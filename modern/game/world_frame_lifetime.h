@@ -86,9 +86,17 @@ public:
         step = targetMatches ? Step::Submitting : Step::Refused;
         return targetMatches;
     }
-    void Finish(bool accepted) noexcept
+    // A refused handoff never ran a callback and never consumed a byte.
+    // The owner can still use this same ticket for its synchronous fallback.
+    void Decline(WorldTicket value) noexcept
     {
-        if (step == Step::Submitting) step = accepted ? Step::Submitted : Step::Refused;
+        if (Owns(value) && step == Step::Submitting) step = Step::Ready;
+    }
+    bool Finish(bool accepted) noexcept
+    {
+        if (step != Step::Submitting) return false;
+        step = accepted ? Step::Submitted : Step::Refused;
+        return true;
     }
     WorldReturn Release(WorldPublication& publication, WorldTicket value,
         bool unchanged, bool success) noexcept

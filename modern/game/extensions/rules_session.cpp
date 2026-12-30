@@ -771,6 +771,7 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
         }
     }
     TechnoPolicy::Finalize();
+    ProductionIndex::RulesChanged();
     if (!revision) return;
     auto* api = Recruitment();
     aliases = api && api->add && api->finalize && api->same && api->finalize(api->state);
@@ -820,6 +821,7 @@ void EndRules() {
     queueBuildings = false;
     ProductionIndex::ConfigurePreorderDocks(false);
     revision = 0;
+    ProductionIndex::RulesChanged();
     TechnoRefs::ClearTypes();
     if (auto* effects=AttachAPI()) effects->reset();
     if (auto* effects=ObservationCatalog()) effects->reset();

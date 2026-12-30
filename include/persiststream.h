@@ -136,23 +136,23 @@ HRESULT Save_Reference_Vector(IStream *stream, const List &list)
 }
 
 template<class T>
-HRESULT Swizzle_Slots(T **slots, int count, bool required = false)
+HRESULT Swizzle_Slots(T **slots, int count, bool required = false, int expected = -1)
 {
 	// Each restored pointer needs its own stable destination in the fixup table.
 	for (int i = 0; i < count; ++i) {
 		if (required && !slots[i]) return Swizzler.Fail(STG_E_INVALIDHEADER);
-		HRESULT result = Swizzler.Swizzle(static_cast<void **>(static_cast<void *>(slots + i)));
+		HRESULT result = Swizzler.Request(static_cast<void **>(static_cast<void *>(slots + i)), expected);
 		if (FAILED(result)) return result;
 	}
 	return S_OK;
 }
 
 template<class T>
-HRESULT Load_Reference_Vector(IStream *stream, DynamicVectorClass<T*> &list, bool required = false)
+HRESULT Load_Reference_Vector(IStream *stream, DynamicVectorClass<T*> &list, bool required = false, int expected = -1)
 {
 	HRESULT result = Load_Native_Vector(stream, list);
 	if (FAILED(result) || !list.Count()) return result;
-	result = Swizzle_Slots(&list[0], list.Count(), required);
+	result = Swizzle_Slots(&list[0], list.Count(), required, expected);
 	if (FAILED(result)) list.Clear();
 	return result;
 }

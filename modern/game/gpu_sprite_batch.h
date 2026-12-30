@@ -2,6 +2,7 @@
 #pragma once
 
 #include "world_frame_lifetime.h"
+#include "ecs/sprite_view.h"
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -155,6 +156,11 @@ public:
     ~PendingWorldRaster();
     explicit operator bool() const noexcept { return bool(ticket); }
     long Submit(Dx11Presenter& presenter, PendingSceneComposition& composite);
+    // Transfer an accepted, unlocked draw into the display's single pending
+    // slot. The owner must join even on cancellation before releasing storage.
+    bool Dispatch(Dx11Presenter& presenter, PendingWorldRaster& pending) noexcept;
+    long Collect(Dx11Presenter& presenter, PendingSceneComposition& composite, bool cancel) noexcept;
+    std::uint64_t Serial() const noexcept { return ticket.serial; }
 private:
     friend struct SpriteDetail::PublishedScene;
     friend bool Try_Present_Sprites(Dx11Presenter&, Rgb565FrameView&, bool, long&, PendingWorldRaster*);
@@ -240,37 +246,33 @@ struct TerrainDraw {
 bool Try_Queue_Terrain(const TerrainDraw& draw, const TerrainDiamond& diamond);
 bool Try_Queue_Terrain_Extra(const TerrainDraw& draw, const Rect& bounds, int imageStride);
 
+// Borrow only during capture. The batch owns packed rows, table contents
+// and alias metadata before any caller can reuse the source or palette.
+struct SpriteInput {
+    const unsigned char* encoded{};
+    const signed char* zShape{};
+    const unsigned short* shadeTable{};
+    const unsigned short* palette{};
+};
+
+// Only the original ordered pending draw may retain these bindings for
+// software replay. Published commands address the captured scene by offset.
+struct SpriteTarget {
+    Surface* dest{};
+    unsigned short* destPixels{};
+    unsigned short* depth{};
+    unsigned short* alpha{};
+};
+
 struct SpriteDraw {
-    Surface* dest;
-    unsigned short* destPixels;
-    int pitch;
-    int x, y, width, height;
-    int leadSkip;
-    const unsigned char* encoded;
-    const signed char* zShape;
-    int zStride;
-    unsigned short* depth;
-    int depthStride;
-    unsigned short* alpha;
-    int alphaStride;
-    int baseZ;
-    const unsigned short* shadeTable;
-    unsigned short tint; // Shadow and blend commands use the blitter's channel mask.
-    const unsigned short* palette;
-    int paletteSize;
-    SceneRasterMode mode{};
-    int zFraction;
-    int zStepDenominator;
-    int zStepNumerator;
-    int zWrapIncrement;
-    bool depthWrite;
-    bool unlitBlend = false;
-    int indexStride = 0; // Raw index rows use encoded as the first clipped source pixel.
-    unsigned warpOffset = 0; // Actual first-row phase, including any top clipping.
+    ECS::SpriteView view;
+    SpriteInput input;
+    SpriteTarget target;
 };
 
 bool Is_Sprite_Capture_Active(const Surface* surface);
-bool Configure_Sprite(SpriteDraw& draw, const RLEBlitter& blitter, int alpha, unsigned short tint);
+enum class SpriteBlit { Direct, Rle };
+bool Configure_Sprite(SpriteDraw& draw, const RLEBlitter& blitter, int alpha, unsigned short tint, SpriteBlit path);
 bool Try_Queue_Sprite(const SpriteDraw& draw);
 // Zero available means only the signed Z samples borrow the packed target.
 // available is the resolved prefix. capacity also includes untouched trailing storage.
@@ -314,6 +316,7 @@ bool Try_Queue_Gradient_Line(Surface& dest, const Point2D& start, const Point2D&
     unsigned from, unsigned to, float& step, float& position);
 bool Try_Queue_Ellipse(Surface& dest, const Point2D& center, int rx, int ry,
     const Rect& clip, unsigned short color);
+bool Try_Queue_Extension_Raster(Surface& dest, const Rect& area, const std::uint32_t* pixels);
 bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
     const unsigned char* mask, int stride, int firstBit, unsigned short color, bool gray = false);
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
@@ -323,6 +326,10 @@ bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& project
 void Flush_Sprite_Batch();
 void Flush_Before_Plane_Release();
 bool Flush_Before_Surface_Access(const Surface* surface);
+// Only for internal synchronous copies. Resolve all pending draws, then
+// discard the returned address before unlocking. Never pass it to a caller,
+// plugin, writer thread or cache. An ordinary external Lock stays tracked.
+[[nodiscard]] const void* Lock_Frame_Copy(const Surface& surface, const Point2D& point);
 enum class PixelAccess { Read, Write };
 void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point, PixelAccess access);
 

@@ -90,9 +90,15 @@
 #include "house.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_lifetime.h"
+#include "game/ecs/capture_exit.h"
+#include "game/ecs/ordered_pass.h"
+#include "game/ecs/cell_signals.h"
 #include "game/engine_combat.h"
+#include "game/ecs/weapon_range.h"
 #include "game/common_space.h"
 #include "game/common_orders.h"
+#include "game/ecs/attack_move.h"
+#include "game/ecs/movement_path.h"
 #include "game/extensions/yrpp_a_spawn.h"
 #include "game/extensions/yrpp_a.h"
 #endif
@@ -486,6 +492,87 @@ bool FootClass::Is_In_Same_Zone(Coord const & coord) const
 	return(Map.Is_Same_Cell_Zone(cell2, cell1, zone, ((ObjectClass *)this)->Is_Moving_Onto_Bridge(), Map[cell1].IsUnderBridge, Is_Allowed_To_Leave_Map()));
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+Cell YR::ECS::MovementPath::Alternative(FootClass& actor,const TechnoTypeClass& type,Cell goal)
+{
+	auto& tile=Map[goal];
+	const auto move=actor.Can_Enter_Cell(&tile);
+	if (type.IsTrain) return CELL_NONE;
+
+	int distance=0;
+	if (move==MOVE_TEMP) {
+		distance=actor.Distance(Coord(goal));
+		const int close=actor.Team ? actor.Team->Stray_Distance() : Rule->CloseEnoughDistance;
+		if (distance<=close) return CELL_NONE;
+	} else if (move!=MOVE_NO || !tile.Cell_Building()) return CELL_NONE;
+
+	const auto zone=SimpleZone(type.MZone);
+	if (zone==MZONE_NONE) return CELL_NONE;
+	const bool burrowing=type.IsSubterranean && tile.Can_Burrow_Here();
+	const Cell origin=actor.Get_Cell();
+	const int region=Map.Get_Cell_Zone(&origin,zone,actor.IsOnBridge);
+	const Cell alternate=Map.Nearby_Location(goal,type.Speed,region,zone,actor.IsOnBridge,
+		Point2D(1,1),false,true,burrowing,true,origin);
+	if (alternate==CELL_NONE || !Map.Is_Valid(alternate)) return CELL_NONE;
+	if (!Accept(move,goal,alternate,distance,[&] {
+		return Search.Test_Cell_Walk(alternate,goal,&actor,Map[alternate].IsUnderBridge,
+			tile.IsUnderBridge,burrowing ? MZONE_NORMAL : MZONE_NONE);
+	})) return CELL_NONE;
+	return alternate;
+}
+
+YR::ECS::MovementPath::Result YR::ECS::MovementPath::Publish(
+	Window& path,int keep,const PathStruct* route) noexcept
+{
+	if (unsigned(keep)>=CONQUER_PATH_MAX) return {};
+	// A failed continuation has no last step. Retain the prefix already
+	// being driven, but do not use it to issue orders to the train's cars.
+	if (!route || !route->Cost || !route->Command || route->Length<2 ||
+		route->Length>AStarPathResult::MaxLength || route->Command[route->Length-1]!=FACING_NONE ||
+		unsigned(route->Command[0])>FACING_COUNT || unsigned(route->Command[route->Length-2])>FACING_COUNT) {
+		path[keep]=FACING_NONE;
+		return {};
+	}
+	const auto last=route->Command[route->Length-2];
+	const int count=(std::min)(route->Length,CONQUER_PATH_MAX-keep);
+	// The window may use all 24 slots. Consumption appends an END as space
+	// appears. A tunnel is a valid command but has no compass direction.
+	std::memmove(path+keep,route->Command,count*sizeof(path[0]));
+	return {true,last==FACING_COUNT ? FACING_NONE : FacingType((last+FACING_180)%FACING_COUNT)};
+}
+
+bool YR::ECS::MovementPath::Follow(UnitClass& leader,Cell next,FacingType behind)
+{
+	UnitClass* follower=leader.FollowingMe;
+	if (!follower || leader.IsFollowing || unsigned(behind)>=FACING_COUNT) return true;
+
+	// Keep the original straight formation, including after a turn. Only
+	// follow direct links. The live unit count bounds malformed cycles.
+	const CallbackRegistration owner(leader,TargetTracker);
+	const auto active=[&] { return owner.Current(TargetTracker) && leader.IsActive; };
+	int remaining=Units.Count();
+	while (follower && follower!=&leader && remaining-- > 0) {
+		next=::Adjacent_Cell(next,behind);
+		if (next==CELL_NONE || !Map.Is_Valid(next)) break;
+		AbstractClass* nav=follower->NavCom;
+		if (!nav || nav->Destination_Coord().As_Cell()!=next) {
+			const CallbackRegistration car(*follower,TargetTracker);
+			const auto linked=[&] {
+				return active() && car.Current(TargetTracker) && follower->IsActive;
+			};
+			follower->QueueMission(MISSION_MOVE,false);
+			if (!linked()) break;
+			follower->Assign_Destination(&Map[next]);
+			if (!linked()) break;
+			follower->Basic_Path(next);
+			if (!linked()) break;
+		}
+		follower=follower->FollowingMe;
+	}
+	return active();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004D3920
 bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 {
@@ -498,6 +585,60 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		if (avoidance) ++PathBench::Traffic::retries;
 	}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	using Movement=YR::ECS::MovementPath;
+	const auto* type=Techno_Type_Class();
+	if (!type || unsigned(type->MZone)>=MZONE_COUNT || cell==CELL_NONE || !Movement::Prefix(Path,path_offset)) {
+		Path[0]=FACING_NONE;
+		return false;
+	}
+	if (!path_offset) Path[0]=FACING_NONE;
+	if (!Is_In_Same_Zone(Coord(cell))) {
+		Path[0]=FACING_NONE;
+		return false;
+	}
+
+	const Cell goal=Movement::Alternative(*this,*type,cell);
+	if (goal!=CELL_NONE) {
+		const YR::ECS::CallbackRegistration subject(*this,TargetTracker);
+		Assign_Destination(&Map[goal]);
+		if (!subject.Current(TargetTracker) || !IsActive) return false;
+		// Assign_Destination may discard the old path. Follow_Path must
+		// never interpret the replacement END as a compass direction.
+		if (path_offset && !Movement::Prefix(Path,path_offset)) return false;
+		cell=goal;
+	}
+
+	Mark(MARK_UP);
+	if (!path_offset) Path[0]=FACING_NONE;
+	AStarPathResult result;
+	PathStruct* path;
+#ifdef YR_PATH_BENCHMARK
+	{
+		PathBench::Traffic::Scope search_phase(PathBench::Traffic::Search);
+		path=Find_Path(cell,result,path_offset,avoidance);
+	}
+#else
+	path=Find_Path(cell,result,path_offset,avoidance);
+#endif
+	// The x64 search returns its caller-owned PathStruct. Both the installed
+	// commands and follower direction must reflect the post-fixup view.
+	if (path && path->Cost) Fixup_Path(path);
+	const auto route=Movement::Publish(Path,path_offset,path);
+#ifdef YR_PATH_BENCHMARK
+	if (route.found) PathBench::Route("fixed",Fetch_ID(),path->Start,cell,path);
+#endif
+	Mark(MARK_DOWN);
+	PathDelay=0;
+
+	if (route.found) {
+		if (RTTI==RTTI_UNIT && Path[0]!=FACING_NONE &&
+			!Movement::Follow(*static_cast<UnitClass*>(this),cell,route.behind)) return false;
+		LastPathingCell=Get_Cell();
+		return true;
+	}
+	int maxdist;
+#else
 	static const MZoneType _simple_mzone[MZONE_COUNT] = {
 		MZONE_NORMAL,
 		MZONE_NORMAL,
@@ -537,12 +678,7 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		MZoneType mzone = _simple_mzone[Techno_Type_Class()->MZone];
 		bool check = Techno_Type_Class()->IsSubterranean && Map[cell].Can_Burrow_Here() ? true : false;
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Cell originCell = Get_Cell();
-		Cell nearby = Map.Nearby_Location(cell, Techno_Type_Class()->Speed, Map.Get_Cell_Zone(&originCell, mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, Get_Cell());
-#else
 		Cell nearby = Map.Nearby_Location(cell, Techno_Type_Class()->Speed, Map.Get_Cell_Zone(&Get_Cell(), mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, Get_Cell());
-#endif
 		maxdist = MAX(abs(nearby.X - cell.X), abs(nearby.Y - cell.Y));
 
 		if (nearby != CELL_NONE && ::Distance(Coord(cell), Coord(nearby)) < dist) {
@@ -559,12 +695,7 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 			MZoneType mzone = _simple_mzone[Techno_Type_Class()->MZone];
 			bool check = Techno_Type_Class()->IsSubterranean && Map[cell].Can_Burrow_Here() ? true : false;
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			Cell originCell = Get_Cell();
-			Cell nearby = Map.Nearby_Location(cell, Techno_Type_Class()->Speed, Map.Get_Cell_Zone(&originCell, mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, Get_Cell());
-#else
 			Cell nearby = Map.Nearby_Location(cell, Techno_Type_Class()->Speed, Map.Get_Cell_Zone(&Get_Cell(), mzone, IsOnBridge), mzone, IsOnBridge, Point2D(1, 1), false, true, check, true, Get_Cell());
-#endif
 
 			Assign_Destination(&Map[nearby]);
 			cell = nearby;
@@ -578,22 +709,9 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 
 	bool found = false;
 	PathStruct path1;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	AStarPathResult result;
-	auto & workpath = result.Moves;
-#ifdef YR_PATH_BENCHMARK
-	{
-		PathBench::Traffic::Scope search_phase(PathBench::Traffic::Search);
-		path = Find_Path(cell, result, path_offset, avoidance);
-	}
-#else
-	path = Find_Path(cell, result, path_offset, avoidance);
-#endif
-#else
 	FacingType workpath[200*10];
 
 	path = Find_Path(cell, &workpath[0], ARRAY_SIZE(workpath), MOVE_OK, path_offset, avoidance);
-#endif
 
 	if (path && path->Cost) {
 		memcpy(&path1, path, sizeof(path1));
@@ -602,9 +720,6 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 
 	if (found) {
 		Fixup_Path(&path1);
-#ifdef YR_PATH_BENCHMARK
-		PathBench::Route("fixed", Fetch_ID(), path1.Start, cell, &path1);
-#endif
 		memcpy(&Path[path_offset], &workpath[0], MIN(path->Length, ARRAY_SIZE(Path) - path_offset) * sizeof(Path[0]));
 	}
 
@@ -639,6 +754,8 @@ bool FootClass::Basic_Path(Cell cell, int path_offset, int avoidance)
 		LastPathingCell = Get_Cell();
 		return(true);
 	}
+
+#endif
 
 	PathDelay = Rule->PathDelay * TICKS_PER_MINUTE;
 
@@ -1364,6 +1481,15 @@ AbstractClass * FootClass::Approach_Target(bool force)
 
 			MZoneType mzone = Techno_Type_Class()->MZone;
 
+			// Resolve again at each candidate. A previous trajectory check may
+			// have called a provider or temporarily changed the shooter's mark.
+			const auto candidateWeapon = [&]() {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				return YR::ECS::WeaponAt(*this, primary);
+#else
+				return Get_Class_Weapon_Data(primary)->Weapon;
+#endif
+			};
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// The candidate loop is read-only for ordinary units. Close-range
 			// probes temporarily unmark the unit, so keep their original searches.
@@ -1378,8 +1504,7 @@ AbstractClass * FootClass::Approach_Target(bool force)
 			const int searchLimit = maxrange;
 			bool outward = false;
 			if (!found && !inrange && searchLimit >= CELL_LEPTON && !TarCom->Is_Foot()) {
-				const auto *slot = Get_Class_Weapon_Data(primary);
-				const auto *weapon = slot ? slot->Weapon : nullptr;
+				const auto *weapon = candidateWeapon();
 				if (weapon && weapon->Bullet && weapon->Range != -512 && weapon->MinimumRange > 0) {
 					const bool planar = weapon->Bullet->IsArcing || RTTI == RTTI_AIRCRAFT || In_Air();
 					outward = (planar ? Planar_Distance(TarCom) : Distance(TarCom)) < weapon->MinimumRange;
@@ -1429,7 +1554,7 @@ AbstractClass * FootClass::Approach_Target(bool force)
 					}
 
 					maxrange = Point_Distance((Point2D)trycoord, (Point2D)TarCom->Center_Coord());
-					if (In_Weapon_Range(trycoord, TarCom, Get_Class_Weapon_Data(primary)->Weapon) || (Techno_Type_Class()->CloseRange && (double)maxrange < 307.2)) {
+					if (In_Weapon_Range(trycoord, TarCom, candidateWeapon()) || (Techno_Type_Class()->CloseRange && (double)maxrange < 307.2)) {
 						trycell = trycoord.As_Cell();
 						if (Map.In_Local_Radar(trycell)) {
 							bool clear;
@@ -1467,7 +1592,7 @@ AbstractClass * FootClass::Approach_Target(bool force)
 									trycoord = Coord(trycell);
 
 									maxrange = Point_Distance((Point2D)trycoord, (Point2D)TarCom->Center_Coord());
-									if (In_Weapon_Range(trycoord, TarCom, Get_Class_Weapon_Data(primary)->Weapon) || (Techno_Type_Class()->CloseRange && (double)maxrange < 307.2)) {
+									if (In_Weapon_Range(trycoord, TarCom, candidateWeapon()) || (Techno_Type_Class()->CloseRange && (double)maxrange < 307.2)) {
 										if (Techno_Type_Class()->CloseRange) {
 											Mark(MARK_UP);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2290,28 +2415,54 @@ void FootClass::Per_Cell_Process(PCPType why)
 		cell = Get_Cell();
 		CellClass * cellptr = &Map[cell];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Keep the entered cell for both line gates and the following building
+		// effect. Visiting a horizontal trigger must not replace that cell.
+		const bool direct = cellptr->Tag && ((!cellptr->IsUnderBridge && !cellptr->WasUnderBridge) || IsOnBridge);
+		if (direct || cellptr->IsHorizontalLine || cellptr->IsVerticalLine || MapTags.Count()) {
+			const YR::ECS::CallbackRegistration entrant(*this, TargetTracker);
+			const auto raise = [&](TagClass& tag, TEventType event, Cell at) {
+				tag.Spring(event, this, at);
+				return entrant.Current(TargetTracker) && IsActive && !IsInLimbo;
+			};
+			if (direct) {
+				auto* const original = cellptr->Tag;
+				const auto entered = [&](TEventType event) {
+					return cellptr->Tag != original || raise(*original, event, cell);
+				};
+				if (!entered(TEVENT_PLAYER_ENTERED) || !entered(TEventType(59))) return;
+				if (RTTI == RTTI_INFANTRY && static_cast<InfantryClass*>(this)->Class->IsAgent &&
+					(!entered(TEventType(53)) || !entered(TEventType(54)))) return;
+			}
+			if (cellptr->IsHorizontalLine && !YR::ECS::CellSignals::Run<true>(
+				cell.Y, Map.MapRect.X, Map.MapRect.Width, [&](int x) {
+					auto* const tag = Map[Cell(x, cell.Y)].Tag;
+					return !tag || !tag->Is_Cross_Horizontal() || raise(*tag, TEVENT_CROSS_HORIZONTAL, Get_Cell());
+				})) return;
+			if (cellptr->IsVerticalLine && !YR::ECS::CellSignals::Run<false>(
+				cell.X, Map.MapRect.Y, Map.MapRect.Height, [&](int y) {
+					auto* const tag = Map[Cell(cell.X, y)].Tag;
+					return !tag || !tag->Is_Cross_Vertical() || raise(*tag, TEVENT_CROSS_VERTICAL, Get_Cell());
+				})) return;
+			if (MapTags.Count() && !YR::ECS::TagPass::RunWhile<false>(MapTags, [&](TagClass& tag) {
+				if (!tag.Is_Enters_Zone()) return true;
+				const Cell source = tag.Get_Position();
+				if (!Map.Is_Same_Cell_Zone(source, Destination_Coord().As_Cell(), Techno_Type_Class()->MZone,
+					Map[source].IsUnderBridge, Is_Moving_Onto_Bridge())) return true;
+				return raise(tag, TEVENT_ENTERS_ZONE, Destination_Coord().As_Cell());
+			})) return;
+		}
+#else
 		TagClass * tag = cellptr->Tag;
 		int x = cell.X;
 		int y = cell.Y;
 		if (((!cellptr->IsUnderBridge && !cellptr->WasUnderBridge) || IsOnBridge) && tag != NULL) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			const int entrant=Fetch_ID();
-			const auto entered=[&](TEventType event) {
-				if (cellptr->Tag!=tag) return true;
-				tag->Spring(event,this,cell);
-				return TargetTracker[entrant]==this && IsActive && !IsInLimbo;
-			};
-			if (!entered(TEVENT_PLAYER_ENTERED) || !entered(TEventType(59))) return;
-			if (RTTI==RTTI_INFANTRY && static_cast<InfantryClass*>(this)->Class->IsAgent &&
-				(!entered(TEventType(53)) || !entered(TEventType(54)))) return;
-#else
 			tag->Spring(TEVENT_PLAYER_ENTERED, this, Get_Cell());
 			tag->Spring((TEventType)0x3b, this, Get_Cell());
 			if (RTTI == RTTI_INFANTRY && ((InfantryClass *)this)->Class->IsAgent) {
 				tag->Spring((TEventType)0x35, this, Get_Cell());
 				tag->Spring((TEventType)0x36, this, Get_Cell());
 			}
-#endif
 		}
 
 		if (cellptr->IsHorizontalLine) {
@@ -2348,6 +2499,7 @@ void FootClass::Per_Cell_Process(PCPType why)
 			}
 		}
 
+#endif
 		BuildingClass * building = cellptr->Cell_Building();
 		if (building != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2413,20 +2565,28 @@ void FootClass::Per_Cell_Process(PCPType why)
 // FUNCTION: GAMEMD 0x004D8F40
 void FootClass::Override_Mission(MissionType mission, AbstractClass * tarcom, AbstractClass * navcom)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::MissionState::Override(*this,mission,tarcom,navcom);
+#else
 	SuspendedNavCom = NavCom;
 	BASECLASS::Override_Mission(mission, tarcom, navcom);
 
 	Assign_Destination(navcom);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004D8F80
 bool FootClass::Restore_Mission(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::MissionState::Resume(*this);
+#else
 	if (BASECLASS::Restore_Mission()) {
 		Assign_Destination(SuspendedNavCom);
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004D8FB0
@@ -4102,10 +4262,12 @@ Coord FootClass::Destination_Coord(TechnoClass * docker) const
 bool FootClass::Captured(HouseClass * newowner, bool announce)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!newowner || !House || newowner==House) return false;
+	const YR::ECS::CaptureTurn turn(*this);
 	const auto* previousHouse=House;
 	YR::Common::Engine::OwnerTransfer transfer(*this, newowner);
 	bool resetOrders = false;
-	if (previousHouse && newowner && !previousHouse->Is_Human_Player() && newowner->Is_Human_Player()) {
+	if (!previousHouse->Is_Human_Player() && newowner->Is_Human_Player()) {
 		IsScanLimited = false;
 		ShouldEnterAbsorber = ShouldEnterOccupiable = ShouldGarrisonStructure = false;
 		const MissionType mission = Get_Mission();
@@ -4132,12 +4294,23 @@ bool FootClass::Captured(HouseClass * newowner, bool announce)
 	if (Techno_Type_Class()->SensorsSight != 0) {
 		RemoveSensorsAt(PositionCell);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool changed=BASECLASS::Captured(newowner, true);
+	// A failed handoff can mean the loss trigger transferred or removed
+	// this object. Only the original registration may restore its sensors.
+	if (!turn.Current(changed ? newowner : previousHouse)) return false;
+	if (changed) {
+#else
 	if (BASECLASS::Captured(newowner, true)) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (HasParkingOrder()) Parking = {};
 #endif
 		if (House->IsHuman && Team != NULL) {
 			Team->Remove(this, -1, false);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!turn.Current(newowner)) return false;
+#endif
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Keep return-to-base and docking orders chosen during the transfer.
@@ -4157,8 +4330,11 @@ bool FootClass::Captured(HouseClass * newowner, bool announce)
 		transfer.Commit();
 		// Close ownership and sensor accounting before a type change can
 		// remove sensors or replace the new owner's type counters.
-		if (previousHouse && House==newowner && GameExtensions::Modules::transitionsActive)
+		if (!turn.Current(newowner)) return false;
+		if (GameExtensions::Modules::transitionsActive) {
 			GameExtensions::Modules::ApplyTransitions(*this,previousHouse);
+			if (!turn.Current(newowner)) return false;
+		}
 #endif
 		return(true);
 	}
@@ -5459,6 +5635,9 @@ void FootClass::AbortMotion(void)
 // FUNCTION: GAMEMD 0x004DF0E0
 int FootClass::RespondMegaEventMission(void * data)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::AttackMove::Receive(*this,static_cast<const EventClass*>(data)->Data.MegaMission);
+#else
 	EventClass * event = (EventClass *)data;
 	int mission = event->Data.MegaMission.Mission;
 	if (mission == MISSION_ATTACK_MOVE) {
@@ -5483,6 +5662,7 @@ int FootClass::RespondMegaEventMission(void * data)
 		ClearMegaMissionData();
 	}
 	return mission;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004DF1A0
@@ -5546,23 +5726,11 @@ bool FootClass::MegaMissionIsAttackMove(void) const
 // FUNCTION: GAMEMD 0x004DF320
 bool FootClass::ContinueMegaMission(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::AttackMove::Resume(*this);
+#else
 	bool result = true;
 	HasAttackMoveTarget = false;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	using YR::Common::Combat::Engine::Identity;
-	const Identity self(this);
-	auto* goal=MegaDestination ? MegaDestination : MegaTarget;
-	const auto mission=MegaDestination ? MISSION_MOVE : MISSION_ATTACK;
-	if (goal) {
-		if (!YR::Common::Orders::Accepts(*this,mission)) return false;
-		QueueMission(mission,true);
-		if (!self.Matches(this) || !IsActive || IsInLimbo || Strength<=0 ||
-			!MegaMissionIsAttackMove() || (MegaDestination ? MegaDestination : MegaTarget)!=goal ||
-			(MissionQueue!=mission && CurrentMission!=mission)) return false;
-		if (mission==MISSION_MOVE) Assign_Destination(goal,true); else Assign_Target(goal);
-		return self.Matches(this);
-	}
-#endif
 	if (MegaDestination) {
 		QueueMission(MISSION_MOVE, true);
 		Assign_Destination(MegaDestination, true);
@@ -5574,38 +5742,73 @@ bool FootClass::ContinueMegaMission(void)
 		result = false;
 	}
 	return(result);
+#endif
 }
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void YR::ECS::AttackMove::Update(FootClass& unit)
+{
+    if (!unit.MegaMissionIsAttackMove()) return;
+    if (unit.CurrentMission!=MISSION_MOVE && unit.CurrentMission!=MISSION_ATTACK) {
+        if (unit.CurrentMission==MISSION_UNLOAD && unit.RTTI==RTTI_UNIT &&
+            static_cast<UnitClass&>(unit).Class->IsSimpleDeployer) return;
+        unit.ContinueMegaMission();
+        return;
+    }
+    const Order order(unit);
+    if (!order.Goal()) {
+        unit.ClearMegaMissionData();
+        return;
+    }
+    if (GameExtensions::Battle::FollowRoute(unit) || !order.Current(unit) || !unit.Is_Weapon_Equipped()) return;
+
+    // Only the native indexed threat query may replace an incidental target.
+    // Keep the follow-route veto, slot policy and targeting deadline intact.
+    auto* prior=unit.TarCom;
+    if (prior && prior!=order.target && prior->Is_Techno() &&
+        !static_cast<TechnoClass*>(prior)->Is_Weapon_Equipped() && WeaponAt(unit,0) &&
+        GameExtensions::Battle::Special::RuleValue(unit,YR_B_COMBAT_ATTACK_MOVE_REFRESH,0,0,1)) {
+        const int priorId=prior->ID;
+        auto* next=unit.Greatest_Threat(THREAT_RANGE,Coord(unit.Position),false);
+        if (!order.Current(unit) || unit.TarCom!=prior ||
+            !order.subject.Current(TargetTracker,prior,priorId)) return;
+        if (next && next->Is_Techno() &&
+            static_cast<TechnoClass*>(next)->Techno_Type_Class()!=static_cast<TechnoClass*>(prior)->Techno_Type_Class()) {
+            const auto* secondary=WeaponAt(unit,1);
+            const auto* primary=WeaponAt(unit,0);
+            if (!secondary || !secondary->NeverUse || (primary && secondary->Range<=primary->Range)) {
+                unit.TarCom=nullptr;
+                unit.HasAttackMoveTarget=false;
+                GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(unit);
+            }
+        }
+    }
+
+    if (!order.destination && unit.InAuxiliarySearchRange(order.target)) return;
+    if (unit.HasAttackMoveTarget && unit.TarCom && unit.InAuxiliarySearchRange(unit.TarCom)) return;
+    if (!order.destination || unit.HasAttackMoveTarget) {
+        unit.TarCom=nullptr;
+        GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(unit);
+    }
+    const bool acquired=unit.Target_Something_Nearby(Coord(unit.Position),THREAT_RANGE);
+    if (!order.Current(unit)) return;
+    if (acquired) {
+        unit.QueueMission(MISSION_ATTACK,true);
+        if (order.Current(unit) && (unit.MissionQueue==MISSION_ATTACK || unit.CurrentMission==MISSION_ATTACK))
+            unit.HasAttackMoveTarget=true;
+    } else if (!order.destination) {
+        unit.TarCom=order.target;
+        GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(unit);
+    }
+}
+#endif
 
 // FUNCTION: GAMEMD 0x004DF3A0
 void FootClass::UpdateAttackMove(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Refresh interrupted attack-move orders, except an explicit simple deploy.
-	if (!MegaMissionIsAttackMove()) return;
-	if (CurrentMission!=MISSION_MOVE && CurrentMission!=MISSION_ATTACK) {
-		if (CurrentMission==MISSION_UNLOAD && RTTI==RTTI_UNIT &&
-			static_cast<UnitClass*>(this)->Class->IsSimpleDeployer) return;
-		ContinueMegaMission();
-		return;
-	}
-	if (!MegaDestination && !MegaTarget) { ClearMegaMissionData(); return; }
-	if (GameExtensions::Battle::FollowRoute(*this)) return;
-	if (!Is_Weapon_Equipped()) return;
-    // Refresh only an unarmed incidental target, on the existing targeting
-    // timer. The indexed native threat search remains the sole selector.
-    if (TarCom && TarCom!=MegaTarget && TarCom->Is_Techno() &&
-        !static_cast<TechnoClass*>(TarCom)->Is_Weapon_Equipped() && PrimaryWeapon &&
-        GameExtensions::Battle::Special::RuleValue(*this,YR_B_COMBAT_ATTACK_MOVE_REFRESH,0,0,1)) {
-        auto* next=Greatest_Threat(THREAT_RANGE,Coord(Position),false);
-        if (next && next->Is_Techno() &&
-            static_cast<TechnoClass*>(next)->Techno_Type_Class()!=static_cast<TechnoClass*>(TarCom)->Techno_Type_Class() &&
-            (!SecondaryWeapon || !SecondaryWeapon->NeverUse || SecondaryWeapon->Range<=PrimaryWeapon->Range)) {
-            TarCom=nullptr;
-            HasAttackMoveTarget=false;
-            GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(*this);
-        }
-    }
-#endif
+	YR::ECS::AttackMove::Update(*this);
+#else
 	if (MegaDestination) {
 		if (HasAttackMoveTarget) {
 			if (InAuxiliarySearchRange(TarCom)) {
@@ -5635,11 +5838,15 @@ void FootClass::UpdateAttackMove(void)
 			GameExtensions::TechnoPolicy::ResetGattlingOnRetarget(*this);
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004DF4B0
 bool FootClass::RefreshMegaMission(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::AttackMove::Refresh(*this);
+#else
 	bool result = false;
 	if (MegaMission == MISSION_ATTACK_MOVE) {
 		if (HasAttackMoveTarget) {
@@ -5653,6 +5860,7 @@ bool FootClass::RefreshMegaMission(void)
 		}
 	}
 	return(result);
+#endif
 }
 
 

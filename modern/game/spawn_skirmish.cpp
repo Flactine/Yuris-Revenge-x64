@@ -242,7 +242,7 @@ bool PrepareSkirmish(Config& config)
             if (i >= humans) return Fail(L"A computer player cannot be an observer.");
             continue;
         }
-        if (slot.country >= HouseTypes.Count() || (slot.country >= 0 && HouseTypes[slot.country]->IsMultiplayPassive))
+        if (slot.country >= ECS::Country::Slots || slot.country >= HouseTypes.Count() || (slot.country >= 0 && HouseTypes[slot.country]->IsMultiplayPassive))
             return Fail(L"A requested country is unavailable or passive.");
         if (i >= humans) {
             ai.Countries[i] = LobbyChoice(slot.country);

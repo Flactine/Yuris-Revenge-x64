@@ -128,8 +128,8 @@ class TechnoClass : public RadioClass
 		int LastFireBulletFrame;
 		int CurrentTurretNumber;
 		int unknown_int_128;
-		AnimClass * BehindAnim;
-		AnimClass * DeployAnim;
+		YR_ANIM_LINK(BehindAnim, false);
+		YR_ANIM_LINK(DeployAnim, false);
 		bool InAir;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		YR_OBJECT_LINK(BuildingLightClass, MobileLight);
@@ -148,7 +148,7 @@ class TechnoClass : public RadioClass
 		int SpawnParent, SpawnSlot, SpawnDelay, SpawnRounds;
 		unsigned long long SpawnMask;
 		int SquadHead, SquadNext, SquadPlan;
-		YR_OBJECT_LINK(AnimClass, SquadMarker);
+		YR_ANIM_LINK(SquadMarker, false);
 #endif
 		int CurrentWeaponNumber;
 		int CurrentRanking;
@@ -180,7 +180,7 @@ class TechnoClass : public RadioClass
 		bool Deactivated;
 		YR_OBJECT_LINK(TechnoClass, DrainTarget);
 		YR_OBJECT_LINK(TechnoClass, DrainingMe);
-		AnimClass * DrainAnim;
+		YR_ANIM_LINK(DrainAnim, false);
 		bool Disguised;
 		unsigned DisguiseCreationFrame;
 		CDTimerClass<FrameTimerClass> InfantryBlinkTimer;
@@ -255,7 +255,7 @@ class TechnoClass : public RadioClass
 		YR_OBJECT_LINK(CaptureManagerClass, CaptureManager);
 		YR_OBJECT_LINK(TechnoClass, MindControlledBy);
 		bool MindControlledByAUnit;
-		AnimClass * MindControlRingAnim;
+		YR_ANIM_LINK(MindControlRingAnim, false);
 		HouseClass * MindControlledByHouse;
 		YR_OBJECT_LINK(SpawnManagerClass, SpawnManager);
 		YR_OBJECT_LINK(TechnoClass, SpawnOwner);
@@ -439,7 +439,7 @@ class TechnoClass : public RadioClass
 		YR_OBJECT_LINK(TechnoClass, QueueUpToEnter);
 		unsigned EMPLockRemaining;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		AnimClass * EMPAnim;
+		YR_ANIM_LINK(EMPAnim, false);
 		bool EMPDeactivated, EMPWasHarvesting;
 #endif
 		unsigned ThreatPosed;

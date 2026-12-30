@@ -15,7 +15,7 @@ void AddPower(HouseClass &owner, int amount);
 void Super(HouseClass &owner, int superIndex, Cell location, bool active);
 void Reverse(TechnoClass &building, TechnoTypeClass const &original);
 void Pair(TechnoClass &subject, int specific, HouseClass *actor, TechnoClass *source);
-void Damage(ObjectClass &subject, TechnoClass *source, HouseClass *killer, bool fatal);
+void DamageEvent(ObjectClass &subject, int event, HouseClass *actor, TechnoClass *source);
 int Count(HouseClass const &owner, TechnoTypeClass const &type);
 void Track(HouseClass &owner, TechnoTypeClass const &type, int delta);
 bool Event(TEventClass &entry, int raised, HouseClass const *owner, ObjectClass const *object,

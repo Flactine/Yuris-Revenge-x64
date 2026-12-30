@@ -28,6 +28,7 @@
 #include "_rules.h"
 #include "voc.h"
 #include "game/engine_combat.h"
+#include "game/ecs/ammunition.h"
 #include "warhead.h"
 #include "_warhead.h"
 #include "weapon.h"
@@ -970,22 +971,22 @@ void TechnoPolicy::FireBurstNoDelay(TechnoClass& shooter, AbstractClass* target,
 
 void TechnoPolicy::FreezeTimers(TechnoClass& techno, bool underEMP, bool underTemporal) noexcept
 {
-    if (!rules.ready || !Enabled()) return;
+    if ((!underEMP && !underTemporal) || !rules.ready || !Enabled()) return;
+    const YR::ECS::WeaponTimers clocks(techno);
+    if (!clocks.Running()) return;
     const auto* type = techno.Techno_Type_Class();
     if (!type) return;
+    // Read this unit's flags once. Explicit false overrides the global bit.
+    const auto* entry = FindEntry(type,-1);
+    const unsigned configured = entry ? entry->flags & timerFlags : 0;
     const auto pauses = [&](unsigned set, unsigned value) noexcept {
-        const unsigned configured = TypeFlags(type,set | value);
-        return (configured & set) ? (configured & value) != 0 :
-            (rules.globalFlags & value) != 0;
+        return ((configured & set ? configured : rules.globalFlags) & value) != 0;
     };
-    if ((underEMP && pauses(PH_NO_REARM_UNDER_EMP_SET,PH_NO_REARM_UNDER_EMP)) ||
-        (underTemporal && pauses(PH_NO_REARM_TEMPORAL_SET,PH_NO_REARM_TEMPORAL))) {
-        techno.Arm.Freeze();
-    }
-    if ((underEMP && pauses(PH_NO_RELOAD_UNDER_EMP_SET,PH_NO_RELOAD_UNDER_EMP)) ||
-        (underTemporal && pauses(PH_NO_RELOAD_TEMPORAL_SET,PH_NO_RELOAD_TEMPORAL))) {
-        techno.ReloadTimer.Freeze();
-    }
+    clocks.Pause(
+        (underEMP && pauses(PH_NO_REARM_UNDER_EMP_SET,PH_NO_REARM_UNDER_EMP)) ||
+        (underTemporal && pauses(PH_NO_REARM_TEMPORAL_SET,PH_NO_REARM_TEMPORAL)),
+        (underEMP && pauses(PH_NO_RELOAD_UNDER_EMP_SET,PH_NO_RELOAD_UNDER_EMP)) ||
+        (underTemporal && pauses(PH_NO_RELOAD_TEMPORAL_SET,PH_NO_RELOAD_TEMPORAL)));
 }
 
 bool TechnoPolicy::EngineerRenovate(BuildingClass& building, const TechnoTypeClass* engineer) noexcept

@@ -1,11 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "production_dispatch.h"
+#include "production_cash.h"
+#include <optional>
 #include <new>
 #include <type_traits>
 #include <vector>
 
 namespace GameExtensions::ProductionCallbacks {
+// Order data belongs to the provider until its next reset. No provider
+// pointer can cross a later counter query, settlement or production event.
+template<class Epoch>
+std::optional<YR_CashOrderV1> Cash(const YR_ProductionCashV1* api,const char* type,Epoch&& revision) {
+    if (!api || !api->order) return {};
+    const auto before=revision();
+    const auto* answer=api->order(api->state,type);
+    if (!answer || before!=revision()) return {};
+    return *answer;
+}
+
 // Synchronous borrowed callback. No HouseClass address crosses the boundary,
 // and a nested query has its own counter view instead of changing a global.
 template<class Owner>

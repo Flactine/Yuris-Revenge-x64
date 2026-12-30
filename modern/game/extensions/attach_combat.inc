@@ -220,11 +220,14 @@ static bool Received(TechnoClass& u,TechnoClass*& source,const WarheadTypeClass*
         if (source && (!attacker.Matches(source) || !source->IsActive || source->Strength<=0)) source=nullptr;
         return true;
     };
+    const auto* firingHouse=source ? source->House : nullptr;
     if (!house && source) house=source->House;
     if (Live(source) && (!Scope::top || Scope::top->depth<16)) {
         try { Defend(u,*source,wh,house,loss,false); } catch (...) {}
         if (!valid()) return false;
-        if (source && source!=&u && Live(source)) {
+        // A capture during reflection cannot heal the newly hostile unit.
+        // The caller retains the original house for kill accounting.
+        if (source && source!=&u && source->House==firingHouse && Live(source)) {
             try { Drain(u,*source,loss); } catch (...) {}
             if (!valid()) return false;
         }

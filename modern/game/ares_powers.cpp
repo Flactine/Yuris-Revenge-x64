@@ -496,7 +496,6 @@ static bool Select(SuperClass &sw, Cell const &cell, bool player)
             auto where = Map[cell].Center_Coord();
             where.Z += (Map[cell].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0) + sw.Class->SW.AnimationHeight;
             sw.Animation = new AnimClass(anim, where, 0, 1, ShapeFlags_Type(0x600), 0, false);
-            if (sw.Animation) AnimPtrTracker.Add(&sw);
         }
         Map.IsTargettingMode = SuperWeaponType(next);
     }

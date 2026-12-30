@@ -21,6 +21,11 @@ using FrameConsumer = std::function<void(const FrameView&)>;
 // A source invokes the consumer synchronously at most once, with a read-only
 // top-down RGB565 view. It releases the view and its locks before returning.
 using FrameSource = std::function<bool(const FrameConsumer&)>;
+// Only the process-lifetime reader is registered. Its frame and the consumer
+// are synchronous loans, never retained by the window or the render worker.
+using FrameReader = bool (*)(const FrameConsumer&);
+enum class FrameIntent { Repaint, Immediate, Deferred };
+enum class DispatchResult { Unattached, NoReader, Busy, Dispatched };
 
 class FrameMutex {
 public:
@@ -84,16 +89,16 @@ class Host {
 public:
     // Construct the host on the HWND's thread; it attaches/detaches the callback. It returns the logical
     // size of a successfully presented frame, or an empty size on failure.
-    using Present = SIZE (*)(void* context, HWND window, SIZE client, const FrameSource& source);
+    using Present = SIZE (*)(void* context, HWND window, SIZE client, const FrameSource& source, FrameIntent intent);
 
-    bool Attach(HWND window, SIZE logical, Present present, void* context)
+    bool Attach(HWND window, SIZE logical, Present present, void* context, FrameReader reader = nullptr)
     {
         if (ownerThread_ != GetCurrentThreadId() || !window || logical.cx <= 0 || logical.cy <= 0 || !present
             || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return false;
         {
             const std::lock_guard lock(mutex_);
             if (endpoint_.window) return false;
-            endpoint_ = {window, logical, present, context, ++attachment_};
+            endpoint_ = {window, logical, present, context, ++attachment_, reader};
         }
         InvalidateRect(window, nullptr, FALSE);
         return true;
@@ -159,34 +164,53 @@ public:
         return true;
     }
 
-    bool On_Paint(HWND window, const FrameSource& source)
+    // An engine frame does not require a window invalidation or message pump.
+    // Both entries share one exclusion gate and one viewport publication rule.
+    DispatchResult Submit(HWND window, FrameIntent intent)
     {
-        if (ownerThread_ != GetCurrentThreadId()) return false;
-        const auto endpoint = Read_Endpoint(window);
-        if (!endpoint.window || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return false;
-        // Validate without an HDC. The window's application drawing is entirely in Present.
-        ValidateRect(window, nullptr);
-        if (painting_ || IsIconic(window)) return true;
+        return Dispatch(window, intent, nullptr);
+    }
 
+    bool On_Paint(HWND window, const FrameSource& source = {})
+    {
+        const auto result = Dispatch(window, FrameIntent::Repaint, source ? &source : nullptr);
+        return result != DispatchResult::Unattached && result != DispatchResult::NoReader;
+    }
+
+private:
+    DispatchResult Dispatch(HWND window, FrameIntent intent, const FrameSource* overrideSource)
+    {
+        if (ownerThread_ != GetCurrentThreadId()) return DispatchResult::Unattached;
+        const auto endpoint = Read_Endpoint(window);
+        if (!endpoint.window || GetWindowThreadProcessId(window, nullptr) != ownerThread_)
+            return DispatchResult::Unattached;
+        if (!overrideSource && !endpoint.reader) return DispatchResult::NoReader;
+        // Always acknowledge a real WM_PAINT, even when nested inside Present.
+        // A rejected engine submission must not swallow a pending window update.
+        if (intent == FrameIntent::Repaint) ValidateRect(window, nullptr);
+        if (painting_ || IsIconic(window)) return DispatchResult::Busy;
         RECT client{};
-        if (!GetClientRect(window, &client) || IsRectEmpty(&client)) return true;
+        if (!GetClientRect(window, &client) || IsRectEmpty(&client)) return DispatchResult::Busy;
 
         const PaintScope paint(painting_);
-        const SIZE logical = endpoint.present(endpoint.context, window, {client.right, client.bottom}, source);
+        if (intent != FrameIntent::Repaint) ValidateRect(window, nullptr);
+        const FrameSource reader(endpoint.reader);
+        const SIZE logical = endpoint.present(endpoint.context, window, {client.right, client.bottom},
+            overrideSource ? *overrideSource : reader, intent);
         if (logical.cx > 0 && logical.cy > 0) {
             const std::lock_guard lock(mutex_);
             if (endpoint_.attachment == endpoint.attachment) endpoint_.logical = logical;
         }
-        return true;
+        return DispatchResult::Dispatched;
     }
 
-private:
     struct Endpoint {
         HWND window{};
         SIZE logical{};
         Present present{};
         void* context{};
         std::uint64_t attachment{};
+        FrameReader reader{};
         bool allowUpscale = true;
     };
 

@@ -117,12 +117,37 @@ class VxlBenchmarkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing navigation"):
             bench.validate(SimpleNamespace(ecs_workers=2), {}, [], "")
 
+    def test_slow_intervals_match_prior_present_and_next_join(self):
+        gaps = [1000] * 21
+        gaps[2], gaps[-1] = 7000, 9000
+        timing = [dict(present_us=0, input_to_present_us=100) for _ in range(22)]
+        timing[2]["present_us"], timing[20]["present_us"] = 4000, 1000
+        timing[3]["input_to_present_us"], timing[21]["input_to_present_us"] = 2100, 6000
+        counts = [dict(overlap_join_us=0) for _ in timing]
+        counts[3]["overlap_join_us"], counts[21]["overlap_join_us"] = 300, 600
+        self.assertEqual(bench.slow_present_gaps(gaps, timing, counts), dict(samples=2, gap_mean_ms=8.0,
+            previous_present_mean_ms=2.5, previous_present_majority=1, input_to_present_mean_ms=4.05,
+            join_mean_ms=0.45))
+        self.assertIsNone(bench.slow_present_gaps(gaps, timing, [])["join_mean_ms"])
+        self.assertIsNone(bench.slow_present_gaps(gaps, timing[1:], counts))
+        for field in ("present_deferred", "present_fallback", "present_retry_us"):
+            with self.subTest(field=field):
+                partial = timing.copy()
+                partial[2] = dict(timing[2], **{field: 1})
+                self.assertIsNone(bench.slow_present_gaps(gaps, partial, counts))
+        timing[2].update(present_deferred=1, present_retry_us=3000, present_probe_us=1000)
+        tail = bench.slow_present_gaps(gaps, timing, counts)
+        self.assertEqual(tail["previous_present_mean_ms"], 2.0)
+        self.assertEqual(tail["previous_present_majority"], 0)
+
     def test_frame_pipeline_selection_and_observation(self):
         self.assertEqual(bench.pipeline_environment(None), {})
         self.assertEqual(bench.pipeline_environment("sync"), {})
         self.assertEqual(bench.pipeline_environment("sealed"), {"YR_X64_SEALED_FRAME": "1"})
         self.assertEqual(bench.pipeline_environment("staged"), {
             "YR_X64_SEALED_FRAME": "1", "YR_X64_GPU_PREPARE": "2", "YR_X64_DEFER_PRESENT": "1"})
+        self.assertEqual(bench.pipeline_environment("overlap"), {
+            "YR_X64_SEALED_FRAME": "1", "YR_X64_DEFER_PRESENT": "1", "YR_X64_FRAME_OVERLAP": "1"})
         with self.assertRaises(ValueError):
             bench.pipeline_environment("unknown")
         with self.assertRaises(ValueError):
@@ -135,6 +160,107 @@ class VxlBenchmarkTests(unittest.TestCase):
         summary = bench.pipeline_stats("staged", counts)
         self.assertEqual(summary["observed"], "staged")
         self.assertEqual(summary["events"], counts)
+
+    def test_overlap_requires_completed_work_and_current_counters(self):
+        counts = dict.fromkeys(bench.PIPELINE_FIELDS, 0)
+        with self.assertRaisesRegex(ValueError, "Missing frame overlap counters"):
+            bench.pipeline_stats("overlap", counts)
+        counts.update(dict.fromkeys(bench.OVERLAP_FIELDS, 0))
+        self.assertEqual(bench.pipeline_stats("overlap", counts)["observed"], "sync")
+        counts.update(world_sealed=4, overlap_started=3, overlap_discarded=3, overlap_busy=1)
+        self.assertEqual(bench.pipeline_stats("overlap", counts)["observed"], "sealed")
+        counts.update(overlap_completed=1, overlap_discarded=2, overlap_join_us=47, overlap_work_us=1820)
+        result = bench.pipeline_stats("overlap", counts)
+        self.assertEqual(result["observed"], "overlap")
+        self.assertEqual(result["events"], counts)
+        for missing in bench.OVERLAP_FIELDS:
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "Missing frame overlap counters"):
+                bench.pipeline_stats("overlap", {key: value for key, value in counts.items() if key != missing})
+        with self.assertRaisesRegex(ValueError, "Invalid frame overlap counters"):
+            bench.pipeline_stats("overlap", dict(counts, overlap_completed=-1))
+
+    def test_optional_pipeline_diagnostics_and_timing_bounds(self):
+        counts = dict.fromkeys(bench.PIPELINE_FIELDS + bench.OVERLAP_FIELDS, 0)
+        counts.update(world_sealed=1, overlap_started=1, overlap_completed=1, overlap_work_us=1200)
+        counts.update(dict.fromkeys(bench.COLOR_COPY_FIELDS, 1))
+        counts.update(overlap_schedule_us=80, overlap_before_join_us=700)
+        self.assertEqual(bench.pipeline_stats("overlap", counts)["events"], counts)
+        for missing in bench.OVERLAP_TIMING_FIELDS + bench.COLOR_COPY_FIELDS:
+            with self.subTest(missing=missing):
+                older = {key: value for key, value in counts.items() if key != missing}
+                self.assertEqual(bench.pipeline_stats("overlap", older)["events"], older)
+        for field in bench.OVERLAP_TIMING_FIELDS + bench.COLOR_COPY_FIELDS:
+            for value in (-1, 0.5, True):
+                with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                    bench.pipeline_stats("overlap", dict(counts, **{field: value}))
+        for value in (0, counts["overlap_work_us"]):
+            bench.pipeline_stats("overlap", dict(counts, overlap_before_join_us=value))
+        with self.assertRaisesRegex(ValueError, "overlap timing"):
+            bench.pipeline_stats("overlap", dict(counts, overlap_before_join_us=1201))
+
+    def test_saved_pipeline_checks_reported_events_and_enriches_older_summaries(self):
+        counts = dict.fromkeys(bench.PIPELINE_FIELDS + bench.OVERLAP_FIELDS, 0)
+        counts.update(world_sealed=1, overlap_started=1, overlap_completed=1, overlap_work_us=100)
+        rows = [dict(tick=tick, **counts, overlap_schedule_us=10, overlap_before_join_us=50,
+                     **dict.fromkeys(bench.COLOR_COPY_FIELDS, 1)) for tick in (1, 2)]
+        old = bench.pipeline_stats("overlap", {key: value * 2 for key, value in counts.items()})
+        checked = bench.checked_pipeline_capture(dict(old, render_size=[1920, 1080]), rows, 2)
+        self.assertEqual(checked["render_size"], [1920, 1080])
+        self.assertEqual(checked["events"]["overlap_schedule_us"], 20)
+        self.assertEqual(checked["events"]["overlap_before_join_us"], 100)
+        self.assertTrue(all(checked["events"][key] == 2 for key in bench.COLOR_COPY_FIELDS))
+        self.assertNotIn("color_full_untracked", old["events"])
+        self.assertEqual(bench.checked_pipeline_capture(checked, rows, 2), checked)
+        for field, value in (("color_full_untracked", 1), ("overlap_schedule_us", 0),
+                             ("world_copy_bytes", 1), ("world_color_seed", True),
+                             ("unrecorded", 0)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "inconsistent"):
+                bench.checked_pipeline_capture({**old, "events": {**old["events"], field: value}}, rows, 2)
+        # Verify individual ticks, so positive totals cannot mask bad timing
+        # or negative counts. Reported future fields must also match the CSV.
+        future = {**old, "events": {**old["events"], "future_event": 3}}
+        with_future = [{**row, "future_event": i} for i, row in enumerate(rows, 1)]
+        self.assertEqual(bench.checked_pipeline_capture(future, with_future, 2)["events"]["future_event"], 3)
+        for bad in ([dict(rows[0], overlap_before_join_us=101), dict(rows[1], overlap_before_join_us=0)],
+                    [dict(rows[0], color_full_untracked=-1), dict(rows[1], color_full_untracked=3)],
+                    [rows[1], rows[0]]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                bench.checked_pipeline_capture(old, bad, 2)
+        # The same compatibility applies to earlier sealed/staged captures.
+        staged = bench.pipeline_stats("staged", {key: counts[key] * 2 for key in bench.PIPELINE_FIELDS})
+        staged_rows = [{key: value for key, value in row.items() if key not in bench.OVERLAP_FIELDS
+                        + bench.OVERLAP_TIMING_FIELDS} for row in rows]
+        self.assertEqual(bench.checked_pipeline_capture(staged, staged_rows, 2)["events"]["world_color_seed"], 2)
+
+    def test_pipeline_alias_and_child_environment_are_isolated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "ra2md.mix").touch()
+            exe = root / "bench.exe"
+            exe.write_bytes(b"YR_ZEP_BENCH_SCENE world_sealed " + " ".join(bench.OVERLAP_FIELDS).encode("ascii"))
+            inherited = dict(YR_X64_GPU_PREPARE="2", YR_X64_FRAME_OVERLAP="0", yr_stale="1", KEEP_ME="yes")
+            for option, mode in (("--pipeline", "overlap"), ("--frame-pipeline", "overlap"),
+                                 ("--frame-pipeline", "staged"), ("--pipeline", "sync")):
+                argv = ["bench-zep.py", "--game", str(root), "--exe", str(exe),
+                        "--output", str(root / f"results-{option}-{mode}"), option, mode]
+                with self.subTest(option=option, mode=mode), mock.patch.dict("os.environ", inherited), \
+                        mock.patch("sys.argv", argv), mock.patch("subprocess.run") as launch, \
+                        mock.patch.object(bench, "report") as report:
+                    bench.main()
+                    launch.assert_called_once()
+                    env = launch.call_args.kwargs["env"]
+                    self.assertEqual(env["KEEP_ME"], "yes")
+                    self.assertNotIn("yr_stale", env)
+                    for key in ("YR_X64_SEALED_FRAME", "YR_X64_GPU_PREPARE", "YR_X64_DEFER_PRESENT",
+                                "YR_X64_FRAME_OVERLAP"):
+                        self.assertEqual(env.get(key), bench.pipeline_environment(mode).get(key))
+                    self.assertEqual(report.call_args.args[0].frame_pipeline, mode)
+            exe.write_bytes(b"YR_ZEP_BENCH_SCENE world_sealed")
+            with mock.patch("sys.argv", argv[:-1] + ["overlap"]), mock.patch("subprocess.run") as launch, \
+                    mock.patch("sys.stderr"):
+                with self.assertRaises(SystemExit):
+                    bench.main()
+                launch.assert_not_called()
 
     def test_pipeline_checks_actual_battle_resolution(self):
         log = ("[12:00:00] startup: build=t spawn=1 resolution=1920x1080 frame_cost=on\n"
@@ -202,6 +328,15 @@ class VxlBenchmarkTests(unittest.TestCase):
                            atlas=True, share_models=True, engine_defaults=True, uncompressed_effects=False,
                            process=dict(cpu="cpu", gpu="gpu"), checkpoints=cp,
                            frame_pipeline=dict(requested=mode, observed="sealed" if mode == "staged" else mode))
+            if mode == "overlap":
+                counts = dict.fromkeys(bench.PIPELINE_FIELDS + bench.OVERLAP_FIELDS, 0)
+                counts.update(world_sealed=1, overlap_started=1, overlap_discarded=1)
+                totals = {key: value * 35 for key, value in counts.items()}
+                summary["frame_pipeline"] = bench.pipeline_stats(mode, totals)
+                with (path / "vxl-counters.csv").open("w", encoding="ascii", newline="") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=["tick", *counts])
+                    writer.writeheader()
+                    writer.writerows(dict(tick=i, **counts) for i in range(1, 36))
             (path / "summary.json").write_text(json.dumps(summary), encoding="ascii")
             (path / "debug.log").write_text("startup: resolution=1920x1080\n"
                                              "Battle renderer GPU (manual) 1920x1080\n", encoding="ascii")
@@ -270,6 +405,48 @@ class VxlBenchmarkTests(unittest.TestCase):
             csv_file = b / "zep-frames.csv"
             csv_file.write_text(csv_file.read_text().replace("35,2100000", "35,-1"), encoding="ascii")
             with self.assertRaisesRegex(ValueError, "timestamps"):
+                bench.compare_pipelines([a, b])
+            capture(a, "sync")
+            capture(b, "overlap")
+            self.assertEqual(bench.compare_pipelines([a, b])["runs"][1]["pipeline"]["observed"], "sealed")
+            raw = b / "vxl-counters.csv"
+            rows = bench.read_csv(raw)
+            rows[-1].update(overlap_completed=1, overlap_discarded=0, overlap_work_us=1234, overlap_join_us=17)
+            with raw.open("w", encoding="ascii", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            with self.assertRaisesRegex(ValueError, "inconsistent overlap measurements"):
+                bench.compare_pipelines([a, b])
+            summary = json.loads((b / "summary.json").read_text(encoding="ascii"))
+            summary["frame_pipeline"] = bench.pipeline_stats("overlap", {
+                key: sum(row[key] for row in rows) for key in rows[0] if key != "tick"})
+            (b / "summary.json").write_text(json.dumps(summary), encoding="ascii")
+            self.assertEqual(bench.compare_pipelines([a, b])["runs"][1]["pipeline"]["observed"], "overlap")
+            # A recent binary already recorded color columns before the old
+            # summarizer exported them. Compare and inspect must recover them.
+            for row in rows:
+                row.update(dict.fromkeys(bench.COLOR_COPY_FIELDS, 1))
+                row.update(overlap_schedule_us=10, overlap_before_join_us=0)
+            rows[-1]["overlap_before_join_us"] = 700
+            with raw.open("w", encoding="ascii", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            compared = bench.compare_pipelines([a, b])["runs"][1]["pipeline"]
+            inspected = bench.compare_pipelines([b], inspect=True)["runs"][0]["pipeline"]
+            self.assertEqual(compared, inspected)
+            self.assertEqual(inspected["events"]["world_color_seed"], 35)
+            self.assertEqual(inspected["events"]["overlap_before_join_us"], 700)
+            summary["frame_pipeline"]["events"]["world_color_seed"] = 34
+            (b / "summary.json").write_text(json.dumps(summary), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "inconsistent overlap measurements"):
+                bench.compare_pipelines([b], inspect=True)
+            summary["frame_pipeline"]["events"]["world_color_seed"] = 35
+            (b / "summary.json").write_text(json.dumps(summary), encoding="ascii")
+            raw.write_text(raw.read_text(encoding="ascii").replace(
+                ",overlap_work_us", ",obsolete_work_us"), encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "Missing frame overlap counters"):
                 bench.compare_pipelines([a, b])
 
     @staticmethod
@@ -488,6 +665,41 @@ class VxlBenchmarkTests(unittest.TestCase):
         self.assertEqual(result["headings"]["turret"], dict(observed=2, max_per_tick=1))
         with self.assertRaises(ValueError):
             bench.vxl_stats([row, third])
+
+    def test_overlap_csv_fields_reach_totals_and_per_tick_statistics(self):
+        base = dict(body_mask=1, turret_mask=2, queue_hits=1, queue_misses=0,
+                    model_hits=1, model_misses=0, pose_hits=1, pose_misses=0,
+                    model_upload_bytes=0, gpu_samples=0, gpu_incomplete=0, gpu_new_queries=0)
+        base.update(dict.fromkeys(bench.FRAME_EVENT_FIELDS, 0))
+        rows = [dict(tick=1, **base), dict(tick=2, **base)]
+        rows[0].update(world_sealed=1, overlap_started=1, overlap_completed=1, overlap_join_us=11,
+                       overlap_work_us=1234, overlap_schedule_us=37, overlap_before_join_us=900,
+                       color_full_untracked=1, world_color_seed=1)
+        rows[1].update(world_sealed=1, overlap_started=1, overlap_discarded=1, overlap_busy=1,
+                       overlap_join_us=22, overlap_work_us=2468, overlap_schedule_us=63,
+                       overlap_before_join_us=1200, world_color_delta=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "vxl-counters.csv"
+            with path.open("w", encoding="ascii", newline="") as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            parsed = bench.read_csv(path)
+        self.assertEqual(parsed, rows)
+        result = bench.vxl_stats(parsed)
+        observed = bench.pipeline_stats("overlap", result["frame_events"])
+        self.assertEqual(observed["observed"], "overlap")
+        self.assertEqual([observed["events"][key] for key in bench.OVERLAP_FIELDS], [2, 1, 1, 1, 33, 3702])
+        self.assertEqual([result["mean_per_tick"][key] for key in bench.OVERLAP_FIELDS],
+                         [1, .5, .5, .5, 16.5, 1851])
+        self.assertEqual([observed["events"][key] for key in bench.OVERLAP_TIMING_FIELDS], [100, 2100])
+        self.assertEqual([result["mean_per_tick"][key] for key in bench.OVERLAP_TIMING_FIELDS], [50, 1050])
+        self.assertEqual(observed["events"]["color_full_untracked"], 1)
+        self.assertEqual(observed["events"]["world_color_delta"], 1)
+        self.assertEqual(observed["events"]["world_color_seed"], 1)
+        header = (Path(__file__).parents[1] / "modern/display/vxl_benchmark.h").read_text(encoding="utf8")
+        for field in bench.OVERLAP_FIELDS:
+            self.assertEqual(header.count(f"X({field})"), 1)
 
     def test_background_skip_rejected(self):
         for capture in (None, dict(intervals=214), dict(intervals=509)):

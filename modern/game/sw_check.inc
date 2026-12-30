@@ -70,8 +70,171 @@ static void BenchmarkCursor(SuperClass &sw)
 }
 #endif
 
+static void SWProviderIndexChecks()
+{
+    SuperWeaponTypeClass first("SWIDX_FIRST"), second("SWIDX_SECOND"), extra("SWIDX_EXTRA"),
+        installed("SWIDX_INSTALLED"), firestorm("SWIDX_FIRESTORM"), automatic("SWIDX_AUTOMATIC");
+    firestorm.Type=SUPER_FIRESTORM;
+    automatic.SW.Always=true;
+    BuildingTypeClass source("SWIDX_SOURCE"), upgrade("SWIDX_UPGRADE"), duplicate("SWIDX_DUPLICATE");
+    source.SuperWeapon=static_cast<SuperWeaponType>(first.HeapID);
+    source.SuperWeapon2=static_cast<SuperWeaponType>(second.HeapID);
+    source.ExtraSupers.Add(extra.HeapID);
+    source.IsPowered=true;
+    source.DontScore=true; // Give the generic role index an independent record to retire below.
+    source.Drain=10;
+    source.MaxStrength=duplicate.MaxStrength=100;
+    upgrade.SuperWeapon=static_cast<SuperWeaponType>(installed.HeapID);
+    upgrade.SuperWeapon2=static_cast<SuperWeaponType>(firestorm.HeapID);
+    upgrade.ExtraSupers.Add(extra.HeapID);
+    duplicate.SuperWeapon=static_cast<SuperWeaponType>(first.HeapID);
+    duplicate.ExtraSupers.Add(firestorm.HeapID);
+    HouseTypeClass country("SWIDX_COUNTRY");
+    HouseClass owner(&country), captor(&country);
+    owner.IsDefeated=captor.IsDefeated=false;
+    owner.Power=captor.Power=100;
+    owner.Drain=captor.Drain=0;
+    BuildingClass site(&source,&owner), mirror(&duplicate,&owner);
+    const auto prepare=[](BuildingClass& building) {
+        building.IsInLimbo=false;
+        building.IsActive=building.IsDown=building.IsOn=building.IsPoweredOn=true;
+        building.Strength=100;
+        building.CurrentMission=MISSION_GUARD;
+        building.MissionQueue=MISSION_NONE;
+    };
+    prepare(site);
+    site.Upgrades[2]=&upgrade;
+    site.UpgradeLevel=0; // Native provider folding reads all three installed pointers.
+    owner.Buildings.Add(&site);
+    BuildingIndex::SuperMembership(owner,site,true);
+    const auto fold=[](HouseClass const& house) {
+        std::vector<unsigned char> states(house.SuperWeapon.Count());
+        BuildingIndex::SuperProviders(house,states.data(),int(states.size()));
+        return states;
+    };
+    const auto allPhysical=[&](const std::vector<unsigned char>& states,unsigned char value) {
+        return states[first.HeapID]==value && states[second.HeapID]==value && states[extra.HeapID]==value &&
+            states[installed.HeapID]==value && states[firestorm.HeapID]==value;
+    };
+    auto states=fold(owner);
+    Check(allPhysical(states,2) && !states[automatic.HeapID],
+        "E10 physical provider folding includes native slots, extras and third upgrade at level zero without always-granted types");
+    site.UpgradeLevel=1;
+    BuildingIndex::SuperMembership(owner,site,true);
+    states=fold(owner);
+    Check(states[installed.HeapID]==2 && states[firestorm.HeapID]==2,
+        "E10 third upgrade providers remain independent of the declared upgrade level");
+    {
+        BuildingTypeClass plain("SWIDX_PLAIN");
+        BuildingClass fixed(&plain,&owner);
+        prepare(fixed);
+        fixed.Upgrades[2]=&upgrade;
+        fixed.UpgradeLevel=0;
+        owner.Buildings.Add(&fixed);
+        BuildingIndex::SuperMembership(owner,fixed,true);
+        site.IsInLimbo=true;
+        states=fold(owner);
+        const bool levelZero=!states[first.HeapID] && states[installed.HeapID]==2 && states[firestorm.HeapID]==2;
+        fixed.UpgradeLevel=1;
+        BuildingIndex::SuperMembership(owner,fixed,true);
+        states=fold(owner);
+        Check(levelZero && !states[first.HeapID] && states[installed.HeapID]==2 && states[extra.HeapID]==2,
+            "E10 a host with only a third-slot upgrade enrolls its native and extra providers at either upgrade level");
+        fixed.UpgradeLevel=3;
+        Check(fixed.Remove_Upgrade() && !fixed.Upgrades[2] && allPhysical(fold(owner),0),
+            "E10 removing the only supplying upgrade refreshes membership without retiring the host");
+        BuildingIndex::SuperMembership(owner,fixed,false);
+        owner.Buildings.Delete(&fixed);
+        fixed.IsInLimbo=true;
+        fixed.IsDown=false;
+        site.IsInLimbo=false;
+    }
+    site.CurrentMission=MISSION_CONSTRUCTION;
+    BuildingIndex::Synchronize(&site);
+    BuildingIndex::Remove(&site);
+    states=fold(owner);
+    const bool construction=states[first.HeapID]==2 && states[installed.HeapID]==2 && states[firestorm.HeapID]==1;
+    site.CurrentMission=MISSION_GUARD;
+    BuildingIndex::Synchronize(&site);
+    BuildingIndex::Remove(&site);
+    Check(construction && allPhysical(fold(owner),2),
+        "E10 generic role removal during construction or a tunnel handoff cannot retire physical superweapon membership");
+
+    site.IsOn=false;
+    const bool switchedOff=allPhysical(fold(owner),1);
+    site.IsOn=true;
+    site.EMPLockRemaining=5;
+    Check(switchedOff && allPhysical(fold(owner),1),
+        "E10 switched-off and EMP providers retain physical presence without online availability");
+    site.EMPLockRemaining=0;
+    site.IsPoweredOn=false;
+    states=fold(owner);
+    const bool localPower=states[first.HeapID]==2 && states[installed.HeapID]==2 && states[firestorm.HeapID]==1;
+    site.IsPoweredOn=true;
+    owner.Power=0; owner.Drain=100;
+    states=fold(owner);
+    Check(localPower && states[first.HeapID]==2 && states[firestorm.HeapID]==1,
+        "E10 firestorm checks local and grid power while ordinary provider folding leaves house-wide gating to its caller");
+    owner.Power=100; owner.Drain=0;
+
+    prepare(mirror);
+    owner.Buildings.Add(&mirror);
+    BuildingIndex::SuperMembership(owner,mirror,true);
+    site.IsOn=false;
+    states=fold(owner);
+    const bool laterOnline=states[first.HeapID]==2 && states[firestorm.HeapID]==2 && states[second.HeapID]==1;
+    site.IsOn=true;
+    mirror.IsOn=false;
+    Check(laterOnline && allPhysical(fold(owner),2),
+        "E10 multiple physical sources merge online availability without a later offline source downgrading it");
+    site.IsOn=false;
+    states.assign(states.size(),0);
+    states[first.HeapID]=states[firestorm.HeapID]=states[automatic.HeapID]=2;
+    BuildingIndex::SuperProviders(owner,states.data(),int(states.size()));
+    Check(states[first.HeapID]==2 && states[firestorm.HeapID]==2 && states[automatic.HeapID]==2 &&
+        states[second.HeapID]==1 && states[installed.HeapID]==1,
+        "E10 physical folding preserves prefilled virtual online sources and unrelated entries");
+
+    BuildingIndex::SuperMembership(owner,mirror,false);
+    owner.Buildings.Delete(&mirror);
+    mirror.IsInLimbo=true;
+    site.IsInLimbo=true;
+    Check(allPhysical(fold(owner),0),"E10 removing physical providers clears their indexed availability");
+    prepare(site);
+    BuildingIndex::SuperMembership(owner,site,false);
+    const bool retired=allPhysical(fold(owner),0);
+    owner.Buildings.Delete(&site);
+    site.House=&captor;
+    captor.Buildings.Add(&site);
+    BuildingIndex::SuperMembership(captor,site,true);
+    Check(retired && allPhysical(fold(owner),0) && allPhysical(fold(captor),2),
+        "E10 provider ownership transfer retires the old owner and registers only the new owner");
+    BuildingIndex::Clear();
+    const bool cleared=allPhysical(fold(captor),0);
+    BuildingIndex::Rebuild();
+    const bool rebuilt=allPhysical(fold(captor),2) && allPhysical(fold(owner),0);
+    BuildingIndex::Rebuild();
+    Check(cleared && rebuilt && allPhysical(fold(captor),2),
+        "E10 index clear and repeated reference rebuilding recover physical providers once under their restored owner");
+    BuildingIndex::Forget(&captor);
+    const bool forgotten=allPhysical(fold(captor),0);
+    BuildingIndex::SuperMembership(captor,site,true);
+    Check(forgotten && allPhysical(fold(captor),2),
+        "E10 house cleanup drops provider aliases and permits fresh registration");
+
+    captor.Detach(&site,true);
+    Check(!captor.Buildings.Count() && allPhysical(fold(captor),0),
+        "E10 native building detachment retires the provider even before the object is destroyed");
+    site.House=&owner;
+    site.Upgrades[2]=nullptr;
+    site.UpgradeLevel=0;
+    site.IsInLimbo=true;
+    site.IsDown=mirror.IsDown=false;
+}
+
 static void SWChecks(RulesClass &)
 {
+    SWProviderIndexChecks();
     HouseTypeClass country("SWNAT"), other("SWOTHER");
     SuperWeaponTypeClass power("SWPOWER"), pulse("SWWAVE"), invalid("SWFAIL");
     BuildingTypeClass provider("SWPROV");
@@ -120,6 +283,7 @@ static void SWChecks(RulesClass &)
     site.IsActive = site.IsOn = true;
     site.Strength = 100;
     owner.Buildings.Add(&site);
+    BuildingIndex::SuperMembership(owner,site,true);
     auto &battery = *owner.SuperWeapon[power.HeapID];
     auto &sonar = *owner.SuperWeapon[pulse.HeapID];
     auto &failed = *owner.SuperWeapon[invalid.HeapID];
@@ -266,6 +430,7 @@ static void SWChecks(RulesClass &)
     Check(!change(&owner,nullptr,nullptr,CELL_NONE) && !sonar.IsPresent,
         "one-time map grants obey an exhausted shot limit");
     Frame = now;
+    BuildingIndex::SuperMembership(owner,site,false);
     owner.Buildings.Delete(&site);
     site.IsInLimbo = true;
 }

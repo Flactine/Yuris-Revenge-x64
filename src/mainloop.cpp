@@ -950,46 +950,6 @@ void NativeSave::WaitForAutoSave(bool notify)
 		}
 	}
 }
-
-static void Client_Autosave(const YR::Spawn::Config& cfg)
-{
-	if (cfg.LiveNetwork()) {
-		auto& schedule = YR::Spawn::networkSaves;
-		const auto generation = YR::Common::Scenario().generation;
-		if (generation != schedule.generation) schedule.Begin(generation, unsigned(Frame));
-		return;
-	}
-	if (autoSaveJob.Busy()) {
-		if (!autoSaveJob.Ready()) return;
-		FrameCost::Timer finish(FrameCost::AutoSave);
-		NativeSave::WaitForAutoSave();
-	}
-	if (!cfg.autoSaveInterval || !cfg.autoSaveCount || Session.Play ||
-		(Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH && !cfg.LocalMultiplayer())) return;
-	const auto slot = rotation.Due(cfg, YR::Common::Scenario().generation, unsigned(Frame));
-	if (!slot) return;
-
-#if defined(YR_X64_DX11)
-	YR::Display::Finish_Battle_Present();
-#endif
-	FrameCost::Timer cost(FrameCost::AutoSave);
-	char file[32];
-	wchar_t label[128];
-	if (YR::Spawn::secondaryInstance)
-		sprintf_s(file, "AUTO-%lu-%u.SAV", GetCurrentProcessId(), slot);
-	else
-		sprintf_s(file, "AUTOSAVE%u.SAV", slot);
-	const auto *title = Session.Type == GAME_NORMAL ? Scen->UINameLoaded : Scen->Description;
-	swprintf_s(label, L"[Autosave %u] %.44ls", slot, title);
-	// Recording metadata is captured with the save image, before this tick's commands.
-	if (!YR::Cpu::AllowWorker(L"YR_X64_SERIAL_AUTOSAVE")) {
-		const bool ok = Save_Game(file, label, false);
-		if (ok) rotation.Saved(cfg);
-		AutoSaveMessage(ok);
-	} else if (!NativeSave::StartAutoSave(autoSaveJob, file, label)) {
-		AutoSaveMessage(false);
-	}
-}
 #endif
 
 #ifdef YR_PATH_BENCHMARK
@@ -1000,6 +960,7 @@ static void Client_Autosave(const YR::Spawn::Config& cfg)
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/battle_tick.inc"
 namespace {
 YR::Timing::BattleWait& Local_Battle_Wait()
 {
@@ -1260,9 +1221,7 @@ bool Main_Loop(void)
 		FrameCost::Add(FrameCost::GameSpeed, Options.GameSpeed);
 	}
 	FrameCost::Timer input_cost(FrameCost::Input);
-#if defined(YR_X64_DX11)
-	YR::Display::BattlePresentTail presentTail;
-#endif
+	BattleTick tick(replay);
 #endif
 	if (!Session.Play) {
 		const bool interactive = SpecialDialog == 0 && Has_Game_Input();
@@ -1273,8 +1232,11 @@ bool Main_Loop(void)
 		bool drawEveryTick = interactive;
 #if defined(YR_ZEP_BENCHMARK)
 		// A visible scripted run can start without owning desktop input.
-		// Keep the normal render cadence, never grant it mouse or keyboard input.
-		if (!interactive && VxlBench::current && SpecialDialog == 0 && GameInFocus)
+		// Include construction captures during the unmeasured warmup so the
+		// background throttle cannot change the photographed animation phase.
+		// This grants no mouse or keyboard input to the benchmark.
+		if (!interactive && (VxlBench::current || ZepBenchmark::buildingAudit.active) &&
+			SpecialDialog == 0 && GameInFocus)
 			drawEveryTick = IsWindowVisible(MainWindow) && !IsIconic(MainWindow);
 #endif
 		if (drawEveryTick || (SpecialDialog == 0 && Background_Draw_Due())) {
@@ -1286,9 +1248,7 @@ bool Main_Loop(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Present(1) can block. Keep uncapped speed, playback and network
 			// pacing independent of the local display refresh rate.
-			YR::Display::BattlePresentScope battlePresent(drawEveryTick && GameActive && ScenarioActive && TacticalActive
-				&& !replay && !Scen->IsGamePaused && Options.GameSpeed > 0
-				&& (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
+			YR::Display::BattlePresentScope battlePresent(drawEveryTick && tick.OwnsDisplay());
 #endif
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1361,12 +1321,7 @@ bool Main_Loop(void)
 #if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// The frame borrow will release the mouse handoff before DXGI Present.
 			render_cost.Stop();
-			if (GameInFocus && SpecialDialog == SDLG_NONE && GameActive && ScenarioActive && TacticalActive)
-				battlePresent.Present(!Session.Record && !YR::Spawn::Replay::Active()
-#if defined(YR_ZEP_BENCHMARK)
-					&& (!VxlBench::current || ZepBenchmark::queueAllowed)
-#endif
-					? &presentTail : nullptr);
+			tick.Submit(battlePresent);
 #endif
 		}
 	}
@@ -1377,11 +1332,7 @@ bool Main_Loop(void)
 	drag_select_aborted = false;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Leave input, painting and dialog dispatch live while sim ticks are held.
-	if (!replay && GameExtensions::Modules::LocalHold()) {
-#if defined(YR_X64_DX11)
-		presentTail.Finish();
-#endif
+	if (!tick.Advance()) {
 		FrameCost::Finish();
 		YR::PerfHud::Pause();
 		Windows_Message_Handler();
@@ -1390,53 +1341,11 @@ bool Main_Loop(void)
 		DAT_00ABCD58 = false;
 		return !GameActive;
 	}
-	if (!replay && YR::Spawn::Replay::Active()) YR::Spawn::Replay::View();
-	if (!replay && (Session.Record || Session.Play)) {
+	FrameCost::Timer tail_cost(FrameCost::MapScroll);
 #else
-	if (Session.Record || Session.Play) {
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		FrameCost::Timer playback_cost(FrameCost::Playback);
-#endif
-		Do_Record_Playback();
-	}
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	FrameCost::Timer sort_cost(FrameCost::LayerSort);
-#endif
+	if (Session.Record || Session.Play) Do_Record_Playback();
 	DisplayClass::Layer[2].Sort();
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	sort_cost.Stop();
-	if (GameExtensions::MissionActions::SavePending()) {
-#if defined(YR_X64_DX11)
-		presentTail.Finish();
-#endif
-		Mission_Save();
-	}
-	if (const auto* request = YR::Spawn::Current(); request && !replay) Client_Autosave(*request);
-	if (!replay && GameExtensions::MissionActions::InitialSave(RA2MDINI,ScenarioClass::WasGameSaved)) {
-#if defined(YR_X64_DX11)
-		presentTail.Finish();
-#endif
-#else
 	if (Session.Type == GAME_NORMAL && !ScenarioClass::WasGameSaved) {
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		FrameCost::Timer save_cost(FrameCost::AutoSave);
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		wchar_t description[56];
-		char name[sizeof(Scen->ScenarioName)+4];
-		strcpy_s(name,Scen->ScenarioName);
-		const auto slash = strrchr(name,'/');
-		const auto backslash = strrchr(name,'\\');
-		if (auto* dot = strrchr(name,'.'); dot && (!slash || slash < dot) && (!backslash || backslash < dot))
-			*dot = 0;
-		strcat_s(name,".sav");
-		swprintf_s(description,L"[%.53ls]",Scen->UINameLoaded);
-		Save_Game(name,description,0);
-#else
 		wchar_t description[56];
 		char name[261];
 		ScenarioClass::WasGameSaved = true;
@@ -1449,43 +1358,13 @@ bool Main_Loop(void)
 		strcat(name, ".sav");
 		swprintf(description, L"[%s]", Scen->UINameLoaded);
 		Save_Game(name, description, 0);
-#endif
 	}
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const bool first_skirmish_frame = Frame == 0 && Session.Type == GAME_SKIRMISH && !Session.Play;
-	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: logic entered", S_OK);
-#endif
 	{
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		YR::Common::Engine::SimulationBatch batch;
-		GameExtensions::Modules::Tick();
-#endif
 #ifdef YR_PATH_BENCHMARK
 		PathBench::Traffic::Timer traffic_timer;
 #endif
 		Logic.AI();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (GameExtensions::Environment::scheduled) GameExtensions::Environment::Tick();
-		GameExtensions::Battle::MusicTick();
-#endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		GameExtensions::Modules::AfterLogic();
-		YR::Common::Engine::DrainCaptures();
-#endif
 	}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#if defined(YR_X64_DX11)
-	// The simulation batch and the mouse handoff have both ended. Finish
-	// this tick's backbuffer before scrolling, pumping callbacks or sleeping.
-	presentTail.Finish();
-#endif
-	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: logic returned", S_OK);
-	if (!Session.Play && !YR::Spawn::Replay::PlayingNetwork() && (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
-		FrameCost::Timer extension_cost(FrameCost::AfterLogic);
-		GameExtensions::After_Logic(static_cast<uint32_t>(Frame));
-	}
-	FrameCost::Timer tail_cost(FrameCost::MapScroll);
 #endif
 
 #if defined(YR_X64_DX11)
@@ -1568,9 +1447,7 @@ bool Main_Loop(void)
 #if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Keyboard->Clear pumps messages twice. Leave a timer-driven cursor
 			// repaint pending for the next battle draw, including after resume.
-			YR::Display::BattlePresentScope deferUnlock(GameActive && ScenarioActive && TacticalActive
-				&& !replay && !Scen->IsGamePaused && Options.GameSpeed > 0
-				&& (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH));
+			YR::Display::BattlePresentScope deferUnlock(tick.OwnsDisplay());
 #endif
 			Unlock_Scenario_Input();
 			DAT_00B07784 = 0;
@@ -1601,14 +1478,14 @@ bool Main_Loop(void)
 					int(Rule->MessageDelay * TICKS_PER_MINUTE), true);
 			}
 		}
-		if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: Main_Loop returned", S_OK);
+		tick.TraceReturn();
 #endif
 		return !GameActive;
 	}
 
 	DAT_00ABCD58 = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (first_skirmish_frame) Trace_Startup("Skirmish frame 0: Main_Loop returned", S_OK);
+	tick.TraceReturn();
 #endif
 	return true;
 }

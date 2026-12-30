@@ -46,7 +46,10 @@ namespace NetworkProtocol {
 // C0: simulated child velocity, synchronized launch draws and firing effects.
 // C1: fragment eligibility, split target facts and airburst cell order.
 // C2: airport veteran awards, superweapon impacts and ground-locked artillery.
-inline constexpr std::int32_t Version = 0x640700C2;
+// C3 integrates the ECS worktree (its experimental B7-BC numbers overlapped
+// mainline). Includes 32 country slots, team and production deadlines,
+// ordered deaths and trigger dispatch, and effect synchronization.
+inline constexpr std::int32_t Version = 0x640700C3;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

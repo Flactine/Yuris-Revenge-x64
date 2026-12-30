@@ -3148,7 +3148,9 @@ void DisplayClass::Read_INI(CCINIClass & ini)
 			if (tt) {
 				tt->Set_Position(cell);
 				(*this)[cell].Attach_Tag(tt);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 				TaggedCells.Add(cell);
+#endif
 			}
 		}
 	}

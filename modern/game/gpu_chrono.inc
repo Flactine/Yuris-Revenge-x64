@@ -12,7 +12,7 @@ bool Queue_Transition(Surface& dest, SpriteRasterCommand cmd, const std::shared_
     try {
         cmd.firstRow = append.firstRow;
         batch.rows.push_back({});
-        batch.Queue({cmd, &dest, nullptr, 0, nullptr, 0, nullptr, 0});
+        batch.Queue({cmd, {&dest}});
         if (source) batch.chrono = source;
         append.committed = true;
         return true;

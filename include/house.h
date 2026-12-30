@@ -128,7 +128,7 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 
 		HouseTypeClass * Class;
 
-		DynamicVectorClass<TagClass *> HouseTags;
+		YR_LINK_LIST(HouseClass, TagClass, HouseTags, );
 
 		YR_BUILDING_ROSTER(ConYards, 0);
 		YR_BUILDING_ROSTER(Buildings, 1);

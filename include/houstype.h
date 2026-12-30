@@ -7,6 +7,7 @@
 #include "abstype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
+#include "game/ecs/country.h"
 #endif
 #include "typelist.h"
 
@@ -86,7 +87,7 @@ class HouseTypeClass : public AbstractTypeClass
 		AresUI::Country UI;
 #endif
 		static int Pick_Country(bool ai);
-		static int Menu_Countries(HouseTypeClass *(&items)[16]);
+		static int Menu_Countries(HouseTypeClass *(&items)[YR::ECS::Country::Slots]);
 		// One bit per building type, indexed by the same registry IDs as house quantities.
 		TypeList<unsigned int> VeteranBuildingBits;
 		bool Starts_Veteran(int id) const;

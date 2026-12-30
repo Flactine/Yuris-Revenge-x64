@@ -25,6 +25,11 @@
 #include "sun.h"
 #include "tag.h"
 #include "tracker.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ecs/deadline_heap.h"
+#include "swizzle.h"
+#include <unordered_map>
+#endif
 #include "unit.h"
 #include "unittype.h"
 
@@ -62,6 +67,59 @@
 // _$E128
 DynamicVectorClass<EMPulseClass *> EMPulseClass::EMPulses;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace {
+// Native EMPulseClass is distinct from Ares' per-actor EMP lock. This
+// registry owns only the expiry cursor. It never replays the original hit.
+struct PulseSlot {
+    EMPulseClass* owner;
+    std::uint64_t order;
+    std::int64_t due{};
+    std::size_t position=std::size_t(-1);
+};
+std::unordered_map<EMPulseClass*,PulseSlot> pulseOwners;
+YR::ECS::DeadlineHeap<PulseSlot,true> expiries;
+std::uint64_t lastPulse{};
+bool expiring{};
+void RegisterPulse(EMPulseClass* owner) {
+    // Registration, not reverse-order fixup completion, defines the rank.
+    pulseOwners.try_emplace(owner,PulseSlot{owner,++lastPulse});
+}
+bool Armed(const PulseSlot& entry) { return entry.position!=std::size_t(-1); }
+bool KnownCell(Cell cell) {
+    return unsigned(cell.X)<MAP_CELL_W && unsigned(cell.Y)<MAP_CELL_H;
+}
+
+// Visit only valid cells in the clipped square, in the original row order.
+// Use wide products even if an unusually large radius covers the whole map.
+template<class Apply>
+void VisitPulse(Cell center,int spread,Apply&& apply) {
+    if (!KnownCell(center) || spread<0) return;
+    const int extent=MIN(spread,MAP_CELL_W+MAP_CELL_H);
+    const int x0=MAX(0,center.X-extent), x1=MIN(MAP_CELL_W-1,center.X+extent);
+    const int y0=MAX(0,center.Y-extent), y1=MIN(MAP_CELL_H-1,center.Y+extent);
+    const auto radius=std::int64_t(spread)*spread;
+    for (int y=y0;y<=y1;++y) {
+        const auto dy=std::int64_t(y)-center.Y;
+        for (int x=x0;x<=x1;++x) {
+            const auto dx=std::int64_t(x)-center.X;
+            if (dx*dx+dy*dy>radius) continue;
+            const Cell cell(x,y);
+            if (Map.Is_Valid(cell)) apply(cell,Map[cell]);
+        }
+    }
+}
+}
+
+void EMPulseClass::Restore_Clocks()
+{
+    auto& slot=pulseOwners.at(this);
+    auto due=std::int64_t(CreationFrame)+Duration;
+    if (expiring && due<=Frame) due=std::int64_t(Frame)+1;
+    expiries.Set(slot,due);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004C52B0
 EMPulseClass::EMPulseClass(Cell cell, int spread, int duration, TechnoClass * source) :
 	BASECLASS(),
@@ -72,6 +130,10 @@ EMPulseClass::EMPulseClass(Cell cell, int spread, int duration, TechnoClass * so
 {
 	Create_ID();
 	EMPulses.Add(this);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    RegisterPulse(this);
+    Restore_Clocks();
+#endif
 	Create(source);
 }
 
@@ -83,6 +145,11 @@ EMPulseClass::EMPulseClass(void) :
 	CreationFrame(0),
 	Duration(0)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    EMPulses.Add(this);
+    RegisterPulse(this);
+    ObjectLinks::Register(this);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C53B0
@@ -94,7 +161,19 @@ EMPulseClass::EMPulseClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x004C53E0
 EMPulseClass::~EMPulseClass(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const auto it=pulseOwners.find(this);
+    const bool active=it!=pulseOwners.end() && Armed(it->second);
+    if (it!=pulseOwners.end()) {
+        expiries.Remove(it->second);
+        pulseOwners.erase(it);
+    }
+    if (pulseOwners.empty()) lastPulse=0;
+    ObjectLinks::Unregister(this);
+    if (active && GameActive) {
+#else
 	if (GameActive) {
+#endif
 		Destroy();
 	}
 	Detach_This_From_All(this, true);
@@ -112,29 +191,49 @@ void EMPulseClass::Reset(void)
 // FUNCTION: GAMEMD 0x004C54A0
 void EMPulseClass::Update_All(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (expiring || pulseOwners.empty()) return;
+    expiring=true;
+    struct Finish { ~Finish() { expiring=false; } } finish;
+    // The destructor unlinks the exact heap slot before the cell writes.
+    while (auto* due=expiries.Due(Frame)) delete due->owner;
+#else
 	for (int i = EMPulses.Count() - 1; i >= 0; i--) {
 		EMPulseClass * pulse = EMPulses[i];
 		if (Frame >= pulse->CreationFrame + pulse->Duration) {
 			delete pulse;
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C54E0
 void EMPulseClass::Create(TechnoClass * source)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    if (std::int64_t(Duration)+CreationFrame>Frame && KnownCell(CellID) && Spread>=0) {
+        const auto aircraftRadius=std::int64_t(Spread)*CELL_LEPTON;
+#else
 	if (Duration + CreationFrame > Frame) {
 		int spread_sq = Spread * Spread;
+#endif
 
 		for (int i = 0; i < Aircraft.Count(); i++) {
 			AircraftClass * aircraft = Aircraft[i];
 			if (aircraft->IsDown && !aircraft->IsInLimbo && !aircraft->In_Air() && aircraft->Strength > 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                if (aircraft->Center_Coord().Distance_To(CellID.As_Coord()) < aircraftRadius) {
+#else
 				if (aircraft->Center_Coord().Distance_To(CellID.As_Coord()) < Spread * CELL_LEPTON) {
+#endif
 					aircraft->Crash(source);
 				}
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        VisitPulse(CellID,Spread,[&](Cell cell,CellClass& cellptr) {
+#else
 		for (int y = -Spread; y <= Spread; y++) {
 			for (int x = -Spread; x <= Spread; x++) {
 				Cell cell = Cell(x, y) + CellID;
@@ -144,7 +243,7 @@ void EMPulseClass::Create(TechnoClass * source)
 						int dy = cell.Y - CellID.Y;
 						if (dx * dx + dy * dy <= spread_sq) {
 							CellClass & cellptr = Map[cell];
-
+#endif
 							BuildingClass * building = cellptr.Cell_Building();
 							if (building != NULL) {
 								if (building->Center_Coord().As_Cell() == cell) {
@@ -177,17 +276,24 @@ void EMPulseClass::Create(TechnoClass * source)
 									}
 								}
 							}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        });
+#else
 						}
 					}
 				}
 			}
 		}
+#endif
 	}
 }
 
 // FUNCTION: GAMEMD 0x004C58C0
 void EMPulseClass::Destroy(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    VisitPulse(CellID,Spread,[](Cell,CellClass& tile) { tile.IsAffectedByEMP=false; });
+#else
 	int spread_sq = Spread * Spread;
 	for (int y = -Spread; y <= Spread; y++) {
 		for (int x = -Spread; x <= Spread; x++) {
@@ -204,6 +310,7 @@ void EMPulseClass::Destroy(void)
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004C59A0
@@ -228,9 +335,18 @@ HRESULT STDMETHODCALLTYPE EMPulseClass::GetClassID(CLSID * retval)
 // FUNCTION: GAMEMD 0x004C5A30
 HRESULT STDMETHODCALLTYPE EMPulseClass::Load(IStream * stream)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // Loading over a live pulse would orphan the old footprint.
+    const auto it=pulseOwners.find(this);
+    if (it==pulseOwners.end() || Armed(it->second)) return STG_E_INVALIDFUNCTION;
+#endif
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		new (this) EMPulseClass(NoInitClass());
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        ObjectLinks::Restoring(this);
+        if (!KnownCell(CellID) || Spread<0) return Swizzler.Fail(STG_E_INVALIDHEADER);
+#endif
 
 		result = S_OK;
 	}
@@ -240,6 +356,11 @@ HRESULT STDMETHODCALLTYPE EMPulseClass::Load(IStream * stream)
 // FUNCTION: GAMEMD 0x004C5A80
 HRESULT STDMETHODCALLTYPE EMPulseClass::Save(IStream * stream, BOOL cleardirty)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    const auto it=pulseOwners.find(this);
+    if (it==pulseOwners.end() || !Armed(it->second) || !KnownCell(CellID) || Spread<0)
+        return STG_E_INVALIDHEADER;
+#endif
 	HRESULT result = BASECLASS::Save(stream, cleardirty);
 	if (SUCCEEDED(result)) {
 		result = S_OK;

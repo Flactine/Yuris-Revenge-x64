@@ -874,7 +874,7 @@ static void SpawnReplayChecks()
         entry.type = Replay::SideType::Text;
         Replay::RecordSide(entry);
         entry.type = Replay::SideType::Taunt;
-        entry.aux = 0xf8;
+        entry.aux = YR::ECS::Country::Taunt(16, 8);
         Replay::RecordSide(entry);
         // Each invalid input must be dropped without poisoning this recording.
         entry.type = static_cast<Replay::SideType>(255);
@@ -894,7 +894,7 @@ static void SpawnReplayChecks()
         entry.x = -1;
         Replay::RecordSide(entry);
         entry.type = Replay::SideType::Taunt;
-        entry.aux = 0;
+        entry.aux = 256;
         Replay::RecordSide(entry);
         EventClass sideOrder;
         memset(&sideOrder, 0, sizeof sideOrder);
@@ -925,7 +925,7 @@ static void SpawnReplayChecks()
             place.x == 800 * 256 - 1 && place.y == 256 && place.z == -123 &&
             decoded.side[2].type == Replay::SideType::Delete &&
             decoded.side[3].type == Replay::SideType::Text &&
-            decoded.side[4].type == Replay::SideType::Taunt && decoded.side[4].aux == 0xf8;
+            decoded.side[4].type == Replay::SideType::Taunt && decoded.side[4].aux == 0;
     }
     Check(sideRoundTrip && Replay::ReadFrame(1, decoded, error) && decoded.side.size() == 64 &&
         decoded.side[63].frame == 1 && Replay::ReadFrame(2, decoded, error) && decoded.side.empty(),
@@ -955,7 +955,7 @@ static void SpawnReplayChecks()
         invalidSide(sideRecord + sizeof(Replay::SideRecord) + 9, 3) &&
         invalidSide(sideRecord + sizeof(Replay::SideRecord) + 9, -2) &&
         invalidSide(sideRecord + sizeof(Replay::SideRecord) + 13, MapLimits::Pitch * 256) &&
-        invalidSide(sideRecord + 4 * sizeof(Replay::SideRecord) + 9, 0) &&
+        invalidSide(sideRecord + 4 * sizeof(Replay::SideRecord) + 9, -1) &&
         invalidSide(sideRecord + 4 * sizeof(Replay::SideRecord) + 9, 0x100),
         "side reader skips invalid frame, house, color, slot, coordinate and taunt without losing alignment");
     auto automatic = sideBytes;

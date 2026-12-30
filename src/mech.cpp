@@ -5,6 +5,10 @@
 
 #include "always.h"
 #include "geometry.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/ecs/spatial.h"
+#include "game/ecs/movement_path.h"
+#endif
 #include "mech.h"
 #include "_map.h"
 #include "_rules.h"
@@ -214,8 +218,12 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 					Cell exit = tubeptr->Get_Exit();
 					HeadToCoord = exit.As_Coord();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					YR::ECS::MovementPath::Consume<1>(LinkedTo->Path);
+#else
 					memcpy(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX - 1));
 					LinkedTo->Path[CONQUER_PATH_MAX - 1] = FACING_NONE;
+#endif
 
 					LinkedTo->CurrentTube = tube;
 					LinkedTo->CurrentTubeDir = FACING_FIRST;
@@ -413,8 +421,12 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 				LinkedTo->Path[1] = FACING_NONE;
 			}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::ECS::MovementPath::Consume<1>(LinkedTo->Path);
+#else
 			memcpy(&LinkedTo->Path[0], &LinkedTo->Path[1], sizeof(LinkedTo->Path[0]) * (CONQUER_PATH_MAX - 1));
 			LinkedTo->Path[CONQUER_PATH_MAX - 1] = FACING_NONE;
+#endif
 
 			LinkedTo->Set_Coord(HeadToCoord);
 			LinkedTo->LastPathingCell = HeadToCoord.As_Cell();
@@ -501,12 +513,16 @@ void MechLocomotionClass::Movement_AI(bool continue_moving)
 				CellClass * old_cellptr = &Map[old_cell];
 				CellClass * new_cellptr = &Map[new_cell];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				LinkedTo->IsOnBridge = YR::ECS::SpatialLayer{LinkedTo->IsOnBridge}.Cross(*old_cellptr, *new_cellptr);
+#else
 				if (new_cellptr->Height == old_cellptr->Height - BRIDGE_CELL_HEIGHT && new_cellptr->IsUnderBridge) {
 					LinkedTo->IsOnBridge = true;
 				}
 				if (!new_cellptr->IsUnderBridge && old_cellptr->IsUnderBridge) {
 					LinkedTo->IsOnBridge = false;
 				}
+#endif
 
 				LinkedTo->HeightAGL = 0;
 				LinkedTo->Mark(MARK_DOWN);

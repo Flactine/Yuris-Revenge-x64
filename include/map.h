@@ -103,6 +103,9 @@ class MapClass: public GScreenClass
 		void Reveal(HouseClass * house);
 		void Reveal_The_Map(HouseClass * house);
 		virtual void Detach(AbstractClass const * , bool all = true);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Rebuild_Cell_Signals();
+#endif
 
 		bool Is_Same_Cell_Zone(Cell const & from, Cell const & to, MZoneType mzone=MZONE_NORMAL, bool isbridge1=false, bool isbridge2=false, bool leavemap=false);
 		int Get_Cell_Zone(Cell const * cell, MZoneType mzone=MZONE_NORMAL, bool bridge=false);

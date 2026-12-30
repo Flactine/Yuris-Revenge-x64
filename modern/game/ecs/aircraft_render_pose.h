@@ -60,18 +60,4 @@ inline AircraftPoseResult Prepare_Aircraft_Shadow_Pose(Matrix3D slope,
     if (key != -1) key = (32 * (ramp + (key << 6))) | direction32;
     return {slope, key};
 }
-
-// The receiving plane is display data; never impersonate it by changing AGL,
-// bridge membership, coordinates or occupancy while asking for a matrix.
-constexpr bool Aircraft_Shadow_On_Bridge(int heightAGL, bool onBridge,
-    int bridgeHeight, bool underBridge, bool adjacentUnderBridge) noexcept {
-    return heightAGL >= (onBridge ? 0 : bridgeHeight) &&
-        underBridge && adjacentUnderBridge;
-}
-
-static_assert(!Aircraft_Shadow_On_Bridge(99, false, 100, true, true));
-static_assert(Aircraft_Shadow_On_Bridge(100, false, 100, true, true));
-static_assert(Aircraft_Shadow_On_Bridge(0, true, 100, true, true));
-static_assert(!Aircraft_Shadow_On_Bridge(-1, true, 100, true, true));
-static_assert(!Aircraft_Shadow_On_Bridge(100, false, 100, true, false));
 }

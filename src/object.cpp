@@ -10,6 +10,8 @@
 #include "game/extensions/unit_parts.h"
 #include "game/extensions/yrpp_b_native.h"
 #include "game/common_space.h"
+#include "game/ecs/spatial.h"
+#include "game/ecs/terrain_turn.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
@@ -22,7 +24,9 @@
 #if defined(YR_X64_DX11)
 #include "game/ground_view.h"
 #include "game/ecs/building_view.h"
-#include "game/ecs/visible_draw.h"
+#include "game/draw_projection.h"
+#include "game/render_effect.h"
+#include "game/battle_view.h"
 #include "game/view_cull.h"
 #endif
 #include "game/extensions/service_lookup.h"
@@ -31,7 +35,10 @@
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
-#include "game/engine_combat.h"
+#include "game/engine_hit_watch.h"
+#include "game/ecs/hull_hit.h"
+#include "game/ecs/hull_damage.h"
+#include "game/ecs/hull_events.h"
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/attach_runtime.h"
 #include "game/extensions/rules_session.h"
@@ -139,7 +146,7 @@ ObjectClass::ObjectClass(void) :
 	BASECLASS(),
 	Riser(0,0,0),
 	YR_RAW_LINK(Next)(NULL),
-	Tag(NULL),
+	YR_RAW_LINK(Tag)(NULL),
 	AttachedBomb(NULL),
 	CustomSound(-1),
 	BombVisible(false),
@@ -153,7 +160,7 @@ ObjectClass::ObjectClass(void) :
 	InOpenToppedTransport(false),
 	IsSelected(false),
 	IsAnimAttached(false),
-	Parachute(NULL),
+	YR_RAW_LINK(Parachute)(NULL),
 	IsOnBridge(false),
 	IsFalling(false),
 	IsABomb(false),
@@ -174,7 +181,9 @@ ObjectClass::ObjectClass(void) :
 	ObjectPtrTracker.Add(this);
 #endif
 	AbstractTypePtrTracker.Add(this);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	TagPtrTracker.Add(this);
+#endif
 	AbstractFlags |= 2;
 }
 
@@ -187,6 +196,9 @@ ObjectClass::ObjectClass(NoInitClass const & x) :
 // FUNCTION: GAMEMD 0x005F3B80
 ObjectClass::~ObjectClass(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::RenderEffectScope::Retire(this);
+#endif
 	if (AttachedBomb != NULL) {
 		AttachedBomb->Disarm();
 	}
@@ -198,7 +210,9 @@ ObjectClass::~ObjectClass(void)
 	ObjectPtrTracker.Delete(this);
 #endif
 	AbstractTypePtrTracker.Delete(this);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	TagPtrTracker.Delete(this);
+#endif
 	Next = NULL;
 	IsActive = false;
 	AmbientSoundController.Stop();
@@ -636,11 +650,33 @@ bool ObjectClass::Select(void)
 	return(true);
 }
 
+#if defined(YR_X64_DX11)
+extern Rect TacticalDimensions;
+bool YR::Display::ProjectObject(const ObjectClass& subject, const Coord& coord, Point2D& pixel)
+{
+	auto* record = YR::ECS::visibleDrawInput;
+	if (!record) return TacticalMap->Coord_To_Pixel(coord, pixel);
+	const auto anchor = YR::ECS::SpatialPosition::Read(subject);
+	if (record->Matches(TargetTracker, subject.ID, int(subject.RTTI), anchor.point,
+		anchor.layer.deck, CurrentBattleView(), TacticalMap->TacPixelX, TacticalMap->TacPixelY,
+		TacticalDimensions.Width, TacticalDimensions.Height, displayLayerRevision)) {
+		return record->ProjectAnchor(coord, pixel, [](const Coord& world, Point2D& out) {
+			return TacticalMap->Coord_To_Pixel(world, out);
+		});
+	}
+	return TacticalMap->Coord_To_Pixel(coord, pixel);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005F4730
 Rect ObjectClass::Get_Visual_Rect(void) const
 {
 	Point2D point;
+#if defined(YR_X64_DX11)
+	YR::Display::ProjectObject(*this, Render_Coord(), point);
+#else
 	TacticalMap->Coord_To_Pixel(Render_Coord(), point);
+#endif
 
 	SHPStruct const * shape = (SHPStruct const *)Get_Image_Data();
 	if (shape == NULL) {
@@ -665,7 +701,11 @@ Rect ObjectClass::Get_Visual_Rect(void) const
 Rect ObjectClass::Get_Render_Rect(void)
 {
 	Point2D drawpoint;
+#if defined(YR_X64_DX11)
+	YR::Display::ProjectObject(*this, Render_Coord(), drawpoint);
+#else
 	TacticalMap->Coord_To_Pixel(Render_Coord(), drawpoint);
+#endif
 
 	SHPStruct const * sdata = (SHPStruct const *)Class_Of()->Get_Image_Data();
 	if (sdata == NULL) {
@@ -703,26 +743,18 @@ bool ObjectClass::Render(Rect & cliprect, bool forced, bool extras_only) const
 		IsToDisplay = false;
 
 #if defined(YR_X64_DX11)
-		const Coord renderCoord = Render_Coord();
-		bool projected = false;
-		// A visible Foot publishes its already projected center on the draw
-		// thread. Render_Coord is still evaluated here: attachment offsets and
-		// callbacks may change it between pre-render and art submission.
-		const auto* input = YR::ECS::visibleDrawInput;
-		extern Rect TacticalDimensions;
-		if (input && Is_Foot() && input->Position(PositionCoord, IsOnBridge) && input->Center(renderCoord) &&
-			input->Camera(TacticalMap->TacPixelX, TacticalMap->TacPixelY, TacticalDimensions.Width, TacticalDimensions.Height,
-				YR::Display::displayLayerRevision) &&
-			input->Identity(TargetTracker, ID, int(RTTI))) {
-			point = Point2D(input->pixelX, input->pixelY);
-			projected = true;
-		}
-		if (projected || TacticalMap->Coord_To_Pixel(renderCoord, point) || RTTI == RTTI_PARTICLESYSTEM
+		const auto coord = YR::Display::AnimationProjectionScope::TakeOrRenderCoord(*this);
+		if (YR::Display::RenderEffectScope::Project(this, coord, point) ||
+			YR::Display::ProjectObject(*this, coord, point) || RTTI == RTTI_PARTICLESYSTEM
 #else
 		if (TacticalMap->Coord_To_Pixel(Render_Coord(), point) || RTTI == RTTI_PARTICLESYSTEM
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			|| (RTTI == RTTI_ANIM && GameExtensions::Battle::ExtendFrame(*this,point.X,point.Y))
+			|| (RTTI == RTTI_ANIM && GameExtensions::Battle::ExtendFrame(*this,point.X,point.Y)
+#if defined(YR_X64_DX11)
+				&& YR::Display::EffectCurrent(this)
+#endif
+			)
 #endif
 		) {
 
@@ -860,13 +892,13 @@ bool ObjectClass::Unlimbo(Coord const & coord, Dir256 )
 							bool submit = RTTI != RTTI_TERRAIN;
 							if (!submit) {
 								const auto* terrain = static_cast<const TerrainTypeClass*>(objclass);
-								submit = terrain->IsTiberiumSpawn;
-								if (!submit && terrain->IsAnimated && GameExtensions::Battle::Enabled(YR_B_TERRAIN_CYCLE)) {
+								submit = YR::ECS::TerrainTurn::OnPlacement(terrain->IsTiberiumSpawn, terrain->IsAnimated, [&] {
+									if (!GameExtensions::Battle::Enabled(YR_B_TERRAIN_CYCLE)) return false;
 									YR_BSceneV1 scene{};
 									scene.flags = 2;
-									submit = GameExtensions::Battle::Scene(YR_B_TERRAIN_CYCLE,YR_B_GROUND,
-										Fetch_ID(),terrain->Fetch_Heap_ID(),{},scene,0,0,1)==1;
-								}
+									return GameExtensions::Battle::Scene(YR_B_TERRAIN_CYCLE, YR_B_GROUND,
+										Fetch_ID(), terrain->Fetch_Heap_ID(), {}, scene, 0, 0, 1) == 1;
+								});
 							}
 							if (submit) Logic.Submit(this);
 						}
@@ -1071,6 +1103,137 @@ bool GameExtensions::Shield::FinishBreak(TechnoClass& u,TechnoClass*& source,
     }
     return true;
 }
+
+namespace {
+struct NativeHullHit {
+	ObjectClass& object;
+	TechnoClass*& source;
+	const WarheadTypeClass* warhead;
+	int distance;
+	GameExtensions::Obs::ShieldHit* pending;
+	YR::Common::Combat::HealthChange* settled;
+
+	bool Relative() const { return warhead && warhead->Uses_Relative_Damage(); }
+	bool Techno() const { return object.Is_Techno(); }
+	int Convert(int amount) const { return warhead->Relative_Damage(object,amount); }
+	int Armor(int amount) const { return Modify_Damage(amount,warhead,object.Class_Of()->Armor,distance); }
+	bool BuildingMinimum() const {
+		return object.RTTI==RTTI_BUILDING && warhead && Scen && Rule && !Scen->Special.IsInert &&
+			!static_cast<BuildingClass&>(object).Class->CanC4;
+	}
+
+	bool Absorb(int& damage,int raw) const {
+		if (!GameExtensions::Shield::enabled || !Techno()) return false;
+		auto& victim=static_cast<TechnoClass&>(object);
+		const int prior=victim.ShieldPoints;
+		const bool broken=GameExtensions::Shield::Damage(victim,damage,raw,distance,warhead);
+		if (prior>victim.ShieldPoints && GameExtensions::Battle::Enabled(YR_B_SETTLED))
+			GameExtensions::Battle::Settled::Change(YR_B_SETTLED_SHIELD,prior,victim.ShieldPoints,
+				warhead ? warhead->Fetch_ID() : -1,victim.House,victim,source);
+		return broken;
+	}
+	bool FinishBreak() const {
+		return GameExtensions::Shield::FinishBreak(static_cast<TechnoClass&>(object),source,warhead);
+	}
+	bool ApplyEvasion(int& damage) const {
+		if (!pending) return true;
+		auto& victim=static_cast<TechnoClass&>(object);
+		// Expiring the last charge can remove the attached effect and its owner.
+		const YR::Common::Combat::Engine::Identity id(&victim);
+		if (!GameExtensions::Obs::EvadeHull(victim,*pending)) return true;
+		damage=0;
+		return id.Matches(&victim) && victim.IsActive && victim.Strength>0 && !victim.DestructionSettled;
+	}
+
+	int Health() const { return object.Strength; }
+	int Maximum() const { return object.Class_Of()->MaxStrength; }
+	bool Heal(unsigned amount,int maximum) const {
+		const auto change=YR::Common::Combat::Engine::Heal(object,amount,maximum);
+		if (settled) *settled=change;
+		return change.Delta()!=0;
+	}
+	bool Credit(int previous) const { return GameExtensions::CreditHealthChange(source,object,previous); }
+	int FlashDuration() const { return warhead ? warhead->FlashDuration : 0; }
+	void Flash(int frames) const { object.Clicked_As_Target(frames); }
+
+	bool Cull() const {
+		if (!warhead || !warhead->Culling) return false;
+		// UpdateSquid already rolled before entering its fallback damage path.
+		const auto* parasite=source && (source->AbstractFlags & 4)
+			? static_cast<FootClass*>(source)->ParasiteImUsing : nullptr;
+		return (!parasite || parasite->Victim!=&object || parasite->GrappleState!=4) &&
+			warhead->Should_Cull(object,source);
+	}
+	bool PreventKill() const {
+		return Techno() && ((warhead && GameExtensions::WarheadPolicy::SuppressKill(warhead)) ||
+			GameExtensions::PhobosUnkillable(static_cast<TechnoClass&>(object)));
+	}
+	void Set(int health) const {
+		YR::Common::Combat::Engine::SetHealth(object,health,YR::Common::Combat::Change::Damage);
+	}
+	bool CanCrawl() const {
+		if (object.RTTI!=RTTI_INFANTRY) return false;
+		const auto& infantry=static_cast<InfantryClass&>(object);
+		return infantry.Class->IsCyborg && !infantry.IsProne;
+	}
+	void Explode() const {
+		// Null art still follows native animation registration and deferred deletion.
+		new AnimClass(Rule->InfantryExplode,object.Get_Coord(),0,1,ShapeFlags_Type(0x600),0,false);
+	}
+	void Crawl() const {
+		auto& infantry=static_cast<InfantryClass&>(object);
+		infantry.IsProne=true;
+		infantry.Do_Action(DO_CRAWL,true);
+	}
+};
+
+struct NativeHullEvents {
+	static constexpr auto Yellow=TEVENT_ENTER_YELLOW,YellowAny=TEVENT_ENTER_YELLOW_ANY;
+	static constexpr auto Red=TEVENT_ENTER_RED,RedAny=TEVENT_ENTER_RED_ANY;
+	static constexpr auto First=TEVENT_FIRST_DAMAGED,FirstAny=TEVENT_FIRST_DAMAGED_ANY;
+	static constexpr auto Attacked=TEVENT_ATTACKED,AttackedBy=TEVENT_ATTACKED_BY;
+	using Ares=YR::ECS::HullEvents::Ares;
+	ObjectClass& object;
+	TechnoClass*& source;
+	const WarheadTypeClass* warhead;
+	HouseClass* killer;
+	YR::Common::Combat::Engine::HitWatch identities{};
+
+	bool Active() const { return object.IsActive; }
+	bool Tagged() const { return object.Tag!=nullptr; }
+	bool Sourced() const { return source!=nullptr; }
+	int Health() const { return object.Strength; }
+	bool Settled() const {
+		return object.Is_Techno() && static_cast<const TechnoClass&>(object).DestructionSettled;
+	}
+	bool Credit(int previous) {
+		auto* owner=source ? source->House : nullptr;
+		if (!GameExtensions::CreditDamage(source,object,previous,warhead,killer)) return false;
+		YR::Common::Combat::Engine::HitSource::RevokeTransfer(source,owner,&killer);
+		return true;
+	}
+	void Watch() { identities.Start(object,source); }
+	bool Refresh() { return identities.Resume(object,source,&killer); }
+	bool WasFull(int before) const {
+		const auto* type=object.Class_Of();
+		return type && before==type->MaxStrength;
+	}
+	void Spring(TEventType event,bool withSource) const {
+		object.Spring_Tag(event,&object,CELL_NONE,false,withSource ? source : nullptr);
+	}
+	HouseClass* Actor() const { return source ? source->House : nullptr; }
+	HouseClass* Killer() const { return killer; }
+	void DamageEvent(Ares event,HouseClass* actor) const {
+		AresTriggers::DamageEvent(object,int(event),actor,event==Ares::DamageAny ? nullptr : source);
+	}
+	bool Provokes() const {
+		return GameExtensions::Battle::Provokes(YR_B_RESPONSE_TAG,object,source,warhead);
+	}
+	void Death() const { YR::Common::Combat::Engine::CreditDeath(object,source,killer); }
+	void Detach() const { object.Detach_All(true); }
+	void Redraw() const { if (object.IsSelected) object.Mark(MARK_CHANGE); }
+};
+} // namespace
 #endif
 
 // FUNCTION: GAMEMD 0x005F5390
@@ -1080,8 +1243,12 @@ ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	return Take_Hull_Damage(damage,distance,warhead,source,forced,killer,nullptr);
 }
 ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadTypeClass* warhead,
-	TechnoClass* source,bool forced,HouseClass* killer,GameExtensions::Obs::ShieldHit* pending)
+	TechnoClass* source,bool forced,HouseClass* killer,GameExtensions::Obs::ShieldHit* pending,
+	YR::Common::Combat::HealthChange* settled)
 {
+	// Each invocation reports only its own write. Nested weapons and triggers
+	// have independent results, even if this hit leaves the hull untouched.
+	if (settled) *settled={Strength,Strength,YR::Common::Combat::Change::Set};
 #endif
 	ResultType result = RESULT_NONE;
 	int oldstrength = Strength;
@@ -1093,36 +1260,11 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 		int maxstrength = Class_Of()->MaxStrength;
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		const bool relative = !forced && warhead && warhead->Uses_Relative_Damage();
-		if (!forced) {
-			// Technos convert earlier so country and veterancy armor scale the share.
-			if (relative && !Is_Techno()) damage = warhead->Relative_Damage(*this, damage);
-			const int unscaled=damage;
-			if (relative && damage < 0) {
-				// Use the normal healing radius, but apply Verses to the magnitude.
-				damage = distance < 8 ? -Modify_Damage(-damage, warhead, Class_Of()->Armor, distance) : 0;
-			} else {
-				damage = Modify_Damage(damage, warhead, Class_Of()->Armor, distance);
-			}
-			// Apply the building minimum before absorption, never to repairs or dodges.
-			if (!damage && unscaled>0 && !relative && RTTI==RTTI_BUILDING && warhead &&
-				!Scen->Special.IsInert && !static_cast<BuildingClass*>(this)->Class->CanC4)
-				damage=1;
-			bool broken=false;
-			if (unscaled>0 && damage>=0 && GameExtensions::Shield::enabled && Is_Techno()) {
-				auto& victim=*static_cast<TechnoClass*>(this);
-				const int prior=victim.ShieldPoints;
-				broken=GameExtensions::Shield::Damage(victim,damage,unscaled,distance,warhead);
-				if (prior>victim.ShieldPoints && GameExtensions::Battle::Enabled(YR_B_SETTLED))
-					GameExtensions::Battle::Settled::Change(YR_B_SETTLED_SHIELD,prior,victim.ShieldPoints,
-						warhead ? warhead->Fetch_ID() : -1,victim.House,victim,source);
-			}
-			if (broken && !GameExtensions::Shield::FinishBreak(*static_cast<TechnoClass*>(this),source,warhead))
-				return RESULT_ALREADY_DESTROYED;
-			if (damage>0 && pending && GameExtensions::Obs::EvadeHull(*static_cast<TechnoClass*>(this),*pending))
-				damage=0;
-			if (!damage) return RESULT_NONE;
-		}
+		using YR::ECS::HullHit;
+		NativeHullHit hit{*this,source,warhead,distance,pending,settled};
+		const auto outcome=HullHit::Resolve(hit,damage,oldstrength,maxstrength,distance,forced);
+		if (outcome==HullHit::Result::Removed) return RESULT_ALREADY_DESTROYED;
+		if (outcome==HullHit::Result::Complete) return RESULT_NONE;
 #else
 		if (!forced) {
 			damage = Modify_Damage(damage, warhead, Class_Of()->Armor, distance);
@@ -1135,48 +1277,34 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 			damage = clamped;
 		}
 		if (damage == 0) return(RESULT_NONE);
-#endif
 
 		if (damage < 0) {
 			int oldstrength = Strength;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			const auto change = YR::Common::Combat::Engine::Heal(*this, 0u - unsigned(damage), maxstrength);
-			if (!change.Delta()) return RESULT_NONE;
-			if (!GameExtensions::CreditHealthChange(source,*this,oldstrength)) return RESULT_ALREADY_DESTROYED;
-#else
 			Strength -= damage;
 			if (Strength > maxstrength) {
 				Strength = maxstrength;
 			}
-#endif
 			if (oldstrength != Strength) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				const int frames = warhead ? warhead->FlashDuration : 0;
-				if (frames >= 0) Clicked_As_Target(frames ? frames : 7);
-#else
 				Clicked_As_Target(7);
-#endif
 			}
 			return(RESULT_NONE);
 		}
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!forced && warhead && warhead->Culling && damage < oldstrength) {
-			// UpdateSquid already rolled before entering its fallback damage path.
-			const auto *parasite = source && (source->AbstractFlags & 4)
-				? static_cast<FootClass *>(source)->ParasiteImUsing : nullptr;
-			if ((!parasite || parasite->Victim != this || parasite->GrappleState != 4) &&
-				warhead->Should_Cull(*this, source)) {
-				damage = oldstrength;
-			}
-		}
-		if (!forced && Is_Techno() && oldstrength > 0 && damage >= oldstrength &&
-			((warhead && GameExtensions::WarheadPolicy::SuppressKill(warhead)) ||
-			 GameExtensions::PhobosUnkillable(*static_cast<TechnoClass*>(this)))) {
-			// Keep the victim alive with the minimum positive health.
-			damage = oldstrength - 1;
-		}
-#endif
+		using YR::ECS::HullDamage;
+		const auto loss=HullDamage::Resolve(hit,damage,oldstrength,maxstrength,Rule->ConditionRed,forced);
+		damage=loss.amount;
+		const auto severity=loss.Commit(hit,forced);
+		result=severity==HullDamage::Severity::Major ? RESULT_MAJOR :
+			severity==HullDamage::Severity::Half ? RESULT_HALF : RESULT_LIGHT;
+		if (settled) *settled={oldstrength,Strength,YR::Common::Combat::Change::Damage};
+		using YR::ECS::HullEvents;
+		NativeHullEvents events{*this,source,warhead,killer};
+		const auto end=HullEvents::Resolve(events,oldstrength,severity);
+		if (end==HullEvents::Result::Removed) return RESULT_ALREADY_DESTROYED;
+		if (end==HullEvents::Result::Destroyed) return RESULT_DESTROYED;
+#else
 		result = RESULT_LIGHT;
 
 		if (oldstrength > damage) {
@@ -1192,11 +1320,7 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 			result = RESULT_MAJOR;
 		}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		YR::Common::Combat::Engine::SetHealth(*this, oldstrength - damage, YR::Common::Combat::Change::Damage);
-#else
 		Strength = oldstrength - damage;
-#endif
 
 		if (Strength <= 0 && RTTI == RTTI_INFANTRY && !forced) {
 			InfantryClass * inf = (InfantryClass*)this;
@@ -1216,32 +1340,6 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 		}
 
 		int pretag_strength = Strength;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// Settle before a trigger can change ownership, heal or remove either endpoint.
-		if (!GameExtensions::CreditDamage(source,*this,oldstrength,warhead,killer)) return RESULT_ALREADY_DESTROYED;
-		const YR::Common::Combat::Engine::Identity subject(Tag || !Strength ? this : nullptr);
-		const YR::Common::Combat::Engine::Identity attacker(Tag ? source : nullptr);
-		auto valid = [&]() {
-			if (!subject.Matches(this) || !IsActive) return false;
-			if (source && !attacker.Matches(source)) source = nullptr;
-			return true;
-		};
-		if (Tag) {
-			auto spring = [&](TEventType event, bool includeSource = false) {
-				if (!Tag) return true;
-				if (includeSource) Tag->Spring(event, this, CELL_NONE, false, source);
-				else Tag->Spring(event, this);
-				return valid();
-			};
-			if (result == RESULT_HALF && ((source && !spring(TEVENT_ENTER_YELLOW)) ||
-				!spring(TEVENT_ENTER_YELLOW_ANY))) return RESULT_ALREADY_DESTROYED;
-			if (result == RESULT_MAJOR && ((source && !spring(TEVENT_ENTER_RED)) ||
-				!spring(TEVENT_ENTER_RED_ANY))) return RESULT_ALREADY_DESTROYED;
-			if (Strength != oldstrength && Class_Of() && oldstrength == Class_Of()->MaxStrength &&
-				((source && !spring(TEVENT_FIRST_DAMAGED)) || !spring(TEVENT_FIRST_DAMAGED_ANY) ||
-				(source && !spring(TEVENT_FIRST_DAMAGED_ANY, true)))) return RESULT_ALREADY_DESTROYED;
-		}
-#else
 		if (result == RESULT_HALF) {
 			if (source && Tag != NULL) Tag->Spring(TEVENT_ENTER_YELLOW, this);
 
@@ -1281,21 +1379,10 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 			return(RESULT_ALREADY_DESTROYED);
 		}
 
-#endif
 		if (IsActive && (pretag_strength <= 0 || Strength > 0)) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (Tag && Strength < oldstrength) {
-				AresTriggers::Damage(*this, source, killer, Strength <= 0);
-				if (!valid()) return RESULT_ALREADY_DESTROYED;
-			}
-#endif
 
 			if (IsActive) {
 				if (Strength == 0) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					YR::Common::Combat::Engine::CreditDeath(*this, source, killer);
-					if (!valid()) return RESULT_ALREADY_DESTROYED;
-#else
 					HouseClass * source_house = NULL;
 					if (source) {
 						source_house = source->House;
@@ -1305,40 +1392,24 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 					} else {
 						RegisterDestruction(source);
 					}
-#endif
 					result = RESULT_DESTROYED;
 					Detach_All(true);
 				}
 			}
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			const bool notifyHit=IsActive && source && Tag && result!=RESULT_DESTROYED &&
-				GameExtensions::Battle::Provokes(YR_B_RESPONSE_TAG,*this,source,warhead);
-			if (notifyHit) {
-#else
 			if (IsActive) {
-#endif
 				if (source) {
 					if (Tag && result != RESULT_DESTROYED) {
 						Tag->Spring(TEVENT_ATTACKED, this, CELL_NONE, 0, source);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (!valid()) return RESULT_ALREADY_DESTROYED;
-#endif
 					}
 				}
 			}
 
 			if (IsActive
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				&& notifyHit
-#endif
 			) {
 				if (source) {
 					if (Tag && result != RESULT_DESTROYED) {
 						Tag->Spring(TEVENT_ATTACKED_BY, this, CELL_NONE, 0, source);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (!valid()) return RESULT_ALREADY_DESTROYED;
-#endif
 					}
 				}
 			}
@@ -1351,6 +1422,7 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 		} else {
 			return(RESULT_ALREADY_DESTROYED);
 		}
+#endif
 	}
 
 	return(result);
@@ -1577,14 +1649,14 @@ HRESULT STDMETHODCALLTYPE ObjectClass::Load(IStream * stream)
 	HRESULT result = BASECLASS::Load(stream);
 	if (SUCCEEDED(result)) {
 		Swizzle_Pointer(&YR_RAW_LINK(Next));
-		Swizzle_Pointer(&Tag);
+		Swizzle_Pointer(&YR_RAW_LINK(Tag));
 		Swizzle_Pointer(&AttachedBomb);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Swizzle_Pointer(&unknown_18);
 #else
 		Swizzle_Pointer((void **)&unknown_18);
 #endif
-		Swizzle_Pointer(&Parachute);
+		Swizzle_Pointer(&YR_RAW_LINK(Parachute));
 		AmbientSoundController.Init();
 		CustomSoundController.Init();
 		LineTrailer = NULL;
@@ -1597,7 +1669,11 @@ HRESULT STDMETHODCALLTYPE ObjectClass::Load(IStream * stream)
 int ObjectClass::Get_Cell_Height(void) const
 {
 	CellClass * cell = Get_Cell_Ptr();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return YR::ECS::SpatialLayer{IsOnBridge}.Level(cell->Height);
+#else
 	return(cell->Height + (IsOnBridge ? BRIDGE_CELL_HEIGHT : 0));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005F5F30
@@ -1609,29 +1685,29 @@ int ObjectClass::Get_Height(void) const
 // FUNCTION: GAMEMD 0x005F5F40
 int ObjectClass::Get_Height_AGL(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto p = YR::ECS::SpatialPosition::Read(*this);
+	return p.layer.Relative(p.point.Z, Map.Get_Height_GL(p.point));
+#else
 	int height = Position.Z - Map.Get_Height_GL(PositionCoord);
 	if (IsOnBridge) {
 		height -= BRIDGE_LEPTON_HEIGHT;
 	}
 	return(height);
+#endif
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace {
-// Position is the sole native coordinate store (PositionCoord/HeightAGL are
-// properties). Keep display invalidation here, not in a second ECS position
-// cache. In particular an in-place altitude change must reach this boundary.
-// The caller still owns all simulation Mark/occupancy/radio side effects.
-bool Store_Object_Position(ObjectClass& object, const Coord& coord)
+// Height changes retain the existing occupancy transaction, including
+// repeated heights. Sample the ground after MARK_UP, as in the native path.
+void Store_Object_Height(ObjectClass& object, int height, bool relative)
 {
-	if (object.Position == coord) return false;
-#if defined(YR_X64_DX11)
-	if (object.Layer == LAYER_GROUND &&
-		(object.Position.X != coord.X || object.Position.Y != coord.Y))
-		YR::Display::groundView.Move(object.Position.X, object.Position.Y, coord.X, coord.Y);
-#endif
-	object.Position = coord;
-	return true;
+	const bool marked = object.IsDown;
+	if (marked) object.Mark(MARK_UP);
+	if (relative) height += Map.Get_Height_GL(object.Position);
+	YR::ECS::SpatialWrite{object.Position}.Height(height);
+	if (marked) object.Mark(MARK_DOWN);
 }
 }
 #endif
@@ -1639,52 +1715,36 @@ bool Store_Object_Position(ObjectClass& object, const Coord& coord)
 // FUNCTION: GAMEMD 0x005F5FA0
 void ObjectClass::Set_Height_AGL(int height)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Store_Object_Height(*this, YR::ECS::SpatialLayer{IsOnBridge}.AboveTerrain(height), true);
+#else
 	if (IsOnBridge) {
 		height += BRIDGE_LEPTON_HEIGHT;
 	}
 	if (IsDown) {
 		Mark(MARK_UP);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Coord coord = Position;
-		coord.Z = height + Map.Get_Height_GL(PositionCoord);
-		Store_Object_Position(*this, coord);
-#else
 		Position.Z = height + Map.Get_Height_GL(PositionCoord);
-#endif
 		Mark(MARK_DOWN);
 	} else {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Coord coord = Position;
-		coord.Z = height + Map.Get_Height_GL(PositionCoord);
-		Store_Object_Position(*this, coord);
-#else
 		Position.Z = height + Map.Get_Height_GL(PositionCoord);
-#endif
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005F6060
 void ObjectClass::Set_Height(int z)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Store_Object_Height(*this, z, false);
+#else
 	if (IsDown) {
 		Mark(MARK_UP);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Coord coord = Position;
-		coord.Z = z;
-		Store_Object_Position(*this, coord);
-#else
 		Position.Z = z;
-#endif
 		Mark(MARK_DOWN);
 	} else {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		Coord coord = Position;
-		coord.Z = z;
-		Store_Object_Position(*this, coord);
-#else
 		Position.Z = z;
-#endif
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005F60A0
@@ -1864,6 +1924,9 @@ void ObjectClass::Transfer_Attached_Bomb(ObjectClass * destination)
 // FUNCTION: GAMEMD 0x005F65F0
 void ObjectClass::Delete_Me(void)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::RenderEffectScope::Retire(this);
+#endif
 	if (AttachedBomb != NULL) {
 		AttachedBomb->Disarm();
 	}
@@ -1961,7 +2024,11 @@ ObjectClass * Vector_Closest_Object(DynamicVectorClass<ObjectClass *> const & li
 void ObjectClass::Set_Coord(Coord const & coord)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const bool changed = Store_Object_Position(*this, coord);
+	const bool changed = YR::ECS::SpatialWrite{Position}.Store(coord, [this](int x, int y, int nx, int ny) {
+#if defined(YR_X64_DX11)
+		if (Layer == LAYER_GROUND) YR::Display::groundView.Move(x, y, nx, ny);
+#endif
+	});
 	const auto kind = Fetch_RTTI();
 	// Foot and height changes inside MARK_UP/DOWN already dirty on re-entry.
 	if (changed && kind == RTTI_AIRCRAFT && IsDown && !IsInLimbo)
@@ -1982,7 +2049,9 @@ void ObjectClass::Set_Coord(Coord const & coord)
 // FUNCTION: GAMEMD 0x005F6960
 CellClass * ObjectClass::Get_Cell_Ptr(void) const
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Map[Get_Coord()];
+#endif
 	return(&Map[Get_Coord()]);
 }
 

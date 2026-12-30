@@ -45,6 +45,11 @@
 #include <math.h>
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
+#include "game/ecs/debris_turn.h"
+#include "game/render_effect.h"
+#include "voxlib.h"
+#include "game/engine_bounce_hits.h"
+#include "persistence/load_reference.h"
 namespace {
 void DebrisNotice(const VoxelAnimClass& obj,unsigned stage) noexcept
 {
@@ -98,7 +103,7 @@ VoxelAnimClass::VoxelAnimClass(VoxelAnimTypeClass const * type, Coord const & co
 	BASECLASS(),
 	Class((VoxelAnimTypeClass *)type),
 	Unused1(-1),
-	AttachedParticleSys(NULL),
+	YR_RAW_LINK(AttachedParticleSys)(NULL),
 	House(house),
 	IsToDie(false),
 	IsInvisible(false),
@@ -118,25 +123,50 @@ VoxelAnimClass::VoxelAnimClass(VoxelAnimTypeClass const * type, Coord const & co
 		int r2 = Scen->RandomNumber;
 		int r3 = Scen->RandomNumber;
 		int r4 = Scen->RandomNumber;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		using namespace YR::ECS::DebrisTurn;
+		velocity.Set(Horizontal(r4, Class->MaxXYVel), Horizontal(r3, Class->MaxXYVel),
+			float(PickOffset(r2, Class->MaxZVel - Class->MinZVel + 1.) + Class->MinZVel));
+		BounceClass::Init(center, Class->Elasticity, 1.4f, 0.0, velocity,
+			PickOffset(r1, Class->MaxAngularVelocity - Class->MinAngularVelocity + 1.) + Class->MinAngularVelocity);
+#else
 		float y = (abs(r3) % int(Class->MaxXYVel + Class->MaxXYVel)) - Class->MaxXYVel;
 
 		velocity.Set((float)((abs(r4) % int(Class->MaxXYVel + Class->MaxXYVel)) - Class->MaxXYVel),
 						 y, (float)((abs(r2) % int(Class->MaxZVel - Class->MinZVel + 1.0)) + Class->MinZVel));
 		BounceClass::Init(center, Class->Elasticity, 1.4f, 0.0, velocity, (abs(r1) % int(Class->MaxAngularVelocity - Class->MinAngularVelocity + 1.0)) + Class->MinAngularVelocity);
 
+#endif
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		using namespace YR::ECS::DebrisTurn;
+		// MSVC evaluates the original Set arguments from right to left.
+		const float dy = Horizontal(Scen->RandomNumber, Class->MaxXYVel);
+		const float dx = Horizontal(Scen->RandomNumber, Class->MaxXYVel);
+		velocity.Set(dx, dy, Class->MinZVel);
+#else
 		velocity.Set((abs(Scen->RandomNumber) % int(Class->MaxXYVel + Class->MaxXYVel)) - Class->MaxXYVel,
 						 (float)((abs(Scen->RandomNumber) % int(Class->MaxXYVel + Class->MaxXYVel)) - Class->MaxXYVel), Class->MinZVel);
+#endif
 
 		if (velocity.X < -velocity.Y) {
 			velocity.X = -velocity.X;
 			velocity.Y = -velocity.Y;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		ECCounter = MeteorLife(ECCounter, Scen->RandomNumber);
+#else
 		ECCounter -= abs(Scen->RandomNumber % 20);
+#endif
 		Unlimbo(Coord(coord.X - ECCounter * velocity.X, coord.Y - ECCounter * velocity.Y, coord.Z - ECCounter * velocity.Z));
 		int rnd = Scen->RandomNumber;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		BounceClass::Init(Center_Coord(), Class->Elasticity, 1.4f, 0.0, velocity,
+			PickOffset(rnd, Class->MaxAngularVelocity - Class->MinAngularVelocity + 1.) + Class->MinAngularVelocity);
+#else
 		BounceClass::Init(Center_Coord(), Class->Elasticity, 1.4f, 0.0, velocity, (abs(rnd) % int(Class->MaxAngularVelocity - Class->MinAngularVelocity + 1.0)) + Class->MinAngularVelocity);
+#endif
 	}
 
 	if (Class->StartSound != -1) {
@@ -159,7 +189,7 @@ VoxelAnimClass::VoxelAnimClass(void) :
 	BASECLASS(),
 	Class(NULL),
 	Unused1(-1),
-	AttachedParticleSys(NULL),
+	YR_RAW_LINK(AttachedParticleSys)(NULL),
 	House(NULL),
 	IsToDie(false),
 	IsInvisible(false),
@@ -175,6 +205,12 @@ VoxelAnimClass::VoxelAnimClass(void) :
 VoxelAnimClass::~VoxelAnimClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    YR::ECS::DebrisTurn::Voxel::Retire(this);
+    if (ObjectLinks::Unresolved(this)) {
+        Class = nullptr;
+        House = nullptr;
+        YR_RAW_LINK(AttachedParticleSys) = nullptr;
+    }
     if (Class && GameExtensions::Battle::Enabled(YR_B_TRAIL_PLAN))
         GameExtensions::Battle::TrailStep(YR_B_DEBRIS,Fetch_ID(),Class->Fetch_Heap_ID(),Class->Name(),
             nullptr,{},{},true);
@@ -197,6 +233,21 @@ VoxelAnimClass::~VoxelAnimClass(void)
 	Class = NULL;
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void VoxelAnimClass::Detach(AbstractClass const* target, bool all)
+{
+	BASECLASS::Detach(target, all);
+	if (all && target && target == AttachedParticleSys) AttachedParticleSys = nullptr;
+}
+
+void VoxelAnimClass::Delete_Me()
+{
+	if (!IsActive) return;
+	BASECLASS::Delete_Me();
+	YR::ECS::DebrisTurn::Voxel::Retire(this);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00749B20
 bool VoxelAnimClass::Render(Rect &cliprect, bool forced, bool extras_only) const
 {
@@ -216,11 +267,40 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 	Rect fromrect;
 	Matrix3D matrix;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (IsInvisible || !Scen || !Class || !TacticalMap || !LogicalSurface) return;
+#endif
 	if (Scen->Special.IsFogOfWar && Map.Is_Fogged(Coord(Position))) {
 		return;
 	}
 
 	Point2D point = xpoint;
+#if defined(YR_X64_DX11)
+#ifdef YR_UNIT_GLB
+	const VoxelDataStruct* native=&Class->Voxel;
+	int fragment=-1;
+	auto* mesh=YR::Glb::Debris(Class,fragment,native);
+	auto* voxlib=native ? native->VoxLib : nullptr;
+	if (!mesh && (!voxlib || unsigned(Class->VoxelIndex)>=voxlib->Get_Layer_Count())) return;
+#else
+	auto* voxlib = Class->Voxel.VoxLib;
+	if (!voxlib || unsigned(Class->VoxelIndex) >= voxlib->Get_Layer_Count()) return;
+#endif
+	const bool shadow = GameExtensions::Battle::ExtraShadow(YR_B_DEBRIS,Class->Fetch_Heap_ID(),Class->Name());
+	if (!YR::Display::EffectCurrent(this)) return;
+	matrix = BounceClass::Get_Matrix();
+#ifdef YR_UNIT_GLB
+	if (!mesh) {
+#endif
+	if (shadow && VoxelDrawer) {
+		YR::ECS::ActorPassScope stage(YR::ECS::ActorPass::Shadow);
+		pos = Position;
+		const int ground = Map.Get_Height_GL(pos);
+		const int deck = YR::ECS::EffectAltitude::DebrisDeck(pos.Z, ground, Map[pos].IsUnderBridge);
+		z = ground + deck;
+		pos.Z = z + (deck != 0);
+		TacticalMap->Coord_To_Pixel(pos, pixel);
+#else
 	pos = Position;
 	pos.Z = Map.Get_Height_GL(pos);
 
@@ -236,15 +316,7 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 	if (IsInvisible) {
 		return;
 	}
-#ifdef YR_UNIT_GLB
-	const VoxelDataStruct* native=&Class->Voxel;
-	int fragment=-1;
-	auto* mesh=YR::Glb::Debris(Class,fragment,native);
-	if (!mesh) {
-	VoxelLibrary* voxlib=native ? native->VoxLib : nullptr;
-#else
 	VoxelLibrary * voxlib = Class->Voxel.VoxLib;
-#endif
 	if (voxlib == NULL) {
 		return;
 	}
@@ -254,6 +326,7 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 #endif
 	{
 		matrix = BounceClass::Get_Matrix();
+#endif
 		VoxelDrawSystem::Reset();
 		VoxelDrawSystem::Prep_For_Shadow(voxlib, Class->VoxelIndex, 0, VoxelCameraMatrix, matrix, VoxelShadowLightVector);
 
@@ -268,7 +341,9 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 		}
 	}
 
+#if !defined(YR_X64_DX11)
 	matrix = BounceClass::Get_Matrix();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	VoxelDrawSystem::Precalculate_Light(voxlib, 0, 0, matrix, VoxelCameraMatrix, VoxelLightSource, 3.0f);
 #else
@@ -291,6 +366,9 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 
 	ConvertClass * drawer;
 	if (House != NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (unsigned(House->Scheme) >= unsigned(ColorSchemes.Count()) || !ColorSchemes[House->Scheme]) return;
+#endif
 		drawer = ColorSchemes[House->Scheme]->Converter;
 	} else if (Class->IsTiberium) {
 		drawer = TiberiumDrawer;
@@ -299,15 +377,22 @@ void VoxelAnimClass::Draw_It(Point2D const & xpoint, Rect const & cliprect) cons
 		brightness = NORMAL_LIGHT;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!drawer) return;
+#endif
 #ifdef YR_UNIT_GLB
 	if (mesh) {
-		if (!drawer || !LogicalSurface) return;
+		pos = Position;
+		const int ground = Map.Get_Height_GL(pos);
+		const int deck = YR::ECS::EffectAltitude::DebrisDeck(pos.Z, ground, Map[pos].IsUnderBridge);
+		z = ground + deck;
+		pos.Z = z + (deck != 0);
 		const bool hidden=Map[pos].Is_Shrouded();
-		const bool cast=!hidden && VoxelDrawer && DrawShapeShadows &&
-			GameExtensions::Battle::ExtraShadow(YR_B_DEBRIS,Class->Fetch_Heap_ID(),Class->Name());
-		const auto pose=Get_Isometric_View_Matrix()*BounceClass::Get_Matrix();
-		auto& img=YR::Glb::Rigid(*mesh,pose,0,nullptr,cast,false,fragment);
+		const bool cast=!hidden && VoxelDrawer && DrawShapeShadows && shadow;
+		auto& img=YR::Glb::Rigid(*mesh,Get_Isometric_View_Matrix()*matrix,0,nullptr,cast,false,fragment);
 		if (cast) {
+			YR::ECS::ActorPassScope stage(YR::ECS::ActorPass::Shadow);
+			TacticalMap->Coord_To_Pixel(pos,pixel);
 			auto* shade=VoxelDrawer->Blitter_From_Flags(ShapeFlags_Type(SHAPE_DARKEN|SHAPE_ZGRAD));
 			YR::Glb::Cast(*mesh,img,pixel,cliprect,shade,-4-TacticalMap->Z_Lepton_To_Pixel(z),Coord(Position).Z-z);
 		}
@@ -338,9 +423,22 @@ AudioEvent * __fastcall FUN_00750D40(Coord const & coord, AudioController * cont
 // FUNCTION: GAMEMD 0x00749F30
 void VoxelAnimClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	namespace D = YR::ECS::DebrisTurn;
+	D::Voxel turn(this);
+	if (!turn.Live() || !Class || !IsActive) return;
+#endif
 	if (Class->StartSound != -1) {
 		FUN_00750D40(Center_Coord(), &Audio3);
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto work = D::Begin(IsToDie, ECCounter);
+	if (work == D::Work::Remove) {
+		Delete_Me();
+		return;
+	}
+	if (work == D::Work::Land) {
+#else
 	if (IsToDie) {
 		Delete_Me();
 		return;
@@ -349,6 +447,7 @@ void VoxelAnimClass::AI(void)
 		ECCounter--;
 	}
 	if (ECCounter <= 0) {
+#endif
 		bool water = Map[Coord(Position)].Land_Type() == LAND_WATER;
 		bool bridge = Coord(Position).Z >= Map.Get_Height_GL(Coord(Position)) + BRIDGE_LEPTON_HEIGHT;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -356,10 +455,12 @@ void VoxelAnimClass::AI(void)
 		const int handled=GameExtensions::Battle::DebrisImpact(YR_B_DEBRIS,Class->Fetch_Heap_ID(),
 			Class->Name(),House,nullptr,{at.X,at.Y,at.Z},water && !bridge,Class->IsMeteor,
 			Class->Damage,Class->Warhead,Class->ExpireAnim);
+		if (!turn.Live()) return;
 		if (handled>=0) {
 			water=handled==0;
 		} else if (water && !bridge) {
 			if (!Class->IsMeteor && Rule->Wake) new AnimClass(Rule->Wake,Coord(Position));
+			if (!turn.Live()) return;
 			const int n=Rule->SplashList.Count();
 			if (n>0) {
 				const auto* splash=Rule->SplashList[Class->IsMeteor ? n-1 : 0];
@@ -379,14 +480,21 @@ void VoxelAnimClass::AI(void)
 				Coord(MyCoord.X, MyCoord.Y, MyCoord.Z),
 				0, 1, ShapeFlags_Type(SHAPE_ZGRAD|SHAPE_WIN_REL|SHAPE_CENTER), -30);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!turn.Live()) return;
 			if (Class->Warhead != NULL && Class->Damage != 0) {
 #endif
 			Explosion_Damage(Get_Bounce_Coord(), Class->Damage, 0, Class->Warhead, 1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!turn.Live()) return;
+#endif
 			Combat_Lighting(Get_Bounce_Coord(), Class->Damage, Class->Warhead, 0, 0);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			}
 #endif
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!turn.Live()) return;
+#endif
 		if (!water || bridge) {
 			Rect dirty(0, 0, 0, 0);
 			if (Class->IsMeteor) {
@@ -395,6 +503,9 @@ void VoxelAnimClass::AI(void)
 					int count = Random_Pick(0, Class->SpawnCount) + Random_Pick(0, Class->SpawnCount);
 					for (int index = 0; index < count; index++) {
 						new VoxelAnimClass(Class->Spawns, center, 0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (!turn.Live()) return;
+#endif
 					}
 				}
 				if (Class->IsTiberium && !bridge) {
@@ -451,14 +562,13 @@ void VoxelAnimClass::AI(void)
 			e.data.scene.type_name=Class->Name();
 			e.data.scene.resource=Class->TrailerAnim->Fetch_Heap_ID();
 			period=Reduce(e,-1,INT32_MAX);
+			if (!turn.Live()) return;
 		}
-		// Meteor lifetime includes a random deduction. Its remaining time
-		// cannot reconstruct the phase, so use the object's saved start.
-		if (period>=0 && Unused1==-1) Unused1=Frame;
-		if (period<0 ? Frame%2==0 : period<=1 || (unsigned(Frame)-unsigned(Unused1))%unsigned(period)==0) {
+		if (D::TrailDue(Frame, period, Unused1)) {
 			// Position is already in world leptons. Converting Z again lifts the trail.
 			auto* trail=new AnimClass(Class->TrailerAnim, Position,
 				1, 1, ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER), 0);
+			if (!turn.Live()) return;
 			if (trail && House) trail->FUN_00424CA0(House);
 		}
 	}
@@ -483,27 +593,26 @@ void VoxelAnimClass::AI(void)
 				}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				for (ObjectClass *object = Map[Get_Bounce_Coord()].Cell_Occupier(); object; ) {
-					ObjectClass *next = object->Next;
+				if (!turn.Live()) return;
+				if (Class->Warhead && Class->Damage && Class->DamageRadius >= 0) {
+					const Coord point = Get_Bounce_Coord();
+					if (!D::Contacts(Map[point].Cell_Occupier(), point, Class->DamageRadius,
+						[](ObjectClass& obj) { return Coord(obj.Position); },
+						[&](ObjectClass& obj, int distance) {
+							int damage = Class->Damage;
+							obj.Take_Damage(damage, Tactical::Z_Lepton_To_Pixel(distance), Class->Warhead, 0, 0, 0);
+							return turn.Live();
+						})) return;
+				}
 #else
 				for (ObjectClass *object = Map[Get_Bounce_Coord()].Cell_Occupier(); object; object = object->Next) {
-#endif
 					Coord delta = Get_Bounce_Coord() - Coord(object->Position);
 					int distance = abs(delta.Y) + abs(delta.X);
 					if (distance <= Class->DamageRadius) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (Class->Warhead != NULL && Class->Damage != 0) {
-							int damage = Class->Damage;
-							object->Take_Damage(damage, Tactical::Z_Lepton_To_Pixel(distance), Class->Warhead, 0, 0, 0);
-						}
-#else
 						object->Take_Damage(Class->Damage, Tactical::Z_Lepton_To_Pixel(distance), Class->Warhead, 0, 0, 0);
-#endif
 					}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					object = next;
-#endif
 				}
+#endif
 			}
 			break;
 		case 2:
@@ -513,6 +622,7 @@ void VoxelAnimClass::AI(void)
 	Set_Coord(Get_Bounce_Coord());
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
     DebrisNotice(*this,YR_B_UPDATE);
+    if (!turn.Live()) return;
     if (Class && GameExtensions::Battle::Enabled(YR_B_TRAIL_PLAN)) {
         const auto at=Get_Coord();
         GameExtensions::Battle::TrailStep(YR_B_DEBRIS,Fetch_ID(),Class->Fetch_Heap_ID(),Class->Name(),
@@ -536,9 +646,15 @@ HRESULT STDMETHODCALLTYPE VoxelAnimClass::Load(IStream * stream)
 		Audio3.Init();
 		Audio4.Init();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		result = NativeSave::RequestReference(Class, RTTI_VOXELANIMTYPE);
+		if (SUCCEEDED(result)) result = NativeSave::RequestReference(YR_RAW_LINK(AttachedParticleSys), RTTI_PARTICLESYSTEM);
+		if (SUCCEEDED(result)) result = NativeSave::RequestReference(House, RTTI_HOUSE);
+#else
 		Swizzle_Pointer(&Class);
 		Swizzle_Pointer(&AttachedParticleSys);
 		Swizzle_Pointer(&House);
+#endif
 	}
 	return(result);
 }
@@ -554,11 +670,19 @@ void VoxelAnimClass::Compute_CRC(CRCEngine & crc) const
 {
 	BASECLASS::Compute_CRC(crc);
 	crc(Unused1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(Class ? Class->Fetch_ID() : -1);
+#else
 	crc(Class->Fetch_ID());
+#endif
 	if (AttachedParticleSys != NULL) {
 		crc(AttachedParticleSys->Fetch_ID());
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	crc(House ? House->Fetch_ID() : -1);
+#else
 	crc(House->Fetch_ID());
+#endif
 	crc(IsToDie);
 	crc(IsInvisible);
 	crc(ECCounter);

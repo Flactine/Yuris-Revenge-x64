@@ -619,7 +619,7 @@ int main() {
  victim1.hits=victim2.hits=0;victim1.Next=&victim2;at.Warhead=nullptr;bounce(anim.Bounce);anim.Bounce_AI();
  Check(!victim1.hits&&!victim2.hits,"bouncing animation without warhead is harmless");
  auto& voxel=Make<VoxelAnimClass>();voxel.Class=&va;va.Damage=35;va.DamageRadius=1000;va.Warhead=&wh;va.StartSound=static_cast<VocType>(-1);
- voxel.ECCounter=5;victim1.Next=&victim2;bounce(voxel);voxel.AI();
+ voxel.IsActive=true;voxel.ECCounter=5;victim1.Next=&victim2;bounce(voxel);voxel.AI();
  Check(victim1.received==35&&victim2.received==35&&va.Damage==35,"voxel damage shared type never mutated");
  victim1.hits=victim2.hits=0;victim1.Next=&victim2;va.Warhead=nullptr;bounce(voxel);voxel.AI();
  Check(!victim1.hits&&!victim2.hits,"voxel without warhead harmless");

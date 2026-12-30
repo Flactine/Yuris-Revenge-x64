@@ -37,5 +37,4 @@ void DestroyStock(BuildingClass &building);
 void Install(BuildingClass &building, int index);
 void Uninstall(BuildingClass &building, int index);
 void Capture(BuildingClass &building, HouseClass &newOwner);
-void Tick(BuildingClass &building);
 }

@@ -10,6 +10,10 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "globals.h"
+#include "game/extensions/yrpp_b_api.h"
+#include "game/extension_raster.h"
+#include "display/check/actor_replay.h"
 #include "game/vector_font.h"
 #include <d3d11.h>
 #include "simd/planes.h"
@@ -115,8 +119,16 @@ bool Render(ID3D11Device& device, ID3D11DeviceContext& context, Surface& visible
     const SpriteRasterInput input{Width, Height, {}, {}, published.commands,
         published.rows, published.bytes, published.tables, {},
         {pixels, static_cast<std::size_t>(visible.Stride()), published.depth, published.alpha}};
-    auto* scene = raster.Render(device, context, input);
-    visible.Unlock();
+    ID3D11ShaderResourceView* scene{};
+    if (published.actors.Empty()) {
+        scene = raster.Render(device, context, input);
+        visible.Unlock();
+    } else {
+        if (!ReplayActorFrame(visible, input, [] {}, [&](const SpriteRasterInput& owned) {
+                scene = raster.Render(device, context, owned);
+                return scene;
+            })) return false;
+    }
     if (!scene) return false;
 
     // Readback is confined to this off-screen comparison.
@@ -169,6 +181,110 @@ bool Verify_Frame(ID3D11Device& device, ID3D11DeviceContext& context, Surface& t
     return true;
 }
 
+bool Check_Extension_Raster(ID3D11Device& device, ID3D11DeviceContext& context, Surface& target, Surface& visible)
+{
+    using namespace YR::ECS;
+    const Rect clip(3, 4, 13, 11), ink(5, 6, 5, 2);
+    constexpr std::array<unsigned short, 10> correct{
+        0x001f, 0x001f, 0xabf1, 0x7a90, 0x0bfc, 0x0000, 0xe5c5, 0x001f, 0x10ba, 0x1106};
+    Pixels expected{}, actual{};
+    expected.fill(Background);
+    for (int i = 0; i < 10; ++i) expected[(6 + i / 5) * Width + 5 + i % 5] = correct[i];
+    const ActorFrame source{{WorldLifetime(), 0}, 17, Frame, 0, 0, Width, Height};
+    const auto draw = [&](bool capture) {
+        batch.frameActive = false;
+        Clear_Batch();
+        target.Fill_Rect(Area, Background);
+        batch.frameActive = capture;
+        localLights.Begin(unsigned(Frame));
+        {
+            ActorPassScope body(&source, ActorPass::Body);
+            if (capture ? !Try_Queue_Fill(target, ink, 0x001f) : !target.Fill_Rect(ink, 0x001f)) return false;
+        }
+        ActorPassScope marker(&source, ActorPass::Status);
+        std::uint32_t rgba[] = {0x00ff8000u, 0x01abcdefu, 0x7fc431a8u, 0x80f5a312u, 0xfe0b7de0u,
+            0xff000000u, 0xffe4b828u, 0x0095ddccu, 0x40445566u, 0xd310290fu};
+        YR_BRasterV1 tile{sizeof(tile), 2, 2, 5, 2, 10, rgba};
+        std::uint64_t budget = 11;
+        const auto submit = [&] { return Submit_Extension_Raster(target, clip, &tile, budget); };
+        tile.struct_size--;
+        if (submit()) return false;
+        tile.struct_size++;
+        tile.count = 9;
+        if (submit()) return false;
+        tile.count = 10;
+        tile.x = 9;
+        if (submit()) return false;
+        tile.x = 2;
+        if (budget != 11 || !submit() || budget != 1 || submit() || budget != 1) return false;
+        // A real provider can immediately reuse the same stack storage.
+        std::memset(rgba, 0xff, sizeof rgba);
+        rgba[0] = 0x80f7e14du;
+        tile = {sizeof(tile), 4, 2, 1, 1, 1, rgba};
+        if (!submit() || budget || submit()) return false;
+        rgba[0] = 0;
+        if (!capture) return batch.pending.empty();
+        return batch.pending.size() == 3 && batch.pending[1].command.mode == SceneRasterMode::ExtensionArgb &&
+            batch.pending[1].actorPass == ActorPass::Status && batch.pending[1].afterWorld &&
+            !batch.pending[1].command.depthWrite && batch.pending[2].actorPass == ActorPass::Status;
+    };
+    if (!Check(draw(false) && Read(target, actual) && actual == expected, "immediate extension ARGB") ||
+        !Check(draw(true) && !activeActorDraw, "borrowed extension tile order or budget") ||
+        !Verify_Frame(device, context, target, visible, expected)) return false;
+
+    // A later CPU consumer must get the merged colors, even if the next
+    // tile loses its GPU path while a preceding one is still queued.
+    target.Fill_Rect(Area, Background);
+    batch.frameActive = true;
+    std::uint32_t pixel = 0xff0000ffu;
+    YR_BRasterV1 tile{sizeof(tile), 2, 2, 1, 1, 1, &pixel};
+    std::uint64_t budget = 2;
+    if (!Submit_Extension_Raster(target, clip, &tile, budget) || batch.pending.size() != 1) return false;
+    pixel = 0x80f5a312u;
+    auto* alpha = AlphaBuffer;
+    AlphaBuffer = nullptr;
+    const bool ok = Submit_Extension_Raster(target, clip, &tile, budget);
+    AlphaBuffer = alpha;
+    if (!Check(ok && !budget && batch.pending.empty() && Read(target, actual) &&
+        actual[6 * Width + 5] == 0x7a90, "overlapping CPU fallback lost the earlier extension tile")) return false;
+    // Tactical owns one outer lock. A reader inside it must first see the
+    // queued tile, then observe all writes until its own pointer is released.
+    {
+        SpriteLockScope outer(&target);
+        if (!target.Lock()) return false;
+    }
+    bool nested = false;
+    budget = 3;
+    const Point2D point(clip.X + tile.x, clip.Y + tile.y);
+    {
+        PrimitiveBatchScope primitives(&target);
+        pixel = 0xff0000ffu;
+        const bool queued = Submit_Extension_Raster(target, clip, &tile, budget) &&
+            batch.pending.size() == 1 && batch.pending.front().command.mode == SceneRasterMode::ExtensionArgb;
+        if (const auto* ptr = static_cast<const unsigned short*>(target.Lock(point))) {
+            pixel = 0xff00ff00u;
+            nested = queued && *ptr == 0x001f && batch.pending.empty() &&
+                Submit_Extension_Raster(target, clip, &tile, budget) && *ptr == 0x07e0 && batch.pending.empty();
+            target.Unlock();
+        }
+    }
+    target.Unlock();
+    if (!Check(nested, "tactical lock or nested pixel reader lost extension ordering")) return false;
+
+    // A single lock outside the tactical scope belongs to a real consumer.
+    const auto* borrowed = static_cast<const unsigned short*>(target.Lock(point));
+    if (!borrowed) return false;
+    pixel = 0xff000000u;
+    const bool immediate = *borrowed == 0x07e0 && Submit_Extension_Raster(target, clip, &tile, budget) &&
+        !*borrowed && !budget && batch.pending.empty();
+    target.Unlock();
+    if (!Check(immediate, "extension wrote behind borrowed pixels")) return false;
+    batch.frameActive = false;
+    Clear_Batch();
+    std::puts("PASS: copied extension ARGB, marker order, budget, visibility, 565/Z, tactical lock and CPU reads.");
+    return true;
+}
+
 bool Check_Fills(ID3D11Device& device, ID3D11DeviceContext& context, Font& font, BitText& text,
     Surface& target, Surface& visible, bool withGlyph)
 {
@@ -206,7 +322,7 @@ bool Check_Fills(ID3D11Device& device, ID3D11DeviceContext& context, Font& font,
     for (std::size_t i = 0; i < batch.pending.size(); ++i) {
         const auto& pending = batch.pending[i];
         const auto mode = withGlyph && i == 1 ? SceneRasterMode::GlyphMask : SceneRasterMode::Solid;
-        if (!Check(pending.command.mode == mode && !pending.command.depthWrite && pending.dest == &target,
+        if (!Check(pending.command.mode == mode && !pending.command.depthWrite && pending.target.surface == &target,
             "wrong fill order or depth mode")) return false;
     }
     return Verify_Frame(device, context, target, visible, expected);
@@ -373,6 +489,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     VisibleSurface = visible.get();
     if (!Check_Changes(*target, *visible, depth, alpha)) return false;
     if (!Check_Vector(device, context, font, *target, *visible)) return false;
+    if (!Check_Extension_Raster(device, context, *target, *visible)) return false;
 
     Pixels expected{}, actual{};
     target->Fill_Rect(Area, Background);
@@ -386,7 +503,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     if (!Draw(font, text, target.get()) || !Check(batch.pending.size() == 12, "missing glyph command")) return false;
     for (const auto& draw : batch.pending) {
         if (draw.command.mode != SceneRasterMode::GlyphMask || draw.command.depthWrite
-            || draw.depth || draw.alpha || draw.dest != target.get()) return false;
+            || draw.target.depth || draw.target.alpha || draw.target.surface != target.get()) return false;
     }
     font.masks[0][1] ^= 0xff; // queued data must outlive a mutable font
     if (!Verify_Frame(device, context, *target, *visible, expected)) return false;

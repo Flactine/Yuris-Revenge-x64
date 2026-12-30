@@ -29,7 +29,7 @@
 #include "game/ares_slot_colors.h"
 #include "game/ares_csf.h"
 #include "game/common_presentation.h"
-#include "game/engine_scenario.h"
+#include "game/engine_disposal.h"
 #endif
 #include "init.h"
 #include "firewall.h"
@@ -4251,13 +4251,13 @@ class TauntCommandClass : public CommandClass
 							packet.Taunt.Color = Session.PrefColor;
 							packet.Taunt.NameCRC = Compute_Name_CRC_W(Session.GameName);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-							const int country = Session.Players[0]->Get_Country();
-							if (unsigned(country) >= 16) return;
-							unsigned char house = static_cast<unsigned char>(country << 4);
+							const int command = YR::ECS::Country::Taunt(Session.Players[0]->Get_Country(), Team);
+							if (command < 0) return;
+							packet.Taunt.ID = static_cast<unsigned char>(command);
 #else
 							unsigned char house = Session.Players[0]->Player.House << 4;
-#endif
 							packet.Taunt.ID = house ^ ((house ^ Team) & 0x0F);
+#endif
 							Play_Taunt(packet.Taunt.ID);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							if (PlayerPtr) YR::Spawn::Replay::RecordTaunt(PlayerPtr->HeapID, packet.Taunt.ID);
@@ -5965,7 +5965,7 @@ extern DynamicVectorClass<BombClass *> Bombs;
 void Delete_All_Objects(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const YR::Common::Engine::MapDisposal disposal;
+	const YR::Common::Engine::WorldDisposal disposal;
 #endif
 	ScenarioInit++;
 	ObjectsToDelete.Reset_Active();

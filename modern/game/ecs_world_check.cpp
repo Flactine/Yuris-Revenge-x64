@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ecs/parallel.h"
+#include "ecs/assault_routes.h"
 #include "ecs/shroud_frames.h"
 #include "shroud_changes.h"
 #include <cstdio>
@@ -7,6 +8,8 @@
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"line %d: %s\n",__LINE__,#x); return 1; } } while (0)
 
 namespace {
+#include "ecs/assault_routes_check.inc"
+
 int CheckShroudFrames()
 {
     // A rectangle inside the larger cell array gives the five diagonal
@@ -306,14 +309,15 @@ int CheckLifetime()
 
 int main()
 {
-    int result = CheckWords();
+    int result = CheckAssaultRoutes();
+    if (!result) result = CheckWords();
     if (!result) result = CheckShroudFrames();
     if (!result) result = CheckCompactJobs();
     if (!result) result = CheckRevealIndex();
     if (!result) result = CheckLifetime();
     YR::ECS::ShutdownParallelWork();
     if (!YR::Workers::ShutdownWorkers()) return 1;
-    if (!result) std::printf("PASS shroud neighbourhoods, fog ordering, growth, cancellations, invalidation and rebinding (helpers=%u)\n",
+    if (!result) std::printf("PASS assault routes, shroud neighbourhoods, fog ordering, growth, cancellations, invalidation and rebinding (helpers=%u)\n",
         YR::Workers::SimulationLimit());
     return result;
 }

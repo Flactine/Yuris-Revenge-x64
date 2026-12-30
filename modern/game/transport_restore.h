@@ -2,6 +2,6 @@
 #pragma once
 
 namespace ObjectLinks {
-// Called only after pointer resolution and before the swizzle commit.
-bool ValidateTransport() noexcept;
+// Cargo, garrisons and radiation anchors after pointer fixup, before commit.
+bool ValidateLoadedOwners() noexcept;
 }

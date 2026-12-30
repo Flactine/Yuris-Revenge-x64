@@ -62,9 +62,16 @@ public:
     static constexpr HRESULT MissingSpriteOutput = MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0x601);
     HRESULT Submit_Sprite_Scene(const SpriteRasterInput& scene, const SceneColors888* colors = nullptr,
         const ScenePresentation* snapshot = nullptr, PendingSceneComposition* pending = nullptr);
-    // Only inside the same Draw_Then_Present, after successful source
-    // release and before drawing HUD or cursor. Abandon on failed release.
+    // Consume once in draw(), after source release and before HUD/cursor.
+    // Unused claims expire on leaving that draw, including failed release.
     HRESULT Compose_Scene(PendingSceneComposition& pending);
+    // One sealed, immutable world loan. Begin is inside draw(), Finish is on
+    // the window thread before the next draw(). No source span survives Finish.
+    bool Begin_World_Raster(const SpriteRasterInput& scene, const SceneColors888* colors,
+        const ScenePresentation& settings) noexcept;
+    HRESULT Finish_World_Raster(PendingSceneComposition& out, bool cancel = false) noexcept;
+    bool World_Raster_Active() const noexcept;
+    static bool World_Raster_Enabled() noexcept;
     HRESULT Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical,
         ID3D11ShaderResourceView* colors = nullptr);
     // Overlay the borrowed cursor after a successful submission inside Draw_Then_Present.
@@ -88,8 +95,10 @@ public:
     static constexpr HRESULT Queued = MAKE_HRESULT(SEVERITY_SUCCESS, FACILITY_ITF, 0x602);
     HRESULT Draw_Then_Present(const std::function<HRESULT()>& draw, bool allowQueue = false);
     bool Has_Queued_Present() const noexcept;
+    std::uint64_t Queued_Ticket() const noexcept;
     bool Presenting() const noexcept;
-    HRESULT Finish_Queued_Present() noexcept;
+    bool Queued_Frame_Current() const noexcept;
+    HRESULT Finish_Queued_Present(bool discard = false) noexcept;
     // S_FALSE indicates a suspended window or no uploaded frame.
     HRESULT Redraw();
     bool Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) const noexcept;
@@ -106,7 +115,10 @@ private:
     unsigned operations{};
     bool resetRequested{};
     bool heldForStop{};
-    HRESULT Redraw_Scene(const ScenePresentation* snapshot);
+    // Per owner, survives device replacement. Zero denotes no pending flip.
+    std::uint64_t flipSerial{};
+    bool rasterBorrowed{}; // Owner-only gate; callback never reads the presenter.
+    HRESULT Redraw_Scene(const ScenePresentation& settings);
     HRESULT Present_Frame(bool allowQueue, bool retry) noexcept;
     HRESULT InitializeAdapter(HWND window, RECT client, IDXGIAdapter* adapter, bool warp, bool requireBattle = false);
     struct State;

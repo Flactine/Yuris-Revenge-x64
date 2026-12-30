@@ -14,6 +14,8 @@ using WindowPresentation::Fit_Viewport;
 using WindowPresentation::FrameConsumer;
 using WindowPresentation::FrameMutex;
 using WindowPresentation::FrameSource;
+using WindowPresentation::FrameIntent;
+using WindowPresentation::DispatchResult;
 using WindowPresentation::FrameView;
 using WindowPresentation::Host;
 using WindowPresentation::MappedPoint;
@@ -102,15 +104,17 @@ struct Fixture {
     HANDLE mouse{};
     unsigned captures{};
     unsigned presents{};
+    FrameIntent lastIntent{};
     bool presented{true};
     bool interrupt{};
     bool reattach{};
     RECT viewport{};
 };
 
-SIZE Present(void* context, HWND window, SIZE client, const FrameSource& source)
+SIZE Present(void* context, HWND window, SIZE client, const FrameSource& source, FrameIntent intent)
 {
     auto& fixture = *static_cast<Fixture*>(context);
+    fixture.lastIntent = intent;
     Require(window == fixture.window, "present uses the attached HWND");
     Require(!GetUpdateRect(window, nullptr, FALSE), "consume WM_PAINT before drawing");
     SIZE logical{};
@@ -420,6 +424,25 @@ void Check_Window()
     fixture.reattach = false;
     Require(fixture.host.Map_Client_Point(window, {639, 439}, mapped) && mapped.logical.x == 159,
         "an in-flight frame cannot change the replacement attachment's dimensions");
+    Require(fixture.lastIntent == FrameIntent::Repaint &&
+        fixture.host.Submit(window, FrameIntent::Immediate) == DispatchResult::NoReader,
+        "a paint-only attachment must not consume engine submissions");
+    fixture.host.Detach(window);
+    static Fixture* active;
+    active = &fixture;
+    Require(fixture.host.Attach(window, {320, 200}, Present, &fixture,
+        [](const FrameConsumer& consume) { return active->Read(consume); }), "bind engine reader");
+    const auto before = fixture.captures;
+    auto other = DispatchResult::Dispatched;
+    std::thread foreign([&] { other = fixture.host.Submit(window, FrameIntent::Deferred); });
+    foreign.join();
+    Require(other == DispatchResult::Unattached && fixture.captures == before &&
+        GetUpdateRect(window, nullptr, FALSE), "wrong thread leaves pending redraw intact");
+    Require(fixture.host.Submit(window, FrameIntent::Deferred) == DispatchResult::Dispatched &&
+        fixture.captures == before + 1 && fixture.lastIntent == FrameIntent::Deferred &&
+        !GetUpdateRect(window, nullptr, FALSE), "submit without posting paint, suppress nested WM_PAINT");
+    Require(fixture.host.On_Paint(window) && fixture.lastIntent == FrameIntent::Repaint &&
+        fixture.captures == before + 2, "a real repaint cannot inherit the previous deferred intent");
     Check_Dx11(window, fixture);
 
     SendMessageW(window, WM_CLOSE, 0, 0);

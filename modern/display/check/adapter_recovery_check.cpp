@@ -436,7 +436,7 @@ bool Frame(const char* name, const DXGI_ADAPTER_DESC1* expected, bool upload, Re
     return true;
 }
 
-enum class Retry { None, Raster, Composition };
+enum class Retry { None, Raster, Composition, Resize };
 
 bool DelayedSubtitle(Retry fail = Retry::None)
 {
@@ -448,7 +448,11 @@ bool DelayedSubtitle(Retry fail = Retry::None)
     const auto before = display.overlays;
     unsigned short line[]{0xf800, 0x07e0, 0x001f};
     baseDirty.Invalidate(); // Exercise a fresh raster, not a retained redraw.
-    const bool retry = fail != Retry::None;
+    const bool resize = fail == Retry::Resize;
+    const bool retry = fail != Retry::None && !resize;
+    const auto changeWidth = [](int w) {
+        return SetWindowPos(MainWindow, nullptr, 0, 0, w, Height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    };
     const bool rejectRaster = fail == Retry::Raster;
     if (rejectRaster) {
         // A retained command bar for an unavailable revision is a real
@@ -492,9 +496,18 @@ bool DelayedSubtitle(Retry fail = Retry::None)
         // The producer is now entitled to reuse both the layer and its pixels.
         Set_Battle_Presentation();
         line[0] = line[1] = 0x001f;
+        if (resize && reads == 1 && !changeWidth(Width + 1)) return false;
         return read;
     });
     presenter.inspectHud = false;
+    if (resize) {
+        CHECK(changeWidth(Width));
+        CHECK(staged && presenter.sourceReleased && !Sprite_Raster_In_Flight());
+        CHECK(!size.cx && !size.cy && reads == 1 && !presenter.sawHud && !presenter.Retains_Sprite_Scene());
+        CHECK(display.overlays.retries == before.retries && display.overlays.composed == before.composed);
+        std::puts("  PASS resize after source release cancels composition without stale retry");
+        return true;
+    }
     CHECK(staged && polling && blocked && !Sprite_Raster_In_Flight());
     CHECK(published.uploaded && published.commands.size() == 1 && published.shroud.Source());
     if (rejectRaster) {
@@ -632,6 +645,7 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
     CHECK(Frame("initial", &high, true));
     CHECK(Frame("retained", &high, false));
     CHECK(DelayedSubtitle() && DelayedSubtitle(Retry::Raster) && DelayedSubtitle(Retry::Composition));
+    CHECK(DelayedSubtitle(Retry::Resize) && DelayedSubtitle());
     CHECK(AbortedRaster(false) && DelayedSubtitle() && AbortedRaster(true) && DelayedSubtitle());
 
     CHECK(SetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", "power-saving"));

@@ -52,9 +52,9 @@ Write-ProbedSource "$display/dx11_sprite_raster.cpp" @{
 Write-ProbedSource "$repo/modern/game/gpu_sprite_batch.cpp" @{
     'if (!region) published.visibleDamage =' = 'noteVisit(std::string(region?"region.":"lock.")+(caller?caller:"unknown")); if (!region) published.visibleDamage ='
     'if (!Replay_Published(pixels, surface->Stride()' = 'noteVisit(std::string("full.")+(caller?caller:"unknown")); if (!Replay_Published(pixels, surface->Stride()'
-    'batch.targets.Add(pending.dest);' = 'noteVisit("detach"); batch.targets.Add(pending.dest);'
-    'pending.copy = dest;' = 'noteVisit("attach"); pending.copy = dest;'
-    'for (const auto& pending : std::span(batch.pending).subspan(reuse)) {' = 'for (const auto& pending : std::span(batch.pending).subspan(reuse)) { noteVisit("publish_visit");'
+    'pending.mirror = {dest,' = 'noteVisit("attach"); pending.mirror = {dest,'
+    'saved.forwarded = 0;' = 'noteVisit("detach",batch.pending.size()); saved.forwarded = 0;'
+    'for (const auto& pending : std::span(batch.pending).subspan(first)) {' = 'for (const auto& pending : std::span(batch.pending).subspan(first)) { noteVisit("publish_visit");'
     'RleHeaders current, next;' = 'noteVisit("alias_search"); RleHeaders current, next;'
     'const unsigned at = h < 2' = 'noteVisit(h<2?"inline_header":"overflow_header"); const unsigned at = h < 2'
     'const auto match = [&](const SpriteTables& lookup) {' = 'noteVisit("table_request"); const auto match = [&](const SpriteTables& lookup) { noteVisit("table_visit");'

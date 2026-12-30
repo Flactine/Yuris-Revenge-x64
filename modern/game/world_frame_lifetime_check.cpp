@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "world_frame_lifetime.h"
+#include "ecs/view_transition.h"
 #include "../display/window_resource.h"
 #include "../display/render_pass.h"
 #include <cstdio>
@@ -11,6 +12,40 @@
 namespace {
 using namespace YR::Display::SpriteDetail;
 
+int CheckPerspective()
+{
+    using namespace YR::ECS;
+    ViewTransition views;
+    WorldPublication scene;
+    WorldFlight slot;
+    const auto start = WorldLifetime();
+    const auto observe = [&](int player, int house, bool observer=false, bool full=false,
+                             bool debug=false, bool fog=true) {
+        return views.Observe({WorldLifetime(), player, observer, full, debug}, house, fog);
+    };
+    CHECK(!observe(2, 30) && !observe(2, 30) && WorldLifetime() == start);
+    CHECK(slot.Acquire(scene, 71));
+    const auto ticket = slot.Ticket();
+    CHECK(slot.Begin(ticket, true));
+    CHECK(observe(2, 30, true, true) && !scene.Current() && !scene.Holds(ticket));
+    CHECK(!observe(2, 30, true, true) && WorldLifetime() == start+1);
+    // A -> spectator -> A cannot resurrect the worker's A ticket.
+    CHECK(observe(2, 30) && WorldLifetime() == start+2);
+    CHECK(slot.Finish(true));
+    CHECK(slot.Release(scene, ticket, true, true) == WorldReturn::Superseded);
+    scene.Replace();
+    CHECK(scene.Current() && !observe(2, 30));
+    CHECK(observe(2, 31) && !scene.Current()); // reused seat, different house
+    CHECK(observe(3, 31) && observe(3, 31, true));
+    CHECK(observe(3, 31, true, true));
+    CHECK(observe(3, 31, true, true, true));
+    CHECK(observe(3, 31, true, true, true, false));
+    RetireWorldViews();
+    const auto seek = WorldLifetime();
+    CHECK(observe(2, 30) && !observe(2, 30) && WorldLifetime() == seek);
+    return 0;
+}
+
 int CheckReturns()
 {
     WorldPublication scene, other;
@@ -21,12 +56,34 @@ int CheckReturns()
     CHECK(first && scene.Holds(first) && !slot.Acquire(scene, 31) && !another.Acquire(scene, 32));
     CHECK(!slot.Begin({}, true) && slot.Begin(first, true) && !slot.Begin(first, true));
     CHECK(slot.Release(scene, first, true, true) == WorldReturn::Ignored);
-    slot.Finish(true);
-    slot.Finish(false);
+    CHECK(slot.Finish(true));
+    CHECK(!slot.Finish(false));
     CHECK(slot.Release(other, first, true, true) == WorldReturn::Ignored && scene.Holds(first));
     CHECK(slot.Release(scene, first, true, true) == WorldReturn::Confirmed);
     CHECK(!scene.Detached() && slot.Free() && !slot.Revoked());
     CHECK(slot.Release(scene, first, true, true) == WorldReturn::Ignored);
+
+    // A busy pool declines before consumption. Only its own live ticket can
+    // reopen the sealed bytes for the regular same-paint synchronous path.
+    CHECK(slot.Acquire(scene, 32));
+    const auto declined = slot.Ticket();
+    CHECK(slot.Begin(declined, true));
+    slot.Decline(first);
+    CHECK(!slot.Begin(declined, true));
+    slot.Decline(declined);
+    CHECK(!slot.Finish(true));
+    CHECK(slot.Begin(declined, true));
+    slot.Finish(true);
+    slot.Decline(declined);
+    CHECK(!slot.Begin(declined, true));
+    CHECK(slot.Release(scene, declined, true, true) == WorldReturn::Confirmed);
+    CHECK(slot.Acquire(scene, 33));
+    const auto cancelled = slot.Ticket();
+    CHECK(slot.Begin(cancelled, true));
+    slot.Revoke();
+    slot.Decline(cancelled);
+    CHECK(!slot.Begin(cancelled, true));
+    CHECK(slot.Release(scene, cancelled, true, true) == WorldReturn::Retry);
 
     // Same dimensions, attempt and owner. The detached stream can never be
     // returned to B, even if A completes while B is already detached.
@@ -128,6 +185,7 @@ int CheckResourceOwner()
 
 int main()
 {
+    CHECK(CheckPerspective() == 0);
     CHECK(CheckReturns() == 0);
     CHECK(CheckResourceOwner() == 0);
     return 0;

@@ -127,7 +127,8 @@ extern float DAT_007E2AC8;
 #include "surface.h"
 #include "swizzle.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-#include "persiststream.h"
+#include "persistence/load_reference.h"
+#include "persistence/reference_kind.h"
 #endif
 #include "tactical.h"
 #if defined(YR_X64_DX11)
@@ -157,11 +158,15 @@ extern float DAT_007E2AC8;
 #include "game/ai_placement.h"
 #include "game/team_production.h"
 #include "game/ares_toggle_power.h"
+#include "game/ecs/house_grid.h"
+#include "game/ecs/ordered_pass.h"
 #include "game/common_house.h"
 #include "game/common_house_sync.h"
 #include "game/engine_economy.h"
 #include "game/engine_production.h"
 #include "game/production_index.h"
+#include "game/ecs/technology_inputs.h"
+#include "game/ecs/capture_exit.h"
 #endif
 
 extern DynamicVectorClass<FootClass *> Feet;
@@ -527,7 +532,9 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	AbstractTypePtrTracker.Add(this);
 	FactoryPtrTracker.Add(this);
 	WaypointPathPtrTracker.Add(this);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	TagPtrTracker.Add(this);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ObjectLinks::Register(this);
 #else
@@ -943,6 +950,7 @@ HouseClass * DAT_0089C374;
 HouseClass::~HouseClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::TagPass::Cleared(&HouseTags);
 	GameExtensions::Counters::Clear(CounterData);
 	BuildingIndex::Forget(this);
 	ProductionIndex::Forget(*this);
@@ -993,7 +1001,9 @@ HouseClass::~HouseClass(void)
 	AbstractTypePtrTracker.Delete(this);
 	FactoryPtrTracker.Delete(this);
 	WaypointPathPtrTracker.Delete(this);
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	TagPtrTracker.Delete(this);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	ObjectLinks::Unregister(this);
 #else
@@ -1896,9 +1906,13 @@ void HouseClass::AI()
 		}
 	}
 	if (Frame % 8 == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (HouseTags.Count()) YR::ECS::TagPass::Run<true>(HouseTags, [](TagClass& tag) { tag.Spring(TEVENT_ANY); });
+#else
 		for (int tag_index = HouseTags.Count() - 1; tag_index >= 0; --tag_index) {
 			HouseTags[tag_index]->Spring(TEVENT_ANY, 0, CELL_NONE, false, 0);
 		}
+#endif
 	}
 	if (AITimer.Value() == 0 && !Is_Human_Player() && !Class->IsMultiplayPassive) {
 		AITimer = CDTimerClass<FrameTimerClass>(Expert_AI());
@@ -1965,7 +1979,12 @@ void HouseClass::AI()
 		if (IsRecalcNeeded) {
 			IsRecalcNeeded = false;
 			int building_count = Buildings.Count();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::ECS::BuildableSlots::Cursor sites{building_count};
+			for (int index; (index = BuildingIndex::NextBuildableSlot(*this, sites)) >= 0;) {
+#else
 			for (int index = 0; index < building_count; ++index) {
+#endif
 				BuildingClass *building = Buildings[index];
 				if (building && building->IsActive && building->Strength > 0 &&
 				    building->Get_Mission() != MISSION_DECONSTRUCTION && building->MissionQueue != MISSION_DECONSTRUCTION &&
@@ -2038,9 +2057,13 @@ void HouseClass::Attacked(BuildingClass * source)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (HouseTags.Count()) YR::ECS::TagPass::Run(HouseTags, [](TagClass& tag) { tag.Spring(TEVENT_ATTACKED); });
+#else
 	for (int index = 0; index < HouseTags.Count(); index++) {
 		HouseTags[index]->Spring(TEVENT_ATTACKED);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004F9610
@@ -2687,6 +2710,9 @@ ProdFailType HouseClass::Begin_Production(RTTIType type, int id, bool naval, boo
 				if (flag) {
 #endif
 					fptr->Production.Set_Stage(steps);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					ProductionIndex::ClockChanged(*fptr);
+#endif
 				}
 			}
 
@@ -3177,6 +3203,7 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 							factory->CorePlacement=0;
 							if (site && independentPlacement)
 								factory->LineInterval=(std::max)(1,tech->Techno_Type_Class()->Time_To_Build()/FactoryClass::STEP_COUNT);
+							ProductionIndex::ClockChanged(*factory);
 						}
 						// Keep Q/W placement available while a queued click can still fail.
 						// The tab references the original product when a different form was used.
@@ -3452,8 +3479,12 @@ void HouseClass::Detach(AbstractClass const * pointer, bool removed)
 
 	TagClass * tag = ((AbstractClass *)pointer)->As_TagClass();
 	if (tag) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		HouseTags.RemoveAll(tag);
+#else
 		int index = HouseTags.ID(tag);
 		if (index != -1) HouseTags.Delete_Index(index);
+#endif
 	}
 
 	if (pointer->Fetch_RTTI() == RTTI_BUILDING && removed) {
@@ -3467,7 +3498,8 @@ void HouseClass::Detach(AbstractClass const * pointer, bool removed)
 			ProductionAdmission::LostYard(*this,site->Fetch_ID());
 			Bias_Base_Spawn();
 		}
-		if (rosters & Buildings.Roster) Buildings.RemoveAll(site);
+		if ((rosters & Buildings.Roster) && Buildings.RemoveAll(site))
+			BuildingIndex::SuperMembership(*this,*site,false);
 		if (rosters & UnitRepairStations.Roster) UnitRepairStations.RemoveAll(site);
 		if (rosters & Grinders.Roster) Grinders.RemoveAll(site);
 		if (rosters & Absorbers.Roster) Absorbers.RemoveAll(site);
@@ -4644,6 +4676,9 @@ bool HouseClass::AI_Raise_Money(UrgencyType urgency)
 			Base.Nodes.Delete_Index(i);
 		}
 		if (refund + Credits > needed) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			ProductionIndex::CancelOwner(*this);
+#else
 			for (j = Factories.Count() - 1; j >= 0; j--) {
 				if (Factories[j]->Get_House() == this) {
 					Factories[j]->Suspend();
@@ -4651,6 +4686,7 @@ bool HouseClass::AI_Raise_Money(UrgencyType urgency)
 					delete Factories[j];
 				}
 			}
+#endif
 			BuildUnit = UNIT_NONE;
 			BuildInfantry = INFANTRY_NONE;
 			BuildAircraft = AIRCRAFT_NONE;
@@ -5894,9 +5930,11 @@ void HouseClass::Adjust_Power(int adjust)
 
 	bool waslost = Power < Drain;
 
-	Power += adjust;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    GameExtensions::Control::EventPower(*this);
+	Power = YR::ECS::HouseGrid::Signed(static_cast<long long>(Power) + adjust);
+	GameExtensions::Control::EventPower(*this);
+#else
+	Power += adjust;
 #endif
 	Update_Spied_Power_Plants();
 
@@ -5946,9 +5984,11 @@ void HouseClass::Adjust_Drain(int adjust)
 {
 	bool waslost = Power < Drain;
 
-	Drain += adjust;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-    GameExtensions::Control::EventPower(*this);
+	Drain = YR::ECS::HouseGrid::Signed(static_cast<long long>(Drain) + adjust);
+	GameExtensions::Control::EventPower(*this);
+#else
+	Drain += adjust;
 #endif
 	Update_Spied_Power_Plants();
 
@@ -6220,6 +6260,7 @@ HRESULT STDMETHODCALLTYPE HouseClass::FindConnectionPoint(REFIID riid, IConnecti
 void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!YR::ECS::CaptureExit::Remove(this, techno)) return;
 	GameExtensions::ObserverCards::Removed(*techno);
 	if (techno->Fetch_RTTI() == RTTI_BUILDING) GameExtensions::Lines::Remove(*static_cast<BuildingClass *>(techno));
 	else {
@@ -6307,7 +6348,11 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 		case RTTI_AIRCRAFT:
 			TotalOwnedAircraftCost -= techno->Techno_Type_Class()->Cost_Of(this);
 			if (!techno->Techno_Type_Class()->DontScore) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresRequirements::TrackMobile(*this, AAQuantity, *techno->Techno_Type_Class(), false);
+#else
 				AAQuantity.Decrement(techno->Techno_Type_Class()->Fetch_Heap_ID());
+#endif
 			}
 			break;
 
@@ -6322,7 +6367,11 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 #else
 			if (!techno->Techno_Type_Class()->DontScore) {
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresRequirements::TrackMobile(*this, AIQuantity, *techno->Techno_Type_Class(), false);
+#else
 				AIQuantity.Decrement(techno->Techno_Type_Class()->Fetch_Heap_ID());
+#endif
 			}
 			break;
 
@@ -6333,7 +6382,11 @@ void HouseClass::Tracking_Active_Remove(TechnoClass * techno, bool keeptiberium)
 				TotalOwnedAircraftCost -= techno->Techno_Type_Class()->Cost_Of(this);
 			}
 			if (!techno->Techno_Type_Class()->DontScore) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresRequirements::TrackMobile(*this, AUQuantity, *techno->Techno_Type_Class(), false);
+#else
 				AUQuantity.Decrement(techno->Techno_Type_Class()->Fetch_Heap_ID());
+#endif
 			}
 			break;
 
@@ -6349,6 +6402,7 @@ void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 	// The foundation occupies cells, but provides no economy, prerequisite,
 	// independent line or recruitment until the primary order is paid.
 	if (techno->Fetch_RTTI()==RTTI_BUILDING && GameExtensions::Site::Order(*static_cast<BuildingClass*>(techno))) return;
+	YR::ECS::CaptureExit::Add(this, techno);
 	GameExtensions::Lines::Register(*techno);
 	GameExtensions::Placed(*this, *techno);
 	if (techno->Fetch_RTTI() == RTTI_BUILDING) BuildingIndex::Synchronize(static_cast<BuildingClass *>(techno));
@@ -6388,7 +6442,11 @@ void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 		case RTTI_AIRCRAFT:
 			TotalOwnedAircraftCost += techno->Techno_Type_Class()->Cost_Of(this);
 			if (!techno->Techno_Type_Class()->DontScore) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresRequirements::TrackMobile(*this, AAQuantity, *techno->Techno_Type_Class(), true);
+#else
 				AAQuantity.Increment(techno->Techno_Type_Class()->Fetch_Heap_ID());
+#endif
 			}
 			break;
 
@@ -6399,7 +6457,11 @@ void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 				TotalOwnedInfantryCost += techno->Techno_Type_Class()->Cost_Of(this);
 			}
 			if (!((InfantryClass *)techno)->IsTechnician && !techno->Techno_Type_Class()->DontScore) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				AresRequirements::TrackMobile(*this, AIQuantity, *techno->Techno_Type_Class(), true);
+#else
 				AIQuantity.Increment(techno->Techno_Type_Class()->Fetch_Heap_ID());
+#endif
 			}
 			break;
 
@@ -6411,8 +6473,10 @@ void HouseClass::Tracking_Active_Add(TechnoClass * techno, bool ownerchange)
 			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (!techno->Techno_Type_Class()->DontScore)
-#endif
+				AresRequirements::TrackMobile(*this, AUQuantity, *techno->Techno_Type_Class(), true);
+#else
 			AUQuantity.Increment(techno->Techno_Type_Class()->Fetch_Heap_ID());
+#endif
 			break;
 
 		default:
@@ -6547,6 +6611,17 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// The ten statistics components share one lifetime and stream order.
+// Quantity counters and score trackers have different gameplay semantics.
+template<class Visit>
+static bool Visit_House_Statistics(HouseClass& h, Visit visit)
+{
+	return visit(h.AircraftTotals) && visit(h.InfantryTotals) && visit(h.UnitTotals) &&
+		visit(h.BuildingTotals) && visit(h.DestroyedAircraft) && visit(h.DestroyedInfantry) &&
+		visit(h.DestroyedUnits) && visit(h.DestroyedBuildings) && visit(h.CapturedBuildings) &&
+		visit(h.TotalCrates);
+}
+
 // One field order for both directions. Stop at the first failing component.
 template<class Transfer>
 static HRESULT Transfer_House_State(HouseClass &house, Transfer transfer)
@@ -6557,6 +6632,7 @@ static HRESULT Transfer_House_State(HouseClass &house, Transfer transfer)
 		house.ABQuantity, house.AUQuantity, house.AIQuantity, house.AAQuantity,
 		house.ReversedTypes, house.UnscoredTypes, house.WeaponPowerPeriods,
 		house.PBQuantity, house.PUQuantity, house.PIQuantity, house.PAQuantity);
+	if (SUCCEEDED(result)) Visit_House_Statistics(house, fields);
 	return result;
 }
 #endif
@@ -6584,6 +6660,7 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 	Base.Nodes.Clear();
 	Base.InnerCells.Clear();
 	Base.OuterCells.Clear();
+	Visit_House_Statistics(*this, [](UnitTrackerClass& t) { t.ReleaseStorage(); return true; });
 	BQuantity.ReleaseStorage();
 	UQuantity.ReleaseStorage();
 	IQuantity.ReleaseStorage();
@@ -6632,6 +6709,10 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AIGeneral = nullptr;
+		// These slots are deleted by ~HouseClass. Disarm every saved
+		// address before planner validation or any other early return.
+		for (auto& path : Paths)
+			NativeSave::RequestReference(path, NativeSave::OwnedReference(RTTI_WAYPOINT));
 #else
 		BaseClass * base = &Base;
 		base->Load(stream);
@@ -6684,9 +6765,11 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 #endif
 		Swizzle_Pointer(&YR_RAW_LINK(ToCapture));
 
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 		for (index = 0; index < PATH_COUNT; index++) {
 			Swizzle_Pointer(&Paths[index]);
 		}
+#endif
 
 		for (index = 0; index < ARRAY_SIZE(DropshipLoadouts); index++) {
 			DropshipLoadouts[index].Swizzle();
@@ -6711,7 +6794,9 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
 		auto links = [&](auto &...list) {
 			return (SUCCEEDED(result = Load_Reference_Vector(stream, list)) && ...);
 		};
-		if (!links(SuperWeapon, HouseTags) || FAILED(result = records(AngerNodes)) ||
+		if (FAILED(result = Load_Reference_Vector(stream, SuperWeapon, false,
+				NativeSave::OwnedReference(RTTI_SUPERWEAPON))) ||
+			!links(HouseTags.data) || FAILED(result = records(AngerNodes)) ||
 			FAILED(result = records(ScoutNodes)) ||
 			!links(ConYards.data, Buildings.data, UnitRepairStations.data, Grinders.data,
 				Absorbers.data, Bunkers.data, Occupiables.data, CloningVats.data, SecretLabs.data,
@@ -8853,14 +8938,10 @@ void HouseClass::Recalc_Power_Drain(void)
 	bool was_low_power = Power_Fraction() < 1.0;
 	bool drained = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	long long output = 0;
-	long long additionalLoad = 0;
+	YR::ECS::HouseGrid grid(Can_Manage_Power(*this));
 	GameExtensions::RuleViews::GridDelta budget{};
 	const auto* policy = GameExtensions::RulesActive() ?
 		GameExtensions::Units::Policy() : nullptr;
-	bool managePower = Can_Manage_Power(*this);
-	bool canReduce = false;
-	long long cheapest = 2147483648LL;
 #endif
 
 	RecalcPower = false;
@@ -8873,37 +8954,29 @@ void HouseClass::Recalc_Power_Drain(void)
 		if (b && !b->IsInLimbo && b->IsDown) {
 			if (Is_Player_Control() && !b->IsDiscoveredByPlayer && Session.Type == GAME_NORMAL) continue;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			const int generated = b->Grid_Output(&budget.supply,&budget.load);
-			output += generated;
-			const int used = b->Power_Drain();
-			Drain += used;
-			if (managePower && b->Class->IsCanTogglePower) {
-				if (used > generated) canReduce = true;
-				if (!b->IsOn) {
-					const int cost = b->Online_Drain();
-					if (cost > 0 && cost < cheapest) cheapest = cost;
-				}
-			}
+			// One ordered pass on grid invalidation. Enhancer and transfer
+			// callbacks can observe the load of preceding sites.
+			int used{};
+			const int generated = b->Grid_Output(&budget.supply,&budget.load,&used);
+			Drain = grid.AddSite(generated,used);
+			if (grid.CanManage() && b->Class->IsCanTogglePower)
+				grid.Switchable(generated,used,b->IsOn ? 0 : b->Online_Drain());
 			int cut=0, extra=0, transferred=0;
 			if (b->DrainingMe && b->DrainWeaponName[0] && policy && policy->drain &&
 				policy->drain(b->DrainingMe->Techno_Type_Class()->Name(),b->DrainWeaponName,generated,
 					&cut,&extra,&transferred) == 1 && cut >= 0 && cut <= (std::max)(0,generated) &&
 					extra >= 0 && transferred >= 0) {
-				managePower = false;
-				output -= cut;
-				additionalLoad += extra;
+				grid.Divert(cut,extra);
 				b->Set_Drain_Credit(b->DrainingMe->House,transferred);
 				continue;
 			}
 			if (b->TransferCredit) b->Set_Drain_Credit(nullptr,0);
 			if (generated > 0 && b->DrainingMe) {
-				managePower = false; // Also exclude Ares local drain without forcing the grid off.
 				auto const *source = b->DrainingMe->Techno_Type_Class();
-				if (source->DrainLocal || b->Class->DrainLocal) {
-					output -= b->Class->Limit_Drain(source->Limit_Drain(generated));
-				} else {
-					drained = true;
-				}
+				if (source->DrainLocal || b->Class->DrainLocal)
+					grid.Divert(b->Class->Limit_Drain(source->Limit_Drain(generated)),0);
+				else
+					grid.Divert(0,0,true);
 			}
 #else
 			Power += b->Power_Output();
@@ -8915,17 +8988,19 @@ void HouseClass::Recalc_Power_Drain(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	drained = grid.drained;
+#endif
 	IsBeingDrained = drained;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Clamp once after all plants. An excessive minimum can consume other plants' output.
-	if (AuxiliaryPower > 0) output += AuxiliaryPower;
-	if (policy && policy->drain) output += DrainCredit;
-	GameExtensions::Counters::GridAdjustment(*this,output,additionalLoad);
+	if (AuxiliaryPower > 0) grid.output += AuxiliaryPower;
+	if (policy && policy->drain) grid.output += DrainCredit;
+	GameExtensions::Counters::GridAdjustment(*this,grid.output,grid.extraLoad);
 	GameExtensions::Counters::VirtualBudget(*this,budget.supply,budget.load);
-	GameExtensions::RuleViews::GridSupply(*this,output,additionalLoad,budget);
-	Drain = int((std::min)(2147483647LL, (long long)Drain + additionalLoad));
-	Power = int((std::clamp)(output, 0LL, 2147483647LL));
-	if (AuxiliaryPower < 0) Drain = int((std::min)(2147483647LL, (long long)Drain - AuxiliaryPower));
+	GameExtensions::RuleViews::GridSupply(*this,grid.output,grid.extraLoad,budget);
+	Drain = grid.Demand(AuxiliaryPower);
+	Power = grid.Supply();
 #endif
 
 	if ((int)PowerBlackoutTimer != 0 || IsBeingDrained) {
@@ -8938,11 +9013,7 @@ void HouseClass::Recalc_Power_Drain(void)
 	if ((ShotPower || ShotDrain) && policy && policy->shot) ShotPowerSchedule::Apply(*this,true);
 	// Preserve the current deadline across frequent power updates. No retry
 	// until a grid change if no building can be switched or restored.
-	if (!managePower || !(Power < Drain ? canReduce : (long long)Power - Drain >= cheapest)) {
-		TogglePowerCountdown = -1;
-	} else if (TogglePowerCountdown < 0) {
-		TogglePowerCountdown = Rule->TogglePowerDelay;
-	}
+	TogglePowerCountdown = grid.Countdown(Power,Drain,TogglePowerCountdown,Rule ? Rule->TogglePowerDelay : -1);
 #endif
 	Adjust_House_Power(this);
 	Recalc_House_Factories(this);
@@ -9005,7 +9076,15 @@ void HouseClass::Recalc_Radar_Availability(void)
 			} else if (Power_Fraction() >= 1.0) {
 #endif
 				int count = Buildings.Count();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// A virtual receiver already supplies the signal. Physical checks
+				// below only read live state; unlike satellite queries they do
+				// not dispatch extension decisions.
+				YR::ECS::BuildableSlots::Cursor receivers{count};
+				for (int i; !radar_on && (i = BuildingIndex::NextRadarSlot(*this, receivers)) >= 0;) {
+#else
 				for (int i = 0; i < count; i++) {
+#endif
 					BuildingClass * b = Buildings[i];
 					if (b && b->IsOn && b->Class->IsRadar && !b->IsInLimbo && b->IsDown) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -9046,7 +9125,12 @@ void HouseClass::Recalc_Spy_Satellite(void)
 #endif
 
 	int count = Buildings.Count();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::BuildableSlots::Cursor receivers{count};
+	for (int i; (i = BuildingIndex::NextRadarSlot(*this, receivers)) >= 0;) {
+#else
 	for (int i = 0; i < count; i++) {
+#endif
 		BuildingClass * b = Buildings[i];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (b && !b->IsInLimbo && b->IsDown && (b->Class->SpySat || b->UpgradeLevel)) {
@@ -9726,6 +9810,9 @@ void HouseClass::AI_Takeover(void)
 #endif
 
 	int index;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ProductionIndex::CancelOwner(*this);
+#else
 	for (index = Factories.Count() - 1; index >= 0; index--) {
 		FactoryClass * factory = Factories[index];
 		if (factory->House == this) {
@@ -9734,6 +9821,7 @@ void HouseClass::AI_Takeover(void)
 			delete Factories[index];
 		}
 	}
+#endif
 
 	Assign_Handicap((DiffType)(2 - Difficulty));
 
@@ -9880,24 +9968,7 @@ static std::vector<unsigned char> SuperProviders(HouseClass &owner)
 	std::vector<unsigned char> result(owner.SuperWeapon.Count());
 	if (owner.IsDefeated) return result;
 	GameExtensions::Counters::VirtualProviders(owner,result.data(),int(result.size()));
-	for (int i = 0; i < owner.Buildings.Count(); ++i) {
-		auto site = owner.Buildings[i];
-		if (!site || !site->IsActive || site->IsInLimbo || site->House != &owner) continue;
-		auto provide = [&](int id) {
-			if (unsigned(id) >= result.size() || result[id] == 2) return;
-			bool online = site->IsOn && !site->EMPLockRemaining &&
-				(owner.SuperWeapon[id]->Class->Type != SUPER_FIRESTORM || (site->IsPoweredOn && site->IsPowerOnline()));
-			result[id] = online ? 2 : 1;
-		};
-		auto slots = [&](BuildingTypeClass const *type) {
-			if (!type) return;
-			provide(type->SuperWeapon);
-			provide(type->SuperWeapon2);
-			for (int j = 0; j < type->ExtraSupers.Count(); ++j) provide(type->ExtraSupers[j]);
-		};
-		slots(site->Class);
-		for (int j = 0; j < 3; ++j) slots(site->Upgrades[j]);
-	}
+	BuildingIndex::SuperProviders(owner,result.data(),int(result.size()));
 	if (!owner.Class->IsMultiplayPassive)
 		for (int i = 0; i < owner.SuperWeapon.Count(); ++i)
 			if (owner.SuperWeapon[i]->Class->SW.Always) result[i] = 2;
