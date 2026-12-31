@@ -82,6 +82,8 @@ YRHUD:WeatherHelp: 点击或滚动鼠标滚轮调整
 YRHUD:WeatherError: 天气更改未能生效
 YRHUD:WeatherSaveError: 无法保存到 ra2md.ini
 YRHUD:WeatherFile: 更改自动保存至 ra2md.ini
+YRHUD:WeatherSaveErrorTo: 无法保存到
+YRHUD:WeatherSavedTo: 更改自动保存至
 YRHUD:Gloss: 载具光泽
 YRHUD:SMAA: 抗锯齿
 

@@ -6,6 +6,8 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/file_names.h"
+#include "game/window_title.h"
 #include "game/extensions/gesture_pixels.h"
 #include "game/extensions/yrpp_b_commands.h"
 #include "game/spawn_playback.h"
@@ -921,7 +923,8 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 	wndclass.lpszClassName = "Yuri's Revenge";
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!RegisterClass(&wndclass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
+	const auto* title = YR::Files::startup.title;
+	if (!YR::Files::RegisterMain<Windows_Procedure>(wndclass, title)) return;
 #else
 	RegisterClass(&wndclass);
 #endif
@@ -931,7 +934,7 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 		const DWORD style = YR::Spawn::clientOptions.frameless
 			? WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_SYSMENU | WS_MINIMIZEBOX
 			: WS_SYSMENU | WS_CAPTION | WS_MINIMIZEBOX | WS_THICKFRAME | WS_CLIPCHILDREN;
-		MainWindow = CreateWindowEx(0, "Yuri's Revenge", "Yuri's Revenge", style, 0, 0, 0, 0, NULL, NULL, instance, NULL);
+		MainWindow = YR::Files::CreateMain(instance, title, 0, style, 0, 0);
 #else
 		MainWindow = CreateWindowEx(0, "Yuri's Revenge", "Yuri's Revenge", WS_SYSMENU|WS_CAPTION|WS_MINIMIZEBOX|WS_CLIPCHILDREN, 0, 0, 0, 0, NULL, NULL, instance, NULL);
 #endif
@@ -947,8 +950,8 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 	} else {
 #if defined(YR_X64_DX11)
 		// Keep the selected logical resolution at 1:1 in the borderless window.
-		MainWindow = CreateWindowEx(WS_EX_TOPMOST, "Yuri's Revenge", "Yuri's Revenge",
-			WS_POPUP | WS_CLIPCHILDREN, 0, 0, width, height, NULL, NULL, instance, NULL);
+		MainWindow = YR::Files::CreateMain(instance, title, WS_EX_TOPMOST,
+			WS_POPUP | WS_CLIPCHILDREN, width, height);
 		if (MainWindow) WindowData::Resize_Centered(MainWindow, width, height);
 #else
 		MainWindow = CreateWindowEx(WS_EX_TOPMOST, "Yuri's Revenge", "Yuri's Revenge", WS_POPUP|WS_CLIPCHILDREN, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, instance, NULL);

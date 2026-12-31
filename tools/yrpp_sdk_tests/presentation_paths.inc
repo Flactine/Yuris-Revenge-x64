@@ -86,7 +86,7 @@ struct Building {
     int SpiedBy=0;
     struct { int MultiplayerObserver{}; } Session;
     void Draw_Text_Overlay(Point2D,Point2D,int) { ++overlays; }
-    bool Draw_Production_Cameo(int,Point2D,int) { ++products; return goodImage; }
+    bool Draw_Production_Cameo(int,Point2D,int,const auto& place) { assert(place()); ++products; return goodImage; }
     void draw(Point2D* location,int* rect) {
 #include "intel_commit.inc"
         ++texts;
@@ -168,6 +168,10 @@ static void CheckPresentationPaths() {
     draw();
     assert(overlays==1 && !requests && !lookups && !texts);
     b.SpiedBy=4;
+    b.Class=nullptr;
+    draw();
+    assert(overlays==1 && !requests && !lookups && !texts);
+    b.Class=&art;
     goodImage=true;
     draw();
     assert(requests==1 && products==1 && !texts);

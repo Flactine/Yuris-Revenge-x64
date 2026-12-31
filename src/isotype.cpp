@@ -694,7 +694,7 @@ void IsometricTileTypeClass::Read_Control_File(TheaterType theater, bool from_cc
 	IsometricTileTypeClass::Init_Drawers();
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	char ininame[16];
+	char ininame[64];
 	YR::Spawn::ResolveTheaterIni(ininame, Theaters[theater].Root);
 #else
 	char ininame[20];

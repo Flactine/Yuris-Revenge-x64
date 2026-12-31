@@ -6,6 +6,9 @@
 #define DIRECTDRAW_VERSION 0x0300
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/file_names.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/spawn_playback.h"
 #include "game/spawn_replay_bar.h"
 #include "game/extensions/extension_ui.h"
@@ -524,6 +527,13 @@ void Draw_Lighting_Panel(const Rect& view)
 		label(status,12,footer,end-24,white);
 		label(hint,12,footer+p.step,end-24,dim);
 		if (state.weatherFailed) label(tr("YRHUD:WeatherError",L"Weather change rejected"),12,footer+2*p.step,end-24,gold);
+		else if (YR::Files::startup.Has(YR_NAME_SETTINGS)) {
+			const auto* prefix = state.weatherSaveFailed ? tr("YRHUD:WeatherSaveErrorTo",L"Could not save")
+				: tr("YRHUD:WeatherSavedTo",L"Saved in");
+			wchar_t statusFile[256];
+			_snwprintf_s(statusFile, _TRUNCATE, L"%ls %hs", prefix, YR::Files::Settings());
+			label(statusFile,12,footer+2*p.step,end-24,state.weatherSaveFailed ? gold : ice);
+		}
 		else if (state.weatherSaveFailed) label(tr("YRHUD:WeatherSaveError",L"Could not save ra2md.ini"),12,footer+2*p.step,end-24,gold);
 		else label(tr("YRHUD:WeatherFile",L"Saved in ra2md.ini"),12,footer+2*p.step,end-24,ice);
 	} else if (!p.Available(p.row)) {

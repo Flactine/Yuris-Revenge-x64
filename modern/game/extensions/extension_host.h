@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "extension.h"
+#include "bootstrap.h"
 #include "controls_api.h"
 #include "local_events_api.h"
 
@@ -30,6 +30,9 @@ public:
 
     // Returns a diagnostic on failure and nullptr on success.
     [[nodiscard]] const char* Load(const wchar_t* path);
+    // Discover once. Only opt-in providers run now. The late path list is
+    // consumed at the usual Load_Configured point, after window creation.
+    void Prepare_Startup(YR_BootstrapNamesV1& names);
     void Load_Configured();
     void After_Logic(uint32_t frame) const;
     void Stop();
@@ -68,6 +71,8 @@ private:
     YR_SidebarValuesV2 Previous{};
     YR_SidebarLabelsV2 Output{};
     struct Group;
+    struct Plan;
+    std::unique_ptr<Plan> Deferred;
     std::unique_ptr<Group> Active;
     bool Changing{};
     uint64_t ServiceEpoch{};

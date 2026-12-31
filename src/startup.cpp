@@ -17,6 +17,7 @@
 #include "game/ecs/parallel.h"
 #include "simulation_fp.h"
 #include "game/client_assets.h"
+#include "game/file_names.h"
 #include "game/client_icons.h"
 #include "game/client_options.h"
 #include "game/spawn_process.h"
@@ -704,8 +705,15 @@ int FUN_004C16A0(void);
 void Audio_File_Shutdown(void);
 static bool Startup_Ole_Initialized = false;
 
+// Only claim the output directory after reading the player profile.
+// Keep the first bootstrap diagnostics until -LOG can open the actual log.
+static char EarlyExtensionLog[4][256];
+static unsigned EarlyExtensionCount;
+
 static void __cdecl Log_Native_Extension(void *, const char * message)
 {
+	if (AresDebug::Logging && !YR::DebugLog::enabled && EarlyExtensionCount < 4)
+		strncpy_s(EarlyExtensionLog[EarlyExtensionCount++], message, _TRUNCATE);
 	Trace_Startup(message);
 	OutputDebugStringA(message);
 	OutputDebugStringA("\n");
@@ -994,7 +1002,15 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		}
 #endif
 		HRESULT result;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR_BootstrapNamesV1 names{};
+		Game_Extension.Prepare_Startup(names);
+		if (!YR::Files::startup.Configure(names))
+			Log_Native_Extension(nullptr, "Conflicting or invalid startup file names. Using engine defaults.");
+		RawFileClass *cfile = new RawFileClass(YR::Files::Settings());
+#else
 		RawFileClass *cfile = new RawFileClass("RA2MD.INI");
+#endif
 		Read_Setup_Options(cfile);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// Resolve the actual game directory and -SPAWN before consulting
@@ -1024,6 +1040,12 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 			if (YR::DebugLog::Start()) {
 				YR::DebugLog::Write("startup: build=%s %s spawn=%d resolution=%dx%d frame_cost=on",
 					__DATE__, __TIME__, int(YR::Spawn::Enabled()), Options.ScreenWidth, Options.ScreenHeight);
+				for (unsigned i = 0; i < EarlyExtensionCount; ++i)
+					YR::DebugLog::Write("bootstrap: %s", EarlyExtensionLog[i]);
+				if (names.struct_size)
+					YR::DebugLog::Write("bootstrap: settings=%s suffix=%s fallback=%d expand=%s",
+						YR::Files::Settings(), YR::Files::startup.suffix, int(YR::Files::startup.fallback),
+						YR::Files::startup.Get(YR_NAME_EXPAND));
 			} else {
 				AresDebug::Logging = false;
 				MessageBoxW(nullptr,L"Cannot create or archive Debug\\debug.log. Logging disabled.",
@@ -1083,8 +1105,10 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		extern void Load_Modern_Expansion_Mixfiles();
 		Load_Modern_Expansion_Mixfiles();
-#endif
+		DAT_00884E04 = new MixFileClass(YR::Spawn::ReadName(YR_NAME_LANGUAGE_MIX), &FastKey);
+#else
 		DAT_00884E04 = new MixFileClass("LANGMD.MIX", &FastKey);
+#endif
 		DAT_00884E00 = new MixFileClass("LANGUAGE.MIX", &FastKey);
 		CD::Set_Required_Disk(cur_cd);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1098,9 +1122,21 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		atexit(Prog_End);
 #endif
 		Start_Mouse_Thread();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto* stringTable = YR::Spawn::ReadName(YR_NAME_STRING_TABLE);
+		if (names.struct_size && YR::DebugLog::enabled)
+			YR::DebugLog::Write("bootstrap: string table=%s", stringTable);
+		if (!StringTable::LoadFile(YR::Files::startup.Has(YR_NAME_STRING_TABLE) ? stringTable : "ra2md.str")) {
+#else
 		if (!StringTable::LoadFile("ra2md.str")) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			Trace_Startup("String table initialization failed", E_FAIL);
+			if (YR::Files::startup.Has(YR_NAME_STRING_TABLE)) {
+				char error[192];
+				sprintf_s(error, "Unable to initialize '%s'. Check the language files and configured file names.", stringTable);
+				MessageBoxA(nullptr, error, "Yuri's Revenge x64", MB_ICONERROR);
+			} else
 #endif
 			MessageBoxA(NULL, "Unable to initialize 'ra2.csf', please reinstall Red Alert.\nKeine Initialisierung von 'ra2.csf' m\xf6glich. Bitte installieren Sie Red Alert erneut.\nInitialisation de 'ra2.csf' impossible. Veuillez r\xe9installer Red Alert.", "Red Alert 2", MB_ICONERROR);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

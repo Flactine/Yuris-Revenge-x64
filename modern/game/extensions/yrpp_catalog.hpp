@@ -11,6 +11,7 @@
 #include "attach_effect.h"
 #include "banner_api.h"
 #include "bolt_trails_api.h"
+#include "bootstrap.h"
 #include "bounce_api.h"
 #include "brief.h"
 #include "build_limits_api.h"

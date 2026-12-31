@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
 #include "game/spawn.h"
 #include "game/start_roster.h"
 #include "game/debug_log.h"
@@ -840,7 +841,11 @@ static inline void Trim_Trailing(Wstring & string)
 // FUNCTION: GAMEMD 0x005D7590
 void __fastcall Read_Game_Modes(Wstring const & section, MultiplayerGameMode::InitializerBase & init)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass file(YR::Spawn::ReadName(YR_NAME_MP_MODES));
+#else
 	CCFileClass file("MPModesMD.ini");
+#endif
 	if (file.Is_Available(false)) {
 		INIClass ini;
 		if (ini.Load(file, false) > 0) {

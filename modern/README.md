@@ -178,7 +178,8 @@ beside its own EXE. A CNCNet client may launch the EXE directly: no wrapper or
 persistent environment settings are required. Discovery ignores the current
 working directory, subdirectories, reparse points, Win32 DLLs and ordinary
 runtime DLLs. Read-only PE inspection requires an AMD64 DLL with a direct,
-executable `YR_Extension_Query` export; it never runs candidate code or imports.
+executable `YR_Extension_Query` or `YR_Extension_Bootstrap` export. This
+inspection does not run candidate code or imports.
 The existing loader then checks the versioned ABI before initialization.
 Only install trusted DLLs: this filter is not a sandbox or signature check.
 
@@ -187,9 +188,9 @@ or `1` enables it; any other value disables discovery with a diagnostic.
 An explicit `YR_X64_EXTENSION` selects a primary and `YR_X64_EXTENSIONS` adds
 companions using semicolon-separated absolute local paths. Nonempty explicit
 paths override discovery even with autoload disabled. Without a primary, the
-first companion becomes primary. Discovered DLLs are sorted by ordinal,
-case-insensitive filename, with an ordinal case-sensitive tie-break; no plugin
-name or provider version is preferred. The first becomes primary. Automatic
+first regular companion becomes primary. Discovered DLLs are sorted by ordinal,
+case-insensitive filename, with an ordinal case-sensitive tie-break. The first
+regular extension becomes primary. Automatic
 discovery requires a local EXE directory without semicolons.
 
 Discovery enumerates only the EXE directory once per inactive startup, maps
@@ -199,6 +200,33 @@ would require registration and would not provide drop-in installation. No
 discovery or directory cache is used in frame, UI or simulation callbacks.
 Remove an extension only after exit and restart all peers with matching modules.
 Existing save, network and replay module checks still apply.
+
+### Startup file names and window title
+
+[Rename.dll](https://github.com/wenrui1245/rename-x64) is an optional startup
+provider. Put the DLL beside the EXE and its UTF-8 `Rename.ini` in the game
+directory. This works for both direct and `-SPAWN` launches. For example,
+`[General] FileSuffix=wod` selects `RULESwod.INI` and `EXPANDwod99.MIX`
+through `EXPANDwod00.MIX`. Use `[FileNames] Settings=RA2MD.INI` to keep an
+existing player profile. See the provider README for all slots and fallbacks.
+
+After selecting the data directory and before reading settings, the host
+queries the startup group through `YR_Extension_Bootstrap` (same signature
+as `YR_Extension_Query`). The provider uses `YR_Extension_Services` to publish
+an immutable [`YR_BootstrapNamesV1`](game/extensions/bootstrap.h) under
+`yr.bootstrap.names`, ABI 1. The host validates and copies the table, then
+disconnects and unloads the group. Missing, duplicate or invalid tables leave
+engine defaults in place. A startup-only extension never becomes the regular
+primary. A DLL that exports both entry points must handle two separate
+lifetimes. Discovery happens once and normal extensions load at their usual
+phase with their existing services.
+
+The engine resolves a fixed list of logical resources as their archives become
+available. Numbered expansion patches are mounted in descending order per
+prefix. No per-file interception or per-frame callback is required. Match the
+effective game data across peers. The title alone does not affect simulation.
+
+### Regular services
 
 Optional YR_Extension_Services hooks publish
 versioned tables before binding peers. On group failure the host disconnects

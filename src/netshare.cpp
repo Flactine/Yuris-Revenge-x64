@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/file_names.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "display/game_page.h"
 #include "_surface.h"
@@ -5160,7 +5163,11 @@ void Load_Observer_Mode(void)
 // FUNCTION: GAMEMD 0x005EE1B0
 void Write_Observer_Mode(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RawFileClass file(YR::Files::Settings());
+#else
 	RawFileClass file("RA2MD.INI");
+#endif
 	RA2MDINI.Put_Int("MultiPlayer", "ObserverMode", Game::ObserverMode, 0);
 	RA2MDINI.Save(file, false);
 }

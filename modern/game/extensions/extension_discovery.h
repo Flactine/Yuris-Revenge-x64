@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "extension.h"
+#include "bootstrap.h"
 #include <windows.h>
 #include <algorithm>
 #include <cstdint>
@@ -44,7 +44,7 @@ class Image {
     }
 public:
     Image(const void* data, size_t size) : bytes(static_cast<const unsigned char*>(data)), length(size) {}
-    bool IsExtension() {
+    template<size_t N> bool HasExport(const char (&query)[N]) {
         IMAGE_DOS_HEADER dos{};
         DWORD signature{};
         if (!Read(0, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < LONG(sizeof(dos))) return false;
@@ -65,7 +65,6 @@ public:
             Offset(exports.AddressOfNames, size_t(exports.NumberOfNames) * sizeof(DWORD)) == length ||
             Offset(exports.AddressOfNameOrdinals, size_t(exports.NumberOfNames) * sizeof(WORD)) == length ||
             Offset(exports.AddressOfFunctions, size_t(exports.NumberOfFunctions) * sizeof(DWORD)) == length) return false;
-        constexpr char query[] = YR_EXTENSION_QUERY_EXPORT;
         uint64_t first = 0, end = exports.NumberOfNames;
         while (first < end) {
             const auto middle = first + (end - first) / 2;
@@ -91,10 +90,12 @@ public:
         }
         return false;
     }
+    bool IsExtension() { return HasExport(YR_EXTENSION_QUERY_EXPORT); }
 };
 
-inline bool IsExtension(const wchar_t* path)
+inline bool IsExtension(const wchar_t* path, bool* startup = nullptr)
 {
+    if (startup) *startup = false;
     struct Mapping {
         HANDLE file = INVALID_HANDLE_VALUE, mapping = nullptr;
         void* view = nullptr;
@@ -111,10 +112,14 @@ inline bool IsExtension(const wchar_t* path)
     mapped.mapping = CreateFileMappingW(mapped.file, nullptr, PAGE_READONLY, 0, 0, nullptr);
     if (!mapped.mapping) return false;
     mapped.view = MapViewOfFile(mapped.mapping, FILE_MAP_READ, 0, 0, 0);
-    return mapped.view && Image(mapped.view, size_t(size.QuadPart)).IsExtension();
+    if (!mapped.view) return false;
+    Image image(mapped.view, size_t(size.QuadPart));
+    if (startup) *startup = image.HasExport(YR_BOOTSTRAP_QUERY_EXPORT);
+    return image.IsExtension();
 }
 
-inline const char* BesideExecutable(std::vector<std::wstring>& paths)
+inline const char* BesideExecutable(std::vector<std::wstring>& paths,
+                                    std::vector<std::wstring>* startup = nullptr)
 {
     std::wstring executable(512, L'\0');
     for (;;) {
@@ -138,13 +143,18 @@ inline const char* BesideExecutable(std::vector<std::wstring>& paths)
     do {
         if (item.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
         auto path = directory + item.cFileName;
-        if (IsExtension(path.c_str())) paths.push_back(std::move(path));
+        bool early = false;
+        const bool normal = IsExtension(path.c_str(), startup ? &early : nullptr);
+        if (early) startup->push_back(path);
+        if (normal) paths.push_back(std::move(path));
     } while (FindNextFileW(search, &item));
     if (GetLastError() != ERROR_NO_MORE_FILES) return "Could not finish native extension discovery";
-    std::sort(paths.begin(), paths.end(), [](const auto& a, const auto& b) {
+    const auto less = [](const auto& a, const auto& b) {
         const auto order = CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE);
         return order == CSTR_EQUAL ? a < b : order == CSTR_LESS_THAN;
-    });
+    };
+    std::sort(paths.begin(), paths.end(), less);
+    if (startup) std::sort(startup->begin(), startup->end(), less);
     return nullptr;
 }
 } // namespace GameExtensions::Discovery

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // HUD adapter for the optional Phobos.SWSidebar service.
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
+#endif
 #include "geometry.h"
 #include "sw_sidebar.h"
 #include "sw_sidebar_api.h"
@@ -466,8 +469,8 @@ void RegisterCommands()
     auto* api = static_cast<const PhobosSWBarV1*>(Service("Phobos.SWSidebar", 1, sizeof(PhobosSWBarV1)));
     if (!api || !api->configure) return;
     CCINIClass ui;
-    CCFileClass file("UIMD.INI");
-    if (ui.Load(file, false, false)) ui.Load_Includes("UIMD.INI");
+    CCFileClass file(YR::Spawn::Assets().ui);
+    if (ui.Load(file, false, false)) ui.Load_Includes(YR::Spawn::Assets().ui);
     const YR_SidebarConfigV2 cfg{"", &ui, Read, nullptr};
     PhobosSWOptionsV1 options{};
     api->configure(&cfg, &options);

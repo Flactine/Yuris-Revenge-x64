@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/file_names.h"
+#endif
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
 #endif
@@ -737,7 +740,11 @@ BOOL CALLBACK IPX_Options_Proc(HWND window, UINT message, WPARAM wparam, LPARAM 
 						Session.PortNumberOverride = port;
 						FirewallHelper.Clear();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						RawFileClass file(YR::Files::Settings());
+#else
 						RawFileClass file("RA2MD.INI");
+#endif
 						RA2MDINI.Put_Bool("MultiPlayer", "SendDelay", Session.SendDelay);
 						RA2MDINI.Put_Int("MultiPlayer", "PortNumberOverride", Session.PortNumberOverride, 0);
 						RA2MDINI.Save(file, false);

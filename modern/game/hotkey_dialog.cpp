@@ -20,6 +20,7 @@
 #include "hotkey_editor.h"
 #include "hotkey_ids.h"
 #include "hotkey_settings.h"
+#include "file_names.h"
 #include "spawn.h"
 #include "extensions/sw_sidebar.h"
 #include "../../src/resources/resource_ids.h"
@@ -64,11 +65,18 @@ bool ReadDefaults(CCINIClass& ini) {
     void* cached=nullptr;
     MixFileClass* archive=nullptr;
     int size=0;
-    if (!MixFileClass::Offset("KEYBOARDMD.INI",&cached,&archive,nullptr,&size) || !archive || size<=0 || size>4*1024*1024) return false;
+    const char* name=YR::Files::Keyboard();
+    if (!MixFileClass::Offset(name,&cached,&archive,nullptr,&size)) {
+        const auto* md=YR::Bootstrap::Specs[YR_NAME_KEYBOARD].original;
+        if (!YR::Files::startup.fallback || !_stricmp(name,md) ||
+            !MixFileClass::Offset(md,&cached,&archive,nullptr,&size)) return false;
+        name=md;
+    }
+    if (!archive || size<=0 || size>4*1024*1024) return false;
     std::vector<char> bytes;
     if (!cached) {
         bytes.resize(size);
-        if (archive->Read_Member("KEYBOARDMD.INI",bytes.data(),size)!=size) return false;
+        if (archive->Read_Member(name,bytes.data(),size)!=size) return false;
         cached=bytes.data();
     }
     RAMFileClass file(cached,size);
@@ -77,7 +85,7 @@ bool ReadDefaults(CCINIClass& ini) {
 }
 bool Save_Hotkey_Config(const HotkeyDraft<CommandClass>& model) {
     CCINIClass ini;
-    RawFileClass previous("KEYBOARDMD.INI");
+    RawFileClass previous(YR::Files::Keyboard());
     if (previous.Is_Available() && !ini.Load(previous,false)) return false;
     previous.Close();
     for (const auto& row : model.rows) ini.Put_Int("Hotkey",row.command->Get_Unique_Name(),row.key);
@@ -86,7 +94,7 @@ bool Save_Hotkey_Config(const HotkeyDraft<CommandClass>& model) {
     RawFileClass file(temporary);
     const bool written=ini.Save(file,false)>0;
     file.Close();
-    const bool moved=written && MoveFileExA(temporary,"KEYBOARDMD.INI",MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
+    const bool moved=written && MoveFileExA(temporary,YR::Files::Keyboard(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
     if (!moved) DeleteFileA(temporary);
     return moved;
 }

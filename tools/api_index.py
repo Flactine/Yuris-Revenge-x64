@@ -37,6 +37,7 @@ TOPICS = {
 TERMS = {
     "adjacency_api": "建筑邻接", "ai_conditions_api": "AI 触发条件",
     "airport_exit": "机场出厂", "banner_api": "地图横幅", "brief": "任务简报",
+    "bootstrap": "启动时的窗口标题、资源后缀和文件名",
     "build_limits_api": "建造限制", "build_speed": "建造速度", "cameo_order_api": "图标排序",
     "cinema": "过场与字幕", "companion_ui": "HUD 联动",
     "core_policy": "建筑核心交付", "country_crew": "国家乘员",
@@ -495,7 +496,8 @@ def collect(files=None):
         entries.extend(header_entries(path, s, parser, aliases))
     sources = ((p, read(p)) for p in sorted(files)
                if p.startswith(("modern/", "src/")) and p.endswith((".cpp", ".h", ".hpp", ".inc"))
-               and "check" not in Path(p).stem and not p.endswith(("extension_sample.cpp", "extension_peer.cpp"))
+               and "check" not in Path(p).stem and not p.endswith(
+                   ("extension_sample.cpp", "extension_peer.cpp", "bootstrap_sample.cpp"))
                # The yrpp_* peer DLLs and their test drivers consume the host API.
                and not re.fullmatch(r"modern/game/yrpp_\w+_(?:peer|test)\.(?:cpp|inc)", p))
     services = connect_services(entries, headers, sources)

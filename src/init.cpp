@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/debug_log.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rule_views.h"
 #include "game/extensions/yrpp_a.h"
 #include "game/extensions/yrpp_b2_advice.inc"
@@ -47,6 +50,7 @@
 #include "game/spawn_replay_messages.h"
 #include "game/spawn_playback.h"
 #include "game/client_assets.h"
+#include "game/expansion_series.h"
 #include "game/type_select.h"
 #include "game/client_options.h"
 #include "game/sidebar_scale.h"
@@ -343,12 +347,13 @@ static LocalMixfileState Use_Local_Expansion_Mixfiles()
 	// Recognize a local installation before a reader asks for the expansion disc.
 	// Missing media must not make it look like a CD installation.
 	const auto& assets = YR::Spawn::Assets();
-	if (!Local_Archive_Exists("RA2.MIX") && !Local_Archive_Exists("RA2MD.MIX") &&
+	const char* expansion = YR::Spawn::ReadName(YR_NAME_GAME_MIX);
+	if (!Local_Archive_Exists("RA2.MIX") && !Local_Archive_Exists(expansion) &&
 		!Local_Archive_Exists(assets.multi) && !Local_Archive_Exists(assets.maps) &&
 		!Local_Archive_Exists(assets.movies)) {
 		return LocalMixfileState::NotLocal;
 	}
-	for (const char *name : {"RA2.MIX", "RA2MD.MIX", assets.multi}) {
+	for (const char *name : {"RA2.MIX", expansion, assets.multi}) {
 		if (!Local_Archive_Is_Usable(name)) {
 			Report_Incomplete_Local_Installation(name);
 			return LocalMixfileState::Incomplete;
@@ -422,6 +427,12 @@ int Init_Game(int, char *[])
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Trace_Startup("Secondary MIX files initialized", S_OK);
+	YR::Spawn::ResolveStartupAssets(false);
+	if (YR::DebugLog::enabled) {
+		const auto& files = YR::Spawn::Assets();
+		YR::DebugLog::Write("assets: rules=%s art=%s ai=%s ui=%s mission=%s battle=%s",
+			files.rules, files.art, files.ai, files.ui, files.mission, files.battle);
+	}
 #if defined(YR_X64_DX11)
 	// All rule sources are mounted now. Select and parse once, before the
 	// startup page and renderer calibration, but apply gameplay rules later.
@@ -1422,8 +1433,8 @@ static CampaignType Choose_Campaign(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	{
 		CCINIClass settings;
-		CCFileClass ui("UIMD.INI");
-		if (ui.Is_Available() && settings.Load(ui, false, false)) settings.Load_Includes("UIMD.INI");
+		CCFileClass ui(YR::Spawn::Assets().ui);
+		if (ui.Is_Available() && settings.Load(ui, false, false)) settings.Load_Includes(YR::Spawn::Assets().ui);
 		pick.Selection.Read(settings);
 		DAT_00A8F7B0 = nullptr;
 		DAT_00825C20 = -1;
@@ -1480,8 +1491,8 @@ bool Select_Game(bool )
 	int returnMenu = 0x12;
 	{
 		CCINIClass settings;
-		CCFileClass ui("UIMD.INI");
-		if (ui.Is_Available() && settings.Load(ui, false, false)) settings.Load_Includes("UIMD.INI");
+		CCFileClass ui(YR::Spawn::Assets().ui);
+		if (ui.Is_Available() && settings.Load(ui, false, false)) settings.Load_Includes(YR::Spawn::Assets().ui);
 		frontEnd.Read(settings);
 		AresUI::DialogColors.Read(settings);
 		AresUI::ConfigurePlayerColors(settings, RuleINI);
@@ -2541,7 +2552,11 @@ bool Start_Network_Session(void)
 		Session.unknown_3018 = false;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RawFileClass file(YR::Files::Settings());
+#else
 	RawFileClass file("RA2MD.INI");
+#endif
 	RA2MDINI.Put_Int("MultiPlayer", "PortBase", Session.PortBase, 0);
 	RA2MDINI.Put_Int("MultiPlayer", "PortPool", FirewallHelper.Port, 0);
 	RA2MDINI.Save(file, false);
@@ -2937,48 +2952,18 @@ void Load_Modern_Expansion_Mixfiles()
 		ExpandMix.Add(expand);
 		DebugStringNoPrefix(" %s", name);
 	};
-	auto loadSet = [&](const char* suffix, bool useMDProbes) {
-		// MIX lookup takes the first match. Enumerate each local prefix once
-		// at startup, then mount the 100 possible patch numbers highest first.
-		char name[32];
-		sprintf_s(name, "EXPAND%s??.MIX", suffix);
-		WIN32_FIND_DATAA entry{};
-		HANDLE handle = FindFirstFileA(name, &entry);
-		bool present[100]{};
-		bool complete = false;
-		if (handle != INVALID_HANDLE_VALUE) {
-			do {
-				const char* file = entry.cFileName;
-				if ((entry.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || strlen(file) != 14 ||
-					_strnicmp(file, name, 8) || _stricmp(file + 10, ".MIX")) continue;
-				const unsigned tens = file[8] - '0', ones = file[9] - '0';
-				if (tens < 10 && ones < 10) present[tens * 10 + ones] = true;
-			} while (FindNextFileA(handle, &entry));
-			complete = GetLastError() == ERROR_NO_MORE_FILES;
-			FindClose(handle);
-		} else if (GetLastError() == ERROR_FILE_NOT_FOUND) {
-			return;
-		}
-
-		// Preserve the MD access check and fall back to its original probes
-		// when directory enumeration is unavailable or incomplete.
-		for (int index = 99; index >= 0; --index) {
-			if (!present[index] && (complete || !useMDProbes)) continue;
-			sprintf_s(name, "EXPAND%s%02d.MIX", suffix, index);
-			if (!useMDProbes || RawFileClass(name).Is_Available()) mount(name);
-		}
-	};
 	// First archive wins. Use the normal expansion lifetime for client files.
 	if (auto* client = YR::Spawn::OpenClientMix(YR::Spawn::Enabled())) {
 		if (ExpandMix.Add(client)) DebugStringNoPrefix(" CNCNET.MIX");
 		else delete client;
 	}
-	char suffix[3];
-	if (YR::Spawn::ReadAssetSuffix(suffix)) {
-		loadSet(suffix, false);
-		YR::Spawn::ResolveClientAssets(suffix);
-	}
-	loadSet("MD", true);
+	char suffix[3]{}, client[64]{};
+	const bool custom = YR::Spawn::ReadAssetSuffix(suffix);
+	if (custom) sprintf_s(client, "EXPAND%s%%02d.MIX", suffix);
+	YR::Files::MountExpansions(YR::Files::startup, custom ? client : nullptr, mount,
+		[](const char* name) { return RawFileClass(name).Is_Available(); },
+		[&] { YR::Spawn::ResolveClientAssets(suffix); });
+	YR::Spawn::ResolveStartupAssets(true);
 }
 #endif
 // FUNCTION: GAMEMD 0x005301A0
@@ -3007,7 +2992,12 @@ bool Init_Bootstrap_Mixfiles(void)
 	}
 #endif
 
-	DAT_00884DF8 = new MFCD("RA2MD.MIX", &FastKey);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* gameArchive = YR::Spawn::ReadName(YR_NAME_GAME_MIX);
+#else
+	const char* gameArchive = "RA2MD.MIX";
+#endif
+	DAT_00884DF8 = new MFCD(gameArchive, &FastKey);
 	if (DAT_00884DF8 == NULL) {
 		return(false);
 	}
@@ -3017,8 +3007,13 @@ bool Init_Bootstrap_Mixfiles(void)
 	}
 
 	DebugStringNoPrefix(" CACHE.MIX");
-	DAT_00884E48 = new MFCD("CACHEMD.MIX", &FastKey);
-	if ((DAT_00884E48 == NULL) || (MFCD::Cache("CACHEMD.MIX") == false)) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* cacheArchive = YR::Spawn::ReadName(YR_NAME_CACHE_MIX);
+#else
+	const char* cacheArchive = "CACHEMD.MIX";
+#endif
+	DAT_00884E48 = new MFCD(cacheArchive, &FastKey);
+	if ((DAT_00884E48 == NULL) || (MFCD::Cache(cacheArchive) == false)) {
 		return(false);
 	}
 
@@ -3029,7 +3024,12 @@ bool Init_Bootstrap_Mixfiles(void)
 	}
 
 	DebugStringNoPrefix(" CACHE.MIX");
-	DAT_00884E50 = new MFCD("LOCALMD.MIX", &FastKey);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* localArchive = YR::Spawn::ReadName(YR_NAME_LOCAL_MIX);
+#else
+	const char* localArchive = "LOCALMD.MIX";
+#endif
+	DAT_00884E50 = new MFCD(localArchive, &FastKey);
 	if (DAT_00884E50 == NULL) {
 		return(false);
 	}
@@ -3071,16 +3071,26 @@ bool Init_Secondary_Mixfiles(void)
 	char name[260];
 	int cd;
 
-	if (CCFileClass("CONQMD.MIX").Is_Available()) {
-		DAT_00884E38 = new MFCD("CONQMD.MIX", &FastKey);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* conqArchive = YR::Spawn::ReadName(YR_NAME_CONQ_MIX);
+#else
+	const char* conqArchive = "CONQMD.MIX";
+#endif
+	if (CCFileClass(conqArchive).Is_Available()) {
+		DAT_00884E38 = new MFCD(conqArchive, &FastKey);
 	}
-	DebugStringNoPrefix(" CONQMD.MIX");
+	DebugStringNoPrefix(" %s", conqArchive);
 	if (DAT_00884E38 == NULL) return false;
 
 	if (DAT_00884E18 != NULL) {
 		delete DAT_00884E18;
 	}
-	DAT_00884E18 = new MFCD("GENERMD.MIX", &FastKey);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* generArchive = YR::Spawn::ReadName(YR_NAME_GENER_MIX);
+#else
+	const char* generArchive = "GENERMD.MIX";
+#endif
+	DAT_00884E18 = new MFCD(generArchive, &FastKey);
 	DAT_00884E18->Cache();
 	if (DAT_00884E14 != NULL) {
 		delete DAT_00884E14;
@@ -3090,7 +3100,12 @@ bool Init_Secondary_Mixfiles(void)
 	if (DAT_00884E28 != NULL) {
 		delete DAT_00884E28;
 	}
-	DAT_00884E28 = new MFCD("ISOGENMD.MIX", &FastKey);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* isogenArchive = YR::Spawn::ReadName(YR_NAME_ISOGEN_MIX);
+#else
+	const char* isogenArchive = "ISOGENMD.MIX";
+#endif
+	DAT_00884E28 = new MFCD(isogenArchive, &FastKey);
 	if (DAT_00884E24 != NULL) {
 		delete DAT_00884E24;
 	}
@@ -3101,10 +3116,15 @@ bool Init_Secondary_Mixfiles(void)
 	}
 	DebugStringNoPrefix(" CONQUER.MIX");
 	if (DAT_00884E3C == NULL) return false;
-	if (CCFileClass("CAMEOMD.MIX").Is_Available()) {
-		DAT_00884E40 = new MFCD("CAMEOMD.MIX", &FastKey);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* cameoArchive = YR::Spawn::ReadName(YR_NAME_CAMEO_MIX);
+#else
+	const char* cameoArchive = "CAMEOMD.MIX";
+#endif
+	if (CCFileClass(cameoArchive).Is_Available()) {
+		DAT_00884E40 = new MFCD(cameoArchive, &FastKey);
 	}
-	DebugStringNoPrefix(" CAMEOMD.MIX");
+	DebugStringNoPrefix(" %s", cameoArchive);
 	if (DAT_00884E40 == NULL) return false;
 	if (CCFileClass("CAMEO.MIX").Is_Available()) {
 		DAT_00884E44 = new MFCD("CAMEO.MIX", &FastKey);
@@ -3134,7 +3154,12 @@ bool Init_Secondary_Mixfiles(void)
 				}
 			}
 			CDFileClass::Find_Close();
-		} else {
+		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		else if (YR::Files::startup.AllowDefault(YR_NAME_MAPS)) {
+#else
+		else {
+#endif
 			strcpy(name, "MAPS*.MIX");
 			if (CDFileClass::Find_First_File(name) == true) {
 				DebugStringNoPrefix(" %s", name);
@@ -3150,7 +3175,11 @@ bool Init_Secondary_Mixfiles(void)
 			}
 		}
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Files::DiscName(name, YR::Spawn::Assets().maps, cd);
+#else
 		sprintf(name, "MAPSMD%02d.MIX", cd);
+#endif
 		if (CCFileClass(name).Is_Available()) {
 			DAT_00884E60 = new MFCD(name, &FastKey);
 		}
@@ -3247,7 +3276,11 @@ bool Init_Secondary_Mixfiles(void)
 			}
 		}
 	} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		YR::Files::DiscName(name, YR::Spawn::Assets().movies, cd);
+#else
 		sprintf(name, "MOVMD%02d.MIX", cd);
+#endif
 		if (CCFileClass(name).Is_Available()) {
 			DAT_00884E2C = new MFCD(name, &FastKey);
 		} else {
@@ -5723,7 +5756,11 @@ void Init_Commands(void)
 bool Init_Hotkeys(void)
 {
 	CCINIClass ini;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass file(YR::Spawn::KeyboardSource());
+#else
 	CCFileClass file("KEYBOARDMD.INI");
+#endif
 
 	if (ini.Load(file, false)) {
 
@@ -6269,9 +6306,14 @@ bool FUN_00534E50(void)
 	bool ready = DAT_00884E5C == NULL || FUN_00534DE0();
 	ready = ready && (DAT_00884E58 == NULL || FUN_00534DE0());
 	if (!ready) return(false);
-	DAT_00884E58 = new MFCD("NTRLMD.MIX", &FastKey);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const char* neutralArchive = YR::Spawn::ReadName(YR_NAME_NEUTRAL_MIX);
+#else
+	const char* neutralArchive = "NTRLMD.MIX";
+#endif
+	DAT_00884E58 = new MFCD(neutralArchive, &FastKey);
 	if (DAT_00884E58 == NULL) return false;
-	DebugStringNoPrefix("LOADED NTRLMD.MIX");
+	DebugStringNoPrefix("LOADED %s", neutralArchive);
 	DAT_00884E5C = new MFCD("NEUTRAL.MIX", &FastKey);
 	if (DAT_00884E5C == NULL) return false;
 	DebugStringNoPrefix("LOADED NEUTRAL.MIX");
@@ -6396,11 +6438,13 @@ bool __fastcall Prep_For_Side(int side)
 	GameExtensions::ResetUI();
 	GameExtensions::FactoryOverlay::Configure(nullptr);
 	GameExtensions::GameModule().InvalidateSidebar();
-#endif
+	CCFileClass uimd(YR::Spawn::Assets().ui);
+#else
 	CCFileClass uimd("UIMD.INI");
+#endif
 	if (UIMDINI.Load(uimd, false, false)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		UIMDINI.Load_Includes("UIMD.INI");
+		UIMDINI.Load_Includes(YR::Spawn::Assets().ui);
 		AresUI::DialogColors.Read(UIMDINI);
 #endif
 		Rule->Read_AdvancedCommandBar(UIMDINI, Session.Type != GAME_NORMAL && Session.Type != GAME_SKIRMISH);
@@ -7421,6 +7465,10 @@ static bool Bootstrap(void)
 		return false;
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A configured INI may itself live in RA2MD, CACHEMD or LOCALMD.
+	YR::Spawn::ResolveStartupAssets(false);
+#endif
 	BitText::Instance = new BitText;
 	FUN_0060D430();
 	Load_All_Art();

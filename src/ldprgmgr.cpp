@@ -5,6 +5,8 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/file_names.h"
+#include "game/client_assets.h"
 #include "game/extensions/yrpp_b_native.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -184,7 +186,11 @@ void LoadProgressMgr::Load_Mixes(void)
 {
 	if (LoadMDMix == NULL) {
 		DebugStringNoPrefix(" loadmd.MIX");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		LoadMDMix = new MixFileClass(YR::Spawn::ReadName(YR_NAME_LOAD_MIX), &FastKey);
+#else
 		LoadMDMix = new MixFileClass("LOADMD.MIX", &FastKey);
+#endif
 		if (LoadMDMix == NULL) {
 			return;
 		}

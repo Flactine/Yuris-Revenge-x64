@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
+#endif
 #include "ccfile.h"
 #include "ccini.h"
 #include "coopcamp.h"
@@ -806,7 +809,11 @@ void CoopCampSource_0049E4F0::FUN_0049DB00(void)
 {
 	char key[48];
 	char section[0x80];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass file(YR::Spawn::ReadName(YR_NAME_COOP_CAMP));
+#else
 	CCFileClass file("CoopCampMD.ini");
+#endif
 	if (!Ini.Load(file, false, false)) {
 		EntryCount = 0;
 		Entries = 0;

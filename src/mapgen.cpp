@@ -5,6 +5,9 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
+#endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "../modern/dialog_data.h"
 #endif
 #include "geometry.h"
@@ -4170,7 +4173,11 @@ static inline void Initialize_Map_Progress(HWND dialog)
 void MapGeneratorClass::Load_Settings(void)
 {
 	static char const * section = "General";
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass file(YR::Spawn::ReadName(YR_NAME_RMG));
+#else
 	CCFileClass file("RMGMD.INI");
+#endif
 	CCINIClass * ini = new CCINIClass;
 	ini->Reset();
 	ini->Load(file, false, false);

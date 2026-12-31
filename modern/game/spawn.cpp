@@ -5,6 +5,7 @@
 #include "simulation_fp.h"
 #include "game/spawn_playback.h"
 #include "game/client_assets.h"
+#include "game/file_names.h"
 #include "game/client_options.h"
 #include "ccfile.h"
 #include "geometry.h"
@@ -25,19 +26,19 @@ ClientAssets assets;
 char clientSuffix[3]{};
 
 // Only loose, nonempty archives qualify for the local installation check.
-void ResolveMedia(char (&name)[16], const char* root, const char (&suffix)[3], char* pattern = nullptr)
+void ResolveMedia(char (&name)[64], const char* root, const char (&suffix)[3], char* pattern = nullptr)
 {
-    char candidate[16];
+    char candidate[64];
     sprintf_s(candidate, "%s%s%s.MIX", root, suffix, pattern ? "03" : "");
     RawFileClass file(candidate);
     if (!file.Open() || file.Size() <= 0) return;
     strcpy_s(name, candidate);
-    if (pattern) sprintf_s(pattern, 16, "%s%s*.MIX", root, suffix);
+    if (pattern) sprintf_s(pattern, 64, "%s%s*.MIX", root, suffix);
 }
 
-void ResolveIni(char (&name)[16], const char (&suffix)[3])
+void ResolveIni(char (&name)[64], const char (&suffix)[3])
 {
-    char candidate[16];
+    char candidate[64];
     strcpy_s(candidate, name);
     memcpy(candidate + strlen(candidate) - strlen("MD.INI"), suffix, 2);
     if (CCFileClass(candidate).Is_Available()) strcpy_s(name, candidate);
@@ -70,15 +71,16 @@ static bool ClientSuffix(char (&suffix)[3])
 
 bool ReadAssetSuffix(char (&suffix)[3])
 {
-    return Enabled() && ClientSuffix(suffix);
+    return !Files::startup.suffix[0] && Enabled() && ClientSuffix(suffix);
 }
 
 ClientOptions ClientOptions::Read(bool spawned, int& width, int& height)
 {
     ClientOptions options;
-    char suffix[3] = "MD", path[16];
-    const bool custom = spawned && ClientSuffix(suffix);
-    sprintf_s(path, ".\\RA2%s.INI", suffix);
+    char suffix[3] = "MD", path[66];
+    const bool custom = !Files::startup.Has(YR_NAME_SETTINGS) && spawned && ClientSuffix(suffix);
+    if (custom) sprintf_s(path, ".\\RA2%s.INI", suffix);
+    else strcpy_s(path, Files::startup.profile);
     if (custom) {
         // The MD resolution already went through Read_Setup_Options.
         const UINT w = GetPrivateProfileIntA("Video", "ScreenWidth", 0, path);
@@ -145,9 +147,66 @@ void ResolveClientAssets(const char (&suffix)[3])
     ResolveMedia(assets.music, "THEME", suffix);
 }
 
-void ResolveTheaterIni(char (&name)[16], const char* root)
+const char* ReadName(YR_NameSlot slot)
+{
+    return Files::startup.Resolve(slot, [](const char* path) { return CCFileClass(path).Is_Available(); });
+}
+
+const char* KeyboardSource()
+{
+    return ReadName(YR_NAME_KEYBOARD);
+}
+
+void ResolveStartupAssets(bool media)
+{
+    const auto& policy = Files::startup;
+    if (media && !clientSuffix[0]) assets = {};
+    const auto apply = [&](YR_NameSlot slot, char (&name)[64]) {
+        // Later mounts may supply a missing candidate. A selected name is
+        // already final because these archives are mounted at lower priority.
+        if (policy.Has(slot) && (media || _stricmp(name, policy.Get(slot))))
+            strcpy_s(name, ReadName(slot));
+    };
+    apply(YR_NAME_RULES, assets.rules);
+    apply(YR_NAME_ART, assets.art);
+    apply(YR_NAME_AI, assets.ai);
+    apply(YR_NAME_SOUND, assets.sound);
+    apply(YR_NAME_EVA, assets.eva);
+    apply(YR_NAME_THEME, assets.theme);
+    apply(YR_NAME_BATTLE, assets.battle);
+    apply(YR_NAME_MISSION, assets.mission);
+    apply(YR_NAME_UI, assets.ui);
+    if (!media) return;
+    const auto local = [&](int slot, char (&name)[64], char* pattern = nullptr) {
+        if (!policy.Has(slot)) return;
+        char candidate[64];
+        if (pattern) Files::Numbered(candidate, policy.Get(slot), 3);
+        else strcpy_s(candidate, policy.Get(slot));
+        RawFileClass file(candidate);
+        const bool use = !policy.fallback || (file.Open() && file.Size() > 0);
+        const char* series = use ? policy.Get(slot) : Bootstrap::Specs[slot].original;
+        if (!pattern) strcpy_s(name, series);
+        else {
+            Files::Numbered(name, series, 3);
+            char wildcard[64];
+            Files::Series(wildcard, series, "*");
+            if (!use && slot == YR_NAME_MOVIES) pattern[0] = 0;
+            else strcpy_s(pattern, 64, wildcard);
+        }
+    };
+    local(YR_NAME_MAPS, assets.maps, assets.mapsPattern);
+    local(YR_NAME_MOVIES, assets.movies, assets.moviesPattern);
+    local(YR_NAME_MULTI_MIX, assets.multi);
+    local(YR_NAME_THEME_MIX, assets.music);
+}
+
+void ResolveTheaterIni(char (&name)[64], const char* root)
 {
     // Resolve only the active theater, after its archives have been mounted.
+    if (Files::startup.suffix[0]) {
+        sprintf_s(name, "%s%s.INI", root, Files::startup.suffix);
+        if (!Files::startup.fallback || CCFileClass(name).Is_Available()) return;
+    }
     sprintf_s(name, "%sMD.INI", root);
     if (clientSuffix[0]) ResolveIni(name, clientSuffix);
 }
@@ -174,8 +233,8 @@ bool Fail(const wchar_t* reason)
 
 const char* MissionFile(const char* fallback)
 {
-    if (!requested) return fallback;
-    return request.readMissionSection ? "spawn.ini" : assets.mission;
+    if (requested && request.readMissionSection) return "spawn.ini";
+    return requested || Files::startup.Has(YR_NAME_MISSION) ? assets.mission : fallback;
 }
 
 const char* MissionSection(const char* scenario)

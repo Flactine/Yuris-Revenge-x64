@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "extension_host.h"
 #include "extension_discovery.h"
+#include "bootstrap_names.hpp"
 #include "../ui_controls.h"
 #include "settlement_api.h"
 
@@ -140,7 +141,7 @@ struct Module::Group {
         while (!loaded.empty()) loaded.pop_back();
     }
 
-    const void* Find(const char* name, uint32_t version, uint32_t minimum) const {
+    const void* FindService(const char* name, uint32_t version, uint32_t minimum) const {
         if (!name || !*name || !version || !minimum) return nullptr;
         auto service = registry.find(name);
         if (service == registry.end()) return nullptr;
@@ -168,13 +169,14 @@ struct Module::Group {
         uint32_t version, uint32_t minimum) {
         auto& group = *static_cast<Group*>(context);
         if (group.phase != Binding || !group.binding) return nullptr;
-        auto* table = group.Find(name, version, minimum);
+        auto* table = group.FindService(name, version, minimum);
         if (group.widgets && table == &group.widgets->api)
             return &group.binding->controls.api;
         return table;
     }
 
-    const char* Start(const wchar_t* path, const YR_ExtensionHostV1& host) {
+    const char* Start(const wchar_t* path, const YR_ExtensionHostV1& host,
+                      const char* entryName = YR_EXTENSION_QUERY_EXPORT) {
         if (!Is_Local_Path(path)) return "Native extension requires an absolute local DLL path";
         auto entry = std::make_unique<Resident>();
         entry->library = LoadLibraryExW(path, nullptr,
@@ -185,7 +187,7 @@ struct Module::Group {
             if (previous->library == entry->library) return "Duplicate native extension DLL";
 
         const auto query = reinterpret_cast<YR_ExtensionQuery>(
-            GetProcAddress(entry->library, YR_EXTENSION_QUERY_EXPORT));
+            GetProcAddress(entry->library, entryName));
         const auto* api = query ? query(YR_EXTENSION_ABI_V2) : nullptr;
         const bool v2 = api != nullptr;
         if (!v2 && query) api = query(YR_EXTENSION_ABI_V1);
@@ -250,6 +252,87 @@ struct Module::Group {
         return nullptr;
     }
 };
+
+struct Module::Plan {
+    std::vector<std::wstring> regular, startup;
+    bool automatic{};
+
+    // A startup-only DLL must not occupy the regular primary slot, even
+    // when an explicit list contains just that DLL. Keep bad regular paths
+    // for the normal diagnostics and group rollback. Never probe UNC paths.
+    void Add(const wchar_t* path) {
+        bool early = false;
+        const bool late = Is_Local_Path(path) && Discovery::IsExtension(path, &early);
+        if (early) startup.emplace_back(path);
+        if (late || !early) regular.emplace_back(path);
+    }
+    const char* Read() {
+        wchar_t *primary = nullptr, *others = nullptr;
+        size_t length = 0;
+        const auto ep = _wdupenv_s(&primary, &length, L"YR_X64_EXTENSION");
+        const auto eo = _wdupenv_s(&others, &length, L"YR_X64_EXTENSIONS");
+        using Value = std::unique_ptr<wchar_t, decltype(&std::free)>;
+        const Value owner(primary, &std::free), list(others, &std::free);
+        if (ep || eo) return "Could not read native extension configuration";
+        if ((primary && *primary) || (others && *others)) {
+            if (primary && *primary) Add(primary);
+            auto* next = others;
+            while (next && *next) {
+                auto* path = next;
+                next = std::wcschr(path, L';');
+                if (next) *next++ = 0;
+                Add(path);
+            }
+            return nullptr;
+        }
+        wchar_t* setting = nullptr;
+        const auto error = _wdupenv_s(&setting, &length, L"YR_X64_AUTOLOAD");
+        const Value autoload(setting, &std::free);
+        if (error || (setting && *setting && std::wcscmp(setting, L"0") && std::wcscmp(setting, L"1")))
+            return "Invalid native extension autoload setting";
+        if (setting && !std::wcscmp(setting, L"0")) return nullptr;
+        automatic = true;
+        return Discovery::BesideExecutable(regular, &startup);
+    }
+};
+
+void Module::Prepare_Startup(YR_BootstrapNamesV1& names)
+try {
+    names = {};
+    if (Active || Changing || Deferred) return;
+    Deferred = std::make_unique<Plan>();
+    if (const auto error = Deferred->Read()) {
+        Deferred->regular.clear();
+        if (Host.log) Host.log(Host.log_context, error);
+        return;
+    }
+    auto early = std::move(Deferred->startup);
+    if (early.empty()) return;
+    Group isolated;
+    for (const auto& path : early) {
+        if (const auto error = isolated.Start(path.c_str(), Host, YR_BOOTSTRAP_QUERY_EXPORT)) {
+            if (Host.log) Host.log(Host.log_context, error);
+            return;
+        }
+    }
+    if (const auto error = isolated.Bind(nullptr)) {
+        if (Host.log) Host.log(Host.log_context, error);
+        return;
+    }
+    static_assert(YR_BOOTSTRAP_NAMES_ABI == 1);
+    const auto* source = static_cast<const YR_BootstrapNamesV1*>(
+        isolated.FindService(YR_BOOTSTRAP_NAMES_SERVICE, 1, sizeof(YR_BootstrapNamesV1)));
+    if (!source) return;
+    if (!YR::Bootstrap::Valid(*source)) {
+        if (Host.log) Host.log(Host.log_context, "Rejected invalid startup name table");
+        return;
+    }
+    names = *source;
+    if (Host.log) Host.log(Host.log_context, "Accepted native startup names");
+} catch (...) {
+    names = {};
+    if (Host.log) Host.log(Host.log_context, "Startup extension configuration failed");
+}
 
 Module::Module(Logger logger, void* log_context, Publisher publisher, SkinCheck check, Watch watch, Lifecycle lifecycle)
     : Host{sizeof(Host), YR_EXTENSION_ABI_V1, log_context, logger}, PublishHost(publisher), CheckSkin(check), WatchLocal(watch), Notify(lifecycle)
@@ -323,54 +406,30 @@ const char* Module::Load(const wchar_t* path)
 
 void Module::Load_Configured()
 try {
-    wchar_t* primary = nullptr;
-    wchar_t* others = nullptr;
-    size_t length = 0;
-    const auto errorPrimary = _wdupenv_s(&primary, &length, L"YR_X64_EXTENSION");
-    const auto errorOthers = _wdupenv_s(&others, &length, L"YR_X64_EXTENSIONS");
-    const std::unique_ptr<wchar_t, decltype(&std::free)> owner(primary, &std::free), list(others, &std::free);
-    if (errorPrimary || errorOthers) {
-        if (Host.log) Host.log(Host.log_context, "Could not read native extension configuration");
+    if (Active || Changing) {
+        if (Host.log) Host.log(Host.log_context, "Native extension is already loaded or changing");
         return;
     }
-    std::wstring discoveredPrimary, discoveredOthers;
-    if ((!primary || !*primary) && (!others || !*others)) {
-        wchar_t* setting = nullptr;
-        const auto errorSetting = _wdupenv_s(&setting, &length, L"YR_X64_AUTOLOAD");
-        const std::unique_ptr<wchar_t, decltype(&std::free)> autoload(setting, &std::free);
-        if (errorSetting || (setting && *setting && std::wcscmp(setting, L"0") && std::wcscmp(setting, L"1"))) {
-            if (Host.log) Host.log(Host.log_context, "Invalid native extension autoload setting");
-            return;
-        }
-        if (setting && !std::wcscmp(setting, L"0")) return;
-        if (Active || Changing) {
-            if (Host.log) Host.log(Host.log_context, "Native extension is already loaded or changing");
-            return;
-        }
-        std::vector<std::wstring> paths;
-        if (const auto error = Discovery::BesideExecutable(paths)) {
+    auto plan = std::move(Deferred);
+    if (!plan) {
+        plan = std::make_unique<Plan>();
+        if (const auto error = plan->Read()) {
             if (Host.log) Host.log(Host.log_context, error);
             return;
         }
-        if (paths.empty()) return;
-        discoveredPrimary = std::move(paths.front());
-        for (size_t i = 1; i < paths.size(); ++i) {
-            if (i > 1) discoveredOthers += L';';
-            discoveredOthers += paths[i];
-        }
-        primary = discoveredPrimary.data();
-        others = discoveredOthers.data();
-        if (Host.log) Host.log(Host.log_context, "Discovered native extensions beside executable");
     }
-    if (!primary || !*primary) {
-        if (!others || !*others) return;
-        primary = others;
-        others = std::wcschr(primary, L';');
-        if (others) *others++ = L'\0';
+    const auto& paths = plan->regular;
+    if (paths.empty()) return;
+    if (plan->automatic && Host.log) Host.log(Host.log_context, "Discovered native extensions beside executable");
+    const auto* primary = paths.front().c_str();
+    std::wstring companions;
+    for (size_t i = 1; i < paths.size(); ++i) {
+        if (i > 1) companions += L';';
+        companions += paths[i];
     }
 
     bool retry;
-    auto error = Activate(primary, others, retry);
+    auto error = Activate(primary, companions.c_str(), retry);
     if (error && retry) {
         if (Host.log) {
             Host.log(Host.log_context, error);
@@ -396,7 +455,7 @@ const void* Module::FindService(const char* name, uint32_t version, uint32_t min
         return version==1 && minimum_bytes && minimum_bytes<=sizeof(d) &&
             (d.try_escape || d.price_experience) ? &d : nullptr;
     }
-    return Active ? Active->Find(name, version, minimum_bytes) : nullptr;
+    return Active ? Active->FindService(name, version, minimum_bytes) : nullptr;
 }
 
 Controls::Scene* Module::Widgets() const { return Active ? Active->widgets.get() : nullptr; }

@@ -380,8 +380,8 @@ bool Companion_Font(YR::Text::LegacyOptions& options)
 	// UIMDINI is normally loaded only after the first side is selected.
 	// Read the same UI source once when building the font, never on a blit.
 	CCINIClass ui;
-	CCFileClass file("UIMD.INI");
-	if (file.Is_Available() && ui.Load(file,false,false)) ui.Load_Includes("UIMD.INI");
+	CCFileClass file(YR::Spawn::Assets().ui);
+	if (file.Is_Available() && ui.Load(file,false,false)) ui.Load_Includes(YR::Spawn::Assets().ui);
 	if (!ui.Get_Bool("VecText","Render",true)) return false;
 	options.pixels = std::clamp(ui.Get_Int("VecText","FontPx",0),0,40);
 	options.digitTracking = ui.Get_Int("VecText","DigitTrack",0);

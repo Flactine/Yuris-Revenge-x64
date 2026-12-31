@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
+#endif
 #include "mschoice.h"
 #include "_mixfile.h"
 #include "addon.h"
@@ -47,7 +50,11 @@ bool MapChoice::Initialize(Wstring const & side_name)
 
 	Deinit();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	file.Open(YR::Spawn::ReadName(YR_NAME_MAP_SEL));
+#else
 	file.Open("MAPSELMD.INI");
+#endif
 
 	if (!ini.Load(file)) {
 		DebugString("Failed to load MAPSELMD.INI\n");

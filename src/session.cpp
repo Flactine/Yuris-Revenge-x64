@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/file_names.h"
 #include "game/player_name.h"
 #endif
 #include "ftimer.h"
@@ -576,7 +577,11 @@ void SessionClass::Read_MultiPlayer_Settings(void)
 	}
 	PhoneBook.Clear();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass file(YR::Files::Settings());
+#else
 	CCFileClass file("RA2MD.INI");
+#endif
 
 	if (!DAT_00B07788) {
 		PortBase = RA2MDINI.Get_Int("MultiPlayer", "PortBase", 0x4E2);
@@ -911,7 +916,11 @@ void SessionOptionsClass::Write(CCINIClass & ini, char const * section)
 // FUNCTION: GAMEMD 0x006990A0
 void SessionClass::Write_MultiPlayer_Settings(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RawFileClass file(YR::Files::Settings());
+#else
 	RawFileClass file("RA2MD.INI");
+#endif
 
 	RA2MDINI.Put_Int("MultiPlayer", "PhoneIndex", CurPhoneIdx);
 	RA2MDINI.Put_Bool("MultiPlayer", "WOLLimitResolution", WOLLimitResolution);
@@ -978,7 +987,11 @@ void SessionClass::Write_MultiPlayer_Settings(void)
 // FUNCTION: GAMEMD 0x00699450
 void SessionClass::Write_Chat_Settings(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RawFileClass file(YR::Files::Settings());
+#else
 	RawFileClass file("RA2MD.INI");
+#endif
 
 	RA2MDINI.Put_Bool("MultiPlayer", "WOLTaunts", WOLTaunts);
 	RA2MDINI.Put_Bool("MultiPlayer", "LANTaunts", LANTaunts);

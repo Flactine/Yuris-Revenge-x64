@@ -3963,7 +3963,11 @@ int Coop_Camp_Unique_ID(void)
 {
 	if (!CoopCampLoaded) {
 		CCINIClass ini;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		CCFileClass file(YR::Spawn::ReadName(YR_NAME_COOP_CAMP));
+#else
 		CCFileClass file("CoopCampMD.ini");
+#endif
 		if (ini.Load(file, false, false)) {
 			CoopCampUniqueID = ini.Get_Unique_ID();
 		}

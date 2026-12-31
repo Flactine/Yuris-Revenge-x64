@@ -12,6 +12,15 @@
 
 移植功能前先查 [API 暴露索引](modern/API-INDEX.md)，按用途、服务名或引擎函数查找声明和引用章节。每次推送生成的可搜索离线版见[索引自动生成说明](modern/CI.md#api-索引自动生成)。
 
+## 官方支持的开源扩展平台
+
+尤里的复仇 x64 项目官方支持以下两个扩展。两者均可独立编译和安装，MOD 可以按需选用。
+
+| 项目仓库 | 用途 |
+| --- | --- |
+| [Phobos-x64（`phobos-x64` 分支）](https://github.com/wenrui1245/Phobos-Recloud/tree/phobos-x64) | 为 x64 引擎提供 Phobos 的玩法和界面扩展，包括附加效果（AE）、抛射体弹道、超级武器和单位数值显示。 |
+| [Rename.dll（rename-x64）](https://github.com/wenrui1245/rename-x64) | 通过 `Rename.ini` 设置游戏窗口标题，统一替换 `rulesmd.ini`、`expandmd01.mix` 等文件名中的 `md`，也可逐项指定文件名。 |
+
 ## 项目开发者
 
 - [凌风之云awa（@wenrui1245）](https://github.com/wenrui1245)
@@ -350,7 +359,7 @@ Bold=yes
 
 升级前请查看 [MOD 迁移指南](modern/MOD-MIGRATION.md)，核对 AI 难度顺序等与 Ares 3.0p1 不同的 INI 写法。
 
-资源和 INI 类 MOD 沿用游戏的资源读取入口。实验性的原生扩展宿主通过 `YR_X64_EXTENSION` 加载指定的 x64 DLL。目前的 C ABI 提供启动、关闭、日志和离线对局帧回调。面向原版 32 位引擎的 DLL MOD 需要移植到 x64 ABI。 [扩展配置和 ABI](modern/README.md#native-x64-extension-host)
+把可信的原生 x64 扩展 DLL 放在 `gamemd_x64.exe` 旁边即可自动加载。需要指定加载列表时，使用 `YR_X64_EXTENSION` 和 `YR_X64_EXTENSIONS`。面向原版 32 位引擎的 DLL 需要移植到 x64 ABI。详见[扩展配置和 ABI](modern/README.md#native-x64-extension-host)。
 
 ## 许可证
 

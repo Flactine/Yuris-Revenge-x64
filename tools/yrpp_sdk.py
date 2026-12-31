@@ -152,7 +152,8 @@ def bundle():
     generated = {CATALOG: catalogue(files), CONTRACTS: contracts}
     data = dict(generated)
     data["render_pass.inc"] = public_header("render_pass.inc")
-    pending = files | {f.name for f in EXT.glob("yrpp*.hpp")} | {"yrpp_building.h", "extension.h"}
+    pending = files | {f.name for f in EXT.glob("yrpp*.hpp")} | {"yrpp_building.h", "extension.h",
+                                                               "bootstrap_names.hpp"}
     while pending:
         name = pending.pop()
         if name in data:
@@ -230,7 +231,7 @@ KIT_HISTORY = {
     "counter_policy.h": ["9a97b589988c8b521541e9fb0a06c2813beeddb1093a5e15a4b942911ebf1e2b"],
     "client_plans.h": ["0971888960d83fd3da1c0f3a234b0a98022fdcf7b6d309ab00faaac318a54ce4"],
     "achievement.h": ["c709aa218484fc5b24079bdffdfc93311ac7da272be9789d4c2b5924a99547bc"],
-    "yrpp_c.h": ["85d35fc31ada6597c4cfaa61042233fae619b16698f3fb36cbfa99d730487eec", "953073704018c4defb1e4b627381e5bcc2dd8c9a8d3ef6913cc482d710896702"],
+    "yrpp_c.h": ["c78e750c2d43af6978b6ebb2d002668e55e95a141e6ff01b5e466fbff7c28055", "85d35fc31ada6597c4cfaa61042233fae619b16698f3fb36cbfa99d730487eec", "953073704018c4defb1e4b627381e5bcc2dd8c9a8d3ef6913cc482d710896702"],
     "yrpp_building.h": ["43efcd6c677828d1a579565145a1ff696b2eb73fa63b47f4b282cdf5ea800c33"],
     "scenario_commands_api.h": ["5fe4af9b0aaf63dee6993b2ad1bd2e0f6acb942a30351938e0c25af31d8748f5"],
     "yrpp_a_api.h": ["4bbbfd473cbbba2aa3b45b2355233c7248d41cd44c015f328c67d83304dab234"],
@@ -324,11 +325,13 @@ KIT_HISTORY = {
         "43f613e190589315b2e803a0245959cc6df17562cbde57272d4c3b6d98e543af"
     ],
     "yrpp_catalog.hpp": [
+        "fd860dd3e964af99b67324548b1a80907201339bc39f0d0348f26e41a82a79fe",
         "d0b0ff9b6b4a40f18f0d1d6ed5fc409824d06c9f1fb6e6a2c2571a49d2ea412a",
         "8332810fe63607d1ef562635e15a35ee5ab5d0ac7950bded568ed7568e9d59ae",
         "ed2b35972b9b4a589faaa413c0921d242352953e766d91cf2df4806b39a27bc6"
     ],
     "yrpp_contracts.inc": [
+        "0073d0943a10e9509bf5fadbccea06b3c77602f7e15809899dad91b4e3b485a5",
         "8b44e7851bf7899c61f55fb3c461a292c74ff670d3a3a7136c314fb7e0c2408d",
         "e2c314d6612a6e30d2ec27d54ec04eb7d3159007a57273c48d7dcac0e47f0a0c",
         "9895758560f42b62a560d7be4846a53543a24b33768d4a934acebcd0cf44b429",

@@ -480,12 +480,13 @@ if(BUILD_TESTING)
         $<TARGET_FILE:yr_extension_short_v2>)
 
     add_library(yr_extension_not_plugin MODULE extensions/extension_not_plugin.cpp)
+    add_library(yr_bootstrap_sample MODULE extensions/bootstrap_sample.cpp)
     add_executable(yr_extension_autoload_check extensions/extension_autoload_check.cpp)
     target_link_libraries(yr_extension_autoload_check PRIVATE yr_modern_core)
-    add_dependencies(yr_extension_autoload_check yr_extension_sample yr_extension_short_table yr_extension_not_plugin)
+    add_dependencies(yr_extension_autoload_check yr_extension_sample yr_extension_short_table yr_extension_not_plugin yr_bootstrap_sample)
     add_test(NAME yr_extension_autoload_check COMMAND yr_extension_autoload_check
         $<TARGET_FILE:yr_extension_sample> $<TARGET_FILE:yr_extension_short_table>
-        $<TARGET_FILE:yr_extension_not_plugin>)
+        $<TARGET_FILE:yr_extension_not_plugin> $<TARGET_FILE:yr_bootstrap_sample>)
 
     foreach(role IN ITEMS primary secondary fail)
         add_library(yr_peer_${role} MODULE extensions/extension_peer.cpp)

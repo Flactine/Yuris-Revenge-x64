@@ -52,6 +52,8 @@ X04 的完整主程序链接与启动和 X05 的遭遇战与游戏逻辑由 B �
 
 ## CnCNet 启动
 
+可选的 [Rename.dll](https://github.com/wenrui1245/rename-x64) 在读取玩家设置前生效，普通启动和 `-SPAWN` 均支持。`[FileNames]` 指定的文件名优先于 `[General] FileSuffix`。未指定统一后缀时，未覆盖的资源继续沿用客户端规则。指定统一后缀后，自定义编号包优先于 MD 包，`FallbackToMD=no` 可关闭对应的 MD 回退。设置文件单独读写，客户端的 `SettingsFile` 应与引擎实际使用的文件名一致。`spawn.ini` 和 `spawnmap.ini` 的协议名称保持不变。
+
 S1 通过 `-SPAWN` 进入一次性启动流程，读取游戏目录下最多 1 MiB 的 UTF-8 `spawn.ini`。普通启动跳过配置读取。单机请求按 `LoadSaveGame`、`IsSinglePlayer`、遭遇战的优先级分流。多名真人走联机新局或联机恢复。客户端配置见 [运行游戏](../README.zh-CN.md#运行游戏)。
 
 通过 `-SPAWN` 启动时，游戏目录下的 `CNCNET.MIX` 优先于下述编号扩展包，散装文件仍优先于 MIX。位图字体优先使用 `CNCNET.FNT`，文件缺失、字形索引越界或缺少空格、X 字形时回退至 `GAME.FNT`。保留矢量字体配置。窗口图标从散装的 `Resources\clienticon.ico` 加载，缺失或加载失败时保留内嵌图标。直接启动不启用这三项覆盖。资源按固定路径探测，字形检查复用字体加载时已有的索引统计，不增加每帧查询。

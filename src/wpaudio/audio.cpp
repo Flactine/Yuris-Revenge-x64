@@ -4,6 +4,8 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/file_names.h"
+#include "game/client_assets.h"
 #include "game/frame_cost.h"
 #endif
 #include "audplay.h"
@@ -154,8 +156,13 @@ int __fastcall FUN_00406B10(int enable)
 			enable = 0;
 		} else {
 			Audio_Global_Levels = &AudioMainDevice->Attribs;
-			if (CCFileClass("AUDIOMD.MIX").Is_Available(0)) {
-				AudioMix = new MixFileClass("AUDIOMD.MIX", &FastKey);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const auto* audioMix = YR::Spawn::ReadName(YR_NAME_AUDIO_MIX);
+#else
+			const char* audioMix = "AUDIOMD.MIX";
+#endif
+			if (CCFileClass(audioMix).Is_Available(0)) {
+				AudioMix = new MixFileClass(audioMix, &FastKey);
 			} else {
 				AudioMix = new MixFileClass("AUDIO.MIX", &FastKey);
 			}

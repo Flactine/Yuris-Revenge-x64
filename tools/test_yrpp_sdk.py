@@ -148,7 +148,7 @@ class SDKTest(unittest.TestCase):
             fragment("fire_commit.inc", "src/techno.cpp", "if (anim) GameExtensions::Battle::BindInvoker(*anim,this);",
                      "if (anim) GameExtensions::Battle::BindInvoker", "if (anim && count && unsigned(which)")
             fragment("intel_commit.inc", "src/building.cpp", "void BuildingClass::DrawInfoTipAndSpiedSelection(",
-                     "if (!IsSelected || !House)", "wchar_t text[128]")
+                     "if (!IsSelected || !House || !Class)", "wchar_t text[128]")
             fragment("walk_commit.inc", "src/walk.cpp", "WalkLocomotionClass::Process(void)",
                      "if (GameExtensions::Battle::Enabled(YR_B_WAKE)", "#endif")
             shutil.copyfile(tests / "presentation_paths.inc", root / "presentation_paths.inc")

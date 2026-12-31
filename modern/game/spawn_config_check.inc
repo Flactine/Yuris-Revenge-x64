@@ -4,6 +4,7 @@
 #include "game/spawn.h"
 #include "game/player_name.h"
 #include "game/client_assets.h"
+#include "game/expansion_series.h"
 #include "game/client_icons.h"
 #include "mixfile.h"
 #include "bitfont.h"
@@ -66,12 +67,121 @@ static void SpawnDumpChecks()
     DeleteFileA(path);
 }
 
+// Run in the private directory with a competing RA2MO.INI client profile.
+static void StartupNameChecks()
+{
+    using namespace YR::Spawn;
+    auto& policy = YR::Files::startup;
+    const auto install = [&](const char* path, const std::string& bytes) {
+        std::ofstream stream(path, std::ios::binary);
+        stream.write(bytes.data(), bytes.size());
+        Check(bool(stream), "prepare startup resource");
+    };
+    const auto archive = [&](const char* path, int value) {
+        const std::string data = "[Test]\nValue=" + std::to_string(value) + "\n";
+        CRCEngine digest;
+        const int size = int(data.size());
+        constexpr char key[] = "MY RULES.INI";
+        const MixFileClass::SubBlock item{digest(key, sizeof(key)-1), 0, size};
+        std::string bytes("\x01\0",2);
+        bytes.append(reinterpret_cast<const char*>(&size),sizeof(size));
+        bytes.append(reinterpret_cast<const char*>(&item),sizeof(item));
+        install(path, bytes + data);
+    };
+    archive("Patch2026-02.mix", 2);
+    archive("Patch2026-91.mix", 91);
+    archive("Patch2026-xx.mix", 42);
+    archive("Expandmd99.mix", 99);
+    archive("Expandwod80.mix", 80);
+    install("ARTwod.INI","[Art]\n");
+    install("TEMPERATwod.INI","[Tiles]\n");
+    install("MULTIwod.MIX","fixture");
+    install("MAPSwod03.MIX","fixture");
+    install("UIwod.INI","[UI]\n");
+    install("Controls.ini","[Hotkey]\n");
+    install("MPModeswod.ini","[Battle]\n");
+    install("CoopCustom.ini","[Campaign]\n");
+    install("Player.ini","[Options]\nRunInBackground=no\nQuickExit=no\n");
+    const auto probe = [](const char* name){return RawFileClass(name).Is_Available();};
+    YR_BootstrapNamesV1 n{};
+    n.struct_size = sizeof(n);
+    n.flags = YR_NAMES_FALLBACK_MD;
+    strcpy_s(n.suffix, "wod");
+    strcpy_s(n.files[YR_NAME_RULES], "My Rules.ini");
+    strcpy_s(n.files[YR_NAME_EXPAND], "Patch2026-%02d.mix");
+    strcpy_s(n.files[YR_NAME_KEYBOARD], "Controls.ini");
+    strcpy_s(n.files[YR_NAME_SETTINGS], "Player.ini");
+    strcpy_s(n.files[YR_NAME_COOP_CAMP], "CoopCustom.ini");
+    Check(policy.Configure(n), "accept explicit overrides and three-letter suffix");
+    {
+        std::vector<std::unique_ptr<MixFileClass>> mounted;
+        std::string order;
+        ResolveStartupAssets(true);
+        Check(!strcmp(Assets().rules,"RULESMD.INI"), "missing candidate retains MD before mounting");
+        YR::Files::MountExpansions(policy, "EXPANDMO%02d.MIX", [&](const char* file) {
+            mounted.emplace_back(std::make_unique<MixFileClass>(file,nullptr));
+            order += std::string(file) + ";";
+        }, probe, [&] { Check(mounted.size() == 2, "client sees custom patches before MD"); });
+        Check(!_stricmp(order.c_str(), "Patch2026-91.mix;Patch2026-02.mix;Expandmd99.mix;"),
+            "sparse numeric overrides precede MD, ignore non-digits and client pattern");
+        ResolveStartupAssets(false);
+        CCINIClass ini;
+        CCFileClass rules(Assets().rules);
+        Check(!_stricmp(Assets().rules, "My Rules.ini") && ini.Load(rules,false,false) &&
+            ini.Get_Int("Test","Value",0) == 91, "real MIX lookup selects the highest custom numbered patch");
+        Check(!_stricmp(Assets().art,"ARTWOD.INI") && !_stricmp(Assets().ui,"UIWOD.INI") &&
+            !_stricmp(Assets().multi,"MULTIWOD.MIX") && !_stricmp(Assets().mapsPattern,"MAPSWOD*.MIX") &&
+            !_stricmp(KeyboardSource(),"Controls.ini") && !_stricmp(Assets().ai, "AIMD.INI") &&
+            !_stricmp(ReadName(YR_NAME_STRING_TABLE),"RA2MD.CSF"), "per-file fallback and custom media");
+        char theater[64];
+        ResolveTheaterIni(theater,"TEMPERAT");
+        Check(!_stricmp(theater,"TEMPERATWOD.INI"), "custom active theater control file");
+        char swapped[64];
+        YR::Files::DiscName(swapped, Assets().maps, 1);
+        Check(!_stricmp(swapped,"MAPSWOD01.MIX") && !_stricmp(ReadName(YR_NAME_MP_MODES),"MPModeswod.ini")
+            && !_stricmp(ReadName(YR_NAME_COOP_CAMP),"CoopCustom.ini")
+            && !_stricmp(ReadName(YR_NAME_RMG),"RMGMD.INI"), "disc number, multiplayer and campaign overrides");
+        int width=800, height=600;
+        const auto direct = ClientOptions::Read(false,width,height);
+        const auto spawned = ClientOptions::Read(true,width,height);
+        Check(!direct.runInBackground && !spawned.runInBackground && !spawned.quickExit && width == 800 &&
+            !strcmp(YR::Files::Settings(),"Player.ini") && !strcmp(policy.profile,".\\Player.ini"),
+            "the same explicit profile wins over client settings for standalone and spawned options");
+    }
+    n.flags = 0;
+    n.files[YR_NAME_EXPAND][0] = 0;
+    Check(policy.Configure(n), "strict rename policy");
+    std::string strict;
+    YR::Files::MountExpansions(policy,nullptr,[&](const char* path){ strict += path; },probe,
+        [] { Check(false,"no implicit client suffix during ordinary startup"); });
+    ResolveStartupAssets(true);
+    Check(!_stricmp(strict.c_str(),"EXPANDWOD80.MIX") && !_stricmp(Assets().ai,"AIWOD.INI") &&
+        !_stricmp(ReadName(YR_NAME_STRING_TABLE),"RA2WOD.CSF") &&
+        !_stricmp(MissionFile("MISSIONMD.INI"),"MISSIONWOD.INI") &&
+        !_stricmp(ReadName(YR_NAME_GAME_MIX),"RA2MD.MIX") &&
+        !_stricmp(ReadName(YR_NAME_MAP_SEL),"MapSelwod.ini") && !_stricmp(ReadName(YR_NAME_MOVIE),"Moviewod.ini")
+        && !policy.AllowDefault(YR_NAME_MAPS), "strict mode retains base installation names");
+    strcpy_s(n.suffix, "LongModId_123456");
+    Check(policy.Configure(n) && !_stricmp(policy.Get(YR_NAME_STRING_TABLE),"RA2LongModId_123456.CSF"),
+        "sixteen-character markers are not truncated");
+    strcpy_s(n.files[YR_NAME_SETTINGS], "My Rules.ini");
+    Check(!policy.Configure(n) && !strcmp(YR::Files::Settings(),"RA2MD.INI"),
+        "a writable profile cannot alias the selected rules");
+    policy = {};
+    ResolveStartupAssets(true);
+    for (auto name : {"Patch2026-02.mix","Patch2026-91.mix","Patch2026-xx.mix","Expandmd99.mix",
+                      "Expandwod80.mix","ARTwod.INI","TEMPERATwod.INI","MULTIwod.MIX","MAPSwod03.MIX",
+                      "UIwod.INI","Controls.ini","Player.ini","MPModeswod.ini","CoopCustom.ini"})
+        Check(DeleteFileA(name) != 0, "clean startup fixture");
+}
+
 // The caller has created a private working directory and Resources subdirectory.
 static void SpawnAssetChecks()
 {
     using namespace YR::Spawn;
     const auto disk = CD::Get_Required_Disk();
     CD::Set_Required_Disk(DISK_LOCAL);
+    StartupNameChecks();
     const auto write = [](const char* name, const std::string& data) {
         std::ofstream out(name, std::ios::binary);
         out.write(data.data(), data.size());
@@ -431,7 +541,7 @@ static void SpawnConfigChecks()
         !strcmp(media.mapsPattern, "MAPSMD*.MIX") && !strcmp(media.multi, "MULTIMD.MIX") &&
         !strcmp(media.movies, "MOVMD03.MIX") && !media.moviesPattern[0] &&
         !strcmp(media.music, "THEMEMD.MIX"), "standalone retains the selected resolution and MD archives");
-    char theater[16];
+    char theater[64];
     ResolveTheaterIni(theater, "TEMPERAT");
     Check(!strcmp(theater, "TEMPERATMD.INI"), "standalone uses the original theater control file");
     Check(!ReadAssetSuffix(suffix) && !strcmp(Assets().rules, "RULESMD.INI") &&

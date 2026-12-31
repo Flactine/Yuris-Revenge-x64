@@ -5,6 +5,8 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
+#include "game/file_names.h"
 #include "../modern/dialog_data.h"
 #include "game/spawn.h"
 #include "game/instance_state.h"
@@ -106,8 +108,8 @@ void Save_Lighting_Settings()
 	const auto put=[](const char* section,const char* key,const char* value) {
 		RA2MDINI.Put_String(section,key,value);
 		if (YR::Spawn::secondaryInstance) return true;
-		if (WritePrivateProfileStringA(section,key,value,".\\RA2MD.INI")) return true;
-		DebugString("Failed to save RA2MD.INI [%s] %s (error %lu)\n",section,key,GetLastError());
+		if (WritePrivateProfileStringA(section,key,value,YR::Files::startup.profile)) return true;
+		DebugString("Failed to save %s [%s] %s (error %lu)\n",YR::Files::Settings(),section,key,GetLastError());
 		return false;
 	};
 	weatherPanel.SaveChanges(put);
@@ -483,7 +485,11 @@ void OptionsClass::Load_Settings(void)
 // FUNCTION: GAMEMD 0x005FAD10
 void OptionsClass::Save_Settings(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CCFileClass file(YR::Files::Settings());
+#else
 	CCFileClass file("RA2MD.INI");
+#endif
 
 	DebugString("Saving game settings\n");
 
@@ -780,7 +786,11 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 							ini.Put_Int("Hotkey", cmd->Get_Unique_Name(), key);
 						}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						RawFileClass file(YR::Files::Keyboard());
+#else
 						RawFileClass file("KeyboardMD.ini");
+#endif
 						ini.Save(file, false);
 						*retval = 1;
 						return(TRUE);
@@ -814,7 +824,11 @@ BOOL CALLBACK Hotkey_Dialog_Proc(HWND window, UINT message, WPARAM wparam, LPARA
 				case 0x4D0:
 					if (HIWORD(wparam) == BN_CLICKED) {
 						DebugString("Deleting users KEYBOARDMD.INI\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						CCFileClass file(YR::Files::Keyboard());
+#else
 						CCFileClass file("KEYBOARDMD.INI");
+#endif
 						file.Delete();
 						Init_Hotkeys();
 						SendMessage(window, 0x467, 0, 0);
@@ -945,7 +959,7 @@ bool AresMovies::Catalog::Unlock(char const *name, CCINIClass &settings)
 void OptionsClass::Load_Movie_List()
 {
 	CCINIClass movies;
-	CCFileClass file("MOVIEMD.INI");
+	CCFileClass file(YR::Spawn::ReadName(YR_NAME_MOVIE));
 	if (file.Is_Available() && !movies.Load(file, false, false)) movies.Clear();
 	MovieCatalog.Read(movies, RA2MDINI);
 }

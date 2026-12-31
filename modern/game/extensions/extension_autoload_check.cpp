@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "extension_host.h"
 #include "extension_discovery.h"
+#include "../file_names.h"
+#include "../window_title.h"
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -77,12 +79,51 @@ void __cdecl Record(void* context, const char* message)
     auto& log = *static_cast<std::vector<std::string>*>(context);
     log.emplace_back(message);
 }
-int Child(int expected, bool rollback)
+void CheckCaption() {
+    WNDCLASSA type{};
+    type.lpfnWndProc = DefWindowProcA;
+    type.hInstance = GetModuleHandleW(nullptr);
+    type.lpszClassName = "Yuri's Revenge";
+    const wchar_t caption[] = L"\u66d9\u5149\u4e4b\u6218 \U0001F681 \u062c";
+    Require(YR::Files::RegisterMain<DefWindowProcA>(type, caption), "register Unicode window");
+    for (DWORD style : {DWORD(WS_POPUP), DWORD(WS_CAPTION|WS_SYSMENU)}) {
+        HWND window = YR::Files::CreateMain(type.hInstance, caption, 0, style, 100, 50);
+        wchar_t text[64]{}, name[64]{};
+        Require(window && !IsWindowVisible(window) && GetWindowTextW(window,text,64) &&
+            !std::wcscmp(text,caption) && GetClassNameW(window,name,64) &&
+            !std::wcscmp(name, L"Yuri's Revenge"), "retain Unicode caption and original window class");
+        DestroyWindow(window);
+    }
+    Require(UnregisterClassW(YR::Files::WindowClass,type.hInstance), "release Unicode window class");
+    Require(YR::Files::RegisterMain<DefWindowProcA>(type, L""), "register default window");
+    HWND original = YR::Files::CreateMain(type.hInstance, L"", 0, WS_POPUP, 100, 50);
+    wchar_t text[64]{};
+    Require(original && !IsWindowUnicode(original) && GetWindowTextW(original,text,64) &&
+        !std::wcscmp(text, L"Yuri's Revenge"), "default title and ANSI procedure when disabled");
+    DestroyWindow(original);
+    UnregisterClassA(type.lpszClassName,type.hInstance);
+    std::puts("PASS hidden windowed and borderless Unicode titles and original ANSI fallback");
+}
+int Child(int expected, bool rollback, bool early)
 {
     SetEnvironmentVariableW(L"YR_AUTOLOAD_PROBE_EXECUTED", nullptr);
     std::vector<std::string> log;
     GameExtensions::Module module(Record, &log);
+    YR_BootstrapNamesV1 names{};
+    module.Prepare_Startup(names);
+    Require(!GetModuleHandleW(L"0-startup.dll") && !GetModuleHandleW(L"z-startup.dll") &&
+        !GetModuleHandleW(L"a-extension.DLL") && !GetModuleHandleW(L"b-extension.dll"),
+        "unload bootstrap group before touching regular DLLs");
+    Require((names.struct_size != 0) == early && YR::Files::startup.Configure(names), "startup policy availability");
+    if (early) {
+        const auto& policy = YR::Files::startup;
+        Require(policy.title[0] == 0x66d9 && !_stricmp(policy.Get(YR_NAME_RULES), "ruleswod.ini") &&
+            !_stricmp(policy.Get(YR_NAME_AI), "CustomAI.ini") && !_stricmp(policy.Get(YR_NAME_EXPAND), "expandwod%02d.mix"),
+            "use copied startup service after DLL unload");
+    }
     module.Load_Configured();
+    Require(!GetModuleHandleW(L"0-startup.dll") && !GetModuleHandleW(L"z-startup.dll") &&
+        !module.FindService(YR_BOOTSTRAP_NAMES_SERVICE,1,sizeof(YR_BootstrapNamesV1)), "do not leak early modules or services");
     const auto revision = module.ServiceRevision();
     if (expected) {
         module.Load_Configured();
@@ -129,10 +170,11 @@ void Configure(const wchar_t* primary = L"", const wchar_t* companions = L"", co
     Require(!_wputenv_s(L"YR_X64_EXTENSION", primary) && !_wputenv_s(L"YR_X64_EXTENSIONS", companions) &&
         !_wputenv_s(L"YR_X64_AUTOLOAD", autoload), "configure child environment");
 }
-void Run(const Scratch& scratch, int expected, bool rollback = false)
+void Run(const Scratch& scratch, int expected, bool rollback = false, bool early = false)
 {
     const auto exe = scratch.folder / L"host.exe";
-    auto command = L"\"" + exe.wstring() + L"\" --child " + std::to_wstring(expected) + (rollback ? L" 1" : L" 0");
+    auto command = L"\"" + exe.wstring() + L"\" --child " + std::to_wstring(expected) +
+        (rollback ? L" 1" : L" 0") + (early ? L" 1" : L" 0");
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
     Require(CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
@@ -148,9 +190,11 @@ void Run(const Scratch& scratch, int expected, bool rollback = false)
 }
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc == 4 && !std::wcscmp(argv[1], L"--child")) return Child(_wtoi(argv[2]), _wtoi(argv[3]) != 0);
-    Require(argc == 4, "sample, short ABI and ordinary DLL paths");
+    if (argc == 5 && !std::wcscmp(argv[1], L"--child"))
+        return Child(_wtoi(argv[2]), _wtoi(argv[3]) != 0, _wtoi(argv[4]) != 0);
+    Require(argc == 5 || argc == 6, "sample, short ABI, ordinary DLL, bootstrap and optional external provider");
     CheckImages();
+    CheckCaption();
     Scratch scratch;
     wchar_t self[32768]{};
     Require(GetModuleFileNameW(nullptr, self, 32768), "locate test executable");
@@ -172,6 +216,31 @@ int wmain(int argc, wchar_t** argv)
     Configure(second.c_str(), L"", L"0"); Run(scratch, 1);
     Configure(L"", first.c_str(), L"invalid"); Run(scratch, 1);
     Configure((scratch.folder / L"missing.dll").c_str()); Run(scratch, 0);
+    const auto ini = scratch.root / L"Rename.ini";
+    { std::ofstream out(ini, std::ios::binary);
+      out << "[General]\nWindowTitle=\xe6\x9b\x99\xe5\x85\x89\nFileSuffix=wod\n[FileNames]\nAI=CustomAI.ini\n";
+      Require(bool(out), "prepare startup configuration in game directory"); }
+    scratch.files.push_back(ini);
+    const auto provider = std::filesystem::absolute(argv[argc-1]);
+    scratch.Copy(provider, L"0-startup.dll");
+    const auto boot = (scratch.folder / L"0-startup.dll").wstring();
+    _wputenv_s(L"YR_TEST_BOOTSTRAP", L"");
+    Configure(); Run(scratch, 2, false, true);
+    Configure(L"", L"", L"0"); Run(scratch, 0);
+    Configure(boot.c_str()); Run(scratch, 0, false, true);
+    Configure(first.c_str(), boot.c_str()); Run(scratch, 1, false, true);
+    Configure(boot.c_str(), first.c_str()); Run(scratch, 1, false, true);
+    Configure(L"", (first + L";" + boot + L";" + second).c_str()); Run(scratch, 2, false, true);
+    if (argc == 5) {
+        for (auto mode : {L"2", L"3", L"4"}) {
+            _wputenv_s(L"YR_TEST_BOOTSTRAP", mode);
+            Run(scratch, 2);
+        }
+        _wputenv_s(L"YR_TEST_BOOTSTRAP", L"");
+    }
+    scratch.Copy(provider, L"z-startup.dll");
+    Configure(); Run(scratch, 2); // duplicate service rolls back only the startup group
+    std::puts("PASS startup discovery, both explicit orders, service lifetime, isolation and rollback");
     scratch.Copy(std::filesystem::absolute(argv[2]), L"z-bad-extension.dll");
     Configure(); Run(scratch, 1, true);
     scratch.Copy(std::filesystem::absolute(argv[2]), L"01-bad-primary.dll");

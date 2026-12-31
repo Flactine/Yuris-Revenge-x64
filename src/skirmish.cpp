@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
 #include "game/player_name.h"
 #include "../modern/dialog_data.h"
 #include "../modern/game/skirmish_map_selection.h"
@@ -769,9 +770,9 @@ bool Skirmish_Mode_Dialog(std::optional<std::uint32_t> seed)
 	context.seed = seed;
 	{
 		CCINIClass ui;
-		CCFileClass file("UIMD.INI");
+		CCFileClass file(YR::Spawn::Assets().ui);
 		if (file.Is_Available() && ui.Load(file, false, false)) {
-			ui.Load_Includes("UIMD.INI");
+			ui.Load_Includes(YR::Spawn::Assets().ui);
 			context.allowMultiEngineer = ui.Get_Bool("UISettings", "AllowMultiEngineer", false);
 		}
 		AresUI::ConfigurePlayerColors(ui, RuleINI);

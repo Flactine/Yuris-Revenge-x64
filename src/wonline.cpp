@@ -5,6 +5,7 @@
 
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/file_names.h"
 #include "../modern/dialog_data.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -848,7 +849,11 @@ void Read_WOL_Settings(void)
 // FUNCTION: GAMEMD 0x0077DFD0
 void Write_WOL_Settings(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	RawFileClass file(YR::Files::Settings());
+#else
 	RawFileClass file("RA2MD.INI");
+#endif
 	RA2MDINI.Put_Int("WOnline", "AllowPage", g_AllowPage);
 	RA2MDINI.Put_Int("WOnline", "AllowFind", g_AllowFind);
 	RA2MDINI.Put_Int("WOnline", "LangFilter", g_LangFilter);

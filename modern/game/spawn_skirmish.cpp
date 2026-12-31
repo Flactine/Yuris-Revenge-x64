@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
+#endif
 #include "game/spawn.h"
 #include "game/player_name.h"
 #include "game/skirmish_seed.h"
@@ -219,9 +222,9 @@ bool PrepareSkirmish(Config& config)
 
     // The skipped lobby normally reads these before resolving random slots.
     CCINIClass ui;
-    CCFileClass uiFile("UIMD.INI");
+    CCFileClass uiFile(YR::Spawn::Assets().ui);
     if (uiFile.Is_Available() && ui.Load(uiFile, false, false))
-        ui.Load_Includes("UIMD.INI");
+        ui.Load_Includes(YR::Spawn::Assets().ui);
     AresUI::ConfigurePlayerColors(ui, RuleINI);
     Rule->Do_HouseTypes(*RuleINI);
     Rule->Do_Sides(*RuleINI);

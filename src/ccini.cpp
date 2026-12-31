@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/file_names.h"
+#endif
 #include "globals.h"
 #include "geometry.h"
 #include "ccini.h"
@@ -222,7 +225,7 @@ int CCINIClass::Load(Straw & file, bool withdigest, bool loadcomments)
 int CCINIClass::Save(FileClass & file, bool withdigest) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (YR::Spawn::secondaryInstance && file.File_Name() && !_stricmp(file.File_Name(),"RA2MD.INI")) return 0;
+	if (YR::Spawn::secondaryInstance && file.File_Name() && !_stricmp(file.File_Name(),YR::Files::Settings())) return 0;
 #endif
 	FilePipe pipe(file);
 	return(Save(pipe, withdigest));

@@ -4,6 +4,10 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "game/client_assets.h"
+#include "game/file_names.h"
+#endif
 #include "cd.h"
 #include "_keyboar.h"
 #include "_mixfile.h"
@@ -176,7 +180,11 @@ bool CD::Swap(DiskID disk)
 
 	disk = DiskID(disk + 1);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Files::DiscName(mixname, YR::Spawn::Assets().maps, disk);
+#else
 	sprintf(mixname, "MAPSMD%02d.MIX", disk);
+#endif
 	FUN_004068E0("     Initializing %s\n", mixname);
 	DAT_00884E60 = new MixFileClass(mixname, &FastKey);
 
@@ -189,7 +197,11 @@ bool CD::Swap(DiskID disk)
 	}
 
 	FUN_004068E0("     Initializing New Multi.Mix\n");
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	DAT_00884DD8 = new MixFileClass(YR::Spawn::Assets().multi, &FastKey);
+#else
 	DAT_00884DD8 = new MixFileClass("MULTIMD.MIX", &FastKey);
+#endif
 
 	FUN_004068E0("     Initializing Multi.Mix\n");
 	DAT_00884DDC = new MixFileClass("MULTI.MIX", &FastKey);
@@ -198,10 +210,15 @@ bool CD::Swap(DiskID disk)
 		return(false);
 	}
 
-	bool newthemes = CCFileClass("THEMEMD.MIX").Is_Available(0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const auto* music = YR::Spawn::Assets().music;
+#else
+	const auto* music = "THEMEMD.MIX";
+#endif
+	bool newthemes = CCFileClass(music).Is_Available(0);
 	if (newthemes) {
 		FUN_004068E0("     Initializing Themes.MIX\n");
-		ScoresMix = new MixFileClass("THEMEMD.MIX", &FastKey);
+		ScoresMix = new MixFileClass(music, &FastKey);
 	} else {
 		FUN_004068E0("     Initializing Themes.MIX\n");
 		ScoresMix = new MixFileClass("THEME.MIX", &FastKey);
@@ -209,7 +226,11 @@ bool CD::Swap(DiskID disk)
 
 	Theme.Scan();
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Files::DiscName(mixname, YR::Spawn::Assets().movies, disk);
+#else
 	sprintf(mixname, "MOVMD%02d.MIX", disk);
+#endif
 	if (CCFileClass(mixname).Is_Available(0)) {
 		FUN_004068E0("     Initializing %s\n", mixname);
 		DAT_00884E2C = new MixFileClass(mixname, &FastKey);

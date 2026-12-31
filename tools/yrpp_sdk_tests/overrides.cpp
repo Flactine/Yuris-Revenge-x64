@@ -10,6 +10,7 @@ const Config* Current() { return &config; }
 }
 namespace GameExtensions {
 struct Module::Group {};
+struct Module::Plan {};
 Module::Module(Logger,void*,Publisher,SkinCheck,Watch,Lifecycle) {}
 Module::~Module()=default;
 void Module::Stop() { ++ServiceEpoch; }

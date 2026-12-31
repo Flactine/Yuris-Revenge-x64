@@ -10,6 +10,15 @@ The project currently builds a standalone `gamemd_x64.exe` for testing campaigns
 
 Start with the [native C++ API quickstart (简体中文)](modern/COMMON-API-QUICKSTART.md) to build and test a small gameplay rule. For a separate development DLL, see the [x64 extension host](modern/README.md#native-x64-extension-host).
 
+## Officially supported open-source extensions
+
+The Yuri's Revenge x64 project supports these two optional extensions. Each can be built and installed independently.
+
+| Repository | What it adds |
+| --- | --- |
+| [Phobos-x64 · `phobos-x64` branch](https://github.com/wenrui1245/Phobos-Recloud/tree/phobos-x64) | Phobos gameplay and UI features for the x64 engine, including Attach Effects, projectile trajectories, superweapons and unit displays. |
+| [Rename.dll · rename-x64](https://github.com/wenrui1245/rename-x64) | Reads `Rename.ini` at startup to set the game window title, replace the `md` suffix in names such as `rulesmd.ini` and `expandmd01.mix`, or select individual filenames. |
+
 ## Project developers
 
 - [凌风之云awa (@wenrui1245)](https://github.com/wenrui1245)
@@ -290,7 +299,7 @@ Use UTF-8 for loose file paths and for map and player names in `spawn.ini`. Exis
 
 See the [mod migration guide (Chinese)](modern/MOD-MIGRATION.md) for INI differences from Ares 3.0p1, including AI difficulty ordering.
 
-Resource and INI mods use the game's normal file-loading paths. The experimental native extension host loads an x64 DLL selected through `YR_X64_EXTENSION`. The current C ABI provides startup, shutdown, logging, and an offline frame callback. DLL mods that target the original 32-bit engine need to be ported to the x64 ABI. [Extension setup and ABI](modern/README.md#native-x64-extension-host)
+Place trusted native x64 extensions beside `gamemd_x64.exe` for automatic discovery. To specify an explicit list, use `YR_X64_EXTENSION` and `YR_X64_EXTENSIONS`. Extensions targeting the original 32-bit engine require a port to the x64 ABI. See [extension setup and ABI](modern/README.md#native-x64-extension-host).
 
 ## License
 
