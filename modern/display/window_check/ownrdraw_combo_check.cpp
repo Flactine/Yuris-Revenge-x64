@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Exercise the production handlers with hidden Win32 controls.
 #include "../../../src/ownrdraw.cpp"
+#include "game/ui_tutorial_paint.h"
+#include "game/ui_tutorial.h"
+#include "../window_presentation.h"
 
 #include <stdexcept>
 
@@ -166,6 +169,12 @@ void Check_AI_Slots(HWND parent)
                 RECT field{};
                 GetWindowRect(combo, &field);
                 GetWindowRect(drop, &popup);
+                YR::Tutorial::Target option{YR::Tutorial::Kind::Dialog,0,id,i};
+                auto item=YR::Tutorial::Locate(parent,parent,option,OwnerDraw::Active_Combo_Popup);
+                POINT at{popup.left,popup.top+i*row};
+                ScreenToClient(parent,&at);
+                Require(item.sampled && item.enabled && item.rect.x==at.x && item.rect.y==at.y &&
+                    item.rect.h==row && item.rect.w>0, "tutorial follows the custom popup in both directions");
                 Require(popup.left == field.left && (nearBottom ? popup.bottom == field.top - 1 :
                     popup.top == field.bottom + 1), "anchor popup to the side with room");
                 const auto point = MAKELPARAM(1, i * row + row / 2);
@@ -174,6 +183,8 @@ void Check_AI_Slots(HWND parent)
                 Commands(parent);
                 Require(SendMessage(combo, CB_GETCURSEL, 0, 0) == i &&
                     SendMessage(combo, CB_GETITEMDATA, i, 0) == levels[i], "select the requested AI level");
+                item=YR::Tutorial::Locate(parent,parent,option,OwnerDraw::Active_Combo_Popup);
+                Require(!item.rect && item.sampled && item.value==i,"selection survives popup close");
             }
             DestroyWindow(combo);
             y += 26;
@@ -403,6 +414,97 @@ void Check_Reading_Controls(HWND parent)
     BitText::Instance = nullptr;
 }
 
+void Check_Tutorial_Routing(HWND parent,HWND slider)
+{
+    using namespace WindowPresentation;
+    using namespace YR::Tutorial;
+    wchar_t folder[MAX_PATH]{}, path[MAX_PATH]{};
+    const auto length=GetTempPathW(MAX_PATH,folder);
+    Require(length>0 && length<MAX_PATH && GetTempFileNameW(folder,L"yrt",0,path)!=0,"temporary lesson");
+    constexpr char lesson[]="[UITutorial]\r\nEnabled=yes\r\nAutoStart=yes\r\n"
+        "[Step1]\r\nTarget=Dialog.3003.1322.Thumb\r\nText=Drag\r\nAdvance=Change\r\n"
+        "[Step2]\r\nTarget=Screen\r\nArea=430,460,140,80\r\nText=Center\r\nAdvance=Click\r\n"
+        "[Step3]\r\nTarget=Screen\r\nText=Done\r\n";
+    HANDLE f=CreateFileW(path,GENERIC_WRITE,0,nullptr,TRUNCATE_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    DWORD written{};
+    const bool saved=f!=INVALID_HANDLE_VALUE && WriteFile(f,lesson,sizeof(lesson)-1,&written,nullptr);
+    if(f!=INVALID_HANDLE_VALUE)CloseHandle(f);
+    if(saved)YR::Tutorial::Initialize(path);
+    DeleteFileW(path);
+    Require(saved && written==sizeof(lesson)-1 && route && YR::Display::prepareTutorial,"attach tutorial callbacks");
+
+    const auto oldWindow=g_TopWindow;
+    const auto oldId=g_TopWindowID;
+    const bool focus=GameInFocus;
+    GameInFocus=true;g_TopWindow=parent;g_TopWindowID=3003;
+    constexpr SIZE size{640,360};
+    Require(GameWindow.Attach(parent,size,
+        [](void*,HWND,SIZE,const FrameSource&,FrameIntent)->SIZE{return {};},nullptr),"attach hidden scaled window");
+    GameWindow.Allow_Upscale(parent,true);
+    const auto viewport=Fit_Viewport({800,600},size,true);
+    Require(viewport.top>0,"expect letterboxing on 800x600");
+    auto paint=[&]{return YR::Display::prepareTutorial(parent,size,false,false);};
+    auto input=[&](UINT message,POINT p,WPARAM key=0){
+        MSG msg{};msg.hwnd=parent;msg.message=message;msg.wParam=key;msg.pt=p;
+        ClientToScreen(parent,&msg.pt);
+        return Intercept(msg);
+    };
+    Require(paint().mask && Wants(Kind::Dialog) && !input(WM_KEYDOWN,{},VK_ESCAPE),"dialog target leaves Esc alone");
+    Find_Data(slider)->TrackBar.value=2;
+    Require(paint().mask && Wants(Kind::Screen),"owner-drawn change observed by production adapter");
+    const POINT center{400,300};
+    Require(!input(WM_LBUTTONDOWN,center) && !input(WM_LBUTTONUP,center),"target receives its real click");
+    const auto hud=paint();
+    Require(hud.mask && !input(WM_LBUTTONDOWN,{310,5}) && !input(WM_LBUTTONUP,{310,5}),"letterbox ignores clicks");
+    auto card=hud.layers[YR::Display::BattleHud::TutorialSlot].bounds;
+    POINT button{LONG(viewport.left+MulDiv(card.right-45,viewport.right-viewport.left,size.cx)),
+        LONG(viewport.top+MulDiv(card.bottom-22,viewport.bottom-viewport.top,size.cy))};
+    Require(input(WM_LBUTTONDOWN,button) && input(WM_LBUTTONUP,button) && !paint().mask,
+        "scaled next button eats both events and ends the lesson");
+    Require(!input(WM_LBUTTONDOWN,button),"no ghost input after closing tutorial");
+    GameWindow.Detach(parent);
+    g_TopWindow=oldWindow;g_TopWindowID=oldId;GameInFocus=focus;
+    YR::Tutorial::Initialize(nullptr);
+    Require(!route && !YR::Display::prepareTutorial,"absent configuration unhooks the lesson");
+}
+
+void Check_Menu_Pointer_And_Grip(HWND parent)
+{
+    const auto previous=::SetCursor(nullptr);
+    SendMessage(parent,WM_SETCURSOR,reinterpret_cast<WPARAM>(parent),MAKELPARAM(HTCLIENT,WM_MOUSEMOVE));
+    Require(::GetCursor()!=nullptr, "menu must restore a missing cursor without window re-entry");
+    const auto cross=LoadCursor(nullptr,IDC_CROSS);
+    ::SetCursor(cross);
+    SendMessage(parent,WM_SETCURSOR,reinterpret_cast<WPARAM>(parent),MAKELPARAM(HTCLIENT,WM_MOUSEMOVE));
+    Require(::GetCursor()==cross, "menu must preserve a control-specific cursor");
+    ::SetCursor(previous);
+
+    INITCOMMONCONTROLSEX init{sizeof(init),ICC_BAR_CLASSES};
+    Require(InitCommonControlsEx(&init)!=FALSE,"register slider");
+    HWND track=CreateWindowExA(0,TRACKBAR_CLASSA,"",WS_CHILD|WS_VISIBLE,20,20,190,20,parent,
+        reinterpret_cast<HMENU>(1322),ProgramInstance,nullptr);
+    Require(track!=nullptr,"create slider");
+    OwnerDraw::SetUserData2(track,0);
+    auto native=reinterpret_cast<WNDPROC>(SetWindowLongPtr(track,GWLP_WNDPROC,
+        reinterpret_cast<LONG_PTR>(OwnerDraw::DefaultHandler)));
+    OwnerDraw::DialogProcs.add(track,native);
+    WNDPROC handler=OwnerDraw::TrackBarHandler;
+    OwnerDraw::SubclassProcs.add(track,handler);
+    auto* data=Find_Data(track);
+    Require(data!=nullptr,"slider state");
+    data->TrackBar.range=6;data->TrackBar.minimum=0;data->TrackBar.step=1;data->TrackBar.dragging=0;
+    YR::Tutorial::Target thumb{YR::Tutorial::Kind::Dialog,0,1322,-1,true};
+    for(bool numbers:{false,true})for(int value:{0,3,6}){
+        data->TrackBar.value=value;data->TrackBar.showNumbers=numbers;
+        const auto item=YR::Tutorial::Locate(parent,parent,thumb);
+        const YR::Display::TrackBarLayout layout(190,numbers);
+        Require(item.sampled && item.value==value && item.rect.x==21+layout.ThumbOffset(value,6) &&
+            item.rect.w==layout.GripWidth && item.rect.h==20,"tutorial tracks the game grip");
+    }
+    Check_Tutorial_Routing(parent,track);
+    DestroyWindow(track);
+}
+
 void Check()
 {
     ProgramInstance = GetModuleHandle(nullptr);
@@ -430,6 +532,7 @@ void Check()
     OwnerDraw::DialogProcs.add(parent, native);
     WNDPROC dispatcher = OwnerDraw::SysListViewHandler;
     OwnerDraw::SubclassProcs.add(parent, dispatcher);
+    Check_Menu_Pointer_And_Grip(parent);
     // Skirmish's player, faction, color, start position and team columns.
     for (const auto [id, width] : {std::pair{1291, 154}, {1697, 120}, {1698, 44}, {1699, 40}, {1901, 40}}) {
         for (int y : {60, 242}) {
@@ -465,7 +568,7 @@ int main()
         std::fprintf(stderr, "FAIL %s\n", error.what());
         return 1;
     }
-    std::puts("PASS co-op briefing scroll and DX11 bounds, multiplayer save button drawing and help, briefing and hotkey scrolling, seven AI slots at three desktop offsets, five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
+    std::puts("PASS menu cursor, grip and custom drop targets, scaled tutorial routing, co-op briefing scroll and DX11 bounds, multiplayer save button drawing and help, briefing and hotkey scrolling, seven AI slots at three desktop offsets, five skirmish columns, text/arrow toggles, open state, selection, scrolling, outside clicks, "
         "disabled controls, screen-switch capture loss, replacement capture, scrollbar handoff, cancellation, "
         "creation failure/retry and popup/owner destruction through the real modal dispatcher (hidden Win32 controls), "
         "and first-frame publication before the nested map-selection wait");

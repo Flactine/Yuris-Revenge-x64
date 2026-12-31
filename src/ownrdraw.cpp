@@ -14,6 +14,7 @@
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
 #include "display/game_menu.h"
+#include "display/native_cursor.h"
 #include "display/menu_paint.h"
 #include "game/gpu_page_art.h"
 #include "game/vector_font.h"
@@ -6216,6 +6217,10 @@ LRESULT CALLBACK OwnerDraw::DefaultHandler(HWND window, UINT message, WPARAM wpa
 	static char in_programmatic_reorder;
 
 	if (message == WM_SETCURSOR) {
+#if defined(YR_X64_DX11)
+		if (LOWORD(lparam) == HTCLIENT && !::GetCursor())
+			WindowPresentation::Restore_Menu_Pointer(MainWindow);
+#endif
 		return(1);
 	}
 
@@ -9981,6 +9986,13 @@ LRESULT CALLBACK OwnerDraw::TrackBarHandler(HWND window, UINT message, WPARAM wp
 			break;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case TBM_GETTHUMBRECT:
+			// Report exactly the grip drawn above. Never treat a geometry
+			// query during dragging as a position change or a sound event.
+			if (lparam) *reinterpret_cast<RECT*>(lparam) = {grip_left,client_rect.top,grip_right,client_rect.bottom};
+			return 0;
+#endif
 		case TBM_GETPOS:
 			return step * ((minimum + value) / step);
 
@@ -12920,6 +12932,14 @@ HWND DAT_00AC48D0;
 namespace OwnerDraw {
 	extern HWND ComboDropActiveParentHwnd;
 	extern HWND ComboDropActiveDropHwnd;
+#if defined(YR_X64_DX11)
+	// The in-game popup is a sibling of the combo, not the hidden Win32
+	// list. Expose it only to the corresponding control during its lifetime.
+	HWND Active_Combo_Popup(HWND combo) noexcept
+	{
+		return combo && combo == DAT_00AC48D0 ? ComboDropActiveDropHwnd : nullptr;
+	}
+#endif
 }
 void __fastcall FUN_0072A9E0(Rect *rect, int amount);
 

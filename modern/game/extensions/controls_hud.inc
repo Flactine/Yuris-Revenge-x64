@@ -94,6 +94,8 @@ void DrawWidgets() {
         auto b=n->clip;
         const Rect box=Intersect(dst->Get_Rect(),Rect(b.x,b.y,b.w,b.h));
         if (!box.Is_Valid()) continue;
+        if (YR::Tutorial::Wants(YR::Tutorial::Kind::Widget))
+            YR::Tutorial::Widget(n->text,{box.X,box.Y,box.Width,box.Height});
         const bool hover=n==hovered && n->enabled && (n->Button() || n->kind==YR_UI_CHECKBOX);
         const unsigned rgb=!n->enabled?v.disabled_rgb:hover?v.hover_rgb:v.normal_rgb;
         if (v.opacity>=100) dst->Fill_Rect(box,Choices::Color(rgb&0xffffff));

@@ -53,6 +53,16 @@ public:
         return {key, {anchor.x + 2 - size, y + 1}, {anchor.x + 1, y}, size, height, 0, false};
     }
     int Length() const noexcept { return length; }
+    // Full strip, including the unfilled end. Coordinates are relative to
+    // the marker clip, just like Draw. Do not expose a previous perspective.
+    template<class Report>
+    void Bounds(BattleView current, Report&& report) const
+    {
+        if (current != view || length <= 0 || rows <= 0) return;
+        const int n = length - 1;
+        report(origin.x - (diagonal ? 4*n : 0) - 2, origin.y - 2,
+            (diagonal ? 4 : 2)*n + 5, rows + (diagonal ? 2*n : 0) + 4);
+    }
     int Count(double ratio) const noexcept
     {
         if (length <= 0) return 0;

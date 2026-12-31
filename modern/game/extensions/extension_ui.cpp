@@ -47,6 +47,8 @@
 #include <algorithm>
 #include <cmath>
 #include "game/sidebar_scale.h"
+#include "game/ui_tutorial.h"
+#include "game/ui_tutorial_layout.h"
 #include "bitfont.h"
 #include "bsurface.h"
 #include <memory>
@@ -130,6 +132,9 @@ int HudWidth() { return YR::Display::Battlefield_Screen_Width(); }
 int HudHeight() { return VisibleRect.Height; }
 void PublishHud(int x, int y, int width, int height, unsigned slot)
 {
+    if (const auto* target=YR::Tutorial::observed.wanted;
+        target && slot<YR::Display::BattleHud::Capacity && YR::Tutorial::HudSlot(target->kind)==slot)
+        YR::Tutorial::Mark(target->kind,{x,y,width,height});
     if (slot == 6 || slot == 8 || slot == 9) {
         if (auto* dst = HudSurface()) Yard::Decorate(*dst, x, y, width, height);
     }

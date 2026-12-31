@@ -2,6 +2,13 @@
 
 这里只列出与 Ares 3.0p1 有差异的 INI 标签。移植进度见 [Ares 原生集成计划](ARES-INTEGRATION.md)。
 
+## 游戏内 UI 操作教学
+
+Ares 3.0p1 没有对应的通用分步教学配置。沿用现有 MOD 时无需改动。要启用教学，请把 [示例](game/examples/UITutorial.ini) 放到游戏工作目录，保存为 UTF-8 的 `UITutorial.ini`。
+
+- `[UITutorial]` 的 `Enabled`、`AutoStart` 默认均为 `no`。`Enabled=yes` 启用教学，`AutoStart=yes` 在第一个适用的界面出现时自动开始一次。`Shortcut=1` 至 `12` 指定 Ctrl + Shift + F1 至 F12，默认值为 `1`。
+- `[Step1]` 至 `[Step128]` 按连续编号执行。每步必须填写 `Target` 和 `Text`，默认 `Advance=Next`。可选的显示范围、操作条件、文字与按钮见 [UI 教学配置](UI-TUTORIAL.md)。
+
 ## 单人战役的国家、所属方和素材引用
 
 Ares 3.0p1 的旧地图把不少参数写成运行时数组下标。调换注册顺序、合并国家或删掉原有类型后，同一个数字可能选中不同的对象。x64 允许在单人地图选择来源规则，不要求重排 MOD 的注册表。

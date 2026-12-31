@@ -76,6 +76,7 @@ extern bool Debug_Map;
 #include "voc.h"
 #include "game/ares_csf.h"
 #include "display/game_display.h"
+#include "game/ui_tutorial.h"
 #include "game/battlefield_camera.h"
 #include "scenario.h"
 #endif
@@ -285,6 +286,7 @@ void Draw_Mission_Page(Surface& hud,const Rect& view)
 	const auto rect=Intersect(view,box);
 	if (!rect.Is_Valid()) return;
 #if defined(YR_X64_DX11)
+	YR::Tutorial::Mark(YR::Tutorial::Kind::Mission,{rect.X,rect.Y,rect.Width,rect.Height});
 	if (&hud!=CompositeSurface) {
 		constexpr unsigned slot=YR::Display::BattleHud::MissionSlot;
 		auto& layers=YR::Display::battleHud;
@@ -346,6 +348,7 @@ void Draw_Brief_Panel(Surface& hud, Rect view)
 	const auto rect = Intersect(view, Rect(x - pad, y - pad, box.width + 2 * pad, box.height + 2 * pad));
 	if (!rect.Is_Valid()) return;
 #if defined(YR_X64_DX11)
+	YR::Tutorial::Mark(YR::Tutorial::Kind::Brief,{rect.X,rect.Y,rect.Width,rect.Height});
 	if (&hud != CompositeSurface) {
 		constexpr unsigned slot = YR::Display::BattleHud::BriefSlot;
 		auto& layers = YR::Display::battleHud;
@@ -658,6 +661,7 @@ void Draw_Replay_Bar(Surface& hud, const Rect& view)
 	font->SetClipMode(clip);
 	font->SetBounds(&bounds);
 #if defined(YR_X64_DX11)
+	YR::Tutorial::Mark(YR::Tutorial::Kind::Replay,{panel.X,panel.Y,panel.Width,panel.Height});
 	// Slot 11 lies between tooltip (10) and the cinema layers (12+).
 	// Publish in logical screen coordinates so zoom never scales the controls.
 	if (&hud != CompositeSurface)
@@ -1113,6 +1117,7 @@ void GScreenClass::Render(void)
 		YR::Display::battleHud.mask = 0;
 		if (DrawFlags != GS_REDRAW_ALL) Flag_To_Redraw(GS_REDRAW_ALL);
 	}
+	YR::Tutorial::BeginFrame();
 	Begin_Cinema_Frame();
 	if (YR::Display::lightingPanel.ReadyToSave()) YR::Display::Save_Lighting_Settings();
 	const bool drawTactical = !FUN_0053BAE0();

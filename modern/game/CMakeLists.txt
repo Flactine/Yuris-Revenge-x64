@@ -29,6 +29,9 @@ add_executable(yr_game_x64 WIN32 EXCLUDE_FROM_ALL
     performance_hud.cpp
     hotkey_settings.cpp
     hotkey_dialog.cpp
+    ui_tutorial.cpp
+    ui_tutorial_paint.cpp
+    ui_tutorial_game.cpp
     sidebar_scale.cpp
     sidebar_modules.cpp
     battlefield_camera.cpp
@@ -216,7 +219,8 @@ if(YR_GAME_DATA_DIR)
 endif()
 target_compile_features(yr_game_x64 PRIVATE cxx_std_20)
 if(MSVC)
-    set_source_files_properties(hotkey_settings.cpp hotkey_dialog.cpp PROPERTIES COMPILE_OPTIONS "/utf-8")
+    set_source_files_properties(hotkey_settings.cpp hotkey_dialog.cpp ui_tutorial.cpp ui_tutorial_paint.cpp
+        ui_tutorial_check.cpp PROPERTIES COMPILE_OPTIONS "/utf-8")
 endif()
 target_compile_definitions(yr_game_x64 PRIVATE
     WIN32 YR_MODERN_BUILD YR_X64_DX11 _CRT_SECURE_NO_WARNINGS _CRT_NONSTDC_NO_WARNINGS)
@@ -260,6 +264,13 @@ if(YR_PHOBOS_DIR AND EXISTS "${YR_PHOBOS_DIR}/CMakeLists.txt")
 endif()
 
 if(BUILD_TESTING)
+    add_executable(yr_ui_tutorial_check ui_tutorial_check.cpp ui_tutorial.cpp ui_tutorial_paint.cpp
+        ../display/cpu_frame.cpp)
+    target_include_directories(yr_ui_tutorial_check PRIVATE "${PROJECT_SOURCE_DIR}/modern")
+    target_compile_definitions(yr_ui_tutorial_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    target_compile_features(yr_ui_tutorial_check PRIVATE cxx_std_20)
+    target_link_libraries(yr_ui_tutorial_check PRIVATE user32 gdi32 comctl32)
+    add_test(NAME yr_ui_tutorial COMMAND yr_ui_tutorial_check "${CMAKE_CURRENT_SOURCE_DIR}/examples/UITutorial.ini")
     add_executable(yr_protocol_tree_check extensions/protocol_tree_check.cpp)
     target_compile_features(yr_protocol_tree_check PRIVATE cxx_std_20)
     add_test(NAME yr_protocol_tree COMMAND yr_protocol_tree_check)

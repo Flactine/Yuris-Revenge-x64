@@ -195,6 +195,9 @@ void Draw() {
             auto& row=rows[i];
             auto& card=s.cards[i];card={};
             if (!row.id || !*row.id || strnlen(row.id,64)>=64) continue;
+            if (YR::Tutorial::Wants(YR::Tutorial::Kind::ProtocolOption) &&
+                YR::Tutorial::observed.wanted->id==view.first+i+1)
+                YR::Tutorial::Mark(YR::Tutorial::Kind::ProtocolOption,{b.x,b.y,b.w,b.h});
             strcpy_s(card.id,row.id);
             card.level=row.level;
             card.enabled=row.enabled!=0;card.confirm=row.confirm!=0;

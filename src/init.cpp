@@ -62,6 +62,7 @@
 #include "display/game_color_settings.h"
 #include <memory>
 #include "display/game_display.h"
+#include "game/ui_tutorial.h"
 #endif
 #include "_bench.h"
 #include "_command.h"
@@ -408,6 +409,9 @@ int Init_Game(int, char *[])
 	DebugStringNoPrefix(" ...OK\n");
 	FUN_004068E0("Init Mouse\n");
 	Init_Mouse();
+#if defined(YR_X64_DX11)
+	YR::Tutorial::Initialize();
+#endif
 	FUN_004068E0("Init CDROM\n");
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!local_mixfiles && !Init_CDROM_Access()) {

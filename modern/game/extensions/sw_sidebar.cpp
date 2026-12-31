@@ -8,6 +8,7 @@
 #include "sw_sidebar.h"
 #include "sw_sidebar_api.h"
 #include "extension_ui.h"
+#include "game/ui_tutorial.h"
 #include "game/extensions/yard_ui.h"
 #include "game/extensions/client_presentation.h"
 #include "extension_host.h"
@@ -314,6 +315,8 @@ void Button(Surface& surface, const PhobosSWItemV1& item, int color, int hover,
     const auto* type = sw->Class;
     const Point2D at(item.x, item.y);
     const Rect box(item.x, item.y, 60, 48);
+    if (YR::Tutorial::Wants(YR::Tutorial::Kind::SuperWeapon) && YR::Tutorial::Equal(YR::Tutorial::observed.wanted->key,type->Name()))
+        YR::Tutorial::Mark(YR::Tutorial::Kind::SuperWeapon,{item.x,item.y,60,48});
     YR::Common::LocalCanvas canvas(&surface, Rect(0, 0, item.x + 60, item.y + 48));
     const auto icon=GameExtensions::Battle::Cameo::Resolve(type->Icon.Image(false),type->CameoData,
         PlayerPtr,type->Fetch_RTTI(),type->Fetch_Heap_ID());

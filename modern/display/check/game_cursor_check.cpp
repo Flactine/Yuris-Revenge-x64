@@ -17,6 +17,8 @@
 #include "../cursor_frame.h"
 #include "../cursor_motion.h"
 #include "../dx11_frame_renderer.h"
+#include "../cpu_presenter.h"
+#include "game/ui_tutorial_paint.h"
 #include "../game_display.h"
 #include "../window_presentation.h"
 #include <d3d11.h>
@@ -192,6 +194,65 @@ struct Fixture {
         return matched && visible == shown;
     }
 
+    // A lesson uses a separate keyed layer, even in a dialog. The game
+    // pointer must remain above both the callout and the outlined control.
+    bool GuidePixels()
+    {
+        constexpr SIZE size{640,480};
+        constexpr YR::Tutorial::Box screen{0,0,640,480};
+        YR::Tutorial::Canvas canvas;
+        if (!canvas.paint(screen,{470,138,96,38},
+                {L"Tutorial   1 / 2",L"Repair",L"Select the wrench.",L"Next",L"Exit",L"More"},
+                YR::Tutorial::Shape::Ellipse,true,0)) return false;
+        std::vector<unsigned short> src(size.cx*size.cy,Background);
+        const WindowPresentation::FrameView base{src.data(),size.cx,size.cy,size.cx*2u};
+        if (FAILED(renderer.Upload(*device.Get(),*context.Get(),
+                {src.data(),size.cx,size.cy,size.cx*2u}))) return false;
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width=size.cx;desc.Height=size.cy;
+        desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        desc.BindFlags=D3D11_BIND_RENDER_TARGET;
+        ComPtr<ID3D11Texture2D> output,staging;
+        ComPtr<ID3D11RenderTargetView> target;
+        if (FAILED(device->CreateTexture2D(&desc,nullptr,output.GetAddressOf())) ||
+            FAILED(device->CreateRenderTargetView(output.Get(),nullptr,target.GetAddressOf()))) return false;
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        if (FAILED(device->CreateTexture2D(&desc,nullptr,staging.GetAddressOf()))) return false;
+        CpuFrame cpu;
+        unsigned char indices[]{1,1,0,1};
+        unsigned short palette[256]{0,0xf800};
+        for (int pass=0;pass<3;++pass) {
+            if (pass==1 && !canvas.translate(screen,{489,175,96,38})) return false;
+            const auto overlay=pass==2?BattleHudView{}:canvas.view(screen);
+            const CursorView mouse{canvas.next.x+2,canvas.next.y+2,2,2,indices,palette};
+            if (FAILED(cpu.Compose(base,size,{}, {},pass==0?FrameDamage::Full():FrameDamage{},true))) return false;
+            cpu.Overlay_Guide(overlay);
+            cpu.Overlay_Cursor(mouse);
+            if (!renderer.Draw(*context.Get(),*target.Get(),size.cx,size.cy) ||
+                (overlay.mask && FAILED(renderer.Draw_Battle_Hud(*device.Get(),*context.Get(),*target.Get(),
+                    size.cx,size.cy,overlay))) ||
+                cursor.Draw(*context.Get(),*target.Get(),size,size,mouse)!=S_OK) return false;
+            context->OMSetRenderTargets(0,nullptr,nullptr);
+            context->CopyResource(staging.Get(),output.Get());
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            if (FAILED(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped))) return false;
+            bool match=true;
+            const auto* expected=static_cast<const unsigned*>(cpu.View().pixels);
+            for (int y=0;match && y<size.cy;++y) {
+                auto* row=reinterpret_cast<const unsigned*>(static_cast<const char*>(mapped.pData)+mapped.RowPitch*y);
+                for (int x=0;x<size.cx;++x) if (row[x]!=expected[y*size.cx+x]) {
+                    std::fprintf(stderr,"Guide pass %d at (%d,%d): CPU %08x, GPU %08x\n",
+                        pass,x,y,expected[y*size.cx+x],row[x]);
+                    match=false;break;
+                }
+            }
+            context->Unmap(staging.Get(),0);
+            if (!match || expected[mouse.y*size.cx+mouse.x]!=0xffff0000u) return false;
+        }
+        return true;
+    }
+
     bool Run()
     {
         if (!Replace(24, 18)) return false;
@@ -310,9 +371,29 @@ struct Fixture {
         const bool replacedWhileLocked = Replace(14, 10);
         VisibleSurface->Unlock();
         if (replacedWhileLocked || !Replace(14, 10) || mouse.Surface != VisibleSurface || !Draw(mouse, true)) return false;
-        mouse.Release_Mouse();
-        if (!Draw(mouse, false)) return false;
-        mouse.Capture_Mouse();
+        // Enter and leave the pause dialog without any mouse motion. The
+        // thread may have no active image when the EXE lacks cursor 104.
+        // The synthetic HWND lives on this thread, not on the desktop.
+        const HCURSOR previous = ::SetCursor(nullptr);
+        const auto visibleNative=[] {
+            // Balanced query on this hidden test thread. A valid bitmap alone
+            // cannot make a negative Win32 display counter visible.
+            ::ShowCursor(TRUE);
+            return ::ShowCursor(FALSE)>=0;
+        };
+        for (int i=0; i<3; ++i) {
+            if (i==1) mouse.Hide_Mouse();
+            mouse.Release_Mouse();
+            if (i==1) mouse.Show_Mouse();
+            if (!::GetCursor() || !visibleNative() || !Draw(mouse, false)) {
+                std::fprintf(stderr, "Missing native pointer on pause handoff %d\n",i);
+                return false;
+            }
+            mouse.Capture_Mouse();
+            if (visibleNative() || !Draw(mouse, true)) return false;
+            ::SetCursor(nullptr);
+        }
+        ::SetCursor(previous);
         if (!Draw(mouse, true) || mouse.field_44 || mouse.field_58 || mouse.field_6C) return false;
 
         // Even if old CPU background buffers still exist, neither the playfield
@@ -371,7 +452,7 @@ int main(int argc, char** argv)
     // No polling thread, foreground window, desktop movement or game resources.
     MainWindow = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 24, 18, HWND_MESSAGE, nullptr, nullptr, nullptr);
     DAT_00B78168 = CreateMutexW(nullptr, FALSE, nullptr);
-    const bool ok = MainWindow && DAT_00B78168 && TestCursorOwnership() && test.Run();
+    const bool ok = MainWindow && DAT_00B78168 && TestCursorOwnership() && test.Run() && test.GuidePixels();
     delete VisibleSurface;
     VisibleSurface = nullptr;
     if (DAT_00B78168) CloseHandle(DAT_00B78168);
@@ -379,6 +460,6 @@ int main(int argc, char** argv)
     if (MainWindow) DestroyWindow(MainWindow);
     MainWindow = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: WWMouse CPU and %s cursor agree across movement, animation, clipping, focus and surface changes.\n", argv[1]);
+    std::printf("PASS: CPU and %s agree across cursor handoffs, animation, clipping, focus, surface changes and tutorial movement/removal.\n", argv[1]);
     return 0;
 }

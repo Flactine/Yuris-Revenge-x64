@@ -16,6 +16,10 @@ public:
     HRESULT Compose(const WindowPresentation::FrameView& source, SIZE client,
         const BattlePresentation& layout, const BattleHudView& hud, FrameDamage damage, bool allowUpscale);
     void Overlay_Cursor(const CursorView& cursor);
+    void Overlay_Guide(const BattleHudView& hud) {
+        if (pixels && hud.mask && hud.layers && hud.logical.cx==logical.cx && hud.logical.cy==logical.cy)
+            Draw_Hud(hud);
+    }
     ScreenshotFrame View() const noexcept
     {
         return {pixels.get(), UINT(client.cx), UINT(client.cy), std::size_t(client.cx) * 4};

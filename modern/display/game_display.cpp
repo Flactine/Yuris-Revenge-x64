@@ -3,6 +3,7 @@
 
 #include "dx11_presenter.h"
 #include "cpu_presenter.h"
+#include "tutorial_layer.h"
 #include "battle_overlay_frame.h"
 #include "cursor_motion.h"
 #include "vxl_benchmark.h"
@@ -415,7 +416,8 @@ void Finish_Pending_Frame(GameDisplay& game, bool discard) noexcept
     Request_Cursor_Present();
 }
 
-SIZE Present_CPU_Frame(GameDisplay& game, HWND window, SIZE client, const WindowPresentation::FrameSource& source)
+SIZE Present_CPU_Frame(GameDisplay& game, HWND window, SIZE client, const WindowPresentation::FrameSource& source,
+    const BattleHudView& tutorial)
 {
     if (game.recovery.retryAt && !game.recovery.Due(GetTickCount64())) return {};
     const bool movie = game.fullscreen.owner || game.fullscreen.vqa;
@@ -429,6 +431,7 @@ SIZE Present_CPU_Frame(GameDisplay& game, HWND window, SIZE client, const Window
             (battle || battleHud.MatchesNative(frame.width, frame.height)) ? BattleHudView::Current() : BattleHudView{};
         result = output.Compose(frame, client, Frame_Layout(), hud, baseDirty.Take(), upscale);
         if (result != S_OK) return;
+        if (tutorial.mask) output.Overlay_Guide(tutorial);
         if (game.screenshot && !game.screenshot->attempted) {
             auto& request = *game.screenshot;
             request.attempted = true;
@@ -690,7 +693,10 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         Request_Cursor_Present();
         return {};
     }
-    if (game.cpu.Active()) return Present_CPU_Frame(game, window, client, source);
+    const auto tutorial = prepareTutorial ? prepareTutorial(window, game.presentedLogical,
+        game.loadingPresentation, game.fullscreen.owner || game.fullscreen.vqa) : BattleHudView{};
+    if (stopPending || game.window != window) return {};
+    if (game.cpu.Active()) return Present_CPU_Frame(game, window, client, source, tutorial);
     // A real WM_PAINT, dialog or screenshot can preempt a scheduled battle.
     // Never bind that preparation to another paint, even if source access
     // fails. Destruction after a transfer or on a stale ticket is a no-op.
@@ -777,7 +783,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             };
             // Capture the last overlays before transferring the world. Menus,
             // video and readback retain their original draw order.
-            if (allowDetach && UseSealedFrame() && BattleOwnsPresent() && !showRadar && !screen.active &&
+            if (allowDetach && !tutorial.mask && UseSealedFrame() && BattleOwnsPresent() && !showRadar && !screen.active &&
                 !game.loadingPresentation && !game.screenshot && !page) {
                 POINT origin{};
                 const auto cursor = Get_Game_Cursor(&origin);
@@ -891,6 +897,12 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                             menuDrawn |= game.menu.Draw(*renderContext, menu, client, logical, occlusion);
                         }
                     }
+                }
+                // Owner-drawn controls and score/loading panels are now final.
+                // Reuse the existing keyed HUD pipeline below the software cursor.
+                if (!screen.active && TutorialFits(tutorial,logical)) {
+                    result = Draw_Hud_Layer(game, tutorial, false);
+                    if (result != S_OK) return;
                 }
                 // This branch is idle for ordinary frames. Read only after all
                 // scene/HUD/menu layers, before the separate cursor overlay.

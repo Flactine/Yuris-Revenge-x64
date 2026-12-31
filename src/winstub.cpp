@@ -52,6 +52,7 @@
 #include "geometry.h"
 #if defined(YR_X64_DX11)
 #include "display/game_cursor_clip.h"
+#include "display/native_cursor.h"
 #include "display/lighting_controls.h"
 #include "session.h"
 extern bool UserInputLocked;
@@ -908,7 +909,11 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 	InitCommonControls();
 
 	ProgramIcon = LoadIcon(instance, MAKEINTRESOURCE(93));
+#if defined(YR_X64_DX11)
+	ProgramCursor = WindowPresentation::Game_Pointer(instance);
+#else
 	ProgramCursor = LoadCursor(ProgramInstance, MAKEINTRESOURCE(104));
+#endif
 
 	WNDCLASS wndclass;
 	wndclass.style = CS_HREDRAW | CS_VREDRAW;
@@ -974,7 +979,11 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 
 	RegisterHotKey(MainWindow, 1, MOD_ALT|MOD_CONTROL|MOD_SHIFT, 'M');
 
+#if defined(YR_X64_DX11)
+	if (ProgramCursor) SetCursor(ProgramCursor);
+#else
 	SetCursor(LoadCursor(ProgramInstance, MAKEINTRESOURCE(104)));
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00777E00

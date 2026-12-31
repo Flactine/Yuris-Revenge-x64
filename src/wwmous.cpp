@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "display/game_cursor_clip.h"
+#include "display/native_cursor.h"
 #include "display/game_display.h"
 #include "display/cursor_motion.h"
 #include "palette_bank.h"
@@ -701,6 +702,9 @@ void WWMouseClass::Show_Mouse(void)
 			if (Is_Captured()) {
 				Low_Show_Mouse();
 			} else {
+#if defined(YR_X64_DX11)
+				WindowPresentation::Restore_Menu_Pointer(hWnd);
+#endif
 				while (::ShowCursor(TRUE) < 0) {}
 			}
 		}
@@ -753,6 +757,9 @@ void WWMouseClass::Release_Mouse(void)
 		field_10 = false;
 		if (!Is_Hidden()) {
 			Low_Hide_Mouse();
+#if defined(YR_X64_DX11)
+			WindowPresentation::Restore_Menu_Pointer(hWnd);
+#endif
 			while (::ShowCursor(TRUE) < 0) {}
 		}
 		Unblock_Mouse();

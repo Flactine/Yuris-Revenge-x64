@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
+#include "game/ui_tutorial.h"
 #include "window_data.h"
 #endif
 #include "windlg.h"
@@ -254,6 +255,7 @@ int WS_Wait_Dialog(HWND window, bool (*callback)(void), bool, bool place_on_top,
 		MessageLoopCount++;
 		while (Peek_Windows_Message(&msg, NULL, 0, 0, 1)) {
 #if defined(YR_X64_DX11)
+			if (YR::Tutorial::Intercept(msg)) continue;
 			if (!YR::Display::Route_Game_Dialog_Mouse(msg)) continue;
 #endif
 			TranslateMessage(&msg);

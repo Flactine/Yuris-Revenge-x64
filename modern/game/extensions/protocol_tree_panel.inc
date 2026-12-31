@@ -152,6 +152,9 @@ void DrawItem(Surface& dst,int id,const YR_ChoiceV1& row,YR_ProtocolProgressV1 s
     if (!card.enabled && s.armed==id) s.armed=-1;
     const auto& v=t.graph.nodes[id];
     const auto b=CellBox(id);
+    if (YR::Tutorial::Wants(YR::Tutorial::Kind::ProtocolOption) && YR::Tutorial::observed.wanted->id==id+1)
+        YR::Tutorial::Mark(YR::Tutorial::Kind::ProtocolOption,
+            YR::Tutorial::Clip({b.x,b.y,b.w,b.h},{t.body.x,t.body.y,t.body.w,t.body.h}));
     bool excluded=v.group && !row.level && state.taken>=v.limit;
     bool armed=s.armed==id && card.enabled;
     int accent=excluded?0xbd7370:row.level?0xffcb71:card.enabled?0x58dfd0:0x69869b;

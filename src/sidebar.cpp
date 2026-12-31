@@ -47,6 +47,10 @@
 #include "game/ares_ui.h"
 #include "game/extensions/cameo_fallback.h"
 #include "game/sidebar_scale.h"
+#if defined(YR_X64_DX11)
+#include "game/ui_tutorial.h"
+#include "game/ui_tutorial_layout.h"
+#endif
 #endif
 #include "ftimer.h"
 #include "rect.h"
@@ -2153,6 +2157,88 @@ void SidebarClass::StripClass::Deactivate(void)
 }
 
 TechnoTypeClass const * __fastcall Fetch_Techno_Type(RTTIType type, int id);
+
+#if defined(YR_X64_DX11)
+// Use the same visible entries as StripClass::Draw_It, including pinned
+// shortcuts and production-line filters. No scan over types or world objects.
+YR::Tutorial::Box YR::Tutorial::SidebarTarget(const Target& t,Box screen,bool& enabled) noexcept
+{
+	using namespace YR::Display;
+	using Strip = SidebarClass::StripClass;
+	if (!Map.IsSidebarActive || Debug_Map || !PlayerPtr || !Scen) return {};
+	const auto& radar = floatingRadar;
+	const auto& grid = buildGrid;
+	const bool detached = Floating_Radar();
+	const int left = Sidebar_Screen_Left();
+	const int lift = int(battlePresentation.radarLift);
+	auto project = [&](Box b) { return detached ? Floating(b,radar,lift) : Docked(b,left); };
+	auto gadget = [](const GadgetClass& b) { return Box{b.X-SidebarRect.X,b.Y,b.Width,b.Height}; };
+	enabled = true;
+	if (t.kind==Kind::Sidebar) {
+		if (detached) {
+			if (grid.columns && !grid.slide) return {grid.left,grid.top,grid.width,grid.height};
+			return radar.hidden ? Box{} : Box{radar.left,-lift,radar.width,radar.height};
+		}
+		return {left,0,Sidebar_Screen_Width(),screen.h};
+	}
+	if (t.kind==Kind::Radar) {
+		const auto& r = Map.RadarRect;
+		return project({r.X,r.Y,r.Width,r.Height});
+	}
+	if (t.kind==Kind::Credits) return project({0,0,SidebarDesignWidth,38});
+	if (Observer_Sidebar()) return {};
+	if (t.kind==Kind::Power) {
+		if (detached) return radar.hidden || lift ? Box{} : Box{radar.left,0,radar.width,radar.gauge};
+		return project({AresUI::Style(Scen->PlayerSideIndex)==0 ? 5 : 0,SidebarRect.Y+69,8,DAT_00B0B504});
+	}
+	if (t.kind==Kind::Repair || t.kind==Kind::Sell) {
+		const auto& b = t.kind==Kind::Repair ? SidebarClass::Repair : SidebarClass::Power;
+		enabled = b.Is_Enabled();
+		return project(gadget(b));
+	}
+	if (t.kind==Kind::Tab) {
+		if (detached && grid.six) {
+			enabled = (grid.available & (1u<<t.id))!=0;
+			return Tab({},grid,t.id,radar.sourceHeight);
+		}
+		if (unsigned(t.id)>=4) return {};
+		const auto& b = SidebarClass::TabButtons[t.id];
+		enabled = b.Is_Enabled();
+		return detached ? Tab(gadget(b),grid,t.id,radar.sourceHeight) : project(gadget(b));
+	}
+	if (t.kind!=Kind::Cameo || (detached && (!grid.columns || grid.slide))) return {};
+	const int count = detached ? grid.lower.first + grid.lower.count : Map.GetVisibleCameoCount();
+	auto at = [&](int slot) -> Box {
+		if (slot<0 || slot>=count || slot>=Strip::SELECT_STRIDE) return {};
+		const auto item = detached ? grid.Entry(slot) : GridEntry{Map.ActiveTabIndex,slot};
+		if (unsigned(item.tab)>=SidebarClass::STRIPS) return {};
+		const auto& strip = Map.Column[item.tab];
+		if (!detached && strip.IsScrolling) return {};
+		int index = detached ? item.index : int(item.index)+strip.TopIndex*Sidebar_Grid_Columns();
+		if (!detached || slot>=grid.upper.count) index=LineUI::Source(item.tab,index,strip.BuildableCount);
+		if (unsigned(index)>=unsigned(strip.BuildableCount) || size_t(index)>=strip.Buildables.size()) return {};
+		const auto& entry=strip.Buildables[index];
+		if (entry.BuildableType==RTTI_SPECIAL || entry.BuildableID<0) return {};
+		const auto* type=Fetch_Techno_Type(entry.BuildableType,entry.BuildableID);
+		if (!type || !Equal(t.key,type->Name())) return {};
+		if (detached) return Icon(grid,slot);
+		return project(gadget(Strip::SelectButton[item.tab*Strip::SELECT_STRIDE+slot]));
+	};
+	// Cache a slot number, never a type/strip pointer. Revalidate its identity
+	// after scrolling, production changes, filters and sidebar layout changes.
+	if (auto hit=at(observed.lastSlot)) return hit;
+	observed.lastSlot=-1;
+	if (observed.searched) return {};
+	observed.searched=true;
+	for (int slot=0;slot<count && slot<Strip::SELECT_STRIDE;++slot) {
+		if (auto hit=at(slot)) {
+			observed.lastSlot=slot;
+			return hit;
+		}
+	}
+	return {};
+}
+#endif
 
 // FUNCTION: GAMEMD 0x006A8420
 bool SidebarClass::StripClass::SortsBefore(RTTIType type, int id, RTTIType otherType, int otherId)

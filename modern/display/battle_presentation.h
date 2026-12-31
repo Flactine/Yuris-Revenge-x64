@@ -108,7 +108,9 @@ struct BattleHud {
     static constexpr unsigned PlatformSlot = UniqueSlot + 1;
     static constexpr unsigned PlatformSubSlot = PlatformSlot + 1;
     static constexpr unsigned ObserverSlot = PlatformSubSlot + 1;
-    static constexpr unsigned Capacity = ObserverSlot + 1;
+    // Presented separately above native dialogs, never copied into the world.
+    static constexpr unsigned TutorialSlot = ObserverSlot + 1;
+    static constexpr unsigned Capacity = TutorialSlot + 1;
     static_assert(Capacity <= 32);
     Layer layers[Capacity]{};
     unsigned mask{};

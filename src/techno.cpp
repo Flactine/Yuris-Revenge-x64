@@ -141,6 +141,9 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/battle_view.h"
 #include "game/ecs/health_view.h"
+#if defined(YR_X64_DX11)
+#include "game/ui_tutorial.h"
+#endif
 #include "game/ecs/pip_view.h"
 #include "game/ecs/selection_view.h"
 #endif
@@ -2199,6 +2202,12 @@ void Draw_Native_Health(const TechnoClass& actor, const HealthView& view, double
 	const int fill = GameExtensions::Battle::Marker::Bar(actor, view.Length(), YR_BarFill(view.Count(ratio), 0));
 #if defined(YR_X64_DX11)
 	if (!YR::Display::ActorCurrent(&actor)) return;
+	if (YR::Tutorial::Wants(YR::Tutorial::Kind::SelectedHealth) && actor.IsSelected) {
+		view.Bounds(YR::Display::CurrentBattleView(), [&](int x,int y,int w,int h) {
+			YR::Tutorial::Mark(YR::Tutorial::Kind::SelectedHealth,
+				YR::Tutorial::Clip({clip.X+x,clip.Y+y,w,h},{clip.X,clip.Y,clip.Width,clip.Height}));
+		});
+	}
 #endif
 	Submit_Health_Pips(view, static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes), frame, fill, clip);
 }

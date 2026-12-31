@@ -10,6 +10,7 @@
 #include "vector.h"
 #if defined(YR_X64_DX11)
 #include "display/game_display.h"
+#include "game/ui_tutorial.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "dialog_paint_budget.h"
@@ -90,6 +91,7 @@ void Windows_Message_Handler(void)
 #endif
 
 #if defined(YR_X64_DX11)
+		if (YR::Tutorial::Intercept(msg)) continue;
 		if (_ModelessDialogs.Count() && !YR::Display::Route_Game_Dialog_Mouse(msg)) continue;
 #endif
 		if (ToolTips != NULL) {
