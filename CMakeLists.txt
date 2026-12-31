@@ -245,6 +245,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         modern/network/protocol.cpp
         modern/cpu_probe.cpp
         modern/exception_report.cpp
+        modern/exception_dialog.cpp
         modern/game_exit.cpp
         modern/mouse_worker.cpp
         modern/palette_scale.cpp
@@ -256,9 +257,9 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
         src/bfiofile2.cpp
         src/movies.cpp
         src/msanim.cpp)
-    target_link_libraries(yr_modern_core PRIVATE ole32)
+    target_link_libraries(yr_modern_core PRIVATE ole32 user32 shell32)
     # Keep the new Chinese report independent of the compiler's active code page.
-    set_source_files_properties(modern/exception_report.cpp modern/exception_report_check.cpp
+    set_source_files_properties(modern/exception_report.cpp modern/exception_dialog.cpp modern/exception_report_check.cpp
         PROPERTIES COMPILE_OPTIONS "/utf-8")
 endif()
 

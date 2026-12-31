@@ -14,15 +14,19 @@ main window synchronously, revokes the map registration and runs the
 existing resource cleanup while OLE is active. The registered exit
 callback uses the same cleanup and can run after it has already completed.
 
-A fatal game or worker exception writes a readable UTF-8 report under `Reports`
-and an `except.txt` latest copy. A dedicated thread then attempts a matching
-local minidump and symbol lookup, with a five-second wait limit. Set
-`YR_X64_CRASH_DUMP=0` to keep only text. If both text destinations fail,
-the reporter retries under `%LOCALAPPDATA%\YR-x64`. The game terminates the
-process with the original exception code. Termination happens before
-unwinding the faulted game frames or invoking game shutdown callbacks.
-The x64 handler omits the in-game crash dialog and its message loop. A fault
-inside report generation still exits with the first exception code.
+A fatal game or worker exception writes `Debug\except.txt` and a unique
+UTF-8 report in the same directory. If neither can be written, the reporter
+tries `%LOCALAPPDATA%\YR-x64\Debug`. The first fault owns reporting.
+The game loop stops at an existing exit checkpoint if another thread faults.
+After symbol lookup (up to five seconds), a dedicated thread presents a native
+English or Chinese dialog. Only **Yes** creates a timestamped
+`Debug\snapshot-YYYYMMDDhhmmssfff` folder with a local minidump, the report
+and the current process's log if available. The dialog waits up to ten
+seconds for the writer. **Open Debug folder** opens the game's `Debug`
+directory. Set `YR_X64_CRASH_DUMP=0` for unattended text-only reporting.
+The game terminates with the original exception code, without unwinding
+faulted frames or invoking game shutdown callbacks. A fault inside report
+generation still exits with the first exception code.
 Startup filter installation, the protected game entry and the mouse worker
 request a 32 KiB emergency stack before running protected code. This allows the bounded text reporter to run
 after a real stack overflow, without attempting to resume the faulted game.

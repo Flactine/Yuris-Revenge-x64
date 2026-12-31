@@ -2,6 +2,7 @@
 #include "game_exit.h"
 
 #include <intrin.h>
+#include <atomic>
 #include <cstring>
 
 namespace {
@@ -12,6 +13,16 @@ MatchCloseState matchClose = MatchCloseState::Disabled;
 // Independent of matchClose: a spawner launch can receive WM_CLOSE during
 // loading, in a nested dialog, or while playing a movie before the match.
 bool quickRequested = false;
+std::atomic<DWORD> fatalThread{};
+
+// A worker fault must not leave the simulation running while the question
+// is on screen. Park at existing exit checkpoints, never suspend a thread
+// asynchronously while it might own a game or loader lock.
+void Stop_On_Fatal()
+{
+    const auto owner = fatalThread.load(std::memory_order_relaxed);
+    if (owner && owner != GetCurrentThreadId()) WaitForSingleObject(GetCurrentProcess(), INFINITE);
+}
 
 } // namespace
 
@@ -53,6 +64,11 @@ int GameExit::Run(GameEntry entry, int argc, char** argv, ExceptionReporter repo
 {
     const auto code = exception && exception->ExceptionRecord
         ? exception->ExceptionRecord->ExceptionCode : ERROR_UNHANDLED_EXCEPTION;
+    DWORD owner = 0;
+    if (!fatalThread.compare_exchange_strong(owner, GetCurrentThreadId())) {
+        Stop_On_Fatal();
+        Terminate(code);
+    }
 
     __try {
         report(exception);
@@ -102,11 +118,13 @@ bool GameExit::Has_Match_Close_Request()
 
 bool GameExit::Is_Application_Exit_Queued()
 {
+    Stop_On_Fatal();
     return quickRequested || matchClose == MatchCloseState::ExitQueued;
 }
 
 bool GameExit::Quick_Exit_Requested()
 {
+    Stop_On_Fatal();
     return quickRequested;
 }
 

@@ -15,10 +15,13 @@ struct GameContext {
     unsigned seed = 0;
     DWORD mainThread = 0;
     wchar_t map[MAX_PATH]{};
+    bool chinese = false;
+    wchar_t log[MAX_PATH]{}; // Only a log started by this process.
 };
 
 struct SaveResult {
     wchar_t archive[MAX_PATH]{};
+    wchar_t latest[MAX_PATH]{};
     DWORD archiveError = ERROR_SUCCESS;
     DWORD latestError = ERROR_SUCCESS;
 };
@@ -27,6 +30,9 @@ struct SaveResult {
 void Format(char* destination, std::size_t capacity, const EXCEPTION_POINTERS* exception,
             const GameContext* game = nullptr);
 SaveResult Save(const char* text, const wchar_t* directory = L".");
+
+// Capture the game data root before a file picker or an extension can change CWD.
+void RememberGameDirectory();
 
 // Only for the first fatal exception, immediately before process termination.
 // Save the basic text before running optional DbgHelp work on a separate stack.

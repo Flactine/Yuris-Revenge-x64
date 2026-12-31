@@ -67,6 +67,10 @@ Every push runs the [native x64 build workflow](.github/workflows/build-x64.yml)
 1. Make a separate copy of an installed *Yuri's Revenge* 1.001 game directory, including its MIX archives and other assets.
 2. Copy `gamemd_x64.exe` into that directory and launch it directly. The repository provides the engine source. Use your own installed game assets at runtime.
 
+### Crash reports
+
+When the game catches a fatal error, it writes `Debug\except.txt` and asks in English or Chinese whether to create a local minidump. Choose **Yes** to save `crash.dmp`, the report and the current session's log (when available) in `Debug\snapshot-YYYYMMDDhhmmssfff`. **Open Debug folder** opens the parent directory. Nothing is uploaded. Logs and dumps can contain private data, so share the folder privately with the author. [Troubleshooting and symbols](modern/EXCEPTION-REPORT.md)
+
 ### Launch games from CnCNet
 
 Place `gamemd_x64.exe` in a test installation. Edit the existing `[Settings]` in `Resources\ClientDefinitions.ini`. This example uses the WD launcher name. Keep any additional required assets and client checks for your installation.

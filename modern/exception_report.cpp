@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "exception_report.h"
+#include "exception_dialog.h"
 #include "windows_file.h"
 
 #include <atomic>
@@ -10,6 +11,8 @@
 #include <dbghelp.h>
 
 namespace {
+
+wchar_t gameDirectory[MAX_PATH]{};
 
 struct Report {
     char* next;
@@ -201,7 +204,7 @@ void Append_Summary(Report& report, const EXCEPTION_RECORD* record, const Except
     else report.Append("程序标识        栈空间耗尽，跳过模块及符号查询。\r\n");
     report.Append("\r\n【如何反馈】\r\n"
         "请提供本报告全文，并描述崩溃前的操作、是否可以复现及使用的地图或 MOD。\r\n"
-        "请查看 Reports 文件夹和最近报告 except.txt。游戏目录不可写时请查看 %%LOCALAPPDATA%%\\YR-x64。\r\n"
+        "请查看 Debug\\except.txt。游戏目录不可写时请查看 %%LOCALAPPDATA%%\\YR-x64\\Debug。\r\n"
         "如果报告缺少函数名或源码行，需要开发者使用与本程序匹配的 PDB 调试符号继续定位。\r\n"
         "下面的十六进制地址和寄存器供开发者排查，普通玩家无需逐项解读。\r\n"
         "\r\n【技术详情】\r\n");
@@ -529,15 +532,16 @@ struct FatalWork {
     EXCEPTION_RECORD record{};
     CONTEXT context{};
     DWORD threadId{};
-    wchar_t dump[MAX_PATH]{};
+    bool textOnly{};
     char extra[65536]{};
 };
 
-DWORD Write_Dump(FatalWork& work)
+DWORD Write_Dump(ExceptionReport::Fatal::Snapshot& work)
 {
-    wchar_t pending[MAX_PATH];
-    wcscpy_s(pending, work.dump);
-    wcscpy_s(std::wcsrchr(pending, L'.'), 5, L".tmp");
+    wchar_t pending[MAX_PATH], dump[MAX_PATH];
+    if (_snwprintf_s(pending, _TRUNCATE, L"%s\\crash.tmp", work.folder) < 0 ||
+        _snwprintf_s(dump, _TRUNCATE, L"%s\\crash.dmp", work.folder) < 0)
+        return ERROR_FILENAME_EXCED_RANGE;
     const auto file = YR::Win::OpenFileW(pending, GENERIC_WRITE, 0, nullptr,
         CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return GetLastError();
@@ -558,7 +562,7 @@ DWORD Write_Dump(FatalWork& work)
         symbolFunctionsBusy.clear(std::memory_order_release);
     }
     if (!CloseHandle(file) && !error) error = GetLastError();
-    if (!error && !MoveFileW(pending, work.dump)) error = GetLastError();
+    if (!error && !MoveFileW(pending, dump)) error = GetLastError();
     if (error) DeleteFileW(pending);
     return error;
 }
@@ -566,20 +570,11 @@ DWORD Write_Dump(FatalWork& work)
 void Capture_Details(FatalWork& work)
 {
     Report extra{work.extra, sizeof(work.extra)};
-    wchar_t option[2]{};
-    if (GetEnvironmentVariableW(L"YR_X64_CRASH_DUMP", option, 2) == 1 && option[0] == L'0') {
+    if (work.textOnly) {
         extra.Append("\r\n小型转储        已按设置关闭。\r\n");
-    } else if (!work.dump[0]) {
-        extra.Append("\r\n小型转储        无法创建独立报告，未保存转储。\r\n");
     } else {
-        const auto error = Write_Dump(work);
-        if (error) extra.Append("\r\n小型转储        写入失败，错误码 0x%08lX。\r\n", error);
-        else {
-            char name[MAX_PATH * 3]{};
-            Utf8(Leaf(work.dump), name, sizeof(name));
-            extra.Append("\r\n小型转储        Reports\\%s\r\n"
-                "隐私提示        转储可能包含个人信息。请先发送文本，仅在需要时私下提供转储。\r\n", name);
-        }
+        extra.Append("\r\n小型转储        确认后保存至 Debug\\snapshot-日期时间\\crash.dmp。\r\n"
+            "隐私提示        转储可能包含个人信息，请仅私下提供给可信的作者。\r\n");
     }
     if (work.record.ExceptionCode != EXCEPTION_STACK_OVERFLOW &&
         (work.context.ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL && work.context.Rip) {
@@ -601,17 +596,14 @@ DWORD WINAPI Diagnostic_Thread(void* parameter)
     }
 }
 
-const char* Fatal_Details(const EXCEPTION_POINTERS& exception, const wchar_t* archive)
+const char* Fatal_Details(const EXCEPTION_POINTERS& exception, bool textOnly)
 {
     static FatalWork work;
     work.record = *exception.ExceptionRecord;
     work.record.ExceptionRecord = nullptr;
     work.context = *exception.ContextRecord;
     work.threadId = GetCurrentThreadId();
-    if (archive) {
-        wcscpy_s(work.dump, archive);
-        wcscpy_s(std::wcsrchr(work.dump, L'.'), 5, L".dmp");
-    }
+    work.textOnly = textOnly;
     const auto thread = CreateThread(nullptr, 0, Diagnostic_Thread, &work, 0, nullptr);
     if (!thread) return "\r\n无法创建诊断线程，已保留基础信息。\r\n";
     DWORD code = ERROR_UNHANDLED_EXCEPTION;
@@ -619,32 +611,51 @@ const char* Fatal_Details(const EXCEPTION_POINTERS& exception, const wchar_t* ar
     if (wait == WAIT_OBJECT_0) GetExitCodeThread(thread, &code);
     CloseHandle(thread);
     if (wait != WAIT_OBJECT_0)
-        return "\r\n等待诊断线程超时或失败。仅使用已完成的 .dmp 文件，忽略 .tmp 文件。\r\n";
+        return "\r\n等待诊断线程超时或失败，已保留基础信息。\r\n";
     return code == ERROR_SUCCESS ? work.extra : "\r\n诊断线程发生异常，已保留基础信息。\r\n";
 }
 
-ExceptionReport::SaveResult Save_Text(const char* text, const wchar_t* directory, const EXCEPTION_POINTERS* fatal,
-                                      bool* started = nullptr)
+DWORD Ensure_Debug(const wchar_t* debug)
+{
+    if (!*debug) return ERROR_FILENAME_EXCED_RANGE;
+    if (CreateDirectoryW(debug, nullptr)) return ERROR_SUCCESS;
+    const auto error = GetLastError();
+    if (error != ERROR_ALREADY_EXISTS) return error;
+    const auto attributes = GetFileAttributesW(debug);
+    if (attributes == INVALID_FILE_ATTRIBUTES) return GetLastError();
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY)) return ERROR_DIRECTORY;
+    return attributes & FILE_ATTRIBUTE_REPARSE_POINT ? ERROR_ACCESS_DENIED : ERROR_SUCCESS;
+}
+
+bool Debug_Path(const wchar_t* directory, wchar_t (&debug)[MAX_PATH])
+{
+    wchar_t root[MAX_PATH]{};
+    const auto n = GetFullPathNameW(directory ? directory : L".", MAX_PATH, root, nullptr);
+    if (!n || n >= MAX_PATH ||
+        _snwprintf_s(debug, _TRUNCATE, L"%s%sDebug", root, root[n-1] == L'\\' ? L"" : L"\\") < 0) {
+        *debug = 0;
+        return false;
+    }
+    return true;
+}
+
+ExceptionReport::SaveResult Save_Text(const char* text, const wchar_t* debug, const EXCEPTION_POINTERS* fatal,
+                                      bool textOnly = false, bool* started = nullptr)
 {
     ExceptionReport::SaveResult result;
-    wchar_t root[MAX_PATH]{}, reports[MAX_PATH]{}, latest[MAX_PATH]{};
-    const auto rootLength = GetFullPathNameW(directory ? directory : L".", MAX_PATH, root, nullptr);
-    if (!rootLength || rootLength >= MAX_PATH) {
-        result.archiveError = result.latestError = rootLength ? ERROR_FILENAME_EXCED_RANGE : GetLastError();
+    if (const DWORD error = Ensure_Debug(debug)) {
+        result.archiveError = result.latestError = error;
         return result;
     }
-    const bool pathsFit = _snwprintf_s(reports, MAX_PATH, _TRUNCATE, L"%s\\Reports", root) >= 0 &&
-        _snwprintf_s(latest, MAX_PATH, _TRUNCATE, L"%s\\except.txt", root) >= 0;
-    if (!pathsFit) { result.archiveError = result.latestError = ERROR_FILENAME_EXCED_RANGE; return result; }
 
     HANDLE archive = INVALID_HANDLE_VALUE;
-    if (CreateDirectoryW(reports, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS) {
+    {
         SYSTEMTIME time{};
         GetLocalTime(&time);
         // Bound collision recovery. Never enumerate or overwrite past reports.
         for (unsigned attempt = 0; attempt < 8; ++attempt) {
             if (_snwprintf_s(result.archive, MAX_PATH, _TRUNCATE,
-                    L"%s\\Crash-%04u%02u%02u-%02u%02u%02u-%03u-%lu-%lu-%u.txt", reports,
+                    L"%s\\Crash-%04u%02u%02u-%02u%02u%02u-%03u-%lu-%lu-%u.txt", debug,
                     time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond,
                     time.wMilliseconds, GetCurrentProcessId(), GetCurrentThreadId(), attempt) < 0) {
                 result.archiveError = ERROR_FILENAME_EXCED_RANGE;
@@ -655,11 +666,26 @@ ExceptionReport::SaveResult Save_Text(const char* text, const wchar_t* directory
             result.archiveError = archive == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
             if (archive != INVALID_HANDLE_VALUE || result.archiveError != ERROR_FILE_EXISTS) break;
         }
-    } else result.archiveError = GetLastError();
-
-    const auto recent = YR::Win::OpenFileW(latest, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-        CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    result.latestError = recent == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    }
+    HANDLE recent = INVALID_HANDLE_VALUE;
+    if (_snwprintf_s(result.latest, _TRUNCATE, L"%s\\except.txt", debug) < 0) {
+        result.latestError = ERROR_FILENAME_EXCED_RANGE;
+    } else {
+        // Inspect an existing leaf before truncating. A link in Debug must
+        // never redirect the latest report to an unrelated file.
+        recent = YR::Win::OpenFileW(result.latest, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (recent == INVALID_HANDLE_VALUE || !GetFileInformationByHandle(recent, &info))
+            result.latestError = GetLastError();
+        else if (info.nNumberOfLinks != 1 || info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+            result.latestError = ERROR_ACCESS_DENIED;
+        else if (!SetEndOfFile(recent)) result.latestError = GetLastError();
+        if (result.latestError && recent != INVALID_HANDLE_VALUE) {
+            CloseHandle(recent);
+            recent = INVALID_HANDLE_VALUE;
+        }
+    }
     if (!text) text = "报告正文未取得。请提供崩溃前的操作和程序文件。\r\n";
     if (archive != INVALID_HANDLE_VALUE) result.archiveError = Write_Text(archive, text);
     if (recent != INVALID_HANDLE_VALUE) result.latestError = Write_Text(recent, text);
@@ -669,14 +695,14 @@ ExceptionReport::SaveResult Save_Text(const char* text, const wchar_t* directory
     Utf8(Leaf(result.archive), path, sizeof(path));
     Report storage{footer, sizeof(footer)};
     storage.Append("\r\n【文件保存结果】\r\n");
-    if (!result.archiveError) storage.Append("独立报告        正文已写入 Reports\\%s\r\n", path);
+    if (!result.archiveError) storage.Append("独立报告        正文已写入 Debug\\%s\r\n", path);
     else storage.Append("独立报告        正文未完整写入，Windows 错误号 %lu。请使用其他可用副本。\r\n", result.archiveError);
-    if (!result.latestError) storage.Append("最近报告        正文已写入 except.txt。\r\n");
+    if (!result.latestError) storage.Append("最近报告        正文已写入 Debug\\except.txt。\r\n");
     else storage.Append("最近报告        正文未完整写入，Windows 错误号 %lu。请使用独立报告。\r\n", result.latestError);
     storage.Finish(footer, sizeof(footer));
     if (fatal && fatal->ExceptionRecord && fatal->ContextRecord &&
         (!result.archiveError || !result.latestError)) {
-        const auto* details = Fatal_Details(*fatal, archive != INVALID_HANDLE_VALUE ? result.archive : nullptr);
+        const auto* details = Fatal_Details(*fatal, textOnly);
         const auto size = static_cast<DWORD>(std::strlen(details));
         if (!result.archiveError) result.archiveError = Write_Bytes(archive, details, size);
         if (!result.latestError) result.latestError = Write_Bytes(recent, details, size);
@@ -695,7 +721,68 @@ ExceptionReport::SaveResult Save_Text(const char* text, const wchar_t* directory
     return result;
 }
 
+DWORD Copy_Attachment(const wchar_t* source, const wchar_t* directory, const wchar_t* name)
+{
+    if (!*source) return ERROR_FILE_NOT_FOUND;
+    const auto attributes = GetFileAttributesW(source);
+    if (attributes == INVALID_FILE_ATTRIBUTES) return GetLastError();
+    if (attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return ERROR_ACCESS_DENIED;
+    wchar_t destination[MAX_PATH];
+    if (_snwprintf_s(destination, _TRUNCATE, L"%s\\%s", directory, name) < 0) return ERROR_FILENAME_EXCED_RANGE;
+    return CopyFileW(source, destination, TRUE) ? ERROR_SUCCESS : GetLastError();
+}
+
+DWORD Copy_Log(const ExceptionReport::Fatal::Snapshot& snapshot)
+{
+    // Do not acquire the logger lock after a fault. Pin the file while
+    // checking the StartFile header, even if the player waited before Yes.
+    const auto file = YR::Win::OpenFileW(snapshot.log, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return GetLastError();
+    char header[96]{}, marker[32]{};
+    DWORD count{};
+    DWORD error = ERROR_INVALID_DATA;
+    std::snprintf(marker, sizeof(marker), "] pid=%lu\n", GetCurrentProcessId());
+    constexpr auto dateEnd = sizeof("[YR x64 0000-00-00 00:00:00") - 1;
+    if (!ReadFile(file, header, sizeof(header) - 1, &count, nullptr)) error = GetLastError();
+    else if (!std::strncmp(header, "[YR x64 ", 8) &&
+        !std::strncmp(header + dateEnd, marker, std::strlen(marker)))
+        error = Copy_Attachment(snapshot.log, snapshot.folder, L"debug.log");
+    CloseHandle(file);
+    return error;
+}
+
 } // namespace
+
+DWORD ExceptionReport::Fatal::SaveSnapshot(Snapshot& snapshot)
+{
+    if (const auto error = Ensure_Debug(snapshot.debug)) return error;
+    const auto& t = snapshot.prompted;
+    // Never merge simultaneous crashes. Only a collision uses an additional
+    // digit. This bounded retry needs no scan of the user's previous reports.
+    for (unsigned attempt = 0; attempt < 8; ++attempt) {
+        wchar_t suffix[2]{};
+        if (attempt) suffix[0] = wchar_t(L'0' + attempt);
+        if (_snwprintf_s(snapshot.folder, _TRUNCATE, L"%s\\snapshot-%04u%02u%02u%02u%02u%02u%03u%s",
+                snapshot.debug, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
+                t.wMilliseconds, suffix) < 0 ||
+                std::wcslen(snapshot.folder) + ARRAYSIZE(L"\\except.txt") > MAX_PATH)
+            return ERROR_FILENAME_EXCED_RANGE;
+        if (!CreateDirectoryW(snapshot.folder, nullptr)) {
+            const auto error = GetLastError();
+            if (error == ERROR_ALREADY_EXISTS) continue;
+            return error;
+        }
+        if (const auto error = Write_Dump(snapshot)) {
+            RemoveDirectoryW(snapshot.folder); // Only our new, empty directory.
+            return error;
+        }
+        snapshot.reportError = Copy_Attachment(snapshot.report, snapshot.folder, L"except.txt");
+        if (*snapshot.log) snapshot.logError = Copy_Log(snapshot);
+        return ERROR_SUCCESS;
+    }
+    return ERROR_ALREADY_EXISTS;
+}
 
 void ExceptionReport::Format(char* destination, std::size_t capacity, const EXCEPTION_POINTERS* exception,
                              const GameContext* game)
@@ -705,23 +792,50 @@ void ExceptionReport::Format(char* destination, std::size_t capacity, const EXCE
 
 ExceptionReport::SaveResult ExceptionReport::Save(const char* text, const wchar_t* directory)
 {
-    return Save_Text(text, directory, nullptr);
+    wchar_t debug[MAX_PATH]{};
+    Debug_Path(directory, debug);
+    return Save_Text(text, debug, nullptr);
+}
+
+void ExceptionReport::RememberGameDirectory()
+{
+    const DWORD n = GetCurrentDirectoryW(MAX_PATH, gameDirectory);
+    if (!n || n >= MAX_PATH) *gameDirectory = 0;
 }
 
 void ExceptionReport::SaveFatal(char* buffer, std::size_t capacity, const EXCEPTION_POINTERS* exception,
                                 const GameContext& game)
 {
     Format_Text(buffer, capacity, exception, &game, true);
+    static Fatal::Snapshot snapshot;
+    Debug_Path(*gameDirectory ? gameDirectory : L".", snapshot.debug);
+    wchar_t option[2]{};
+    const bool textOnly = GetEnvironmentVariableW(L"YR_X64_CRASH_DUMP", option, 2) == 1 && option[0] == L'0';
     bool started = false;
-    Save_Text(buffer, L".", exception, &started);
+    auto saved = Save_Text(buffer, snapshot.debug, exception, textOnly, &started);
     // Retry only if neither text copy could be saved. Never start another
     // diagnostic worker after a timeout or a partial footer write.
-    if (started) return;
-    wchar_t path[MAX_PATH]{};
-    const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", path, MAX_PATH);
-    constexpr wchar_t suffix[] = L"\\YR-x64";
-    if (length < 3 || length > MAX_PATH - ARRAYSIZE(suffix) || path[1] != L':' || path[2] != L'\\') return;
-    wcscat_s(path, suffix);
-    if (CreateDirectoryW(path, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS)
-        Save_Text(buffer, path, exception);
+    if (!started) {
+        wchar_t path[MAX_PATH]{}, fallback[MAX_PATH]{};
+        const auto length = GetEnvironmentVariableW(L"LOCALAPPDATA", path, MAX_PATH);
+        constexpr wchar_t suffix[] = L"\\YR-x64";
+        if (length >= 3 && length <= MAX_PATH - ARRAYSIZE(suffix) && path[1] == L':' && path[2] == L'\\') {
+            wcscat_s(path, suffix);
+            if ((CreateDirectoryW(path, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS) &&
+                Debug_Path(path, fallback)) saved = Save_Text(buffer, fallback, exception, textOnly);
+        }
+    }
+    if (textOnly || !exception || !exception->ExceptionRecord || !exception->ContextRecord) return;
+
+    // Prefer the process-specific copy. Another instance can replace the
+    // identical except.txt between the question and the user's response.
+    if (!saved.archiveError) wcscpy_s(snapshot.report, saved.archive);
+    else if (!saved.latestError) wcscpy_s(snapshot.report, saved.latest);
+    wcscpy_s(snapshot.log, game.log);
+    snapshot.chinese = game.chinese;
+    snapshot.record = *exception->ExceptionRecord;
+    snapshot.record.ExceptionRecord = nullptr;
+    snapshot.context = *exception->ContextRecord;
+    snapshot.threadId = GetCurrentThreadId();
+    Fatal::Prompt(snapshot);
 }

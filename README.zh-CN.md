@@ -75,6 +75,10 @@ cmake --preset v145-x64 "-DYR_GAME_DATA_DIR=C:/Games/YurisRevenge"
 1. 将已安装的《尤里的复仇》1.001 游戏目录复制一份，保留原有 MIX 容器和其他资源。
 2. 把 `gamemd_x64.exe` 放进游戏副本并直接运行。仓库提供引擎源码，运行时使用你自己安装的游戏资源。
 
+### 崩溃报告
+
+引擎捕获致命错误时会保存 `Debug\except.txt`，并询问是否生成小型转储。选“是”后，`crash.dmp`、本次报告和本次生成的 `debug.log` 会放进 `Debug\snapshot-年月日时分秒毫秒`。如果没有启用日志，快照里只有转储和报告。点击“打开 Debug 文件夹”即可找到快照。引擎不会自动上传文件。转储和日志可能包含私人信息，请只把快照文件夹私下发给可信的作者。[排查与调试说明](modern/EXCEPTION-REPORT.md)
+
 ### 从 CnCNet 客户端启动游戏
 
 在测试用游戏目录放入 `gamemd_x64.exe`。修改 `Resources\ClientDefinitions.ini` 已有的 `[Settings]`，以 WD 客户端为例，保留其他必需资源和客户端自己的文件检查。

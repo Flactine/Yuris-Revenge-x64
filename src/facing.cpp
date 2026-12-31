@@ -180,6 +180,8 @@ int Exception_Dialog(void)
 #include "winstub.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "exception_report.h"
+#include "game/debug_log.h"
+#include "stringtable.h"
 #include "scenario.h"
 #include "session.h"
 #include <cstdio>
@@ -193,7 +195,20 @@ const char * Get_CPU_Type_Name(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void Dump_Exception_Info(EXCEPTION_POINTERS *e_info)
 {
-	ExceptionReport::GameContext game;
+	static ExceptionReport::GameContext game;
+	// Do not query CSF strings or take the log lock on a faulting thread.
+	int loaded = 0;
+	CSFLanguages language = CSF_UNKNOWN;
+	if (ReadProcessMemory(GetCurrentProcess(), &StringTable::IsLoaded, &loaded, sizeof(loaded), nullptr) && loaded)
+		ReadProcessMemory(GetCurrentProcess(), &StringTable::Language, &language, sizeof(language), nullptr);
+	game.chinese = language == CSF_UNKNOWN
+		? PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE : language == CSF_CHINESE;
+	bool initialized = false;
+	if (ReadProcessMemory(GetCurrentProcess(), &YR::DebugLog::initialized, &initialized, sizeof(initialized), nullptr) &&
+		initialized && ReadProcessMemory(GetCurrentProcess(), YR::DebugLog::path, game.log, sizeof(game.log), nullptr))
+		game.log[MAX_PATH - 1] = 0;
+	else game.log[0] = 0;
+
 	// ReadProcessMemory gives a bounded best-effort snapshot on a worker
 	// fault too, without racing C++ loads against the game thread's writes.
 	game.available = ReadProcessMemory(GetCurrentProcess(), &ScenarioActive, &game.inMatch, sizeof(game.inMatch), nullptr) &&

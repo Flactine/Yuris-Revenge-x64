@@ -1283,7 +1283,7 @@ def main():
         except KeyboardInterrupt:
             stopped = "Cancelled"
         finally:
-            for name in ("spawn.ini", "ra2md.ini", "ZEPBENCH.MAP", "Debug/debug.log", "zep-checkpoints.csv", "zep-frames.csv", "vxl-counters.csv", "except.txt"):
+            for name in ("spawn.ini", "ra2md.ini", "ZEPBENCH.MAP", "Debug/debug.log", "zep-checkpoints.csv", "zep-frames.csv", "vxl-counters.csv", "except.txt", "Debug/except.txt"):
                 if (root / name).is_file():
                     shutil.copyfile(root / name, out / Path(name).name)
             if args.audit_buildings:

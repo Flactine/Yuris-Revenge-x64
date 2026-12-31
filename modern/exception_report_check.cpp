@@ -168,8 +168,8 @@ bool Check_Files()
 {
     wchar_t root[MAX_PATH], archiveDirectory[MAX_PATH], latest[MAX_PATH];
     if (swprintf_s(root, L"异常报告测试-%lu", GetCurrentProcessId()) < 0 || !CreateDirectoryW(root, nullptr)) return false;
-    swprintf_s(archiveDirectory, L"%s\\Reports", root);
-    swprintf_s(latest, L"%s\\except.txt", root);
+    swprintf_s(archiveDirectory, L"%s\\Debug", root);
+    swprintf_s(latest, L"%s\\Debug\\except.txt", root);
     auto first = ExceptionReport::Save(exceptionText, root);
     auto original = Read_Text(first.archive);
     const auto second = ExceptionReport::Save("第二份报告\r\n", root);
@@ -178,18 +178,23 @@ bool Check_Files()
         std::wcscmp(first.archive, second.archive) != 0 && original == Read_Text(first.archive) &&
         original.starts_with("\xef\xbb\xbf") && Valid_Utf8(original.c_str() + 3) &&
         original.find("异常报告测试-")==std::string::npos &&
-        recent.starts_with("\xef\xbb\xbf第二份报告") && std::strstr(original.c_str(), "【文件保存结果】");
+        recent.starts_with("\xef\xbb\xbf第二份报告") && std::strstr(original.c_str(), "【文件保存结果】") &&
+        original.find("Debug\\except.txt") != std::string::npos && original.find("Reports\\") == std::string::npos;
     DeleteFileW(first.archive);
     DeleteFileW(second.archive);
-    RemoveDirectoryW(archiveDirectory);
-    // A regular file named Reports prevents archival, but must not prevent
-    // the latest report from carrying its readable failure status.
-    const auto blocker = CreateFileW(archiveDirectory, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (blocker == INVALID_HANDLE_VALUE) ok = false;
-    else CloseHandle(blocker);
-    const auto fallback = ExceptionReport::Save(exceptionText, root);
-    ok &= fallback.archiveError != 0 && !fallback.latestError && Read_Text(latest).find("正文未完整写入") != std::string::npos;
-    DeleteFileW(archiveDirectory);
+    // A long path can still fit the latest report even when it cannot fit
+    // the timestamped archive. Keep its readable failure status.
+    wchar_t full[MAX_PATH]{};
+    const auto length = GetFullPathNameW(root, MAX_PATH, full, nullptr);
+    if (!length || length >= 224) return false;
+    std::wstring longRoot = std::wstring(full) + L"\\" + std::wstring(224 - length, L'x');
+    if (!CreateDirectoryW(longRoot.c_str(), nullptr)) return false;
+    const auto fallback = ExceptionReport::Save(exceptionText, longRoot.c_str());
+    ok &= fallback.archiveError == ERROR_FILENAME_EXCED_RANGE && !fallback.latestError &&
+        Read_Text(fallback.latest).find("正文未完整写入") != std::string::npos;
+    DeleteFileW(fallback.latest);
+    RemoveDirectoryW((longRoot + L"\\Debug").c_str());
+    RemoveDirectoryW(longRoot.c_str());
     const auto lock = CreateFileW(latest, GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (lock == INVALID_HANDLE_VALUE) ok = false;
     const auto locked = ExceptionReport::Save(exceptionText, root);
@@ -199,6 +204,12 @@ bool Check_Files()
     DeleteFileW(locked.archive);
     DeleteFileW(latest);
     RemoveDirectoryW(archiveDirectory);
+    const auto blocker = CreateFileW(archiveDirectory, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (blocker == INVALID_HANDLE_VALUE) ok = false;
+    else CloseHandle(blocker);
+    const auto blocked = ExceptionReport::Save(exceptionText, root);
+    ok &= blocked.archiveError == ERROR_DIRECTORY && blocked.latestError == ERROR_DIRECTORY;
+    DeleteFileW(archiveDirectory);
     RemoveDirectoryW(root);
     const auto missing = ExceptionReport::Save(exceptionText, L"不存在的报告父目录\\不存在的目录");
     return ok && missing.archiveError && missing.latestError;

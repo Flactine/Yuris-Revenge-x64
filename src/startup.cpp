@@ -76,6 +76,7 @@
 #include "except.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
+#include "exception_report.h"
 #include "game/extensions/extension_host.h"
 #include "game/extensions/render_host.h"
 #include "game/extensions/loose_asset_index.h"
@@ -997,6 +998,7 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 	if (Parse_Command_Line(argc, argv)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!NoExceptionHandler) {
+			ExceptionReport::RememberGameDirectory();
 			GameExit::Prepare_Thread();
 			SetUnhandledExceptionFilter(Top_Level_Exception_Filter);
 		}
