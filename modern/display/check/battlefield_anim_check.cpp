@@ -10,6 +10,8 @@
 #include "_tactica.h"
 #include "anim.h"
 #include "building.h"
+#include "bullet.h"
+#include "bullettype.h"
 #include "builtype.h"
 #include "cell.h"
 #include "house.h"
@@ -25,6 +27,8 @@
 #include "partsys.h"
 #include "ptype.h"
 #include "rules.h"
+#include "scheme.h"
+#include "session.h"
 #include "tactical.h"
 
 #include "abuffer.h"
@@ -34,12 +38,14 @@
 #include "game/gpu_shroud.h"
 #include "game/view_cull.h"
 #include "game/common_scenario.h"
+#include "game/spawn_playback.h"
 #include "game/battle_view.h"
 #include "game/ecs/particle_draw.h"
 #include "game/render_effect.h"
 #include "display/check/actor_replay.h"
 #include <optional>
 #include "game/extensions/battle_visuals.h"
+#include "game/extensions/yrpp_b_native.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <array>
@@ -217,6 +223,7 @@ struct Scene {
     ZBuffer depth{Bounds};
     ABuffer alpha{Bounds};
     int uniformAlpha = -1;
+    int shroudEdge = 0;
     int nearerZ = 32;
     EffectReplay effectReplay{};
 
@@ -258,7 +265,7 @@ struct Scene {
             for (int x = 0; x < Width; ++x) {
                 const auto z = x % 4 == 0 ? depth.Get_Scroll_Delta(y) - nearerZ : 0xffff;
                 depth.Set(depth.Get_Buffer_Offset({x, y}), 1, static_cast<unsigned short>(z));
-                const int light = uniformAlpha >= 0 ? uniformAlpha : (x % 2 ? 127 : 255);
+                const int light = x < shroudEdge ? 0 : uniformAlpha >= 0 ? uniformAlpha : (x % 2 ? 127 : 255);
                 alpha.Set(alpha.Get_Buffer_Offset({x, y}), 1, static_cast<unsigned short>(light));
             }
         }
@@ -736,6 +743,161 @@ struct RunningEffects {
     ~RunningEffects() { YR::Common::Detail::current = previous; }
 };
 
+// Exercise the real ANIM_DRAW owner fallback and the higher priority SPRITE
+// choice without requiring an extension DLL or the game's MIX archives.
+bool Check_Animation_Palettes(ID3D11Device& device, ID3D11DeviceContext& context, Scene& scene)
+{
+    namespace B = GameExtensions::Battle;
+    RunningEffects running;
+    auto storage = std::make_unique<unsigned char[]>(sizeof(HouseClass));
+    auto* owner = ::new (storage.get()) HouseClass(NoInitClass());
+    owner->ID = 7001;
+    owner->HeapID = HousesType(Houses.Count());
+    if (!Houses.Add(owner)) return false;
+    auto* player = std::exchange(PlayerPtr, owner);
+    PaletteClass unit(RGBClass(0, 0, 0)), custom(RGBClass(0, 0, 0));
+    unit[237] = RGBClass(252, 0, 252);
+    custom[237] = RGBClass(8, 8, 0);
+    HSVClass hue(75, 220, 255);
+    owner->Scheme = ColorSchemes.Count() + 1;
+    ColorScheme unlit("TEST", hue, unit, unit, 1, true);
+    ColorScheme lit("TEST", hue, unit, unit, 53, true);
+    LightConvertClass inherited(custom, custom, *scene.target, 1000, 1000, 1000);
+    const auto callback = [](void*, const YR_BEventV1* event, YR_BReplyV1* reply) -> int32_t {
+        if (event->stage == YR_B_ANIM_DRAW && (event->kind & 4)) {
+            reply->value = 1;
+            reply->owner = event->owner;
+            return YR_B_SET;
+        }
+        if (event->stage == YR_B_SPRITE) {
+            reply->value = event->data.picture.frame;
+            reply->count = PlayerPtr->Scheme;
+            return YR_B_SET;
+        }
+        return YR_B_PASS;
+    };
+    B::Connecting(true);
+    const auto remap = B::Service()->subscribe(YR_B_ANIM_DRAW, 0, 42, callback, nullptr);
+    B::Connecting(false);
+    Animation effect("DESTROY", 237, 0, false);
+    auto& anim = effect.anim;
+    anim.Owner = owner;
+    effect.type.AltPalette = true;
+    anim.LightConvert = &inherited;
+    const auto draw = [&](ScenePixels& output, bool gpu = false, bool replay = false) {
+        return scene.Draw(device, context, {&anim}, gpu, gpu ? std::initializer_list<ExpectedSprite>{{false}} :
+            std::initializer_list<ExpectedSprite>{}, output, replay);
+    };
+    ScenePixels generic{}, real{}, ref{}, gpu{}, replay{};
+    scene.uniformAlpha = 127;
+    const auto destroy = [&]() {
+        if (!Require(remap && B::AnimPalette(B::AnimDraw(anim)) == unlit.Converter, "owner remap not engaged") ||
+            !draw(generic)) return false;
+        effect.type.AltPalette = false;
+        if (!draw(ref) || !Require(ref != generic, "named palette test lacks contrast")) return false;
+        effect.type.AltPalette = true;
+        std::strcpy(anim.PaletteName, "lib");
+        if (!draw(real) || !Require(real == ref, "DestroyAnim lost the building palette to an owner remap") ||
+            !draw(gpu, true) || !Compare(ref, gpu) || !draw(replay, true, true) || !Compare(ref, replay)) return false;
+        B::Connecting(true);
+        const auto sprite = B::Service()->subscribe(YR_B_SPRITE, 0, 43, callback, nullptr);
+        B::Connecting(false);
+        const bool explicitArt = sprite && draw(real) && Compare(generic, real);
+        B::Service()->unsubscribe(sprite);
+        return Require(explicitArt, "explicit SPRITE palette lost priority");
+    };
+    const bool named = destroy();
+    if (named) std::puts("PASS: DestroyAnim named palette, generic owner remap and explicit SPRITE priority.");
+    anim.PaletteName[0] = 0;
+    anim.LightConvert = lit.Converter;
+    AnimClass host;
+    host.IsInLimbo = false;
+    host.Parachute = &anim;
+    host.PositionCoord = Coord(640, 640, 2 * LEVEL_LEPTON_H - 75);
+    anim.PositionCoord = Coord(0, 0, 75);
+    anim.OwnerObject = &host;
+    const int cameraY = scene.tactical.TacPixelY;
+    scene.tactical.TacPixelY = scene.tactical.Coord_To_Pixel_Absolute(anim.Center_Coord()).Y - 10;
+    CellClass ground, air;
+    ground.CellID = Cell(2, 2);
+    air.CellID = Cell(1, 1);
+    ground.Height = air.Height = 0;
+    ground.IsMapped = true;
+    air.IsMapped = false;
+    auto* oldGround = std::exchange(Map.Array[2 + 2 * MAP_CELL_W], &ground);
+    auto* oldAir = std::exchange(Map.Array[1 + MAP_CELL_W], &air);
+    const auto chute = [&]() {
+        ScenePixels empty{};
+        if (!scene.Draw(device, context, {}, false, {}, empty, false) ||
+            !Require(!ground.Is_Shrouded() && Map.Is_Shrouded(anim.Center_Coord()), "test missed projected black shroud") ||
+            !draw(real) || !Require(real == empty, "parachute visible above black shroud") ||
+            !scene.Draw(device, context, {&anim}, true, {}, gpu, false) || !Compare(empty, gpu)) return false;
+        host.Parachute = nullptr;
+        if (!draw(real) || !Require(real != empty, "unrelated host effect suppressed as a canopy")) return false;
+        {
+            // The native bomb path attaches by type without a reverse link.
+            BulletTypeClass type("TESTBOMB");
+            BulletClass bomb;
+            bomb.Class = &type;
+            bomb.IsInLimbo = false;
+            bomb.PositionCoord = host.PositionCoord;
+            const auto* previous = std::exchange(Rule->BombParachute, &effect.type);
+            anim.OwnerObject = &bomb;
+            const bool hidden = draw(real) && real == empty;
+            anim.OwnerObject = &host;
+            Rule->BombParachute = previous;
+            if (!Require(hidden, "native bomb parachute bypassed shroud")) return false;
+        }
+        host.Parachute = &anim;
+        const int observer = std::exchange(Session.MultiplayerObserver, 1);
+        const bool obscured = draw(real) && real == empty;
+        Session.MultiplayerObserver = observer;
+        if (!Require(obscured, "observer flag alone bypassed the black shroud")) return false;
+        const bool full = std::exchange(YR::Spawn::Replay::drawingFullMap, true);
+        const bool shown = draw(ref) && ref != empty;
+        YR::Spawn::Replay::drawingFullMap = full;
+        if (!Require(shown, "full-map replay hid an airborne parachute")) return false;
+        air.IsMapped = true;
+        if (!draw(real) || !Require(real != empty, "revealed parachute stayed hidden") ||
+            !draw(gpu, true) || !Compare(real, gpu) || !draw(replay, true, true) || !Compare(real, replay)) return false;
+        // A revealed anchor may still straddle the black edge. Test the
+        // actual alpha lookup, separate from the projected-cell rejection.
+        scene.shroudEdge = Width / 2;
+        ref = real;
+        for (int y = 0; y < Height; ++y) for (int x = 0; x < scene.shroudEdge; ++x) {
+            const auto p = y * Width + x;
+            if (real[p] != empty[p]) ref[p] &= 0xffff0000u;
+        }
+        if (!Require(ref != real, "parachute did not cross the shroud edge") ||
+            !draw(real) || !Compare(ref, real) || !draw(gpu, true) || !Compare(ref, gpu) ||
+            !draw(replay, true, true) || !Compare(ref, replay)) return false;
+        // A custom canopy can opt out of the host's cell drawer. Its
+        // AltPalette still needs a shaded variant, with or without an owner.
+        anim.LightConvert = nullptr;
+        effect.type.ShouldUseCellDrawer = false;
+        if (!draw(real) || !Require(ref == real, "unlit owner remap bypassed the shroud edge")) return false;
+        anim.Owner = nullptr;
+        return draw(real) && Require(ref == real, "unowned canopy bypassed the shroud edge") &&
+            draw(gpu, true) && Compare(ref, gpu) && draw(replay, true, true) && Compare(ref, replay);
+    };
+    const bool visible = chute();
+    if (visible) std::puts("PASS: Raised and custom parachutes follow projected shroud, partial reveal, GPU and replay.");
+    DisplayClass::Layer[LAYER_GROUND].Clear();
+    Map.Array[2 + 2 * MAP_CELL_W] = oldGround;
+    Map.Array[1 + MAP_CELL_W] = oldAir;
+    scene.tactical.TacPixelY = cameraY;
+    scene.shroudEdge = 0;
+    scene.uniformAlpha = -1;
+    anim.OwnerObject = nullptr;
+    anim.Owner = nullptr;
+    anim.LightConvert = nullptr;
+    host.Parachute = nullptr;
+    B::Service()->unsubscribe(remap);
+    PlayerPtr = player;
+    Houses.Delete(owner);
+    return named && visible;
+}
+
 bool Check_Effect_Borrows(Scene& scene)
 {
     using namespace YR::ECS;
@@ -841,6 +1003,7 @@ int main(int argc, char** argv)
     if (!Check_Scaled_Shape(*device.Get(), *context.Get(), scene)) return 1;
     if (!Check_Building_Reveal(scene)) return 1;
     if (!Check_Tech_Animation(*device.Get(), *context.Get(), scene)) return 1;
+    if (!Check_Animation_Palettes(*device.Get(), *context.Get(), scene)) return 1;
 
     Animation first("FIRST", 1, 0, true);
     first.type.Flat = true;

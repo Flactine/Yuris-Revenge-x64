@@ -813,6 +813,22 @@ static YR::ECS::AnimationOffset AnimBracketOffset(const AnimClass& anim, const R
 	return view.Resolve({origin.X, origin.Y}, fallback, hasShield, shield.offset);
 }
 
+// A one-level remap cannot turn black at alpha zero. Prefer the shaded
+// partner for canopies without an inherited drawer. Custom registries need
+// not contain pairs, so never borrow the next house's color.
+static ConvertClass* AnimationScheme(int index, bool canopy, ConvertClass* fallback = nullptr)
+{
+	if (unsigned(index) >= unsigned(ColorSchemes.Count())) return fallback;
+	const auto* scheme = ColorSchemes[index];
+	if (!scheme || !scheme->Converter) return fallback;
+	if (canopy && scheme->IntensityLevels == 1 && index + 1 < ColorSchemes.Count()) {
+		const auto* lit = ColorSchemes[index + 1];
+		if (lit && lit->Converter && lit->IntensityLevels > 1 && scheme->Name && lit->Name &&
+			!_stricmp(scheme->Name, lit->Name)) return lit->Converter;
+	}
+	return scheme->Converter;
+}
+
 #endif
 
 // FUNCTION: GAMEMD 0x00422CA0
@@ -820,11 +836,17 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!Type) return;
+	// A canopy is drawn above its landing cell. Test the attached world
+	// position (including the local Z offset) against the sight plane.
+	// Native parabombs attach their canopy without setting Parachute.
+	const bool canopy = OwnerObject && (OwnerObject->Parachute == this ||
+		(Rule && Type == Rule->BombParachute && OwnerObject->RTTI == RTTI_BULLET));
+	if (canopy && !Debug_Map && Map.Is_Shrouded(Center_Coord())) return;
 	if (OwnerObject && OwnerObject->Is_Techno()) {
 		const auto* owner=static_cast<const TechnoClass*>(OwnerObject);
 		if (owner->MindControlRingAnim==this && (owner->Cloak==CLOAKED || owner->Cloak==UNCLOAKING)) return;
 	}
-	const auto draw=GameExtensions::Battle::AnimDraw(*this);
+	auto draw=GameExtensions::Battle::AnimDraw(*this);
 	if (draw.value==2 || !YR::Display::EffectCurrent(this)) return;
 #endif
 	Point2D point=inputPoint;
@@ -980,9 +1002,10 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 				convert = AnimDrawer;
 				if (Type->AltPalette) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (ColorSchemes.Count() && ColorSchemes[0] && ColorSchemes[0]->Converter)
-#endif
+					convert = AnimationScheme(0, canopy, convert);
+#else
 					convert = ColorSchemes[0]->Converter;
+#endif
 				}
 				if (!Type->UseNormalLight) {
 					brightness = Map[Render_Coord().As_Cell()].Brightness;
@@ -1008,7 +1031,13 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 				}
 			}
 			if (Type->CustomPalette[0]) convert = AresUI::Palette(Type->CustomPalette, convert);
-			ConvertClass* paletteOverride=GameExtensions::Battle::AnimPalette(draw);
+			// A building's named DestroyAnim palette and the canopy's lit
+			// converter are already remapped. A generic unlit house scheme
+			// would lose the art indices or ignore the per-pixel shroud.
+			// An explicit SPRITE replacement still takes precedence below.
+			const bool inherited = LightConvert && (PaletteName[0] || canopy);
+			if (canopy && !inherited) draw.vz = 1.; // Request the owner's shaded variant.
+			ConvertClass* paletteOverride = inherited ? convert : GameExtensions::Battle::AnimPalette(draw);
 			// Default remap is a fallback for the ordinary AltPalette path.
 			// Preserve explicit art palettes, cell lighting and particle tint.
 			if (Type->AltPalette && !Owner && !paletteOverride && !Type->IsVeins &&
@@ -1016,7 +1045,7 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 				const int scheme=GameExtensions::Phase3Rules::UnownedAnimScheme(Type,
 					AnimationInvoker ? AnimationInvoker->House : nullptr);
 				if (!YR::Display::EffectCurrent(this)) return;
-				if (scheme>=0) paletteOverride=ColorSchemes[scheme]->Converter;
+				paletteOverride = AnimationScheme(scheme, canopy);
 			}
 			if (paletteOverride) convert=paletteOverride;
 			GameExtensions::Battle::ScaleScope bScale;
