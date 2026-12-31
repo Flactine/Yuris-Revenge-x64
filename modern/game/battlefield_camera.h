@@ -185,6 +185,10 @@ void Change_Build_Grid(bool toggleQuick) noexcept;
 bool Scroll_Build_Grid(int x, int y, bool up) noexcept;
 bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcept;
 void Cancel_Grid_Control() noexcept;
+void Invalidate_Battlefield_View() noexcept;
+// A perspective change affects every radar dot. Consume once in the
+// tactical radar's normal dirty pass, including when it was hidden.
+inline thread_local bool radarViewDirty{};
 bool Draw_Floating_Radar(bool changed, int output, int drain);
 int Battlefield_Screen_Left() noexcept;
 int Battlefield_Screen_Width() noexcept;
@@ -195,6 +199,8 @@ bool Battlefield_Zoom_Input(int x, int y, int wheelDelta, bool reset, bool contr
 enum class ZoomKey { In, Out, Reset, Fit };
 void Battlefield_Zoom_Command(ZoomKey key) noexcept;
 void Apply_Battlefield_Zoom();
+class BattlePresentTail;
+void Prepare_Battlefield_View(const BattlePresentTail& previous) noexcept;
 void Set_Full_Width_Presentation(bool wide);
 void Reset_Battlefield_Zoom(bool resume = false);
 int Battlefield_Bar_Offset() noexcept;

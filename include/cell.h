@@ -359,6 +359,13 @@ class CellClass : public AbstractClass
 		void Dec_Drawer_Ref_Count(LightConvertClass * convert) const;
 		Rect Overlay_Render_Rect(void) const;
 		Rect Overlay_Shadow_Render_Rect(void) const;
+#if defined(YR_X64_DX11)
+		// Optional whole-cell projection for this call only. Local height,
+		// bridges, artwork, smudges and extra bounds are always read live.
+		Rect Overlay_Render_Rect_At(Point2D const * whole) const;
+		Rect Overlay_Shadow_Render_Rect_At(Point2D const * whole) const;
+		Rect Cell_Render_Rect_At(Point2D const * whole, bool include_full_extra_bounds = true) const;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		Rect Cell_Render_Rect(bool include_full_extra_bounds = true) const;
 #else

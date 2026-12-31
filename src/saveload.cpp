@@ -141,6 +141,9 @@ extern unsigned int DAT_00AC51FC;
 #include "_rect.h"
 #include "_surface.h"
 #include "game/save_preview.h"
+#if defined(YR_X64_DX11)
+#include "game/battle_capture.h"
+#endif
 #include "unicode_text.h"
 
 SavePreview::Image SavePreview::Capture()
@@ -160,6 +163,10 @@ SavePreview::Image SavePreview::Capture()
     }
     Image image;
 #if defined(YR_X64_DX11)
+    // A preflight rejection leaves the current composite intact. An accepted
+    // load may reuse the exact same DSurface before the first new render.
+    const auto stamp = YR::Display::battleCapture.Read();
+    if (!YR::Display::battleCapture.Preview(surface)) return {};
     // Sample consumes the cropped source here. Only owned pixels enter the save.
     const auto* data=YR::Display::Lock_Frame_Copy(*surface,Point2D(area.X,area.Y));
 #else
@@ -169,6 +176,9 @@ SavePreview::Image SavePreview::Capture()
     const bool ok=Sample(image,data,surface->Stride(),area.Width,area.Height,config.width,rgb565);
     const Rect unchanged(0,0,0,0);
     if (!surface->Unlock_Region(&unchanged) || !ok) return {};
+#if defined(YR_X64_DX11)
+    if (stamp != YR::Display::battleCapture.Read()) return {};
+#endif
     return image;
 }
 

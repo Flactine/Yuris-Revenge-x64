@@ -5,6 +5,7 @@
 #include "dsurface.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
 #include "game/gpu_sprite_batch.h"
+#include "game/battle_capture.h"
 #endif
 #include "../windows_file.h"
 #include "cpu_policy.h"
@@ -254,7 +255,17 @@ inline bool Capture(HWND window, DSurface& surface, Image& image, PreferredCaptu
     RECT client{};
     if (!window || IsIconic(window) || !GetClientRect(window, &client) ||
         client.right <= 0 || client.bottom <= 0) return false;
-    return CapturePreferred(image, [&](Image& output) { return preferred && preferred(window, output); },
-        [&](Image& output) { return Capture_Surface(window, surface, output); });
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+    const auto stamp = YR::Display::battleCapture.Read();
+    const auto current = [&] { return stamp == YR::Display::battleCapture.Read(); };
+#else
+    const auto current = [] { return true; };
+#endif
+    // The preferred path can pump messages. Never fall back through a
+    // reference to the old page or submit a partially superseded image.
+    if (CapturePreferred(image, [&](Image& output) { return preferred && preferred(window, output); },
+        [&](Image& output) { return current() && Capture_Surface(window, surface, output); }) && current()) return true;
+    image.pixels.reset();
+    return false;
 }
 }

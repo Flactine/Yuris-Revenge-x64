@@ -25,6 +25,9 @@
 #include "tactical.h"
 #include "terrain.h"
 #include "game/gpu_sprite_test.h"
+#include "game/terrain_camera.h"
+#include "game/terrain_handoff.h"
+#include "game/gpu_shroud.h"
 #include "game/menu_blit.h"
 #include "game/tile_water_cache.h"
 #include "game/water_impacts.h"
@@ -1154,7 +1157,483 @@ struct Fixture {
     SmudgeTypeClass& smudge;
     Dx11SpriteRaster raster;
 
-    bool Check_Pass(Pass pass, const SHPStruct& shape)
+    bool Check_Native_Bands()
+    {
+        using Pass = YR::ECS::GroundPass;
+        CHECK(YR::ECS::SimulationConfigured());
+        const auto play = Map.PlayRect, view = TacticalRect;
+        const int oldX = tactical.TacPixelX, oldY = tactical.TacPixelY;
+        // Compare against the game's own conversion and radar test. A negative
+        // coordinate must not shift just the lit shroud onto another diagonal.
+        TacticalRect = Rect(13, 27, 1920, 1080);
+        Map.PlayRect = Rect(7, 9, 38, 29);
+        int count{}, negatives{};
+        std::vector<Cell> native, actual;
+        const auto compare = [&]<Pass P>(Rect area) {
+            constexpr bool overlay = P == Pass::Overlay, shadow = P == Pass::Shadow;
+            const auto pixel = area.Top_Left() + Point2D(tactical.TacPixelX, tactical.TacPixelY) - TacticalRect.Top_Left();
+            Cell base = Coord(tactical.Pixel_To_Lepton(pixel), 0).As_Cell();
+            const bool negative = base.X < 0 || base.Y < 0;
+            base.X -= overlay ? 4 : 2;
+            base.Y += overlay ? -2 : shadow ? 3 : 0;
+            native.clear();
+            const int rows = area.Height / 15 + (overlay ? 22 : shadow ? 20 : 17);
+            for (int i = 0; i < rows; ++i) {
+                const int y = overlay ? rows - i - 1 : i;
+                Cell id = base + Cell(y / 2, (y + 1) / 2);
+                for (int n = area.Width / 60 + (shadow ? 7 : 4); n > 0; --n, ++id.X, --id.Y)
+                    if (Map.In_Radar(id)) native.push_back(id);
+            }
+            actual.clear();
+            bool matched = true;
+            Walk_Terrain<P>(tactical, area, [&](const TerrainSample& site) {
+                actual.push_back(site.id);
+                Point2D expected;
+                tactical.Coord_To_Pixel(Coord_Whole(Coord(site.id)), expected);
+                const auto draw = site.Draw(tactical);
+                matched &= site.projected && site.whole == expected && draw.X == expected.X - 30 && draw.Y == expected.Y;
+            });
+            CHECK(native == actual && matched);
+            count += int(actual.size());
+            if (negative) negatives += int(actual.size());
+            return true;
+        };
+        for (Point2D camera : {Point2D(-1081, 41), Point2D(-121, 0), Point2D(0, 37),
+                               Point2D(361, 101), Point2D(499, 593), Point2D(0, 1439)}) {
+            tactical.TacPixelX = camera.X;
+            tactical.TacPixelY = camera.Y;
+            for (Rect clip : {TacticalRect, Rect(26, 319, 331, 61), Rect(13, 27, 1, 1080),
+                              Rect(25, 29, 1891, 1), Rect(996, 43, 59, 31)}) {
+                CHECK(compare.operator()<Pass::Tile>(clip));
+                CHECK(compare.operator()<Pass::Shadow>(clip));
+                CHECK(compare.operator()<Pass::Overlay>(clip));
+            }
+        }
+        tactical.TacPixelX = oldX;
+        tactical.TacPixelY = oldY;
+        Map.PlayRect = play;
+        TacticalRect = view;
+        CHECK(negatives > 0 && count > negatives);
+        std::printf("PASS native pixel/radar traversal and vertex projection: %d cells, %d from signed edge scans.\n", count, negatives);
+        return true;
+    }
+
+    bool Check_Shroud_Edge()
+    {
+        // The first tile projects to (451,15). The old lit path clamped
+        // (-7,8) to (0,8) and missed (1,1) even though it was inside the view.
+        // No SHP is required. Observe the two real Cell_Shadow writes, which
+        // precede the early return for an absent scenario/asset.
+        CHECK(!Scen && cell.Fetch_CellID() == Cell(1, 1));
+        const auto play = Map.PlayRect, view = TacticalRect;
+        const int x = tactical.TacPixelX, y = tactical.TacPixelY;
+        const auto oldWindow = MainWindow;
+        auto* oldAlpha = AlphaBuffer;
+        const bool mapped = cell.IsMapped, visible = cell.IsVisible;
+        const bool fogMapped = cell.IsFogMapped, fogVisible = cell.IsFogVisible;
+        const auto oldShadow = cell.ShadowFrame, oldFog = cell.FogFrame;
+        TacticalRect = Rect(0, Top, 632, 66);
+        Map.PlayRect = Rect(0, 0, 1, 1);
+        tactical.TacPixelX = -481;
+        tactical.TacPixelY = 15;
+        ABuffer edge(TacticalRect);
+        AlphaBuffer = &edge;
+        // The cell walk checks the window only for presence. Never draw
+        // to, create or query a real application window in this fixture.
+        MainWindow = HWND_MESSAGE;
+        cell.IsMapped = cell.IsFogMapped = false;
+        cell.IsVisible = false;
+        cell.IsFogVisible = true;
+        cell.ShadowFrame = cell.FogFrame = 42;
+        tactical.Draw_Shroud(TacticalRect);
+        const bool cpu = cell.ShadowFrame == char(-2) && cell.FogFrame == char(-1);
+        // Swap live visibility before capture to detect a stale decision.
+        cell.IsVisible = true;
+        cell.IsFogVisible = false;
+        cell.ShadowFrame = cell.FogFrame = 42;
+        struct Target final : Raster::ShroudMaskTarget {
+            void Stamp(const Raster::ShroudStamp&) noexcept override {}
+            void Clear_Rect(const Rect&) noexcept override {}
+        } target;
+        Capture_Lit_Shroud(tactical, target, TacticalRect);
+        const bool lit = cell.ShadowFrame == char(-1) && cell.FogFrame == char(-2);
+        MainWindow = oldWindow;
+        cell.IsMapped = mapped;
+        cell.IsVisible = visible;
+        cell.IsFogMapped = fogMapped;
+        cell.IsFogVisible = fogVisible;
+        cell.ShadowFrame = oldShadow;
+        cell.FogFrame = oldFog;
+        AlphaBuffer = oldAlpha;
+        tactical.TacPixelX = x;
+        tactical.TacPixelY = y;
+        TacticalRect = view;
+        Map.PlayRect = play;
+        CHECK(cpu && lit);
+        std::puts("PASS real shroud and captured local lights reach the signed map edge and re-read visibility.");
+        return true;
+    }
+
+    bool Check_Terrain_Plan(CellClass& replacement)
+    {
+        // Read the real ring contents after a complete pan/background pair.
+        // Use two runs with different physical ring starts and identical inputs.
+        Map.PlayRect = Rect(0, 0, 1, 1);
+        cell.Smudge = SMUDGE_NONE;
+        auto& plan = terrainPlan<Rect>;
+        using Mask = std::array<unsigned short, Width * (Height - Top)>;
+        const auto draw = [&](int dx, int dy, bool early, Pixels& pixels, Mask& mask) {
+            Clear_Batch();
+            published.commands.clear();
+            batch.frameActive = false;
+            if (plan) plan->Reset();
+            auto* oldTile = TileSurface;
+            auto* oldComposite = CompositeSurface;
+            CHECK(TileSurface->Fill_Rect(Scene, Background) && CompositeSurface->Fill_Rect(Scene, Background));
+            CHECK(TileSurface->Put_Pixel({8, Top + 10}, 0x1203));
+            // Fill changes the samples, not the scroll used to encode tile Z.
+            // Give both draws the same logical origin, retaining ring wrap.
+            DepthBuffer->Set_Scroll(0x8000);
+            AlphaBuffer->Set_Scroll(0x8000);
+            CHECK(DepthBuffer->Fill(0x3456) && AlphaBuffer->Fill(42));
+            LogicalSurface = CompositeSurface;
+            tactical.LastTacPixelX = -48;
+            tactical.LastTacPixelY = 12;
+            tactical.TacPixelX = -48 - dx;
+            tactical.TacPixelY = 12 - dy;
+            tactical.IsToRedraw = true;
+            tactical.CellRedrawCount = 2;
+            tactical.CellRedraw[0] = tactical.CellRedraw[1] = &cell;
+            Tactical::DirtyAreas.Clear();
+            CHECK(Tactical::DirtyAreas.Add(DirtyAreaStruct({-6, 1, 16, 7}, false)));
+            CHECK(Tactical::DirtyAreas.Add(DirtyAreaStruct({43, 21, 5, 6}, false)));
+            CHECK(Tactical::DirtyAreas.Add(DirtyAreaStruct({Width + 10, 2, 4, 4}, true)));
+            CHECK(Tactical::DirtyAreas.Add(DirtyAreaStruct({13, 21, 5, 5}, true)));
+            YR::ECS::groundAudience.Begin(CurrentBattleView(), false);
+            if (early) {
+                Prepare_Terrain(tactical, [] { return true; });
+                CHECK(plan && plan->Pending() && plan->FindCell(0, 1, 1));
+                using Scan = YR::ECS::GroundPass;
+                for (const auto scan : {Scan::Tile, Scan::Shadow, Scan::Overlay}) {
+                    CHECK(bool(plan->Strip(scan, plan->Geometry().xStrip, 1, 1)) == bool(dx));
+                    CHECK(bool(plan->Strip(scan, plan->Geometry().yStrip, 1, 1)) == bool(dy));
+                }
+                CHECK(plan->Find(1, {43, 21, 5, 6}, true) && !TerrainWork::Reading());
+                CHECK(Tactical::DirtyAreas.Count() == 4 && Tactical::DirtyAreas[0].Area.X == -6);
+                CHECK(TileSurface == oldTile && CompositeSurface == oldComposite);
+            }
+            tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            CHECK(!early || plan->Pending());
+            CHECK(TileSurface == ((dx || dy) ? oldComposite : oldTile));
+            // Equal count replacements, a changed flag, a new area and removal
+            // of an off-screen entry all happen after the early projection.
+            Tactical::DirtyAreas[0].IsToRefreshShroud = true;
+            Tactical::DirtyAreas[1] = DirtyAreaStruct({34, 32, 7, 9}, true);
+            tactical.CellRedraw[1] = &replacement;
+            tactical.Register_Dirty_Area({59, 21, 7, 7}, false);
+            tactical.Render(CompositeSurface, false, DRAW_PASS_BACKGROUND);
+            CHECK((!plan || !plan->Pending()) && !TerrainWork::Reading() &&
+                !tactical.CellRedrawCount && !Tactical::DirtyAreas.Count());
+            CHECK(Read_Composite(pixels));
+            for (int y = 0; y < View.Height; ++y)
+                for (int x = 0; x < Width; ++x)
+                    mask[y * Width + x] = *reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({x, y}));
+            CHECK((pixels[(Top + 10 + dy) * Width + 8 + dx] & 0xffffu) == 0x1203u);
+            CHECK(mask[(34 + dy) * Width + 36 + dx] == 127 && mask[(24 + dy) * Width + 60 + dx] == 42);
+            return true;
+        };
+        for (const auto& shift : {Point2D(0, 0), Point2D(5, 2), Point2D(-5, 2), Point2D(5, -2), Point2D(-5, -2)}) {
+            Pixels now{}, prepared{};
+            Mask first{}, second{};
+            CHECK(draw(shift.X, shift.Y, false, now, first));
+            CHECK(draw(shift.X, shift.Y, true, prepared, second));
+            if (now != prepared || first != second) {
+                const auto rgbz = std::mismatch(now.begin(), now.end(), prepared.begin());
+                const auto a = std::mismatch(first.begin(), first.end(), second.begin());
+                std::fprintf(stderr, "move (%d,%d) first RGB/Z %zu (%08x/%08x), first alpha %zu (%u/%u)\n",
+                    shift.X, shift.Y, rgbz.first - now.begin(), rgbz.first == now.end() ? 0 : *rgbz.first,
+                    rgbz.second == prepared.end() ? 0 : *rgbz.second, a.first - first.begin(),
+                    a.first == first.end() ? 0 : *a.first, a.second == second.end() ? 0 : *a.second);
+                return false;
+            }
+        }
+        std::puts("PASS real pan/background, reordered live damage, changed flags and cell IDs, RGB, Z and alpha rings.");
+        tactical.IsToRedraw = false;
+        tactical.CellRedraw[0] = tactical.CellRedraw[1] = nullptr;
+        return true;
+    }
+
+    bool Check_Pan_Handoff(bool gpu)
+    {
+        using Mask = std::array<unsigned short, Width * (Height - Top)>;
+        enum class Change { Camera, Depth, Alpha, Audience, MissingBackground, DepthPan, AlphaPan,
+            Renderer, Device, LateFull, IdleReset };
+        struct RestoreBudget {
+            bool gpu{renderBudget.useGPU};
+            ~RestoreBudget() { renderBudget.useGPU = gpu; }
+        } restore;
+        const bool observer = Session.MultiplayerObserver;
+        auto& plan = terrainPlan<Rect>;
+        const auto run = [&](Change change, bool early, bool reference, Pixels& pixels, Mask& mask, bool& retired) {
+            RenderDevicePublication replacement;
+            Clear_Batch();
+            renderBudget.useGPU = gpu;
+            published.commands.clear();
+            batch.frameActive = false;
+            if (plan) plan->Reset();
+            Session.MultiplayerObserver = observer;
+            Map.PlayRect = Rect(0, 0, 1, 1);
+            cell.Smudge = SMUDGE_NONE;
+            tactical.CellRedrawCount = 0;
+            Tactical::DirtyAreas.Clear();
+            tactical.LastTacPixelX = tactical.TacPixelX = -48;
+            tactical.LastTacPixelY = tactical.TacPixelY = 12;
+            tactical.IsToRedraw = true;
+            LogicalSurface = CompositeSurface;
+            CHECK(TileSurface->Fill_Rect(Scene, Background) && CompositeSurface->Fill_Rect(Scene, Background));
+            DepthBuffer->Set_Scroll(0x8000);
+            AlphaBuffer->Set_Scroll(0x8000);
+            CHECK(DepthBuffer->Fill(0xffff) && AlphaBuffer->Fill(127));
+            YR::ECS::groundAudience.Begin(CurrentBattleView(), false);
+            // Establish an identical live background before either branch.
+            batch.frameActive = gpu;
+            tactical.Render(CompositeSurface, true, DRAW_PASS_PAN);
+            tactical.Render(CompositeSurface, true, DRAW_PASS_BACKGROUND);
+            if (gpu) CHECK(batch.terrain.tile == TileSurface && batch.terrain.id && !batch.pending.empty());
+            else CHECK(!renderBudget.useGPU && !batch.frameActive && batch.pending.empty());
+            const auto prefix = batch.terrain.id;
+            if (change == Change::IdleReset) tactical.IsToRedraw = false;
+            else {
+                tactical.TacPixelX -= 5;
+                tactical.TacPixelY -= 2;
+            }
+            if (early) {
+                Prepare_Terrain(tactical, [] { return true; });
+                CHECK(plan && plan->Pending());
+            }
+            if (!reference) tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            CHECK(reference || (terrainHandoff.Pending() && (!gpu || batch.reusingTerrain)));
+            switch (change) {
+            case Change::Renderer: renderBudget.useGPU = !gpu; break;
+            case Change::Device: replacement.Publish(true, false); break;
+            case Change::LateFull: break;
+            case Change::IdleReset: CHECK(AlphaBuffer->Fill(62)); break;
+            case Change::Camera: --tactical.TacPixelX; break;
+            case Change::Depth: CHECK(DepthBuffer->Fill(0x3456)); break;
+            case Change::Alpha: CHECK(AlphaBuffer->Fill(42)); break;
+            case Change::Audience: Session.MultiplayerObserver = !observer; break;
+            case Change::DepthPan: if (!reference) DepthBuffer->Pan(1, 0, 0xffff); break;
+            case Change::AlphaPan: if (!reference) AlphaBuffer->Pan(1, 0, 127); break;
+            case Change::MissingBackground:
+                // LastTac still describes the previous completed background.
+                // A second PAN must not apply the first displacement twice.
+                --tactical.TacPixelX;
+                if (early) Prepare_Terrain(tactical, [] { return true; });
+                if (!reference) tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+                break;
+            }
+            if (reference) {
+                tactical.Render(CompositeSurface, true, DRAW_PASS_PAN);
+                tactical.Render(CompositeSurface, true, DRAW_PASS_BACKGROUND);
+            } else tactical.Render(CompositeSurface, change == Change::LateFull, DRAW_PASS_BACKGROUND);
+            retired = !terrainHandoff.Pending() && (!gpu || batch.terrain.id != prefix);
+            CHECK(Read_Composite(pixels));
+            for (int y = 0; y < View.Height; ++y)
+                for (int x = 0; x < Width; ++x)
+                    mask[y * Width + x] = *reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({x, y}));
+            Session.MultiplayerObserver = observer;
+            return true;
+        };
+        bool ok = true;
+        const char* names[]{"camera", "depth reset", "alpha reset", "audience", "missing background", "depth pan", "alpha pan",
+            "renderer", "device", "late full", "idle alpha reset"};
+        for (bool early : {false, true}) {
+            for (Change change : {Change::Camera, Change::Depth, Change::Alpha, Change::Audience, Change::MissingBackground,
+                    Change::DepthPan, Change::AlphaPan, Change::Renderer, Change::Device, Change::LateFull, Change::IdleReset}) {
+                if (change == Change::IdleReset && early) continue; // No pan or dirty input to prepare.
+                Pixels actual{}, expected{};
+                Mask a{}, e{};
+                bool retired = false, referenceRetired = false;
+                CHECK(run(change, early, false, actual, a, retired) && run(change, early, true, expected, e, referenceRetired));
+                // Compare tactical pixels only; the surrounding command bar
+                // is not owned by the ground handoff.
+                std::size_t rgb = 0, z = 0, alpha = 0;
+                for (int y = Top; y < Height; ++y)
+                    for (int x = 0; x < Width; ++x) {
+                        const auto i = y * Width + x;
+                        rgb += (actual[i] & 0xffffu) != (expected[i] & 0xffffu);
+                        z += (actual[i] >> 16) != (expected[i] >> 16);
+                        const auto j = (y - Top) * Width + x;
+                        alpha += a[j] != e[j];
+                    }
+                const bool same = !rgb && !z && !alpha && retired;
+                std::printf("%s PAN handoff %s %s plan=%d RGB=%zu Z=%zu alpha=%zu retired=%d\n",
+                    same ? "PASS" : "FAIL", gpu ? "GPU" : "CPU", names[int(change)], early, rgb, z, alpha, retired);
+                ok &= same;
+            }
+        }
+        if (plan) plan->Reset();
+        batch.frameActive = false;
+        tactical.IsToRedraw = false;
+        Session.MultiplayerObserver = observer;
+        return ok;
+    }
+
+    bool Check_Request_Order()
+    {
+        // Independent reference with the original delete-immediately policy.
+        // Both sides use engine TRect: Union(a,b) can differ from Union(b,a).
+        auto& queue = Tactical::DirtyAreas;
+        auto& map = tactical;
+        std::vector<DirtyAreaStruct> native;
+        const auto accumulate = [&](Rect area, bool refresh) {
+            int best = -1, least = INT_MAX;
+            for (int i = 0; i < int(native.size()); ++i) {
+                const Rect rect = native[i].Area;
+                const Rect overlap = Intersect(rect, area);
+                if (!overlap.Is_Valid()) continue;
+                if (overlap == area) {
+                    if (!refresh || native[i].IsToRefreshShroud) return;
+                } else if (overlap == rect) {
+                    if (refresh || !native[i].IsToRefreshShroud) {
+                        native.erase(native.begin() + i);
+                        --i;
+                    }
+                } else {
+                    const int size = Union(rect, area).Size();
+                    if (size < rect.Size() + area.Size() && size < least) {
+                        least = size;
+                        best = i;
+                    }
+                }
+            }
+            if (best == -1) native.emplace_back(area, refresh);
+            else native[best] = DirtyAreaStruct(Union(area, native[best].Area), refresh || native[best].IsToRefreshShroud);
+        };
+        unsigned seed = 0x6d2790u;
+        const auto random = [&](int n) {
+            seed = seed * 1664525u + 1013904223u;
+            return int((seed >> 8) % n);
+        };
+        const auto equal = [&] {
+            if (int(native.size()) != queue.Count()) return false;
+            for (int i = 0; i < queue.Count(); ++i)
+                if (native[i] != queue[i]) return false;
+            return true;
+        };
+        // Includes untouched suffixes, partial merges with ties, replacement
+        // after earlier deletions, the refresh bit, and disjoint inputs.
+        for (int stream = 0; stream < 256; ++stream) {
+            queue.Reset_Active();
+            native.clear();
+            std::vector<DirtyAreaStruct> inputs;
+            for (int i = 0; i < 80; ++i) {
+                const int x = random(88) - 35, y = random(68) - 23;
+                const int width = random(37), height = random(31);
+                Rect area(x, y, width, height);
+                bool refresh = random(2) != 0;
+                if (i && i % 13 == 0) area = inputs.back().Area;
+                if (i == 61) {
+                    area = {-48, -42, 180, 155};
+                    refresh = true;
+                }
+                inputs.emplace_back(area, refresh);
+                accumulate(area, refresh);
+                map.Register_Dirty_Area(area, refresh);
+                CHECK(equal());
+            }
+            queue.Reset_Active();
+            TerrainInbox pending(true, YR::ECS::WorldLifetime());
+            for (const auto& entry : inputs) map.Register_Dirty_Area(entry.Area, entry.IsToRefreshShroud);
+            CHECK(!queue.Count());
+            CHECK(pending.Finish([&] { return Terrain_Stamp(map); },
+                [&](const auto& batch) { return Publish_Terrain_Requests(map, batch); }));
+            CHECK(equal());
+        }
+        queue.Reset_Active();
+        std::puts("PASS 20480 native damage mutations and 256 deferred batches, original order, merge choices and shroud flags.");
+        return true;
+    }
+
+    bool Check_Late_Requests()
+    {
+        struct PaintRequest final : TerrainClass {
+            mutable int visits{};
+            mutable bool valid{true};
+            Rect Get_Render_Rect() override { return {0, 0, View.Width, View.Height}; }
+            bool Render(Rect& clip, bool, bool) const override
+            {
+                auto* inbox = TerrainInbox::Current();
+                if (!inbox) { valid = false; return false; }
+                auto& dirty = Tactical::DirtyAreas;
+                ++visits;
+                if (visits == 1) {
+                    valid &= clip == Rect(4, Top + 4, 13, 9);
+                    TacticalMap->Register_Dirty_Area({41, 33, 7, 5}, true);
+                    for (int n = 0; n < 300; ++n) TacticalMap->Register_Dirty_Area({42, 34, 1, 1}, false);
+                    valid &= dirty.Count() == 1 && dirty[0].Area == Rect(4, 4, 13, 9);
+                } else if (visits == 2) {
+                    valid &= clip == Rect(41, Top + 33, 7, 5);
+                    // The headless screen starts with GS_REDRAW_ALL. Inject
+                    // at the acceptance boundary after Flag_Cell's checks.
+                    inbox->Flag(Terrain_Stamp(*TacticalMap), 1, 1);
+                    valid &= !TacticalMap->CellRedrawCount;
+                } else if (visits == 3) {
+                    valid &= clip == Tile_Area(*TacticalMap, Cell(1, 1));
+                } else valid = false;
+                return true;
+            }
+        };
+        TerrainTypeClass type("QUEUE");
+        type.IsAnimated = false;
+        PaintRequest probe;
+        probe.Class = &type;
+        probe.PositionCoord = Coord(Cell(1, 1));
+        probe.IsActive = probe.IsDown = true;
+        probe.IsInLimbo = false;
+        probe.Strength = 10;
+        auto& layer = DisplayClass::Layer[LAYER_GROUND];
+        CHECK(!layer.Count() && layer.Submit(&probe, false));
+        struct Cleanup {
+            LayerClass& layer;
+            PaintRequest& probe;
+            ~Cleanup() {
+                layer.Clear();
+                probe.Layer = LAYER_NONE;
+                probe.IsActive = probe.IsDown = false;
+                probe.Class = nullptr;
+            }
+        } cleanup{layer, probe};
+        probe.Layer = LAYER_GROUND;
+        Tactical::DirtyAreas.Reset_Active();
+        tactical.CellRedrawCount = 0;
+        tactical.TacPixelX = tactical.LastTacPixelX = -48;
+        tactical.TacPixelY = tactical.LastTacPixelY = 12;
+        Map.PlayRect = Rect(0, 0, 1, 1);
+        tactical.IsFirstRender = false;
+        tactical.Register_Dirty_Area({4, 4, 13, 9}, false);
+        CHECK(AlphaBuffer->Fill(42));
+        for (int pass = 1; pass <= 4; ++pass) {
+            tactical.IsToRedraw = false;
+            tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            tactical.Render(CompositeSurface, false, DRAW_PASS_BACKGROUND);
+            CHECK(!TerrainInbox::Current() && probe.valid && probe.visits == (pass < 4 ? pass : 3));
+            CHECK(Tactical::DirtyAreas.Count() == (pass == 1));
+            CHECK(tactical.CellRedrawCount == (pass == 2));
+            if (pass == 1) {
+                CHECK(Tactical::DirtyAreas[0].Area == Rect(41, 33, 7, 5) && Tactical::DirtyAreas[0].IsToRefreshShroud);
+                CHECK(*reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({42, 34})) == 42);
+            } else if (pass == 2) {
+                CHECK(tactical.CellRedraw[0] == &cell);
+                CHECK(*reinterpret_cast<unsigned short*>(AlphaBuffer->Get_Buffer_Offset({42, 34})) == 127);
+            }
+        }
+        tactical.CellRedraw[0] = nullptr;
+        std::puts("PASS real terrain draw callback: later rectangle, shroud, cell-only delivery and quiet fourth pass.");
+        return true;
+    }
+
+    bool Check_Pass(Pass pass, const SHPStruct& shape, bool prepare = false)
     {
         const bool overhang = pass == Pass::Overhang;
         const bool pan = pass == Pass::Pan, multi = pass == Pass::Multi || overhang;
@@ -1173,6 +1652,20 @@ struct Fixture {
         cell.SmudgeData = multi ? 1 : 0;
         smudge.ImageData = &shape;
         smudge.Width = multi ? 2 : 1;
+        if (prepare) {
+            const auto id = cell.Fetch_CellID();
+            const auto sample = TerrainSample::At(tactical, id, YR::ECS::TerrainBand::Point::From(id.X, id.Y));
+            const auto* whole = sample.Bounds(tactical, cell);
+            CHECK(whole && cell.Cell_Render_Rect_At(whole) == cell.Cell_Render_Rect());
+            CHECK(cell.Cell_Render_Rect_At(whole, false) == cell.Cell_Render_Rect(false));
+            auto stale = sample;
+            ++stale.id.X;
+            CHECK(!stale.Bounds(tactical, cell));
+            const auto oldHeight = cell.Height;
+            cell.Height = 3;
+            CHECK(cell.Cell_Render_Rect_At(whole) == cell.Cell_Render_Rect());
+            cell.Height = oldHeight;
+        }
         if (overhang) {
             CHECK(!cell.Cell_Render_Rect(false).Is_Overlapping(crop));
             CHECK(cell.Cell_Render_Rect().Is_Overlapping(crop));
@@ -1200,7 +1693,19 @@ struct Fixture {
                 CHECK(bool(mask) == capture);
                 Raster::ClearShroudRect(*AlphaBuffer, {47, 32 - Top, 3, 3});
             }
-            tactical.Render_Tiles(pan ? stripX : RECT_NONE, pan ? stripY : RECT_NONE, full);
+            if (capture && prepare) {
+                tactical.LastTacPixelX = tactical.TacPixelX + (pan ? 5 : 0);
+                tactical.LastTacPixelY = tactical.TacPixelY + (pan ? 2 : 0);
+                Prepare_Terrain(tactical, [] { return true; });
+                const auto& work = terrainPlan<Rect>;
+                const auto stamp = Terrain_Stamp(tactical);
+                CHECK(work && work->Pan(stamp) && work->Background(stamp));
+                TerrainWork::ReadScope reading(work.get());
+                const auto& motion = work->Geometry();
+                tactical.Render_Tiles(motion.xStrip, motion.yStrip, full);
+            } else {
+                tactical.Render_Tiles(pan ? stripX : RECT_NONE, pan ? stripY : RECT_NONE, full);
+            }
             CHECK(!Is_Sprite_Capture_Active(TileSurface) && !batch.terrainSurface);
             CHECK(Shroud_Deferred() == (capture && pass == Pass::Shroud));
             if (capture && pass == Pass::Full) {
@@ -1517,6 +2022,16 @@ struct Fixture {
         return true;
     }
 
+    // These checks replace DRAW_PASS_BACKGROUND with a reference copy.
+    // Consume the real PAN transaction first, including the redraw decision.
+    bool TakeManualPan(bool expectedFull = false)
+    {
+        bool full = false;
+        CHECK(terrainHandoff.Take(tactical, Terrain_Stamp(tactical), full));
+        CHECK(full == expectedFull);
+        return true;
+    }
+
     bool Check_Color_Pan()
     {
         constexpr unsigned view = Width * (Height - Top), border = Width * Top;
@@ -1589,6 +2104,8 @@ struct Fixture {
                 CHECK(TileSurface->Unlock());
             }
             batch.frameActive = true;
+            const auto stamp = Terrain_Stamp(tactical);
+            YR::ECS::groundAudience.Begin(stamp.audience, stamp.fog);
             CHECK(Begin_Terrain_Frame(View, false) && copy() && publish(Width * Height, 0));
             return true;
         };
@@ -1611,6 +2128,7 @@ struct Fixture {
             SurfaceWork work;
             surfaceWork = &work;
             tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            CHECK(TakeManualPan());
             if (edit) {
                 const auto ink = static_cast<unsigned short>(blue + 97 * step);
                 const Point2D p = step ? Point2D(step % Width, sign > 0 ? Top : Height - 1) : Point2D(47, 40);
@@ -1706,7 +2224,7 @@ struct Fixture {
         return true;
     }
 
-    bool Check_Terrain_Restore()
+    bool Check_Terrain_Restore(bool prepare = false)
     {
         Clear_Batch();
         published.commands.clear();
@@ -1764,8 +2282,15 @@ struct Fixture {
         CHECK(background(full) && pixel(3, Top) == 0xf800 && background(0));
         Release_Sprite_Device();
         CHECK(background(full) && background(0));
+        if (prepare) {
+            tactical.LastTacPixelX = tactical.TacPixelX + 2;
+            Prepare_Terrain(tactical, [] { return true; });
+            CHECK(terrainPlan<Rect> && terrainPlan<Rect>->Pending());
+        }
+        auto* tileBeforeLoss = TileSurface;
         Invalidate_Terrain_Frame();
         CHECK(background(full) && background(0));
+        if (prepare) CHECK(tileBeforeLoss == TileSurface && !terrainPlan<Rect>->Pending());
         Forget_Sprite_Surface(CompositeSurface);
         CHECK(background(full) && background(0));
         Clear_Batch();
@@ -1807,6 +2332,7 @@ struct Fixture {
             SurfaceWork work;
             surfaceWork = &work;
             tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            CHECK(TakeManualPan());
             if (between) *between = 0x1234;
             const bool copied = copy();
             surfaceWork = nullptr;
@@ -1930,6 +2456,7 @@ struct Fixture {
         // the terrain commands twice, then submit only the newest picture.
         for (int i = 0; i != 2; ++i) {
             tactical.Render(CompositeSurface, true, DRAW_PASS_PAN);
+            CHECK(TakeManualPan(true));
             LogicalSurface = TileSurface;
             tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
             SurfaceWork work;
@@ -1995,6 +2522,7 @@ struct Fixture {
             SurfaceWork work;
             surfaceWork = &work;
             tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
+            CHECK(TakeManualPan());
             const bool copied = blit();
             surfaceWork = nullptr;
             CHECK(copied && work.blit.calls == 0);
@@ -2434,6 +2962,8 @@ int main(int argc, char** argv)
 {
     if ((argc != 2 && argc != 3) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
+    const bool onlyPlan = argc == 3 && !std::strcmp(argv[2], "--terrain-plan");
+    if (onlyPlan) SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
     YR::Simd::Initialize("Auto");
     SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
@@ -2449,11 +2979,11 @@ int main(int argc, char** argv)
     RulesClass rules;
     Rule = &rules;
     Tactical tactical;
-    if (!Check_Diamond_Storage() || !Check_Coast_Masks() || !Check_Pending_Targets() || !Check_Initial_Background(*device.Get(), *context.Get()) ||
+    if (!onlyPlan && (!Check_Diamond_Storage() || !Check_Coast_Masks() || !Check_Pending_Targets() || !Check_Initial_Background(*device.Get(), *context.Get()) ||
         !Check_Dense_Window(*device.Get(), *context.Get()) ||
         !Check_Background_Blit(800, {0, 16, 632, 568}) ||
-        !Check_Background_Blit(641, {3, 16, 632, 568})) return 1;
-    std::puts("PASS 632x568 pan: one probe, solid 0/0, odd stride sparse 1/6 visible pixels, redraw and escaped pointers.");
+        !Check_Background_Blit(641, {3, 16, 632, 568}))) return 1;
+    if (!onlyPlan) std::puts("PASS 632x568 pan: one probe, solid 0/0, odd stride sparse 1/6 visible pixels, redraw and escaped pointers.");
     TacticalRect = TacticalDimensions = View;
     std::unique_ptr<DSurface> tile(DSurface::Create_Memory_Surface(Width, Height));
     std::unique_ptr<DSurface> composite(DSurface::Create_Memory_Surface(Width, Height));
@@ -2487,7 +3017,7 @@ int main(int argc, char** argv)
         c.TileBrightness = 860;
     }
     Fixture fixture{*device.Get(), *context.Get(), tactical, cells[0], smudge};
-    {
+    if (!onlyPlan) {
         // Cell (1,1) projects to (-30,30). Crop its centre and sample the
         // original TMP offsets at row 14, including a one-pixel shift.
         const auto oldRect=Map.PlayRect;
@@ -2512,7 +3042,13 @@ int main(int argc, char** argv)
         Map.PlayRect=oldRect;
         std::puts("PASS TMP slope shadow depth and panning.");
     }
-    bool ok = fixture.Check_Command_Bar(0) && fixture.Check_Command_Bar(3) &&
+    // Check_Terrain_Restore expects the original empty play rectangle.
+    // The comparisons below deliberately map a real cell and read raw pixels.
+    bool ok = onlyPlan ? (fixture.Check_Native_Bands() && fixture.Check_Shroud_Edge() &&
+        fixture.Check_Terrain_Restore(true) &&
+        fixture.Check_Terrain_Plan(cells[1]) && fixture.Check_Request_Order() && fixture.Check_Late_Requests() &&
+        fixture.Check_Pan_Handoff(true) && fixture.Check_Pan_Handoff(false)) :
+        fixture.Check_Command_Bar(0) && fixture.Check_Command_Bar(3) &&
         fixture.Check_Visible_Base() && fixture.Check_Color_Pan() && fixture.Check_Terrain_Restore() &&
         fixture.Check_Pan_Base(View) &&
         fixture.Check_Pan_Base(Rect(3, Top, Width - 6, Height - Top));
@@ -2521,19 +3057,20 @@ int main(int argc, char** argv)
         Shape shape(rle);
         for (Pass pass : {Pass::Full, Pass::Dirty, Pass::CellRedraw, Pass::Pan, Pass::Multi,
                 Pass::Overhang, Pass::Overlap, Pass::Shroud}) {
+            if (onlyPlan && pass != Pass::Dirty && pass != Pass::CellRedraw && pass != Pass::Pan && pass != Pass::Overhang) continue;
             image.record.IsHasExtraData = pass == Pass::Overlap;
-            if (!(ok = fixture.Check_Pass(pass, shape.file))) {
+            if (!(ok = fixture.Check_Pass(pass, shape.file, onlyPlan))) {
                 std::fprintf(stderr, "Failed pass %d, RLE=%d\n", static_cast<int>(pass), rle);
                 break;
             }
         }
         image.record.IsHasExtraData = false;
-        if (ok) ok = fixture.Check_Retained(shape.file);
+        if (ok && !onlyPlan) ok = fixture.Check_Retained(shape.file);
         smudge.ImageData = nullptr;
         if (!ok) break;
     }
-    if (ok && argc == 3) ok = fixture.Check_Originals(argv[2]);
-    if (ok) ok = fixture.Check_Removal();
+    if (ok && !onlyPlan && argc == 3) ok = fixture.Check_Originals(argv[2]);
+    if (ok && !onlyPlan) ok = fixture.Check_Removal();
     batch.frameActive = false;
     Clear_Batch();
     published.commands.clear();
@@ -2548,6 +3085,10 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
+    if (onlyPlan) {
+        std::printf("PASS prepared terrain on %s: invalidation, RLE and raw tile/dirty/pan GPU replay against CPU.\n", argv[1]);
+        return 0;
+    }
     std::printf("PASS terrain smudges: retained command bar, visible RGB565 reuse and escaped writes, sparse base restore, solid pan, RLE/raw, retained foreground removal, pan/reverse/clip, ring resets, "
         "full/dirty/cell, 2x2 removal, depth, order, shroud and replay on %s.\n", argv[1]);
     return 0;

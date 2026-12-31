@@ -4,6 +4,7 @@
 #include "client_binding.h"
 #include "optional_policies.h"
 #include "observer_sight.h"
+#include "game/ecs/world_lifetime.h"
 #include "yrpp_b_native.h"
 #include <array>
 #include "cell.h"
@@ -215,6 +216,17 @@ bool RosterObserver()
     return lobby && lobby->ViewingObserverSeat(PlayerPtr->HeapID);
 }
 
+// The spectator's local PlayerPtr stays put. Publish the actual sight
+// audience before callbacks can paint or finish the previous raster.
+static void SetAudience(int slot, uint32_t mask, bool changed = false) noexcept
+{
+    if (slot < 0) mask = 0;
+    if (!changed && viewed == slot && participants == mask) return;
+    viewed = slot;
+    participants = mask;
+    YR::ECS::RetireWorldViews();
+}
+
 Sight* Capture(const HouseClass* owner)
 {
     if (!owner || !Watching() || unsigned(owner->HeapID)>=32u || !owner->Class ||
@@ -229,7 +241,7 @@ Sight* Capture(const HouseClass* owner)
                 state.shared.resize(MAP_CELL_TOTAL);
                 sharedTiles=state.shared.data();
             }
-        } catch (...) { trackSight=false; viewed=-1; return nullptr; }
+        } catch (...) { trackSight=false; SetAudience(-1, 0); return nullptr; }
     }
     return cells.data();
 }
@@ -372,8 +384,7 @@ bool Configure(const YR_SidebarConfigV2* config)
     staged={};
     Hide();
     trackSight=false;
-    viewed=-1;
-    participants=0;
+    SetAudience(-1, 0);
     sharedTiles=nullptr;
     state = {};
     const auto* hud = Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD",1);
@@ -551,14 +562,28 @@ static void Center(const HouseClass* owner)
     TacticalMap->Set_Tactical_Position(base.As_Coord());
     Map.Flag_To_Redraw(GS_REDRAW_ALL);
 }
-static void RefreshPerspective()
+static uint32_t SightMask(const HouseClass& owner) noexcept
 {
-    if (localOwner!=viewed) ClearLocalView();
+    return state.allies ? owner.Allied_House_Mask() : owner.Spy_Mask();
+}
+
+static void RefreshPerspective(int slot, bool replaceLocal = false)
+{
+    const auto* owner = unsigned(slot) < 32u && slot < Houses.Count() ? Houses[slot] : nullptr;
+    if (!owner) slot = -1;
+    const bool reset = localOwner >= 0 && (replaceLocal || localOwner != slot);
+    if (reset) ClearLocalView();
+    SetAudience(slot, owner ? SightMask(*owner) : 0, reset);
     if (Battle::Enabled(YR_B_REDRAW))
         Battle::Scene(YR_B_REDRAW,0,-1,-1,{},{0,0,0,0,0,0,viewed},1,1,1);
-    // Only an observer or alliance mask switch invalidates every radar
-    // pixel. Ordinary sight deltas use Radar_Cell for the affected tile.
+#if defined(YR_X64_DX11)
+    // Several input events can precede one frame. Sample the final owner
+    // inside the active render scope, never inside an extension callback.
+    YR::Display::radarViewDirty = true;
+    Map.Redraw_Radar(true);
+#else
     if (MainWindow && Map.RadarSurface) Map.Complete_Radar_Refresh();
+#endif
     Map.Flag_To_Redraw(GS_REDRAW_ALL);
 }
 static int ReadView(int slot,int x,int y,YR_BViewStateV1* out) noexcept {
@@ -584,21 +609,27 @@ static int EditView(unsigned mode,YR_BHouseV1* owner,int x,int y,int radius) noe
             auto key=Battle::HouseKey(Houses[slot]);
             if (key.id!=owner->id || key.generation!=owner->generation) return 0;
         }
-        ClearLocalView();
-        viewed=slot;
-        participants=slot<0 ? 0 : state.allies ? Houses[slot]->Allied_House_Mask() : Houses[slot]->Spy_Mask();
-        RefreshPerspective();
+        RefreshPerspective(slot, true);
         return 1;
     }
-    if (mode==YR_B_VIEW_REFRESH) { RefreshPerspective(); return 1; }
-    if (mode==YR_B_VIEW_RESET) { ClearLocalView(); return 1; }
+    if (mode==YR_B_VIEW_REFRESH) { RefreshPerspective(viewed); return 1; }
+    if (mode==YR_B_VIEW_RESET) {
+        if (localOwner >= 0) {
+            ClearLocalView();
+            YR::ECS::RetireWorldViews();
+        }
+        return 1;
+    }
     if (unsigned(viewed)>=32 || viewed!=owner->slot || unsigned(viewed)>=unsigned(Houses.Count())) return 0;
     const auto key=Battle::HouseKey(Houses[viewed]);
     if (!key.generation || key.generation!=owner->generation || key.id!=owner->id) return 0;
     if (mode==YR_B_VIEW_COVER || mode==YR_B_VIEW_REVEAL) {
+        const int shade = mode == YR_B_VIEW_COVER ? 2 : 0;
+        if (localOwner == viewed && localDefault == shade && !localCoverage) return 1;
         ClearLocalView();
-        localOwner=viewed;
-        localDefault=mode==YR_B_VIEW_COVER ? 2 : 0;
+        localOwner = viewed;
+        localDefault = shade;
+        YR::ECS::RetireWorldViews();
         return 1;
     }
     if ((mode!=YR_B_VIEW_ADD && mode!=YR_B_VIEW_REMOVE) ||
@@ -609,12 +640,16 @@ static int EditView(unsigned mode,YR_BHouseV1* owner,int x,int y,int radius) noe
         catch (...) { return 0; }
     }
     localOwner=viewed;
+    bool changed = false;
     // A newly requested disk needs a separate counter at each cell to
     // preserve overlaps. Only on explicit input, at most 81x81 candidates.
     for (int dy=-radius;dy<=radius;++dy) for (int dx=-radius;dx<=radius;++dx) {
         if (dx*dx+dy*dy>radius*radius || unsigned(x+dx)>=MAP_CELL_W || unsigned(y+dy)>=MAP_CELL_H) continue;
-        localCoverage[x+dx+MAP_CELL_W*(y+dy)].Change(mode==YR_B_VIEW_REMOVE);
+        changed |= localCoverage[x+dx+MAP_CELL_W*(y+dy)].Change(mode==YR_B_VIEW_REMOVE);
     }
+    // Once per explicit edit that crossed a coverage boundary, never
+    // per sampled tile or on regular movement of a sight provider.
+    if (changed) YR::ECS::RetireWorldViews();
     return 1;
 }
 static bool ClickPlayer(int x,int y)
@@ -644,9 +679,7 @@ bool Mouse(int x,int y,bool left)
     auto* owner = Current();
     if (!left) {
         if (trackSight && owner && unsigned(owner->HeapID)<32u) {
-            viewed=viewed==int(owner->HeapID) ? -1 : int(owner->HeapID);
-            participants=viewed<0 ? 0 : state.allies ? owner->Allied_House_Mask() : owner->Spy_Mask();
-            RefreshPerspective();
+            RefreshPerspective(viewed == int(owner->HeapID) ? -1 : int(owner->HeapID));
         }
         return true;
     }
@@ -654,16 +687,14 @@ bool Mouse(int x,int y,bool left)
     if (!state.expanded || local < 24) {
         state.expanded = !state.expanded;
         if (state.expanded) Start();
-        else if (viewed>=0) { viewed=-1; RefreshPerspective(); }
+        else if (viewed>=0) RefreshPerspective(-1);
     } else if (local < 48 || local >= state.bounds.Width-24) {
         const int count = (std::min)(8,Map.DiplomacyNumHouses);
         if (count<=0) return true;
         state.player = (state.player + (local < 48 ? count-1 : 1)) % count;
         if (viewed>=0) {
             auto* selected=Current();
-            viewed=selected && unsigned(selected->HeapID)<32u ? int(selected->HeapID) : -1;
-            participants=viewed<0 ? 0 : state.allies ? selected->Allied_House_Mask() : selected->Spy_Mask();
-            RefreshPerspective();
+            RefreshPerspective(selected ? int(selected->HeapID) : -1);
         }
         state.offset[0] = state.offset[1] = 0;
     } else Center(owner);
@@ -708,10 +739,12 @@ bool Draw()
 {
     Spread();
     auto* owner = Current();
-    if (!owner && viewed>=0) { viewed=-1; RefreshPerspective(); }
-    if (owner && viewed>=0 && state.allies && participants!=owner->Allied_House_Mask()) {
-        participants=owner->Allied_House_Mask();
-        RefreshPerspective();
+    if (viewed >= 0) {
+        // The public view command can follow someone other than the
+        // inventory card. Alliance changes belong to the sight owner.
+        const auto* watched = Watching() && viewed < Houses.Count() ? Houses[viewed] : nullptr;
+        if (!watched) RefreshPerspective(-1);
+        else if (participants != SightMask(*watched)) RefreshPerspective(viewed);
     }
     const auto panel = PanelLayout::Make(YR::Display::Battlefield_Screen_Left(),TacticalRect.Y,
         HudWidth(),YR::Display::Battlefield_Screen_Height(),state.expanded);

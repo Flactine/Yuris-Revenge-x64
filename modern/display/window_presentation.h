@@ -91,14 +91,19 @@ public:
     // size of a successfully presented frame, or an empty size on failure.
     using Present = SIZE (*)(void* context, HWND window, SIZE client, const FrameSource& source, FrameIntent intent);
 
-    bool Attach(HWND window, SIZE logical, Present present, void* context, FrameReader reader = nullptr)
+    using SizeChanged = void (*)() noexcept;
+    bool Attach(HWND window, SIZE logical, Present present, void* context, FrameReader reader = nullptr,
+        SizeChanged sizeChanged = nullptr)
     {
         if (ownerThread_ != GetCurrentThreadId() || !window || logical.cx <= 0 || logical.cy <= 0 || !present
             || GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId()) return false;
+        RECT client{};
+        if (!IsIconic(window) && !GetClientRect(window, &client)) return false;
         {
             const std::lock_guard lock(mutex_);
             if (endpoint_.window) return false;
-            endpoint_ = {window, logical, present, context, ++attachment_, reader};
+            endpoint_ = {window, logical, present, context, ++attachment_, reader, sizeChanged,
+                {client.right, client.bottom}};
         }
         InvalidateRect(window, nullptr, FALSE);
         return true;
@@ -122,20 +127,30 @@ public:
         if (endpoint_.window == window) endpoint_.allowUpscale = allow;
     }
 
-    void On_Size(HWND window, WPARAM reason) const
+    void On_Size(HWND window, WPARAM reason)
     {
-        if (reason != SIZE_MINIMIZED && Is_Attached(window)) {
+        if (!window || ownerThread_ != GetCurrentThreadId()) return;
+        RECT client{};
+        if (reason != SIZE_MINIMIZED && !GetClientRect(window, &client)) return;
+        if (Observe_Client(window, {client.right, client.bottom}) && reason != SIZE_MINIMIZED)
             InvalidateRect(window, nullptr, FALSE);
-        }
     }
 
     bool Map_Client_Point(HWND window, POINT point, MappedPoint& result) const
     {
         const auto endpoint = Read_Endpoint(window);
-        if (!endpoint.window || IsIconic(window)) return false;
-        const RECT viewport = Client_Viewport(window, endpoint.logical, endpoint.allowUpscale);
-        if (IsRectEmpty(&viewport)) return false;
+        if (!endpoint.window) return false;
+        RECT client{};
+        if (IsIconic(window) || !GetClientRect(window, &client) || IsRectEmpty(&client)) {
+            result = {};
+            return true; // Attached: never fall through to raw physical clicks.
+        }
+        const RECT viewport = Fit_Viewport({client.right, client.bottom}, endpoint.logical, endpoint.allowUpscale);
         result = Map_Viewport_Point(viewport, endpoint.logical, point);
+        // Releases and polling still get clamped coordinates. New presses
+        // and hover must wait for the actual, successfully displayed fit.
+        if (endpoint.pending || endpoint.client.cx != client.right || endpoint.client.cy != client.bottom)
+            result.inside = false;
         return true;
     }
 
@@ -181,7 +196,7 @@ private:
     DispatchResult Dispatch(HWND window, FrameIntent intent, const FrameSource* overrideSource)
     {
         if (ownerThread_ != GetCurrentThreadId()) return DispatchResult::Unattached;
-        const auto endpoint = Read_Endpoint(window);
+        auto endpoint = Read_Endpoint(window);
         if (!endpoint.window || GetWindowThreadProcessId(window, nullptr) != ownerThread_)
             return DispatchResult::Unattached;
         if (!overrideSource && !endpoint.reader) return DispatchResult::NoReader;
@@ -192,6 +207,13 @@ private:
         RECT client{};
         if (!GetClientRect(window, &client) || IsRectEmpty(&client)) return DispatchResult::Busy;
 
+        // A native host can defer WM_SIZE. Observe the actual client too,
+        // before acquiring pixels or assigning a presentation identity.
+        if (endpoint.client.cx != client.right || endpoint.client.cy != client.bottom) {
+            if (!Observe_Client(window, {client.right, client.bottom})) return DispatchResult::Unattached;
+            endpoint = Read_Endpoint(window);
+            if (!endpoint.window) return DispatchResult::Unattached;
+        }
         const PaintScope paint(painting_);
         if (intent != FrameIntent::Repaint) ValidateRect(window, nullptr);
         const FrameSource reader(endpoint.reader);
@@ -199,7 +221,10 @@ private:
             overrideSource ? *overrideSource : reader, intent);
         if (logical.cx > 0 && logical.cy > 0) {
             const std::lock_guard lock(mutex_);
-            if (endpoint_.attachment == endpoint.attachment) endpoint_.logical = logical;
+            if (endpoint_.attachment == endpoint.attachment && endpoint_.viewport == endpoint.viewport) {
+                endpoint_.logical = logical;
+                endpoint_.pending = false;
+            }
         }
         return DispatchResult::Dispatched;
     }
@@ -211,6 +236,10 @@ private:
         void* context{};
         std::uint64_t attachment{};
         FrameReader reader{};
+        SizeChanged sizeChanged{};
+        SIZE client{};
+        std::uint64_t viewport{};
+        bool pending{};
         bool allowUpscale = true;
     };
 
@@ -228,11 +257,21 @@ private:
         return endpoint_.window == window ? endpoint_ : Endpoint{};
     }
 
-    static RECT Client_Viewport(HWND window, SIZE logical, bool allowUpscale)
+    bool Observe_Client(HWND window, SIZE client)
     {
-        RECT client{};
-        if (!GetClientRect(window, &client)) return {};
-        return Fit_Viewport({client.right, client.bottom}, logical, allowUpscale);
+        SizeChanged notify{};
+        {
+            const std::lock_guard lock(mutex_);
+            if (endpoint_.window != window) return false;
+            if (endpoint_.client.cx == client.cx && endpoint_.client.cy == client.cy) return true;
+            endpoint_.client = client;
+            endpoint_.pending = true;
+            ++endpoint_.viewport; // A -> B -> A, including minimize/restore.
+            notify = endpoint_.sizeChanged;
+        }
+        // WM_SIZE may re-enter from a DXGI call. Never join a worker here.
+        if (notify) notify();
+        return true;
     }
 
     const DWORD ownerThread_ = GetCurrentThreadId();

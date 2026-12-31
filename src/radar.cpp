@@ -2241,6 +2241,13 @@ void RadarClass::Render_Radar(void)
 	}
 
 #endif
+#if defined(YR_X64_DX11)
+	// Keep the request while a movie or the player list covers the map.
+	// Only a change of audience needs the whole radar, never a camera pan.
+	const bool resample_view = YR::Display::radarViewDirty && is_tactical &&
+		MainWindow && PlayerPtr && RadarSurface && BackgroundSurface && RadarTrackingTable;
+	if (resample_view) FullRedraw = IsToRedraw = true;
+#endif
 	if (FullRedraw) {
 		OldRadarViewRect = RadarViewRect;
 	}
@@ -2251,6 +2258,15 @@ void RadarClass::Render_Radar(void)
 		}
 
 		Plot_Radar_Background();
+#if defined(YR_X64_DX11)
+		if (resample_view) {
+			// Reuse the normal dirty rectangle loop for both the CPU and
+			// command-backed maps. It also covers all previously queued dots.
+			YR::Display::radarViewDirty = false;
+			CellRedrawRect = RadarSurface->Get_Rect();
+			PixelStack.Clear();
+		}
+#endif
 
 		bool moved = false;
 		if (OldRadarViewRect != RadarViewRect) {

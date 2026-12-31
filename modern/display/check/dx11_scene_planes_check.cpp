@@ -19,6 +19,7 @@
 extern Rect TacticalDimensions;
 #include "game/gpu_sprite_test.h"
 #include "game/gpu_world_frame.h"
+#include "display/render_budget.h"
 #include "game/common_scenario.h"
 #include "display/check/actor_replay.h"
 #include "display.h"
@@ -860,6 +861,20 @@ int CheckPublication(Device& owner)
         !published.depth.empty() || frame.pixels != base || frame.pitch != pitch || base[spark] != before) {
         dest->Unlock();
         return Fail("borrowed recovery", "failed allocation consumed the pending scene");
+    }
+    // A renderer switch can be the next reader after failed hardware
+    // recovery. A second allocation failure must leave the retry intact.
+    failReplayAllocation = true;
+    const auto versionBeforeRetry = published.publication.Version();
+    const bool wasGPU = std::exchange(renderBudget.useGPU, false);
+    const bool stalled = Try_Present_Sprites(unavailable, frame, false, error);
+    renderBudget.useGPU = wasGPU;
+    failReplayAllocation = false;
+    if (!stalled || error != E_OUTOFMEMORY || published.publication.Version() != versionBeforeRetry ||
+        published.surface != dest.get() || published.commands.size() != commandCount || !published.depth.empty() ||
+        frame.pixels != base || frame.pitch != pitch || base[spark] != before) {
+        dest->Unlock();
+        return Fail("switched recovery", "allocation failure lost commands or changed borrowed pixels");
     }
     const bool handled = Try_Present_Sprites(unavailable, frame, true, error);
     const bool recovered = !handled && FAILED(error) && published.commands.empty() &&
@@ -2290,8 +2305,9 @@ int main(int argc, char** argv)
     Device owner;
     if (argc == 2 && std::strcmp(argv[1], "--bench-validation") == 0)
         return CheckLayers(owner, 192, 1, false, LayerTest::Validate) || CheckLayers(owner, 4096, 1, false, LayerTest::Validate);
-    bool publication = false;
+    bool publication = false, worldFrameOnly = false;
 #ifdef YR_MODERN_BUILD
+    worldFrameOnly = argc == 3 && std::strcmp(argv[2], "--world-frame") == 0;
     const bool sealed = argc == 3 && std::strcmp(argv[2], "--bench-publication-sealed") == 0;
     publication = sealed || (argc == 3 && std::strcmp(argv[2], "--bench-publication") == 0);
 #endif
@@ -2306,8 +2322,8 @@ int main(int argc, char** argv)
     const bool bench = retainedFirst || (argc == 3 && std::strcmp(argv[2], "--bench") == 0);
     const bool hardware = argc >= 2 && std::strcmp(argv[1], "hardware") == 0;
     const bool timing = bench || queue || cameras || terrain || motion || prepare || medium || publication;
-    if ((!timing && argc != 2) || (!hardware && std::strcmp(argv[1], "warp") != 0)) {
-        return Fail("dx11_scene_planes_check", "expected --bench-validation or warp/hardware [--bench | --bench-retained-first | --bench-queue | --bench-queue-first | --bench-cameras | --bench-terrain | --bench-motion | --bench-prepare[-1080] | --bench-publication[-sealed] (game-linked)]");
+    if ((!timing && !worldFrameOnly && argc != 2) || (!hardware && std::strcmp(argv[1], "warp") != 0)) {
+        return Fail("dx11_scene_planes_check", "expected --bench-validation or warp/hardware [--world-frame | --bench | --bench-retained-first | --bench-queue | --bench-queue-first | --bench-cameras | --bench-terrain | --bench-motion | --bench-prepare[-1080] | --bench-publication[-sealed] (game-linked)]");
     }
     const auto driver = hardware ? D3D_DRIVER_TYPE_HARDWARE : D3D_DRIVER_TYPE_WARP;
     const auto status = owner.Create(driver, timing);
@@ -2316,6 +2332,12 @@ int main(int argc, char** argv)
         return hardware ? 77 : 1;
     }
 #ifdef YR_MODERN_BUILD
+    if (worldFrameOnly) {
+        Set_Native_Scene_Plane_Checks(CountUpload, AllowAllocation);
+        if (CheckPublication(owner) || CheckWorldFrameTransitions() || CheckFrameOverlays(owner)) return 1;
+        std::puts("PASS sealed frame, terrain versions, color/Z/alpha, fog loan, overlay and CPU replay.");
+        return 0;
+    }
     if (publication) return BenchmarkPublication(owner, sealed);
 #endif
     if (cameras) return CheckLayers(owner, 192, hardware ? 201 : 41, false, LayerTest::Cameras);

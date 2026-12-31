@@ -34,6 +34,7 @@
 #include "dsurface.h"
 #include "tactical.h"
 #include "game/battlefield_camera.h"
+#include "game/battle_capture.h"
 #include "display/battle_presentation.h"
 #include "game/ares_ui.h"
 #include "game/extensions/cameo_fallback.h"
@@ -303,15 +304,16 @@ void SupersChanged() { SWBar::Changed(); }
 
 bool UIWheel(int x, int y, bool up)
 {
-    if (Choices::Tree::t.active && UIInteractive() && !PlatformMenuOpen()) return Choices::Wheel(up);
-    return UIInteractive() && (PlatformMenuOpen() || Battle::Labels::Pointer(x,y,up ? 1 : -1) || WidgetInput(x,y,0) || Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) || LineCards::Wheel(x,y,up) ||
+    if (!YR::Display::battleCapture.InputReady() || !UIInteractive()) return false;
+    if (Choices::Tree::t.active && !PlatformMenuOpen()) return Choices::Wheel(up);
+    return (PlatformMenuOpen() || Battle::Labels::Pointer(x,y,up ? 1 : -1) || WidgetInput(x,y,0) || Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) || LineCards::Wheel(x,y,up) ||
         SelectedDisplay::Input(x, y, up ? 5 : 6, false, false) || SWBar::Hit(x, y));
 }
 bool UIInput(unsigned key, int x, int y)
 {
     const auto code = key & 0xff;
     if (key && code != KN_LMOUSE && code != KN_RMOUSE) return false;
-    if (!UIInteractive()) { CancelUIInput(); return false; }
+    if (!YR::Display::battleCapture.InputReady() || !UIInteractive()) { CancelUIInput(); return false; }
     if (!key) {
         if (PlatformMenu::Pointer(x,y,0)) return true;
         if (Choices::Tree::t.active) {Choices::Tree::Move(x,y);return true;}

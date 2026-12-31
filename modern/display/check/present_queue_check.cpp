@@ -6,6 +6,17 @@
 #include "../game_display.h"
 #include "game/gpu_sprite_test.h"
 #include "game/ares_screenshot.h"
+#include "game/cinema_frame.h"
+#include "game/engine_scenario.h"
+#include "game/save_preview.h"
+#include "tactical.h"
+#include "_tactica.h"
+#include "_rect.h"
+#include "abuffer.h"
+#include "zbuffer.h"
+#include "palette.h"
+#include "game/gpu_panel.h"
+#include <functional>
 #include <array>
 #include <algorithm>
 #include <chrono>
@@ -17,10 +28,20 @@
 #include <d3dcompiler.h>
 #pragma comment(lib, "d3dcompiler.lib")
 
+#if defined(YR_CHECK_CROSS_TICK)
+bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::function<bool()>& readback);
+#endif
+#if defined(YR_CHECK_OBSERVER_VIEW)
+bool Check_Observer_View(bool (*exercise)(bool (*)()));
+#endif
+#if defined(YR_CHECK_VIEWPORT)
+bool Check_Viewport_Selection(HWND, const unsigned&);
+#endif
+
 namespace {
 HRESULT CheckedSwap(IDXGISwapChain&, IDXGISwapChain1*) noexcept;
 BOOL PaintHidden(HWND, const RECT*, HRGN, UINT);
-bool injectMouse{}, checkLayers{}, coverAfterBorrow{};
+bool injectMouse{}, checkLayers{}, coverAfterBorrow{}, replacePageAfterBorrow{};
 unsigned char pointerIndex = 1;
 unsigned short pointerPalette[256]{};
 YR::Display::CursorView FixtureMouse(POINT* point = nullptr) noexcept
@@ -31,10 +52,46 @@ YR::Display::CursorView FixtureMouse(POINT* point = nullptr) noexcept
 }
 }
 
+// Delay submission in this fixture only. A real join must always run the
+// actual work, even on failure cleanup. No racing sleeps or fake GPU output.
+namespace RasterStart {
+bool hold{};
+PTP_WORK pending{};
+void Start(PTP_WORK work) noexcept
+{
+    if (hold && !pending) pending = work;
+    else SubmitThreadpoolWork(work);
+}
+void Release(bool wait = false) noexcept
+{
+    if (auto work = std::exchange(pending, nullptr)) {
+        SubmitThreadpoolWork(work);
+        if (wait) WaitForThreadpoolWorkCallbacks(work, FALSE);
+    }
+}
+void Join(PTP_WORK work, BOOL cancel) noexcept
+{
+    if (work == pending) Release();
+    WaitForThreadpoolWorkCallbacks(work, cancel);
+}
+}
+
 // Only this fixture intercepts DXGI, window invalidation and the input cursor.
 // Device, sprite renderer, actual swap buffers, frame borrow and HUD use the Release paths.
+#if defined(YR_CHECK_VIEWPORT)
+#define YR_DEVICE_HANDOFF_FACTORY
+#include "device_handoff.inc"
+#undef YR_DEVICE_HANDOFF_FACTORY
+#endif
 #define SubmitSwapChain CheckedSwap
+#define SubmitThreadpoolWork RasterStart::Start
+#define WaitForThreadpoolWorkCallbacks RasterStart::Join
 #include "../dx11_presenter.cpp"
+#if defined(YR_CHECK_VIEWPORT)
+#undef YR_CHECK_CREATE_DEVICE
+#endif
+#undef WaitForThreadpoolWorkCallbacks
+#undef SubmitThreadpoolWork
 #undef SubmitSwapChain
 #define RedrawWindow PaintHidden
 #define YR_DX11_PUBLICATION_CHECK
@@ -58,9 +115,9 @@ void PublishHud(unsigned short color);
 HWND window{};
 std::array<std::uint16_t,Width * Height> pixels{};
 DSurface* rasterSource{};
-bool borrowed{}, bad{}, reenter{}, refuseRead{}, compare{};
+bool borrowed{}, bad{}, reenter{}, refuseRead{}, compare{}, coverDuringProbe{};
 unsigned reads{}, probes{}, syncs{}, accepted{}, busy{}, mismatches{};
-unsigned expected = Red;
+unsigned expected = Red, expectedNeighbor = Red;
 int logicalWidth = Width;
 HRESULT probeStatus = S_OK, syncStatus = S_OK;
 long long callUs{};
@@ -86,9 +143,21 @@ bool Match(const ScreenshotFrame& frame)
     }
     auto* row = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(frame.pixels) + Y * frame.pitch);
     auto* hudRow = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(frame.pixels) + HudY * frame.pitch);
-    return (row[X] & 0xffffff) == expected && (row[X + 1] & 0xffffff) == Red &&
+    return (row[X] & 0xffffff) == expected && (row[X + 1] & 0xffffff) == expectedNeighbor &&
         (!compareHud || (hudRow[HudX] & 0xffffff) == expectedHud);
 }
+
+#if defined(YR_CHECK_VIEWPORT)
+enum class SizePump { None, SourceRelease, Swap };
+SizePump sizePump{};
+void PumpSize(SizePump site)
+{
+    if (sizePump != site) return;
+    sizePump = SizePump::None;
+    WindowPresentation::GameWindow.On_Size(window, SIZE_MINIMIZED);
+    WindowPresentation::GameWindow.On_Size(window, SIZE_RESTORED);
+}
+#endif
 
 unsigned hiddenRedraws{};
 bool ReadFrame(const WindowPresentation::FrameConsumer& consume)
@@ -104,7 +173,11 @@ bool ReadFrame(const WindowPresentation::FrameConsumer& consume)
         consume({base, Width, Height, static_cast<std::size_t>(rasterSource->Stride())});
         if (!rasterSource->Unlock()) bad = true;
     } else consume({pixels.data(), logicalWidth, Height, Width * sizeof(std::uint16_t)});
+#if defined(YR_CHECK_VIEWPORT)
+    PumpSize(SizePump::SourceRelease);
+#endif
     if (std::exchange(coverAfterBorrow, false)) display.movie.dialog = window;
+    if (std::exchange(replacePageAfterBorrow, false)) Cover_Battle_Presentation();
     if (std::exchange(replaceHudAfterBorrow, false)) {
         Clear_Battle_Hud();
         // The previous image is sealed. Let two newer HUD publications
@@ -162,6 +235,10 @@ HRESULT CheckedSwap(IDXGISwapChain& chain, IDXGISwapChain1* probe) noexcept
         if (!Paint() || reads != before || p.Finish_Queued_Present() != S_FALSE ||
             p.Resize(Width, Height) != E_UNEXPECTED || p.Redraw() != E_UNEXPECTED) bad = true;
     }
+#if defined(YR_CHECK_VIEWPORT)
+    PumpSize(SizePump::Swap);
+#endif
+    if (probe && std::exchange(coverDuringProbe, false)) Cover_Battle_Presentation();
     const HRESULT fault = std::exchange(probe ? probeStatus : syncStatus, S_OK);
     if (fault != S_OK) return fault;
     const auto start = Clock::now();
@@ -608,6 +685,10 @@ bool CheckQueue(bool warp)
     return true;
 }
 
+#if defined(YR_CHECK_VIEWPORT)
+#include "window_size_handoff.inc"
+#endif
+
 bool CheckGeometryTail()
 {
     if (!YR::Workers::AllowedHelpers()) return true;
@@ -709,26 +790,34 @@ bool CheckCaptureRead()
     return true;
 }
 
-bool CheckWorldOverlap()
+struct FixtureFormat final : DSurface {
+    static void Set565() {
+        RedLeft = BlueLeft = 3;
+        GreenLeft = 2;
+        RedRight = 11;
+        GreenRight = 5;
+        BlueRight = 0;
+        PrimaryColorMode = COLORMODE_565;
+    }
+};
+
+#include "cross_tick_check.inc"
+
+enum class ViewportCheck { None, Window, Device };
+
+bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nullptr, bool crossTick = false,
+    ViewportCheck viewport = ViewportCheck::None)
 {
     auto& p = display.presenter;
     if (!YR::Workers::AllowedHelpers()) {
+        CHECK(!crossTick && viewport == ViewportCheck::None); // A synchronous fallback cannot certify the carry path.
+        if (changeViewer) return changeViewer();
         std::puts("SKIP world overlap: no permitted helper thread; existing synchronous checks still ran.");
         return true;
     }
     CHECK(Dx11Presenter::World_Raster_Enabled());
     CHECK(RasterBins::Mode() != RasterBins::PreparationMode::BeforeLogic);
-    struct Format final : DSurface {
-        static void Set565() {
-            RedLeft = BlueLeft = 3;
-            GreenLeft = 2;
-            RedRight = 11;
-            GreenRight = 5;
-            BlueRight = 0;
-            PrimaryColorMode = COLORMODE_565;
-        }
-    };
-    Format::Set565();
+    FixtureFormat::Set565();
     std::unique_ptr<DSurface> storage(DSurface::Create_Memory_Surface(Width, Height));
     CHECK(storage);
     auto& source = *storage;
@@ -742,6 +831,8 @@ bool CheckWorldOverlap()
             rasterSource = nullptr;
             VisibleSurface = nullptr;
             Clear_Battle_Hud();
+            RasterStart::hold = false;
+            expectedNeighbor = Red;
             hudSubmissionCheck = {};
             compare = compareHud = false;
             YR::PerfHud::presentation.Take();
@@ -756,6 +847,10 @@ bool CheckWorldOverlap()
         // This is the linked queue's real publication, not a second TLS or
         // a stand-in worker. The source callback borrows this memory surface.
         Forget_Sprite_Surface(&source);
+        if (transitionsOnly) {
+            CHECK(battleCapture.Complete(battleCapture.Begin(), &source));
+            battleCapture.Copied(&source, &source);
+        }
         const SpriteLockScope raw(&source);
         auto* base = static_cast<unsigned short*>(source.Lock());
         CHECK(base);
@@ -776,6 +871,24 @@ bool CheckWorldOverlap()
         published.rows.push_back({});
         // A visible real raster command distinguishes this from a raw upload.
         published.commands.push_back({X, Y, 1, 1, 0, 0, 0, 0, 0x07e0, SceneRasterMode::Solid, 0});
+        if (crossTick || viewport != ViewportCheck::None) {
+            // At X the lit sprite changes colour with alpha; a closer Z
+            // sample instead exposes the red background. X+1 is base only.
+            published.rows[0] = {0, 1, SpriteRasterRow::FlatDepth, 100};
+            published.bytes = {1u};
+            published.tables.assign(768, 0u);
+            published.tables[17] = 256;
+            published.tables[257] = 0x001f;
+            published.tables[513] = 0x07e0;
+            published.commands[0] = {X, Y, 1, 1, 0, 0, 256, 0, 0, SceneRasterMode::LitSprite, 0};
+            published.depth.assign(Width * Height, 0xffff);
+            published.alpha.assign(Width * Height, 17);
+            published.depthContent = {0, 0, Width, Height};
+            published.colorPatches.SetSize(Width, Height);
+            published.depthPatches.SetSize(Width, Height);
+            published.alphaPatches.SetSize(Width, Height);
+            expectedNeighbor = Red;
+        }
         published.Close_Foreground();
         stream = published.commands.data();
         expected = expectedHud = Green;
@@ -814,6 +927,241 @@ bool CheckWorldOverlap()
         CHECK(p.Get_Device(device, context) && device && context);
         return true;
     };
+
+#if defined(YR_CHECK_VIEWPORT)
+    if (viewport == ViewportCheck::Device) {
+#include "device_handoff.inc"
+    }
+    if (viewport == ViewportCheck::Window) {
+        RasterStart::hold = true;
+        const auto exchange = [&](bool resize) -> bool {
+            CHECK(begin() && tail.CanContinue() && RasterStart::pending);
+            const auto old = Pending_Battle_Work();
+            const auto before = battleCapture.Output();
+            const auto discardCount = display.overlap.discarded;
+            const auto painted = accepted, borrows = reads;
+            BattlePresentTail next;
+            CHECK(tail.PassTo(next));
+            {
+                BattlePresentScope input(true, &next);
+                CHECK(input.Local() && next.HasPreparationTime());
+                if (resize) {
+                    WindowPresentation::GameWindow.On_Size(window, SIZE_MINIMIZED);
+                    WindowPresentation::GameWindow.On_Size(window, SIZE_RESTORED);
+                } else {
+                    battleCapture.ChangeCamera(false);
+                }
+                // Only the old owner may return the loan. No new work on an
+                // obsolete fit, no waiting or borrowing from the notification.
+                CHECK(RasterStart::pending && !next.HasPreparationTime() && Pending_Battle_Work() == old);
+                CHECK(!battleCapture.InputReady() && battleCapture.Output() != before &&
+                    battleCapture.Read() == before.pixels && battleCapture.Preview(&source));
+                next.Finish();
+                CHECK(released() && !RasterStart::pending && !Pending_Battle_Work());
+                CHECK(display.overlap.discarded == discardCount + 1 && painted == accepted &&
+                    reads == borrows && framePending.load() && published.commands.data() == stream);
+            }
+            // Same source, same HUD, same depth/alpha. A refused source and
+            // an occluded swap must not prematurely confirm the mapping.
+            refuseRead = true;
+            Battle(&tail);
+            refuseRead = false;
+            CHECK(!battleCapture.InputReady() && !tail && accepted == painted);
+            syncStatus = DXGI_STATUS_OCCLUDED;
+            Battle(&tail);
+            CHECK(!battleCapture.InputReady() && !tail && accepted == painted && framePending.load());
+            Battle(&tail);
+            CHECK(battleCapture.InputReady() && accepted == painted + 1 && !tail && !bad && !mismatches);
+            CHECK(!Pending_Battle_Work() && released() && published.depth[Sample] == 0xffff &&
+                published.alpha[Sample] == 17 && published.uploaded);
+            End_Battle_Work(old, BattleEnd::Complete);
+            CHECK(accepted == painted + 1 && !Pending_Battle_Work());
+            return true;
+        };
+        CHECK(exchange(true) && exchange(false));
+        std::puts("PASS viewport: invalidated cross-input work, returned loan once, occluded/failed retry, restored scene/HUD/Z/alpha.");
+        return true;
+    }
+#endif
+    if (crossTick) {
+        // Lose the receiving paint after dispatch, before the normal tick
+        // tail can collect it. The fixture delays actual submission until
+        // the destructor joins it. Returning detached spans early must fail.
+        const auto abandoned = [&]() -> bool {
+            RasterStart::hold = true;
+            const auto before = accepted;
+            for (unsigned attempt = 0; attempt != 64; ++attempt) {
+                CHECK(seed());
+                {
+                    PendingWorldRaster dropped(p);
+                    const HRESULT result = p.Draw_Then_Present([&]() -> HRESULT {
+                        PendingWorldRaster ready(p);
+                        HRESULT sealed = E_UNEXPECTED;
+                        {
+                            const SpritePresentScope guard(&source);
+                            if (!guard || !ReadFrame([&](const WindowPresentation::FrameView& frame) {
+                                Rgb565FrameView input{frame.pixels, Width, Height, frame.pitch};
+                                if (!Try_Present_Sprites(p, input, true, sealed, &ready)) sealed = E_FAIL;
+                            })) return E_FAIL;
+                        }
+                        PendingSceneComposition discard;
+                        if (!ready || sealed != S_OK || ready.Collect(discard, true) != E_UNEXPECTED)
+                            return E_FAIL;
+                        if (!ready.Dispatch(dropped)) return S_FALSE; // Timing sample.
+                        if (ready || dropped.Submit(discard) != E_UNEXPECTED ||
+                            !dropped.Current() || !RasterStart::pending) return E_FAIL;
+                        return S_FALSE;
+                    });
+                    CHECK(result == S_FALSE);
+                    if (!dropped) continue;
+                    CHECK(Sprite_Raster_In_Flight() && p.World_Raster_Active() && published.publication.Detached());
+                    CHECK(!source.Is_Locked() && !borrowed && published.commands.empty());
+                }
+                RasterStart::hold = false;
+                CHECK(!RasterStart::pending && released() && accepted == before);
+                CHECK(published.commands.data() == stream && published.depth.size() == Width * Height &&
+                    published.alpha.size() == Width * Height && !published.uploaded &&
+                    !published.changes.previousRevision && !published.changes.scroll.planes);
+                std::puts("PASS abandoned dispatch joined once and restored all CPU planes without Present.");
+                return true;
+            }
+            return false;
+        };
+        CHECK(abandoned());
+        // Changing the next frame's renderer must not hide CPU work still
+        // owned by the previous GPU frame, whether borrowed or only retained.
+        const auto switchedRead = [&](bool inFlight) -> bool {
+            CHECK(inFlight ? begin() : seed());
+            const auto before = accepted;
+            const bool gpu = renderBudget.useGPU;
+            renderBudget.useGPU = false;
+            const auto* bits = static_cast<const unsigned short*>(source.Lock());
+            const bool pixelsReady = bits && bits[Y * (source.Stride() / 2) + X] == 0x07e0;
+            const bool unlocked = !bits || source.Unlock();
+            const bool returned = !Sprite_Raster_In_Flight() && !published.publication.Detached() && !published.surface;
+            renderBudget.useGPU = gpu;
+            // Retire even a failed probe before reporting its result.
+            if (!returned) Cancel_Battle_Raster();
+            tail.Finish();
+            std::printf("switch CPU read %s: pixels=%d returned=%d unlocked=%d\n",
+                inFlight ? "borrowed" : "retained", pixelsReady, returned, unlocked);
+            return pixelsReady && returned && unlocked && accepted == before;
+        };
+        const bool retainedRead = switchedRead(false);
+        const bool borrowedRead = switchedRead(true);
+        CHECK(retainedRead && borrowedRead);
+
+        // The regular paint callback borrows the raw RGB565 storage. There
+        // need not be an intervening CPU Lock to consume the old scene.
+        const auto switchedPaint = [&](bool borrowedRaster) -> bool {
+            CHECK(borrowedRaster ? begin() : seed());
+            const auto before = accepted;
+            const bool gpu = std::exchange(renderBudget.useGPU, false);
+            tail.Finish();
+            const bool dropped = accepted == before && !published.uploaded && !published.changes.previousRevision;
+            Request_Game_Present();
+            Battle(&tail);
+            const bool software = !display.overlap.raster && !published.surface && published.commands.empty();
+            tail.Finish();
+            renderBudget.useGPU = gpu;
+            const SpriteLockScope raw(&source);
+            const auto* bits = static_cast<const unsigned short*>(source.Lock());
+            CHECK(bits);
+            const auto* sample = bits + Y * (source.Stride() / 2) + X;
+            const bool pixelsReady = sample[0] == 0x07e0 && sample[1] == 0xf800;
+            CHECK(source.Unlock() && released());
+            std::printf("switch CPU paint %s: dropped=%d resolved=%d pixels=%d displays=%u\n",
+                borrowedRaster ? "borrowed" : "retained", dropped, software, pixelsReady, accepted - before);
+            return dropped && software && pixelsReady && accepted == before + 1 && !bad && !mismatches;
+        };
+        const bool retainedPaint = switchedPaint(false);
+        const bool borrowedPaint = switchedPaint(true);
+        CHECK(retainedPaint && borrowedPaint);
+
+        // A paint snapshot may have released its borrow already. Its old
+        // storage is read-only and must not receive replay writes.
+        CHECK(seed());
+        const auto untouched = pixels[Sample];
+        Rgb565FrameView snapshot{pixels.data(), Width, Height, Width * sizeof(std::uint16_t)};
+        HRESULT status = S_OK;
+        {
+            const SpritePresentScope guard(&source);
+            CHECK(guard);
+            const bool wasGPU = std::exchange(renderBudget.useGPU, false);
+            const bool handled = Try_Present_Sprites(p, snapshot, false, status);
+            renderBudget.useGPU = wasGPU;
+            CHECK(!handled && FAILED(status));
+        }
+        const auto* copy = static_cast<const std::uint16_t*>(snapshot.pixels);
+        CHECK(copy && copy != pixels.data() && pixels[Sample] == untouched && snapshot.pitch == Width * sizeof(*copy));
+        CHECK(copy[Sample] == 0x07e0 && copy[Sample + 1] == 0xf800 && !published.surface && released());
+        std::puts("PASS CPU paint resolved raw and detached RGB565 without an extra GPU frame.");
+        // Closing the destination while the new renderer is disabled must
+        // also revoke it, including when its address is immediately reused.
+        CHECK(seed());
+        const bool gpu = renderBudget.useGPU;
+        renderBudget.useGPU = false;
+        Forget_Sprite_Surface(&source);
+        renderBudget.useGPU = gpu;
+        CHECK(!published.surface && published.commands.empty() && released());
+        CHECK(CheckCrossTick(source, tail, begin, released));
+#if defined(YR_CHECK_CROSS_TICK)
+        const auto readback = [&]() -> bool {
+            // Verify the barrier before Lock(), which could drain a late task itself.
+            CHECK(!RasterStart::pending && released() && published.uploaded && published.changes.previousRevision);
+            const auto* pixels = static_cast<const unsigned short*>(source.Lock());
+            CHECK(pixels);
+            const auto* sample = pixels + Y * (source.Stride() / 2) + X;
+            const bool current = sample[0] == 0x07e0 && sample[1] == 0xf800;
+            CHECK(source.Unlock() && current);
+            return true;
+        };
+        CHECK(Check_Battle_Boundaries(seed, readback) && released() && !bad && !mismatches);
+#endif
+        return true;
+    }
+
+    if (changeViewer) {
+        CHECK(begin() && changeViewer());
+        tail.Finish();
+        CHECK(released() && accepted == acceptedAtDispatch && !battleCapture.Preview(&source));
+        const auto before = reads;
+        CHECK(Paint() && reads == before);
+        CHECK(begin());
+        tail.Finish();
+        CHECK(released() && accepted == acceptedAtDispatch + 1 && !bad && !mismatches);
+        std::puts("PASS old observer raster retired, stale WM_PAINT rejected and new owner displayed.");
+        return true;
+    }
+
+    if (transitionsOnly) {
+        // A movie can finish before the tick tail. Its registration must
+        // revoke the raster even when no movie frame reached the display.
+        CHECK(begin());
+        const auto old = Pending_Battle_Work();
+        VQHandle* movie = reinterpret_cast<VQHandle*>(&source); // identity only
+        Register_Vqa_Movie(movie);
+        Unregister_Vqa_Movie(movie);
+        CHECK(released() && !Pending_Battle_Work() && framePending.load());
+        tail.Finish();
+        CHECK(accepted == acceptedAtDispatch && battleCapture.Preview(&source) && !battleCapture.Visible(&source));
+        CHECK(begin());
+        const auto replacement = Pending_Battle_Work();
+        End_Battle_Work(old, BattleEnd::Complete);
+        CHECK(replacement != old && Pending_Battle_Work() == replacement);
+        Cover_Battle_Presentation();
+        tail.Finish();
+        CHECK(released() && accepted == acceptedAtDispatch);
+        CHECK(begin());
+        YR::ECS::RetireWorldViews();
+        tail.Finish();
+        CHECK(released() && accepted == acceptedAtDispatch && !battleCapture.Preview(&source));
+        CHECK(begin());
+        tail.Finish();
+        CHECK(released() && accepted == acceptedAtDispatch + 1 && !bad && !mismatches);
+        std::puts("PASS actual overlapped raster: VQA, dialog, world retirement and replacement.");
+        return true;
+    }
 
     CHECK(begin());
     const auto completed = display.overlap.completed;
@@ -958,6 +1306,7 @@ bool CheckWorldOverlap()
     CHECK(released() && display.overlap.started == started);
     Set_Loading_Presentation(true);
     CHECK(seed());
+    expectedHud = Red; // A loading page cannot inherit the previous battle HUD.
     Battle(&tail);
     tail.Finish();
     CHECK(released() && display.overlap.started == started && !bad && !mismatches);
@@ -1269,7 +1618,9 @@ bool CheckExtensionLifetime()
     return true;
 }
 
-bool Run(bool warp)
+#include "battle_transition_check.inc"
+
+bool Run(bool warp, bool transitionsOnly, bool crossTick, ViewportCheck viewport)
 {
     CHECK(Start_Game_Display(window, Width, Height, YR::Display::RenderMode::Auto, ReadFrame) == S_OK);
     auto& p = display.presenter;
@@ -1284,6 +1635,41 @@ bool Run(bool warp)
     std::printf("adapter=%04X:%04X warp=%u\n", desc.VendorId, desc.DeviceId, p.Uses_Warp());
     adapter.Reset();
     dxgi.Reset();
+#if defined(YR_CHECK_VIEWPORT)
+    if (viewport != ViewportCheck::None) {
+        CHECK(p.Uses_Warp() == warp && display.overlap.crossTick);
+        if (viewport == ViewportCheck::Window) {
+            FixtureFormat::Set565();
+            return CheckWindowSizeHandoff(warp) && CheckWorldOverlap(true, nullptr, false, viewport) &&
+                Check_Viewport_Selection(window, accepted) && !bad && !mismatches;
+        }
+        pixels.fill(0xf800);
+        Request_Game_Present();
+        Battle(nullptr);
+        CHECK(display.presented && !bad);
+        return CheckWorldOverlap(true, nullptr, false, viewport);
+    }
+#endif
+    if (crossTick) {
+        CHECK(p.Uses_Warp() == warp && display.overlap.crossTick);
+        pixels.fill(0xf800);
+        Request_Game_Present();
+        Battle(nullptr);
+        CHECK(display.presented && !bad);
+        return CheckWorldOverlap(true, nullptr, true);
+    }
+#if defined(YR_CHECK_OBSERVER_VIEW)
+    if (transitionsOnly) {
+        pixels.fill(0xf800);
+        Request_Game_Present();
+        Battle(nullptr);
+        CHECK(display.presented && !bad);
+        return Check_Observer_View([](bool (*change)()) { return CheckWorldOverlap(true, change); });
+    }
+#endif
+    if (transitionsOnly)
+        return CheckBattleTransitions() && CheckFrameSources() && CheckCinemaSource() &&
+            CheckCaptureRead() && CheckWorldOverlap(true);
     CHECK(CheckSceneComposition());
     CHECK(CheckOverlayLifetime() && CheckOverlayExchange() && CheckQueue(p.Uses_Warp()) &&
         CheckOverlayQueue() && CheckHudFailures() && CheckGeometryTail() && CheckCaptureRead() && CheckWorldOverlap());
@@ -1311,7 +1697,16 @@ bool Run(bool warp)
 
 int main(int argc, char** argv)
 {
-    if (argc != 2) return 2;
+    const bool transitionsOnly = argc == 3 && !std::strcmp(argv[2], "--transitions");
+    const bool crossTick = argc == 3 && !std::strcmp(argv[2], "--cross-tick");
+#if defined(YR_CHECK_VIEWPORT)
+    const auto viewport = argc == 3 && !std::strcmp(argv[2], "--viewport") ? ViewportCheck::Window :
+        argc == 3 && !std::strcmp(argv[2], "--viewport-device") ? ViewportCheck::Device : ViewportCheck::None;
+    SetEnvironmentVariableA("YR_X64_VIEWPORT_DEVICE", viewport == ViewportCheck::Device ? "1" : nullptr);
+#else
+    constexpr auto viewport = ViewportCheck::None;
+#endif
+    if (!transitionsOnly && !crossTick && viewport == ViewportCheck::None && argc != 2) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     const bool low = !std::strcmp(argv[1], "power-saving");
     if (!warp && !low && std::strcmp(argv[1], "hardware")) return 2;
@@ -1319,13 +1714,30 @@ int main(int argc, char** argv)
     SetEnvironmentVariableA("YR_X64_DEFER_PRESENT", "1");
     SetEnvironmentVariableA("YR_X64_SEALED_FRAME", "1");
     SetEnvironmentVariableA("YR_X64_FRAME_OVERLAP", "1");
+    const bool carry = crossTick || viewport != ViewportCheck::None;
+    SetEnvironmentVariableA("YR_X64_CROSS_TICK", carry ? "1" : nullptr);
+    if (carry) SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "1");
     SetEnvironmentVariableA("YR_X64_GPU_PREPARE", "0");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITE_TRACE", nullptr);
     window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, Width, Height, nullptr, nullptr, nullptr, nullptr);
     if (!window) return 1;
-    const bool ok = Run(warp);
+    const bool ok = Run(warp, transitionsOnly, crossTick, viewport);
     if (display.window) Stop_Game_Display();
     DestroyWindow(window);
+#if defined(YR_CHECK_VIEWPORT)
+    // Lack of D3D12 must not prevent the DX11-only viewport checks from
+    // running. Fail all other errors, including a missing injection.
+    if (viewport == ViewportCheck::Device && ViewportDeviceHandoff::local) {
+        const auto setup = ViewportDeviceHandoff::local->setup;
+        // Release the removed device and its runtime after display shutdown,
+        // before process teardown starts destroying other graphics statics.
+        ViewportDeviceHandoff::local.reset();
+        if (setup == E_NOINTERFACE || setup == E_NOTIMPL || setup == DXGI_ERROR_UNSUPPORTED) {
+            std::printf("SKIP disposable 11-on-12 device unavailable (0x%08lX).\n", DWORD(setup));
+            return 77;
+        }
+    }
+#endif
     return ok ? 0 : 1;
 }

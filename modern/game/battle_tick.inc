@@ -28,6 +28,15 @@ class BattleTick {
 	bool firstSkirmish{};
 #if defined(YR_X64_DX11)
 	YR::Display::BattlePresentTail output;
+	YR::Display::BattlePresentTail* const next;
+
+	bool CanExtend() const
+	{
+		return OwnsDisplay() && GameInFocus && SpecialDialog == SDLG_NONE && !Scen->HoldCount &&
+			!Session.Play && !Session.Record && !YR::Spawn::Replay::Active() &&
+			!PlayerWins && !PlayerLoses && !PlayerRestarts && !PlayerAborts &&
+			!GameExit::Has_Match_Close_Request() && !GameExit::Is_Application_Exit_Queued();
+	}
 #endif
 
 	void FinishDisplay() noexcept
@@ -41,7 +50,11 @@ class BattleTick {
 	void SaveBeforeSimulation();
 
 public:
+#if defined(YR_X64_DX11)
+	BattleTick(bool playing, YR::Display::BattlePresentTail* carry) : replay(playing), next(carry) {}
+#else
 	explicit BattleTick(bool playing) : replay(playing) {}
+#endif
 	BattleTick(const BattleTick&) = delete;
 	BattleTick& operator=(const BattleTick&) = delete;
 
@@ -52,6 +65,33 @@ public:
 		return !replay && GameActive && ScenarioActive && TacticalActive && Scen &&
 			!Scen->IsGamePaused && Options.GameSpeed > 0 &&
 			(Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH);
+	}
+
+	// Never lengthen the input-to-present interval by sleeping with a
+	// borrowed context. Only a busy, over-budget frame can reach the next tick.
+	void BeforeWait(const YR::Timing::LocalFrame& pacing)
+	{
+		if (!output) return;
+		// Still on the current frame. Input will be unlocked after Frame++.
+		if (!output.CanContinue() || !CanExtend() || FrameTimer ||
+			(pacing.mode == YR::Timing::PacingMode::Deadline && FrameCost::Now() < pacing.due) ||
+			(DAT_00B07784 != 0 && DAT_00B07784 <= Frame))
+			FinishDisplay();
+	}
+
+	void EndDisplay()
+	{
+		if (output && !(next && CanExtend() && output.PassTo(*next))) FinishDisplay();
+	}
+
+	// The previous task owns the old scene and device only. A camera change
+	// during presentation is checked again by the actual foreground visit.
+	void BeforeScene(const YR::Display::BattlePresentScope& scope) const noexcept
+	{
+		if (!next || !*next) return;
+		if (scope.Local() && CanExtend())
+			YR::Display::Prepare_Battlefield_View(*next);
+		next->Finish();
 	}
 
 	void Submit(const YR::Display::BattlePresentScope& scope)
@@ -67,10 +107,33 @@ public:
 	}
 #endif
 
+	void AfterSimulation()
+	{
+#if defined(YR_X64_DX11)
+		// Legacy frame callbacks keep their original, fully drained context.
+		// The synchronized module callbacks have already run in the batch.
+		if (output && (!next || !output.CanContinue() || !CanExtend() ||
+			GameExtensions::GameModule().HasFrameObservers()))
+			FinishDisplay();
+#endif
+		if (firstSkirmish) Trace_Startup("Skirmish frame 0: logic returned", S_OK);
+
+		// Legacy observers stay outside the simulation batch.
+		if (!Session.Play && !YR::Spawn::Replay::PlayingNetwork() &&
+			(Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
+			FrameCost::Timer extension_cost(FrameCost::AfterLogic);
+			GameExtensions::After_Logic(static_cast<uint32_t>(Frame));
+		}
+	}
+
 	// A held simulation still accepts input and presents its freshly drawn UI.
 	// The caller owns the message pump and the pause wait.
 	bool Advance()
 	{
+#if defined(YR_X64_DX11)
+		// Also cover skipped draws and playback changes inside a callback.
+		if (next && *next) next->Finish();
+#endif
 		if (!replay && GameExtensions::Modules::LocalHold()) {
 			FinishDisplay();
 			return false;
@@ -89,16 +152,7 @@ public:
 		firstSkirmish = Frame == 0 && Session.Type == GAME_SKIRMISH && !Session.Play;
 		if (firstSkirmish) Trace_Startup("Skirmish frame 0: logic entered", S_OK);
 		Run_Battle_Simulation();
-		FinishDisplay();
-		if (firstSkirmish) Trace_Startup("Skirmish frame 0: logic returned", S_OK);
-
-		// Legacy observers may borrow the device. Keep them outside simulation
-		// and after the window owner has reclaimed the context.
-		if (!Session.Play && !YR::Spawn::Replay::PlayingNetwork() &&
-			(Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH)) {
-			FrameCost::Timer extension_cost(FrameCost::AfterLogic);
-			GameExtensions::After_Logic(static_cast<uint32_t>(Frame));
-		}
+		AfterSimulation();
 		return true;
 	}
 

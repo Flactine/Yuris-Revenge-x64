@@ -29,6 +29,7 @@ void Reset_Chrono()
 
 bool Freeze_Chrono(Surface& source, int reservedRows)
 {
+    Sync_Producer_World();
     const auto bounds = source.Get_Rect();
     if (!Sprites_Enabled() || &source != CompositeSurface || !DepthBuffer || !AlphaBuffer ||
         reservedRows < 0 || reservedRows >= bounds.Height || source.Bytes_Per_Pixel() != 2 ||
@@ -66,6 +67,7 @@ bool Freeze_Chrono(Surface& source, int reservedRows)
         if (!pixels) return false;
         std::memcpy(image.fallback.data(), pixels, count * sizeof(unsigned short));
         source.Unlock();
+        if (!image.publication.Current()) return false;
         chronoCue.frozen = std::move(frozen);
         chronoCue.height = bounds.Height - reservedRows;
         return true;
@@ -74,9 +76,17 @@ bool Freeze_Chrono(Surface& source, int reservedRows)
     }
 }
 
-bool Set_Chrono_Rotation(float factor, unsigned alpha)
+static bool Current_Chrono() noexcept
 {
     if (!chronoCue.frozen) return false;
+    if (chronoCue.frozen->scene.publication.Current()) return true;
+    Reset_Chrono();
+    return false;
+}
+
+bool Set_Chrono_Rotation(float factor, unsigned alpha)
+{
+    if (!Current_Chrono()) return false;
     chronoCue.white = false;
     chronoCue.factor = factor;
     chronoCue.alpha = alpha;
@@ -86,7 +96,7 @@ bool Set_Chrono_Rotation(float factor, unsigned alpha)
 
 bool Set_Chrono_White()
 {
-    if (!chronoCue.frozen) return false;
+    if (!Current_Chrono()) return false;
     chronoCue.white = true;
     return true;
 }
@@ -107,12 +117,12 @@ static bool Render_Chrono(Surface& dest, const SpriteRasterCommand& command,
 
 void Draw_Chrono(Surface& dest, const Rect& tactical)
 {
+    if (!Current_Chrono()) return;
     if (chronoCue.white) {
         dest.Fill_Rect(tactical, tactical, 0xffff);
         return;
     }
     const auto& frozen = chronoCue.frozen;
-    if (!frozen) return;
     const SpriteRasterCommand command{0, 0, int(frozen->scene.width), chronoCue.height, 0,
         std::bit_cast<unsigned>(chronoCue.factor), unsigned(chronoCue.chop), 0, chronoCue.alpha,
         SceneRasterMode::Chrono, 0};
@@ -121,8 +131,8 @@ void Draw_Chrono(Surface& dest, const Rect& tactical)
 
 bool Restore_Chrono(Surface& dest)
 {
+    if (!Current_Chrono()) return false;
     const auto& frozen = chronoCue.frozen;
-    if (!frozen) return false;
     // The next full tactical render replaces this copy. Keep an identity
     // command for a legacy surface borrower between the tick and the redraw.
     const SpriteRasterCommand command{0, 0, int(frozen->scene.width), int(frozen->scene.height),

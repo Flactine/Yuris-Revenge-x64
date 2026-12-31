@@ -5344,6 +5344,11 @@ class ScreenCaptureCommandClass : public CommandClass
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			auto *surface = dynamic_cast<DSurface *>(VisibleSurface);
 			if (!surface) return;
+#if defined(YR_X64_DX11)
+			// A menu or movie owns its own primary. A retired battlefield
+			// never falls through to a raw screenshot of the old pixels.
+			if (YR::Display::battleCapture.OwnsPrimary() && !YR::Display::battleCapture.Visible(surface)) return;
+#endif
 			AresScreenshot::Image image;
 			if (MouseCursor) Hide_Mouse();
 #if defined(YR_X64_DX11)

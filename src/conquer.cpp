@@ -81,6 +81,7 @@
 #include "game/performance_hud.h"
 #if defined(YR_X64_DX11)
 #include "display/lighting_controls.h"
+#include "display/game_display.h"
 #include "game/building_shadow.h"
 #endif
 #include "game/frame_cost.h"
@@ -411,6 +412,7 @@ ret_addr:
 		YR::Display::sunLight.Begin(::Frame);
 		YR::Display::cloudMotion.Begin(::Frame);
 		YR::Display::Clear_Building_Shadows();
+		YR::Display::BattlePresentTail previous;
 #endif
 		YR::Spawn::Replay::Begin();
 		YR::Spawn::BeginStatistics();
@@ -420,11 +422,18 @@ ret_addr:
 		for (;;) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (GameExit::Quick_Exit_Requested()) {
+#if defined(YR_X64_DX11)
+				previous.Finish();
+#endif
 				quickExit.Advance();
 				if (Main_Loop_End()) break;
 			}
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+			if (Main_Battle_Loop(&previous)) {
+#else
 			if (Main_Loop()) {
+#endif
 				if (Main_Loop_End()) {
 					break;
 				}
@@ -435,6 +444,9 @@ ret_addr:
 				SpecialDialog = SDLG_ABORT;
 			}
 			if (SpecialDialog != SDLG_NONE) {
+#if defined(YR_X64_DX11)
+				previous.Finish();
+#endif
 				FrameCost::Finish();
 				YR::PerfHud::Pause();
 			}
@@ -449,6 +461,9 @@ ret_addr:
 			}
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+		previous.Finish();
+#endif
 		NativeSave::WaitForAutoSave(false);
 		YR::Spawn::FlushStatistics();
 		YR::Spawn::Replay::Finish();

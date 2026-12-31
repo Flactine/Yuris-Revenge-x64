@@ -82,15 +82,22 @@ struct BattlePresentTicket {
     bool operator==(const BattlePresentTicket&) const = default;
 };
 
-// Belongs to one simulation tick. Normally drained immediately after logic.
-// Keep the fallback for early returns and never store a pointer in the renderer.
+// One exact ticket, normally drained immediately after logic. A busy
+// offscreen raster may move once into the match owner's next-input barrier.
+// Neither the renderer nor the worker stores a pointer to a stack object.
 class BattlePresentTail {
     friend class BattlePresentScope;
     BattlePresentTicket work{};
+    bool received{};
 public:
     BattlePresentTail() = default;
     BattlePresentTail(const BattlePresentTail&) = delete;
     BattlePresentTail& operator=(const BattlePresentTail&) = delete;
+    explicit operator bool() const noexcept { return bool(work); }
+    bool CanContinue() const noexcept;
+    // Only for interruptible camera preparation by the window thread.
+    bool HasPreparationTime() const noexcept;
+    bool PassTo(BattlePresentTail& next) noexcept;
     void Finish() noexcept;
     ~BattlePresentTail() { if (work) Finish(); }
 };
@@ -104,7 +111,9 @@ class BattlePresentScope {
     HWND window{};
     std::uint64_t generation{};
 public:
-    explicit BattlePresentScope(bool enabled) noexcept;
+    // Only the outer match owner can present the exact continuation.
+    // Nested window pumps cannot open another scope around a busy raster.
+    explicit BattlePresentScope(bool enabled, BattlePresentTail* previous = nullptr) noexcept;
     BattlePresentScope(const BattlePresentScope&) = delete;
     BattlePresentScope& operator=(const BattlePresentScope&) = delete;
     ~BattlePresentScope();

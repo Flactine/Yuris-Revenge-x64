@@ -47,6 +47,7 @@ class RenderEffectScope final {
         bool operator==(const Identity&) const noexcept = default;
     };
     static inline thread_local RenderEffectScope* active{};
+    static inline thread_local RenderEffectScope* boundary{};
     RenderEffectScope* previous = active;
     const EffectFrame& frame;
     const ObjectClass* subject;
@@ -60,17 +61,29 @@ class RenderEffectScope final {
     static void Revoke(const ObjectClass* object) noexcept;
     bool Reuse(const Coord& coord, Point2D& pixel) const noexcept;
 public:
+    // Hide the outer projection while keeping its borrow in Revoke's
+    // destruction chain. A nested callback can retire the outer emitter.
+    class Pause final {
+        RenderEffectScope* previous = boundary;
+    public:
+        Pause() noexcept { boundary = active; }
+        ~Pause() { boundary = previous; }
+        Pause(const Pause&) = delete;
+    };
     RenderEffectScope(const EffectFrame& view, const ObjectClass& object,
         const ECS::EffectProjection* point = nullptr) noexcept;
     RenderEffectScope(const RenderEffectScope&) = delete;
     ~RenderEffectScope() { active = previous; }
+    // Before the next virtual dispatch only the lifetime matters. Do not
+    // read the emitter a second time on every projectile or particle.
+    bool Attached() const noexcept;
     static void Retire(const ObjectClass* object) noexcept
     { if (active) Revoke(object); }
     static bool Current(const ObjectClass* object) noexcept
-    { return !active || active->subject != object || active->Valid(); }
+    { return active == boundary || !active || active->subject != object || active->Valid(); }
     static bool Project(const ObjectClass* object, const Coord& coord, Point2D& pixel) noexcept
     {
-        return active && active->projected && active->subject == object && !active->retired &&
+        return active && active != boundary && active->projected && active->subject == object && !active->retired &&
             active->Reuse(coord, pixel);
     }
 };

@@ -282,10 +282,9 @@ bool Step(AircraftClass& p,Coord goal,int speed,int turn) {
     else {
         const auto layer=p.In_Which_Layer();
         p.Set_Coord(goal);
-        if (layer!=p.In_Which_Layer()) {
-            if (layer!=LAYER_NONE) Map.Layer[layer].Delete(&p);
-            Map.Submit(&p);
-        }
+        // Submit removes the actual registered layer before adding the new
+        // one. Deleting it here would force its missing-entry recovery walk.
+        if (layer!=p.In_Which_Layer()) Map.Submit(&p);
     }
     return distance<=speed;
 }

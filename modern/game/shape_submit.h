@@ -38,13 +38,49 @@ struct ShapeSubmit {
         }
     }
 
+    // False means that depth cropping removed the whole sprite. A missing
+    // plane leaves the original, full color command intact.
+    static bool PrepareDepth(ECS::ShapeCommand& cmd, const ECS::ShapeFrame& native,
+        SHPStruct& image, int frame, Point2D offset, std::optional<BSurface>& depth)
+    {
+        auto* file = &image;
+        if (image.Flags == -1) {
+            auto& ref = static_cast<SHPReference&>(image);
+            if (!ref.Loaded) {
+                // GetFrameBounds may use the shared scratch image. Keep the
+                // native cold-load gate, but never bind that crop to a later
+                // load. The resident file can have different frame geometry.
+                auto preview = cmd;
+                if (!preview.BindDepth(native, FrameBounds(image.GetFrameBounds(frame)), offset.X, offset.Y))
+                    return true;
+                if (preview.source.width <= 0 || preview.source.height <= 0) return false;
+                ref.Load();
+            }
+            if (!ref.Loaded || !ref.Data) return true;
+            file = ref.Data;
+        }
+
+        ECS::ShapeSample source;
+        if (!ECS::ShapeSample::Read(static_cast<const SHPFile&>(*file), frame, source) || !source.offset)
+            return true; // A null BSurface buffer would allocate uninitialized depth bytes.
+        const auto plane = source.geometry.image;
+        if (!cmd.BindDepth(native, plane, offset.X, offset.Y)) return true;
+        if (cmd.source.width <= 0 || cmd.source.height <= 0) return false;
+        depth.emplace(plane.width, plane.height, 1, reinterpret_cast<unsigned char*>(file) + source.offset);
+        return true;
+    }
+
     void Draw(SHPStruct& shp, const ShapeSet* identity, int frame, Point2D point, const Rect& bounds,
               int flags, int heightOffset, ZGradientType gradient, int intensity, unsigned short tint,
               SHPStruct* depthFile, int depthFrame, Point2D depthOffset) const
     {
         using GameExtensions::Battle::ScaleScope;
         const auto scale = ScaleScope::capture(identity);
-        ECS::ShapeFrame native{FrameBounds(shp.GetFrameBounds(frame)), shp.Get_Width(), shp.Get_Height()};
+        // Draw_Shape already resolved the lazy color reference. Bind bounds,
+        // compression and offset from this one image before choosing the clip.
+        ECS::ShapeSample source;
+        if (!ECS::ShapeSample::Read(static_cast<const SHPFile&>(shp), frame, source)) return;
+        auto& native = source.geometry;
         std::shared_ptr<const SeasonalFrame> seasonal;
         if (const auto* scope = SeasonalScope::current; scope && !(flags & SHAPE_DARKEN) && !scale.factor) {
             seasonal = scope->Select(identity, shp, frame);
@@ -67,9 +103,10 @@ struct ShapeSubmit {
 
         // Delay pixel access until visibility is known. On failed sampling
         // the original dimensions and anchor must be restored together.
-        const void* pixels = seasonal ? seasonal->rle.data() : shp.GetPixels(frame);
-        if (!pixels) return;
-        const bool rle = seasonal || shp.HasCompression(frame);
+        if (!seasonal && !source.offset) return;
+        const void* pixels = seasonal ? seasonal->rle.data() :
+            reinterpret_cast<const unsigned char*>(&shp) + source.offset;
+        const bool rle = seasonal || source.compressed;
         if (resize) {
             const bool sampled = ScaleScope::sampleInto(rle, pixels, native.image.width, native.image.height,
                 scaled.image.width, scaled.image.height);
@@ -79,13 +116,7 @@ struct ShapeSubmit {
         ECS::ShapeCommand cmd{view.clip, area, {0, 0, area.width, area.height}, frame,
             flags, heightOffset, gradient, intensity, tint, rle};
         std::optional<BSurface> depth;
-        if (depthFile) {
-            const auto plane = FrameBounds(depthFile->GetFrameBounds(depthFrame));
-            if (cmd.BindDepth(native, plane, depthOffset.X, depthOffset.Y)) {
-                if (cmd.source.width <= 0 || cmd.source.height <= 0) return;
-                depth.emplace(plane.width, plane.height, 1, depthFile->GetPixels(depthFrame));
-            }
-        }
+        if (depthFile && !PrepareDepth(cmd, native, *depthFile, depthFrame, depthOffset, depth)) return;
         Blit(cmd, area, pixels, depth ? &*depth : nullptr);
     }
 };

@@ -483,7 +483,8 @@ bool Check_Scaled_Shape(ID3D11Device& device, ID3D11DeviceContext& context, Scen
     plane.rows = {};
     const Rect clip(5, 4, 20, 15);
     const auto flags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE);
-    const auto render = [&](bool enlarged, bool capture, bool replay, ScenePixels& picture) {
+    const auto render = [&](bool enlarged, bool capture, bool replay, ScenePixels& picture,
+                            SHPReference* cold = nullptr, int residentRows = 0) {
         ScenePixels empty{};
         if (!scene.Draw(device, context, {}, false, {}, empty, false)) return false;
         batch.frameActive = capture;
@@ -501,12 +502,23 @@ bool Check_Scaled_Shape(ID3D11Device& device, ID3D11DeviceContext& context, Scen
             draw(enlarged ? referenceOne.file : one.file, {3, 2});
             draw(enlarged ? referenceTwo.file : two.file, {16, 9});
             const auto* image = reinterpret_cast<const ShapeSet*>(enlarged ? &cropped.file : &body.file);
-            const auto* depth = enlarged ? nullptr : reinterpret_cast<const ShapeSet*>(&plane.file);
+            const auto* depth = enlarged ? nullptr : cold ? reinterpret_cast<const ShapeSet*>(cold)
+                : reinterpret_cast<const ShapeSet*>(&plane.file);
             GameExtensions::Battle::ScaleScope disabledByDepth;
             if (depth) disabledByDepth.set(image, 2000, true);
+            if (cold) {
+                Draw_Shape(*scene.target, *AnimDrawer, image, 0, {-50, 11}, clip, flags,
+                    nullptr, -5, ZGRAD_90DEG, 1000, 0, depth, 0, {3, 1});
+                if (!Require(!cold->Loaded, "invisible color frame loaded a depth plane")) return false;
+            }
             Draw_Shape(*scene.target, *AnimDrawer, image, 0, {5, 11}, clip, flags,
                 nullptr, -5, ZGRAD_90DEG, 1000, 0, depth, 0, {3, 1});
         }
+        if (cold && residentRows) {
+            if (!Require(cold->Loaded && cold->Data && cold->Data->GetFrameBounds(0).Height == residentRows,
+                    "depth reference did not resolve the resident replacement")) return false;
+            cold->Unload();
+        } else if (cold && !Require(!cold->Loaded && !cold->Data, "missing file became resident")) return false;
         if (!Require(batch.pending.size() == (capture ? 3u : 0u),
                 "scaled Draw_Shape lost a partially clipped submission")) return false;
         if (replay) Flush_Sprite_Batch();
@@ -534,6 +546,79 @@ bool Check_Scaled_Shape(ID3D11Device& device, ID3D11DeviceContext& context, Scen
         || !render(false, true, false, gpu) || !Compare(expected, gpu)
         || !render(false, true, true, replay) || !Compare(expected, replay)) return false;
     std::puts("PASS: Exact ScaleScope geometry, partial clipping, depth crop and consecutive samples match authored RLE on CPU, GPU and replay.");
+
+    // A cold SHP has a shared probe cache. A different frame can become
+    // resident between that probe and the draw, even with the same index.
+    struct Temporary {
+        char name[MAX_PATH]{};
+        bool created = GetTempFileNameA(".", "yrz", 0, name) != 0;
+        bool Erase()
+        {
+            if (!created || std::remove(name)) return false;
+            created = false;
+            return true;
+        }
+        ~Temporary() { if (created) Erase(); }
+        bool Put(const Shape& value) const
+        {
+            auto* f = std::fopen(name, "wb");
+            if (!f) return false;
+            const bool ok = std::fwrite(&value, sizeof(value), 1, f) == 1;
+            return !std::fclose(f) && ok;
+        }
+    } temp;
+    if (!Require(temp.created, "create depth fixture")) return false;
+    for (const short rows : {2, 1}) {
+        const short preview = 3 - rows;
+        cropped.file.Frames[0].Height = rows;
+        ScenePixels target = expected;
+        if (rows == 1 && !render(true, false, false, target)) return false;
+        plane.file.Frames[0].Height = rows;
+        ScenePixels resident{};
+        if (!render(false, false, false, resident)) return false;
+        // ZGRAD_90DEG quantizes a flat copy, but a real Z plane starts
+        // at the bottom row. Here the one-row plane starts one unit higher.
+        bool differentZ = false;
+        for (std::size_t i = 0; i < target.size(); ++i) {
+            if (target[i] == resident[i]) continue;
+            if (!Require(rows == 1 && resident[i] == target[i] + 0x10000u,
+                    "resident plane differs from authored color or native Z")) return false;
+            differentZ = true;
+        }
+        if (!Require(differentZ == (rows == 1), "depth oracle must distinguish one and two rows")) return false;
+        for (int pass = 0; pass < 3; ++pass) {
+            plane.file.Frames[0].Height = preview;
+            if (!Require(temp.Put(plane), "write depth preview")) return false;
+            SHPReference cold(temp.name);
+            if (!Require(cold.GetFrameBounds(0).Height == preview && !cold.Loaded, "cold depth preview")) return false;
+            plane.file.Frames[0].Height = rows;
+            if (!Require(temp.Put(plane) && cold.GetFrameBounds(0).Height == preview && !cold.Loaded,
+                    "depth preview must remain cached until resolution")) return false;
+            ScenePixels resolved{};
+            if (!render(false, pass != 0, pass == 2, resolved, &cold, rows)) return false;
+            if (!Require(Compare(resident, resolved), "stale depth preview cropped the resident image")) return false;
+        }
+    }
+    std::puts("PASS cold SHP depth growth and shrink use resident bounds on CPU, GPU and software replay.");
+
+    // A failed load must never attach the old scratch plane to the body.
+    body.file.Frames[0].Height = 2;
+    plane.file.Frames[0].Height = 1;
+    if (!Require(temp.Put(plane), "write disappearing depth image")) return false;
+    SHPReference missing(temp.name);
+    if (!Require(missing.GetFrameBounds(0).Height == 1 && temp.Erase(), "remove depth file after preview"))
+        return false;
+    if (!render(false, false, false, cpu, &missing) || !Compare(expected, cpu) ||
+        !render(false, true, false, gpu, &missing) || !Compare(expected, gpu) ||
+        !render(false, true, true, replay, &missing) || !Compare(expected, replay)) return false;
+    std::puts("PASS failed depth load does not reuse the temporary plane.");
+
+    // Empty depth pixels cannot allocate a scratch plane or clip the body.
+    plane.file.Frames[0].Offset = 0;
+    if (!render(false, false, false, cpu) || !Compare(expected, cpu) ||
+        !render(false, true, false, gpu) || !Compare(expected, gpu) ||
+        !render(false, true, true, replay) || !Compare(expected, replay)) return false;
+    std::puts("PASS missing SHP depth pixels preserve the full color crop.");
     return true;
 }
 
@@ -971,7 +1056,8 @@ bool Check_Effect_Borrows(Scene& scene)
 
 int main(int argc, char** argv)
 {
-    if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool scaledOnly = argc == 3 && !std::strcmp(argv[2], "--scaled-shape");
+    if ((argc != 2 && !scaledOnly) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warpDevice = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
@@ -998,6 +1084,11 @@ int main(int argc, char** argv)
     ConvertClass drawer(palette, palette, *scene.target, 5, false);
     AnimDrawer = &drawer;
 
+    if (scaledOnly) {
+        const bool ok = Check_Scaled_Shape(*device.Get(), *context.Get(), scene);
+        AnimDrawer = nullptr;
+        return ok ? 0 : 1;
+    }
     if (!Check_Animation_Anchors(*device.Get(), *context.Get(), scene)) return 1;
     if (!Check_Animation_Submission(*device.Get(), *context.Get(), scene)) return 1;
     if (!Check_Scaled_Shape(*device.Get(), *context.Get(), scene)) return 1;

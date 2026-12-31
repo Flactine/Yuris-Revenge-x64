@@ -14,7 +14,7 @@ struct VisibleDrawInput {
     int x{}, y{}, z{}, centerX{}, centerY{}, centerZ{};
     int pixelX{}, pixelY{}, cameraX{}, cameraY{}, width{}, height{};
     unsigned layerRevision{};
-    bool onBridge{};
+    bool onBridge{}, centerRejected{};
     std::uint64_t registrationSequence{};
     BattleView viewer{};
     int live{};
@@ -69,7 +69,9 @@ struct VisibleDrawRecord : VisibleDrawInput {
         if (Center(coord)) {
             pixel.X = pixelX;
             pixel.Y = pixelY;
-            return true;
+            // A large foundation may be accepted by the world rectangle
+            // with its center outside the projection margin.
+            return !centerRejected;
         }
         if (render.ready && render.x == coord.X && render.y == coord.Y && render.z == coord.Z) {
             pixel.X = render.pixelX;

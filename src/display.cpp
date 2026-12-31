@@ -47,7 +47,9 @@
 #include "game/map_pack.h"
 #if defined(YR_X64_DX11)
 #include "game/view_cull.h"
+#include "game/render_walk.h"
 #include "game/ground_view.h"
+#include "game/ecs/ground_roles.h"
 #endif
 #include "b64pipe.h"
 #include <stdexcept>
@@ -330,7 +332,10 @@ void DisplayClass::Init_Clear(void)
 	IsPowerMode = false;
 
 #if defined(YR_X64_DX11)
+	YR::Display::RenderWalk<LAYER_COUNT>::Invalidate();
+	++YR::Display::displayLayerRevision;
 	YR::Display::groundView.Reset();
+	YR::ECS::ClearGroundRoles();
 #endif
 	for (LayerType layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {
 		Layer[layer].Init();
@@ -753,6 +758,9 @@ void DisplayClass::AI(KeyNumType & input, Point2D const & xy)
 void DisplayClass::Submit(ObjectClass const * object)
 {
 	if (object) {
+#if defined(YR_X64_DX11)
+		YR::Display::RenderWalk<LAYER_COUNT>::Move move(object);
+#endif
 		if (object->Layer != LAYER_NONE) {
 			void (DisplayClass::*remove)(ObjectClass const *) = &DisplayClass::Remove;
 			(this->*remove)(object);
@@ -760,9 +768,6 @@ void DisplayClass::Submit(ObjectClass const * object)
 		LayerType layer = object->In_Which_Layer();
 		if (layer != LAYER_NONE) {
 			if (Layer[layer].Submit(object, (layer == LAYER_GROUND))) {
-#if defined(YR_X64_DX11)
-				++YR::Display::displayLayerRevision;
-#endif
 				((ObjectClass *)object)->Layer = layer;
 			}
 		}
@@ -781,7 +786,11 @@ void DisplayClass::Remove(ObjectClass const * object)
 			auto& layer = Layer[object->Layer];
 			const int slot = layer.ID(const_cast<ObjectClass*>(object));
 			if (slot >= 0 && layer.Delete_Index(slot)) {
-				if (object->Layer == LAYER_GROUND) YR::Display::groundView.Erase(slot, layer.Count() + 1);
+				YR::Display::RenderWalk<LAYER_COUNT>::Erase(object->Layer, slot, layer.Count() + 1, object);
+				if (object->Layer == LAYER_GROUND) {
+					YR::Display::groundView.Erase(slot, layer.Count() + 1);
+					if (auto* roles = YR::ECS::groundRoles.get()) roles->Erase(slot, layer.Count() + 1);
+				}
 #else
 			if (Layer[object->Layer].Delete((ObjectClass *)object)) {
 #endif
@@ -790,7 +799,9 @@ void DisplayClass::Remove(ObjectClass const * object)
 
 			if (object->Layer != LAYER_NONE) {
 #if defined(YR_X64_DX11)
+				YR::Display::RenderWalk<LAYER_COUNT>::Invalidate();
 				YR::Display::groundView.Reset();
+				YR::ECS::ClearGroundRoles();
 #endif
 				for (int l = LAYER_FIRST; l < LAYER_COUNT; l++) {
 					while (Layer[l].Delete((ObjectClass *)object)) { }
@@ -3741,7 +3752,10 @@ LRESULT DisplayClass::Windows_Message_Proc(HWND hWnd, UINT Msg, WPARAM wParam, L
 HRESULT DisplayClass::Load(IStream * stream)
 {
 #if defined(YR_X64_DX11)
+	YR::Display::RenderWalk<LAYER_COUNT>::Invalidate();
+	++YR::Display::displayLayerRevision;
 	YR::Display::groundView.Reset();
+	YR::ECS::ClearGroundRoles();
 #endif
 	HRESULT result = S_OK;
 	for (LayerType layer = LAYER_FIRST; layer < LAYER_COUNT; layer++) {

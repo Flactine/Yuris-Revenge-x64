@@ -311,7 +311,9 @@ bool Tick(TechnoClass& host) {
             child.Set_Coord(pos);
             if (lost()) return true;
             if (!alive()) continue;
-            if (old!=child.In_Which_Layer()) { if (old!=LAYER_NONE) Map.Layer[old].Delete(&child); Map.Submit(&child); }
+            // Submit owns removal from child.Layer, which can differ from
+            // the computed old layer after a reentrant placement callback.
+            if (old!=child.In_Which_Layer()) Map.Submit(&child);
             child.Mark(MARK_DOWN);
             if (lost()) return true;
             if (!alive()) continue;

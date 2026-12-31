@@ -551,9 +551,11 @@ BuildingClass::BuildingClass(BuildingTypeClass const * type, HouseClass * house)
 	BarrelPitch.Set_Desired(Dir256(DIR_E));
 	BuildingStage.Set_Stage(0);
 
-	Buildings.Add(this);
 #if defined(YR_X64_DX11)
-	YR::ECS::InvalidateBuildingView();
+	const int ordinal = Buildings.Count();
+	if (Buildings.Add(this)) YR::ECS::BuildingSlotsChanged(ordinal, ordinal, ordinal + 1);
+#else
+	Buildings.Add(this);
 #endif
 
 	Init();
@@ -622,6 +624,19 @@ static void Retire_Building_Links(BuildingClass & site)
 }
 #endif
 
+#if defined(YR_X64_DX11)
+static void Remove_Building_Slot(BuildingClass* site)
+{
+	// Same ID lookup as DynamicVector::Delete. Reuse its result instead
+	// of performing a second search for the first displaced ordinal.
+	const int ordinal = Buildings.ID(site);
+	if (ordinal >= 0 && Buildings.Delete_Index(ordinal))
+		YR::ECS::BuildingSlotsChanged(ordinal, Buildings.Count() + 1, Buildings.Count());
+	else
+		YR::ECS::InvalidateBuildingView();
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0043BCF0
 BuildingClass::~BuildingClass(void)
 {
@@ -635,9 +650,10 @@ BuildingClass::~BuildingClass(void)
 	// following the incomplete image's own links.
 	if (!Class && ObjectLinks::Unresolved(this)) {
 		ObjectLinks::Dispatch(this, true);
-		Buildings.Delete(this);
 #if defined(YR_X64_DX11)
-		YR::ECS::InvalidateBuildingView();
+		Remove_Building_Slot(this);
+#else
+		Buildings.Delete(this);
 #endif
 		DAT_008B41E0.Delete(this);
 		FactoryPtrTracker.Delete(this);
@@ -672,9 +688,10 @@ BuildingClass::~BuildingClass(void)
 #else
 	Limbo();
 #endif
-	Buildings.Delete(this);
 #if defined(YR_X64_DX11)
-	YR::ECS::InvalidateBuildingView();
+	Remove_Building_Slot(this);
+#else
+	Buildings.Delete(this);
 #endif
 	DAT_008B41E0.Delete(this);
 	End_Anim(BANIM_ALL);
@@ -3183,7 +3200,7 @@ bool BuildingClass::Mark(MarkType mark)
 #if defined(YR_X64_DX11)
 		// MARK_UP can only remove a candidate and is rechecked at use.
 		// Re-entry must also cover an in-place height change or relocation.
-		if (mark == MARK_DOWN || mark == MARK_DOWN_FORCED) YR::ECS::InvalidateBuildingView();
+		if (mark == MARK_DOWN || mark == MARK_DOWN_FORCED) YR::ECS::BuildingPositionChanged(Buildings, this);
 #endif
 		Cell cell = PositionCell;
 

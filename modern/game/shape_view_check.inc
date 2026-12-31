@@ -4,6 +4,30 @@
 static int CheckShapeView()
 {
     using namespace YR::ECS;
+    // An unloaded reference is not a frame table. The binding must sample
+    // fresh values even for another image at the same address and index.
+    struct File {
+        int Flags, Width, Height, Count;
+        struct Entry { int Left, Top, Width, Height, Offset, Flags; } Frames[2];
+    } file{0, 61, 34, 2, {{0, 0, 4, 6, 0, 1}, {-3, 6, 9, 5, 76, 3}}};
+    ShapeSample sample{};
+    CHECK(ShapeSample::Read(file, 1, sample));
+    CHECK(sample.compressed && sample.offset == 76 && sample.geometry.image.x == -3 &&
+        sample.geometry.image.y == 6 && sample.geometry.image.width == 9 &&
+        sample.geometry.image.height == 5 && sample.geometry.canvasWidth == 61 &&
+        sample.geometry.canvasHeight == 34);
+    file.Flags = -1;
+    CHECK(!ShapeSample::Read(file, 1, sample));
+    file.Flags = 0;
+    file.Count = -1;
+    CHECK(!ShapeSample::Read(file, 0, sample));
+    file.Count = 2;
+    CHECK(!ShapeSample::Read(file, 2, sample) && !ShapeSample::Read(file, -1, sample));
+    file.Frames[1] = {10, 4, 6, 3, 102, 1};
+    CHECK(sample.compressed && sample.geometry.image.x == -3 && sample.offset == 76);
+    CHECK(ShapeSample::Read(file, 1, sample) && !sample.compressed &&
+        sample.offset == 102 && sample.geometry.image.x == 10 && sample.geometry.image.width == 6);
+    CHECK(ShapeSample::Read(file, 0, sample) && !sample.offset && sample.geometry.image.height == 6);
     const ShapeFrame native{{-1, 3, 7, 5}, 11, 9};
     ShapeFrame scaled{};
     CHECK(native.Scaled(1500, scaled));

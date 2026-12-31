@@ -39,6 +39,10 @@ class ZBuffer
 		RasterBufferAddress Wrap_Overflow(RasterBufferAddress position) const;
 		RasterBufferAddress Wrap_Underflow(RasterBufferAddress position) const;
 
+#if defined(YR_X64_DX11)
+		// Compare a retained mapping without locking or exposing any samples.
+		int Ring_Offset() const noexcept { return SurfaceOffset; }
+#endif
 		Surface * Get_Surface(void) const { return(SurfacePtr); }
 
 		Rect const & Get_Bounds(void) const { return(Bounds); }

@@ -4,10 +4,12 @@ param(
     [Parameter(Mandatory)][string]$BuildDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$MixDirectory,
+    [switch]$TerrainPlanOnly,
     [string]$EngineSourceDirectory = (Join-Path $PSScriptRoot '../../..')
 )
 
 $ErrorActionPreference = 'Stop'
+if ($TerrainPlanOnly -and $MixDirectory) { throw '-TerrainPlanOnly uses generated map cells only.' }
 $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $out = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
@@ -49,6 +51,7 @@ try {
     if ($LASTEXITCODE) { throw 'Terrain smudge link failed.' }
     foreach ($device in 'warp', 'hardware') {
         $options = @($device)
+        if ($TerrainPlanOnly) { $options += '--terrain-plan' }
         if ($mix) { $options += $mix }
         Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory $options
         if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) {

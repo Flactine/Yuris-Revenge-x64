@@ -181,6 +181,7 @@ namespace ZepBenchmark { void RecordShot(HouseClass const* house); }
 #include "game/ecs/weapon_range.h"
 #include "game/ecs/unit_draw.h"
 #include "game/ecs/vehicle_draw.h"
+#include "game/ecs/vehicle_shape.h"
 #endif
 namespace Unsorted { }
 #include "bench.hh"
@@ -4506,9 +4507,21 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	shapenum = YR::VehicleShape::BodyFacing(PrimaryFacing.Current().As_Int(), art->Facings);
-	if (FiringSyncDelay >= 0 && art->FiringFrames > 0) {
-		const int offset = (std::min)(FiringSyncDelay / 2, art->FiringFrames - 1);
-		shapenum = art->StartFiringFrame + art->FiringFrames * shapenum + offset;
+	// Only a real firing sequence skips the locomotor and height callbacks.
+	const int delay = FiringSyncDelay;
+	bool cycling = false;
+	if (!YR::ECS::VehicleShapeFrame::Firing(*art, delay)) {
+		const bool moving = Locomotion->Is_Moving() != 0;
+		if (!Vehicle_Draw_Current(this)) return;
+		cycling = moving || art->IdleRate != 0;
+		if (!cycling && Class->AirRate > 0 && DeathCounter < 0) {
+			cycling = Get_Height_AGL() > 0;
+			if (!Vehicle_Draw_Current(this)) return;
+		}
+	}
+	const auto bodyFrame = YR::ECS::VehicleShapeFrame::Read(*art, shapenum, delay,
+		cycling, DeathCounter, TotalFramesWalked);
+	shapenum = art == Class ? bodyFrame.Number() : bodyFrame.ForReplacement(shapefile->Get_Count());
 #else
 	if (art->Facings == FACING_COUNT && !IsDisguised()) {
 		shapenum = Facing_Add(PrimaryFacing.Current().Round_To_8(), FACING_45);
@@ -4518,36 +4531,20 @@ void UnitClass::Unit_Draw_Shape(Point2D xdrawpoint, Rect xcliprect, int brightne
 
 	if (FiringSyncDelay >= 0) {
 		shapenum = art->StartFiringFrame + art->FiringFrames * shapenum + FiringSyncDelay / 2;
-#endif
-	} else if (!Locomotion->Is_Moving() && art->IdleRate == 0
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		&& !(Class->AirRate > 0 && DeathCounter < 0 && Get_Height_AGL() > 0)
-#endif
-	) {
+	} else if (!Locomotion->Is_Moving() && art->IdleRate == 0) {
 		if (DeathCounter >= 0) {
 			int deathframe = DeathCounter / art->DeathFrameRate;
 			int startframe = art->StartDeathFrame;
 			int lastframe = art->DeathFrames - 1;
 			if (deathframe >= lastframe) deathframe = lastframe;
 			shapenum = startframe + deathframe;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		} else {
-#else
 		} else if (IsOccupyingCell) {
-#endif
 			if (art->StandingFrames == 0) shapenum = art->StartWalkFrame + shapenum * art->WalkFrames;
 			else shapenum = art->StartStandFrame + shapenum * art->StandingFrames;
 		}
 	} else {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (art->WalkFrames <= 0) shapenum = art->StartStandFrame + shapenum * art->StandingFrames;
-		else
-#endif
 		shapenum = art->StartWalkFrame + shapenum * art->WalkFrames + TotalFramesWalked % art->WalkFrames;
 	}
-
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (art != Class && unsigned(shapenum) >= unsigned(shapefile->Get_Count())) shapenum = 0;
 #endif
 	if (art->IsTurretEquipped) {
 

@@ -8,6 +8,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/common_input.h"
 #include "game/type_select.h"
+#if defined(YR_X64_DX11)
+#include "game/battle_capture.h"
+#include "globals.h"
+#endif
 #endif
 #include "_xmouse.h"
 #include "msgloop.h"
@@ -18,6 +22,31 @@
 
 
 KeyboardClass * Keyboard;
+
+#if defined(YR_X64_DX11)
+namespace {
+using YR::Display::battleCapture;
+using PointerView = YR::Display::BattleCapture::InputStamp;
+
+// Only the primary window queue carries tactical coordinates. Keep its
+// metadata outside the legacy class and its recorded (key, x, y) stream.
+// Tag the header slot, never the coordinate words or keyboard characters.
+struct PointerQueue {
+	PointerView event[256]{};
+	PointerView held[VK_MBUTTON + 1]{};
+
+	void Remember(int slot, unsigned button, bool release) noexcept
+	{
+		auto view = GameActive && ScenarioActive && TacticalActive && !SpecialDialog &&
+			battleCapture.OwnsPrimary() ? battleCapture.Input() : PointerView{};
+		if (release && held[button].world) view = held[button];
+		held[button] = release ? PointerView{} : view;
+		event[slot] = view;
+	}
+};
+thread_local PointerQueue pointerQueue;
+}
+#endif
 
 // SYNTHETIC: GAMEMD 0x0054EC40 SYMBOL
 // _$E2
@@ -75,10 +104,23 @@ unsigned short WWKeyboardClass::Buff_Get(void)
 {
 	while (!Check()) {}
 
+#if defined(YR_X64_DX11)
+	const int slot = Head;
+#endif
 	unsigned short temp = Fetch_Element();
 	if (Is_Mouse_Key(temp)) {
-		MouseQX = Fetch_Element();
-		MouseQY = Fetch_Element();
+		const auto x = Fetch_Element();
+		const auto y = Fetch_Element();
+#if defined(YR_X64_DX11)
+		if (this == Keyboard) {
+			const auto origin = pointerQueue.event[slot];
+			// Check() can pump another resize just before Get(). Consume
+			// this whole record without waiting for (or stealing) the next.
+			if (origin.world && !battleCapture.Accepts(origin)) return 0;
+		}
+#endif
+		MouseQX = x;
+		MouseQY = y;
 		MousePos = Point2D(MouseQX, MouseQY);
 	} else if (Is_Wheel_Key(temp)) {
 		MouseWheel = Fetch_Element();
@@ -175,7 +217,15 @@ bool WWKeyboardClass::Put_Mouse_Message(unsigned short vk_key, int x, int y, boo
 		return(true);
 	}
 	if (Available_Buffer_Room() >= 3 && Is_Mouse_Key(vk_key)) {
+#if defined(YR_X64_DX11)
+		static_assert(ARRAY_SIZE(Buffer) == ARRAY_SIZE(pointerQueue.event));
+		const int slot = Tail;
 		Put_Key_Message(vk_key, release);
+		if (Tail == slot) return true; // Suppressed by the chrono effect.
+		if (this == Keyboard) pointerQueue.Remember(slot, vk_key & 0xff, release);
+#else
+		Put_Key_Message(vk_key, release);
+#endif
 		Put((unsigned short)x);
 		Put((unsigned short)y);
 		return(true);
@@ -190,7 +240,13 @@ bool WWKeyboardClass::Put_Wheel_Message(int delta)
 		return(true);
 	}
 	if (Available_Buffer_Room() >= 2) {
+#if defined(YR_X64_DX11)
+		const int slot = Tail;
+#endif
 		Put_Key_Message(0xA, false);
+#if defined(YR_X64_DX11)
+		if (Tail == slot) return true;
+#endif
 		Put(delta & 0xFF);
 		return(true);
 	}
@@ -278,6 +334,13 @@ bool WWKeyboardClass::Down(unsigned short key)
 {
 	key &= 0xFF;
 
+#if defined(YR_X64_DX11)
+	// A stale physical hold must not restart a cancelled radar drag.
+	if (this == Keyboard && Is_Mouse_Key(key)) {
+		const auto held = pointerQueue.held[key];
+		if (held.world && !battleCapture.Accepts(held)) return false;
+	}
+#endif
 	if ((key == VK_LBUTTON || key == VK_RBUTTON) && GetSystemMetrics(SM_SWAPBUTTON) == TRUE) {
 		key = (key != VK_LBUTTON) ? VK_LBUTTON : VK_RBUTTON;
 	}
@@ -368,6 +431,14 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 	LONG y = point.y;
 	if (MouseCursor != NULL) MouseCursor->Convert_Coordinate((int &)x, (int &)y);
 
+	const auto doubleClick = [&](unsigned short button) {
+#if defined(YR_X64_DX11)
+		// A double-click is translated to a pair, not an open-ended drag.
+		if (Available_Buffer_Room() < 6) return;
+#endif
+		Put_Mouse_Message(button, x, y);
+		Put_Mouse_Message(button, x, y, true);
+	};
 	switch (message) {
 		case WM_SYSKEYDOWN:
 		case WM_KEYDOWN:
@@ -399,8 +470,7 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 			break;
 
 		case WM_LBUTTONDBLCLK:
-			Put_Mouse_Message(VK_LBUTTON, x, y);
-			Put_Mouse_Message(VK_LBUTTON, x, y, true);
+			doubleClick(VK_LBUTTON);
 			processed = true;
 			break;
 
@@ -415,8 +485,7 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 			break;
 
 		case WM_MBUTTONDBLCLK:
-			Put_Mouse_Message(VK_MBUTTON, x, y);
-			Put_Mouse_Message(VK_MBUTTON, x, y, true);
+			doubleClick(VK_MBUTTON);
 			processed = true;
 			break;
 
@@ -438,8 +507,7 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 			break;
 
 		case WM_RBUTTONDBLCLK:
-			Put_Mouse_Message(VK_RBUTTON, x, y);
-			Put_Mouse_Message(VK_RBUTTON, x, y, true);
+			doubleClick(VK_RBUTTON);
 			processed = true;
 			break;
 
@@ -457,5 +525,11 @@ int WWKeyboardClass::Message_Handler(HWND window, UINT message, UINT wParam, LON
 // FUNCTION: GAMEMD 0x0054FB90
 int WWKeyboardClass::Available_Buffer_Room(void) const
 {
+#if defined(YR_X64_DX11)
+	// One vacant word distinguishes full from empty, even across the wrap.
+	const int size = ARRAY_SIZE(Buffer);
+	return (Head + size - Tail - 1) % size;
+#else
 	return(ARRAY_SIZE(Buffer) - abs(Tail - Head));
+#endif
 }

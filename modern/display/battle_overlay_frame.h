@@ -7,7 +7,7 @@
 
 namespace YR::Display {
 struct BattleOverlayEpoch {
-    std::uint64_t window{}, world{}, device{};
+    std::uint64_t window{}, world{}, device{}, cover{}, viewport{};
     bool operator==(const BattleOverlayEpoch&) const = default;
     bool Valid() const noexcept { return window && world && device; }
 };

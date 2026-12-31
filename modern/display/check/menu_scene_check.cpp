@@ -15,6 +15,9 @@
 #include "_rect.h"
 #include "game/gpu_sprite_test.h"
 #include "game/menu_blit.h"
+#include "game/battle_view.h"
+#include "game/ecs/view_transition.h"
+#include "game/battlefield_camera.h"
 
 extern Rect* DAT_00B0FC58;
 
@@ -126,7 +129,10 @@ bool Check_Command_Strip(ID3D11Device& device, ID3D11DeviceContext& context)
         CHECK(Try_Queue_Fill(composite, {2, 3, 1, 1}, tile));
         if (bar) CHECK(Queue_Scene_Art(composite, {{4, top + 2, 4, 1}, raw, colors, 4, 0, 0,
             SceneRasterMode::IndexedSprite, 0}));
+        const auto stamp = battleCapture.Begin();
+        CHECK(battleCapture.Complete(stamp, &composite) && battleCapture.Waiting());
         Update_Visible_Surface(false, &composite);
+        CHECK(battleCapture.Visible(&visible) && !battleCapture.Waiting());
         batch.frameActive = false;
         CHECK(published.worldCopy == (bar ? Area : map));
         return true;
@@ -165,6 +171,40 @@ bool Check_Command_Strip(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(paint(true, true, 0x1234));
     CHECK(paint(false, false, 0x4321) && published.bar);
     CHECK(visible.Get_Pixel({4, top + 2}) == colors[1]);
+
+    // A replay seek can land on the same viewer and both the same surfaces.
+    // A partial update still must not grant input to the new map.
+    namespace Replay = YR::Spawn::Replay;
+    YR::ECS::ViewTransition view;
+    const auto prior = Session.MultiplayerObserver;
+    Replay::playback = Replay::Playback::Offline;
+    Replay::spectator = Replay::revealMap = true;
+    {
+        Replay::RenderScope replay(Session.MultiplayerObserver);
+        CHECK(CurrentBattleView().observer && CurrentBattleView().fullMap);
+        CHECK(!view.Observe(CurrentBattleView(), -1, false));
+        CHECK(battleCapture.InputReady());
+        YR::ECS::RetireWorldViews();
+        const auto seek = YR::ECS::WorldLifetime();
+        CHECK(view.Observe(CurrentBattleView(), -1, false) && YR::ECS::WorldLifetime() == seek);
+        Invalidate_Battlefield_View();
+        CHECK(!battleCapture.InputReady() && radarViewDirty);
+        CHECK(battleCapture.Complete(battleCapture.Begin(), &composite));
+        Rect patch(0, 0, 2, 2);
+        Update_Visible_Surface(false, &composite, &patch);
+        CHECK(!battleCapture.InputReady() && !battleCapture.Visible(&visible));
+        Update_Visible_Surface(false, &composite);
+        CHECK(battleCapture.InputReady() && battleCapture.Visible(&visible));
+        CHECK(!view.Observe(CurrentBattleView(), -1, false));
+        CHECK(battleCapture.Complete(battleCapture.Begin(), &composite) && battleCapture.InputReady());
+        Update_Visible_Surface(false, &composite);
+    }
+    Replay::playback = Replay::Playback::Inactive;
+    Replay::spectator = Replay::revealMap = false;
+    CHECK(Session.MultiplayerObserver == prior && !CurrentBattleView().fullMap);
+    CHECK(view.Observe(CurrentBattleView(), -1, false) && !battleCapture.InputReady());
+    CHECK(paint(true, false, Ground) && battleCapture.InputReady());
+    std::puts("PASS replay scope, seek on reused surfaces, partial and complete copy, input and exit.");
     tip.Show(false);
     Clear_Batch();
     TacticalActive = false;
@@ -184,11 +224,16 @@ bool Check_Exit(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(page.Fill(Ground) && page.Put_Pixel({0, 0}, 0) && crop.Fill(0));
     Pixels expected;
     CHECK(Publish_World(device, context, expected));
+    CHECK(battleCapture.Complete(battleCapture.Begin(), CompositeSurface));
+    battleCapture.Copied(CompositeSurface, VisibleSurface);
+    display.window = MainWindow;
     HWND window = std::exchange(MainWindow, nullptr);
     Update_Visible_Surface(false, HiddenSurface);
     MainWindow = window;
-    CHECK(published.commands.size() == 1 && Check_GPU(device, context, expected));
+    CHECK(battleCapture.Visible(VisibleSurface) && published.commands.size() == 1 && Check_GPU(device, context, expected));
     Update_Visible_Surface(false, HiddenSurface);
+    CHECK(!battleCapture.OwnsPrimary() && battleCapture.Preview(CompositeSurface));
+    display.window = nullptr;
     expected.fill(Ground);
     expected.front() = 0;
     // Replay allocates the implicit alpha plane. A full replacement must
@@ -217,10 +262,15 @@ bool Check_Pause(ID3D11Device& device, ID3D11DeviceContext& context)
     CHECK(escaped && VisibleSurface->Unlock());
     Pixels expected;
     CHECK(Publish_World(device, context, expected));
+    display.window = MainWindow;
+    CHECK(battleCapture.Complete(battleCapture.Begin(), CompositeSurface));
+    battleCapture.Copied(CompositeSurface, VisibleSurface);
     CHECK(menu.Lock() && !Try_Replace_Menu_Backdrop(*VisibleSurface, menu, Area) && menu.Unlock());
+    CHECK(battleCapture.Visible(VisibleSurface));
     CHECK(published.commands.size() == 1 && Check_GPU(device, context, expected));
     for (const Rect area : {Area, Rect(-1, -2, Width + 3, Height + 4)}) {
         const auto damage = Copy_Menu_Frame(*VisibleSurface, menu, false, area, area);
+        CHECK(!battleCapture.OwnsPrimary() && battleCapture.Preview(CompositeSurface));
         expected.fill(0);
         expected.back() = Ground;
         CHECK(!pauseBase.menu && !pauseBase.remaining.Is_Valid());
@@ -230,7 +280,10 @@ bool Check_Pause(ID3D11Device& device, ID3D11DeviceContext& context)
         // Cancel and resume. Neither the menu nor a stale color mapping
         // may reappear when the next world frame is published.
         CHECK(Publish_World(device, context, expected));
+        CHECK(battleCapture.Complete(battleCapture.Begin(), CompositeSurface));
+        battleCapture.Copied(CompositeSurface, VisibleSurface);
     }
+    display.window = nullptr;
 
     // A real partial paint must retain the battlefield everywhere else.
     const Rect part(6, 3, 13, 7);

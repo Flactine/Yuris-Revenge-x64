@@ -10,10 +10,21 @@ param(
     [ValidateSet('battlefield_anim_check', 'terrain_sprite_check', 'game_cursor_check', 'airborne_sprite_check',
         'overlay_sprite_check', 'glyph_mask_check', 'indexed_sprite_check', 'fogged_sprite_check',
         'large_map_check', 'game_shroud_check', 'primitive_line_check', 'rgb888_palette_check', 'dx11_scene_planes_check')]
-    [string]$Fixture = 'battlefield_anim_check'
+    [string]$Fixture = 'battlefield_anim_check',
+    [switch]$WorldFrameOnly,
+    [switch]$ScaledShapeOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($ScaledShapeOnly) {
+    if ($Fixture -ne 'battlefield_anim_check' -or $WorldFrameOnly) {
+        throw '-ScaledShapeOnly requires battlefield_anim_check.'
+    }
+    $UseGameShaders = $true
+}
+if ($WorldFrameOnly -and $Fixture -ne 'dx11_scene_planes_check') {
+    throw '-WorldFrameOnly requires the game-linked dx11_scene_planes_check fixture.'
+}
 $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $output = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
@@ -53,10 +64,17 @@ if ($Fixture -eq 'game_shroud_check') {
 }
 & cl.exe @flags "/Fo$fixtureObject" (Join-Path $PSScriptRoot "$Fixture.cpp")
 if ($LASTEXITCODE) { throw "$Fixture compilation failed." }
-& cl.exe @flags "/Fo$tactical" "$repo/src/tactical.cpp"
-if ($LASTEXITCODE) { throw 'Production tactical compilation failed.' }
-& cl.exe @flags "/Fo$blit" "$repo/src/blit.cpp"
-if ($LASTEXITCODE) { throw 'Production blit compilation failed.' }
+if ($ScaledShapeOnly) {
+    # Focused draw check uses the matching Release objects, including draw.obj.
+    $updated = @()
+    $replaced = @()
+} else {
+    & cl.exe @flags "/Fo$tactical" "$repo/src/tactical.cpp"
+    if ($LASTEXITCODE) { throw 'Production tactical compilation failed.' }
+    & cl.exe @flags "/Fo$blit" "$repo/src/blit.cpp"
+    if ($LASTEXITCODE) { throw 'Production blit compilation failed.' }
+    $extra += @('"' + $tactical + '"', '"' + $blit + '"')
+}
 
 if ($Fixture -eq 'primitive_line_check') {
     $updated += 'src/dsurface', 'src/xsurface', 'modern/display/dx11_presenter',
@@ -91,7 +109,7 @@ $dependencies = Get-X64RegressionDependencies (Resolve-Path -LiteralPath $LinkMe
 $exe = Join-Path $output "$Fixture.exe"
 $response = Join-Path $output 'link.rsp'
 $arguments = @('/NOLOGO', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE', '/INCREMENTAL:NO',
-    ('/OUT:"' + $exe + '"'), ('"' + $fixtureObject + '"'), ('"' + $tactical + '"'), ('"' + $blit + '"')) +
+    ('/OUT:"' + $exe + '"'), ('"' + $fixtureObject + '"')) +
     $extra + $inputs + @('"' + "$build/Release/yr_modern_core.lib" + '"') + $dependencies.Libraries
 # Source-shader fixtures call D3DCompile. The precompiled game no longer imports it.
 if (!$UseGameShaders -or $Fixture -eq 'rgb888_palette_check') { $arguments += 'd3dcompiler.lib' }
@@ -101,7 +119,10 @@ if ($LASTEXITCODE) { throw "$Fixture link failed." }
 $cases = if ($Fixture -eq 'large_map_check') { '400', '600', '200', '256' } else { 'warp', 'hardware' }
 foreach ($device in $cases) {
     if ($Fixture -eq 'dx11_scene_planes_check') { Write-Host "Running game scene publication on $device" }
-    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device)
+    $options = @($device)
+    if ($WorldFrameOnly) { $options += '--world-frame' }
+    if ($ScaledShapeOnly) { $options += '--scaled-shape' }
+    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory $options
     if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) { continue }
     if ($LASTEXITCODE) { throw "$Fixture failed on $device (exit $LASTEXITCODE)." }
 }

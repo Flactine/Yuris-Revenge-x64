@@ -54,6 +54,7 @@
 #include "display/window_viewport.h"
 #include "display/game_cursor_clip.h"
 #include "game/battlefield_camera.h"
+#include "game/battle_capture.h"
 #endif
 
 #include <math.h>
@@ -603,14 +604,21 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 	}
 
 #if defined(YR_X64_DX11)
-	if (WindowPresentation::Cancels_Game_Pointer(message, wParam)) {
+	// WM_SIZE can be nested in DXGI, so release native capture here on
+	// the next pointer message. A -> B -> A must cancel the old press too.
+	static thread_local YR::Display::BattleCapture::InputStamp pressedView{};
+	const bool changed = IsMouseDown && message >= WM_MOUSEMOVE && message <= WM_MBUTTONDBLCLK &&
+		!YR::Display::battleCapture.Accepts(pressedView);
+	if (WindowPresentation::Cancels_Game_Pointer(message, wParam) || changed) {
 		Inertia = 0;
 		if (GameExtensions::Heading::Forming()) GameExtensions::Heading::Cancel();
 		if (IsDragOperation) Set_Default_Mouse(MOUSE_NORMAL, false);
 		IsCoastScrollAllowed = IsDragOperation = false;
 		if (IsMouseDown) Abort_Drag_Select();
-		return;
+		if (!changed || (message != WM_LBUTTONDOWN && message != WM_RBUTTONDOWN)) return;
 	}
+	if (!IsMouseDown && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN))
+		pressedView = YR::Display::battleCapture.Input();
 #endif
 	if (UserInputLocked != false && message != WM_CAPTURECHANGED) {
 		return;

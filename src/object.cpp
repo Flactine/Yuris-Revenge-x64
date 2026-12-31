@@ -24,6 +24,7 @@
 #if defined(YR_X64_DX11)
 #include "game/ground_view.h"
 #include "game/ecs/building_view.h"
+#include "globals.h"
 #include "game/draw_projection.h"
 #include "game/render_effect.h"
 #include "game/battle_view.h"
@@ -1706,6 +1707,12 @@ void Store_Object_Height(ObjectClass& object, int height, bool relative)
 	const bool marked = object.IsDown;
 	if (marked) object.Mark(MARK_UP);
 	if (relative) height += Map.Get_Height_GL(object.Position);
+#if defined(YR_X64_DX11)
+	// A refused MARK_UP leaves a placed slot with no subsequent down
+	// notification. The height write still changes its selection pixel.
+	if (object.IsDown && object.Position.Z != height && object.RTTI == RTTI_BUILDING)
+		YR::ECS::BuildingPositionChanged(Buildings, &object);
+#endif
 	YR::ECS::SpatialWrite{object.Position}.Height(height);
 	if (marked) object.Mark(MARK_DOWN);
 }
@@ -2035,7 +2042,7 @@ void ObjectClass::Set_Coord(Coord const & coord)
 		ObjectClass::Mark_For_Redraw();
 #if defined(YR_X64_DX11)
 	// A limbo/marked-up building will invalidate when it enters the map.
-	if (changed && kind == RTTI_BUILDING && IsDown) YR::ECS::InvalidateBuildingView();
+	if (changed && kind == RTTI_BUILDING && IsDown) YR::ECS::BuildingPositionChanged(Buildings, this);
 #endif
 	if (kind == RTTI_UNIT) {
 		const auto& carrier=*static_cast<const UnitClass*>(this);

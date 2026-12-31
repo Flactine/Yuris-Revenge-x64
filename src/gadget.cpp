@@ -12,6 +12,10 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/sidebar_scale.h"
 #include "game/radar_drag.h"
+#if defined(YR_X64_DX11)
+#include "game/battle_capture.h"
+#include "toggle.h"
+#endif
 #endif
 #include "_keyboar.h"
 #include "globals.h"
@@ -259,6 +263,25 @@ KeyNumType GadgetClass::Input(void)
 	int modifier;
 	int forced = false;
 
+#if defined(YR_X64_DX11)
+	using YR::Display::battleCapture;
+	static thread_local YR::Display::BattleCapture::InputStamp pressedView{};
+	// A press may have been consumed before the resize or covering page.
+	// Cancel without manufacturing a release (which would fire a button).
+	const auto cancelPress = [] {
+		pressedView = {};
+		YR::Spawn::radarDrag = {};
+		if (auto* stuck = StuckOn) {
+			StuckOn = nullptr;
+			if (auto* toggle = dynamic_cast<ToggleClass*>(stuck)) toggle->IsPressed = false;
+			stuck->Flag_To_Redraw();
+		}
+	};
+	// Flag_List_To_Redraw also clears LastList. A repaint does not
+	// change the active view or revoke the radar's physical button.
+	if (LastList != this && pressedView.world &&
+		(this != GScreenClass::Buttons || !battleCapture.Accepts(pressedView))) cancelPress();
+#endif
 	if (LastList != this) {
 		LastList = this;
 		forced = true;
@@ -271,6 +294,15 @@ KeyNumType GadgetClass::Input(void)
 		key = Keyboard->Get();
 	}
 
+#if defined(YR_X64_DX11)
+	if (pressedView.world && !battleCapture.Accepts(pressedView)) cancelPress();
+	if (key == KN_LMOUSE || key == KN_RMOUSE) {
+		pressedView = this == GScreenClass::Buttons && battleCapture.OwnsPrimary()
+			? battleCapture.Input() : YR::Display::BattleCapture::InputStamp{};
+	} else if (!StuckOn && !YR::Spawn::radarDrag.button) {
+		pressedView = {};
+	}
+#endif
 	if (((key&0xFF) == KN_LMOUSE) || ((key&0xFF) == KN_RMOUSE)) {
 		mousex = Keyboard->MouseQX;
 		mousey = Keyboard->MouseQY;

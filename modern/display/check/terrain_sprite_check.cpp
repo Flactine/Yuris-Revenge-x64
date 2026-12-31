@@ -17,6 +17,9 @@
 #include "rules.h"
 #include "tactical.h"
 #include "terrain.h"
+#include "unit.h"
+#include "scenario.h"
+#include "game/ecs/ground_roles.h"
 
 #include "abuffer.h"
 #include "zbuffer.h"
@@ -157,7 +160,8 @@ bool Draw(Tactical& tactical, bool animated, bool capture, bool clipped)
     // Open only the frame gate for an off-screen fixture, retaining both real tactical passes.
     batch.frameActive = capture;
     LogicalSurface = TileSurface;
-    tactical.Render_Terrain(Rect(15, 0, Width - 15, Height), RECT_NONE, !clipped);
+    // A second, disjoint clip exercises the reverse batched walk as well.
+    tactical.Render_Terrain(Rect(15, 0, Width - 15, Height), clipped ? Rect(0, 0, 1, 1) : RECT_NONE, !clipped);
     if (batch.pending.size() != (capture && !animated ? 2u : 0u)) {
         std::fprintf(stderr, "Static pass queued %zu draws.\n", batch.pending.size());
         return false;
@@ -188,12 +192,16 @@ int main(int argc, char** argv)
     if (argc != 2 || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
+    SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
             nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))
         || device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0) return warp ? 1 : 77;
 
+    // The off-screen unit uses the live scenario RNG during construction.
+    static ScenarioClass scenario;
+    Scen = &scenario;
     Map.MapClass::One_Time();
     ColorSetup::Set_RGB565();
     RulesClass rules;
@@ -222,12 +230,22 @@ int main(int argc, char** argv)
     cell.TileBrightness = 1000;
     DrawShapeShadows = true;
     auto& layer = DisplayClass::Layer[LAYER_GROUND];
-    if (!layer.Submit(&tree.object, false)) return 1;
+    UnitClass distant;
+    distant.PositionCoord = Coord(30000, 30000, 0);
+    distant.Layer = LAYER_GROUND;
+    for (int i = 0; i < 129; ++i)
+        if (!layer.Submit(i == 64 ? static_cast<ObjectClass*>(&tree.object) : &distant, false)) return 1;
 
     const auto check = [&](bool animated, bool clipped) {
         tree.type.IsAnimated = animated;
         Pixels cpu{}, replay{};
         if (!Draw(tactical, animated, false, clipped) || !Read_Composite(cpu)) return false;
+        const auto& roles = YR::ECS::groundRoles;
+        if (!roles || roles->Terrain(layer.Count() - 1) != 64 || roles->Terrain(63) != -1 ||
+            roles->Building(0) != layer.Count()) {
+            std::fprintf(stderr, "Wrong live terrain role in a mixed layer.\n");
+            return false;
+        }
         if (cpu[10 * Width + 15] != (1u << 16 | Background) ||
             (cpu[10 * Width + 16] & 0xffff) == Background || (cpu[10 * Width + 20] & 0xffff) == Background) {
             std::fprintf(stderr, "Expected occlusion, a lit body and a shadow on the software path.\n");
@@ -246,6 +264,8 @@ int main(int argc, char** argv)
     Clear_Batch();
     published.commands.clear();
     layer.Clear();
+    distant.Layer = LAYER_NONE;
+    YR::ECS::ClearGroundRoles();
     cell.Drawer = nullptr;
     LogicalSurface = TileSurface = VisibleSurface = CompositeSurface = nullptr;
     DepthBuffer = nullptr;

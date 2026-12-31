@@ -5,11 +5,14 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$MixDirectory,
     [switch]$BattleEffectsOnly,
+    [switch]$NestedDrawOnly,
+    [switch]$VehicleShapeOnly,
     [string]$EngineSourceDirectory = (Join-Path $PSScriptRoot '../../..'),
     [string]$GameSourceDirectory = (Join-Path $PSScriptRoot '../../../src')
 )
 
 $ErrorActionPreference = 'Stop'
+if (([int]$NestedDrawOnly.IsPresent + [int]$BattleEffectsOnly.IsPresent + [int]$VehicleShapeOnly.IsPresent) -gt 1) { throw 'Select one HUD fixture.' }
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $engine = (Resolve-Path -LiteralPath $EngineSourceDirectory).Path
 $game = (Resolve-Path -LiteralPath $GameSourceDirectory).Path
@@ -29,7 +32,7 @@ try {
     # Release objects as the game. Keep source overrides for comparisons.
     $replacements = @()
     $sources = @("$PSScriptRoot/unit_hud_check.cpp")
-    if (!$BattleEffectsOnly -or $engine -ne $repo -or $game -ne (Join-Path $repo 'src')) {
+    if ((!$BattleEffectsOnly -and !$NestedDrawOnly -and !$VehicleShapeOnly) -or $engine -ne $repo -or $game -ne (Join-Path $repo 'src')) {
         $sources += @("$engine/modern/game/gpu_sprite_batch.cpp", "$game/tactical.cpp", "$game/techno.cpp")
         $replacements = @('gpu_sprite_batch.obj', 'tactical.obj', 'techno.obj')
     }
@@ -50,6 +53,8 @@ try {
     foreach ($device in 'warp', 'hardware') {
         $options = @($device)
         if ($BattleEffectsOnly) { $options += '--battle-effects' }
+        elseif ($NestedDrawOnly) { $options += '--nested-draw' }
+        elseif ($VehicleShapeOnly) { $options += '--vehicle-shape' }
         elseif ($mix) { $options += $mix }
         Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory $options
         if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) {
@@ -57,6 +62,10 @@ try {
             continue
         }
         if ($LASTEXITCODE) { throw "Unit HUD check failed on $device (exit $LASTEXITCODE)." }
+        if ($NestedDrawOnly) {
+            Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device, '--native-walk')
+            if ($LASTEXITCODE) { throw "Native display walk failed on $device (exit $LASTEXITCODE)." }
+        }
     }
 } finally {
     Pop-Location

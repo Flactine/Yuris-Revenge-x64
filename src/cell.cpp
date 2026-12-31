@@ -1911,9 +1911,26 @@ void CellClass::Draw_Overlay(Point2D const & xpoint, Rect const & cliprect)
 	}
 }
 
+#if defined(YR_X64_DX11)
+static inline Point2D Whole_Cell_Pixel(Cell id, const Point2D* whole)
+{
+	if (whole) return *whole;
+	Point2D point;
+	TacticalMap->Coord_To_Pixel(Coord_Whole(id), point);
+	return point;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0047FB90
 Rect CellClass::Overlay_Render_Rect(void) const
 {
+#if defined(YR_X64_DX11)
+	return Overlay_Render_Rect_At(nullptr);
+}
+
+Rect CellClass::Overlay_Render_Rect_At(Point2D const * whole) const
+{
+#endif
 	if (Overlay == OVERLAY_NONE) {
 		return(Rect(0, 0, 0, 0));
 	}
@@ -1948,8 +1965,12 @@ Rect CellClass::Overlay_Render_Rect(void) const
 		image = (ShapeSet const *)overlay->Get_Image_Data();
 	}
 
+#if defined(YR_X64_DX11)
+	Point2D point = Whole_Cell_Pixel(CellID, whole);
+#else
 	Point2D point;
 	TacticalMap->Coord_To_Pixel(Coord_Whole(CellID), point);
+#endif
 
 	point += Overlay_Draw_Offset();
 	point.X -= 30;
@@ -1970,6 +1991,13 @@ Rect CellClass::Overlay_Render_Rect(void) const
 // FUNCTION: GAMEMD 0x0047FDE0
 Rect CellClass::Overlay_Shadow_Render_Rect(void) const
 {
+#if defined(YR_X64_DX11)
+	return Overlay_Shadow_Render_Rect_At(nullptr);
+}
+
+Rect CellClass::Overlay_Shadow_Render_Rect_At(Point2D const * whole) const
+{
+#endif
 	SHPStruct const * image = NULL;
 	OverlayTypeClass * overlay = NULL;
 
@@ -1988,8 +2016,12 @@ Rect CellClass::Overlay_Shadow_Render_Rect(void) const
 	}
 	int shadowframe = image->Count / 2 + frame;
 
+#if defined(YR_X64_DX11)
+	Point2D point = Whole_Cell_Pixel(CellID, whole);
+#else
 	Point2D point;
 	TacticalMap->Coord_To_Pixel(Coord_Whole(CellID), point);
+#endif
 
 	point += Overlay_Draw_Offset();
 	point.X -= 30;
@@ -2006,14 +2038,25 @@ Rect CellClass::Overlay_Shadow_Render_Rect(void) const
 }
 
 // FUNCTION: GAMEMD 0x0047FF80
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+Rect CellClass::Cell_Render_Rect(bool include_full_extra_bounds) const
+{
+	return Cell_Render_Rect_At(nullptr, include_full_extra_bounds);
+}
+
+Rect CellClass::Cell_Render_Rect_At(Point2D const * whole, bool include_full_extra_bounds) const
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
 Rect CellClass::Cell_Render_Rect(bool include_full_extra_bounds) const
 #else
 Rect CellClass::Cell_Render_Rect(void) const
 #endif
 {
+#if defined(YR_X64_DX11)
+	Point2D point = Whole_Cell_Pixel(CellID, whole);
+#else
 	Point2D point;
 	TacticalMap->Coord_To_Pixel(Coord_Whole(CellID), point);
+#endif
 	point.X += -30;
 	point.Y += TacticalRect.Y - 15 * Height;
 

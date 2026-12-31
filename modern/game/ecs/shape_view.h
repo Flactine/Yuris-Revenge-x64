@@ -30,6 +30,25 @@ struct ShapeFrame {
     }
 };
 
+// Snapshot the selected frame of an already resident color file. The byte
+// offset only applies to this binding, never to a later load of the same
+// reference. Do not retain a frame-table entry or read pixels before culling.
+struct ShapeSample {
+    ShapeFrame geometry;
+    int offset;
+    bool compressed;
+
+    template<class File>
+    static constexpr bool Read(const File& file, int index, ShapeSample& result) noexcept
+    {
+        if (file.Flags == -1 || index < 0 || index >= file.Count) return false;
+        const auto& frame = file.Frames[index];
+        result = {{{frame.Left, frame.Top, frame.Width, frame.Height}, file.Width, file.Height},
+            frame.Offset, (frame.Flags & 2) != 0};
+        return true;
+    }
+};
+
 struct ShapeView {
     ShapeRect clip;
     int x, y;
@@ -87,6 +106,7 @@ struct ShapeCommand {
     }
 };
 
+static_assert(std::is_trivially_copyable_v<ShapeSample>);
 static_assert(std::is_trivially_copyable_v<ShapeCommand>);
 static_assert(std::is_trivially_copyable_v<ShapeView>);
 } // namespace YR::ECS

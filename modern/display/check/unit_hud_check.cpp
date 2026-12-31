@@ -35,9 +35,15 @@
 #include "scenario.h"
 #include "tactical.h"
 #include "unit.h"
+#include "drive.h"
+#include "shapeset.h"
 #include "unittype.h"
+#include "vanim.h"
+#include "game/render_context.h"
+#include <cstring>
 #include <string>
 #include <thread>
+#include <optional>
 #include "display/check/actor_replay.h"
 #include "game/ground_view.h"
 #include "game/battle_view.h"
@@ -48,6 +54,8 @@
 #include "game/extensions/yrpp_b.h"
 #include "game/extensions/selected_display_api.h"
 #include "game/render_effect.h"
+#include "game/render_actor.h"
+#include "display/water_settings.h"
 
 extern Rect TacticalDimensions;
 extern const char Keys[];
@@ -90,12 +98,13 @@ struct HudFoot final : Base {
         if (body) {
             Point2D at;
             TacticalMap->Coord_To_Pixel(this->Center_Coord(), at);
-            Draw_Shape(*LogicalSurface, *NormalDrawer, body, 7, at + Point2D(1, -26), clip,
+            Draw_Shape(*LogicalSurface, *NormalDrawer, body, bodyFrame, at + Point2D(1, -26), clip,
                 ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE));
         }
         return true;
     }
     const ShapeSet* body = nullptr;
+    int bodyFrame = 7;
 };
 
 void Require(bool ok, const char* what)
@@ -260,6 +269,10 @@ struct Pass {
     LayerType layer = LAYER_GROUND;
     bool extensionTiles = false;
     bool battleEffects = false;
+    bool nested = false;
+    SHPReference* retireBody = nullptr;
+    int bodyInk = -1;
+    int bodyFrame = -1;
 };
 
 struct Scene {
@@ -353,6 +366,8 @@ struct Scene {
                 const auto savedPhase = YR::Common::Detail::current.phase;
                 if ((pass.nativeReference || site) && !capture)
                     YR::Common::Detail::current.phase = YR::Common::Phase::Idle;
+                std::optional<RenderContext> context;
+                if (pass.battleEffects) context.emplace(RenderContext::TacticalPass);
                 PrimitiveBatchScope primitives(LogicalSurface);
                 if (pass.early) Tactical::Draw_Render_Hooks(&subject, Window);
                 else tactical.Draw_Objects(true);
@@ -446,6 +461,8 @@ struct Scene {
                 const Rect bounds(cmd.x, cmd.y, cmd.width, cmd.height);
                 Require(Intersect(Window, bounds) == bounds, "outside clip");
                 if (pass.world && &pending == &batch.pending.front()) {
+                    if (pass.nested) Require(pending.actorPass == YR::ECS::ActorPass::Body && !pending.afterWorld,
+                        "return to the outer lit body after nested foreground");
                     Require(cmd.depthWrite, "body order");
                     continue;
                 }
@@ -511,6 +528,24 @@ struct Scene {
                 }
                 Require(pips == pass.healthPips, "health threshold frame and count");
             }
+            if (pass.retireBody) {
+                auto& ref = *pass.retireBody;
+                const auto& cmd = batch.pending.front().command;
+                const auto& row = batch.rows[cmd.firstRow];
+                const auto* bytes = reinterpret_cast<const unsigned char*>(batch.bytes.data());
+                Require(ref.Loaded && ref.Data, "resident vehicle body");
+                const Rect bounds = ref.Data->GetFrameBounds(pass.bodyFrame);
+                Require(cmd.x == Window.X + position.X + 1 - ref.Width / 2 + bounds.X &&
+                    cmd.y == Window.Y + position.Y - 26 - ref.Height / 2 + bounds.Y &&
+                    cmd.width == bounds.Width && cmd.height == bounds.Height, "native vehicle body placement");
+                Require(row.rleSize && bytes[row.rleOffset] == pass.bodyInk,
+                    "queued vehicle body must use this generation's first ink");
+                // Poison the pixels before freeing them. Publication and GPU/CPU replay
+                // must not depend on the old source even if the allocator reuses it.
+                std::memset(static_cast<void*>(ref.Data), 0, sizeof(Shapes));
+                ref.Unload();
+                Require(!ref.Loaded && !ref.Data, "body reference retired before publication");
+            }
             Require(Shroud_Deferred() == pass.shroud, "HUD resolved deferred shroud");
             {
                 SpriteLockScope inspect(LogicalSurface);
@@ -545,6 +580,11 @@ struct Scene {
                         "registered building early and late foreground boundaries");
                     if (pass.repairPosition) Require(published.render.worldEnd == 11 && published.hudStart == 22,
                         "wrench, health and garrison stay on their original sides of the world boundary");
+                } else if (pass.nested) {
+                    Require(published.actors.Has(YR::ECS::ActorPass::Body) && published.render.worldEnd == 1 &&
+                        published.actors.CanDetach(YR::ECS::WorldLifetime(), published.publication.Version(),
+                            published.prefix.commands, published.render.worldEnd, published.hudStart,
+                            published.voxels.size(), published.projections.size()), "outer body remains detachable");
                 } else Require(published.actors.Empty(), "no registered identity inherited");
                 Require(bool(published.shroud.Source()) == pass.shroud, "shroud publication");
                 Render(expected, subject);
@@ -630,6 +670,419 @@ struct RunningScope {
     ~RunningScope() { YR::Common::Detail::current = previous; }
 };
 
+// Use the real layer walk twice. The inner camera sees only B, and B is
+// visited before A, so the outer loop cannot repair a leaked visibility bit.
+struct NestedUnit final : UnitClass {
+    NestedUnit() : UnitClass(nullptr, nullptr) {}
+    bool Limbo() override { return true; }
+    Coord Destination_Coord(TechnoClass*) const override { return Center_Coord(); }
+    NestedUnit* inner{};
+    UnitClass* editLayer{};
+    const ShapeSet* body{};
+    mutable int pre{}, bodies{}, post{};
+    bool replace{}, overflow{}, remove{}, transfer{};
+    void Check(YR::ECS::ActorPass pass) const
+    {
+        const auto* draw = YR::ECS::activeActorDraw;
+        Require(RenderActorScope::Bound(this) && ActorCurrent(this), remove ?
+            "removed actor entered another callback without a live lease" :
+            "callback owns a live registered actor");
+        Require(draw && draw->pass == pass && draw->source->cameraY == TacticalMap->TacPixelY,
+            "callback uses its own camera and pass");
+    }
+    void Draw_Pre_Render(const Point2D&, const Rect&) const override
+    {
+        ++pre;
+        Check(YR::ECS::ActorPass::Underlay);
+        Require(!localLights.foreground, "underlay before foreground");
+        if (!inner) {
+            if (!overflow) {
+                Require(!localLights.count, "nested camera starts with no outer light");
+                Require(!TacticalMap->Add_To_Selectables(const_cast<NestedUnit*>(this), {22, 21}) &&
+                    !TacticalMap->Selectable_Count() && !TacticalMap->Selectable_Object(0),
+                    "a temporary camera cannot replace or borrow the primary hit list");
+                if (pre == 1) TacticalMap->Detach(this, true);
+                localLights.Begin(731);
+                localLights.Add({111, 34, 0, 111, 34, 0, 19, 0xff22, 1.f});
+                waterCamera.reflection = 0.9f;
+            }
+            if (transfer) const_cast<NestedUnit*>(this)->House = nullptr;
+            if (editLayer) {
+                auto& top = DisplayClass::Layer[LAYER_TOP];
+                Require(top.Submit(editLayer, false), "edit another display layer during transfer");
+                editLayer->Layer = LAYER_TOP;
+                Map.Remove(editLayer);
+                Require(!top.Count(), "edited display layer returns to the same size");
+            }
+            if (remove) Require(TargetTracker.Remove_Index(ID), "remove without immediate replacement");
+            if (replace) Require(TargetTracker.Remove_Index(ID) &&
+                TargetTracker.Add_Index(ID, const_cast<NestedUnit*>(this)), "retire inner registration");
+            return;
+        }
+        const auto* projection = YR::ECS::visibleDrawInput;
+        const auto* draw = YR::ECS::activeActorDraw;
+        const auto cameraY = TacticalMap->TacPixelY;
+        const auto cameraX = TacticalMap->TacPixelX;
+        localLights.Begin(317);
+        localLights.Add({23, 12, 0, 23, 12, 0, 22, 0xe7ff, 1.f});
+        const auto incident = localLights.Incident(18, 14, 0);
+        Require(incident.Active(), "outer lamp is in range");
+        const auto center = TacticalMap->Coord_To_Pixel_Absolute(inner->Center_Coord());
+        TacticalMap->TacPixelX = center.X - 58;
+        TacticalMap->TacPixelY = center.Y - 46;
+        TacticalMap->Draw_Objects(true);
+        TacticalMap->TacPixelX = cameraX;
+        TacticalMap->TacPixelY = cameraY;
+        const auto actual = localLights.Incident(18, 14, 0);
+        Require(localLights.count == 1 && localLights.tick == 317 && !localLights.foreground &&
+            actual.x == incident.x && actual.y == incident.y && actual.z == incident.z &&
+            !waterCamera.reflection, "restore outer light bins, phase, tick and reflection");
+        Require(IsVisible && (inner->replace || !inner->IsVisible) && draw == YR::ECS::activeActorDraw &&
+            projection && projection == YR::ECS::visibleDrawInput, "restore outer projection and visibility");
+        Check(YR::ECS::ActorPass::Underlay);
+    }
+    bool Render(Rect& clip, bool, bool) const override
+    {
+        ++bodies;
+        RenderBodyScope binding(*this);
+        Check(YR::ECS::ActorPass::Body);
+        if (body) {
+            Point2D at;
+            TacticalMap->Coord_To_Pixel(Center_Coord(), at);
+            Draw_Shape(*LogicalSurface, *NormalDrawer, body, 7, at + Point2D(1, -26), clip,
+                ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE));
+        }
+        return true;
+    }
+    void Draw_Post_Render(const Point2D&, const Rect&) const override
+    {
+        ++post;
+        Require(!transfer, "owner change cannot inherit a marker without a projection record");
+        Check(YR::ECS::ActorPass::Status);
+        Require(localLights.foreground, "foreground lighting closes in each camera");
+    }
+};
+
+struct WalkUnit final : UnitClass {
+    WalkUnit() : UnitClass(nullptr, nullptr) {}
+    bool Limbo() override { return true; }
+    Coord Destination_Coord(TechnoClass*) const override { return Center_Coord(); }
+    int key{};
+    LayerType target = LAYER_GROUND;
+    int Sort_Y() const override { return key; }
+    LayerType In_Which_Layer() const override { return target; }
+    mutable int pre{}, bodies{}, post{};
+    enum Edit { None, Drop, Add, Reverse, Migrate, Retire } edit{};
+    WalkUnit* subject{};
+    bool late{};
+
+    void ApplyEdit() const
+    {
+        auto& ground = DisplayClass::Layer[LAYER_GROUND];
+        switch (edit) {
+        case Drop: Map.Remove(subject); break;
+        case Add: Map.Submit(subject); break;
+        case Reverse: subject->key = 99; ground.Sort(); break;
+        case Migrate: subject->target = LAYER_TOP; Map.Submit(subject); break;
+        case Retire: YR::ECS::RetireWorldViews(); break;
+        default: break;
+        }
+    }
+    void Draw_Pre_Render(const Point2D&, const Rect&) const override
+    {
+        Require(++pre == 1, "display edit cannot revisit an earlier underlay");
+        if (!late) ApplyEdit();
+    }
+    bool Render(Rect&, bool, bool) const override { ++bodies; return true; }
+    void Draw_Post_Render(const Point2D&, const Rect&) const override
+    {
+        Require(++post == 1, "display edit cannot replay a submitted marker");
+        if (late) ApplyEdit();
+    }
+};
+
+void Check_Walk_Edits(Tactical& camera, HouseClass& owner, UnitTypeClass& type)
+{
+    using W = WalkUnit;
+    for (int trial = 0; trial < 17; ++trial) {
+        W a, b, c, fresh;
+        int key = 0;
+        for (auto* unit : {&fresh, &a, &b, &c}) {
+            unit->Class = &type;
+            unit->House = &owner;
+            unit->IsInLimbo = false;
+            unit->IsDown = true;
+            unit->Strength = 100;
+            unit->PositionCoord = Coord(1664, 1664, 0);
+            unit->key = key++;
+            if (unit != &fresh) Map.Submit(unit);
+        }
+        Require(DisplayClass::Layer[LAYER_GROUND].Count() == 3, "three native display slots");
+        switch (trial) {
+        case 0: a.edit = W::Drop; a.subject = &a; break;
+        case 1: b.edit = W::Drop; b.subject = &a; break;
+        case 2: a.edit = W::Add; a.subject = &fresh; break;
+        case 3: a.edit = W::Reverse; a.subject = &a; break;
+        case 4: a.edit = W::Migrate; a.subject = &b; break;
+        case 5: b.edit = W::Migrate; b.subject = &a; break;
+        case 6: fresh.key = 99; a.edit = W::Add; a.subject = &fresh; break;
+        case 7: a.edit = W::Migrate; a.subject = &a; break;
+        case 8: a.edit = W::Retire; break;
+        case 9: a.late = true; a.edit = W::Drop; a.subject = &a; break;
+        case 10: b.late = true; b.edit = W::Drop; b.subject = &a; break;
+        case 11: a.late = true; a.edit = W::Reverse; a.subject = &a; break;
+        case 12:
+            a.late = b.late = true;
+            a.edit = W::Add; a.subject = &fresh;
+            b.edit = W::Reverse; b.subject = &b;
+            break;
+        case 13: a.late = true; a.edit = W::Migrate; a.subject = &b; break;
+        case 14: b.late = true; b.edit = W::Migrate; b.subject = &a; break;
+        case 15: a.late = true; a.edit = W::Retire; break;
+        case 16:
+            a.edit = W::Add; a.subject = &fresh;
+            b.late = true; b.edit = W::Migrate; b.subject = &fresh;
+            break;
+        }
+        localLights.Begin(unsigned(Frame));
+        camera.Draw_Objects(true);
+        if (trial == 15) {
+            Require(a.post == 1 && !b.post && !c.post, "world retirement stops pending status callbacks");
+        } else if (trial >= 9) {
+            Require(a.bodies == 1 && b.bodies == 1 && c.bodies == 1 &&
+                a.post == 1 && b.post == 1 && c.post == 1, "marker edit must still visit each remaining live subject once");
+        } else if (trial == 8) {
+            Require(a.pre == 1 && !a.bodies && !b.pre && !c.pre, "world retirement stops the active walk before the next subject");
+        } else {
+            Require(b.pre == 1 && b.bodies == 1 && b.post == 1 && c.pre == 1 && c.bodies == 1 && c.post == 1,
+                "an earlier edit must not skip or repeat an unchanged successor");
+            Require(a.pre == 1 && a.bodies == (trial != 0 && trial != 7) && a.post == (trial > 1 && trial != 7),
+                trial == 7 ? "moving the current row before its body cannot leave an orphan marker" :
+                "actor survives an unrelated insertion, sort or migration but never its own removal");
+        }
+        Require(!fresh.pre && !fresh.bodies && !fresh.post, "an inserted unit waits for the next draw");
+        if (trial == 2 || trial == 6) {
+            a.edit = W::None;
+            a.pre = b.pre = c.pre = a.post = b.post = c.post = 0;
+            localLights.Begin(unsigned(Frame));
+            camera.Draw_Objects(true);
+            Require(fresh.pre == 1 && fresh.bodies == 1 && fresh.post == 1, "admit deferred unit on the next draw");
+        }
+        for (auto* unit : {&fresh, &a, &b, &c}) {
+            Map.Remove(unit);
+            unit->Class = nullptr;
+            unit->House = nullptr;
+        }
+    }
+    std::puts("PASS late marker removal, repeated edits, migration, deferred births and interrupted view.");
+    std::puts("PASS native walk self/earlier removal, front/tail insertion, sort, cross-layer move and world retirement.");
+}
+
+// These native callbacks deliberately re-enter engine code. Public battle
+// services cannot mutate the simulation from a pointer filter.
+struct PointerProvider {
+    UnitClass& first;
+    UnitClass& closer;
+    enum Mode { Keep, Reject, Detach, Replace, Transfer, Pan, Capture, Retire } mode{};
+    int calls{};
+
+    static int32_t __cdecl Pick(void* ctx, const YR_BEventV1* e, YR_BReplyV1* reply)
+    {
+        auto& self = *static_cast<PointerProvider*>(ctx);
+        Require(e->stage == YR_B_POINTER && ++self.calls <= 2, "one pointer filter per closer candidate");
+        reply->value = 1;
+        if (self.calls != 2) return YR_B_SET;
+        switch (self.mode) {
+        case Reject: reply->value = 0; break;
+        case Detach:
+            TacticalMap->Detach(&self.first, true);
+            reply->value = 0;
+            break;
+        case Replace:
+            Require(TargetTracker.Remove_Index(self.closer.ID) &&
+                TargetTracker.Add_Index(self.closer.ID, &self.closer), "replace pointer subject at same address");
+            break;
+        case Transfer: self.closer.House = nullptr; break;
+        case Pan: ++TacticalMap->TacPixelX; break;
+        case Capture: {
+            Require(!TacticalMap->Get_Selectable_Object({32, 28}), "pointer recursion rejected");
+            RenderContext screen(RenderContext::Screen);
+            Require(screen && RenderContext::Changes() && !TacticalMap->Selectable_Count() &&
+                !TacticalMap->Add_To_Selectables(&self.first, {19, 22}), "pointer preview uses a private camera");
+            break;
+        }
+        case Retire: YR::ECS::RetireWorldViews(); break;
+        default: break;
+        }
+        return YR_B_SET;
+    }
+    void Check(Tactical& map)
+    {
+        namespace B = GameExtensions::Battle;
+        const bool firstActive = first.IsActive, closeActive = closer.IsActive;
+        auto* const owner = first.House;
+        const auto camera = map.TacPixelX;
+        first.IsActive = closer.IsActive = true;
+        B::Connecting(true);
+        const auto ticket = B::Service()->subscribe(YR_B_POINTER, 0, 19, Pick, this);
+        B::Connecting(false);
+        Require(ticket != 0, "subscribe native pointer filter");
+        for (auto test : {Keep, Reject, Detach, Replace, Transfer, Pan, Capture, Retire}) {
+            mode = test;
+            calls = 0;
+            map.SelectableCount = 0;
+            Require(map.Add_To_Selectables(&first, {37, 28}) && map.Add_To_Selectables(&closer, {32, 28}),
+                "two increasingly close selectable units");
+            auto* hit = map.Get_Selectable_Object({32, 28});
+            Require(calls == 2, "both pointer candidates visited");
+            Require(hit == (mode == Keep || mode == Capture ? &closer : mode == Reject ? &first : nullptr),
+                mode == Detach ? "detached earlier best cannot be returned by a later rejected candidate" :
+                "pointer filter must finish against its original live camera and owner");
+            closer.House = owner;
+            map.TacPixelX = camera;
+        }
+        B::Service()->unsubscribe(ticket);
+        first.IsActive = firstActive;
+        closer.IsActive = closeActive;
+        map.SelectableCount = 0;
+        std::puts("PASS pointer accept/reject, detach, replacement, transfer, pan, nested preview and retirement.");
+    }
+};
+
+void Check_Nested(Scene& scene, HouseClass& owner, UnitTypeClass& type, const ShapeSet* body)
+{
+    RunningScope running;
+    NestedUnit a, b;
+    for (auto* unit : {&a, &b}) {
+        unit->Class = &type;
+        unit->House = &owner;
+        unit->IsInLimbo = false;
+        unit->IsDown = true;
+        unit->Strength = 100;
+        Require(YR::Common::Reference(*unit).registration != 0, "registered nested probe");
+    }
+    a.PositionCoord = Coord(1664, 1664, 0);
+    b.PositionCoord = Coord(11904, 11904, 0);
+    a.inner = &b;
+    a.body = body;
+    localLights.Configure(true, 1.f);
+    waterCamera.reflection = 0;
+    auto& layer = DisplayClass::Layer[LAYER_GROUND];
+    const int edge = Tactical::MAX_SELECTABLE_OBJECTS;
+    for (int i = 0; i <= edge; ++i)
+        Require(scene.tactical.Add_To_Selectables(i == edge ? &b : &a, {32, 28}), "populate primary hit list");
+    for (bool replace : {false, true}) {
+        b.replace = replace;
+        Require(layer.Submit(&b, false), "submit inner unit");
+        scene.Check(replace ? "nested retirement before body and status" : "nested camera and lighting",
+            a, {58, 46}, 1, {.world = true, .nested = true});
+        Require(scene.tactical.Selectable_Count() == edge + 1 && scene.tactical.Selectable_Object(0) == &a &&
+            scene.tactical.Selectable_Object(edge - 1) == &a && !scene.tactical.Selectable_Object(edge),
+            "outer hits survive reentry but a detached overflow hit stays detached");
+        const int n = replace ? 4 : 2;
+        Require(a.pre == n && a.bodies == n && a.post == n && b.pre == n && b.bodies == 2 && b.post == 2 &&
+            localLights.foreground && !YR::ECS::visibleDrawInput, "one live body and marker per accepted registration");
+    }
+    scene.tactical.SelectableCount = 0;
+    std::puts("PASS nested camera rejected input writes and preserved genuine detach across 501 slots.");
+    b.replace = false;
+    b.transfer = true;
+    Require(layer.Submit(&b, false), "submit transferring inner unit");
+    localLights.Begin(unsigned(Frame));
+    scene.tactical.Draw_Objects(true);
+    Require(b.pre == 4, "outer camera excludes inner unit");
+    Require(layer.Submit(&a, false), "submit outer caller");
+    a.body = nullptr;
+    localLights.Begin(unsigned(Frame));
+    scene.tactical.Draw_Objects(true);
+    Require(a.bodies == 5 && a.post == 5 && b.pre == 5 && b.bodies == 2 && b.post == 2,
+        "nested transfer rejected through the late marker pass");
+    b.House = &owner;
+    b.transfer = false;
+    layer.Clear();
+
+    // Saturate the actual ordinal table without creating two thousand
+    // native locomotors. The last actor has no cached projection at all.
+    a.inner = nullptr;
+    a.overflow = b.overflow = true;
+    b.PositionCoord = a.PositionCoord;
+    constexpr int capacity = 2048;
+    for (int i = 0; i < capacity; ++i) Require(layer.Submit(&a, false), "fill foreground ordinal");
+    Require(layer.Submit(&b, false), "submit beyond last foreground ordinal");
+    UnitClass edit;
+    for (int test = 0; test != 5; ++test) {
+        b.House = &owner;
+        b.replace = test == 1;
+        b.remove = test == 2;
+        b.transfer = test >= 3;
+        b.editLayer = test == 4 ? &edit : nullptr;
+        localLights.Begin(unsigned(Frame));
+        scene.tactical.Draw_Objects(true);
+        Require(a.bodies == 5 + capacity * (test + 1) && a.post == a.bodies,
+            "capacity fallback retains all unchanged actors");
+        Require(b.pre == 6 + test && b.bodies == 3 && b.post == 3,
+            "retired overflow actor cannot receive a late body or status");
+        if (b.remove) Require(TargetTracker.Add_Index(b.ID, &b), "restore removed fixture registration");
+    }
+    layer.Clear();
+    groundView.Reset();
+    Check_Walk_Edits(scene.tactical, owner, type);
+    PointerProvider{a, b}.Check(scene.tactical);
+    a.Class = b.Class = nullptr;
+    a.House = b.House = nullptr;
+    std::puts("PASS 2049 accepted slots, nested transfer, layer edit during transfer, same-address replacement and removal.");
+}
+
+struct NestedDebris final : VoxelAnimClass {
+    mutable int visits{}, bodies{};
+    bool revoke{};
+    void Draw_Pre_Render(const Point2D& at, const Rect&) const override
+    {
+        ++visits;
+        Point2D pixel;
+        Require(RenderEffectScope::Project(this, Center_Coord(), pixel) && pixel == at &&
+            YR::ECS::activeActorDraw && YR::ECS::activeActorDraw->pass == YR::ECS::ActorPass::Debris,
+            "debris starts with its own live projection");
+        WaterReflectionScope reflection(37);
+        WaterWakeScope wake(54);
+        {
+            RenderContext screen(RenderContext::Screen);
+            Require(screen && !YR::ECS::activeActorDraw && !YR::ECS::visibleDrawInput &&
+                !RenderEffectScope::Project(this, Center_Coord(), pixel) &&
+                waterProfile.y == -1 && waterWake == -1, "nested screen hides outer effect state");
+            RenderContext pass(RenderContext::TacticalPass);
+            localLights.Begin(987);
+            localLights.Add({12, 15, 0, 12, 15, 0, 16, 0xff00, 1.f});
+            { RenderContext objects(RenderContext::Objects);
+              Require(objects && localLights.count == 1 && localLights.tick == 987,
+                  "ordinary child pass shares the nested screen lights"); }
+            if (revoke) RenderEffectScope::Retire(this);
+        }
+        Require(waterProfile.y == 37 && waterWake == 54 && localLights.tick == 317 &&
+            RenderEffectScope::Project(this, Center_Coord(), pixel) == !revoke,
+            "nested screen restores effect state and keeps retirement");
+    }
+    bool Render(Rect&, bool, bool) const override { ++bodies; return true; }
+};
+
+void Check_Nested_Effect(Scene& scene)
+{
+    RunningScope running;
+    NestedDebris effect;
+    effect.PositionCoord = Coord(1664, 1664, 0);
+    auto& layer = DisplayClass::Layer[LAYER_AIR];
+    Require(layer.Submit(&effect, false), "submit debris");
+    for (bool retire : {false, true}) {
+        effect.revoke = retire;
+        localLights.Begin(317);
+        scene.tactical.Draw_Objects(true);
+        Require(effect.visits == (retire ? 2 : 1) && effect.bodies == 1 && !YR::ECS::activeActorDraw,
+            "an effect retired inside another camera is never rendered on return");
+    }
+    layer.Clear();
+    std::puts("PASS nested screen, shared child lights, water scope and effect revocation.");
+}
+
 // Drive the host's real, callback-scoped blend entry while Draw_Objects owns
 // the same outer surface lock and primitive scope as the tactical foreground.
 struct MarkerTileProvider {
@@ -683,6 +1136,7 @@ struct MarkerTileProvider {
 };
 
 struct BattleCanvasProvider {
+    HudAircraft& aircraft;
     std::uint64_t ticket{};
     int calls{};
     decltype(YR_BRenderV1::draw) draw{};
@@ -704,6 +1158,22 @@ struct BattleCanvasProvider {
         const YR_BPrimitiveV1 more[]{
             {YR_B_LINE, 0x07e0, 5, 7, 8, 7}, {YR_B_FILL, 0xf801, 9, 7, 10, 8},
             {YR_B_FILL, 0x7bef, 1, 1, Window.Width, 1}};
+        const auto* outer = YR::ECS::activeActorDraw;
+        const int x = TacticalMap->TacPixelX;
+        const int priorBodies = self.aircraft.bodyDraws;
+        Require(self.aircraft.IsVisible && localLights.foreground, "outer aircraft was visible");
+        TacticalMap->TacPixelX += 1200;
+        TacticalMap->Draw_Objects(true);
+        TacticalMap->TacPixelX = x;
+        Require(self.aircraft.bodyDraws == priorBodies && self.aircraft.IsVisible &&
+            localLights.foreground && YR::ECS::activeActorDraw == outer,
+            "global callback restores the camera even without an actor pass");
+        {
+            RenderContext nested(RenderContext::Objects);
+            Require(nested && !YR::ECS::activeActorDraw && !localLights.foreground &&
+                !canvas.draw(&dot, 1) && !canvas.lasers(&beam, 1) && !canvas.blend(&tile),
+                "nested view cannot inherit an identical outer callback canvas");
+        }
         Require(canvas.draw(&dot, 1) == 1 && canvas.draw(more, 3) == 2 && canvas.lasers(&beam, 1) == 1 &&
             canvas.blend(&tile) == 1, "global primitives, trail and tile");
         pixel = 0xffffffffu;
@@ -725,7 +1195,7 @@ struct BattleCanvasProvider {
         return YR_B_PASS;
     }
 
-    BattleCanvasProvider()
+    explicit BattleCanvasProvider(HudAircraft& unit) : aircraft(unit)
     {
         namespace B = GameExtensions::Battle;
         B::Connecting(true);
@@ -762,7 +1232,7 @@ void Check_Battle_Effects(Scene& scene, HudAircraft& aircraft)
             "blend is valid only inside the four host callbacks");
     }
     {
-        BattleCanvasProvider canvas;
+        BattleCanvasProvider canvas(aircraft);
         restored.extensionTiles = false;
         restored.battleEffects = true;
         scene.Check("native laser and global extension canvas after HUD", aircraft, {49, 48}, 28, restored);
@@ -895,7 +1365,10 @@ void Check_Aircraft(Scene& scene, HouseClass& owner, const ShapeSet* shapes, boo
     Check_Battle_Effects(scene, aircraft);
 }
 
-void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, bool effectsOnly)
+#include "vehicle_shape_check.inc"
+
+void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, bool effectsOnly, bool nestedOnly,
+    bool vehicleOnly)
 {
     RulesClass rules;
     Rule = &rules;
@@ -968,6 +1441,26 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, bo
         DepthBuffer = nullptr;
         AlphaBuffer = nullptr;
     };
+    if (vehicleOnly) {
+        vehicle.bodyFrame = CheckVehicleShape();
+        Require(vehicle.bodyFrame > 0 && vehicle.bodyFrame < rle.file.Count, "selected vehicle frame for replay");
+        CheckVehicleArt(scene, vehicle);
+        vehicle.body = reinterpret_cast<const ShapeSet*>(&raw.file);
+        scene.Check("vehicle body clipped", vehicle, {1, 46}, -1, {.world = true});
+        cleanup();
+        return;
+    }
+    if (nestedOnly) {
+        if (YR::ECS::SimulationConfigured()) {
+            Check_Nested(scene, owner, type, reinterpret_cast<const ShapeSet*>(&rle.file));
+            Check_Nested_Effect(scene);
+        } else {
+            RunningScope running;
+            Check_Walk_Edits(scene.tactical, owner, type);
+        }
+        cleanup();
+        return;
+    }
     if (effectsOnly) {
         Check_Aircraft(scene, owner, reinterpret_cast<const ShapeSet*>(&rle.file), true);
         cleanup();
@@ -1249,7 +1742,8 @@ int main(int argc, char** argv)
 {
     if ((argc != 2 && argc != 3) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
-    SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
+    const bool nativeWalk = argc == 3 && !std::strcmp(argv[2], "--native-walk");
+    SetEnvironmentVariableA("YR_X64_ECS_WORKERS", nativeWalk ? nullptr : "0");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
     SetEnvironmentVariableA("YR_X64_GPU_SHROUD", "1");
@@ -1260,8 +1754,16 @@ int main(int argc, char** argv)
         nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())))
         return warp ? 1 : 77;
     const bool effectsOnly = argc == 3 && !std::strcmp(argv[2], "--battle-effects");
-    Run(*device.Get(), *context.Get(), argc == 3 && !effectsOnly ? argv[2] : nullptr, effectsOnly);
+    const bool nestedOnly = nativeWalk || (argc == 3 && !std::strcmp(argv[2], "--nested-draw"));
+    Require(YR::ECS::SimulationConfigured() != nativeWalk, "requested display traversal mode");
+    const bool vehicleOnly = argc == 3 && !std::strcmp(argv[2], "--vehicle-shape");
+    Run(*device.Get(), *context.Get(), argc == 3 && !effectsOnly && !nestedOnly && !vehicleOnly ? argv[2] : nullptr,
+        effectsOnly, nestedOnly, vehicleOnly);
+    if (nativeWalk) {
+        std::printf("PASS %s default game display walk without ECS projection.\n", argv[1]);
+        return 0;
+    }
     std::printf("PASS %s %s RGB565, depth, clipping and replay\n", argv[1],
-        effectsOnly ? "battle effects" : "unit HUD");
+        vehicleOnly ? "vehicle frame" : effectsOnly ? "battle effects" : nestedOnly ? "nested draw" : "unit HUD");
     return 0;
 }

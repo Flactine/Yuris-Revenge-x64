@@ -34,6 +34,7 @@ public:
     // consumed at the usual Load_Configured point, after window creation.
     void Prepare_Startup(YR_BootstrapNamesV1& names);
     void Load_Configured();
+    bool HasFrameObservers() const noexcept;
     void After_Logic(uint32_t frame) const;
     void Stop();
 

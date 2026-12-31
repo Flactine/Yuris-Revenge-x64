@@ -21,6 +21,7 @@ ChronoView FrozenScene::Resolve(Dx11Presenter& presenter)
 
 ChronoView FrozenScene::Resolve(ID3D11Device& device, ID3D11DeviceContext& context)
 {
+    if (!scene.publication.Current()) return {};
     if (!view || &device != owner) {
         auto* mask = scene.shroud.Source();
         const SpriteRasterInput input{scene.width, scene.height, {}, {},
@@ -45,6 +46,7 @@ ChronoView FrozenScene::Resolve(ID3D11Device& device, ID3D11DeviceContext& conte
 
 const unsigned short* FrozenScene::Software()
 {
+    if (!scene.publication.Current()) return nullptr;
     if (!replayed) {
         // Only a CPU borrower or renderer failure needs a software image.
         // Flatten at most once. A replacement device can use the flattened

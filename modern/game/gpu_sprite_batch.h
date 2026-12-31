@@ -134,8 +134,8 @@ void Note_Terrain_Clear(const Surface& surface, unsigned short color) noexcept;
 void Set_Scene_Pan(int dx, int dy) noexcept;
 bool Begin_Terrain_Frame(const Rect& view, bool full);
 void Invalidate_Terrain_Frame() noexcept;
-// Only between frames, after committing replacement of the primary and both
-// world surfaces with their matching depth/alpha rings.
+// Discard only after replacing the primary and world planes together, or
+// when abandoning a partial pan before a compulsory full background redraw.
 void Discard_Battlefield_Frame() noexcept;
 bool Move_Terrain_Color(const Rect& destRect, const Rect& sourceRect);
 bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect);
@@ -145,26 +145,31 @@ struct PendingSceneComposition;
 namespace SpriteDetail { struct PublishedScene; class WorldGeometry; }
 bool Stage_World_Geometry(Dx11Presenter& presenter, SpriteDetail::WorldGeometry& geometry) noexcept;
 
-// Single use, scoped to this window paint. The ticket holds no CPU surface,
-// mouse, game object or device pointer. Destruction also covers a refused
-// source unlock or a draw abandoned after publication.
+// Window-thread scope. The presenter must outlive its paint and deferred
+// recipient (GameDisplay declares it first). Only the ticket and sealed
+// inputs are transferable. A dispatched recipient joins on abandonment.
 class PendingWorldRaster final {
 public:
-    explicit PendingWorldRaster(SpriteDetail::WorldGeometry* prepared = nullptr) noexcept : geometry(prepared) {}
+    explicit PendingWorldRaster(Dx11Presenter& owner, SpriteDetail::WorldGeometry* prepared = nullptr) noexcept
+        : presenter(owner), geometry(prepared) {}
     PendingWorldRaster(const PendingWorldRaster&) = delete;
     PendingWorldRaster& operator=(const PendingWorldRaster&) = delete;
     ~PendingWorldRaster();
     explicit operator bool() const noexcept { return bool(ticket); }
-    long Submit(Dx11Presenter& presenter, PendingSceneComposition& composite);
+    long Submit(PendingSceneComposition& composite);
     // Transfer an accepted, unlocked draw into the display's single pending
     // slot. The owner must join even on cancellation before releasing storage.
-    bool Dispatch(Dx11Presenter& presenter, PendingWorldRaster& pending) noexcept;
-    long Collect(Dx11Presenter& presenter, PendingSceneComposition& composite, bool cancel) noexcept;
+    bool Dispatch(PendingWorldRaster& pending) noexcept;
+    long Collect(PendingSceneComposition& composite, bool cancel) noexcept;
     std::uint64_t Serial() const noexcept { return ticket.serial; }
+    // Window owner only. Does not inspect buffers being read by the worker.
+    bool Current() const noexcept;
 private:
     friend struct SpriteDetail::PublishedScene;
     friend bool Try_Present_Sprites(Dx11Presenter&, Rgb565FrameView&, bool, long&, PendingWorldRaster*);
+    Dx11Presenter& presenter;
     SpriteDetail::WorldTicket ticket{};
+    bool dispatched{};
     // Used only at seal time under the synchronous source borrow.
     SpriteDetail::WorldGeometry* geometry{};
     std::int64_t traceStart{}, traceReady{};

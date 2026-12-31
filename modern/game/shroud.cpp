@@ -19,6 +19,7 @@
 #include "msanim.h"
 #include "tactical.h"
 #include "game/gpu_shroud.h"
+#include "game/terrain_camera.h"
 
 // Same area traversal and painter order as Tactical::Draw_Shroud. This replaces
 // that pass only for captured lights: its Draw_All tail would expose a writable
@@ -27,27 +28,7 @@ void YR::Display::Capture_Lit_Shroud(Tactical& tactical, Raster::ShroudMaskTarge
     const Rect& clip, const Point2D* cell)
 {
     const Point2D camera(tactical.TacPixelX, tactical.TacPixelY);
-    if (!cell && MainWindow) {
-        Coord lepton(tactical.Pixel_To_Lepton(clip.Top_Left() + camera - TacticalRect.Top_Left()), 0);
-        if (lepton.Y < 0) lepton.Y = 0;
-        if (lepton.X < 0) lepton.X = 0;
-        Cell base = Map[lepton].Fetch_CellID();
-        base.X -= 2;
-        const int rows = clip.Height / (ISO_TILE_PIXEL_H / 2) + 17;
-        const int columns = clip.Width / ISO_TILE_PIXEL_W + 4;
-        for (int row = 0; row < rows; ++row) {
-            Cell current = base + Cell(row / 2, (row + 1) / 2);
-            for (int i = 0; i < columns; ++i, current += Cell(1, -1)) {
-                if (!Map.In_Radar(current)) continue;
-                Point2D pixel;
-                tactical.Coord_To_Pixel(Coord_Whole(Coord(current)), pixel);
-                pixel.X -= ISO_TILE_PIXEL_W / 2;
-                const Rect tile(pixel.X, TacticalRect.Y + pixel.Y, ISO_TILE_PIXEL_W, ISO_TILE_PIXEL_H);
-                const auto area = Intersect(TacticalRect, Intersect(tile, clip));
-                if (area.Is_Valid()) Map[current].Draw_Shroud_And_Fog(pixel + TacticalRect.Top_Left(), area);
-            }
-        }
-    }
+    if (!cell) Draw_Shroud_Cells(tactical, clip);
 
     // Draw_In_Area uses screen X and a diamond mask. Draw_All addresses the
     // alpha ring relative to the tactical origin. Keep their different X bases.

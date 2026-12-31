@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/gpu_sprite_state.h"
 #include "game/rgb_sprite.h"
+#include "game/battle_capture.h"
 #include "game/extension_raster.h"
 #include "game/blit_binding.h"
 #include "game/ecs/publication_view.h"
 #include "game/gpu_world_frame.h"
+#include "game/terrain_handoff.h"
 #include "display/raster_upload_trace.h"
 #include "display/vxl_benchmark.h"
 #include "display/battle_hud_frame.h"
@@ -147,6 +149,16 @@ SidebarHudCopy sidebarCopy;
 // A destructor that times out cannot inspect the pass. Revoke either
 // endpoint independently, even if both addresses are reused before a lock.
 std::atomic<const Surface*> sidebarDestination{}, sidebarOrigin{};
+
+// Only the four atomic identities may be inspected before the mouse
+// mutex. In particular, sidebarCopy itself is protected by the lock.
+static bool Published_Endpoint(const Surface* surface) noexcept
+{
+    return surface == published.surface.load(std::memory_order_acquire) ||
+        surface == pauseBase.owner.load(std::memory_order_relaxed) ||
+        surface == sidebarDestination.load(std::memory_order_relaxed) ||
+        surface == sidebarOrigin.load(std::memory_order_relaxed);
+}
 
 void Retire_Publication()
 {
@@ -385,6 +397,7 @@ void Damage_Terrain_Base(const Surface* surface, const Rect& rect)
 
 void Clear_Batch(bool keepCleanBase = false)
 {
+    terrainHandoff.Invalidate();
     pendingSun.Reset();
     batch.visible.source = nullptr;
     auto& base = batch.base;
@@ -405,6 +418,27 @@ void Clear_Batch(bool keepCleanBase = false)
     batch.tables.clear();
     batch.indexed.Reset();
     batch.lookups.clear();
+}
+
+// No window/device access here. The publication may still belong to the
+// raster worker and is retired separately under the mouse mutex. Check at
+// producer boundaries, not on every queued sprite or terrain scanline.
+static void Sync_Producer_World() noexcept
+{
+    const auto world = ECS::WorldLifetime();
+    if (batch.world == world) return;
+    batch.world = world;
+    batch.base.deferred.Discard();
+    Clear_Batch();
+    batch.bloomBackgroundLost = false;
+    batch.visible = {};
+    batch.sidebar = {};
+    tileClear = compositeClear = {};
+    radarSource = {};
+    sidebarPips.reset();
+    sidebarInput = nullptr;
+    sidebarHudUsed = false;
+    Reset_Chrono();
 }
 
 bool Hardware_Device()
@@ -2082,10 +2116,29 @@ static bool Transparent_Sprite_Area(const PendingDraw& draw, const ReplayBox& bo
     return true;
 }
 
+// Called with the presentation mutex after a software access. Never release
+// a sidebar placement or a parked menu region that still needs resolving.
+static void Retire_Software_Overlays(const Surface* surface)
+{
+    if (!sidebarCopy.pass && sidebarDestination == surface) {
+        sidebarDestination = nullptr;
+        sidebarOrigin = nullptr;
+    }
+    if (pauseBase.owner == surface && !pauseBase.remaining.Is_Valid()) pauseBase.Reset();
+}
+
 template<class Row>
 bool Materialize(const Surface* surface, const Coverage<Row>* region, const char* caller, bool transfer = false)
 {
-    if (!surface || !Scene_Enabled()) return true;
+    if (!surface) return true;
+    // Renderer selection governs new capture, not outstanding CPU pixels.
+    // Keep the disabled steady state allocation/lock free; these constant
+    // time endpoint checks also cover a completed, unmaterialized frame.
+    const bool checkPublication = Scene_Enabled() || Sprite_Raster_In_Flight() || Published_Endpoint(surface);
+    if (!checkPublication &&
+        surface != radarSource.surface && (!sidebarPips || surface != sidebarPips->target) &&
+        !batch.base.Tracks(surface) && !batch.MayTouch(surface)) return true;
+    if (!batch.frameActive) Sync_Producer_World();
     auto& base = batch.base;
     if (!transfer && base.deferred && base.Tracks(surface) && Hits_Hud(region, base.copiedView)) {
         if (region) {
@@ -2093,7 +2146,7 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
             base.deferred.Inspect(surface == base.tile, Intersect(base.copiedView, {r.x, r.y, r.width, r.height}));
         } else base.deferred.Restore();
     }
-    if (surface == VisibleSurface) {
+    if (checkPublication && surface == VisibleSurface) {
         const SpritePresentScope guard(surface);
         // Without the mutex we cannot even determine whether the base is complete.
         if (!guard) return false;
@@ -2110,6 +2163,13 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
         if (!Materialize_Published(surface, region, caller)) return false;
         if (surface == sidebarCopy.target && Hits_Hud(region, sidebarCopy.Bounds()) &&
             !Materialize_Sidebar_Copy()) return false;
+        // A successful CPU read has consumed the old renderer's last
+        // publication. Never retire a partial window or an outstanding loan.
+        if (!Scene_Enabled() && Game_Display_Owner()) {
+            if (published.surface == surface && !published.window.active && published.commands.empty() &&
+                !published.incomplete.Is_Valid() && !published.publication.Detached()) Retire_Publication();
+            Retire_Software_Overlays(surface);
+        }
     }
     if (surface == radarSource.surface && Hits_Hud(region, radarSource.lines->bounds) &&
         !Materialize_Radar_Gradients()) return false;
@@ -2933,13 +2993,22 @@ static const ShapeSet* Sidebar_Art(const ShapeSet* shape)
 
 SidebarInputScope::SidebarInputScope(bool eligible)
 {
+    Sync_Producer_World();
     // Start with an empty source. Never capture ordinary input over a
     // retained HUD, or capture buttons on a software-only display.
     if (!eligible || sidebarHudUsed || sidebarInput || batch.frameActive || sidebarPips ||
         !Sprites_Enabled() || !YR::Display::Sidebar_Scale_Native() ||
         !YR::Display::Sidebar_Columns_Native() || !YR::Display::Sidebar_Cameo_Hud_Fits() ||
-        Floating_Radar() ||
-        !Get_Game_D3D11_Device(batch.device, batch.context) ||
+        Floating_Radar()) return;
+    if (Sprite_Raster_In_Flight()) {
+        // The input pass records commands in the producer's sidebarPips.
+        // Borrowing the immediate context just to ask for a feature level
+        // would cancel the previous frame. The live device publishes both
+        // compute support and software fallback when it is initialized.
+        const auto info = RenderDevicePublication::Read();
+        if (!Game_Display_Owner() || !info.generation || !(info.capabilities & YR_RENDER_VISIBLE_WORLD) ||
+            (info.capabilities & YR_RENDER_WARP)) return;
+    } else if (!Get_Game_D3D11_Device(batch.device, batch.context) ||
         batch.device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || !Hardware_Device()) return;
     sidebarInput = this;
 }
@@ -3231,6 +3300,7 @@ SpriteRasterInput OffscreenSpriteFrame::Borrow_Scene(const void* pixels, std::si
 SpriteFrameScope::SpriteFrameScope(bool eligible)
 {
     if (batch.frameActive) return;
+    Sync_Producer_World();
     if (!Scene_Enabled()) {
         if (eligible) renderBudget.Path(false);
         return;
@@ -3259,6 +3329,7 @@ SpriteFrameScope::SpriteFrameScope(bool eligible)
 SpriteFrameScope::~SpriteFrameScope()
 {
     if (!active) return;
+    terrainHandoff.Invalidate();
     if (radarSource.lines) radarSource.sealed = true;
     if (pauseBase.remaining.Is_Valid() && (published.surface != pauseBase.owner || published.commands.empty()))
         pauseBase.Resolve();
@@ -3666,6 +3737,7 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
 
 void Discard_Battlefield_Frame() noexcept
 {
+    Sync_Producer_World();
     // Like a full terrain redraw, all pending world draws lose both of their
     // destinations. Do not replay them into planes which are about to retire.
     // Sidebar art and radar are independent of these planes.
@@ -3675,6 +3747,8 @@ void Discard_Battlefield_Frame() noexcept
 
 void Invalidate_Terrain_Frame() noexcept
 {
+    terrainHandoff.Invalidate();
+    Sync_Producer_World();
     batch.base.deferred.Restore();
     batch.visible.source = nullptr;
     // Full redraw clears Z and alpha after Begin_Terrain_Frame. Neither
@@ -4499,6 +4573,7 @@ void SpriteCopyScope::Commit()
         Contains(DepthBuffer->Get_Bounds(), sourceRect) && Contains(AlphaBuffer->Get_Bounds(), sourceRect);
     if (background) {
         tileClear = compositeClear = {};
+        terrainHandoff.Copied(source, dest, sourceRect);
         Save_Terrain(batch, source, dest, sourceRect);
     } else Damage_Terrain_Base(dest, destRect);
     if (!background && !batch.MayTouch(source)) return;
@@ -4548,9 +4623,7 @@ static void Invalidate_Scene_Device() noexcept
     if (chronoCue.frozen && chronoCue.frozen != batch.chrono && chronoCue.frozen != published.chrono)
         chronoCue.frozen->Release_Device();
     published.shroud.Release_Device();
-    if (published.bar) published.bar->resident = false;
-    published.uploaded = false;
-    published.changes.previousRevision = 0;
+    published.Invalidate_Resident_Planes();
 }
 
 bool Sprite_Raster_In_Flight() noexcept
@@ -4584,7 +4657,8 @@ bool Stage_World_Geometry(Dx11Presenter& presenter, WorldGeometry& geometry) noe
 
 SpritePresentScope::SpritePresentScope(const Surface* surface)
 {
-    if (surface && (Scene_Enabled() || Sprite_Raster_In_Flight())) acquired = Acquire_Mouse_Mutex(mutex, 100);
+    if (surface && (Scene_Enabled() || Sprite_Raster_In_Flight() || Published_Endpoint(surface)))
+        acquired = Acquire_Mouse_Mutex(mutex, 100);
 }
 
 SpritePresentScope::~SpritePresentScope()
@@ -4594,6 +4668,8 @@ SpritePresentScope::~SpritePresentScope()
 
 void Release_Sprite_Device() noexcept
 {
+    terrainHandoff.Invalidate();
+    Sync_Producer_World();
     if (sidebarInput) {
         sidebarInput = nullptr;
         Materialize_Sidebar_Source();
@@ -4629,7 +4705,7 @@ HRESULT PublishedScene::Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView 
         const auto* radar = commands.size() > hudStart ? Sidebar_Radar() : nullptr;
         if (UseSealedFrame()) {
             HRESULT status;
-            if (pending) {
+            if (pending && &pending->presenter == &presenter) {
                 if (worldFrame.Seal(*this, color, hasPause, target,
                         std::exchange(pending->geometry, nullptr))) {
                     pending->ticket = worldFrame.Ticket();
@@ -4735,20 +4811,6 @@ static void Finish_Sprite_Attempt(HRESULT result, std::uint64_t attempt,
     }
 }
 
-static WorldReturn Return_Raster_Inputs(WorldTicket ticket, HRESULT result) noexcept
-{
-    const auto outcome = worldFrame.ReturnTo(published, ticket, result);
-    if (outcome == WorldReturn::Retry) {
-        // The GPU may have accepted just a prefix. Reconstruct all planes
-        // and the retained bar, but never invalidate a newer publication.
-        published.uploaded = false;
-        published.changes.previousRevision = 0;
-        published.changes.scroll = {};
-        if (published.bar) published.bar->resident = false;
-    }
-    return outcome;
-}
-
 static void Release_Raster_Ticket(WorldTicket ticket) noexcept
 {
     auto serial = ticket.serial;
@@ -4758,7 +4820,14 @@ static void Release_Raster_Ticket(WorldTicket ticket) noexcept
 PendingWorldRaster::~PendingWorldRaster()
 {
     if (!ticket || rasterInFlight.load(std::memory_order_acquire) != ticket.serial) return;
-    if (Return_Raster_Inputs(ticket, E_ABORT) != WorldReturn::Ignored) Release_Raster_Ticket(ticket);
+    if (dispatched) {
+        // The worker still owns the spans. Returning them before the join
+        // would allow the next publication to overwrite a live packet.
+        PendingSceneComposition discarded;
+        Collect(discarded, true);
+        return;
+    }
+    if (worldFrame.ReturnTo(published, ticket, E_ABORT) != WorldReturn::Ignored) Release_Raster_Ticket(ticket);
 }
 
 static bool Raster_Owned(WorldTicket ticket) noexcept
@@ -4768,34 +4837,41 @@ static bool Raster_Owned(WorldTicket ticket) noexcept
 
 static bool Raster_Current(WorldTicket ticket) noexcept
 {
-    return published.publication.Holds(ticket) && published.changes.revision == ticket.revision &&
+    return renderBudget.useGPU && published.publication.Holds(ticket) && published.changes.revision == ticket.revision &&
         published.surface.load(std::memory_order_acquire) && !pendingDeviceReset.load(std::memory_order_acquire);
 }
 
-bool PendingWorldRaster::Dispatch(Dx11Presenter& presenter, PendingWorldRaster& pending) noexcept
+bool PendingWorldRaster::Current() const noexcept
+{
+    return Raster_Owned(ticket) && Raster_Current(ticket) && worldFrame.MatchesCurrent();
+}
+
+bool PendingWorldRaster::Dispatch(PendingWorldRaster& pending) noexcept
 {
     // Upload tracing reads the calling thread's query record and command list.
     // Preserve its synchronous semantics rather than handing the trace to a worker.
-    if (pending || traceStart || !Raster_Owned(ticket) || !Raster_Current(ticket)) return false;
+    if (dispatched || pending || &pending.presenter != &presenter ||
+        traceStart || !Raster_Owned(ticket) || !Raster_Current(ticket)) return false;
     if (!worldFrame.Dispatch(ticket, [&](const SpriteRasterInput& input, const SceneColors888* colors) {
             return presenter.Begin_World_Raster(input, colors, worldFrame.Presentation());
         })) return false;
     pending.ticket = std::exchange(ticket, {});
+    pending.dispatched = true;
     return true;
 }
 
-HRESULT PendingWorldRaster::Collect(Dx11Presenter& presenter, PendingSceneComposition& composite,
-    bool cancel) noexcept
+HRESULT PendingWorldRaster::Collect(PendingSceneComposition& composite, bool cancel) noexcept
 {
-    if (!Raster_Owned(ticket)) return E_UNEXPECTED;
+    if (!dispatched || !Raster_Owned(ticket)) return E_UNEXPECTED;
     const auto active = std::exchange(ticket, {});
+    dispatched = false;
     // No surface lock, mouse mutex or widget borrow survives until the join.
     // The frame is pinned independently of a stop or an intervening seek.
     cancel = cancel || !Raster_Current(active) || !worldFrame.MatchesCurrent();
     HRESULT result = presenter.Finish_World_Raster(composite, cancel);
     const bool accepted = worldFrame.FinishDispatch(active, result == S_OK && !cancel && Raster_Current(active));
     if (result == S_OK && !accepted) result = E_ABORT;
-    const auto outcome = Return_Raster_Inputs(active, result);
+    const auto outcome = worldFrame.ReturnTo(published, active, result);
     if (outcome == WorldReturn::Confirmed || outcome == WorldReturn::Retry) {
         if (result == S_OK && outcome != WorldReturn::Confirmed) result = E_ABORT;
         Finish_Sprite_Attempt(result, active.revision, 0);
@@ -4805,9 +4881,9 @@ HRESULT PendingWorldRaster::Collect(Dx11Presenter& presenter, PendingSceneCompos
     return result;
 }
 
-HRESULT PendingWorldRaster::Submit(Dx11Presenter& presenter, PendingSceneComposition& composite)
+HRESULT PendingWorldRaster::Submit(PendingSceneComposition& composite)
 {
-    if (!ticket) return E_UNEXPECTED;
+    if (!ticket || dispatched) return E_UNEXPECTED;
     if (!Raster_Owned(ticket)) {
         ticket = {};
         return E_ABORT;
@@ -4818,7 +4894,7 @@ HRESULT PendingWorldRaster::Submit(Dx11Presenter& presenter, PendingSceneComposi
         WorldTicket value;
         ~Complete() {
             if (value) {
-                Return_Raster_Inputs(value, E_ABORT);
+                worldFrame.ReturnTo(published, value, E_ABORT);
                 Release_Raster_Ticket(value);
             }
         }
@@ -4838,9 +4914,9 @@ HRESULT PendingWorldRaster::Submit(Dx11Presenter& presenter, PendingSceneComposi
         } catch (const std::bad_alloc&) {
             result = E_OUTOFMEMORY;
         }
-        if (result == S_OK && (!valid() || !worldFrame.MatchesCurrent())) result = E_ABORT;
+        if (result == S_OK && !valid()) result = E_ABORT;
     }
-    const auto outcome = Return_Raster_Inputs(active, result);
+    const auto outcome = worldFrame.ReturnTo(published, active, result);
     if (outcome == WorldReturn::Confirmed || outcome == WorldReturn::Retry) {
         if (result == S_OK && outcome != WorldReturn::Confirmed) result = E_ABORT;
         Finish_Sprite_Attempt(result, active.revision, traceStart, traceReady);
@@ -4849,6 +4925,62 @@ HRESULT PendingWorldRaster::Submit(Dx11Presenter& presenter, PendingSceneComposi
     guard.value = {};
     Release_Raster_Ticket(active);
     return result;
+}
+
+// A false result hands a fully materialized RGB565 source to the caller.
+// Keep the failed status to force a full base upload even for cursor damage.
+static bool Replay_Paint_Source(Rgb565FrameView& frame, long& result, bool switched)
+{
+    // Read_Window_Frame normally borrows these same pixels under an outer
+    // lock. Only a detached paint view needs an independent recovery buffer.
+    auto* surface = published.surface.load(std::memory_order_relaxed);
+    if (!surface) return true;
+    const SpriteLockScope suppress(surface);
+    const bool borrowed = surface->Is_Locked();
+    if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
+        const int pitch = surface->Stride() / 2;
+        const bool shared = borrowed && frame.pixels == pixels &&
+            frame.pitch == static_cast<std::size_t>(surface->Stride());
+        if (!shared) {
+            // Reserve before replay modifies the depth snapshot. On failure
+            // keep the intact published scene available for the next attempt.
+            try {
+                published.fallback.resize(static_cast<std::size_t>(frame.width) * frame.height);
+            } catch (const std::bad_alloc&) {
+                surface->Unlock();
+                result = E_OUTOFMEMORY;
+                Trace_Gpu_Path("resource", "fallback_failed", 0, 0, result);
+                return true;
+            }
+        }
+        if (!Replay_Published(pixels, pitch, switched ? "cpu_renderer" : "submit_failed")) {
+            surface->Unlock();
+            result = E_OUTOFMEMORY;
+            Trace_Gpu_Path("resource", "fallback_failed", 0, 0, result);
+            return true;
+        }
+        if (!shared) {
+            // A detached caller cannot keep the surface lock past this call.
+            // Copy each active row once on failure, excluding stride padding.
+            for (unsigned y = 0; y < frame.height; ++y) {
+                std::copy_n(pixels + std::size_t(y) * pitch, frame.width,
+                    published.fallback.data() + std::size_t(y) * frame.width);
+            }
+            frame.pixels = published.fallback.data();
+            frame.pitch = static_cast<std::size_t>(frame.width) * sizeof(*pixels);
+        }
+        surface->Unlock();
+        published.bar.reset();
+        Trace_Gpu_Path(switched ? "software" : "recovery", shared ? "borrowed" : "detached",
+            published.commands.size(), std::size_t(frame.width) * frame.height, result);
+        if (sidebarCopy.target == surface && !sidebarCopy.pending) sidebarCopy = {};
+        if (switched) {
+            Retire_Publication();
+            Retire_Software_Overlays(surface);
+        } else published.Clear_Commands(true);
+        return false;
+    }
+    return true;
 }
 
 bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool baseChanged, long& result,
@@ -4877,6 +5009,14 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         return false;
     }
 
+    // A window refresh borrows raw pixels and need not go through Lock's
+    // read barrier. Resolve a retained scene once, even if no logic tick
+    // will issue another frame (e.g. paused immediately after a switch).
+    if (!renderBudget.useGPU) {
+        result = E_ABORT;
+        return Replay_Paint_Source(frame, result, true);
+    }
+
     LARGE_INTEGER start{};
     FILE* file = Trace();
     std::optional<RasterUploadTrace> uploads;
@@ -4884,7 +5024,6 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
         uploads.emplace(true);
         QueryPerformanceCounter(&start);
     }
-    const auto area = std::size_t(published.width) * published.height;
     const auto version = published.publication.Version();
     const auto layerVersion = published.layers.Revision();
     const bool changed = baseChanged || !published.uploaded || !presenter.Retains_Sprite_Scene();
@@ -4940,95 +5079,61 @@ bool Try_Present_Sprites(Dx11Presenter& presenter, Rgb565FrameView& frame, bool 
     // the immutable scene for that retry, including its original Z plane.
     if (Device_Lost(result)) return true;
 
-    // Read_Window_Frame normally borrows these same pixels under an outer
-    // lock. Only a detached paint view needs an independent recovery buffer.
-    auto* surface = published.surface.load(std::memory_order_relaxed);
-    if (!surface) return true;
-    const SpriteLockScope suppress(surface);
-    const bool borrowed = surface->Is_Locked();
-    if (auto* pixels = static_cast<unsigned short*>(surface->Lock())) {
-        const int pitch = surface->Stride() / 2;
-        const bool shared = borrowed && frame.pixels == pixels &&
-            frame.pitch == static_cast<std::size_t>(surface->Stride());
-        if (!shared) {
-            // Reserve before replay modifies the depth snapshot. On failure
-            // keep the intact published scene available for the next attempt.
-            try {
-                published.fallback.resize(static_cast<std::size_t>(frame.width) * frame.height);
-            } catch (const std::bad_alloc&) {
-                surface->Unlock();
-                result = E_OUTOFMEMORY;
-                Trace_Gpu_Path("resource", "fallback_failed", 0, 0, result);
-                return true;
-            }
-        }
-        if (!Replay_Published(pixels, pitch, "submit_failed")) {
-            surface->Unlock();
-            result = E_OUTOFMEMORY;
-            Trace_Gpu_Path("resource", "fallback_failed", 0, 0, result);
-            return true;
-        }
-        if (!shared) {
-            // A detached caller cannot keep the surface lock past this call.
-            // Copy each active row once on failure, excluding stride padding.
-            for (unsigned y = 0; y < frame.height; ++y) {
-                std::copy_n(pixels + std::size_t(y) * pitch, frame.width,
-                    published.fallback.data() + std::size_t(y) * frame.width);
-            }
-            frame.pixels = published.fallback.data();
-            frame.pitch = static_cast<std::size_t>(frame.width) * sizeof(*pixels);
-        }
-        surface->Unlock();
-        published.bar.reset();
-        Trace_Gpu_Path("recovery", shared ? "borrowed" : "detached", published.commands.size(), area, result);
-        published.Clear_Commands(true);
-        if (sidebarCopy.target == surface && !sidebarCopy.pending) sidebarCopy = {};
-        return false;
+    return Replay_Paint_Source(frame, result, false);
+}
+
+// While a frame is detached, another publisher cannot acquire the
+// publication or rebind any endpoint. Leave the owner drawing when only
+// transient input art is being freed. Real endpoints still need the mouse
+// mutex and the timeout path, including a non-owner revoking its identity.
+static void Forget_Published_Surface(const Surface* surface)
+{
+    if (surface && Sprite_Raster_In_Flight() && Game_Display_Owner() && !Published_Endpoint(surface)) return;
+
+    const SpritePresentScope guard(surface);
+    auto* paused = pauseBase.owner.load(std::memory_order_relaxed);
+    if (guard) {
+        if (paused == surface || (!paused && pauseBase.spare)) pauseBase.Reset();
+        if (sidebarCopy.target == surface) sidebarCopy = {};
+        if (sidebarCopy.pass && sidebarCopy.pass->target == surface && !Materialize_Sidebar_Copy())
+            sidebarCopy.pass->target = nullptr;
+        if (published.surface == surface) Retire_Publication();
+        return;
     }
-    return true;
+
+    if (paused && paused == surface)
+        pauseBase.owner.compare_exchange_strong(paused, nullptr, std::memory_order_relaxed);
+    auto* endpoint = surface;
+    sidebarDestination.compare_exchange_strong(endpoint, nullptr, std::memory_order_relaxed);
+    endpoint = surface;
+    sidebarOrigin.compare_exchange_strong(endpoint, nullptr, std::memory_order_relaxed);
+    auto* expected = const_cast<Surface*>(surface);
+    if (published.surface.load(std::memory_order_relaxed) == expected)
+        published.surface.compare_exchange_strong(expected, nullptr, std::memory_order_relaxed);
 }
 
 void Forget_Sprite_Surface(const Surface* surface)
 {
+    terrainHandoff.Forget(surface);
+    battleCapture.Forget(surface);
+    if (!batch.frameActive) Sync_Producer_World();
     if (tileClear.surface == surface) tileClear = {};
     if (compositeClear.surface == surface) compositeClear = {};
     pixelBorrows.Forget(surface);
     if (surface == batch.sidebar.source || surface == VisibleSurface) batch.sidebar.source = nullptr;
-    if (!Scene_Enabled()) return;
+    const bool checkPublication = Scene_Enabled() || Sprite_Raster_In_Flight() || Published_Endpoint(surface);
     if (surface == batch.visible.source || surface == VisibleSurface) batch.visible.source = nullptr;
     if (batch.base.Tracks(surface)) {
         batch.base.deferred.Restore();
         batch.base.tile = nullptr;
     }
     if (surface == batch.terrain.tile || surface == batch.terrain.composite) batch.terrain = {};
-    const SpritePresentScope guard(surface);
-    // A presentation can still be reading the parked pixels. On timeout
-    // revoke just the identity and retire the storage under the mutex later.
-    auto* paused = pauseBase.owner.load(std::memory_order_relaxed);
-    if (guard) {
-        if (paused == surface || (!paused && pauseBase.spare)) pauseBase.Reset();
-    } else if (paused && paused == surface) {
-        pauseBase.owner.compare_exchange_strong(paused, nullptr, std::memory_order_relaxed);
-    }
     if (radarSource.surface == surface) radarSource = {};
     if (sidebarPips && sidebarPips->target == surface) {
         sidebarInput = nullptr;
         sidebarPips.reset();
     }
-    if (guard && sidebarCopy.target == surface) sidebarCopy = {};
-    if (guard && sidebarCopy.pass && sidebarCopy.pass->target == surface && !Materialize_Sidebar_Copy())
-        sidebarCopy.pass->target = nullptr;
-    if (!guard) {
-        auto* endpoint = surface;
-        sidebarDestination.compare_exchange_strong(endpoint, nullptr, std::memory_order_relaxed);
-        endpoint = surface;
-        sidebarOrigin.compare_exchange_strong(endpoint, nullptr, std::memory_order_relaxed);
-        auto* expected = const_cast<Surface*>(surface);
-        if (published.surface.load(std::memory_order_relaxed) == expected)
-            published.surface.compare_exchange_strong(expected, nullptr, std::memory_order_relaxed);
-    } else if (published.surface == surface) {
-        Retire_Publication();
-    }
+    if (checkPublication) Forget_Published_Surface(surface);
     if (!batch.MayTouch(surface)) return;
     batch.terrain.Changed_From(0);
     // Retire primary bindings and detach mirrors in the same stable compaction.
@@ -5109,6 +5214,9 @@ bool Requires_Access(const Surface* surface)
 
 static bool Resolve_Unbounded_Access(const Surface* surface)
 {
+    // Restoring a deferred translation is itself a write, even if the
+    // following lock is refused. Retire it before looking at the planes.
+    if (batch.base.deferred) Sync_Producer_World();
     if (batch.base.Tracks(surface)) {
         batch.base.deferred.Restore();
         batch.base.tile = nullptr;
@@ -5192,6 +5300,7 @@ bool Try_Replace_Menu_Backdrop(Surface& target, const Surface& source, const Rec
     if (sidebarCopy.target == &target) sidebarCopy = {};
     source.Unlock();
     target.Unlock();
+    if (battleCapture.OwnsPrimary()) Cover_Battle_Presentation();
     return true;
 }
 
@@ -5203,7 +5312,10 @@ void* Lock_Sprite_Pixel(const Surface& surface, const Point2D& point, PixelAcces
     const SpriteLockScope suppress(&surface);
     // Get_Pixel returns a value. Replay records any real writes to both
     // backing surfaces, including predecessors outside the requested pixel.
-    if (access == PixelAccess::Write) Damage_Terrain_Base(&surface, area);
+    if (access == PixelAccess::Write) {
+        if (batch.base.deferred && !batch.frameActive) Sync_Producer_World();
+        Damage_Terrain_Base(&surface, area);
+    }
     if (!Materialize(&surface, &area, access == PixelAccess::Read ? "XSurface.Get_Pixel" : "XSurface.Put_Pixel"))
         return nullptr;
     return surface.Lock(point);
@@ -6414,6 +6526,7 @@ bool Try_Queue_Voxel(const SpriteDraw& submission, const VoxelProjectionInput& p
 
 void Flush_Sprite_Batch()
 {
+    Sync_Producer_World();
     batch.base.deferred.Restore();
     batch.visible.source = nullptr;
     batch.base.tile = nullptr;
@@ -6436,6 +6549,7 @@ void Flush_Sprite_Batch()
 
 void Flush_Before_Plane_Release()
 {
+    terrainHandoff.Forget_Rings();
     Flush_Sprite_Batch();
     // A failed draw and its successors can only retry while both original
     // rings are live. Retire the remaining frame before either ring is freed.

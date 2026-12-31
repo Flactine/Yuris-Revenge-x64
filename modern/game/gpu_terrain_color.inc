@@ -207,6 +207,13 @@ struct DeferredTerrainColor {
         Inspect(true, view);
         if (copied) composite.Copy(view, tile, view.Top_Left());
         else composite.Copy(view, prior, view.Top_Left());
+        Discard();
+    }
+
+    // On a world change the old mapping has no destination. In particular
+    // it must not reconstruct the last view on top of a loading page.
+    void Discard() noexcept
+    {
         prior = tile = composite = {};
         occupied = 0;
         edit = {0, 0, 0, 0};

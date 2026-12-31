@@ -161,7 +161,10 @@ public:
 
         const bool shareTerrain = terrainFlight.Prepare(scene, scene.prefix, scene.hudStart);
         if (!flight.Acquire(scene.publication, scene.changes.revision)) return false;
-        requiredSurface = scene.surface.load(std::memory_order_acquire) != nullptr;
+        // Save identities only. A re-entrant publication can replace a
+        // destination with another of the same dimensions and revision.
+        destination = reinterpret_cast<std::uintptr_t>(scene.surface.load(std::memory_order_acquire));
+        mapping = scene.Terrain_Map();
         target = current;
         presentation = target.Presentation();
         changes = scene.changes;
@@ -192,7 +195,7 @@ public:
             changes.previousRevision, current.width, current.height, scene.commands.size());
         scene.shroud.Lend_To(buffers.shroud);
         std::swap(static_cast<SceneFrameBuffers&>(buffers), static_cast<SceneFrameBuffers&>(scene));
-        terrainFlight.Seal(scene.terrainVersions, scene, scene.Terrain_Map(), terrain, flight.Ticket(), shareTerrain);
+        terrainFlight.Seal(scene.terrainVersions, scene, mapping, terrain, flight.Ticket(), shareTerrain);
         return true;
     }
 
@@ -232,10 +235,14 @@ public:
     // its own storage, including an empty scene still under construction.
     WorldReturn ReturnTo(PublishedScene& scene, WorldTicket ticket, HRESULT result) noexcept
     {
-        if (!Owns(ticket)) return WorldReturn::Ignored;
-        const bool unchanged = scene.width == target.width && scene.height == target.height &&
+        // Do not even inspect a borrowed mask until the submitting thread
+        // has finished. A stale ticket cannot acknowledge newer plane data.
+        if (!flight.CanReturn(scene.publication, ticket)) return WorldReturn::Ignored;
+        const auto latest = scene.Terrain_Map();
+        const bool unchanged = mapping.Matches(latest) && !scene.outsideMapping &&
+            scene.World_Rect() == world.bounds && scene.depthContent == depthContent &&
             scene.changes.revision == ticket.revision && !scene.incomplete.Is_Valid() &&
-            (!requiredSurface || scene.surface.load(std::memory_order_acquire)) &&
+            destination == reinterpret_cast<std::uintptr_t>(scene.surface.load(std::memory_order_acquire)) &&
             scene.commands.empty() && scene.rows.empty() && scene.depth.empty() && scene.alpha.empty() &&
             scene.tables.empty() && scene.bytes.empty() && !scene.indexed.Revision() &&
             scene.actors.Empty() && scene.voxels.empty() && scene.projections.empty();
@@ -243,18 +250,22 @@ public:
         const bool sameMask = scene.shroud.Same_Loan(buffers.shroud);
         const bool sameOverlay = overlay.revision == scene.layers.Revision() &&
             overlay.foreground.commands == scene.hudStart;
+        const auto output = CurrentTarget();
         const auto outcome = flight.Release(scene.publication, ticket, unchanged,
-            result == S_OK && sameMask && sameOverlay);
+            result == S_OK && target == output && sameMask && sameOverlay);
         if (outcome == WorldReturn::Ignored) return outcome;
         geometry.Discard();
         terrainFlight.Finish(scene.terrainVersions, scene, outcome == WorldReturn::Superseded,
-            scene.Terrain_Map(), !scene.commands.empty() && scene.publication.Current() ? scene.prefix : TerrainStreamPrefix{});
+            latest, !scene.commands.empty() && scene.publication.Current() ? scene.prefix : TerrainStreamPrefix{});
         if (outcome == WorldReturn::Superseded) {
             // Destruction, including device-bound shroud ownership, stays on
             // the window thread. The next swap must receive an empty stream.
             buffers = SceneDrawBuffers{};
         } else {
-            scene.shroud.Restore_From(buffers.shroud);
+            // A device can be republished between completion and return.
+            // Never move a texture from that device into its successor.
+            if (target.device == output.device) scene.shroud.Restore_From(buffers.shroud);
+            else buffers.shroud.Reset();
             std::swap(static_cast<SceneFrameBuffers&>(buffers), static_cast<SceneFrameBuffers&>(scene));
             if (!sameOverlay) {
                 // The world is still valid. A newer sidebar copy can replace
@@ -263,8 +274,8 @@ public:
                 scene.hudStart = overlay.foreground.commands;
                 scene.layers.Invalidate();
                 scene.layers.CloseForeground(scene, scene.hudStart);
-                scene.uploaded = false;
             }
+            if (outcome == WorldReturn::Retry) scene.Invalidate_Resident_Planes();
         }
         radar.reset();
         render.Clear();
@@ -286,7 +297,6 @@ public:
             ~ReturnOnExit() { if (ticket) slot.ReturnTo(scene, ticket, E_ABORT); }
         } guard{*this, scene, Ticket()};
         result = Consume(guard.ticket, CurrentTarget(), submit);
-        if (result == S_OK && !MatchesCurrent()) result = E_ABORT;
         const auto outcome = ReturnTo(scene, guard.ticket, result);
         guard.ticket = {};
         if (outcome != WorldReturn::Confirmed && result == S_OK) result = E_ABORT;
@@ -362,7 +372,8 @@ private:
     SidebarTicket overlay{};
     ECS::WorldSceneView world{};
     WorldFlight flight;
-    bool requiredSurface{};
+    TerrainMapping mapping{};
+    std::uintptr_t destination{};
 };
 
 } // namespace YR::Display::SpriteDetail

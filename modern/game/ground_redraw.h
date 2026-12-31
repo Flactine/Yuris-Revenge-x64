@@ -43,14 +43,17 @@ public:
         clips.push_back(box);
     }
 
-    template<bool Reverse, class Bounds, class Paint>
-    void Replay(int count, Bounds bounds, Paint paint)
+    struct Sequential {
+        int operator()(int i) const noexcept { return i; }
+    };
+    template<bool Reverse, class Bounds, class Paint, class Seek = Sequential>
+    void Replay(int count, Bounds bounds, Paint paint, Seek seek = {})
     {
         if (clips.empty()) return;
         // One ordered scan instead of a ground layer walk per clip. Draw the
         // first clip as we go, retaining only candidates for subsequent clips.
-        for (int i = 0; i < count; ++i) {
-            const int slot = Reverse ? count - 1 - i : i;
+        constexpr int step = Reverse ? -1 : 1;
+        for (int slot = seek(Reverse ? count - 1 : 0); unsigned(slot) < unsigned(count); slot = seek(slot + step)) {
             Box box;
             if (!bounds(slot, box) || !box.Is_Overlapping(extent)) continue;
             if (box.Is_Overlapping(clips.front())) paint(slot, clips.front());

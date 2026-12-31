@@ -217,6 +217,7 @@ int Frames(AnimClass const *anim)
 void IonStormClass::Init(void)
 {
 #if defined(YR_X64_DX11)
+	YR::Display::chronoCut = {};
 	YR::Display::Reset_Chrono();
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -335,6 +336,7 @@ HRESULT IonStormClass::Save(IStream * stream)
 HRESULT IonStormClass::Load(IStream * stream)
 {
 #if defined(YR_X64_DX11)
+	YR::Display::chronoCut = {};
 	YR::Display::Reset_Chrono();
 	delete DAT_00A9FA9C;
 	DAT_00A9FA9C = nullptr;
@@ -1310,7 +1312,7 @@ void FUN_0053B560(void)
 		break;
 	case 2:
 #if defined(YR_X64_DX11)
-		if (!YR::Display::Set_Chrono_White())
+		if (YR::Display::chronoCut.Current() && !YR::Display::Set_Chrono_White())
 #endif
 		CompositeSurface->Fill_Rect(TacticalRect, TacticalRect, DSurface::Build_Hicolor_Pixel(255, 255, 255));
 		DAT_00A9FA98--;
@@ -1324,11 +1326,18 @@ void FUN_0053B560(void)
 			CompositeSurface = DAT_00A9FA9C;
 			DAT_00A9FAB0 = 0;
 			DAT_00A9FA94 = true;
+#if defined(YR_X64_DX11)
+			// This is a second, independent cut. Do not stamp a retired view
+			// with the new world's generation after a nested callback.
+			auto& cut = YR::Display::chronoCut;
+			cut = {YR::ECS::WorldLifetime(), CompositeSurface->Get_Width(), CompositeSurface->Get_Height()};
+#endif
 			Map.Render();
 #if defined(YR_X64_DX11)
-			const bool frozen = YR::Display::Freeze_Chrono(*CompositeSurface, DAT_007F5BFC);
+			const bool frozen = cut.Current() && YR::Display::Freeze_Chrono(*CompositeSurface, DAT_007F5BFC);
 			if (!frozen) {
 				YR::Display::Flush_Sprite_Batch();
+				cut.software = cut.Current();
 				YR::Display::Reset_Chrono();
 			} else {
 				// The last hold tick is still white. Phase 3 starts next tick.
@@ -1362,7 +1371,9 @@ void FUN_0053B560(void)
 			}
 			DAT_00A9FAB0 = 0;
 #if defined(YR_X64_DX11)
-			if (!YR::Display::Restore_Chrono(*CompositeSurface))
+			const auto& cut = YR::Display::chronoCut;
+			if (cut.Fits(CompositeSurface->Get_Width(), CompositeSurface->Get_Height()) &&
+				!YR::Display::Restore_Chrono(*CompositeSurface) && cut.software)
 #endif
 			CompositeSurface->Blit_From(*DAT_00A9FA9C, false, true);
 			FUN_0053BB80();
@@ -1386,6 +1397,7 @@ void __fastcall FUN_0053B780(DSurface * surface)
 	int pad = (surface->Stride() - width * 2) / 2;
 	height -= DAT_007F5BFC;
 #if defined(YR_X64_DX11)
+	if (!YR::Display::chronoCut.Fits(width, surface->Get_Height())) return;
 	if (YR::Display::Try_Queue_White_Blend(*surface, height, DAT_00A9FA98 * 255 / DAT_00A9FAA8)) return;
 #endif
 	void * buffer = surface->Lock(Point2D(0, 0));
@@ -1485,9 +1497,13 @@ void FUN_0053BAF0(void)
 	DAT_00A9FA9C = new DSurface(CompositeSurface->Get_Width(), CompositeSurface->Get_Height(), true, false);
 #if defined(YR_X64_DX11)
 	YR::Display::Reset_Chrono();
-	if (!YR::Display::Freeze_Chrono(*CompositeSurface, DAT_007F5BFC))
-#endif
+	auto& cut = YR::Display::chronoCut;
+	cut = {YR::ECS::WorldLifetime(), CompositeSurface->Get_Width(), CompositeSurface->Get_Height()};
+	if (!YR::Display::Freeze_Chrono(*CompositeSurface, DAT_007F5BFC) && cut.Current())
+		cut.software = DAT_00A9FA9C->Blit_From(*CompositeSurface, false, true);
+#else
 	DAT_00A9FA9C->Blit_From(*CompositeSurface, false, true);
+#endif
 	DAT_00A9FAA0 = 0;
 	DAT_00A9FAA4 = 0;
 }
@@ -1496,6 +1512,7 @@ void FUN_0053BAF0(void)
 void FUN_0053BB80(void)
 {
 #if defined(YR_X64_DX11)
+	YR::Display::chronoCut = {};
 	YR::Display::Reset_Chrono();
 #endif
 	if (DAT_00A9FA9C != NULL) {
@@ -1510,6 +1527,10 @@ void __fastcall FUN_0053C0A0(unsigned short * dest, unsigned short const * sourc
 // FUNCTION: GAMEMD 0x0053BBA0
 void __fastcall FUN_0053BBA0(bool forward)
 {
+#if defined(YR_X64_DX11)
+	const auto& cut = YR::Display::chronoCut;
+	if (!cut.Fits(CompositeSurface->Get_Width(), CompositeSurface->Get_Height())) return;
+#endif
 	int width = DAT_00A9FA9C->Get_Width();
 	int height = DAT_00A9FA9C->Get_Height() - DAT_007F5BFC;
 	int bytes_per_pixel = DAT_00A9FA9C->Bytes_Per_Pixel();
@@ -1525,7 +1546,7 @@ void __fastcall FUN_0053BBA0(bool forward)
 		DAT_00A9FAA0 += DAT_00A9FAA4;
 	}
 	const unsigned short alpha = static_cast<unsigned short>(step * 255LL / DAT_00A9FAA8);
-	if (YR::Display::Set_Chrono_Rotation(DAT_00A9FAA0, alpha)) return;
+	if (YR::Display::Set_Chrono_Rotation(DAT_00A9FAA0, alpha) || !cut.software) return;
 #endif
 	unsigned short * dest = (unsigned short *)CompositeSurface->Lock(Point2D(0, 0));
 	unsigned short const * source = (unsigned short const *)DAT_00A9FA9C->Lock(Point2D(0, 0));

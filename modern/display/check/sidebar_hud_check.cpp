@@ -17,7 +17,7 @@
 #include "shapeset.h"
 #include "lightcon.h"
 #include "_rect.h"
-#include "bitfont.h"
+#include "overlay_font.h"
 #include "cctooltip.h"
 #include "dialog.h"
 #include "goptions.h"
@@ -1830,22 +1830,7 @@ bool Check_Mix_Commands(ID3D11Device& device, ID3D11DeviceContext& context,
 #include "radar_map_check.inc"
 #include "radar_panel_check.inc"
 
-struct OverlayFont : BitFont {
-    unsigned short symbols[128]{};
-    unsigned char masks[2][6]{{3, 0xe0, 0x20, 0xe0, 0x80, 0xe0}, {2, 0, 0, 0, 0, 0}};
-    InternalData data{3, 1, 5, 6, 2, 6, symbols, reinterpret_cast<char*>(masks), 2};
-
-    OverlayFont() : BitFont("fixture-no-font.fnt")
-    {
-        std::fill_n(symbols, 128, 1);
-        symbols[' '] = 2;
-        InternalPTR = &data;
-        field_18 = data.Stride;
-        field_1C = data.Lines;
-        Make_Missing_Char();
-    }
-    ~OverlayFont() override { InternalPTR = nullptr; }
-};
+using YR::Check::OverlayFont;
 
 struct OverlayTip : CCToolTip {
     OverlayTip() : CCToolTip(nullptr) { UseSidebarSurface = true; }

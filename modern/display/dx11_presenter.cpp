@@ -5,6 +5,7 @@
 #include "system_graphics.h"
 #include "render_pass.h"
 #include "../game/ecs/world_lifetime.h"
+#include "../game/battle_capture.h"
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #include "../game/frame_cost.h"
 #include "../game/debug_log.h"
@@ -91,7 +92,7 @@ struct Dx11Presenter::State {
     enum class Phase { Idle, Calling, Queued };
     Phase phase = Phase::Idle;
     long long queuedAt{};
-    std::uint64_t queuedWorld{};
+    BattleCapture::OutputStamp queuedSource{};
     bool Idle() const noexcept { return phase == Phase::Idle; }
     ComPtr<ID3D11RenderTargetView> target;
     Dx11FrameRenderer renderer;
@@ -390,6 +391,12 @@ bool Dx11Presenter::World_Raster_Enabled() noexcept
 bool Dx11Presenter::World_Raster_Active() const noexcept
 {
     return Owner_Thread() && rasterBorrowed;
+}
+
+bool Dx11Presenter::World_Raster_Busy() const noexcept
+{
+    return World_Raster_Active() && !resetRequested && state &&
+        !state->rasterComplete.load(std::memory_order_acquire);
 }
 
 bool Dx11Presenter::Begin_World_Raster(const SpriteRasterInput& input, const SceneColors888* colors,
@@ -897,7 +904,7 @@ bool Dx11Presenter::Presenting() const noexcept
 
 bool Dx11Presenter::Queued_Frame_Current() const noexcept
 {
-    if (!Has_Queued_Present() || state->queuedWorld != ECS::WorldLifetime() ||
+    if (!Has_Queued_Present() || state->queuedSource != battleCapture.Output() ||
         !state->BackbufferCurrent()) return false;
     RECT bounds{};
     return !IsIconic(state->window) && GetClientRect(state->window, &bounds) &&
@@ -936,7 +943,7 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
     // never complete an old call into a newly attached device.
     const auto chain = state->swapChain;
     const ComPtr<IDXGISwapChain1> probe = allowQueue ? state->flip.Get() : nullptr;
-    const auto world = probe ? ECS::WorldLifetime() : 0;
+    const auto source = battleCapture.Output();
     state->phase = State::Phase::Calling;
     const auto issue = [&](IDXGISwapChain1* attempt) {
         // Recheck after source release, including a nonblocking call which
@@ -970,18 +977,31 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
         return result;
     };
     auto result = issue(probe.Get());
-    if (!resetRequested && probe && UnsupportedFlip(result)) {
+    // A dialog can open and close while DXGI pumps messages. The owner
+    // could not revoke a ticket while the swap was still in Calling.
+    // Revalidate before either retry, without hiding device-loss errors.
+    if (!resetRequested && probe && (result == DXGI_ERROR_WAS_STILL_DRAWING || UnsupportedFlip(result)) &&
+        source != battleCapture.Output()) {
+        state->DropScene();
+        result = E_ABORT;
+    } else if (!resetRequested && probe && UnsupportedFlip(result)) {
         state->flip.Reset(); // No more probes on this chain.
         result = issue(nullptr);
     }
     if (resetRequested || !state || state->swapChain.Get() != chain.Get()) return E_UNEXPECTED;
+    // A successful call can also pump a resize. It cannot be undone, but
+    // it must not acknowledge the new fit or commit its extension output.
+    if (SUCCEEDED(result) && source != battleCapture.Output()) {
+        state->DropScene();
+        result = E_ABORT;
+    }
     if (result == S_OK && state->composedExtension) state->spriteRaster.Extension_Presented();
     if (probe && state->flip && result == DXGI_ERROR_WAS_STILL_DRAWING) {
         // Only the existing backbuffer is retained. No source or draw
         // callback survives, and the retry cannot enter this branch.
         if (!++flipSerial) ++flipSerial;
         state->phase = State::Phase::Queued;
-        state->queuedWorld = world;
+        state->queuedSource = source;
         return Queued;
     }
     state->phase = State::Phase::Idle;
@@ -998,7 +1018,7 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw, b
     if (!state || !state->Idle() || deferredPresent) return E_UNEXPECTED;
 
     const auto swapChain = state->swapChain;
-    const auto drawingWorld = ECS::WorldLifetime();
+    const auto drawingSource = battleCapture.Output();
     bool ready = false;
     {
         struct DeferPresent {
@@ -1016,7 +1036,7 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw, b
     }
     if (!ready) return S_FALSE;
     if (resetRequested || !state || state->swapChain.Get() != swapChain.Get()) return E_UNEXPECTED;
-    if (drawingWorld != ECS::WorldLifetime()) return E_ABORT;
+    if (drawingSource != battleCapture.Output()) return E_ABORT;
     // The device can be lost during the draw or source unlock. Present
     // still reports a loss that occurs after this check.
     const HRESULT reason = state->device->GetDeviceRemovedReason();

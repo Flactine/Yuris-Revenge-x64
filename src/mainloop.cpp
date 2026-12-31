@@ -981,11 +981,23 @@ static void Sync_Delay(const YR::Timing::LocalFrame& local);
 
 // FUNCTION: GAMEMD 0x0055D360
 bool Main_Loop(void)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+{
+	return Main_Battle_Loop(nullptr);
+}
+
+bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
+#endif
 {
 	KeyNumType input;
 	int y;
 	int x;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	// Do not carry a device into an inactive/focus wait or playback.
+	if (previous && *previous && (!Local_Pacing_Allowed() || Options.GameSpeed <= 0))
+		previous->Finish();
+#endif
 	if (!GameActive) {
 		return !GameActive;
 	}
@@ -1128,6 +1140,16 @@ bool Main_Loop(void)
 #endif
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	// Recheck after the local delay callback and before any held draw.
+	// Benchmark rollover must never attribute the previous job to a new sample.
+#if defined(YR_ZEP_BENCHMARK) || defined(YR_PATH_BENCHMARK)
+	if (previous && *previous) previous->Finish();
+#else
+	if (previous && *previous && (!Local_Pacing_Allowed() || Options.GameSpeed <= 0))
+		previous->Finish();
+#endif
+#endif
 	if (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH) {
 		if (Scen->IsGamePaused && Scen->PauseTimer.Value() <= 0) {
 			Scen->IsGamePaused = false;
@@ -1221,11 +1243,18 @@ bool Main_Loop(void)
 		FrameCost::Add(FrameCost::GameSpeed, Options.GameSpeed);
 	}
 	FrameCost::Timer input_cost(FrameCost::Input);
+#if defined(YR_X64_DX11)
+	BattleTick tick(replay, previous);
+#else
 	BattleTick tick(replay);
+#endif
 #endif
 	if (!Session.Play) {
 		const bool interactive = SpecialDialog == 0 && Has_Game_Input();
 #if defined(YR_X64_DX11)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!interactive && previous && *previous) previous->Finish();
+#endif
 		// Map.Input normally pumps the queue. Foreground ownership can change
 		// before WM_ACTIVATEAPP, so skipping input must not strand that message.
 		if (GameInFocus && !interactive && SpecialDialog == 0) Windows_Message_Handler();
@@ -1244,12 +1273,12 @@ bool Main_Loop(void)
 		if (interactive) {
 #endif
 #if defined(YR_X64_DX11)
-			YR::Display::SidebarInputScope sidebar_input(interactive && GameActive && ScenarioActive && TacticalActive);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			// Present(1) can block. Keep uncapped speed, playback and network
-			// pacing independent of the local display refresh rate.
-			YR::Display::BattlePresentScope battlePresent(drawEveryTick && tick.OwnsDisplay());
+			// Settle a ready predecessor first. A busy one may keep drawing
+			// while this thread records input and buttons in producer storage.
+			YR::Display::BattlePresentScope battlePresent(drawEveryTick && tick.OwnsDisplay(), previous);
 #endif
+			YR::Display::SidebarInputScope sidebar_input(interactive && GameActive && ScenarioActive && TacticalActive);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			FrameCost::Timer input_part(FrameCost::InputMap);
@@ -1276,6 +1305,11 @@ bool Main_Loop(void)
 			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			}
+#if defined(YR_X64_DX11)
+			// No mouse handoff or surface acquisition yet. Only camera
+			// candidates may be staged before the previous scene is returned.
+			tick.BeforeScene(battlePresent);
+#endif
 			input_part.Next(FrameCost::InputFog);
 #endif
 			Update_Fogged_Objects();
@@ -1433,6 +1467,11 @@ bool Main_Loop(void)
 	Call_Back();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	tail_cost.Stop();
+#if defined(YR_X64_DX11)
+	// Queue_AI or Call_Back can finish the match. Return any pending display
+	// before clearing the main loop guard, even when Frame will not advance.
+	tick.BeforeWait(pacing);
+#endif
 	FrameCost::EndWork();
 	GameTrace::Capture_Frame(replayOutcome);
 	if (replay && !GameActive) {
@@ -1461,6 +1500,9 @@ bool Main_Loop(void)
 #endif
 		Process_Deferred_Deletion();
 		Planning_Update();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+		tick.EndDisplay();
+#endif
 		DAT_00ABCD58 = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		// The snapshot resumes at the next simulation frame, after Queue_AI,

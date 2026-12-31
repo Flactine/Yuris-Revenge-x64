@@ -47,9 +47,19 @@
 <a id="world-raster-switch"></a>
 ### 逻辑与战场绘制并行
 
-实验时在启动进程前同时设置 `YR_X64_SEALED_FRAME=1`、`YR_X64_DEFER_PRESENT=1` 和 `YR_X64_FRAME_OVERLAP=1`，保持 `YR_X64_GPU_PREPARE` 未设或为 `0`。删除 `YR_X64_FRAME_OVERLAP` 并重启即可退回原封帧策略。全部未设置时沿用同步默认值。设备创建前读取一次设置。没有可用辅助核心时不借出设备上下文。
+实验时在启动进程前同时设置 `YR_X64_SEALED_FRAME=1`、`YR_X64_DEFER_PRESENT=1` 和 `YR_X64_FRAME_OVERLAP=1`，保持 `YR_X64_GPU_PREPARE` 未设或为 `0`。删除 `YR_X64_FRAME_OVERLAP` 并重启即可退回原封帧策略。全部未设置时沿用同步默认值。启动显示时读取设置。没有可用辅助核心时不借出设备上下文。
 
-只在本地限速的正常战场尝试。主画面解锁后，[窗口线程](display/game_display.cpp)把一份封存数据和 DX11 即时上下文交给[共享池](task_workers.h)的一个任务，同时执行游戏逻辑。帧尾先收回，再在原窗口合成并呈现。输入、消息、交换链和扩展回调均留在原线程。提前分箱模式若已获得本次任务，保留其原有调度。录像、联机、菜单、过场、设备重建、CPU 路径及需要完整 GPU 采样的帧使用原路径。启动日志开关 `-LOG` 后，显示关闭时的 `world-overlap` 只统计实际交接、完成及放弃的次数。
+只在本地限速的正常战场尝试。主画面解锁后，[窗口线程](display/game_display.cpp)把一份封存数据和 DX11 即时上下文交给[共享池](task_workers.h)的一个任务，同时执行游戏逻辑。仅开启上述三个开关时，本轮收回，再在原窗口合成并呈现。输入、消息、交换链和扩展回调均留在原线程。提前分箱模式若已获得本次任务，保留其原有调度。录像、联机、菜单、过场、设备重建、CPU 路径及需要完整 GPU 采样的帧使用原路径。
+
+在上述配置上增加 `YR_X64_CROSS_TICK=1`，允许[旧画面与下一帧输入重叠](RENDER-ARCHITECTURE.md#ecs-input-frame)。仅外层对局循环可用，限一个仍在忙的离屏任务。游戏准备等待、回调要求归还设备或对局结束时提前收回。最迟在新一轮迷雾和场景绘制前收回。删除这个变量并重启即可恢复同帧归还。默认关闭。
+
+加 `-LOG` 启动后，关闭显示时的 `world-overlap` 记录离屏任务派发、完成和放弃次数。`passed` 统计实际移交给下一轮的次数，`inputs` 统计进入普通输入时仍在忙且成功接续的次数。后者是前者的子集。两项都不代表耗时或帧率提升。
+
+同时显式设置 `YR_X64_ECS_WORKERS=0` 至 `4`，可在输入结束后提前计算[地形平移和脏区](RENDER-ARCHITECTURE.md#ecs-terrain-plan)、[建筑候选](RENDER-ARCHITECTURE.md#ecs-building-camera)及[地面排除表](RENDER-ARCHITECTURE.md#ecs-ground-camera)。旧帧已完成时不预处理。只有窗口线程读取重画队列、原生建筑表和地面层。这里的 `0` 选择串行 ECS，离屏绘制仍需有可用的辅助核心。专用基准程序在切换采样前会收回旧画面，原有 `--frame-pipeline overlap` 只验证同帧并行。
+
+单独设置 `YR_X64_ECS_WORKERS` 也会启用[地面类别位图](RENDER-ARCHITECTURE.md#ecs-ground-roles)、[菱形地图裁剪](RENDER-ARCHITECTURE.md#ecs-terrain-bands)和[地格投影复用](RENDER-ARCHITECTURE.md#ecs-terrain-point)，不需要把设备交给其他线程。取消该变量并重启可回到原生逐格检查。负坐标处普通与局部光照迷雾的边界修正对两条路径均生效。跨帧时只提前读取已有的局部重画队列，最多各 128 个矩形和地格。正式绘制前重新核对镜头、设备和实际条目。
+
+开启 ECS 后，背景绘制中途产生的[新请求](RENDER-ARCHITECTURE.md#ecs-terrain-requests)单独交给下一轮处理。现场登记和延后登记共用[区域合并规则](RENDER-ARCHITECTURE.md#ecs-terrain-merge)。后者最多保留 128 个合并后的矩形与 128 个格号，容量不足或状态失效时重新画底图。此上限不影响正常登记。
 
 [CPU 截图](game/ares_screenshot.h)和[存档缩略图](../src/saveload.cpp)在本次读取内完成复制。原生内存表面仍先回放尚未合成的绘制命令，再短暂借用像素，异步写盘只拿自有副本。外部原始指针、派生表面和 DirectDraw 沿用原有保护。已经交给外部的像素地址不会因截图或存档而恢复成可信的增量底图。
 

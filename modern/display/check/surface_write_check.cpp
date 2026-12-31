@@ -822,7 +822,7 @@ bool Check_Weather_Replay()
         batch.tables.resize(512);
         batch.tables[257] = 0x71ab;
         SpriteRasterCommand ore{0,0,1,1,0,0,256,42,0,SceneRasterMode::IndexedSprite,1};
-        batch.Queue({ore,&target,nullptr,0,z,Width,alpha,Width});
+        batch.Queue({ore, ReplayTarget::Planes(&target, z, Width, alpha, Width)});
         batch.pending.back().afterWorld = step==2;
         CHECK(Materialize(&target,nullptr,"weather replay"));
         CHECK(*z==42 && target.Get_Pixel({0,0})==0x71ab);

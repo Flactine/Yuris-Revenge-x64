@@ -107,6 +107,9 @@ class Tactical : public AbstractClass
 		Cell Coord_To_Cell(Coord const & coord);
 
 		void Set_View_Dimensions(Rect const & dimensions);
+#if defined(YR_X64_DX11)
+		void Retire_Viewport_Input(bool planes);
+#endif
 
 		void Set_Tactical_Position(Point2D const & point);
 		void Set_Tactical_Position(Coord const & coord);

@@ -23,6 +23,7 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "game/terrain_camera.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <array>
@@ -265,6 +266,23 @@ int main(int argc, char** argv)
     const Rect rect = cell.Overlay_Render_Rect();
     tactical.TacPixelX = rect.X - 12;
     tactical.TacPixelY = rect.Y - 9;
+
+    // A single whole-cell vertex serves both body and shadow. Changing
+    // terrain height and the deck flag cannot reuse the preceding bounds.
+    const auto site = TerrainSample::At(tactical, location,
+        YR::ECS::TerrainBand::Point::From(location.X, location.Y));
+    const auto* whole = site.Bounds(tactical, cell);
+    if (!whole) return 1;
+    const auto oldDeck = cell.IsBridgeDeck;
+    const auto oldHeight = cell.Height;
+    for (bool deck : {false, true}) {
+        cell.IsBridgeDeck = deck;
+        cell.Height = deck ? 2 : 0;
+        if (cell.Overlay_Render_Rect_At(whole) != cell.Overlay_Render_Rect() ||
+            cell.Overlay_Shadow_Render_Rect_At(whole) != cell.Overlay_Shadow_Render_Rect()) return 1;
+    }
+    cell.IsBridgeDeck = oldDeck;
+    cell.Height = oldHeight;
 
     const auto check = [&](LayerToCheck layer) {
         return Run(*device.Get(), *context.Get(), tactical, Pass::Full, layer)

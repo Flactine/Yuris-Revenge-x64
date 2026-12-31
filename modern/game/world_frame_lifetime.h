@@ -70,6 +70,10 @@ public:
     bool Revoked() const noexcept { return revoked; }
     WorldTicket Ticket() const noexcept { return ticket; }
     bool Owns(WorldTicket value) const noexcept { return value && ticket == value; }
+    bool CanReturn(const WorldPublication& publication, WorldTicket value) const noexcept
+    {
+        return Owns(value) && publication.Owner() == owner && step != Step::Submitting;
+    }
     bool Acquire(WorldPublication& publication, std::uint64_t revision) noexcept
     {
         if (!Free()) return false;
@@ -101,8 +105,7 @@ public:
     WorldReturn Release(WorldPublication& publication, WorldTicket value,
         bool unchanged, bool success) noexcept
     {
-        if (!Owns(value) || publication.Owner() != owner || step == Step::Submitting)
-            return WorldReturn::Ignored;
+        if (!CanReturn(publication, value)) return WorldReturn::Ignored;
         const bool accepted = !revoked && step == Step::Submitted && success;
         step = Step::Free;
         ticket = {};

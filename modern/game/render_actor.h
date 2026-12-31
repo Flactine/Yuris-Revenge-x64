@@ -47,6 +47,7 @@ class RenderActorScope final {
     const ECS::ActorDraw* priorPass = ECS::activeActorDraw;
     const TechnoClass* subject;
     const SiteDrawIdentity* ground;
+    const bool* occurrence; // synchronous world slot, never part of a submitted command
     ECS::ActorFrame frame{};
     ECS::ActorDraw draw{};
     ECS::ActorIdentity identity{};
@@ -59,15 +60,25 @@ class RenderActorScope final {
     { return actor.House ? int(actor.House->HeapID) : -1; }
 
 public:
+    // A camera entered from an actor callback must not borrow the caller's
+    // subject or pass, even if its own subject has no visible ordinal.
+    class Pause final {
+        const RenderActorScope* previous = active;
+        ECS::ActorPassScope reset{nullptr, ECS::ActorPass::None};
+    public:
+        Pause() noexcept { active = nullptr; }
+        ~Pause() { active = previous; }
+        Pause(const Pause&) = delete;
+    };
     RenderActorScope(const TechnoClass& actor, ECS::ActorPass pass, ECS::VisibleDrawRecord* record,
-        const SiteDrawIdentity* site = nullptr) noexcept
-        : subject(&actor), ground(site)
+        const SiteDrawIdentity* site = nullptr, const bool* liveSlot = nullptr) noexcept
+        : subject(&actor), ground(site), occurrence(liveSlot)
     {
         active = nullptr;
         ECS::activeActorDraw = nullptr;
         const bool resume = record && record->actor.registration;
-        // Inactive simulation, anonymous probes and allocation/capacity
-        // fallbacks continue through the ordinary synchronous draw.
+        // Projection storage is optional. A registered actor still has a
+        // callback lifetime when the view is nested or its slots are full.
         // The foreground ordinal was captured from this same native
         // layer. With no slot or registration change it already certifies
         // the object. Avoid a second registry lookup per visible unit.
@@ -93,8 +104,8 @@ public:
                 rejected = resume;
                 return;
             }
-            visible = true;
         }
+        visible = record || pass == ECS::ActorPass::Underlay || pass == ECS::ActorPass::Status;
         id = ref.id;
         identity = {ref.generation, ref.registration, tick, owner};
         if (record && !resume) record->actor = identity;
@@ -110,6 +121,12 @@ public:
     ~RenderActorScope() { active = previous; ECS::activeActorDraw = priorPass; }
     RenderActorScope(const RenderActorScope&) = delete;
     bool Accepted() const noexcept { return !rejected; }
+    void Remember(ECS::UnprojectedMarkers& markers, int layerIndex, int slot) const noexcept
+    { markers.Remember(layerIndex, slot, identity.registration, identity.owner); }
+    bool Matches(const ECS::UnprojectedMarkers::Stamp& original) const noexcept
+    { return identity.registration == original.registration && identity.owner == original.owner; }
+    bool Matches(const ECS::ReorderedMarkers& original) const noexcept
+    { return original.Contains(identity.registration, identity.owner); }
     static bool Bound(const TechnoClass* actor) noexcept { return active && active->subject == actor; }
 
     // Temporary native fields (indexed surface and unloading art) need
@@ -131,7 +148,11 @@ public:
         const auto& source = lease->frame;
         // Retirements, layer changes and same-address reuse are checked
         // before the first access to the borrowed subject.
-        if (::Frame != source.tick || lease->layer != displayLayerRevision || !SameRegistration(actor) ||
+        // An unrelated insert/swap does not revoke the current row.
+        // Outside the live walk we can only trust an unchanged revision.
+        if (::Frame != source.tick ||
+            (lease->occurrence ? !*lease->occurrence : lease->layer != displayLayerRevision) ||
+            !SameRegistration(actor) ||
             !TacticalMap || CurrentBattleView() != source.view ||
             TacticalMap->TacPixelX != source.cameraX || TacticalMap->TacPixelY != source.cameraY ||
             TacticalDimensions.Width != source.width || TacticalDimensions.Height != source.height)

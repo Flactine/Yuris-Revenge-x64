@@ -71,6 +71,9 @@ public:
         const ScenePresentation& settings) noexcept;
     HRESULT Finish_World_Raster(PendingSceneComposition& out, bool cancel = false) noexcept;
     bool World_Raster_Active() const noexcept;
+    // A scheduling hint only. Finish_World_Raster still joins the callback
+    // before reading its output, even after the ready flag is published.
+    bool World_Raster_Busy() const noexcept;
     static bool World_Raster_Enabled() noexcept;
     HRESULT Submit_Page(ID3D11ShaderResourceView& pixels, SIZE logical,
         ID3D11ShaderResourceView* colors = nullptr);

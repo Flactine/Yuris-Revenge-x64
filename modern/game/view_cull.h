@@ -26,11 +26,23 @@ public:
     }
 
     int Ordinal(int layer, int cursor) const noexcept { return ends[layer] + cursor; }
+    int StoredBefore(int layer) const noexcept { return ends[layer] < Capacity ? ends[layer] : Capacity; }
 
     void Finish(int layer, int count) noexcept
     {
         ends[layer + 1] = used;
         counts[layer] = count;
+    }
+
+    // On overflow the native walk still visits the accepted prefix in
+    // order. Retain its original identities without moving or searching it.
+    int Recover(int layer, int slot, int count, int& cursor) const noexcept
+    {
+        if (used <= Capacity || displayLayerRevision != revision || count != counts[layer]) return -1;
+        const int ordinal = Ordinal(layer, cursor);
+        if (ordinal >= Capacity || ordinal >= ends[layer + 1] || indices[ordinal] != slot) return -1;
+        ++cursor;
+        return ordinal;
     }
 
     // Fall back to the original walk for crowd scenes or changed layers.

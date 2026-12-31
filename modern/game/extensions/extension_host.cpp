@@ -460,6 +460,11 @@ const void* Module::FindService(const char* name, uint32_t version, uint32_t min
 
 Controls::Scene* Module::Widgets() const { return Active ? Active->widgets.get() : nullptr; }
 
+bool Module::HasFrameObservers() const noexcept
+{
+    return Active && !Active->frames.empty();
+}
+
 void Module::After_Logic(uint32_t frame) const
 {
     if (Active) {

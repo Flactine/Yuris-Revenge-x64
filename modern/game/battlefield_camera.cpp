@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "always.h"
 #include "game/battlefield_camera.h"
+#include "game/battle_capture.h"
 #include "game/battlefield_bounds.h"
 #include "game/extensions/cinema.h"
 #include "game/extensions/service_lookup.h"
@@ -12,6 +13,7 @@
 #include "game/sidebar_scale.h"
 #include "game/sidebar_modules.h"
 #include "display/battle_presentation.h"
+#include "display/game_display.h"
 #include "rect.h"
 #include "geometry.h"
 #include "dsurface.h"
@@ -131,8 +133,9 @@ BattleCamera docked;
 bool wantRadar = false;
 SidebarVisibility visibility;
 bool modularActive{};
-bool forcedRadar{}, gripPressed{};
+bool forcedRadar{}, gripPressed{}, discardGridRelease{};
 int categoryPressed{-1};
+BattleCapture::InputStamp gridPress{};
 uint64_t sidebarRevision{};
 bool forcedWide = false;
 
@@ -147,11 +150,41 @@ struct Preparation {
 };
 Preparation preparing;
 
+// These transforms can move between two ticks without replacing any
+// RGB565 page. Keep the source and the world intact. A new mapping is
+// usable only after a successful paint with that transform.
+void MappingChanged() noexcept
+{
+    if (TacticalMap) TacticalMap->Retire_Viewport_Input(false);
+    Request_Cursor_Present();
+}
+
+void SetCrop(RECT crop) noexcept
+{
+    if (!EqualRect(&battlePresentation.crop, &crop)) {
+        battlePresentation.crop = crop;
+        MappingChanged();
+    }
+}
+
+void SetPanelOffset(unsigned shift, unsigned width = 0, unsigned lift = 0) noexcept
+{
+    if (battlePresentation.shift == shift && battlePresentation.drawerWidth == width &&
+        battlePresentation.radarLift == lift) return;
+    battlePresentation.shift = shift;
+    battlePresentation.drawerWidth = width;
+    battlePresentation.radarLift = lift;
+    MappingChanged();
+}
+
 void UpdateMargins()
 {
     // Match Tactical::Clamp_To_Tactical_Rect even after a mission expands LocalRect.
     const auto gap = Map_Margins(Map.LocalRect, camera.width, camera.height);
-    battlePresentation.outside = {gap.X, gap.Y};
+    if (battlePresentation.outside.cx != gap.X || battlePresentation.outside.cy != gap.Y) {
+        battlePresentation.outside = {gap.X, gap.Y};
+        MappingChanged();
+    }
 }
 
 BattleCamera Current()
@@ -294,10 +327,13 @@ bool Install(int zoom, Point2D center, bool floating = Floating_Radar(), const C
     if (!reset) UpdateMargins();
     TacticalRect = view;
     TacticalMap->CellRedrawCount = 0;
-    TacticalMap->SelectableCount = 0;
     Tactical::DirtyAreas.Reset_Active();
     TacticalMap->DesiredTacticalCoord = center;
+    const auto priorViewport = battleCapture.Viewport();
     TacticalMap->Set_View_Dimensions(view);
+    // A fixed cut or a panel swap can replace planes without changing
+    // their dimensions. Native resizes retire them in Set_View_Dimensions.
+    if (battleCapture.Viewport() == priorViewport) TacticalMap->Retire_Viewport_Input(true);
     Map.IsForceCompleteRedraw = true;
     Map.IsToBlitSidebar = true;
     Map.Flag_To_Redraw(GS_REDRAW_ALL);
@@ -307,7 +343,7 @@ bool Install(int zoom, Point2D center, bool floating = Floating_Radar(), const C
 void ClearMotion()
 {
     motion = {};
-    battlePresentation.crop = {};
+    SetCrop({});
     if (camera.Native() && !Floating_Radar()) {
         Set_Battle_Presentation();
         hud.reset();
@@ -638,6 +674,7 @@ bool Select_Overlay_Category(int page, bool cycle) noexcept
 bool Scroll_Build_Grid(int x, int y, bool up) noexcept
 {
     if (!buildGrid.Contains(x, y)) return false;
+    if (!battleCapture.InputReady()) return true;
     const auto& pane = buildGrid.At(y);
     const int stride = buildGrid.columns;
     if (pane.tab < 0) {
@@ -659,8 +696,28 @@ void Cancel_Grid_Control() noexcept
     gripPressed = false;
 }
 
+void Invalidate_Battlefield_View() noexcept
+{
+    // Only interactive state and retained pixels belong to the last view.
+    // Keep the user's grid, shortcuts, panel positions and zoom.
+    discardGridRelease |= categoryPressed >= 0 || gripPressed || quickBar.drag >= 0;
+    Cancel_Grid_Control();
+    GameExtensions::CancelUIInput();
+    Clear_Battle_Hud();
+    radarViewDirty = true;
+    Map.Redraw_Radar(true);
+    Map.IsForceCompleteRedraw = Map.IsToBlitSidebar = Map.IsToRedrawCredits = true;
+}
+
 bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcept
 {
+    if (release && std::exchange(discardGridRelease, false)) return true;
+    if (!release && !right) discardGridRelease = false;
+    const bool held = categoryPressed >= 0 || gripPressed || quickBar.drag >= 0;
+    if (held && release ? !battleCapture.Accepts(gridPress) : !battleCapture.InputReady()) {
+        Cancel_Grid_Control();
+        return held || !release;
+    }
     const auto& g = buildGrid;
     if (release && categoryPressed >= 0) {
         const int page = std::exchange(categoryPressed,-1);
@@ -669,6 +726,7 @@ bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcep
     }
     if (!release && !forcedWide && !UserInputLocked && g.CategoryAt(x,y) >= 0) {
         categoryPressed = right ? -1 : g.CategoryAt(x,y);
+        if (!right) gridPress = battleCapture.Input();
         return true;
     }
     if (release && gripPressed) {
@@ -678,7 +736,10 @@ bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcep
     }
     if (!release && !forcedWide && !UserInputLocked && floatingRadar.Grip(x,y)) {
         gripPressed = !right;
-        if (gripPressed) battleHud.mask &= ~(1u << BattleHud::RadarSlot);
+        if (gripPressed) {
+            gridPress = battleCapture.Input();
+            battleHud.mask &= ~(1u << BattleHud::RadarSlot);
+        }
         return true;
     }
     if (release) {
@@ -694,7 +755,10 @@ bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcep
         if (slot >= 0 && slot < g.upper.count) {
             if (g.revision != quickBar.revision) return true;
             if (right) quickBar.Remove(g.upper.offset + slot);
-            else quickBar.drag = g.upper.offset + slot;
+            else {
+                gridPress = battleCapture.Input();
+                quickBar.drag = g.upper.offset + slot;
+            }
             return true;
         }
         if (!right && slot >= g.lower.first) {
@@ -877,10 +941,9 @@ static void UpdateDrawer()
     drawer.Aim(!wantRadar, now);
     const int width = floatingRadar.width;
     const int shown = drawer.Advance(now, width);
-    battlePresentation.drawerWidth = shown;
-    battlePresentation.radarLift = (shown * floatingRadar.gauge + width / 2) / width;
     const int base = edge.Advance(now, width);
-    battlePresentation.shift = (base * (width - shown) + dockShift * shown + width / 2) / width;
+    SetPanelOffset((base * (width - shown) + dockShift * shown + width / 2) / width,
+        shown, (shown * floatingRadar.gauge + width / 2) / width);
     if (!drawer.Active()) {
         Set_Battle_Hud(nullptr, 0, {}, BattleHud::DrawerSlot);
         drawerPanel.reset();
@@ -923,7 +986,7 @@ static void ApplyCameraCut()
         TacticalMap->Set_Tactical_Position(pinned.center);
         pinnedPosition = TacticalMap->Get_Tactical_Position();
         edge = {};
-        battlePresentation.shift = 0;
+        SetPanelOffset(0);
     }
     request = {};
     request.target = target;
@@ -1017,7 +1080,7 @@ void Apply_Battlefield_Zoom()
         if (!AtRightLimit()) edge.Aim(false, now);
         const auto shift = unsigned(edge.Advance(now, battlePresentation.panelWidth));
         if (shift != battlePresentation.shift) {
-            battlePresentation.shift = shift;
+            SetPanelOffset(shift);
             if (Map.PendingObject) Map.Set_Cursor_Pos();
         }
     }
@@ -1051,7 +1114,7 @@ void Apply_Battlefield_Zoom()
         ClearMotion();
     } else {
         const auto view = motion.from.Towards(motion.to, elapsed, motion.duration);
-        battlePresentation.crop = {view.x, view.y, view.x + view.width, view.y + view.height};
+        SetCrop({view.x, view.y, view.x + view.width, view.y + view.height});
     }
     if (Map.PendingObject) Map.Set_Cursor_Pos();
 }
@@ -1102,7 +1165,7 @@ void Set_Full_Width_Presentation(bool wide)
     if (!Install(camera.percent, TacticalMap->Get_Tactical_Position(), wide || wantRadar)) return;
     forcedWide = wide;
     if (!wide && camera.percent == 100 && !Floating_Radar()) ClearMotion();
-    battlePresentation.shift = 0;
+    SetPanelOffset(0);
     battleHud.mask = 0;
     Map.IsForceCompleteRedraw = true;
     Map.IsToBlitSidebar = true;

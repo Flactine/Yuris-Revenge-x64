@@ -6,6 +6,7 @@
 #include "ecs/animation_draw.h"
 #include <cstdio>
 #include <climits>
+#include <cstring>
 
 using namespace YR::Display;
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"failed at %d: %s\n",__LINE__,#x); return 1; } } while (0)
@@ -187,11 +188,11 @@ int CheckBuildingView()
     CHECK(run(centre) == count && shadowProjects == 4 && shadow.Y == 28);
     sample[2].down = false;
     CHECK(run(centre) == count && hits == 1 && projected == count);
-    CHECK(run({-576,-425,576,425}) == count && hits == 15 && projected == 2 * count);
-    CHECK(run({600,0,602,1}) == count && hits == 2 && projected == 2 * count);
+    CHECK(run({-576,-425,576,425}) == count && hits == 15 && projected == count && shadowProjects == 4);
+    CHECK(run({600,0,602,1}) == count && hits == 2 && projected == count);
     sample[3].down = true;
     view.Invalidate();
-    CHECK(run(centre) == count && hits == 14 && projected == 3 * count);
+    CHECK(run(centre) == count && hits == 14 && projected == 2 * count);
     CHECK(run(centre, 0) == 1 && hits == 1);
     CHECK(run(centre, 3) == 4 && hits == 14);
     CHECK(run(centre) == count && hits == 14);
@@ -206,6 +207,371 @@ int CheckBuildingView()
     CHECK(run(centre) == count && shadowProjects == shadowsBefore + 1);
     view.Invalidate();
     CHECK(run(centre) == count && shadowProjects == shadowsBefore + 2);
+    return 0;
+}
+
+int CheckEarlyBuildingView()
+{
+    using namespace YR::ECS;
+    BuildingView view;
+    constexpr int count = 137;
+    constexpr BuildingArea area{-32, -48, 32, 48};
+    std::array<int, count> visits{};
+    std::array<int, count> slots{};
+    int budget = 1, picks = 0;
+    auto more = [&] { return budget-- > 0; };
+    auto project = [&](int slot, int& x, int& y) {
+        ++visits[slot];
+        x = (slot % 11 == 0) ? 5000 : slot % 17;
+        y = 10;
+        return slot % 7 != 0;
+    };
+    const auto pick = [&](int slot, int, int, BuildingRenderOrigin&) { slots[picks++] = slot; };
+    CHECK(view.Prepare(area, count, project, more) == 64 && budget == -1);
+    CHECK(visits[0] == 1 && visits[63] == 1 && visits[64] == 0 && !picks);
+    // A second overlap may continue a previously partial prefix. The last
+    // nine rows still belong to the normal drawing walk.
+    budget = 1;
+    CHECK(view.Prepare(area, count, project, more) == 64 && budget == -1);
+    CHECK(visits[64] == 1 && visits[127] == 1 && visits[128] == 0 && !picks);
+    CHECK(view.Visit(area, count, project, pick) == count);
+    int seen{};
+    for (int i = 0; i < count; ++i) {
+        CHECK(visits[i] == 1);
+        if (i % 7 && i % 11) CHECK(slots[seen++] == i);
+    }
+    CHECK(seen == picks);
+    budget = 7;
+    CHECK(view.Prepare(area, count, project, more) == 0 && budget == 7);
+    // A completed job must not evict a usable camera even after a jump.
+    constexpr BuildingArea jumped{4980,-48,5020,48};
+    budget = 0;
+    CHECK(view.Prepare(jumped, count, project, more) == 0);
+    picks = 0;
+    CHECK(view.Visit(area, count, project, pick) == count && picks == seen && visits[0] == 1);
+    budget = 3;
+    CHECK(view.Prepare(jumped, count, project, more) == count && budget == 0);
+    picks = 0;
+    CHECK(view.Visit(jumped, count, project, pick) == count && slots[0] == 11 && visits[0] == 1);
+    // A new viewport reuses absolute positions. A new world or native count cannot.
+    picks = 0;
+    CHECK(view.Visit(area, count, project, pick) == count && picks == seen && visits[0] == 1);
+    view.Invalidate();
+    budget = 1;
+    CHECK(view.Prepare(area, count, project, more) == 64);
+    RetireWorldViews();
+    picks = 0;
+    CHECK(view.Visit(area, count, project, pick) == count && picks == seen && visits[0] == 3);
+    view.Invalidate();
+    budget = 1;
+    CHECK(view.Prepare(area, count, project, more) == 64);
+    picks = 0;
+    CHECK(view.Visit(area, count - 1, project, pick) == count - 1 && visits[0] == 5);
+    // Invalidation in the prefix and suffix resumes at the correct native
+    // ordinal. Nested preparation never replaces the list being submitted.
+    for (const int stop : {3, 65}) {
+        view.Invalidate();
+        budget = 1;
+        CHECK(view.Prepare(area, count, project, more) == 64);
+        bool nestedSafe = false;
+        const auto consumed = view.Visit(area, count, project, [&](int i, int, int, auto&) {
+            if (i == stop) {
+                budget = 2;
+                nestedSafe = !view.Prepare(jumped, count, project, more) && budget == 2;
+                view.Invalidate();
+            }
+        });
+        CHECK(nestedSafe && consumed == stop + 1);
+    }
+    budget = 10;
+    CHECK(!view.Prepare(area, 0, project, more) && !view.Prepare(area, 65537, project, more) && budget == 10);
+    CHECK(view.Prepare(area, count, [&](int slot, int& x, int& y) {
+        if (slot == 3) view.Invalidate();
+        return project(slot, x, y);
+    }, more) == 0);
+    const int first = visits[0];
+    picks = 0;
+    CHECK(view.Visit(area, count, project, pick) == count && visits[0] == first + 1 && picks == seen);
+    std::puts("PASS building prefix, native ordering, exact projection counts, camera, world and mutation.");
+    return 0;
+}
+
+int CheckBuildingPages()
+{
+    using namespace YR::ECS;
+    BuildingView view;
+    // Pages alternate between wholly included, clipped, empty and far away.
+    // The last partial page exercises bit 63 and allocation boundaries too.
+    constexpr int count = 5 * 64 + 3;
+    constexpr BuildingArea left{-4100, -20, -3900, 120}, right{3900, -20, 4100, 120};
+    constexpr BuildingArea all{-8000, -3000, 8000, 3000}, none{12000, 0, 13000, 100};
+    constexpr BuildingArea zoom{-4020, 21, -3995, 33};
+    int calls{}, offset{};
+    const auto placed = [](int i) { return (i / 64) % 4 != 2 && i % 13 != 0; };
+    const auto x = [&](int i) {
+        const int page = (i / 64) % 4;
+        return offset + (page == 3 || (page == 1 && (i & 1)) ? 4000 : -4000) + i % 64;
+    };
+    auto project = [&](int i, int& px, int& py) {
+        ++calls;
+        px = x(i);
+        py = i % 64;
+        return placed(i);
+    };
+    const auto matches = [&](BuildingArea area) {
+        int expected{}, last = -1;
+        bool ordered = true;
+        const auto advance = [&] {
+            while (expected < count && (!placed(expected) || !area.Contains(x(expected), expected % 64))) ++expected;
+        };
+        advance();
+        const auto walked = view.Visit(area, count, project, [&](int slot, int px, int py, auto&) {
+            ordered &= slot > last && placed(slot) && px == x(slot) && py == slot % 64;
+            last = slot;
+            if (area.Contains(px, py)) {
+                ordered &= slot == expected;
+                ++expected;
+                advance();
+            }
+        });
+        return walked == count && ordered && expected == count;
+    };
+    int budget = 2;
+    auto more = [&] { return budget-- > 0; };
+    CHECK(view.Prepare(left, count, project, more) == 128 && calls == 128);
+    budget = 1;
+    CHECK(view.Prepare(right, count, project, more) == 64 && calls == 128);
+    CHECK(matches(right) && calls == count);
+    for (const auto area : {left, right, none, all, zoom, right, left, none, right}) {
+        budget = 3;
+        view.Prepare(area, count, project, more);
+        CHECK(matches(area) && calls == count);
+    }
+    // Zoom back in. The old whole-map selection must no longer submit the
+    // other half of the map to live building, visibility and ownership checks.
+    CHECK(matches(all));
+    int submitted{}, outside{};
+    CHECK(view.Visit(zoom, count, project, [&](int, int px, int, auto&) {
+        ++submitted;
+        if (px > 0) ++outside;
+    }) == count && submitted && !outside && calls == count);
+    CHECK(!view.Visit({INT64_MIN, -1, INT64_MAX, 1}, count, project, [](auto...) {}));
+    // Stop within a re-filtered page, then after a previously prepared page.
+    // Invalidated origins and pending pages must not leak into either retry.
+    for (const int stop : {63, 64, 127, 192, 255, 322}) {
+        CHECK(matches(none));
+        budget = stop & 1 ? 6 : 1;
+        view.Prepare(all, count, project, more);
+        bool reached = false;
+        const int consumed = view.Visit(all, count, project, [&](int slot, int, int, auto&) {
+            if (slot == stop) {
+                reached = true;
+                if (stop == 127) RetireWorldViews();
+                else view.Invalidate();
+            }
+        });
+        CHECK(reached && consumed == stop + 1);
+        const auto before = calls;
+        offset += 3;
+        CHECK(matches(left) && calls == before + count);
+    }
+    for (const int n : {1, 63, 64, 65, 65535, 65536}) {
+        BuildingView limit;
+        int projected{}, last = -1;
+        const auto lastOnly = [&](int i, int& px, int& py) {
+            ++projected;
+            px = i + 1 == n ? 4000 : -4000;
+            py = 10;
+            return true;
+        };
+        CHECK(limit.Prepare(left, n, lastOnly, [] { return true; }) == n);
+        CHECK(limit.Visit(right, n, lastOnly, [&](int i, int, int, auto&) {
+            last = last == -1 ? i : -2;
+        }) == n && projected == n && last == n - 1);
+    }
+    std::puts("PASS unchanged absolute building pixels through pan, zoom, partial cameras, empty pages, callbacks and 65536 slots.");
+    return 0;
+}
+
+int CheckBuildingEvents()
+{
+    using namespace YR::ECS;
+    struct Site { int ID, x, y; bool down; };
+    struct List {
+        int count{};
+        std::array<Site, 256> slots{};
+        int Count() const { return count; }
+        const Site* operator[](int i) const { return &slots[i]; }
+    } list;
+    BuildingView view;
+    int calls{};
+    auto project = [&](int i, int& x, int& y) {
+        ++calls;
+        const auto& site = list.slots.at(i);
+        view.RememberSlot(site.ID, i);
+        x = site.x;
+        y = site.y;
+        return site.down;
+    };
+    const auto append = [&](Site site) {
+        const int slot = list.count++;
+        list.slots[slot] = site;
+        view.SlotsChanged(slot, slot, list.count);
+    };
+    const auto erase = [&](int i) {
+        --list.count;
+        for (int n = i; n < list.count; ++n) list.slots[n] = list.slots[n + 1];
+        view.SlotsChanged(i, list.count + 1, list.count);
+    };
+    const auto move = [&](int i, int x) {
+        list.slots[i].x = x;
+        view.PositionChanged(list, list[i]);
+    };
+    constexpr BuildingArea area{-50, -10, 50, 10};
+    const auto compare = [&](BuildingArea camera) {
+        bool ok = true;
+        int next{}, last = -1;
+        const auto advance = [&] {
+            while (next < list.count && (!list[next]->down || !camera.Contains(list[next]->x, list[next]->y))) ++next;
+        };
+        advance();
+        const int consumed = view.Visit(camera, list.count, project, [&](int i, int x, int y, auto&) {
+            ok &= i > last && i < list.count && list[i]->x == x && list[i]->y == y && list[i]->down;
+            last = i;
+            if (camera.Contains(x, y)) {
+                ok &= i == next;
+                ++next;
+                advance();
+            }
+        });
+        return ok && consumed == list.count && next == list.count;
+    };
+    // The empty middle page must retain its predecessor when a new row
+    // moves into the camera, and again when that row leaves it.
+    for (int i = 0; i < 130; ++i) append({i, i / 64 == 1 ? 5000 : 0, 0, true});
+    CHECK(compare(area) && calls == 130);
+    append({130, 1, 0, false});
+    CHECK(compare(area) && calls == 131);
+    list.slots[130].down = true;
+    move(130, 3);
+    move(130, 4);
+    move(64, 4);
+    move(127, 5);
+    CHECK(compare(area) && calls == 134);
+    move(64, 5000);
+    move(127, 5000);
+    CHECK(compare(area) && calls == 136);
+    move(63, 10);
+    move(129, 15);
+    erase(126);
+    append({131, 2, 0, true});
+    // Recompute slot 63 and the five displaced rows, despite identical counts.
+    CHECK(compare(area) && calls == 142);
+    erase(130);
+    CHECK(compare(area) && calls == 142);
+    erase(128);
+    CHECK(compare(area) && calls == 143);
+    erase(128);
+    CHECK(compare(area) && calls == 143);
+    append({132, 1, 0, true});
+    CHECK(compare(area) && calls == 144);
+    move(0, 1);
+    move(128, -1);
+    int budget = 1;
+    CHECK(view.Prepare(area, list.count, project, [&] { return budget-- > 0; }) == 64 && calls == 145);
+    CHECK(compare({4990, -10, 5050, 10}) && calls == 146);
+    CHECK(compare(area) && calls == 146);
+
+    // Force an ordinal hint collision. A different live object cannot
+    // borrow the displaced hint or leave its old position in the cache.
+    append({256, 0, 0, true});
+    CHECK(compare(area) && calls == 147);
+    move(0, 9000);
+    CHECK(compare(area) && calls == 147 + list.count);
+
+    // Slot edits inside an actual visitor must resume at the next ordinal.
+    const int before = calls;
+    const int done = view.Visit(area, list.count, project, [&](int i, int, int, auto&) {
+        if (i == 2) move(3, 9999);
+    });
+    CHECK(done == 3 && compare(area) && calls == before + list.count);
+
+    // Compare every projection against native order across multiple edits,
+    // camera changes, ID reuse, limited preparation and lifetime changes.
+    std::uint32_t state = 0x952e9ad1u;
+    const auto random = [&]() { state = state * 1664525u + 1013904223u; return state >> 8; };
+    for (int step = 0; step < 4096; ++step) {
+        const int edits = 1 + int(random() % 4);
+        for (int n = 0; n < edits; ++n) {
+            const int i = int(random() % list.count);
+            const auto op = random() % 6;
+            if (!op && list.count > 1) erase(i);
+            else if (op == 1 && list.count < 256) append({int(random()), int(random() % 300), 0, true});
+            else {
+                if (op == 2) list.slots[i].down = !list.slots[i].down;
+                move(i, int(random() % 6001) - 1000);
+            }
+        }
+        if (!(step % 257)) RetireWorldViews();
+        budget = int(random() % 4);
+        view.Prepare(area, list.count, project, [&] { return budget-- > 0; });
+        if (!(step % 5)) move(int(random() % list.count), 0);
+        const int shift = int(random() % 5000);
+        CHECK(compare({shift - 256, -10, shift + 256, 10}) && compare(area));
+    }
+    std::puts("PASS exact building edit counts, stable prefix, dirty rows, hint collision, callback and 4096 camera/edit batches.");
+    return 0;
+}
+
+int CheckBuildingProbe()
+{
+    using namespace YR::ECS;
+    BuildingView view;
+    constexpr int count = 4097;
+    constexpr BuildingArea camera{0, 0, 128, 72};
+    constexpr BuildingArea required{0, 0, 128, 87};
+    constexpr BuildingArea jumped{0, 5000, 128, 5072};
+    int budget = 1, samples{}, checks{};
+    auto project = [&](int i, int& x, int& y) {
+        ++samples;
+        view.RememberSlot(i, i, i == 2048 || i == 4095);
+        x = 64;
+        y = i == 0 || i == 63 || i == 4096 ? 87 : 5000;
+        return i != 4095;
+    };
+    auto miss = [&](int, auto&) { ++checks; return false; };
+    CHECK(view.Probe(required, count, miss) == 0 && !checks);
+    CHECK(view.Prepare(camera, count, project, [&] { return budget-- > 0; }) == 64);
+    CHECK(view.Probe(required, count, miss) == 64 && checks == 2 && samples == 64);
+    CHECK(view.Probe(jumped, count, miss) == 0 && checks == 2);
+    CHECK(view.Prepare(camera, count, project, [] { return true; }) == count - 64 && samples == count);
+    checks = 0;
+    std::array<int, 4> visited{};
+    auto record = [&](int i, auto&) {
+        if (checks < int(visited.size())) visited[checks] = i;
+        ++checks;
+        return false;
+    };
+    CHECK(view.Probe(required, count, record) == count && checks == 4 && samples == count);
+    CHECK((visited == std::array<int, 4>{0, 63, 2048, 4096}));
+    // No virtual offscreen exception should make the custom site selectable.
+    int picks{};
+    CHECK(view.Visit(camera, count, project, [&](int, int, int, auto&) { ++picks; }) == count && picks == 3);
+    checks = 0;
+    CHECK(view.Probe(required, count, [&](int i, auto&) { ++checks; return i == 63; }) < 0 && checks == 2);
+    bool nestedSafe{};
+    CHECK(view.Probe(required, count, [&](int i, auto&) {
+        if (i == 2048) {
+            nestedSafe = !view.Probe(required, count, miss);
+            view.Invalidate();
+        }
+        return false;
+    }) == 2049 && nestedSafe && checks == 2);
+    CHECK(!view.Probe(required, count, miss));
+    CHECK(view.Prepare(camera, count, project, [] { return true; }) == count);
+    RetireWorldViews();
+    CHECK(!view.Probe(required, count, miss));
+    std::puts("PASS redraw probe covered 4097 slots with four live checks, separate custom origins, suffix, early return and retirement.");
     return 0;
 }
 
@@ -347,8 +713,16 @@ int Run()
 }
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 2 && !std::strcmp(argv[1], "--building-view")) {
+        auto result = CheckBuildingView();
+        if (!result) result = CheckEarlyBuildingView();
+        if (!result) result = CheckBuildingPages();
+        if (!result) result = CheckBuildingEvents();
+        return result ? result : CheckBuildingProbe();
+    }
+    if (argc != 1) return 2;
     // Dedicated check process only. Both clients must share the four-helper cap.
     SetEnvironmentVariableW(L"YR_X64_ECS_WORKERS", L"4");
     SetEnvironmentVariableW(L"YR_X64_RENDER_WORKERS", L"1");
@@ -356,6 +730,10 @@ int main()
     _mm_setcsr((state & ~_MM_ROUND_MASK) | _MM_ROUND_TOWARD_ZERO);
     int result = CheckBuildingParts();
     if (!result) result = CheckBuildingView();
+    if (!result) result = CheckEarlyBuildingView();
+    if (!result) result = CheckBuildingPages();
+    if (!result) result = CheckBuildingEvents();
+    if (!result) result = CheckBuildingProbe();
     if (!result) result = CheckParallel();
     if (!result && YR::Workers::RenderLimit()) result = Run();
     YR::ECS::ShutdownParallelWork();

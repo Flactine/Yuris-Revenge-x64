@@ -68,6 +68,7 @@ extern bool Isolated_Input_Playback();
 #include "game/spawn.h"
 #include "game/sidebar_scale.h"
 #include "game/gpu_sprite_batch.h"
+#include "game/battle_capture.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "display/window_presentation.h"
@@ -228,6 +229,7 @@ static struct {
 	POINT position{};
 	DWORD time{};
 	bool pending{};
+	YR::Display::BattleCapture::InputStamp view{};
 } MiddleClick;
 
 static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM position)
@@ -235,12 +237,13 @@ static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM pos
 	const bool wheel = message == WM_MOUSEWHEEL;
 	const POINTS client = MAKEPOINTS(position);
 	POINT screen{client.x, client.y};
-	const bool previous = MiddleClick.pending;
+	const bool previous = MiddleClick.pending && YR::Display::battleCapture.Accepts(MiddleClick.view);
 	MiddleClick.pending = false;
 	if (hwnd != MainWindow || !GameActive || !ScenarioActive || !TacticalActive) return false;
 	if (!GameInFocus || SpecialDialog || WS_Top_Window() || Map.Is_Scrolling() ||
 		(keys & (MK_LBUTTON | MK_RBUTTON)) || Game::IsMoviePlaying()) return wheel;
 
+	if (!YR::Display::battleCapture.InputReady()) return true;
 	// WM_MOUSEWHEEL has screen coordinates, button presses have client
 	// coordinates. Resolve window scaling and reject black bars first.
 	if (!wheel && !ClientToScreen(hwnd, &screen)) return false;
@@ -274,7 +277,7 @@ static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM pos
 		abs(screen.y - MiddleClick.position.y) * 2 <= GetSystemMetrics(SM_CYDOUBLECLK))) {
 		YR::Display::Battlefield_Zoom_Input(logical.x, logical.y, 0, true);
 	} else {
-		MiddleClick = {screen, time, true};
+		MiddleClick = {screen, time, true, YR::Display::battleCapture.Input()};
 	}
 	return false; // Preserve existing middle-button bindings.
 }
@@ -336,7 +339,7 @@ bool YR::Display::Get_Dialog_Cursor(HWND control, POINT& point)
 
 void YR::Display::Prepare_Game_Dialog_Window()
 {
-	Finish_Battle_Present();
+	Cover_Battle_Presentation();
 	const HWND window = MainWindow;
 	WindowPresentation::Update_Game_Cursor_Clip(window, false);
 	if (WindowedMode) {
@@ -461,6 +464,9 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 	// Map.Message_Handler acts immediately, before the keyboard queue is
 	// drained. Give HUD presses a single owner and keep map-origin drags.
 	static UINT hudRelease = 0;
+#if defined(YR_X64_DX11)
+	static YR::Display::BattleCapture::InputStamp capturedView{};
+#endif
 	if (message == WM_CAPTURECHANGED || message == WM_CANCELMODE || message == WM_KILLFOCUS) {
 		const bool owned = hudRelease != 0;
 		hudRelease = 0;
@@ -485,8 +491,13 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			|| message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK
 			|| message == WM_MBUTTONDOWN || message == WM_MBUTTONDBLCLK;
 #if defined(YR_X64_DX11)
+		// Do not aim a new press through the previous view's layout. A
+		// release still goes to its owner so capture and drags can unwind.
+		if (press && GameActive && ScenarioActive && TacticalActive && !SpecialDialog &&
+			!YR::Display::battleCapture.InputReady() && !WS_Top_Window() && !Game::IsMoviePlaying()) return 0;
 		if (lighting.held) {
-			if (mouse.inside && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP)) {
+			if (mouse.inside && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP) &&
+				YR::Display::battleCapture.Accepts(capturedView)) {
 				lighting.Drag(mouse.logical.x);
 				Map.Flag_To_Redraw();
 			}
@@ -507,6 +518,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && mouse.inside &&
 			lighting.Contains(mouse.logical.x,mouse.logical.y) && GameActive && ScenarioActive && TacticalActive &&
 			!SpecialDialog && !WS_Top_Window() && !GetCapture() && !UserInputLocked && !Game::IsMoviePlaying()) {
+			capturedView = YR::Display::battleCapture.Input();
 			lighting.held = true;
 			lighting.Press(mouse.logical.x,mouse.logical.y);
 			SetCapture(hwnd);
@@ -517,7 +529,11 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		if (hudRelease && (press || message == WM_LBUTTONUP || message == WM_RBUTTONUP)) {
 			if (message == hudRelease) {
 				hudRelease = 0;
-				if (mouse.inside && !WS_Top_Window())
+				bool deliver = mouse.inside && !WS_Top_Window();
+#if defined(YR_X64_DX11)
+				deliver = deliver && YR::Display::battleCapture.Accepts(capturedView);
+#endif
+				if (deliver)
 					GameExtensions::UIInput((message == WM_LBUTTONUP ? KN_LMOUSE : KN_RMOUSE) | KN_RLSE_BIT,
 						mouse.logical.x, mouse.logical.y);
 				else GameExtensions::CancelUIInput();
@@ -535,11 +551,27 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #endif
 		const bool leftPress = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
 		if ((leftPress || message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK) &&
-			GameActive && Keyboard && !GetCapture() && !WS_Top_Window() &&
-			GameExtensions::UIInput(leftPress ? KN_LMOUSE : KN_RMOUSE, mouse.logical.x, mouse.logical.y)) {
-			hudRelease = leftPress ? WM_LBUTTONUP : WM_RBUTTONUP;
-			SetCapture(hwnd);
-			return 0;
+			GameActive && Keyboard && !GetCapture() && !WS_Top_Window()) {
+#if defined(YR_X64_DX11)
+			// The press callback itself may open a page or change the view.
+			const auto origin = YR::Display::battleCapture.Input();
+#endif
+			const bool handled = GameExtensions::UIInput(leftPress ? KN_LMOUSE : KN_RMOUSE, mouse.logical.x, mouse.logical.y);
+#if defined(YR_X64_DX11)
+			// Even an unhandled press cannot fall through to a *new* map.
+			if (origin != YR::Display::battleCapture.Input() || (handled && !YR::Display::battleCapture.Accepts(origin))) {
+				GameExtensions::CancelUIInput();
+				return 0;
+			}
+#endif
+			if (handled) {
+#if defined(YR_X64_DX11)
+				capturedView = origin;
+#endif
+				hudRelease = leftPress ? WM_LBUTTONUP : WM_RBUTTONUP;
+				SetCapture(hwnd);
+				return 0;
+			}
 		}
 		LPARAM logical_position = MAKELPARAM(mouse.logical.x, mouse.logical.y);
 		Map.Message_Handler(hwnd, message, wParam, logical_position);

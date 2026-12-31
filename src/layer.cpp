@@ -17,6 +17,10 @@
 #if defined(YR_X64_DX11)
 #include "display.h"
 #include "game/ground_view.h"
+#include "game/ecs/ground_roles.h"
+#include "game/view_cull.h"
+#include "game/render_walk.h"
+#include <functional>
 #endif
 #endif
 
@@ -49,6 +53,20 @@
 // SYNTHETIC: GAMEMD 0x00551990 SYMBOL
 // _$E41
 
+#if defined(YR_X64_DX11)
+namespace {
+using DisplayWalk = YR::Display::RenderWalk<LAYER_COUNT>;
+// LayerClass is also the logic queue. Only mutations of the contiguous
+// display-layer array invalidate captured foreground slots.
+bool IsDisplayLayer(const LayerClass* layer) noexcept
+{
+    const std::less<const LayerClass*> before;
+    return !before(layer, DisplayClass::Layer) &&
+        before(layer, DisplayClass::Layer + LAYER_COUNT);
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005519B0
 bool LayerClass::Submit(ObjectClass const * object, bool sort)
 {
@@ -56,9 +74,20 @@ bool LayerClass::Submit(ObjectClass const * object, bool sort)
 		return((Sorted_Add(object)) != false);
 	}
 #if defined(YR_X64_DX11)
-	if (this == &DisplayClass::Layer[LAYER_GROUND]) YR::Display::groundView.Reset();
+	const int slot = ActiveCount;
+	if (!Add((ObjectClass *)object)) return false;
+	if (this == &DisplayClass::Layer[LAYER_GROUND]) {
+		YR::Display::groundView.Insert(slot, slot);
+		if (auto* roles = YR::ECS::groundRoles.get()) roles->Insert(slot, slot);
+	}
+	if (IsDisplayLayer(this)) {
+		DisplayWalk::Insert(int(this - DisplayClass::Layer), slot, slot, object);
+		++YR::Display::displayLayerRevision;
+	}
+	return true;
+#else
+	return Add((ObjectClass *)object);
 #endif
-	return(Add((ObjectClass *)object) != false);
 }
 
 // FUNCTION: GAMEMD 0x00551A30
@@ -66,16 +95,39 @@ void LayerClass::Sort(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #if defined(YR_X64_DX11)
-	if (this == &DisplayClass::Layer[LAYER_GROUND] && YR::Display::groundView.Populated()) {
+	if (!IsDisplayLayer(this)) {
+		AresLayer::Reorder(Vector, ActiveCount);
+		return;
+	}
+	bool changed = false;
+	if (this == &DisplayClass::Layer[LAYER_GROUND]) {
 		auto& view = YR::Display::groundView;
-		if (view.Matches(ActiveCount)) {
-			AresLayer::Reorder(Vector, ActiveCount, [&](int i) { view.SwapAdjacent(i); });
+		if (!view.Matches(ActiveCount)) view.Reset();
+		auto* roles = YR::ECS::groundRoles.get();
+		if (roles && !roles->Matches(ActiveCount)) {
+			roles->Reset();
+			roles = nullptr;
+		}
+		const bool masked = view.Populated();
+		if (masked || roles) {
+			AresLayer::Reorder(Vector, ActiveCount, [&](int i) {
+				DisplayWalk::SwapAdjacent(LAYER_GROUND, i, ActiveCount);
+				if (masked) view.SwapAdjacent(i);
+				if (roles) roles->SwapAdjacent(i);
+				changed = true;
+			});
+			if (changed) ++YR::Display::displayLayerRevision;
 			return;
 		}
-		view.Reset();
 	}
-#endif
+	AresLayer::Reorder(Vector, ActiveCount, [&](int i) {
+		DisplayWalk::SwapAdjacent(int(this - DisplayClass::Layer), i, ActiveCount);
+		changed = true;
+	});
+	if (changed) ++YR::Display::displayLayerRevision;
+#else
 	AresLayer::Reorder(Vector, ActiveCount);
+#endif
 #else
 	for (int index = 0; index < Count()-1; index++) {
 		ObjectClass *o1 = (*this)[index+1];
@@ -107,7 +159,14 @@ int LayerClass::Sorted_Add(ObjectClass const * const object)
 	const int slot = AresLayer::Insert(Vector, ActiveCount, const_cast<ObjectClass*>(object));
     YR::ECS::ObjectTurn::Inserted(*this,slot,object);
 #if defined(YR_X64_DX11)
-	if (this == &DisplayClass::Layer[LAYER_GROUND]) YR::Display::groundView.Insert(slot, ActiveCount);
+	if (this == &DisplayClass::Layer[LAYER_GROUND]) {
+		YR::Display::groundView.Insert(slot, ActiveCount);
+		if (auto* roles = YR::ECS::groundRoles.get()) roles->Insert(slot, ActiveCount);
+	}
+	if (IsDisplayLayer(this)) {
+		DisplayWalk::Insert(int(this - DisplayClass::Layer), slot, ActiveCount, object);
+		++YR::Display::displayLayerRevision;
+	}
 #endif
 #else
 	int index;

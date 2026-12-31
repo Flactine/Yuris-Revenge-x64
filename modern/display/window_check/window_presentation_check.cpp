@@ -108,6 +108,7 @@ struct Fixture {
     bool presented{true};
     bool interrupt{};
     bool reattach{};
+    bool resizeDuringPresent{};
     RECT viewport{};
 };
 
@@ -137,6 +138,15 @@ SIZE Present(void* context, HWND window, SIZE client, const FrameSource& source,
     fixture.viewport = Fit_Viewport(client, logical);
     ++fixture.presents;
     SendMessageW(window, WM_PAINT, 0, 0);
+    if (fixture.resizeDuringPresent) {
+        fixture.resizeDuringPresent = false;
+        // SetWindowPos synchronously routes real WM_SIZE through Procedure.
+        // Both changes happen before the old callback returns its logical fit.
+        Require(SetWindowPos(window, nullptr, 0, 0, client.cx + 37, client.cy + 11,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE), "pump a changed client during Present");
+        Require(SetWindowPos(window, nullptr, 0, 0, client.cx, client.cy,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE), "pump the original client during Present");
+    }
     if (fixture.reattach) {
         fixture.host.Detach(window);
         Require(fixture.host.Attach(window, {160, 100}, Present, &fixture), "reattach during display");
@@ -270,6 +280,59 @@ void Check_Dx11(HWND window, Fixture& fixture)
     Require(presenter.Initialize(window, Dx11Driver::WarpOnly) == S_OK, "reinitialize WARP on the same HWND");
     const HRESULT restored = presenter.Draw_Then_Present(draw);
     Require(SUCCEEDED(restored) && restored != S_FALSE, "submit a fresh view after reset");
+}
+
+void Check_Size_Publication(HWND window, Fixture& fixture)
+{
+    MappedPoint mapped{};
+    const auto input = [&](bool ready, LONG x, LONG y) {
+        RECT client{};
+        Require(GetClientRect(window, &client), "read resized input client");
+        const POINT center{client.right / 2, client.bottom / 2};
+        Require(fixture.host.Map_Client_Point(window, center, mapped) && mapped.inside == ready &&
+            mapped.logical.x == x && mapped.logical.y == y,
+            "attached resize input waits for a successfully published fit");
+        POINT hover = center;
+        Require(ClientToScreen(window, &hover), "convert resize hover to screen");
+        const bool accepted = fixture.host.Map_Hover_Point(window, hover);
+        Require(accepted == ready && (!ready || (hover.x == x && hover.y == y)),
+            "hover waits with presses and resumes with the published logical coordinates");
+    };
+    fixture.surface.Set_Frame({320, 200}, 7, 0x001f);
+    SendMessageW(window, WM_PAINT, 0, 0);
+    input(true, 160, 100);
+    const auto beforeResize = fixture.presents;
+    Require(SetWindowPos(window, nullptr, 0, 0, 700, 500,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE), "send real WM_SIZE before the next fit");
+    Require(GetUpdateRect(window, nullptr, FALSE), "real WM_SIZE requests a new fit");
+    input(false, 160, 100);
+    fixture.surface.can_lock = false;
+    SendMessageW(window, WM_PAINT, 0, 0);
+    Require(fixture.presents == beforeResize && !fixture.surface.locked && Mouse_Can_Lock(fixture.mouse),
+        "failed resized source cannot display and releases its loans");
+    input(false, 160, 100);
+    fixture.surface.can_lock = true;
+    SendMessageW(window, WM_PAINT, 0, 0);
+    Require(fixture.presents == beforeResize + 1 && Is_Rect(fixture.viewport, 0, 31, 700, 468),
+        "successful resized fit uses the current client aspect ratio");
+    input(true, 160, 100);
+
+    // Return a different, nonzero logical size from a callback whose client
+    // went A -> B -> A. Matching final dimensions cannot revive that result.
+    fixture.surface.Set_Frame({640, 480}, 4, 0xffff);
+    fixture.resizeDuringPresent = true;
+    const auto beforeABA = fixture.presents;
+    SendMessageW(window, WM_PAINT, 0, 0);
+    Require(!fixture.resizeDuringPresent && fixture.presents == beforeABA + 1,
+        "the nonzero old callback completed after pumping both size messages");
+    input(false, 160, 100);
+    SendMessageW(window, WM_PAINT, 0, 0);
+    Require(fixture.presents == beforeABA + 2, "unchanged successor publishes one fresh fit");
+    input(true, 320, 240);
+    Require(SetWindowPos(window, nullptr, 0, 0, 640, 480,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE), "restore the existing DX11 fixture client");
+    SendMessageW(window, WM_PAINT, 0, 0);
+    input(true, 320, 240);
 }
 
 void Check_Window()
@@ -443,6 +506,7 @@ void Check_Window()
         !GetUpdateRect(window, nullptr, FALSE), "submit without posting paint, suppress nested WM_PAINT");
     Require(fixture.host.On_Paint(window) && fixture.lastIntent == FrameIntent::Repaint &&
         fixture.captures == before + 2, "a real repaint cannot inherit the previous deferred intent");
+    Check_Size_Publication(window, fixture);
     Check_Dx11(window, fixture);
 
     SendMessageW(window, WM_CLOSE, 0, 0);

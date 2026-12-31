@@ -538,6 +538,9 @@ struct TerrainBase {
 
 struct FrozenScene;
 struct Batch {
+    // Distinct from the window's publication. The game thread may retain
+    // terrain and deferred commands without ever submitting a visible copy.
+    std::uint64_t world = ECS::WorldLifetime();
     TerrainBase base;
     VisibleBase visible;
     VisibleBase sidebar;
@@ -722,6 +725,16 @@ struct PublishedScene : SceneDrawBuffers, SceneStreams {
         const auto first = unsigned(rows.size());
         rows.push_back({});
         commands.push_back(SpriteRasterCommand::Base_Update(x, y, first));
+    }
+
+    // Discard the GPU predecessor as one unit. Keep all CPU samples, dirty
+    // rectangles and the pending revision for software replay or a full seed.
+    void Invalidate_Resident_Planes() noexcept
+    {
+        uploaded = false;
+        changes.previousRevision = 0;
+        changes.scroll = {};
+        if (bar) bar->resident = false;
     }
 
     TerrainMapping Terrain_Map() const noexcept

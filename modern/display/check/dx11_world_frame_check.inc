@@ -1,4 +1,124 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Exercise a real device cache loan, not just an empty mask's epoch. Keep
+// the actual target generation: the CPU-only transition fixtures also use
+// this include, but must never acquire a D3D dependency through this check.
+int CheckWorldFrameFogReturn(Device& owner)
+{
+    constexpr auto stage = "world fog device return";
+    constexpr unsigned w = 7, h = 3;
+    const Rect area(0, 0, w, h);
+    const auto target = WorldFrameTarget::Current(w, h);
+    ABuffer ring(area);
+    struct RestoreCapture {
+        ABuffer& ring;
+        ABuffer* alpha = AlphaBuffer;
+        bool active = batch.frameActive;
+        ~RestoreCapture()
+        {
+            Shroud_Flush(ring);
+            Shroud_Reset(ring, false);
+            AlphaBuffer = alpha;
+            batch.frameActive = active;
+        }
+    } restore{ring};
+    AlphaBuffer = &ring;
+    const auto capture = [&](PublishedShroud& mask, unsigned char value) {
+        if (!ring.Fill(127)) return false;
+        batch.frameActive = true;
+        {
+            auto scope = Capture_Shroud(&ring, area);
+            auto* output = Raster::Active_Shroud_Mask(ring);
+            if (!scope || !output) return false;
+            std::array<unsigned char, w * h> ink;
+            ink.fill(value);
+            output->Stamp({area, {0, 0}, w, ink, Raster::ShroudAsset::Shroud, 0, Raster::ShroudOp::Replace});
+        }
+        batch.frameActive = false;
+        return mask.Capture(area, area);
+    };
+    Scene expected(w, h, 0x2345);
+    expected.alpha.assign(w * h, 17);
+    PublishedScene scene;
+    scene.width = w;
+    scene.height = h;
+    scene.worldCopy = scene.mapped = area;
+    scene.commands.push_back(expected.command);
+    scene.rows.assign(rows.begin(), rows.end());
+    scene.bytes.assign(bytes.begin(), bytes.end());
+    scene.tables.assign(tables.begin(), tables.end());
+    scene.depth = expected.depth;
+    // Explicit A is retained for CPU fallback, but the loaned fog wins on GPU.
+    scene.alpha.assign(w * h, 63);
+    scene.depthContent = {0, 0, w, h};
+    scene.hudStart = scene.render.worldEnd = 1;
+    scene.uploaded = true;
+    scene.changes = {71, 70, {0, 0, w, h}, {0, 0, w, h}, {0, 0, w, h}};
+    YR::ECS::ActorSources actors;
+    actors.Include({{target.world, 2}, 81, 71, 0, 0, w, h});
+    scene.actors.Append(YR::ECS::ActorPass::Body, 0, 1, 0);
+    scene.actors.Bind(actors, scene.publication.Version());
+    if (!capture(scene.shroud, 17)) return Fail(stage, "capture initial fog");
+    ComPtr<ID3D11ShaderResourceView> oldMask = scene.shroud.Resolve(*owner.device.Get(), *owner.context.Get(), w, h);
+    if (!oldMask) return Fail(stage, "resolve initial nonempty device cache");
+    std::vector<unsigned short> source = expected.color;
+    const Rgb565FrameView frame{source.data(), w, h, expected.stride * sizeof(unsigned short)};
+    WorldFrameSlot slot;
+    if (!slot.Seal(scene, frame, false, target)) return Fail(stage, "seal real fog cache loan");
+    const auto ticket = slot.Ticket();
+    if (!scene.depth.empty() || !scene.alpha.empty()) return Fail(stage, "planes not detached with fog");
+    // Changes to the live bottom picture cannot alter the sealed color seed.
+    std::fill(source.begin(), source.end(), 0xdead);
+    auto raster = std::make_unique<Dx11SpriteRaster>();
+    ComPtr<ID3D11ShaderResourceView> freshMask;
+    const HRESULT drawn = slot.Consume(ticket, target, [&](const SpriteRasterInput& input, const SceneColors888*) {
+        if (!input.planes.alphaSource || !input.planes.alpha.empty() || input.planes.depth.empty() ||
+            input.planes.alphaSource->Resolve(*owner.device.Get(), *owner.context.Get(), w, h) != oldMask.Get()) return E_FAIL;
+        allocationCount = uploadCount = 0;
+        auto* output = raster->Render(*owner.device.Get(), *owner.context.Get(), input);
+        if (!output || CheckPixels(owner, *output, expected, stage)) return E_FAIL;
+        // Invalidate all planes at one frame boundary while the old cache is
+        // loaned. Rebuild the publisher's fog before the old receipt arrives.
+        slot.Reset();
+        raster.reset();
+        scene.shroud.Release_Device();
+        if (!capture(scene.shroud, 0)) return E_FAIL;
+        freshMask = scene.shroud.Resolve(*owner.device.Get(), *owner.context.Get(), w, h);
+        return freshMask && freshMask.Get() != oldMask.Get() ? S_OK : E_FAIL;
+    });
+    if (drawn != E_ABORT || slot.ReturnTo(scene, ticket, drawn) != WorldReturn::Retry ||
+        scene.publication.Detached() || slot.Ticket() || scene.depth != expected.depth ||
+        scene.alpha != std::vector<unsigned short>(w * h, 63) || scene.uploaded || scene.changes.previousRevision ||
+        scene.shroud.Resolve(*owner.device.Get(), *owner.context.Get(), w, h) != freshMask.Get())
+        return Fail(stage, "invalid loan accepted or replaced fresh device cache");
+    std::vector<unsigned short> replay(w * h, 0xffff);
+    scene.shroud.Replay(replay, w);
+    if (replay != std::vector<unsigned short>(w * h, 0)) return Fail(stage, "fresh CPU fog polluted by old loan");
+    // Retry must independently seed changed color and Z, and consume the new
+    // fog rather than explicit A or the stale GPU cache. Check packed Z/color.
+    expected.color.assign(expected.stride * h, 0x3456);
+    expected.depth.assign(w * h, 700);
+    expected.alpha.assign(w * h, 0);
+    source = expected.color;
+    scene.depth = expected.depth;
+    scene.alpha.assign(w * h, 91);
+    scene.changes = {72, 0, {0, 0, w, h}, {0, 0, w, h}, {0, 0, w, h}};
+    raster = std::make_unique<Dx11SpriteRaster>();
+    HRESULT retried = E_UNEXPECTED;
+    if (!slot.TrySubmit(scene, {source.data(), w, h, expected.stride * sizeof(unsigned short)}, false,
+            target, retried, [&](const SpriteRasterInput& input, const SceneColors888*) {
+                allocationCount = uploadCount = 0;
+                auto* output = raster->Render(*owner.device.Get(), *owner.context.Get(), input);
+                return output && !CheckPixels(owner, *output, expected, stage) ? S_OK : E_FAIL;
+            }) || retried != S_OK || scene.publication.Detached() || slot.Ticket() ||
+        slot.CopiedBytes() != w * h * sizeof(unsigned short) ||
+        scene.depth != expected.depth || scene.alpha != std::vector<unsigned short>(w * h, 91) ||
+        scene.shroud.Resolve(*owner.device.Get(), *owner.context.Get(), w, h) != freshMask.Get() ||
+        slot.ReturnTo(scene, ticket, S_OK) != WorldReturn::Ignored)
+        return Fail(stage, "retry did not reconstruct the independent planes and fog");
+    std::puts("PASS nonempty fog loan: old GPU cache rejected, independent RGB/Z/A retry and CPU replay.");
+    return 0;
+}
+
 // Exercise the actual publication immediately after both ring snapshots.
 // Overwrite the visible surface before consuming A, then return its stream
 // for the subsequent pan, readback failure and software replay checks.
@@ -46,7 +166,7 @@ int CheckWorldFrame(Device& owner, DSurface& dest, const Scene& expected)
     for (unsigned y = 0; y < expected.height; ++y)
         std::copy_n(expected.color.data() + y * expected.stride, expected.width, pixels + y * (dest.Stride() / 2));
     dest.Unlock();
-    return 0;
+    return CheckWorldFrameFogReturn(owner);
 }
 
 // Exercise the real detached buffers as well as the publication state. A
@@ -161,6 +281,71 @@ int CheckWorldFrameReturns()
             !scene.actors.Empty() || scene.changes.revision != 31 || scene.uploaded || scene.publication.Detached())
             return Fail(stage, "empty replacement resurrected old stream");
     }
+    // No new commands yet, but the old target is no longer the same
+    // placement. Neither the detached stream nor its depth may return.
+    {
+        std::unique_ptr<DSurface> first(DSurface::Create_Memory_Surface(w, h));
+        std::unique_ptr<DSurface> second(DSurface::Create_Memory_Surface(w, h));
+        if (!first || !second) return Fail(stage, "replacement surfaces");
+        for (int i = 0; i != 5; ++i) {
+            PublishedScene scene;
+            seed(scene);
+            scene.surface = first.get();
+            scene.worldCopy = scene.mapped = {0, 0, w, h};
+            scene.depthContent = {0, 0, w, h};
+            scene.depth.assign(w * h, 50);
+            scene.alpha.assign(w * h, 61);
+            scene.uploaded = true;
+            WorldFrameSlot slot;
+            if (!slot.Seal(scene, view, false, target)) return Fail(stage, "seal before remap");
+            const auto ticket = slot.Ticket();
+            if (slot.Consume(ticket, target, accept) != S_OK) return Fail(stage, "draw before remap");
+            if (i == 0) scene.surface = second.get();
+            if (i == 1) --scene.worldCopy.Width;
+            if (i == 2) --scene.mapped.Width;
+            if (i == 3) --scene.depthContent.right;
+            if (i == 4) scene.outsideMapping = true;
+            if (slot.ReturnTo(scene, ticket, S_OK) != WorldReturn::Superseded ||
+                scene.publication.Detached() || !scene.commands.empty() || !scene.depth.empty() ||
+                !scene.alpha.empty() || !scene.uploaded || scene.changes.previousRevision != 30)
+                return Fail(stage, "same-sized remap inherited old plane data");
+        }
+    }
+    // Successful raster completion is not a receipt. An output transition
+    // before return must reset every incremental plane and keep CPU data.
+    for (int i = 0; i != 3; ++i) {
+        PublishedScene scene;
+        seed(scene);
+        scene.depth.assign(w * h, 47);
+        scene.alpha.assign(w * h, 51);
+        scene.bar.emplace();
+        scene.bar->resident = scene.uploaded = true;
+        scene.changes.scroll = {{1, 0, w, h}, 0, 0, ScenePlaneScroll::All};
+        WorldFrameSlot slot;
+        const auto current = WorldFrameTarget::Current(w, h);
+        if (!slot.Seal(scene, view, false, current)) return Fail(stage, "seal before display switch");
+        const auto ticket = slot.Ticket();
+        if (!slot.Dispatch(ticket, [](const auto&, const auto*) noexcept { return true; }) ||
+            !slot.FinishDispatch(ticket, true)) return Fail(stage, "dispatch before display switch");
+        RenderDevicePublication device;
+        if (i == 0) device.Publish(true, true);
+        if (i == 1) renderScenario.store(current.scenario + 1);
+        if (i == 2) requestRgb888.store(!current.rgb888);
+        const auto returned = slot.ReturnTo(scene, ticket, S_OK);
+        device.Revoke();
+        renderScenario.store(current.scenario);
+        requestRgb888.store(current.rgb888);
+        if (returned != WorldReturn::Retry || scene.publication.Detached() ||
+            scene.changes.previousRevision || scene.changes.scroll.planes || scene.uploaded ||
+            scene.bar->resident || scene.changes.revision != 31 || scene.commands.size() != 1 ||
+            scene.depth != std::vector<unsigned short>(w * h, 47) ||
+            scene.alpha != std::vector<unsigned short>(w * h, 51))
+            return Fail(stage, "late display switch retained a stale plane");
+        HRESULT retry = E_FAIL;
+        if (!slot.TrySubmit(scene, view, false, WorldFrameTarget::Current(w, h), retry, accept) ||
+            retry != S_OK || slot.CopiedBytes() != sizeof(pixels))
+            return Fail(stage, "late display switch did not reseed");
+    }
     // The producer may resume after the view is handed off. Refusal must
     // leave these exact bytes available to the in-paint fallback, whereas
     // acceptance pins the packet until the owner acknowledges the join.
@@ -255,8 +440,9 @@ int CheckWorldFrameReturns()
     if (YR::Workers::AllowedHelpers()) {
         PublishedScene scene;
         seed(scene);
-        auto current = target;
-        current.device = 71;
+        RenderDevicePublication device;
+        device.Publish(true, false);
+        const auto current = WorldFrameTarget::Current(w, h);
         RasterBins::PreparationSlot storage;
         WorldGeometry prepared(storage);
         WorldFrameSlot slot;
@@ -727,7 +913,7 @@ int CheckWorldFrameTransitions()
     base[7] = 60;
     const auto fail = [](const auto&, const auto*) { return E_OUTOFMEMORY; };
     if (!slot.TrySubmit(scene, view, false, target, status, fail) || status != E_OUTOFMEMORY ||
-        slot.CopiedBytes() != 2 || scene.commands.data() != stream || scene.changes.previousRevision != 5 ||
+        slot.CopiedBytes() != 2 || scene.commands.data() != stream || scene.changes.previousRevision ||
         scene.changes.color.right != 8 || !check(full)) return Fail(stage, "failed submission or retry");
     scene.changes = {7, 6};
     try {
@@ -815,9 +1001,24 @@ int CheckFrameOverlays(Device& owner)
 {
     constexpr auto stage = "sealed overlays";
     constexpr unsigned w = 29, h = 17;
-    auto target = WorldFrameTarget::Current(w, h);
-    target.scenario = 42;
-    target.device = 15;
+    // Publish the test device and presentation settings as an actual
+    // window would. Return checks the live output after the callback.
+    RenderDevicePublication device;
+    device.Publish(true, false);
+    struct RestoreSettings {
+        std::uint64_t scenario = renderScenario.exchange(42);
+        bool rgb = requestRgb888.exchange(true);
+        bool bloom = bloomSettings.enabled.exchange(true);
+        float intensity = bloomSettings.intensity.exchange(0.78f);
+        ~RestoreSettings()
+        {
+            renderScenario.store(scenario);
+            requestRgb888.store(rgb);
+            bloomSettings.enabled.store(bloom);
+            bloomSettings.intensity.store(intensity);
+        }
+    } restore;
+    const auto target = WorldFrameTarget::Current(w, h);
     Scene reference(w, h, 0x118);
     reference.command = SpriteRasterCommand::Base_Update(0, 0, 0);
     auto source = reference.color;
@@ -870,9 +1071,6 @@ int CheckFrameOverlays(Device& owner)
     const auto priorShake = nativeShake;
     nativeShake = {{w, h}, {w, h}, {0,0,w,h}, {0,0,w,h}};
     nativeShake.shake = {4, -3};
-    target.bloom.enabled = true;
-    target.bloom.intensity = 0.78f;
-    target.rgb888 = true;
     scene.layers.Bind(&radar);
     const auto original = extension.frame;
     const auto rejected = [&](auto change) {
