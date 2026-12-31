@@ -511,6 +511,9 @@ void ScenarioClass::Reset(void)
 	IsSkipScore = false;
 	IsOneTimeOnly = false;
 	IsNoMapSel = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (Session.Type == GAME_NORMAL) NextScenarioName[0] = AltNextScenarioName[0] = '\0';
+#endif
 	IsTruckCrate = false;
 	IsMoneyTiberium = false;
 	IsIgnoreGlobalAITriggers = false;
@@ -1701,13 +1704,12 @@ void Do_Win(void)
 			Play_Movie(Scen->PreMapSelectMovie, THEME_NONE, true, true, true);
 		}
 
-		if (
-#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
-			!CopyProtection::CheckProtectedData() ||
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		const auto* launch = YR::Spawn::Current();
+		if (launch ? !launch->CanAdvanceMission(*Scen) : Scen->IsOneTimeOnly) {
 #else
-			YR::Spawn::Enabled() ||
+		if (!CopyProtection::CheckProtectedData() || Scen->IsOneTimeOnly) {
 #endif
-			Scen->IsOneTimeOnly) {
 			GameActive = false;
 			MouseCursor->Show_Mouse();
 			return;
@@ -1734,7 +1736,16 @@ void Do_Win(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			const int choice=GameExtensions::Battle::Campaign(Scen,3,
 				Scen->IsNoMapSel ? (Scen->GlobalFlags[1].Value ? 2 : 1) : 0);
-			if (choice) {
+			if (launch) {
+				if (!YR::Spawn::SelectNextMission(*Scen, choice)) {
+					YR::DebugLog::Write("campaign: no valid next mission for %s", Scen->ScenarioName);
+					GameActive = false;
+					MouseCursor->Show_Mouse();
+					return;
+				}
+				YR::Spawn::Replay::Finish();
+				YR::Spawn::BeginNextMission(*Scen);
+			} else if (choice) {
 				if (choice==2) {
 #else
 			if (Scen->IsNoMapSel) {
@@ -1819,11 +1830,23 @@ void Do_Win(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	Stop_Scenario_Recording();
-#endif
+	// Loading resets Scen and writes ScenarioName. Keep the input independent
+	// of that buffer for the entire load.
+	char nextMission[sizeof Scen->ScenarioName];
+	strcpy_s(nextMission, Scen->ScenarioName);
+	while (!Start_Scenario(nextMission, true, Scen->Campaign)) {
+#else
 	while (!Start_Scenario(Scen->ScenarioName, true, Scen->Campaign)) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (GameExit::Quick_Exit_Requested()) {
 			GameActive = false;
+			return;
+		}
+		if (YR::Spawn::Enabled()) {
+			YR::DebugLog::Write("campaign: failed to start %s", nextMission);
+			GameActive = false;
+			YR::Spawn::Fail(L"Unable to load the next campaign mission.");
 			return;
 		}
 #endif

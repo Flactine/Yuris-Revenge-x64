@@ -7,6 +7,7 @@
 
 class HouseClass;
 class INIClass;
+class ScenarioClass;
 struct NodeNameType;
 
 namespace YR::Spawn {
@@ -34,6 +35,7 @@ struct Config {
     bool coopLoading = false; // Requested mode, before replacing the legacy lobby.
     char coopBriefing[256]{}; // Presentation only. Never retain a string table pointer.
     void ReadCoopBriefing(const INIClass& ini);
+    bool CanAdvanceMission(const ScenarioClass& scenario) const;
 
     static constexpr std::string_view MapStem(std::string_view path)
     {
@@ -162,6 +164,7 @@ struct ObservedTeams {
 };
 bool ParseConfig(std::string_view bytes, Config& cfg, std::wstring& error, bool skipScoreDefault = false);
 bool ReadConfig(Config& cfg, std::wstring& error);
+bool ValidScenarioPath(const char* path);
 const wchar_t* StartError(const Config& config, int count);
 bool PrepareSkirmish(Config& config);
 bool RestoreLocalPlayer(const Config& config);
@@ -221,4 +224,6 @@ inline bool SaveLoadDisabled()
 }
 const char* MissionFile(const char* fallback);
 const char* MissionSection(const char* scenario);
+bool SelectNextMission(ScenarioClass& scenario, int choice);
+void BeginNextMission(const ScenarioClass& scenario);
 }

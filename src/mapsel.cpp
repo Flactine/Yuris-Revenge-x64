@@ -6,6 +6,9 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/map_rules.h"
+#include "game/client_assets.h"
+#include "game/debug_log.h"
+#include "game/spawn.h"
 #endif
 #include "mapsel.h"
 
@@ -113,27 +116,82 @@ const char * Map_Selection(ScenarioClass * scen)
 	return((strlen(scen->ScenarioName) == 0) ? NULL : scen->ScenarioName);
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static const char* Direct_Next_Scenario(const ScenarioClass& scenario)
+{
+    // Alternate route flags may be declared in native or extended tables.
+    const auto positive = [](const auto& flags) {
+        for (const auto& flag : flags)
+            if (int(flag.Value) > 0 && !strcmp(flag.VariableName, "<Alternate Next Scenario>")) return true;
+        return false;
+    };
+    const auto named = [](bool global) {
+        const int index = GameExtensions::MapRules::NamedIndex(global, "<Alternate Next Scenario>");
+        int value = 0;
+        return index >= 0 && GameExtensions::MapRules::Get(global, index, value) && value > 0;
+    };
+    int globalOne = 0;
+    GameExtensions::MapRules::Get(true, 1, globalOne);
+    const bool alternate = *scenario.AltNextScenarioName &&
+        (globalOne > 0 || int(scenario.GlobalFlags[1].Value) > 0 || positive(scenario.LocalFlags) ||
+            positive(scenario.GlobalFlags) || named(false) || named(true));
+    return alternate ? scenario.AltNextScenarioName : scenario.NextScenarioName;
+}
+
+// The client can start at any mission, so Stage need not be the index of
+// the current map. Resolve its outgoing link by name without the MapSelect
+// screen, which assumes the campaign also supplies a MapVQ movie.
+bool YR::Spawn::SelectNextMission(ScenarioClass& scenario, int choice)
+{
+    const char* current = MissionSection(scenario.ScenarioName);
+    const char* next = nullptr;
+    int stage = 0;
+    MapChoice choices;
+    if (scenario.IsNoMapSel) {
+        next = Direct_Next_Scenario(scenario);
+    } else {
+        const int house = static_cast<int>(scenario.PlayerHouse);
+        if (house < 0 || house >= HouseTypes.Count() || !HouseTypes[house]) return false;
+        const int side = HouseTypes[house]->Side;
+        if (side < 0 || side >= Sides.Count() || !Sides[side]) return false;
+        if (!CCFileClass(ReadName(YR_NAME_MAP_SEL)).Is_Available() ||
+            !choices.Initialize(static_cast<const char*>(Sides[side]->IniName))) return false;
+        auto* from = choices.Find_Stage_By_Scenario(current);
+        if (!from) return false;
+        const char* wanted = choice == 2 ? scenario.AltNextScenarioName : scenario.NextScenarioName;
+        for (int i = 0; i < from->Get_Selection_Count(); ++i) {
+            auto* link = from->Get_Selection(i);
+            auto* to = link ? choices.Find_Stage_By_Name(link->Get_Stage_Label()) : nullptr;
+            if (!to || to == from) continue;
+            const char* name = to->Get_Scenario_Name().text();
+            if (!name || !*name || (choice && _stricmp(wanted, name))) continue;
+            next = name;
+            stage = choices.Get_Stage_ID(to);
+            break;
+        }
+    }
+
+    // Keep the winning scenario intact unless the destination is loadable.
+    if (!ValidScenarioPath(next) || !_stricmp(current, next) ||
+        !_stricmp(scenario.ScenarioName, next)) return false;
+    if (!CCFileClass(next).Is_Available()) {
+        YR::DebugLog::Write("campaign: next mission file missing: %s", next);
+        return false;
+    }
+    YR::DebugLog::Write("campaign: %s -> %s (stage=%d)", current, next, stage);
+    scenario.Set_Scenario_Name(next);
+    scenario.Stage = stage;
+    ScenarioClass::WasGameSaved = false;
+    return true;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005ADE20
 const char * Map_Select_Advance(ScenarioClass * scenario, const char * map_name)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
     if (scenario && scenario->IsNoMapSel) {
-        // Mission-end only: names can occur in either bounded native flag
-        // table. No maintained runtime index is needed for this one query.
-        const auto positive=[](const auto& flags) {
-            for (const auto& flag:flags)
-                if (int(flag.Value)>0 && !strcmp(flag.VariableName,"<Alternate Next Scenario>")) return true;
-            return false;
-        };
-        const auto named=[](bool global) {
-            const int index=GameExtensions::MapRules::NamedIndex(global,"<Alternate Next Scenario>");
-            int value=0;return index>=0 && GameExtensions::MapRules::Get(global,index,value) && value>0;
-        };
-        int globalOne=0;GameExtensions::MapRules::Get(true,1,globalOne);
-        const bool alternate=*scenario->AltNextScenarioName &&
-            (globalOne>0 || int(scenario->GlobalFlags[1].Value)>0 || positive(scenario->LocalFlags) ||
-                positive(scenario->GlobalFlags) || named(false) || named(true));
-        const char* next=alternate ? scenario->AltNextScenarioName : scenario->NextScenarioName;
+        const char* next = Direct_Next_Scenario(*scenario);
         // SkipMapSelect accepts direct filenames, including maps absent from
         // mapselmd.ini. An empty next mission terminates the campaign.
         scenario->Stage=0;

@@ -316,6 +316,83 @@ static void SpawnAssetChecks()
     DeleteFileW(path);
 }
 
+// Run only inside the isolated client directory, without a score screen,
+// a renderer or any installed campaign files.
+static void SpawnCampaignChecks()
+{
+    using namespace YR::Spawn;
+    const auto originalType = Session.Type;
+    const bool saved = ScenarioClass::WasGameSaved;
+    const auto disk = CD::Get_Required_Disk();
+    CD::Set_Required_Disk(DISK_LOCAL);
+    Session.Type = GAME_NORMAL;
+    SideClass side("CHECKSIDE");
+    HouseTypeClass player("CHECKPLAYER");
+    player.Side = static_cast<SideType>(Sides.ID(&side));
+    ScenarioClass mission;
+    mission.PlayerHouse = player.House;
+    Config cfg;
+    std::wstring error;
+    Check(ParseConfig("[Settings]\nScenario=FIRST.MAP\nIsSinglePlayer=yes\n", cfg, error) &&
+        cfg.CanAdvanceMission(mission), "client campaign may progress after victory");
+    cfg.mode = Mode::Load;
+    Check(cfg.CanAdvanceMission(mission), "restored campaign may progress");
+    Session.Type = GAME_SKIRMISH;
+    Check(!cfg.CanAdvanceMission(mission), "restored skirmish cannot advance a campaign");
+    Session.Type = GAME_NORMAL;
+    cfg.customMissionID = 1;
+    Check(!cfg.CanAdvanceMission(mission), "standalone client mission ends at score screen");
+    cfg.customMissionID = 0;
+    mission.IsOneTimeOnly = true;
+    Check(!cfg.CanAdvanceMission(mission), "one-time mission ends at score screen");
+    mission.IsOneTimeOnly = false;
+    mission.IsEndOfGame = true;
+    Check(!cfg.CanAdvanceMission(mission), "final mission ignores outgoing campaign links");
+    mission.IsEndOfGame = false;
+    std::ofstream("MAPSELMD.INI") <<
+        "[CHECKSIDE]\n1=Intro\n2=Begin\n3=Finish\n4=Bad\n5=Loop\n"
+        "[Intro]\nScenario=INTRO.MAP\n2=Begin\n"
+        "[Begin]\nScenario=FIRST.MAP\n3=Finish\n"
+        "[Finish]\nScenario=SECOND.MAP\n"
+        "[Bad]\nScenario=BAD.MAP\n5=NotRegistered\n"
+        "[Loop]\nScenario=LOOP.MAP\n5=Loop\n";
+    mission.Set_Scenario_Name("first.map");
+    strcpy_s(mission.NextScenarioName, "OBSOLETE.MAP");
+    mission.Stage = 0;
+    ScenarioClass::WasGameSaved = true;
+    Check(!SelectNextMission(mission, 0) && !strcmp(mission.ScenarioName, "first.map") &&
+        mission.Stage == 0 && ScenarioClass::WasGameSaved, "missing destination leaves the mission intact");
+    std::ofstream("SECOND.MAP") << "[Basic]\nName=Next\n";
+    Check(SelectNextMission(mission, 0) && !strcmp(mission.ScenarioName, "SECOND.MAP") &&
+        mission.Stage == 2 && !ScenarioClass::WasGameSaved, "resolve by current map without MapVQ or a valid starting stage");
+    for (const char* map : {"SECOND.MAP", "BAD.MAP", "LOOP.MAP", "UNKNOWN.MAP"}) {
+        mission.Set_Scenario_Name(map);
+        Check(!SelectNextMission(mission, 0) && !strcmp(mission.ScenarioName, map),
+            "terminal, dangling, cyclic or unregistered map does not restart");
+    }
+    mission.IsNoMapSel = true;
+    mission.Set_Scenario_Name("CUSTOM.MAP");
+    mission.NextScenarioName[0] = 0;
+    Check(!SelectNextMission(mission, 0), "empty direct route ends the campaign");
+    strcpy_s(mission.NextScenarioName, "SECOND.MAP");
+    Check(SelectNextMission(mission, 1) && !strcmp(mission.ScenarioName, "SECOND.MAP") &&
+        !mission.Stage, "direct route works outside the mission table");
+    mission.Set_Scenario_Name("CUSTOM.MAP");
+    strcpy_s(mission.NextScenarioName, "OBSOLETE.MAP");
+    strcpy_s(mission.AltNextScenarioName, "SECOND.MAP");
+    mission.GlobalFlags[1].Value = 1;
+    Check(SelectNextMission(mission, 2) && !strcmp(mission.ScenarioName, "SECOND.MAP"),
+        "alternate campaign flag selects the direct branch");
+    mission.Reset();
+    Check(!mission.NextScenarioName[0] && !mission.AltNextScenarioName[0],
+        "missing route keys cannot inherit the preceding mission");
+    DeleteFileA("SECOND.MAP");
+    DeleteFileA("MAPSELMD.INI");
+    ScenarioClass::WasGameSaved = saved;
+    Session.Type = originalType;
+    CD::Set_Required_Disk(disk);
+}
+
 static void SpawnPreferenceChecks()
 {
     using namespace YR::Spawn;
@@ -327,6 +404,7 @@ static void SpawnPreferenceChecks()
         Check(false, "prepare isolated client preferences");
         return;
     }
+    SpawnCampaignChecks();
     int w = 800, h = 600;
     const auto md = ".\\RA2MD.INI";
     const auto mo = ".\\RA2MO.INI";

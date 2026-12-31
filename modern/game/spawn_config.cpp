@@ -321,6 +321,11 @@ void ReadSlots(const Reader& read, Config& cfg)
 }
 }
 
+bool ValidScenarioPath(const char* path)
+{
+    return path && strlen(path) < sizeof(Config::scenario) && SafePath(path, LocalPath::Map);
+}
+
 void Config::ReadCoopBriefing(const INIClass& ini)
 {
     coopBriefing[0] = 0;
@@ -427,7 +432,7 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error, bo
     }
     if (!load || (network && read.Get("Scenario"))) {
         const auto* file = read.Get("Scenario");
-        if (!file || strlen(file) >= sizeof cfg.scenario || !SafePath(file, LocalPath::Map))
+        if (!ValidScenarioPath(file))
             return reject(L"Expected a relative map filename in [Settings] Scenario.");
         strcpy_s(cfg.scenario, file);
     }

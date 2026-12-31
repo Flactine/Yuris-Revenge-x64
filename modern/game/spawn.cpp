@@ -242,6 +242,29 @@ const char* MissionSection(const char* scenario)
     return requested && request.readMissionSection && request.missionSection[0] ? request.missionSection : scenario;
 }
 
+bool Config::CanAdvanceMission(const ScenarioClass& scenario) const
+{
+    // A client save can be either a skirmish or a campaign. Only the
+    // restored session knows which one is running.
+    return Session.Type == GAME_NORMAL && (mode == Mode::Mission || mode == Mode::Load) &&
+        !customMissionID && !scenario.IsOneTimeOnly && !scenario.IsEndOfGame && !Replay::Playing();
+}
+
+void BeginNextMission(const ScenarioClass& scenario)
+{
+    // spawn.ini can contain a copy of the launch map's briefing only. The
+    // next mission uses its own section in the active MISSIONxx.INI.
+    request.readMissionSection = false;
+    request.missionSection[0] = 0;
+    strcpy_s(request.scenario, scenario.ScenarioName);
+    request.mode = Mode::Mission;
+    request.saveGame[0] = 0;
+    request.recordReplay = false;
+    request.humanDifficulty = scenario.Difficulty;
+    Options.Difficulty = scenario.Difficulty;
+    request.computerDifficulty = scenario.CDifficulty;
+}
+
 void RestoreClientSettings(int mission, int speed)
 {
     request.customMissionID = Session.Type == GAME_NORMAL ? mission : 0;
