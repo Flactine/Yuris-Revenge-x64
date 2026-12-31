@@ -1678,6 +1678,10 @@ void DisplayClass::Mouse_Left_Up(Cell const & cell, bool shadow, ObjectClass * o
 		return;
 	}
 	if (unsigned(IsTargettingMode) < unsigned(SuperWeaponTypes.Count())) {
+		if (GameExtensions::Heading::AwaitingDirection()) {
+			Set_Default_Mouse(MOUSE_NORMAL, wsmall);
+			return;
+		}
 		auto const &type = *SuperWeaponTypes[IsTargettingMode];
 		bool blocked = action == ACTION_NO_FORCE_SHIELD;
 		if (MouseClass::Use_Custom(blocked ? type.SW.NoCursor : type.SW.Cursor, wsmall)) return;
@@ -2284,7 +2288,10 @@ void DisplayClass::Mouse_Left_Release(Coord const & coord, Cell const & cell, Ob
 			IsTargettingMode = SUPER_NONE;
 		} else if (Map.In_Radar(cell)) {
 			auto *sw = PlayerPtr->SuperWeapon[slot];
-			if (action == ACTION_NO_FORCE_SHIELD || action == ACTION_NONE || action != sw->Class->Action) {
+			// The second click only sets a bearing. Target restrictions belong
+			// to the first point, which the event carries through to dispatch.
+			if (!GameExtensions::Heading::AwaitingDirection() &&
+				(action == ACTION_NO_FORCE_SHIELD || action == ACTION_NONE || action != sw->Class->Action)) {
 				AresSW::Notify(*sw, AresSW::CannotFire);
 			} else {
 				EventClass order(PlayerPtr->HeapID,EventClass::SPECIAL_PLACE,slot,cell);

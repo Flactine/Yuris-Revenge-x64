@@ -698,7 +698,7 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
         gate->configure_type(gate->state,&config,type.Name(),FindBuilding,HasEntry);
     Units::IndexType(type,config);
     Placing::BindVisual(config,type);
-    if (type.Fetch_RTTI()==RTTI_UNIT)
+    if (type.Fetch_RTTI()==RTTI_UNITTYPE)
         if (const auto* api=Directional::Service()) api->vehicle(&config,type.Name());
     if (type.Fetch_RTTI()==RTTI_BUILDINGTYPE)
         if (const auto* e=Lookup<YR_PowerEnhancerV1>(YR_POWER_ENHANCER_SERVICE,1);e && e->configure)

@@ -6474,6 +6474,10 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 #endif
 	ActionType action = BASECLASS::What_Action(object, disallow_force);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Keep the explicit Ctrl+Alt escort ahead of the repair cursor. A
+	// damaged friend would otherwise become a single repair order and
+	// non-vehicle escorts (e.g. infantry) would become a selection.
+	if (action == ACTION_GUARD_AREA && object && object != this && object->Is_Foot()) return action;
 	if ((action==ACTION_SELECT || action==ACTION_NONE) && object &&
 		(object->Fetch_RTTI()==RTTI_UNIT || object->Fetch_RTTI()==RTTI_AIRCRAFT) &&
 		Can_Tote(*this,*static_cast<FootClass const*>(object))) return ACTION_TOTE;

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included from control_session.cpp. Input drafts never enter saved state.
 #include "heading.h"
+#include "heading_guide.h"
+#include "game/extension_raster.h"
+#include "game/common_space.h"
+#include "yrpp_b_api.h"
 #include "game/frame_trace.h"
 #include "gesture_pixels.h"
 #include "yrpp_b3_policy.inc"
@@ -54,9 +58,17 @@ namespace GameExtensions::Heading {
 namespace {
 std::unordered_map<int,int> spacing;
 std::unordered_map<int,YR_AirRouteV1> routes;
-std::unordered_map<int,double> dragging;
+struct GuideOptions { double scale; YR_GuideStyleV1 style; };
+std::unordered_map<int,GuideOptions> dragging;
 std::unordered_map<int,const ShapeSet*> arrows;
-struct Draft { int house{-1}, slot{-1}; Cell first{0,0}; } draft;
+struct Draft {
+    int house{-1},slot{-1};
+    Cell first{0,0};
+    bool drag{};
+    int x{},y{};
+    DWORD started{};
+} draft;
+GuideArt::Canvas canvas;
 struct Launch {
     HouseClass* owner{};
     Cell first{0,0}, second{0,0};
@@ -488,7 +500,69 @@ void IssueFormation()
     }
 }
 void Cancel() { ghosts.clear(); draft={}; line.drawing=false; line.count=0; }
-void Release() { if (dragging.contains(draft.slot)) Cancel(); }
+namespace {
+bool CurrentAim()
+{
+    return draft.slot>=0 && PlayerPtr && draft.house==PlayerPtr->HeapID &&
+        unsigned(draft.slot)<unsigned(PlayerPtr->SuperWeapon.Count()) &&
+        Map.IsTargettingMode==(draft.drag ? int(SUPER_NONE) : draft.slot) &&
+        !Map.PendingObject && !Map.IsRepairMode && !Map.IsSellMode && !Map.IsPowerMode &&
+        !Map.PlaceBeaconMode && RulesActive() && Api();
+}
+bool SetDirection(EventClass& order,const Cell& at)
+{
+    if (at==CELL_NONE || at==draft.first || !Map.In_Radar(at) || !Map.In_Radar(draft.first)) return false;
+    if (GameTrace::effectEvents)
+        std::fprintf(GameTrace::effectEvents,"heading %d %d %d %d %d %d\n",Frame,draft.slot,
+            draft.first.X,draft.first.Y,at.X,at.Y);
+    order.Data.Special.Direction=at;
+    order.Data.Special.Where=draft.first;
+    return true;
+}
+struct GuideGrid {
+    const CellClass* Find(int x,int y) const {
+        const Cell at(x,y);
+        const auto* cell=YR::Common::Space::Lookup(Map,at);
+        return cell && cell->CellID==at ? cell : nullptr;
+    }
+    bool Playable(const CellClass& cell) const { return Map.In_Radar(cell.CellID); }
+    Point2D Project(const Coord& world) const {
+        Point2D pixel;
+        TacticalMap->Coord_To_Pixel(world,pixel);
+        return pixel;
+    }
+};
+}
+bool Dragging() { return draft.drag; }
+bool AwaitingDirection()
+{
+    if (draft.drag || draft.slot<0) return false;
+    if (CurrentAim()) return true;
+    draft={}; // A replacement tool or owner must not inherit this first point.
+    return false;
+}
+void MovePointer(int x,int y) { draft.x=x; draft.y=y; }
+bool CancelAim()
+{
+    if (draft.slot<0) return false;
+    const bool held=draft.drag;
+    const bool owns=held || Map.IsTargettingMode==draft.slot;
+    if (!held && owns) Map.IsTargettingMode=SUPER_NONE;
+    draft={}; // ReleaseCapture may re-enter the window handler.
+    if (held) Map.Abort_Drag_Select();
+    else if (owns) Map.Set_Default_Mouse(MOUSE_NORMAL,false);
+    return owns;
+}
+void Release(const Cell& at)
+{
+    if (!draft.drag) return;
+    if (CurrentAim()) {
+        EventClass order(PlayerPtr->HeapID,EventClass::SPECIAL_PLACE,SuperWeaponType(draft.slot),draft.first);
+        if (!SetDirection(order,at) || !OutList.Add(order))
+            Map.IsTargettingMode=SuperWeaponType(draft.slot); // retry with a fresh first point
+    }
+    draft={};
+}
 double GuideScale(const char* text)
 {
     if (!text || !*text) return 1.;
@@ -543,105 +617,89 @@ void Guide(int x,int y)
         }
         return;
     }
-    if (draft.slot<0 || Map.IsTargettingMode!=draft.slot || !dragging.contains(draft.slot) ||
-        !PlayerPtr || draft.house!=PlayerPtr->HeapID || !TacticalMap || !CompositeSurface ||
-        !RulesActive() || !Api()) return;
+    if (!draft.drag || !CurrentAim() || !TacticalMap || !CompositeSurface ||
+        TacticalRect.Width<=0 || TacticalRect.Height<=0) return;
+    const auto options=dragging.find(draft.slot);
+    if (options==dragging.end()) return;
+    x=draft.x; y=draft.y;
 #if defined(YR_X64_DX11)
     if (!YR::Display::Battlefield_Contains(x,y)) return;
     YR::Display::Battlefield_To_Render(x,y);
 #endif
-    const auto cursor=Point2D(x,y);
+    const Point2D cursor(x,y);
     if (!TacticalRect.Is_Point_Within(cursor)) return;
-    const auto dest=TacticalMap->Pixel_To_Cell(cursor);
-    if (!Map.In_Radar(dest) || dest==draft.first) return;
-    auto project=[](Cell at) {
-        Coord pos=at.As_Coord();
-        pos.Z=Map.Get_Height_GL(pos)+(Map[at].IsUnderBridge ? BRIDGE_LEPTON_HEIGHT : 0);
-        Point2D pixel;
-        TacticalMap->Coord_To_Pixel(pos,pixel);
-        return pixel+TacticalRect.TopLeft;
-    };
-    const auto start=project(draft.first),end=project(dest);
-    if (GameTrace::effectEvents)
-        std::fprintf(GameTrace::effectEvents,"arrow %d %d %d %d %d %d %d %d %d %d\n",
-            Frame,draft.slot,draft.first.X,draft.first.Y,dest.X,dest.Y,start.X,start.Y,end.X,end.Y);
-    const double dx=end.X-start.X,dy=end.Y-start.Y;
-    const auto length=std::hypot(dx,dy);
-    if (length<2.) return;
-    if (const auto it=arrows.find(draft.slot);it!=arrows.end() && MouseDrawer) {
-        const auto* art=it->second;
-        const int frame=FlightPath::ArrowFrame(dx,dy);
-        const Point2D pos=end-TacticalRect.TopLeft;
-        const int w=art->Get_Width(),h=art->Get_Height();
-        Draw_Shape(*CompositeSurface,*MouseDrawer,art,frame,pos,TacticalRect,ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
-        TacticalMap->Register_Dirty_Area(Rect(pos.X-w/2-2,pos.Y-h/2-2,w+4,h+4),false);
-        return;
-    }
-    const double size=(std::min)(dragging.at(draft.slot),length*.42/15.);
-    const auto scale=15.*size/length;
-    const int color=DSurface::Build_Hicolor_Pixel(255,224,88);
-    const int shadow=DSurface::Build_Hicolor_Pixel(40,32,12);
-    const auto stroke=[&](Point2D from,Point2D to) {
-        CompositeSurface->Draw_Line(TacticalRect,from+Point2D(1,1),to+Point2D(1,1),shadow);
-        CompositeSurface->Draw_Line(TacticalRect,from,to,color);
-    };
-    // Project only the cells on the gesture, never an enclosing map
-    // rectangle. Keep the arrow spacing continuous across terrain steps.
-    const int width=(std::max)(1,int(std::lround(size)));
-    const double interval=(std::max)(12.,54.*size);
-    const double tipSize=scale*length;
-    const int steps=(std::max)(std::abs(dest.X-draft.first.X),std::abs(dest.Y-draft.first.Y));
-    int left=start.X,right=start.X,top=start.Y,bottom=start.Y;
-    auto prev=end;
-    double ahead=0.;
-    for (int segment=0;segment<steps;++segment) {
-        const double t=double(steps-segment-1)/steps;
-        const Cell sample(draft.first.X+int(std::lround((dest.X-draft.first.X)*t)),
-                          draft.first.Y+int(std::lround((dest.Y-draft.first.Y)*t)));
-        if (!Map.In_Radar(sample)) continue;
-        const auto current=segment+1==steps ? start : project(sample);
-        left=(std::min)(left,prev.X); right=(std::max)(right,prev.X);
-        top=(std::min)(top,prev.Y); bottom=(std::max)(bottom,prev.Y);
-        const double sx=prev.X-current.X,sy=prev.Y-current.Y;
-        const double len=std::hypot(sx,sy);
-        if (len<1.) continue;
-        for (int i=0;i<width;++i) {
-            const auto offset=std::abs(sx)>=std::abs(sy) ? Point2D(0,i) : Point2D(i,0);
-            stroke(current+offset,prev+offset);
+    const GuideGrid grid;
+    const auto* anchor=grid.Find(draft.first.X,draft.first.Y);
+    if (!anchor || !grid.Playable(*anchor)) return;
+    const Cell dest=TacticalMap->Pixel_To_Cell(cursor);
+    const auto* target=grid.Find(dest.X,dest.Y);
+    const bool directed=target && dest!=draft.first && grid.Playable(*target);
+    const auto start=anchor->As_Coord(),end=directed ? target->As_Coord() : start;
+    const auto origin=grid.Project(start),tip=grid.Project(end);
+    const auto art=arrows.find(draft.slot);
+    const auto* sprite=directed && MouseDrawer && art!=arrows.end() ? art->second : nullptr;
+    canvas.Begin(TacticalRect.Width,TacticalRect.Height);
+    if (directed) {
+        if (GameTrace::effectEvents)
+            std::fprintf(GameTrace::effectEvents,"arrow %d %d %d %d %d %d %d %d %d %d\n",
+                Frame,draft.slot,draft.first.X,draft.first.Y,dest.X,dest.Y,
+                origin.X+TacticalRect.X,origin.Y+TacticalRect.Y,tip.X+TacticalRect.X,tip.Y+TacticalRect.Y);
+        if (!sprite) {
+            const auto& config=options->second;
+            GuideArt::Pattern(start,end,config.scale,config.style,GetTickCount()-draft.started,
+                [&](const GuideArt::Polygon& shape,uint32_t ink){ GuideArt::Terrain(canvas,grid,shape,ink); });
         }
-        while (ahead<len) {
-            const Point2D tip(prev.X-int(std::lround(ahead*sx/len)),prev.Y-int(std::lround(ahead*sy/len)));
-            for (const int sign:{-1,1}) {
-                const Point2D wing(tip.X-int(std::lround(tipSize*(sx+sign*.55*sy)/len)),
-                    tip.Y-int(std::lround(tipSize*(sy-sign*.55*sx)/len)));
-                stroke(wing,tip);
+        if (canvas.Empty() && origin!=tip) {
+            canvas.Stroke(origin,tip);
+            if (!sprite) {
+                const auto d=tip-origin;
+                const double k=(std::min)(.5,13./std::hypot(double(d.X),double(d.Y)));
+                for (int sign:{-1,1})
+                    canvas.Stroke(tip-Point2D(int(std::lround(k*(d.X+sign*.55*d.Y))),
+                        int(std::lround(k*(d.Y-sign*.55*d.X)))),tip);
             }
-            ahead+=interval;
         }
-        ahead-=len;
-        prev=current;
     }
-    const int pad=4+int(std::ceil(18.*size));
-    const Rect bounds(left-pad,top-pad,right-left+pad*2+1,bottom-top+pad*2+1);
-    const auto dirty=Intersect(bounds,TacticalRect);
-    if (dirty.Is_Valid()) TacticalMap->Register_Dirty_Area(dirty-TacticalRect.TopLeft,false);
+    canvas.Anchor(origin);
+    uint64_t budget=uint64_t(TacticalRect.Width)*TacticalRect.Height;
+    canvas.Paint([&](int left,int top,int w,int h,const uint32_t* pixels) {
+        const YR_BRasterV1 raster{sizeof(YR_BRasterV1),left,top,w,h,unsigned(w)*unsigned(h),pixels};
+        if (YR::Display::Submit_Extension_Raster(*CompositeSurface,TacticalRect,&raster,budget))
+            TacticalMap->Register_Dirty_Area(Rect(left,top,w,h),false);
+    });
+    if (sprite && tip!=origin) {
+        const int frame=FlightPath::ArrowFrame(tip.X-origin.X,tip.Y-origin.Y);
+        Draw_Shape(*CompositeSurface,*MouseDrawer,sprite,frame,tip,TacticalRect,ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL));
+        const int w=sprite->Get_Width(),h=sprite->Get_Height();
+        TacticalMap->Register_Dirty_Area(Rect(tip.X-w/2-2,tip.Y-h/2-2,w+4,h+4),false);
+    }
 }
-void Press(const Cell& cell,int action)
+bool WantsDrag()
+{
+    const int slot=Map.IsTargettingMode;
+    return slot>=0 && dragging.contains(slot) && PlayerPtr && RulesActive() && Api() &&
+        !Map.PendingObject && !Map.IsRepairMode && !Map.IsSellMode && !Map.IsPowerMode && !Map.PlaceBeaconMode &&
+        unsigned(slot)<unsigned(PlayerPtr->SuperWeapon.Count());
+}
+void Press(const Cell& cell,int action,int x,int y)
 {
     const int slot=Map.IsTargettingMode;
     if (GameTrace::effectEvents)
         std::fprintf(GameTrace::effectEvents,"aim %d %d %d %d %d\n",Frame,slot,cell.X,cell.Y,int(dragging.contains(slot)));
-    if (!dragging.contains(slot)) return;
-    Cancel();
-    if (!PlayerPtr || !RulesActive() || !Api() || !Map.In_Radar(cell) ||
-        unsigned(slot)>=unsigned(PlayerPtr->SuperWeapon.Count())) return;
+    if (!WantsDrag()) return;
     const auto* sw=PlayerPtr->SuperWeapon[slot];
-    if (sw && sw->Class && action!=ACTION_NONE && action==sw->Class->Action)
-        draft={int(PlayerPtr->HeapID),slot,cell};
+    if (sw && sw->Class && action!=ACTION_NONE && action!=ACTION_NO_FORCE_SHIELD &&
+        action==sw->Class->Action && Map.In_Radar(cell)) {
+        draft={int(PlayerPtr->HeapID),slot,cell,true,x,y,GetTickCount()};
+        // Only the first point uses the normal launch cursor and range ring.
+        Map.IsTargettingMode=SUPER_NONE;
+        Map.Set_Default_Mouse(MOUSE_NORMAL,false);
+    }
 }
 bool Begin()
 {
     line={};
+    canvas={};
     spacing.clear();
     routes.clear();
     dragging.clear();
@@ -683,18 +741,24 @@ void Type(const YR_SidebarConfigV2& cfg,const SuperWeaponTypeClass& type)
     if (GameTrace::effectEvents)
         std::fprintf(GameTrace::effectEvents,"air-rule %s %d %d\n",type.Name(),type.Fetch_Heap_ID(),
             RouteOptions(type.Fetch_Heap_ID())!=nullptr);
+    const auto bindDrag=[&]() {
+        GuideOptions options{plan.scale,GuideArt::DefaultStyle};
+        YR_GuideStyleV1 style{};
+        if (bound && B3::Bind(YR_PLAN_GUIDE_STYLE,cfg,type.Name(),style) && GuideArt::Valid(style))
+            options.style=style;
+        if (!bound) {
+            char value[64]{};
+            const char* key="SW.Directional.GuideScale";
+            if (!cfg.read || (!cfg.read(cfg.context,YR_INI_MAP,type.Name(),key,value,sizeof value) &&
+                !cfg.read(cfg.context,YR_INI_RULES,type.Name(),key,value,sizeof value))) value[0]=0;
+            value[sizeof(value)-1]=0;
+            options.scale=GuideScale(value);
+        }
+        dragging.emplace(type.Fetch_Heap_ID(),options);
+    };
     if (auto* route=RouteOptions(type.Fetch_Heap_ID())) {
         spacing.emplace(type.Fetch_Heap_ID(),route->spacing);
-        if (route->drag && bound) dragging.emplace(type.Fetch_Heap_ID(),plan.scale);
-        else if (route->drag) {
-            char value[64]{};
-            const auto key="SW.Directional.GuideScale";
-            if (cfg.read && (cfg.read(cfg.context,YR_INI_MAP,type.Name(),key,value,sizeof value) ||
-                cfg.read(cfg.context,YR_INI_RULES,type.Name(),key,value,sizeof value))) {
-                value[sizeof(value)-1]=0;
-                dragging.emplace(type.Fetch_Heap_ID(),GuideScale(value));
-            } else dragging.emplace(type.Fetch_Heap_ID(),1.);
-        }
+        if (route->drag) bindDrag();
         return;
     }
     if (auto* api=Api()) {
@@ -704,21 +768,17 @@ void Type(const YR_SidebarConfigV2& cfg,const SuperWeaponTypeClass& type)
             const auto* ext=reinterpret_cast<const YR_DirectionalDragV1*>(api);
             const auto drag=ext->drag_spacing ? ext->drag_spacing(&cfg,type.Name()) : -1;
             if (unsigned(drag)<=512) {
-                if (bound) {
-                    dragging.emplace(type.Fetch_Heap_ID(),plan.scale);
-                    spacing.emplace(type.Fetch_Heap_ID(),drag);
-                    return;
-                }
-                char value[64]{};
-                const char* key="SW.Directional.GuideScale";
-                if (!cfg.read || (!cfg.read(cfg.context,YR_INI_MAP,type.Name(),key,value,sizeof value) &&
-                    !cfg.read(cfg.context,YR_INI_RULES,type.Name(),key,value,sizeof value))) value[0]=0;
-                value[sizeof(value)-1]=0;
-                dragging.emplace(type.Fetch_Heap_ID(),GuideScale(value));
+                bindDrag();
                 spacing.emplace(type.Fetch_Heap_ID(),drag);
             }
         }
     }
+}
+const wchar_t* BearingPrompt()
+{
+    return AresCSF::CommandText("MSG:DirectionalSW_Bearing",
+        L"Choose the flight direction. Right-click to cancel.",
+        L"\u8bf7\u9009\u62e9\u98de\u673a\u98de\u5f80\u7684\u65b9\u5411\uff08\u53f3\u952e\u53d6\u6d88\uff09");
 }
 bool Aim(EventClass& e)
 {
@@ -728,15 +788,15 @@ bool Aim(EventClass& e)
     if (draft.house!=e.ID || draft.slot!=data.ID) {
         if (dragging.contains(data.ID)) return false;
         draft={e.ID,data.ID,at};
+        if (ScenarioActive && PlayerPtr) {
+            const auto* prompt=BearingPrompt();
+            if (prompt && *prompt)
+                Session.Messages.Add_Message(nullptr,0,prompt,PlayerPtr->Scheme,TextPrintType(0x4046),0xe1,false);
+        }
         return false;
     }
-    if (at==draft.first) return false;
-    if (GameTrace::effectEvents)
-        std::fprintf(GameTrace::effectEvents,"heading %d %d %d %d %d %d\n",Frame,int(data.ID),
-            draft.first.X,draft.first.Y,at.X,at.Y);
-    data.Direction=at;
-    data.Where=draft.first;
-    return true; // The caller only retires the draft if the queue accepted it.
+    // Only retire a two-click draft after the command entered the queue.
+    return AwaitingDirection() && SetDirection(e,at);
 }
 void Dispatch(HouseClass& owner,const EventClass& e)
 {

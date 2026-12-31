@@ -278,7 +278,14 @@ static void Draw_Deploy_Site(Tactical& view,const UnitClass& unit,Cell center,co
 	Point2D point;
 	if (!view.Coord_To_Pixel(offset(anchor),point)) return;
 	const int frame=form->BuildupData && image->Get_Count()>=2 ? image->Get_Count()/2-1 : 0;
-	Draw_Shape(*LogicalSurface,*NormalDrawer,image,frame,point,TacticalRect,flags);
+	// Carryall::DrawPlacementPreviewForType uses the deploying vehicle's
+	// remap, independently of the footprint and planning animation palettes.
+	// Both the cursor and a queued allied deployment come through here.
+	auto* owner=unit.House;
+	auto* remap=owner && unsigned(owner->Scheme)<unsigned(ColorSchemes.Count()) &&
+		ColorSchemes[owner->Scheme] ? unit.GetRemapColour() : nullptr;
+	Draw_Shape(*LogicalSurface,remap ? *remap : *NormalDrawer,image,frame,point,TacticalRect,
+		ShapeFlags_Type(SHAPE_NONZERO_ALPHA|SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_TRANSLUCENT50));
 }
 
 namespace {
@@ -444,9 +451,19 @@ static void Draw_Hub_Ghost(const BuildingTypeClass& form,const Cell& at,bool all
     world.Y+=(form.Height(false)-1)*128;
     if (!TacticalMap->Coord_To_Pixel(world,center)) return;
     const auto* image=static_cast<const ShapeSet*>(form.BuildupData ? form.BuildupData : form.ImageData);
-    if (image && image->Get_Count()>0)
-        Draw_Shape(*LogicalSurface,*NormalDrawer,image,form.BuildupData ? (std::max)(0,int(image->Get_Count()/2)-1) : 0,
+    if (image && image->Get_Count()>0) {
+        // Hub blueprints are local and have no spawned building to query yet.
+        ConvertClass* drawer=NormalDrawer;
+        if (PlayerPtr) {
+            const int i=PlayerPtr->Scheme;
+            const auto* custom=form.Palette;
+            auto* ramp=custom && unsigned(i)<unsigned(custom->Count()) ? (*custom)[i] : nullptr;
+            if ((!ramp || !ramp->Converter) && unsigned(i)<unsigned(ColorSchemes.Count())) ramp=ColorSchemes[i];
+            if (ramp && ramp->Converter) drawer=ramp->Converter;
+        }
+        Draw_Shape(*LogicalSurface,*drawer,image,form.BuildupData ? (std::max)(0,int(image->Get_Count()/2)-1) : 0,
             center,TacticalRect,ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_TRANSLUCENT50));
+    }
     const int color=allowed ? DSurface::Build_Hicolor_Pixel(50,245,125) : DSurface::Build_Hicolor_Pixel(245,50,40);
     // Each occupied foundation cell can have a different slope and altitude.
     for (auto* p=form.Occupy_List(true);p && *p!=REFRESH_EOL;++p) {

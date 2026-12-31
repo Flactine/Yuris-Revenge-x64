@@ -1112,7 +1112,7 @@ bool GameExtensions::Battle::SkipPresentation() noexcept
 		Rule->DetailMinFrameRateNormal<=0 || !FPSCounter::CurrentFrameRate ||
 		FPSCounter::CurrentFrameRate>=unsigned(Rule->DetailMinFrameRateNormal)) return false;
 #if defined(YR_X64_DX11)
-	if (GameExtensions::Heading::Forming() || GameExtensions::CinemaFrame.hide_hud ||
+	if (GameExtensions::Heading::Forming() || GameExtensions::Heading::Dragging() || GameExtensions::CinemaFrame.hide_hud ||
 		YR::Spawn::Replay::Playing()) return false;
 #endif
 	if (FUN_0053BAE0()) return false;
@@ -1243,7 +1243,7 @@ void GScreenClass::Render(void)
 
 	if (Buttons) Buttons->Draw_All(false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if ((Map.IsTargettingMode!=SUPER_NONE || GameExtensions::Heading::Forming()) && MouseCursor) {
+	if ((Map.IsTargettingMode!=SUPER_NONE || GameExtensions::Heading::Dragging() || GameExtensions::Heading::Forming()) && MouseCursor) {
 		const auto point=MouseCursor->Get_Mouse_Point();
 		GameExtensions::Heading::Guide(point.X,point.Y);
 	}

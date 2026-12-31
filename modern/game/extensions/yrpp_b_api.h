@@ -2294,6 +2294,13 @@ typedef struct YR_BBombardRulesV1 {
     YR_BFlightRulesV1 base;
     double percent,shift;
 } YR_BBombardRulesV1;
+// Optional FLIGHT_RULES tail for a managed physical projectile stopped
+// by a vehicle or building. Positive radius in leptons, inclusive in 3D.
+// Zero, a shorter prefix or an invalid radius keeps the clipped endpoint.
+typedef struct YR_BContactRulesV1 {
+    YR_BBombardRulesV1 bombard;
+    int32_t target_snap_distance;
+} YR_BContactRulesV1;
 
 typedef struct YR_BExtraRowV1 { int32_t warhead,damage,full; double chance; } YR_BExtraRowV1;
 typedef struct YR_BExtraPlanV1 {

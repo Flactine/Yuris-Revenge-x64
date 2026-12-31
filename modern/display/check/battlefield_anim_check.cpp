@@ -48,6 +48,7 @@
 #include "game/extensions/yrpp_b_native.h"
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -224,6 +225,7 @@ struct Scene {
     ABuffer alpha{Bounds};
     int uniformAlpha = -1;
     int shroudEdge = 0;
+    int shroudTop = 0;
     int nearerZ = 32;
     EffectReplay effectReplay{};
 
@@ -261,11 +263,13 @@ struct Scene {
             if (!layer.Submit(anim, false)) return false;
         }
         target->Fill_Rect(Bounds, Background);
+        if (shroudTop) target->Fill_Rect({0, 0, Width, shroudTop}, 0);
         for (int y = 0; y < Height; ++y) {
             for (int x = 0; x < Width; ++x) {
                 const auto z = x % 4 == 0 ? depth.Get_Scroll_Delta(y) - nearerZ : 0xffff;
                 depth.Set(depth.Get_Buffer_Offset({x, y}), 1, static_cast<unsigned short>(z));
-                const int light = x < shroudEdge ? 0 : uniformAlpha >= 0 ? uniformAlpha : (x % 2 ? 127 : 255);
+                const int light = x < shroudEdge || y < shroudTop ? 0 :
+                    uniformAlpha >= 0 ? uniformAlpha : (x % 2 ? 127 : 255);
                 alpha.Set(alpha.Get_Buffer_Offset({x, y}), 1, static_cast<unsigned short>(light));
             }
         }
@@ -967,11 +971,58 @@ bool Check_Animation_Palettes(ID3D11Device& device, ID3D11DeviceContext& context
     };
     const bool visible = chute();
     if (visible) std::puts("PASS: Raised and custom parachutes follow projected shroud, partial reveal, GPU and replay.");
+    // An attached tech-building marker is offset in screen pixels. Its
+    // anchor stays in sight even with every opaque row above the black edge.
+    struct OilDerrick : TechBuilding {
+        OilDerrick() : TechBuilding(NoInitClass()) {}
+        Coord Center_Coord() const override { return Render_Coord(); }
+        VisualType Visual_Character(bool, HouseClass const*) const override { return VISUAL_NORMAL; }
+    };
+    auto oilStorage = std::make_unique<unsigned char[]>(sizeof(OilDerrick));
+    auto& oil = *::new (oilStorage.get()) OilDerrick;
+    oil.AbstractFlags = 3;
+    oil.House = owner;
+    anim.OwnerObject = &oil;
+    anim.Owner = owner;
+    anim.PositionCoord = Coord(0, 0, 0);
+    anim.LightConvert = nullptr;
+    anim.ZAdjust = -124;
+    effect.type.YDrawOffset = -8; // Fit both the ground anchor and raised art in the 24-row scene.
+    scene.tactical.TacPixelY = cameraY;
+    scene.shroudEdge = 0;
+    const auto marker = [&]() {
+        ScenePixels empty{};
+        const auto check = [&]() {
+            return draw(real) && Compare(ref, real) && draw(gpu, true) && Compare(ref, gpu) &&
+                draw(replay, true, true) && Compare(ref, replay);
+        };
+        if (!Require(!Map.Is_Shrouded(anim.Center_Coord()), "building marker anchor not in sight") ||
+            !scene.Draw(device, context, {}, false, {}, empty, false) || !draw(ref) ||
+            !Require(ref != empty, "revealed building marker missing")) return false;
+        const auto revealed = ref;
+        const int arrowY = 10 + effect.type.YDrawOffset;
+        if (!Require(!std::equal(revealed.begin(), revealed.begin() + arrowY * Width, empty.begin()),
+                "marker has no pixels above the shroud edge")) return false;
+        for (int edge : {arrowY + 2, arrowY, 0}) {
+            scene.shroudTop = edge;
+            if (!scene.Draw(device, context, {}, false, {}, empty, false)) return false;
+            ref = revealed;
+            std::copy_n(empty.begin(), edge * Width, ref.begin());
+            if (!Require((ref == empty) == (edge > arrowY), "marker did not straddle the shroud edge")) return false;
+            if (!check()) return false;
+        }
+        return true;
+    };
+    const bool ownerMarker = marker();
+    anim.Owner = nullptr;
+    const bool markerVisible = ownerMarker && marker();
+    if (markerVisible) std::puts("PASS: Offset building marker follows full and partial shroud on CPU, GPU and replay.");
     DisplayClass::Layer[LAYER_GROUND].Clear();
     Map.Array[2 + 2 * MAP_CELL_W] = oldGround;
     Map.Array[1 + MAP_CELL_W] = oldAir;
     scene.tactical.TacPixelY = cameraY;
     scene.shroudEdge = 0;
+    scene.shroudTop = 0;
     scene.uniformAlpha = -1;
     anim.OwnerObject = nullptr;
     anim.Owner = nullptr;
@@ -980,7 +1031,7 @@ bool Check_Animation_Palettes(ID3D11Device& device, ID3D11DeviceContext& context
     B::Service()->unsubscribe(remap);
     PlayerPtr = player;
     Houses.Delete(owner);
-    return named && visible;
+    return named && visible && markerVisible;
 }
 
 bool Check_Effect_Borrows(Scene& scene)

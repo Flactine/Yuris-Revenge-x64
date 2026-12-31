@@ -893,6 +893,7 @@ void BulletClass::AI(void)
     // No borrowed rules survive a callback. Copy once only for active flight rules.
     YR_BFlightRulesV1 flightRules;
     bool periodic=false,retargeted=false;
+    int contactSnap=0;
     unsigned search=0;
     if (Flow.active>=0) {
         const auto* profile=FlightProfile(*this,&search);
@@ -900,6 +901,8 @@ void BulletClass::AI(void)
             !profile->sync && profile->lost<0 && !profile->turnCount)) Flow.active=-1;
         else {
             flightRules=*profile;
+            if ((flightRules.barriers&3) && (Class->TrajectoryFlags&(YR_SHOT_PHYSICAL|YR_SHOT_THROUGH))==YR_SHOT_PHYSICAL)
+                contactSnap=YR::ECS::ProjectileContact::SnapRadius(*profile);
             const auto* previous=TarCom;
             if (Advance_Flight_Rules(FlightPhase::Acquire,flightRules,search)) return;
             retargeted=TarCom && previous!=TarCom;
@@ -1293,6 +1296,14 @@ void BulletClass::AI(void)
 			// A clipped segment owns the impact point through a delayed
 			// explosion, even after load. Piercing continues with a fresh segment.
 			ImpactClipped=contact.Finish(segment.Final());
+            // TravelObstacle has selected the true blocker. Damage and
+            // collision callbacks may have destroyed or replaced it.
+            if (contactSnap && ImpactClipped && segment.Managed() && contact.obstacle &&
+                pendingObstacle.object==contact.obstacle && TarCom==pendingObstacle.object && pendingObstacle.live()) {
+                auto* blocker=contact.obstacle;
+                if (blocker->IsActive && !blocker->IsInLimbo && blocker->Strength>0)
+                    contact.SnapToObstacle(blocker->Get_Coord(),contactSnap);
+            }
 			if (GameExtensions::Battle::Enabled(YR_B_PATH_RESULT) || GameExtensions::Battle::Enabled(YR_B_TRAIL_PLAN)) {
 				using namespace GameExtensions::Battle;
 				const Coord start=PositionCoord;
@@ -1722,8 +1733,12 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
                 Velocity.X=Velocity.Y=Velocity.Z=0.;
             } else {
                 const ShotScope scope(*this);
+                // Coord_Fixup lifts a ground-level muzzle to floor + 1.
+                // INITIAL, CREATE and the first physical PATH must agree,
+                // or straight lead rejects the held sample as a deflection.
+                const Coord origin=(Class->TrajectoryFlags&YR_SHOT_PHYSICAL) ? PositionCoord : coord;
 				const auto r=ProjectileEvent(YR_B_INITIAL,ID,Class,Firing_Owner(),Payback,TarCom,
-					coord,proposed,Velocity,WeaponType,Warhead,Strength,MaxSpeed);
+					origin,proposed,Velocity,WeaponType,Warhead,Strength,MaxSpeed);
 				const auto motion = YR::ECS::EntryMotion::Resolve(r.value,[&] {
 					Coord start;
 					if (!FlightPoint(r,start)) return false;
@@ -1734,6 +1749,7 @@ bool BulletClass::Unlimbo(Coord const & coord, TVelocity3D<double> const & veloc
 					return true;
 				});
 				managedLaunch = motion.managed;
+                if (managedLaunch) SourceCoords=origin;
 				if (motion.useVelocity) {
 					TargetCoords=tcoord=proposed;
 					Velocity.X=r.vx; Velocity.Y=r.vy; Velocity.Z=r.vz;

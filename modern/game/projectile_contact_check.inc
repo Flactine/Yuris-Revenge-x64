@@ -7,6 +7,21 @@ static void CheckProjectileContact()
     using Visit = ProjectileSweep::Visit;
     using Outcome = ProjectileContact::Outcome;
     const Coord start(640,640,100);
+    YR_BContactRulesV1 contactRules{};
+    auto& profile=contactRules.bombard.base;
+    contactRules.target_snap_distance=CELL_LEPTON;
+    profile.struct_size=sizeof(profile);
+    Check(!ProjectileContact::SnapRadius(profile),"legacy flight prefix keeps the clipped endpoint");
+    profile.struct_size=sizeof(contactRules.bombard);
+    Check(!ProjectileContact::SnapRadius(profile),"legacy Bombard prefix keeps the clipped endpoint");
+    profile.struct_size=sizeof(contactRules)-1;
+    Check(!ProjectileContact::SnapRadius(profile),"truncated contact profile ignores the incomplete tail");
+    profile.struct_size=sizeof(contactRules);
+    Check(ProjectileContact::SnapRadius(profile)==CELL_LEPTON,"complete contact profile supplies a radius");
+    contactRules.target_snap_distance=-1;
+    Check(!ProjectileContact::SnapRadius(profile),"negative contact radius is disabled");
+    contactRules.target_snap_distance=32767*CELL_LEPTON+1;
+    Check(!ProjectileContact::SnapRadius(profile),"out-of-domain contact radius is disabled");
     int reads=0;
     Coord first=start, second=start, third=start;
     const auto sample = [&](Cell cell, const Coord& at) {
@@ -94,6 +109,19 @@ static void CheckProjectileContact()
     Check(continuing.Dispatch(live,live,through)==Outcome::Proceed && continuing.pierced &&
         !continuing.Finish(true) && continuing.ContinueFlight(false) && !collided && !forced && impact==IMPACT_NONE,
         "E8 pierced terminal segment clears impact ownership and skips another fuse check");
+    const Coord boundary=end;
+    continuing.SnapToObstacle(boundary+Coord(1,0,0),CELL_LEPTON);
+    Check(end==boundary,"pierced contact never moves the next flight origin");
+    ProjectileContact stopped{end,impact,forced,collided};
+    stopped.SnapToObstacle(boundary+Coord(1,0,0),CELL_LEPTON);
+    Check(end==boundary,"ordinary flight keeps the proposed endpoint");
+    stopped.Clip();
+    stopped.SnapToObstacle(boundary+Coord(1,0,0),0);
+    stopped.SnapToObstacle(boundary+Coord(60,1,80),100);
+    Check(end==boundary,"zero snap and a 3D miss below one lepton stay at the contact");
+    stopped.SnapToObstacle(boundary+Coord(60,0,80),100);
+    Check(end==boundary+Coord(60,0,80),"the exact 3D contact radius is inclusive");
+    forced=false;
 
     ProjectileContact callback{end,impact,forced,collided};
     int order=0;

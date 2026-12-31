@@ -18,6 +18,7 @@
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/heading.h"
 #include "game/extensions/unit_spawn.h"
 #include "game/extensions/loose_asset_index.h"
 #include "game/load_probe.h"
@@ -5001,7 +5002,7 @@ class OptionsCommandClass : public CommandClass
 		virtual void Execute(int key) const
 		{
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (key==KN_ESC && GameExtensions::Units::UndoHub(true)) return;
+			if (key==KN_ESC && (GameExtensions::Heading::CancelAim() || GameExtensions::Units::UndoHub(true))) return;
 #endif
 			Queue_Options();
 		}

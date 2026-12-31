@@ -51,7 +51,9 @@ namespace NetworkProtocol {
 // ordered deaths and trigger dispatch, and effect synchronization.
 // C4: expansion and supplemental AI orders filter faction and prerequisites
 // before comparing costs. Old peers can enqueue different buildings.
-inline constexpr std::int32_t Version = 0x640700C4;
+// C5: repair target acquisition and escort, projectile contact snapping,
+// vehicle directional armor and directional superweapon orders.
+inline constexpr std::int32_t Version = 0x640700C5;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

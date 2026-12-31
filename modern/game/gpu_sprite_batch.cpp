@@ -4335,6 +4335,53 @@ struct TerrainPacking {
         return true;
     }
 
+    // Blocking the entire viewport on every little tree or cliff discards
+    // otherwise identical terrain at the far end of a scroll. Record only
+    // bounded, screen-local writes. Modulo collisions can only retain MORE
+    // commands. All stamps are one-based (the walk is capped at 32768).
+    struct TerrainBarriers {
+        static constexpr unsigned Side = 32, Shift = 6;
+        std::uint16_t cell[Side][Side]{}, column[Side]{};
+        unsigned global{};
+
+        static bool Bounded(const SpriteRasterCommand& c)
+        {
+            return c.x >= 0 && c.y >= 0 && c.width > 0 && c.height > 0 &&
+                c.width <= 512 && c.height <= 512 && c.x <= 16384 - c.width && c.y <= 16384 - c.height;
+        }
+
+        void Block(const SpriteRasterCommand& c, unsigned stamp)
+        {
+            const bool extra = c.mode == SceneRasterMode::TerrainExtraDepth && !c.Water_Material();
+            const bool body = c.mode == SceneRasterMode::LitSprite || c.mode == SceneRasterMode::IndexedSprite;
+            const bool shadow = c.mode == SceneRasterMode::ShadowSprite && !(c.tint >> 16);
+            if ((!body && !extra && !shadow) || !Bounded(c) || c.voxelSlot != SpriteRasterCommand::NoVoxel ||
+                c.voxelX || c.lightStride || (!extra && c.lightOffset) || c.emission ||
+                c.emissionPaletteOffset != SpriteRasterCommand::NoShade || (c.tint & 0x40000000u)) {
+                global = stamp;
+                return;
+            }
+            for (int x = c.x >> Shift; x <= (c.x + c.width - 1) >> Shift; ++x) {
+                // A facade may write a reflected row outside its own bounds
+                // but never outside its X span. Reserve the entire column.
+                if (body && (c.tint >> 31)) column[x % Side] = std::uint16_t(stamp);
+                else for (int y = c.y >> Shift; y <= (c.y + c.height - 1) >> Shift; ++y)
+                    cell[x % Side][y % Side] = std::uint16_t(stamp);
+            }
+        }
+
+        bool Clear(const SpriteRasterCommand& c, unsigned since) const
+        {
+            if (since <= global || c.mode != SceneRasterMode::TerrainDepth || !Bounded(c)) return false;
+            for (int x = c.x >> Shift; x <= (c.x + c.width - 1) >> Shift; ++x) {
+                if (since <= column[x % Side]) return false;
+                for (int y = c.y >> Shift; y <= (c.y + c.height - 1) >> Shift; ++y)
+                    if (since <= cell[x % Side][y % Side]) return false;
+            }
+            return true;
+        }
+    };
+
     // Replay_Selected keeps a resolved TMP's material for untouched edges.
     // Only an accepted dry depth paint can change RGB/Z in this run and it
     // replaces the material too. Resolved dry overhangs and opaque SHPs test
@@ -4342,11 +4389,12 @@ struct TerrainPacking {
     // both copies of an overhang. An SHP restores the same receiver only
     // between markers, so even a dry paint ends that shorter run.
     // Paired facade markers must match both the gain and the height bytes.
-    // Live overhangs, water, wake, hull, bridge and emission still end both runs.
+    // Only dry diamonds may cross a disjoint ordinary draw. Live water,
+    // wake, hull, bridge and emission still end both runs everywhere.
     bool Fold_Materials(Batch& b, const Surface* source)
     {
         if (!b.reusingTerrain || b.pending.size() > 32768) return false;
-        constexpr unsigned TileBits = 12, SpriteBits = 9, Slots = (1u << TileBits) + (1u << SpriteBits);
+        constexpr unsigned TileBits = 13, SpriteBits = 9, Slots = (1u << TileBits) + (1u << SpriteBits);
         const auto count = unsigned(b.pending.size());
         // Reuse packing storage for one-based slots and two bits per draw.
         // Collisions only miss opportunities. Never rely on a hash match.
@@ -4355,6 +4403,7 @@ struct TerrainPacking {
         // Even repeated aliases cannot cost more comparisons than one byte arena.
         std::size_t budget = H::MaxWords * sizeof(unsigned);
         unsigned first = count, removed = 0, barrier = 0, spriteBarrier = 0;
+        TerrainBarriers covered;
         for (unsigned i = 0; i < count; ++i) {
             const auto& draw = b.pending[i];
             const auto& c = draw.command;
@@ -4366,9 +4415,14 @@ struct TerrainPacking {
             const bool tile = Has_Terrain_Depth(c.mode) && !c.Water_Material() &&
                 (c.Light_Only() || (c.mode == SceneRasterMode::TerrainDepth &&
                     c.voxelSlot == SpriteRasterCommand::NoVoxel && !c.voxelX && !c.voxelY));
-            if ((!sprite && !tile) || draw.target.surface != source || draw.mirror.surface || draw.selection.selected ||
+            if (draw.target.surface != source || draw.mirror.surface || draw.selection.selected ||
                 draw.afterWorld || draw.voxel || draw.actorPass != ECS::ActorPass::None) {
+                covered.global = barrier = spriteBarrier = i + 1;
+                continue;
+            }
+            if (!sprite && !tile) {
                 barrier = spriteBarrier = i + 1;
+                covered.Block(c, barrier);
                 continue;
             }
             const auto key = unsigned(c.x) * 0x9e3779b9u ^ unsigned(c.y) * 0x85ebca77u ^
@@ -4377,7 +4431,7 @@ struct TerrainPacking {
             const auto prev = slot;
             if (c.Light_Only()) slot = i + 1;
             else spriteBarrier = i + 1;
-            if (prev <= (sprite ? spriteBarrier : barrier)) continue;
+            if (sprite ? prev <= spriteBarrier : (prev <= barrier && !covered.Clear(c, prev))) continue;
             const auto old = prev - 1;
             if (!Same_Material(b, b.pending[old].command, c, sprite, budget)) continue;
             if (sprite) {

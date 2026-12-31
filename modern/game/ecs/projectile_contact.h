@@ -54,6 +54,22 @@ struct ProjectileContact {
     bool pierced = false;
     TechnoClass* obstacle = nullptr;
 
+    // Copy the optional scalar before the next extension callback. Old
+    // flight and Bombard providers stop at their respective prefix sizes.
+    static int SnapRadius(const YR_BFlightRulesV1& profile) {
+        if (profile.struct_size<sizeof(YR_BContactRulesV1)) return 0;
+        const int radius=reinterpret_cast<const YR_BContactRulesV1*>(&profile)->target_snap_distance;
+        return radius>0 && radius<=32767*CELL_LEPTON ? radius : 0;
+    }
+
+    // Mix measures an inclusive sphere at the actual contact, without
+    // truncating the distance or altering the projectile's bearing.
+    void SnapToObstacle(const Coord& target,int radius) {
+        if (!clipped || pierced || radius<=0) return;
+        const double x=double(target.X)-end.X,y=double(target.Y)-end.Y,z=double(target.Z)-end.Z;
+        if (x*x+y*y+z*z<=double(radius)*radius) end=target;
+    }
+
     // A nearer solid building supersedes the direct hit from the sweep.
     // Radius-based contacts still use the shortened segment.
     void InterceptedBy(TechnoClass* building) {

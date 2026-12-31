@@ -16,6 +16,126 @@ struct Target final : UnitClass {
     ~Target() override { Class=nullptr; House=nullptr; IsInLimbo=true; }
 };
 
+// The QLTK profile uses the medium armor alias and a very small blast.
+// An impact at the cell boundary misses a stationary vehicle at its center.
+struct Qilin {
+    UnitTypeClass type{"QLTK"};
+    WarheadTypeClass ap{"120mmAP"};
+    WeaponTypeClass gun{"105mmc"};
+    BulletTypeClass shell{"Cannon120mm"}, disabled{"ORD_NO_SNAP"}, through{"ORD_THROUGH"};
+
+    explicit Qilin(CCINIClass& ini,AnimTypeClass& impact) {
+        ini.Put_String("CombatDamage","DirectionalArmor","yes");
+        ini.Put_String("CombatDamage","DirectionalArmor.FrontMultiplier",".95");
+        ini.Put_String("CombatDamage","DirectionalArmor.SideMultiplier","1.05");
+        ini.Put_String("CombatDamage","DirectionalArmor.BackMultiplier","1.15");
+        ini.Put_String(type.Name(),"DirectionalArmor.FrontMultiplier",".75");
+        ini.Put_String(ap.Name(),"Directional","yes");
+        type.MaxStrength=445;
+        type.Armor=ARMOR_MEDIUM;
+        type.IsVoxel=false;
+        type.Weapons[0].Weapon=&gun;
+        ap.SpreadFactor=.3f;
+        ap.PercentAtMax=.5f;
+        ap.MaxAffect=1;
+        ap.ExplosionSet.Add(&impact);
+        ap.PreventScatter=true;
+        ap.Malicious=false;
+        gun.WarheadPtr=&ap;
+        gun.Bullet=&shell;
+        gun.Range=6*CELL_LEPTON;
+        gun.Attack=80;
+        gun.MaxSpeed=MPHType(40);
+        ini.Put_String(gun.Name(),"Projectile",shell.Name());
+        ini.Put_String(gun.Name(),"Warhead",ap.Name());
+        ini.Put_Int(gun.Name(),"Damage",gun.Attack);
+        ini.Put_Int(gun.Name(),"Range",6);
+        ini.Put_Int(gun.Name(),"Speed",40);
+        for (auto* p:{&shell,&disabled,&through}) {
+            const auto* id=p->Name();
+            p->Cluster=1;
+            p->IsInvisible=p->IsSentient=false;
+            p->SubjectToCliffs=p->SubjectToWalls=true;
+            ini.Put_String(id,"Trajectory","Straight");
+            ini.Put_Int(id,"Trajectory.Speed",100);
+            ini.Put_String(id,"ApplyRangeModifiers","yes");
+            ini.Put_Int(id,"Trajectory.DetonationDistance",0);
+            ini.Put_Int(id,"Trajectory.TargetSnapDistance",p==&disabled ? 0:1);
+            ini.Put_String(id,"Trajectory.Straight.PassThrough",p==&through ? "yes":"no");
+            ini.Put_String(id,"Trajectory.LeadTimeCalculate","yes");
+            ini.Put_String(id,"PassThroughVehicles","no");
+            ini.Put_String(id,"PassThroughBuilding","no");
+        }
+    }
+    __declspec(noinline) void CheckShots(HouseClass& owner,Cell at) {
+        CHECK(!owner.Is_Ally(PlayerPtr));
+        CHECK(ap.Versus(type.Armor)==1.);
+        const auto savedFrame=Frame;
+        const auto cap=Rule->MaxDamage;
+        Rule->MaxDamage=1000;
+        Actor shooter,target,blocker;
+        for (auto* u:{&shooter,&target,&blocker}) {
+            u->Class=&type;
+            u->House=u==&shooter ? &owner:PlayerPtr;
+            u->IsActive=u->IsDown=true;
+            u->IsInLimbo=false;
+            u->Strength=type.MaxStrength;
+            u->ArmorBias=u->FirepowerBias=1.;
+        }
+        shooter.Position=Coord(Cell(at.X,at.Y-6));
+        target.Position=Coord(at);
+        blocker.Position=Coord(Cell(at.X,at.Y-2));
+        auto& middle=Map[blocker.PositionCoord];
+        Map[at].OccupierPtr=&target;
+        const int initial=Bullets.Count(),before=Anims.Count();
+        auto fire=[&](BulletTypeClass& projectile,DirType facing,bool intercept,int expected,bool ground=false) {
+            CHECK(projectile.TrajectoryFlags&YR_SHOT_CUSTOM);
+            target.PrimaryFacing.Set(facing);
+            blocker.PrimaryFacing.Set(DIR_N);
+            target.Strength=blocker.Strength=type.MaxStrength;
+            middle.OccupierPtr=intercept ? &blocker : nullptr;
+            gun.Bullet=&projectile;
+            auto* shot=Create_Bullet(&projectile,&target,&shooter,gun.Attack,&ap,40,false);
+            CHECK(shot);
+            shot->Set_Weapon_Type(&gun);
+            // PrimaryFireFLH=375,0,110, facing south. Also test the
+            // native +1 correction for a muzzle on the ground.
+            const Coord muzzle=shooter.PositionCoord+Coord(0,375,ground ? 0:110);
+            CHECK(shot->Unlimbo(muzzle,TVelocity3D<double>(0.,1.,0.)));
+            CHECK(shot->PositionCoord==shot->SourceCoords && shot->SourceCoords.Z==(ground ? 1:110));
+            for (int t=0;t<32 && Bullets.Count()>initial;++t) {
+                shot->AI();
+                if (!t) CHECK(Bullets.Count()==initial+1 && shot->PositionCoord==shot->SourceCoords);
+                ++Frame;
+                Process_Deferred_Deletion();
+            }
+            CHECK(Bullets.Count()==initial && Anims.Count()==before+1);
+            const auto point=Anims[before]->Get_Coord();
+            const auto center=intercept ? blocker.PositionCoord:target.PositionCoord;
+            const int loss=type.MaxStrength-target.Strength,other=type.MaxStrength-blocker.Strength;
+            std::printf("QLTK %s facing=%d intercept=%d ground=%d offset=(%d,%d,%d) damage=%d blocker=%d\n",
+                projectile.Name(),facing.As_Int()&65535,intercept,ground,point.X-center.X,point.Y-center.Y,point.Z-center.Z,loss,other);
+            CHECK(loss==(intercept ? 0:expected) && other==(intercept ? expected:0));
+            CHECK(expected ? point==center : point.X==center.X && point.Y==center.Y-CELL_LEPTON/2);
+            Anims[before]->Delete_Me();
+            Process_Deferred_Deletion();
+            CHECK(Anims.Count()==before);
+        };
+        fire(disabled,DIR_N,false,0);
+        fire(through,DIR_N,false,0);
+        fire(shell,DIR_N,false,60);
+        fire(shell,DIR_E,false,83);
+        fire(shell,DIR_S,false,91);
+        fire(shell,DIR_N,true,60);
+        fire(shell,DIR_N,false,60,true);
+        Map[at].OccupierPtr=middle.OccupierPtr=nullptr;
+        shooter.IsDown=target.IsDown=blocker.IsDown=false;
+        Rule->MaxDamage=cap;
+        Frame=savedFrame;
+        std::puts("PASS QLTK directional hits, intervening target, zero snap and through rounds");
+    }
+};
+
 static void CheckRanks(HouseClass& owner,UnitTypeClass& jet,UnitTypeClass& tank,bool airport)
 {
     using namespace AresRequirements;
@@ -137,6 +257,7 @@ static __declspec(noinline) int Run(HouseTypeClass& country,bool airport)
     BindShell(ini,sub,second,wh,12,last.Name());
     BindShell(ini,last,third,wh,0,nullptr);
 
+    Qilin qilin(ini,fx);
     UnitTypeClass jet("ORD_JET"),tank("ORD_TANK");
     jet.Locomotor=CLSID_JumpjetLocomotion;
     jet.Speed=SPEED_WINGED;
@@ -280,6 +401,7 @@ static __declspec(noinline) int Run(HouseTypeClass& country,bool airport)
     const bool active=GameActive;
     GameActive=true;
     ++ScenarioInit;
+    qilin.CheckShots(source,at);
     const int before=Anims.Count(),cnt=Bullets.Count();
     auto clear=[&] {
         for(int i=before;i<Anims.Count();++i) Anims[i]->Delete_Me();

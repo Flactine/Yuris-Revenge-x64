@@ -813,15 +813,14 @@ static YR::ECS::AnimationOffset AnimBracketOffset(const AnimClass& anim, const R
 	return view.Resolve({origin.X, origin.Y}, fallback, hasShield, shield.offset);
 }
 
-// A one-level remap cannot turn black at alpha zero. Prefer the shaded
-// partner for canopies without an inherited drawer. Custom registries need
-// not contain pairs, so never borrow the next house's color.
-static ConvertClass* AnimationScheme(int index, bool canopy, ConvertClass* fallback = nullptr)
+// A one-level remap cannot turn black at alpha zero. Custom registries
+// need not contain pairs, so never borrow the next house's color.
+static ConvertClass* AnimationScheme(int index, bool shadeRemap, ConvertClass* fallback = nullptr)
 {
 	if (unsigned(index) >= unsigned(ColorSchemes.Count())) return fallback;
 	const auto* scheme = ColorSchemes[index];
 	if (!scheme || !scheme->Converter) return fallback;
-	if (canopy && scheme->IntensityLevels == 1 && index + 1 < ColorSchemes.Count()) {
+	if (shadeRemap && scheme->IntensityLevels == 1 && index + 1 < ColorSchemes.Count()) {
 		const auto* lit = ColorSchemes[index + 1];
 		if (lit && lit->Converter && lit->IntensityLevels > 1 && scheme->Name && lit->Name &&
 			!_stricmp(scheme->Name, lit->Name)) return lit->Converter;
@@ -842,12 +841,17 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 	const bool canopy = OwnerObject && (OwnerObject->Parachute == this ||
 		(Rule && Type == Rule->BombParachute && OwnerObject->RTTI == RTTI_BULLET));
 	if (canopy && !Debug_Map && Map.Is_Shrouded(Center_Coord())) return;
-	if (OwnerObject && OwnerObject->Is_Techno()) {
+	const bool attachedToTechno = OwnerObject && OwnerObject->Is_Techno();
+	if (attachedToTechno) {
 		const auto* owner=static_cast<const TechnoClass*>(OwnerObject);
 		if (owner->MindControlRingAnim==this && (owner->Cloak==CLOAKED || owner->Cloak==UNCLOAKING)) return;
 	}
 	auto draw=GameExtensions::Battle::AnimDraw(*this);
 	if (draw.value==2 || !YR::Display::EffectCurrent(this)) return;
+	// Attached effects can be shifted into the shroud by YDrawOffset or
+	// by the extension's screen offset while the building remains visible.
+	// Let SHAPE_ALPHA mask the actual sprite rows, including partial reveals.
+	const bool shadeRemap = canopy || (attachedToTechno && Type->AltPalette && !IsBuildingAnim && !Type->Tiled);
 #endif
 	Point2D point=inputPoint;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1002,7 +1006,7 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 				convert = AnimDrawer;
 				if (Type->AltPalette) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					convert = AnimationScheme(0, canopy, convert);
+					convert = AnimationScheme(0, shadeRemap, convert);
 #else
 					convert = ColorSchemes[0]->Converter;
 #endif
@@ -1036,7 +1040,7 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 			// would lose the art indices or ignore the per-pixel shroud.
 			// An explicit SPRITE replacement still takes precedence below.
 			const bool inherited = LightConvert && (PaletteName[0] || canopy);
-			if (canopy && !inherited) draw.vz = 1.; // Request the owner's shaded variant.
+			if (shadeRemap && !inherited) draw.vz = 1.; // Request the owner's shaded variant.
 			ConvertClass* paletteOverride = inherited ? convert : GameExtensions::Battle::AnimPalette(draw);
 			// Default remap is a fallback for the ordinary AltPalette path.
 			// Preserve explicit art palettes, cell lighting and particle tint.
@@ -1045,7 +1049,7 @@ void AnimClass::Draw_It(Point2D const & inputPoint, Rect const & cliprect) const
 				const int scheme=GameExtensions::Phase3Rules::UnownedAnimScheme(Type,
 					AnimationInvoker ? AnimationInvoker->House : nullptr);
 				if (!YR::Display::EffectCurrent(this)) return;
-				paletteOverride = AnimationScheme(scheme, canopy);
+				paletteOverride = AnimationScheme(scheme, shadeRemap);
 			}
 			if (paletteOverride) convert=paletteOverride;
 			GameExtensions::Battle::ScaleScope bScale;

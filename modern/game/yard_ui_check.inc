@@ -24,6 +24,7 @@
 #include "game/extensions/formation_pose.h"
 #include "game/extensions/sea_coverage.h"
 #include "game/extensions/heading.h"
+#include "game/extensions/heading_guide.h"
 #include "game/extensions/flight_path.h"
 #include "game/extensions/air_intercept.h"
 #include "game/extensions/transport_geometry.h"
@@ -33,6 +34,84 @@
 #include "game/extensions/unit_runtime.h"
 #include "event.h"
 #include "game/extensions/rules_session.h"
+
+static void CheckHeadingGuide()
+{
+    namespace Art=GameExtensions::Heading::GuideArt;
+    const auto& s=Art::DefaultStyle;
+    auto broken=s;
+    broken.pulse_ms=0;
+    auto shortStyle=s;
+    --shortStyle.struct_size;
+    Verify(Art::Valid(s) && !Art::Valid(broken) && !Art::Valid(shortStyle),
+        "heading rejects truncated or zero-duration styles");
+    Verify(Art::Arrow(s,0,0)==0x869df8ebu && Art::Arrow(s,200,0)==0xe09df8ebu &&
+        Art::Arrow(s,200,1)==s.arrow_argb && Art::Arrow(s,600,1)==0xe09df8ebu &&
+        Art::Arrow(s,1000,2)==0xe09df8ebu && Art::Arrow(s,1400,3)==0xe09df8ebu,
+        "heading pulses from the anchor every 400 ms and repeats every three arrows");
+    const Coord origin(128,128,0);
+    auto pattern=[&](int cells,double scale,int expected,int expectedTip) {
+        int rails=0,wings=0;
+        double tip=0;
+        Art::Pattern(origin,Coord(128+cells*CELL_LEPTON,128,0),scale,s,200,
+            [&](const Art::Polygon& p,uint32_t ink){
+                if (ink==s.rail_argb) ++rails;
+                else if (!wings++) tip=p.v[0].x;
+            });
+        // Projection uses integer world coordinates even for fractional pitches.
+        return rails==(cells ? 2 : 0) && wings==2*expected && std::lround(tip)==expectedTip;
+    };
+    Verify(pattern(0,2,0,0) && pattern(1,2,1,352) && pattern(5,2,1,1248) &&
+        pattern(15,2,3,1248) && pattern(15,1,6,688),
+        "heading short drags fit the gap and scale two keeps the first chevron fixed");
+    struct Grid {
+        CellClass left,right;
+        Grid() {
+            left.CellID=Cell(0,0); right.CellID=Cell(1,0);
+            left.Height=right.Height=0;
+            left.IsUnderBridge=right.IsUnderBridge=false;
+        }
+        const CellClass* Find(int x,int y) const {
+            return y || unsigned(x)>1 ? nullptr : x ? &right : &left;
+        }
+        bool Playable(const CellClass&) const { return true; }
+        Point2D Project(const Coord& pos) const { return {pos.X/4,pos.Y/4}; }
+    } grid;
+    grid.right.Height=2;
+    Verify(Art::Subdivide(grid,grid.left) && Art::HeightAt(grid,grid.left,256,128,true)==LEVEL_LEPTON_H &&
+        Art::HeightAt(grid,grid.right,256,128,true)==LEVEL_LEPTON_H,
+        "heading both sides of a cliff meet at the same interpolated height");
+    grid.right.IsUnderBridge=true;
+    Verify(!Art::Subdivide(grid,grid.left) && Art::HeightAt(grid,grid.left,256,128,true)==0 &&
+        Art::HeightAt(grid,grid.right,256,128,true)==2*LEVEL_LEPTON_H+BRIDGE_LEPTON_HEIGHT,
+        "heading bridge height stays independent of adjacent ground");
+    grid.right.IsUnderBridge=false;
+    grid.right.Height=1;
+    grid.left.Ramp=decltype(grid.left.Ramp)(1);
+    Verify(Art::HeightAt(grid,grid.left,256,128,true)==grid.left.Get_Height(Point2D(255,128)) &&
+        Art::HeightAt(grid,grid.left,129,128,true)==grid.left.Get_Height(Point2D(129,128)),
+        "heading samples native continuous ramps without wrapping the far edge");
+    Art::Canvas canvas;
+    canvas.Begin(88,59);
+    Art::Pattern(origin,Coord(384,128,0),2,s,200,
+        [&](const Art::Polygon& p,uint32_t ink){Art::Terrain(canvas,grid,p,ink);});
+    canvas.Anchor({32,32});
+    std::array<uint32_t,88*59> image{};
+    bool clip=true,rail=false,wing=false;
+    canvas.Paint([&](int x,int y,int w,int h,const uint32_t* pixels){
+        if (x<0 || y<0 || x+w>88 || y+h>59) {clip=false;return;}
+        for (int i=0;i<h;++i) for (int j=0;j<w;++j) {
+            const auto ink=pixels[i*w+j];
+            image[(y+i)*88+x+j]=ink;
+            rail|=ink==s.rail_argb;
+            wing|=ink==Art::Arrow(s,200,0);
+        }
+    });
+    Verify(clip && rail && wing && image[27*88+32]==0xff60ffe7u && !image[32*88+32],
+        "heading clipped raster contains both translucent layers and a hollow diamond");
+    canvas.Begin(16,16);
+    Verify(canvas.Empty(),"heading clears the previous footprint on resize");
+}
 
 static void CheckControlAndResources(HouseClass& player)
 {
@@ -446,6 +525,7 @@ static void CheckControlAndResources(HouseClass& player)
         Heading::GuideScale("2.5x")==1. && Heading::GuideScale("2.5")==2.5 &&
         Heading::GuideScale("0")==.25 && Heading::GuideScale("5")==4.,
         "guide scale rejects malformed input and clamps authored values");
+    CheckHeadingGuide();
     {
         using Links=GameExtensions::Environment::WaterLinks;
         using GameExtensions::Environment::DeckTile;

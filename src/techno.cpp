@@ -4136,23 +4136,37 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// An idle repair vehicle can service anything its selected weapon
+		// reaches. Zero delegates to In_Range without starting a pursuit.
+		const bool repairGuard = RTTI == RTTI_UNIT && heals && CurrentMission == MISSION_GUARD && (method & THREAT_RANGE);
+		if (repairGuard) {
+			range = 0;
+		} else
+#endif
 		if (Combat_Damage(-1) < 0 && CurrentMission == MISSION_GUARD) {
 			range = CELL_LEPTON * 2;
 		}
 
 		int crange = range / CELL_LEPTON;
 		if (range == 0) {
+			int reach;
 			if (Has_Turret_Weapons() && !Techno_Type_Class()->IsGattling) {
-				crange = Weapon_Range(CurrentWeaponNumber) / CELL_LEPTON;
+				reach = Weapon_Range(CurrentWeaponNumber);
 			} else if (Techno_Type_Class()->Underwater && Techno_Type_Class()->Organic && Techno_Type_Class()->IsSelfHealing) {
-				crange = Techno_Type_Class()->ThreatRange / CELL_LEPTON;
+				reach = Techno_Type_Class()->ThreatRange;
 			} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				crange = (std::max)(Weapon_Range(0), Weapon_Range(1)) / CELL_LEPTON;
+				reach = (std::max)(Weapon_Range(0), Weapon_Range(1));
 #else
-				crange = MAX(Weapon_Range(0), Weapon_Range(1)) / CELL_LEPTON;
+				reach = MAX(Weapon_Range(0), Weapon_Range(1));
 #endif
 			}
+			crange = reach / CELL_LEPTON;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A target 4.5 cells away may already occupy the fifth cell.
+			if (repairGuard && reach % CELL_LEPTON > 0) ++crange;
+#endif
 			crange = crange + Techno_Type_Class()->AirRangeBonus / CELL_LEPTON + 1;
 		}
 		Cell cell = coord.As_Cell();

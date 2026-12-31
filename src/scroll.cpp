@@ -227,6 +227,10 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 		if (unsigned(slot) >= unsigned(SuperWeaponTypes.Count()) || !Map.In_Radar(cell))
 			return ACTION_NO_FORCE_SHIELD;
 		auto *type = SuperWeaponTypes[slot];
+		if (GameExtensions::Heading::AwaitingDirection()) {
+			AresSW::ResetHover();
+			return ACTION_NONE;
+		}
 		if (!check_fog) AresSW::ResetHover();
 		return type->What_Action(cell, object);
 	}
@@ -583,6 +587,46 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, WPARAM & wParam, LP
 void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG & lParam)
 #endif
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A cancelled gesture owns its matching release. Never turn the same
+	// button pair into a formation, a planner click or an options hotkey.
+	static bool headingLeft=false,headingRight=false,headingEscape=false;
+	if (message==WM_CANCELMODE || message==WM_KILLFOCUS) {
+		headingLeft=headingRight=headingEscape=false;
+		GameExtensions::Heading::CancelAim();
+	}
+	if (message==WM_LBUTTONDOWN || message==WM_LBUTTONDBLCLK) headingLeft=false;
+	if (message==WM_LBUTTONDBLCLK && GameExtensions::Heading::AwaitingDirection()) message=WM_LBUTTONDOWN;
+	if (message==WM_LBUTTONUP && headingLeft) {
+		headingLeft=false;
+		if (!GameExtensions::Heading::Dragging()) {
+			message=WM_NULL;
+			return;
+		}
+	}
+	if (message==WM_CAPTURECHANGED && reinterpret_cast<HWND>(lParam)!=MainWindow &&
+		GameExtensions::Heading::Dragging()) GameExtensions::Heading::CancelAim();
+	if ((message==WM_KEYDOWN || message==WM_KEYUP) && wParam==VK_ESCAPE) {
+		if (message==WM_KEYDOWN && !(lParam&(1L<<30))) headingEscape=GameExtensions::Heading::CancelAim();
+		if (headingEscape) {
+			if (message==WM_KEYUP) headingEscape=false;
+			message=WM_NULL;
+			return;
+		}
+	}
+	if (message==WM_RBUTTONDOWN || message==WM_RBUTTONDBLCLK) {
+		headingRight=GameExtensions::Heading::CancelAim();
+		if (headingRight) {
+			if (IsMouseDown) Abort_Drag_Select();
+			message=WM_NULL;
+			return;
+		}
+	} else if (message==WM_RBUTTONUP && headingRight) {
+		headingRight=false;
+		message=WM_NULL;
+		return;
+	}
+#endif
 	if (TacticalActive == false) {
 		return;
 	}
@@ -611,16 +655,20 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		!YR::Display::battleCapture.Accepts(pressedView);
 	if (WindowPresentation::Cancels_Game_Pointer(message, wParam) || changed) {
 		Inertia = 0;
+		GameExtensions::Heading::CancelAim();
 		if (GameExtensions::Heading::Forming()) GameExtensions::Heading::Cancel();
 		if (IsDragOperation) Set_Default_Mouse(MOUSE_NORMAL, false);
 		IsCoastScrollAllowed = IsDragOperation = false;
 		if (IsMouseDown) Abort_Drag_Select();
 		if (!changed || (message != WM_LBUTTONDOWN && message != WM_RBUTTONDOWN)) return;
 	}
-	if (!IsMouseDown && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN))
+	if (!IsMouseDown && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message==WM_LBUTTONDBLCLK))
 		pressedView = YR::Display::battleCapture.Input();
 #endif
 	if (UserInputLocked != false && message != WM_CAPTURECHANGED) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Heading::CancelAim();
+#endif
 		return;
 	}
 
@@ -631,6 +679,35 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 	bool shadow;
 	Point2D point;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (GameExtensions::Heading::Dragging()) {
+		const auto p=MAKEPOINTS(lParam);
+		if (message==WM_MOUSEMOVE) GameExtensions::Heading::MovePointer(p.x,p.y);
+		else if (message==WM_LBUTTONUP) {
+			const Point2D pos(p.x-TacticalRect.X,p.y-TacticalRect.Y);
+			const bool picked=!GameExtensions::UIInput(0,p.x,p.y) &&
+				Resolve_Point(pos,cell,coord,object,fog,shadow);
+			GameExtensions::Heading::Release(picked ? cell : CELL_NONE);
+			IsMouseDown=false;
+			message=WM_NULL;
+			if (GetCapture()==MainWindow) ReleaseCapture();
+		}
+		return;
+	}
+	if ((message==WM_LBUTTONDOWN || message==WM_LBUTTONDBLCLK) && !IsMouseDown && GameExtensions::Heading::WantsDrag()) {
+		const auto p=MAKEPOINTS(lParam);
+		const Point2D pos(p.x-TacticalRect.X,p.y-TacticalRect.Y);
+		if (Resolve_Point(pos,cell,coord,object,fog,shadow)) {
+			headingLeft=true;
+			message=WM_NULL;
+			GameExtensions::Heading::Press(cell,What_Action(cell,object,false),p.x,p.y);
+			if (GameExtensions::Heading::Dragging()) {
+				AresSW::ResetHover();
+				IsMouseDown=true;
+				SetCapture(MainWindow);
+			}
+			return;
+		}
+	}
 	// This gesture never starts native capture. Consume only its matching
 	// release so the planner cannot also select, connect or delete a node.
 	static bool deploymentPress=false;
@@ -708,7 +785,6 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 					if (GameExtensions::MouseMode() == YR_MOUSE_RIGHT && Modern_Right_Click_Orders()
 						&& action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT) action = ACTION_NONE;
 					Map.Mouse_Left_Up(cell, shadow, object, action);
-					if (Map.IsTargettingMode!=SUPER_NONE) GameExtensions::Heading::Press(cell,action);
 #else
 					Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
 #endif
@@ -830,9 +906,6 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		}
 
 		case WM_CAPTURECHANGED:
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			GameExtensions::Heading::Release();
-#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (reinterpret_cast<HWND>(lParam) != MainWindow && IsMouseDown == true) {
 #else

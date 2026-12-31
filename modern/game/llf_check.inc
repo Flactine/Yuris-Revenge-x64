@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/llf.h"
+#include "game/extensions/heading.h"
 #include "mixfile.h"
 #include "crc.h"
 #include "cd.h"
@@ -80,7 +81,7 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
     CD::Set_Required_Disk(DISK_LOCAL);
     if (write("base.csf", base) && write("stringtable99.csf", patch) &&
         write("stringtable00.llf", std::string("Name:Base: LLF\nWinner: low")) &&
-        write("stringtable99.llf", std::string("Winner: high\nTXT_RELEASE_NOTE: beta\nYRHUD:Reset: test\nYRHUD:Off: \nTXT_HK_APPLY: \xe5\xba\x94\xe7\x94\xa8")) &&
+        write("stringtable99.llf", std::string("Winner: high\nTXT_RELEASE_NOTE: beta\nYRHUD:Reset: test\nYRHUD:Off: \nTXT_HK_APPLY: \xe5\xba\x94\xe7\x94\xa8\nMSG:DirectionalSW_Bearing: Aim here")) &&
         write("language-test.mix", mix)) {
         MixFileClass archive("language-test.mix", nullptr);
         auto lookup = [](const char* key) {
@@ -93,11 +94,15 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
         const auto revision = AresCSF::TextRevision();
         Check(!wcscmp(AresCSF::CommandText("TXT_HK_APPLY",L"Apply",L"fallback"),L"\u5e94\u7528"),
             "hotkey labels use the LLF translation ahead of either language fallback");
+        using GameExtensions::Heading::BearingPrompt;
+        Check(!wcscmp(BearingPrompt(),L"Aim here"),"heading prompt accepts an LLF translation");
         Check(!wcscmp(AresCSF::OptionalText("YRHUD:Reset", L"Reset"), L"test") &&
             !wcscmp(AresCSF::OptionalText("YRHUD:Off", L"OFF"), L"OFF") &&
             !wcscmp(AresCSF::OptionalText("YRHUD:On", L"ON"), L"ON"),
             "HUD uses LLF entries and English for missing or empty labels");
         StringTable::Unload();
+        constexpr auto english=L"Choose the flight direction. Right-click to cancel.";
+        Check(!wcscmp(BearingPrompt(),english),"heading prompt without any language table");
         Check(revision != AresCSF::TextRevision() &&
             !wcscmp(AresCSF::OptionalText("YRHUD:Reset", L"Reset"), L"Reset"),
             "HUD pixels expire with the language table");
@@ -105,6 +110,14 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
         DeleteFileA("stringtable99.llf");
         Check(StringTable::LoadFile("base.str") && lookup("Name:Base") == L"New" &&
             lookup("Winner") == L"MIX" && !AresReleaseNote, "LLF unload drops old overrides before reload");
+        Check(!wcscmp(BearingPrompt(),english),"heading prompt English fallback");
+        StringTable::Unload();
+        auto chinese=base;
+        const CSFLanguages language=CSF_CHINESE;
+        std::memcpy(chinese.data()+offsetof(CSFHeader,Language),&language,sizeof(language));
+        Check(write("base.csf",chinese) && StringTable::LoadFile("base.str") &&
+            !wcscmp(BearingPrompt(),L"\u8bf7\u9009\u62e9\u98de\u673a\u98de\u5f80\u7684\u65b9\u5411\uff08\u53f3\u952e\u53d6\u6d88\uff09"),
+            "heading prompt Chinese fallback");
         StringTable::Unload();
     } else Check(false, "write LLF fixture");
     CD::Set_Required_Disk(disk);

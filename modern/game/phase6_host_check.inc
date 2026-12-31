@@ -33,6 +33,8 @@ namespace GameExtensions::Shield { void Warhead(const YR_SidebarConfigV2&,const 
 #include "voc.h"
 #include "keyboard.h"
 #include "_keyboar.h"
+#include "_xmouse.h"
+#include "shapeset.h"
 #include "event.h"
 #include "queue.h"
 #include "audbag.h"
@@ -295,6 +297,137 @@ void CheckUpgradeQueue() {
         v->draw(v->context); return -2;
     };
     Verify(step(corrupt) && w.batch==-2 && ctx.draws==7,"K5.3 decline after draw is terminal");
+}
+static void CheckHeadingInput(HouseClass& owner,bool provider)
+{
+    using namespace GameExtensions;
+    if (!provider) {
+        Verify(!Heading::Begin() && !Heading::WantsDrag() && !Heading::AwaitingDirection(),
+            "heading unavailable without the directional service");
+        return;
+    }
+    // Use the actual service, command queue and tactical release handler
+    // without moving the system pointer, creating a window or capturing input.
+    struct Pointer final : Mouse {
+        void Set_Cursor(const Point2D&,const ShapeSet*,int) override {}
+        bool Is_Hidden() const override { return false; }
+        void Hide_Mouse() override {}
+        void Show_Mouse() override {}
+        void Release_Mouse() override {}
+        void Capture_Mouse() override {}
+        bool Is_Captured() const override { return false; }
+        void Conditional_Hide_Mouse(Rect) override {}
+        void Conditional_Show_Mouse() override {}
+        int Get_Mouse_State() const override { return 0; }
+        int Get_Mouse_X() const override { return 0; }
+        int Get_Mouse_Y() const override { return 0; }
+        Point2D Get_Mouse_Point() const override { return {}; }
+        void Set_Mouse_Point(int,int) override {}
+        void Draw_Mouse(Surface*,bool) override {}
+        void Erase_Mouse(Surface*,bool) override {}
+        void Convert_Coordinate(int&,int&) const override {}
+    } pointer;
+    struct Shapes final : ShapeSet {
+        Shapes() { Flags=0; Width=40; Height=36; Count=512; }
+    } shapes;
+    struct Click : MouseClass {
+        static void Release(Cell cell,ActionType action) {
+            (Map.*&Click::Mouse_Left_Release)(COORD_NONE,cell,nullptr,action,false);
+        }
+    };
+    auto* cursor=MouseCursor;
+    auto* art=MouseClass::MouseShapes;
+    MouseCursor=&pointer;
+    MouseClass::MouseShapes=&shapes;
+    const auto oldMode=Map.IsTargettingMode;
+    const auto oldRect=Map.PlayRect;
+    Map.PlayRect=Rect(0,0,12,12);
+    const int count=owner.SuperWeapon.Count();
+    SuperWeaponTypeClass type("P6_BEARING");
+    type.Type=SUPER_SPY_PLANE;
+    type.Action=ACTION_SPY_PLANE;
+    SuperClass weapon(&type,&owner);
+    Verify(PlayerPtr==&owner && !OutList.Count && count<=type.HeapID,"heading isolated queue and selected slot");
+    while (owner.SuperWeapon.Count()<=type.HeapID) owner.SuperWeapon.Add(&weapon);
+    CCINIClass data;
+    data.Put_String(type.Name(),"SW.Directional","Line");
+    data.Put_String(type.Name(),"SW.Directional.Input","Drag");
+    data.Put_String(type.Name(),"SW.Directional.GuideScale","2");
+    const ConfigView view(&data,nullptr);
+    const Cell first(10,10),second(14,9);
+    auto bind=[&](bool drag) {
+        YR_AirRouteV1 route{};
+        Verify(Heading::Begin() && Policies::AirRoute(view,ConfigEntryExists,type.Name(),route) &&
+            bool(route.drag)==drag,"heading read directional input from the real provider");
+        Heading::BindRoute(type,route);
+        Heading::Type(view,type);
+        Map.IsTargettingMode=type.HeapID;
+    };
+    auto consume=[&] {
+        Verify(OutList.Count==1 && OutList.First().Type==EventClass::SPECIAL_PLACE &&
+            OutList.First().Data.Special.ID==type.HeapID,"heading exactly one native order");
+        const auto& data=OutList.First().Data.Special;
+        Verify(data.Where.X==first.X && data.Where.Y==first.Y &&
+            data.Direction.X==second.X && data.Direction.Y==second.Y &&
+            Map.IsTargettingMode==SUPER_NONE && !Heading::Dragging() && !Heading::AwaitingDirection(),
+            "heading retains the validated target and uses the second cell only for the bearing");
+        OutList.Next();
+    };
+    bind(true);
+    Heading::Press(first,ACTION_NO_FORCE_SHIELD,0,0);
+    Verify(Heading::WantsDrag() && !Heading::Dragging(),"heading disallowed first point stays unarmed");
+    for (const auto& invalid:{first,CELL_NONE}) {
+        Heading::Press(first,type.Action,0,0);
+        Verify(Heading::Dragging() && Map.IsTargettingMode==SUPER_NONE,"heading drag disarms the native cursor");
+        Heading::Release(invalid);
+        Verify(Heading::WantsDrag() && !Heading::Dragging() && !OutList.Count,
+            "heading short or off-map release retries without launching");
+    }
+    auto message=[](UINT msg,WPARAM key=0,LPARAM arg=1) {
+        Map.Message_Handler(nullptr,msg,key,arg);
+        return msg;
+    };
+    for (UINT cancel:{WM_RBUTTONDOWN,WM_KEYDOWN,WM_CAPTURECHANGED,WM_KILLFOCUS}) {
+        Map.IsTargettingMode=type.HeapID;
+        Heading::Press(first,type.Action,0,0);
+        const auto result=message(cancel,cancel==WM_KEYDOWN ? VK_ESCAPE : 0);
+        if (cancel==WM_RBUTTONDOWN) Verify(result==WM_NULL && message(WM_RBUTTONUP)==WM_NULL,
+            "heading consumes both right-button edges");
+        if (cancel==WM_KEYDOWN) Verify(result==WM_NULL && message(WM_KEYUP,VK_ESCAPE)==WM_NULL,
+            "heading Escape does not also open options");
+        Heading::Release(second);
+        Verify(Map.IsTargettingMode==SUPER_NONE && !Heading::Dragging() && !OutList.Count,
+            "heading interrupted drag cannot enqueue a stray order");
+    }
+    Map.IsTargettingMode=type.HeapID;
+    Heading::Press(first,type.Action,0,0);
+    Heading::Release(second);
+    consume();
+    data.Put_String(type.Name(),"SW.Directional.Input","TwoClick");
+    bind(false);
+    Click::Release(first,type.Action);
+    Verify(Heading::AwaitingDirection() && message(WM_KEYDOWN,VK_ESCAPE)==WM_NULL &&
+        message(WM_KEYUP,VK_ESCAPE)==WM_NULL && Map.IsTargettingMode==SUPER_NONE && !OutList.Count,
+        "heading Escape cancels a pending two-click direction");
+    Map.IsTargettingMode=type.HeapID;
+    Click::Release(first,type.Action);
+    Map.IsTargettingMode=SUPER_NONE;
+    Verify(!Heading::AwaitingDirection(),"heading changed tool drops the pending direction");
+    Map.IsTargettingMode=type.HeapID;
+    Verify(!Heading::AwaitingDirection(),"heading reselecting a tool does not restore a stale point");
+    Click::Release(first,type.Action);
+    Verify(Heading::AwaitingDirection() && Map.What_Action(second,nullptr,false)==ACTION_NONE,
+        "heading two-click bearing bypasses the second launch test");
+    Click::Release(first,ACTION_NO_FORCE_SHIELD);
+    Verify(Heading::AwaitingDirection() && !OutList.Count,"heading duplicate second click keeps the first point");
+    Click::Release(second,ACTION_NO_FORCE_SHIELD);
+    consume();
+    Heading::Begin();
+    while (owner.SuperWeapon.Count()>count) owner.SuperWeapon.Delete_Index(owner.SuperWeapon.Count()-1);
+    Map.IsTargettingMode=oldMode;
+    Map.PlayRect=oldRect;
+    MouseClass::MouseShapes=art;
+    MouseCursor=cursor;
 }
 bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const wchar_t* ka) {
     using namespace GameExtensions;
@@ -1006,6 +1139,7 @@ bool OfficialMatrix(HouseClass& owner,CCINIClass& rules,const wchar_t* ph,const 
             Verify(start.Begin(GAME_NORMAL),"official offline scenario begins");
             start.Commit();
             Verify(BeginRules(view) && RulesActive(),"official scenario binding");
+            CheckHeadingInput(owner,k);
             if (grindCheck && !orphan) {
                 const bool active=site.IsActive,limbo=site.IsInLimbo,enabled=grinder.Grinding;
                 const int strength=site.Strength;

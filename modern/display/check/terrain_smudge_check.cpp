@@ -972,6 +972,49 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         batch.pending.back().command.firstRow == edgeCopy.command.firstRow);
     CHECK(publishTerrain() && Compare_GPU(rebuilt, device, context, expected, true));
 
+    // A distant sprite cannot affect the diamond. Interleave so that
+    // no two markers are adjacent and the old global barrier would drop
+    // the entire viewport. An actual overlap, a facade in the same column
+    // and an unrelated wet tile must still separate identical markers.
+    CHECK(!Begin_Terrain_Frame(view, false));
+    const auto beforeLocal = batch.pending.size();
+    auto farBody = body, facade = body, wet = coast;
+    farBody.command.x += 192;
+    farBody.target.pixels += 192;
+    farBody.target.depth += 192;
+    farBody.target.alpha += 192;
+    facade.command.y += 128;
+    facade.target.pixels += 128 * (tile.Stride() / 2);
+    facade.target.depth += 128 * view.Width;
+    facade.target.alpha += 128 * view.Width;
+    facade.command.Set_Water_Line(0);
+    // Keep the real footprints, with a transparent index, so the image
+    // reference stays unchanged even on CPU replay and device recovery.
+    facade.command.firstRow = farBody.command.firstRow = unsigned(batch.rows.size());
+    batch.rows.push_back({unsigned(batch.bytes.size() * 4), 1, SpriteRasterRow::FlatDepth, 107});
+    batch.bytes.push_back(0);
+    wet.command.x += 192;
+    wet.target.pixels += 192;
+    wet.target.depth += 192;
+    wet.target.alpha += 192;
+    batch.pending.insert(batch.pending.end(), {coast, dry, body, duplicate, facade, dry, wet, duplicate});
+    for (unsigned i = 0; i < repetitions; ++i)
+        batch.pending.insert(batch.pending.end(), {farBody, i % 2 ? duplicate : dry});
+    batch.pending.push_back(tilePaint);
+    CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Growth && draw(0, 0));
+    CHECK(batch.pending.size() == beforeLocal + 8 + repetitions &&
+        batch.pending[beforeLocal + 1].command.firstRow == dry.command.firstRow &&
+        batch.pending[beforeLocal + 3].command.firstRow == duplicate.command.firstRow &&
+        batch.pending[beforeLocal + 5].command.firstRow == dry.command.firstRow &&
+        batch.pending[beforeLocal + 6].command.Water_Material() && batch.pending.back().retainTerrainMaterial);
+    for (unsigned i = 0; i < repetitions; ++i)
+        CHECK(batch.pending[beforeLocal + 7 + i].command.x == farBody.command.x);
+    CHECK(publishTerrain() && Compare_GPU(rebuilt, device, context, expected, true));
+    Release_Sprite_Device();
+    Dx11SpriteRaster localRaster;
+    CHECK(Compare_GPU(localRaster, device, context, expected, true));
+    std::puts("PASS local terrain blockers, reflected columns, shore barrier and equal clipped rows.");
+
     // An otherwise identical SHP bound to another Z sample must still
     // invalidate the retained mapping on the tile -> composite copy.
     CHECK(!Begin_Terrain_Frame(view, false));

@@ -9,6 +9,7 @@
 #include "game/file_names.h"
 #include "game/window_title.h"
 #include "game/extensions/gesture_pixels.h"
+#include "game/extensions/heading.h"
 #include "game/extensions/yrpp_b_commands.h"
 #include "game/spawn_playback.h"
 #include "keyboard.h"
@@ -490,7 +491,19 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		const bool press = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK
 			|| message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK
 			|| message == WM_MBUTTONDOWN || message == WM_MBUTTONDBLCLK;
+		const bool leftPress = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
 #if defined(YR_X64_DX11)
+		// A two-click direction can be waiting without owning pointer
+		// capture. Clear it before another panel consumes the new press.
+		if (press && (GameExtensions::Heading::Dragging() || GameExtensions::Heading::AwaitingDirection())) {
+			if (message==WM_RBUTTONDOWN || message==WM_RBUTTONDBLCLK) {
+				Map.Message_Handler(hwnd,message,wParam,lParam);
+				return 0;
+			}
+			if (leftPress && !GameExtensions::Heading::Dragging() &&
+				(!mouse.inside || !YR::Display::Battlefield_Contains(mouse.logical.x,mouse.logical.y) ||
+				lighting.Contains(mouse.logical.x,mouse.logical.y))) GameExtensions::Heading::CancelAim();
+		}
 		// Do not aim a new press through the previous view's layout. A
 		// release still goes to its owner so capture and drags can unwind.
 		if (press && GameActive && ScenarioActive && TacticalActive && !SpecialDialog &&
@@ -549,7 +562,6 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			YR::Display::Pick_Grid_Control(mouse.inside ? mouse.logical.x : -1, mouse.inside ? mouse.logical.y : -1,
 				(GetKeyState(VK_MENU) & 0x8000) != 0, right, message == WM_LBUTTONUP)) return 0;
 #endif
-		const bool leftPress = message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK;
 		if ((leftPress || message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK) &&
 			GameActive && Keyboard && !GetCapture() && !WS_Top_Window()) {
 #if defined(YR_X64_DX11)
@@ -557,6 +569,8 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			const auto origin = YR::Display::battleCapture.Input();
 #endif
 			const bool handled = GameExtensions::UIInput(leftPress ? KN_LMOUSE : KN_RMOUSE, mouse.logical.x, mouse.logical.y);
+			if (handled && leftPress && GameExtensions::Heading::AwaitingDirection())
+				GameExtensions::Heading::CancelAim();
 #if defined(YR_X64_DX11)
 			// Even an unhandled press cannot fall through to a *new* map.
 			if (origin != YR::Display::battleCapture.Input() || (handled && !YR::Display::battleCapture.Accepts(origin))) {
@@ -573,7 +587,11 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 				return 0;
 			}
 		}
-		LPARAM logical_position = MAKELPARAM(mouse.logical.x, mouse.logical.y);
+		// Captured events are normally clamped to the viewport. The black
+		// margin cannot specify a flight direction on the nearest map tile.
+		const bool outsideAim=!mouse.inside && (message==WM_MOUSEMOVE || message==WM_LBUTTONUP) &&
+			(GameExtensions::Heading::Dragging() || GameExtensions::Heading::AwaitingDirection());
+		LPARAM logical_position = outsideAim ? MAKELPARAM(-1,-1) : MAKELPARAM(mouse.logical.x, mouse.logical.y);
 		Map.Message_Handler(hwnd, message, wParam, logical_position);
 		// Keyboard input maps the client position through WWMouseClass separately.
 		keyboard_position = MAKELPARAM(mouse.client.x, mouse.client.y);
