@@ -825,6 +825,172 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     }
     CHECK(!batch.terrain.tile && batch.pending.size() == over && batch.pending[4].command.Light_Only() &&
         !batch.pending[5].retainTerrainMaterial && Begin_Terrain_Frame(view, false));
+
+    // CPU access leaves TMP and SHP material records interleaved. Repeated
+    // clips have fresh row numbers, even when they address the same samples.
+    CHECK(start());
+    art.fill(1);
+    z.fill(7);
+    {
+        TerrainBatchScope terrain(&tile);
+        TerrainCaptureGuard capture(tile, true);
+        auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+        CHECK(pixels && capture && captureTile(pixels, 40, 100) && tile.Unlock());
+    }
+    CHECK(draw(0, 0) && publishTerrain());
+    for (int y = 0; y < world.Height; ++y) std::fill_n(expected.data() + y * 800, world.Width, 0xffff0000u);
+    for (int y = 0; y < TerrainDiamondRows; ++y) {
+        const auto& row = diamond.rows[y];
+        std::fill_n(expected.data() + (view.Y + y) * 800 + 40 + row.firstColumn, row.pixelCount, 0x006b1234u);
+    }
+    CHECK(Compare_GPU(rebuilt, device, context, expected, true));
+    CHECK(!Begin_Terrain_Frame(view, false) && batch.pending.size() == 1);
+    const auto interleavedId = batch.terrain.id;
+    auto dry = batch.pending.front();
+    dry.command.voxelY = SpriteRasterCommand::MaterializedLight;
+    const auto spansCopy = batch.rows;
+    CHECK(spansCopy.size() == TerrainDiamondRows);
+    auto duplicate = dry, different = dry;
+    duplicate.command.firstRow = unsigned(batch.rows.size());
+    batch.rows.insert(batch.rows.end(), spansCopy.begin(), spansCopy.end());
+    different.command.firstRow = unsigned(batch.rows.size());
+    batch.rows.insert(batch.rows.end(), spansCopy.begin(), spansCopy.end());
+    ++batch.rows.back().firstColumn; // Same position, different coverage in the last span.
+    auto body = dry;
+    body.command = {68, view.Y, 1, 1, unsigned(batch.rows.size()), dry.command.shadeOffset,
+        dry.command.paletteOffset, 107, 0, SceneRasterMode::IndexedSprite, 1};
+    body.target.pixels += 28;
+    body.target.depth += 28;
+    body.target.alpha += 28;
+    batch.rows.push_back({spansCopy.front().rleOffset, 1, SpriteRasterRow::FlatDepth, 107});
+    auto receiver = body;
+    receiver.command.voxelX = SpriteRasterCommand::MaterializedLight;
+    // Only a resolved SHP may be crossed. A real sprite is a barrier even
+    // when it happens to fail the depth test in this particular frame.
+    auto changedBody = receiver;
+    changedBody.command.firstRow = unsigned(batch.rows.size());
+    batch.rows.push_back({unsigned(batch.bytes.size() * 4), 1, SpriteRasterRow::FlatDepth, 107});
+    batch.bytes.push_back(2); // Same bounds and palette, different index.
+    batch.pending.insert(batch.pending.end(), {dry, receiver, different, changedBody, dry, body});
+    constexpr unsigned repetitions = 520;
+    for (unsigned i = 0; i < repetitions; ++i) {
+        batch.pending.push_back(i % 2 ? duplicate : dry);
+        batch.pending.push_back(receiver);
+    }
+    CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Growth);
+    CHECK(draw(0, 0) && batch.terrain.id == interleavedId && batch.terrain.initialCommands == 1);
+    CHECK(batch.pending.size() == 9 && batch.terrain.publishedPrefix == 1);
+    CHECK(batch.pending[1].command.Light_Only() && batch.pending[3].command.firstRow == different.command.firstRow &&
+        batch.pending[5].command.Light_Only() && !batch.pending[6].command.Light_Only());
+    CHECK(batch.pending[2].command.firstRow == receiver.command.firstRow &&
+        batch.pending[4].command.firstRow == changedBody.command.firstRow &&
+        batch.pending[7].command.firstRow == duplicate.command.firstRow &&
+        batch.pending[8].command.firstRow == receiver.command.firstRow);
+    CHECK(publishTerrain() && Compare_GPU(rebuilt, device, context, expected, true));
+
+    // Clipped RLE records also duplicate the encoded bytes and Z shape.
+    // Preserve distinct depth samples and both sides of a real TMP paint.
+    CHECK(!Begin_Terrain_Frame(view, false));
+    const auto rle = [&](unsigned char zSample) {
+        auto d = receiver;
+        d.command.mode = SceneRasterMode::LitSprite;
+        d.command.firstRow = unsigned(batch.rows.size());
+        const unsigned index = unsigned(batch.bytes.size() * 4);
+        batch.bytes.push_back(1);
+        batch.bytes.push_back(zSample);
+        batch.rows.push_back({index, 1, index + 4, 107});
+        return d;
+    };
+    const auto flat = rle(0), raised = rle(1), copy = rle(0);
+    const auto tilePaint = batch.pending.front();
+    batch.pending.insert(batch.pending.end(), {flat, raised, copy, tilePaint});
+    for (unsigned i = 0; i < repetitions; ++i)
+        batch.pending.insert(batch.pending.end(), {flat, copy});
+    CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Growth && draw(0, 0));
+    // The equal tile paint also inherits the earlier dry marker at slot 7.
+    CHECK(batch.pending.size() == 13 && batch.pending[7].command.firstRow == receiver.command.firstRow &&
+        batch.pending[8].command.firstRow == flat.command.firstRow && batch.pending[9].command.firstRow == raised.command.firstRow &&
+        batch.pending[10].command.firstRow == copy.command.firstRow && !batch.pending[11].command.Light_Only() &&
+        batch.pending[11].retainTerrainMaterial && batch.pending[12].command.firstRow == copy.command.firstRow);
+    CHECK(publishTerrain() && Compare_GPU(rebuilt, device, context, expected, true));
+
+    // A measured wall has a separate gain/height plane. A one-byte height
+    // change must survive even with the same image, Z, tint and measurement.
+    CHECK(!Begin_Terrain_Frame(view, false));
+    const auto beforeWalls = batch.pending.size();
+    const auto wall = [&](unsigned height) {
+        auto d = receiver;
+        d.command.lightStride = SpriteRasterCommand::PairedLight | SpriteRasterCommand::MeasureOnly | 2u;
+        d.command.lightOffset = unsigned(batch.bytes.size() * 4);
+        batch.bytes.push_back(128u | (height << 8));
+        return d;
+    };
+    const auto low = wall(45), high = wall(46), lowCopy = wall(45);
+    batch.pending.insert(batch.pending.end(), {low, high});
+    for (unsigned i = 0; i < repetitions; ++i)
+        batch.pending.insert(batch.pending.end(), {low, lowCopy});
+    CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Growth && draw(0, 0));
+    CHECK(batch.terrain.tile && batch.pending.size() == beforeWalls + 3 &&
+        batch.pending[beforeWalls].command.lightOffset == low.command.lightOffset &&
+        batch.pending[beforeWalls + 1].command.lightOffset == high.command.lightOffset &&
+        batch.pending.back().command.lightOffset == lowCopy.command.lightOffset);
+    CHECK(publishTerrain() && Compare_GPU(rebuilt, device, context, expected, true));
+
+    // Dry overhangs have transparent holes and fresh source spans. Cross a
+    // resolved extra, never its actual paint or a shore marker. The clipped
+    // span starts at column one but each Z array starts at its own offset.
+    CHECK(!Begin_Terrain_Frame(view, false));
+    const auto beforeExtras = batch.pending.size();
+    const auto overhang = [&](unsigned index, unsigned sample) {
+        auto d = body;
+        d.command.mode = SceneRasterMode::TerrainExtraDepth;
+        d.command.voxelY = SpriteRasterCommand::MaterializedLight;
+        d.command.width = 3;
+        d.command.baseZ = 100;
+        d.command.firstRow = unsigned(batch.rows.size());
+        const unsigned offset = unsigned(batch.bytes.size() * 4);
+        batch.bytes.push_back(index << 8);
+        batch.bytes.push_back(sample << 8);
+        batch.rows.push_back({offset, 2, offset + 4, 0, 0, 1, 2});
+        return d;
+    };
+    auto extraPaint = overhang(0, 0), coast = dry;
+    extraPaint.command.voxelY = 0;
+    coast.command.tint = SpriteRasterCommand::Tile_Material(10);
+    const auto edge = overhang(1, 7), edgeCopy = overhang(1, 7);
+    const auto altIndex = overhang(2, 7), altZ = overhang(1, 8);
+    batch.pending.insert(batch.pending.end(), {extraPaint, edge, altIndex, altZ, edge, coast, edge, extraPaint});
+    for (unsigned i = 0; i < repetitions / 2; ++i)
+        batch.pending.insert(batch.pending.end(), {dry, edge, duplicate, edgeCopy});
+    CHECK(batch.terrain.Pressure(batch) == TerrainHistory::Growth && draw(0, 0));
+    CHECK(batch.pending.size() == beforeExtras + 10 &&
+        batch.pending[beforeExtras + 2].command.firstRow == altIndex.command.firstRow &&
+        batch.pending[beforeExtras + 3].command.firstRow == altZ.command.firstRow &&
+        batch.pending[beforeExtras + 5].command.Water_Material() &&
+        !batch.pending[beforeExtras + 7].command.Light_Only() &&
+        batch.pending[beforeExtras + 8].command.firstRow == duplicate.command.firstRow &&
+        batch.pending.back().command.firstRow == edgeCopy.command.firstRow);
+    CHECK(publishTerrain() && Compare_GPU(rebuilt, device, context, expected, true));
+
+    // An otherwise identical SHP bound to another Z sample must still
+    // invalidate the retained mapping on the tile -> composite copy.
+    CHECK(!Begin_Terrain_Frame(view, false));
+    auto foreign = low;
+    const auto beforeForeign = batch.pending.size();
+    ++foreign.target.depth;
+    batch.pending.push_back(foreign);
+    batch.pending.insert(batch.pending.end(), batch.terrain.GrowthLimit(), lowCopy);
+    {
+        SpriteCopyScope scope(&composite, view, &tile, view);
+        CHECK(scope.Copy_Terrain_Base() || composite.Blit_From(view, tile, view));
+        scope.Commit();
+    }
+    CHECK(!batch.terrain.tile && batch.pending.size() == beforeForeign + 2 &&
+        batch.pending[beforeForeign].target.depth == foreign.target.depth);
+    CHECK(Replay_Selected({batch.pending.size()}, "interleaved markers"));
+    CHECK(tile.Get_Pixel({68, view.Y}) == 0x1234 && composite.Get_Pixel({68, view.Y}) == 0x1234 &&
+        *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({68, 0})) == 107);
+    std::puts("PASS interleaved receivers, dry overhangs, equivalent spans, coverage and sprite barriers.");
     CHECK(start() && tile.Put_Pixel(point, 0x07e0) && draw(1, 0x07e0));
     {
         SpriteCopyScope copy(&visible, world, &composite, world);

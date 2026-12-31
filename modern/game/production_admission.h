@@ -15,6 +15,7 @@ class HouseClass;
 class FactoryClass;
 class UnitClass;
 class Cell;
+template<class T> class DynamicVectorClass;
 namespace GameExtensions::RuleViews {
 int AutoBuildingGap(const BuildingTypeClass&);
 }
@@ -26,6 +27,15 @@ bool DefenseReserved(const HouseClass& house,int type);
 bool TryDefense(HouseClass& owner,int type,int ordinal=-1);
 void AdvanceDefense(HouseClass& owner);
 bool StartExpansion(BuildingClass& yard);
+// Eligibility for one expansion order pass, never retained by the house.
+class ExpansionOptions {
+    const HouseClass& house;
+    unsigned owners;
+public:
+    explicit ExpansionOptions(const HouseClass&);
+    bool Allows(const BuildingTypeClass&) const;
+    const BuildingTypeClass* Cheapest(const DynamicVectorClass<const BuildingTypeClass*>&,bool defense=false) const;
+};
 bool PlanExpansion(UnitClass&,bool scripted);
 void LostYard(HouseClass&,int id);
 void ResetPlanning();

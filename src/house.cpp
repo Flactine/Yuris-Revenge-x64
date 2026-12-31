@@ -4738,6 +4738,25 @@ GO_HUNT:
 #include <optional>
 #include "weapon.h"
 #include "bullettype.h"
+static unsigned AI_Owner_Mask(HouseTypeClass const &country)
+{
+	int id = HouseTypeClass::From_Name(country.ParentCountry);
+	if (id < 0) id = country.House;
+	return static_cast<unsigned>(id) < 32 ? 1u << id : 0u;
+}
+
+// Owner follows the parent country. House-specific restrictions use the
+// actual country, and AIBasePlanningSide applies even to shared tech trees.
+static bool AI_Base_Matches(HouseTypeClass const &country, unsigned owners, BuildingTypeClass const &type)
+{
+	const unsigned id = static_cast<unsigned>(country.House);
+	const unsigned house = id < 32 ? 1u << id : 0u;
+	return (owners & type.Ownable) &&
+		(type.AIBasePlanningSide == -1 || type.AIBasePlanningSide == country.Side) &&
+		(type.RequiredHouses == -1 || (house & type.RequiredHouses)) &&
+		(type.ForbiddenHouses == -1 || !(house & type.ForbiddenHouses));
+}
+
 #include "game/production_admission.inc"
 #endif
 int HouseClass::AI_Building(void)
@@ -7640,14 +7659,6 @@ void HouseClass::Begin_Construction(void)
 	}
 }
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-static unsigned AI_Owner_Mask(HouseTypeClass const &country)
-{
-	int id = HouseTypeClass::From_Name(country.ParentCountry);
-	if (id < 0) id = country.House;
-	return static_cast<unsigned>(id) < 32 ? 1u << id : 0u;
-}
-#endif
 // FUNCTION: GAMEMD 0x005051E0
 TechnoTypeClass const * HouseClass::FirstBuildableFromArray(DynamicVectorClass<BuildingTypeClass const *> const & list) const
 {
@@ -7823,6 +7834,11 @@ void HouseClass::Make_Base_Nodes(void)
 	DynamicVectorClass<bool> isadded;
 	for (index = 0; index < BuildingTypes.Count(); ++index) {
 		BuildingTypeClass const * b = BuildingTypes[index];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!AI_Base_Matches(*Class, owners, *b) || !b->CanAIBuildThis || b->Level > Control.TechLevel) {
+			continue;
+		}
+#else
 		if (!(owners & b->Ownable) || (b->AIBasePlanningSide != Class->Side && b->AIBasePlanningSide != -1) ||
 			!b->CanAIBuildThis || b->Level > Control.TechLevel) {
 			continue;
@@ -7833,6 +7849,7 @@ void HouseClass::Make_Base_Nodes(void)
 		if (b->ForbiddenHouses != -1 && ((1 << Class->House) & b->ForbiddenHouses)) {
 			continue;
 		}
+#endif
 		if (!Game_Options_Allow_Super_Weapons() && b->SuperWeapon != -1) {
 			if (!Rule->BuildTech.Is_In_List(b) && SuperWeapon[b->SuperWeapon]->Class->DisableableFromShell) {
 				continue;

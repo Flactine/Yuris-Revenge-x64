@@ -235,13 +235,13 @@ static void Exhausted(HouseClass& h,const BuildingTypeClass& type)
         h.Planner.demand=type.HeapID+1;
     }
 }
-static bool Wants(const HouseClass& h,const BuildingTypeClass& type)
+static bool Wants(const HouseClass& h,const BuildingTypeClass& type,const ExpansionOptions& options)
 {
     const auto level=unsigned(h.AI_Difficulty());
-    if (level>=3 || !type.CanAIBuildThis || !GameExtensions::TechRoutes::Allows(h,type)) return false;
+    if (level>=3 || !type.CanAIBuildThis) return false;
     const int64_t target=int64_t((std::max)(1,type.AIBuildCounts[level]))+(std::max)(0,type.AIExtraCounts[level]);
     return h.ABQuantity.Peek(type.HeapID)<target && !GameExtensions::Core::PendingYard(h,type.HeapID) &&
-        h.Can_Build(&type,false,false)>0;
+        options.Allows(type);
 }
 // Only at the end of an automatically generated plan, never past a script stop.
 static BaseNodeClass* Supplement(HouseClass& h)
@@ -249,8 +249,9 @@ static BaseNodeClass* Supplement(HouseClass& h)
     auto& p=h.Planner;
     if (!Adaptive(h) || h.AIProduction[0] || (p.idleAt && int(unsigned(Frame)-unsigned(p.idleAt))<0)) return nullptr;
     p.idleAt=int(unsigned(Frame)+unsigned(retry));
+    const ExpansionOptions options(h);
     auto add=[&](const BuildingTypeClass* t)->BaseNodeClass* {
-        if (!t || !Wants(h,*t) || (t->Naval && (!h.NodeLogic_1F0 || !h.FirstBuildableFromArray(Rule->Shipyard))) ||
+        if (!t || !Wants(h,*t,options) || (t->Naval && (!h.NodeLogic_1F0 || !h.FirstBuildableFromArray(Rule->Shipyard))) ||
             h.Base.Next_Buildable(t->HeapID) || h.Factory_Producing_This(t) ||
             GameExtensions::Lines::HasOrder(h,*t)) return nullptr;
         if (!h.Base.Nodes.Add(BaseNodeClass(t->HeapID,CELL_NONE))) return nullptr;

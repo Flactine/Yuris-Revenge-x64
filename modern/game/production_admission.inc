@@ -124,6 +124,35 @@ bool FinalDock(const HouseClass& owner,const TechnoTypeClass& type)
     return docks.Allows(owner,type);
 }
 
+ExpansionOptions::ExpansionOptions(const HouseClass& h)
+    : house(h), owners(h.Class ? AI_Owner_Mask(*h.Class) : 0u) {}
+
+bool ExpansionOptions::Allows(const BuildingTypeClass& type) const
+{
+    // Normal scripted AI orders can bypass prerequisites. Here the planner
+    // is choosing a new building from a list shared by all factions.
+    return owners && AI_Base_Matches(*house.Class,owners,type) &&
+        house.Check_Build_Options(&type,false,false,true)>0;
+}
+
+const BuildingTypeClass* ExpansionOptions::Cheapest(
+    const DynamicVectorClass<const BuildingTypeClass*>& list,bool defense) const
+{
+    // Keep the configured tie order. The deployment pass already visits
+    // each candidate once, so filter it before it can win on price.
+    const BuildingTypeClass* best=nullptr;
+    for (int i=0;i<list.Count();++i) {
+        const auto* t=list[i];
+        if (!t || (best && t->Cost>=best->Cost) || t->Naval || !Allows(*t)) continue;
+        if (defense) {
+            const auto* weapon=t->GetWeapon(0)->Weapon;
+            if (!weapon || !weapon->Bullet || !weapon->Bullet->IsAntiGround || weapon->Bullet->IsArcing) continue;
+        }
+        best=t;
+    }
+    return best;
+}
+
 #include "expansion.inc"
 
 // A second deployed yard must not move node zero or the original base.
@@ -158,11 +187,13 @@ bool StartExpansion(BuildingClass& yard)
     const int right=anchor.X+yard.Class->Width()+gap, bottom=anchor.Y+yard.Class->Height(false)+gap;
     Area used[4]{};
     int count=0;
+    const ExpansionOptions options(h);
     // Reuse the blocked demand; never buy a duplicate to move a site.
     if (unsigned(requested)<unsigned(BuildingTypes.Count())) {
         const auto* target=BuildingTypes[requested];
         auto* node=h.Base.Next_Buildable(StructType(requested));
-        if (target && node && !node->Placed && !GameExtensions::Core::ReservedNode(h,requested,node->CellID)) {
+        if (target && node && !node->Placed && options.Allows(*target) &&
+            !GameExtensions::Core::ReservedNode(h,requested,node->CellID)) {
             const auto at=anchor-Cell(target->Width()+gap,0);
             node->DeferredUntil=0;
             if (ClearPlot(h,*target,at) && h.FUN_0050B760(target,at)) {
@@ -175,7 +206,7 @@ bool StartExpansion(BuildingClass& yard)
     auto schedule=[&](const BuildingTypeClass* t) {
         if (!t || count==4 || t->Naval || t->IsWall || t->ToOverlay || t->ToTile || *t->PowersUpBuilding ||
             GameExtensions::Units::Universal(t->Name()) || h.BuildStructure==t->HeapID ||
-            DefenseReserved(h,t->HeapID) || h.Can_Build(t,false,false)<=0 ||
+            DefenseReserved(h,t->HeapID) ||
             std::find(pending.begin(),pending.end(),t->HeapID)!=pending.end() ||
             h.Factory_Producing_This(t) || GameExtensions::Core::PendingYard(h,t->HeapID) ||
             GameExtensions::Lines::HasOrder(h,*t)) return false;
@@ -202,21 +233,8 @@ bool StartExpansion(BuildingClass& yard)
         }
         return false;
     };
-    auto cheapest=[&](const auto& list,bool defense) {
-        const BuildingTypeClass* best=nullptr;
-        for (int i=0;i<list.Count();++i) {
-            const auto* t=list[i];
-            if (!t || (best && t->Cost>=best->Cost) || t->Naval || h.Can_Build(t,false,false)<=0) continue;
-            if (defense) {
-                const auto* weapon=t->GetWeapon(0)->Weapon;
-                if (!weapon || !weapon->Bullet || !weapon->Bullet->IsAntiGround || weapon->Bullet->IsArcing) continue;
-            }
-            best=t;
-        }
-        return best;
-    };
-    if (GameExtensions::RuleViews::AIMargin(h)<=0) schedule(cheapest(Rule->BuildPower,false));
-    if (auto* refinery=cheapest(Rule->BuildRefinery,false)) {
+    if (GameExtensions::RuleViews::AIMargin(h)<=0) schedule(options.Cheapest(Rule->BuildPower));
+    if (auto* refinery=options.Cheapest(Rule->BuildRefinery)) {
         // One bounded ore check per deployment, independent of map area.
         bool ore=false;
         for (int y=-10;y<=10 && !ore;++y) for (int x=-10;x<=10;++x) {
@@ -225,19 +243,19 @@ bool StartExpansion(BuildingClass& yard)
         }
         if (ore) schedule(refinery);
     }
-    schedule(cheapest(h.Base_Defenses(),true));
+    schedule(options.Cheapest(h.Base_Defenses(),true));
     if (forward) {
         // An outpost needs local reinforcement infrastructure even when the
         // original base already owns the same factories.
-        schedule(cheapest(Rule->BuildBarracks,false));
-        if (count<4) schedule(cheapest(Rule->BuildWeapons,false));
+        schedule(options.Cheapest(Rule->BuildBarracks));
+        if (count<4) schedule(options.Cheapest(Rule->BuildWeapons));
         return true;
     }
-    if ((!h.InfantryFactories && schedule(cheapest(Rule->BuildBarracks,false))) ||
-        (!h.UnitFactories && schedule(cheapest(Rule->BuildWeapons,false))) ||
-        (!h.AircraftFactories && schedule(cheapest(Rule->BuildHelipad,false)))) return true;
-    if (auto* tech=cheapest(Rule->BuildTech,false); tech && !h.ABQuantity.Peek(tech->HeapID) && schedule(tech)) return true;
-    for (auto* t:superSites) if (Wants(h,*t) && schedule(t)) break;
+    if ((!h.InfantryFactories && schedule(options.Cheapest(Rule->BuildBarracks))) ||
+        (!h.UnitFactories && schedule(options.Cheapest(Rule->BuildWeapons))) ||
+        (!h.AircraftFactories && schedule(options.Cheapest(Rule->BuildHelipad)))) return true;
+    if (auto* tech=options.Cheapest(Rule->BuildTech); tech && !h.ABQuantity.Peek(tech->HeapID) && schedule(tech)) return true;
+    for (auto* t:superSites) if (Wants(h,*t,options) && schedule(t)) break;
     return true;
 }
 

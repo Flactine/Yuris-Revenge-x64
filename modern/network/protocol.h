@@ -49,7 +49,9 @@ namespace NetworkProtocol {
 // C3 integrates the ECS worktree (its experimental B7-BC numbers overlapped
 // mainline). Includes 32 country slots, team and production deadlines,
 // ordered deaths and trigger dispatch, and effect synchronization.
-inline constexpr std::int32_t Version = 0x640700C3;
+// C4: expansion and supplemental AI orders filter faction and prerequisites
+// before comparing costs. Old peers can enqueue different buildings.
+inline constexpr std::int32_t Version = 0x640700C4;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

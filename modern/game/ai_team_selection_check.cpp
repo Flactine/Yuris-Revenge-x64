@@ -10,6 +10,7 @@
 #include "globals.h"
 #include "house.h"
 #include "houstype.h"
+#include "production_admission.h"
 #include "rules.h"
 #include "scenario.h"
 #include "script.h"
@@ -150,6 +151,54 @@ void Check_Pending_And_Limits(HouseClass& house, RulesClass& rules,
     Require(Scripts.Count() == initialScripts, "release the unrelated squad script on disband");
 }
 
+void Check_Expansion_Options(HouseClass& house, HouseTypeClass& country)
+{
+    // In WoD both pairs have the Soviet entry first. The normal AI build
+    // bypass is intentional for scripted orders, not for selecting a type.
+    const auto side = country.Side;
+    country.Side = static_cast<SideType>(0);
+    const unsigned own = 1u << country.House;
+    HouseTypeClass parent("AIPARENT");
+    const unsigned other = 1u << parent.House;
+    BuildingTypeClass foreign("NAHAND"), local("GAPILE"), yard("GACNST");
+    DynamicVectorClass<const BuildingTypeClass*> list;
+    list.Add(&foreign);
+    list.Add(&local);
+    foreign.Level = local.Level = 1;
+    foreign.BuildLimit = local.BuildLimit = 20;
+    foreign.Ownable = other;
+    local.Ownable = own;
+    foreign.AIBasePlanningSide = 1;
+    local.AIBasePlanningSide = 0;
+    ProductionAdmission::ExpansionOptions options(house);
+    for (int cost : {600, 2000}) {
+        foreign.Cost = local.Cost = cost;
+        Require(house.Can_Build(&foreign,false,false)>0 && options.Cheapest(list)==&local,
+            "forward base rejects the first foreign entry at equal barracks or refinery cost");
+    }
+    foreign.Cost = 1;
+    foreign.Ownable = own | other;
+    Require(options.Cheapest(list)==&local,"shared owner mask still checks planning side");
+    foreign.AIBasePlanningSide = -1;
+    foreign.Ownable = other;
+    Require(options.Cheapest(list)==&local,"unrestricted planning side still checks owner");
+    local.Prerequisite.Add(yard.HeapID);
+    Require(house.Can_Build(&local,false,false)>0 && !options.Cheapest(list),
+        "no fallback to another faction when the local prerequisite is missing");
+    house.ABQuantity.Increment(yard.HeapID);
+    Require(options.Cheapest(list)==&local,"a completed prerequisite unlocks the local option");
+    house.ABQuantity.Decrement(yard.HeapID);
+    country.ParentCountry = parent.Name();
+    foreign.RequiredHouses = own;
+    ProductionAdmission::ExpansionOptions child(house);
+    Require(child.Cheapest(list)==&foreign,"parent owner mask and actual country restriction");
+    foreign.ForbiddenHouses = own;
+    Require(!child.Cheapest(list),"forbidden country cannot inherit the candidate");
+    country.ParentCountry = "";
+    country.Side = side;
+    std::puts("PASS: forward base ownership, planning side, prerequisites and price ties");
+}
+
 } // namespace
 
 int main()
@@ -191,6 +240,7 @@ int main()
     house.IsAITriggersOn = true;
     house.Difficulty = DIFF_NORMAL;
     house.Control.TechLevel = 10;
+    Check_Expansion_Options(house,country);
     BuildingClass factory(&factoryType, &house);
     factory.IsInLimbo = false;
     house.Buildings.Add(&factory);

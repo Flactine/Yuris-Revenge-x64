@@ -4278,41 +4278,116 @@ struct TerrainPacking {
     std::vector<unsigned> rows, blocks;
     std::array<unsigned, 2 * H::MaxLookups> palettes;
 
+    static bool Same_Bytes(const Batch& b, unsigned left, unsigned right, std::size_t n, std::size_t& budget)
+    {
+        if (left == right) return true;
+        if (n > budget || (std::max)(left, right) + n > b.bytes.size() * sizeof(unsigned)) return false;
+        budget -= n;
+        const auto* data = reinterpret_cast<const unsigned char*>(b.bytes.data());
+        return !std::memcmp(data + left, data + right, n);
+    }
+
+    // SHP clips and TMP overhangs get new byte offsets on each capture.
+    // Compare stored indices or RLE and the Z cut, never live surface data.
+    static bool Same_Stored_Row(const Batch& b, const SpriteRasterRow& a, SpriteRasterRow r,
+        const SpriteRasterCommand& c, std::size_t& budget)
+    {
+        const auto image = r.rleOffset, depth = r.depthOffset;
+        r.rleOffset = a.rleOffset;
+        r.depthOffset = a.depthOffset;
+        if (std::memcmp(&a, &r, sizeof(r)) || r.leadSkip < 0) return false;
+        if (c.mode == SceneRasterMode::TerrainExtraDepth) {
+            // An extra's firstColumn positions its span on screen. Unlike
+            // an SHP Z cut it is not an offset into the stored depth row.
+            return r.pixelCount == r.rleSize && a.depthOffset != SpriteRasterRow::FlatDepth &&
+                depth != SpriteRasterRow::FlatDepth && Same_Bytes(b, a.rleOffset, image, r.pixelCount, budget) &&
+                Same_Bytes(b, a.depthOffset, depth, r.pixelCount, budget);
+        }
+        if (r.pixelCount) return false;
+        if (c.mode == SceneRasterMode::IndexedSprite && r.rleSize < unsigned(c.width)) return false;
+        if (depth != a.depthOffset && (depth == SpriteRasterRow::FlatDepth || a.depthOffset == SpriteRasterRow::FlatDepth ||
+            !Same_Bytes(b, a.depthOffset, depth, std::size_t(r.firstColumn) + c.width, budget))) return false;
+        return Same_Bytes(b, a.rleOffset, image, r.rleSize, budget);
+    }
+
+    // A clipped diamond can acquire a fresh descriptor range on every draw.
+    // Compare the entire immutable range, including coverage and both data
+    // offsets. Equal screen bounds, or a match on the first row, are not enough.
+    static bool Same_Material(const Batch& b, const SpriteRasterCommand& prior, SpriteRasterCommand next,
+        bool sprite, std::size_t& budget)
+    {
+        const auto at = next.firstRow, light = next.lightOffset;
+        if (!sprite) next.voxelY = SpriteRasterCommand::MaterializedLight;
+        else if (next.lightStride) next.lightOffset = prior.lightOffset;
+        next.firstRow = prior.firstRow;
+        if (std::memcmp(&prior, &next, sizeof(next))) return false;
+        if (sprite && next.lightStride && !Same_Bytes(b, prior.lightOffset, light, next.Light_Bytes(), budget)) return false;
+        if (at == prior.firstRow) return true;
+        const auto n = unsigned(next.height);
+        if (!n || n > budget / sizeof(SpriteRasterRow) || b.rows.size() < n ||
+            (std::max)(at, prior.firstRow) > b.rows.size() - n) return false;
+        budget -= n * sizeof(SpriteRasterRow);
+        const auto* old = b.rows.data() + prior.firstRow;
+        const auto* fresh = b.rows.data() + at;
+        if (next.mode == SceneRasterMode::TerrainDepth) return !std::memcmp(old, fresh, n * sizeof(SpriteRasterRow));
+        for (unsigned i = 0; i < n; ++i)
+            if (!Same_Stored_Row(b, old[i], fresh[i], next, budget)) return false;
+        return true;
+    }
+
     // Replay_Selected keeps a resolved TMP's material for untouched edges.
-    // Within a run of dry depth TMPs, only an accepted paint can change
-    // RGB/Z, and that paint also replaces the material. Otherwise the last
-    // identical marker tests the same RGB/Z. An identical paint must also
-    // pass when the marker would match (equal Z). Keep every paint in order,
-    // even when its marker is redundant. Neither marker paints or emits.
+    // Only an accepted dry depth paint can change RGB/Z in this run and it
+    // replaces the material too. Resolved dry overhangs and opaque SHPs test
+    // RGB/Z without painting either. Zero indices skip the same holes in
+    // both copies of an overhang. An SHP restores the same receiver only
+    // between markers, so even a dry paint ends that shorter run.
+    // Paired facade markers must match both the gain and the height bytes.
+    // Live overhangs, water, wake, hull, bridge and emission still end both runs.
     bool Fold_Materials(Batch& b, const Surface* source)
     {
         if (!b.reusingTerrain || b.pending.size() > 32768) return false;
-        constexpr unsigned SlotBits = 12, Slots = 1u << SlotBits;
+        constexpr unsigned TileBits = 12, SpriteBits = 9, Slots = (1u << TileBits) + (1u << SpriteBits);
         const auto count = unsigned(b.pending.size());
         // Reuse packing storage for one-based slots and two bits per draw.
         // Collisions only miss opportunities. Never rely on a hash match.
-        constexpr unsigned Drop = 1u, Inherit = 2u;
+        constexpr unsigned Drop = 1u, Inherit = 2u, WakeOrHull = 0x40000000u;
         blocks.assign(Slots + (count + 15) / 16, 0u);
-        unsigned first = count, removed = 0, barrier = 0;
+        // Even repeated aliases cannot cost more comparisons than one byte arena.
+        std::size_t budget = H::MaxWords * sizeof(unsigned);
+        unsigned first = count, removed = 0, barrier = 0, spriteBarrier = 0;
         for (unsigned i = 0; i < count; ++i) {
             const auto& draw = b.pending[i];
             const auto& c = draw.command;
-            if (draw.target.surface != source || draw.mirror.surface || draw.selection.selected || draw.afterWorld || draw.voxel ||
-                c.mode != SceneRasterMode::TerrainDepth || c.Water_Material() ||
-                c.voxelSlot != SpriteRasterCommand::NoVoxel || c.voxelX ||
-                (c.voxelY && !c.Light_Only())) {
-                barrier = i + 1;
+            const bool sprite = (c.mode == SceneRasterMode::LitSprite || c.mode == SceneRasterMode::IndexedSprite) &&
+                c.Light_Only() && c.depthWrite == 1 && c.shadeOffset != SpriteRasterCommand::NoShade &&
+                !(c.tint & WakeOrHull) && !c.emission &&
+                ((!c.lightOffset && !c.lightStride) || (c.lightStride & SpriteRasterCommand::PairedLight)) &&
+                c.emissionPaletteOffset == SpriteRasterCommand::NoShade;
+            const bool tile = Has_Terrain_Depth(c.mode) && !c.Water_Material() &&
+                (c.Light_Only() || (c.mode == SceneRasterMode::TerrainDepth &&
+                    c.voxelSlot == SpriteRasterCommand::NoVoxel && !c.voxelX && !c.voxelY));
+            if ((!sprite && !tile) || draw.target.surface != source || draw.mirror.surface || draw.selection.selected ||
+                draw.afterWorld || draw.voxel || draw.actorPass != ECS::ActorPass::None) {
+                barrier = spriteBarrier = i + 1;
                 continue;
             }
-            const auto key = unsigned(c.x) * 0x9e3779b9u ^ unsigned(c.y) * 0x85ebca77u;
-            auto& slot = blocks[key >> (32 - SlotBits)];
+            const auto key = unsigned(c.x) * 0x9e3779b9u ^ unsigned(c.y) * 0x85ebca77u ^
+                unsigned(c.width) * 0xc2b2ae3du ^ unsigned(c.height) * 0x27d4eb2fu;
+            auto& slot = blocks[sprite ? (1u << TileBits) + (key >> (32 - SpriteBits)) : key >> (32 - TileBits)];
             const auto prev = slot;
             if (c.Light_Only()) slot = i + 1;
-            if (prev <= barrier) continue;
+            else spriteBarrier = i + 1;
+            if (prev <= (sprite ? spriteBarrier : barrier)) continue;
             const auto old = prev - 1;
-            auto marker = c;
-            marker.voxelY = SpriteRasterCommand::MaterializedLight;
-            if (std::memcmp(&b.pending[old].command, &marker, sizeof(marker))) continue;
+            if (!Same_Material(b, b.pending[old].command, c, sprite, budget)) continue;
+            if (sprite) {
+                // Only surviving draws reach TerrainHistory::Mapped below.
+                // Never let a valid marker hide a foreign Z/alpha mapping.
+                const auto& a = b.pending[old].target;
+                const auto& next = draw.target;
+                if (a.pixels != next.pixels || a.depth != next.depth || a.alpha != next.alpha ||
+                    a.pitch != next.pitch || a.depthStride != next.depthStride || a.alphaStride != next.alphaStride) continue;
+            }
             blocks[Slots + old / 16] |= Drop << (2 * (old % 16));
             if (!c.Light_Only()) {
                 // A later CPU read must retain the inherited marker even
