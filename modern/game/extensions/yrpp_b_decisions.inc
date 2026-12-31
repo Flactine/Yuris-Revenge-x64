@@ -279,11 +279,11 @@ bool SuperDetonation(const SuperClass& sw,int x,int y,bool direct) noexcept {
     blast.data.ordnance.weapon=blast.data.ordnance.warhead=-1;
     return Trigger(blast,nullptr,nullptr,{},direct ? YR_B_PLAN_DIRECT : 0);
 }
-void SuperPlan(const SuperClass& sw,int x,int y,bool direct,bool after,bool detonated) noexcept {
+bool SuperPlan(const SuperClass& sw,int x,int y,bool direct,bool after,bool detonated) noexcept {
     if (!sw.House || !sw.Class || sw.House->IsDefeated ||
-        !YR::Common::OnSimulationThread() || YR::Common::Scenario().phase!=YR::Common::Phase::Running) return;
+        !YR::Common::OnSimulationThread() || YR::Common::Scenario().phase!=YR::Common::Phase::Running) return false;
     if (!after && !detonated) SuperDetonation(sw,x,y,direct);
-    if (!Enabled(YR_B_SW_PLAN)) return;
+    if (!Enabled(YR_B_SW_PLAN)) return false;
     auto e=Native(YR_B_SW_PLAN,YR_B_CAN_READY_NEW|YR_B_CAN_UNGROUPED,sw.House);
     e.instance=sw.Fetch_ID();
     e.type_index=sw.Class->Fetch_Heap_ID();
@@ -291,15 +291,15 @@ void SuperPlan(const SuperClass& sw,int x,int y,bool direct,bool after,bool deto
     e.position={x,y,0};
     e.data.super_state=State(sw);
     const auto answer=ChooseSuccessors(e,[] { return Random_Double(0.,1.); });
-    if (!answer.count) return;
+    if (!answer.count) return false;
     // Copy only this provider's bounded reply before a grant can issue
     // DELIVERED or another receipt. No world scan, allocation or child fire.
     YR_BSuccessorV1 rows[32];
     std::memcpy(rows,answer.successors,sizeof(*rows)*answer.count);
-    bool adjusted=false;
+    bool applied=false;
     for (unsigned i=0;i<answer.count;++i) {
         const int result=ApplyPlanRow(e,rows[i],after);
-        if (after && result==1) adjusted=true;
+        if (result==YR_B_GRANTED) applied=true;
         if (Enabled(YR_B_SW_PLAN_RESULT)) {
             auto receipt=e;
             receipt.stage=YR_B_SW_PLAN_RESULT;
@@ -307,8 +307,9 @@ void SuperPlan(const SuperClass& sw,int x,int y,bool direct,bool after,bool deto
             Reduce(receipt);
         }
     }
-    if (adjusted && sw.House==PlayerPtr && !Session.MultiplayerObserver)
+    if (after && applied && sw.House==PlayerPtr && !Session.MultiplayerObserver)
         Notice(*sw.House,YR_B_LINK_NOTICE,&sw,x,y,false);
+    return applied;
 }
 void Successors(const SuperClass& sw,int x,int y,bool direct) noexcept {
     if (!Enabled(YR_B_SUCCESSORS) || !sw.House || !sw.Class || chain.depth>=16 ||

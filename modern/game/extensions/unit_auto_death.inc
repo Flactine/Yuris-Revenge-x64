@@ -235,6 +235,15 @@ int Key(const TechnoTypeClass& type) {
 }
 }
 
+int VirtualVanishDelay(const BuildingTypeClass& type) {
+    // Ledger-only deliveries have neither a map actor nor an object AI turn.
+    // Use the same resolved type, including the global AllowLimboed default.
+    const auto it=Death::types.find(&type);
+    if (it==Death::types.end()) return 0;
+    const auto& r=it->second;
+    return r.legacy && r.action==Death::Action::Vanish && (r.external ? r.externalLimbo : r.limbo)
+        ? r.delay : 0;
+}
 void ForgetDeath(TechnoClass& actor) {
     Death::Decision::Retire(&actor);
     if (!Death::hidden.Empty()) Death::hidden.Remove(actor.Fetch_ID());

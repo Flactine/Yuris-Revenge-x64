@@ -2,6 +2,7 @@
 // Native integration fixture with the release modules. No test-provider callbacks.
 #include "game/extensions/scenario_display.h"
 #include "game/extensions/airport.h"
+#include "game/extensions/unit_spawn.h"
 #include "game/ares_requirements.h"
 #include "ilocos.h"
 
@@ -151,6 +152,68 @@ static __declspec(noinline) int Run(HouseTypeClass& country,bool airport)
     ini.Put_String(pad.Name(),"Production.Types",jet.Name());
     SuperWeaponTypeClass blast("ORD_SW"),trigger("ORD_FIRE"),emp("ORD_PULSE"),self("ORD_SELF"),
         noPayload("ORD_NO"),zero("ORD_ZERO"),next("ORD_MORE"),absent("ORD_ABSENT");
+    BuildingTypeClass provider("ORD_INCOME"),permit("ORD_TECH"),lock("ORD_LOCK"),permanent("ORD_KEEP");
+    SuperWeaponTypeClass income("ORD_CASH"),license("ORD_LICENSE"),empty("ORD_EMPTY"),offer("ORD_OFFER");
+    WarheadTypeClass harmless("NoneWarhead");
+    ini.Put_String(income.Name(),"Type","GenericWarhead");
+    ini.Put_String(income.Name(),"Action","Custom");
+    ini.Put_String(income.Name(),"SW.Warhead",harmless.Name());
+    ini.Put_Int(income.Name(),"SW.Damage",1);
+    ini.Put_String(income.Name(),"SW.AffectsHouse","owner");
+    ini.Put_String(income.Name(),"SW.AutoFire","yes");
+    ini.Put_String(income.Name(),"SW.AITargeting","Self");
+    ini.Put_String(income.Name(),"SW.VirtualCharge","no");
+    ini.Put_String(income.Name(),"DisableableFromShell","no");
+    ini.Put_Int(income.Name(),"Money.Amount",500);
+    ini.Put_String(income.Name(),"RechargeTime","2.8");
+    provider.ExtraSupers.Add(income.HeapID);
+    for (auto* sw:{&license,&empty}) {
+        ini.Put_String(sw->Name(),"Type","UnitDelivery");
+        ini.Put_String(sw->Name(),"Action","TimeB");
+        ini.Put_String(sw->Name(),"SW.AlwaysGranted","yes");
+        ini.Put_String(sw->Name(),"SW.UseAITargeting","yes");
+        ini.Put_String(sw->Name(),"SW.AITargeting","Base");
+        ini.Put_String(sw->Name(),"SW.AllowAI","no");
+        ini.Put_Int(sw->Name(),"SW.Shots",1);
+        ini.Put_Int(sw->Name(),"Money.Amount",-1000);
+    }
+    ini.Put_String(license.Name(),"LimboDelivery.Types",permit.Name());
+    ini.Put_String(license.Name(),"SW.NegBuildings",permit.Name());
+    ini.Put_String(offer.Name(),"Type","GenericWarhead");
+    ini.Put_String(offer.Name(),"SW.NegBuildings",lock.Name());
+    for (auto* type:{&lock,&permanent}) {
+        ini.Put_String(type->Name(),"AutoDeath.Behavior","vanish");
+        ini.Put_Int(type->Name(),"AutoDeath.AfterDelay",2);
+    }
+    ini.Put_String(permanent.Name(),"AutoDeath.AllowLimboed","no");
+    if (airport) {
+        // Real Kaleidoscope selection checks use a super's negative buildings.
+        ini.Put_String("Protocols","Enabled","yes");
+        ini.Put_Int("Protocols","SelectionCooldown",6750);
+        ini.Put_String("ProtocolTypes","0","ORD_FUND");
+        ini.Put_String("ProtocolTypes","1","ORD_SECOND");
+        for (auto* choice:{"ORD_FUND","ORD_SECOND"}) {
+            ini.Put_Int(choice,"Protocol.PointCosts",0);
+            ini.Put_String(choice,"Protocol.Countries",country.Name());
+            ini.Put_String(choice,"Protocol.Availability.SuperWeapon",offer.Name());
+        }
+        ini.Put_String("ORD_FUND","Protocol.Effects","ORD_BLOCK,ORD_PROVIDER");
+        ini.Put_String("ORD_BLOCK","Protocol.Effect","LimboBuilding");
+        ini.Put_String("ORD_BLOCK","Protocol.Target",lock.Name());
+        ini.Put_Int("ORD_BLOCK","Protocol.LimboID",1);
+        ini.Put_String("ORD_PROVIDER","Protocol.Effect","LimboBuilding");
+        ini.Put_String("ORD_PROVIDER","Protocol.Target",provider.Name());
+        ini.Put_Int("ORD_PROVIDER","Protocol.LimboID",1);
+        ini.Put_String("ORD_SECOND","Protocol.Effects","ORD_REWARD");
+        ini.Put_String("ORD_REWARD","Protocol.Effect","Money");
+        ini.Put_Int("ORD_REWARD","Protocol.Amount",25);
+    }
+    for (auto* sw:{&income,&license,&empty,&offer}) {
+        ini.Put_String(sw->Name(),"IsPowered","yes");
+        CHECK(sw->Read_INI(ini));
+        sw->SW.Radar=0;
+        sw->SW.Animation=sw->SW.Sound=sw->StartSound=sw->ActivationSound=-1;
+    }
     cannon.SuperWeapon=emp.HeapID;
     cannon.SuperWeapon2=self.HeapID;
     for(auto* type:{&cannon,&yard}) {
@@ -284,6 +347,123 @@ static __declspec(noinline) int Run(HouseTypeClass& country,bool airport)
     mobile.IsDown=false;
     clear();
     std::puts("PASS GenericWarhead, Detonate.Weapon, dual and empty payloads, land, water, bridge and zero damage");
+
+    {
+        namespace C=G::Counters;
+        const int savedFrame=Frame;
+        const auto base=source.BaseCenter;
+        const bool human=source.IsHuman;
+        source.IsHuman=true;
+        source.BaseCenter=at;
+        Frame=100;
+        source.Credits=0;
+        auto& cash=ready(income);
+        CHECK(income.SW.Auto && income.SW.Warhead==Warheads.ID(&harmless));
+        CHECK(!AresSW::Tick(cash) && cash.IsReady && !cash.ShotsFired);
+        Frame+=15;
+        CHECK(yard.ExtraSupers.Add(income.HeapID));
+        CHECK(cash.AI(false) && source.Credits==500 && !cash.IsReady && cash.ShotsFired==1);
+        yard.ExtraSupers.Delete(income.HeapID);
+        CHECK(C::GrantVirtual(source,provider.HeapID,1));
+        Frame+=income.RechargeTime;
+        cash.AI(false);
+        CHECK(cash.IsReady && source.Credits==500);
+        CHECK(cash.AI(false) && source.Credits==1000 && !cash.IsReady && cash.ShotsFired==2);
+        CHECK(C::RevokeVirtual(source,provider.HeapID,1,1)==1);
+        CHECK(!C::VirtualProvider(source,income.HeapID) && cash.Lose());
+        std::puts("PASS automatic income from a real extra slot and a limbo-only provider, with recharge");
+
+        auto& bad=ready(empty);
+        CHECK(ExecuteOrder(bad,CELL_NONE,true,false)==Result::Rejected && source.Credits==1000 &&
+            bad.DeliveryFrame<0 && bad.IsReady && !bad.ShotsFired);
+        auto& buy=ready(license);
+        CHECK(AresSW::Instant(license) && AresSW::Available(buy));
+        source.Credits=999;
+        CHECK(ExecuteOrder(buy,CELL_NONE,true,false)==Result::Rejected && !C::VirtualCount(source,permit.HeapID));
+        source.Credits=1000;
+        CHECK(buy.CanFire() && source.Place_Special_Blast(SuperWeaponType(license.HeapID),Cell(0,0)));
+        CHECK(buy.ShotsFired==1 && buy.DeliveryFrame<0 && !buy.IsPresent && source.Credits==0 &&
+            C::VirtualCount(source,permit.HeapID)==1);
+        CHECK(ExecuteOrder(buy,CELL_NONE,true,false)==Result::Rejected && source.Credits==0);
+        CHECK(C::RevokeVirtual(source,permit.HeapID,-1,1)==1);
+        license.SW.Deferment=0;
+        CHECK(ExecuteMapStrike(buy,at)==Result::Activated && C::VirtualCount(source,permit.HeapID)==1);
+        CHECK(C::RevokeVirtual(source,permit.HeapID,-1,1)==1);
+        std::puts("PASS limbo-only UnitDelivery charges once, supports immediate strikes and refuses empty grants");
+
+        const int id=lock.HeapID;
+        auto& candidate=*source.SuperWeapon[offer.HeapID];
+        CHECK(G::Units::VirtualVanishDelay(lock)==2 && !G::Units::VirtualVanishDelay(permanent));
+        CHECK(AresSW::Available(candidate) && C::GrantVirtual(source,id,1) && !AresSW::Available(candidate));
+        CHECK(C::GrantVirtual(source,permanent.HeapID,1));
+        ++Frame;
+        C::ExpireVirtual(source);
+        CHECK(!AresSW::Available(candidate) && C::GrantVirtual(source,id,1) && C::GrantVirtual(source,id,1));
+        CHECK(C::GrantVirtual(source,id,2) && C::RevokeVirtual(source,id,1,1,true)==1);
+        IStream* stream=nullptr;
+        CHECK(SUCCEEDED(CreateStreamOnHGlobal(nullptr,TRUE,&stream)));
+        CHECK(SUCCEEDED(C::Save(stream,source.CounterData)) && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)));
+        C::Clear(source.CounterData);
+        CHECK(SUCCEEDED(C::Load(stream,source.CounterData)));
+        stream->Release();
+        ++Frame;
+        C::ExpireVirtual(source);
+        CHECK(C::VirtualCount(source,id)==2 && !AresSW::Available(candidate));
+        CHECK(C::RevokeVirtualGroup(source,2,1)==1 && C::GrantVirtual(source,id,2));
+        ++Frame;
+        C::ExpireVirtual(source);
+        CHECK(C::VirtualCount(source,id)==1 && !AresSW::Available(candidate));
+        ++Frame;
+        C::ExpireVirtual(source);
+        CHECK(!C::VirtualCount(source,id) && AresSW::Available(candidate));
+        CHECK(C::VirtualCount(source,permanent.HeapID)==1 && C::RevokeVirtualGroup(source,1,1)==1);
+        if (airport) {
+            CHECK(C::Active(YR_CT_PANEL) && C::Active(YR_CT_PICK));
+            YR_ChoiceV1 rows[2]{};
+            YR_CounterViewV1 menu{sizeof(menu),0,2,rows};
+            const auto refresh=[&] {
+                C::Run(YR_CT_PANEL,&source,nullptr,nullptr,nullptr,0,nullptr,nullptr,-1,-1,&menu);
+                CHECK(menu.count==2);
+            };
+            refresh();
+            CHECK(rows[0].enabled && rows[1].enabled);
+            CHECK(!cash.IsPresent);
+            C::Run(YR_CT_PICK,&source,"ORD_FUND",nullptr,nullptr,0);
+            source.AISupers();
+            CHECK(cash.IsPresent && !cash.Is_Suspended() && !cash.IsReady);
+            refresh();
+            CHECK(rows[0].level==1 && menu.cooldown==6750 && !rows[1].enabled &&
+                C::VirtualCount(source,id)==1 && C::VirtualCount(source,provider.HeapID)==1);
+            Frame+=2;
+            C::ExpireVirtual(source);
+            CHECK(!C::VirtualCount(source,id) && AresSW::Available(candidate));
+            CHECK(income.RechargeTime>0 && income.RechargeTime<6747);
+            Frame+=income.RechargeTime;
+            cash.AI(false);
+            CHECK(cash.IsReady);
+            CHECK(cash.AI(false) && !cash.IsReady && source.Credits==500);
+            Frame+=6747-income.RechargeTime;
+            refresh();
+            CHECK(menu.cooldown==1 && !rows[1].enabled);
+            C::Run(YR_CT_PICK,&source,"ORD_SECOND",nullptr,nullptr,1);
+            CHECK(source.Credits==500);
+            ++Frame;
+            refresh();
+            CHECK(!menu.cooldown && rows[1].enabled);
+            C::Run(YR_CT_PICK,&source,"ORD_SECOND",nullptr,nullptr,1);
+            refresh();
+            CHECK(rows[1].level==1 && source.Credits==525 && menu.cooldown==6750);
+            CHECK(C::RevokeVirtualGroup(source,1,1)==1);
+            source.Update_Present_Super_Weapons();
+            CHECK(!cash.IsPresent);
+            std::puts("PASS protocol income, second selection denied at 6749 and accepted at 6750");
+        }
+        source.BaseCenter=base;
+        source.IsHuman=human;
+        Frame=savedFrame;
+        clear();
+        std::puts("PASS timed virtual protocol blockers, restored deadlines, early removal, regrant and AllowLimboed=no");
+    }
 
     CHECK((mother.TrajectoryFlags&YR_SHOT_GROUND_FOOT) && (second.TrajectoryFlags&YR_SHOT_GROUND_FOOT) &&
         (third.TrajectoryFlags&YR_SHOT_CUSTOM) && !(third.TrajectoryFlags&YR_SHOT_GROUND_FOOT));

@@ -1659,6 +1659,7 @@ void HouseClass::AI()
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (WeaponPowerPeriods.Count() && GameExtensions::RulesActive()) Update_Shot_Power();
+	if (CounterData) GameExtensions::Counters::ExpireVirtual(*this);
 	if (GameExtensions::Counters::Active(YR_CT_TICK)) GameExtensions::Counters::Run(YR_CT_TICK,this);
 	if (GameExtensions::Counters::Active(YR_CT_PICK)) GameExtensions::Counters::DispatchChoice(*this);
 	GameExtensions::Core::Tick(*this);

@@ -80,11 +80,13 @@ float ProductionCost(const HouseClass&,const TechnoTypeClass&,float native);
 unsigned VirtualFactoryPlans(const HouseClass&,RTTIType,bool naval);
 int RevokeVirtual(HouseClass&,int type,int group,int amount,bool newest=false);
 int GrantVirtual(HouseClass&,int type,int group);
+void ExpireVirtual(HouseClass&);
 int RevokeVirtualGroup(HouseClass&,int group,int amount);
 void VirtualBudget(const HouseClass&,long long& supply,long long& load);
 void GridAdjustment(const HouseClass&,long long& output,long long& load);
 void RestoreQueuedUse(SuperClass&);
 void VirtualProviders(const HouseClass&,unsigned char* states,int count);
+bool VirtualProvider(const HouseClass&,int super);
 inline bool Active(uint32_t kind) noexcept { return (mask & (1u<<kind)) != 0; }
 void Clear(CounterLedger*&) noexcept;
 long Load(IStream*,CounterLedger*&) noexcept;

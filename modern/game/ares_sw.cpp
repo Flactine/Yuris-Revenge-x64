@@ -647,7 +647,11 @@ static bool Pick(SuperClass &sw, Cell &target)
             target = site->Center_Coord().As_Cell();
             if (valid(target)) return true;
         }
-        return false;
+        // A limbo-delivered provider grants the super but has no map position.
+        // Keep real sites first and apply the same range and target checks.
+        if (!GameExtensions::Counters::VirtualProvider(owner,sw.Class->HeapID)) return false;
+        target = owner.Get_Base_Center();
+        return target != CELL_NONE && valid(target);
     case Para:
         target = (enemy ? enemy : &owner)->Get_Base_Center();
         if (target == CELL_NONE) return false;
@@ -874,8 +878,34 @@ bool Engine::End(SuperClass &sw)
 
 }
 namespace AresSW {
-static bool Execute(SuperClass &sw, Cell const &cell, bool player, bool direct, bool &detonated)
+struct Payload {
+    bool deferred{}, detonated{}, stored{};
+    void Finish(const SuperClass& sw,int x,int y,bool direct) const {
+        if (stored) GameExtensions::Battle::SuperDetonation(sw,x,y,direct);
+        else GameExtensions::Battle::SuperPlan(sw,x,y,direct,false,detonated);
+    }
+};
+
+static bool Execute(SuperClass &sw, Cell const &cell, bool player, bool direct, Payload &payload)
 {
+    if (sw.Class->Type == SUPER_UNIT_DELIVERY) {
+        if (!sw.Class->Delivery.Delivery.Count()) {
+            // LimboDelivery.Types can be the entire payload. Commit it once,
+            // before charging the player, with no phantom physical delivery.
+            // A missing provider, empty plan or rejected grant cannot spend a shot.
+            payload.stored=GameExtensions::Battle::SuperPlan(sw,cell.X,cell.Y,direct,false,true);
+            return payload.stored;
+        }
+        if (sw.Class->SW.Deferment != 0) {
+            const int delay = sw.Class->SW.Deferment < 0 ? 20 : sw.Class->SW.Deferment;
+            if (Frame > INT_MAX - delay) return false;
+            sw.DeliveryFrame = Frame + delay;
+            sw.DeliveryX = cell.X;
+            sw.DeliveryY = cell.Y;
+            payload.deferred=true;
+            return true;
+        }
+    }
     if (AresDelivery::Handles(*sw.Class)) return AresDelivery::Launch(sw,cell,player);
     if (AresPowers::Handles(*sw.Class)) return AresPowers::Launch(sw,cell,player);
     switch (sw.Class->Type) {
@@ -883,8 +913,8 @@ static bool Execute(SuperClass &sw, Cell const &cell, bool player, bool direct, 
             // Detonate.Weapon / Detonate.Warhead may be the entire payload.
             // Preserve rejection of an empty super and do not dispatch it twice.
             if (sw.Class->SW.Warhead < 0) {
-                detonated=GameExtensions::Battle::SuperDetonation(sw,cell.X,cell.Y,direct);
-                return detonated;
+                payload.detonated=GameExtensions::Battle::SuperDetonation(sw,cell.X,cell.Y,direct);
+                return payload.detonated;
             }
             [[fallthrough]];
         case SUPER_SONAR_PULSE: case SUPER_PSYCHIC_REVEAL:
@@ -892,16 +922,6 @@ static bool Execute(SuperClass &sw, Cell const &cell, bool player, bool direct, 
             return AreaEffect(sw,cell);
         default: return false;
     }
-}
-
-static bool ScheduleDelivery(SuperClass &sw, Cell const &cell)
-{
-    const int delay = sw.Class->SW.Deferment < 0 ? 20 : sw.Class->SW.Deferment;
-    if (!sw.Class->Delivery.Delivery.Count() || Frame > INT_MAX - delay) return false;
-    sw.DeliveryFrame = Frame + delay;
-    sw.DeliveryX = cell.X;
-    sw.DeliveryY = cell.Y;
-    return true;
 }
 
 static void Activated(SuperClass &sw, Cell const &cell)
@@ -936,26 +956,23 @@ static Result ApplyStrike(SuperClass &action, Cell const &cell, SuperClass*& com
         ~Guard() { source.Firing = false; }
     } guard{sw};
     sw.Firing = true;
-    bool detonated = false;
+    Payload payload;
     if (kind == SUPER_CHRONO_SPHERE) {
         if (sw.House->ChronoSourceIndex >= 0) return Result::Rejected;
-        return Execute(sw, cell, false, true, detonated) ? Result::Selected : Result::Rejected;
+        return Execute(sw, cell, false, true, payload) ? Result::Selected : Result::Rejected;
     }
-    const bool deferred = kind == SUPER_UNIT_DELIVERY && sw.Class->SW.Deferment != 0;
-    if (deferred) {
-        if (!ScheduleDelivery(sw, cell)) return Result::Rejected;
-    } else if (!Execute(action, cell, false, true, detonated)) return Result::Rejected;
+    if (!Execute(action, cell, false, true, payload)) return Result::Rejected;
     if (warp) sw.House->ChronoSourceIndex = -1;
     GameExtensions::Counters::ApplySuperLinks(sw);
     committed=&sw;
-    GameExtensions::Battle::SuperPlan(sw,cell.X,cell.Y,true,false,detonated);
+    payload.Finish(sw,cell.X,cell.Y,true);
     GameExtensions::Phase3Rules::ApplyLimboKill(*sw.House,*sw.Class);
     Visual(sw, cell);
     Notify(sw, AresSW::Launch);
-    if (!deferred && kind != SUPER_LIGHTNING_STORM && kind != SUPER_PSYCHIC_DOMINATOR)
+    if (!payload.deferred && kind != SUPER_LIGHTNING_STORM && kind != SUPER_PSYCHIC_DOMINATOR)
         Activated(sw, cell);
     Announce(sw, cell, true);
-    return deferred ? Result::Deferred : Result::Activated;
+    return payload.deferred ? Result::Deferred : Result::Activated;
 }
 
 namespace Engine {
@@ -1051,8 +1068,8 @@ static Result CheckedOrder(SuperClass &action, Cell const &target, bool player, 
         ~Guard() { Source.Firing = false; }
     } guard{sw};
     sw.Firing = true;
-    bool detonated = false;
-    if (!save && !warp && sw.Class->Type == SUPER_CHRONO_SPHERE) return Execute(sw,cell,player,false,detonated) ? Result::Selected : Result::Rejected;
+    Payload payload;
+    if (!save && !warp && sw.Class->Type == SUPER_CHRONO_SPHERE) return Execute(sw,cell,player,false,payload) ? Result::Selected : Result::Rejected;
 
     // Capture the recipient before Execute can remove or convert the target.
     HouseClass* counterRecipient=nullptr;
@@ -1061,19 +1078,16 @@ static Result CheckedOrder(SuperClass &action, Cell const &target, bool player, 
         if (auto* target=square.Cell_Techno(Point2D(0,0),square.IsUnderBridge))
             counterRecipient=target->House;
     }
-    bool deferred = sw.Class->Type == SUPER_UNIT_DELIVERY && cfg.Deferment != 0;
     if (save) {
         // Already queued at the main-loop save point. One-shot grants and
         // AI orders still consume the normal cost and reset their charge.
     } else if (firestorm) {
         AresFirestorm::Click(sw);
         if (sw.ChargeDrainState != SuperClass::FIRESTORM_ON) return Result::Rejected;
-    } else if (deferred) {
-        if (!ScheduleDelivery(sw, cell)) return Result::Rejected;
     } else if (custom) {
         if (!(GameExtensions::Counters::Run(YR_CT_SUPER,sw.House,sw.Class->Name(),nullptr,nullptr,1)&YR_CT_HANDLED))
             return Result::Rejected;
-    } else if (!battery && !Execute(action,cell,player,false,detonated)) {
+    } else if (!battery && !Execute(action,cell,player,false,payload)) {
         if (player) Notify(sw,Abort);
         return Result::Rejected;
     }
@@ -1107,19 +1121,19 @@ static Result CheckedOrder(SuperClass &action, Cell const &target, bool player, 
     GameExtensions::Counters::ApplySuperLinks(sw);
     committed=&sw;
     if (!noCell && cell!=CELL_NONE) planCell=cell;
-    GameExtensions::Battle::SuperPlan(sw,planCell==CELL_NONE ? -1 : planCell.X,
-        planCell==CELL_NONE ? -1 : planCell.Y,false,false,detonated);
+    payload.Finish(sw,planCell==CELL_NONE ? -1 : planCell.X,
+        planCell==CELL_NONE ? -1 : planCell.Y,false);
     GameExtensions::Phase3Rules::ApplyLimboKill(*sw.House,*sw.Class);
     if (save) return Result::Activated;
     Visual(sw,cell);
     Notify(sw,AresSW::Launch);
-    if (!deferred && sw.Class->Type != SUPER_LIGHTNING_STORM && sw.Class->Type != SUPER_PSYCHIC_DOMINATOR)
+    if (!payload.deferred && sw.Class->Type != SUPER_LIGHTNING_STORM && sw.Class->Type != SUPER_PSYCHIC_DOMINATOR)
         Activated(sw,cell);
     if (sw.Class->AIDefendAgainst && Map.In_Radar(cell))
         for (int i = Houses.Count()-1; i >= 0; --i)
             if (Houses[i]) Houses[i]->FUN_004FAF00(&sw,&cell);
     Announce(sw,cell,true);
-    return deferred ? Result::Deferred : Result::Activated;
+    return payload.deferred ? Result::Deferred : Result::Activated;
     };
     const auto result=execute();
     GameExtensions::Battle::Launch(action,cell.X,cell.Y,automatic,YR_B_LAUNCH_RESULT,int(result));

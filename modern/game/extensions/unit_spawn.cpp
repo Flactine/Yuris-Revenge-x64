@@ -1754,6 +1754,9 @@ void BindSharedLift(const TechnoTypeClass& type,const YR_SidebarConfigV2& config
 }
 static void BindTypePlans(const TechnoTypeClass& type,const YR_SidebarConfigV2& config)
 {
+	// Phobos AutoDeath also applies to limbo deliveries with no spawn policy.
+	names.emplace(type.Name(),&type);
+	Death::Bind(type,config);
 	const auto* api=Units::Policy();
 	if (!api) return;
 	// Lift policy is independent of the optional spawn provider. Rebinding
@@ -1818,8 +1821,6 @@ static void BindTypePlans(const TechnoTypeClass& type,const YR_SidebarConfigV2& 
 		if (trait->flags&YR_CONTROL_SEND) bind(false,"MindControl.Transfer.SendAnim","MindControl.Transfer.SendSound");
 		if (trait->flags&YR_CONTROL_RECEIVE) bind(true,"MindControl.Transfer.Anim","MindControl.Transfer.Sound");
 	}
-	names.emplace(type.Name(),&type);
-	Death::Bind(type,config);
 	FlightPath::Bind(type,config);
 	Hull::Bind(type,config);
 	AdvancedDrive::Bind(type,config);

@@ -20,6 +20,7 @@ void DeathOwner(TechnoClass&,HouseClass*);
 void HiddenDeath(TechnoClass&);
 void ForgetDeath(TechnoClass&);
 void TickHiddenDeaths();
+int VirtualVanishDelay(const BuildingTypeClass&);
 bool DeathTick(TechnoClass&);
 void EffectDeath(TechnoClass&,uint32_t,const char* const*,uint32_t);
 void BindSharedLift(const TechnoTypeClass& type,const YR_SidebarConfigV2& config);

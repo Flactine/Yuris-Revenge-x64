@@ -72,6 +72,8 @@
 #include <charconv>
 #include <optional>
 #include <map>
+#include <set>
+#include <tuple>
 #include <string>
 #include <cstring>
 
@@ -106,6 +108,9 @@ struct CounterJob {
 };
 static_assert(sizeof(CounterJob)==76);
 using CounterJobs=std::multimap<uint32_t,CounterJob>;
+// Only timed limbo deliveries allocate this derived index. The normal counter
+// records hold the quantity for each (type, group, deadline) across save/load.
+using VanishIndex=std::set<std::tuple<uint32_t,int,int>>;
 struct CounterLedger {
     bool pendingExpiry=false;
     std::unique_ptr<CounterJobs> jobs;
@@ -121,6 +126,7 @@ struct CounterLedger {
     }
     std::unique_ptr<std::vector<int>> hiddenTypes;
     std::unique_ptr<GameExtensions::HiddenDelivery::Order> hiddenOrder;
+    std::unique_ptr<VanishIndex> vanish;
     std::unique_ptr<GameExtensions::HiddenDelivery::Production> hiddenProduction;
     static bool budgetOverride(const BuildingTypeClass& type) {
         const auto* policy=GameExtensions::RuleViews::SiteFor(&type);
@@ -1264,19 +1270,29 @@ void RestoreQueuedUse(SuperClass& sw) {
     sw.Forced_Charge(false);
     if (!--it->second.extra) b->entries.erase(it);
 }
-void VirtualProviders(const HouseClass& owner,unsigned char* states,int count) {
+template<class Visitor>
+static bool VisitVirtualSupers(const HouseClass& owner,Visitor visit) {
     const auto* b=owner.CounterData;
-    if (!b || !b->hiddenTypes || owner.IsDefeated || !RulesActive()) return;
-    const auto provide=[&](int id) {if (unsigned(id)<unsigned(count)) states[id]=2;};
+    if (!b || !b->hiddenTypes || owner.IsDefeated || !RulesActive()) return false;
     // One entry per delivered type, rebuilt in the existing load pass.
-    // Only sidebar/power recalculation visits their independent SW slots.
+    // Recalc needs all slots. A Self launch without a real site stops at the
+    // first matching virtual slot instead of allocating a full provider table.
     for (const int index:*b->hiddenTypes) {
         if (unsigned(index)>=unsigned(BuildingTypes.Count()) || !BuildingTypes[index]) continue;
         const auto* type=BuildingTypes[index];
-        provide(type->SuperWeapon);
-        provide(type->SuperWeapon2);
-        for (int i=0;i<type->ExtraSupers.Count();++i) provide(type->ExtraSupers[i]);
+        if (visit(type->SuperWeapon) || visit(type->SuperWeapon2)) return true;
+        for (int i=0;i<type->ExtraSupers.Count();++i) if (visit(type->ExtraSupers[i])) return true;
     }
+    return false;
+}
+void VirtualProviders(const HouseClass& owner,unsigned char* states,int count) {
+    VisitVirtualSupers(owner,[&](int id) {
+        if (unsigned(id)<unsigned(count)) states[id]=2;
+        return false;
+    });
+}
+bool VirtualProvider(const HouseClass& owner,int super) {
+    return super>=0 && VisitVirtualSupers(owner,[super](int id) { return id==super; });
 }
 void GridAdjustment(const HouseClass& owner,long long& output,long long& load) {
     const auto* b=owner.CounterData;
@@ -1482,6 +1498,9 @@ bool VirtualBoon(const HouseClass& owner,const TechnoTypeClass& type) {
     const auto* b=owner.CounterData;
     return b && b->hiddenOrder && b->hiddenOrder->boons.contains({int(type.Fetch_RTTI()),type.Fetch_Heap_ID()});
 }
+static void VanishKey(char (&key)[64],int type,int group,uint32_t due) {
+    sprintf_s(key,"$Vanish:%d:%d:%08X",type,group,due);
+}
 void VirtualCRC(const HouseClass& owner,CRCEngine& crc) {
     const auto* b=owner.CounterData;
     const auto* order=b ? b->hiddenOrder.get() : nullptr;
@@ -1492,6 +1511,36 @@ void VirtualCRC(const HouseClass& owner,CRCEngine& crc) {
         crc(run.type); crc(run.group); crc(run.count);
         crc(run.boonKind); crc(run.boonType); crc(run.target);
     }
+    // Same FIFO counts with different expiry times can diverge on the next tick.
+    if (b && b->vanish) for (const auto& [due,type,group]:*b->vanish) {
+        char key[64]; VanishKey(key,type,group,due);
+        const auto item=b->entries.find(key);
+        crc(int(due)); crc(type); crc(group); crc(item==b->entries.end() ? 0 : item->second.extra);
+    }
+}
+static bool GrantTimed(CounterLedger& b,const BuildingTypeClass& definition,int type,int group,int kind,int boon) {
+    const int delay=Units::VirtualVanishDelay(definition);
+    const auto grant=[&] {
+        return HiddenDelivery::Grant(b,type,group,definition.Power,definition.Drain,kind,boon);
+    };
+    if (delay<=0) return grant();
+    const uint32_t due=uint32_t(Frame)+uint32_t(delay);
+    char key[64]; VanishKey(key,type,group,due);
+    if (!b.vanish) b.vanish=std::make_unique<VanishIndex>();
+    const auto [it,inserted]=b.entries.try_emplace(key,YR_CounterValueV1{0.,due,0});
+    if (inserted) {
+        try { b.vanish->emplace(due,type,group); }
+        catch (...) { b.entries.erase(it); throw; }
+    }
+    if (grant()) {
+        ++it->second.extra;
+        return true;
+    }
+    if (inserted) {
+        b.vanish->erase({due,type,group});
+        b.entries.erase(it);
+    }
+    return false;
 }
 int GrantVirtual(HouseClass& h,int type,int group) {
     if (!RulesActive() || h.IsDefeated || unsigned(type)>=unsigned(BuildingTypes.Count()) ||
@@ -1513,7 +1562,7 @@ int GrantVirtual(HouseClass& h,int type,int group) {
         const auto* boon=AresRequirements::PickVirtualBoon(h,*definition);
         const int boonKind=boon ? int(boon->Fetch_RTTI()) : -1;
         const int boonType=boon ? boon->Fetch_Heap_ID() : -1;
-        if (!HiddenDelivery::Grant(*h.CounterData,type,group,definition->Power,definition->Drain,boonKind,boonType)) return 0;
+        if (!GrantTimed(*h.CounterData,*definition,type,group,boonKind,boonType)) return 0;
         randomGrant.committed=true;
         if (h.CounterData->hiddenProduction)
             ChangeSupport(*h.CounterData->hiddenProduction,*definition,1);
@@ -1525,6 +1574,31 @@ int GrantVirtual(HouseClass& h,int type,int group) {
         h.Production_Status_Changed();
         return 1;
     } catch (...) {return 0;}
+}
+static void CancelVanish(CounterLedger& b,int type,int group,int amount,bool newest) {
+    // Fixed-width deadlines make this prefix range FIFO. LimboKill removes the
+    // oldest matching grants, while rollback removes the newest. Touch only
+    // the buckets consumed by this removal, never another group's timers.
+    char key[64];
+    const int prefix=sprintf_s(key,"$Vanish:%d:%d:",type,group);
+    if (newest) {
+        key[prefix]='~';
+        key[prefix+1]=0;
+    }
+    auto it=b.entries.lower_bound(key);
+    while (amount>0) {
+        if (newest) {
+            if (it==b.entries.begin()) break;
+            --it;
+        }
+        if (it==b.entries.end() || it->first.compare(0,prefix,key,prefix)!=0) break;
+        const int take=(std::min)(amount,it->second.extra);
+        amount-=take;
+        if ((it->second.extra-=take)>0) break;
+        b.vanish->erase({it->second.frame,type,group});
+        it=b.entries.erase(it);
+    }
+    if (b.vanish->empty()) b.vanish.reset();
 }
 int RevokeVirtual(HouseClass& owner,int type,int group,int amount,bool newest) {
     auto* b=owner.CounterData;
@@ -1539,6 +1613,7 @@ int RevokeVirtual(HouseClass& owner,int type,int group,int amount,bool newest) {
     const int removed=newest ? b->hiddenOrder->RemoveNewest(type,group,requested) :
         b->hiddenOrder->Remove(type,group,requested);
     if (!removed) return 0;
+    if (b->vanish) CancelVanish(*b,type,group,removed,newest);
     const auto& definition=*BuildingTypes[type];
     if (b->hiddenProduction) ChangeSupport(*b->hiddenProduction,definition,-removed);
     total->second.extra-=removed;
@@ -1589,6 +1664,19 @@ int RevokeVirtual(HouseClass& owner,int type,int group,int amount,bool newest) {
     return removed;
 }
 
+void ExpireVirtual(HouseClass& owner) {
+    auto* b=owner.CounterData;
+    if (!b || !b->vanish || !RulesActive()) return;
+    // One earliest-deadline comparison per house turn. Each due bucket takes
+    // the normal removal path, including prerequisites, power and SW grants.
+    while (b->vanish && !b->vanish->empty()) {
+        const auto [due,type,group]=*b->vanish->begin();
+        if (due>uint32_t(Frame)) break;
+        char key[64]; VanishKey(key,type,group,due);
+        const auto it=b->entries.find(key);
+        if (it==b->entries.end() || !RevokeVirtual(owner,type,group,it->second.extra)) break;
+    }
+}
 int RevokeVirtualGroup(HouseClass& owner,int group,int amount) {
     auto* b=owner.CounterData;
     if (!b || !b->hiddenOrder || amount<=0) return 0;
@@ -1732,6 +1820,7 @@ long Load(IStream* stream,CounterLedger*& book) noexcept {
         // Fold groups in the existing sorted record pass; no object/index rescan.
         std::map<int,int64_t> hiddenGroups;
         std::map<std::pair<int,int>,int> remainingDeliveries;
+        std::map<std::pair<int,int>,int> timedDeliveries;
         for (uint32_t i=0;i<count;++i) {
             Record r{};
             if (stream->Read(&r,sizeof(r),&n)!=S_OK || n!=sizeof(r) || !valid(r.key) ||
@@ -1758,6 +1847,21 @@ long Load(IStream* stream,CounterLedger*& book) noexcept {
                 grouped+=r.value.extra;
                 if (grouped>INT_MAX) return STG_E_INVALIDHEADER;
                 remainingDeliveries.emplace(std::make_pair(type,group),r.value.extra);
+            } else if (!strncmp(r.key,"$Vanish:",8)) {
+                int type{},group{};
+                const char* end=r.key+strlen(r.key);
+                const auto first=std::from_chars(r.key+8,end,type);
+                if (first.ec!=std::errc{} || first.ptr==end || *first.ptr!=':' || type<0) return STG_E_INVALIDHEADER;
+                const auto second=std::from_chars(first.ptr+1,end,group);
+                char canonical[64]; VanishKey(canonical,type,group,r.value.frame);
+                const auto grants=remainingDeliveries.find({type,group});
+                if (second.ec!=std::errc{} || strcmp(canonical,r.key) || r.value.extra<=0 ||
+                    r.value.value || !r.value.frame || grants==remainingDeliveries.end()) return STG_E_INVALIDHEADER;
+                auto& timed=timedDeliveries[{type,group}];
+                if (r.value.extra>grants->second-timed) return STG_E_INVALIDHEADER;
+                timed+=r.value.extra;
+                if (!temp.vanish) temp.vanish=std::make_unique<VanishIndex>();
+                temp.vanish->emplace(r.value.frame,type,group);
             } else if (!strncmp(r.key,"$Virtual:",9)) {
                 int type{};
                 const char* end=r.key+strlen(r.key);

@@ -367,7 +367,8 @@ void PulseResult(YR_BEventV1&,int status) noexcept;
 void EndPulse(BuildingClass&,int status=YR_B_PULSE_CANCELLED,int slot=-1,const WeaponTypeClass* weapon=nullptr) noexcept;
 void WarheadImpact(const WarheadTypeClass&,HouseClass*,YR_BPointV1,int damage);
 bool SuperDetonation(const SuperClass&,int x,int y,bool direct) noexcept;
-void SuperPlan(const SuperClass&,int x,int y,bool direct,bool after,bool detonated=false) noexcept;
+// True only if the provider's plan actually granted a building or adjusted a super.
+bool SuperPlan(const SuperClass&,int x,int y,bool direct,bool after,bool detonated=false) noexcept;
 void Successors(const SuperClass&,int x,int y,bool direct) noexcept;
 int Launch(const SuperClass&,int x,int y,bool automatic,unsigned stage,int value) noexcept;
 int SubmitSuper(SuperClass&,int x,int y,unsigned flags,bool effectOnly) noexcept;
