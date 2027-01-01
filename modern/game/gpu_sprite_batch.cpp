@@ -3642,7 +3642,18 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         return;
     }
     if (!batch.MayTouch(source)) return;
-    if (pan) batch.terrain.Changed_From(0);
+    auto& history = batch.terrain;
+    std::size_t planned = 0;
+    if (pan) {
+        // Native surface preparation may just have consumed part of the
+        // prefix. Take only what is still certified and retire it before
+        // the first row mutation. Direct copies never spend this plan.
+        if (history.plannedTiles && batch.panEdges.source == sourceRect &&
+            history.detachedTiles <= batch.pending.size() && history.detachedTiles &&
+            batch.pending.front().target.surface == source)
+            planned = (std::min)(history.plannedTiles, history.detachedTiles);
+        history.Changed_From(0);
+    }
     // A packed one-to-one replacement contains every source command,
     // including a warp sampling across a row boundary and masked lines.
     if (sourceRect.X == 0 && sourceRect.Y == 0 && destRect.X == 0 && destRect.Y == 0 &&
@@ -3650,8 +3661,16 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
         sourceRect.Width == dest->Get_Width() && dest->Stride() == 2 * sourceRect.Width) return;
     FrameCost::Timer selection(FrameCost::ReplaySelect);
     ReplayRange selected;
-    const auto& history = batch.terrain;
-    const auto skip = history.tile && source == history.composite && dest == VisibleSurface &&
+    if (planned) {
+        const auto sourceArea = Rect_Coverage(sourceRect);
+        batch.panEdges.Visit_Edges(planned, [&](unsigned i) {
+            auto& pending = batch.pending[i];
+            if (Overlaps(Coverage_On(pending, source), sourceArea) && !Clip_For_Pan(pending, sourceRect))
+                selected.Include(pending);
+        });
+    }
+    const auto skip = pan ? planned :
+        history.tile && source == history.composite && dest == VisibleSurface &&
         Contains(sourceRect, history.view) ? history.forwarded : Reattachable_Tiles(dest, destRect, source, sourceRect);
     for (auto& pending : std::span(batch.pending).subspan(skip)) {
         const Rect area = Bounds_On(pending, source);
@@ -3699,6 +3718,14 @@ void Note_Terrain_Clear(const Surface& surface, unsigned short color) noexcept
 void Set_Scene_Pan(int dx, int dy) noexcept
 {
     if (batch.frameActive) batch.pan = {dx, dy};
+}
+
+void Prepare_Terrain_Pan(const Rect& source, const BattlePresentTail& previous) noexcept
+{
+    // Only the game-thread command geometry is accessible at this point.
+    // The sealed scene, native surfaces, ring addresses and rows stay put.
+    if (!batch.frameActive)
+        batch.Prepare_Pan(source, [&] { return previous.HasPreparationTime(); });
 }
 
 bool Begin_Terrain_Frame(const Rect& view, bool full)
@@ -3762,6 +3789,7 @@ void Invalidate_Terrain_Frame() noexcept
     if (!batch.frameActive || !batch.base.redrawing) batch.base.tile = nullptr;
     batch.terrain.tile = nullptr;
     batch.terrain.detachedTiles = 0;
+    batch.terrain.plannedTiles = 0;
 }
 
 bool SpriteCopyScope::Can_Reuse_Background(const Surface& dest, const Rect& area, const Surface& source)

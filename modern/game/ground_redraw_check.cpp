@@ -38,6 +38,54 @@ Box Union(const Box& first, const Box& second)
         (bottom < second.Y + second.Height ? second.Y + second.Height + 1 : bottom) - y};
 }
 
+bool TerrainEdges()
+{
+    using Edges = YR::Display::TerrainPanEdges<Box>;
+    Edges edges;
+    const Box view{13, -7, 1024, 768};
+    unsigned classified = 0;
+    for (int dy : {-31, 0, 1, 177}) {
+        for (int dx : {-219, -1, 0, 18, 320}) {
+            const auto pan = YR::Display::TerrainPan<Box>::Make(view, view, dx, dy);
+            const auto area = [](unsigned i) {
+                return Box{int(i * 167 % 1340) - 160, int(i * 19 % 1010) - 115,
+                    1 + int(i % 76), 1 + int(i % 35)};
+            };
+            unsigned calls = 0;
+            const auto through = edges.Prepare(pan.source, 4097, [] { return true; }, [&](unsigned i) {
+                ++calls;
+                return area(i);
+            });
+            CHECK_PLAN(calls == through && edges.source == pan.source && through <= 4097);
+            classified += through;
+            // A late surface read may remove the tail after preparation.
+            for (unsigned end : {0u, through / 3, through}) {
+                std::vector<unsigned> actual, expected;
+                edges.Visit_Edges(end, [&](unsigned i) { actual.push_back(i); });
+                for (unsigned i = 0; i < end; ++i) {
+                    const auto b = area(i);
+                    const auto kept = Intersect(pan.source, b);
+                    if (kept.Width && kept.Height && kept != b) expected.push_back(i);
+                }
+                CHECK_PLAN(actual == expected);
+            }
+        }
+    }
+    unsigned reads = 0, checks = 0;
+    const auto middle = [&](unsigned) { ++reads; return view; };
+    CHECK_PLAN(!edges.Prepare(view, 30, [] { return false; }, middle) && !reads && !edges.count);
+    CHECK_PLAN(edges.Prepare(view, 500, [&] { return ++checks <= 2; }, middle) == 2 * Edges::Chunk);
+    CHECK_PLAN(checks == 3 && reads == 2 * Edges::Chunk && !edges.count);
+    CHECK_PLAN(edges.Prepare(view, 65537, [] { return true; }, middle) == Edges::Limit && !edges.count);
+    CHECK_PLAN(edges.Prepare(view, 4096, [] { return true; },
+        [](unsigned) { return Box{12, 4, 2, 1}; }) == Edges::Capacity && edges.count == Edges::Capacity);
+    CHECK_PLAN(edges.slot[Edges::Capacity - 1] == Edges::Capacity - 1);
+    CHECK_PLAN(!edges.Prepare(Box{}, 1, [] { return true; }, middle) && !edges.count);
+    std::printf("PASS %u pan boxes, signed cuts, prefix edits, budget and capacity, %zu-byte scratch.\n",
+        classified, sizeof(Edges));
+    return true;
+}
+
 bool TerrainGeometry()
 {
     using Plan = YR::Display::TerrainPlan<Box>;
@@ -508,11 +556,12 @@ bool GroundRoleChanges()
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && !std::strcmp(argv[1], "--terrain-edges")) return TerrainEdges() ? 0 : 1;
     if (argc == 2 && !std::strcmp(argv[1], "--terrain-requests")) return LateRequests() ? 0 : 1;
     if (argc == 2 && !std::strcmp(argv[1], "--terrain-bands")) return TerrainBands() ? 0 : 1;
     if (argc == 2 && !std::strcmp(argv[1], "--ground-roles")) return GroundRoleChanges() ? 0 : 1;
     if (argc > 2 || (argc == 2 && std::strcmp(argv[1], "--terrain-plan"))) return 2;
-    if (!TerrainGeometry()) return 1;
+    if (!TerrainEdges() || !TerrainGeometry()) return 1;
     if (argc == 2) return 0;
     if (!TerrainBands() || !LateRequests() || !GroundRoleChanges()) return 1;
     using YR::ECS::BuildingSurface;

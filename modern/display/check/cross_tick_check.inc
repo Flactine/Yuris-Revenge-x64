@@ -134,6 +134,163 @@ bool CheckProducerCommit(DSurface& visible)
     return true;
 }
 
+// This checks the preprocessing API with a genuinely held predecessor. The
+// minimal window fixture has never run GScreen::Render, so it deliberately
+// does not claim to exercise that caller's Map.DirtyOnly() automatic gate.
+template<class Begin, class Released>
+bool CheckInFlightTerrainPan(BattlePresentTail& tail, const Begin& begin, const Released& released)
+{
+    CHECK(!Sprite_Raster_In_Flight() && !batch.frameActive);
+    const Rect bounds(0,0,Width,Height);
+    auto tileStorage=std::make_unique<DSurface>(Width,Height);
+    auto compositeStorage=std::make_unique<DSurface>(Width,Height);
+    auto& tile=*tileStorage;
+    auto& composite=*compositeStorage;
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    BattlePresentTail carry;
+    struct Restore {
+        Batch saved;
+        Surface* tile;
+        DSurface* composite;
+        ZBuffer* depth;
+        ABuffer* alpha;
+        std::unique_ptr<DSurface>& localTile;
+        std::unique_ptr<DSurface>& localComposite;
+        BattlePresentTail& tail;
+        BattlePresentTail& carry;
+        ~Restore() {
+            // Drain before freeing the fixture, including assertion failures.
+            carry.Finish();
+            tail.Finish();
+            // Destruct while the isolated batch is still installed. Its
+            // conservative target filter must not retire the restored prefix.
+            localTile.reset();
+            localComposite.reset();
+            batch=std::move(saved);
+            TileSurface=tile;
+            CompositeSurface=composite;
+            DepthBuffer=depth;
+            AlphaBuffer=alpha;
+        }
+    } restore{std::move(batch),TileSurface,CompositeSurface,DepthBuffer,AlphaBuffer,tileStorage,compositeStorage,tail,carry};
+    batch=Batch{};
+    // Own only these CPU pages. Establish their contents before installing
+    // the pair, so the previous scene's clear notifications are untouched.
+    CHECK(tile.Fill(0x1234) && composite.Fill(0x1234) && depth.Fill(0xffff) && alpha.Fill(127));
+    unsigned short *tilePixels{}, *compositePixels{};
+    {
+        SpriteLockScope raw(&tile,&composite);
+        tilePixels=static_cast<unsigned short*>(tile.Lock());
+        compositePixels=static_cast<unsigned short*>(composite.Lock());
+        CHECK(tilePixels && compositePixels);
+        CHECK(tile.Unlock() && composite.Unlock());
+    }
+    TileSurface=&tile;
+    CompositeSurface=&composite;
+    DepthBuffer=&depth;
+    AlphaBuffer=&alpha;
+    // As in the terrain regression producer, activate only its own capture.
+    // All queueing, mapping and copies finish before the old raster starts.
+    batch.frameActive=true;
+    batch.capture=ProducerCapture::Read(false);
+    // This is a new isolated producer, with no previous terrain to retire.
+    // Avoid a full-frame reset of the outer fixture's unrelated caches.
+    CHECK(batch.capture.Current());
+    std::array<unsigned char,TerrainDiamondBytes> art{}, z{};
+    art.fill(1);
+    z.fill(7);
+    unsigned short light[256]{}, colors[256]{};
+    colors[1]=0x07e0;
+    {
+        TerrainBatchScope terrain(&tile);
+        TerrainCaptureGuard capture(tile,true);
+        CHECK(capture);
+        auto* pixels=static_cast<unsigned short*>(tile.Lock());
+        CHECK(pixels);
+        for (int x:{0,34,68}) {
+            const auto diamond=Prepare_Terrain_Diamond(x,16,{0,0,Width,Height});
+            const TerrainDraw draw{&tile,pixels+16*(tile.Stride()/2)+x,tile.Stride(),art.data(),z.data(),
+                reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({x,16})),Width,
+                reinterpret_cast<unsigned short*>(Shroud_Offset(alpha,{x,16},60,29,true)),Width,
+                20,light,colors,256};
+            CHECK(Try_Queue_Terrain(draw,diamond));
+        }
+        CHECK(tile.Unlock());
+    }
+    {
+        SpriteCopyScope copy(&composite,bounds,&tile,bounds);
+        CHECK(copy.Copy_Terrain_Base() || composite.Blit_From(bounds,tile,bounds));
+        copy.Commit();
+    }
+    batch.frameActive=false;
+    batch.capture={};
+    CHECK(batch.pending.size()==3 && batch.terrain.forwarded==3 &&
+        batch.terrain.Matches(&tile,&composite,bounds) && batch.terrain.retainedCommands==3);
+    CHECK(begin() && tail.PassTo(carry));
+    {
+        BattlePresentScope input(true,&carry);
+        CHECK(input.Local() && carry.HasPreparationTime() && RasterStart::pending &&
+            display.presenter.World_Raster_Busy() && published.publication.Detached());
+        CHECK(!batch.frameActive && batch.terrain.forwarded==3 && batch.pending.size()==3);
+        const auto freeze=[](const auto& values) {
+            const auto* first=reinterpret_cast<const unsigned char*>(values.data());
+            return std::vector<unsigned char>(first,first+values.size()*sizeof(values[0]));
+        };
+        const auto commands=freeze(batch.pending), rows=freeze(batch.rows), bytes=freeze(batch.bytes), tables=freeze(batch.tables);
+        const auto* commandAddress=batch.pending.data();
+        const auto* rowAddress=batch.rows.data();
+        const auto pixelBytes=std::size_t(tile.Stride())*Height;
+        const auto* tileBytes=reinterpret_cast<const unsigned char*>(tilePixels);
+        const auto* compositeBytes=reinterpret_cast<const unsigned char*>(compositePixels);
+        const std::vector<unsigned char> originalTile(tileBytes,tileBytes+pixelBytes);
+        const std::vector<unsigned char> originalComposite(compositeBytes,compositeBytes+pixelBytes);
+        const auto* depthBytes=reinterpret_cast<const unsigned char*>(depth.Get_Buffer_Offset({0,0}));
+        const auto* alphaBytes=reinterpret_cast<const unsigned char*>(Shroud_Offset(alpha,{0,0},Width,Height,true));
+        const std::vector<unsigned char> originalDepth(depthBytes,depthBytes+Width*Height*2);
+        const std::vector<unsigned char> originalAlpha(alphaBytes,alphaBytes+Width*Height*2);
+        const auto job=Pending_Battle_Work();
+        const auto before=accepted, beforeReads=reads;
+        const auto unchanged=[&] {
+            return commandAddress==batch.pending.data() && rowAddress==batch.rows.data() &&
+                commands.size()==batch.pending.size()*sizeof(batch.pending[0]) &&
+                rows.size()==batch.rows.size()*sizeof(batch.rows[0]) &&
+                bytes.size()==batch.bytes.size()*sizeof(batch.bytes[0]) &&
+                tables.size()==batch.tables.size()*sizeof(batch.tables[0]) &&
+                !std::memcmp(commands.data(),batch.pending.data(),commands.size()) &&
+                !std::memcmp(rows.data(),batch.rows.data(),rows.size()) &&
+                !std::memcmp(bytes.data(),batch.bytes.data(),bytes.size()) &&
+                !std::memcmp(tables.data(),batch.tables.data(),tables.size()) &&
+                !std::memcmp(originalTile.data(),tileBytes,pixelBytes) &&
+                !std::memcmp(originalComposite.data(),compositeBytes,pixelBytes) &&
+                !std::memcmp(originalDepth.data(),depthBytes,originalDepth.size()) &&
+                !std::memcmp(originalAlpha.data(),alphaBytes,originalAlpha.size()) &&
+                !tile.Is_Locked() && !composite.Is_Locked() &&
+                batch.terrain.Matches(&tile,&composite,bounds) && batch.terrain.forwarded==3;
+        };
+        const Rect from(8,0,Width-8,Height);
+        CHECK(carry.HasPreparationTime());
+        Prepare_Terrain_Pan(from,carry);
+        CHECK(carry.HasPreparationTime() && Pending_Battle_Work()==job && RasterStart::pending &&
+            Sprite_Raster_In_Flight() && accepted==before && reads==beforeReads && unchanged());
+        CHECK(batch.terrain.plannedTiles==3 && batch.panEdges.source==from &&
+            batch.panEdges.count==1 && batch.panEdges.slot[0]==0);
+        // A second valid pan replaces geometry only, never the live draws.
+        const Rect other(0,0,Width-8,Height);
+        Prepare_Terrain_Pan(other,carry);
+        CHECK(carry.HasPreparationTime() && Pending_Battle_Work()==job && RasterStart::pending &&
+            Sprite_Raster_In_Flight() && accepted==before && reads==beforeReads && unchanged());
+        CHECK(batch.terrain.plannedTiles==3 && batch.panEdges.source==other &&
+            batch.panEdges.count==1 && batch.panEdges.slot[0]==2);
+        carry.Finish();
+        CHECK(!carry && released() && accepted==before+1 && unchanged());
+        CHECK(batch.terrain.plannedTiles==3 && batch.panEdges.source==other &&
+            batch.panEdges.count==1 && batch.panEdges.slot[0]==2);
+    }
+    std::puts("PASS real held raster preprocesses retained TMP pan edges without editing commands, rows, planes or CPU pages; plan survives normal return (API path, not GScreen dirty gate).");
+    return true;
+}
+
 template<class Begin, class Released>
 bool CheckCrossTick(DSurface& source, BattlePresentTail& tail, const Begin& begin, const Released& released)
 {
@@ -321,5 +478,6 @@ bool CheckCrossTick(DSurface& source, BattlePresentTail& tail, const Begin& begi
     CHECK(display.overlap.inputs == inputs + 1);
     std::puts("PASS next input scope, sidebar recording/fallback, unrelated surface release, primary destruction and eager return.");
     if (!warp) CHECK(CheckProducerCommit(source));
+    CHECK(CheckInFlightTerrainPan(tail,begin,released));
     return true;
 }

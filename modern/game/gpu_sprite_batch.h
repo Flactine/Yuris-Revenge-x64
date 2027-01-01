@@ -134,6 +134,8 @@ private:
 class Dx11Presenter;
 void Note_Terrain_Clear(const Surface& surface, unsigned short color) noexcept;
 void Set_Scene_Pan(int dx, int dy) noexcept;
+class BattlePresentTail;
+void Prepare_Terrain_Pan(const Rect& source, const BattlePresentTail& previous) noexcept;
 bool Begin_Terrain_Frame(const Rect& view, bool full);
 void Invalidate_Terrain_Frame() noexcept;
 // Discard only after replacing the primary and world planes together, or

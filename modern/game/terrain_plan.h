@@ -5,6 +5,7 @@
 #include "ecs/terrain_band.h"
 #include <initializer_list>
 #include <cstdint>
+#include <cstddef>
 #include <memory>
 
 namespace YR::Display {
@@ -31,6 +32,49 @@ struct TerrainPan {
             dx ? Box(view.X + (right ? columns : 0), view.Y, left + right, view.Height) : none,
             dy ? Box(view.X + left, view.Y + (bottom ? view.Height - bottom : 0), columns, top + bottom) : none
         };
+    }
+};
+
+// A compact replacement for the beginning of the live pan selection walk.
+// Only boxes are read early. Exact coverage still uses the current TMP rows
+// after the preceding frame returns. A cut is never applied speculatively.
+template<class Box>
+struct TerrainPanEdges {
+    static constexpr unsigned Capacity = 256, Chunk = 128, Limit = 16384;
+    static_assert(Limit <= 65536u);
+    Box source{0, 0, 0, 0};
+    unsigned count{};
+    std::uint16_t slot[Capacity];
+
+    template<class More, class Bounds>
+    unsigned Prepare(const Box& from, std::size_t available, More more, Bounds bounds) noexcept
+    {
+        source = from;
+        count = 0;
+        if (from.Width <= 0 || from.Height <= 0) return 0;
+        const auto right = std::int64_t(from.X) + from.Width;
+        const auto bottom = std::int64_t(from.Y) + from.Height;
+        const auto limit = available < Limit ? unsigned(available) : Limit;
+        unsigned i = 0;
+        for (; i < limit; ++i) {
+            if (i % Chunk == 0 && !more()) break;
+            const Box area = bounds(i);
+            const auto x = std::int64_t(area.X) + area.Width;
+            const auto y = std::int64_t(area.Y) + area.Height;
+            // Both wholly retained and wholly discarded commands need
+            // no clipping. The final color move still decides their fate.
+            if (area.X >= from.X && area.Y >= from.Y && x <= right && y <= bottom) continue;
+            if (x <= from.X || y <= from.Y || area.X >= right || area.Y >= bottom) continue;
+            slot[count++] = static_cast<std::uint16_t>(i);
+            if (count == Capacity) return i + 1;
+        }
+        return i;
+    }
+
+    template<class Visit>
+    void Visit_Edges(std::size_t through, Visit visit) const
+    {
+        for (unsigned i = 0; i < count && slot[i] < through; ++i) visit(slot[i]);
     }
 };
 
@@ -157,6 +201,7 @@ public:
     }
 
     bool Pending() const noexcept { return stage != Stage::Empty; }
+    bool Preparing_Pan() const noexcept { return stage == Stage::Prepared && haveBands && !Reading(); }
     void Reset() noexcept { stage = Stage::Empty; damageCount = cellCount = 0; haveBands = false; }
 
     // First authorize the pan *after* the retained terrain has been checked.

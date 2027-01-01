@@ -5556,7 +5556,8 @@ void YR::Display::Prepare_Battlefield_View(const BattlePresentTail& previous) no
 	if (!TacticalMap || TacticalRect.Width <= 0 || TacticalRect.Height <= 0 ||
 		!ECS::SimulationConfigured()) return;
 	const auto more = [&]() noexcept { return previous.HasPreparationTime(); };
-	if (Map.DirtyOnly()) Prepare_Terrain(*TacticalMap, more);
+	const bool incremental = Map.DirtyOnly();
+	if (incremental) Prepare_Terrain(*TacticalMap, more);
 	if (const int count = Buildings.Count()) {
 		BuildingCandidates project{*TacticalMap};
 		const auto area = project.Area(TacticalRect);
@@ -5608,6 +5609,13 @@ void YR::Display::Prepare_Battlefield_View(const BattlePresentTail& previous) no
 			const bool accepted = TacticalMap->Coord_To_Pixel(Coord(position.x, position.y, position.z), pixel);
 			return Projection::Point{pixel.X, pixel.Y, accepted};
 		});
+	}
+	// Give existing projection work first use of the overlap. A stationary
+	// camera, full repaint or nested render has no prospective clip pass.
+	if (incremental) {
+		const auto* terrain = terrainPlan<Rect>.get();
+		if (terrain && terrain->Preparing_Pan())
+			Prepare_Terrain_Pan(terrain->Geometry().source, previous);
 	}
 }
 #endif

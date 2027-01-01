@@ -22,6 +22,7 @@
 #include "game/gpu_sprite_coverage.h"
 #include "game/gpu_midpoint_ellipse.h"
 #include "game/gpu_terrain_history.h"
+#include "game/terrain_plan.h"
 #include "game/gpu_scene_layers.h"
 #include "game/ecs/actor_layers.h"
 #include "game/gpu_sidebar_hud.h"
@@ -689,6 +690,19 @@ struct Batch : ProducerCommands {
     VisibleBase visible;
     VisibleBase sidebar;
     TerrainHistory terrain;
+    TerrainPanEdges<Rect> panEdges;
+
+    template<class More>
+    void Prepare_Pan(const Rect& source, More more) noexcept
+    {
+        terrain.plannedTiles = 0;
+        if (!terrain.tile || !terrain.forwarded || terrain.forwarded > pending.size() ||
+            bloomBackgroundLost || world != ECS::WorldLifetime()) return;
+        terrain.plannedTiles = panEdges.Prepare(source, terrain.forwarded, more, [&](unsigned i) {
+            const auto& draw = pending[i].command;
+            return Rect(draw.x, draw.y, draw.width, draw.height);
+        });
+    }
     bool reusingTerrain = false;
     bool bloomBackgroundLost = false;
     Point2D pan{0, 0};

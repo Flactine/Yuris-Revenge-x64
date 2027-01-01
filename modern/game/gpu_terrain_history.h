@@ -42,6 +42,9 @@ struct TerrainHistory {
     // The leading TMPs from the last confirmed mapping can be attached
     // together. They are not forwarded or publishable while detached.
     std::size_t detachedTiles{};
+    // Number of leading commands classified for a possible pan, never
+    // reusable past an edit, replacement or a new background copy.
+    std::size_t plannedTiles{};
     // Saved by the same tile -> composite pass as forwarded. Subsequent
     // edits can only shorten that prefix until the next copy.
     std::size_t firstResolvedWater = SIZE_MAX, firstResolvedTile = SIZE_MAX;
@@ -56,6 +59,7 @@ struct TerrainHistory {
     {
         if (forwarded > first) forwarded = first;
         if (detachedTiles > first) detachedTiles = first;
+        if (plannedTiles > first) plannedTiles = first;
         if (publishedPrefix > first) publishedPrefix = first;
     }
     std::uint64_t id{};
@@ -121,6 +125,7 @@ struct TerrainHistory {
     template<class Stream>
     void Save(const Stream& stream, const Surface* source, const Surface* dest, const Rect& area)
     {
+        plannedTiles = 0;
         if (Pressure(stream)) {
             tile = nullptr;
             return;

@@ -1538,6 +1538,7 @@ struct Fixture {
             if (early) {
                 Prepare_Terrain(tactical, [] { return true; });
                 CHECK(plan && plan->Pending() && plan->FindCell(0, 1, 1));
+                CHECK(plan->Preparing_Pan() == bool(dx || dy));
                 using Scan = YR::ECS::GroundPass;
                 for (const auto scan : {Scan::Tile, Scan::Shadow, Scan::Overlay}) {
                     CHECK(bool(plan->Scan(scan, plan->Geometry().xStrip, 1, 1, Terrain_Projection(tactical))) == bool(dx));
@@ -1644,6 +1645,10 @@ struct Fixture {
             if (early) {
                 Prepare_Terrain(tactical, [] { return true; });
                 CHECK(plan && plan->Pending());
+                if (gpu && plan->Preparing_Pan()) {
+                    batch.Prepare_Pan(plan->Geometry().source, [] { return true; });
+                    CHECK(batch.terrain.plannedTiles == batch.terrain.forwarded && batch.terrain.plannedTiles);
+                }
             }
             if (!reference) tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
             CHECK(reference || (terrainHandoff.Pending() && (!gpu || batch.reusingTerrain)));
@@ -2756,10 +2761,21 @@ struct Fixture {
             tactical.TacPixelX -= dx;
             tactical.TacPixelY -= dy;
             tactical.IsToRedraw = true;
+            // Same live ground and smudge, alternating prepared, stale and
+            // expired-budget selections. A stale full box would drop a cut
+            // diamond if it were mistaken for the actual partial source.
+            const auto motion = TerrainPan<Rect>::Make(View, TacticalDimensions, dx, dy);
+            const bool wrong = dx == 20 && !dy, exhausted = dx == -5;
+            const auto before = batch.rows.size();
+            batch.Prepare_Pan(wrong ? View : motion.source, [&] { return !exhausted; });
+            CHECK(batch.terrain.plannedTiles == (exhausted ? 0 : batch.terrain.forwarded));
+            CHECK(batch.terrain.forwarded && batch.rows.size() == before && batch.terrainDestination == CompositeSurface);
+            if (clippedEdge && !wrong) CHECK(batch.panEdges.count && !batch.panEdges.slot[0]);
             SurfaceWork work;
             surfaceWork = &work;
             tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
             CHECK(TakeManualPan());
+            CHECK(!batch.terrain.plannedTiles);
             const bool copied = blit();
             surfaceWork = nullptr;
             CHECK(copied && work.blit.calls == 0);
