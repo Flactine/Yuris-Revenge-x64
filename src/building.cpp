@@ -3771,9 +3771,13 @@ void BuildingClass::AI(void)
 			IsReadyToCommence = false;
 		}
 
-		BASECLASS::AI();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool actorLost = false;
+		Techno_AI(actorLost);
+		if (actorLost) return;
 		if (IsActive && CurrentMission == MISSION_UNLOAD) FactoryDefense::Tick(*this);
+#else
+		BASECLASS::AI();
 #endif
 
 		if (!IsActive) return;
@@ -11952,6 +11956,13 @@ failed:
 // FUNCTION: GAMEMD 0x004526F0
 WeaponDataStruct const * BuildingClass::Get_Class_Weapon_Data(int which) const
 {
+	const auto resolve=[&](const WeaponDataStruct* native) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		return GameExtensions::Obs::FinalWeapon(*this,which,native);
+#else
+		return native;
+#endif
+	};
 	if (UpgradeLevel != 0) {
 		for (int i = 0; i < UpgradeLevel; i++) {
 			if (Upgrades[i] != NULL) {
@@ -11962,7 +11973,7 @@ WeaponDataStruct const * BuildingClass::Get_Class_Weapon_Data(int which) const
 #else
 				if (weapon->Weapon != NULL) {
 #endif
-					return(weapon);
+					return resolve(weapon);
 				}
 			}
 		}
@@ -11971,18 +11982,18 @@ WeaponDataStruct const * BuildingClass::Get_Class_Weapon_Data(int which) const
 		InfantryClass * occupant = Occupants[FiringOccupantIndex];
 		if (occupant->Veterancy.Is_Elite()) {
 			if (occupant->Class->EliteOccupyWeapon.Weapon != NULL) {
-				return(&occupant->Class->EliteOccupyWeapon);
+				return resolve(&occupant->Class->EliteOccupyWeapon);
 			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (occupant->Class->OccupyWeapon.Weapon && GameExtensions::Garrison::Independent(*this))
-				return &occupant->Class->OccupyWeapon;
+				return resolve(&occupant->Class->OccupyWeapon);
 #endif
-			return(occupant->Get_Class_Weapon_Data(0));
+			return resolve(occupant->Get_Class_Weapon_Data(0));
 		}
 		if (occupant->Class->OccupyWeapon.Weapon != NULL) {
-			return(&occupant->Class->OccupyWeapon);
+			return resolve(&occupant->Class->OccupyWeapon);
 		}
-		return(occupant->Get_Class_Weapon_Data(0));
+		return resolve(occupant->Get_Class_Weapon_Data(0));
 	}
 	return(BASECLASS::Get_Class_Weapon_Data(which));
 }
@@ -13890,7 +13901,7 @@ void BuildingClass::Infiltrate(HouseClass * house)
 		if (policy && policy->infiltrated)
 			policy->infiltrated(Class->Name(),Auto_Sell_Control(*House),&AutoSellSpyCount);
 	}
-	GameExtensions::Battle::LayerInput(*this,this,nullptr,house);
+	if (!GameExtensions::Battle::LayerInput(*this,this,nullptr,house)) return;
 	if (Class->Requirements.CustomSpy) {
 		const auto &effect = Class->Intelligence;
 		const unsigned viewer = house->Spy_Mask();

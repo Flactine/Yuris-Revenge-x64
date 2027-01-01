@@ -8,6 +8,7 @@
 #include "../modern/dialog_data.h"
 #include "saveformat.h"
 #include "game/spawn_save.h"
+#include "game/ares_csf.h"
 #include "persistence/client_save.h"
 #include "game/autosave.h"
 #include "unicode_text.h"
@@ -789,9 +790,23 @@ void LoadOptionsClass::Fill_List(HWND window)
 		for (int i = 0; i < Files.Count(); i++) {
 			fdata = Files[i];
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (!fdata->Old || (Style == LOAD && !_stricmp(Extension, "SAV"))) {
+				// The list copies the caption. Keep the original metadata and
+				// item pointer for the preview and the incompatible-load guard.
+				wchar_t marked[192];
+				const wchar_t* caption = fdata->Descr;
+				if (fdata->Old) {
+					const auto* label = AresCSF::CommandText("TXT_SAVE_VERSION_MISMATCH",
+						L"Version mismatch", L"\u7248\u672c\u4e0d\u5339\u914d");
+					_snwprintf_s(marked, _TRUNCATE, L"[%ls] %ls", label, caption);
+					caption = marked;
+				}
+				int row = SendMessage(window, 0x4CD, 0, (LPARAM)caption);
+#else
 			if (!fdata->Old) {
-
 				int row = SendMessage(window, 0x4CD, 0, (LPARAM)fdata);
+#endif
 
 				if (fdata->Type != GAME_NORMAL) {
 					thecell.type = OwnerDraw::CellData::TEXT;
@@ -870,7 +885,11 @@ bool LoadOptionsClass::Files_Present(void)
 		while (true) {
 			if ((find_data.dwFileAttributes & (FILE_ATTRIBUTE_TEMPORARY|FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_HIDDEN)) == 0) {
 				if (_stricmp(find_data.cFileName, NET_SAVE_FILE_NAME) != 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (Read_File(&entry, &find_data) && (!entry.Old || !_stricmp(Extension, "SAV"))) {
+#else
 					if (Read_File(&entry, &find_data) == true && !entry.Old) {
+#endif
 						files_found = true;
 						break;
 					}

@@ -25,6 +25,10 @@
 #include "tracker.h"
 #include "trigtype.h"
 #include "vector.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "techno.h"
+#include "game/engine_combat.h"
+#endif
 
 // SYNTHETIC: GAMEMD 0x00725D90 SYMBOL
 // _$E2
@@ -270,7 +274,11 @@ bool TriggerClass::Should_Spring(TEventType event, ObjectClass * object, bool fo
 }
 
 // FUNCTION: GAMEMD 0x007265C0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool TriggerClass::Spring(ObjectClass * object, Cell cell, bool attachment)
+#else
 bool TriggerClass::Spring(ObjectClass * object, Cell cell)
+#endif
 {
 	if (!IsEnabled || Is_Marked_To_Delete()) {
 		return(false);
@@ -282,15 +290,23 @@ bool TriggerClass::Spring(ObjectClass * object, Cell cell)
 #endif
 	bool done = false;
 	TActionClass * taction = Class->FirstAction;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const YR::Common::Combat::Engine::EffectRecipient subject(taction && taction->Next ? object : nullptr);
+#endif
 	while (taction != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (taction->operator()(campaignOwner, object, this, cell)) {
+		if (taction->operator()(campaignOwner, object, this, cell, attachment)) {
 #else
 		if (taction->operator()(HouseClass::FindByCountryIndex((HousesType)Class->House->HeapID), object, this, cell)) {
 #endif
 			done = true;
 		}
 		taction = taction->Next;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Keep actions without a subject, even if an earlier one deleted it.
+		if (taction && object && !(attachment ? subject.LiveRecipient(object) : subject.Matches(object)))
+			object=nullptr;
+#endif
 	}
 
 	return(done);

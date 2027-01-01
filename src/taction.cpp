@@ -20,6 +20,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_ui.h"
 #include "game/common_object.h"
+#include "game/engine_combat.h"
 #include "scheme.h"
 #include "game/ares_triggers.h"
 #include "game/extensions/map_rules.h"
@@ -423,7 +424,11 @@ void TActionClass::Read_INI(void)
 }
 
 // FUNCTION: GAMEMD 0x006DD8B0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool TActionClass::operator() (HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell, bool attachment)
+#else
 bool TActionClass::operator() (HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell)
+#endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Data.Value == CampaignRefs::Invalid) return false;
@@ -523,7 +528,11 @@ bool TActionClass::operator() (HouseClass * house, ObjectClass * object, Trigger
 		case 7: success = TAction_SPAWN_TEAM(house, object, trig, cell); break;
 		case 80: success = TAction_SPAWN_TEAM_AT_WP(house, object, trig, cell); break;
 		case 6: success = TAction_ALL_HUNT(house, object, trig, cell); break;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		case 32: success = TAction_DESTROY_OBJECT(house, object, trig, cell, attachment); break;
+#else
 		case 32: success = TAction_DESTROY_OBJECT(house, object, trig, cell); break;
+#endif
 		case 40: success = TAction_RESIZE_PLAYER_VIEW(house, object, trig, cell); break;
 		case 41: success = TAction_PLAY_ANIM(house, object, trig, cell); break;
 		case 42: success = TAction_DO_EXPLOSION(house, object, trig, cell); break;
@@ -1558,7 +1567,11 @@ bool TActionClass::TAction_ALL_HUNT(HouseClass * , ObjectClass * , TriggerClass 
 }
 
 // FUNCTION: GAMEMD 0x006E2050
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+bool TActionClass::TAction_DESTROY_OBJECT(HouseClass * , ObjectClass * , TriggerClass * trig, Cell const & cell, bool attachment)
+#else
 bool TActionClass::TAction_DESTROY_OBJECT(HouseClass * , ObjectClass * , TriggerClass * trig, Cell const & cell)
+#endif
 {
 	bool any = false;
 	bool process = true;
@@ -1568,8 +1581,23 @@ bool TActionClass::TAction_DESTROY_OBJECT(HouseClass * , ObjectClass * , Trigger
 			TechnoClass * techno = Technos[index];
 			if (techno->Strength > 0 && techno->IsActive && techno->IsDown && !techno->IsInLimbo && techno->Tag != NULL && techno->Tag->Is_Trigger_Attached(trig)) {
 				int damage = techno->Strength;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				const int before = damage;
+				const YR::Common::Combat::Engine::Identity subject(attachment ? techno : nullptr);
+				YR::Common::Combat::Engine::DestroyAttempt attempt(attachment ? &damage : nullptr);
+#endif
 				techno->Take_Damage(damage, 0, Rule->C4Warhead, 0, true);
 				any = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// Spending a charge can warrant a local retry, not a new pass
+				// over every target. A warhead might replenish all charges
+				// on the final hit and start the same sequence over forever.
+				if (attachment && index < Technos.Count() && Technos[index] == techno &&
+					subject.Matches(techno) && techno->Strength >= before) {
+					if (attempt.retry) index--;
+					continue;
+				}
+#endif
 				process = true;
 				index--;
 			}

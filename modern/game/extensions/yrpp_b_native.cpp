@@ -125,7 +125,7 @@
 #include <cmath>
 #include <cstring>
 namespace GameExtensions {
-int CommandAttachWithOptions(TechnoClass&,TechnoClass*,const YR_EffectItemV1*,uint32_t,bool,bool,int,int,uint32_t,uint32_t) noexcept;
+int CommandAttachWithOptions(TechnoClass&,TechnoClass*,const YR_EffectItemV1*,uint32_t,bool,bool,int,int,uint32_t,uint32_t,int) noexcept;
 int CommandDetachFrom(TechnoClass&,bool,const char* const*,uint32_t,const YR_BLayerFilterV1*) noexcept;
 int ReadBattleLayer(const TechnoClass&,int,YR_BLayerV1*) noexcept;
 }
@@ -1355,7 +1355,7 @@ int32_t AttachCore(uint64_t token,const YR_TechnoRefV1* target,YR_BHouseV1 owner
     e.kind=source ? uint32_t(YR_B_ORIGIN_TECHNO) : kind;
     e.instance=source ? source->Fetch_ID() : id;
     const int n=CommandAttachWithOptions(*receiver,invoker,items,count,delay!=0,skip!=0,
-        e.instance,unowned ? 0 : owner.id,e.kind,flags);
+        e.instance,unowned ? 0 : owner.id,e.kind,flags,owner.slot);
     if (n<0) return YR_SIM_REJECTED;
     *applied=n;
     if (n && Enabled(YR_B_EFFECT)) {

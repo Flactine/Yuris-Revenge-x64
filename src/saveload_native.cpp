@@ -115,7 +115,8 @@ static bool ReadNativeGame(const char *file_name, ILockBytes *memory, NativeSave
 		pending.emplace();
 		file_cost.Next(FrameCost::FileStage::Restore);
 		NativeSave::BeginScenarioLoad(type);
-		GameExtensions::LayerOrder::BeginRestore((uint64_t(policy.header.layerSerialHigh)<<32)|policy.header.layerSerialLow);
+		GameExtensions::LayerOrder::BeginRestore((uint64_t(policy.header.layerSerialHigh)<<32)|policy.header.layerSerialLow,
+            (uint64_t(policy.header.weaponLeaseHigh)<<32)|policy.header.weaponLeaseLow);
 		loaded = NativeSave::ReadScenario(stream, saved);
 		file_cost.Next(FrameCost::FileStage::Unlink);
 		const HRESULT unlinked = link->Unlink_Stream(nullptr);

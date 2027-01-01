@@ -38,7 +38,11 @@ class TriggerClass : public AbstractClass
 		virtual HRESULT STDMETHODCALLTYPE Load(IStream * stream) override;
 		virtual HRESULT STDMETHODCALLTYPE Save(IStream * stream, BOOL cleardirty) override;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool Spring(ObjectClass * object=0, Cell cell=CELL_NONE, bool attachment=false);
+#else
 		bool Spring(ObjectClass * object=0, Cell cell=CELL_NONE);
+#endif
 		bool Should_Spring(TEventType event=TEVENT_ANY, ObjectClass * object=0, bool forced = false, bool persistent = false, TechnoClass * source=NULL);
 		virtual void Detach(AbstractClass const * target, bool all=true) override;
 		YR_COLLECT_LINKS;

@@ -17,8 +17,7 @@ static uint32_t ExtraWatch(const RuleData& r) noexcept {
         ((flags&YR_AE_MISSION) && (l->mission_count || (l->ai_missions_set && l->ai_mission_count))) ||
         ((flags&YR_AE_LAND) && l->land_types) || ((flags&YR_AE_SEQUENCE) && l->sequence_count);
     // Both sell and undeploy require a building in deconstruction.
-    if (poll) return Inputs::AlwaysPoll;
-    uint32_t watch=0;
+    uint32_t watch=poll ? Inputs::AlwaysPoll : 0u;
     if (flags&(YR_AE_IN_RANGE|YR_AE_OUT_OF_RANGE)) watch|=Inputs::TargetRange;
     if (flags&YR_AE_UNDEPLOYING) watch|=YR_AE_SELL;
     return watch;

@@ -127,7 +127,18 @@ public:
     std::FILE* details = nullptr;
 };
 
+TraceOutput& Output()
+{
+    static TraceOutput output;
+    return output;
+}
+
 } // namespace
+
+void Begin()
+{
+    (void)Output();
+}
 
 void Flush()
 {
@@ -142,7 +153,7 @@ std::uint32_t Outcome()
 
 void Capture_Frame(std::uint32_t beforeReplayCleanup)
 {
-    static TraceOutput output;
+    auto& output = Output();
     if (!output.file || !Scen) return;
     FrameCost::Timer capture(FrameCost::TraceCapture);
     auto* batch = output.summary.get();

@@ -344,6 +344,9 @@ class FootClass : public TechnoClass
 		virtual bool Captured(HouseClass * newowner, bool announce = true) override;
 
 		virtual void AI(void) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Foot_AI(bool& actorLost);
+#endif
 		virtual void Sell_Back(int control) override;
 		virtual void Set_Waypoint_Path(PathType path, char index) override;
 		bool Execute_Waypoint_Path(WaypointClass * waypoint);

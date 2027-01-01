@@ -384,13 +384,13 @@ static void CheckEffectRestore(HouseClass& owner, UnitTypeClass& type, Vehicle& 
     Verify(sdk.ReadEffects(old,count) == YR_TECHNO_OK && count == 1,
         "S8 preflight rejection leaves current book readable");
     // This fixture contains only the Phobos book. Corrupt one field of the
-    // first layer, then restore its bytes and retry on the same recipient.
-    const auto corrupt = [&](int offset, int32_t expected, int32_t replacement) {
+    // header or first layer, then restore its bytes and retry on the same recipient.
+    const auto corrupt = [&]<class T>(int offset, T expected, T replacement) {
         LARGE_INTEGER pos{};
         pos.QuadPart = offset;
         ULONG n{};
-        int32_t before{};
-        const auto put = [&](int32_t value) {
+        T before{};
+        const auto put = [&](T value) {
             return SUCCEEDED(data.Seek(pos,STREAM_SEEK_SET,nullptr)) &&
                 SUCCEEDED(data.Write(&value,sizeof(value),&n)) && n == sizeof(value);
         };
@@ -399,9 +399,15 @@ static void CheckEffectRestore(HouseClass& owner, UnitTypeClass& type, Vehicle& 
             put(replacement) && SUCCEEDED(data.Seek({},STREAM_SEEK_SET,nullptr)) &&
             Obs::Load(restored,&data) == STG_E_INVALIDHEADER && !restored.Observations && put(before);
     };
-    // AE v3: version, tag, layer count, level count, seed, SHP tween, then layer.
-    constexpr int invokerOffset = 5*sizeof(uint32_t) + sizeof(GameExtensions::AttachSHPTween)
+    // AE v4 writes five words (version, tag, layer count, level count, seed),
+    // one converted flag, the SHP tween and the first layer (ID, start, end, invoker).
+    constexpr int convertedOffset = 5*sizeof(uint32_t);
+    constexpr int invokerOffset = convertedOffset + sizeof(uint8_t) + sizeof(GameExtensions::AttachSHPTween)
         + 64 + 2*sizeof(int64_t);
+    Verify(corrupt(0,4,3) && corrupt(0,4,5) &&
+        corrupt(convertedOffset,uint8_t{0},uint8_t{2}) &&
+        sdk.ReadEffects(old,count) == YR_TECHNO_OK && count == 1,
+        "S8 wrong version and invalid conversion marker publish nothing and keep the original readable");
     Verify(corrupt(invokerOffset,source.Fetch_ID(),-1) &&
         corrupt(invokerOffset+4,0,-1) && corrupt(invokerOffset+8,30,31) &&
         corrupt(invokerOffset+8,30,-1) && sdk.ReadEffects(old,count) == YR_TECHNO_OK && count == 1,
@@ -638,6 +644,22 @@ static void CheckSimulationBridge(HouseClass& player)
     rules.Put_String("FX","Groups","Alpha,Beta");
     rules.Put_String("FX","Cumulative","yes");
     rules.Put_String("FX","Cumulative.MaxCount","2");
+    // Separate shared definitions keep the absolute-frame controls independent
+    // of the AttachEffectTypes entries and their per-object clocks.
+    rules.Put_String("AETypes","1","LATEAE");
+    rules.Put_String("LATEAE","Duration","12");
+    rules.Put_String("LATEAE","ROFMultiplier","0.5");
+    rules.Put_String("AETypes","2","FXAE");
+    rules.Put_String("FXAE","Duration","30");
+    rules.Put_String("FXAE","Cumulative","yes");
+    rules.Put_String("FXAE","Cumulative.MaxCount","2");
+    rules.Put_String("AETypes","3","E3AE");
+    rules.Put_String("E3AE","Duration","12");
+    rules.Put_String("E3AE","Powered","yes");
+    rules.Put_String("E3AE","SpeedMultiplier","1.5");
+    rules.Put_String("E3AE","DiscardOn","Health,Ammo");
+    rules.Put_String("E3AE","DiscardOn.Health.BelowPercent","0.40");
+    rules.Put_String("E3AE","DiscardOn.Ammo.MinimumAmount","3");
     rules.Put_String("SIM_TEST","UIDescription","RulesName");
     rules.Put_String("SIM_TEST","LowSelectionPriority","yes");
     rules.Put_String("SIM_TEST","DeployForbidTypes","SIM_BLOCK");
@@ -1336,9 +1358,22 @@ static void CheckSimulationBridge(HouseClass& player)
                 SUCCEEDED(GameExtensions::Obs::Save(two,stream)) && SUCCEEDED(stream->Stat(&info,STATFLAG_NONAME)) &&
                 info.cbSize.QuadPart==headerBytes && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
                 SUCCEEDED(stream->Read(header,sizeof(header),&bytesRead)) && bytesRead==sizeof(header) &&
-                header[0]==3 && !header[1] && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
+                header[0]==4 && !header[1] && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
                 SUCCEEDED(GameExtensions::Obs::Load(broken,stream)) && !broken.Observations,
                 "reset drops the optional rate-down state from the stream");
+            // A v3 empty book has the same length and tag. Reject it solely by
+            // its version, then retry the original v4 record on this recipient.
+            const uint32_t previousVersion=3;
+            const auto writeVersion=[&](uint32_t version) {
+                ULONG written{};
+                return SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
+                    SUCCEEDED(stream->Write(&version,sizeof(version),&written)) && written==sizeof(version) &&
+                    SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr));
+            };
+            Verify(writeVersion(previousVersion) &&
+                GameExtensions::Obs::Load(broken,stream)==STG_E_INVALIDHEADER && !broken.Observations &&
+                writeVersion(header[0]) && GameExtensions::Obs::Load(broken,stream)==S_OK && !broken.Observations,
+                "empty rate-down record rejects v3 before a valid v4 retry");
             two.FUN_0070DE40(2);
             Verify(two.GattlingValue==13,"a retarget starts a fresh delay even at stage zero");
             stream->Release();
@@ -2459,12 +2494,40 @@ static void CheckSimulationBridge(HouseClass& player)
             !GameExtensions::HasPhobosEffect(actor,"LATEFX"),"606 delay does not activate immediately");
         Frame+=3;
         actor.Arm=40;
+        Verify(!GameExtensions::HasPhobosEffect(actor,"LATEFX") &&
+            !GameExtensions::HasPhobosEffect(actor,"LATEFX") && int(actor.Arm)==40,
+            "606 frame jumps and repeated reads do not consume legacy initial delay");
+        // Mix AttachEffectClass::AI returns even when InitialDelay reaches zero.
+        for (int step=1;step<=3;++step) {
+            if (step>1) ++Frame;
+            actor.Arm=40;
+            GameExtensions::PauseForObservation(actor);
+            Verify(!GameExtensions::HasPhobosEffect(actor,"LATEFX") && int(actor.Arm)==40,
+                "606 legacy wait update leaves the current timer intact");
+        }
+        ++Frame;
+        actor.Arm=40;
+        GameExtensions::PauseForObservation(actor);
         Verify(GameExtensions::HasPhobosEffect(actor,"LATEFX") &&
-            GameExtensions::HasPhobosEffect(actor,"LATEFX") && int(actor.Arm)==40,
+            GameExtensions::HasPhobosEffect(actor,"LATEFX") && int(actor.Arm)==20,
+            "606 fourth legacy update activates and scales once");
+        GameExtensions::PauseForObservation(actor);
+        Verify(int(actor.Arm)==20 && GameExtensions::RemovePhobosEffect(actor,"LATEFX"),
+            "606 repeated legacy update does not scale the current timer again");
+
+        Frame=savedFrame;
+        actor.Arm=savedArm;
+        const YR_EffectItemV1 sharedDelay{"LATEAE",12,3,-1,-1,0};
+        Verify(GameExtensions::CommandAttach(actor,nullptr,&sharedDelay,1)==1 &&
+            !GameExtensions::HasPhobosEffect(actor,"LATEAE"),"606 shared delay does not activate immediately");
+        Frame+=3;
+        actor.Arm=40;
+        Verify(GameExtensions::HasPhobosEffect(actor,"LATEAE") &&
+            GameExtensions::HasPhobosEffect(actor,"LATEAE") && int(actor.Arm)==40,
             "606 early reads see the projected effect without consuming activation");
         GameExtensions::PauseForObservation(actor);
         GameExtensions::PauseForObservation(actor);
-        Verify(int(actor.Arm)==20 && GameExtensions::RemovePhobosEffect(actor,"LATEFX"),
+        Verify(int(actor.Arm)==20 && GameExtensions::RemovePhobosEffect(actor,"LATEAE"),
             "606 simulation commits the delayed activation exactly once after preview");
         Frame=savedFrame;
         actor.Arm=savedArm;
@@ -2640,8 +2703,19 @@ static void CheckSimulationBridge(HouseClass& player)
             !HasPhobosEffect(actor,"FX") && HasPhobosEffect(other,"FX") && !CommandTransfer(actor,other),
             "E3 transfer invalidates both recipients without duplicating a source");
         Frame+=3;
+        Verify(HasPhobosEffect(other,"FX"),"E3 transfer preserves unspent legacy updates across a frame jump");
+        for (int step=1;step<=3;++step) {
+            if (step>1) ++Frame;
+            PauseForObservation(other);
+            Verify(HasPhobosEffect(other,"FX")==(step<3),"E3 transferred legacy effect lasts three updates");
+        }
+        Verify(ApplyPhobosEffect(actor,"FXAE",3,nullptr,1) && CommandTransfer(actor,other)==1 &&
+            !HasPhobosEffect(actor,"FXAE") && HasPhobosEffect(other,"FXAE") && !CommandTransfer(actor,other),
+            "E3 shared transfer invalidates both recipients without duplicating a source");
+        Frame+=3;
+        Verify(!HasPhobosEffect(other,"FXAE"),"E3 transferred shared effect projects expiry before update");
         PauseForObservation(other);
-        Verify(!HasPhobosEffect(other,"FX"),"E3 transferred effect keeps its deadline");
+        Verify(!HasPhobosEffect(other,"FXAE"),"E3 transferred effect keeps its deadline");
         other.IsInLimbo=true;
         actor.Cargo.Attach(&other);
         ObservationPassengers(actor);
@@ -2668,20 +2742,42 @@ static void CheckSimulationBridge(HouseClass& player)
             restored.Ammo=1;
             restored.Deactivated=true;
             IStream* stream=nullptr;
-            Verify(ApplyPhobosEffect(actor,"E3WATCH",4) && tick() &&
+            Verify(ApplyPhobosEffect(actor,"E3WATCH",4) && ApplyPhobosEffect(actor,"E3AE",4) &&
+                tick() && HasPhobosEffect(actor,"E3AE") &&
                 SUCCEEDED(CreateStreamOnHGlobal(nullptr,TRUE,&stream)) &&
                 SUCCEEDED(Obs::Save(actor,stream)) && SUCCEEDED(stream->Seek({},STREAM_SEEK_SET,nullptr)) &&
                 SUCCEEDED(Obs::Load(restored,stream)), "E3 restore actor effect section into a fresh recipient");
             if (stream) stream->Release();
-            PauseForObservation(restored);
-            Verify(!HasPhobosEffect(restored,"E3WATCH"),"E3 restore uses live power state");
+            // Preview both power states before spending any of the three saved updates.
+            Verify(!HasPhobosEffect(restored,"E3WATCH") && !HasPhobosEffect(restored,"E3AE"),
+                "E3 loaded layers respect the recipient's current power on first read");
             restored.Deactivated=false;
-            PauseForObservation(restored);
-            Verify(HasPhobosEffect(restored,"E3WATCH"),"E3 restore rebuilds the power watch");
+            Verify(HasPhobosEffect(restored,"E3WATCH") && HasPhobosEffect(restored,"E3AE") &&
+                HasPhobosEffect(actor,"E3WATCH") && HasPhobosEffect(actor,"E3AE"),
+                "E3 both clocks are live on both recipients before the frame jump");
             Frame+=3;
-            PauseForObservation(restored);
-            PauseForObservation(actor); // Commit expiry before rewinding the shared fixture clock.
-            Verify(!HasPhobosEffect(restored,"E3WATCH") && !HasPhobosEffect(actor,"E3WATCH"),
+            Verify(HasPhobosEffect(restored,"E3WATCH") && HasPhobosEffect(actor,"E3WATCH") &&
+                !HasPhobosEffect(restored,"E3AE") && !HasPhobosEffect(actor,"E3AE"),
+                "E3 only the shared layers project expiry without object updates");
+            const auto tickBoth=[&] {
+                PauseForObservation(restored);
+                PauseForObservation(actor);
+            };
+            restored.Deactivated=true;
+            tickBoth();
+            Verify(!HasPhobosEffect(restored,"E3WATCH") && HasPhobosEffect(actor,"E3WATCH") &&
+                !HasPhobosEffect(restored,"E3AE") && !HasPhobosEffect(actor,"E3AE"),
+                "E3 restore uses live power state");
+            restored.Deactivated=false;
+            ++Frame;
+            tickBoth();
+            Verify(HasPhobosEffect(restored,"E3WATCH") && HasPhobosEffect(actor,"E3WATCH") &&
+                !HasPhobosEffect(restored,"E3AE") && !HasPhobosEffect(actor,"E3AE"),
+                "E3 restore rebuilds the power watch");
+            ++Frame;
+            tickBoth();
+            Verify(!HasPhobosEffect(restored,"E3WATCH") && !HasPhobosEffect(actor,"E3WATCH") &&
+                !HasPhobosEffect(restored,"E3AE") && !HasPhobosEffect(actor,"E3AE"),
                 "E3 original and restored leases expire together");
             restored.IsInLimbo=true;
             restored.Class=nullptr;

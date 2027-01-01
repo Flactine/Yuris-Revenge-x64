@@ -17,6 +17,8 @@ struct YR_UnitSpawnDisplayV1;
 namespace YR::ECS { class ObjectTurn; }
 namespace GameExtensions::Units {
 inline const TechnoClass* restoringPassenger=nullptr;
+void UpdateMagazineDock(AircraftClass&);
+void ResetMagazineDock(AircraftClass&);
 bool WaitingForMagazine(AircraftClass&);
 // Cargo keeps the external payload linked for save/load, transport death and
 // damage. Cabin capacity and passenger pips count only seated riders.

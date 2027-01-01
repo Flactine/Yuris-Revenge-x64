@@ -120,6 +120,9 @@ TechnoTypeClass::TechnoTypeClass(char const * ininame, SpeedType speed) :
 	TargetDistanceCoefficient(0),
 	ThreatAvoidanceCoefficient(0),
 	SlowdownDistance(500),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	CounterUpdates(0),
+#endif
 	DeaccelerationFactor(.002),
 	AccelerationFactor(.03),
 	CloakingSpeed(7),

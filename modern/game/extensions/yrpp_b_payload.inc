@@ -669,14 +669,19 @@ WeaponTypeClass* ReactionWeapon(const char* name) noexcept {
     const int i=Asset(YR::Common::Scenario().generation,YR_TYPE_WEAPON,name,-1);
     return unsigned(i)<unsigned(Weapons.Count()) ? Weapons[i] : nullptr;
 }
-bool ReactionBurst(TechnoClass& target,TechnoClass* firer,HouseClass& owner,int amount,
-                   const WarheadTypeClass& wh,WeaponTypeClass* weapon) noexcept {
-    if (!target.IsActive || target.IsInLimbo || target.Strength<=0 || target.DestructionSettled ||
-        (firer && !firer->House) || amount==INT_MIN) return false;
-    const auto at=target.As_Coord();
+bool ReactionBurst(TechnoClass& target,TechnoClass* firer,HouseClass* owner,int amount,
+                   const WarheadTypeClass& wh,WeaponTypeClass* weapon,const YR_BPointV1* expiryPosition) noexcept {
+    if ((firer && !firer->House) || amount==INT_MIN) return false;
     YR_BPayloadV1 row{};
-    row.position={at.X,at.Y,at.Z};
-    row.owner={owner.Fetch_Heap_ID(),owner.Fetch_ID(),YR::Common::Scenario().generation};
+    // Expiry uses the batch's original position, including for a dying holder.
+    if (expiryPosition) row.position=*expiryPosition;
+    else {
+        if (!target.IsActive || target.IsInLimbo || target.Strength<=0 || target.DestructionSettled) return false;
+        const auto at=target.As_Coord();
+        row.position={at.X,at.Y,at.Z};
+    }
+    if (owner) row.owner={owner->Fetch_Heap_ID(),owner->Fetch_ID(),YR::Common::Scenario().generation};
+    else row.owner.slot=-1;
     row.damage=amount;
     if (!WorldPoint(row.position)) return false;
     auto* projectile=weapon ? weapon->Bullet : nullptr;

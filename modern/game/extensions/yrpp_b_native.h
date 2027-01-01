@@ -59,7 +59,7 @@ float Pivot(Matrix3D&,const TechnoClass&,int offset,float factor,int kind) noexc
 void Motion(TechnoClass& unit,bool removed=false) noexcept;
 void TrailStep(int kind,int id,int type,const char* name,const HouseClass* owner,
     YR_BPointV1 previous,YR_BPointV1 current,bool removed=false,bool invisible=false,bool rebase=false) noexcept;
-void LayerInput(TechnoClass& source,AbstractClass* recipient,const WeaponTypeClass* gun,
+bool LayerInput(TechnoClass& source,AbstractClass* recipient,const WeaponTypeClass* gun,
     HouseClass* infiltrator=nullptr) noexcept;
 void EndingLayers(const TechnoClass&) noexcept;
 void Kill(const TechnoClass*,const TechnoClass*,const HouseClass*,bool) noexcept;
@@ -193,7 +193,12 @@ bool BeginCriticalBlast(BlastDraws&,YR_BPointV1,const TechnoClass*,const HouseCl
 // Resolve through the battle registry. These are host-only immediate operations.
 const WarheadTypeClass* ReactionWarhead(const char*) noexcept;
 WeaponTypeClass* ReactionWeapon(const char*) noexcept;
-bool ReactionBurst(TechnoClass&,TechnoClass*,HouseClass&,int,const WarheadTypeClass&,WeaponTypeClass*) noexcept;
+bool ReactionBurst(TechnoClass&,TechnoClass*,HouseClass*,int,const WarheadTypeClass&,WeaponTypeClass*,
+                   const YR_BPointV1* expiryPosition=nullptr) noexcept;
+inline bool ReactionBurst(TechnoClass& target,TechnoClass* firer,HouseClass& owner,int amount,
+                          const WarheadTypeClass& wh,WeaponTypeClass* weapon) noexcept {
+    return ReactionBurst(target,firer,&owner,amount,wh,weapon);
+}
 bool DirectCriticalHit(const TechnoClass&,const TechnoClass*,const HouseClass*,
     const WarheadTypeClass&,int damage,int distance) noexcept;
 bool MayReceiveCritical(const WarheadTypeClass&) noexcept;

@@ -33,7 +33,8 @@ namespace SaveFormat {
 // Merge these changes with the projectile state from mainline format 105.
 // Separate ship and airport production orders, garrison jobs and interceptable projectile health.
 // The effective player building repair option now survives a save.
-inline constexpr int Version = 108;
+// Counter field ownership, converted slot bindings and pending grants.
+inline constexpr int Version = 110;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -126,7 +127,8 @@ inline constexpr int Version = 108;
 // A fog draw record uses one byte of its former padding for the surface selection.
 // House build lanes, garrison dispatch and BulletClass::Flow have new simulation fields.
 // RulesClass::PlayerAutoRepair occupies a former alignment byte.
-inline constexpr unsigned int Layout = 0x6400009C;
+// Conditional counter work on TechnoType and versioned counter ledgers.
+inline constexpr unsigned int Layout = 0x6400009E;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

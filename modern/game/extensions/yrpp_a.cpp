@@ -1373,11 +1373,14 @@ bool CabinAllows(const TechnoClass& actor,const WeaponTypeClass& weapon) noexcep
     return true;
 }
 
-int CabinDamage(const TechnoClass& actor,int base,double native) noexcept {
+double CabinPower(const TechnoClass& actor,double base,double native) noexcept {
     const TechnoClass* host=actor.Transporter;
     const auto* carrier=host ? CabinFor(*host->Techno_Type_Class()) : nullptr;
     const auto* rider=CabinFor(*actor.Techno_Type_Class());
-    const double value=base*(carrier ? carrier->carrier_factor : native)*(rider ? rider->rider_factor : 1.);
+    return base*(carrier ? carrier->carrier_factor : native)*(rider ? rider->rider_factor : 1.);
+}
+int CabinDamage(const TechnoClass& actor,int base,double native) noexcept {
+    const double value=CabinPower(actor,base,native);
     return value>=INT_MAX ? INT_MAX : value<=INT_MIN ? INT_MIN : int(value);
 }
 

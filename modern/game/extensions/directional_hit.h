@@ -65,23 +65,29 @@ struct Explosion {
     }
 };
 struct Hit {
+    enum Kind { Direct, Shared };
     inline static thread_local const Hit* current{};
     const Hit* previous;
     const Shot* shot;
     const ObjectClass* target;
     const int* amount;
     const ImpactArt* art;
-    Hit(const Shot* origin,const ObjectClass* victim,const int& value,const ImpactArt* effects=nullptr)
+    Kind kind;
+    Hit(const Shot* origin,const ObjectClass* victim,const int& value,const ImpactArt* effects=nullptr,Kind k=Direct)
         : previous(current),shot(origin),target(victim),amount(&value),
-          art(effects ? effects : origin ? &origin->art : nullptr) { current=this; }
+          art(effects ? effects : origin && k==Direct ? &origin->art : nullptr),kind(k) { current=this; }
     ~Hit() { current=previous; }
-    static const Shot* Take(const ObjectClass* victim,const int& value,const ImpactArt** art=nullptr)
+    static const Shot* Take(const ObjectClass* victim,const int& value,const ImpactArt** art=nullptr,const Shot** credit=nullptr)
     {
+        if (credit) *credit=nullptr;
         if (!current || current->target!=victim || current->amount!=&value) return nullptr;
         if (art) *art=current->art;
-        const auto* result=current->shot;
+        const auto* hit=current;
         current=nullptr;
-        return result;
+        // A synchronous share can credit a kill. It is not a projectile
+        // contact and must never repeat facing, reflection or weapon triggers.
+        if (credit) *credit=hit->shot;
+        return hit->kind==Direct ? hit->shot : nullptr;
     }
 };
 }

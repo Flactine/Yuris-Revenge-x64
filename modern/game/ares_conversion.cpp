@@ -263,7 +263,7 @@ void SyncPassengers(FootClass &transport, bool open)
 }
 
 enum class ConversionPath { Ares, Deploy, Checked };
-bool Convert(TechnoClass &object, TechnoTypeClass *to, ConversionPath path = ConversionPath::Ares)
+bool Convert(TechnoClass &object, TechnoTypeClass *to, ConversionPath path = ConversionPath::Ares, bool resettingManager = false)
 {
     if (!to || !object.House || object.Strength <= 0 || !object.Is_Foot()) return false;
     auto const *from = object.Techno_Type_Class();
@@ -296,6 +296,11 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, ConversionPath path = Con
         unit.Class = original;
         if (FAILED(linked)) return false;
     }
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+    // The weapon-reset transaction prepares its own replacement. Otherwise
+    // create a slot-only manager after validation and before changing type.
+    if (!resettingManager && !GameExtensions::Counters::Slots::EnsureController(object,*to)) return false;
+#endif
     if (object.TemporalImUsing && object.TemporalImUsing->Owner==&object && object.TemporalImUsing->Target)
         object.TemporalImUsing->LetGo();
     auto &owner = *object.House;
@@ -367,6 +372,9 @@ bool Convert(TechnoClass &object, TechnoTypeClass *to, ConversionPath path = Con
         if (GameActive && object.IsDown) object.Mark(MARK_CHANGE);
     }
     owner.IsRecalcNeeded = true;
+    // A changed target cost can cause real capture or release. Only do
+    // that once both tracking counts refer to the replacement type.
+    GameExtensions::Counters::Slots::ReconcileConvertedTarget(object);
     return true;
 }
 }
@@ -429,6 +437,7 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
         // only this building at conversion time, before touching its counters.
         for (auto* upgrade:b.Upgrades) if (upgrade) return false;
         for (int i=0;i<BANIM_COUNT;++i) if (b.Anims[i]) return false;
+        if (!GameExtensions::Counters::Slots::EnsureController(b,next)) return false;
         const bool owned=b.CountedAsOwned;
         auto& owner=*b.House;
         const YR::Common::Conversion::Change change{b,b,*old};
@@ -465,6 +474,7 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
         owner.IsRecalcNeeded=true;
         if (b.IsSelected) GameExtensions::SelectionChanged();
         if (GameActive && b.IsDown) b.Mark(MARK_CHANGE);
+        GameExtensions::Counters::Slots::ReconcileConvertedTarget(b);
         return true;
     }
     if (object.Fetch_RTTI()==RTTI_INFANTRY) {
@@ -539,12 +549,13 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
             for (int i=count-2;i>=keep+(first<keep);--i)
                 if (!valid(i)) return false;
         }
+        const bool slotOnly=!wanted.mind && GameExtensions::Counters::Slots::ControllerType(target);
         std::unique_ptr<CaptureManagerClass> prepared;
-        if (wanted.mind && !manager) {
-            try { prepared=std::make_unique<CaptureManagerClass>(&object,wanted.control,wanted.infinite); }
+        if ((wanted.mind || slotOnly) && !manager) {
+            try { prepared=std::make_unique<CaptureManagerClass>(&object,slotOnly ? 1 : wanted.control,wanted.infinite); }
             catch (...) { return false; }
         }
-        if (!Convert(object,&target,ConversionPath::Checked)) return false;
+        if (!Convert(object,&target,ConversionPath::Checked,true)) return false;
         auto current=[&] {
             return holder.Matches(&object) && object.IsActive && !object.IsInLimbo && object.Strength>0 &&
                 !object.DestructionSettled && object.House==owner && object.Techno_Type_Class()==&target &&
@@ -553,6 +564,7 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
         if (!current()) return false;
         if (!manager) {
             object.CaptureManager=prepared.release();
+            object.Wake_Tactical_Marker();
             return true;
         }
         while (manager->ControlNodes.Count()>keep) {
@@ -561,8 +573,8 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
             if (!valid(index) || !manager->FreeUnit(manager->ControlNodes[index]->Unit) ||
                 !current() || manager->ControlNodes.Count()!=last) return false;
         }
-        if (wanted.mind) {
-            manager->MaxControlNodes=wanted.control;
+        if (wanted.mind || slotOnly) {
+            manager->MaxControlNodes=slotOnly ? 1 : wanted.control;
             manager->InfiniteMindControl=wanted.infinite;
         } else {
             object.CaptureManager=nullptr;

@@ -28,14 +28,18 @@ struct BlastLocation {
     const ObjectClass* victim;
     const WarheadTypeClass* warhead;
     uint32_t cell;
-    BlastLocation(const ObjectClass* target,const WarheadTypeClass* wh,int x,int y)
-        :victim(target),warhead(wh),cell(uint16_t(x)|(uint32_t(uint16_t(y))<<16)) { current=this; }
+    int x,y,z;
+    const TechnoClass* source;
+    BlastLocation(const ObjectClass* target,const WarheadTypeClass* wh,int cx,int cy,int cz,const TechnoClass* from)
+        :victim(target),warhead(wh),cell(uint16_t(cx>>8)|(uint32_t(uint16_t(cy>>8))<<16)),
+         x(cx),y(cy),z(cz),source(from) { current=this; }
     ~BlastLocation() { current=previous; }
 };
 inline uint32_t mask{};
 const YR_CounterPolicyV1* Policy();
 void Reset();
 int64_t NetCash(const HouseClass&);
+void BindWarhead(int index);
 void DispatchChoice(HouseClass& owner);
 bool Inspect(const TechnoClass&,const char* key,YR_CounterValueV1& out);
 void DrawBars(const TechnoClass&,void*,YR_CounterPaintV1);
@@ -58,7 +62,18 @@ bool WaitInDock(InfantryClass&,TechnoClass&,int frames);
 void MoveDock(TechnoClass&,TechnoClass&);
 void CloseDock(TechnoClass&);
 void CancelPendingAwards(TechnoClass&);
-void UpdatePending(TechnoClass&);
+void BindUpdates(const TechnoTypeClass&);
+bool NeedsAirport(const TechnoClass&);
+enum : uint32_t { Filtered=8, AirportFiltered=16, Supply=1u<<YR_CT_SUPPLY, Recover=1u<<YR_CT_RECOVER, Fields=1u<<30, Jobs=1u<<31 };
+uint32_t LedgerUpdates(const TechnoTypeClass&,const CounterLedger*,uint32_t);
+// No service lookup or type-name search on the common unrelated-unit path.
+template<class Type> inline uint32_t UnitUpdates(const Type& type,const CounterLedger* book) {
+    const auto flags=type.CounterUpdates;
+    if (book) return LedgerUpdates(type,book,flags);
+    return (!(flags&Filtered) || (flags&(YR_CU_CONTINUOUS|YR_CU_INITIALIZE))) ? mask&Supply : 0u;
+}
+// Returns the dispatched phases, or -1 if the actor was lost.
+int DispatchUnit(TechnoClass&,const TechnoTypeClass&,uint32_t work);
 enum class OreRun { Native, Waiting, Retry, Return, MineHere, NoOre };
 OreRun LoadFromStation(UnitClass&,int radius,bool weighted);
 int Permission(const HouseClass&,const TechnoTypeClass&);
@@ -88,13 +103,20 @@ void RestoreQueuedUse(SuperClass&);
 void VirtualProviders(const HouseClass&,unsigned char* states,int count);
 bool VirtualProvider(const HouseClass&,int super);
 inline bool Active(uint32_t kind) noexcept { return (mask & (1u<<kind)) != 0; }
+void EndFields(TechnoClass&) noexcept;
+void InvalidateEchoSources() noexcept;
+void Converted(TechnoClass&,const TechnoTypeClass&);
 void Clear(CounterLedger*&) noexcept;
+void BeginQueueRestore() noexcept;
+void DiscardQueueRestore() noexcept;
+bool FinishQueueRestore() noexcept;
 long Load(IStream*,CounterLedger*&) noexcept;
 long Save(IStream*,const CounterLedger*) noexcept;
 uint32_t Run(uint32_t kind,HouseClass* house,const char* id=nullptr,TechnoClass* unit=nullptr,
     TechnoClass* target=nullptr,double amount=0,HouseClass* other=nullptr,double* accepted=nullptr,int incoming=-1,int weapon=-1,
     YR_CounterViewV1* view=nullptr,const double* stored=nullptr,double* capacities=nullptr,int* groups=nullptr,
     const YR_CargoStyleV1** styles=nullptr,double armor=1.,const YR_CounterQuoteV1* quote=nullptr,int32_t* unloadWait=nullptr);
+uint32_t Charge(TechnoClass&,TechnoClass*,const WarheadTypeClass&,int damage,bool reflected,int beforeHit=0);
 struct Cargo {
     int groups[4]{-1,-1,-1,-1};
     int32_t unloadWait{};
@@ -105,6 +127,7 @@ struct Cargo {
 double Gather(const TechnoClass& unit,int ore,Cargo* draw=nullptr);
 int Unload(StorageClass&,HouseClass*,int first,bool& changed,TechnoClass* receiver,const TechnoTypeClass* vehicle=nullptr);
 bool Instant(const char* id);
+void Kill(TechnoClass& victim,TechnoClass& killer,int price,bool reward);
 bool ReplacesAmmo(const TechnoClass&);
 bool HasRoom(TechnoClass&,RadioClass*);
 void Action(const char* id,HouseClass* actor,int from,int to,int amount);

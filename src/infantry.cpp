@@ -2211,7 +2211,13 @@ void InfantryClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool actorLost = false;
+	Foot_AI(actorLost);
+	if (actorLost) return;
+#else
 	BASECLASS::AI();
+#endif
 
 	if (!IsActive) {
 		return;

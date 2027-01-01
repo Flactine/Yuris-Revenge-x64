@@ -113,7 +113,11 @@ class TActionClass : public AbstractClass
 		char * Get_Text(void);
 		static int GetMode(TActionType action);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool operator() (HouseClass * house, ObjectClass * object, TriggerClass * trigger, Cell const & cell, bool attachment=false);
+#else
 		bool operator() (HouseClass * house, ObjectClass * object, TriggerClass * trigger, Cell const & cell);
+#endif
 
 		bool operator == (TActionClass const & rvalue) const {return(memcmp(this, &rvalue, sizeof(*this)) == 0);}
 		bool operator != (TActionClass const & rvalue) const {return(!(*this == rvalue));}
@@ -154,7 +158,11 @@ class TActionClass : public AbstractClass
 		bool TAction_CLEAR_GLOBAL(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
 		bool TAction_BASE_BUILDING(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
 		bool TAction_CREEP_SHADOW(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool TAction_DESTROY_OBJECT(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell, bool attachment=false);
+#else
 		bool TAction_DESTROY_OBJECT(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
+#endif
 		bool TAction_1_SPECIAL(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
 		bool TAction_FULL_SPECIAL(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);
 		bool TAction_PREFERRED_TARGET(HouseClass * house, ObjectClass * object, TriggerClass * trig, Cell const & cell);

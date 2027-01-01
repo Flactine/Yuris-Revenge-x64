@@ -2287,10 +2287,14 @@ struct NativeProjectileImpact {
 #endif
 		shot.intercepted = round.Flow.intercepted;
 		shot.firepower = round.Flow.critFirepower;
-		if (weapon && GameExtensions::Counters::Active(YR_CT_REBATE)) {
-			shot.weapon = weapon;
-			shot.reflected = round.ReflectedShot;
-			shot.attacker = round.Firing_Unit() ? round.Firing_Unit()->Fetch_ID() : 0;
+		// Preserve the firing identity when reflection is the only active counter.
+		if (GameExtensions::Counters::Active(YR_CT_REFLECT) || GameExtensions::Counters::Active(YR_CT_REBATE)) {
+			auto* source=round.Firing_Unit();
+			shot.attacker=source ? source->Fetch_ID() : 0;
+			if (weapon) {
+				shot.weapon=weapon;
+				shot.reflected=round.ReflectedShot;
+			}
 		}
 		const auto* service = GameExtensions::RulesActive() ? GameExtensions::Directional::Service() : nullptr;
 		if (service ? service->directional(round.Warhead->Name()) : weapon && policy) {
@@ -2359,7 +2363,7 @@ static int SingleImpact(AbstractClass* target,Coord at,int snap,int damage,const
 		}
 	}
 	GameExtensions::Directional::Hit bearing(&shot,obj,damage);
-	GameExtensions::Counters::BlastLocation center(obj,wh,at.As_Cell().X,at.As_Cell().Y);
+	GameExtensions::Counters::BlastLocation center(obj,wh,at.X,at.Y,at.Z,source);
 	obj->Take_Damage(damage,0,wh,source,false,false,house);
 	return blocked ? 2 : 0;
 }

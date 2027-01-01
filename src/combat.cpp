@@ -495,8 +495,7 @@ struct NativeAreaTarget {
 	bool Damage() const {
 		int value=amount;
 		GameExtensions::Directional::Hit bearing(blast.projectile,object,value,art);
-		const Cell cell=blast.at.As_Cell();
-		GameExtensions::Counters::BlastLocation center(object,&blast.wh,cell.X,cell.Y);
+		GameExtensions::Counters::BlastLocation center(object,&blast.wh,blast.at.X,blast.at.Y,blast.at.Z,blast.source);
 		const auto result=object->Take_Damage(value,distance,&blast.wh,blast.source,false,false,blast.owner);
 		return result==RESULT_DESTROYED || result==RESULT_ALREADY_DESTROYED;
 	}

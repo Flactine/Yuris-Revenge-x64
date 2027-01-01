@@ -29,6 +29,9 @@ class CargoClass {
 		bool TransferTo(CargoClass & destination);
 		FootClass * Detach_Operator(TechnoTypeClass const &host);
 		bool TryUnload(FootClass &host, FootClass &rider, CellClass &cell, bool deck);
+		template<class Place, class Finish>
+		bool TryPlace(TechnoClass &host, FootClass &rider, FootClass *previous, bool originalBridge,
+			Place place, Finish finish);
 		bool ConsumeSeat(TechnoClass &host, FootClass &rider, bool credit, double factor, int suppression, int* refundValue=nullptr);
 #endif
 

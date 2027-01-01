@@ -18,6 +18,7 @@
 #include "persistence/techno_order.h"
 #include "game/transport_restore.h"
 #include "game/extensions/upgrade_work.h"
+#include "game/extensions/counter_runtime.h"
 #include "persiststream.h"
 #include "persistence/save_file.h"
 #include "persistence/policy_block.h"
@@ -1047,6 +1048,7 @@ void NativeSave::DiscardUnownedRecords()
 
 void NativeSave::DiscardScenarioRestore(RestoreOwnership ownership)
 {
+	GameExtensions::Counters::DiscardQueueRestore();
 	GameExtensions::UpgradeWork::DiscardBatches();
 	// An extension may reject the restored world after FinishScenarioLoad
 	// enabled the map. Do not run gameplay during either kind of rollback.
@@ -1068,6 +1070,7 @@ bool NativeSave::FinishScenarioLoad(const LineSnapshot& lines)
 {
 	// Post_Load_Game restores native indexes. Radar needs live module samples.
 	Post_Load_Game();
+	if (!GameExtensions::Counters::FinishQueueRestore()) return false;
 	if (!GameExtensions::UpgradeWork::RestoreBatches()) return false;
 	if (!GameExtensions::Lines::Restore(lines)) return false;
 	if (!GameExtensions::Control::Validate()) return false;
@@ -1153,6 +1156,7 @@ bool Get_All(IStream * stream, bool save_net)
 
 	Clear_Scenario();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	GameExtensions::Counters::BeginQueueRestore();
 	NativeSave::Motion::Scope motion;
 	if (FAILED(Scen->Load(stream))) return false;
 	// Capture before legacy constructors consume any game randomness.

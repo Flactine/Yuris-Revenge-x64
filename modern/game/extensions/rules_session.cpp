@@ -34,6 +34,8 @@
 #include "super_action.h"
 #include "mission_actions.h"
 #include "suprtype.h"
+#include "weapon.h"
+#include "_weapon.h"
 #include <unordered_set>
 #include "techno_policy.h"
 #include "map_rules.h"
@@ -299,6 +301,29 @@ void CounterSection(const YR_SidebarConfigV2& cfg,const char* name) {
     CP::Text(name);
     api->section(&reader.view,name,CounterView::Has,CounterView::Keys);
 }
+// ConfigureWeapons already has the final weapon index. Keep the decision
+// about cooldown eligibility in the provider, identical for both rule passes.
+void CounterWeapon(const YR_SidebarConfigV2& cfg,const char* name,int32_t index) {
+    if (counterRevision && counterRevision!=GameModule().ServiceRevision()) return;
+    const auto* api=CounterApi();
+    if (!api) return;
+    const auto* tail=Policies::Tail<YR_CounterWeaponV1>(YR_COUNTER_SERVICE);
+    if (!tail || static_cast<const void*>(tail)!=api || !tail->weapon_section) {
+        if (counterRevision) CounterSection(cfg,name);
+        else api->section(&cfg,name,HasEntry,VisitSection<true>);
+        return;
+    }
+    const auto& gun=*Weapons[index];
+    const uint32_t facts=(gun.Bullet ? YR_CW_PROJECTILE : 0u) |
+        (gun.DiskLaser ? YR_CW_DISK_LASER : 0u) | (gun.Spawner ? YR_CW_SPAWNER : 0u);
+    if (counterRevision) {
+        CounterView reader{cfg};
+        CP::Text(name);
+        CP::Mix(0x43570100u);
+        CP::Mix(facts);
+        tail->weapon_section(&reader.view,name,CounterView::Has,CounterView::Keys,facts);
+    } else tail->weapon_section(&cfg,name,HasEntry,VisitSection<true>,facts);
+}
 uint32_t CounterReplayMask() {
     // The extended provider consumes synchronized commands only. No local input
     // is admitted to the simulation, including when playing a recorded match.
@@ -413,7 +438,9 @@ static bool BeginSharedRules(const YR_SidebarConfigV2& cfg,bool network=false) {
     if (!a && !k) return counters;
     CounterView reader{cfg,true};
     CP::Mix(0x41450001u);
-    CP::Mix((a ? 1u : 0u) | (k ? 2u : 0u));
+    CP::Mix((a ? 1u : 0u) | (k ? 2u : 0u) |
+            (a && Policies::Tail<YR_AttachEditsV1>(YR_ATTACH_EFFECT_SERVICE) ? 4u : 0u) |
+            (k && Policies::Tail<YR_ObservationGrowthV1>(YR_OBSERVATION_POLICY_SERVICE) ? 8u : 0u));
     if (a) {
         CP::Mix(full->provider); CP::Mix(full->configuration);
         a->begin(&reader.view,CounterView::Has,CounterView::Keys);
@@ -439,16 +466,16 @@ static void BindSharedEffects(const YR_SidebarConfigV2& cfg,const char* id,unsig
     CP::Mix(kind); CP::Text(id);
     const auto* full=sharedEffects.attributes ? AttachAPI() : nullptr;
     if (full) full->bind(&reader.view,CounterView::Has,id,kind);
-    if (sharedEffects.behavior && (!full || !full->binding(id,kind))) {
+    if (sharedEffects.behavior) {
         if (const auto* k=ObservationCatalog()) k->bind(&reader.view,CounterView::Has,id,kind);
     }
 }
 static void BindEffects(const YR_SidebarConfigV2& config,const char* id,unsigned kind) {
     const auto* full=AttachAPI();
     if (full && full->enabled()) full->bind(&config,HasEntry,id,kind);
-    // Older providers may support only the original registry.
-    if (const auto* a=ObservationCatalog(); a && a->enabled() &&
-        (!full || !full->enabled() || !full->binding(id,kind))) a->bind(&config,HasEntry,id,kind);
+    // Populate both provider catalogues. Resolve the one binding for a
+    // particular grant at use time, independently of module load order.
+    if (const auto* a=ObservationCatalog(); a && a->enabled()) a->bind(&config,HasEntry,id,kind);
 }
 // Country grants publish only through the provider's AttachOnOwnerChange
 // gate, so binding every house type stays cheap.
@@ -618,6 +645,7 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     return true;
 }
 void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& type) {
+    type.CounterUpdates=0;
     if (revision && type.Fetch_RTTI()==RTTI_BUILDINGTYPE) {
         ProductionAdmission::AddSuper(static_cast<const BuildingTypeClass&>(type));
         UpgradeWork::Configure(config,HasEntry,static_cast<const BuildingTypeClass&>(type));
@@ -709,6 +737,7 @@ void ConfigureRuleType(const YR_SidebarConfigV2& config, const TechnoTypeClass& 
     if (const auto* c=CounterApi()) {
         Counters::BindProduct(type,config,HasEntry);
         c->section(&config,type.Name(),HasEntry,VisitSection<true>);
+        Counters::BindUpdates(type);
     }
     if (type.Fetch_RTTI()==RTTI_INFANTRYTYPE) WeaponPolicy::BindInfantry(config,type);
     if (auto* speed = Speed(); speed && speed->configure_type)
@@ -726,7 +755,8 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
     const auto* weapon = revision ? Lookup<YR_WeaponPolicyV1>(YR_WEAPON_POLICY_SERVICE,1) : nullptr;
     const auto* counters=(revision || counterRevision) ? CounterApi() : nullptr;
     const auto* unit=revision ? Units::Policy() : nullptr;
-    const auto warhead=+[](const YR_SidebarConfigV2* view,const char* name) {
+    const auto warhead=+[](const YR_SidebarConfigV2* view,const char* name,int32_t index) {
+        if (CounterApi()) Counters::BindWarhead(index);
         if (counterRevision || sharedEffects.revision) {
             CounterSection(*view,name);
             BindSharedEffects(*view,name,YR_AE_WARHEAD);
@@ -743,7 +773,7 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
     };
     const auto bind=+[](const YR_SidebarConfigV2* view,const char* name,int32_t range,int32_t index) {
         if (counterRevision || sharedEffects.revision) {
-            CounterSection(*view,name);
+            CounterWeapon(*view,name,index);
             BindSharedEffects(*view,name,YR_AE_WEAPON);
             if (synced) BindExtraWeapon(name,index);
             return;
@@ -756,7 +786,7 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
         if (const auto* api=Units::Policy(); api && api->weapon) api->weapon(view,name,range);
         const bool indexWeapon=WeaponPolicy::Service() || CounterApi();
         if (indexWeapon || Phase3Rules::HasBeam()) BindObservationWeapon(view,name,index,indexWeapon);
-        if (const auto* api=CounterApi()) api->section(view,name,HasEntry,VisitSection<true>);
+        CounterWeapon(*view,name,index);
     };
     const auto* effects=revision ? AttachAPI() : nullptr;
     const auto* neutral=revision ? ObservationCatalog() : nullptr;

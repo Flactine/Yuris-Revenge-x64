@@ -1285,12 +1285,13 @@ void UnitClass::AI(void)
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Timer base_cost(FrameCost::UnitBase);
-#endif
-	BASECLASS::AI();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool actorLost = false;
+	Foot_AI(actorLost);
 	base_cost.Stop();
-	if (!IsActive) return;
+	if (actorLost || !IsActive) return;
 	if (Class->Underwater) Update_Dive();
+#else
+	BASECLASS::AI();
 #endif
 
 	if (Class->CanDisguise && !Class->PermaDisguise) {

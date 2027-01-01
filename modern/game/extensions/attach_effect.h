@@ -229,6 +229,12 @@ typedef struct YR_AttachWeaponFilterV1 {
     int32_t required_houses,blocked_houses;
     int32_t ignore_same_source,same_source_only;
 } YR_AttachWeaponFilterV1;
+// Optional filter tail. A configured group can resolve to zero types.
+// The original checks this pass even when the expansion is empty.
+typedef struct YR_AttachWeaponGroupsV1 {
+    YR_AttachWeaponFilterV1 base;
+    int32_t required_groups,blocked_groups;
+} YR_AttachWeaponGroupsV1;
 // Optional cumulative-removal tail, published as the larger struct_size.
 // Entry i of the remove list reads element min(i, count-1) of each array.
 // A minimum only gates a cumulative definition against its active stack,
@@ -334,6 +340,26 @@ typedef struct YR_ObservationLayerSyncV1 {
     YR_ObservationLayersV1 base;
     uint64_t provider, configuration;
 } YR_ObservationLayerSyncV1;
+
+// A warhead can remove literal names and matching groups. The two lists
+// start their count indices at zero. The older count arrays stay intact.
+typedef struct YR_AttachRemovalOrderV1 {
+    YR_AttachResponseBindingV1 base;
+    uint32_t named_count;
+} YR_AttachRemovalOrderV1;
+
+// Never reinterpret the two synchronization identifiers as callbacks.
+// Only the provider that owns the synchronous edit can lend its policy.
+// The returned add list corresponds one-to-one to edit->add.
+// This complete tail opts into the original source identity for decide:
+// invoker + origin + kind. Ownership and channel can change without
+// creating a second grant. Shorter providers keep the five-field key.
+struct YR_BLayerEditV1;
+typedef struct YR_AttachEditsV1 {
+    YR_AttachSyncV1 base;
+    const YR_AttachBindingV1* (__cdecl *edit_binding)(const char* id,uint32_t kind,
+        const struct YR_BLayerEditV1* edit);
+} YR_AttachEditsV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

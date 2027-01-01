@@ -10,8 +10,9 @@ struct NativeHitIntake {
     HouseClass* house;
     const WarheadTypeClass* warhead;
     const GameExtensions::Directional::Shot* projectile;
+    const GameExtensions::Directional::Shot* credit;
     int distance;
-    bool forced,noCrew;
+    bool forced,noCrew,shared;
     GameExtensions::Battle::HitDecision policy{};
     GameExtensions::Obs::ShieldHit pending{};
     GameExtensions::Directional::DamageResult bearing{};
@@ -74,9 +75,9 @@ struct NativeHitIntake {
     }
     bool Relative() const {return warhead && warhead->Uses_Relative_Damage();}
     int Scale(int amount) const {return policy.Scale(amount);}
-    int Convert(int amount) const {return warhead->Relative_Damage(unit,amount);}
+    int Convert(int amount) const {return shared ? amount : warhead->Relative_Damage(unit,amount);}
     bool Observe(int& amount,int raw) {
-        return GameExtensions::Obs::Hit(unit,warhead,amount,raw,source,house,forced,noCrew,pending);
+        return GameExtensions::Obs::Hit(unit,warhead,amount,raw,source,house,forced,noCrew,pending,projectile);
     }
     bool Critical(int amount) const {
         if (!warhead || !GameExtensions::Battle::MayReceiveCritical(*warhead)) return true;
@@ -101,11 +102,12 @@ struct NativeHitIntake {
             warhead ? warhead->Fetch_ID() : -1,distance,type ? int(type->Armor) : -1);
     }
     double Rebate() const {
-        if (!source || source==&unit || !source->House || !warhead || unit.Strength<=0 || !projectile ||
-            projectile->reflected || !projectile->weapon || projectile->weapon->WarheadPtr!=warhead ||
-            projectile->attacker<=0 || projectile->attacker!=source->Fetch_ID() ||
+        if (!source || source==&unit || !source->House || (house && house!=source->House) ||
+            !warhead || unit.Strength<=0 || unit.DestructionSettled || !credit ||
+            credit->reflected || !credit->weapon || credit->weapon->WarheadPtr!=warhead ||
+            credit->attacker<=0 || credit->attacker!=source->Fetch_ID() ||
             !GameExtensions::Counters::Active(YR_CT_REBATE)) return 0.;
-        return GameExtensions::Counters::RebateBeforeHit(*source,unit,projectile->weapon->Name());
+        return GameExtensions::Counters::RebateBeforeHit(*source,unit,credit->weapon->Name());
     }
 };
 } // namespace

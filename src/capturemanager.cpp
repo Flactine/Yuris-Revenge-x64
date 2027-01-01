@@ -7,6 +7,8 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/achievement_combat.h"
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#endif
 #include "geometry.h"
 #include "capmgr.h"
 #include "_rules.h"
@@ -153,6 +155,10 @@ void GameExtensions::Units::Handoff(TechnoClass& firer,TechnoClass& target,int m
 	auto* receiver=mode==1 ? firer.CaptureManager : target.CaptureManager;
 	auto* sender=donor ? donor->CaptureManager : nullptr;
 	if ((mode!=1 && mode!=2) || !receiver || !sender || sender==receiver) return;
+	if (mode==2 && Counters::Slots::Controller(firer)) {
+		Counters::Slots::TransferConnections(firer,target,-1);
+		return;
+	}
 	// Native control nodes have no target-to-slot index. Inspect only
 	// this donor's list at detonation, preserving its order on transfer.
 	for (int i=0;i<sender->ControlNodes.Count();) {
@@ -162,7 +168,6 @@ void GameExtensions::Units::Handoff(TechnoClass& firer,TechnoClass& target,int m
 		if (!receiver->Accept_Control(*sender,i)) ++i;
 		if (mode==1) return;
 	}
-	if (mode==2) Counters::Slots::TransferPending(firer,target,-1);
 }
 
 bool CaptureManagerClass::Accept_Control(CaptureManagerClass& sender, int index)
@@ -184,20 +189,12 @@ bool CaptureManagerClass::Accept_Control(CaptureManagerClass& sender, int index)
 	if (!node || !node->Unit || node->Unit==Owner || node->Unit->MindControlledBy!=sender.Owner ||
 		!node->Unit->IsActive || node->Unit->IsInLimbo || node->Unit->Strength<=0 || !node->OriginalOwner) return false;
 	if (!bySlot && GameExtensions::Battle::ControlBudget(*Owner,node->Unit,YR_B_BUDGET_TRANSFER)==0) return false;
-	if (bySlot && !GameExtensions::Counters::Slots::Transfer(*sender.Owner,*Owner,*node->Unit,false)) return false;
 	if (node->Unit->House!=Owner->House || (!bySlot && GameExtensions::Counters::Active(YR_CT_MIND) &&
 		(GameExtensions::Counters::Run(YR_CT_MIND,Owner->House,Owner->Techno_Type_Class()->Name(),
 			Owner,node->Unit,ControlNodes.Count())&YR_CT_DENY))) return false;
-	// Keep the exact node (including OriginalOwner). No release, capture,
-	// score change or callback can interleave the two ownership updates.
 	GameExtensions::Battle::ControlNote moved(YR_B_CONTROL_MOVE,Owner,node->Unit,node->OriginalOwner,sender.Owner);
-	if (!ControlNodes.Add(node)) return false;
-	sender.ControlNodes.Delete_Index(index);
-	node->Unit->MindControlledBy=Owner;
-	node->LinkDrawTimer=Rule->MindControlAttackLineFrames;
-	YR_LINKS_CHANGED(sender.Owner);
-	YR_LINKS_CHANGED(Owner);
-	if (bySlot) GameExtensions::Counters::Slots::Transfer(*sender.Owner,*Owner,*node->Unit,true);
+	const GameExtensions::Counters::Slots::ControlMove move{sender,*this,index};
+	if (!(bySlot ? move.MoveWithLinks() : move.MoveNode())) return false;
 	GameExtensions::Units::TransferFeedback(*sender.Owner,false);
 	GameExtensions::Units::TransferFeedback(*Owner,true);
 	moved.Commit();
@@ -272,9 +269,44 @@ void YR::Common::Conversion::Engine::TransferDeploymentControl(TechnoClass& sour
 	ring->Attach_To(&result);
 }
 
+bool GameExtensions::Counters::Slots::ControlMove::MoveNode() const
+{
+	// Keep the exact node (including OriginalOwner). Failure to grow the
+	// receiver leaves the sender, target and both ledgers untouched.
+	auto* node=sender.ControlNodes[index];
+	if (!receiver.ControlNodes.Add(node)) return false;
+	sender.ControlNodes.Delete_Index(index);
+	node->Unit->MindControlledBy=receiver.Owner;
+	node->Unit->Wake_Tactical_Marker();
+	node->LinkDrawTimer=Rule->MindControlAttackLineFrames;
+	YR_LINKS_CHANGED(sender.Owner);
+	YR_LINKS_CHANGED(receiver.Owner);
+	return true;
+}
+
+int GameExtensions::Counters::Slots::TakeBatch(CaptureManagerClass& sender,CaptureManagerClass& receiver,int count)
+{
+	// Slot senders share one quota across controlled and partial targets.
+	// Native-only senders retain the ordinary manager order.
+	auto* from=sender.Owner;
+	auto* to=receiver.Owner;
+	if (!from || !to || !count) return 0;
+	if (Controller(*from)) return TransferConnections(*from,*to,count);
+	const YR::Common::Combat::Engine::Identity source(from),target(to);
+	int taken=0;
+	for (int i=sender.ControlNodes.Count()-1; i>=0 && (count<0 || taken<count); --i) {
+		if (receiver.CannotControlAnyMore()) break;
+		if (receiver.Accept_Control(sender,i)) ++taken;
+		if (!source.Matches(from) || !target.Matches(to) || from->CaptureManager!=&sender ||
+			to->CaptureManager!=&receiver) return taken;
+	}
+	return taken;
+}
+
 void CaptureManagerClass::Transfer_AI()
 {
 	if (TransferDelay>0) --TransferDelay;
+	if (!(Frame%15) && Owner && Owner->CounterData) GameExtensions::Counters::Slots::StartDiscovery(*Owner);
 	if (Frame%15 || TransferDelay || !Owner || !Owner->House || Owner->IsInLimbo || !Owner->IsActive ||
 		CannotControlAnyMore()) return;
 	const auto* cfg = GameExtensions::Units::Traits(Owner->Techno_Type_Class()->Name());
@@ -313,17 +345,19 @@ void CaptureManagerClass::Transfer_AI()
 		return a.distance!=b.distance ? a.distance<b.distance : a.id<b.id;
 	});
 	CaptureManagerClass* last=nullptr;
+	const YR::Common::Combat::Engine::Identity receiving(Owner);
+	auto* receiver=Owner;
 	for (const auto& source : sources) {
 		if (last==source.manager) continue;
 		last=source.manager;
-		int taken=0;
-		for (int i=last->ControlNodes.Count()-1; i>=0 && (cfg->control_count<0 || taken<cfg->control_count); --i) {
-			if (CannotControlAnyMore()) break;
-			if (Accept_Control(*last,i)) ++taken;
-		}
-		if (last->Owner && (cfg->control_count<0 || taken<cfg->control_count))
-			taken+=GameExtensions::Counters::Slots::TransferPending(*last->Owner,*Owner,
-				cfg->control_count<0 ? -1 : cfg->control_count-taken);
+		auto* donor=last->Owner;
+		const YR::Common::Combat::Engine::Identity sending(donor);
+		const int taken=GameExtensions::Counters::Slots::TakeBatch(*last,*this,cfg->control_count);
+		if (!receiving.Matches(receiver) || receiver->CaptureManager!=this) return;
+		if (taken && !(cfg->flags & YR_CONTROL_ALL)) GameExtensions::Counters::Slots::StartDiscovery(*Owner);
+		if (donor && sending.Matches(donor) && donor->CaptureManager==last &&
+			(!taken || !cfg->control_cooldown) && (cfg->control_count<0 || taken<cfg->control_count))
+			GameExtensions::Counters::Slots::RememberReceiver(*donor,*Owner,taken);
 		if (taken) {
 			TransferDelay=cfg->control_cooldown;
 			if (!(cfg->flags & YR_CONTROL_ALL) || CannotControlAnyMore()) return;
@@ -558,6 +592,9 @@ bool CaptureManagerClass::CaptureUnit(AbstractClass * target)
 	ControlNodes.Add(node);
 	YR_LINKS_CHANGED(Owner);
 	techno->MindControlledBy = Owner;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	techno->Wake_Tactical_Marker();
+#endif
 	node->LinkDrawTimer = Rule->MindControlAttackLineFrames;
 
 	if (techno != NULL && techno->RTTI == RTTI_UNIT && ((techno->RTTI == RTTI_UNIT) ? (UnitClass *)techno : NULL)->Class->IsSimpleDeployer && techno->CurrentMission == MISSION_UNLOAD) {
@@ -647,7 +684,8 @@ bool CaptureManagerClass::FreeUnit(TechnoClass * techno)
 			};
 			if (!linked() || !node->OriginalOwner) return false;
 			GameExtensions::Battle::ControlNote released(YR_B_CONTROL_UNLINK,Owner,techno,node->OriginalOwner);
-			if (Owner) GameExtensions::Counters::Slots::Released(*Owner,*techno);
+			const auto state=GameExtensions::Counters::Slots::Released(*Owner,*techno,index);
+			if (state==GameExtensions::Counters::Slots::Release::Passed) return true;
 #endif
 			if (techno->MindControlRingAnim != NULL) {
 				techno->MindControlRingAnim->Delete_Me();
@@ -666,7 +704,9 @@ bool CaptureManagerClass::FreeUnit(TechnoClass * techno)
 			}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			YR::Common::Engine::OwnerTransfer transfer(*techno, node->OriginalOwner, YR::Common::OwnerReason::Release);
-			const bool transferred = techno->Captured(node->OriginalOwner, true);
+			const bool transferred = state==GameExtensions::Counters::Slots::Release::Restore
+				? GameExtensions::Counters::Slots::RestoreOwner(*techno,node->OriginalOwner)
+				: techno->Captured(node->OriginalOwner, true);
 			if (!linked()) return false;
 #else
 			techno->Captured(node->OriginalOwner, true);
@@ -687,6 +727,11 @@ bool CaptureManagerClass::FreeUnit(TechnoClass * techno)
 #endif
 		}
 	}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A secondary or still-pending contribution has no native node.
+	if (Owner && Owner->CounterData && techno->CounterData && Owner->CaptureManager==this &&
+		techno->MindControlledBy!=Owner) GameExtensions::Counters::Slots::ReleasePending(*Owner,*techno);
+#endif
 	return true;
 }
 

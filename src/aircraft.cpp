@@ -98,6 +98,8 @@
 #include "cast.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/engine_combat.h"
+#include "game/extensions/burst_guard.h"
+#include <optional>
 #include "game/ecs/ammunition.h"
 #include "game/ecs/mission_state.h"
 #include "game/extensions/yrpp_b_native.h"
@@ -679,13 +681,29 @@ static int FlightRounds(AircraftClass& plane)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 static bool AtMagazineDock(AircraftClass& plane)
 {
-	auto* link=plane.HeightAGL==0 && plane.HasAnyLink() ? plane.FUN_0065AD30(0) : nullptr;
-	return link && link->Fetch_RTTI()==RTTI_BUILDING &&
-		plane.Class->Dock.Is_In_List(static_cast<BuildingClass*>(link)->Class);
+	// Match DockedAtAirport. The first radio slot must point to a live
+	// compatible site which still accepts this plane in one of its bays.
+	if (!plane.Class || !plane.Class->Dock.Count() || !plane.RadioLinkCount() || plane.In_Air()) return false;
+	auto* link=plane.FUN_0065AD30(0);
+	if (!link || link->Fetch_RTTI()!=RTTI_BUILDING) return false;
+	auto* dock=static_cast<BuildingClass*>(link);
+	return dock->IsActive && dock->Strength>0 && dock->IsDown && !dock->IsInLimbo &&
+		dock->Class && plane.Class->Dock.Is_In_List(dock->Class) && dock->ContainsLink(&plane);
+}
+void GameExtensions::Units::UpdateMagazineDock(AircraftClass& plane)
+{
+	if (!plane.House || !plane.IsActive || plane.Strength<=0 || plane.IsInLimbo ||
+		!Counters::NeedsAirport(plane)) return;
+	Counters::Run(YR_CT_RELOAD,plane.House,plane.Class->Name(),&plane,nullptr,AtMagazineDock(plane)?1.:0.);
+}
+void GameExtensions::Units::ResetMagazineDock(AircraftClass& plane)
+{
+	if (plane.House && Counters::NeedsAirport(plane))
+		Counters::Run(YR_CT_RELOAD,plane.House,plane.Class->Name(),&plane,nullptr,0.);
 }
 bool GameExtensions::Units::WaitingForMagazine(AircraftClass& plane)
 {
-	return plane.CounterData && GameExtensions::Counters::Active(YR_CT_RELOAD) &&
+	return Counters::NeedsAirport(plane) &&
 		AtMagazineDock(plane) && CounterAmmo(plane) && !MagazineRounds(plane);
 }
 #endif
@@ -800,10 +818,7 @@ void AircraftClass::AI(void)
 		if (runwayLaunch) GameExtensions::Battle::Motion(*this);
 		return;
 	}
-    if (CounterData && House && IsActive && !IsInLimbo && GameExtensions::Counters::Active(YR_CT_RELOAD)) {
-        const bool docked=AtMagazineDock(*this);
-        GameExtensions::Counters::Run(YR_CT_RELOAD,House,Class->Name(),this,nullptr,docked?1.:0.);
-    }
+	if (CounterData) GameExtensions::Units::UpdateMagazineDock(*this);
 	// Retry a dry magazine on this plane's cadence. A temporarily full
 	// airport is not grounds for destroying a magazine-driven aircraft.
 	if ((OrbitLast.X || OrbitLast.Y) && (CurrentMission==MISSION_ENTER || MissionQueue==MISSION_ENTER ||
@@ -880,7 +895,13 @@ void AircraftClass::AI(void)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool actorLost = false;
+	Foot_AI(actorLost);
+	if (actorLost) return;
+#else
 	BASECLASS::AI();
+#endif
 	if (!IsActive) {
 		return;
 	}
@@ -2522,7 +2543,7 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 #else
 	// Every native firing point, including the second pass and all five
 	// strafing shots, emits one burst. A shot can remove either participant.
-	auto fireBurst = [this]() {
+	auto fireBurst = [this](bool checkShot=false) {
 		auto* target = TarCom;
 		if (!target) return false;
 		const int which = What_Weapon_Should_I_Use(target);
@@ -2530,12 +2551,20 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 		const auto* data = Get_Class_Weapon_Data(which);
 		if (!data || !data->Weapon) return false;
 		const int count = data->Weapon->Burst;
+		const auto* gun=data->Weapon;
+		const bool projectile=checkShot && gun->Bullet && !gun->Spawner && !gun->DiskLaser &&
+			!(Cargo.Is_Something_Attached() && GameExtensions::WeaponPolicy::KickOutPassengers(gun));
+		bool fired=!checkShot;
 		const YR::Common::Combat::Engine::Identity shooter(this);
 		for (int i = 0; i < count && TarCom == target; ++i) {
-			Fire_At(target, which);
+			// Same-frame launches can retire the bullet before Fire_At returns.
+			std::optional<GameExtensions::Obs::ShotAttempt> attempt;
+			if (checkShot) attempt.emplace(*this);
+			const bool launched=Fire_At(target, which)!=nullptr;
 			if (!shooter.Matches(this) || !IsActive || IsInLimbo || Strength <= 0) return false;
+			if (attempt && (attempt->Finish(*this,launched) || !projectile)) fired=true;
 		}
-		return true;
+		return fired;
 	};
 	// The DLL advances its saved ordinal only on a confirmed shot. Reuse
 	// the native second-shot state for any further passes.
@@ -2687,10 +2716,16 @@ int AircraftClass::Do_MISSION_ATTACK(void)
 						if (delay>=0) return delay;
 					}
 #endif
-					IsToSpendAmmo = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (!fireBurst()) return 1;
+					{
+						// Arm ammo spending only after an accepted counter-backed shot.
+						const bool checkShot=GameExtensions::Counters::Active(YR_CT_SHOT);
+						if (!checkShot) IsToSpendAmmo=true;
+						if (!fireBurst(checkShot)) return 1;
+						if (checkShot) IsToSpendAmmo=true;
+					}
 #else
+					IsToSpendAmmo = true;
 					for (burst = 0; burst < Get_Class_Weapon_Data(What_Weapon_Should_I_Use(TarCom))->Weapon->Burst; burst++) {
 						Fire_At(TarCom, What_Weapon_Should_I_Use(TarCom));
 					}

@@ -1009,9 +1009,6 @@ bool GiftTick(TechnoClass& actor,bool dying=false)
 		if (!alive()) { produced=true; continue; }
 		if (const auto* effects=gift.effects) {
 			if (!produced && effects->inherit && (dying || (data.flags&YR_SPAWN_REMOVE))) {
-				CommandTransfer(actor,*child);
-				if (!box.Matches(&actor)) return true;
-				if (!alive()) { produced=true; continue; }
 				TransferGiftObservations(actor,*child);
 				if (!box.Matches(&actor)) return true;
 				if (!alive()) { produced=true; continue; }

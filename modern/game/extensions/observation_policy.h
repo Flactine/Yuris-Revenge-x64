@@ -34,6 +34,11 @@ typedef struct YR_ChargeStepV1 {
 } YR_ChargeStepV1;
 enum { YR_MOUNT_AUTO=0,YR_MOUNT_TARGET=1,YR_MOUNT_FIRE=2 };
 enum { YR_MOUNT_SINGLE=0,YR_MOUNT_ALL=1,YR_MOUNT_LIMITED=2,YR_MOUNT_ROUND=3,YR_MOUNT_SELF=4,YR_MOUNT_POSITION=5 };
+// Per-rank mask. Low ten bits are the existing target / relation filter.
+enum {
+    YR_MOUNT_SPECIAL=1<<10, YR_MOUNT_FEEDBACK=1<<11, YR_MOUNT_VERSUS=1<<12,
+    YR_MOUNT_RANGE=1<<13, YR_MOUNT_AA=1<<14, YR_MOUNT_AA_ONLY=1<<15, YR_MOUNT_AG=1<<16
+};
 typedef struct YR_MountV1 {
     const char *weapon[2];
     int32_t slot, mode, target, interval, limit;
@@ -66,6 +71,17 @@ typedef struct YR_ObservationRuleV1 {
     uint32_t mark_count;
     const char* const* marks;
 } YR_ObservationRuleV1;
+// Optional ABI 1 rule tail. A cumulative cap of one still permits a
+// passenger grant alongside the innate effect. Check base.struct_size.
+typedef struct YR_ObservationStackRuleV1 {
+    YR_ObservationRuleV1 base;
+    uint32_t cumulative;
+} YR_ObservationStackRuleV1;
+// Optional ABI 1 tail. Retain the original percentage for multiply-before-divide.
+typedef struct YR_ObservationLockRuleV1 {
+    YR_ObservationStackRuleV1 stack;
+    double threshold_value;
+} YR_ObservationLockRuleV1;
 typedef struct YR_ObservationListV1 {
     uint32_t count;
     const uint32_t* ids;
@@ -97,6 +113,13 @@ typedef struct YR_ObservationSourceV1 {
     uint32_t low_count;
     const YR_LowHealthV1* low;
 } YR_ObservationSourceV1;
+// Optional source tail. One exclusive end in low[] per threshold, including
+// empty levels. Borrowed with the source. Short sources use one row per level.
+typedef struct YR_ObservationLevelsV1 {
+    YR_ObservationSourceV1 base;
+    uint32_t level_count;
+    const uint32_t* ends;
+} YR_ObservationLevelsV1;
 typedef struct YR_ObservationPolicyV1 {
     uint32_t struct_size;
     int32_t (__cdecl *index)(const char* id); // -1 if unavailable
@@ -175,6 +198,17 @@ typedef struct YR_ObservationStepV1 {
         int32_t from_height,uint32_t since_pulse,uint32_t previous_phase,int32_t done,
         int32_t* height,uint32_t* phase,int32_t* pulse);
 } YR_ObservationStepV1;
+// Optional ABI 1 tail. Fold type modifiers before innate and dynamic layers.
+// The caller owns the totals. Callbacks borrow each argument for this call only.
+typedef struct YR_ObservationGrowthV1 {
+    YR_ObservationStepV1 base;
+    void (__cdecl *type_modifiers)(const YR_GrowthInputV1*,YR_ObservationXPV1*);
+    double (__cdecl *advance_total)(const YR_GrowthInputV1*,const YR_ObservationXPV1*,int32_t layers);
+    int32_t (__cdecl *share_total)(const YR_SharedRecipientV1*,uint32_t,double,double*);
+    // Opt in to CollectVictimTypes order on contact. When zero or absent,
+    // the existing priority callback still defines all activation ties.
+    uint32_t source_order;
+} YR_ObservationGrowthV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

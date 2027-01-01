@@ -10,7 +10,7 @@ struct Entry {
     char name[64];
 };
 Ranks<Entry> ranks;
-uint64_t highWater{},revision{};
+uint64_t highWater{},revision{},weaponLease{};
 bool valid=true,restoring=false;
 TechnoClass* recipient(int id) noexcept {
     auto* node=TargetTracker.Find_Index(id);
@@ -63,6 +63,10 @@ Entry entry(const ObservationBook::Attached& item,const TechnoClass& u,unsigned 
 }
 }
 uint64_t Watermark() noexcept { return highWater; }
+// SharedDamage::g_weaponLease is scenario-wide, independent of P layer serials.
+uint64_t WeaponWatermark() noexcept { return weaponLease; }
+uint64_t NextWeaponLease() noexcept { return ++weaponLease; }
+bool AcceptWeaponLease(uint64_t id) noexcept { return !restoring || id<=weaponLease; }
 void FinishDeaths() noexcept {
     using namespace Obs::PAE;
     if (deaths.empty()) return;
@@ -108,7 +112,7 @@ void FinishDeaths() noexcept {
 void Clear() noexcept {
     Obs::PAE::deaths.clear();
     ranks={};
-    highWater=revision=0;
+    highWater=revision=weaponLease=0;
     valid=true;
     restoring=false;
 }
@@ -119,10 +123,11 @@ unsigned CurrentSlot(const TechnoClass& u,uint64_t serial) noexcept {
     const auto* row=ranks.find(serial);
     return row && row->owner==u.Fetch_ID() && row->kind==u.Fetch_RTTI() ? row->slot : UINT_MAX;
 }
-void BeginRestore(uint64_t high) noexcept {
+void BeginRestore(uint64_t high,uint64_t weapons) noexcept {
     Clear();
     restoring=true;
     highWater=high;
+    weaponLease=weapons;
 }
 bool AcceptSerial(uint64_t serial) noexcept { return !restoring || serial<=highWater; }
 void Forget(TechnoClass& u) noexcept {
@@ -185,7 +190,9 @@ int32_t __cdecl Read(int32_t ordinal,YR_BLayerRecordV1* out) noexcept try {
 } catch (...) { return 0; }
 bool Restore(uint64_t high) noexcept try {
     const bool empty=restoring && !highWater && !high; // AcceptSerial rejected every nonzero row.
+    const auto weapons=weaponLease;
     Clear();
+    weaponLease=weapons;
     if (empty) return true;
     highWater=high;
     // The disk format groups leases by recipient. Only once, after pointer

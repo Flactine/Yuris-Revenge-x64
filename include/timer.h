@@ -182,6 +182,7 @@ class CDTimerClass : public BasicTimerClass<T> {
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		void Freeze(void);
+		int Duration() const { return DelayTime; }
 #endif
 
 	protected:

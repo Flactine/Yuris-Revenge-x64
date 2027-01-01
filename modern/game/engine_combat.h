@@ -19,6 +19,34 @@ struct Identity {
         return node && node->Registration == registration && node->Data == object;
     }
 };
+// An effect may also fire on an already transported passenger. Only a
+// transition out of the world during the callback invalidates that case.
+struct EffectRecipient final : Identity {
+    bool wasInLimbo;
+    explicit EffectRecipient(const ObjectClass* object)
+        :Identity(object),wasInLimbo(object && object->IsInLimbo) {}
+    // A sinking unit can keep both its registration and one hit point.
+    bool LiveRecipient(const ObjectClass* object) const {
+        return Matches(object) && object->IsActive && object->Strength>0 && (wasInLimbo || !object->IsInLimbo) &&
+            (!object->Is_Techno() || !static_cast<const TechnoClass*>(object)->DestructionSettled);
+    }
+};
+// Action 32 retries an attached target while it can make progress. Match
+// the damage argument so a nested hit cannot advance the outer action.
+struct DestroyAttempt {
+    inline static thread_local DestroyAttempt* current=nullptr;
+    DestroyAttempt* previous=current;
+    const int* amount;
+    bool retry=false;
+    enum Block { None, Immune, Floor, Dodge } block=None;
+    unsigned rule=0;
+    int charges=0;
+    explicit DestroyAttempt(const int* damage):amount(damage) { current=this; }
+    ~DestroyAttempt() { current=previous; }
+    static DestroyAttempt* Match(const int& damage) {
+        return current && current->amount==&damage ? current : nullptr;
+    }
+};
 // Raw assignment preserves the caller's rounding, over-heal and death rules.
 inline HealthChange SetHealth(ObjectClass& object, int value, Change reason = Change::Set) {
     const int previous = object.Strength;

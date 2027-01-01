@@ -38,7 +38,12 @@ struct HitOutcome {
         const int loss=Loss();
         target.Report(loss);
         if (loss>0) target.Notify(loss);
-        target.Counters(loss,impact.health.before,result==RESULT_DESTROYED);
+        // A synchronous counter action can retire this recipient. Older
+        // observers only consume the receipt and have no continuation result.
+        const auto settle=[&] { return target.Counters(loss,impact.health.before,result==RESULT_DESTROYED); };
+        if constexpr (requires { !settle(); }) {
+            if (!settle()) return stop;
+        } else settle();
         if (!negative && impact.Survived() && impact.DealtDamage() && target.Health()>0)
             target.DelayHealing();
         if (!forced && target.Health()>0 && target.Effects()) {

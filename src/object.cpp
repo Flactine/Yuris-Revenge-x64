@@ -1140,11 +1140,14 @@ struct NativeHullHit {
 	bool ApplyEvasion(int& damage) const {
 		if (!pending) return true;
 		auto& victim=static_cast<TechnoClass&>(object);
-		// Expiring the last charge can remove the attached effect and its owner.
-		const YR::Common::Combat::Engine::Identity id(&victim);
-		if (!GameExtensions::Obs::EvadeHull(victim,*pending)) return true;
-		damage=0;
-		return id.Matches(&victim) && victim.IsActive && victim.Strength>0 && !victim.DestructionSettled;
+		// Only residual hull damage reaches this point. Spending the last
+		// charge can detonate an expiry weapon and retire either endpoint.
+		const YR::Common::Combat::Engine::EffectRecipient recipient(&victim);
+		const YR::Common::Combat::Engine::HitSource attacker(source);
+		damage=GameExtensions::Obs::HullDamage(victim,*pending,damage);
+		if (!recipient.LiveRecipient(&victim)) return false;
+		attacker.Refresh(source,victim);
+		return true;
 	}
 
 	int Health() const { return object.Strength; }

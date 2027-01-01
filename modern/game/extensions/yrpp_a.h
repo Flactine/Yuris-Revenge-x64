@@ -61,6 +61,7 @@ int32_t __cdecl BindCabin(const YR_CabinV1*) noexcept;
 int32_t __cdecl BindJetTilt(const YR_JetTiltV1*) noexcept;
 const YR_CabinV1* CabinFor(const TechnoTypeClass&) noexcept;
 bool CabinAllows(const TechnoClass&,const WeaponTypeClass&) noexcept;
+double CabinPower(const TechnoClass&,double,double) noexcept;
 int CabinDamage(const TechnoClass&,int,double) noexcept;
 int CabinRange(const TechnoClass&,int,int) noexcept;
 inline bool CabinFlag(const TechnoTypeClass& t,unsigned flag) noexcept {

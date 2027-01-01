@@ -59,6 +59,8 @@ private:
 
 // Enabled on first use by YR_X64_FRAME_TRACE=<output path>.
 std::uint32_t Outcome();
+// Open optional event streams before simulation. Frame snapshots stay at frame end.
+void Begin();
 void Capture_Frame(std::uint32_t beforeReplayCleanup=UINT32_MAX);
 void Flush();
 

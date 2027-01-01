@@ -28,6 +28,9 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "tevent.h"
 #include "game/ecs/variable_clocks.inc"
+#include "techno.h"
+#include "game/engine_combat.h"
+#include "game/extensions/map_events.h"
 #endif
 
 // SYNTHETIC: GAMEMD 0x006E4B50 SYMBOL
@@ -256,6 +259,13 @@ bool TagClass::Spring(TEventType event, ObjectClass * object, Cell cell, bool fo
 
 	TriggerClass *trigger = Trigger;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const bool attachment=event==GameExtensions::MapEvents::EffectAttached;
+	const YR::Common::Combat::Engine::EffectRecipient recipient(attachment ? object : nullptr);
+	auto spring=[&] { trigger->Spring(object, cell, attachment); };
+#else
+	auto spring=[&] { trigger->Spring(object, cell); };
+#endif
 	IsCurrentlySprung = true;
 
 	while (trigger != NULL) {
@@ -263,7 +273,7 @@ bool TagClass::Spring(TEventType event, ObjectClass * object, Cell cell, bool fo
 			switch (Class->Persistence) {
 
 				case VOLATILE:
-					trigger->Spring(object, cell);
+					spring();
 					trigger->Mark_To_Delete();
 					res = true;
 					die = true;
@@ -272,7 +282,7 @@ bool TagClass::Spring(TEventType event, ObjectClass * object, Cell cell, bool fo
 
 				case SEMIPERSISTENT:
 					if (AttachCount == 1) {
-						trigger->Spring(object, cell);
+						spring();
 						trigger->Mark_To_Delete();
 						die = true;
 						res = true;
@@ -282,13 +292,18 @@ bool TagClass::Spring(TEventType event, ObjectClass * object, Cell cell, bool fo
 					break;
 
 				case PERSISTENT:
-					trigger->Spring(object, cell);
+					spring();
 					res = true;
 					break;
 
 				default:
 					break;
 			}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A linked trigger and the final detach must not borrow a
+			// deleted recipient. Still finish the tag's own bookkeeping.
+			if (attachment && object && (!recipient.LiveRecipient(object) || object->Tag!=this)) object=nullptr;
+#endif
 		}
 		trigger = trigger->LinkedTo;
 	}

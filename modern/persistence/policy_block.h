@@ -49,7 +49,7 @@ struct LimitGroup {
 static_assert(sizeof(LimitGroup)==28 && sizeof(PH_LimitTermV1)==12);
 struct PolicyHeader {
     uint32_t magic = 0x31504850u; // PHP1
-    uint32_t schema = 30, semantics{}, counts[4]{};
+    uint32_t schema = 32, semantics{}, counts[4]{};
     uint32_t mapVersion{}, variables[3]{}, scriptGroups{}, scriptSlots{};
     uint32_t targetGroups{}, targetSlots{};
     int32_t chronoSphere{-1}, chronoWarp{-1};
@@ -68,9 +68,10 @@ struct PolicyHeader {
     // Two words keep the header padding-free and the checksum last.
     // Preserve the high-water mark even if the newest layer was removed.
     uint32_t layerSerialLow{}, layerSerialHigh{};
+    uint32_t weaponLeaseLow{}, weaponLeaseHigh{};
     uint32_t checksum{};
 };
-static_assert(sizeof(VariableEntry) == 8 && sizeof(PH_AIConditionNodeV1) == 32 && sizeof(PolicyHeader) == 160 && sizeof(PolicyEntry) == 32);
+static_assert(sizeof(VariableEntry) == 8 && sizeof(PH_AIConditionNodeV1) == 32 && sizeof(PolicyHeader) == 168 && sizeof(PolicyEntry) == 32);
 struct PolicyBlock {
     static constexpr uint64_t PayloadLimit=64ull<<20;
     PolicyHeader header{};

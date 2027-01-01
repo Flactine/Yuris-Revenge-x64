@@ -486,7 +486,7 @@ void Configure(const YR_SidebarConfigV2& config, const TechnoTypeClass& type)
 }
 
 void ConfigureWarheads(const YR_SidebarConfigV2& config,
-    void (__cdecl *visit)(const YR_SidebarConfigV2*,const char*))
+    void (__cdecl *visit)(const YR_SidebarConfigV2*,const char*,int32_t))
 {
     const bool build = rules.building && !rules.warheadsDone;
     if (!build && !visit) return;
@@ -515,7 +515,7 @@ void ConfigureWarheads(const YR_SidebarConfigV2& config,
             const char* name = type->Name();
             if (!name || !*name) { rules.warheadsValid = false; return; }
             if (visit && Sea::unified) Sea::Warhead(config,*type);
-            if (visit) visit(&config,name);
+            if (visit) visit(&config,name,i);
             if (!capture) continue;
             if (snapshot && strncmp(name,snapshot->warheads[i].name,sizeof(NativeSave::PolicyEntry::name))) {
                 rules.warheadsValid = false;
@@ -1058,6 +1058,9 @@ bool CapturePolicy(PolicyBlock& block)
     const auto order=GameExtensions::LayerOrder::Watermark();
     block.header.layerSerialLow=uint32_t(order);
     block.header.layerSerialHigh=uint32_t(order>>32);
+    const auto leases=GameExtensions::LayerOrder::WeaponWatermark();
+    block.header.weaponLeaseLow=uint32_t(leases);
+    block.header.weaponLeaseHigh=uint32_t(leases>>32);
     const auto& catalog = GameExtensions::rules;
     if (!catalog.ready) return true; // No rules were enabled for this scenario.
     if (!GameExtensions::Enabled()) return false;

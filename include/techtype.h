@@ -115,6 +115,10 @@ class TechnoTypeClass : public ObjectTypeClass
 		double ThreatAvoidanceCoefficient;
 
 		int SlowdownDistance;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Compiled by the counter provider when this rules type is bound.
+		mutable unsigned CounterUpdates;
+#endif
 
 		double DeaccelerationFactor;
 		double AccelerationFactor;

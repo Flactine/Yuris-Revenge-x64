@@ -13,19 +13,26 @@ struct EffectInputs {
     uint64_t rules{};
     int ammo{}, strength{}, maximum{};
     bool offline{};
+    uint32_t conditions{};
 
     // Private bits in the recipient watch mask, never DLL rule flags.
     static constexpr uint32_t AlwaysPoll = 1u << 25;
     static constexpr uint32_t TargetRange = 1u << 26;
     static constexpr uint32_t Conditional = TargetRange | YR_AE_DRAIN | YR_AE_SELL;
 
-    // Necessary conditions only. Once a condition is possible, evaluate the
-    // real rule on the committed pass, including archive target and distance.
+    // Preview needs both edges. Selling and unpacking share a subscription
+    // but the same mission can hide a change of the archive target.
+    static uint32_t Conditions(const TechnoClass& u, uint32_t watch) {
+        uint32_t state=0;
+        if ((watch & YR_AE_DRAIN) && u.DrainingMe) state|=YR_AE_DRAIN;
+        if ((watch & YR_AE_SELL) && u.Fetch_RTTI()==RTTI_BUILDING &&
+            u.CurrentMission==MISSION_DECONSTRUCTION)
+            state|=u.ArchiveTarget ? uint32_t(YR_AE_UNDEPLOYING) : uint32_t(YR_AE_SELL);
+        return state;
+    }
+
     static bool MayDiscard(const TechnoClass& u, uint32_t watch) {
-        return ((watch & YR_AE_DRAIN) && u.DrainingMe) ||
-            ((watch & TargetRange) && u.TarCom) ||
-            ((watch & YR_AE_SELL) && u.CurrentMission == MISSION_DECONSTRUCTION &&
-                u.Fetch_RTTI() == RTTI_BUILDING);
+        return Conditions(u,watch) || ((watch & TargetRange) && u.TarCom);
     }
 
     static bool Offline(const TechnoClass& u) {
@@ -34,6 +41,7 @@ struct EffectInputs {
     }
 
     bool Changed(const TechnoClass& u, uint32_t watch, bool powered) const {
+        if (conditions!=Conditions(u,watch)) return true;
         if ((watch & YR_AE_AMMO) && ammo != u.Ammo) return true;
         if ((watch & YR_AE_HEALTH) && (strength != u.Strength ||
             maximum != (u.TClass ? u.TClass->MaxStrength : 0))) return true;

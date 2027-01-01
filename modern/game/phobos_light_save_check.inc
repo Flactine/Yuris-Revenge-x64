@@ -34,8 +34,18 @@ static void NativePartImageChecks()
     const int plane[]={1,70004,0,0,-1,0}, selfPlane[]={1,70002,0,0,-1,0};
     // Obs::Save prefixes every record with the attached-effects stream version,
     // including contributor-only records with no attached layers.
-    const int hits[]={3,1048576,1,70005,70006,21,0,0,0};
+    // One contributor is followed by seeded, the 64-bit sequence and innateBorn.
+    const int hits[]={4,1048576,1,70005,70006,21,0,0,0,-1};
+    const int shortHits[]={4,1048576,1,70005,70006,21,0,0,0};
+    const int previousHits[]={3,1048576,1,70005,70006,21,0,0,0};
+    const int futureHits[]={5,1048576,1,70005,70006,21,0,0,0};
     const int unversionedHits[]={1048576,1,70005,70006,21,0,0,0};
+    Check(stage(shortHits) && GameExtensions::Obs::Load(*unit,data)==STG_E_INVALIDHEADER &&
+        !unit->Observations,"native contributor rejects v4 missing the innate birth field");
+    Check(stage(previousHits) && GameExtensions::Obs::Load(*unit,data)==STG_E_INVALIDHEADER &&
+        !unit->Observations,"native contributor rejects the original v3 stream");
+    Check(stage(futureHits) && GameExtensions::Obs::Load(*unit,data)==STG_E_INVALIDHEADER &&
+        !unit->Observations,"native contributor rejects an unknown observation version");
     Check(stage(unversionedHits) && GameExtensions::Obs::Load(*unit,data)==STG_E_INVALIDHEADER &&
         !unit->Observations,"native contributor rejects an unversioned observation stream");
     auto badPart=[&](const auto& words,bool vehicle) {

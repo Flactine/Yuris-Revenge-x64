@@ -19,6 +19,20 @@ struct BurstTarget {
             (!object->Is_Techno() || (object->Strength>0 && Owner()==owner)));
     }
 };
+// Immediate impacts retire the projectile before Fire_At returns. Isolate
+// the existing launch stamp for one attempt, including same-frame retries.
+// Only finish on the same live shooter after synchronous impact callbacks.
+struct ShotAttempt {
+    const bool prior;
+    explicit ShotAttempt(TechnoClass& unit):prior(unit.LastFireBulletFrame==Frame) {
+        if (prior) unit.LastFireBulletFrame=-100;
+    }
+    bool Finish(TechnoClass& unit,bool returned) const {
+        const bool launched=returned || unit.LastFireBulletFrame==Frame;
+        if (prior) unit.LastFireBulletFrame=Frame;
+        return launched;
+    }
+};
 inline int ShotReceipt(bool assigned,bool bullet,int rate,int delay) {
     if (!assigned && !bullet) return 0;
     const int frames=assigned ? rate : delay;

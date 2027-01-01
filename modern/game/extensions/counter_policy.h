@@ -98,6 +98,69 @@ enum { YR_CT_READ_NONE,
     YR_CT_READ_MIND_LOAD, YR_CT_READ_MIND_STRENGTH, YR_CT_READ_MIND_PRESSURE,
     YR_CT_READ_MIND_EXCESS, YR_CT_READ_MIND_CAPACITY, YR_CT_READ_MIND_TOLERANCE,
     YR_CT_READ_COUNTER_CAP, YR_CT_READ_HOUSE_COUNTER, YR_CT_READ_HOUSE_COUNTER_CAP,
+    YR_CT_READ_BUILDING_POWERDRAIN,
+    YR_CT_READ_BUILDING_POWEROUTPUT,
+    YR_CT_READ_BUILDING_REPAIRPROGRESS,
+    YR_CT_READ_BUILDING_UPGRADELEVEL,
+    YR_CT_READ_CELL_LEVEL,
+    YR_CT_READ_CELL_OREVALUE,
+    YR_CT_READ_CELL_RADIATION,
+    YR_CT_READ_CONSTRUCTION_PROGRESS,
+    YR_CT_READ_FACTORY_BALANCE,
+    YR_CT_READ_FACTORY_BUILDFRAMES,
+    YR_CT_READ_FACTORY_DONE,
+    YR_CT_READ_FACTORY_ONHOLD,
+    YR_CT_READ_FACTORY_PROGRESS,
+    YR_CT_READ_FACTORY_QUEUED,
+    YR_CT_READ_HOUSE_AIRCRAFT,
+    YR_CT_READ_HOUSE_AIRPADS,
+    YR_CT_READ_HOUSE_BARRACKS,
+    YR_CT_READ_HOUSE_BUILDINGS,
+    YR_CT_READ_HOUSE_CONYARDS,
+    YR_CT_READ_HOUSE_INFANTRY,
+    YR_CT_READ_HOUSE_KILLEDBUILDINGS,
+    YR_CT_READ_HOUSE_KILLEDUNITS,
+    YR_CT_READ_HOUSE_NAVY,
+    YR_CT_READ_HOUSE_OREPURIFIERS,
+    YR_CT_READ_HOUSE_OWNED,
+    YR_CT_READ_HOUSE_POWERPERCENT,
+    YR_CT_READ_HOUSE_PRESENT,
+    YR_CT_READ_HOUSE_PRODUCED,
+    YR_CT_READ_HOUSE_SHIPYARDS,
+    YR_CT_READ_HOUSE_STOLENCREDITS,
+    YR_CT_READ_HOUSE_STORAGE,
+    YR_CT_READ_HOUSE_STORAGEPERCENT,
+    YR_CT_READ_HOUSE_UNITS,
+    YR_CT_READ_HOUSE_WARFACTORIES,
+    YR_CT_READ_PROTOCOL_EXPERIENCE,
+    YR_CT_READ_PROTOCOL_POINTS,
+    YR_CT_READ_REFLECTION_COUNT,
+    YR_CT_READ_ROF,
+    YR_CT_READ_SCENARIO_GLOBAL,
+    YR_CT_READ_SCENARIO_LOCAL,
+    YR_CT_READ_SCENARIO_REMAINING,
+    YR_CT_READ_SLAVE_CAPACITY,
+    YR_CT_READ_SLAVE_REGENFRAMES,
+    YR_CT_READ_SLAVE_RELOADFRAMES,
+    YR_CT_READ_SPAWN_ALIVE,
+    YR_CT_READ_SPAWN_CAPACITY,
+    YR_CT_READ_SPAWN_DOCKED,
+    YR_CT_READ_SPAWN_LAUNCHING,
+    YR_CT_READ_SPAWN_REGENFRAMES,
+    YR_CT_READ_SPAWN_RELOADFRAMES,
+    YR_CT_READ_SPEED,
+    YR_CT_READ_SPEED_MULTIPLIER,
+    YR_CT_READ_SPEED_PERCENTAGE,
+    YR_CT_READ_STORAGE_COUNTER,
+    YR_CT_READ_SUPER_ONHOLD,
+    YR_CT_READ_SUPER_READY,
+    YR_CT_READ_SUPER_RECHARGEFRAMES,
+    YR_CT_READ_SUPER_REMAINING,
+    YR_CT_READ_SUPER_STATE,
+    YR_CT_READ_TEMPORAL_PERSTEP,
+    YR_CT_READ_TEMPORAL_REMAINING,
+    YR_CT_READ_TYPE_BUILDLIMIT,
+    YR_CT_READ_PASSENGERS_COUNTER,
 };
 enum { YR_CT_SELF, YR_CT_AIM, YR_CT_TRANSPORT, YR_CT_PARENT, YR_CT_CONTROLLER };
 typedef struct YR_CounterValueV1 {
@@ -204,7 +267,8 @@ typedef struct YR_CounterEventV1 {
     double* accepted; // optional output, raw quantity actually converted on unload
     // Optional tail. Effect requests execute synchronously and return 1 on
     // success. All strings are borrowed for this call only. No simulation
-    // changes are allowed from eligibility callbacks.
+    // effects are allowed from eligibility callbacks. The sole preflight
+    // ledger edit is the negotiated clock advance described below.
     int32_t (__cdecl *effect)(void*,uint32_t,const char*,int32_t);
     int32_t max_health, target_kind, allied, nested;
     double size, contents;
@@ -215,8 +279,11 @@ typedef struct YR_CounterEventV1 {
     // Appended v1 tail. Simulation draw is unavailable during preflight.
     int32_t (__cdecl *draw)(void*,int32_t lo,int32_t hi);
     int32_t production_cost;
+    // incoming is a bearing on REFLECT. On CHARGE it is the pre-hit hull
+    // strength, or zero if unavailable (use health in that case).
     int32_t incoming, body, turret, weapon, unit_type;
-    // RECOVER only. Schedule one reply after return. 1 queued, 0 busy, -1 stale.
+    // RECOVER only. Each ready pool may request one shot. A later request can fire the previous one synchronously.
+    // 1 queued, 0 busy (keep the head), -1 stale.
     int32_t (__cdecl *reply)(void*,int32_t attacker,int32_t owner,int32_t weapon,int32_t damage,const char* override_id);
     int32_t (__cdecl *attach)(void*,const char*,uint32_t channel,int32_t add);
     // Optional read-only snapshot, 0 for absent/unsupported. No retained references.
@@ -245,7 +312,19 @@ typedef struct YR_CounterEventV1 {
     void (__cdecl *announce)(void*,const char* voice);
     /* Optional CARGO output in simulation frames. Zero means instant. */
     int32_t* unload_wait;
+    /* Optional, synchronous SHOT/SUPER/BUY/CHARGE ledger edits. CHECK and BEGIN
+       validate the number of missing house rows. CHECK never writes. Between
+       BEGIN and COMMIT/CANCEL only use get, put, sample and EXPIRE_WEAPON.
+       No nesting, retained state or external effects. Zero rejects an edit. */
+    int32_t (__cdecl *edit)(void*,uint32_t operation,uint32_t missing_house);
+    /* Optional read-only queries. Valid only for this call. read_source returns
+       0 unavailable, 1 finite, 2 unlimited, with finite value and maximum.
+       echo_live checks a recorded attack without consuming or releasing it. */
+    int32_t (__cdecl *read_source)(void*,uint32_t object,uint32_t field,const char* id,
+        int32_t slot,double* value,double* maximum);
+    int32_t (__cdecl *echo_live)(void*,int32_t attacker,int32_t owner,int32_t weapon,const char* override_id);
 } YR_CounterEventV1;
+enum { YR_CT_EDIT_CHECK, YR_CT_EDIT_BEGIN, YR_CT_EDIT_COMMIT, YR_CT_EDIT_CANCEL };
 enum { YR_AWARD_CHECK, YR_AWARD_EXISTING, YR_AWARD_PRODUCED };
 typedef struct YR_CounterPolicyV1 {
     uint32_t struct_size;
@@ -312,12 +391,90 @@ typedef struct YR_CounterReadV1 {
 } YR_CounterReadV1;
 // Optional name resolution across object boundaries. The host tracks
 // (object, counter) on a bounded stack for this synchronous read only.
+// The scope argument was originally a boolean (unit/house). Added scopes
+// fail closed on earlier services. 2 = unlimited (only with read_source),
 // 1 = resolved, 0 = unknown key, -1 = invalid or recursive binding.
+enum { YR_CT_SCOPE_UNIT, YR_CT_SCOPE_HOUSE, YR_CT_SCOPE_SEAT, YR_CT_SCOPE_STORAGE, YR_CT_SCOPE_ECHO,
+       YR_CT_SCOPE_LOAD, YR_CT_SCOPE_STRENGTH, YR_CT_SCOPE_PRESSURE, YR_CT_SCOPE_EXCESS };
 typedef struct YR_CounterResolveV1 {
     YR_CounterReadV1 base;
     int32_t (__cdecl *resolve)(const YR_CounterEventV1*,const char* name,int32_t house,
         double* value,double* capacity);
 } YR_CounterResolveV1;
+// Optional dispatch hints. Query once after binding each unit type.
+// Without both methods the host retains the complete v1 event path.
+// Strings are borrowed for the call. No engine pointers are retained.
+enum { YR_CU_CONTINUOUS=1, YR_CU_INITIALIZE=2, YR_CU_REFLECTION=4,
+       // No type-local initial rows. An existing owner mark covers the shared magazines.
+       YR_CU_COMMON_AMMO=32 };
+enum { YR_CU_INERT=0, YR_CU_QUEUE=1, YR_CU_ECHO_QUEUE=2, YR_CU_OWNER_TYPE=3,
+       YR_CU_AIRPORT_QUEUE=4 };
+// Optional row_kind hint. A positive head extra requests aircraft RELOAD
+// updates. Providers returning INERT keep unfiltered legacy dispatch.
+#define YR_CT_AIRPORT_KEY "$Airport"
+typedef struct YR_CounterUpdateV1 {
+    YR_CounterResolveV1 base;
+    uint32_t (__cdecl *type_updates)(const char* unit);
+    // Pure, rules-independent classification of reserved '$' ledger keys.
+    // Queue extra > 0 means pending. Owner extra is the initialized type ID.
+    uint32_t (__cdecl *row_kind)(const char* key);
+    // Both per-unit phases are due. One RECOVER context also supplies power
+    // and the current target. Merge bound and active meters by registry order.
+    uint32_t (__cdecl *update_both)(const YR_CounterEventV1*);
+} YR_CounterUpdateV1;
+// Optional rules-time replacement for section() on weapon types only.
+// Facts describe the resolved weapon, not the presence of raw INI keys.
+// An invisible projectile still sets PROJECTILE. All inputs are borrowed
+// for this synchronous call. Older providers receive section() as before.
+enum { YR_CW_PROJECTILE=1, YR_CW_DISK_LASER=2, YR_CW_SPAWNER=4 };
+typedef struct YR_CounterWeaponV1 {
+    YR_CounterUpdateV1 base;
+    void (__cdecl *weapon_section)(const YR_SidebarConfigV2*,const char* id,
+        YR_EntryExistsV1,YR_ListEntriesV1,uint32_t facts);
+} YR_CounterWeaponV1;
+// BUY with an order-owned receipt has no product object. On success the
+// host stores the payer, accepted=1 confirms a nonempty bill. Refund with -1.
+enum { YR_CT_SOURCE_ORDER=8, YR_CT_SOURCE_REFLECTED=16, YR_CT_SOURCE_DRIVEN=32 };
+// REFLECT only, for the lifecycle tail. Incoming, body and turret use
+// 65536 steps per turn. Hosts without this bit provide 256 steps.
+enum { YR_CT_SOURCE_BEARING16=64 };
+// RECOVER only. No withdrawal or ownership change since the previous
+// check of these pools. Without this hint inspect all waiting attackers.
+enum { YR_CT_SOURCE_ECHO_STABLE=128 };
+// Source=Counter resolves only a usable definition. Direct ledger inspection
+// remains available for inactive balances and capacity queries.
+enum { YR_CT_SOURCE_BINDING=256 };
+// CAN_FIRE only. When advertised, put(ADVANCE_CLOCK) can advance the
+// stamp and non-increasing value of an existing unit cooldown. All normal
+// roles remain read-only. Never send this role to an unadvertised host.
+enum { YR_CT_SOURCE_CLOCK_UPDATE=512, YR_CT_ADVANCE_CLOCK=-1 };
+// Optional settlement tail. Inputs are synchronous and borrowed. PREPAY
+// edits only the launch fees. The host retains undo until the payload succeeds.
+// LAUNCHED skips those fees. REWARD and SCORE split the KILL event so that
+// scoring filters cannot suppress a resource award. Older hosts use apply.
+enum { YR_CT_PREPAY=1, YR_CT_LAUNCHED, YR_CT_REWARD, YR_CT_SCORE };
+typedef struct YR_CounterSettlementV1 {
+    YR_CounterWeaponV1 base;
+    uint32_t (__cdecl *settle)(const YR_CounterEventV1*,uint32_t phase);
+} YR_CounterSettlementV1;
+// Optional, pure binding query. Strings are borrowed only during this call.
+// Does not check funds, ammo or remaining delay. The host handles burst indices.
+typedef struct YR_CounterRearmV1 {
+    YR_CounterSettlementV1 base;
+    int32_t (__cdecl *replaces_rof)(const char* weapon,const char* unit,int32_t max_health);
+} YR_CounterRearmV1;
+// Borrowed for one matching impact. Return 1 for a new membership,
+// 2 for a refreshed one and 0 on failure. IDs are local to this rules session.
+typedef int32_t (__cdecl *YR_CounterFieldLinkV1)(void*,uint32_t meter,uint32_t impact);
+typedef struct YR_CounterLifecycleV1 {
+    YR_CounterRearmV1 base;
+    // The object keeps its identity. unit is the former type and id the new type.
+    void (__cdecl *retype)(const YR_CounterEventV1*);
+    // Use the two field callbacks together. The previous prefix keeps target updates.
+    uint32_t (__cdecl *charge)(const YR_CounterEventV1*,YR_CounterFieldLinkV1);
+    // One source update, including its last unlink. Return zero to retire the link.
+    int32_t (__cdecl *contribute)(const YR_CounterEventV1*,uint32_t meter,uint32_t impact,int32_t remove);
+} YR_CounterLifecycleV1;
 // Mode PIPS guarantees the extended payload; older hosts skip this mode.
 enum { YR_BAR_PIPS=3 };
 typedef struct YR_CounterPipsV1 {

@@ -3,6 +3,10 @@
 #include "geometry.h"
 #include "counter_runtime.h"
 #include "base.h"
+#include "counter_queue.h"
+#include "yrpp_a_guard.h"
+#include "game/common_scenario.h"
+#include "optional_policies.h"
 #include "yrpp_world_override_access.h"
 #include "yrpp_b_native.h"
 #include "rule_views.h"
@@ -12,6 +16,7 @@
 #include "counter_evaluation.h"
 #include "slot_runtime.h"
 #include "game/passenger_limbo.h"
+#include "game/passenger_placement.h"
 #if defined(YR_X64_DX11)
 #include "game/render_links.h"
 #endif
@@ -27,9 +32,18 @@
 #include "infatype.h"
 #include "airctype.h"
 #include "capmgr.h"
+#include "spawnmgr.h"
+#include "slavemgr.h"
+#include "temporal.h"
+#include "factory.h"
+#include "game/common_counts.h"
+#include "game/common_space.h"
+#include "core_delivery.h"
+#include "site.h"
 #include <set>
 #include <vector>
 #include <algorithm>
+#include <bit>
 #include "observation_runtime.h"
 #include "attach_runtime.h"
 #include "attach_effect.h"
@@ -39,6 +53,7 @@
 #include "weapon.h"
 #include "bullet.h"
 #include "warhead.h"
+#include "_warhead.h"
 #include "game/ares_bounty.h"
 #include "line_job.h"
 #include "airport.h"
@@ -114,8 +129,22 @@ using CounterJobs=std::multimap<uint32_t,CounterJob>;
 // Only timed limbo deliveries allocate this derived index. The normal counter
 // records hold the quantity for each (type, group, deadline) across save/load.
 using VanishIndex=std::set<std::tuple<uint32_t,int,int>>;
+struct FieldHit {
+    uint32_t impact{};
+    int32_t warhead{},x{},y{},z{};
+    double radius{},armor{};
+};
+struct SourceField { FieldHit hit; std::set<int> targets; };
+using SourceFields=std::map<uint32_t,SourceField>;
 struct CounterLedger {
+    std::unique_ptr<SourceFields> fields;
     bool pendingExpiry=false;
+    bool legacyRows=false;
+    bool airport=false;
+    int initializedType=-1;
+    unsigned queues{},echoes{};
+    // Derived only. A freshly loaded ledger must check all occupied slots.
+    uint64_t checkedEchoSources{};
     std::unique_ptr<CounterJobs> jobs;
     CounterJobs& queue() {
         if (!jobs) jobs=std::make_unique<CounterJobs>();
@@ -183,6 +212,49 @@ using counter_capacity::limit;
 struct Record { char key[64]; YR_CounterValueV1 value; };
 static_assert(sizeof(Record)==80);
 bool valid(const char* name) { return name && name[0] && strnlen(name,64)<64; }
+enum class EffectState { Current, Changed, Lost };
+
+// Only take a registration snapshot at an effect callback. A script can
+// retire a unit before its destructor, or replace it at the same address.
+struct EffectSubject {
+    // Only committed conversions invalidate active borrowers. The final
+    // type alone cannot distinguish A -> B -> A in one synchronous grant.
+    inline static thread_local EffectSubject* active=nullptr;
+    EffectSubject* prior;
+    const TechnoClass* object;
+    mutable bool converted=false;
+    YR::Common::Combat::Engine::EffectRecipient identity;
+    const TechnoTypeClass* type;
+    const HouseClass* owner;
+    const CounterLedger* book;
+    explicit EffectSubject(const TechnoClass* u)
+        :prior(active),object(u),identity(u),type(u ? u->Techno_Type_Class() : nullptr),owner(u ? u->House : nullptr),
+         book(u ? u->CounterData : nullptr) { active=this; }
+    ~EffectSubject() { active=prior; }
+    EffectSubject(const EffectSubject&)=delete;
+    static void Converted(const TechnoClass& u) noexcept {
+        for (auto* p=active;p;p=p->prior) if (p->object==&u) p->converted=true;
+    }
+    EffectState after(const TechnoClass* u) const {
+        if (!identity.LiveRecipient(u) || !u->House) return EffectState::Lost;
+        const auto* current=u->Techno_Type_Class();
+        if (!current) return EffectState::Lost;
+        if (converted || u->House!=owner || current!=type || (book && book!=u->CounterData))
+            return EffectState::Changed;
+        return EffectState::Current;
+    }
+};
+// Owned by a confirmed projectile only. Nested shots carry their own receipt.
+struct ShotReceipt {
+    Coord impact;
+    const char* pending;
+    void commit(HouseClass* house) {
+        if (!pending || !house) return;
+        const char* weapon=pending;
+        pending=nullptr;
+        house->Commit_Shot_Power(weapon);
+    }
+};
 struct Context {
     CounterLedger** at[4];
     HouseClass *house,*other;
@@ -190,6 +262,8 @@ struct Context {
     TechnoClass *unit,*target;
     unsigned kind;
     int rows=0;
+    // A single pending shot. Before accepting another pool, resolve
+    // this one after its head and interval have been committed.
     int attacker=0,owner=-1,weapon=-1,damage=0;
     // A paired capacity lookup immediately follows a bound value read.
     // A caller-local memo prevents exponential re-walking of nested chains.
@@ -197,11 +271,54 @@ struct Context {
     char capName[64]{};
     double capValue{};
     bool capHouse{};
-    // Only a new unit slot on a shot can need removal on a refused
-    // second write. Existing balances are restored by the provider.
-    const std::string* insertedMeter{};
+    counter_capacity::Writes* writes=nullptr;
+    unsigned created=0;
+    bool legacyShot=false,prepay=false;
+    bool advanceClock=false;
+    EffectState state=EffectState::Current;
+    bool targetLost=false;
+    CounterLedger* completion=nullptr;
+    ShotReceipt* shot=nullptr;
+    const BlastLocation* blast{};
+    double fieldArmor=1.;
+    const WarheadTypeClass* fieldWarhead{};
+
+    // The policy may still call get/put or grant another tier before
+    // returning. Revoke the borrowed member addresses immediately.
+    void stop(EffectState reason) {
+        *this={};
+        readonly=true;
+        state=reason;
+    }
+    template<class Grant> bool grant(Grant apply) {
+        const EffectSubject recipient(unit);
+        const auto* aim=target!=unit ? target : nullptr;
+        const EffectSubject source(aim);
+        const bool applied=apply();
+        const auto result=recipient.after(unit);
+        if (result!=EffectState::Current) {
+            // The grant happened before 606. A live conversion/capture may
+            // still acknowledge it on the same ledger. Never issue new reads,
+            // grants or house writes using the previous event's inputs.
+            auto* completed=result==EffectState::Changed && applied &&
+                (kind==YR_CT_RECOVER || kind==YR_CT_SUPPLY) && recipient.book==unit->CounterData ?
+                unit->CounterData : nullptr;
+            stop(result);
+            completion=completed;
+            return completed!=nullptr;
+        }
+        if (aim && source.after(aim)!=EffectState::Current) {
+            targetLost=true;
+            target=nullptr;
+            other=nullptr;
+            at[YR_CT_TARGET]=at[YR_CT_TARGET_HOUSE]=nullptr;
+            capOwner=nullptr;
+        }
+        return applied;
+    }
 };
 HouseClass* account(const Context& c,int role) {
+    if (c.state!=EffectState::Current) return nullptr;
     if (role==YR_CT_HOUSE) return c.house;
     if (role==YR_CT_TARGET_HOUSE) return c.other;
     if (role<YR_CT_PLAYER_BASE || role-YR_CT_PLAYER_BASE>=Houses.Count()) return nullptr;
@@ -218,11 +335,36 @@ TechnoClass* resolveAttacker(int id,int owner) {
     auto* a=static_cast<TechnoClass*>(entry->Data);
     return a->IsActive && !a->IsInLimbo && a->Strength>0 && a->House && int(a->House->HeapID)==owner ? a : nullptr;
 }
-static int ResolveMeter(TechnoClass&,const char*,bool,double&,double&);
+struct CaseLess {
+    using is_transparent=void;
+    bool operator()(const std::string& a,const std::string& b) const {return _stricmp(a.c_str(),b.c_str())<0;}
+    bool operator()(const std::string& a,const char* b) const {return _stricmp(a.c_str(),b)<0;}
+    bool operator()(const char* a,const std::string& b) const {return _stricmp(a,b.c_str())<0;}
+};
+std::map<std::string,int,CaseLess> structures,powers;
+std::map<std::string,const TechnoTypeClass*,CaseLess> products;
+static int ResolveMeter(TechnoClass&,const char*,int,double&,double&);
+static int32_t __cdecl echoLive(void*,int32_t id,int32_t owner,int32_t weapon,const char* overrideId) {
+    if (!resolveAttacker(id,owner)) return 0;
+    if (overrideId && *overrideId) weapon=valid(overrideId) ? FindWeapon(overrideId) : -1;
+    const auto* gun=unsigned(weapon)<unsigned(Weapons.Count()) ? Weapons[weapon] : nullptr;
+    if (!gun || !gun->Bullet || gun->Spawner || gun->LimboLaunch || gun->Suicide) return 0;
+    const auto* wh=gun->WarheadPtr;
+    return wh && !wh->MindControl && !wh->Temporal && !wh->Parasite && !wh->IvanBomb;
+}
+static int32_t __cdecl readSource(void* raw,uint32_t object,uint32_t field,const char* id,int32_t index,
+                                    double* value,double* maximum);
+
 int32_t __cdecl sample(void* raw,uint32_t object,uint32_t field,const char* id,int32_t index,double* value) {
+    double cap{};
+    return readSource(raw,object,field,id,index,value,&cap)==1;
+}
+static int32_t __cdecl readSource(void* raw,uint32_t object,uint32_t field,const char* id,int32_t index,
+                                    double* value,double* maximum) {
     auto& c=*static_cast<Context*>(raw);
     auto* u=c.unit;
-    if (!u || !value) return 0;
+    if (!u || !value || !maximum) return 0;
+    *maximum=0.;
     switch (object) {
     case YR_CT_AIM: u=c.target; break;
     case YR_CT_TRANSPORT: u=u->Transporter; break;
@@ -231,33 +373,31 @@ int32_t __cdecl sample(void* raw,uint32_t object,uint32_t field,const char* id,i
     case YR_CT_SELF: break;
     default: return 0;
     }
-    if (!u || !u->IsActive || !u->House) return 0;
+    if (!u || !u->IsActive || u->IsInLimbo || u->Strength<=0 || !u->House) return 0;
     const auto* type=u->Techno_Type_Class();
     if (!type) return 0;
     const WeaponTypeClass* gun=nullptr;
-    if (field>=YR_CT_READ_MIND_LOAD && field<=YR_CT_READ_MIND_TOLERANCE) {
+    if (field>=YR_CT_READ_MIND_LOAD && field<=YR_CT_READ_MIND_EXCESS) {
+        if (!valid(id)) return 0;
+        const int scope=YR_CT_SCOPE_LOAD+int(field-YR_CT_READ_MIND_LOAD);
+        return ResolveMeter(*u,id,scope,*value,*maximum)==1;
+    }
+    if (field==YR_CT_READ_MIND_CAPACITY || field==YR_CT_READ_MIND_TOLERANCE) {
         if (!valid(id) || strnlen(id,59)>58) return 0;
-        if (field==YR_CT_READ_MIND_CAPACITY || field==YR_CT_READ_MIND_EXCESS) {
-            const int rc=Slots::DynamicValue(*u,id,field==YR_CT_READ_MIND_EXCESS,*value);
-            if (rc) return rc>0 ? 1 : 0;
+        if (field==YR_CT_READ_MIND_CAPACITY) {
+            const int rc=Slots::DynamicValue(*u,id,false,*value);
+            if (rc) return rc>0;
         }
         char key[64];
-        const char prefix=field==YR_CT_READ_MIND_LOAD?'l':field==YR_CT_READ_MIND_STRENGTH?'s':
-            field==YR_CT_READ_MIND_PRESSURE?'p':field==YR_CT_READ_MIND_EXCESS?'x':
-            field==YR_CT_READ_MIND_CAPACITY?'c':'t';
-        std::snprintf(key,sizeof(key),"$MC%c:%s",prefix,id);
+        std::snprintf(key,sizeof(key),"$MC%c:%s",field==YR_CT_READ_MIND_CAPACITY?'c':'t',id);
         YR_CounterValueV1 current{};
-        if (!Inspect(*u,key,current)) {
-            // Unnamed target channels are case-insensitive. Explicit meter
-            // IDs take precedence over the folded channel spelling.
-            for (char* p=key+5;*p;++p) if (*p>='A' && *p<='Z') *p=char(*p+32);
-            if (!Inspect(*u,key,current) && (field==YR_CT_READ_MIND_CAPACITY || field==YR_CT_READ_MIND_TOLERANCE)) return 0;
-        }
+        if (!Inspect(*u,key,current)) return 0;
         *value=current.value;
         return 1;
     }
     if (field==YR_CT_READ_COUNTER || field==YR_CT_READ_COUNTER_CAP ||
-        field==YR_CT_READ_HOUSE_COUNTER || field==YR_CT_READ_HOUSE_COUNTER_CAP) {
+        field==YR_CT_READ_HOUSE_COUNTER || field==YR_CT_READ_HOUSE_COUNTER_CAP ||
+        field==YR_CT_READ_PASSENGERS_COUNTER || field==YR_CT_READ_REFLECTION_COUNT || field==YR_CT_READ_STORAGE_COUNTER) {
         if (!valid(id)) return 0;
         const bool house=field==YR_CT_READ_HOUSE_COUNTER || field==YR_CT_READ_HOUSE_COUNTER_CAP;
         const bool capacity=field==YR_CT_READ_COUNTER_CAP || field==YR_CT_READ_HOUSE_COUNTER_CAP;
@@ -267,21 +407,32 @@ int32_t __cdecl sample(void* raw,uint32_t object,uint32_t field,const char* id,i
             return 1;
         }
         double amount{},cap{};
-        const int result=ResolveMeter(*u,id,house,amount,cap);
+        const int scope=house ? YR_CT_SCOPE_HOUSE : field==YR_CT_READ_PASSENGERS_COUNTER ? YR_CT_SCOPE_SEAT :
+            field==YR_CT_READ_REFLECTION_COUNT ? YR_CT_SCOPE_ECHO :
+            field==YR_CT_READ_STORAGE_COUNTER ? YR_CT_SCOPE_STORAGE : YR_CT_SCOPE_UNIT;
+        const int result=ResolveMeter(*u,id,scope,amount,cap);
         if (result>0) {
-            c.capOwner=capacity ? nullptr : u;
+            c.capOwner=capacity || scope>YR_CT_SCOPE_HOUSE ? nullptr : u;
             c.capHouse=house;
             strcpy_s(c.capName,id);
             c.capValue=cap;
             *value=capacity ? cap : amount;
-            return 1;
+            *maximum=cap;
+            return result;
         }
-        if (result<0 || house || capacity) return 0;
-        YR_CounterValueV1 current{};
-        if (!Inspect(*u,id,current)) return 0;
-        *value=current.value;
-        return 1;
+        return 0;
     }
+    auto& h=*u->House;
+    auto* building=u->Fetch_RTTI()==RTTI_BUILDING ? static_cast<BuildingClass*>(u) : nullptr;
+    const auto named=[&]() -> const TechnoTypeClass* {
+        if (!valid(id)) return nullptr;
+        auto found=products.find(id);
+        return found==products.end() ? nullptr : found->second;
+    };
+    const auto read=[&](double n,double limit=0.) {
+        *value=n; *maximum=limit;
+        return int(std::isfinite(n) && std::isfinite(limit));
+    };
     if (field>=YR_CT_READ_WEAPON_DAMAGE && field<=YR_CT_READ_WEAPON_SPEED) {
         if (id && *id) {
             int n=valid(id)?FindWeapon(id):-1;
@@ -291,17 +442,22 @@ int32_t __cdecl sample(void* raw,uint32_t object,uint32_t field,const char* id,i
         }
         if (!gun) return 0;
     } else if (((field>=YR_CT_READ_TYPE_STRENGTH && field<=YR_CT_READ_TYPE_COST) ||
-        (field>=YR_CT_READ_TYPE_SPEED && field<=YR_CT_READ_TYPE_PASSENGERS)) && id && *id && _stricmp(type->Name(),id)) return 0;
+        (field>=YR_CT_READ_TYPE_SPEED && field<=YR_CT_READ_TYPE_PASSENGERS) || field==YR_CT_READ_TYPE_BUILDLIMIT) &&
+        id && *id) {
+        type=named();
+        if (!type) return 0;
+    }
+    #include "counter_sources.inc"
     switch (field) {
-    case YR_CT_READ_HEALTH: *value=u->Strength; break;
+    case YR_CT_READ_HEALTH: return read(u->Strength,type->MaxStrength);
     case YR_CT_READ_HEIGHT: *value=u->Get_Height_AGL(); break;
-    case YR_CT_READ_INAIR: *value=u->In_Air(); break;
-    case YR_CT_READ_DEACTIVATED: *value=u->Deactivated; break;
+    case YR_CT_READ_INAIR: return read(u->In_Air(),1);
+    case YR_CT_READ_DEACTIVATED: return read(u->Deactivated,1);
     case YR_CT_READ_CLOAK_STATE: *value=int(u->Cloak); break;
     case YR_CT_READ_CLOAK_PROGRESS: *value=u->CloakingDevice.Fetch_Stage(); break;
-    case YR_CT_READ_STORAGE: *value=u->Storage.Get_Total_Amount(); break;
+    case YR_CT_READ_STORAGE: return read(u->Storage.Get_Total_Amount(),type->Capacity);
     case YR_CT_READ_STORAGE_VALUE: *value=u->Storage.Get_Total_Value(); break;
-    case YR_CT_READ_STORAGE_PERCENT: if (!(type->Capacity>0)) return 0; *value=double(u->Storage.Get_Total_Amount())/type->Capacity; break;
+    case YR_CT_READ_STORAGE_PERCENT: return read(u->Tiberium_Load(),1);
     case YR_CT_READ_HOUSE_CREDITSSPENT: *value=u->House->CreditsSpent; break;
     case YR_CT_READ_HOUSE_HARVESTEDCREDITS: *value=u->House->HarvestedCredits; break;
     case YR_CT_READ_HOUSE_COSTUNITS: *value=u->House->CostUnitsMult; break;
@@ -313,27 +469,27 @@ int32_t __cdecl sample(void* raw,uint32_t object,uint32_t field,const char* id,i
     case YR_CT_READ_TYPE_SIGHT: *value=type->SightRange; break;
     case YR_CT_READ_TYPE_STORAGE: *value=type->Capacity; break;
     case YR_CT_READ_TYPE_PASSENGERS: *value=type->MaxPassengers; break;
-    case YR_CT_READ_BUILDING_OCCUPANTS: if (!(u->Fetch_RTTI()==RTTI_BUILDING)) return 0; *value=u->GetOccupantCount(); break;
+    case YR_CT_READ_BUILDING_OCCUPANTS: return building ? read(u->GetOccupantCount(),building->Class->MaxNumberOccupants) : 0;
     case YR_CT_READ_SCENARIO_FRAME: *value=Frame; break;
-    case YR_CT_READ_CAPTURE_COUNT: if (!(u->CaptureManager)) return 0; *value=u->CaptureManager->ControlNodes.Count(); break;
+    case YR_CT_READ_CAPTURE_COUNT: return u->CaptureManager ? read(u->CaptureManager->ControlNodes.Count(),u->CaptureManager->MaxControlNodes) : 0;
     case YR_CT_READ_CAPTURE_CAPACITY: if (!(u->CaptureManager)) return 0; *value=u->CaptureManager->MaxControlNodes; break;
     case YR_CT_READ_CAPTURE_OVERLOADREMAINING: if (!(u->CaptureManager)) return 0; *value=u->CaptureManager->OverloadDamageDelay; break;
     case YR_CT_READ_SUBMARINE_DEPTH: if (!(u->Fetch_RTTI()==RTTI_UNIT)) return 0; *value=static_cast<UnitClass*>(u)->DiveDepth; break;
     case YR_CT_READ_SUBMARINE_EXPOSEREMAINING: if (!(u->Fetch_RTTI()==RTTI_UNIT)) return 0; *value=static_cast<UnitClass*>(u)->SurfaceDelay; break;
-    case YR_CT_READ_HEALTH_PERCENT: *value=type->MaxStrength>0?double(u->Strength)/type->MaxStrength:0.; break;
-    case YR_CT_READ_AMMO: *value=u->Ammo; break;
-    case YR_CT_READ_ROF_REMAINING: *value=u->Arm.Value(); break;
-    case YR_CT_READ_RELOAD_REMAINING: *value=u->ReloadTimer.Value(); break;
-    case YR_CT_READ_IRONCURTAIN_REMAINING: *value=u->IronCurtainTimer.Value(); break;
-    case YR_CT_READ_CLOAK_REMAINING: *value=u->CloakDelay.Value(); break;
+    case YR_CT_READ_HEALTH_PERCENT: return type->MaxStrength>0 ? read(double(u->Strength)/type->MaxStrength,1) : 0;
+    case YR_CT_READ_AMMO: return type->MaxAmmo<0 ? (*value=u->Ammo,2) : read(u->Ammo,type->MaxAmmo);
+    case YR_CT_READ_ROF_REMAINING: return read(u->Arm.Value(),u->Arm.Duration());
+    case YR_CT_READ_RELOAD_REMAINING: return read(u->ReloadTimer.Value(),u->ReloadTimer.Duration());
+    case YR_CT_READ_IRONCURTAIN_REMAINING: return read(u->IronCurtainTimer.Value(),u->IronCurtainTimer.Duration());
+    case YR_CT_READ_CLOAK_REMAINING: return read(u->CloakDelay.Value(),u->CloakDelay.Duration());
     case YR_CT_READ_EMP_REMAINING: *value=u->EMPLockRemaining; break;
     case YR_CT_READ_CHRONO_REMAINING: *value=u->ChronoLockRemaining; break;
     case YR_CT_READ_BERSERK_REMAINING: *value=u->BerzerkDurationLeft; break;
-    case YR_CT_READ_EXPERIENCE: *value=u->Veterancy.Experience; break;
-    case YR_CT_READ_RANK: *value=u->Veterancy.Is_Elite()?2:u->Veterancy.Is_Veteran()?1:0; break;
+    case YR_CT_READ_EXPERIENCE: return read(u->Veterancy.Experience,2);
+    case YR_CT_READ_RANK: return read(u->Veterancy.Is_Elite()?2:u->Veterancy.Is_Veteran()?1:0,2);
     case YR_CT_READ_GATTLING_VALUE: *value=u->GattlingValue; break;
     case YR_CT_READ_GATTLING_STAGE: *value=u->CurrentGattlingStage; break;
-    case YR_CT_READ_PASSENGERS: *value=u->Cargo.How_Many(); break;
+    case YR_CT_READ_PASSENGERS: return read(u->Cargo.How_Many(),type->MaxPassengers);
     case YR_CT_READ_POSITION_X: *value=u->PositionCoord.X; break;
     case YR_CT_READ_POSITION_Y: *value=u->PositionCoord.Y; break;
     case YR_CT_READ_POSITION_Z: *value=u->PositionCoord.Z; break;
@@ -355,10 +511,24 @@ int32_t __cdecl sample(void* raw,uint32_t object,uint32_t field,const char* id,i
     }
     return std::isfinite(*value);
 }
+static bool FlushReply(Context& c) {
+    auto* attacker=resolveAttacker(c.attacker,c.owner);
+    c.attacker=0;
+    if (!attacker) return true;
+    const EffectSubject mirror(c.unit);
+    const auto state=ReturnShot(*c.unit,*attacker,c.weapon,c.damage)
+        ? mirror.after(c.unit) : EffectState::Lost;
+    if (state==EffectState::Current) return true;
+    c.stop(state);
+    return false;
+}
 int32_t __cdecl reply(void* raw,int32_t id,int32_t owner,int32_t weapon,int32_t damage,const char* overrideId) {
     auto& c=*static_cast<Context*>(raw);
     if (c.kind!=YR_CT_RECOVER || !c.unit || c.readonly) return -1;
-    if (c.attacker) return 0;
+    // An instantaneous shot can disable the reflector. In that case the
+    // next pool must keep its record and must not start its interval.
+    if (c.attacker && !FlushReply(c)) return 0;
+    if (c.unit->Deactivated || c.unit->IsUnderEMP()) return 0;
     auto* attacker=resolveAttacker(id,owner);
     if (!attacker || attacker==c.unit) return -1;
     if (overrideId && *overrideId) {
@@ -374,19 +544,24 @@ int32_t __cdecl draw(void* raw,int32_t lo,int32_t hi) {
     return Scen->RandomNumber(lo,hi);
 }
 int32_t __cdecl attach(void* raw,const char* id,uint32_t channel,int32_t add) {
-    const auto& c=*static_cast<Context*>(raw);
+    auto& c=*static_cast<Context*>(raw);
     if (c.readonly || !channel || !valid(id) || !c.unit || !c.unit->IsActive || c.unit->Strength<=0) return 0;
-    return add ? ApplyPhobosEffect(*c.unit,id,-1,c.target ? c.target : c.unit,channel) :
-        RemovePhobosEffect(*c.unit,id,channel);
+    // Only the counter provider's ordinary and bound tier channels encode
+    // its registration ordinal. Persist the meter identity on the actual AE.
+    const auto kind=channel&0xe0000000u;
+    if (kind==0x40000000u || kind==0x60000000u) {
+        const auto* api=Lookup<YR_CounterQueueV1>(YR_COUNTER_QUEUE_SERVICE,1);
+        if (api && api->meter_id) {
+            const auto saved=api->meter_id((channel>>16)&0x1fffu);
+            if (!saved || saved>=8192) return 0;
+            channel=kind|(saved<<16)|(channel&0xffffu);
+        }
+    }
+    if (!add) return c.grant([&] { return RetireCounterEffect(*c.unit,id,channel); });
+    // A threshold belongs to its holder. The source used to read its
+    // value (including a former target) is not the invoker of the effect.
+    return c.grant([&] { return ApplyPhobosEffect(*c.unit,id,0,c.unit,channel); });
 }
-struct CaseLess {
-    using is_transparent=void;
-    bool operator()(const std::string& a,const std::string& b) const {return _stricmp(a.c_str(),b.c_str())<0;}
-    bool operator()(const std::string& a,const char* b) const {return _stricmp(a.c_str(),b)<0;}
-    bool operator()(const char* a,const std::string& b) const {return _stricmp(a,b.c_str())<0;}
-};
-std::map<std::string,int,CaseLess> structures,powers;
-std::map<std::string,const TechnoTypeClass*,CaseLess> products;
 // Only names explicitly referenced by a filter need their own price bucket.
 // Neither a failed grant nor a zero multiplier requires dividing out a bonus.
 struct PlantFilter {
@@ -424,7 +599,7 @@ bool permitKey(const char* type,char (&key)[64]) {
 }
 // One grant count per selected mission goal. Protocol effects only expire,
 // so the maximum deadline is the union for one type and one polarity.
-int permission(HouseClass& h,const char* name,uint32_t kind,int duration) {
+int permission(HouseClass& h,const char* name,uint32_t kind,int duration,counter_capacity::Writes* undo=nullptr) {
     char key[64];
     if (!permitKey(name,key) || !products.contains(name)) return 0;
     if (duration<0) return 1;
@@ -433,12 +608,15 @@ int permission(HouseClass& h,const char* name,uint32_t kind,int duration) {
         auto& b=*h.CounterData;
         if (b.entries.size()>=limit && !b.entries.contains(key)) return 0;
         if (!b.access) b.access=std::make_unique<Expirations>();
-        auto& value=b.entries[key];
         if (kind==YR_CT_MISSION_ACCESS) {
+            const auto it=b.entries.find(key);
+            auto value=it==b.entries.end() ? YR_CounterValueV1{} : it->second;
             if (duration==0 && value.extra>0) --value.extra;
             else if (duration==1 && value.extra<INT_MAX) ++value.extra;
             else return 0;
+            if (!counter_capacity::write(b.entries,key,value,YR_CT_HOUSE,undo)) return 0;
         } else {
+            auto& value=b.entries[key];
             const bool block=kind==YR_CT_PROHIBIT;
             const uint32_t prior=block ? uint32_t(value.value) : value.frame;
             const uint32_t end=duration ? uint32_t(Frame)+uint32_t(duration) : UINT32_MAX;
@@ -461,25 +639,28 @@ void __cdecl announce(void* raw,const char* name) {
 }
 int32_t __cdecl awardEffect(void* raw,const char* id,int32_t duration,uint32_t mode,
     const char* const* types,uint32_t count) {
-    const auto& c=*static_cast<Context*>(raw);
+    auto& c=*static_cast<Context*>(raw);
     if (!valid(id) || !c.house || c.house->IsDefeated || duration<0 || count>256 || (count && !types)) return 0;
     if (!CanGrantEffect(id,duration)) return 0;
     if (mode==YR_AWARD_CHECK) return 1;
     if (c.readonly) return 0;
     // The caller sorts the whitelist once at binding. Production tests only
-    // the new product. There is no per-house index of all live Technos, so
-    // an explicit Existing grant visits them once, never on preview/ticks.
+    // the new product. Existing grants use ordered owner masks below.
     const auto apply=[&](TechnoClass* u) {
         if (!u || u->House!=c.house || !u->IsActive || u->DestructionSettled || u->Strength<=0 || !u->Techno_Type_Class()) return;
         if (count && !std::binary_search(types,types+count,u->Techno_Type_Class()->Name(),
             [](const char* a,const char* b){return _stricmp(a,b)<0;})) return;
-        const YR::Common::Combat::Engine::Identity recipient(u);
+        const EffectSubject recipient(u);
         const int targetID=u->Fetch_ID();
         const bool applied=ApplyPhobosEffect(*u,id,duration);
         if (GameTrace::effectEvents)
             std::fprintf(GameTrace::effectEvents,"award %d %d %s %d\n",Frame,targetID,id,applied);
-        if (applied || !recipient.Matches(u) ||
-            u->DestructionSettled || !u->IsActive || u->Strength<=0 || u->House!=c.house) return;
+        const auto result=recipient.after(u);
+        if (result!=EffectState::Current) {
+            if (mode==YR_AWARD_PRODUCED) c.stop(result);
+            return;
+        }
+        if (applied) return;
         const int delay=Battle::UnitRule(YR_B_RULE_AWARD_RETRY,*u,nullptr,30,0,INT32_MAX,duration,mode);
         if (!delay) return;
         // Only a rejected recipient is retried. Successful recipients,
@@ -529,7 +710,6 @@ void __cdecl notice(void* raw,const wchar_t* text,uint32_t rgb,uint32_t mask) {
         c.house->Is_Ally(PlayerPtr) ? 2u:4u))) return;
     AresBounty::Resource(c.target ? c.target : c.unit,text,rgb);
 }
-thread_local const Coord* shotImpact{};
 void __cdecl noticeAt(void* raw,const wchar_t* text,uint32_t rgb,uint32_t mask,int32_t recipient,
     int32_t firer,int32_t dx,int32_t dy) {
     auto& c=*static_cast<Context*>(raw);
@@ -542,8 +722,8 @@ void __cdecl noticeAt(void* raw,const wchar_t* text,uint32_t rgb,uint32_t mask,i
     if (!(mask&viewer)) return;
     const auto line=(std::min)(c.rows,63);
     c.rows=line+1;
-    if (!firer && c.kind==YR_CT_SHOT && shotImpact) {
-        AresBounty::ResourceAt(*shotImpact,text,rgb,std::clamp(dx,-8192,8192),std::clamp(dy,-8192,8192)-line*16);
+    if (!firer && c.shot) {
+        AresBounty::ResourceAt(c.shot->impact,text,rgb,std::clamp(dx,-8192,8192),std::clamp(dy,-8192,8192)-line*16);
         return;
     }
     const auto* blast=BlastLocation::current;
@@ -581,23 +761,25 @@ int32_t __cdecl source_live(void* raw,int32_t id,uint32_t cell,int32_t radius) {
 }
 // Use the victim's existing serialized ledger. The next unit update takes
 // the entire batch before firing so nested damage only populates a new batch.
+int32_t __cdecl get(void*,int32_t,const char*,YR_CounterValueV1*) noexcept;
+int32_t __cdecl put(void*,int32_t,const char*,const YR_CounterValueV1*) noexcept;
+int32_t __cdecl edit(void*,uint32_t,uint32_t) noexcept;
 static int QueueExpiry(Context& c,const char* name) {
-    if (c.kind!=YR_CT_CHARGE || !c.unit || !c.target || !c.unit->CounterData ||
+    if (c.kind!=YR_CT_CHARGE || !c.unit || !c.target || !c.writes ||
         !c.target->IsActive || c.target->Strength<=0 || c.target->Fetch_ID()<=0) return 0;
     const int gun=FindWeapon(name);
     if (unsigned(gun)>=unsigned(Weapons.Count()) || !Weapons[gun] || !Weapons[gun]->Bullet) return 0;
-    auto& cells=c.unit->CounterData->entries;
-    if (cells.size()+2>limit) return 0;
-    try {
-        auto& count=cells["$Expiry"].extra;
-        if (count<0 || count>=4096) return 0;
-        char key[32];
-        sprintf_s(key,"$Expiry:%d",count);
-        cells[key]={0.,uint32_t(c.target->Fetch_ID()),gun};
-        ++count;
-        c.unit->CounterData->pendingExpiry=true;
-        return 1;
-    } catch (...) {return 0;}
+    YR_CounterValueV1 head{};
+    if (get(&c,YR_CT_UNIT,"$Expiry",&head)<0 || head.extra<0 || head.extra>=4096) return 0;
+    char key[32];
+    sprintf_s(key,"$Expiry:%d",head.extra++);
+    const YR_CounterValueV1 item{0.,uint32_t(c.target->Fetch_ID()),gun};
+    // Older providers and unlimited shots do not open an edit for a usage row.
+    const bool own=!c.writes->active;
+    if (own && !edit(&c,YR_CT_EDIT_BEGIN,0)) return 0;
+    const bool ok=put(&c,YR_CT_UNIT,key,&item) && put(&c,YR_CT_UNIT,"$Expiry",&head);
+    if (own) edit(&c,ok ? YR_CT_EDIT_COMMIT : YR_CT_EDIT_CANCEL,0);
+    return ok;
 }
 static bool FlushExpiry(TechnoClass& victim) {
     auto& cells=victim.CounterData->entries;
@@ -617,19 +799,20 @@ static bool FlushExpiry(TechnoClass& victim) {
         batch.push_back(row->second);
         cells.erase(row);
     }
-    const int victimID=victim.Fetch_ID();
+    const YR::Common::Combat::Engine::EffectRecipient recipient(&victim);
     for (const auto& shot:batch) {
         const auto* entry=shot.frame && shot.frame<=INT_MAX ? TargetTracker.Find_Index(int(shot.frame)) : nullptr;
         if (!entry || !entry->Data || !entry->Data->Is_Techno() || unsigned(shot.extra)>=unsigned(Weapons.Count())) continue;
         auto* source=static_cast<TechnoClass*>(entry->Data);
         auto* gun=Weapons[shot.extra];
-        if (!source->IsActive || source->Strength<=0 || !gun || !gun->Bullet || !gun->WarheadPtr) continue;
+        if (!source->IsActive || source->Strength<=0 || source->DestructionSettled || !gun || !gun->Bullet || !gun->WarheadPtr) continue;
         if (auto* bullet=Create_Bullet(gun->Bullet,&victim,source,gun->Attack,gun->WarheadPtr,gun->MaxSpeed,gun->IsBright)) {
             bullet->Set_Weapon_Type(gun);
             bullet->Limbo();
             bullet->Detonate(victim.PositionCoord);
             bullet->Release();
-            if (TargetTracker[victimID]!=&victim || !victim.IsActive || victim.IsInLimbo || victim.Strength<=0) return false;
+            // Detonation can spring 606 and leave a registered sinking ship.
+            if (!recipient.LiveRecipient(&victim) || victim.IsInLimbo) return false;
         }
     }
     return true;
@@ -642,11 +825,12 @@ int32_t __cdecl effect(void* raw,uint32_t kind,const char* name,int32_t duration
     if (kind==YR_CT_EXPIRE_WEAPON) return QueueExpiry(c,name);
     if (kind==YR_CT_ATTACH || kind==YR_CT_DETACH) {
         if (!c.unit || !c.unit->IsActive || c.unit->Strength<=0) return 0;
-        return kind==YR_CT_ATTACH ? ApplyObservation(*c.unit,name,duration) : RemoveObservation(*c.unit,name);
+        if (kind==YR_CT_DETACH) return c.grant([&] { return RemoveObservation(*c.unit,name,true); });
+        return c.grant([&] { return ApplyObservation(*c.unit,name,duration); });
     }
     auto* owner=c.house;
     if (!owner || owner->IsDefeated) return 0;
-    if (kind==YR_CT_MISSION_ACCESS) return permission(*owner,name,kind,duration);
+    if (kind==YR_CT_MISSION_ACCESS) return permission(*owner,name,kind,duration,c.writes);
     const bool missionReward=(kind==YR_CT_PERMIT || kind==YR_CT_PROHIBIT ||
         kind==YR_CT_GRANT || kind==YR_CT_PERMANENT) && (c.kind==YR_CT_KILL || c.kind==YR_CT_LOSS ||
         c.kind==YR_CT_MONEY || c.kind==YR_CT_PRODUCED || c.kind==YR_CT_SUPER);
@@ -802,7 +986,7 @@ int32_t __cdecl get(void* raw,int32_t index,const char* key,YR_CounterValueV1* o
     *out=it->second;
     return 1;
 }
-static int ResolveMeter(TechnoClass& u,const char* name,bool house,double& amount,double& capacity) {
+static int ResolveMeter(TechnoClass& u,const char* name,int scope,double& amount,double& capacity) {
     static uint64_t revision{};
     static const YR_CounterResolveV1* api{};
     auto& mod=GameModule();
@@ -813,17 +997,17 @@ static int ResolveMeter(TechnoClass& u,const char* name,bool house,double& amoun
     if (!api || api->base.base.base.base.base.struct_size<sizeof(*api) || !api->resolve) return 0;
     if (!u.Techno_Type_Class() || !u.House || !valid(name)) return -1;
     struct Key {
-        TechnoClass* unit; std::string name; bool house;
+        TechnoClass* unit; std::string name; int scope;
         bool operator<(const Key& other) const {
             if (unit!=other.unit) return std::less<TechnoClass*>{}(unit,other.unit);
-            if (house!=other.house) return house<other.house;
+            if (scope!=other.scope) return scope<other.scope;
             return _stricmp(name.c_str(),other.name.c_str())<0;
         }
     };
     using Evaluation=counter_evaluation::Evaluation<Key>;
     static thread_local Evaluation* active=nullptr;
     try {
-        const Key key{&u,name,house};
+        const Key key{&u,name,scope};
         auto publish=[&](const counter_evaluation::Result& result) {
             if (result.status>0) {amount=result.value;capacity=result.capacity;}
             return result.status;
@@ -843,33 +1027,142 @@ static int ResolveMeter(TechnoClass& u,const char* name,bool house,double& amoun
             c.at[YR_CT_UNIT]=&actor.CounterData;
             c.at[YR_CT_HOUSE]=&actor.House->CounterData;
             YR_CounterEventV1 e{};
-            e.struct_size=sizeof(e);e.frame=Frame;e.unit=type->Name();
+            e.struct_size=sizeof(e);e.frame=Frame;e.unit=type->Name();e.unit_type=type->Fetch_ID();
+            if (key.scope==YR_CT_SCOPE_UNIT) e.source_fields|=YR_CT_SOURCE_BINDING;
+            if (key.scope==YR_CT_SCOPE_STORAGE) {
+                if (actor.Fetch_RTTI()==RTTI_INFANTRY) e.source_fields|=YR_CT_SOURCE_INFANTRY;
+                else if (actor.Fetch_RTTI()!=RTTI_UNIT || !static_cast<const UnitTypeClass*>(type)->Harvester ||
+                    static_cast<const UnitTypeClass*>(type)->Weeder) return {};
+            }
+            Cargo cargo;
+            if (key.scope==YR_CT_SCOPE_STORAGE) {
+                Gather(actor,-1,&cargo);
+                e.stored=cargo.amounts;
+            }
             e.owner=int(actor.House->HeapID);e.health=actor.Strength;e.max_health=type->MaxStrength;
-            e.context=&c;e.get=get;e.sample=sample;
+            e.context=&c;e.get=get;e.sample=sample;e.read_source=readSource;e.echo_live=echoLive;
             double value{},cap{};
-            const int rc=api->resolve(&e,key.name.c_str(),key.house,&value,&cap);
+            const int rc=api->resolve(&e,key.name.c_str(),key.scope,&value,&cap);
             if (!std::isfinite(value) || !std::isfinite(cap)) return {};
             return {rc,value,cap};
         }));
     } catch (...) {return -1;}
 }
+static const YR_CounterUpdateV1* UpdateAPI() noexcept {
+    auto& mod=GameModule();
+    static uint64_t revision{};
+    static const YR_CounterUpdateV1* api{};
+    if (revision!=mod.ServiceRevision()) {
+        revision=mod.ServiceRevision();
+        const auto* policy=Policy();
+        const auto* tail=static_cast<const YR_CounterUpdateV1*>(
+            mod.FindService(YR_COUNTER_SERVICE,1,sizeof(YR_CounterUpdateV1)));
+        api=tail && policy && policy->struct_size>=sizeof(*tail) && static_cast<const void*>(tail)==policy &&
+            tail->type_updates && tail->row_kind && tail->update_both ? tail : nullptr;
+    }
+    return api;
+}
+static void trackRow(CounterLedger& ledger,const char* key,int previous,int next) noexcept {
+    if (*key!='$') return;
+    if (!strcmp(key,"$Expiry")) { ledger.pendingExpiry=next>0; return; }
+    const auto* api=UpdateAPI();
+    if (!api) { ledger.legacyRows=true; return; }
+    const auto kind=api->row_kind(key);
+    if (kind==YR_CU_AIRPORT_QUEUE) { ledger.airport=next>0; return; }
+    if (kind==YR_CU_OWNER_TYPE) ledger.initializedType=next;
+    if ((previous>0)==(next>0) || (kind!=YR_CU_QUEUE && kind!=YR_CU_ECHO_QUEUE)) return;
+    auto& count=kind==YR_CU_QUEUE ? ledger.queues : ledger.echoes;
+    if (next>0) ++count;
+    else if (count) --count;
+}
+int32_t __cdecl edit(void* raw,uint32_t op,uint32_t missing) noexcept {
+    auto& c=*static_cast<Context*>(raw);
+    if (op==YR_CT_EDIT_CHECK || op==YR_CT_EDIT_BEGIN) {
+        if (missing) {
+            const auto* book=c.house ? c.house->CounterData : nullptr;
+            if (!c.house || missing>limit || (book && book->entries.size()>limit-missing)) return 0;
+        }
+        if (op==YR_CT_EDIT_CHECK) return 1;
+        if (c.readonly || !c.writes || c.writes->active) return 0;
+        c.legacyShot=false;
+        c.writes->active=true;
+        return 1;
+    }
+    if (!c.writes || !c.writes->active) return 0;
+    if (op==YR_CT_EDIT_CANCEL) {
+        c.writes->cancel([&](int role)->auto& { return (*c.at[role])->entries; },
+            [&](int role,const char* key,int before,int after) {
+                if (role==YR_CT_UNIT || role==YR_CT_TARGET) trackRow(**c.at[role],key,before,after);
+            });
+        while (c.created) {
+            const unsigned role=std::countr_zero(c.created);
+            c.created&=c.created-1;
+            Clear(*c.at[role]);
+        }
+    } else if (op==YR_CT_EDIT_COMMIT) {
+        // Close the edit before returning to native code. Only the caller
+        // of this synchronous launch retains the resulting house-row undo.
+        if (c.prepay) c.writes->active=false;
+        else c.writes->finish();
+        c.created=0;
+        // All required rows are now reserved, including the clock and wakeup.
+        // The source resolver remains read-only, even through nested aliases.
+        if (c.shot) c.shot->commit(c.house);
+    } else return 0;
+    return 1;
+}
 int32_t __cdecl put(void* raw,int32_t index,const char* key,const YR_CounterValueV1* in) noexcept {
     auto& c=*static_cast<Context*>(raw);
+    if (!in || !valid(key) || !std::isfinite(in->value)) return 0;
+    if (c.readonly) {
+        if (index==YR_CT_ADVANCE_CLOCK && c.advanceClock) {
+            if (*key=='$' || !c.unit || !c.unit->CounterData) return 0;
+            auto& rows=c.unit->CounterData->entries;
+            const auto found=rows.find(key);
+            if (found==rows.end()) return 0;
+            auto& row=found->second;
+            const uint32_t elapsed=uint32_t(Frame)-row.frame;
+            if (elapsed>0x7fffffffu || in->frame==row.frame || in->frame-row.frame>elapsed ||
+                in->value<0. || in->value>row.value || in->extra!=row.extra) return 0;
+            row.value=in->value;
+            row.frame=in->frame;
+            c.advanceClock=false;
+            return 1;
+        }
+        if (!c.completion || index!=YR_CT_UNIT) return 0;
+        // Tier rows were reserved before attaching. Acknowledge the grant
+        // without allocating rows or reopening reads on the invalid event.
+        auto& entries=c.completion->entries;
+        const auto it=entries.find(key);
+        if (it==entries.end()) return 0;
+        const int previous=it->second.extra;
+        it->second=*in;
+        trackRow(*c.completion,key,previous,in->extra);
+        return 1;
+    }
     auto** address=ledger(c,index);
-    if (c.readonly || !in || !address || !valid(key) || !std::isfinite(in->value)) return 0;
+    if (!address) return 0;
     try {
         auto*& book=*address;
-        if (!book) book=new CounterLedger;
+        if (c.legacyShot && index==YR_CT_UNIT) c.writes->active=true;
+        // A special launch owns its house rows only. An explicit player
+        // destination in a success action belongs to that player.
+        auto* writes=c.writes && c.writes->active && (c.kind!=YR_CT_SUPER || index==YR_CT_HOUSE) ?
+            c.writes : nullptr;
+        if (writes && unsigned(index)>=4) return 0;
+        if (!book) {
+            book=new CounterLedger;
+            if (writes) c.created|=1u<<index;
+        }
         const auto before=book->entries.size();
-        const bool written=counter_capacity::write(book->entries,key,*in,
-            c.kind==YR_CT_SHOT && index==YR_CT_UNIT,c.insertedMeter);
-        // A provider can also create an incoming row through the general
-        // counter service, bypassing the native slot acquisition code.
-        if (written && before!=book->entries.size() && !strncmp(key,"$In:",4)) {
+        int previous=0;
+        if (!counter_capacity::write(book->entries,key,*in,index,writes,&previous)) return 0;
+        if (index==YR_CT_UNIT || index==YR_CT_TARGET) trackRow(*book,key,previous,in->extra);
+        if (before!=book->entries.size() && !strncmp(key,"$In:",4)) {
             auto* actor=index==YR_CT_UNIT ? c.unit : index==YR_CT_TARGET ? c.target : nullptr;
             if (actor) actor->Wake_Tactical_Marker();
         }
-        return written;
+        return 1;
     } catch (...) { return 0; }
 }
 int32_t __cdecl cash(void* raw,int32_t index,int32_t delta) noexcept {
@@ -905,6 +1198,38 @@ const YR_CounterPolicyV1* Policy() {
             !mod.FindService(YR_COUNTER_SERVICE,1,offsetof(YR_CounterPolicyV1,slots))) api=nullptr;
     }
     return api;
+}
+#include "counter_fields.inc"
+// A launcher's temporary absence is observable even for shots waiting
+// behind another launcher. Coalesce all withdrawals until the next check.
+static uint64_t echoSourceRevision=1;
+void InvalidateEchoSources() noexcept { ++echoSourceRevision; }
+void BindUpdates(const TechnoTypeClass& type) {
+    if (const auto* api=UpdateAPI()) type.CounterUpdates=Filtered |
+        (api->row_kind(YR_CT_AIRPORT_KEY)==YR_CU_AIRPORT_QUEUE ? AirportFiltered : 0u) |
+        (api->type_updates(type.Name()) & (YR_CU_CONTINUOUS|YR_CU_INITIALIZE|YR_CU_REFLECTION|YR_CU_COMMON_AMMO));
+}
+bool NeedsAirport(const TechnoClass& unit) {
+    const auto* book=unit.CounterData;
+    if (!book || !Active(YR_CT_RELOAD)) return false;
+    // Older providers do not classify an airport queue. Keep their event path.
+    const auto* type=unit.Techno_Type_Class();
+    return type && (!(type->CounterUpdates&AirportFiltered) || book->legacyRows || book->airport);
+}
+static bool NeedsInitial(const TechnoTypeClass& type,const CounterLedger& book,uint32_t flags) {
+    return (flags&YR_CU_INITIALIZE) && book.initializedType!=type.Fetch_ID() &&
+        (!(flags&YR_CU_COMMON_AMMO) || book.initializedType<0);
+}
+uint32_t LedgerUpdates(const TechnoTypeClass& type,const CounterLedger* book,uint32_t flags) {
+    uint32_t result=book->jobs && !book->jobs->empty() ? Jobs : 0u;
+    if (book->fields) result|=Fields;
+    if (!(flags&Filtered) || book->legacyRows) return result|(mask&(Supply|Recover));
+    if (book->queues || book->pendingExpiry || (book->echoes && (flags&YR_CU_REFLECTION)))
+        result|=mask&Recover;
+    // Fold first initialization into an already scheduled recovery pass.
+    if ((flags&YR_CU_CONTINUOUS) || (!(result&Recover) && NeedsInitial(type,*book,flags)))
+        result|=mask&Supply;
+    return result;
 }
 bool Inspect(const TechnoClass& unit,const char* key,YR_CounterValueV1& out) {
     if (!unit.CounterData || !valid(key)) return false;
@@ -945,6 +1270,8 @@ YR_CounterValueV1* slot(TechnoClass& unit,const char* key) {
 }
 }
 void Reset() {
+    fieldWarheads.clear();
+    InvalidateEchoSources();
     mask=0; structures.clear(); powers.clear(); products.clear(); plantFilters.clear(); priceBuckets.clear(); superLinks.clear();
     stations.clear(); depots.clear(); unloaders.clear();
 }
@@ -1070,9 +1397,9 @@ void CancelPendingAwards(TechnoClass& host) {
         else ++it;
     }
 }
-void UpdatePending(TechnoClass& host) {
+static EffectState UpdatePending(TechnoClass& host) {
     auto* book=host.CounterData;
-    if (!book || !book->jobs || host.IsInLimbo || !host.IsActive || host.Strength<=0) return;
+    if (!book || !book->jobs || host.IsInLimbo || !host.IsActive || host.Strength<=0) return EffectState::Current;
     auto& queue=*book->jobs;
     // One earliest-deadline check on a host with waiting recipients.
     // Miner exits keep their original cadence. Only failed effects may reschedule.
@@ -1080,16 +1407,22 @@ void UpdatePending(TechnoClass& host) {
         auto node=queue.extract(queue.begin());
         auto& job=node.mapped();
         int delay=TICKS_PER_SECOND;
+        auto state=EffectState::Current;
         if (job.effect[0]) {
             if (!host.House || host.House->HeapID!=job.id || host.House->IsDefeated ||
                 host.DestructionSettled) continue;
-            const YR::Common::Combat::Engine::Identity recipient(&host);
+            const EffectSubject recipient(&host);
             const int hostID=host.Fetch_ID();
             const bool applied=ApplyPhobosEffect(host,job.effect,job.duration);
             if (GameTrace::effectEvents)
                 std::fprintf(GameTrace::effectEvents,"retry %d %d %s %d\n",Frame,hostID,job.effect,applied);
-            if (!recipient.Matches(&host) || host.CounterData!=book || book->jobs.get()!=&queue ||
-                !host.IsActive || host.DestructionSettled || host.Strength<=0) return;
+            const auto result=recipient.after(&host);
+            if (result==EffectState::Lost) return result;
+            if (host.CounterData!=book || book->jobs.get()!=&queue) return EffectState::Changed;
+            if (result==EffectState::Changed) {
+                if (queue.empty()) book->jobs.reset();
+                return result;
+            }
             if (applied || !host.House || host.House->HeapID!=job.id || host.House->IsDefeated) continue;
             B2::OverrideChoice(YR_B2_EFFECT_RETRY,host.Fetch_ID(),job.duration,1,TICKS_PER_SECOND,
                 0,INT_MAX,delay);
@@ -1101,27 +1434,41 @@ void UpdatePending(TechnoClass& host) {
             const Cell exit=Map.Nearby_Location(origin,SPEED_FOOT,-1,miner->Class->MZone);
             if (exit!=CELL_NONE && Map.In_Radar(exit)) {
                 const auto pos=Map.Closest_Free_Spot(Map[exit].Center_Coord(),false);
-                if (pos!=COORD_NONE && pos!=CELL_CENTER_COORD && miner->Unlimbo(pos,DIR_N)) {
-                    miner->CounterData->entries.erase("$MineWait");
-                    miner->Assign_Target(nullptr);
-                    miner->QueueMission(MISSION_HARVEST,false);
-                    miner->Commence();
-                    continue;
+                if (pos!=COORD_NONE && pos!=CELL_CENTER_COORD) {
+                    // Entering the map can grant an effect. A shared 606
+                    // trigger can close the dock while this job is extracted.
+                    const EffectSubject dock(&host);
+                    const YR::Common::Combat::Engine::Identity worker(miner);
+                    const bool placed=miner->Unlimbo(pos,DIR_N);
+                    const bool live=worker.Matches(miner) && miner->Strength>0 && !miner->DestructionSettled;
+                    if (placed && live && miner->IsActive && !miner->IsInLimbo) {
+                        if (miner->CounterData) miner->CounterData->entries.erase("$MineWait");
+                        miner->Assign_Target(nullptr);
+                        miner->QueueMission(MISSION_HARVEST,false);
+                        miner->Commence();
+                    }
+                    state=dock.after(&host);
+                    if (state==EffectState::Lost || host.CounterData!=book || book->jobs.get()!=&queue) {
+                        if (!placed && live && WaitingMiner(job.id,dock.identity.id)==miner) miner->Delete_Me();
+                        return state==EffectState::Lost ? state : EffectState::Changed;
+                    }
+                    if (placed || !live) {
+                        if (state==EffectState::Changed) return state;
+                        continue;
+                    }
                 }
             }
         }
         // The queue is ordered by absolute unsigned deadlines. A wrapped
         // key would immediately re-enter this loop in the current frame.
         const uint32_t remaining=UINT32_MAX-uint32_t(Frame);
-        if (!remaining) {
-            node.key()=job.frame=0;
-            queue.insert(std::move(node));
-            break;
-        }
-        node.key()=job.frame=uint32_t(Frame)+(std::min)(uint32_t(delay),remaining);
+        node.key()=job.frame=remaining ? uint32_t(Frame)+(std::min)(uint32_t(delay),remaining) : 0;
         queue.insert(std::move(node));
+        // Retain a failed exit, but leave any other jobs to the changed dock.
+        if (!remaining || state==EffectState::Changed) return state;
     }
     if (queue.empty()) book->jobs.reset();
+    return EffectState::Current;
 }
 
 OreRun LoadFromStation(UnitClass& truck,int radius,bool weighted) {
@@ -1784,25 +2131,81 @@ bool HasRoom(TechnoClass& unit,RadioClass* from) {
     }
     return type->Has_Room(unit.Cargo,passenger->Techno_Type_Class());
 }
+// A native load reads ledgers before Post_Load_Game restores the counter
+// rules. Keep only active keys from the mandatory record pass, never actors.
+using QueueKeys=std::vector<std::string>;
+static std::map<CounterLedger*,QueueKeys> pendingQueues;
+static bool restoringQueues=false;
+void BeginQueueRestore() noexcept { restoringQueues=true; }
+void DiscardQueueRestore() noexcept {
+    restoringQueues=false;
+    pendingQueues.clear();
+}
 void Clear(CounterLedger*& book) noexcept {
     if (book) ++incomingRevision;
-    delete book;
-    book=nullptr;
+    if (book && restoringQueues) pendingQueues.erase(book);
+    delete book; book=nullptr;
+}
+static const YR_CounterQueueV1* QueueBindings() noexcept {
+    constexpr auto prefix=offsetof(YR_CounterQueueV1,meter_id);
+    const auto* api=static_cast<const YR_CounterQueueV1*>(
+        GameModule().FindService(YR_COUNTER_QUEUE_SERVICE,1,prefix));
+    return api && api->struct_size>=prefix && api->save_slot && api->load_slot ? api : nullptr;
+}
+static bool RestoreQueue(CounterLedger& book,const QueueKeys& keys) {
+    const auto* queue=QueueBindings();
+    auto head=book.entries.find("$Tick");
+    if (!queue || head==book.entries.end() || head->second.extra<=0) return false;
+    std::map<uint32_t,YR_CounterValueV1*> work;
+    for (const auto& key:keys) {
+        auto& node=book.entries.at(key);
+        uint32_t order=0;
+        const auto impact=queue->load_slot(key.c_str()+3,-node.extra,&order);
+        if (impact<=0 || !order || !work.emplace(order,&node).second) return false;
+        node.extra=impact;
+    }
+    // Only currently queued rows need relinking. Preserve each timer stamp.
+    int next=0;
+    for (auto it=work.rbegin();it!=work.rend();++it) {
+        auto& node=*it->second;
+        node.value=next;
+        next=node.extra;
+    }
+    head->second.extra=next;
+    return true;
+}
+bool FinishQueueRestore() noexcept {
+    bool ok=true;
+    try {
+        for (const auto& [book,keys]:pendingQueues)
+            if (!RestoreQueue(*book,keys)) { ok=false; break; }
+    } catch (...) { ok=false; }
+    DiscardQueueRestore();
+    return ok;
 }
 long Save(IStream* stream,const CounterLedger* book) noexcept {
     uint32_t count=book ? static_cast<uint32_t>(book->entries.size()) : 0;
     ULONG n{};
     const uint32_t pending=book && book->jobs ? uint32_t(book->jobs->size()) : 0;
     const uint32_t ordered=book && book->hiddenOrder ? book->hiddenOrder->size : 0;
-    const uint32_t descriptor=count | (pending ? 0x80000000u : 0u) | (ordered ? 0x40000000u : 0u);
+    const auto fields=book && book->fields ? uint32_t(book->fields->size()) : 0;
+    const uint32_t descriptor=count | (fields ? 0x20000000u : 0u) | (pending ? 0x80000000u : 0u) | (ordered ? 0x40000000u : 0u);
     if (!stream || count>limit || pending>limit || ordered>limit || FAILED(stream->Write(&descriptor,sizeof(descriptor),&n)) ||
         n!=sizeof(descriptor)) return STG_E_WRITEFAULT;
     // Save only materialized entries in lexicographic order. No object or
     // DLL pointers are retained. The same order catches duplicates on load.
+    const auto* queue=count && book->queues ? QueueBindings() : nullptr;
     if (count) for (const auto& [key,v]:book->entries) {
         Record r{};
         strcpy_s(r.key,key.c_str());
         r.value=v;
+        // A positive impact is local to this rules registration. On disk
+        // distinguish the per-meter slot from an older provider's raw index.
+        if (queue && v.extra>0 && key.starts_with("$L:")) {
+            const int slot=queue->save_slot(r.key+3,v.extra);
+            if (slot<=0) return STG_E_WRITEFAULT;
+            r.value.extra=-slot;
+        }
         if (FAILED(stream->Write(&r,sizeof(r),&n)) || n!=sizeof(r)) return STG_E_WRITEFAULT;
     }
     if (pending) {
@@ -1817,6 +2220,20 @@ long Save(IStream* stream,const CounterLedger* book) noexcept {
         for (const auto& [group,runs]:book->hiddenOrder->groups) for (const auto& run:runs)
             if (FAILED(stream->Write(&run,sizeof(run),&n)) || n!=sizeof(run)) return STG_E_WRITEFAULT;
     }
+    if (fields) {
+        const auto write=[&](auto& value) {
+            return SUCCEEDED(stream->Write(&value,sizeof(value),&n)) && n==sizeof(value);
+        };
+        // Write fields individually to exclude padding. No cached addresses.
+        if (!write(fields)) return STG_E_WRITEFAULT;
+        for (const auto& [meter,f]:*book->fields) {
+            const auto& h=f.hit;
+            const uint32_t size=uint32_t(f.targets.size());
+            if (!write(meter) || !write(h.impact) || !write(h.warhead) || !write(h.x) || !write(h.y) ||
+                !write(h.z) || !write(h.radius) || !write(h.armor) || !write(size)) return STG_E_WRITEFAULT;
+            for (int id:f.targets) if (!write(id)) return STG_E_WRITEFAULT;
+        }
+    }
     return S_OK;
 }
 long Load(IStream* stream,CounterLedger*& book) noexcept {
@@ -1826,15 +2243,18 @@ long Load(IStream* stream,CounterLedger*& book) noexcept {
     if (!stream || stream->Read(&count,sizeof(count),&n)!=S_OK || n!=sizeof(count)) return STG_E_INVALIDHEADER;
     const bool pending=(count&0x80000000u)!=0;
     const bool ordered=(count&0x40000000u)!=0;
-    count&=0x3fffffffu;
+    const bool fields=(count&0x20000000u)!=0;
+    count&=0x1fffffffu;
     if (count>limit) return STG_E_INVALIDHEADER;
-    if (!count && !pending && !ordered) return S_OK;
+    if (!count && !pending && !ordered && !fields) return S_OK;
     try {
         CounterLedger temp;
         // Fold groups in the existing sorted record pass; no object/index rescan.
         std::map<int,int64_t> hiddenGroups;
         std::map<std::pair<int,int>,int> remainingDeliveries;
         std::map<std::pair<int,int>,int> timedDeliveries;
+        QueueKeys work;
+        unsigned pendingLinks{};
         for (uint32_t i=0;i<count;++i) {
             Record r{};
             if (stream->Read(&r,sizeof(r),&n)!=S_OK || n!=sizeof(r) || !valid(r.key) ||
@@ -1907,13 +2327,17 @@ long Load(IStream* stream,CounterLedger*& book) noexcept {
                 grid.loss+=r.value.extra;
                 if (r.value.frame) grid.expiry.emplace(r.value.frame,r.value.extra);
             }
-            if (!strcmp(r.key,"$Expiry")) {
-                if (r.value.extra<0 || r.value.extra>4096) return STG_E_INVALIDHEADER;
-                temp.pendingExpiry=r.value.extra>0;
+            if (!strcmp(r.key,"$Expiry") && (r.value.extra<0 || r.value.extra>4096)) return STG_E_INVALIDHEADER;
+            if (r.value.extra<0 && !strncmp(r.key,"$L:",3)) {
+                if (r.value.extra==INT32_MIN) return STG_E_INVALIDHEADER;
+                work.emplace_back(r.key);
             }
+            if (r.key[0]=='$' && !Slots::ValidateLinkRow(temp.entries,r.key,r.value,pendingLinks)) return STG_E_INVALIDHEADER;
+            // Reconstruct dispatch state in the mandatory record validation pass.
+            trackRow(temp,r.key,0,r.value.extra);
             temp.entries.emplace_hint(temp.entries.end(),r.key,r.value);
         }
-        if (!hiddenGroups.empty()) return STG_E_INVALIDHEADER;
+        if (!hiddenGroups.empty() || pendingLinks) return STG_E_INVALIDHEADER;
         if (pending) {
             uint32_t total{};
             if (stream->Read(&total,sizeof(total),&n)!=S_OK || n!=sizeof(total) || !total || total>limit)
@@ -1957,21 +2381,111 @@ long Load(IStream* stream,CounterLedger*& book) noexcept {
             }
         }
         if (!remainingDeliveries.empty()) return STG_E_INVALIDHEADER;
-        book=new CounterLedger(std::move(temp));
+        if (fields) {
+            const auto read=[&](auto& value) {
+                return stream->Read(&value,sizeof(value),&n)==S_OK && n==sizeof(value);
+            };
+            uint32_t total{};
+            if (!read(total) || !total || total>limit) return STG_E_INVALIDHEADER;
+            temp.fields=std::make_unique<SourceFields>();
+            for (uint32_t i=0;i<total;++i) {
+                uint32_t meter{},size{};
+                FieldHit h{};
+                if (!read(meter) || !meter || (i && meter<=temp.fields->rbegin()->first) ||
+                    !read(h.impact) || !h.impact || h.impact>INT_MAX || !read(h.warhead) || h.warhead<0 ||
+                    !read(h.x) || !read(h.y) || !read(h.z) || !read(h.radius) || !read(h.armor) ||
+                    !std::isfinite(h.radius) || h.radius<0 || !std::isfinite(h.armor) ||
+                    !read(size) || !size || size>limit) return STG_E_INVALIDHEADER;
+                auto& f=(*temp.fields)[meter];
+                f.hit=h;
+                for (uint32_t j=0;j<size;++j) {
+                    int id{};
+                    if (!read(id) || id<=0 || (j && id<=*f.targets.rbegin())) return STG_E_INVALIDHEADER;
+                    f.targets.emplace_hint(f.targets.end(),id);
+                }
+            }
+        }
+        auto loaded=std::make_unique<CounterLedger>(std::move(temp));
+        if (!work.empty()) {
+            if (restoringQueues) pendingQueues.emplace(loaded.get(),std::move(work));
+            else if (!RestoreQueue(*loaded,work)) return STG_E_INVALIDHEADER;
+        }
+        book=loaded.release();
         return S_OK;
     } catch (...) { return E_OUTOFMEMORY; }
 }
-uint32_t Shot(HouseClass* house,const char* id,TechnoClass* unit,AbstractClass* target) {
-    struct Restore {
-        const Coord* saved=shotImpact;
-        ~Restore() { shotImpact=saved; }
-    } restore;
-    const auto point=target ? target->Center_Coord() : unit->Center_Coord();
-    shotImpact=&point;
-    return Run(YR_CT_SHOT,house,id,unit,target && target->Is_Techno() ? static_cast<TechnoClass*>(target) : nullptr,1);
+// Private selector, never used as an event bit or passed across the ABI.
+static constexpr uint32_t BothPhases=UINT32_MAX;
+int DispatchUnit(TechnoClass& actor,const TechnoTypeClass& initial,uint32_t work) {
+    // A wreck can remain active while its native sinking animation finishes.
+    // Skip its counters without cancelling the rest of the native update.
+    if ((work&Fields) && actor.CounterData && actor.CounterData->fields) AdvanceFields(actor,false);
+    if (actor.DestructionSettled) return 0;
+    const auto* current=&initial;
+    if (work&Jobs) {
+        const auto state=UpdatePending(actor);
+        if (state==EffectState::Lost) return -1;
+        current=actor.Techno_Type_Class();
+        if (!current) return -1;
+        work=UnitUpdates(*current,actor.CounterData);
+    }
+    const auto& type=*current;
+    if (!work || !actor.House || actor.IsInLimbo || actor.Strength<=0) return 0;
+    const bool supply=(work&Supply) && actor.IsActive &&
+        actor.CurrentMission!=MISSION_CONSTRUCTION && actor.CurrentMission!=MISSION_DECONSTRUCTION;
+    const bool recover=(work&Recover) && actor.CounterData;
+    if (!supply && !recover) return 0;
+    auto* target=supply && actor.TarCom && actor.TarCom->Is_Techno() ?
+        static_cast<TechnoClass*>(actor.TarCom) : nullptr;
+    // A legacy provider may create the first ledger during supply. Preserve
+    // its original same-frame recovery check even on a previously empty unit.
+    if (supply && !recover && !(type.CounterUpdates&Filtered)) {
+        auto* owner=actor.House;
+        if (Run(YR_CT_SUPPLY,owner,type.Name(),&actor,target)&YR_CT_ACTOR_LOST) return -1;
+        if (actor.House!=owner || actor.Techno_Type_Class()!=&type) return Supply;
+        if (!actor.CounterData || !Active(YR_CT_RECOVER)) return Supply;
+        if (Run(YR_CT_RECOVER,actor.House,type.Name(),&actor)&YR_CT_ACTOR_LOST) return -1;
+        return Supply|Recover;
+    }
+    const auto kind=supply ? (recover?BothPhases:YR_CT_SUPPLY) : YR_CT_RECOVER;
+    if (Run(kind,actor.House,type.Name(),&actor,target)&YR_CT_ACTOR_LOST) return -1;
+    return int((supply?Supply:0u)|(recover?Recover:0u));
 }
-uint32_t Run(uint32_t kind,HouseClass* house,const char* id,TechnoClass* unit,TechnoClass* target,double amount,HouseClass* other,double* accepted,int incoming,int weapon,YR_CounterViewV1* view,const double* stored,double* capacities,int* groups,const YR_CargoStyleV1** styles,double armor,const YR_CounterQuoteV1* quote,int32_t* unloadWait) {
-    if (!Active(kind) || !house || (!RulesActive() && !CounterReplayActive())) return 0;
+struct Settlement {
+    const YR_CounterSettlementV1* api;
+    uint32_t phase;
+    counter_capacity::Writes* journal=nullptr;
+};
+static uint32_t runEvent(const Settlement* settlement,ShotReceipt* shot,uint32_t kind,HouseClass* house,const char* id,
+    TechnoClass* unit,TechnoClass* target,double amount,HouseClass* other=nullptr,double* accepted=nullptr,
+    int incoming=-1,int weapon=-1,YR_CounterViewV1* view=nullptr,const double* stored=nullptr,double* capacities=nullptr,
+    int* groups=nullptr,const YR_CargoStyleV1** styles=nullptr,double armor=1.,const YR_CounterQuoteV1* quote=nullptr,
+    int32_t* unloadWait=nullptr,const WarheadTypeClass* wh=nullptr,bool reflected=false,int beforeHit=0) {
+    const YR_CounterUpdateV1* paired=nullptr;
+    // Direct recovery during an effect callback shares the same one-time
+    // initialization as DispatchUnit. Do not advance continuous supply twice.
+    if (kind==YR_CT_RECOVER && unit && unit->CounterData && unit->IsActive && !unit->IsInLimbo &&
+        unit->Strength>0 && unit->CurrentMission!=MISSION_CONSTRUCTION && unit->CurrentMission!=MISSION_DECONSTRUCTION) {
+        const auto* type=unit->Techno_Type_Class();
+        if (type && (type->CounterUpdates&Filtered) && !(type->CounterUpdates&YR_CU_CONTINUOUS) &&
+            NeedsInitial(*type,*unit->CounterData,type->CounterUpdates)) paired=UpdateAPI();
+    }
+    if (kind==BothPhases) {
+        paired=UpdateAPI();
+        if (!paired) {
+            const auto* type=unit ? unit->Techno_Type_Class() : nullptr;
+            const auto flags=Run(YR_CT_SUPPLY,house,id,unit,target);
+            if ((flags&YR_CT_ACTOR_LOST) || !unit || !unit->CounterData) return flags;
+            if (unit->House!=house || unit->Techno_Type_Class()!=type) return flags;
+            target=nullptr;
+        }
+        kind=YR_CT_RECOVER;
+    }
+    if (!Active(kind) || (!RulesActive() && !CounterReplayActive())) return 0;
+    // A warhead without a firer can still name Target or a house index.
+    // Leave Source unavailable so source-dependent actions fail normally.
+    if (!house && ((!target && !other) ||
+        (kind!=YR_CT_HIT && kind!=YR_CT_DAMAGE && kind!=YR_CT_HEAL))) return 0;
     if (kind==YR_CT_TICK && house->CounterData && house->CounterData->grid) {
         auto& grid=*house->CounterData->grid;
         // Only expired buckets are touched, once per distinct deadline.
@@ -1996,23 +2510,29 @@ uint32_t Run(uint32_t kind,HouseClass* house,const char* id,TechnoClass* unit,Te
     const auto* api=Policy();
     if (!api || !api->apply) return 0;
     if (!other && target) other=target->House;
-    Context c{{&house->CounterData, unit ? &unit->CounterData : nullptr,
+    Context c{{house ? &house->CounterData : nullptr, unit ? &unit->CounterData : nullptr,
                target ? &target->CounterData : nullptr,other ? &other->CounterData : nullptr},
         house,other,kind==YR_CT_PANEL || kind==YR_CT_BALANCE || kind==YR_CT_QUOTE || kind==YR_CT_GATHER || kind==YR_CT_CARGO || kind==YR_CT_PRICE || kind==YR_CT_CAN_FIRE || kind==YR_CT_SUPER_CHECK || kind==YR_CT_SEAT || kind==YR_CT_MIND,
         unit,target,kind};
-    auto name=[](TechnoClass* obj) -> const char* {
-        const auto* cls=obj ? obj->Techno_Type_Class() : nullptr;
-        return cls ? cls->Name() : "";
-    };
+    c.shot=shot;
+    const auto* unitType=unit ? unit->Techno_Type_Class() : nullptr;
+    const auto* targetType=target ? target->Techno_Type_Class() : nullptr;
     const bool building=unit && unit->Fetch_RTTI()==RTTI_BUILDING;
-    const bool powered=kind!=YR_CT_SUPPLY || !unit || (!unit->Deactivated && !unit->IsUnderEMP() &&
+    const bool powered=(!paired && kind!=YR_CT_SUPPLY) || !unit || (!unit->Deactivated && !unit->IsUnderEMP() &&
         (!building || static_cast<BuildingClass*>(unit)->IsPowerOnline()));
-    const int ai=house->Class && !house->Class->IsMultiplayPassive && !house->IsDefeated ?
+    const int ai=house && house->Class && !house->Class->IsMultiplayPassive && !house->IsDefeated ?
         int(!house->Is_Human_Player()) : -1;
-    YR_CounterEventV1 e{sizeof(e),kind,uint32_t(Frame),int(house->HeapID),other ? int(other->HeapID) : -1,
+    YR_CounterEventV1 e{sizeof(e),kind,uint32_t(Frame),house ? int(house->HeapID) : -1,other ? int(other->HeapID) : -1,
         unit ? int(unit->BurstIndex) : 0,unit && unit->Fetch_RTTI()==RTTI_AIRCRAFT,powered,ai,
-        id ? id : "",name(unit),name(target),amount,unit ? double(unit->Strength) : 0.,target ? double(target->Strength) : 0.,
+        id ? id : "",unitType ? unitType->Name() : "",targetType ? targetType->Name() : "",amount,unit ? double(unit->Strength) : 0.,target ? double(target->Strength) : 0.,
         &c,get,put,cash,accepted,effect,0,0,0,0,0.,0.,notice};
+    if (unitType && (kind==YR_CT_CAN_FIRE || kind==YR_CT_SHOT || kind==YR_CT_RELOAD || kind==YR_CT_REBATE))
+        e.max_health=unitType->MaxStrength;
+    if (kind==YR_CT_CAN_FIRE && unit && unit->CounterData && !ReadOnlyScope::Active() &&
+        !YR::Common::Detail::localAccess && YR::Common::DirectWritesAllowed()) {
+        c.advanceClock=true;
+        e.source_fields|=YR_CT_SOURCE_CLOCK_UPDATE;
+    }
     if ((kind==YR_CT_GATHER || kind==YR_CT_CARGO) && unit && unit->Fetch_RTTI()==RTTI_INFANTRY)
         e.source_fields|=YR_CT_SOURCE_INFANTRY;
     if (kind==YR_CT_REBATE && accepted) {
@@ -2028,8 +2548,8 @@ uint32_t Run(uint32_t kind,HouseClass* house,const char* id,TechnoClass* unit,Te
         for (int i=0;i<4 && i<Tiberiums.Count();++i) if (Tiberiums[i]) ores[i]=Tiberiums[i]->Name();
         e.ores=ores; e.styles=styles;
     }
-    e.sample=sample;
-    e.country=house->Class ? house->Class->Name() : nullptr;
+    e.sample=sample;e.read_source=readSource;e.echo_live=echoLive;
+    e.country=house && house->Class ? house->Class->Name() : nullptr;
     e.draw=c.readonly ? nullptr : draw;
     e.attach=c.readonly ? nullptr : attach;
     if (kind==YR_CT_PICK || kind==YR_CT_TICK || kind==YR_CT_PANEL || (kind==YR_CT_PRODUCED && unit))
@@ -2040,27 +2560,49 @@ uint32_t Run(uint32_t kind,HouseClass* house,const char* id,TechnoClass* unit,Te
     }
     if (unit && (kind==YR_CT_PRODUCED || kind==YR_CT_LOSS))
         e.production_cost=unit->Techno_Type_Class()->Cost_Of(house);
+    const auto* fields=(kind==YR_CT_CHARGE || kind==YR_CT_RECOVER) ? FieldAPI() : nullptr;
     if (unit && (kind==YR_CT_CHARGE || kind==YR_CT_RECOVER || kind==YR_CT_SUPPLY || kind==YR_CT_REFLECT))
     {
-        e.max_health=unit->Techno_Type_Class()->MaxStrength;
+        e.max_health=unitType->MaxStrength;
         e.target_id=target ? target->Fetch_ID() : 0;
         const auto cell=unit->PositionCoord.As_Cell();
         e.cell=uint16_t(cell.X)|(uint32_t(uint16_t(cell.Y))<<16);
         if (kind==YR_CT_CHARGE) {
+            e.incoming=beforeHit;
             const auto* origin=BlastLocation::current;
-            if (origin && origin->victim==unit && origin->warhead && id &&
-                !_stricmp(origin->warhead->Name(),id)) e.cell=origin->cell;
+            if (origin && origin->victim==unit && origin->source==target && origin->warhead && id &&
+                !_stricmp(origin->warhead->Name(),id)) {
+                e.cell=origin->cell;
+                c.blast=origin;
+            }
+            c.fieldArmor=armor;
+            c.fieldWarhead=wh ? wh : c.blast ? c.blast->warhead : nullptr;
         }
-        e.source_fields=1;
+        e.source_fields=1|(reflected ? YR_CT_SOURCE_REFLECTED : 0u);
+        if (fields) e.source_fields|=YR_CT_SOURCE_DRIVEN;
         e.source_live=source_live;
-        e.unit_type=unit->Techno_Type_Class()->Fetch_ID();
-        if (kind==YR_CT_RECOVER) e.reply=reply;
+        e.unit_type=unitType->Fetch_ID();
+        if (kind==YR_CT_RECOVER) {
+            e.reply=reply;
+            if (auto* book=unit->CounterData; book && book->echoes) {
+                if (book->checkedEchoSources==echoSourceRevision)
+                    e.source_fields|=YR_CT_SOURCE_ECHO_STABLE;
+                else book->checkedEchoSources=echoSourceRevision;
+            }
+        }
         if (kind==YR_CT_REFLECT) {
-            e.incoming=incoming;
+            // The original provider consumes rounded bytes. Defer rounding
+            // until its negotiated service prefix is known, on this hit only.
+            const auto* lifecycle=Policies::Tail<YR_CounterLifecycleV1>(YR_COUNTER_SERVICE);
+            const bool native=static_cast<const void*>(lifecycle)==api;
+            if (native) e.source_fields|=YR_CT_SOURCE_BEARING16;
+            const auto direction=[native](int value) {
+                return native ? (value&65535) : (((value+128)>>8)&255);
+            };
+            e.incoming=direction(incoming);
             e.weapon=weapon;
-            e.body=((unit->PrimaryFacing.Current().As_Int()+128)>>8)&255;
-            e.turret=unit->Techno_Type_Class()->IsTurretEquipped ?
-                ((unit->SecondaryFacing.Current().As_Int()+128)>>8)&255 : e.body;
+            e.body=direction(unit->PrimaryFacing.Current().As_Int());
+            e.turret=unitType->IsTurretEquipped ? direction(unit->SecondaryFacing.Current().As_Int()) : e.body;
         }
     }
     if (target && (kind==YR_CT_SEAT || kind==YR_CT_MIND)) {
@@ -2077,18 +2619,61 @@ uint32_t Run(uint32_t kind,HouseClass* house,const char* id,TechnoClass* unit,Te
     if (depth && kind==YR_CT_MONEY) return 0;
     struct Guard { unsigned& count; ~Guard(){--count;} } guard{depth};
     ++depth;
-    const auto flags=api->apply(&e);
-    if (flags&YR_CT_ACTOR_LOST) return flags;
-    if ((flags&YR_CT_DENY) && c.insertedMeter && unit && unit->CounterData) {
-        counter_capacity::rollback(unit->CounterData->entries,c.insertedMeter);
-    }
+    if (kind==YR_CT_SHOT || kind==YR_CT_REBATE || kind==YR_CT_RECOVER || kind==YR_CT_CHARGE)
+        e.source_fields|=YR_CT_SOURCE_CLOCK_UPDATE;
+    if (kind==YR_CT_CAN_FIRE || kind==YR_CT_SUPER_CHECK) e.edit=edit;
+    const auto dispatch=[&]() {
+        if (settlement) {
+            c.writes=settlement->journal;
+            c.prepay=settlement->phase==YR_CT_PREPAY;
+            if (c.prepay) e.edit=edit;
+            return settlement->api->settle(&e,settlement->phase);
+        }
+        if (kind!=YR_CT_BUY && kind!=YR_CT_SHOT && kind!=YR_CT_SUPER && kind!=YR_CT_CHARGE && kind!=YR_CT_REBATE)
+            return paired ? paired->update_both(&e) : api->apply(&e);
+        counter_capacity::Writes writes;
+        c.writes=&writes;
+        c.legacyShot=kind==YR_CT_SHOT;
+        e.edit=edit;
+        const auto result=fields && kind==YR_CT_CHARGE ? fields->charge(&e,LinkField) : api->apply(&e);
+        if (writes.active && c.state==EffectState::Current && !(result&YR_CT_ACTOR_LOST) &&
+            (!c.legacyShot || (result&YR_CT_DENY))) edit(&c,YR_CT_EDIT_CANCEL,0);
+        c.writes=nullptr;
+        return result;
+    };
+    const auto flags=dispatch();
+    if (c.state==EffectState::Lost) return flags|YR_CT_ACTOR_LOST;
+    if (c.state==EffectState::Changed || (flags&YR_CT_ACTOR_LOST)) return flags;
     if (kind==YR_CT_RECOVER && unit && unit->CounterData && unit->CounterData->pendingExpiry && !FlushExpiry(*unit))
         return flags|YR_CT_ACTOR_LOST;
-    if (c.attacker) {
-        auto* a=resolveAttacker(c.attacker,c.owner);
-        if (a && !ReturnShot(*unit,*a,c.weapon,c.damage)) return flags|YR_CT_ACTOR_LOST;
-    }
+    if (c.attacker && unit->House==house && unit->Techno_Type_Class()==unitType &&
+        !FlushReply(c) && c.state==EffectState::Lost) return flags|YR_CT_ACTOR_LOST;
     return flags;
+}
+uint32_t Run(uint32_t kind,HouseClass* house,const char* id,TechnoClass* unit,TechnoClass* target,double amount,HouseClass* other,double* accepted,int incoming,int weapon,YR_CounterViewV1* view,const double* stored,double* capacities,int* groups,const YR_CargoStyleV1** styles,double armor,const YR_CounterQuoteV1* quote,int32_t* unloadWait) {
+    return runEvent(nullptr,nullptr,kind,house,id,unit,target,amount,other,accepted,incoming,weapon,view,stored,
+        capacities,groups,styles,armor,quote,unloadWait);
+}
+uint32_t Charge(TechnoClass& victim,TechnoClass* source,const WarheadTypeClass& wh,int damage,bool reflected,int beforeHit) {
+    return runEvent(nullptr,nullptr,YR_CT_CHARGE,victim.House,wh.Name(),&victim,source,damage,nullptr,nullptr,
+        -1,-1,nullptr,nullptr,nullptr,nullptr,nullptr,wh.Versus(victim.Techno_Type_Class()->Armor),
+        nullptr,nullptr,&wh,reflected,beforeHit);
+}
+uint32_t Shot(HouseClass* house,const char* id,TechnoClass* unit,AbstractClass* target) {
+    ShotReceipt shot{target ? target->Center_Coord() : unit->Center_Coord(),id};
+    const auto flags=runEvent(nullptr,&shot,YR_CT_SHOT,house,id,unit,
+        target && target->Is_Techno() ? static_cast<TechnoClass*>(target) : nullptr,1);
+    // Unbound weapons and prefix-only providers may not open an edit.
+    if (!(flags&YR_CT_DENY)) shot.commit(house);
+    return flags;
+}
+void Kill(TechnoClass& victim,TechnoClass& killer,int price,bool reward) {
+    const auto* api=Policies::Tail<YR_CounterSettlementV1>(YR_COUNTER_SERVICE);
+    const bool split=api && api->settle;
+    if (reward && !split) return;
+    Settlement step{api,uint32_t(reward ? YR_CT_REWARD : YR_CT_SCORE)};
+    runEvent(split ? &step : nullptr,nullptr,YR_CT_KILL,killer.House,victim.Techno_Type_Class()->Name(),
+        &killer,&victim,price);
 }
 bool ReplacesAmmo(const TechnoClass& unit) {
     return Active(YR_CT_CAN_FIRE) && unit.Fetch_RTTI()==RTTI_AIRCRAFT && unit.House &&
@@ -2150,6 +2735,8 @@ static const YR_CounterReadV1* Reader() {
 double RebateBeforeHit(TechnoClass& shooter,TechnoClass& victim,const char* weapon) {
     const auto* api=Reader();
     if (!api || !api->rebate) return -1.; // Earlier service takes pre-hit HP only.
+    const auto* type=shooter.Techno_Type_Class();
+    if (!type) return 0.;
     Context c{};
     c.unit=&shooter;
     c.target=&victim;
@@ -2163,8 +2750,10 @@ double RebateBeforeHit(TechnoClass& shooter,TechnoClass& victim,const char* weap
     YR_CounterEventV1 e{};
     e.struct_size=sizeof(e);
     e.id=weapon;
+    e.unit=type->Name();
+    e.max_health=type->MaxStrength;
     e.context=&c;
-    e.sample=sample;
+    e.sample=sample;e.read_source=readSource;e.echo_live=echoLive;
     e.get=get;
     const double value=api->rebate(&e);
     return std::isfinite(value) && value>0 ? value : 0.;
@@ -2184,12 +2773,13 @@ void DrawBars(const TechnoClass& unit,void* context,YR_CounterPaintV1 paint) {
     c.at[YR_CT_HOUSE]=&unit.House->CounterData;
     YR_CounterEventV1 e{};
     e.struct_size=sizeof(e);
+    e.frame=Frame;
     e.unit=type->Name();
     e.health=unit.Strength;
     e.max_health=type->MaxStrength;
     e.context=&c;
     e.get=get;
-    e.sample=sample;
+    e.sample=sample;e.read_source=readSource;e.echo_live=echoLive;
     api->bars(&e,unit.Fetch_RTTI()==RTTI_INFANTRY,context,paint);
 }
 bool MissionPage(YR_MissionPageV1& out) {

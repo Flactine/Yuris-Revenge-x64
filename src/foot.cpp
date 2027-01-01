@@ -3477,6 +3477,14 @@ void FootClass::Update_Speed_Hold()
 // FUNCTION: GAMEMD 0x004DA530
 void FootClass::AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	bool actorLost = false;
+	Foot_AI(actorLost);
+}
+
+void FootClass::Foot_AI(bool& actorLost)
+{
+#endif
 #ifdef YR_PATH_BENCHMARK
 	PathBench::Traffic::Scope phase(PathBench::Traffic::Base);
 #endif
@@ -3485,10 +3493,11 @@ void FootClass::AI(void)
 	if (AttackMoveFollowerPressure>0) --AttackMoveFollowerPressure;
 	const bool beganFalling=IsFalling;
 	FrameCost::Timer techno_cost(FrameCost::UnitTechno, FrameCost::active && RTTI == RTTI_UNIT);
-#endif
-	BASECLASS::AI();
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Techno_AI(actorLost);
 	techno_cost.Stop();
+	if (actorLost) return;
+#else
+	BASECLASS::AI();
 #endif
 
 	if (IsActive) {

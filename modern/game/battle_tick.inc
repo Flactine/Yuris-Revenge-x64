@@ -9,6 +9,7 @@ namespace {
 // can re-enter the window. Queue_AI has its own later command boundary.
 void Run_Battle_Simulation()
 {
+	GameTrace::Begin();
 	YR::Common::Engine::SimulationBatch batch;
 	GameExtensions::Modules::Tick();
 #ifdef YR_PATH_BENCHMARK

@@ -12,6 +12,7 @@ struct NativeHitOutcome {
     HouseClass* house;
     const WarheadTypeClass* warhead;
     const GameExtensions::Directional::Shot* projectile;
+    const GameExtensions::Directional::Shot* credit;
     const GameExtensions::Directional::DamageResult& bearing;
     const YR::Common::Combat::Engine::HitSource& hitSource;
     int beforeDirection;
@@ -36,23 +37,27 @@ struct NativeHitOutcome {
             GameExtensions::Battle::Enabled(YR_B_ORDER_POLICY))
             GameExtensions::Battle::Rescan(unit,YR_B_SCAN_DAMAGED);
     }
-    void Counters(int loss,int before,bool lethal) {
+    bool Counters(int loss,int before,bool lethal) {
         namespace C=GameExtensions::Counters;
-        if (bearing.incoming>=0 && source && source!=&unit && source->House && Health()>0 && loss>0)
+        if (bearing.incoming>=0 && projectile && source && projectile->attacker==source->Fetch_ID() &&
+            source!=&unit && source->House && Health()>0 && loss>0)
             C::RecordHit(unit,*source,bearing.incoming,bearing.weapon,beforeDirection);
-        if (!warhead) return;
+        if (!warhead) return true;
         // Charge and hit counters can consume a zero or negative receipt.
-        if (unit.House && Health()>0 && C::Active(YR_CT_CHARGE))
-            C::Run(YR_CT_CHARGE,unit.House,warhead->Name(),&unit,source,double(loss),
-                nullptr,nullptr,0,0,nullptr,nullptr,nullptr,nullptr,nullptr,warhead->Versus(unit.Techno_Type_Class()->Armor));
-        if (!source || source==&unit || !source->House) return;
-        if (lethal && Health()<=0 && rebate!=0. && projectile && projectile->weapon)
-            C::Run(YR_CT_REBATE,source->House,projectile->weapon->Name(),source,&unit,
+        if (unit.House && Health()>0 && C::Active(YR_CT_CHARGE)) {
+            const auto flags=C::Charge(unit,source,*warhead,loss,credit && credit->reflected,before);
+            if (flags&YR_CT_ACTOR_LOST) return false;
+            hitSource.Refresh(source,unit);
+        }
+        if (!source || source==&unit || !source->House) return true;
+        if (lethal && Health()<=0 && rebate!=0. && credit && credit->weapon)
+            C::Run(YR_CT_REBATE,source->House,credit->weapon->Name(),source,&unit,
                 rebate<0 ? before : rebate,nullptr,rebate<0 ? nullptr : &rebate);
         if (C::Active(YR_CT_HIT)) C::Run(YR_CT_HIT,source->House,warhead->Name(),source,&unit,1);
         const auto change=loss>0 ? YR_CT_DAMAGE : YR_CT_HEAL;
         if (loss && C::Active(change))
             C::Run(change,source->House,warhead->Name(),source,&unit,std::abs(double(loss)));
+        return true;
     }
     void DelayHealing() const {
         const int delay=unit.TClass->Healing.CombatDelay;

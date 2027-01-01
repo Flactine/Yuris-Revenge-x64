@@ -72,7 +72,10 @@ struct NativeDeathEffects {
         if (unit.DrainingMe) Stop_Drain(unit.DrainingMe);
     }
     void WithdrawSlots() const {
-        if (unit.CounterData) GameExtensions::Counters::Slots::Removed(unit);
+        if (unit.CounterData) {
+            GameExtensions::Counters::EndFields(unit);
+            GameExtensions::Counters::Slots::Removed(unit);
+        }
     }
     bool ReleaseControl() {
         if (!unit.CaptureManager) return true;

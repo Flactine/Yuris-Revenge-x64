@@ -842,6 +842,10 @@ class TechnoClass : public RadioClass
 		__declspec( property( get=Get_Secondary_Weapon) ) WeaponTypeClass * SecondaryWeapon;
 
 		virtual void AI(void) override;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The virtual AI entry cannot tell a derived update to stop after a script destroys this object.
+		void Techno_AI(bool& actorLost);
+#endif
 		virtual bool Revealed(HouseClass * house) override;
 		virtual RadioMessageType Receive_Message(RadioClass * from, RadioMessageType message, RadioMessageParam & param) override;
 

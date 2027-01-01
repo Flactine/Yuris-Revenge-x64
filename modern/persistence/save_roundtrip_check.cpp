@@ -54,8 +54,8 @@ static RejectLinked reject = RejectLinked::None;
 namespace GameExtensions::LayerOrder {
 static bool loading{};
 void Clear() noexcept { loading = false; }
-void BeginRestore(uint64_t high) noexcept {
-    Require(!loading && high == 0, "empty layer restore starts once");
+void BeginRestore(uint64_t high, uint64_t weapons) noexcept {
+    Require(!loading && high == 0 && weapons == 0, "empty layer and weapon restore starts once");
     loading = true;
 }
 bool Restore(uint64_t high) noexcept {
@@ -805,6 +805,10 @@ void CheckProductionLoad(const SaveFixture &file)
             Scenario().mode == initial.mode && Frame == initial.frame && !early.objectReads,
             "version mismatch emits exactly one preflight N06 without changing the current game");
     };
+    rejectVersion(108, 0x6400009CU);
+    rejectVersion(107, 0x6400009BU);
+    rejectVersion(106, 0x6400009AU);
+    rejectVersion(105, 0x64000093U); // isolated AE layout
     rejectVersion(83, 0x64000081U); // before the default projectile in the saved type vector
     rejectVersion(82, 0x64000080U); // before dynamic variables and module state budgets
     rejectVersion(77, 0x6400006FU); // before persistent debris trailer phase
@@ -1283,6 +1287,12 @@ int wmain(int argc, wchar_t **argv)
     {
         SaveFixture file;
         unsigned reads;
+        NativeSave::PolicyBlock policy{};
+        Require(policy.header.schema == 32 && policy.ValidHeader(0), "current empty policy header");
+        for (auto schema : {30U, 31U, 33U}) {
+            policy.header.schema = schema;
+            Require(!policy.ValidHeader(0), "reject prior, isolated and unknown policy schemas");
+        }
         CheckMetadataFailures();
         CheckAutoSave(file);
         Require(Save(file) == S_OK, "publish native save");
@@ -1301,6 +1311,9 @@ int wmain(int argc, wchar_t **argv)
                  std::pair{2, 0x64000020U}, std::pair{2, SaveFormat::Layout},
                  std::pair{3, 0x64000021U}, std::pair{3, SaveFormat::Layout},
                  std::pair{4, 0x64000022U}, std::pair{4, SaveFormat::Layout},
+                 std::pair{108, 0x6400009CU}, std::pair{108, SaveFormat::Layout},
+                 std::pair{107, 0x6400009BU}, std::pair{106, 0x6400009AU},
+                 std::pair{105, 0x64000093U}, // isolated AE layout
                  std::pair{84, 0x64000083U}, // before delayed rounds retained their original houses
                  std::pair{SaveFormat::Version, SaveFormat::Layout - 1},
                  std::pair{SaveFormat::Version, SaveFormat::Layout + 1},

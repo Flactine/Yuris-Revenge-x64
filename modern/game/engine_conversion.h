@@ -4,6 +4,8 @@
 #include "game/extensions/rule_views.h"
 #include "game/extensions/shields.h"
 #include "game/extensions/attach_runtime.h"
+#include "game/extensions/counter_runtime.h"
+#include "game/extensions/slot_runtime.h"
 
 namespace YR::Common::Conversion::Engine {
 void TransferDeploymentControl(TechnoClass& source,TechnoClass& result);
@@ -14,7 +16,11 @@ inline void CommitLinks(const Change& change) {
     if (change.RetainsIdentity()) {
         result.Cargo.InvalidatePassengerTypes();
         if (result.Transporter) result.Transporter->Cargo.InvalidatePassengerTypes();
-        GameExtensions::PrepareConvertedEffects(result);
+        if (result.Techno_Type_Class()!=&change.previous) {
+            GameExtensions::ConvertedObservations(result,change.previous);
+            GameExtensions::Counters::Converted(result,change.previous);
+            GameExtensions::Counters::Slots::Converted(result,change.previous);
+        }
     } else {
         if ((source.MindControlledBy || source.MindControlledByHouse || source.MindControlledByAUnit) &&
             ((source.RTTI==RTTI_UNIT && result.RTTI==RTTI_BUILDING) ||
