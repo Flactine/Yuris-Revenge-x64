@@ -1,2 +1,8 @@
-#!/bin/sh
-exec "$(dirname "$0")/guard.sh" push
+#!/usr/bin/env bash
+# Both guards must see the complete list, including multiple ref updates.
+set -euo pipefail
+updates=$(cat)
+[[ -n $updates ]] || exit 0
+hooks=$(dirname "$0")
+"$hooks/guard.sh" push <<<"$updates"
+exec "$hooks/tool-tests.sh" --push <<<"$updates"

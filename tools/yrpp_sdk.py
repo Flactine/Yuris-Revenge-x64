@@ -225,18 +225,34 @@ PREVIOUS = {
 # Digests of changed headers in the released kits. A digest only authorizes
 # replacement of the same file name, never arbitrary local changes.
 KIT_HISTORY = {
+    "weapon_policy.h": [
+        "d91dc54f9007a10c8bfa0424077cf6c24d3a10a3154e48df714d9ad0b44e4d3f",
+    ],
+    "bolt_trails_api.h": [
+        "ac7e91cb97a98d4c925eb4322f597aa66b9c7a7e618819c77259570af96fb30a",
+    ],
     "tooltip_api.h": ["4c01b397a54ef72c282ec16667ce1f5e910b9e1d8794dd2a8e0f2aa6cd8a4485"],
     "techno_ref_api.h": ["59879689ed74d61f3f53ed462d6824b09daae777a5b33e681c420f1053922951"],
     "ini_keys.h": ["d52206e083da0b86e89a06b6f8ccfddbd2e4810c989f88d2b3cfccc8c7911e91"],
-    "counter_policy.h": ["9a97b589988c8b521541e9fb0a06c2813beeddb1093a5e15a4b942911ebf1e2b"],
+    "counter_policy.h": [
+        "f5c828d1430364f3daeff7fef9a7906e2eff267b686941945fa67d57cd9f0218",
+        "9a97b589988c8b521541e9fb0a06c2813beeddb1093a5e15a4b942911ebf1e2b",
+    ],
     "client_plans.h": ["0971888960d83fd3da1c0f3a234b0a98022fdcf7b6d309ab00faaac318a54ce4"],
     "achievement.h": ["c709aa218484fc5b24079bdffdfc93311ac7da272be9789d4c2b5924a99547bc"],
-    "yrpp_c.h": ["c78e750c2d43af6978b6ebb2d002668e55e95a141e6ff01b5e466fbff7c28055", "85d35fc31ada6597c4cfaa61042233fae619b16698f3fb36cbfa99d730487eec", "953073704018c4defb1e4b627381e5bcc2dd8c9a8d3ef6913cc482d710896702"],
+    "yrpp_c.h": [
+        "6c9ad5104982026c1e22b16bf7a8b19c73494745abb6e17dbcad2b4d5ce7e37d",
+        "c78e750c2d43af6978b6ebb2d002668e55e95a141e6ff01b5e466fbff7c28055", "85d35fc31ada6597c4cfaa61042233fae619b16698f3fb36cbfa99d730487eec", "953073704018c4defb1e4b627381e5bcc2dd8c9a8d3ef6913cc482d710896702",
+    ],
     "yrpp_building.h": ["43efcd6c677828d1a579565145a1ff696b2eb73fa63b47f4b282cdf5ea800c33"],
     "scenario_commands_api.h": ["5fe4af9b0aaf63dee6993b2ad1bd2e0f6acb942a30351938e0c25af31d8748f5"],
     "yrpp_a_api.h": ["4bbbfd473cbbba2aa3b45b2355233c7248d41cd44c015f328c67d83304dab234"],
-    "counter_slots.h": ["d9e94c7f9fb661b51b3c4f491056ae2a5f8fc34f9b8a6da11d9346539e281440"],
+    "counter_slots.h": [
+        "66fed626c4c110b7a29f99c89a37d30c3edc392406b786c461c7cf6019899d40",
+        "d9e94c7f9fb661b51b3c4f491056ae2a5f8fc34f9b8a6da11d9346539e281440",
+    ],
     "attach_effect.h": [
+        "a0d407bf62aec89eb6065e19c8fb22254d59047dd91b931b79b9c2024231782c",
         "e4eeac626cf393b579961f1385c2faf25ee191645aad48228dbf916a77319715",
         "f4fef540ef61d73e3db7ba9e7d83389a5ebdad5de105ffab991d786054b52080",
         "004a0416b010699919eeec0333de29a366d054db9aca433622eb8dd298a0000d",
@@ -276,6 +292,7 @@ KIT_HISTORY = {
         "96a1c1058618854aea837e135f9b04c3ee2f6e5922bea249e6d277ea500fd42b"
     ],
     "yrpp_a_actions_api.h": [
+        "f228a72b53bf696fb357cd4fa2fe94e933fc219707bf49ce6e90751f9f7c9f87",
         "9ed18ce29c687adebf33530be5e2ac176180ab885f105d7dee38f3c7a690a967",
         "da2aa1d9591eff0ddd8f14ed8e8589eab78b4245f97c28eed97b8d23f770e633",
         "e3a0f0f87324ce2d67678f8f50c2e994d76da92850c1a4f7c0e6ce21c60a29d6",
@@ -292,6 +309,8 @@ KIT_HISTORY = {
         "98ce53fcc2b2e01feeb83e94583d1235c6840d0ee6d3671b7e58db63a7d1f38a"
     ],
     "yrpp_b3_plans.h": [
+        "124470466f66a4346d637d45ff3dc57ff5105516d594660854f9660ce84038ee",
+        "49fa6fcda983d682e7224d9bbfa4b4870806f31267791b673b5cc088a64c80b8",
         "0a058fbbef9f6c12412960592264c2df7a40369fe5a677f2c3aa9eaa23220704",
         "d0f2f0a433eca842c31d29106f3acaaa594b652a3764e723e3a0547b1544d60c",
         "a589988f6647ada3634b845cf9761600f513250a5224f7649692abac15ff8829",
@@ -301,6 +320,7 @@ KIT_HISTORY = {
     ],
     "directional.h": ["3f7612b787cfd1ccd0145e51c52d857e7b1196a3da59bc6f600fe1951d01e7f5"],
     "yrpp_b_api.h": [
+        "e780082a7b420d658a5802821b76f25a5d90a01a160e84bc067e314e7496e710",
         "16fce5559db91ccd1a135f4835c6f90552ff659cc18fc9db78ac0888dc5d7f38",
         "6aef581b994f84052db0c02f4fb7f090a35bfcc5f8ad3bb0dd76167a93394e41",
         "b3adb8a4b434a7fc8c27dc70fc55dae2364ab2242a76c94b96b31c5b761ab631",
@@ -325,12 +345,15 @@ KIT_HISTORY = {
         "43f613e190589315b2e803a0245959cc6df17562cbde57272d4c3b6d98e543af"
     ],
     "yrpp_catalog.hpp": [
+        "456313affd584c18dd58b592e82a8aa447df8a2b1a1c0c43ed83484e7d0e6722",
         "fd860dd3e964af99b67324548b1a80907201339bc39f0d0348f26e41a82a79fe",
         "d0b0ff9b6b4a40f18f0d1d6ed5fc409824d06c9f1fb6e6a2c2571a49d2ea412a",
         "8332810fe63607d1ef562635e15a35ee5ab5d0ac7950bded568ed7568e9d59ae",
         "ed2b35972b9b4a589faaa413c0921d242352953e766d91cf2df4806b39a27bc6"
     ],
     "yrpp_contracts.inc": [
+        "39df7c5264dd2b19f1dd5c54b1fcdf95cfb5a088c403c66bf4267655e694ba45",
+        "bbcdff00247489483849bb7abcd26875cf8113f3c0dd9253032d140ab7e06182",
         "0073d0943a10e9509bf5fadbccea06b3c77602f7e15809899dad91b4e3b485a5",
         "8b44e7851bf7899c61f55fb3c461a292c74ff670d3a3a7136c314fb7e0c2408d",
         "e2c314d6612a6e30d2ec27d54ec04eb7d3159007a57273c48d7dcac0e47f0a0c",

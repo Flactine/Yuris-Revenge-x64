@@ -47,7 +47,8 @@ class SDKTest(unittest.TestCase):
                 sdk.check_protocol(header, readme)
 
     def test_standalone_package(self):
-        _, data, guide = sdk.bundle()
+        generated, data, guide = sdk.bundle()
+        self.assertEqual(sdk.check(generated, sdk.EXT), [])
         self.assertIn('YRPP_TABLE(YR_ObservationLayersV1, "yr.ae.observation", Extension, YR_AttachEffectV1, true, false)',
                       data[sdk.CONTRACTS])
         with TemporaryDirectory() as temp:
@@ -56,7 +57,29 @@ class SDKTest(unittest.TestCase):
             sdk.archive(package, data, guide)
             with ZipFile(package) as archive:
                 self.assertIn("sdk/counter_slots.h", archive.namelist())
+                self.assertCountEqual([n[4:] for n in archive.namelist() if n.startswith("sdk/")], data.keys())
+                manifest = archive.read("SHA256SUMS").decode("utf8").splitlines()
+                self.assertCountEqual(manifest, [
+                    f"{sdk.hashlib.sha256(archive.read(n)).hexdigest()}  {n}"
+                    for n in archive.namelist() if n != "SHA256SUMS"])
                 archive.extractall(root)
+            headers = root / "sdk"
+            self.assertEqual((headers / "counter_queue.h").read_text("utf8"),
+                             (sdk.EXT / "counter_queue.h").read_text("utf-8-sig"))
+            for name in ("yrpp_c.h", sdk.CATALOG):
+                self.assertEqual((headers / name).read_text("utf8").splitlines().count('#include "counter_queue.h"'), 1)
+            contracts = (headers / sdk.CONTRACTS).read_text("utf8").splitlines()
+            self.assertEqual([line for line in contracts if "YR_CounterQueueV1" in line], [
+                'YRPP_TABLE(YR_CounterQueueV1, "yr.counter.queue", Extension, YR_CounterQueueV1, true, false)',
+                "YRPP_MEMBER(YR_CounterQueueV1, save_slot)",
+                "YRPP_MEMBER(YR_CounterQueueV1, load_slot)",
+                "YRPP_MEMBER(YR_CounterQueueV1, meter_id)"])
+            services = (root / "SERVICES.md").read_text("utf8")
+            self.assertEqual(services, guide)
+            self.assertIn("`yr.counter.queue` ABI 1", services)
+            self.assertIn("[`YR_CounterQueueV1`](sdk/counter_queue.h)", services)
+            sdk.check_protocol((sdk.ROOT / "modern/network/protocol.h").read_text("utf-8-sig"),
+                               (root / "README.md").read_text("utf8"))
             staged = root / "provider"
             digest = sdk.hashlib.sha256(package.read_bytes()).hexdigest()
             with self.assertRaisesRegex(ValueError, "SHA256"):
@@ -164,11 +187,13 @@ class SDKTest(unittest.TestCase):
         api = (root / "sdk/yrpp_b_api.h").read_text("utf8")
         local = (sdk.EXT / "yrpp_b.cpp").read_text("utf-8-sig").split("constexpr bool Local(")[1].split("}")[0]
         sections = re.split(r"^## (YR_B_\w+) · (本地|同步) · ([A-Z0-9 ]+)\n", guide, flags=re.M)
-        self.assertEqual(len(sections), 1 + 4 * 16)
+        self.assertEqual(len(sections), 1 + 4 * 17)
+        self.assertIn("共 17 个事件、40 个相关编号", guide)
+        badge_ids = {"M006", "F104", "X114"}
         identifiers, events = set(), set()
         kinds = {
             "EXPIRY_FX": "0..5", "DEATH_ART": "1..5", "MUZZLE": "0..3", "DELIVERY": "1..2 10..19",
-            "SPECIAL_RULE": "1..7 21", "ROTATION": "1..3 10..15 17..19", "AIR_DRAW": "1..7",
+            "SPECIAL_RULE": "1..7 21", "ROTATION": "1..3 10..15 17..24", "AIR_DRAW": "1..7",
             "DISTANCE": "1..3", "MOUNT_DRAW": "1..3 10 12..16", "ATTACHED_ART": "1..2",
             "AREA_POINT": "1..4", "PRE_FIRE": "1..12", "ART_LOCAL": "1..7", "POD_RULE": "1..11",
             "SMUDGE_STAMP": "7", "DEPLOY_ART": "1..2",
@@ -185,10 +210,26 @@ class SDKTest(unittest.TestCase):
             events.add(stage)
             identifiers.update(ids.split())
             self.assertRegex(api, rf"\b{stage}\b")
-            self.assertEqual(scope == "本地", stage in local, stage)
+            self.assertEqual(scope == "本地", bool(re.search(rf"\b{stage}\b", local)), stage)
             rows = re.findall(r"^\| (\d+(?:\.\.\d+)?) \|", body, re.M)
+            if stage == "YR_B_BADGE":
+                # kind is the byte length of a versioned input, not an operation number.
+                self.assertEqual(scope, "本地")
+                self.assertEqual(set(ids.split()), badge_ids)
+                self.assertEqual(rows, [])
+                self.assertIn("`kind` 为 `YR_BBadgeInputV1` 的字节数", body)
+                for field in ("occupied", "view_flags", "display_kind", "YR_B_BADGE_VIEW_FILTERED",
+                              "YR_B_BADGE_MASKED", "YR_B_BADGE_USE_PIPS", "YR_B_BADGE_HIDE"):
+                    self.assertIn(field, api)
+                    self.assertIn(field, body)
+                continue
             self.assertEqual(list(expand(rows)), list(expand(kinds[stage[5:]].split())), stage)
-        self.assertEqual(len(identifiers), 37)
+        self.assertEqual(events - {"YR_B_BADGE"}, {"YR_B_" + name for name in kinds})
+        original = set(("D251 F004 F015 F027 F029 F047 F093 F094 F100 F101 F109 F110 F116 F118 F124 F153 F159 F165 "
+                        "N027 N056 N092 N099 N100 N118 N130 N131 N140 N169 N173 N174 N175 N181 N184 X005 X016 X125 X140").split())
+        self.assertEqual(len(original), 37)
+        self.assertEqual(identifiers, original | badge_ids)
+        self.assertEqual(len(identifiers), 40)
 
     def setUp(self):
         self.row = dict(id="sample", version=1, role="宿主发布", tables=["Core", "Extra"])
@@ -216,6 +257,31 @@ class SDKTest(unittest.TestCase):
             sdk.sync(incoming, [first])
             sdk.sync(incoming, [first])
             self.assertEqual(sdk.check(incoming, first), [])
+
+    def test_known_sdk_overwrite_requires_same_filename_and_exact_contents(self):
+        legacy = "old header\n"
+        digest = sdk.hashlib.sha256(legacy.encode()).hexdigest()
+        incoming = {"one.h": "current\n", "two.h": "other\n"}
+        with TemporaryDirectory() as root, patch.dict(sdk.KIT_HISTORY, {"one.h": [digest]}):
+            first, second = Path(root) / "A", Path(root) / "B"
+            first.mkdir()
+            second.mkdir()
+            original = b"\xef\xbb\xbfold header\r\n"
+            (first / "one.h").write_bytes(original)
+            (second / "two.h").write_text(legacy, encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "preserve divergent local file: two.h"):
+                sdk.sync(incoming, [first, second])
+            self.assertEqual((first / "one.h").read_bytes(), original)
+            self.assertFalse((first / "two.h").exists())
+            self.assertFalse((second / "one.h").exists())
+            self.assertEqual((second / "two.h").read_text("utf8"), legacy)
+            sdk.sync(incoming, [first])
+            self.assertEqual(sdk.check(incoming, first), [])
+            changed = legacy + "// local edit\n"
+            (first / "one.h").write_text(changed, encoding="utf8")
+            with self.assertRaisesRegex(ValueError, "preserve divergent local file: one.h"):
+                sdk.sync(incoming, [first])
+            self.assertEqual((first / "one.h").read_text("utf8"), changed)
 
     def test_inherited_size_and_semantics(self):
         files, lines = self.render()

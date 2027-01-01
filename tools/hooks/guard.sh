@@ -87,7 +87,12 @@ check_push() {
   while read -r _ local_sha _ remote_sha; do
     [ "$local_sha" = "$zero" ] && continue
     if [ "$remote_sha" = "$zero" ]; then range=("$local_sha" --not --remotes)
-    else range=("$remote_sha..$local_sha"); fi
+    elif git rev-parse --quiet --verify "$remote_sha^{commit}" >/dev/null; then
+      range=("$remote_sha..$local_sha")
+    else
+      report "missing remote base $remote_sha; fetch and check the update before pushing"
+      continue
+    fi
     while read -r email; do check_email "a pushed commit's" "$email"; done < \
       <(git log --format='%ae%n%ce' "${range[@]}" | sort -u)
     scan_text "pushed commit messages" < <(git log --format=%B "${range[@]}")

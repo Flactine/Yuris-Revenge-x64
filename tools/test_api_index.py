@@ -81,6 +81,24 @@ class CatalogueTest(unittest.TestCase):
         self.assertEqual(services["game.demo ABI 2"]["role"], "宿主发布")
         self.assertEqual(services["other.name ABI 1"]["role"], "宿主查询")
 
+    def test_counter_queue_prefix_and_full_lookup(self):
+        header = api.EXT + "counter_queue.h"
+        text = (api.ROOT / header).read_text("utf-8-sig")
+        entries = self.parse(text, header)
+        code = ("GameModule().FindService(YR_COUNTER_QUEUE_SERVICE,1,prefix);\n"
+                "Lookup<YR_CounterQueueV1>(YR_COUNTER_QUEUE_SERVICE,1);")
+        rows = api.connect_services(entries, {header: text}, [("queue.cpp", code)])
+        label = "yr.counter.queue ABI 1"
+        self.assertEqual(list(rows), [label])
+        row = rows[label]
+        self.assertEqual((row["role"], row["version"], row["tables"]),
+                         ("宿主查询", 1, ["YR_CounterQueueV1"]))
+        self.assertEqual(row["sites"], ["queue.cpp#L1", "queue.cpp#L2"])
+        self.assertEqual([(e.name, e.optional, e.services) for e in entries if e.kind == "表成员"],
+                         [("YR_CounterQueueV1.save_slot", False, [label]),
+                          ("YR_CounterQueueV1.load_slot", False, [label]),
+                          ("YR_CounterQueueV1.meter_id", True, [label])])
+
     def test_unresolved_service_fails(self):
         with self.assertRaisesRegex(ValueError, "without confirmed ABI"):
             api.connect_services([], {"test.h": '#define TEST_SERVICE "service"'}, [])

@@ -285,6 +285,7 @@ ERASED = {
     "yr.unit.policy": "YR_UnitPolicyV1",
     "yr.construction.core": "YR_CorePolicyV1",
     "yr.counter.policy": "YR_CounterPolicyV1",
+    "yr.counter.queue": "YR_CounterQueueV1",  # QueueBindings queries only the prefix before meter_id
     "yr.observation.policy": "YR_ObservationPolicyV1",
     "Phobos.Tooltips": "PhobosTooltipV1",
     "Phobos.SWSidebar": "PhobosSWBarV1",
