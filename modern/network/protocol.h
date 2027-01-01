@@ -57,7 +57,8 @@ namespace NetworkProtocol {
 // infiltration, attachment targeting, boarding and projectile resolution.
 // C7: player auto-repair, self effects after in-place conversion, and
 // matching underwater attack orders to the selected unit's weapon.
-inline constexpr std::int32_t Version = 0x640700C7;
+// C8: armed repair buildings acquire damaged allies out to weapon range.
+inline constexpr std::int32_t Version = 0x640700C8;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

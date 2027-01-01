@@ -4150,9 +4150,14 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Keep the AA capability supplied by the effective slots. Resolve healing
 	// once per search, never once per candidate in the aircraft tracker.
-	const bool heals=(RTTI==RTTI_INFANTRY || RTTI==RTTI_UNIT || (method & THREAT_AIR)) && Combat_Damage(-1)<0;
+	const bool guardedSite = RTTI == RTTI_BUILDING && CurrentMission == MISSION_GUARD && (method & THREAT_RANGE);
+	const bool heals=(RTTI==RTTI_INFANTRY || RTTI==RTTI_UNIT || guardedSite || (method & THREAT_AIR)) && Combat_Damage(-1)<0;
 	const bool healAir=heals && (method & THREAT_AIR);
-	if (heals && (RTTI==RTTI_INFANTRY || RTTI==RTTI_UNIT)) {
+	if (heals && guardedSite) {
+		// Keep the building's AG/AA weapon mask. A damaged enemy must never
+		// trigger a repair pulse, even if it is the only occupant of a cell.
+		method=ThreatType(method | THREAT_ALLIES);
+	} else if (heals && (RTTI==RTTI_INFANTRY || RTTI==RTTI_UNIT)) {
 		method=ThreatType((RTTI==RTTI_INFANTRY ? THREAT_INFANTRY : THREAT_VEHICLES) |
 			THREAT_ALLIES | (method & (THREAT_RANGE|THREAT_AREA|THREAT_AIR)));
 	} else if (RTTI==RTTI_INFANTRY && static_cast<const InfantryClass*>(this)->Class->IsEngineer &&
@@ -4224,9 +4229,10 @@ AbstractClass * TechnoClass::Greatest_Threat(ThreatType method, Coord const & co
 		}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		// An idle repair vehicle can service anything its selected weapon
-		// reaches. Zero delegates to In_Range without starting a pursuit.
-		const bool repairGuard = RTTI == RTTI_UNIT && heals && CurrentMission == MISSION_GUARD && (method & THREAT_RANGE);
+		// The old two-cell scan never reaches outside a 3x3 depot. Use the
+		// weapon range and let In_Range validate the chosen slot as for trucks.
+		const bool repairGuard = heals && (guardedSite ||
+			(RTTI == RTTI_UNIT && CurrentMission == MISSION_GUARD && (method & THREAT_RANGE)));
 		if (repairGuard) {
 			range = 0;
 		} else

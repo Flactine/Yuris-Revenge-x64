@@ -6876,6 +6876,19 @@ FireErrorType BuildingClass::Can_Fire(AbstractClass * target, int which, bool ch
 	}
 
 	FireErrorType canfire = TechnoClass::Can_Fire(target, which, check_range);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A repair pulse is aimed at the depot's own cell. Release a healed
+	// trigger before wasting another charge. Leave explicit orders alone.
+	if (canfire == FIRE_OK && ShouldLoseTargetNow && target == TarCom && target != this) {
+		const auto* slot = Get_Class_Weapon_Data(which);
+		const auto* gun = slot ? slot->Weapon : nullptr;
+		if (gun && gun->AreaFire && gun->Attack < 0) {
+			const auto* patient = As_Techno(target);
+			if (patient && House->Is_Ally(patient) && patient->HealthRatio >= Rule->ConditionGreen)
+				return FIRE_ILLEGAL;
+		}
+	}
+#endif
 	if (canfire == FIRE_OK && Is_Turret_Equipped()) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		const auto* data=Get_Class_Weapon_Data(which);
