@@ -50,6 +50,38 @@ public:
 
     Stamp Read() const noexcept { return {ECS::WorldLifetime(), revision}; }
     OutputStamp Output() const noexcept { return {Read(), viewport}; }
+
+private:
+    // Only a sealed raster may outlive Begin. Do not make its primary a
+    // readable preview, or let a later copy inherit its presentation receipt.
+    OutputStamp previous{};
+    const Surface* previousPrimary{};
+
+public:
+    bool CanRecord() const noexcept
+    {
+        return primary && !replacing && !previousPrimary && world == ECS::WorldLifetime() && FitReady();
+    }
+
+    Stamp InFlightPixels() const noexcept
+    {
+        return previousPrimary && replacing && previous.viewport == viewport &&
+            previous.pixels.world == ECS::WorldLifetime() && previous.pixels.revision + 1 == revision
+            ? previous.pixels : Stamp{};
+    }
+
+    bool CanPresent(OutputStamp image) const noexcept
+    {
+        return image == Output() ||
+            (previousPrimary && image == previous && InFlightPixels().world);
+    }
+
+    bool RecordingTarget(const Surface* page) const noexcept
+    {
+        return page && page == previousPrimary && InFlightPixels().world;
+    }
+
+    void EndRecording() noexcept { previousPrimary = nullptr; }
     std::uint64_t Viewport() const noexcept { return viewport; }
     bool FitReady() const noexcept { return !pendingFit && !pendingView; }
 
@@ -76,7 +108,12 @@ public:
 
     void Presented(OutputStamp expected, bool tactical) noexcept
     {
-        if (expected != Output()) return;
+        if (expected != Output()) {
+            // The producer has advanced, but the exact old swap succeeded.
+            // Never acknowledge the replacement, or a changed viewport.
+            if (tactical && CanPresent(expected)) presented = expected.pixels;
+            return;
+        }
         pendingFit = false;
         // Cover() can retire the old primary and a menu can successfully
         // paint at the new size before the first new battle image exists.
@@ -91,8 +128,12 @@ public:
         Presented({Read(), target}, tactical);
     }
 
-    Stamp Begin() noexcept
+    Stamp Begin(bool recordAhead = false) noexcept
     {
+        if (recordAhead && CanRecord()) {
+            previous = Output();
+            previousPrimary = primary;
+        } else EndRecording();
         composite = primary = nullptr;
         replacing = true;
         world = ECS::WorldLifetime();
@@ -114,6 +155,7 @@ public:
     void Copied(const Surface* page, const Surface* target) noexcept
     {
         if (target && Preview(page)) {
+            EndRecording();
             primary = target;
             inputWorld = world;
             replacing = false;
@@ -146,6 +188,11 @@ public:
 
     void Forget(const Surface* page) noexcept
     {
+        if (page && page == previousPrimary) {
+            EndRecording();
+            presented = {};
+            ++revision;
+        }
         if (page && (page == composite || page == primary)) {
             if (page == composite) composite = nullptr;
             if (page == primary) {
@@ -161,6 +208,7 @@ public:
     void Cover() noexcept
     {
         // Even an open/close pair inside a callback revokes the old read.
+        EndRecording();
         primary = nullptr;
         presented = {};
         replacing = false;

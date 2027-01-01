@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/actor_submit.h"
 #include "display/game_cursor_clip.h"
 #include "display/game_display.h"
 #include "display/render_budget.h"
@@ -1310,9 +1311,10 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			}
 #if defined(YR_X64_DX11)
-			// No mouse handoff or surface acquisition yet. Only camera
-			// candidates may be staged before the previous scene is returned.
-			tick.BeforeScene(battlePresent);
+			// Capture the redraw request after input. The producer may stage
+			// camera candidates and pure TMP commands, never consume the request.
+			// GScreen still validates the actual redraw after the foreground returns.
+			tick.BeforeScene(battlePresent, Map.DirtyOnly());
 #endif
 			input_part.Next(FrameCost::InputFog);
 #endif

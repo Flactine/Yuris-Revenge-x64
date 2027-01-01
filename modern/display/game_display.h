@@ -6,6 +6,7 @@
 #include "screenshot_frame.h"
 #include "render_budget.h"
 #include <windows.h>
+#include <cstddef>
 #include <cstdint>
 
 struct ID3D11Device;
@@ -87,7 +88,7 @@ struct BattlePresentTicket {
 // Main-thread boundary that actually collected a raster. Ownership and
 // completion still use the ticket, independently of this diagnostic tag.
 enum class BattleBarrier : std::uint8_t {
-    Other, CpuAccess, Simulation, Observer, Commands, Pacing, Unlock, Handoff, Input, Scene, Count
+    Other, CpuAccess, Simulation, Observer, Commands, Pacing, Unlock, Handoff, Input, Scene, Primary, Count
 };
 
 // One exact ticket, normally drained immediately after logic. A busy
@@ -105,10 +106,17 @@ public:
     bool CanContinue() const noexcept;
     // Only for interruptible camera preparation by the window thread.
     bool HasPreparationTime() const noexcept;
+    // Offer this exact raster to the next main screen once. A skipped
+    // render leaves this tail responsible for its original ticket.
+    bool DeferToRecording() const noexcept;
     bool PassTo(BattlePresentTail& next) noexcept;
     void Finish(BattleBarrier at = BattleBarrier::Other) noexcept;
     ~BattlePresentTail() { if (work) Finish(); }
 };
+// Owner-only. No surface, mutex or D3D access is granted by a recording ticket.
+BattlePresentTicket Take_Battle_Recording(bool eligible) noexcept;
+bool Battle_Recording_Busy(BattlePresentTicket previous) noexcept;
+void Finish_Battle_Recording(BattlePresentTicket previous, std::size_t queued, bool sidebar) noexcept;
 void Finish_Battle_Present() noexcept;
 // Owner only, before taking the scene mutex for an urgent CPU access.
 // Does not paint, call DXGI Present or invoke game callbacks.

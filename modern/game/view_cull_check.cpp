@@ -1191,10 +1191,32 @@ static int CheckProgressView()
     CHECK(fallback.Draw(viewer, false, paint) && actual.empty());
     CHECK(fallback.Draw(viewer, true, paint) && actual.size() == 1);
     CHECK((actual.front() == Pip{Art::Empty,0,14,5}));
+    auto prefix = [&](Art art, int frame, int x, int y, MarkerRun run) {
+        if (art == Art::Clock || run.empty != (art == Art::Empty)) return -1;
+        const int n = run.count - 1;
+        for (int i = 0; i < n; ++i) paint(art, frame, x + run.X(i), y + run.Y(i));
+        return n;
+    };
+    ProgressView lanes(viewer);
+    lanes.Bar(Art::Extra0, false, 50, 60, 0, 0, 0, 11, 5, 0);
+    lanes.Bar(Art::Extra1, true, 50, 60, 0, 0, 0, 7, 2, 5);
+    lanes.Clock(32, 64, 42);
+    lanes.Bar(Art::Factory, true, 30, 60, 0, 0, 0, 10, 5, 2);
+    lanes.Bar(Art::Factory, true, 30, 60, 0, 0, 0, 10, 3, -1, 1);
+    for (bool background : {false, true}) {
+        actual.clear();
+        CHECK(lanes.Draw(viewer, background, paint));
+        const auto full = actual;
+        actual.clear();
+        CHECK(lanes.Draw(viewer, background, paint, prefix) && actual == full);
+    }
+    actual.clear();
+    CHECK(!lanes.Draw(other, true, paint, prefix) && actual.empty());
+    std::puts("PASS progress strips preserve partial fills, both production lanes, missing art, clock and visibility.");
     RetireWorldViews();
     other = viewer;
     other.world = WorldLifetime();
-    CHECK(!sealed.Draw(other, true, paint) && actual.size() == 1);
+    CHECK(!sealed.Draw(other, true, paint, prefix) && actual.empty());
     return 0;
 }
 
@@ -1491,6 +1513,11 @@ static int CheckRenderWalk()
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && !std::strcmp(argv[1], "--health-view")) return CheckHealthView();
+    if (argc == 2 && !std::strcmp(argv[1], "--marker-views")) {
+        CHECK(CheckHealthView() == 0);
+        return CheckProgressView();
+    }
     if (argc == 2 && !std::strcmp(argv[1], "--shape-view")) {
         CHECK(CheckShapeView() == 0);
         std::puts("PASS SHP frame table, replacement, anchoring, scaled clipping and depth plane.");

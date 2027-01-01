@@ -681,6 +681,115 @@ struct ProducerCapture {
     bool operator==(const ProducerCapture&) const = default;
 };
 
+// Only clipped row descriptors cross this boundary. No vector references,
+// material samples, raw surfaces or ring addresses survive preparation.
+struct TerrainPanRows {
+    static constexpr unsigned Capacity = 1024, MaxCuts = 64, Chunk = 64;
+    struct Cut {
+        unsigned slot, firstRow, offset, length;
+        Rect original;
+        SceneRasterMode mode;
+    };
+    std::uint64_t stream{};
+    unsigned count{}, used{}, next{};
+    Cut cuts[MaxCuts];
+    SpriteRasterRow spans[Capacity];
+
+    void Stage(unsigned slot, const SpriteRasterCommand& draw, const Rect& area, const Rect& kept,
+        std::span<const SpriteRasterRow> source) noexcept;
+    std::span<const SpriteRasterRow> Take(unsigned slot, const SpriteRasterCommand& draw) noexcept
+    {
+        if (next == count || cuts[next].slot != slot) return {};
+        const auto& cut = cuts[next++];
+        if (cut.firstRow != draw.firstRow || cut.mode != draw.mode ||
+            cut.original != Rect(draw.x, draw.y, draw.width, draw.height)) return {};
+        return {spans + cut.offset, cut.length};
+    }
+};
+
+// The producer owns this vector even while the previous scene is borrowed.
+// A crossing reserves a dense slot, but its row index and water/light origin
+// must come from the live clip. No surface, actor or worker references here.
+struct TerrainPanCommands {
+    using Edges = TerrainPanEdges<Rect>;
+    static constexpr std::size_t MaxCapacity = 2 * Edges::Limit;
+    static_assert(Edges::Limit <= 65536 && std::is_trivially_copyable_v<SpriteRasterCommand>);
+    std::vector<SpriteRasterCommand> commands;
+    std::uint16_t edges[Edges::Capacity]{};
+    unsigned crossings{};
+    std::size_t classified{};
+    std::uint64_t world{}, stream{};
+    ProducerCapture owner;
+    Rect view{0, 0, 0, 0}, destination{0, 0, 0, 0};
+    Point2D shift{0, 0};
+    std::size_t rows{}, words{}, tables{};
+
+    void Reset() noexcept
+    {
+        commands.clear();
+        classified = crossings = 0;
+    }
+
+    bool Start(const TerrainHistory& history, std::uint64_t generation, ProducerCapture capture,
+        const Rect& from, const Rect& to, std::size_t expected) noexcept
+    {
+        if (!history.id || from.Width != to.Width || from.Height != to.Height ||
+            (capture.world && (capture.world != generation || !capture.device))) return false;
+        const auto limit = (std::min)(std::size_t(Edges::Limit), history.forwarded);
+        // Leave bounded headroom for world actors and HUD. Do not retain an
+        // oversized global scene allocation as producer scratch on exchange.
+        const auto capacity = std::bit_ceil((std::min)(MaxCapacity, (std::max)(limit, expected) + 256));
+        try {
+            commands.reserve(capacity);
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+        world = generation;
+        stream = history.id;
+        owner = capture;
+        view = history.view;
+        destination = to;
+        shift = to.Top_Left() - from.Top_Left();
+        return true;
+    }
+
+    bool Append(const PendingDraw& draw, bool cut) noexcept
+    {
+        const auto& command = draw.command;
+        if (!Is_Terrain(command.mode) || command.Light_Only() || command.Has_Wake() ||
+            command.Ordered_RLE() || draw.actorPass != ECS::ActorPass::None || draw.afterWorld || draw.voxel)
+            return false;
+        if (cut) edges[crossings++] = static_cast<std::uint16_t>(commands.size());
+        commands.push_back(command);
+        commands.back().x += shift.X;
+        commands.back().y += shift.Y;
+        return true;
+    }
+
+    void Resolve(unsigned edge, const SpriteRasterCommand& command, bool kept) noexcept
+    {
+        if (edge >= crossings) return;
+        const auto slot = edges[edge];
+        if (!kept) {
+            // A transparent cut has no output slot. Do not slide or inspect
+            // the remainder here: the normal publisher handles that suffix.
+            commands.resize(slot);
+            crossings = 0;
+            return;
+        }
+        auto& output = commands[slot];
+        output = command;
+        output.x += shift.X;
+        output.y += shift.Y;
+    }
+
+    bool Matches(const TerrainHistory& history, std::uint64_t generation, ProducerCapture capture) const noexcept
+    {
+        return !commands.empty() && world == generation && owner == capture &&
+            stream == history.id && view == history.view;
+    }
+};
+
 struct FrozenScene;
 struct Batch : ProducerCommands {
     // Distinct from the window's publication. The game thread may retain
@@ -691,17 +800,71 @@ struct Batch : ProducerCommands {
     VisibleBase sidebar;
     TerrainHistory terrain;
     TerrainPanEdges<Rect> panEdges;
+    std::unique_ptr<TerrainPanRows> panRows;
+    TerrainPanCommands panCommands;
 
     template<class More>
-    void Prepare_Pan(const Rect& source, More more) noexcept
+    void Prepare_Pan(const Rect& source, More more, const Rect* destination = nullptr,
+        ProducerCapture producer = {}) noexcept
     {
-        terrain.plannedTiles = 0;
+        terrain.plannedTiles = terrain.recordedTiles = 0;
+        panCommands.Reset();
+        if (panRows) panRows->count = panRows->used = panRows->next = 0;
+        auto& totals = terrainPanTotals;
+        ++totals.requested;
         if (!terrain.tile || !terrain.forwarded || terrain.forwarded > pending.size() ||
-            bloomBackgroundLost || world != ECS::WorldLifetime()) return;
+            bloomBackgroundLost || world != ECS::WorldLifetime() || !source.Is_Valid()) {
+            ++totals.unavailable;
+            return;
+        }
+        bool recording = false;
         terrain.plannedTiles = panEdges.Prepare(source, terrain.forwarded, more, [&](unsigned i) {
+            // No allocation unless the first budget check actually succeeded.
+            if (!i && destination)
+                recording = panCommands.Start(terrain, world, producer, source, *destination, pending.size());
             const auto& draw = pending[i].command;
             return Rect(draw.x, draw.y, draw.width, draw.height);
+        }, [&](unsigned i, bool cut) {
+            if (recording) recording = panCommands.Append(pending[i], cut);
         });
+        panCommands.classified = terrain.plannedTiles;
+        totals.recorded += panCommands.commands.size();
+
+        // Geometry has priority. A shortened or invalid batch must never
+        // expose rows of the old foreground. Vertical cuts need no new rows.
+        if (!terrain.plannedTiles) {
+            ++totals.noTime;
+            return;
+        }
+        ++totals.prepared;
+        totals.tiles += terrain.plannedTiles;
+        if (!terrain.id || terrain.rows > rows.size()) return;
+        unsigned budget = 0;
+        for (unsigned edge = 0; edge < panEdges.count; ++edge) {
+            const unsigned slot = panEdges.slot[edge];
+            const auto& draw = pending[slot].command;
+            if (!Is_Terrain(draw.mode) || draw.Ordered_RLE() ||
+                std::size_t(draw.firstRow) + draw.height > terrain.rows) continue;
+            const Rect area(draw.x, draw.y, draw.width, draw.height);
+            const auto kept = Intersect(area, source);
+            if (!kept.Is_Valid() || kept.Width == area.Width || unsigned(kept.Height) > TerrainPanRows::Chunk)
+                continue;
+            const auto height = unsigned(kept.Height);
+            if (height > budget) {
+                if (!more()) break;
+                budget = TerrainPanRows::Chunk;
+            }
+            if (!panRows) {
+                panRows.reset(new (std::nothrow) TerrainPanRows);
+                if (!panRows) break;
+            }
+            if (panRows->count == TerrainPanRows::MaxCuts || height > TerrainPanRows::Capacity - panRows->used)
+                break;
+            panRows->stream = terrain.id;
+            panRows->Stage(slot, draw, area, kept, rows);
+            budget -= height;
+        }
+        if (panRows) totals.rows += panRows->used;
     }
     bool reusingTerrain = false;
     bool bloomBackgroundLost = false;
@@ -710,12 +873,13 @@ struct Batch : ProducerCommands {
     const Surface* surface = nullptr;
     const Surface* terrainSurface = nullptr;
     bool frameActive = false;
+    bool independent = false;
     bool capturing = false;
     bool capturingTerrain = false;
     ProducerCapture capture;
     // An offscreen CPU pass has no device. A revoked device-backed frame
     // retains its world until scope exit so it cannot become an offline pass.
-    bool CanPublish() const noexcept { return !capture.world || capture.Current(); }
+    bool CanPublish() const noexcept { return !independent && (!capture.world || capture.Current()); }
 };
 
 extern thread_local Batch batch;

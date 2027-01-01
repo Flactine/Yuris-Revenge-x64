@@ -5,11 +5,13 @@ param(
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$MixDirectory,
     [switch]$TerrainPlanOnly,
-    [string]$EngineSourceDirectory = (Join-Path $PSScriptRoot '../../..')
+    [string]$EngineSourceDirectory = (Join-Path $PSScriptRoot '../../..'),
+    [switch]$PanCommandsOnly
 )
 
 $ErrorActionPreference = 'Stop'
-if ($TerrainPlanOnly -and $MixDirectory) { throw '-TerrainPlanOnly uses generated map cells only.' }
+if ($TerrainPlanOnly -and $PanCommandsOnly) { throw 'Select one terrain check.' }
+if (($TerrainPlanOnly -or $PanCommandsOnly) -and $MixDirectory) { throw 'Focused terrain checks use generated map cells only.' }
 $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $out = (New-Item -ItemType Directory -Force -Path $OutputDirectory).FullName
@@ -52,6 +54,7 @@ try {
     foreach ($device in 'warp', 'hardware') {
         $options = @($device)
         if ($TerrainPlanOnly) { $options += '--terrain-plan' }
+        if ($PanCommandsOnly) { $options += '--pan-commands' }
         if ($mix) { $options += $mix }
         Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory $options
         if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) {

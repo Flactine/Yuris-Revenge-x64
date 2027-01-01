@@ -372,6 +372,8 @@ bool GameExtensions::Counters::ReturnShot(TechnoClass& unit,TechnoClass& attacke
 #include "display/water_settings.h"
 #include "display/dx11_voxel_raster.h"
 #include "game/gpu_sprite_batch.h"
+#include "game/actor_submit.h"
+#include "game/progress_submit.h"
 #include "game/building_shadow.h"
 #include "display/render_pass.h"
 #include "display/lighting_controls.h"
@@ -1989,12 +1991,12 @@ void TechnoClass::Per_Cell_Process(PCPType why)
 }
 
 #if defined(YR_X64_DX11)
-static bool Queue_Unit_Marker(Surface & target, ConvertClass & convert, ShapeSet const * shape,
-	int frame, Point2D const & point, Rect const & window, ShapeFlags_Type effect)
+static int Queue_Unit_Marker(Surface & target, ConvertClass & convert, ShapeSet const * shape,
+	int frame, Point2D const & point, Rect const & window, ShapeFlags_Type effect, YR::ECS::MarkerRun run)
 {
 	using namespace YR::Display;
 	if (&target != CompositeSurface || !Is_Sprite_Capture_Active(&target) || !DepthBuffer || !AlphaBuffer ||
-		target.Is_Direct_Draw() || (target.Is_Locked() && !PrimitiveBatchScope::Covers(&target))) return false;
+		target.Is_Direct_Draw() || (target.Is_Locked() && !PrimitiveBatchScope::Covers(&target))) return 0;
 
 	// Draw_Shape normally resolves lazy references. Load before taking any
 	// surface lock so a first-use icon also participates in the GPU pass.
@@ -2002,16 +2004,17 @@ static bool Queue_Unit_Marker(Surface & target, ConvertClass & convert, ShapeSet
 	if (shp && shp->Flags == -1) {
 		auto * ref = static_cast<SHPReference *>(shp);
 		if (!ref->Loaded) ref->Load();
-		if (!ref->Data) return true;
+		if (!ref->Data) return 1;
+		shp = ref->Data;
 	}
 	const auto marker = Describe_Hud_Shape(target, convert, shape, frame, point, window,
 		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL));
-	if (!marker) return false;
+	if (!marker) return 0;
 	const auto & area = marker->dest;
 	const auto & zb = DepthBuffer->Get_Bounds();
 	const auto & ab = AlphaBuffer->Get_Bounds();
 	if (Intersect(area, Rect(0, zb.Y, zb.Width, zb.Height)) != area ||
-		Intersect(area, Rect(0, ab.Y, ab.Width, ab.Height)) != area) return false;
+		Intersect(area, Rect(0, ab.Y, ab.Width, ab.Height)) != area) return 0;
 
 	// HUD shapes never test or write world depth. Signed -1 passes even Z=0
 	// on both the GPU and ordered replay. Plain pips ignore the light plane.
@@ -2028,7 +2031,7 @@ static bool Queue_Unit_Marker(Surface & target, ConvertClass & convert, ShapeSet
 		// palette and lighting remap. Only the Z-read variant exposes them.
 		const auto * lit = dynamic_cast<BlitTransXlatAlphaZRead<unsigned short> const *>(
 			convert.Blitter_From_Flags(ShapeFlags_Type(SHAPE_ALPHA | SHAPE_ZREAD)));
-		if (!lit) return false;
+		if (!lit) return 0;
 		draw.input.shadeTable = lit->Gpu_Alpha_Table(1000);
 		draw.input.palette = lit->Gpu_Palette();
 		draw.view.paletteSize = lit->Gpu_Palette_Size();
@@ -2036,7 +2039,7 @@ static bool Queue_Unit_Marker(Surface & target, ConvertClass & convert, ShapeSet
 		draw.view.mode = SceneRasterMode::ShadowSprite;
 		draw.view.tint = DSurface::Get_Halfbright_Mask();
 	} else if (effect != SHAPE_NORMAL) {
-		return false;
+		return 0;
 	}
 	draw.input.encoded = marker->pixels;
 	draw.view.indexStride = marker->sourceStride;
@@ -2045,15 +2048,15 @@ static bool Queue_Unit_Marker(Surface & target, ConvertClass & convert, ShapeSet
 	// row, with no row index. Stop at the first visible row, as RLE_Blit does.
 	for (int skip = marker->topSkip; skip > 0; --skip) {
 		const int size = draw.input.encoded[0] | (draw.input.encoded[1] << 8);
-		if (size < 3) return false;
+		if (size < 3) return 0;
 		draw.input.encoded += size;
 	}
 
 	SpriteCaptureGuard capture(target, true);
-	if (!capture) return false;
+	if (!capture) return 0;
 	draw.target.dest = &target;
 	draw.target.destPixels = static_cast<unsigned short *>(target.Lock(area.Top_Left()));
-	if (!draw.target.destPixels) return false;
+	if (!draw.target.destPixels) return 0;
 	draw.view.pitch = target.Stride();
 	draw.view.x = area.X;
 	draw.view.y = area.Y;
@@ -2064,44 +2067,61 @@ static bool Queue_Unit_Marker(Surface & target, ConvertClass & convert, ShapeSet
 	draw.target.alpha = reinterpret_cast<unsigned short *>(Shroud_Offset(*AlphaBuffer, {area.X, area.Y - ab.Y},
 		area.Width, area.Height, true));
 	draw.view.alphaStride = AlphaBuffer->Get_Buffer_Width();
-	const bool queued = Try_Queue_Sprite(draw);
+	// A pair of full, unclipped endpoints proves the whole monotone run.
+	// A cropped stamp may have the same size as another frame, so never
+	// infer its source dimensions from the clipped draw or a previous tick.
+	bool whole = false;
+	if (run.count >= 2 && run.count <= YR::ECS::MarkerRun::Limit && effect == SHAPE_NORMAL &&
+		!marker->topSkip && !marker->leadSkip && typeid(target) == typeid(DSurface)) {
+		const auto full = shp->GetFrameBounds(frame);
+		const auto last = area + Point2D(run.X(run.count - 1), run.Y(run.count - 1));
+		whole = full.Width == area.Width && full.Height == area.Height &&
+			Intersect(last, Intersect(window, target.Get_Rect())) == last &&
+			Intersect(last, Rect(0, zb.Y, zb.Width, zb.Height)) == last &&
+			Intersect(last, Rect(0, ab.Y, ab.Width, ab.Height)) == last;
+	}
+	const int queued = whole ? Queue_Marker_Run(draw, run) : int(Try_Queue_Sprite(draw));
 	target.Unlock();
 	if (queued) convert.Set_Remap(nullptr);
 	return queued;
 }
 
 #include "game/extensions/visible_art.h"
-static void Draw_Unit_Marker(ConvertClass & convert, ShapeSet const * shape, int frame, Point2D const & point,
-	Rect const & window, ShapeFlags_Type effect = SHAPE_NORMAL, int height_offset = 0)
+static int Draw_Unit_Marker(ConvertClass & convert, ShapeSet const * shape, int frame, Point2D const & point,
+	Rect const & window, ShapeFlags_Type effect = SHAPE_NORMAL, int height_offset = 0, YR::ECS::MarkerRun run = {})
 {
-	if (Queue_Unit_Marker(*LogicalSurface, convert, shape, frame, point, window, effect)) return;
+	if (const int queued = Queue_Unit_Marker(*LogicalSurface, convert, shape, frame, point, window, effect, run))
+		return queued;
 	YR::Common::LocalCanvas(LogicalSurface, window).Image(&convert, shape, frame, point,
 		ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | effect), height_offset);
+	return 1;
+}
+
+void YR::Display::ProgressMaterials::Draw(const ECS::ProgressView& view, const Rect& clip) const
+{
+	using ECS::ProgressArt;
+	const auto* pip = shapes[unsigned(ProgressArt::Empty)];
+	const bool background = pip && pip->Get_Count() > 0;
+	const auto paint = [&](ProgressArt slot, int frame, int x, int y) {
+		const auto* shape = shapes[unsigned(slot)];
+		if (slot == ProgressArt::Clock)
+			Draw_Unit_Marker(*SidebarDrawer, shape, frame, Point2D(x, y), clip, SHAPE_TRANSLUCENT50);
+		else
+			Draw_Unit_Marker(*NormalDrawer, shape, frame, Point2D(x, y), clip);
+	};
+	const auto current = CurrentBattleView();
+	if (collectingActorCommands) {
+		view.Draw(current, background, paint, [&](ProgressArt slot, int frame, int x, int y, ECS::MarkerRun run) {
+			return Draw_Unit_Marker(*NormalDrawer, shapes[unsigned(slot)], frame, Point2D(x, y), clip,
+				SHAPE_NORMAL, 0, run);
+		});
+	} else {
+		view.Draw(current, background, paint);
+	}
 }
 
 namespace {
 using YR::ECS::ProgressArt;
-
-// SHP bindings stay on the render owner only until Draw_Unit_Marker returns.
-// Sprite submission retains resources under its own existing lifetime rules.
-struct ProgressMaterials {
-	const ShapeSet* shapes[unsigned(ProgressArt::Count)]{};
-	const ShapeSet*& operator[](ProgressArt slot) noexcept { return shapes[unsigned(slot)]; }
-};
-
-void Submit_Status_Progress(const YR::ECS::ProgressView& view, const ProgressMaterials& materials,
-	const Rect& clip)
-{
-	const auto* pip = materials.shapes[unsigned(ProgressArt::Empty)];
-	view.Draw(YR::Display::CurrentBattleView(), pip && pip->Get_Count() > 0,
-		[&](ProgressArt slot, int frame, int x, int y) {
-			const auto* shape = materials.shapes[unsigned(slot)];
-			if (slot == ProgressArt::Clock)
-				Draw_Unit_Marker(*SidebarDrawer, shape, frame, Point2D(x, y), clip, SHAPE_TRANSLUCENT50);
-			else
-				Draw_Unit_Marker(*NormalDrawer, shape, frame, Point2D(x, y), clip);
-		});
-}
 
 void Draw_Status_Progress(const TechnoClass& unit, const Rect& clip)
 {
@@ -2143,7 +2163,7 @@ void Draw_Status_Progress(const TechnoClass& unit, const Rect& clip)
 	Point2D point;
 	if (!YR::Display::ProjectObject(unit, unit.Center_Coord(), point)) return;
 	YR::ECS::ProgressView view(viewer);
-	ProgressMaterials materials;
+	YR::Display::ProgressMaterials materials;
 	const auto* pip = static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes);
 	materials[ProgressArt::Empty] = pip;
 	auto anchor = point;
@@ -2184,7 +2204,7 @@ void Draw_Status_Progress(const TechnoClass& unit, const Rect& clip)
 			view.Bar(ProgressArt::Factory, true, anchor.X, anchor.Y, delta, factory.x, factory.y,
 				factory.length, factory.filled[i], top ? factory.frame : -1, i);
 	}
-	if (!view.Empty()) Submit_Status_Progress(view, materials, clip);
+	if (!view.Empty()) materials.Draw(view, clip);
 }
 } // namespace
 #endif
@@ -2256,7 +2276,7 @@ void Submit_Health_Board(const HealthView& view, const ShapeSet* board, const Re
 
 void Submit_Health_Pips(const HealthView& view, const ShapeSet* pip, int frame, int fill, const Rect& clip)
 {
-	view.Draw(YR::Display::CurrentBattleView(), frame, fill, [&](int image, int x, int y, int column, int count) {
+	const auto paint = [&](int image, int x, int y, int column, int count) {
 #if defined(YR_X64_DX11)
 		Draw_Unit_Marker(*NormalDrawer, pip, image, Point2D(x, y), clip,
 			GameExtensions::Battle::Marker::LastPip(fill, column, count));
@@ -2264,7 +2284,17 @@ void Submit_Health_Pips(const HealthView& view, const ShapeSet* pip, int frame, 
 		Draw_Shape(*LogicalSurface, *NormalDrawer, pip, image, Point2D(x, y), clip,
 			ShapeFlags_Type(SHAPE_WIN_REL | SHAPE_CENTER));
 #endif
-	});
+	};
+	const auto current = YR::Display::CurrentBattleView();
+#if defined(YR_X64_DX11)
+	if (YR::Display::collectingActorCommands) {
+		view.Draw(current, frame, fill, paint, [&](int image, int x, int y, YR::ECS::MarkerRun run) {
+			return Draw_Unit_Marker(*NormalDrawer, pip, image, Point2D(x, y), clip, SHAPE_NORMAL, 0, run);
+		});
+		return;
+	}
+#endif
+	view.Draw(current, frame, fill, paint);
 }
 
 void Draw_Native_Health(const TechnoClass& actor, const HealthView& view, double ratio, int frame, const Rect& clip)

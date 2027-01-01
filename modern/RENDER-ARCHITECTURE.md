@@ -32,7 +32,7 @@
 <a id="ecs-render-plan"></a>
 ## ECS 与渲染联合重构
 
-**当前进度**　[飞机](#ecs-air-frame)、[载具、步兵](#ecs-vehicle-frame)、[建筑动态部件](#ecs-site-frame)、[动画和粒子](#ecs-effects-frame)、[扩展图块](#ecs-extension-frame)、[弹体、体素碎片和波束](#ecs-ordnance-frame)与[战场前景](#ecs-foreground-frame)通过离线封帧和跨线程绘制。[静态楼体](#ecs-static-frame)保留地形版本，区分实际视野和迷雾记忆。[可见对象、设备归属和跨帧准备](#ecs-presentation)已接入第一批实际路径。普通单位与飞机复用同一份投影输入，建筑的下一时段阴影和[战场分箱](#world-geometry)可以与模拟重叠。[地形版本](#terrain-versions)可跨软件回放保留，封帧时与深度、透明度和体素分开移交。[前景、侧栏与 HUD](#scene-layer-handoff)已能区分局部替换、帧归还和显示失效。[读屏与页面切换](#ecs-transition-frame)已区分存档预览、窗口重绘和待提交画面。[观察者视角](#ecs-observer-frame)切换时，小地图、侧栏和输入按新画面交接。符合条件的战场可以把离屏光栅化交给辅助线程，游戏线程同时推进模拟。新增[跨帧交接](#ecs-cross-tick-frame)实验，可让一个仍在忙的任务与[下一帧输入](#ecs-input-frame)、[地形平移和脏区计算](#ecs-terrain-plan)、[建筑候选准备](#ecs-building-camera)和[地面图层排除](#ecs-ground-camera)重叠。显式启用 ECS 时还可复用[地面类别](#ecs-ground-roles)、[地图行范围](#ecs-terrain-bands)及[地格投影](#ecs-terrain-point)，并将[迟到请求](#ecs-terrain-requests)按[统一合并规则](#ecs-terrain-merge)交给下一轮。[平移交接](#ecs-terrain-handoff)、[画面归还](#ecs-plane-return)、[在途任务归属](#ecs-raster-owner)、[扩展读屏](#ecs-observer-read)和[切回 CPU](#ecs-software-handoff)已有定向验证。上一帧仍在忙时还可准备[地面图层两端](#ecs-ground-edges)。[建筑位置](#ecs-building-pages)和[地面视口](#ecs-object-camera)可跨镜头复用，并按[读档和录像跳转](#ecs-view-retirement)更新。[建筑变更](#ecs-building-events)、[重绘查询](#ecs-building-probe)和[移入画面](#ecs-ground-margin)复用原有槽位顺序。[图层变更](#ecs-layer-mutations)、[临时镜头](#ecs-nested-camera)、[前景身份](#ecs-actor-recovery)、[观察者切换](#ecs-observer-flight)、[鼠标与框选](#ecs-hit-ownership)、[绘制中增删](#ecs-render-walk)、[标记回调](#ecs-marker-walk)、[窗口交接](#ecs-viewport-window)、[战场缩放](#ecs-viewport-camera)、[手势归属](#ecs-viewport-input)、[设备恢复](#ecs-viewport-device)和[原生点击队列](#ecs-viewport-queue)已接入绘制生命周期。有跨帧余量时还可提前准备[动态单位中心投影](#ecs-mobile-projection)。[载具车身选帧](#ecs-vehicle-shape)、[普通 SHP 取样](#ecs-shape-sample)和[深度图交接](#ecs-shape-depth)在实际绘制处完成。[任务归还](#ecs-raster-return)按发生阶段汇总。[坐标回调](#ecs-coordinate-lifetime)返回后先确认对象仍在当前图层。[图层撤出](#ecs-layer-departure)与[选择视野](#ecs-hit-audience)共用当前画面条件。[移动中心](#ecs-mobile-center)、[地面重新入镜](#ecs-ground-reentry)和[战术标记](#ecs-tactical-markers)复用已有遍历。[连线绘制](#ecs-link-packets)使用数值输入，[关联复核](#ecs-link-read)阻止撤销后残留。[行动线和意图线](#ecs-order-links)共用终点判断。[规划路径](#ecs-plan-sheet)、[航点](#ecs-waypoint-view)、[地表闪光](#ecs-terrain-sparkles)、[范围圈](#ecs-indicator-raster)、[放置光标](#ecs-placement-grid)和[可建范围](#ecs-placement-range)已接入。[点选](#ecs-pointer-map)、[规划](#ecs-pointer-plans)与[快捷栏](#ecs-pointer-controls)按显示结果处理输入，[命令预览](#ecs-pointer-actions)和[战场提示](#ecs-pointer-tips)覆盖同步回调。新接入的[地形、建筑](#ecs-producer-scans)和[飞行特效](#ecs-producer-effects)在旧任务仍忙时准备投影。录制命令时[验证设备与发布版本](#ecs-producer-capture)。[地形保留命令](#ecs-producer-terrain)与新前景按命令边界分开，复用通过验证的瓦片。默认保持同步。[1080P 短局对照](#handoff-comparison)测到建筑投影的主线程耗时下降，尚未证实整局提速。
+**当前进度**　[飞机](#ecs-air-frame)、[载具、步兵](#ecs-vehicle-frame)、[建筑动态部件](#ecs-site-frame)、[动画和粒子](#ecs-effects-frame)、[扩展图块](#ecs-extension-frame)、[弹体、体素碎片和波束](#ecs-ordnance-frame)与[战场前景](#ecs-foreground-frame)通过离线封帧和跨线程绘制。[静态楼体](#ecs-static-frame)保留地形版本，区分实际视野和迷雾记忆。[可见对象、设备归属和跨帧准备](#ecs-presentation)已接入第一批实际路径。普通单位与飞机复用同一份投影输入，建筑的下一时段阴影和[战场分箱](#world-geometry)可以与模拟重叠。[地形版本](#terrain-versions)可跨软件回放保留，封帧时与深度、透明度和体素分开移交。[前景、侧栏与 HUD](#scene-layer-handoff)已能区分局部替换、帧归还和显示失效。[读屏与页面切换](#ecs-transition-frame)已区分存档预览、窗口重绘和待提交画面。[观察者视角](#ecs-observer-frame)切换时，小地图、侧栏和输入按新画面交接。符合条件的战场可以把离屏光栅化交给辅助线程，游戏线程同时推进模拟。新增[跨帧交接](#ecs-cross-tick-frame)实验，可让一个仍在忙的任务与[下一帧输入](#ecs-input-frame)、[地形平移和脏区计算](#ecs-terrain-plan)、[建筑候选准备](#ecs-building-camera)和[地面图层排除](#ecs-ground-camera)重叠。显式启用 ECS 时还可复用[地面类别](#ecs-ground-roles)、[地图行范围](#ecs-terrain-bands)及[地格投影](#ecs-terrain-point)，并将[迟到请求](#ecs-terrain-requests)按[统一合并规则](#ecs-terrain-merge)交给下一轮。[平移交接](#ecs-terrain-handoff)、[画面归还](#ecs-plane-return)、[在途任务归属](#ecs-raster-owner)、[扩展读屏](#ecs-observer-read)和[切回 CPU](#ecs-software-handoff)已有定向验证。上一帧仍在忙时还可准备[地面图层两端](#ecs-ground-edges)。[建筑位置](#ecs-building-pages)和[地面视口](#ecs-object-camera)可跨镜头复用，并按[读档和录像跳转](#ecs-view-retirement)更新。[建筑变更](#ecs-building-events)、[重绘查询](#ecs-building-probe)和[移入画面](#ecs-ground-margin)复用原有槽位顺序。[图层变更](#ecs-layer-mutations)、[临时镜头](#ecs-nested-camera)、[前景身份](#ecs-actor-recovery)、[观察者切换](#ecs-observer-flight)、[鼠标与框选](#ecs-hit-ownership)、[绘制中增删](#ecs-render-walk)、[标记回调](#ecs-marker-walk)、[窗口交接](#ecs-viewport-window)、[战场缩放](#ecs-viewport-camera)、[手势归属](#ecs-viewport-input)、[设备恢复](#ecs-viewport-device)和[原生点击队列](#ecs-viewport-queue)已接入绘制生命周期。有跨帧余量时还可提前准备[动态单位中心投影](#ecs-mobile-projection)。[载具车身选帧](#ecs-vehicle-shape)、[普通 SHP 取样](#ecs-shape-sample)和[深度图交接](#ecs-shape-depth)在实际绘制处完成。[任务归还](#ecs-raster-return)按发生阶段汇总。[坐标回调](#ecs-coordinate-lifetime)返回后先确认对象仍在当前图层。[图层撤出](#ecs-layer-departure)与[选择视野](#ecs-hit-audience)共用当前画面条件。[移动中心](#ecs-mobile-center)、[地面重新入镜](#ecs-ground-reentry)和[战术标记](#ecs-tactical-markers)复用已有遍历。[连线绘制](#ecs-link-packets)使用数值输入，[关联复核](#ecs-link-read)阻止撤销后残留。[行动线和意图线](#ecs-order-links)共用终点判断。[规划路径](#ecs-plan-sheet)、[航点](#ecs-waypoint-view)、[地表闪光](#ecs-terrain-sparkles)、[范围圈](#ecs-indicator-raster)、[放置光标](#ecs-placement-grid)和[可建范围](#ecs-placement-range)已接入。[点选](#ecs-pointer-map)、[规划](#ecs-pointer-plans)与[快捷栏](#ecs-pointer-controls)按显示结果处理输入，[命令预览](#ecs-pointer-actions)和[战场提示](#ecs-pointer-tips)覆盖同步回调。新接入的[地形、建筑](#ecs-producer-scans)和[飞行特效](#ecs-producer-effects)在旧任务仍忙时准备投影。录制命令时[验证设备与发布版本](#ecs-producer-capture)。[地形保留命令](#ecs-producer-terrain)与新前景按命令边界分开，复用通过验证的瓦片。镜头移动时可以提前[筛出边缘瓦片](#ecs-producer-edges)、[裁切地形行](#ecs-producer-rows)、[录制可直接发布的命令](#ecs-producer-block)。余下时间和[控帧前的光栅等待](#ecs-actor-pacing)还能准备[图块与状态条](#ecs-actor-commands)，并在显示关闭时[汇总实际复用量](#ecs-producer-pan-counts)。载具可把[本次落点](#ecs-voxel-rows)与共享模型分开处理。迷雾重绘可复用[镜头附近的记录](#ecs-frozen-fog)。[双帧并行录制](#ecs-double-frame)默认在符合条件的本地限速 DX11 硬件战场开启，允许在上一帧仍在绘制时录制下一帧原生命令。[1080P 短局对照](#handoff-comparison)测到建筑投影的主线程耗时下降，尚未证实整局提速。
 
 **执行顺序**　A 至 G 先打通完整的战场路径。H 集中验证，I 再优化。开发期只做与改动直接相关的编译和正确性检查，保留必要的计数。无须为每个模块重复跑长局或证明单项提速。R0 至 R7 保留作既有工作和证据索引。
 
@@ -1647,7 +1647,179 @@ Ryzen 9 9955HX、RTX 5060 Laptop、全画质，模拟和绘制辅助线程上限
 
 日志在 `build/render-arch-v145/render-architecture/world-raster/`。设备及投影专项为 `ecs-bridge-views-recording-*`，最终构建为 `ecs-bridge-terrain-attach-release.log`，地形、表面、封帧、跨帧和命令专项为 `ecs-bridge-views-terrain-attach-*`。早期一次跨帧检查在编译期间改变了投影表布局，旧对象与新头文件混用后出现断言及堆错误。重建相关对象并固定输入后通过。第八十九批记录的单次设备检查访问冲突未能复现，仍待实机观察。以上未运行长局、真实双扩展或全量回归。本轮未改动公开接口、存档和同步格式。
 
-**当前优先级**　F 接下来分离镜头平移的命令裁切准备与实际颜色、深度和透明度环写入。默认同步绘制，跨帧任务至多一个在途，普通主画面录制前仍要等待归还。H、I 与 E13 共用实机对局、录像和性能对照。
+<a id="ecs-producer-edges"></a>
+
+### 2027-01-01　第九十七批，镜头平移的边缘瓦片
+
+[战场准备](../src/tactical.cpp)先处理局部重绘、建筑和移动对象。如果前一帧仍在绘制且本次有有效平移，[录制端](game/gpu_sprite_state.h)再从已确认的连续 TMP 命令中，按原顺序[找出跨越保留区域边界的矩形](game/terrain_plan.h)。这一阶段没有访问原生像素、深度与透明度环或设备上下文。
+
+[实际平移](game/gpu_sprite_batch.cpp)重新检查来源、裁切框和可用命令范围，先检查剩余的边缘候选，再从未准备的位置接续。局部回放截短对应范围，窗口变化、换局、新背景和整幅重绘会让过期结果失效。裁切仍以当下有效的地形行和掩码为准。颜色绑定和深度、透明度环仍在旧画面归还后处理。详见[工作量上限](PERFORMANCE.md#ecs-terrain-edges)。
+
+**定向验证**　v145 x64 Release 通过启动导入、内嵌着色器、DPI 和产物校验。此批 SHA-256 为 `8BC4B572863FA8F9E414AB31C9BE01B2E97B68408F85659183533A56E46A5378`。
+
+- [数值检查](game/ground_redraw_check.cpp)对照 79,076 个矩形，包含负坐标、四向平移、预算中断、候选区满和中途撤销。
+- [地形回放](display/check/terrain_smudge_check.cpp)在硬件与 WARP 上对照 CPU。包括 148 帧往返、错误来源、预算耗尽、岸线裁切和脏区变化。两端的镜头交接检查均为 RGB、Z、透明度零差异。
+- [跨帧专项](display/check/cross_tick_check.inc)在硬件上保留真实在途任务，连续两次调用平移准备入口，核对左右边候选、原命令、行、素材、查表数据、两张 CPU 页和两个环。归还后计划仍可用。首次检查放在已打开的输入窗口内，无法再启动独立帧，调整检查顺序后通过。硬件和 WARP 都覆盖跨帧归还和输入，运行前后 15 个输入的哈希一致。WARP 不开启硬件场景录制。隐藏窗口没有运行完整的 `GScreen::Render`，自动进入局部重绘的频率留待实机确认。
+
+日志在上述目录的 `ecs-bridge-pan-edges-release.log` 和 `ecs-bridge-views-pan-edges-{values,ground,handoff,cross}.log`。
+
+<a id="ecs-producer-rows"></a>
+
+### 2027-01-01　第九十八批，提前计算横向裁切的地形行
+
+[地形录制端](game/gpu_sprite_state.h)继续用边缘候选的提交顺序。横向裁切改变每行起点、宽度、图片偏移、深度偏移和水面掩码位。现在可以在旧帧绘制期间按现有算法算好这些值。旧帧使用的是已发布的数据，游戏线程只读自己保留的命令和行。暂存区不引用向量内部地址。垂直裁切沿用已有行，依赖前序像素的 RLE 继续等画面归还。
+
+[现场复制](game/gpu_sprite_batch.cpp)核对当前的来源矩形、地形版本、命令序号、位置、大小、起始行和绘制模式。只有命令仍在有效范围内，且满足原覆盖、目标、镜像和行预算要求，才把暂存行一次追加到队列。推迟到此时才调整颜色地址、深度和透明度指针。超出准备预算、版本失效或没有暂存区时，沿用即时计算。追加失败仍可撤回并按原顺序在 CPU 绘制。工作量与内存见[裁切上限](PERFORMANCE.md#ecs-terrain-rows)。
+
+<a id="ecs-producer-pan-counts"></a>
+
+### 2027-01-01　第九十九批，分开记录准备量与使用量
+
+启用调试日志后，若本次显示期间出现过跨帧输入或平移准备请求，[关闭显示](display/game_display.cpp)时会在现有日志中追加一行 `world-pan`。按显示实例汇总，重新启动显示时重新计数。用同一段的 `world-overlap` 判断是否有跨帧机会。若连机会都没有，先核对运行模式和交接条件。
+
+| 字段 | 如何解读 |
+| --- | --- |
+| `requested`、`unavailable`、`no_time`、`prepared` | 进入边缘准备的请求总数，等于后三项之和。三种结果分别为来源不可用、第一段开始前已没有余量、至少分类了一条命令。部分完成计入最后一项 |
+| `selections`、`reused` | 实际进入平移选择的次数和其中采纳提前分类的次数。两者都可以包含随后因锁面失败等原因未显示的工作 |
+| `tiles`、`used_tiles` | 提前分类的连续 TMP 命令总数，以及现场免于再次逐条筛选的数量。包含完全保留和完全丢弃的命令 |
+| `rows`、`used_rows` | 提前完成的横向裁切行数，以及实际追加到录制队列的行数。只有垂直裁切时两者可以同时为零 |
+| `recorded_commands`、`accepted_commands`、`moved_commands` | 第一百批起依次记录提前写入的候选命令数、正式发布时接收的命令数，以及其中直接移交数组的命令数。接收量减去移交量是保留原分配并连续复制的数量。计数发生在组装命令时，后续提交失败也会计入 |
+
+判断时使用同一台设备和相同的镜头轨迹。请求可以被更新的镜头替换，提前算好的结果也可能被临时读屏截短，因此这些比例不能直接换算成帧率或节省的毫秒。
+
+**第九十八、九十九批定向验证**　最终 v145 x64 Release 经启动导入、内嵌着色器、DPI 和 SHA-256 校验，成品为 `D4161A5E875F77CDDC6495C2F446E91DE7295E205022D9EEDE2CD1B264660896`。
+
+- [在途任务](display/check/cross_tick_check.inc)在硬件上保留旧帧，连续准备左右两个裁切方案。确认旧命令、原始行、颜色页、深度及透明度不变。归还同一任务后走 `Begin_Terrain_Frame` 和 `Pan_Terrain_Frame`，核对三条命令的位置、目标和真正追加的 29 行。两次准备共 58 行，只有最终的 29 行计入使用量。跨帧输入和关闭显示清零检查在硬件与 WARP 下均通过，运行前后核对了 17 个文件。
+- [地形专项](display/check/terrain_smudge_check.cpp)在硬件与 WARP 覆盖共享行和混合海岸、预算中止、容量、重排、命令身份变化及 148 帧往返。提前准备三个地块后用 CPU 读取最后一个，实际复用了两个地块的分类和一处裁切。原生 `Scroll_Map` 经 `Tactical::AI` 产生预期位移，二次移动撤销过期计划。84 组交接对照的 RGB、深度和透明度差异均为零。
+- [有序 RLE](display/check/check_rle_warp.ps1)使用 `-UseGameShaders` 验证裁切拆分后的回退路径。两种设备都覆盖四边裁切、交叠绘制、锁面失败、65,664 个隐藏像素及回滚。
+
+构建及测试日志在 `build/render-arch-v145/render-architecture/world-raster/` 下的 `ecs-bridge-pan-use-release.log`、`ecs-bridge-views-pan-use-{ground,handoff,live}.log` 和 `ecs-bridge-views-pan-rows-ordered.log`。以上检查验证了计数来源与关闭时清零。未在实际对局中采集日志，没有验证完整主循环自动进入此路径的频率、双扩展实机行为或整局收益。
+
+<a id="ecs-producer-block"></a>
+
+### 2027-01-01　第一百批，平移地形独立录制
+
+上一帧仍占用绘制设备时，[游戏线程](game/gpu_sprite_state.h)利用边缘筛选的同一次访问，将完整保留的地形瓦片写成平移后的 `SpriteRasterCommand`。完全移出屏幕的命令不占位置。裁到边缘的命令先留位置，等原生复制确认覆盖后再填写实际行号、水面和光照偏移。若裁到的部分完全透明，从这个位置起交给原发布过程。遇到已由 CPU 解析光照的命令、对象绘制、尾流、有序 RLE 或前景切换时停止扩展该段。原始队列仍可供读屏或软件回放。
+
+[发布端](game/gpu_sprite_batch.cpp)先处理已有命令复用、颜色与深度平面和只读素材。确认来源与目标、视口、当前对局、设备、地形版本及素材范围后，才接收一比一可见复制中仍有效的开头一段。通常直接交换数组，随后接着录制其余地形、印痕、单位及界面。已发布的旧命令优先。新位置使用新的命令版本，重复发布沿用已经确认的版本。暂存分配失败、切换设备或版本失配时，正常复制仍可完成。详见[预算、内存与复制](PERFORMANCE.md#ecs-terrain-command-block)。
+
+### 2027-01-01　第一百零一批，输入结束时的重绘请求
+
+[主循环](../src/mainloop.cpp)在输入结束时读取 `Map.DirtyOnly()`，经 [BattleTick](game/battle_tick.inc) 把这一次的重绘请求交给[视野准备](../src/tactical.cpp)。只有当前周期仍可延续、镜头发生局部位移且准备时间尚未用完时，才尝试录制平移命令。全量重绘和静止镜头跳过这一段。准备不清除重绘请求。后续画面所属方、镜头、设备、地形或缓冲区发生变化时，正式绘制仍有权撤销准备结果。
+
+### 2027-01-01　第一百零二批，局部读回与同一批命令的交接
+
+[地形记录](game/gpu_terrain_history.h)在平移前按原命令序号限制可用部分。屏幕外的地块已被剔除，原序号未必等于最终位置。现在按第一个发生变化的原序号拆开原有的平移整理，第一段整理完就得到保留数量，然后继续处理第二段。两个范围互不重叠。后续的 CPU 读屏、素材重排、丢失表面或跳过可见复制可以继续缩短或撤销这段命令。
+
+**专项验证**　最终 v145 x64 Release 通过启动导入、内嵌着色器、DPI 和 SHA-256 校验。成品为 `49B08CDC561295032954933BF227318F74C1EE2D37BA1EE310D44E1BC69AC86F`。
+
+| 检查 | 结果 |
+| --- | --- |
+| [在途帧到可见画面](display/check/cross_tick_check.inc) | 在硬件上保留上一帧，输入全量请求和两次反向平移。核对旧帧、原命令、行及像素不变。归还后经原生 `Tactical::Render(DRAW_PASS_PAN)`、背景复制、可见复制和重复发布，同一数组的三条命令与现场逐字节相同，仅接收一次。最后读回绿色像素 |
+| [主循环边界](display/check/battle_tick_check.cpp) | 硬件和 WARP 验证静止、全量、局部移动及无保留地形的回退。运行前后核对 23 个输入。隐藏窗口显式提供两种重绘请求，未运行整套地图界面。WARP 没有单独录制设备的路径 |
+| [候选顺序](game/ground_redraw_check.cpp) | `--terrain-edges` 对照 79,076 个矩形，40,419 个相交候选的原序号及是否需要裁切全部吻合 |
+| [地形与回放](display/check/terrain_smudge_check.cpp) | 硬件和 WARP 覆盖局部读回、丢弃的矩形、透明边角、改目标、超时、光照及对象分界、印痕和方向反转。原生平移交接共 84 组，RGB、深度和透明度均无差异 |
+| [仅测平移命令](display/check/check_terrain_smudge.ps1) | `-PanCommandsOnly` 在硬件与 WARP 下分别测试 RLE 和未压缩印痕。暂存容量不足时原发布端保留数组。故意写错已过期命令的位置，再改变其设备代号或所需素材行数，GPU 和原生回放均与基准一致 |
+| [整帧交接](display/check/check_battlefield_anim.ps1) | 第一百零一批以 `-UseGameShaders -Fixture dx11_scene_planes_check -WorldFrameOnly` 覆盖硬件和 WARP 的版本复用、前景、遮罩、侧栏、读回和失败重试。第一百零二批仅改变平移整理，复验相应地形和跨帧路径 |
+
+日志位于 `build/render-arch-v145/render-architecture/world-raster/`，构建为 `ecs-bridge-pan-split-release.log`，专项为 `ecs-bridge-views-pan-` 加 `end-live.log`、`end-geometry.log`、`end-commands.log`、`split-ground.log`、`split-handoff.log`、`block-world.log`。尚未测量真实地图自动触发比例、双扩展联用和整局性能。这三批不更改存档、同步格式或对外 DLL 接口。
+
+<a id="ecs-actor-commands"></a>
+
+### 2027-01-01　第一百零三至一百零八批，状态条与战场图块
+
+[战场循环](game/battle_tick.inc)在归还旧画面前调用[视口准备](../src/tactical.cpp)。在途任务仍忙、设备仍有效且之前的地形和投影准备做完后，游戏线程利用余下时间把上次绘制提出的需求写成相对命令。不访问旧画面的对象、像素或命令。真正绘制时用当前对局和设备领取一次，地址、视野、调色板、发光、深度缓冲位置及扩展决定都在当前调用取值。
+
+| 批次 | 完成范围 | 保留的约束 |
+| --- | --- | --- |
+| 103 | [血条](game/ecs/health_view.h)与[横向、斜向连续格](game/ecs/marker_run.h) | 同一段只取首格的材质和行。每个位置仍是独立命令，跨过裁剪边缘、透明尾格和多排血条沿用逐格路径。中途停止时只补剩下的格子 |
+| 104 | [活动图块](game/ecs/actor_sprite.h)与[相对行](game/gpu_actor_rows.h) | 只保留几何与深度相位。换帧、易主、移动、换色和卸载后不引用旧素材。一次只查询两个位置，准备未完成时使用普通录制 |
+| 105 | [工厂出厂](display/voxel-check/unit_voxel_check.cpp)时的大门与地面阴影 | 进出厂车辆、炮塔和炮管保持各自的 VXL 提交方式。门的损伤帧、投影和维修标记按原生次序出现在它们前后 |
+| 106 | [动画与粒子](display/check/actor_effects_check.inc) | 核对烟雾透明度、投影、遮蔽、精细度和越界。可见性和混合方式由当次绘制选择 |
+| 107 | [驻留计时条和工厂进度](game/ecs/progress_view.h) | [状态采集](../src/techno.cpp)先完成扩展调用及权限检查，再绑定素材。填充部分与空槽分开处理。两条产线可有不同长度，缺少顶层图也不挪动空槽。时钟单独绘制 |
+| 108 | [地面与空中弹体](display/check/airborne_sprite_check.cpp) | 弹体和投影分别提交。弹体消失或越过视野边缘后，不继续绘制上次的完整图块 |
+
+[准备成本与上限](PERFORMANCE.md#ecs-actor-commands)包括新申请的空间、准备量、实际采用量和回退条件。没有新增对象遍历、后台队列或对局中逐帧日志。进度条专项的 31 个位置仍按顺序提交，其中 23 个复用了首格，共少写 92 条行描述。这是合成用例的计数，不能据此推算整局帧率。
+
+### 2027-01-01　第一百零九和一百一十批，扩展撤销和建筑深度
+
+[状态条专项](display/check/health_commands_check.inc)通过引擎自带的 `yrpp_b_refs_peer` 注册服务。测到可见单位的铁幕和力场护盾各增加 17 格，半程时 9 格填充、8 格留空。测试扩展的可见性回调可以隐藏本方单位。分别核对该回调、未探索地块、地块重新揭示和服务卸载，确认旧布局不会产生一条已撤销的状态条。补测时在力场护盾下再叠加超时空计时，后者填充 5 格、留空 12 格。断开超时空来源只移除第二条。模拟结束后分别换用注册长度短和声明长度短的接口，均保留原生血条。恢复完整接口后按当前计时重画，过期即移除。运行 `check_unit_hud.ps1 -ProgressServiceOnly` 前需在同一构建目录生成 Release 的 `yrpp_b_refs_peer`。
+
+[绘制队列](game/gpu_sprite_batch.cpp)对独立深度图采用固定基准 Z，并从当次源图取得有符号的逐像素偏移。只有连续的可见平面才整体复制。有行间空隙时在生成行地址的同时打包可见部分。建筑主体和迷雾记录仍留在地形中，不获取本帧的活动对象身份。共享源、共享深度、变形取样和动态高度阴影保留原路径。
+
+| 定向检查 | 结果 |
+| --- | --- |
+| [设备交接](display/check/cross_tick_check.inc) | 硬件保留前一帧，空视口不准备，恢复后在同一段空闲时间内录制 4 个连续格偏移、4 行普通渐变、4 行独立深度。损坏最后一行时撤销已经分配的平面，之前的命令完好。修复后清空源数据，深度读回为 397 和 407。第 4 个标记的透明度位置无效时只接受前 3 个。WARP 检查不触发独立设备准备 |
+| [图像与布局](display/check/actor_shapes_check.inc) | 32 个位置、每次 1,024 行的准备上限，切换设备、换局和同尺寸换图，含负斜率、独立深度、不同源行距和贴边裁剪。封帧前释放图像、改写深度源，比较工作线程光栅输出和两种 CPU 回放 |
+| [建筑和雾中轮廓](display/check/fogged_sprite_check.cpp) | 原生建筑、最后所见和重获视野三个阶段改变深度，在地形保留和重新提交时对照颜色、深度与 RGB888。覆盖建造、出售、大门、地基、存读雾中记录、局部清除与回调打断 |
+| [整帧和回退](display/check/check_battlefield_anim.ps1) | 预编译着色器检查封帧、前景、地形版本与重试。共享 RLE 检查别名、裁剪、顺序覆盖及部分回放。图像、工厂、弹体、特效、服务和雾中建筑均在硬件和 WARP 上通过 |
+
+第一百一十批的 Release 目标 `yr_game_x64` 已验证启动导入、内嵌着色器、DPI 和 SHA-256，当时的成品为 `2C42878F2F61AD7FC1FFEAD0E37E5738D37FA262EABF5765CB614F916E172266`。检查记录位于 `build/render-arch-v145/render-architecture/world-raster/`。构建日志为 `ecs-bridge-actor-site-release.log`，专项包括 `ecs-bridge-actor-marker-views.log` 和 `ecs-bridge-views-actor-` 加 `site-hud.log`、`depth-live.log`、`site.log`、`site-shared.log`、`factory.log`、`effects.log`、`shot.log`、`world.log`。使用了工程测试扩展，未验证 Phobos 与万花镜在真实对局中的联合运行。没有修改公开 DLL 接口、存档或网络同步格式。
+
+<a id="ecs-voxel-rows"></a>
+
+### 2027-01-01　第一百一十一和一百一十二批，VXL 模型复用与落点遮挡
+
+两个同型号、同姿态的坦克可以共用一份投影，一个在桥下，另一个在平地。曾经描述桥下分界的两个数跟着投影走，却不参加姿态比较。现在[投影输入](display/dx11_voxel_raster.h)只保留模型侧的数据。[车身绘制](../src/unit.cpp)将裁剪后的地面行数、深度修正和可选的投影接收面交给[本次绘制](game/voxel_blit.h)。[队列](game/gpu_sprite_batch.cpp)在提交时写入行深度并接管需要的接收面字节。工作线程不会回头读取地格、载具或临时表面。
+
+[深度行](game/ecs/voxel_rows.h)保留直绘和缓存绘制各自的底边。桥下、驶出工厂时，上段沿地面递减，下段使用车身原高度对应的相位。自定义斜率继续按原算法推进。普通斜率采用只读的[六组相对值](PERFORMANCE.md#ecs-voxel-rows)。没有改动阴影方向、车型选帧、回调次序、扩展接口或存档和网络格式。
+
+| 定向检查 | 结果 |
+| --- | --- |
+| [逐行对照](display/voxel-check/check_unit_voxel.ps1) `-VoxelRowsOnly` | 原生算法与新布局比较 11,106 组，包含原生斜率、自定义比值、裁剪和不同的桥下分界。载具同屏共享一份投影，两种提交顺序分别对照地面和桥下的深度。覆盖磁力升空与落地、太阳方向和斜坡投影 |
+| [出厂与遮挡](display/voxel-check/unit_voxel_check.cpp) `--factory-only` | 真实素材下对照出厂车辆、开启和损坏的门、炮塔前后次序、维修标记、工厂重新可见和出厂中途移除。封帧后由独立工作线程绘制 |
+| [封帧回放](display/check/check_battlefield_anim.ps1) `-UseGameShaders -Fixture dx11_scene_planes_check -WorldFrameOnly` | 验证地形版本、角色、迷雾借用与失效、界面叠加、失败重试、颜色与深度和透明度回放 |
+
+硬件和 WARP 均通过。第一百一十二批 Release 的启动导入、内嵌着色器和 DPI 检查已通过，SHA-256 为 `F431C4C476DA0C72D2C01D8C521EAF0E8BFF9E2C4E6225C1F1FD1DBE951E737D`。构建日志为 `ecs-bridge-actor-contact-release.log`，同目录的 `ecs-bridge-views-actor-` 加 `contact.log`、`contact-factory.log`、`contact-world.log` 和 `service-end.log` 记录上述专项与扩展测试。
+
+<a id="ecs-actor-pacing"></a>
+
+### 2027-01-01　第一百一十三批，控帧前的光栅等待
+
+[模拟循环](game/battle_tick.inc)在本帧逻辑与命令结束后检查控帧条件。如果原计时器尚未走完，或目标时间尚未到达，原来就必须先归还本帧绘制任务，再进入计时等待。现在这个归还点也能利用尚未完成的绘制时间，准备下一帧的相对布局。它与转交下一轮输入互斥。没有把绘制任务带入睡眠，也没有增加一个等待点。
+
+[准备入口](game/gpu_sprite_batch.cpp)只接受仍属于本轮、仍在执行的光栅任务。两次检查之间最多生成 16 个同类状态格或 32 行图块。图像、地形、镜头、显示表面和扩展回调都不在这个阶段读取。下次录制还要核对世界和设备身份。可用空间及[单次准备上限](PERFORMANCE.md#ecs-actor-commands)与跨帧路径共用。关闭显示时 `world-strips` 的 `paced` 表示从这个位置开始准备的次数，已计入 `prepared`。
+
+[对局入口专项](display/check/battle_tick_check.cpp)通过真实 `BattleTick::BeforeWait` 验证原计时器接到首次需求，下一次目标时间等待准备 6 条斜向偏移和 5 行图块，取用点为原生场景录制入口。硬件两次准备，WARP 零次。[交接专项](display/check/cross_tick_check.inc)验证禁用交接、已经转交、已经完成的任务不能进入同帧准备。旧式扩展回调、暂停、弹窗、解锁、命令、结局和跨帧归还次数保持预期。
+
+构建与专项记录分别为 `ecs-bridge-actor-paced-release.log` 和 `ecs-bridge-views-actor-paced.log`。使用 `check_surface_write.ps1 -Fixture present_queue_check -CrossTickOnly` 和预编译着色器，检查前后 33 个输入文件的散列一致。第一百一十三批 Release 通过启动导入、内嵌着色器及 DPI 检查，SHA-256 为 `C041A576D5ABEC5AF56718D015316475BBBE53F9A9EE9E5A29110A91B483C94C`。
+
+补充验证载具投影的其他调用方。[深度专项](display/voxel-check/unit_voxel_check.cpp)用启用潜航属性的测试载具逐像素比较浮出、下潜、沉没状态切换与复位，并核对弹体、碎片、驱逐舰摇摆和倒影。硬件及 WARP 的 RGB565、Z 和回放通过，见 `ecs-bridge-views-actor-depth-clients.log`。该用例没有验证实机潜艇美术。
+
+<a id="ecs-frozen-fog"></a>
+
+### 2027-01-01　第一百一十四批，迷雾记录随镜头筛选
+
+[迷雾绘制](../src/fog.cpp)原来已将多个裁剪区域合并为一次按原生顺序取候选的过程，但每次重绘仍要查阅所有最后所见的图像。[镜头范围](game/ecs/frozen_fog.h)在必要的首次访问中用扩大后的世界矩形记录可排除的槽位。镜头仍在这片区域内时，用[地面位图](game/ecs/layer_mask.h)跳过整段远处记录。只保存相交判断，不存地格、图像、对象或所属方。未采样的位置视为待查。每次提交之前再检查原记录是否可画、地格是否合法及当前是否处于迷雾中。
+
+快照注册、删除、建筑附件及世界坐标确定、恢复开始或失败均能使旧序号失效。相同排序键可以对应多条记录，增删之后即使总数相同也要重新采样。世界切换会中止进行中的读取。短列表、没有配置 ECS、分配失败和超出位图范围的尾部保持原顺序检查。没有改变迷雾揭示规则、素材选择、存档内容、重叠裁剪的绘制次数或公开 DLL 接口。
+
+[专项](display/check/fogged_sprite_check.cpp)在 97 条同键记录的场景中，实际重绘建立的位图保留 9 个候选。验证重新侦察、重新起雾、同数量增删、跨越镜头余量、重入、放弃、跨局及 65,536 之后的尾部。另对照原生逐个裁剪的 CPU 结果、硬件与 WARP，覆盖矿量记忆、建筑最后所见、调色板、炮塔、独立深度、阴影、存读及 RGB888。9 是测试镜头下的候选数，不能外推为整局提速。[空间与失效成本](PERFORMANCE.md#ecs-frozen-fog)单列。
+
+Release 的 `yr_game_x64` 已验证启动导入、内嵌着色器、DPI 和成品散列，SHA-256 为 `820FAF88E77C9BAE8B956B0DF214A019C7741A2353E29F228D9B9C30DCC3A85A`。构建记录为 `ecs-bridge-actor-fog-release.log`。用 `check_battlefield_anim.ps1 -UseGameShaders -Fixture fogged_sprite_check` 生成专项。隔离前一用例留下的重叠裁剪后，只重编用例并按原链接清单复验，结果见 `ecs-bridge-views-actor-fog-fast.log`。
+
+<a id="ecs-double-frame"></a>
+
+### 2027-01-01　第一百一十五批，双帧并行录制
+
+主工作区以 `5232a576` 为起点合入 RGB888 工作区快照 `d1006da2`，排除两份音频日志。下次增量合并基准为 ECS-Source-Tree: `21e9e386a2471b3ad3a7e6841c5a107cac65fa36`。主工作区默认开启符合条件的双帧录制，未改变模拟节拍。
+
+[开关和观测方法](PERFORMANCE.md#world-raster-switch)用于本地限速的正常硬件战场。此前上一帧的离屏绘制可以与模拟、下一轮输入和投影准备重叠，但进入原生场景绘制前必须归还。现在第 N 帧仍忙时，主线程可直接开始第 N+1 帧的平移、背景、侧栏及前景命令录制。完成一段就检查能否提前显示第 N 帧。工作线程只能消费第 N 帧的封存内容，保留一个在途任务，窗口、输入、原生对象、扩展回调和呈现仍归主线程。逻辑顺序及联机协议不变，尚未引入独立显示时钟或插值。
+
+| 时机 | 主线程的约束 |
+|---|---|
+| [场景入口](game/battle_tick.inc) | 仅在外层本地循环、前一任务仍忙且没有必须立即收回的操作时提供一次录制机会。选择实际录制就跳过重复投影。跳过绘制也在提交前结清上一帧 |
+| [录制开始](game/gpu_sprite_batch.cpp) | 再次核对显示代次、任务序号、设备及表面。已完成、表面已借用、环形地形仍依赖旧主表面或临时绘制时走原有归还路径。录制方无权发布，不能同时使用即时上下文 |
+| [背景、侧栏和前景](../src/gscreen.cpp) | 背景或侧栏结束时，上一帧已就绪就收回。[侧栏](../src/sidebar.cpp)若先要写主表面，必须在借用页面前收回。最迟在前景完成后、叠加界面前收回 |
+| [归还](display/game_display.cpp) | 只归还匹配的任务。呈现可能处理窗口消息，返回后重验画面、世界、设备及主表面，获得互斥权才可发布。失效则撤销新录制并请求重绘。临时读屏仍可优先打断旧任务 |
+
+[输入归属](YRPP-X64-ECS-PLAN.md#ecs-render-double)随实际显示确认变更。已显示的 A、待显示的 B 与录制中的 C 可各有独立的命中信息。即使 C 又用了 A 的生产图标，B 仍可显示，A 的旧点击也不能穿过 B。重复访问同一面板只更新同一份布局。代价包括命令和资源同时驻留、第三份输入记录及归还等待，见[开销说明](PERFORMANCE.md#ecs-double-record)。
+
+[跨帧专项](display/check/double_frame_check.inc)用可控的任务起点保持上一帧在途，通过真实绘制任务和交换链核对交接。硬件上验证原生地形平移、三条平移后的 TMP 命令和背景复制、连续四轮提交、画面与 HUD 像素及 CPU 回放。另覆盖提前就绪、侧栏先归还、读屏、遮挡、跳帧、视口失效和设备释放。WARP 保留同步录制。[视口专项](display/check/viewport_camera_check.cpp)用独立回执检查三份输入、删除对象、重复绘制、旧点击和过期确认。一次附加绘制原能覆盖复制后未显示的 HUD，复现后已修复。
+
+Release 的 `yr_game_x64` 已验证启动导入、内嵌着色器、DPI 和成品散列，SHA-256 为 `ABB3668C2924F098E4D419778D1C39EE5233801C72C8B6FA14E773F99EDA03C5`。定向使用 `check_surface_write.ps1 -Fixture present_queue_check`，分别指定 `-CrossTickOnly` 和 `-ViewportOnly`。硬件 `10DE:2D59` 和 WARP `1414:008C` 的记录见 `ecs-bridge-views-double.log` 与 `ecs-bridge-views-double-viewport.log`，构建记录为 `ecs-bridge-double-release.log`。验证了交接顺序和画面内容，未测实机整局提速。
+
+**当前优先级**　F、G 默认尝试双帧录制，[同步对照](PERFORMANCE.md#world-raster-switch)可显式关闭。继续检查真实对局下的任务交接、提前归还、扩展读屏和旧地形依赖。H、I 与 E13 共用实机对局、录像和性能对照。独立渲染节拍须另行设计采样时刻、连续运动插值和离散事件的显示规则。
 
 ## 既有 R0 至 R7 实验记录
 

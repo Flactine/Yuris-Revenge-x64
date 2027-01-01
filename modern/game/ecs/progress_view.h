@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "battle_view.h"
-#include <type_traits>
+#include "marker_run.h"
 
 namespace YR::ECS {
 // The owner binds SHPs for one synchronous submission. The display data
@@ -46,17 +46,23 @@ public:
 
     // Replaces the native per-row and per-pip walks. Missing factory art
     // leaves the empty tail in place, including its original offsets.
-    template<class Paint>
-    bool Draw(BattleView current, bool background, Paint&& paint) const
+    template<class Paint, class Repeat = std::nullptr_t>
+    bool Draw(BattleView current, bool background, Paint&& paint, Repeat&& repeat = nullptr) const
     {
         if (current != view) return false;
         for (unsigned n = 0; n < count; ++n) {
             const auto& row = rows[n];
-            const int dx = row.diagonal ? -4 : 2, dy = row.diagonal ? 2 : 0;
-            if (row.frame >= 0) for (int i = 0; i < row.filled; ++i)
-                paint(row.art, row.frame, row.x + dx * i, row.y + dy * i);
-            if (background) for (int i = row.filled; i < row.length; ++i)
-                paint(ProgressArt::Empty, 0, row.x + dx * i, row.y + dy * i);
+            const auto span = [&](ProgressArt art, int frame, int first, int end) {
+                const MarkerRun run{end - first, row.diagonal, art == ProgressArt::Empty};
+                if constexpr (!std::is_same_v<std::remove_cvref_t<Repeat>, std::nullptr_t>) {
+                    if (first < end)
+                        first += run.Prefix(row.x + run.X(first), row.y + run.Y(first), repeat, art, frame);
+                }
+                for (int i = first; i < end; ++i)
+                    paint(art, frame, row.x + run.X(i), row.y + run.Y(i));
+            };
+            if (row.frame >= 0) span(row.art, row.frame, 0, row.filled);
+            if (background) span(ProgressArt::Empty, 0, row.filled, row.length);
         }
         return true;
     }

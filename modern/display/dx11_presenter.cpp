@@ -378,14 +378,7 @@ struct Dx11Presenter::State {
 
 bool Dx11Presenter::World_Raster_Enabled() noexcept
 {
-    static const bool enabled = [] {
-        const auto on = [](const char* name) {
-            char option[2]{};
-            return GetEnvironmentVariableA(name, option, sizeof option) == 1 && option[0] == '1';
-        };
-        return on("YR_X64_FRAME_OVERLAP") && on("YR_X64_SEALED_FRAME") &&
-            on("YR_X64_DEFER_PRESENT") && Workers::AllowedHelpers() != 0;
-    }();
+    static const bool enabled = Battle_Pipeline().overlap && Workers::AllowedHelpers() != 0;
     return enabled;
 }
 

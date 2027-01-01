@@ -53,15 +53,15 @@ struct HudEvent {
 };
 
 // Game/window thread only. Publish a panel's value state through the exact
-// same receipt as its world image. There is at most one visible source and
-// one replacement. A rejected paint can overwrite only the replacement.
+// same receipt as its world image. A visible image, a sealed raster and
+// a producer can coexist. A rejected paint can overwrite only the producer.
 // Missing draws are implicit empty panels, without a global panel registry.
 template<class T>
 class HudInputs {
     struct Bank {
         BattleCapture::Stamp pixels{};
         T value{};
-    } banks[2];
+    } banks[3];
 
     static BattleCapture::Stamp Visible() noexcept
     {
@@ -77,11 +77,22 @@ public:
         const auto visible = Visible();
         const auto source = battleCapture.Read();
         const bool tracked = battleCapture.TracksHud();
-        auto& next = banks[tracked && visible.world && banks[0].pixels == visible ? 1 : 0];
-        // An auxiliary pass after Present cannot rewrite the visible bank
-        // or create a second value for its receipt.
-        next.pixels = tracked && (!battleCapture.Waiting() || source == visible)
-            ? BattleCapture::Stamp{} : source;
+        const bool recording = !tracked || (battleCapture.Waiting() && source != visible);
+        // A pass boundary can acknowledge the preceding raster between two
+        // visits to one panel. Keep just one bank per recording, even when
+        // a lower slot has become available in the meantime.
+        if (tracked && recording) {
+            for (auto& bank : banks)
+                if (bank.pixels == source) return bank.value;
+        }
+        // After Copy but before Present, the current stamp is the queued
+        // picture. An auxiliary pass must protect it as well as the visible one.
+        const auto pending = recording ? battleCapture.InFlightPixels() : source;
+        const auto reserved = [&](const Bank& bank) {
+            return tracked && bank.pixels.world && (bank.pixels == visible || bank.pixels == pending);
+        };
+        auto& next = banks[!reserved(banks[0]) ? 0 : !reserved(banks[1]) ? 1 : 2];
+        next.pixels = recording ? source : BattleCapture::Stamp{};
         return next.value;
     }
 
@@ -92,12 +103,13 @@ public:
         if (!visible.world) return nullptr;
         if (banks[0].pixels == visible) return &banks[0].value;
         if (banks[1].pixels == visible) return &banks[1].value;
+        if (banks[2].pixels == visible) return &banks[2].value;
         return nullptr;
     }
     T* Shown() noexcept
     {
         return const_cast<T*>(static_cast<const HudInputs&>(*this).Shown());
     }
-    void Reset() noexcept { banks[0].pixels = banks[1].pixels = {}; }
+    void Reset() noexcept { banks[0].pixels = banks[1].pixels = banks[2].pixels = {}; }
 };
 } // namespace YR::Display

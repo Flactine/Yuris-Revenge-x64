@@ -65,6 +65,113 @@ bool CheckInputSidebar(bool warp, const Finish& finish)
     return true;
 }
 
+YR::ECS::SpriteView HeldShape()
+{
+    YR::ECS::SpriteView draw{};
+    draw.width = 1;
+    draw.height = 4;
+    draw.mode = SceneRasterMode::LitSprite;
+    draw.depth = {0,0,1,1,-1};
+    draw.depthWrite = true;
+    return draw;
+}
+
+// Take an actual prepared strip after the device handoff. Deliberately
+// invalidate the fourth alpha span so the producer can only accept three.
+bool CheckHeldHealth(DSurface& composite, ZBuffer& depth, ABuffer& alpha)
+{
+    CHECK(collectingActorCommands && batch.pending.empty() && !Shroud_Deferred());
+    CHECK(depth.Fill(0xffff) && alpha.Fill(7));
+    alpha.Set(alpha.Get_Buffer_Offset({16, 5}), 1, 256);
+    constexpr unsigned char source[]{1,1};
+    unsigned short table[256]{}, palette[256]{};
+    palette[1] = 0x07e0;
+    const auto before = markerCommandTotals;
+    {
+        const YR::ECS::ActorFrame frame{{YR::ECS::WorldLifetime()}, 15, 1, 0, 0, Width, Height};
+        YR::ECS::ActorPassScope stage(&frame, YR::ECS::ActorPass::Status);
+        SpriteBatchScope scene(&composite);
+        SpriteCaptureGuard capture(composite, true);
+        CHECK(capture);
+        SpriteDraw first{};
+        auto& view = first.view;
+        view.x = 10; view.y = 5; view.width = view.indexStride = 2; view.height = 1;
+        view.mode = SceneRasterMode::IndexedSprite;
+        view.pitch = composite.Stride();
+        view.paletteSize = 256;
+        view.depth.z = -1; view.depth.numerator = 1;
+        view.alphaStride = alpha.Get_Buffer_Width();
+        view.depthStride = depth.Get_Buffer_Width();
+        first.input = {source, nullptr, table, palette};
+        first.target = {&composite, static_cast<unsigned short*>(composite.Lock({10,5})),
+            reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({10,5})),
+            reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({10,5}))};
+        CHECK(first.target.destPixels);
+        {
+            // Both passes bind after handoff. A bad final live row must
+            // leave the queue and all row/table positions unchanged.
+            YR::ECS::ActorPassScope body(&frame, YR::ECS::ActorPass::Payload);
+            unsigned char rle[]{3,0,1, 3,0,1, 3,0,1, 2,0,1};
+            auto sprite = first;
+            sprite.input.encoded = rle;
+            sprite.view.width = 1;
+            sprite.view.height = 4;
+            sprite.view.indexStride = 0;
+            sprite.view.mode = SceneRasterMode::LitSprite;
+            sprite.view.depth = HeldShape().depth;
+            sprite.view.depth.z = 400;
+            sprite.view.depthWrite = true;
+            const auto shapes = actorCommandTotals.rle;
+            const auto originalBytes = batch.bytes.size(), originalTables = batch.tables.size();
+            CHECK(!Try_Queue_Sprite(sprite) && batch.pending.empty() && batch.rows.empty() &&
+                batch.bytes.size() == originalBytes && batch.tables.size() == originalTables &&
+                actorCommandTotals.rle == shapes);
+            rle[9] = 3;
+            CHECK(Try_Queue_Sprite(sprite) && actorCommandTotals.rle == shapes + 1);
+            CHECK(batch.pending.front().actorPass == YR::ECS::ActorPass::Payload &&
+                !batch.pending.front().afterWorld && batch.rows.size() == 4 &&
+                batch.rows[3].rleOffset == batch.rows[0].rleOffset + 9 && batch.rows[3].baseZ == 397);
+            // A malformed RLE row after reserving a depth plane must not
+            // publish the plane or corrupt the previous successful draw.
+            const auto planes = actorCommandTotals.depthPlanes;
+            const auto bytes = batch.bytes.size(), tables = batch.tables.size();
+            signed char samples[]{3,99, 9,99, 0,99, -7,99};
+            sprite.input.zShape = samples;
+            sprite.view.zStride = 2;
+            sprite.view.x = 11;
+            ++sprite.target.destPixels;
+            sprite.target.depth = reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({11,5}));
+            sprite.target.alpha = reinterpret_cast<unsigned short*>(alpha.Get_Buffer_Offset({11,5}));
+            rle[9] = 2;
+            CHECK(!Try_Queue_Sprite(sprite) && batch.pending.size() == 1 && batch.rows.size() == 4 &&
+                batch.bytes.size() == bytes && batch.tables.size() == tables &&
+                actorCommandTotals.depthPlanes == planes && actorCommandTotals.rle == shapes + 1);
+            rle[9] = 3;
+            CHECK(Try_Queue_Sprite(sprite) && actorCommandTotals.depthPlanes == planes + 1 &&
+                actorCommandTotals.rle == shapes + 2 && batch.rows.size() == 8 &&
+                batch.rows[7].baseZ == 400 && batch.rows[7].depthOffset == batch.rows[4].depthOffset + 3);
+            std::memset(samples, 0, sizeof(samples));
+            std::memset(rle, 0, sizeof(rle));
+        }
+        const int accepted = Queue_Marker_Run(first, {5,false});
+        CHECK(composite.Unlock() && accepted == 3);
+    }
+    CHECK(batch.pending.size() == 5 && batch.rows.size() == 9 && batch.pending.back().command.x == 14 &&
+        batch.pending.back().actorPass == YR::ECS::ActorPass::Status && batch.pending.back().afterWorld &&
+        markerCommandTotals.horizontal == before.horizontal + 2 && markerCommandTotals.partial == before.partial + 1);
+    Flush_Sprite_Batch();
+    CHECK(batch.pending.empty() && composite.Get_Pixel({10,5}) == 0x07e0 &&
+        composite.Get_Pixel({15,5}) == 0x07e0 && composite.Get_Pixel({16,5}) == 0xf800);
+    CHECK(composite.Get_Pixel({10,8}) == 0x07e0 &&
+        *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({10,8})) == 397);
+    CHECK(composite.Get_Pixel({11,8}) == 0x07e0 &&
+        *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({11,5})) == 397 &&
+        *reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({11,8})) == 407);
+    std::puts("PASS held SHP payload, malformed final row rollback, live signed plane and gradient Z/pixel replay.");
+    std::puts("PASS in-flight health command acceptance stops at changed alpha with one live row and exact replay.");
+    return true;
+}
+
 // Exercise the same deferred fill, native blit and preflight/commit boundary
 // used by the tactical view. The old and new publications share both surfaces.
 bool CheckProducerCommit(DSurface& visible)
@@ -98,6 +205,7 @@ bool CheckProducerCommit(DSurface& visible)
             SpriteFrameScope nested(true);
             CHECK(!nested && batch.capture.device == generation);
         }
+        CHECK(CheckHeldHealth(composite, depth, alpha));
         CHECK(Try_Queue_Fill(composite, mark, 0x07e0) && batch.pending.size() == 1);
         {
             SpriteCopyScope obsolete(&visible, bounds, &composite, bounds);
@@ -134,14 +242,37 @@ bool CheckProducerCommit(DSurface& visible)
     return true;
 }
 
-// This checks the preprocessing API with a genuinely held predecessor. The
-// minimal window fixture has never run GScreen::Render, so it deliberately
-// does not claim to exercise that caller's Map.DirtyOnly() automatic gate.
+struct CameraRestore {
+    Tactical* map = TacticalMap;
+    Surface* logical = LogicalSurface;
+    Rect view = TacticalRect, canvas = TacticalDimensions;
+    decltype(terrainPlan<Rect>) plan = std::move(terrainPlan<Rect>);
+    TerrainHandoff transaction = std::exchange(terrainHandoff, {});
+    decltype(YR::ECS::groundAudience) audience = YR::ECS::groundAudience;
+    ~CameraRestore() {
+        TacticalMap=map;
+        TacticalRect=view;
+        TacticalDimensions=canvas;
+        terrainPlan<Rect> = std::move(plan);
+        LogicalSurface=logical;
+        terrainHandoff=transaction;
+        YR::ECS::groundAudience=audience;
+    }
+};
+
+// Feed two actual camera poses through the producer while the predecessor
+// is held. This hidden window supplies the redraw request explicitly. It
+// does not run the whole map UI or consult world objects for screen flags.
 template<class Begin, class Released>
 bool CheckInFlightTerrainPan(BattlePresentTail& tail, const Begin& begin, const Released& released)
 {
     CHECK(!Sprite_Raster_In_Flight() && !batch.frameActive);
     const Rect bounds(0,0,Width,Height);
+    CameraRestore cameraRestore;
+    Tactical camera;
+    TacticalRect=TacticalDimensions=bounds;
+    camera.LastTacPixelX=camera.LastTacPixelY=camera.TacPixelY=0;
+    camera.TacPixelX=8;
     auto tileStorage=std::make_unique<DSurface>(Width,Height);
     auto compositeStorage=std::make_unique<DSurface>(Width,Height);
     auto& tile=*tileStorage;
@@ -268,26 +399,120 @@ bool CheckInFlightTerrainPan(BattlePresentTail& tail, const Begin& begin, const 
                 !tile.Is_Locked() && !composite.Is_Locked() &&
                 batch.terrain.Matches(&tile,&composite,bounds) && batch.terrain.forwarded==3;
         };
+        const auto originalTotals=terrainPanTotals;
         const Rect from(8,0,Width-8,Height);
         CHECK(carry.HasPreparationTime());
-        Prepare_Terrain_Pan(from,carry);
+        const Rect other(0,0,Width-8,Height);
+        Prepare_Battlefield_View(carry,false);
+        CHECK(terrainPanTotals.requested==originalTotals.requested && unchanged());
+        Prepare_Battlefield_View(carry,true);
+        CHECK(terrainPlan<Rect> && terrainPlan<Rect>->Preparing_Pan() &&
+            terrainPlan<Rect>->Geometry().source==from && terrainPlan<Rect>->Geometry().destination==other);
         CHECK(carry.HasPreparationTime() && Pending_Battle_Work()==job && RasterStart::pending &&
             Sprite_Raster_In_Flight() && accepted==before && reads==beforeReads && unchanged());
         CHECK(batch.terrain.plannedTiles==3 && batch.panEdges.source==from &&
             batch.panEdges.count==1 && batch.panEdges.slot[0]==0);
-        // A second valid pan replaces geometry only, never the live draws.
-        const Rect other(0,0,Width-8,Height);
-        Prepare_Terrain_Pan(other,carry);
+        CHECK(batch.panRows && batch.panRows->stream==batch.terrain.id &&
+            batch.panRows->count==1 && batch.panRows->used==TerrainDiamondRows &&
+            !batch.panRows->next && batch.panRows->cuts[0].slot==0);
+        const auto* scratch=batch.panRows.get();
+        const auto& block=batch.panCommands;
+        CHECK(block.commands.size()==3 && block.crossings==1 && block.edges[0]==0 &&
+            block.owner.Current(true) && block.commands[1].x==26 && block.commands[2].x==60);
+        const auto* storage=block.commands.data();
+        // Replace the producer's private block, never the live draws.
+        camera.TacPixelX=-8;
+        Prepare_Battlefield_View(carry,true);
+        CHECK(terrainPlan<Rect>->Preparing_Pan() && terrainPlan<Rect>->Geometry().source==other &&
+            terrainPlan<Rect>->Geometry().destination==from);
+        CHECK(block.commands.size()==3 && block.commands.data()==storage && block.edges[0]==2 &&
+            block.commands[0].x==8 && block.commands[1].x==42 && block.owner.Current(true));
         CHECK(carry.HasPreparationTime() && Pending_Battle_Work()==job && RasterStart::pending &&
             Sprite_Raster_In_Flight() && accepted==before && reads==beforeReads && unchanged());
         CHECK(batch.terrain.plannedTiles==3 && batch.panEdges.source==other &&
             batch.panEdges.count==1 && batch.panEdges.slot[0]==2);
-        carry.Finish();
-        CHECK(!carry && released() && accepted==before+1 && unchanged());
+        CHECK(scratch==batch.panRows.get() && scratch->count==1 && scratch->used==TerrainDiamondRows &&
+            scratch->cuts[0].slot==2 && scratch->spans[14].pixelCount==52);
+        const auto oldImage=battleCapture.Output();
+        display.overlap.doubleFrame=true;
+        CHECK(carry.DeferToRecording());
+        SpriteFrameScope producer(true,true);
+        display.overlap.doubleFrame=false;
+        CHECK(producer.Recording() && batch.independent && unchanged() &&
+            batch.capture.Current(true) && !batch.CanPublish());
+        const auto image=battleCapture.Begin(producer.Recording());
+        CHECK(scratch==batch.panRows.get() && scratch->stream==batch.terrain.id && !scratch->next);
         CHECK(batch.terrain.plannedTiles==3 && batch.panEdges.source==other &&
             batch.panEdges.count==1 && batch.panEdges.slot[0]==2);
+        // Use that very plan before the old ticket returns. Only the right
+        // edge is cut. The next camera must not touch the detached planes.
+        const auto originalRows=batch.rows.size();
+        CHECK(terrainPanTotals.requested==originalTotals.requested+2 &&
+            terrainPanTotals.prepared==originalTotals.prepared+2 &&
+            terrainPanTotals.tiles==originalTotals.tiles+6 &&
+            terrainPanTotals.recorded==originalTotals.recorded+6 &&
+            terrainPanTotals.accepted==originalTotals.accepted &&
+            terrainPanTotals.rows==originalTotals.rows+2*TerrainDiamondRows &&
+            terrainPanTotals.usedRows==originalTotals.usedRows);
+        const auto stamp=Terrain_Stamp(camera);
+        YR::ECS::groundAudience.Begin(stamp.audience,stamp.fog);
+        camera.IsFirstRender=false;
+        camera.IsToRedraw=true;
+        camera.Render(CompositeSurface,false,DRAW_PASS_PAN);
+        CHECK(terrainHandoff.Pending() && TileSurface==&composite && CompositeSurface==&tile &&
+            LogicalSurface==CompositeSurface && batch.reusingTerrain);
+        CHECK(!batch.terrain.plannedTiles && scratch->next==1 && batch.pending.size()==3);
+        CHECK(batch.terrain.recordedTiles==3 && !block.classified && block.commands.data()==storage &&
+            block.owner==batch.capture && block.rows==originalRows+TerrainDiamondRows);
+        CHECK(terrainPanTotals.selections==originalTotals.selections+1 &&
+            terrainPanTotals.reused==originalTotals.reused+1 &&
+            terrainPanTotals.usedTiles==originalTotals.usedTiles+3 &&
+            terrainPanTotals.usedRows==originalTotals.usedRows+TerrainDiamondRows);
+        for (unsigned i=0; i<3; ++i) {
+            const auto& draw=batch.pending[i];
+            CHECK(!std::memcmp(&draw.command,&block.commands[i],sizeof(draw.command)));
+            CHECK(draw.target.surface==&composite && draw.command.x==int(8+34*i) &&
+                draw.command.width==(i==2 ? 52 : 60) && draw.command.y==16);
+        }
+        CHECK(batch.rows.size()==originalRows+TerrainDiamondRows &&
+            batch.pending.back().command.firstRow==originalRows &&
+            !std::memcmp(batch.rows.data()+originalRows,scratch->spans,TerrainDiamondRows*sizeof(SpriteRasterRow)));
+        // Finish the exact native background and visible copies on that same
+        // command allocation. No intermediate reconstruction from PendingDraw.
+        {
+            SpriteCopyScope copy(CompositeSurface,bounds,TileSurface,bounds);
+            CHECK(copy.Copy_Terrain_Base() || CompositeSurface->Blit_From(bounds,*TileSurface,bounds));
+            copy.Commit();
+        }
+        CHECK(!terrainHandoff.Pending() && batch.terrain.forwarded==3 && batch.terrain.recordedTiles==3);
+        CHECK(accepted==before && RasterStart::pending && Sprite_Raster_In_Flight() &&
+            Pending_Battle_Work()==job && published.commands.empty() && published.depth.empty() &&
+            !published.window.active && !batch.base.deferred);
+        CHECK(SpriteFrameScope::BeforePrimary() && !producer.Recording() && batch.CanPublish());
+        carry.Finish();
+        CHECK(!carry && released() && accepted==before+1 && battleCapture.PresentedPixels()==oldImage.pixels);
+        CHECK(battleCapture.Complete(image,CompositeSurface));
+        {
+            SpriteCopyScope copy(VisibleSurface,bounds,CompositeSurface,bounds);
+            CHECK(copy.Copy_Visible_Base());
+            copy.Commit();
+        }
+        CHECK(accepted==before+1 && published.surface==VisibleSurface && published.terrain==3 &&
+            published.commands.data()==storage && published.prefix.commands==3 && published.prefix.commandId &&
+            terrainPanTotals.accepted==originalTotals.accepted+3 && terrainPanTotals.moved==originalTotals.moved+3 &&
+            batch.panCommands.commands.empty() && !batch.terrain.recordedTiles);
+        const auto id=published.prefix.commandId;
+        {
+            SpriteCopyScope repeat(VisibleSurface,bounds,CompositeSurface,bounds);
+            CHECK(repeat.Copy_Visible_Base());
+            repeat.Commit();
+        }
+        CHECK(published.prefix.commandId==id && published.commands.data()==storage &&
+            terrainPanTotals.accepted==originalTotals.accepted+3 && batch.pending.size()==3);
+        battleCapture.Copied(CompositeSurface,VisibleSurface);
+        CHECK(VisibleSurface->Get_Pixel({36,16})==0x07e0 && !Sprite_Raster_In_Flight());
     }
-    std::puts("PASS real held raster preprocesses retained TMP pan edges without editing commands, rows, planes or CPU pages; plan survives normal return (API path, not GScreen dirty gate).");
+    std::puts("PASS double-frame: native Tactical PAN, three translated TMP commands and background copy precede raster return; reverse camera, repeated publication and pixel replay.");
     return true;
 }
 
@@ -332,13 +557,18 @@ bool CheckCrossTick(DSurface& source, BattlePresentTail& tail, const Begin& begi
     CHECK(published.depth.empty() && published.alpha.empty());
     BattlePresentTail next, extra;
     display.overlap.crossTick = false;
-    CHECK(!tail.CanContinue() && !tail.PassTo(next) && tail && !next);
+    const auto originalPaced = markerCommandTotals.paced;
+    Prepare_Paced_Actor_Commands(tail);
+    CHECK(!tail.CanContinue() && !tail.PassTo(next) && tail && !next && markerCommandTotals.paced == originalPaced);
     display.overlap.crossTick = true;
     const auto before = accepted, samples = reads, passed = display.overlap.passed;
     const auto job = Pending_Battle_Work();
     const auto first = published.changes.revision;
     CHECK(tail.PassTo(next) && display.overlap.passed == passed + 1);
     CHECK(!tail && next && !next.CanContinue() && !next.PassTo(extra) && !extra);
+    Prepare_Paced_Actor_Commands(tail);
+    Prepare_Paced_Actor_Commands(next);
+    CHECK(markerCommandTotals.paced == originalPaced);
     tail.Finish();
     CHECK(p.World_Raster_Busy() && Pending_Battle_Work() == job && !source.Is_Locked());
     // The producer can reuse its raw pixels and publish new HUD input while
@@ -418,7 +648,8 @@ bool CheckCrossTick(DSurface& source, BattlePresentTail& tail, const Begin& begi
     CHECK(tail.CanContinue() && Pending_Battle_Work() == replacement && RasterStart::pending);
     RasterStart::Release(true);
     CHECK(!p.World_Raster_Busy() && p.World_Raster_Active());
-    CHECK(!tail.CanContinue() && !tail.PassTo(next));
+    Prepare_Paced_Actor_Commands(tail);
+    CHECK(!tail.CanContinue() && !tail.PassTo(next) && markerCommandTotals.paced == originalPaced);
     tail.Finish();
     CHECK(clean() && published.uploaded);
     std::puts("PASS device barrier, late completion, stale tail and ready raster cleanup.");
@@ -442,13 +673,53 @@ bool CheckCrossTick(DSurface& source, BattlePresentTail& tail, const Begin& begi
     CHECK(clean() && accepted == last + 1);
     std::puts("PASS world retirement, page takeover, abandoned continuation and final recovery.");
 
-    CHECK(begin() && tail.PassTo(next));
-    const auto beforeInput = accepted, inputs = display.overlap.inputs;
+    // The scene producer is unavailable on WARP. Start this independent
+    // frame before opening the next input scope or invalidating the device.
+    if (!warp) CHECK(CheckInFlightTerrainPan(tail,begin,released));
+
+    // Seed only the preceding registered foreground's relative dimensions.
+    // No test surface, texture or previous actor is available to the recorder.
+    const auto markerOwner = ProducerCapture::Read(false);
+    if (!warp) {
+        actorCommands = std::make_unique<ActorCommands>();
+        actorCommands->Prepare(markerOwner, [] { return true; });
+        CHECK(actorCommands->Begin(markerOwner));
+        YR::ECS::SpriteView geometry{};
+        geometry.width = 2; geometry.height = 1; geometry.mode = SceneRasterMode::IndexedSprite;
+        CHECK(actorCommands->Tail(markerOwner, {5,false}, geometry).empty());
+        CHECK(!actorCommands->Shape(markerOwner, HeldShape()));
+        auto mapped = HeldShape();
+        mapped.zStride = 1;
+        CHECK(!actorCommands->Shape(markerOwner, mapped, true));
+        actorCommands->End();
+    }
+    const auto inputs = display.overlap.inputs;
     {
+        CameraRestore cameraRestore;
+        Tactical camera;
+        TacticalRect = TacticalDimensions = {0, 0, Width, Height};
+        camera.TacPixelX = camera.TacPixelY = 0;
+        CHECK(begin() && tail.PassTo(next));
+        const auto beforeInput = accepted;
         BattlePresentScope unrelated(true);
         CHECK(!unrelated.Local());
         BattlePresentScope input(true, &next);
         CHECK(input.Local() && display.overlap.inputs == inputs + 1 && next);
+        const auto pendingJob = Pending_Battle_Work();
+        const auto pendingCommands = batch.pending.size();
+        const auto healthBefore = markerCommandTotals.recorded, shapeBefore = actorCommandTotals.rows;
+        CHECK(pendingJob && next.HasPreparationTime());
+        // Exercise the actual non-pan preparation path, including its ECS,
+        // viewport and device gates. An empty viewport must spend nothing.
+        TacticalRect.Width = 0;
+        Prepare_Battlefield_View(next, false);
+        CHECK(actorCommandTotals.rows == shapeBefore && markerCommandTotals.recorded == healthBefore);
+        TacticalRect.Width = Width;
+        Prepare_Battlefield_View(next, false);
+        CHECK(next.HasPreparationTime() && pendingJob == Pending_Battle_Work() &&
+            RasterStart::pending && Sprite_Raster_In_Flight() && !collectingActorCommands &&
+            pendingCommands == batch.pending.size() && markerCommandTotals.recorded == healthBefore + (warp ? 0 : 4) &&
+            actorCommandTotals.rows == shapeBefore + (warp ? 0 : 8));
         const auto finishInput = [&]() -> bool {
             CHECK(RasterStart::pending && p.World_Raster_Busy() && Sprite_Raster_In_Flight());
             input.Present(&extra);
@@ -478,6 +749,6 @@ bool CheckCrossTick(DSurface& source, BattlePresentTail& tail, const Begin& begi
     CHECK(display.overlap.inputs == inputs + 1);
     std::puts("PASS next input scope, sidebar recording/fallback, unrelated surface release, primary destruction and eager return.");
     if (!warp) CHECK(CheckProducerCommit(source));
-    CHECK(CheckInFlightTerrainPan(tail,begin,released));
+    CHECK(!collectingActorCommands);
     return true;
 }

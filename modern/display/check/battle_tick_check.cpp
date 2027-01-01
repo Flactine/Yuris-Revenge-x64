@@ -4,6 +4,9 @@
 #define INCLUDE_COM
 #include "../../../src/mainloop.cpp"
 #include "game/gpu_sprite_batch.h"
+#include "game/gpu_actor_commands.h"
+#include "game/terrain_plan.h"
+extern Rect TacticalDimensions;
 #include "display/lighting_controls.h"
 #include "game/ecs/building_view.h"
 #include "game/ground_view.h"
@@ -205,7 +208,7 @@ bool CheckBuildingCamera(const std::function<bool()>& publish)
     TICK_CHECK(Buildings.Count() == 2 && nearSite.IsActive && farSite.IsActive);
     GameActive = true;
 
-    const auto prepare = [&](const std::function<bool()>& edit = {}) -> bool {
+    const auto prepare = [&](const std::function<bool()>& edit = {}, bool incremental = false) -> bool {
         BattlePresentTail next;
         BattleTick tick(false, &next);
         for (int attempt = 0; !next && attempt < 64; ++attempt) {
@@ -224,11 +227,32 @@ bool CheckBuildingCamera(const std::function<bool()>& publish)
             BattlePresentScope scope(true, &next);
             TICK_CHECK(scope.Local() && next.HasPreparationTime());
             if (edit) TICK_CHECK(Sprite_Raster_In_Flight() && edit());
-            tick.BeforeScene(scope);
+            tick.BeforeScene(scope, incremental);
             TICK_CHECK(!next && !next.HasPreparationTime() && !Sprite_Raster_In_Flight() && !tactical.SelectableCount);
         }
         return true;
     };
+    // Supply the two redraw states passed by Main_Battle_Loop after input.
+    // This case has no retained terrain, so only an incremental camera move
+    // can reach the pan source check, which must decline the missing pair.
+    {
+        const auto saved = TacticalDimensions;
+        TacticalDimensions = TacticalRect;
+        const auto before = terrainPanTotals;
+        tactical.LastTacPixelX = tactical.TacPixelX;
+        tactical.LastTacPixelY = tactical.TacPixelY;
+        TICK_CHECK(prepare({}, true));
+        tactical.TacPixelX -= 8;
+        TICK_CHECK(prepare({}, false) && terrainPanTotals.requested == before.requested);
+        TICK_CHECK(prepare({}, true) && terrainPanTotals.requested == before.requested + 1 &&
+            terrainPanTotals.unavailable == before.unavailable + 1);
+        TICK_CHECK(terrainPlan<Rect> && terrainPlan<Rect>->Preparing_Pan() &&
+            terrainPlan<Rect>->Geometry().destination.X == 8);
+        terrainPlan<Rect>->Reset();
+        tactical.TacPixelX += 8;
+        TacticalDimensions = saved;
+        std::puts("PASS BattleTick::BeforeScene accepts incremental camera pan only, full redraw and stationary camera skip, unavailable retained terrain falls back.");
+    }
     TICK_CHECK(prepare());
     TICK_CHECK(groundView.Next(0) == live && groundView.Next(live + 1) == ground.Count() && marked.IsVisible);
     const auto& roles = YR::ECS::groundRoles;
@@ -749,7 +773,50 @@ bool CheckBuildingCamera(const std::function<bool()>& publish)
 }
 }
 
-bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::function<bool()>& readback)
+// Exercise the same owner, submission and cross-tick handoff as a local
+// frame without starting a scenario or executing any simulation commands.
+bool Check_Battle_Record_Turn(YR::Display::BattlePresentTail& next, const std::function<bool()>& draw)
+{
+    using namespace YR::Display;
+    BattleTick tick(false, &next);
+    {
+        BattlePresentScope scope(true, &next);
+        TICK_CHECK(scope.Local() && next.HasPreparationTime());
+        tick.BeforeScene(scope, true);
+        TICK_CHECK(next.HasPreparationTime());
+        YR::PerfHud::BattleDraw interval;
+        TICK_CHECK(draw());
+        tick.Submit(scope);
+        TICK_CHECK(!next);
+    }
+    tick.AfterSimulation();
+    FrameTimer = 0;
+    tick.BeforeWait(YR::Timing::LocalFrame{});
+    tick.EndDisplay();
+    TICK_CHECK(bool(next) == Sprite_Raster_In_Flight());
+    return true;
+}
+
+bool Check_Battle_Record_Admission(YR::Display::BattlePresentTail& previous,
+    const YR::Display::BattlePresentScope& scope, bool skip)
+{
+    BattleTick tick(false, &previous);
+    TICK_CHECK(tick.OwnsDisplay() && previous.HasPreparationTime());
+    tick.BeforeScene(scope, false);
+    TICK_CHECK(previous.HasPreparationTime());
+    if (skip) {
+        // Model a draw skipped on focus loss after granting the producer.
+        const auto focus = GameInFocus;
+        GameInFocus = false;
+        tick.Submit(scope);
+        GameInFocus = focus;
+        TICK_CHECK(!previous && !YR::Display::Sprite_Raster_In_Flight());
+    }
+    return true;
+}
+
+bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::function<bool()>& readback,
+    const std::function<bool()>& record)
 {
     using namespace YR::Display;
     static ScenarioClass scenario;
@@ -771,6 +838,7 @@ bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::fu
     SpecialDialog = SDLG_NONE;
     auto& module = GameExtensions::GameModule();
     TICK_CHECK(!module.HasFrameObservers());
+    TICK_CHECK(record());
     wchar_t executable[MAX_PATH]{};
     const DWORD length = GetModuleFileNameW(nullptr, executable, MAX_PATH);
     TICK_CHECK(length && length < MAX_PATH);
@@ -800,6 +868,8 @@ bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::fu
     }, &observation);
 
     Frame = 17;
+    auto savedLayouts = std::move(SpriteDetail::actorCommands);
+    const auto capture = SpriteDetail::ProducerCapture::Read(false);
     enum class Case { Observer, Late, Held, Dialog, Nested, Timer, Deadline, Unlock, Outcome, End };
     for (const auto path : {Case::Observer, Case::Late, Case::Held, Case::Dialog, Case::Nested, Case::Timer,
             Case::Deadline, Case::Unlock, Case::Outcome, Case::End}) {
@@ -839,7 +909,37 @@ bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::fu
         // A future unlock must not suppress handoff a frame too early.
         PlayerAborts = path == Case::Outcome;
         DAT_00B07784 = path == Case::Unlock ? Frame : Frame + 1;
+        const auto start = markerCommandTotals;
+        const auto rows = actorCommandTotals.rows;
         tick.BeforeWait(pacing);
+        const bool paced = capture.device && (path == Case::Timer || path == Case::Deadline);
+        TICK_CHECK(markerCommandTotals.paced == start.paced + unsigned(paced) &&
+            markerCommandTotals.prepared == start.prepared + unsigned(paced));
+        if (paced) {
+            // Start cold under the original timer. The next deadline uses
+            // those relative requests before any subsequent camera input.
+            const bool ready = path == Case::Deadline;
+            TICK_CHECK(!Sprite_Raster_In_Flight() && capture.Current());
+            TICK_CHECK(markerCommandTotals.recorded == start.recorded + (ready ? 6 : 0) &&
+                actorCommandTotals.rows == rows + (ready ? 5 : 0));
+            SpriteFrameScope frame(true);
+            TICK_CHECK(frame && collectingActorCommands);
+            auto& layouts = *SpriteDetail::actorCommands;
+            YR::ECS::SpriteView draw{};
+            draw.width = draw.indexStride = 2;
+            draw.height = 1;
+            draw.mode = SceneRasterMode::IndexedSprite;
+            const auto strip = layouts.Tail(capture, {7, true, true}, draw);
+            TICK_CHECK(strip.size() == (ready ? 6u : 0u));
+            draw.height = 5;
+            const auto* shape = layouts.Shape(capture, draw);
+            TICK_CHECK(bool(shape) == ready);
+            if (ready) {
+                const YR::ECS::MarkerRun run{7, true, true};
+                TICK_CHECK(strip.back().x == run.X(6) && strip.back().y == run.Y(6));
+                TICK_CHECK(shape->ready == 5 && shape->rows[4].rleOffset == 8);
+            }
+        }
         DAT_00B07784 = 0;
         FrameTimer = 0;
         TICK_CHECK(Sprite_Raster_In_Flight() == (path == Case::Late || path == Case::End));
@@ -851,6 +951,10 @@ bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::fu
         next.Finish();
         TICK_CHECK(!Sprite_Raster_In_Flight());
     }
+    TICK_CHECK(!collectingActorCommands);
+    SpriteDetail::actorCommands = std::move(savedLayouts);
+    std::puts(capture.device ? "PASS original timer and deadline advanced a cold strip and shape before the next camera." :
+        "PASS no independent actor preparation on the fallback device at either pacing barrier.");
     std::puts("PASS BattleTick real submission, hold, dialog, nested loop, original delay, deadline, unlock and early/late match exit.");
     const auto savedRule = Rule;
     const bool result = CheckBuildingCamera(publish);

@@ -196,8 +196,8 @@ struct ControlFrame {
 HudInputs<ControlFrame> controlInputs;
 
 // The native sidebar is retained: a normal repaint of the clock or another
-// slot need not touch this cell. Only the visible and the replacing identity
-// matter. A second rejected replacement cannot evict the visible identity.
+// slot need not touch this cell. An in-flight raster can become visible
+// between two edits of this same slot. Retain its identity independently.
 struct CameoVersion {
     BattleCapture::Stamp since{};
     BattlefieldCameo item{};
@@ -205,7 +205,14 @@ struct CameoVersion {
         return since.world && since.world==frame.world && since.revision<=frame.revision;
     }
 };
-struct CameoCell { CameoVersion latest, prior; };
+struct CameoCell {
+    CameoVersion latest, flight, prior;
+    const CameoVersion& At(BattleCapture::Stamp pixels) const noexcept
+    {
+        if (latest.Includes(pixels)) return latest;
+        return flight.Includes(pixels) ? flight : prior;
+    }
+};
 CameoCell cameoCells[SidebarClass::StripClass::SELECT_STRIDE];
 
 ControlFrame CurrentControls() noexcept
@@ -708,11 +715,16 @@ void Record_Battlefield_Cameo(int slot, BattlefieldCameo item) noexcept
     const auto frame=battleCapture.Read();
     if (cell.latest.Includes(frame) && cell.latest.item==item) return;
     const auto shown=battleCapture.PresentedPixels();
-    if (cell.latest.Includes(shown)) cell.prior=cell.latest;
-    // A -> B -> A with B never displayed is still one uninterrupted A.
-    // A *visible* B above retires A, so a queued press cannot outlive it.
-    cell.latest=cell.prior.Includes(shown) && cell.prior.item==item ?
-        cell.prior : CameoVersion{frame,item};
+    const auto queued=battleCapture.InFlightPixels();
+    const auto prior=cell.At(shown);
+    const auto middle=queued.world ? cell.At(queued) : CameoVersion{};
+    cell.prior=prior;
+    cell.flight=middle;
+    // A rejected replacement cannot evict the visible identity. A sealed
+    // B between two A slots may still be shown, so never backdate over B.
+    const auto& previous=middle.Includes(queued) ? middle : prior;
+    cell.latest=previous.Includes(queued.world ? queued : shown) && previous.item==item ?
+        previous : CameoVersion{frame,item};
 }
 
 bool Battlefield_Cameo_Allowed(int slot, BattlefieldCameo item, bool queued) noexcept
@@ -721,7 +733,7 @@ bool Battlefield_Cameo_Allowed(int slot, BattlefieldCameo item, bool queued) noe
     if (unsigned(slot)>=std::size(cameoCells) || item.tab<0 || !battleCapture.InputReady()) return false;
     const auto& cell=cameoCells[slot];
     const auto shown=battleCapture.PresentedPixels();
-    const auto& visible=cell.latest.Includes(shown) ? cell.latest : cell.prior;
+    const auto& visible=cell.At(shown);
     return visible.Includes(shown) && visible.item==item &&
         (!queued || NativeHudPress::Includes(visible.since));
 }

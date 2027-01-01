@@ -536,10 +536,44 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     CHECK(!batch.Mirror(batch.pending.front()).surface && !batch.MayTouch(&composite));
     CHECK(draw(0, 0) && batch.terrain.forwarded == 5 && !batch.terrain.detachedTiles &&
         batch.terrainDestination == &composite && batch.Mirror(batch.pending.back()).surface == &composite);
+    const Rect coastCut(53, view.Y + 2, 32, 25);
+    unsigned polls = 0;
+    batch.Prepare_Pan(coastCut, [&] { return ++polls <= 2; });
+    CHECK(batch.terrain.plannedTiles == 5 && batch.panEdges.count == 4 && polls == 3);
+    CHECK(batch.panRows && batch.panRows->count == 2 && batch.panRows->used == 50);
+    const auto* shoreScratch = batch.panRows.get();
+    batch.Prepare_Pan(coastCut, [] { return true; });
+    CHECK(shoreScratch == batch.panRows.get() && shoreScratch->count == 4 && shoreScratch->used == 100);
+    CHECK(shoreScratch->stream == batch.terrain.id && verifyShore());
+    for (unsigned i = 0; i < shoreScratch->count; ++i) {
+        const auto& cut = shoreScratch->cuts[i];
+        const auto& original = batch.pending[i].command;
+        CHECK(cut.slot == i && cut.firstRow == original.firstRow && cut.length == 25);
+        for (unsigned j = 0; j < cut.length; ++j) {
+            auto row = batch.rows[cut.firstRow + 2 + j];
+            CHECK(Clip_Pan_Row(row, original.mode, 13, 32));
+            CHECK(!std::memcmp(&row, shoreScratch->spans + cut.offset + j, sizeof(row)));
+        }
+    }
+    // Coordinates, row base and raster mode all contribute to identity.
+    auto changedSite = batch.pending[0].command;
+    ++changedSite.x;
+    CHECK(batch.panRows->Take(0, changedSite).empty());
+    changedSite = batch.pending[1].command;
+    ++changedSite.firstRow;
+    CHECK(batch.panRows->Take(1, changedSite).empty());
+    changedSite = batch.pending[2].command;
+    changedSite.mode = SceneRasterMode::IndexedSprite;
+    CHECK(batch.panRows->Take(2, changedSite).empty());
+    CHECK(batch.panRows->Take(3, batch.pending[3].command).size() == 25);
+    batch.Prepare_Pan(coastCut, [] { return true; });
     CHECK(!Begin_Terrain_Frame(view, false) && batch.terrain.detachedTiles == 5);
     const auto oldCoast = batch.terrain.id;
     batch.bytes.resize(TerrainHistory::MaxWords+1);
     CHECK(draw(0, 0) && batch.terrain.id != oldCoast && batch.bytes.size() < 512 && verifyShore());
+    CHECK(!batch.terrain.plannedTiles && shoreScratch->stream != batch.terrain.id);
+    batch.Prepare_Pan(coastCut, [] { return true; });
+    CHECK(shoreScratch->stream == batch.terrain.id && batch.terrain.plannedTiles == 5);
     // A shorter copy cannot adopt tags left by the old full viewport.
     CHECK(!Begin_Terrain_Frame(view, false) && batch.terrain.detachedTiles == 5);
     const Rect outside(560, view.Y, 32, 32);
@@ -548,7 +582,7 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         CHECK(composite.Blit_From(outside, tile, outside));
         copy.Commit();
     }
-    CHECK(!batch.terrain.tile && !batch.terrain.detachedTiles && batch.pending.size() == 5);
+    CHECK(!batch.terrain.tile && !batch.terrain.detachedTiles && !batch.terrain.plannedTiles && batch.pending.size() == 5);
     for (const auto& pending : batch.pending) CHECK(!batch.Mirror(pending).surface);
     std::puts("PASS mixed shore, cropped overhang, shared rows, mask lifetime, pan and repacking.");
     std::puts("PASS retained terrain: detach, reattach, packing and mismatched copy bounds.");
@@ -619,6 +653,94 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         CHECK(tile.Get_Pixel(p) == expectedRow[i] && composite.Get_Pixel(p) == expectedRow[i]);
         CHECK(*reinterpret_cast<unsigned short*>(depth.Get_Buffer_Offset({p.X, 0})) == expectedZ[i]);
     }
+    // A real read of the last diamond between preparation and the pan
+    // shortens the valid prefix. Only the left edge may use the old rows.
+    CHECK(start());
+    {
+        const auto prior = terrainPanTotals;
+        const Rect source(47, view.Y, 288, view.Height);
+        batch.Prepare_Pan(source, [] { return true; });
+        CHECK(terrainPanTotals.unavailable == prior.unavailable + 1);
+        {
+            TerrainBatchScope terrain(&tile);
+            TerrainCaptureGuard capture(tile, true);
+            auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+            CHECK(pixels && capture);
+            for (int x : {40, 160, 300}) CHECK(captureTile(pixels, x, 100));
+            CHECK(tile.Unlock());
+        }
+        CHECK(draw(0, 0) && batch.terrain.forwarded == 3);
+        const Rect to(0, view.Y, source.Width, source.Height);
+        batch.Prepare_Pan(source, [] { return false; }, &to);
+        CHECK(terrainPanTotals.noTime == prior.noTime + 1 && !batch.terrain.plannedTiles &&
+            batch.panCommands.commands.empty());
+        batch.Prepare_Pan(source, [] { return true; }, &to);
+        CHECK(batch.panCommands.commands.size() == 3 && batch.panCommands.crossings == 2);
+        CHECK(batch.terrain.plannedTiles == 3 && batch.panRows && batch.panRows->count == 2);
+        CHECK(composite.Get_Pixel({328, view.Y}) == 0x1234);
+        CHECK(batch.terrain.plannedTiles == 2 && batch.terrain.forwarded == 2 && batch.pending.size() == 2);
+        CHECK(!Begin_Terrain_Frame(view, false) && batch.terrain.detachedTiles == 2);
+        CHECK(Pan_Terrain_Frame(to, source) && batch.terrain.recordedTiles == 2);
+        CHECK(batch.panCommands.commands.size() == 2 &&
+            !std::memcmp(&batch.pending.front().command, &batch.panCommands.commands.front(), sizeof(SpriteRasterCommand)) &&
+            !std::memcmp(&batch.pending.back().command, &batch.panCommands.commands.back(), sizeof(SpriteRasterCommand)));
+        CHECK(batch.panRows->next == 1 && batch.pending.size() == 2 &&
+            batch.pending.front().command.width == 53 && batch.pending.back().command.x == 113);
+        CHECK(terrainPanTotals.requested == prior.requested + 3 &&
+            terrainPanTotals.prepared == prior.prepared + 1 && terrainPanTotals.reused == prior.reused + 1 &&
+            terrainPanTotals.tiles == prior.tiles + 3 && terrainPanTotals.usedTiles == prior.usedTiles + 2 &&
+            terrainPanTotals.rows == prior.rows + 2 * TerrainDiamondRows &&
+            terrainPanTotals.usedRows == prior.usedRows + TerrainDiamondRows);
+        std::puts("PASS live CPU read reduced a staged pan from 3 to 2 tiles/commands and 58 to 29 rows.");
+    }
+    const auto diamonds = [&](std::initializer_list<int> locations) {
+        CHECK(start());
+        {
+            TerrainBatchScope terrain(&tile);
+            TerrainCaptureGuard capture(tile, true);
+            auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+            CHECK(pixels && capture);
+            for (const int x : locations) CHECK(captureTile(pixels, x, 100));
+            CHECK(tile.Unlock());
+        }
+        CHECK(draw(0, 0) && batch.terrain.forwarded == locations.size());
+        return true;
+    };
+    {
+        // One rejected box before the first survivor, then a late CPU read.
+        // An input slot count of three certifies only two dense commands.
+        CHECK(diamonds({40, 160, 300, 500}));
+        const Rect source(125, view.Y, 410, view.Height), to(0, view.Y, source.Width, source.Height);
+        batch.Prepare_Pan(source, [] { return true; }, &to);
+        CHECK(batch.terrain.plannedTiles == 4 && batch.panCommands.commands.size() == 3);
+        CHECK(composite.Get_Pixel({528, view.Y}) == 0x1234 && batch.terrain.plannedTiles == 3);
+        CHECK(!Begin_Terrain_Frame(view, false) && Pan_Terrain_Frame(to, source));
+        CHECK(batch.pending.size() == 2 && batch.terrain.recordedTiles == 2 && batch.panCommands.commands.size() == 2);
+        CHECK(batch.panCommands.commands[0].x == 35 && batch.panCommands.commands[1].x == 175);
+    }
+    {
+        // The tiny top-right corner of the middle diamond has no colored
+        // pixels, despite an intersecting rectangle. The suffix must remain
+        // in order on the ordinary path, never use the missing diamond.
+        CHECK(diamonds({160, 40, 300}));
+        const Rect source(97, view.Y, 288, 1), to(0, view.Y, source.Width, source.Height);
+        batch.Prepare_Pan(source, [] { return true; }, &to);
+        CHECK(batch.panCommands.commands.size() == 3 && batch.panCommands.crossings == 3);
+        CHECK(!Begin_Terrain_Frame(view, false) && Pan_Terrain_Frame(to, source));
+        CHECK(batch.pending.size() == 2 && batch.terrain.recordedTiles == 1 && batch.panCommands.commands.size() == 1);
+        CHECK(batch.pending[1].command.x == 203 && batch.panCommands.commands.front().x == 63 &&
+            !std::memcmp(&batch.pending.front().command, &batch.panCommands.commands.front(), sizeof(SpriteRasterCommand)));
+    }
+    {
+        // A new target, even for the exact prepared source, changes every
+        // position. Geometry and row clips remain independently reusable.
+        CHECK(diamonds({40, 160, 300}));
+        const Rect source(47, view.Y, 288, view.Height), to(0, view.Y, source.Width, source.Height);
+        batch.Prepare_Pan(source, [] { return true; }, &to);
+        CHECK(!Begin_Terrain_Frame(view, false) && Pan_Terrain_Frame(to + Point2D(9, 0), source));
+        CHECK(!batch.terrain.recordedTiles && batch.panRows->next == 2 && batch.pending[1].command.x == 122);
+    }
+    std::puts("PASS independent TMP dense prefix: discarded boxes, late read, transparent middle cut and destination mismatch.");
     CHECK(start());
     {
         TerrainBatchScope terrain(&tile);
@@ -629,6 +751,44 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         CHECK(tile.Unlock());
     }
     CHECK(draw(0, 0) && batch.pending.size() == 15215 && batch.rows.size() == TerrainDiamondRows);
+    // All of these draws use the same diamond. Verify the large block is
+    // bounded, and append refusal preserves all earlier values and offsets.
+    {
+        const Rect source(0, view.Y, view.Width - 8, view.Height), to(8, view.Y, source.Width, source.Height);
+        batch.Prepare_Pan(source, [] { return true; }, &to);
+        auto& block = batch.panCommands;
+        CHECK(block.commands.size() == 15215 && block.commands.capacity() <= TerrainPanCommands::MaxCapacity);
+        CHECK(block.commands.front().x == 48 && block.commands.back().x == 48 && batch.pending.back().command.x == 40);
+        const auto* storage = block.commands.data();
+        unsigned polls = 0;
+        batch.Prepare_Pan(source, [&] { return ++polls == 1; }, &to);
+        CHECK(polls == 2 && block.commands.size() == TerrainPanEdges<Rect>::Chunk && block.commands.data() == storage);
+        auto impure = batch.pending.front();
+        impure.afterWorld = true;
+        CHECK(!block.Append(impure, false));
+        impure.afterWorld = false;
+        impure.actorPass = YR::ECS::ActorPass::Body;
+        CHECK(!block.Append(impure, false));
+        impure.actorPass = YR::ECS::ActorPass::None;
+        impure.command.voxelY = SpriteRasterCommand::MaterializedLight;
+        CHECK(impure.command.Light_Only() && !block.Append(impure, false) && block.commands.size() == 128);
+        CHECK(!block.Matches(batch.terrain, batch.world + 1, batch.capture) &&
+            !block.Matches(batch.terrain, batch.world, {batch.world, 999}));
+        std::printf("PASS staged TMP commands: 15215 values, 128 on timeout, identity and light/actor cutoffs, %zu bytes fixed + %zu allocated.\n",
+            sizeof(TerrainPanCommands), block.commands.capacity()*sizeof(SpriteRasterCommand));
+    }
+    // 256 geometric candidates but only 64 cuts of 16 rows can be staged.
+    // Pure vertical trimming reuses the source, and both row limits must
+    // preserve the exact same geometry prefix on a partial preparation.
+    batch.Prepare_Pan(Rect(53, view.Y, 32, 16), [] { return true; });
+    CHECK(batch.terrain.plannedTiles == 256 && batch.panRows && batch.panRows->count == 64 &&
+        batch.panRows->used == 1024 && batch.rows.size() == TerrainDiamondRows);
+    batch.Prepare_Pan(Rect(53, view.Y, 32, 29), [] { return true; });
+    CHECK(batch.terrain.plannedTiles == 256 && batch.panRows->count == 35 && batch.panRows->used == 1015);
+    batch.Prepare_Pan(Rect(0, view.Y+4, view.Width, 8), [] { return true; });
+    CHECK(batch.terrain.plannedTiles == 256 && !batch.panRows->count && !batch.panRows->used);
+    std::printf("PASS pan rows: mixed coast, source checks, shared input, interrupted work, repack, "
+        "64 cuts, 1024 rows, %zu bytes on demand.\n", sizeof(TerrainPanRows));
     // Model a wide retained view with partial sharing and a retired prefix.
     // Time background copy + retention only, never assert a machine-specific limit.
     CHECK(!Begin_Terrain_Frame(view, false));
@@ -665,20 +825,21 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     CHECK(!Begin_Terrain_Frame(view, false));
     const auto seed = batch.pending.front();
     TerrainHistory testBudget{};
-    testBudget.forwarded = 12;
+    testBudget.recordedTiles = testBudget.plannedTiles = testBudget.detachedTiles = testBudget.forwarded = 12;
     CHECK(testBudget.Reusable_Commands(true) == 12);
     testBudget.firstResolvedWater = 7;
     testBudget.firstResolvedTile = 5;
     CHECK(testBudget.Reusable_Commands(true, true) == 5 && testBudget.Reusable_Commands(false, true) == 12);
     CHECK(testBudget.Reusable_Commands(true) == 7 && testBudget.Reusable_Commands(false) == 12);
     testBudget.Changed_From(3);
+    CHECK(testBudget.plannedTiles == 3 && testBudget.detachedTiles == 3 && testBudget.recordedTiles == 3);
     CHECK(testBudget.Reusable_Commands(true) == 3 && testBudget.Reusable_Commands(false) == 3);
     testBudget.initialCommands=500;
     CHECK(testBudget.GrowthLimit()==1024);
     testBudget.initialCommands=2700;
     CHECK(testBudget.GrowthLimit()==1350);
     testBudget.New_Stream();
-    CHECK(testBudget.GrowthLimit()==1350);
+    CHECK(testBudget.GrowthLimit()==1350 && !testBudget.recordedTiles);
     CHECK(batch.terrain.GrowthLimit()==TerrainHistory::MaxExtraCommands);
     batch.pending.resize(batch.terrain.initialCommands + TerrainHistory::MaxExtraCommands, seed);
     CHECK(!batch.terrain.Pressure(batch));
@@ -861,6 +1022,40 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
     }
     CHECK(Compare_GPU(rebuilt, device, context, expected, true));
     CHECK(!Begin_Terrain_Frame(view, false) && batch.pending.size() == 1);
+    // Repeated no-Z material samples can exhaust both the command and
+    // storage budgets in the same frame. Keep the original real draw.
+    {
+        const auto stream = batch.terrain.id;
+        auto flat = batch.pending.front();
+        flat.command.mode = SceneRasterMode::Terrain;
+        flat.command.depthWrite = 0;
+        flat.command.voxelY = SpriteRasterCommand::MaterializedLight;
+        flat.target.depth = nullptr;
+        flat.command.firstRow = unsigned(batch.rows.size());
+        const auto original = batch.rows;
+        for (auto row : original) {
+            row.depthOffset = SpriteRasterRow::FlatDepth;
+            batch.rows.push_back(row);
+        }
+        batch.pending.insert(batch.pending.end(), batch.terrain.GrowthLimit() + 1, flat);
+        batch.rows.resize(TerrainHistory::MaxRows + 1);
+        CHECK(batch.terrain.Pressure(batch) == (TerrainHistory::Growth | TerrainHistory::Rows));
+        CHECK(draw(0, 0) && batch.terrain.tile == &tile && batch.terrain.id != stream);
+        CHECK(batch.pending.size() == 2 && batch.rows.size() == 2 * TerrainDiamondRows &&
+            !batch.pending.front().command.Light_Only() && batch.pending.back().command.Light_Only());
+        CHECK(publishTerrain() && Compare_GPU(rebuilt, device, context, expected, true));
+        CHECK(!Begin_Terrain_Frame(view, false));
+        std::puts("PASS flat TMP receiver folding under simultaneous row and growth pressure.");
+    }
+    // Restart with the original one-command scene for the interleaved case.
+    CHECK(start());
+    {
+        TerrainBatchScope terrain(&tile);
+        TerrainCaptureGuard capture(tile, true);
+        auto* pixels = static_cast<unsigned short*>(tile.Lock(view.Top_Left()));
+        CHECK(pixels && capture && captureTile(pixels, 40, 100) && tile.Unlock());
+    }
+    CHECK(draw(0, 0) && publishTerrain() && !Begin_Terrain_Frame(view, false));
     const auto interleavedId = batch.terrain.id;
     auto dry = batch.pending.front();
     dry.command.voxelY = SpriteRasterCommand::MaterializedLight;
@@ -1499,6 +1694,43 @@ struct Fixture {
         return true;
     }
 
+    bool Check_Scroll_Plan()
+    {
+        // Native scroll input edits only the desired centre. The next AI
+        // step must retain the previous pixels until the display consumes them.
+        const auto play = Map.PlayRect, local = Map.LocalRect;
+        const auto old = tactical.TacticalCoord, desired = tactical.DesiredTacticalCoord;
+        const auto visible = tactical.VisibleCellRect;
+        Map.LocalRect = Map.PlayRect = Rect(0, 0, 12, 12);
+        tactical.Set_Tactical_Position(Point2D(0, 300));
+        tactical.LastTacPixelX = tactical.TacPixelX;
+        tactical.LastTacPixelY = tactical.TacPixelY;
+        const Point2D origin(tactical.TacPixelX, tactical.TacPixelY);
+        tactical.Scroll_Map(FACING_E, 8);
+        tactical.Scroll_Map(FACING_N, 3);
+        CHECK(tactical.TacPixelX == origin.X && tactical.TacPixelY == origin.Y);
+        CHECK(tactical.DesiredTacticalCoord == Point2D(8, 297));
+        tactical.AI();
+        CHECK(tactical.TacPixelX == origin.X + 8 && tactical.TacPixelY == origin.Y - 3);
+        CHECK(tactical.LastTacPixelX == origin.X && tactical.LastTacPixelY == origin.Y);
+        Prepare_Terrain(tactical, [] { return true; });
+        auto* plan = terrainPlan<Rect>.get();
+        const auto motion = TerrainPan<Rect>::Make(TacticalRect, TacticalDimensions, -8, 3);
+        CHECK(plan && plan->Preparing_Pan() && plan->Geometry().source == motion.source);
+        CHECK(plan->Geometry().destination == motion.destination);
+        // A second move between preparation and display invalidates it.
+        tactical.Scroll_Map(FACING_W, 1);
+        tactical.AI();
+        CHECK(!plan->Pan(Terrain_Stamp(tactical)) && !plan->Pending());
+        Map.PlayRect = play;
+        Map.LocalRect = local;
+        tactical.TacticalCoord = old;
+        tactical.DesiredTacticalCoord = desired;
+        tactical.VisibleCellRect = visible;
+        std::puts("PASS native Scroll_Map, AI camera update, signed pan and late correction.");
+        return true;
+    }
+
     bool Check_Terrain_Plan(CellClass& replacement)
     {
         // Read the real ring contents after a complete pan/background pair.
@@ -1646,7 +1878,7 @@ struct Fixture {
                 Prepare_Terrain(tactical, [] { return true; });
                 CHECK(plan && plan->Pending());
                 if (gpu && plan->Preparing_Pan()) {
-                    batch.Prepare_Pan(plan->Geometry().source, [] { return true; });
+                    batch.Prepare_Pan(plan->Geometry().source, [] { return true; }, &plan->Geometry().destination);
                     CHECK(batch.terrain.plannedTiles == batch.terrain.forwarded && batch.terrain.plannedTiles);
                 }
             }
@@ -2754,7 +2986,9 @@ struct Fixture {
         CHECK(!Begin_Terrain_Frame(View, false) && blit() && publish(initial));
         CHECK(published.prefix.commandId == stream.commandId);
         auto* oldTile = TileSurface;
-        const auto pan = [&](int dx, int dy, const Pixels& expected, bool clippedEdge = false) {
+        enum class BlockCase { Direct, ShortAllocation, ReplacedDevice, MissingRows };
+        const auto pan = [&](int dx, int dy, const Pixels& expected, bool clippedEdge = false,
+            BlockCase test = BlockCase::Direct) {
             constexpr unsigned remaining = 2;
             tactical.LastTacPixelX = tactical.TacPixelX;
             tactical.LastTacPixelY = tactical.TacPixelY;
@@ -2767,15 +3001,38 @@ struct Fixture {
             const auto motion = TerrainPan<Rect>::Make(View, TacticalDimensions, dx, dy);
             const bool wrong = dx == 20 && !dy, exhausted = dx == -5;
             const auto before = batch.rows.size();
-            batch.Prepare_Pan(wrong ? View : motion.source, [&] { return !exhausted; });
+            batch.Prepare_Pan(wrong ? View : motion.source, [&] { return !exhausted; }, &motion.destination);
+            const bool recorded = !wrong && !exhausted;
+            CHECK(batch.panCommands.commands.size() == (recorded ? 1u : 0u));
+            if (test == BlockCase::ShortAllocation) {
+                // Model a block with room for terrain but not the smudge.
+                // Keep publication storage large enough for the complete list.
+                auto& staged = batch.panCommands.commands;
+                std::vector<SpriteRasterCommand>(staged).swap(staged);
+                CHECK(staged.capacity() < remaining && published.commands.capacity() >= remaining);
+            }
+            const auto* block = batch.panCommands.commands.data();
             CHECK(batch.terrain.plannedTiles == (exhausted ? 0 : batch.terrain.forwarded));
             CHECK(batch.terrain.forwarded && batch.rows.size() == before && batch.terrainDestination == CompositeSurface);
-            if (clippedEdge && !wrong) CHECK(batch.panEdges.count && !batch.panEdges.slot[0]);
+            const bool preparedCut = clippedEdge && !wrong;
+            if (preparedCut) {
+                CHECK(batch.panEdges.count && !batch.panEdges.slot[0]);
+                CHECK(batch.panRows && batch.panRows->count && !batch.panRows->next);
+                CHECK(batch.panRows->cuts[0].slot == 0 && batch.panRows->stream == batch.terrain.id);
+            }
             SurfaceWork work;
             surfaceWork = &work;
             tactical.Render(CompositeSurface, false, DRAW_PASS_PAN);
             CHECK(TakeManualPan());
             CHECK(!batch.terrain.plannedTiles);
+            if (preparedCut) {
+                CHECK(batch.panRows->next && batch.pending.size() == remaining);
+                const auto& cut = batch.panRows->cuts[0];
+                const auto& actual = batch.pending.front().command;
+                CHECK(cut.length == unsigned(actual.height) && actual.firstRow == before);
+                CHECK(!std::memcmp(batch.rows.data() + actual.firstRow,
+                    batch.panRows->spans + cut.offset, sizeof(SpriteRasterRow) * cut.length));
+            }
             const bool copied = blit();
             surfaceWork = nullptr;
             CHECK(copied && work.blit.calls == 0);
@@ -2787,7 +3044,29 @@ struct Fixture {
             CHECK(batch.pending.front().target.surface == TileSurface);
             CHECK(!batch.terrain.publishedPrefix);
             const auto beforePan = published.prefix.commandId;
+            const auto totals = terrainPanTotals;
+            CHECK(batch.terrain.recordedTiles == unsigned(recorded));
+            if (recorded) {
+                CHECK(block == batch.panCommands.commands.data() && !batch.panCommands.classified &&
+                    !std::memcmp(block, &batch.pending.front().command, sizeof(*block)));
+            }
+            // A changed packet must not bypass the ordinary publishing pass.
+            // Poison its color coordinates so accidental use is also visible.
+            const auto* priorStorage = published.commands.data();
+            const bool reject = test == BlockCase::ReplacedDevice || test == BlockCase::MissingRows;
+            if (reject) {
+                if (test == BlockCase::ReplacedDevice) ++batch.panCommands.owner.device;
+                else batch.panCommands.rows = batch.terrain.rows + 1;
+                ++batch.panCommands.commands.front().x;
+            }
+            const bool adopted = recorded && !reject;
+            const bool movedBlock = adopted && test != BlockCase::ShortAllocation;
             CHECK(publish(expected));
+            CHECK(!batch.terrain.recordedTiles && terrainPanTotals.accepted == totals.accepted + unsigned(adopted));
+            CHECK(terrainPanTotals.moved == totals.moved + unsigned(movedBlock));
+            if (adopted) CHECK(batch.panCommands.commands.empty());
+            if (movedBlock) CHECK(published.commands.data() == block);
+            if (test == BlockCase::ShortAllocation) CHECK(published.commands.data() == priorStorage);
             CHECK(!published.prefix.commands || published.prefix.commandId != beforePan);
             return true;
         };
@@ -2830,6 +3109,12 @@ struct Fixture {
             tactical.Render_Tiles(RECT_NONE, RECT_NONE, true);
             return true;
         };
+        for (auto test : {BlockCase::ShortAllocation, BlockCase::ReplacedDevice, BlockCase::MissingRows}) {
+            CHECK(restart() && blit() && publish(initial) && pan(5, 2, moved, false, test));
+            CHECK(Read_Composite(replay) && replay == moved);
+            CHECK(DepthBuffer->Fill(0xffff) && Begin_Terrain_Frame(View, false));
+        }
+        std::puts("PASS retained publication storage, stale device and missing rows, GPU comparison and native replay.");
         // A simultaneous left/top cut advances the Z and alpha ring pointers
         // as well as the first retained row and its source byte offsets.
         CHECK(restart());
@@ -2850,6 +3135,7 @@ struct Fixture {
         CHECK(!Clip_Pan_Row(shaped, SceneRasterMode::LitSprite, 65535, 1));
         CHECK(shaped.leadSkip == 1 && shaped.depthOffset == 16 && shaped.firstColumn == 2);
         CHECK(restart() && blit() && AlphaBuffer->Fill(127) && Begin_Terrain_Frame(View, false));
+        std::puts("PASS independent TMP command storage adopted once, new command id, smudge suffix, stale/expired plans and RGB565 GPU comparison.");
         smudge.ImageData = nullptr;
         return true;
     }
@@ -3216,6 +3502,8 @@ int main(int argc, char** argv)
     if ((argc != 2 && argc != 3) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
     const bool onlyPlan = argc == 3 && !std::strcmp(argv[2], "--terrain-plan");
+    const bool onlyCommands = argc == 3 && !std::strcmp(argv[2], "--pan-commands");
+    const bool full = !onlyPlan && !onlyCommands;
     if (onlyPlan) SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
     YR::Simd::Initialize("Auto");
     SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
@@ -3232,11 +3520,11 @@ int main(int argc, char** argv)
     RulesClass rules;
     Rule = &rules;
     Tactical tactical;
-    if (!onlyPlan && (!Check_Diamond_Storage() || !Check_Coast_Masks() || !Check_Pending_Targets() || !Check_Initial_Background(*device.Get(), *context.Get()) ||
+    if (full && (!Check_Diamond_Storage() || !Check_Coast_Masks() || !Check_Pending_Targets() || !Check_Initial_Background(*device.Get(), *context.Get()) ||
         !Check_Dense_Window(*device.Get(), *context.Get()) ||
         !Check_Background_Blit(800, {0, 16, 632, 568}) ||
         !Check_Background_Blit(641, {3, 16, 632, 568}))) return 1;
-    if (!onlyPlan) std::puts("PASS 632x568 pan: one probe, solid 0/0, odd stride sparse 1/6 visible pixels, redraw and escaped pointers.");
+    if (full) std::puts("PASS 632x568 pan: one probe, solid 0/0, odd stride sparse 1/6 visible pixels, redraw and escaped pointers.");
     TacticalRect = TacticalDimensions = View;
     std::unique_ptr<DSurface> tile(DSurface::Create_Memory_Surface(Width, Height));
     std::unique_ptr<DSurface> composite(DSurface::Create_Memory_Surface(Width, Height));
@@ -3270,7 +3558,7 @@ int main(int argc, char** argv)
         c.TileBrightness = 860;
     }
     Fixture fixture{*device.Get(), *context.Get(), tactical, cells[0], smudge};
-    if (!onlyPlan) {
+    if (full) {
         // Cell (1,1) projects to (-30,30). Crop its centre and sample the
         // original TMP offsets at row 14, including a one-pixel shift.
         const auto oldRect=Map.PlayRect;
@@ -3297,17 +3585,22 @@ int main(int argc, char** argv)
     }
     // Check_Terrain_Restore expects the original empty play rectangle.
     // The comparisons below deliberately map a real cell and read raw pixels.
-    bool ok = onlyPlan ? (fixture.Check_Native_Bands() && fixture.Check_Shroud_Edge() &&
+    bool ok = onlyCommands || (onlyPlan ? (fixture.Check_Native_Bands() && fixture.Check_Shroud_Edge() &&
         fixture.Check_Terrain_Restore(true) &&
-        fixture.Check_Terrain_Plan(cells[1]) && fixture.Check_Request_Order() && fixture.Check_Late_Requests() &&
+        fixture.Check_Scroll_Plan() && fixture.Check_Terrain_Plan(cells[1]) && fixture.Check_Request_Order() && fixture.Check_Late_Requests() &&
         fixture.Check_Pan_Handoff(true) && fixture.Check_Pan_Handoff(false)) :
         fixture.Check_Command_Bar(0) && fixture.Check_Command_Bar(3) &&
         fixture.Check_Visible_Base() && fixture.Check_Color_Pan() && fixture.Check_Terrain_Restore() &&
         fixture.Check_Pan_Base(View) &&
-        fixture.Check_Pan_Base(Rect(3, Top, Width - 6, Height - Top));
+        fixture.Check_Pan_Base(Rect(3, Top, Width - 6, Height - Top)));
     for (bool rle : {true, false}) {
         if (!ok) break;
         Shape shape(rle);
+        if (onlyCommands) {
+            ok = fixture.Check_Retained(shape.file);
+            smudge.ImageData = nullptr;
+            continue;
+        }
         for (Pass pass : {Pass::Full, Pass::Dirty, Pass::CellRedraw, Pass::Pan, Pass::Multi,
                 Pass::Overhang, Pass::Overlap, Pass::Shroud}) {
             if (onlyPlan && pass != Pass::Dirty && pass != Pass::CellRedraw && pass != Pass::Pan && pass != Pass::Overhang) continue;
@@ -3322,8 +3615,8 @@ int main(int argc, char** argv)
         smudge.ImageData = nullptr;
         if (!ok) break;
     }
-    if (ok && !onlyPlan && argc == 3) ok = fixture.Check_Originals(argv[2]);
-    if (ok && !onlyPlan) ok = fixture.Check_Removal();
+    if (ok && full && argc == 3) ok = fixture.Check_Originals(argv[2]);
+    if (ok && full) ok = fixture.Check_Removal();
     batch.frameActive = false;
     Clear_Batch();
     published.commands.clear();
@@ -3338,6 +3631,10 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
+    if (onlyCommands) {
+        std::printf("PASS direct and copied pan commands with RLE/raw smudge on %s.\n", argv[1]);
+        return 0;
+    }
     if (onlyPlan) {
         std::printf("PASS prepared terrain on %s: invalidation, RLE and raw tile/dirty/pan GPU replay against CPU.\n", argv[1]);
         return 0;

@@ -4,11 +4,40 @@
 #include <cstdio>
 #include "msanim.h"
 #include "game/gpu_sprite_test.h"
+#include "game/gpu_actor_commands.h"
 #include "game/gpu_world_frame.h"
 #include "game/ecs/visible_draw.h"
 #include "task_workers.h"
 
 namespace YR::Display {
+
+// The native frame guard is above these fixtures. Acquire a test device only
+// during command generation and restore the windowless capture before publish.
+// The hidden-window cross-tick fixture covers the production guard itself.
+class ActorTestCapture {
+    const ProducerCapture saved = SpriteDetail::batch.capture;
+    bool acquired{};
+public:
+    static ProducerCapture Device() { return {ECS::WorldLifetime(), 42}; }
+    explicit ActorTestCapture(bool enable)
+    {
+        if (!enable || collectingActorCommands || !SpriteDetail::actorCommands) return;
+        acquired = SpriteDetail::actorCommands->Begin(Device());
+        if (acquired) {
+            SpriteDetail::batch.capture = Device();
+            collectingActorCommands = true;
+        }
+    }
+    ~ActorTestCapture()
+    {
+        if (!acquired) return;
+        SpriteDetail::actorCommands->End();
+        collectingActorCommands = false;
+        SpriteDetail::batch.capture = saved;
+    }
+    ActorTestCapture(const ActorTestCapture&) = delete;
+    explicit operator bool() const { return acquired; }
+};
 
 // Distinct frame indices, asymmetric origins and runs crossing the left clip.
 struct ActorMarkerShapes {
@@ -44,6 +73,25 @@ struct ActorMarkerShapes {
                 *out++ = ink;
             }
         }
+    }
+};
+
+// A 6x4 visible Z plane in a tight or offset image. Padding and negative
+// samples make a stale, shifted or incorrectly packed source detectable.
+struct ActorDepthShape {
+    SHPFile file{};
+    signed char samples[4 * 9]{};
+
+    void Fill(int width, int left, int seed)
+    {
+        file.Count = 1;
+        auto& frame = file.Frames[0];
+        frame.Width = file.Width = width;
+        frame.Height = file.Height = 4;
+        frame.Left = left;
+        frame.Flags = 1;
+        frame.Offset = int(reinterpret_cast<char*>(samples) - reinterpret_cast<char*>(&file));
+        for (int i = 0; i < width * 4; ++i) samples[i] = static_cast<signed char>((i * 37 + seed) % 256 - 128);
     }
 };
 

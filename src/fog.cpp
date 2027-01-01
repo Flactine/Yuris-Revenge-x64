@@ -40,6 +40,8 @@
 #include "game/ecs/building_parts.h"
 #include "game/extensions/yrpp_b_native.h"
 #include "game/terrain_art.h"
+#include "game/ecs/frozen_fog.h"
+#include "game/ecs/parallel.h"
 #include "scenario.h"
 #include "overtype.h"
 #endif
@@ -107,6 +109,7 @@ static void Register_Fogged_Object(FoggedObjectClass* object)
 {
 	auto& objects = FoggedObjectClass::FoggyObjects;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::ECS::FogRecordsChanged();
 	// Preserve insertion and save order. Large minefields otherwise copy
 	// every existing pointer once per ten new snapshots.
 	const int capacity = objects.Length();
@@ -435,6 +438,11 @@ FoggedObjectClass::FoggedObjectClass(BuildingClass * object, bool fade) :
 	TacticalMap->Register_Dirty_Area(BoundingRect);
 	BoundingRect.X += TacticalMap->TacPixelX;
 	BoundingRect.Y += TacticalMap->TacPixelY;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Visual callbacks could draw while this entry was already indexed
+	// but its turret, animation bounds and absolute origin were unfinished.
+	YR::ECS::FogRecordsChanged();
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004D1370
@@ -504,6 +512,7 @@ FoggedObjectClass::~FoggedObjectClass(void)
 	// A failed load can already contain the position and RTTI of a
 	// live snapshot. It never acquired coverage and cannot reveal it.
 	if (!FoggedObjectIndex.Remove_Exact(id, this)) return;
+	YR::ECS::FogRecordsChanged();
 #else
 	FoggedObjectIndex.Remove_Index(id);
 #endif
@@ -848,19 +857,28 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 // touching the map, and keep only slot numbers until the last clip.
 void YR::Display::Draw_Fogged_Batch(GroundRedraw<Rect>& batch)
 {
+	if (!batch.Active()) return;
 	auto& objects = FoggedObjectClass::FoggedObjectIndex;
-	batch.Replay<false>(objects.Count(), [&](int slot, Rect& box) {
+	const int count = objects.Count();
+	auto* view = count >= ECS::LayerMask::Bits && ECS::SimulationConfigured() ? ECS::OpenFrozenFog(count) : nullptr;
+	ECS::FrozenFogView::Pass pass(view, count, TacticalMap->TacPixelX, TacticalMap->TacPixelY,
+		TacticalRect.Width, TacticalRect.Height);
+	batch.Replay<false>(count, [&](int slot, Rect& box) {
 		auto* data = objects.Fetch_By_Position(slot);
 		if (!data || !data->CanDraw) return false;
 		box = Fog_Render_Bounds(*data);
+		pass.Observe(slot, box.X, box.Y, box.Width, box.Height);
 		box.X += TacticalRect.X - TacticalMap->TacPixelX;
 		box.Y += TacticalRect.Y - TacticalMap->TacPixelY;
 		return box.Is_Valid();
 	}, [&](int slot, const Rect& clip) {
+		if (!pass.Current()) return;
 		auto* data = objects.Fetch_By_Position(slot);
+		if (!data || !data->CanDraw) return;
 		const auto cell = data->Get_Cell();
 		if (Map.Is_Valid(cell) && Map[cell].IsFogged) Paint_Fogged_Snapshot(data, clip);
-	});
+	}, [&](int first) { return pass.Next(first); });
+	pass.Complete();
 }
 #endif
 
@@ -994,6 +1012,8 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Save(IStream * stream, BOOL cleardi
 HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Includes a failed restore, before any saved bounds replace this entry.
+	YR::ECS::FogRecordsChanged();
 #if defined(YR_X64_DX11)
 	if (RTTI == RTTI_BUILDING) frozenCasters.erase(Frozen_Key(*this));
 #endif
@@ -1039,6 +1059,7 @@ HRESULT STDMETHODCALLTYPE FoggedObjectClass::Load(IStream * stream)
 		Cell cell = Get_Cell();
 		int id = Fog_Sort_Key(cell, RTTI);
 		if (!FoggedObjectIndex.Add_Index(id, this)) return E_OUTOFMEMORY;
+		YR::ECS::FogRecordsChanged();
 		// Wait until the object type pointers have been swizzled.
 		restoreFogCoverage = true;
 #if defined(YR_X64_DX11)

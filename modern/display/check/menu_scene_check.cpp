@@ -127,6 +127,9 @@ bool Check_Command_Strip(ID3D11Device& device, ID3D11DeviceContext& context)
         Map.unknown_byte_5546 = bar;
         tip.Show(showing);
         CHECK(Try_Queue_Fill(composite, {2, 3, 1, 1}, tile));
+        // The upper rows will be replaced by the next map. Preserve only
+        // the bottom two, even after device loss and a software pixel read.
+        if (bar) CHECK(Try_Queue_Fill(composite, {1, top - 2, 2, 4}, Ink));
         if (bar) CHECK(Queue_Scene_Art(composite, {{4, top + 2, 4, 1}, raw, colors, 4, 0, 0,
             SceneRasterMode::IndexedSprite, 0}));
         const auto stamp = battleCapture.Begin();
@@ -162,10 +165,12 @@ bool Check_Command_Strip(ID3D11Device& device, ID3D11DeviceContext& context)
     expected.fill(Ground);
     expected[3 * Width + 2] = 0x001f;
     std::fill_n(expected.begin() + (top + 2) * Width + 4, 4, Ink);
+    for (int y = top; y < top + 2; ++y) std::fill_n(expected.begin() + y * Width + 1, 2, Ink);
     published.Prepare_Bar(false);
     CHECK(Check_GPU(device, context, expected, top));
     CHECK(paint(false, false, 0x0123) && published.bar);
     CHECK(visible.Get_Pixel({4, top + 2}) == Ink && visible.Get_Pixel({2, 3}) == 0x0123);
+    CHECK(visible.Get_Pixel({1, top}) == Ink && visible.Get_Pixel({1, top - 1}) == Ground);
     // A genuinely redrawn strip must still replace the retained art.
     colors[1] = 0x07e0;
     CHECK(paint(true, true, 0x1234));

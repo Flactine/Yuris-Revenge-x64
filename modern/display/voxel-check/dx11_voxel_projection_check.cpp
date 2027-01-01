@@ -265,7 +265,7 @@ bool CheckResidencyStats(const Dx11VoxelRaster& raster, unsigned models, unsigne
     return false;
 }
 
-bool CheckModelReuse(ID3D11Device& device, ID3D11DeviceContext& context, D3D_DRIVER_TYPE driver)
+bool CheckModelReuse(ID3D11Device& device, ID3D11DeviceContext& context, IDXGIAdapter* adapter, D3D_DRIVER_TYPE driver)
 {
     constexpr unsigned storedBytes = 1024;
     Fixture model{1, 1, 1, false, false};
@@ -313,7 +313,8 @@ bool CheckModelReuse(ID3D11Device& device, ID3D11DeviceContext& context, D3D_DRI
     ComPtr<ID3D11Device> rebuilt;
     ComPtr<ID3D11DeviceContext> rebuiltContext;
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, driver, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
+    // The power-saving path uses UNKNOWN and must also specify the adapter on reset.
+    if (FAILED(D3D11CreateDevice(adapter, driver, nullptr, 0, &level, 1, D3D11_SDK_VERSION,
             rebuilt.GetAddressOf(), nullptr, rebuiltContext.GetAddressOf()))) {
         std::fputs("Could not create the replacement D3D11 device\n", stderr);
         return false;
@@ -1050,8 +1051,8 @@ bool CheckBufferedDepth(ID3D11Device& device, ID3D11DeviceContext& context)
     if (!view || !Compare(device, context, *view, {&expected, 1})
         || raster.Get_Residency_Stats().depthHits != 1) return false;
     if (!CheckBakedPart(device, context, part)) return false;
-    // Same model and primary transform. A changed second layer must replace
-    // the cached plane, even when the first layer hashes to the same slot.
+    // Same model and primary transform. A changed second layer must not
+    // reuse the old plane, even when the first layer is identical.
     part.extra.data[0].origin = FixedXY(80 << 8, 70 << 8);
     Replay_Voxel_Projection(input, replay);
     view = raster.Project(device, context, {&input, 1});
@@ -1059,6 +1060,70 @@ bool CheckBufferedDepth(ID3D11Device& device, ID3D11DeviceContext& context)
         || raster.Get_Residency_Stats().depthHits != 1) return false;
     part.extra.data[0].depth.enabled = false;
     return !Is_Valid_Voxel_Projection(input);
+}
+
+bool CheckAnimatedDepth(ID3D11Device& device, ID3D11DeviceContext& context)
+{
+    using namespace YR::Display;
+    Fixture model{1, 1, 1, false, true};
+    model.AddColumn(0, {0, 1, 7, 0, 1});
+    auto layer = model.View();
+    auto source = Freeze(layer.bytes);
+    layer.model = &source;
+    layer.bytes = source->Bytes();
+    layer.origin = FixedXY(20 << 8, 30 << 8);
+    layer.depth = {0x5500, 0, 0, 0, true};
+    std::array<std::uint8_t, 256> shades{}, remap{};
+    std::array<std::uint8_t, 32 * 256> palette{};
+    layer.normalShades = shades;
+    layer.palette = palette;
+    palette[7] = 11;
+    remap[11] = 19;
+    remap[12] = 22;
+    Dx11VoxelRaster raster;
+    // Body fixed, last layer rotating. Recreate the overflow block on every
+    // draw and alternate direct and translated output for the same pose.
+    const auto check = [&](unsigned count, unsigned frame, bool translated, bool hit) {
+        VoxelProjectionPart part{layer, 0, 0, 256, 256, 0, 0};
+        std::array<VoxelLayerTransform, VoxelExtraLayers::Max> extra;
+        std::fill_n(extra.begin(), count - 1, VoxelLayerTransform::From(layer));
+        extra[count - 2].origin = FixedXY((40 + 2 * frame) << 8, 30 << 8);
+        if (!part.extra.Assign(std::span(extra).first(count - 1))) return false;
+        VoxelProjectionInput input{};
+        input.parts = {&part, 1};
+        if (translated) input.indexTranslation = remap;
+        Output expected;
+        Replay_Voxel_Projection(input, expected);
+        if (expected[30 * 256 + 40 + 2 * frame] != (translated ? remap[palette[7]] : palette[7])) return false;
+        const auto before = raster.Get_Residency_Stats().depthHits;
+        auto* view = raster.Project(device, context, {&input, 1});
+        return view && raster.Get_Residency_Stats().depthHits == before + hit
+            && Compare(device, context, *view, {&expected, 1});
+    };
+    for (unsigned i = 0; i < 16; ++i)
+        if (!check(4, i % 8, i >= 8, i >= 8)) return false;
+    palette[7] = 12;
+    // The geometry is reusable but this palette must be applied immediately.
+    if (!check(4, 0, false, true)) return false;
+    palette[7] = 11;
+    remap[11] = 38;
+    if (!check(4, 0, true, true) || !check(64, 0, false, false) || !check(64, 0, true, true)) return false;
+
+    // Fill all four pages, promote the oldest entry, then evict its neighbor.
+    Dx11VoxelRaster full;
+    const auto visit = [&](unsigned x, bool hit) {
+        layer.origin = FixedXY(x << 8, 30 << 8);
+        const auto before = full.Get_Residency_Stats().depthHits;
+        auto* view = full.Project(device, context, {&layer, 1});
+        if (!view || full.Get_Residency_Stats().depthHits != before + hit) return false;
+        if (!hit) return true;
+        return Check_Staging(device, context, *view, [&](std::span<const unsigned> pixels) {
+            return pixels[30 * 256 + x] == 0x550bu && pixels[30 * 256 + x + 1] == 0x550bu;
+        });
+    };
+    for (unsigned i = 0; i < 128; ++i) if (!visit(i, false)) return false;
+    return visit(0, true) && visit(128, false) && visit(0, true) && visit(1, false)
+        && visit(32, true) && visit(64, true) && visit(127, true) && visit(128, true);
 }
 
 bool CheckDepthTiles(ID3D11Device& device, ID3D11DeviceContext& context)
@@ -1221,6 +1286,39 @@ bool CheckLocalLighting(ID3D11Device& device, ID3D11DeviceContext& context)
     if (!verify({},11,12)) return false;
     layer.gloss={};
     if (!verify({},11,11)) return false;
+    // Compare full depth/color output with the ordinary ordered path. The
+    // second layer faces the opposite way, so it needs its own light vector.
+    {
+        Dx11VoxelRaster ordered, baked;
+        VoxelProjectionPart part{layer, 0, 0, 256, 256, 0, 0};
+        part.layer.bytes = source->Bytes();
+        auto second = VoxelLayerTransform::From(layer);
+        second.origin += 16u << 8;
+        second.strideX = 1;
+        if (!part.extra.Assign({&second, 1})) return false;
+        VoxelProjectionInput input{};
+        input.parts = {&part, 1};
+        std::vector<unsigned> reference;
+        unsigned hits = 0;
+        for (auto light : {right, left, VoxelIncidentLight{}, right}) {
+            input.incident = light;
+            input.gloss = hits == 2 ? VoxelGloss{1, 0, 0, 1} : VoxelGloss{};
+            part.layer.model = nullptr;
+            auto* view = ordered.Project(device, context, {&input, 1});
+            if (!view || !Check_Staging(device, context, *view, [&](std::span<const unsigned> pixels) {
+                reference.assign(pixels.begin(), pixels.end());
+                return (pixels[40*256+20] & 255) && (pixels[40*256+36] & 255);
+            })) return false;
+            part.layer.model = &source;
+            baked.Begin_Atlas_Scene();
+            view = baked.Project(device, context, {&input, 1});
+            if (!view || baked.Get_Residency_Stats().depthHits != hits ||
+                !Check_Staging(device, context, *view, [&](std::span<const unsigned> pixels) {
+                    return std::ranges::equal(reference, pixels);
+                })) return false;
+            ++hits;
+        }
+    }
     // Naval combat peaked at 112 planes. Vary per-draw illumination across
     // all reset words without regenerating geometry or sharing final colors.
     {
@@ -1590,7 +1688,11 @@ int main(int argc, char** argv)
         std::fputs("One-byte VXL projection mismatch\n", stderr);
         return 1;
     }
-    if (!CheckModelReuse(*device.Get(), *context.Get(), type)) return 1;
+    if (!CheckModelReuse(*device.Get(), *context.Get(), preferred.Get(), type)) return 1;
+    if (!CheckAnimatedDepth(*device.Get(), *context.Get())) {
+        std::fputs("Animated depth cache mismatch\n", stderr);
+        return 1;
+    }
     if (!CheckBufferedDepth(*device.Get(), *context.Get()) || !CheckDepthTiles(*device.Get(), *context.Get())) {
         std::fputs("Buffered neighbor write, dispatch or layer order mismatch\n", stderr);
         return 1;

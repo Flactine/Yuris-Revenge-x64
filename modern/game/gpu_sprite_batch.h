@@ -41,7 +41,13 @@ public:
 
 class SpriteFrameScope {
 public:
-    explicit SpriteFrameScope(bool eligible);
+    explicit SpriteFrameScope(bool eligible, bool mainWorld = false);
+    // A parallel producer records only offscreen surfaces. Rejoin the
+    // exact old paint before a native sidebar or primary publication.
+    static bool CanRecord() noexcept;
+    bool Recording() const noexcept;
+    bool ContinueRecording() const;
+    static bool BeforePrimary(bool sidebar = false);
     ~SpriteFrameScope();
     explicit operator bool() const { return active; }
     bool Active() const { return active; }
@@ -135,7 +141,7 @@ class Dx11Presenter;
 void Note_Terrain_Clear(const Surface& surface, unsigned short color) noexcept;
 void Set_Scene_Pan(int dx, int dy) noexcept;
 class BattlePresentTail;
-void Prepare_Terrain_Pan(const Rect& source, const BattlePresentTail& previous) noexcept;
+void Prepare_Terrain_Pan(const Rect& source, const Rect& destination, const BattlePresentTail& previous) noexcept;
 bool Begin_Terrain_Frame(const Rect& view, bool full);
 void Invalidate_Terrain_Frame() noexcept;
 // Discard only after replacing the primary and world planes together, or
@@ -330,8 +336,14 @@ bool Try_Queue_Glyph(Surface& dest, int x, int y, int width, int height,
     const unsigned char* mask, int stride, int firstBit, unsigned short color, bool gray = false);
 bool Try_Queue_Spotlight(Surface& dest, const Rect& destClip, Rect destRect,
     const Surface& mask, const Rect& maskClip, Rect maskRect, unsigned flags);
+// A projected pose can be shared by draws with different bridge seams
+// and terrain. Receiver bytes are borrowed only through this submission.
+struct VoxelSurfaceContact {
+    int groundRows{}, groundZAdjust{};
+    std::span<const unsigned char> receiver{};
+};
 bool Try_Queue_Voxel(const SpriteDraw& draw, const VoxelProjectionInput& projection,
-    const Rect& sourceBounds, std::span<const unsigned char> receiver = {}, bool hullImage = false);
+    const Rect& sourceBounds, VoxelSurfaceContact contact = {}, bool hullImage = false);
 void Flush_Sprite_Batch();
 void Flush_Before_Plane_Release();
 bool Flush_Before_Surface_Access(const Surface* surface);

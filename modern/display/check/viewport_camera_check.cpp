@@ -357,6 +357,72 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
     VIEW_CHECK(!Battlefield_Cameo_Allowed(-1,a) && !Battlefield_Cameo_Allowed(1024,a));
     std::puts("PASS retained cameo: same-slot replacement, rejected candidate, nested paint, variant and empty cell.");
 
+    // Distinct displayed, sealed and recording images can coexist. Exercise
+    // native picks, retained buttons and the general HUD history with the
+    // very same receipts, including a detach in the middle image.
+    {
+        HudInputs<int> panel;
+        const auto record = [&](BattlefieldCameo item, int value, bool ahead) -> bool {
+            const auto image = battleCapture.Begin(ahead);
+            HudPaintScope hud(image);
+            panel.Begin() = value;
+            Record_Battlefield_Cameo(3,item);
+            PointerFrame hits(image);
+            if (value != 2) VIEW_CHECK(tactical.Add_To_Selectables(&first, {20,20}));
+            if (value != 1) VIEW_CHECK(tactical.Add_To_Selectables(&second, {30,30}));
+            return true;
+        };
+        const auto copy = [&]() -> bool {
+            VIEW_CHECK(battleCapture.Complete(battleCapture.Read(), CompositeSurface));
+            battleCapture.Copied(CompositeSurface, VisibleSurface);
+            Request_Game_Present();
+            return true;
+        };
+        VIEW_CHECK(record(a,1,false) && copy() && paint());
+        const auto visible = battleCapture.PresentedPixels();
+        VIEW_CHECK(panel.Shown() && *panel.Shown() == 1 && tactical.Selectable_Count() == 1);
+        VIEW_CHECK(record(b,2,false) && copy() && battleCapture.CanRecord());
+        const auto queued = battleCapture.Output();
+        // A secondary paint between Copy and Present owns no input receipt.
+        panel.Begin() = 99;
+        VIEW_CHECK(record(a,3,true) && battleCapture.InFlightPixels() == queued.pixels);
+        int* const candidate = &panel.Begin();
+        VIEW_CHECK(*candidate == 3);
+        VIEW_CHECK(panel.Shown() && *panel.Shown()==1 && tactical.Selectable_Object(0)==&first);
+        VIEW_CHECK(Battlefield_Cameo_Allowed(3,a) && !Battlefield_Cameo_Allowed(3,b));
+        // The real raster test verifies the window callback. Here the
+        // explicit acknowledgement isolates promotion of the three banks.
+        battleCapture.Presented(queued,true);
+        battleCapture.EndRecording();
+        VIEW_CHECK(panel.Shown() && *panel.Shown()==2 && tactical.Selectable_Count()==1);
+        VIEW_CHECK(tactical.Selectable_Object(0)==&second && Battlefield_Cameo_Allowed(3,b));
+        VIEW_CHECK(!Battlefield_Cameo_Allowed(3,a) && battleCapture.Waiting());
+        // A second pass for the same frame reuses its bank, even though the
+        // preceding Present just freed a lower numbered slot.
+        VIEW_CHECK(&panel.Begin() == candidate);
+        panel.Begin() = 33;
+        VIEW_CHECK(copy() && paint() && panel.Shown() && *panel.Shown()==33 && tactical.Selectable_Count()==2);
+        VIEW_CHECK(tactical.Selectable_Object(0)==&first && tactical.Selectable_Object(1)==&second);
+        NativeHudPress::Fetched(visible);
+        {
+            NativeHudPress oldClick(true);
+            VIEW_CHECK(Battlefield_Cameo_Allowed(3,a) && !Battlefield_Cameo_Allowed(3,a,true));
+        }
+        VIEW_CHECK(record(b,2,false) && copy());
+        const auto lost = battleCapture.Output();
+        VIEW_CHECK(record(c,1,true));
+        tactical.Detach(&second, true);
+        battleCapture.Presented(lost, true);
+        battleCapture.EndRecording();
+        VIEW_CHECK(tactical.Selectable_Count()==1 && !tactical.Selectable_Object(0));
+        VIEW_CHECK(copy() && paint() && tactical.Selectable_Object(0)==&first);
+        battleCapture.Presented(lost,true);
+        VIEW_CHECK(battleCapture.PresentedPixels()==battleCapture.Read() && panel.Shown() && *panel.Shown()==1);
+        VIEW_CHECK(Battlefield_Cameo_Allowed(3,c) && !Battlefield_Cameo_Allowed(3,b));
+        VIEW_CHECK(render(&blank) && paint() && tactical.Selectable_Count()==2);
+        std::puts("PASS double-frame: three input receipts, queued ABA click, detached pending hit and stale acknowledgement.");
+    }
+
     // A drag may legitimately span many new frames. A release on the same
     // slot after an intervening resize must still cancel the old drag.
     struct BarScope {

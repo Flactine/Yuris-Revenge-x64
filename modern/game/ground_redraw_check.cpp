@@ -43,7 +43,7 @@ bool TerrainEdges()
     using Edges = YR::Display::TerrainPanEdges<Box>;
     Edges edges;
     const Box view{13, -7, 1024, 768};
-    unsigned classified = 0;
+    unsigned classified = 0, survivors = 0;
     for (int dy : {-31, 0, 1, 177}) {
         for (int dx : {-219, -1, 0, 18, 320}) {
             const auto pan = YR::Display::TerrainPan<Box>::Make(view, view, dx, dy);
@@ -52,12 +52,24 @@ bool TerrainEdges()
                     1 + int(i % 76), 1 + int(i % 35)};
             };
             unsigned calls = 0;
+            std::vector<unsigned> recorded;
             const auto through = edges.Prepare(pan.source, 4097, [] { return true; }, [&](unsigned i) {
                 ++calls;
                 return area(i);
-            });
+            }, [&](unsigned i, bool cut) { recorded.push_back(2*i + unsigned(cut)); });
             CHECK_PLAN(calls == through && edges.source == pan.source && through <= 4097);
             classified += through;
+            // The compact block must keep native order across disjoint
+            // boxes and reserve exactly the edges patched after return.
+            std::size_t cursor = 0;
+            for (unsigned i = 0; i < through; ++i) {
+                const auto b = area(i), kept = Intersect(pan.source, b);
+                if (!kept.Width || !kept.Height) continue;
+                CHECK_PLAN(cursor < recorded.size() && recorded[cursor] == 2*i + unsigned(kept != b));
+                ++cursor;
+            }
+            CHECK_PLAN(cursor == recorded.size());
+            survivors += unsigned(cursor);
             // A late surface read may remove the tail after preparation.
             for (unsigned end : {0u, through / 3, through}) {
                 std::vector<unsigned> actual, expected;
@@ -81,8 +93,8 @@ bool TerrainEdges()
         [](unsigned) { return Box{12, 4, 2, 1}; }) == Edges::Capacity && edges.count == Edges::Capacity);
     CHECK_PLAN(edges.slot[Edges::Capacity - 1] == Edges::Capacity - 1);
     CHECK_PLAN(!edges.Prepare(Box{}, 1, [] { return true; }, middle) && !edges.count);
-    std::printf("PASS %u pan boxes, signed cuts, prefix edits, budget and capacity, %zu-byte scratch.\n",
-        classified, sizeof(Edges));
+    std::printf("PASS %u pan boxes, %u ordered candidate commands, signed cuts, prefix edits, budget and capacity, %zu-byte scratch.\n",
+        classified, survivors, sizeof(Edges));
     return true;
 }
 

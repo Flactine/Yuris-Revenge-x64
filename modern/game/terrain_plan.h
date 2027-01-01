@@ -35,9 +35,19 @@ struct TerrainPan {
     }
 };
 
+// Display-thread totals only. In particular, a staged result can be
+// superseded or shortened before selection. Count actual row inserts apart
+// from staged work; neither counter implies the window was presented.
+struct TerrainPanTotals {
+    std::uint64_t requested{}, unavailable{}, noTime{}, prepared{}, selections{}, reused{};
+    std::uint64_t tiles{}, usedTiles{}, rows{}, usedRows{};
+    std::uint64_t recorded{}, accepted{}, moved{};
+};
+inline thread_local TerrainPanTotals terrainPanTotals;
+
 // A compact replacement for the beginning of the live pan selection walk.
-// Only boxes are read early. Exact coverage still uses the current TMP rows
-// after the preceding frame returns. A cut is never applied speculatively.
+// The optional recorder sees only potential survivors. Exact coverage
+// and final cut offsets are resolved after the previous frame returns.
 template<class Box>
 struct TerrainPanEdges {
     static constexpr unsigned Capacity = 256, Chunk = 128, Limit = 16384;
@@ -48,6 +58,12 @@ struct TerrainPanEdges {
 
     template<class More, class Bounds>
     unsigned Prepare(const Box& from, std::size_t available, More more, Bounds bounds) noexcept
+    {
+        return Prepare(from, available, more, bounds, [](unsigned, bool) {});
+    }
+
+    template<class More, class Bounds, class Retain>
+    unsigned Prepare(const Box& from, std::size_t available, More more, Bounds bounds, Retain retain) noexcept
     {
         source = from;
         count = 0;
@@ -63,8 +79,12 @@ struct TerrainPanEdges {
             const auto y = std::int64_t(area.Y) + area.Height;
             // Both wholly retained and wholly discarded commands need
             // no clipping. The final color move still decides their fate.
-            if (area.X >= from.X && area.Y >= from.Y && x <= right && y <= bottom) continue;
+            if (area.X >= from.X && area.Y >= from.Y && x <= right && y <= bottom) {
+                retain(i, false);
+                continue;
+            }
             if (x <= from.X || y <= from.Y || area.X >= right || area.Y >= bottom) continue;
+            retain(i, true);
             slot[count++] = static_cast<std::uint16_t>(i);
             if (count == Capacity) return i + 1;
         }

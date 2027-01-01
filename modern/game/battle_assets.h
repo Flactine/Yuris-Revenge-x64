@@ -40,3 +40,9 @@ void ReleaseSounds(AudioIDXData& bank) noexcept;
 void Prepare();
 void Clear() noexcept;
 }
+
+#if defined(YR_X64_DX11)
+namespace YR::Display {
+void WarmBuildingDepth(BattleAssets::Budget& budget, BattleAssets::Counts& count) noexcept;
+}
+#endif

@@ -1238,9 +1238,7 @@ void GScreenClass::Render(void)
 	const auto cinema = Begin_Cinema_Frame();
 	// A nested chrono render targets a temporary surface, never the user's
 	// screenshot or save preview. The primary is committed separately.
-	const auto capture = activeWorld && !DAT_00A9FA94 && !YR::Display::RenderContext::Changes()
-		? YR::Display::battleCapture.Begin() : YR::Display::BattleCapture::Stamp{};
-	YR::Display::HudPaintScope hudPaint(capture);
+	const bool mainWorld = activeWorld && !DAT_00A9FA94 && !YR::Display::RenderContext::Changes();
 	if (YR::Display::lightingPanel.ReadyToSave()) YR::Display::Save_Lighting_Settings();
 	const bool drawTactical = !FUN_0053BAE0() ||
 		!YR::Display::chronoCut.Fits(CompositeSurface->Get_Width(), CompositeSurface->Get_Height());
@@ -1257,7 +1255,10 @@ void GScreenClass::Render(void)
 	// Transition frames skip the pan pass that retires the previous foreground.
 	// Start their queue empty while retaining the independent frozen scene.
 	if (!drawTactical) YR::Display::Invalidate_Terrain_Frame();
-	YR::Display::SpriteFrameScope frame(GameActive && ScenarioActive && TacticalActive);
+	YR::Display::SpriteFrameScope frame(GameActive && ScenarioActive && TacticalActive, mainWorld && drawTactical);
+	const auto capture = mainWorld ? YR::Display::battleCapture.Begin(frame.Recording())
+		: YR::Display::BattleCapture::Stamp{};
+	YR::Display::HudPaintScope hudPaint(capture);
 	YR::Display::lightingPanel.ApplyLimits(Options.DetailLevel,YR::Display::renderBudget.Enhancements());
 #endif
 	Surface * oldpage = LogicalSurface;
@@ -1308,11 +1309,23 @@ void GScreenClass::Render(void)
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_BACKGROUND);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		costBackground.Stop();
+#if defined(YR_X64_DX11)
+		if (!frame.ContinueRecording()) {
+			LogicalSurface = oldpage;
+			return;
+		}
+#endif
 		FrameCost::Timer costSidebar(FrameCost::Sidebar);
 #endif
 		Draw_It(complete);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		costSidebar.Stop();
+#if defined(YR_X64_DX11)
+		if (!frame.ContinueRecording()) {
+			LogicalSurface = oldpage;
+			return;
+		}
+#endif
 		FrameCost::Timer costForeground(FrameCost::Foreground);
 #endif
 #if defined(YR_X64_DX11)
@@ -1325,6 +1338,14 @@ void GScreenClass::Render(void)
 #endif
 	}
 
+#if defined(YR_X64_DX11)
+	// All ordinary tactical draws are now in producer-owned storage. A
+	// sidebar blit may already have needed the primary earlier in Draw_It.
+	if (!YR::Display::SpriteFrameScope::BeforePrimary()) {
+		LogicalSurface = oldpage;
+		return;
+	}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Timer overlay_cost(FrameCost::Overlay);
 #endif

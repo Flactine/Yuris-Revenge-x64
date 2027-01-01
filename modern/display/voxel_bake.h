@@ -119,21 +119,28 @@ class Workspace {
     }
 
 public:
-    bool Bake(const VoxelProjectionPart& part, std::vector<Texel>& atlas, Tile& tile)
+    // Use the same ordered neighbor writes for the full depth plane and
+    // cropped atlas. The returned span lives only until the next bake.
+    std::span<const Texel> BakePlane(const VoxelProjectionInput& first, const VoxelExtraLayers& extra)
     {
-        const auto* source = part.layer.SourceModel();
-        if (!source || part.extra.count > VoxelExtraLayers::Max ||
-            part.extra.View().size() != part.extra.count) return false;
+        if (!first.SourceModel() || extra.count > VoxelExtraLayers::Max ||
+            extra.View().size() != extra.count) return {};
         std::ranges::fill(plane, Texel{});
         left = top = W;
         right = bottom = 0;
-        if (!Layer(part.layer, 1)) return false;
+        if (!Layer(first, 1)) return {};
         std::uint8_t id = 1;
-        for (const auto& transform : part.extra.View()) {
-            if (transform.depth.enabled != part.layer.depth.enabled ||
-                !Layer(transform.View(part.layer), ++id)) return false;
+        for (const auto& transform : extra.View()) {
+            if (transform.depth.enabled != first.depth.enabled ||
+                !Layer(transform.View(first), ++id)) return {};
         }
-        if (!right) return false;
+        return plane;
+    }
+
+    bool Bake(const VoxelProjectionPart& part, std::vector<Texel>& atlas, Tile& tile)
+    {
+        const auto* source = part.layer.SourceModel();
+        if (BakePlane(part.layer, part.extra).empty() || !right) return false;
         const auto width = right - left, height = bottom - top;
         const auto offset = atlas.size();
         atlas.resize(offset + width * height);

@@ -12,6 +12,9 @@ param(
     [switch]$SparklesOnly,
     [switch]$RadialOnly,
     [switch]$VehicleShapeOnly,
+    [switch]$HealthOnly,
+    [switch]$ActorShapesOnly,
+    [switch]$ProgressServiceOnly,
     [string]$EngineSourceDirectory = (Join-Path $PSScriptRoot '../../..'),
     [string]$GameSourceDirectory = (Join-Path $PSScriptRoot '../../../src')
 )
@@ -26,6 +29,9 @@ $fixtures = @(
     if ($SparklesOnly)       { @{ Option = '--sparkles'; Native = '--native-sparkles' } }
     if ($RadialOnly)         { @{ Option = '--radial'; Native = '--native-radial' } }
     if ($VehicleShapeOnly)   { @{ Option = '--vehicle-shape' } }
+    if ($HealthOnly)         { @{ Option = '--health-runs' } }
+    if ($ActorShapesOnly)    { @{ Option = '--actor-shapes' } }
+    if ($ProgressServiceOnly) { @{ Option = '--progress-service' } }
 )
 # Multiple focused cases use the same Release inputs. Link once and launch
 # a clean fixture process for each requested case and traversal mode.
@@ -42,8 +48,15 @@ $flags = @('/nologo', '/c', '/std:c++20', '/O2', '/EHsc', '/MD', '/DNDEBUG', '/D
     '/D_CRT_NONSTDC_NO_WARNINGS', '/Zc:strictStrings-', "/I$build/legacy-headers",
     "/I$build/legacy-headers/vqalib", "/I$engine/src/resources", "/I$engine/modern")
 
+$savedPeer = $env:YR_TEST_PROGRESS_DLL
 Push-Location -LiteralPath $out
 try {
+    if ($ProgressServiceOnly) {
+        # Only the YR_B_PROBE_REFS variant registers the progress bar service.
+        $peer = "$build/modern/game/Release/yrpp_b_refs_peer.dll"
+        if (!(Test-Path -LiteralPath $peer)) { throw 'Build yrpp_b_refs_peer (Release) for -ProgressServiceOnly.' }
+        $env:YR_TEST_PROGRESS_DLL = (Resolve-Path -LiteralPath $peer).Path
+    }
     # For a focused check of this workspace, link the fixture to the same
     # Release objects as the game. Keep source overrides for comparisons.
     $replacements = @()
@@ -85,5 +98,6 @@ try {
         }
     }
 } finally {
+    if ($ProgressServiceOnly) { $env:YR_TEST_PROGRESS_DLL = $savedPeer }
     Pop-Location
 }

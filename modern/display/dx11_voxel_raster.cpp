@@ -106,6 +106,33 @@ uint ModelWord(ByteAddressBuffer model, uint offset) {
 
 uint Word(uint offset) { return ModelWord(packed, offset); }
 
+// An ordered depth bake stores the winning color, normal, 1-based layer
+// and Z. Each pixel can now be shaded independently, even at x=255.
+struct DepthLight {
+    float3 direction;
+    uint offset;
+    float4 highlight;
+};
+cbuffer DepthLights : register(b1) {
+    uint planeOffset, planeSlot, planeLit, planeReserved;
+    DepthLight lights[64];
+};
+[numthreads(64, 1, 1)]
+void ResolveDepth(uint pixel : SV_DispatchThreadID) {
+    uint sampleValue = packed.Load(planeOffset + 4u * pixel);
+    uint color = sampleValue & 255u;
+    uint layer = (sampleValue >> 16) & 255u;
+    if (planeLit && layer) {
+        DepthLight l = lights[layer - 1u];
+        if (l.offset != 0xffffffffu) {
+            uint normal = (sampleValue >> 8) & 255u;
+            color = ShadeIndex(color, normal, min(Byte(lightingTables, normal), 31u),
+                               l.offset, l.direction, l.highlight);
+        }
+    }
+    projected[planeSlot * 65536u + pixel] = ((sampleValue >> 16) & 0xff00u) | color;
+}
+
 // The legacy span skip multiplies the two 16-bit components independently.
 // The additions between runs, columns and rows carry from X into Y.
 uint SkipStep(uint count, uint dz) {
@@ -360,8 +387,8 @@ static_assert(sizeof(Constants) == 112);
 // VXL transforms follow the painter's traversal, which can reverse any
 // model axis. Undo that sign and remove per-axis voxel scaling before
 // taking the dot product with the original model-space normals.
-template<class Layer>
-void SetIncident(Constants& params, const Layer& layer, VoxelIncidentLight light, VoxelGloss gloss)
+template<class Params, class Layer>
+void SetIncident(Params& params, const Layer& layer, VoxelIncidentLight light, VoxelGloss gloss)
 {
     if (!layer.normalType || layer.normalType > 4 || layer.colorOnly) return;
     const auto component = [&](unsigned xy, unsigned depth, bool reversed) {
@@ -885,24 +912,42 @@ struct Dx11VoxelRaster::State {
         std::uint64_t generation;
     };
 
-    // Only buffered projections cover the complete plane independent of
-    // crop. Save their Z and color together, before remap and composition.
+    // Only buffered projections cover the complete plane independent of crop.
+    // Cache Z and color before remap. The pages own fixed slots so both the
+    // bucket chains and the LRU can move entries without moving GPU pixels.
+    static constexpr unsigned PoseBytes = Pixels * sizeof(unsigned);
+    static constexpr unsigned PosesPerPage = 32, PosePages = 4;
+    static_assert(PoseBytes * PosesPerPage * PosePages == 32 * 1024 * 1024);
     struct Pose {
         std::uint64_t model{}, lighting{};
         VoxelGloss gloss{};
         VoxelLayerTransform first{};
-        std::array<VoxelLayerTransform, 2> extra{};
-        unsigned count{};
+        VoxelExtraLayers extra{};
+        std::array<std::uint8_t, lightingBytes> colors;
+        ID3D11Buffer* buffer{};
+        ID3D11ShaderResourceView* view{};
+        bool geometry{};
+        unsigned offset{}, bucket{};
+        Pose *next{}, *older{}, *newer{};
     };
-    static constexpr unsigned PoseSlots = 32;
-    std::array<Pose, PoseSlots> poses{};
-    ComPtr<ID3D11Buffer> poseBuffer;
+    struct PosePage {
+        ComPtr<ID3D11Buffer> buffer;
+        ComPtr<ID3D11ShaderResourceView> view;
+        std::array<Pose, PosesPerPage> slots;
+    };
+    std::array<std::unique_ptr<PosePage>, PosePages> posePages;
+    std::array<Pose*, 2 * PosePages * PosesPerPage> poseBuckets{};
+    Pose *oldest{}, *newest{};
+    unsigned usedPoses{}, poseLimit = PosePages * PosesPerPage;
     std::uint64_t nextModel{}, lightingVersion{};
-    bool triedPoseBuffer{};
 
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11ComputeShader> kernel;
     ComPtr<ID3D11ComputeShader> depthKernel;
+    ComPtr<ID3D11ComputeShader> resolveKernel;
+    ComPtr<ID3D11Buffer> depthLights;
+    std::unique_ptr<VoxelBake::Workspace> depthBake;
+    bool triedResolve{};
     ComPtr<ID3D11Buffer> constants;
     ComPtr<ID3D11Buffer> lightingBuffer;
     ComPtr<ID3D11ShaderResourceView> lightingView;
@@ -1113,41 +1158,111 @@ struct Dx11VoxelRaster::State {
         return true;
     }
 
-    Pose* FindPose(const VoxelProjectionInput& input, std::span<const VoxelLayerTransform> extra, VoxelGloss gloss, bool& hit)
+    void TouchPose(Pose& pose)
     {
-        if (extra.size() > poses.front().extra.size()) return nullptr;
-        if (!triedPoseBuffer) {
-            triedPoseBuffer = true;
-            D3D11_BUFFER_DESC desc{};
-            desc.ByteWidth = PoseSlots * Pixels * sizeof(unsigned);
-            desc.Usage = D3D11_USAGE_DEFAULT;
-            device->CreateBuffer(&desc, nullptr, &poseBuffer);
+        if (newest == &pose) return;
+        if (pose.newer) {
+            pose.newer->older = pose.older;
+            if (pose.older) pose.older->newer = pose.newer;
+            else oldest = pose.newer;
         }
-        if (!poseBuffer) return nullptr;
+        pose.older = newest;
+        pose.newer = nullptr;
+        if (newest) newest->newer = &pose;
+        else oldest = &pose;
+        newest = &pose;
+    }
+
+    Pose* ReservePose()
+    {
+        if (usedPoses < poseLimit) {
+            auto& page = posePages[usedPoses / PosesPerPage];
+            if (!page) {
+                auto next = std::unique_ptr<PosePage>(new (std::nothrow) PosePage);
+                constexpr UINT bytes = PosesPerPage * PoseBytes;
+                if (next && MakeRawBuffer(bytes, nullptr, next->buffer) &&
+                    MakeRawView(*next->buffer.Get(), bytes, next->view))
+                    page = std::move(next);
+                else
+                    poseLimit = usedPoses; // Retain any working pages, or run uncached.
+            }
+            if (page) {
+                const unsigned index = usedPoses++ % PosesPerPage;
+                auto& pose = page->slots[index];
+                pose.buffer = page->buffer.Get();
+                pose.view = page->view.Get();
+                pose.offset = index * PoseBytes;
+                return &pose;
+            }
+        }
+        if (!oldest) return nullptr;
+        auto** link = &poseBuckets[oldest->bucket];
+        while (*link != oldest) link = &(*link)->next;
+        *link = oldest->next;
+        return oldest;
+    }
+
+    Pose* FindPose(ID3D11DeviceContext& context, const VoxelProjectionInput& input,
+        const VoxelExtraLayers& extra, VoxelGloss gloss, bool geometry, bool& hit)
+    {
         // ModelView already verified the entire blob and moved it to the
         // front. Generation numbers do not follow reused pointers on eviction.
         const auto model = models.front().generation;
-        const auto light = input.lighting ? lightingVersion : 0;
+        // Geometry retains the original color and normal, not the draw's VPL.
+        const auto light = !geometry && input.lighting ? lightingVersion : 0;
+        if (geometry) gloss = {};
         const auto first = VoxelLayerTransform::From(input);
-        const unsigned hash = unsigned(model) ^ input.origin ^ (input.stepX * 31u + input.stepY);
-        auto& pose = poses[(hash * 2654435769u) >> 27];
-        hit = pose.model == model && pose.lighting == light && pose.gloss == gloss && pose.first == first
-            && pose.count == extra.size() && std::ranges::equal(extra, std::span(pose.extra).first(pose.count));
-        if (!hit) {
-            pose.gloss = gloss;
-            pose.first = first;
-            pose.model = model;
-            pose.lighting = light;
-            pose.count = static_cast<unsigned>(extra.size());
-            std::ranges::copy(extra, pose.extra.begin());
+        unsigned hash = unsigned(model) ^ input.origin ^ (input.stepX * 31u + input.stepY);
+        // An animated rotor can be the only moving part. Hashes select a
+        // chain only; every transform and all relevant light bytes must match.
+        for (const auto& t : extra.View())
+            hash = std::rotl(hash, 7) ^ (t.origin + 31u*t.stepX + 101u*t.stepY + t.stepZ);
+        hash *= 2654435769u;
+        const unsigned bucket = (hash ^ (hash >> 16)) % poseBuckets.size();
+        for (auto* p = poseBuckets[bucket]; p; p = p->next) {
+            if (p->model != model || p->geometry != geometry || p->first != first || p->gloss != gloss ||
+                p->extra.count != extra.count || !std::ranges::equal(p->extra.View(), extra.View())) continue;
+            // Another model can upload different lighting between two identical
+            // poses. A version change alone does not invalidate the old image.
+            if (p->lighting != light) {
+                if (!light || !p->lighting || p->colors != lightingData) continue;
+                p->lighting = light;
+            }
+            TouchPose(*p);
+            hit = true;
+            return p;
         }
-        return &pose;
+        if (!poseLimit) return nullptr;
+        std::span<const VoxelBake::Texel> plane;
+        if (geometry) {
+            plane = depthBake->BakePlane(input, extra);
+            if (plane.empty()) return nullptr;
+        }
+        auto* p = ReservePose();
+        if (!p) return nullptr;
+        p->geometry = geometry;
+        if (geometry) {
+            const D3D11_BOX box{p->offset, 0, 0, p->offset + PoseBytes, 1, 1};
+            context.UpdateSubresource(p->buffer, 0, &box, plane.data(), 0, 0);
+            YR_VXL_ADD(model_upload_bytes,PoseBytes);
+        }
+        TouchPose(*p);
+        p->bucket = bucket;
+        p->next = poseBuckets[bucket];
+        poseBuckets[bucket] = p;
+        p->model = model;
+        p->lighting = light;
+        if (light) p->colors = lightingData;
+        p->gloss = gloss;
+        p->first = first;
+        p->extra = extra; // Shares the immutable overflow block for 4-64 layers.
+        return p;
     }
 
     void CopyPose(ID3D11DeviceContext& context, const Pose& pose, unsigned slot, bool composite, bool restore)
     {
-        constexpr UINT bytes = Pixels * sizeof(unsigned);
-        const UINT stored = static_cast<UINT>(&pose - poses.data()) * bytes;
+        constexpr UINT bytes = PoseBytes;
+        const UINT stored = pose.offset;
         auto* target = composite ? scratch.Get() : output.Get();
         ComPtr<ID3D11Resource> plane;
         target->GetResource(&plane);
@@ -1155,8 +1270,8 @@ struct Dx11VoxelRaster::State {
         context.CSSetUnorderedAccessViews(0, 1, &none, nullptr);
         const UINT begin = restore ? stored : slot * bytes;
         const D3D11_BOX box{begin, 0, 0, begin + bytes, 1, 1};
-        if (restore) context.CopySubresourceRegion(plane.Get(), 0, slot * bytes, 0, 0, poseBuffer.Get(), 0, &box);
-        else context.CopySubresourceRegion(poseBuffer.Get(), 0, stored, 0, 0, plane.Get(), 0, &box);
+        if (restore) context.CopySubresourceRegion(plane.Get(), 0, slot * bytes, 0, 0, pose.buffer, 0, &box);
+        else context.CopySubresourceRegion(pose.buffer, 0, stored, 0, 0, plane.Get(), 0, &box);
         context.CSSetUnorderedAccessViews(0, 1, &target, nullptr);
     }
 
@@ -1184,8 +1299,62 @@ struct Dx11VoxelRaster::State {
         return params;
     }
 
+    struct DepthLights {
+        unsigned offset, slot, lit, reserved;
+        struct Layer {
+            VoxelIncidentLight incident;
+            unsigned normalOffset;
+            VoxelGloss gloss;
+        } layers[1 + VoxelExtraLayers::Max];
+    };
+    static_assert(sizeof(DepthLights) == 16 + 64 * 32);
+
+    bool PrepareResolve()
+    {
+        if (triedResolve) return depthBake != nullptr;
+        triedResolve = true;
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = sizeof(DepthLights);
+        desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        if (!CreateRasterProgram<true>(*device.Get(), "ResolveDepth", resolveKernel.GetAddressOf()) ||
+            FAILED(device->CreateBuffer(&desc, nullptr, &depthLights))) return false;
+        try { depthBake = std::make_unique<VoxelBake::Workspace>(); }
+        catch (const std::bad_alloc&) { return false; }
+        return true;
+    }
+
+    void ResolveDepth(ID3D11DeviceContext& context, const Pose& pose, unsigned slot, bool lit,
+        VoxelIncidentLight incident, VoxelGloss gloss)
+    {
+        DepthLights params{pose.offset, slot, unsigned(lit), 0, {}};
+        if (lit) {
+            const bool directional = incident.Active() || gloss.strength > 0;
+            unsigned index = 0;
+            const auto bind = [&](const VoxelLayerTransform& t) {
+                auto& light = params.layers[index++];
+                if (t.colorOnly) light.normalOffset = ~0u;
+                else if (directional) SetIncident(light, t, incident, gloss);
+            };
+            bind(pose.first);
+            for (const auto& t : pose.extra.View()) bind(t);
+        }
+        YR_VXL_ADD(constant_upload_bytes,sizeof(params));
+        context.UpdateSubresource(depthLights.Get(), 0, nullptr, &params, 0, 0);
+        ID3D11ShaderResourceView* sources[]{pose.view, lit ? lightingView.Get() : nullptr};
+        context.CSSetShaderResources(0, 2, sources);
+        context.CSSetConstantBuffers(1, 1, depthLights.GetAddressOf());
+        context.CSSetShader(resolveKernel.Get(), nullptr, 0);
+        YR_VXL_ADD(depth_dispatch,1);
+        context.Dispatch(Pixels / 64, 1, 1);
+        ID3D11ShaderResourceView* empty[2]{};
+        ID3D11Buffer* none = nullptr;
+        context.CSSetShaderResources(0, 2, empty);
+        context.CSSetConstantBuffers(1, 1, &none);
+        context.CSSetShader(kernel.Get(), nullptr, 0);
+    }
+
     bool ProjectLayer(ID3D11DeviceContext& context, const VoxelProjectionInput& input, unsigned slot,
-        VoxelIncidentLight incident, VoxelGloss gloss, std::span<const VoxelLayerTransform> extra = {}, const VoxelProjectionPart* crop = nullptr,
+        VoxelIncidentLight incident, VoxelGloss gloss, const VoxelExtraLayers& layers = {}, const VoxelProjectionPart* crop = nullptr,
         bool compact = false)
     {
         if (input.depth.enabled && !depthKernel) {
@@ -1197,18 +1366,26 @@ struct Dx11VoxelRaster::State {
         const bool directional = input.lighting && (incident.Active() || gloss.strength > 0);
         if (directional) EnsureNormals(context);
         bool hit = false;
-        // Transient highlights cannot replace or reuse a static buffered pose.
-        auto* pose = input.depth.enabled && !incident.Active() ? FindPose(input, extra, gloss, hit) : nullptr;
+        // Multi-layer UseBuffer poses can reuse visibility across arbitrary
+        // lighting. Borrowed bytes and single-layer images retain the old path.
+        const bool geometry = input.depth.enabled && layers.count && input.SourceModel() && PrepareResolve();
+        auto* pose = input.depth.enabled && (geometry || !incident.Active())
+            ? FindPose(context, input, layers, gloss, geometry, hit) : nullptr;
+        const auto extra = layers.View();
 #ifdef YR_ZEP_BENCHMARK
         if (!pose) YR_VXL_ADD(pose_bypass,1);
         else if (!hit) YR_VXL_ADD(pose_misses,1);
         else YR_VXL_ADD(pose_hits,1);
 #endif
+#ifdef YR_DX11_VOXEL_CHECK
+        if (hit) ++depthHits;
+#endif
+        if (pose && pose->geometry) {
+            ResolveDepth(context, *pose, slot, input.lighting, incident, gloss);
+            return true;
+        }
         if (hit) {
             CopyPose(context, *pose, slot, crop != nullptr, true);
-#ifdef YR_DX11_VOXEL_CHECK
-            ++depthHits;
-#endif
             return true;
         }
         ID3D11ShaderResourceView* sources[] = {model, input.lighting ? lightingView.Get() : nullptr};
@@ -1883,7 +2060,7 @@ struct Dx11VoxelRaster::State {
                 run->columns[run->pending++] = {&input, &part, item.offset};
                 run->transientPixels += part.width * part.height;
             } else if (!cached) {
-                if (!ProjectLayer(context, part.layer, params.count, input.incident, input.gloss, part.extra.View(), &part)) return false;
+                if (!ProjectLayer(context, part.layer, params.count, input.incident, input.gloss, part.extra, &part)) return false;
                 // Buffered projection may write outside the crop.
                 if (part.layer.depth.enabled) scratchCleared = false;
             }
@@ -2065,7 +2242,7 @@ ID3D11ShaderResourceView* Dx11VoxelRaster::Project(ID3D11Device& device,
             // One shared VXL and lighting table. Order all layers directly in
             // the final slot, without allocating scratch or dispatching Compose.
             const auto& part = input.parts.front();
-            if (!state->ProjectLayer(context, part.layer, slot, input.incident, input.gloss, part.extra.View())) break;
+            if (!state->ProjectLayer(context, part.layer, slot, input.incident, input.gloss, part.extra)) break;
         } else if (!state->ProjectComposite(context, input, slot, scratchCleared, &run, useAtlas ? &bakeBudget : nullptr)) break;
         ++slot;
     }

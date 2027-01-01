@@ -10,7 +10,7 @@
 
 ## ECS 进度
 
-**2027-01-01　主工作区已合入 E12 第二十二批，[模拟与渲染对接](#ecs-render-static)已覆盖飞机、载具、步兵、建筑、[动画与粒子](#ecs-render-effects)、[扩展像素](#ecs-render-extensions)、[弹体、碎片与波束](#ecs-render-ordnance)、[战场前景](#ecs-render-foreground)、[场景切换](#ecs-render-transition)、[观察者视角](#ecs-render-observer)、[跨帧归还](#ecs-render-cross-tick)、[下一帧输入](#ecs-render-input)、[建筑候选准备](#ecs-render-building-camera)、[地面图层排除](#ecs-render-ground-camera)、[地形平移](#ecs-render-terrain-plan)、[地面类别](#ecs-render-ground-roles)、[地图行范围](#ecs-render-terrain-bands)、[地格投影](#ecs-render-terrain-point)、[迟到请求](#ecs-render-terrain-requests)、[区域合并](#ecs-render-terrain-merge)、[平移交接](#ecs-render-terrain-handoff)、[画面归还](#ecs-render-plane-return)、[在途任务](#ecs-render-raster-owner)、[扩展读屏](#ecs-render-after-logic)、[软件回退](#ecs-render-software)和[地面层两端准备](#ecs-render-ground-edges)。第二十七至三十二批覆盖[建筑位置](#ecs-render-building-pages)、[地面镜头](#ecs-render-object-camera)、[读档与录像跳转](#ecs-render-view-retirement)、[建筑增删和移动](#ecs-render-building-events)、[重绘查询](#ecs-render-building-probe)、[地面缓冲区](#ecs-render-ground-margin)。第三十三至三十九批覆盖[图层变动](#ecs-render-layer-mutations)、[临时镜头](#ecs-render-nested-camera)、[主体与前景身份](#ecs-render-actor-recovery)、[同一观察对象的视野更新](#ecs-render-observer-flight)、[主镜头点击与框选](#ecs-render-hit-ownership)、[绘制期间的增删与换层](#ecs-render-walk)、[标记回调](#ecs-render-marker-walk)。第四十至五十批覆盖[窗口交接](#ecs-render-viewport-window)、[镜头缩放](#ecs-render-viewport-camera)、[手势归属](#ecs-render-viewport-input)、[设备恢复](#ecs-render-viewport-device)、[原生点击队列](#ecs-render-viewport-queue)、[动态投影](#ecs-render-mobile-projection)、[载具车身选帧](#ecs-render-vehicle-shape)、[普通 SHP 取样](#ecs-render-shape-sample)、[深度图交接](#ecs-render-shape-depth)、[任务归还](#ecs-render-raster-return)和[坐标回调](#ecs-render-coordinate-lifetime)。近期进展见[图层撤出](#ecs-render-layer-departure)、[移动后复核迷雾](#ecs-render-live-fog)、[选择与视野](#ecs-render-hit-audience)、[移动对象中心](#ecs-render-mobile-center)、[地面单位重新入镜](#ecs-render-ground-reentry)、[战术标记按需遍历](#ecs-render-tactical-markers)、[计数器与心控连线](#ecs-render-counter-markers)、[连线绘制数据](#ecs-render-link-packets)、[撤销连线](#ecs-render-link-read)、[行动线与意图线](#ecs-render-order-links)、[规划路径](#ecs-render-plan-sheet)、[航点](#ecs-render-waypoint-view)、[闪光](#ecs-render-terrain-sparkles)、[范围圈](#ecs-render-indicator-raster)、[放置预览](#ecs-render-placement-grid)、[可建范围](#ecs-render-placement-range)、[输入与画面确认](#ecs-render-pointer-map)、[规划节点命中](#ecs-render-pointer-plans)、[浮动侧栏手势](#ecs-render-pointer-controls)、[命令预览](#ecs-render-pointer-actions)、[界面遮挡](#ecs-render-pointer-tips)、[已显示的面板](#ecs-render-hud)、[鼠标手势](#ecs-render-hud-input)、[空间采集](#ecs-render-producer)、[特效及设备交接](#ecs-render-capture)和[地形保留命令](#ecs-render-retained)。** [阶段范围和待验收项](#ecs-scope) · [工厂推进](#e10-factory-clock) · [科技与侧边栏](#e10-buildable-slots) · [动画与粒子](#e11-animation-links) · [对象更新](#e12-object-turn) · [存读档](#e12-restore) · [同步](#e12-sync) · [工厂回调](#e12-power) · [连续易主](#e12-capture) · [解除攻击](#e12-target-release) · [读档回滚](#e12-rollback) · [跨局清理](#e12-dispose) · [雷达与卫星](#e12-radar) · [地图触发](#e12-signals) · [变量计时器](#e12-variable-clocks) · [标签解绑](#e12-tag-links) · [触发器链](#e12-trigger-links) · [验收记录](#e12-verification) · [模拟路线](#e5-simulation)
+**2027-01-01　主工作区已合入 E12 第二十二批，[模拟与渲染对接](#ecs-render-static)已覆盖飞机、载具、步兵、建筑、[动画与粒子](#ecs-render-effects)、[扩展像素](#ecs-render-extensions)、[弹体、碎片与波束](#ecs-render-ordnance)、[战场前景](#ecs-render-foreground)、[场景切换](#ecs-render-transition)、[观察者视角](#ecs-render-observer)、[跨帧归还](#ecs-render-cross-tick)、[下一帧输入](#ecs-render-input)、[建筑候选准备](#ecs-render-building-camera)、[地面图层排除](#ecs-render-ground-camera)、[地形平移](#ecs-render-terrain-plan)、[地面类别](#ecs-render-ground-roles)、[地图行范围](#ecs-render-terrain-bands)、[地格投影](#ecs-render-terrain-point)、[迟到请求](#ecs-render-terrain-requests)、[区域合并](#ecs-render-terrain-merge)、[平移交接](#ecs-render-terrain-handoff)、[画面归还](#ecs-render-plane-return)、[在途任务](#ecs-render-raster-owner)、[扩展读屏](#ecs-render-after-logic)、[软件回退](#ecs-render-software)和[地面层两端准备](#ecs-render-ground-edges)。第二十七至三十二批覆盖[建筑位置](#ecs-render-building-pages)、[地面镜头](#ecs-render-object-camera)、[读档与录像跳转](#ecs-render-view-retirement)、[建筑增删和移动](#ecs-render-building-events)、[重绘查询](#ecs-render-building-probe)、[地面缓冲区](#ecs-render-ground-margin)。第三十三至三十九批覆盖[图层变动](#ecs-render-layer-mutations)、[临时镜头](#ecs-render-nested-camera)、[主体与前景身份](#ecs-render-actor-recovery)、[同一观察对象的视野更新](#ecs-render-observer-flight)、[主镜头点击与框选](#ecs-render-hit-ownership)、[绘制期间的增删与换层](#ecs-render-walk)、[标记回调](#ecs-render-marker-walk)。第四十至五十批覆盖[窗口交接](#ecs-render-viewport-window)、[镜头缩放](#ecs-render-viewport-camera)、[手势归属](#ecs-render-viewport-input)、[设备恢复](#ecs-render-viewport-device)、[原生点击队列](#ecs-render-viewport-queue)、[动态投影](#ecs-render-mobile-projection)、[载具车身选帧](#ecs-render-vehicle-shape)、[普通 SHP 取样](#ecs-render-shape-sample)、[深度图交接](#ecs-render-shape-depth)、[任务归还](#ecs-render-raster-return)和[坐标回调](#ecs-render-coordinate-lifetime)。近期进展见[图层撤出](#ecs-render-layer-departure)、[移动后复核迷雾](#ecs-render-live-fog)、[选择与视野](#ecs-render-hit-audience)、[移动对象中心](#ecs-render-mobile-center)、[地面单位重新入镜](#ecs-render-ground-reentry)、[战术标记按需遍历](#ecs-render-tactical-markers)、[计数器与心控连线](#ecs-render-counter-markers)、[连线绘制数据](#ecs-render-link-packets)、[撤销连线](#ecs-render-link-read)、[行动线与意图线](#ecs-render-order-links)、[规划路径](#ecs-render-plan-sheet)、[航点](#ecs-render-waypoint-view)、[闪光](#ecs-render-terrain-sparkles)、[范围圈](#ecs-render-indicator-raster)、[放置预览](#ecs-render-placement-grid)、[可建范围](#ecs-render-placement-range)、[输入与画面确认](#ecs-render-pointer-map)、[规划节点命中](#ecs-render-pointer-plans)、[浮动侧栏手势](#ecs-render-pointer-controls)、[命令预览](#ecs-render-pointer-actions)、[界面遮挡](#ecs-render-pointer-tips)、[已显示的面板](#ecs-render-hud)、[鼠标手势](#ecs-render-hud-input)、[空间采集](#ecs-render-producer)、[特效及设备交接](#ecs-render-capture)、[地形保留命令](#ecs-render-retained)、[平移边缘](#ecs-render-pan-edges)、[地形行和复用量](#ecs-render-pan-rows)、[独立地形命令](#ecs-render-pan-commands)、[图块与状态条](#ecs-render-actor-commands)、[VXL 深度与地形](#ecs-render-voxel-rows)、[控帧前准备](#ecs-render-pacing)、[迷雾记录筛选](#ecs-render-frozen-fog)及[双帧并行录制](#ecs-render-double)。** [阶段范围和待验收项](#ecs-scope) · [工厂推进](#e10-factory-clock) · [科技与侧边栏](#e10-buildable-slots) · [动画与粒子](#e11-animation-links) · [对象更新](#e12-object-turn) · [存读档](#e12-restore) · [同步](#e12-sync) · [工厂回调](#e12-power) · [连续易主](#e12-capture) · [解除攻击](#e12-target-release) · [读档回滚](#e12-rollback) · [跨局清理](#e12-dispose) · [雷达与卫星](#e12-radar) · [地图触发](#e12-signals) · [变量计时器](#e12-variable-clocks) · [标签解绑](#e12-tag-links) · [触发器链](#e12-trigger-links) · [验收记录](#e12-verification) · [模拟路线](#e5-simulation)
 
 [E5 实体与类型](#e5-simulation)、[E6 战斗计时](#e6-ammunition)、[E7 空间状态](#e7-spatial)和 [E8 武器到死亡结算](#e8-range)已接入主要入口。E9 当前覆盖[任务状态](#e9-mission-state)、[到期分派](#e9-mission-dispatch)、[拦截与索敌](#e9-mission-targeting)、[导航区域](#e9-navigation)、[全军出击选敌](#e9-assault)、[攻击移动](#e9-attack-move)、[路径接续](#e9-movement-path)、[小队调度](#e9-team-turn)与[寻路计价](#e9-edge-cost)。E10 已接入生产时钟、阵营电网、收支、科技条件与易主统计。E11 覆盖动画、粒子、活跃地形、碎片、辐射区、飞碟激光、波束和原生 EMP。E12 已接入类型任务选择、嵌套回调保护、读档索引恢复、特效同步校验、生产订单保护、连续易主、定向解除攻击、失败读档回滚和跨局索引清理。新增了规则恢复、雷达来源、精英礼盒、战役标签分派及引用解绑。原生对象仍持有多数状态。实机与性能对照集中在 E13。
 
@@ -206,6 +206,14 @@
 | [模拟与渲染对接，第九十和九十一批](#ecs-render-producer) | 地形脏区、平移条带和建筑阴影 | 旧任务仍在绘制时准备下一帧的数值结果，正式访问复核坐标、地图和顺序 |
 | [模拟与渲染对接，第九十二至九十四批](#ecs-render-capture) | 弹体、碎片、单粒子和场景命令 | 按单位优先的预算采样，独立登记特效。显示端管理设备，复制按原发布版本提交 |
 | [模拟与渲染对接，第九十五和九十六批](#ecs-render-retained) | 地形、前景和延迟读屏 | 按保留命令数截断旧前景，未变化的连续瓦片等到映射重新确认后整体关联合成画面 |
+| [模拟与渲染对接，第九十七批](#ecs-render-pan-edges) | 镜头平移的边缘瓦片 | 在旧帧绘制时按序筛选矩形，实际平移前核对来源并接续未准备部分 |
+| [模拟与渲染对接，第九十八和九十九批](#ecs-render-pan-rows) | 横向裁切与复用计数 | 仅提前计算独立地形行，画面归还后核对命令和行版本，显示关闭时区分准备量与实际采用量 |
+| [模拟与渲染对接，第一百至一百零二批](#ecs-render-pan-commands) | 地形录制与发布 | 利用上一帧尚未归还的时间录制平移后的地形，裁切完成后把确认的连续命令一次交给发布端。局部读回可以保留未受影响的部分 |
+| [模拟与渲染对接，第一百零三至一百一十批](#ecs-render-actor-commands) | 血条、进度条、战场图块与独立深度图 | 从上次实际绘制收集布局。前帧仍忙时仅准备相对命令和行，现场确认当前可见性、材质、深度和图层 |
+| [模拟与渲染对接，第一百一十一和一百一十二批](#ecs-render-voxel-rows) | 载具投影与落点 | 同姿态共享模型，当前地面、桥梁、工厂遮挡和斜坡接收面分别录入本次命令 |
+| [模拟与渲染对接，第一百一十三批](#ecs-render-pacing) | 本帧控帧前的准备 | 本帧必须归还且工作线程仍忙时，只准备相对格点和行布局，与下一轮输入前的准备互斥 |
+| [模拟与渲染对接，第一百一十四批](#ecs-render-frozen-fog) | 迷雾中的最后所见 | 复用世界范围内的候选槽。观察权限、地格迷雾和重叠绘制仍按当前状态处理 |
+| [模拟与渲染对接，第一百一十五批](#ecs-render-double) | 双帧并行录制 | 符合条件的本地限速 DX11 硬件路径默认允许上一帧光栅化与下一帧原生绘制命令录制重叠。仍按逻辑节拍生产画面，最多借出一次设备上下文 |
 | [国家和统计容量](#ecs-capacity) | 32 个国家槽、按注册表分配玩家统计、读写及战报 | 实验版须开新局。64 国及以上的掩码迁移待做 |
 
 <a id="e5-simulation"></a>
@@ -956,6 +964,70 @@
 #### 2027-01-01　下一帧的地形与前景
 
 [背景保留和复制](RENDER-ARCHITECTURE.md#ecs-producer-terrain)按命令而非像素行划分地形与前景。旧合成画面保留到下一次有效复用。部分读屏、锁面失败及普通局部复制均在原有操作中维护可用范围。下一轮只整体关联未变化的连续瓦片，其他命令重新核对。镜头平移仍由游戏线程裁切和写入原生表面。[验收记录](RENDER-ARCHITECTURE.md#ecs-producer-verification)区分本轮的定向检查和仍待完成的实机对照。
+
+<a id="ecs-render-pan-edges"></a>
+
+#### 2027-01-01　镜头平移的边缘瓦片
+
+[在途准备](RENDER-ARCHITECTURE.md#ecs-producer-edges)在物体投影之后使用剩余时间，提前选出跨越裁切边界的连续地形命令中的候选项。已消耗或改写的命令从结果中撤出。覆盖范围、绘制顺序和原生表面仍由游戏线程最终确认。硬件在途专项和硬件、WARP 的地形回放通过。
+
+<a id="ecs-render-pan-rows"></a>
+
+#### 2027-01-01　地形裁切与复用量
+
+[地形行准备](RENDER-ARCHITECTURE.md#ecs-producer-rows)只读游戏线程拥有的行。实际裁切仍在旧任务归还后确认。局部读屏可以只撤销受影响的部分，覆盖率通过[显示关闭汇总](RENDER-ARCHITECTURE.md#ecs-producer-pan-counts)查看。硬件在途检查已贯通准备、归还和实际平移，另用原生滚屏及 84 组画面对照核对镜头和各个缓冲区。完整主循环、真实双扩展以及对局性能仍待 H 和 E13 验收。
+
+<a id="ecs-render-pan-commands"></a>
+
+#### 2027-01-01　独立地形命令
+
+[连续 TMP 命令](RENDER-ARCHITECTURE.md#ecs-producer-block)已经从投影准备推进到实际录制。主循环交出本次重绘请求，游戏线程只读取自己保留的瓦片值。归还后按当前视口、设备和命令版本确认起始段，原生逻辑仍负责裁切、地址更新、读屏和剩余命令。硬件用例追踪同一块内存从上一帧仍在绘制到本帧可见复制，并验证重复发布和像素回读。WARP 覆盖状态判断和常规回放。未增加在途帧数。
+
+普通前景、脚本和扩展回调仍按原顺序执行。[内存和回退](PERFORMANCE.md#ecs-terrain-command-block)按本次录制计量。整局并行程度与帧率留在实机验收阶段评估。
+
+<a id="ecs-render-actor-commands"></a>
+
+#### 2027-01-01　图块与状态条
+
+[连续格](game/ecs/marker_run.h)描述血条、扩展计时条和工厂的两条进度。[图块布局](game/ecs/actor_sprite.h)描述宽高、编码、裁剪和深度算法。两者都由实际绘制提出需要，上一帧仍占用设备时才准备相对命令。未完成的图块不发布。连续格可以只采用已完成的开头，剩余格子按原顺序补画。
+
+单位和附属物、动画、粒子、弹体及其投影保留原有的可见性和绘制顺序。普通建筑和迷雾中的最后所见仍写入保留地形。深度图每次重新提交都取当前源数据。命令只复用布局，不能使旧图像、旧计时器、旧所属方或旧视野重新出现。扩展服务在原生阶段提供样式，撤销后下次绘制不再接受旧样式。
+
+[定向验收](RENDER-ARCHITECTURE.md#ecs-actor-commands)覆盖真实设备交接、图块撤销、遮蔽与重新侦察、测试扩展撤销及 GPU 和 CPU 回放。具体[成本与容量](PERFORMANCE.md#ecs-actor-commands)分开记录。仍保留一个在途任务，正式画面录制前归还设备。完整对局、录像及双扩展联用留在 H 和 E13。
+
+<a id="ecs-render-voxel-rows"></a>
+
+#### 2027-01-01　VXL 深度与地形
+
+[载具深度行](game/ecs/voxel_rows.h)由可见高度、地面分界和本次深度渐变组成。模型复用时仍从当前落点取得桥下、出厂和坡面数据。录制完成后不再引用原始接收面，GPU 和 CPU 重放相同的行。表格只表示相对深度，实际位置、亮度及阴影方向按当前帧处理。
+
+[定向验收](RENDER-ARCHITECTURE.md#ecs-voxel-rows)涵盖共用同一投影但地面不同的两辆车、颠倒绘制顺序、出厂过程、磁力升降、投影和整帧回放。[内存和遍历成本](PERFORMANCE.md#ecs-voxel-rows)仅计这部分变动。原生角色回调与设备归还仍在原线程。
+
+<a id="ecs-render-pacing"></a>
+
+#### 2027-01-01　控帧前准备
+
+[帧尾](game/battle_tick.inc)决定本帧归还时，可在绘制工作尚未结束期间处理已经存在的状态格和图块需求。不读取下一帧的镜头、地格和单位。只有在途任务、ECS 配置和设备条件同时允许时才能开始。复用跨帧准备的存储和上限，保持同一时刻只有一个在途绘制任务。
+
+[定向验收](RENDER-ARCHITECTURE.md#ecs-actor-pacing)验证原计时器和目标时间两条路径的领取与归还，以及 WARP、已完成任务和无效转交时的回退。没有改变默认同步模式或模拟顺序。
+
+<a id="ecs-render-frozen-fog"></a>
+
+#### 2027-01-01　迷雾中的最后所见
+
+[迷雾视图](game/ecs/frozen_fog.h)跟随世界代次、原生排序和镜头范围。只排除一定不相交的位置。准备过程并入原有的[局部重绘](../src/fog.cpp)，没有额外建立一份对象表。即使同一位置刚被侦察，或同键记录换序后数量恰好相同，也不能沿用旧的绘制许可。几何判断与观察权限分开，原生排序和保存顺序都不变。
+
+[定向验收](RENDER-ARCHITECTURE.md#ecs-frozen-fog)与[开销说明](PERFORMANCE.md#ecs-frozen-fog)包括覆盖范围、失效、回退、硬件和软件回放。实际大地图中快照的增删频率及对帧尾等待的影响仍留在 H 和 E13。
+
+<a id="ecs-render-double"></a>
+
+#### 2027-01-01　双帧并行录制
+
+[对局循环](game/battle_tick.inc)原来能在旧帧离屏绘制时推进模拟、接收输入和准备投影。现在默认启用双帧录制，符合条件的[战场绘制](../src/gscreen.cpp)可以直接开始下一帧原生录制，省去这次推测性的投影准备。上一帧只读已封存的画面，下一帧由主线程按原顺序访问模拟与 ECS。地形、侧栏或前景到达需要共用资源的位置时归还。没有增加第二份可写世界，也不并行结算两个逻辑步。
+
+[画面身份](game/battle_capture.h)分别表示已显示、正在离屏绘制、正在录制的内容。HUD、生产栏与战场框选按呈现结果切换，不能因复制完成就接受针对新画面的输入。旧帧可以被撤销，世界或视口发生变化时也不能让它代替新帧确认输入。
+
+[并行范围和定向验证](RENDER-ARCHITECTURE.md#ecs-double-frame)及[启用条件与开销](PERFORMANCE.md#ecs-double-record)单列。多核任务调度负责分工，双帧并行允许相邻画面重叠。独立渲染时钟、跨逻辑步插值和额外显示帧仍未接入。H 和 E13 留待检查对局节拍、实机延迟及扩展兼容性。
 
 <a id="e8-range"></a>
 

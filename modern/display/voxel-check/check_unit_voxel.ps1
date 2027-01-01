@@ -6,7 +6,9 @@ param(
     [Parameter(Mandatory)][string]$MixDirectory,
     [string]$HeaderDirectory = "$BuildDirectory/legacy-headers",
     [switch]$PowerSaving,
-    [switch]$WaterOnly
+    [switch]$WaterOnly,
+    [switch]$FactoryOnly,
+    [switch]$VoxelRowsOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,6 +32,17 @@ $sources = @("$repo/modern/game/gpu_sprite_batch.cpp", "$PSScriptRoot/unit_voxel
     "$repo/modern/display/dx11_voxel_raster.cpp", "$repo/modern/display/dx11_sprite_raster.cpp")
 . (Join-Path $repo 'modern/game/x64_regression_dependencies.ps1')
 $objects = Get-X64GameObjects $build
+$selection = @()
+if ($WaterOnly) { $selection += 'water' }
+if (($FactoryOnly -and $VoxelRowsOnly) -or ($WaterOnly -and ($FactoryOnly -or $VoxelRowsOnly))) { throw 'Choose one focused vehicle check.' }
+if ($FactoryOnly -or $VoxelRowsOnly) {
+    # Targeted checks use the current Release objects, including the real queue and game callers.
+    if ($objects.Name -notcontains 'yr_raster_bytecode.obj' -and $objects.Name -notcontains 'yr_raster_bytecode.cpp.obj') {
+        throw 'Build the matching Release yr_game_x64 for a targeted vehicle check.'
+    }
+    $sources = @("$PSScriptRoot/unit_voxel_check.cpp")
+    $selection += if ($FactoryOnly) { '--factory-only' } else { '--voxel-rows-only' }
+}
 # Exercise the game shader set, including the packed radius/opacity contract.
 # Older build snapshots only provide the runtime shader compiler.
 if ($objects.Name -contains 'yr_raster_bytecode.obj' -or $objects.Name -contains 'yr_raster_bytecode.cpp.obj') {
@@ -61,9 +74,7 @@ if ($LASTEXITCODE) { throw 'Vehicle fixture link failed.' }
 $devices = 'warp', 'hardware'
 if ($PowerSaving) { $devices += 'power-saving' }
 foreach ($device in $devices) {
-    $options = @($device, $mix)
-    if ($WaterOnly) { $options += 'water' }
-    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory $options
+    Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory (@($device, $mix) + $selection)
     if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) { continue }
     if ($LASTEXITCODE) { throw "Vehicle fixture failed on $device (exit $LASTEXITCODE)." }
 }

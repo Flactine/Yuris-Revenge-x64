@@ -23,14 +23,39 @@ struct PendingSceneComposition {
     explicit operator bool() const noexcept { return device && serial; }
 };
 
-inline bool UseSealedFrame() noexcept
+// Resolve the pipeline once, before device creation. Explicit stage switches
+// still allow the original synchronous and intermediate diagnostic paths.
+struct BattlePipeline {
+    bool sealed, deferred, overlap, crossTick, doubleFrame;
+
+    static BattlePipeline Read() noexcept
+    {
+        const auto setting = [](const char* name) {
+            char value[2]{};
+            const auto length = GetEnvironmentVariableA(name, value, sizeof value);
+            return length == 0 ? -1 : int(length == 1 && value[0] == '1');
+        };
+        const int seal = setting("YR_X64_SEALED_FRAME");
+        const int defer = setting("YR_X64_DEFER_PRESENT");
+        const int parallel = setting("YR_X64_FRAME_OVERLAP");
+        const int carry = setting("YR_X64_CROSS_TICK");
+        const int record = setting("YR_X64_DOUBLE_FRAME");
+        const bool automatic = record == 1 ||
+            (record < 0 && seal < 0 && defer < 0 && parallel < 0 && carry < 0);
+        const auto on = [automatic](int stage) { return stage < 0 ? automatic : stage == 1; };
+        const bool raster = on(seal) && on(defer) && on(parallel);
+        const bool cross = raster && on(carry);
+        return {on(seal), on(defer), raster, cross, cross && on(record)};
+    }
+};
+
+inline const BattlePipeline& Battle_Pipeline() noexcept
 {
-    static const bool enabled = [] {
-        char value[2]{};
-        return GetEnvironmentVariableA("YR_X64_SEALED_FRAME", value, sizeof value) == 1 && value[0] == '1';
-    }();
-    return enabled;
+    static const auto pipeline = BattlePipeline::Read();
+    return pipeline;
 }
+
+inline bool UseSealedFrame() noexcept { return Battle_Pipeline().sealed; }
 
 // Includes the final, logical-resolution layers rendered after the world.
 // Texture revisions identify pixel content only. Opacity, backdrop and crop

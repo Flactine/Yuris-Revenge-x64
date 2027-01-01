@@ -12,13 +12,14 @@ param(
         'large_map_check', 'game_shroud_check', 'primitive_line_check', 'rgb888_palette_check', 'dx11_scene_planes_check')]
     [string]$Fixture = 'battlefield_anim_check',
     [switch]$WorldFrameOnly,
-    [switch]$ScaledShapeOnly
+    [switch]$ScaledShapeOnly,
+    [switch]$ActorEffectsOnly
 )
 
 $ErrorActionPreference = 'Stop'
-if ($ScaledShapeOnly) {
-    if ($Fixture -ne 'battlefield_anim_check' -or $WorldFrameOnly) {
-        throw '-ScaledShapeOnly requires battlefield_anim_check.'
+if ($ScaledShapeOnly -or $ActorEffectsOnly) {
+    if ($Fixture -ne 'battlefield_anim_check' -or $WorldFrameOnly -or ($ScaledShapeOnly -and $ActorEffectsOnly)) {
+        throw 'Choose a single targeted check for battlefield_anim_check.'
     }
     $UseGameShaders = $true
 }
@@ -64,7 +65,7 @@ if ($Fixture -eq 'game_shroud_check') {
 }
 & cl.exe @flags "/Fo$fixtureObject" (Join-Path $PSScriptRoot "$Fixture.cpp")
 if ($LASTEXITCODE) { throw "$Fixture compilation failed." }
-if ($ScaledShapeOnly) {
+if ($ScaledShapeOnly -or $ActorEffectsOnly) {
     # Focused draw check uses the matching Release objects, including draw.obj.
     $updated = @()
     $replaced = @()
@@ -122,6 +123,7 @@ foreach ($device in $cases) {
     $options = @($device)
     if ($WorldFrameOnly) { $options += '--world-frame' }
     if ($ScaledShapeOnly) { $options += '--scaled-shape' }
+    if ($ActorEffectsOnly) { $options += '--actor-effects' }
     Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory $options
     if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) { continue }
     if ($LASTEXITCODE) { throw "$Fixture failed on $device (exit $LASTEXITCODE)." }

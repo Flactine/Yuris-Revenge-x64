@@ -45,6 +45,10 @@ struct TerrainHistory {
     // Number of leading commands classified for a possible pan, never
     // reusable past an edit, replacement or a new background copy.
     std::size_t plannedTiles{};
+    // During the native move this covers source ordinals (including holes).
+    // Commit converts it to a dense output count. Any subsequent edit can
+    // only shorten the certified command prefix before a visible copy.
+    std::size_t recordedTiles{};
     // Saved by the same tile -> composite pass as forwarded. Subsequent
     // edits can only shorten that prefix until the next copy.
     std::size_t firstResolvedWater = SIZE_MAX, firstResolvedTile = SIZE_MAX;
@@ -60,6 +64,7 @@ struct TerrainHistory {
         if (forwarded > first) forwarded = first;
         if (detachedTiles > first) detachedTiles = first;
         if (plannedTiles > first) plannedTiles = first;
+        if (recordedTiles > first) recordedTiles = first;
         if (publishedPrefix > first) publishedPrefix = first;
     }
     std::uint64_t id{};

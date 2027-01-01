@@ -5,6 +5,11 @@
 #include "../window_presentation.h"
 #include "../game_display.h"
 #include "game/gpu_sprite_test.h"
+#include "game/gpu_actor_commands.h"
+#include "game/battlefield_camera.h"
+#include "game/hud_input.h"
+#include "game/terrain_camera.h"
+#include "game/terrain_handoff.h"
 #include "game/ares_screenshot.h"
 #include "game/cinema_frame.h"
 #include "game/engine_scenario.h"
@@ -29,7 +34,11 @@
 #pragma comment(lib, "d3dcompiler.lib")
 
 #if defined(YR_CHECK_CROSS_TICK)
-bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::function<bool()>& readback);
+bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::function<bool()>& readback,
+    const std::function<bool()>& record);
+bool Check_Battle_Record_Turn(YR::Display::BattlePresentTail& next, const std::function<bool()>& draw);
+bool Check_Battle_Record_Admission(YR::Display::BattlePresentTail& previous,
+    const YR::Display::BattlePresentScope& scope, bool skip);
 #endif
 #if defined(YR_CHECK_OBSERVER_VIEW)
 bool Check_Observer_View(bool (*exercise)(bool (*)()));
@@ -833,6 +842,9 @@ struct FixtureFormat final : DSurface {
 };
 
 #include "cross_tick_check.inc"
+#if defined(YR_CHECK_CROSS_TICK)
+#include "double_frame_check.inc"
+#endif
 
 enum class ViewportCheck { None, Window, Device };
 
@@ -1274,6 +1286,7 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
         CHECK(!published.surface && published.commands.empty() && released());
         CHECK(CheckCrossTick(source, tail, begin, released));
 #if defined(YR_CHECK_CROSS_TICK)
+        const auto record = [&] { return CheckDoubleFrame(source, tail, begin, released); };
         const auto readback = [&]() -> bool {
             // Verify the barrier before Lock(), which could drain a late task itself.
             CHECK(!RasterStart::pending && released() && published.uploaded && published.changes.previousRevision);
@@ -1285,7 +1298,9 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
             return true;
         };
         const auto prior = display.overlap.returns;
-        CHECK(Check_Battle_Boundaries(seed, readback) && released() && !bad && !mismatches);
+        const auto paced = markerCommandTotals.paced;
+        CHECK(Check_Battle_Boundaries(seed, readback, record) && released() && !bad && !mismatches);
+        CHECK(markerCommandTotals.paced == paced + (p.Uses_Warp() ? 0 : 2));
         const auto delta = [&](BattleBarrier at) {
             return display.overlap.returns.At(at) - prior.At(at);
         };
@@ -1894,7 +1909,8 @@ bool Run(bool warp, bool transitionsOnly, bool crossTick, ViewportCheck viewport
     }
 #endif
     if (crossTick) {
-        CHECK(p.Uses_Warp() == warp && display.overlap.crossTick);
+        CHECK(p.Uses_Warp() == warp && display.overlap.crossTick && display.overlap.doubleFrame);
+        display.overlap.doubleFrame = false; // Exercise the preparation-only baseline first.
         pixels.fill(0xf800);
         Request_Game_Present();
         Battle(nullptr);
@@ -1954,11 +1970,16 @@ int main(int argc, char** argv)
     const bool low = !std::strcmp(argv[1], "power-saving");
     if (!warp && !low && std::strcmp(argv[1], "hardware")) return 2;
     SetEnvironmentVariableA("YR_X64_GPU_PREFERENCE", low ? "power-saving" : "high-performance");
-    SetEnvironmentVariableA("YR_X64_DEFER_PRESENT", "1");
-    SetEnvironmentVariableA("YR_X64_SEALED_FRAME", "1");
-    SetEnvironmentVariableA("YR_X64_FRAME_OVERLAP", "1");
+    // Cross-tick must work in a normal installation, without launch overrides.
+    SetEnvironmentVariableA("YR_X64_DEFER_PRESENT", crossTick ? nullptr : "1");
+    SetEnvironmentVariableA("YR_X64_SEALED_FRAME", crossTick ? nullptr : "1");
+    SetEnvironmentVariableA("YR_X64_FRAME_OVERLAP", crossTick ? nullptr : "1");
     const bool carry = crossTick || viewport != ViewportCheck::None;
-    SetEnvironmentVariableA("YR_X64_CROSS_TICK", carry ? "1" : nullptr);
+    SetEnvironmentVariableA("YR_X64_CROSS_TICK", !crossTick && carry ? "1" : nullptr);
+    SetEnvironmentVariableA("YR_X64_DOUBLE_FRAME", "0");
+    const auto off = YR::Display::BattlePipeline::Read();
+    if (off.doubleFrame || (crossTick && (off.sealed || off.deferred || off.overlap || off.crossTick))) return 1;
+    SetEnvironmentVariableA("YR_X64_DOUBLE_FRAME", nullptr);
     if (carry) SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "1");
     SetEnvironmentVariableA("YR_X64_GPU_PREPARE", "0");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
@@ -1968,6 +1989,12 @@ int main(int argc, char** argv)
     const bool ok = Run(warp, transitionsOnly, crossTick, viewport);
     if (display.window) Stop_Game_Display();
     DestroyWindow(window);
+    const auto& totals = YR::Display::terrainPanTotals;
+    if (crossTick && (totals.requested || totals.selections || totals.rows || totals.usedRows ||
+        totals.recorded || totals.accepted || totals.moved)) {
+        std::fputs("FAIL pan diagnostics survived display shutdown.\n", stderr);
+        return 1;
+    }
 #if defined(YR_CHECK_VIEWPORT)
     // Lack of D3D12 must not prevent the DX11-only viewport checks from
     // running. Fail all other errors, including a missing injection.

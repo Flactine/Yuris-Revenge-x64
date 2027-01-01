@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "battle_view.h"
-#include <type_traits>
+#include "marker_run.h"
 
 namespace YR::ECS {
 struct HealthPoint { int x, y; };
@@ -83,19 +83,26 @@ public:
     {
         if (current == view && boardFrame >= 0) paint(boardFrame, board.x, board.y);
     }
-    template<class Paint>
-    void Draw(BattleView current, int frame, int packed, Paint&& paint) const
+    template<class Paint, class Repeat = std::nullptr_t>
+    void Draw(BattleView current, int frame, int packed, Paint&& paint, Repeat&& repeat = nullptr) const
     {
         if (current != view || length <= 0 || rows <= 0) return;
         const int count = packed / 4;
-        const int dx = diagonal ? -4 : 2, dy = diagonal ? 2 : 0;
-        // Emit in column order. Every row of the last filled column has
-        // the same opacity. Only buildings have an explicit empty tail.
-        for (int i = 0; i < count; ++i)
-            for (int row = 0; row < rows; ++row)
-                paint(frame, origin.x + dx * i, origin.y + dy * i + row, i, count);
-        if (diagonal) for (int i = count; i < length; ++i)
-            paint(0, origin.x + dx * i, origin.y + dy * i, i, count);
+        const MarkerRun step{0, diagonal};
+        const auto span = [&](int image, int first, int end, bool filled) {
+            if constexpr (!std::is_same_v<std::remove_cvref_t<Repeat>, std::nullptr_t>) {
+                // Leave the translucent final column on the normal path.
+                if (rows == 1) {
+                    const MarkerRun run{end - first - int(filled && (packed & 3)), diagonal, !filled};
+                    first += run.Prefix(origin.x + step.X(first), origin.y + step.Y(first), repeat, image);
+                }
+            }
+            for (int i = first; i < end; ++i)
+                for (int row = 0; row < rows; ++row)
+                    paint(image, origin.x + step.X(i), origin.y + step.Y(i) + row, i, count);
+        };
+        span(frame, 0, count, true);
+        if (diagonal) span(0, count, length, false);
     }
 };
 static_assert(std::is_trivially_copyable_v<HealthView>);

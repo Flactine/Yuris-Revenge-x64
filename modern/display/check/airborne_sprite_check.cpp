@@ -64,7 +64,7 @@ struct ColorSetup : DSurface {
 
 struct Shape {
     SHPFile file{};
-    std::array<std::array<unsigned char, 8>, 3> rows;
+    std::array<std::array<unsigned char, 8>, 6> rows;
 
     Shape()
     {
@@ -219,14 +219,15 @@ bool CheckBorrow(BulletTypeClass& type)
     return EffectCurrent(&*shot);
 }
 
-bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, BulletClass& sprite)
+bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, BulletClass& sprite, Shape& art)
 {
+    actorCommands = std::make_unique<ActorCommands>();
     Dx11SpriteRaster raster;
     const auto center = tactical.Coord_To_Pixel_Absolute(sprite.PositionCoord);
     tactical.TacPixelY = center.Y - 10;
     tactical.TacPixelX = center.X - 16;
 
-    auto draw = [&](std::size_t count, Pixels& cpu, bool clipped = false) {
+    auto draw = [&](std::size_t count, Pixels& cpu, bool clipped = false, bool warm = false) {
         auto& layer = DisplayClass::Layer[sprite.In_Which_Layer()];
         if (!layer.Submit(&sprite, false)) return false;
         for (int pass = 0; pass < 3; ++pass) {
@@ -242,8 +243,24 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
             }
             batch.frameActive = pass != 0;
             localLights.Begin(unsigned(Frame));
-            tactical.Draw_Objects(true);
+            const auto before = actorCommandTotals;
+            {
+                if (pass) actorCommands->Prepare(ActorTestCapture::Device(), [] { return true; });
+                ActorTestCapture commands(pass != 0);
+                if (pass && !commands) return false;
+                tactical.Draw_Objects(true);
+            }
             if (YR::ECS::activeActorDraw) return false;
+            const auto& totals = actorCommandTotals;
+            const bool tall = art.file.Height >= 4;
+            // A first-use crop can only become ready on the next pass.
+            if ((!pass || !count || !tall) && totals.boundRows != before.boundRows) return false;
+            if (tall && count && (pass == 2 || (warm && pass)) &&
+                (totals.rle != before.rle + 1 || totals.shadows != before.shadows + (count - 1))) {
+                std::fprintf(stderr, "projectile pass=%d clipped=%d expected=%zu bound=%llu casts=%llu\n",
+                    pass, clipped, count, totals.rle - before.rle, totals.shadows - before.shadows);
+                return false;
+            }
             if (batch.pending.size() != (pass ? count : 0)) {
                 std::fprintf(stderr, "Expected %zu queued draws, got %zu on pass %d.\n", count, batch.pending.size(), pass);
                 return false;
@@ -342,10 +359,18 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
     }
     sprite.Class->IsShadow = true;
     if (!draw(2, shadow) || shadow == body) return false;
+    // The three-row control above is deliberately below the preparation
+    // threshold. A taller replacement reuses the same SHP allocation.
+    art.file.Height = art.file.Frames[0].Height = 6;
+    if (!draw(2, shadow)) return false;
     sprite.Class->IsAnimPalette = true;
-    if (!draw(2, alternate) || alternate == shadow) return false;
+    if (!draw(2, alternate, false, true) || alternate == shadow) return false;
     tactical.TacPixelX = center.X - 1;
     if (!draw(2, clipped, true) || clipped == hidden) return false;
+    if (!draw(2, surface, true, true) || clipped != surface) return false;
+    sprite.Class->IsInvisible = true;
+    if (!draw(0, surface) || surface != hidden) return false;
+    sprite.Class->IsInvisible = false;
     tactical.TacPixelX = center.X - 16;
     sprite.Class->Flat = true;
     sprite.HeightAGL = 0;
@@ -401,7 +426,8 @@ int main(int argc, char** argv)
     sprite.IsInLimbo = false;
     const auto previous = YR::Common::Detail::current;
     YR::Common::Detail::current = {52, YR::Common::Phase::Running, 0};
-    const bool ok = CheckBorrow(type) && Run(*device.Get(), *context.Get(), tactical, sprite);
+    const bool ok = CheckBorrow(type) && Run(*device.Get(), *context.Get(), tactical, sprite, shape);
+    actorCommands.reset();
     YR::Common::Detail::current = previous;
     batch.frameActive = false;
     Clear_Batch();
@@ -413,6 +439,6 @@ int main(int argc, char** argv)
     DepthBuffer = nullptr;
     AlphaBuffer = nullptr;
     if (!ok) return 1;
-    std::printf("PASS: Air and surface SHP layers, shadows, palettes, clipping and replay match CPU RGB565/Z on %s.\n", argv[1]);
+    std::printf("PASS: Air and surface SHP layers, prepared shot and cast, palettes, clipped and hidden frames match CPU RGB565/Z on %s.\n", argv[1]);
     return 0;
 }

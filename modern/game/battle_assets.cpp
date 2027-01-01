@@ -103,15 +103,22 @@ void Prepare()
     WarmShapes(budget, shp);
     const auto art = GetTickCount64();
     if (auto* bank = AudioIDXData::Instance) WarmSounds(*bank, budget, bag, loose);
+    const auto audio = GetTickCount64();
+    Counts depth;
+#if defined(YR_X64_DX11)
+    if (budget.remaining) YR::Display::WarmBuildingDepth(budget, depth);
+#endif
     const auto end = GetTickCount64();
-    DebugLog::Write("battle-assets: enabled=1 limit_bytes=%zu added_bytes=%zu elapsed_ms=%llu art_ms=%llu audio_ms=%llu "
+    DebugLog::Write("battle-assets: enabled=1 limit_bytes=%zu added_bytes=%zu elapsed_ms=%llu art_ms=%llu audio_ms=%llu depth_ms=%llu "
         "shp=%u shp_ready=%u shp_bytes=%zu shp_skipped=%u shp_failed=%u "
         "bag=%u bag_ready=%u bag_bytes=%zu bag_skipped=%u bag_failed=%u "
-        "loose=%u loose_ready=%u loose_bytes=%zu loose_skipped=%u loose_failed=%u",
-        limit, shp.bytes + bag.bytes + loose.bytes, end-start, art-start, end-art,
+        "loose=%u loose_ready=%u loose_bytes=%zu loose_skipped=%u loose_failed=%u "
+        "depth_bytes=%zu depth_skipped=%u depth_failed=%u",
+        limit, shp.bytes + bag.bytes + loose.bytes + depth.bytes, end-start, art-start, audio-art, end-audio,
         shp.loaded, shp.resident, shp.bytes, shp.skipped, shp.failed,
         bag.loaded, bag.resident, bag.bytes, bag.skipped, bag.failed,
-        loose.loaded, loose.resident, loose.bytes, loose.skipped, loose.failed);
+        loose.loaded, loose.resident, loose.bytes, loose.skipped, loose.failed,
+        depth.bytes, depth.skipped, depth.failed);
 }
 
 void Clear() noexcept

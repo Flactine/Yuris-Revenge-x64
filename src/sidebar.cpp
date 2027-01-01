@@ -74,6 +74,7 @@
 #include "draw.h"
 #if defined(YR_X64_DX11)
 #include "game/gpu_panel.h"
+#include "game/gpu_sprite_batch.h"
 #include "display/game_movie.h"
 #endif
 #include "dsurface.h"
@@ -1649,6 +1650,9 @@ void SidebarClass::Blit_Sidebar(bool complete)
 #endif
 		const auto blit = [&](Rect const & dest, Rect const & source) {
 #if defined(YR_X64_DX11)
+			// Finish the old swap before borrowing either surface. A revoked
+			// handoff must also suppress grid and extension decorations.
+			if (!YR::Display::SpriteFrameScope::BeforePrimary(true)) return;
 			Blit_Sidebar_Pixels(dest, source);
 #else
 			VisibleSurface->Blit_From(dest, *SidebarSurface, source, false, true);

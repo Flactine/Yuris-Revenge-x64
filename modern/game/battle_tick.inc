@@ -76,8 +76,12 @@ public:
 		// Still on the current frame. Input will be unlocked after Frame++.
 		if (!output.CanContinue() || !CanExtend())
 			output.Finish(Barrier::Commands);
-		else if (FrameTimer || (pacing.mode == YR::Timing::PacingMode::Deadline && FrameCost::Now() < pacing.due))
+		else if (FrameTimer || (pacing.mode == YR::Timing::PacingMode::Deadline && FrameCost::Now() < pacing.due)) {
+			// This job must finish here, so no next-input producer will run.
+			// Reuse only the remaining raster wait, never the pacing delay.
+			YR::Display::Prepare_Paced_Actor_Commands(output);
 			output.Finish(Barrier::Pacing);
+		}
 		else if (DAT_00B07784 != 0 && DAT_00B07784 <= Frame)
 			output.Finish(Barrier::Unlock);
 	}
@@ -89,16 +93,23 @@ public:
 
 	// The previous task owns the old scene and device only. A camera change
 	// during presentation is checked again by the actual foreground visit.
-	void BeforeScene(const YR::Display::BattlePresentScope& scope) const noexcept
+	void BeforeScene(const YR::Display::BattlePresentScope& scope, bool incremental) const noexcept
 	{
 		if (!next || !*next) return;
-		if (scope.Local() && CanExtend())
-			YR::Display::Prepare_Battlefield_View(*next);
+		if (scope.Local() && CanExtend()) {
+			// The real drawing pass takes precedence over speculative
+			// projection. Skip the duplicate work while the owner can record.
+			if (next->DeferToRecording()) return;
+			YR::Display::Prepare_Battlefield_View(*next, incremental);
+		}
 		next->Finish(Barrier::Scene);
 	}
 
 	void Submit(const YR::Display::BattlePresentScope& scope)
 	{
+		// A skipped draw still owes the previous paint. An already joined
+		// ticket is a no-op, even if the window pump replaced its work.
+		if (next && *next) next->Finish(Barrier::Scene);
 		if (!GameInFocus || SpecialDialog != SDLG_NONE || !GameActive || !ScenarioActive || !TacticalActive) return;
 		// A pause or speed change inside input can still show the final UI,
 		// but it may not leave work behind for a simulation that is now held.

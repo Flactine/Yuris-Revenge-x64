@@ -1131,6 +1131,7 @@ RadioMessageType BuildingClass::Receive_Message(RadioClass * from, RadioMessageT
 #include "isotileset.h"
 #include "display/lighting_controls.h"
 #include "game/building_shadow.h"
+#include "game/battle_assets.h"
 #include "ccfile.h"
 #include <map>
 #include <memory>
@@ -1244,23 +1245,45 @@ void DiscardBuildingForward() noexcept
 	buildingForward.publication=0;
 }
 
+template<class Accept>
+bool Load_Depth_Atlas(Accept accept)
+{
+	CCFileClass file("YRDepth.bin");
+	if (!file.Is_Available() || !file.Open(FileClass::READ)) return false;
+	const int size=file.Size();
+	if (size<8 || size>64*1024*1024 || !accept(size)) return false;
+	auto bytes=std::make_shared<std::vector<unsigned char>>(size);
+	if (file.Read(bytes->data(),size)!=size) return false;
+	atlas=std::move(bytes);
+	return true;
+}
+
 BuildingDepth Depth_For(const BuildingTypeClass& type)
 {
 	if (!triedAtlas) {
 		triedAtlas=true;
-		CCFileClass file("YRDepth.bin");
-		if (file.Is_Available() && file.Open(FileClass::READ)) {
-			const int size=file.Size();
-			if (size>=8 && size<=64*1024*1024) {
-				auto bytes=std::make_shared<std::vector<unsigned char>>(size);
-				if (file.Read(bytes->data(),size)==size) atlas=std::move(bytes);
-			}
-			file.Close();
-		}
+		Load_Depth_Atlas([](int) { return true; });
 	}
 	return atlas ? BuildingDepth::Find(*atlas,type.Name()) : BuildingDepth{};
 }
 } // namespace
+
+// Same owner and lifetime as lazy loading. A budget skip, transient I/O
+// failure or unavailable optional file must leave the first draw free to retry.
+void WarmBuildingDepth(BattleAssets::Budget& budget, BattleAssets::Counts& count) noexcept
+{
+	if (triedAtlas || (!sunLight.shadows && !(requestedRenderInputs & YR_RENDER_BUILDING_HEIGHT))) return;
+	try {
+		bool accepted = false;
+		if (Load_Depth_Atlas([&](int size) {
+			if (!(accepted = budget.Fits(size))) ++count.skipped;
+			return accepted;
+		})) {
+			triedAtlas = true;
+			budget.Charge(atlas->size(), count);
+		} else if (accepted) ++count.failed;
+	} catch (const std::bad_alloc&) { ++count.failed; }
+}
 
 bool Read_Building_Silhouette(BuildingSilhouette& body, SHPStruct* art, int frame, int w, int h)
 {

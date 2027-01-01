@@ -59,5 +59,38 @@ static int CheckHealthView()
     marks.clear();
     building.Draw(key, 1, 0, pip);
     CHECK((marks == std::vector<Mark>{{0,107,188,0,0}, {0,103,190,1,0}, {0,99,192,2,0}}));
+    // Differential test of full, prefix-only and refused repeats. The
+    // caller still owns the first unrecorded column and the fractional one.
+    for (const auto& bar : {infantry, vehicle, shield, building,
+        HealthView::Mobile(key, anchor, 0, false, 65, 1)}) {
+        for (int filled : {0, 1, (std::min)(3,bar.Length()), bar.Length()}) {
+            for (int alpha = 0; alpha != 4; ++alpha) {
+                const int packed = filled * 4 + alpha;
+                marks.clear();
+                bar.Draw(key, 4, packed, pip);
+                const auto baseline = marks;
+                for (int available : {0,1,2,16,64}) {
+                    marks.clear();
+                    bool valid = true;
+                    bar.Draw(key, 4, packed, pip, [&](int image, int x, int y, MarkerRun run) {
+                        const int start = image ? 0 : filled;
+                        const int end = image ? filled - int(alpha != 0) : bar.Length();
+                        valid &= run.count == end - start && run.count >= 2 && run.count <= 64 &&
+                            bar.Length() != 12 && bar.Length() != 17 && run.diagonal == (bar.Length() == 3);
+                        const int accepted = (std::min)(available, run.count);
+                        for (int i = 0; i < accepted; ++i)
+                            pip(image, x + run.X(i), y + run.Y(i), start + i, filled);
+                        return accepted;
+                    });
+                    CHECK(valid && marks == baseline);
+                }
+            }
+        }
+    }
+    marks.clear();
+    int rejected{};
+    infantry.Draw(changed, 16, 32, pip, [&](int, int, int, MarkerRun) { return ++rejected; });
+    CHECK(!rejected && marks.empty());
+    std::puts("PASS health strip prefixes, translucent tails, two-row fallback and retired viewers.");
     return 0;
 }

@@ -19,10 +19,12 @@
 #include "game_movie.h"
 #include "window_presentation.h"
 #include "game/gpu_sprite_batch.h"
+#include "game/actor_submit.h"
 #include "game/world_geometry.h"
 #include "game/battle_capture.h"
 #include "game/ecs/mobile_projection.h"
 #include "game/ecs/tactical_markers.h"
+#include "game/terrain_plan.h"
 #include "game/performance_hud.h"
 #include "game/frame_cost.h"
 #include "render_budget.h"
@@ -120,7 +122,7 @@ public:
 
     bool Current(BattleOverlayEpoch epoch, SIZE size, SIZE bounds) const noexcept
     {
-        return source == battleCapture.Output() && size.cx == logical.cx && size.cy == logical.cy &&
+        return battleCapture.CanPresent(source) && size.cx == logical.cx && size.cy == logical.cy &&
             bounds.cx == client.cx && bounds.cy == client.cy && exchange.Current(overlay, epoch);
     }
 
@@ -170,7 +172,12 @@ struct GameDisplay {
     struct PendingBattle : BattlePaint {
         using BattlePaint::BattlePaint;
         bool finishing{};
-        bool crossTick{};
+        bool crossTick{}, doubleFrame{};
+        BattlePresentTicket offer{};
+        struct Recording {
+            unsigned offered{}, begun{}, primary{}, sidebar{}, interrupted{};
+            std::uint64_t queued{};
+        } recording;
         unsigned started{}, completed{}, discarded{}, passed{}, inputs{};
         struct Returns {
             unsigned notBusy{}, busy[unsigned(BattleBarrier::Count)]{};
@@ -680,6 +687,7 @@ void End_Battle_Work(BattlePresentTicket work, BattleEnd action,
     BattleBarrier at = BattleBarrier::Other) noexcept
 {
     if (!work || work != Pending_Battle_Work()) return;
+    if (display.overlap.offer == work) display.overlap.offer = {};
     const bool discard = action == BattleEnd::Discard || stopping || stopPending || !UncoveredBattle() ||
         display.loadingPresentation || display.fullscreen.active || display.radar.visible || display.recovery.rebuild;
     switch (work.stage) {
@@ -1287,10 +1295,10 @@ HRESULT Start_Game_Display(HWND window, int width, int height, RenderMode mode,
         return E_FAIL;
     }
     display.window = window;
-    wchar_t defer[2]{};
-    display.deferBattle = !display.cpu.Active() && GetEnvironmentVariableW(L"YR_X64_DEFER_PRESENT", defer, 2) == 1 && defer[0] == L'1';
-    display.overlap.crossTick = display.deferBattle &&
-        GetEnvironmentVariableW(L"YR_X64_CROSS_TICK", defer, 2) == 1 && defer[0] == L'1';
+    const auto& pipeline = Battle_Pipeline();
+    display.deferBattle = !display.cpu.Active() && pipeline.deferred;
+    display.overlap.crossTick = display.deferBattle && pipeline.crossTick;
+    display.overlap.doubleFrame = display.overlap.crossTick && pipeline.doubleFrame;
     display.hardware.Schedule(GetTickCount64(), display.presenter.Uses_Warp());
     wchar_t menu[2]{};
     const DWORD configured = GetEnvironmentVariableW(L"YR_X64_GPU_MENU", menu, 2);
@@ -1932,6 +1940,28 @@ void Stop_Game_Display() noexcept
     stopPending = false;
     End_Battle_Work(Pending_Battle_Work(), BattleEnd::Discard);
     auto& overlap = display.overlap;
+    const auto actors = std::exchange(actorCommandTotals, ActorCommandTotals{});
+    if (actors.rows) {
+        DebugLog::Write("world-actor: prepared_shapes=%llu prepared_rows=%llu accepted_rle=%llu "
+            "accepted_raw=%llu accepted_shadow=%llu accepted_blend=%llu accepted_depth_planes=%llu accepted_rows=%llu bound_bytes=%llu",
+            actors.shapes, actors.rows, actors.rle, actors.raw, actors.shadows, actors.blends,
+            actors.depthPlanes, actors.boundRows, actors.bytes);
+    }
+    const auto strips = std::exchange(markerCommandTotals, MarkerCommandTotals{});
+    if (strips.prepared) {
+        DebugLog::Write("world-strips: prepared=%llu recorded_commands=%llu accepted_horizontal=%llu "
+            "accepted_diagonal=%llu saved_rows=%llu partial_runs=%llu paced=%llu",
+            strips.prepared, strips.recorded, strips.horizontal, strips.diagonal, strips.reused, strips.partial, strips.paced);
+    }
+    const auto pans = std::exchange(terrainPanTotals, TerrainPanTotals{});
+    if (overlap.inputs || pans.requested) {
+        DebugLog::Write("world-pan: requested=%llu unavailable=%llu no_time=%llu prepared=%llu "
+            "selections=%llu reused=%llu tiles=%llu used_tiles=%llu rows=%llu used_rows=%llu "
+            "recorded_commands=%llu accepted_commands=%llu moved_commands=%llu",
+            pans.requested, pans.unavailable, pans.noTime, pans.prepared, pans.selections,
+            pans.reused, pans.tiles, pans.usedTiles, pans.rows, pans.usedRows,
+            pans.recorded, pans.accepted, pans.moved);
+    }
     if (overlap.started) {
         DebugLog::Write("world-overlap: started=%u completed=%u discarded=%u passed=%u inputs=%u",
             overlap.started, overlap.completed, overlap.discarded, overlap.passed, overlap.inputs);
@@ -1942,6 +1972,13 @@ void Stop_Game_Display() noexcept
             reason.At(BattleBarrier::Observer), reason.At(BattleBarrier::Commands), reason.At(BattleBarrier::Pacing),
             reason.At(BattleBarrier::Unlock), reason.At(BattleBarrier::Handoff), reason.At(BattleBarrier::Input),
             reason.At(BattleBarrier::Scene), reason.At(BattleBarrier::Other));
+        const auto& r = overlap.recording;
+        if (overlap.doubleFrame || r.offered) {
+            DebugLog::Write("world-double: offered=%u begun=%u primary=%u sidebar=%u interrupted=%u "
+                "queued_at_join=%llu busy_primary=%u",
+                r.offered, r.begun, r.primary, r.sidebar, r.interrupted, r.queued, reason.At(BattleBarrier::Primary));
+        }
+        overlap.recording = {};
         overlap.returns = {};
         overlap.started = overlap.completed = overlap.discarded = overlap.passed = overlap.inputs = 0;
     }
@@ -2024,7 +2061,8 @@ void Stop_Game_Display() noexcept
     display.queuedOutput = {};
     display.queuedOutputTicket = 0;
     display.deferBattle = false;
-    display.overlap.crossTick = false;
+    display.overlap.crossTick = display.overlap.doubleFrame = false;
+    display.overlap.offer = {};
     display.gpuMenu = false;
     framePending.store(false, std::memory_order_relaxed);
     baseDirty.Reset();
@@ -2160,7 +2198,10 @@ BattlePresentScope::BattlePresentScope(bool enabled, BattlePresentTail* previous
 
 BattlePresentScope::~BattlePresentScope()
 {
-    if (Display_Thread() && window && generation == displayGeneration) battleFrameOpen = false;
+    if (Display_Thread() && window && generation == displayGeneration) {
+        display.overlap.offer = {};
+        battleFrameOpen = false;
+    }
 }
 
 void Cancel_Battle_Raster() noexcept
@@ -2190,6 +2231,61 @@ bool BattlePresentTail::HasPreparationTime() const noexcept
     return received && Display_Thread() && battleFrameOpen && !stopPending && battleCapture.FitReady() &&
         work.generation == displayGeneration && work.serial == display.overlap.raster.Serial() &&
         display.presenter.World_Raster_Busy();
+}
+
+// Unlike speculative view preparation this starts the native producer.
+// Admit only the exact late local raster. A completed job must not sit
+// behind another full draw when it can already go to the swap chain.
+static bool Can_Record_Battle(BattlePresentTicket work) noexcept
+{
+    return work.stage == BattleStage::Raster && Display_Thread() &&
+        display.overlap.doubleFrame && display.overlap.crossTick &&
+        !displayOperations && !display.overlap.finishing && BattleOwnsPresent() &&
+        work == Pending_Battle_Work() && display.presenter.World_Raster_Busy() &&
+        CanDelayBattlePaint() && battleCapture.CanRecord() && Battle_Work_Current(work.stage) &&
+        display.overlap.raster.Current() && Game_Sprite_Capture_Device(true) && SpriteFrameScope::CanRecord();
+}
+
+bool BattlePresentTail::DeferToRecording() const noexcept
+{
+    if (!received || !Can_Record_Battle(work) || display.overlap.offer) return false;
+    display.overlap.offer = work;
+    ++display.overlap.recording.offered;
+    return true;
+}
+
+BattlePresentTicket Take_Battle_Recording(bool eligible) noexcept
+{
+    if (!Display_Thread() || !display.overlap.offer) return {};
+    const auto work = std::exchange(display.overlap.offer, {});
+    if (!eligible || !Can_Record_Battle(work)) {
+        End_Battle_Work(work, BattleEnd::Complete, BattleBarrier::Scene);
+        return {};
+    }
+    ++display.overlap.recording.begun;
+    return work;
+}
+
+bool Battle_Recording_Busy(BattlePresentTicket previous) noexcept
+{
+    // At a pass boundary the producer has released its locks. Do not hold
+    // a completed picture behind an unrelated foreground or sidebar draw.
+    return Display_Thread() && previous.generation == displayGeneration &&
+        previous.serial == display.overlap.raster.Serial() && display.presenter.World_Raster_Busy();
+}
+
+void Finish_Battle_Recording(BattlePresentTicket previous, std::size_t queued, bool sidebar) noexcept
+{
+    if (!previous || !Display_Thread() || previous.generation != displayGeneration) return;
+    auto& r = display.overlap.recording;
+    if (previous != Pending_Battle_Work()) {
+        ++r.interrupted;
+        return;
+    }
+    if (sidebar) ++r.sidebar;
+    else ++r.primary;
+    r.queued += queued;
+    End_Battle_Work(previous, BattleEnd::Complete, BattleBarrier::Primary);
 }
 
 bool BattlePresentTail::PassTo(BattlePresentTail& next) noexcept

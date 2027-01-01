@@ -49,10 +49,6 @@ struct VoxelProjectionInput {
     // scene command already carries the clipped sampling rectangle.
     std::span<const VoxelProjectionPart> parts{};
     std::span<const std::uint8_t> indexTranslation{};
-    // Optional ground-gradient prefix of the clipped vehicle. The remaining
-    // rows keep their bottom-anchored 90-degree gradient in the same draw.
-    int groundRows{};
-    int groundZAdjust{};
     std::shared_ptr<const VoxelShadowProjection> shadow{};
     VoxelDepthTransform depth{};
     bool colorOnly{}; // NormalType 0 stores one byte per voxel, even in a lit multi-layer draw.

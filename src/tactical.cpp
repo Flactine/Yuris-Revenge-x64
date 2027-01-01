@@ -141,6 +141,7 @@ namespace FPSCounter { extern unsigned CurrentFrameRate; }
 #include "palette_bank.h"
 #include "game/battlefield_bounds.h"
 #include "game/gpu_sprite_batch.h"
+#include "game/actor_submit.h"
 #include "display/bloom_settings.h"
 #include "display/water_settings.h"
 #include "display/lighting_controls.h"
@@ -721,10 +722,12 @@ struct SelectableAudience {
 namespace {
 using HitBank = YR::Display::PointerHitList<SelectableAudience>;
 Tactical::Selectable nextSelectables[Tactical::MAX_SELECTABLE_OBJECTS];
-HitBank bankA(Tactical::SelectableObjects), bankB(nextSelectables);
+Tactical::Selectable flightSelectables[Tactical::MAX_SELECTABLE_OBJECTS];
+HitBank bankA(Tactical::SelectableObjects), bankB(nextSelectables), bankC(flightSelectables);
 HitBank* shown = &bankA;
 HitBank* producing = &bankB;
-int pendingHits{};
+HitBank* sealed = &bankC;
+int pendingHits{}, sealedHits{};
 unsigned selectablePass{};
 bool recordingHits{};
 
@@ -732,11 +735,20 @@ bool recordingHits{};
 // insufficient. A failed candidate cannot be promoted by a later ticket.
 void Promote_Pointer_Image() noexcept
 {
-    if (recordingHits || !producing->image.world || !TacticalMap ||
-        producing->image != YR::Display::battleCapture.PresentedPixels()) return;
-    std::swap(shown, producing);
-    TacticalMap->SelectableCount = std::exchange(pendingHits, 0);
-    producing->image = {};
+    if (!TacticalMap) return;
+    const auto pixels = YR::Display::battleCapture.PresentedPixels();
+    if (!pixels.world) return;
+    if (!recordingHits && producing->image == pixels) {
+        std::swap(shown, producing);
+        TacticalMap->SelectableCount = std::exchange(pendingHits, 0);
+        producing->image = {};
+        sealed->image = {};
+        sealedHits = 0;
+    } else if (sealed->image == pixels) {
+        std::swap(shown, sealed);
+        TacticalMap->SelectableCount = std::exchange(sealedHits, 0);
+        sealed->image = {};
+    } else return;
     ++selectablePass;
 }
 
@@ -744,7 +756,8 @@ void Retire_Pointer_Images() noexcept
 {
     shown->Reset({});
     producing->Reset({});
-    pendingHits = 0;
+    sealed->Reset({});
+    pendingHits = sealedHits = 0;
     ++selectablePass;
 }
 
@@ -877,6 +890,16 @@ YR::Display::PointerFrame::PointerFrame(BattleCapture::Stamp source) noexcept
     if (recordingHits || RenderContext::Changes() || !TacticalMap || !source.world ||
         battleCapture.Read() != source || PointerFilter::active) return;
     Promote_Pointer_Image();
+    // Keep the completed list until its own Present returns. Never copy
+    // selectable objects or let the producer overwrite a visible list.
+    const auto flight = battleCapture.InFlightPixels();
+    if (flight.world && flight == producing->image) {
+        std::swap(producing, sealed);
+        sealedHits = pendingHits;
+    } else if (!flight.world || flight != sealed->image) {
+        sealed->image = {};
+        sealedHits = 0;
+    }
     image = source;
     owns = recordingHits = true;
     pendingHits = 0;
@@ -1001,8 +1024,10 @@ Tactical::~Tactical(void)
 	Retire_Pointer_Images();
 	bankA.overflow = std::vector<Selectable>();
 	bankB.overflow = std::vector<Selectable>();
+	bankC.overflow = std::vector<Selectable>();
 	bankA.plans = {};
 	bankB.plans = {};
+	bankC.plans = {};
 #endif
 	TacticalMap = NULL;
 }
@@ -5551,12 +5576,11 @@ struct BuildingCandidates {
 };
 }
 
-void YR::Display::Prepare_Battlefield_View(const BattlePresentTail& previous) noexcept
+void YR::Display::Prepare_Battlefield_View(const BattlePresentTail& previous, bool incremental) noexcept
 {
 	if (!TacticalMap || TacticalRect.Width <= 0 || TacticalRect.Height <= 0 ||
 		!ECS::SimulationConfigured()) return;
 	const auto more = [&]() noexcept { return previous.HasPreparationTime(); };
-	const bool incremental = Map.DirtyOnly();
 	if (incremental) Prepare_Terrain(*TacticalMap, more);
 	if (const int count = Buildings.Count()) {
 		BuildingCandidates project{*TacticalMap};
@@ -5615,8 +5639,10 @@ void YR::Display::Prepare_Battlefield_View(const BattlePresentTail& previous) no
 	if (incremental) {
 		const auto* terrain = terrainPlan<Rect>.get();
 		if (terrain && terrain->Preparing_Pan())
-			Prepare_Terrain_Pan(terrain->Geometry().source, previous);
+			Prepare_Terrain_Pan(terrain->Geometry().source, terrain->Geometry().destination, previous);
 	}
+	// Remaining budget only. No visit to the actors or their art is needed.
+	Prepare_Actor_Commands(previous);
 }
 #endif
 
@@ -5681,7 +5707,7 @@ bool Tactical::Add_To_Selectables(ObjectClass * object, Point2D point)
 	if (recordingHits) {
 		if (!bank.image.world || bank.audience != SelectableAudience::Read()) return false;
 	} else {
-		if (bank.image.world || producing->image.world) return false;
+		if (bank.image.world || producing->image.world || sealed->image.world) return false;
 		if (!count && (!bank.audience.viewer.world || !YR::Display::RenderContext::Active()))
 			bank.audience = SelectableAudience::Read();
 		else if (bank.audience != SelectableAudience::Read()) return false;
@@ -6325,6 +6351,7 @@ void Tactical::Detach(AbstractClass const * target, bool all)
 	if (PointerFilter::active) PointerFilter::active->detached = true;
 	shown->Detach(target, SelectableCount);
 	if (pendingHits) producing->Detach(target, pendingHits);
+	if (sealedHits) sealed->Detach(target, sealedHits);
 #else
 	for (int index = 0; index < MAX_SELECTABLE_OBJECTS; index++) {
 		Selectable & sel = Selectable_At(index);

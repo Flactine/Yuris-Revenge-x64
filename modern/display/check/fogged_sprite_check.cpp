@@ -38,9 +38,11 @@
 #include "zbuffer.h"
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
+#include "actor_replay.h"
 #include "game/frozen_turret.h"
 #include "game/extensions/yrpp_b_native.h"
 #include "game/terrain_art.h"
+#include "game/ecs/frozen_fog.h"
 #include "palette_bank.h"
 #include "rgb888_frame_test.h"
 #include <d3d11.h>
@@ -287,6 +289,65 @@ struct DepthShape {
     }
 };
 
+// Independent of GPU state. The high count stresses only the bit set;
+// no test map, object list or save is enlarged.
+bool CheckFrozenCandidates()
+{
+    using namespace YR::ECS;
+    FrozenFogView view;
+    const int prefix = LayerMask::Capacity, count = prefix + 3;
+    {
+        FrozenFogView::Pass cold(&view, count, -32, -50, 64, 100);
+        if (cold.Reusing()) return false;
+        for (int i = cold.Next(0); i < count; i = cold.Next(i + 1)) {
+            if (i == 63) continue; // Currently hidden: never exclude by CanDraw.
+            const int x = i == 64 ? -206 : i == prefix - 1 ? 159 : 2048;
+            cold.Observe(i, x, -4, 48, 8);
+        }
+        cold.Complete();
+    }
+    {
+        FrozenFogView::Pass shifted(&view, count, -32 + 128, -50, 64, 100);
+        if (!shifted.Reusing() || shifted.Next(0) != 63 || shifted.Next(64) != 64 ||
+            shifted.Next(65) != prefix - 1 || shifted.Next(prefix) != prefix ||
+            shifted.Next(prefix + 1) != prefix + 1 || shifted.Next(count) != count) return false;
+        FrozenFogView::Pass nested(&view, count, 1000, 900, 64, 100);
+        if (nested.Reusing() || nested.Next(0) != 0) return false;
+        nested.Observe(63, 0, 0, 10, 10);
+        nested.Complete();
+        if (shifted.Next(0) != 63) return false;
+    }
+    {
+        FrozenFogView::Pass outside(&view, count, -32 + 129, -50, 64, 100);
+        if (outside.Reusing() || outside.Next(0) != 0) return false;
+        outside.Observe(0, 3000, 0, 8, 8);
+        // Abandon: a partial pass cannot restrict the next draw.
+    }
+    {
+        FrozenFogView::Pass interrupted(&view, count, 97, -50, 64, 100);
+        if (interrupted.Reusing()) return false;
+        FogRecordsChanged();
+        if (interrupted.Current() || interrupted.Next(2) != count) return false;
+        interrupted.Complete();
+    }
+    {
+        FrozenFogView::Pass rebuilt(&view, count, 97, -50, 64, 100);
+        if (rebuilt.Reusing()) return false;
+        rebuilt.Observe(0, INT_MIN, INT_MAX, INT_MAX, 3);
+        rebuilt.Complete();
+    }
+    {
+        FrozenFogView::Pass retired(&view, count, 97, -50, 64, 100);
+        if (!retired.Reusing() || retired.Next(0) != 1) return false;
+        RetireWorldViews();
+        if (retired.Current() || retired.Next(1) != count) return false;
+    }
+    FrozenFogView::Pass fresh(&view, count, 97, -50, 64, 100);
+    if (fresh.Reusing() || fresh.Next(0) != 0) return false;
+    std::puts("PASS frozen fog mask, clipped margins, unsampled slot, native tail, nested pass and world retirement.");
+    return true;
+}
+
 // Seed a single render record from cell (0,0), without changing visibility or discovery state.
 bool Register(FoggedObjectClass& snapshot, RTTIType kind)
 {
@@ -422,7 +483,7 @@ struct MakeSheet {
 };
 
 bool Check_Site_Stages(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context,
-    Tactical& tactical, CellClass& cell, HouseClass& owner, BuildingTypeClass& type)
+    Tactical& tactical, CellClass& cell, HouseClass& owner, BuildingTypeClass& type, DepthShape& depth)
 {
     using namespace YR;
     struct Owner {
@@ -446,6 +507,9 @@ bool Check_Site_Stages(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11Dev
         }
     } site;
     auto& layer = DisplayClass::Layer[LAYER_GROUND];
+    auto savedPrograms = std::move(actorCommands);
+    actorCommands = std::make_unique<ActorCommands>();
+    const auto originalDepth = depth.samples;
     MakeSheet make;
     Shape bib;
     const auto previousMake = type.Anims[BSTATE_CONSTRUCTION];
@@ -496,8 +560,13 @@ bool Check_Site_Stages(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11Dev
         for (bool gpu : {false, true}) {
             clear(gpu);
             site.bound = false;
-            tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, true);
-            tactical.Render_Buildings(RECT_NONE, RECT_NONE, true);
+            {
+                if (gpu) actorCommands->Prepare(ActorTestCapture::Device(), [] { return true; });
+                ActorTestCapture prepared(gpu);
+                if (gpu && !prepared) return false;
+                tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, true);
+                tactical.Render_Buildings(RECT_NONE, RECT_NONE, true);
+            }
             if (site.bound == frozen || ECS::activeActorDraw) {
                 std::fprintf(stderr, "Static site: frozen=%d bound=%d\n", frozen, site.bound);
                 return false;
@@ -554,6 +623,33 @@ bool Check_Site_Stages(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11Dev
         if (!compare(false, true, 0, false)) return false;
         pose(false, false, 0);
         if (!compare(false, false, 0, true)) return false;
+        // The retained tile never takes an actor ID. Its signed depth and
+        // RLE bytes are still live when recording, even for a fog record.
+        const auto before = actorCommandTotals.depthPlanes;
+        depth.samples[0] = -71;
+        depth.samples[3] = 125;
+        if (!compare(false, false, 0, true) || actorCommandTotals.depthPlanes != before + 1) {
+            std::fprintf(stderr, "Live site Z: hits=%llu shapes=%llu rows=%llu\n",
+                actorCommandTotals.depthPlanes - before, actorCommandTotals.shapes, actorCommandTotals.rows);
+            return false;
+        }
+        {
+            FoggedObjectClass lost(&site, true);
+            cell.IsFogged = true;
+            pose(true, false, 2);
+            depth.samples[0] = 53;
+            depth.samples[3] = -12;
+            if (!site.IsFogged || !compare(true, false, 0, true) || actorCommandTotals.depthPlanes != before + 2) {
+                std::fprintf(stderr, "Remembered site Z: hits=%llu\n", actorCommandTotals.depthPlanes - before);
+                return false;
+            }
+        }
+        cell.IsFogged = false;
+        depth.samples = originalDepth;
+        pose(false, false, 0);
+        if (site.IsFogged || !compare(false, false, 0, true) || actorCommandTotals.depthPlanes != before + 3)
+            return false;
+        std::puts("PASS retained live/remembered/revealed site Z planes, changed depth and no foreground identity");
         // An open gate has a stage of its own. The closed gate uses the
         // solid depth footprint and bib, the open one must keep neither.
         const auto wasGate = type.IsGate;
@@ -691,6 +787,8 @@ bool Check_Site_Stages(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11Dev
     layer.Clear();
     site.IsDown = false;
     site.IsInLimbo = true;
+    depth.samples = originalDepth;
+    actorCommands = std::move(savedPrograms);
     type.BuildupData = nullptr;
     type.BibShape = nullptr;
     type.Anims[BSTATE_CONSTRUCTION] = previousMake;
@@ -780,6 +878,7 @@ int main(int argc, char** argv)
     const bool warp = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
+    if (!CheckFrozenCandidates()) return 1;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> context;
     if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
@@ -969,6 +1068,53 @@ int main(int argc, char** argv)
             field[i].BoundingRect.X += (i - 48) * Width;
         }
         ok = check(field[48]);
+        // All aliases have the same sort key. A warm native replay can
+        // inspect just the nine bounds in the camera and its travel margin.
+        using namespace YR::ECS;
+        const auto failed = [&](const char* stage) {
+            std::fprintf(stderr, "Frozen fog %s failed (records=%d, pending=%zu, camera=%d,%d)\n",
+                stage, index.Count(), batch.pending.size(), tactical.TacPixelX, tactical.TacPixelY);
+            return 1;
+        };
+        if (!ok || !frozenFog) return failed("capture");
+        {
+            FrozenFogView::Pass hot(frozenFog.get(), index.Count(), tactical.TacPixelX, tactical.TacPixelY, Width, Height);
+            if (!hot.Reusing()) return failed("warm view");
+            int visits = 0;
+            for (int i = hot.Next(0); i < index.Count(); i = hot.Next(i + 1)) {
+                const auto n = index.Fetch_By_Position(i) - field.get();
+                if (n < 44 || n > 52) return failed("outside candidate");
+                ++visits;
+            }
+            if (visits != 9) return failed("candidate count");
+        }
+        // The preceding partial pass deliberately left overlapping clips.
+        // Isolate this whole-viewport check from that second draw.
+        Tactical::DirtyAreas.Clear();
+        Clear_Batch();
+        batch.frameActive = true;
+        LogicalSurface = TileSurface;
+        cell.IsFogged = false;
+        tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, true);
+        if (!batch.pending.empty()) return failed("revealed cell");
+        cell.IsFogged = true;
+        tactical.Render_Fogged_Objects(RECT_NONE, RECT_NONE, true);
+        if (batch.pending.size() != 2) return failed("re-fogged cell");
+        LogicalSurface = CompositeSurface;
+        batch.frameActive = false;
+        Clear_Batch();
+        {
+            FoggedObjectClass replacement;
+            if (!Register(replacement, RTTI_OVERLAY)) return failed("registration");
+            // Fetch to force a sort before removing this exact duplicate.
+            if (index.Count() != 98 || !index.Fetch_By_Position(0)) return failed("duplicate order");
+        }
+        {
+            FrozenFogView::Pass invalid(frozenFog.get(), index.Count(), tactical.TacPixelX, tactical.TacPixelY, Width, Height);
+            if (index.Count() != 97 || invalid.Reusing() || invalid.Next(0) != 0) return failed("removal");
+        }
+        if (!Run(raster, *device.Get(), *context.Get(), tactical, cell, field[48], true)) return failed("restored draw");
+        std::puts("PASS 97 same-key snapshots to 9 candidates, live re-scout, re-fog, same-count reorder and exact replay.");
     }
     if (index.Count() || FoggedObjectClass::FoggyObjects.Count()) return 1;
     {
@@ -1106,7 +1252,7 @@ int main(int argc, char** argv)
         if (!ok) std::fprintf(stderr, "Frozen depth fallback or preceding pixel check failed.\n");
     }
     building.ZShapePointMove = Point2D(4 - 198, 2 - 446);
-    ok = ok && Check_Site_Stages(raster, *device.Get(), *context.Get(), tactical, cell, owner, building);
+    ok = ok && Check_Site_Stages(raster, *device.Get(), *context.Get(), tactical, cell, owner, building, zShape);
     ok = ok && Check_Frozen_Turret(raster, *device.Get(), *context.Get());
     batch.frameActive = false;
     Clear_Batch();

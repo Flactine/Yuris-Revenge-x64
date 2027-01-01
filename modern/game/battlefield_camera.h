@@ -270,7 +270,7 @@ enum class ZoomKey { In, Out, Reset, Fit };
 void Battlefield_Zoom_Command(ZoomKey key) noexcept;
 void Apply_Battlefield_Zoom();
 class BattlePresentTail;
-void Prepare_Battlefield_View(const BattlePresentTail& previous) noexcept;
+void Prepare_Battlefield_View(const BattlePresentTail& previous, bool incremental) noexcept;
 void Set_Full_Width_Presentation(bool wide);
 void Reset_Battlefield_Zoom(bool resume = false);
 int Battlefield_Bar_Offset() noexcept;

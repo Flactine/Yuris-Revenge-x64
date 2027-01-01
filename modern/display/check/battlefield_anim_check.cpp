@@ -228,6 +228,7 @@ struct Scene {
     int shroudTop = 0;
     int nearerZ = 32;
     EffectReplay effectReplay{};
+    bool prepareEffects{};
 
     Scene()
     {
@@ -279,7 +280,13 @@ struct Scene {
         // The production call is inside the tactical pan, which starts a
         // new light pass before drawing the world and its final markers.
         localLights.Begin(unsigned(Frame));
-        tactical.Draw_Objects(true);
+        {
+            if (capture && prepareEffects)
+                actorCommands->Prepare(ActorTestCapture::Device(), [] { return true; });
+            ActorTestCapture recording(capture && prepareEffects);
+            if (capture && prepareEffects && !recording) return false;
+            tactical.Draw_Objects(true);
+        }
         if (!Require(!YR::ECS::activeActorDraw, "effect pass leaked out of Draw_Objects")) return false;
         if (capture && !replay && effectReplay.particle) {
             using YR::ECS::ActorPass;
@@ -1033,6 +1040,7 @@ bool Check_Animation_Palettes(ID3D11Device& device, ID3D11DeviceContext& context
     Houses.Delete(owner);
     return named && visible && markerVisible;
 }
+#include "actor_effects_check.inc"
 
 bool Check_Effect_Borrows(Scene& scene)
 {
@@ -1108,7 +1116,8 @@ bool Check_Effect_Borrows(Scene& scene)
 int main(int argc, char** argv)
 {
     const bool scaledOnly = argc == 3 && !std::strcmp(argv[2], "--scaled-shape");
-    if ((argc != 2 && !scaledOnly) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
+    const bool effectsOnly = argc == 3 && !std::strcmp(argv[2], "--actor-effects");
+    if ((argc != 2 && !scaledOnly && !effectsOnly) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warpDevice = !std::strcmp(argv[1], "warp");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "0");
@@ -1135,8 +1144,9 @@ int main(int argc, char** argv)
     ConvertClass drawer(palette, palette, *scene.target, 5, false);
     AnimDrawer = &drawer;
 
-    if (scaledOnly) {
-        const bool ok = Check_Scaled_Shape(*device.Get(), *context.Get(), scene);
+    if (scaledOnly || effectsOnly) {
+        const bool ok = effectsOnly ? Check_Actor_Effects(*device.Get(), *context.Get(), scene)
+                                    : Check_Scaled_Shape(*device.Get(), *context.Get(), scene);
         AnimDrawer = nullptr;
         return ok ? 0 : 1;
     }

@@ -91,6 +91,10 @@
 #include "airstrike.h"
 #include "capmgr.h"
 #include "game/battle_view.h"
+#include "game/progress_submit.h"
+#include "game/extensions/factory_overlay.h"
+#include "temporal.h"
+#include "game/extensions/extension_host.h"
 #include "game/ecs/parallel.h"
 #include "game/ecs/visible_draw.h"
 #include "game/common_object.h"
@@ -160,13 +164,30 @@ struct HudFoot final : Base {
     bool Render(Rect& clip, bool, bool) const override
     {
         if (body) {
+            // The fixture replaces UnitClass::Draw_It, including the point
+            // at which the real actor changes from underlay to body.
+            std::optional<RenderBodyScope> stage;
+            if (RenderActorScope::Bound(this)) stage.emplace(*this);
             Point2D at;
             TacticalMap->Coord_To_Pixel(this->Center_Coord(), at);
             Draw_Shape(*LogicalSurface, *NormalDrawer, body, bodyFrame, at + Point2D(1, -26), clip,
-                ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE));
+                ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL | SHAPE_ALPHA | SHAPE_ZWRITE), nullptr,
+                0, bodyGradient, 1000, 0, bodyDepth ? reinterpret_cast<const ShapeSet*>(&bodyDepth->file) : nullptr,
+                0, Point2D(3, 2));
         }
         return true;
     }
+    // A test provider can hand the native submission the same numeric
+    // lanes and owner-bound art as the factory and timer services.
+    const YR::ECS::ProgressView* meters{};
+    const ProgressMaterials* meterArt{};
+    void Draw_Post_Render(const Point2D& at, const Rect& clip) const override
+    {
+        if (meters) meterArt->Draw(*meters, clip);
+        else Base::Draw_Post_Render(at, clip);
+    }
+    ActorDepthShape* bodyDepth = nullptr;
+    ZGradientType bodyGradient = ZGRAD_GROUND;
     const ShapeSet* body = nullptr;
     int bodyFrame = 7;
 };
@@ -338,6 +359,8 @@ struct Pass {
     int bodyInk = -1;
     int bodyFrame = -1;
     bool checkGroup = false;
+    ActorDepthShape* retireDepth = nullptr;
+    bool runs = false;
 };
 
 struct Scene {
@@ -393,8 +416,9 @@ struct Scene {
         context.Unmap(staging.Get(), 0);
     }
 
-    void Check(const char* name, TechnoClass& subject, Point2D position, int count, Pass pass = {})
+    int Check(const char* name, TechnoClass& subject, Point2D position, int count, Pass pass = {})
     {
+        int queued = 0;
         const auto center = tactical.Coord_To_Pixel_Absolute(subject.Center_Coord());
         tactical.TacPixelX = center.X - position.X;
         tactical.TacPixelY = center.Y - position.Y;
@@ -428,6 +452,8 @@ struct Scene {
                 Require(LogicalSurface->Lock() != nullptr, "foreground lock");
             }
             {
+                ActorTestCapture commands(capture && pass.runs);
+                if (capture && pass.runs) Require(bool(commands), "actor commands armed once for the current owner");
                 const auto savedPhase = YR::Common::Detail::current.phase;
                 if ((pass.nativeReference || site) && !capture)
                     YR::Common::Detail::current.phase = YR::Common::Phase::Idle;
@@ -488,7 +514,8 @@ struct Scene {
                 if (pass.reload) pass.reload->Unload();
                 continue;
             }
-            if ((count >= 0 && int(batch.pending.size()) != count) || (count < 0 && batch.pending.empty())) {
+            queued = int(batch.pending.size());
+            if ((count >= 0 && queued != count) || (count < 0 && batch.pending.empty())) {
                 std::fprintf(stderr, "%s expected %d commands, got %zu\n", name, count, batch.pending.size());
                 if (pass.battleEffects) for (const auto& item : batch.pending)
                     if (item.actorPass != YR::ECS::ActorPass::Status)
@@ -535,7 +562,7 @@ struct Scene {
                     Require(Intersect(Window, bounds) == bounds, "post-object clip");
                     continue;
                 }
-                if (pass.nativeReference)
+                if (pass.nativeReference && !(pass.world && &pending == &batch.pending.front()))
                     Require(pending.actorPass == YR::ECS::ActorPass::Status && pending.afterWorld,
                         "aircraft status reached the ordered foreground");
                 if (site)
@@ -545,7 +572,7 @@ struct Scene {
                 const Rect bounds(cmd.x, cmd.y, cmd.width, cmd.height);
                 Require(Intersect(Window, bounds) == bounds, "outside clip");
                 if (pass.world && &pending == &batch.pending.front()) {
-                    if (pass.nested) Require(pending.actorPass == YR::ECS::ActorPass::Body && !pending.afterWorld,
+                    if (pass.nested || pass.runs) Require(pending.actorPass == YR::ECS::ActorPass::Body && !pending.afterWorld,
                         "return to the outer lit body after nested foreground");
                     Require(cmd.depthWrite, "body order");
                     continue;
@@ -628,11 +655,30 @@ struct Scene {
                 const auto* bytes = reinterpret_cast<const unsigned char*>(batch.bytes.data());
                 Require(ref.Loaded && ref.Data, "resident vehicle body");
                 const Rect bounds = ref.Data->GetFrameBounds(pass.bodyFrame);
-                Require(cmd.x == Window.X + position.X + 1 - ref.Width / 2 + bounds.X &&
-                    cmd.y == Window.Y + position.Y - 26 - ref.Height / 2 + bounds.Y &&
-                    cmd.width == bounds.Width && cmd.height == bounds.Height, "native vehicle body placement");
-                Require(row.rleSize && bytes[row.rleOffset] == pass.bodyInk,
+                const Rect image(Window.X + position.X + 1 - ref.Width / 2 + bounds.X,
+                    Window.Y + position.Y - 26 - ref.Height / 2 + bounds.Y, bounds.Width, bounds.Height);
+                Require(Intersect(Window, image) == Rect(cmd.x, cmd.y, cmd.width, cmd.height),
+                    "native vehicle body placement");
+                const int skip = cmd.x - image.X;
+                if (cmd.mode == SceneRasterMode::IndexedSprite) {
+                    const auto* source = static_cast<const unsigned char*>(ref.Data->GetPixels(pass.bodyFrame));
+                    for (int i = 0; i < cmd.height; ++i) {
+                        const auto& line = batch.rows[cmd.firstRow + i];
+                        Require(line.rleSize == cmd.width && !std::memcmp(bytes + line.rleOffset,
+                            source + i * bounds.Width + skip, cmd.width), "only visible raw indices were copied");
+                    }
+                } else Require(row.rleSize && bytes[row.rleOffset] == pass.bodyInk,
                     "queued vehicle body must use this generation's first ink");
+                if (auto* depth = pass.retireDepth) {
+                    const auto& plane = depth->file.Frames[0];
+                    for (int i = 0; i < cmd.height; ++i) {
+                        const auto& line = batch.rows[cmd.firstRow + i];
+                        Require(line.depthOffset != SpriteRasterRow::FlatDepth && line.baseZ == cmd.baseZ &&
+                            !std::memcmp(bytes + line.depthOffset, depth->samples + i * plane.Width +
+                                plane.Left + skip, cmd.width), "current per-pixel Z, including signed displacements");
+                    }
+                    std::memset(depth->samples, 0, sizeof(depth->samples));
+                } else Require(row.depthOffset == SpriteRasterRow::FlatDepth, "no stale depth plane");
                 // Poison the pixels before freeing them. Publication and GPU/CPU replay
                 // must not depend on the old source even if the allocator reuses it.
                 std::memset(static_cast<void*>(ref.Data), 0, sizeof(Shapes));
@@ -655,13 +701,13 @@ struct Scene {
                 if (pass.battleEffects)
                     Require(published.actors.Has(YR::ECS::ActorPass::PostEffect) &&
                         published.actors.Has(YR::ECS::ActorPass::BattleCanvas), "battle effect publication");
-                if (pass.nativeReference) {
+                if (pass.nativeReference && !pass.world) {
                     Require(published.actors.Has(YR::ECS::ActorPass::Status) &&
                         !published.actors.Has(YR::ECS::ActorPass::Body) && !published.render.worldEnd &&
                         published.actors.CanDetach(YR::ECS::WorldLifetime(), published.publication.Version(),
                             published.prefix.commands, published.render.worldEnd, published.hudStart,
                             published.voxels.size(), published.projections.size()),
-                        "registered aircraft HUD publication");
+                        "registered status-only HUD publication");
                 } else if (site) {
                     Require(published.actors.Has(YR::ECS::ActorPass::Underlay) &&
                         published.actors.Has(YR::ECS::ActorPass::Status) &&
@@ -673,7 +719,7 @@ struct Scene {
                         "registered building early and late foreground boundaries");
                     if (pass.repairPosition) Require(published.render.worldEnd == 11 && published.hudStart == 22,
                         "wrench, health and garrison stay on their original sides of the world boundary");
-                } else if (pass.nested) {
+                } else if (pass.nested || (pass.world && pass.runs)) {
                     Require(published.actors.Has(YR::ECS::ActorPass::Body) && published.render.worldEnd == 1 &&
                         published.actors.CanDetach(YR::ECS::WorldLifetime(), published.publication.Version(),
                             published.prefix.commands, published.render.worldEnd, published.hudStart,
@@ -696,6 +742,7 @@ struct Scene {
         layer.Clear();
         batch.frameActive = false;
         Clear_Batch();
+        return queued;
     }
 
     void Check_Access(TechnoClass& subject, const ShapeSet* icon)
@@ -1541,6 +1588,8 @@ void Check_Aircraft(Scene& scene, HouseClass& owner, const ShapeSet* shapes, boo
 }
 
 #include "vehicle_shape_check.inc"
+#include "health_commands_check.inc"
+#include "actor_shapes_check.inc"
 #include "pointer_tip_check.inc"
 #include "pointer_gesture_check.inc"
 #include "pointer_input_check.inc"
@@ -1548,7 +1597,7 @@ void Check_Aircraft(Scene& scene, HouseClass& owner, const ShapeSet* shapes, boo
 #include "pointer_bounds_check.inc"
 #include "pointer_frame_check.inc"
 
-enum class Focus { All, Effects, Nested, Pointer, Vehicle, Markers, Plans, Sparkles, Radial };
+enum class Focus { All, Shapes, Health, ProgressService, Effects, Nested, Pointer, Vehicle, Markers, Plans, Sparkles, Radial };
 void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, Focus focus)
 {
     RulesClass rules;
@@ -1623,6 +1672,22 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, Fo
         DepthBuffer = nullptr;
         AlphaBuffer = nullptr;
     };
+    if (focus == Focus::ProgressService) {
+        CheckProgressService(scene, vehicle, type);
+        cleanup();
+        return;
+    }
+    if (focus == Focus::Shapes) {
+        CheckActorShapes(scene, vehicle);
+        cleanup();
+        return;
+    }
+    if (focus == Focus::Health) {
+        CheckHealthCommands(scene, owner, buildingType, vehicle, passenger, rle, raw);
+        CheckProgressCommands(scene, vehicle, rle, raw);
+        cleanup();
+        return;
+    }
     if (focus == Focus::Pointer) {
         vehicle.IsSelected = passenger.IsSelected = false;
         Check_Pointer_Projection(scene);
@@ -2026,6 +2091,9 @@ int main(int argc, char** argv)
         option("--native-radial") || option("--radial") ? Focus::Radial :
         option("--native-walk") || option("--nested-draw") ? Focus::Nested :
         option("--vehicle-shape") ? Focus::Vehicle :
+        option("--health-runs") ? Focus::Health :
+        option("--actor-shapes") ? Focus::Shapes :
+        option("--progress-service") ? Focus::ProgressService :
         option("--battle-effects") ? Focus::Effects : Focus::All;
     SetEnvironmentVariableA("YR_X64_ECS_WORKERS", nativeWalk ? nullptr : "0");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
@@ -2050,7 +2118,8 @@ int main(int argc, char** argv)
         return 0;
     }
     std::printf("PASS %s %s RGB565, depth, clipping and replay\n", argv[1],
-        focus == Focus::Vehicle ? "vehicle frame" : focus == Focus::Effects ? "battle effects" :
+        focus == Focus::ProgressService ? "progress service" :
+        focus == Focus::Shapes ? "actor shapes" : focus == Focus::Health ? "health commands" : focus == Focus::Vehicle ? "vehicle frame" : focus == Focus::Effects ? "battle effects" :
         focus == Focus::Nested ? "nested draw" : "unit HUD");
     return 0;
 }

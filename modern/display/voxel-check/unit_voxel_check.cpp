@@ -60,6 +60,8 @@
 #include "display/check/actor_replay.h"
 #include "game/render_actor.h"
 #include "game/ecs/vehicle_draw.h"
+#include "game/ecs/voxel_rows.h"
+#include "game/blit_binding.h"
 #include "game/ecs/infantry_draw.h"
 #include "voxel_bake_check.h"
 #include "../voxel_settings.h"
@@ -67,6 +69,7 @@
 #include "game/unit_voxel_projection.h"
 #include "game/voxel_shadow.h"
 #include "game/building_shadow.h"
+#include "game/battle_assets.h"
 #include "game/ecs/aircraft_render_pose.h"
 #include "display/building_shadow.h"
 #include "display/unit_projection.h"
@@ -406,19 +409,30 @@ bool Check_Secondary_Bindings(const MotionLibrary& motion)
 
 enum class CacheStart { Current, Cold, AuxiliaryMiss, ShadowMiss };
 
-bool Check_Bands(const Vehicle& unit, Bands bands)
+bool Check_Bands(const Vehicle& unit, Bands bands, unsigned slot = 0)
 {
-    const auto& body = batch.pending.front();
+    const auto& body = batch.pending[slot];
     const auto& cmd = body.command;
-    const int ground = body.voxel->projection.groundRows;
-    if (bands == Bands::Normal || bands == Bands::Water) return ground == 0;
+    const int y0 = cmd.y - DepthBuffer->Get_Bounds().Y;
+    if (bands == Bands::Normal || bands == Bands::Water) {
+        auto phase = CaptureGradient(HullGradient(unit)).Begin(DepthBuffer->Get_Scroll(),
+            y0, y0 + cmd.height, unit.Get_Z_Adjust(), false);
+        for (int y = 0; y < cmd.height; ++y) {
+            if (batch.rows[cmd.firstRow + y].baseZ != phase.z) return false;
+            phase.Advance();
+        }
+        return true;
+    }
+    // The model carries no ground seam. Derive it independently from
+    // this placement's unclipped silhouette and actual atlas origin.
+    const int ground = std::clamp(UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height -
+        16 - int(body.voxel->y), 0, int(cmd.height));
     if ((bands == Bands::Both && (ground <= 0 || ground >= cmd.height))
         || (bands == Bands::Ground && ground != cmd.height)
         || (bands == Bands::Vertical && ground != 0)) {
         std::fprintf(stderr, "Unexpected split: ground=%d, height=%d\n", ground, cmd.height);
         return false;
     }
-    const int y0 = cmd.y - DepthBuffer->Get_Bounds().Y;
     const int top = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(y0)) + unit.Get_Z_Adjust() - 5;
     const int bottom = static_cast<unsigned short>(DepthBuffer->Get_Scroll_Delta(y0 + cmd.height - 1)) + unit.Get_Z_Adjust();
     for (int y = 0; y < cmd.height; ++y) {
@@ -1080,6 +1094,18 @@ bool Check_Factory_Exit(HouseClass& owner, Vehicle& product)
     sunLight.shadows=true;
     sunLight.opacity=0.45f;
     const bool checkDepth=_wgetenv(L"YR_TEST_BUILDING_DEPTH") && CCFileClass("YRDepth.bin").Is_Available();
+    if (checkDepth) {
+        Clear_Building_Shadows();
+        YR::BattleAssets::Budget tight{1}, enough{64 * YR::BattleAssets::MiB};
+        YR::BattleAssets::Counts count;
+        WarmBuildingDepth(tight, count);
+        if (count.skipped != 1 || count.loaded || tight.remaining != 1) return false;
+        WarmBuildingDepth(enough, count);
+        WarmBuildingDepth(enough, count);
+        if (count.loaded != 1 || count.failed || !count.bytes ||
+            enough.remaining + count.bytes != 64 * YR::BattleAssets::MiB) return false;
+        std::printf("PASS building atlas budget, retry and single load (%zu bytes).\n", count.bytes);
+    }
     SHPReference idle("GGWEAP.SHP"), ground("GGWEAP_2.SHP"), floor("GGWEAP_1.SHP"),
         roof("GGWEAP_3.SHP"), rear("GGWEAP_4.SHP");
     BuildingTypeClass type("GAWEAP");
@@ -3469,7 +3495,11 @@ bool Check_Factory_Fog(BuildingClass& site, ID3D11Device& device,
         site.PrimaryFacing.Set(DirType(DIR_E << 8));
         if (!site.IsFogged || !Begin_Actor_Draw(true, blank)) ok = false;
         if (ok) {
+            actorCommands->Prepare(ActorTestCapture::Device(), [] { return true; });
+            const auto bound = actorCommandTotals.boundRows;
             {
+                ActorTestCapture commands(true);
+                if (!commands) ok = false;
                 PrimitiveBatchScope primitives(LogicalSurface);
                 {
                     SpriteBatchScope sprites(LogicalSurface);
@@ -3477,7 +3507,8 @@ bool Check_Factory_Fog(BuildingClass& site, ID3D11Device& device,
                 }
                 TacticalMap->Draw_Objects(true);
             }
-            ok = !site.IsVisible && !TacticalMap->SelectableCount && batch.pending.size() == 2 &&
+            ok = ok && actorCommandTotals.boundRows == bound &&
+                !site.IsVisible && !TacticalMap->SelectableCount && batch.pending.size() == 2 &&
                 !YR::ECS::activeActorDraw;
             for (const auto& draw : batch.pending)
                 if (draw.actorPass != YR::ECS::ActorPass::None || draw.afterWorld) ok = false;
@@ -3551,9 +3582,17 @@ bool Check_Factory_Assembly(Product& product, ID3D11Device& device,
     auto buffers = std::make_unique<std::array<Pixels, 2>>();
     auto& [blank, expected] = *buffers;
     auto& layer = DisplayClass::Layer[LAYER_GROUND];
+    auto previous = std::move(actorCommands);
+    actorCommands = std::make_unique<ActorCommands>();
+    const auto prepare = [] { actorCommands->Prepare(ActorTestCapture::Device(), [] { return true; }); };
+    int frame = 0;
     const auto render = [&](bool deferred) {
         if (!Begin_Actor_Draw(deferred, blank)) return false;
+        const auto before = actorCommandTotals;
+        if (deferred) prepare();
         {
+            ActorTestCapture commands(deferred);
+            if (deferred && !commands) return false;
             PrimitiveBatchScope primitives(LogicalSurface);
             TacticalMap->Draw_Objects(true);
         }
@@ -3589,6 +3628,22 @@ bool Check_Factory_Assembly(Product& product, ID3D11Device& device,
                 return false;
             }
         }
+        if (actorCommandTotals.shadows != before.shadows + unsigned(frame == 7)) {
+            std::fprintf(stderr, "Factory cast frame=%d mode=%u prepared=%llu accepted=%llu\n",
+                frame, unsigned(pending[4].command.mode), actorCommandTotals.rows - before.rows,
+                actorCommandTotals.shadows - before.shadows);
+            return false;
+        }
+        const auto& door = pending[3].command;
+        const auto& row = batch.rows[door.firstRow];
+        const auto* pixels = reinterpret_cast<const unsigned char*>(batch.bytes.data());
+        if (pixels[row.rleOffset] != shapes.data[frame][0][2] ||
+            actorCommandTotals.rle != before.rle + unsigned(frame != 0)) {
+            std::fprintf(stderr, "Factory door frame=%d ink=%u mode=%u size=%dx%d prepared=%llu hits=%llu\n",
+                frame, unsigned(pixels[row.rleOffset]), unsigned(door.mode), int(door.width), int(door.height),
+                actorCommandTotals.rows - before.rows, actorCommandTotals.rle - before.rle);
+            return false;
+        }
         const bool ahead = Is_Barrel_Ahead(site.PrimaryFacing);
         const auto model = [&](int at, const VoxelDataStruct& part) {
             // A building submits the two parts individually. Single-layer
@@ -3605,8 +3660,14 @@ bool Check_Factory_Assembly(Product& product, ID3D11Device& device,
     };
     const bool joined = layer.Submit(&site, false);
     bool ok = joined;
-    for (auto heading : {DIR_N, DIR_E}) {
+    for (const int expectedFrame : {0, 3, 7}) {
+        frame = expectedFrame;
+        const auto heading = frame ? DIR_E : DIR_N;
         type.NoShadow = heading == DIR_N;
+        if (frame) site.Door.End_Count_Up();
+        else site.Door.End_Count_Down();
+        type.IsDamagedDoor = frame == 7;
+        site.HealthRatio = type.IsDamagedDoor ? 0.0 : 1.0;
         site.PrimaryFacing.Set(DirType(heading << 8));
         if (!ok || !render(false) || !render(true)) {
             std::fprintf(stderr, "Factory heading=%d joined=%d\n", int(heading), joined);
@@ -3622,12 +3683,17 @@ bool Check_Factory_Assembly(Product& product, ID3D11Device& device,
     // late wrench must then be absent, without dropping the tank.
     if (ok && Begin_Actor_Draw(true, blank)) {
         product.retireAtExit = &site;
+        prepare();
+        const auto bound = actorCommandTotals.boundRows;
         {
+            ActorTestCapture commands(true);
+            if (!commands) ok = false;
             PrimitiveBatchScope primitives(LogicalSurface);
             TacticalMap->Draw_Objects(true);
         }
         const auto& pending = batch.pending;
-        ok = !site.House && !YR::ECS::activeActorDraw && pending.size() == 3 &&
+        ok = ok && !site.House && !YR::ECS::activeActorDraw && pending.size() == 3 &&
+            actorCommandTotals.boundRows == bound &&
             pending[0].actorPass == ActorPass::Underlay && pending[1].actorPass == ActorPass::Body &&
             pending[2].actorPass == ActorPass::Shadow && pending[1].voxel && pending[2].voxel;
         if (!ok) std::fprintf(stderr, "Factory retirement: %zu commands\n", pending.size());
@@ -3636,6 +3702,7 @@ bool Check_Factory_Assembly(Product& product, ID3D11Device& device,
         batch.frameActive = false;
         Clear_Batch();
     } else ok = false;
+    actorCommands = std::move(previous);
     if (joined) layer.Clear();
     site.link_RadioLinks[0] = nullptr;
     site.IsTethered = site.IsRepairing = site.IsDown = product.IsDown = false;
@@ -3645,7 +3712,7 @@ bool Check_Factory_Assembly(Product& product, ID3D11Device& device,
     MouseDrawer = mouse;
     TacticalDimensions = window;
     if (!ok) std::fputs("FAIL registered factory, exit and turret assembly\n", stderr);
-    else std::puts("PASS registered factory, exiting tank, door and cast, both turret orders, two repair markers and mid-exit retirement.");
+    else std::puts("PASS registered factory, exiting tank, closed/open/damaged door and cast, both turret orders, two repair markers and mid-exit retirement.");
     return ok;
 }
 
@@ -3653,7 +3720,7 @@ bool Check_Factory_Assembly(Product& product, ID3D11Device& device,
 // directions. A charge mode changes both models; an unmapped mode may only
 // publish the hull. Evict voxel indexes before delayed rasterization.
 bool Check_Vehicle_Submission(HouseClass& owner, ID3D11Device& device,
-    ID3D11DeviceContext& context, Dx11SpriteRaster& raster)
+    ID3D11DeviceContext& context, Dx11SpriteRaster& raster, bool factoryOnly = false)
 {
     using YR::ECS::ActorPass;
     UnitTypeClass type("VXLBOARD");
@@ -3712,6 +3779,24 @@ bool Check_Vehicle_Submission(HouseClass& owner, ID3D11Device& device,
     const auto ground = TacticalMap->Coord_To_Pixel_Absolute(tank.PositionCoord);
     TacticalMap->TacPixelX = ground.X - 45;
     TacticalMap->TacPixelY = ground.Y - 45;
+    const auto restore = [&] {
+        TacticalMap->SelectableCount = count;
+        Tactical::SelectableObjects[0] = saved;
+        TacticalMap->TacPixelX = oldX;
+        TacticalMap->TacPixelY = oldY;
+        slot = old;
+        sunLight = sun;
+        ObjectTypeClass::Clear_Voxel_Indexes();
+    };
+    if (factoryOnly) {
+        tank.Group = -1;
+        tank.IsOwnedByPlayer = true;
+        tank.Strength = 47;
+        tank.SecondaryFacing.Set(DirType(DIR_E << 8));
+        const bool result = Check_Factory_Assembly(tank, device, context, raster);
+        restore();
+        return result;
+    }
     auto buffers = std::make_unique<std::array<Pixels, 2>>();
     auto& [blank, expected] = *buffers;
     const auto render = [&](bool deferred, unsigned markers) {
@@ -3907,16 +3992,16 @@ bool Check_Vehicle_Submission(HouseClass& owner, ID3D11Device& device,
     tank.Class = &type;
     tank.IsDumping = false;
     tank.House = &owner;
-    TacticalMap->SelectableCount = count;
-    Tactical::SelectableObjects[0] = saved;
-    TacticalMap->TacPixelX = oldX;
-    TacticalMap->TacPixelY = oldY;
-    slot = old;
-    sunLight = sun;
-    ObjectTypeClass::Clear_Voxel_Indexes();
+    restore();
     if (ok) std::puts("PASS registered vehicle hull, turret/barrel order, charge switch, missing table, shadow, HUD, interrupted unload and same-slot reuse.");
     return ok;
 }
+
+struct OwnerPhase {
+    YR::Common::Detail::Identity previous = YR::Common::Detail::current;
+    OwnerPhase() { YR::Common::Detail::current = {37, YR::Common::Phase::Running, 0}; }
+    ~OwnerPhase() { YR::Common::Detail::current = previous; }
+};
 
 bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
     Dx11SpriteRaster& raster, HouseClass& owner)
@@ -3927,11 +4012,7 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
         || !Load_Part(buildingType.AuxVoxel, "SCHP.VXL", "SCHP.HVA")
         || !Load_Part(buildingType.AuxVoxel2, "HTNKTUR.VXL", "HTNKTUR.HVA")) return false;
     {
-        struct OwnerPhase {
-            YR::Common::Detail::Identity previous = YR::Common::Detail::current;
-            OwnerPhase() { YR::Common::Detail::current = {37, YR::Common::Phase::Running, 0}; }
-            ~OwnerPhase() { YR::Common::Detail::current = previous; }
-        } phase;
+        OwnerPhase phase;
         if (!Check_Aircraft_Origin(airType, owner) ||
             !Check_Aircraft_Submission(airType, owner, device, context, raster) ||
             !Check_Vehicle_Submission(owner, device, context, raster)) return false;
@@ -4107,13 +4188,205 @@ bool Check_World_Voxels(ID3D11Device& device, ID3D11DeviceContext& context,
         && Check_World_Model(device, context, raster, building, buildingType.AuxVoxel, buildingType.AuxVoxelIndex)
         && Check_World_Model(device, context, raster, building, buildingType.AuxVoxel2, buildingType.AuxVoxel2Index);
 }
+
+bool Check_Dive_Rows(ID3D11Device& device, ID3D11DeviceContext& context, Dx11SpriteRaster& raster,
+    Vehicle& unit, UnitTypeClass& type, const char* adapter)
+{
+    // Equal screen anchors isolate the depth test from the expected Y motion.
+    // The two absolute heights straddle the projection's 728-lepton boundary.
+    const auto old = unit.PositionCoord;
+    const auto id = old.As_Cell();
+    auto& entry = Map.Array[id.X + id.Y * MAP_CELL_W];
+    auto* previous = entry;
+    CellClass water;
+    entry = &water;
+    water.Set_CellID(id);
+    water.IsMapped = true;
+    type.Underwater = true;
+    unit.PositionCoord = Coord(old.X, old.Y, 832);
+    // A diagonal heading takes the flat-ground path without consulting
+    // art for adjacent tiles. This fixture supplies only the water cell.
+    const auto facing = unit.PrimaryFacing.Current();
+    unit.PrimaryFacing.Set(DirType(DIR_NE << 8));
+    const auto surfaceZ = unit.Get_Z_Adjust();
+    const auto surfaceAnchor = unit.Render_Coord();
+    Pixels hull, below;
+    const auto drawHull = [&](Pixels& out, Bands plane) {
+        const int y=27 + Tactical::Z_Lepton_To_Pixel(surfaceAnchor.Z)
+            - Tactical::Z_Lepton_To_Pixel(unit.Render_Coord().Z);
+        return Run_Pose(device, context, raster, unit, DirType(DIR_N << 8), {43,y}, Area,
+            out,false,nullptr,nullptr,plane);
+    };
+    const bool surfaced = drawHull(hull,Bands::Normal);
+    unit.PositionCoord = Coord(old.X, old.Y, 688);
+    unit.DiveDepth = 144;
+    const int dy=Tactical::Z_Lepton_To_Pixel(832)-Tactical::Z_Lepton_To_Pixel(688);
+    bool diving = unit.Get_Z_Adjust()==surfaceZ-1 && unit.Get_Height()==688 && dy>0 && dy<Height &&
+        unit.Render_Coord().Z==surfaceAnchor.Z-144 && YR::Display::HullGradient(unit)==ZGRAD_GROUND &&
+        drawHull(below,Bands::Water);
+    // Compare every output pixel, including the empty area above the
+    // translated pose. Every fifth column is a solid foreground mask.
+    for (int i=0;diving && i<Width*Height;++i) {
+        const auto expected=i<dy*Width ? Background : (hull[i-dy*Width]&0xffffu);
+        diving=(below[i]&0xffffu)==expected;
+    }
+    unit.IsOnBridge=true;
+    const bool onDeck=!YR::Display::HullOffset(unit);
+    unit.IsOnBridge=false;
+    unit.IsSinking = true;
+    const bool sinking = unit.Get_Z_Adjust()!=surfaceZ && onDeck &&
+        YR::Display::HullGradient(unit)==unit.Get_Z_Gradient();
+    unit.IsSinking = false;
+    unit.DiveDepth = 0;
+    const bool cleared = unit.Get_Z_Adjust()!=surfaceZ && !YR::Display::HullOffset(unit);
+    unit.PositionCoord = old;
+    type.Underwater = false;
+    unit.PrimaryFacing.Set(facing);
+    entry = previous;
+    if (!surfaced || !diving || !sinking || !cleared) {
+        std::fprintf(stderr,"Dive draw depth failed: surface=%d dive=%d sink=%d reset=%d\n",
+            surfaced,diving,sinking,cleared);
+        return false;
+    }
+    std::printf("PASS %s: dive water surface depth, unchanged world Z, sinking and reset, RGB565/Z and replays.\n",adapter);
+    return true;
+}
+
+bool Check_Voxel_Bands(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, Vehicle& grizzly, UnitTypeClass& grizzlyType, const char* adapter)
+{
+    const DirType north(DIR_N << 8);
+    // A single projection must cover both depth bands, including clips
+    // that leave only one side of the original seam visible.
+    auto& cell = Map[grizzly.Get_Cell()];
+    cell.IsUnderBridge = true;
+    Pixels splitPose;
+    const auto checkSplit = [&](Point2D point, Rect clip, Bands bands) {
+        if (Run_Pose(device, context, raster, grizzly, north, point, clip, splitPose,
+                !grizzlyType.NoShadow, nullptr, nullptr, bands)) return true;
+        std::fprintf(stderr, "Failed split pose at %d,%d in %d,%d %dx%d\n", point.X, point.Y,
+            clip.X, clip.Y, clip.Width, clip.Height);
+        return false;
+    };
+    if (!checkSplit({43, 38}, Area, Bands::Both)) return false;
+    const int seam = UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 16 - 128;
+    grizzlyType.NoShadow = true;
+    if (!checkSplit({13, 38}, {3, 4, 80, 38 + seam + 8}, Bands::Both)
+        || !checkSplit({43, 38}, {0, 0, Width, 38 + seam}, Bands::Ground)
+        || !checkSplit({43, -seam}, Area, Bands::Vertical)) return false;
+    cell.IsUnderBridge = false;
+    BuildingTypeClass factoryType("DX11FACTORY");
+    factoryType.IsWeaponsFactory = true;
+    BuildingClass factory;
+    factory.Class = &factoryType;
+    grizzly.RadioLinks[0] = &factory;
+    grizzly.NavCom = &cell;
+    if (!checkSplit({43, 38}, Area, Bands::Both)) return false;
+    grizzly.NavCom = nullptr;
+    if (!checkSplit({43, 38}, Area, Bands::Normal)) return false;
+    grizzly.Radio_Off();
+    grizzlyType.NoShadow = false;
+    std::printf("PASS %s: bridge and factory exit, cropped depth bands, one VXL draw, RGB565/Z and replays.\n", adapter);
+    return true;
+}
+
+// The two draws deliberately reuse a single pose, in both orders. A new
+// clip, destination, bridge or factory must never be read from the shared VXL.
+bool Check_Shared_Contact(ID3D11Device& device, ID3D11DeviceContext& context,
+    Dx11SpriteRaster& raster, Vehicle& tank)
+{
+    auto& cell = Map[tank.Get_Cell()];
+    const auto shadow = tank.Class->NoShadow;
+    const bool bridge = cell.IsUnderBridge;
+    tank.Class->NoShadow = true;
+    const auto pair = [&](bool first) {
+        const auto draw = [&] {
+            SpriteBatchScope sprites(LogicalSurface);
+            cell.IsUnderBridge = first;
+            tank.Unit_Draw_Voxel({39, 38}, Area, 1200, 0, tank.Class);
+            cell.IsUnderBridge = !first;
+            tank.Unit_Draw_Voxel({55, 38}, Area, 1200, 0, tank.Class);
+        };
+        const auto clear = [&] {
+            LogicalSurface->Fill_Rect(Area, Background);
+            AlphaBuffer->Fill(255);
+            for (int y = 0; y < Height; ++y) {
+                const auto top = DepthBuffer->Get_Scroll_Delta(y) + tank.Get_Z_Adjust() - 5;
+                for (int x = 0; x < Width; ++x)
+                    DepthBuffer->Set(DepthBuffer->Get_Buffer_Offset({x, y}), 1, x % 5 == 0 ? 65535 : top + x % 3 - 1);
+            }
+        };
+        Pixels blank{}, expected{};
+        clear();
+        if (!Read(*LogicalSurface, blank)) return false;
+        draw();
+        if (!Read(*LogicalSurface, expected) || expected == blank) return false;
+        clear();
+        batch.frameActive = true;
+        draw();
+        if (batch.pending.size() != 2 || !batch.pending[0].voxel || batch.pending[0].voxel != batch.pending[1].voxel ||
+            !Check_Bands(tank, first ? Bands::Both : Bands::Normal, 0) ||
+            !Check_Bands(tank, first ? Bands::Normal : Bands::Both, 1)) {
+            std::fprintf(stderr, "Shared VXL: draws=%zu bridgeFirst=%d\n", batch.pending.size(), int(first));
+            return false;
+        }
+        return Check_Submission(device, context, raster, blank, expected, 1);
+    };
+    const bool ok = pair(false) && pair(true);
+    tank.Class->NoShadow = shadow;
+    cell.IsUnderBridge = bridge;
+    if (ok) std::puts("PASS two visible placements share one VXL with distinct ground bands, both draw orders");
+    return ok;
+}
+
+bool Check_Voxel_Row_Profiles()
+{
+    using YR::ECS::VoxelRows;
+    using Profile = VoxelRows::Profile;
+    unsigned profiles = 0, checks = 0;
+    const auto compare = [&](YR::ECS::BlitDepth depth, int height, int seam) {
+        VoxelRows view{height, seam, 65543, depth};
+        profiles |= 1u << unsigned(view.Select());
+        int line = 0;
+        bool same = true;
+        view.Emit([&](int y, int z) {
+            if (y != line || z != (y < seam ? view.groundZ - y : depth.z)) same = false;
+            ++line;
+            depth.Advance();
+        });
+        ++checks;
+        return same && line == height;
+    };
+    // Cover both clipping anchors, native phases, signed Z and every
+    // possible seam through a full-height projection. Verify the exact
+    // fallback with nonstandard ratios and a taller synthetic source.
+    for (int phase = 0; phase < 3; ++phase) {
+        for (int h : {1, 2, 3, 19, 72, VoxelRows::MaxHeight, VoxelRows::MaxHeight + 1}) {
+            for (int seam = 0; seam <= h; ++seam) {
+                if (!compare({-9, phase, 1, 3, 1}, h, seam) ||
+                    !compare({8, phase, 2, 3, -1}, h, seam) ||
+                    !compare({-353, phase, 1, 1, -1}, h, seam) ||
+                    !compare({1, phase, -1, -1, -1}, h, seam) ||
+                    !compare({16, phase, 1, 1, 0}, h, seam) ||
+                    !compare({65500, phase, 3, 7, 2}, h, seam)) return false;
+            }
+        }
+    }
+    if (profiles != (1u << (unsigned(Profile::Custom) + 1)) - 1u) return false;
+    std::printf("PASS %u VXL depth row comparisons, all native profiles, custom ratios and every bridge seam.\n", checks);
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     const bool waterOnly = argc == 4 && !std::strcmp(argv[3], "water");
-    if (argc != 3 && !waterOnly) return 2;
+    const bool factoryOnly = argc == 4 && !std::strcmp(argv[3], "--factory-only");
+    const bool rowsOnly = argc == 4 && !std::strcmp(argv[3], "--voxel-rows-only");
+    const bool focused = factoryOnly || rowsOnly;
+    if (argc != 3 && !focused && !waterOnly) return 2;
     const bool lowPower = !std::strcmp(argv[1], "power-saving");
     if (!lowPower && std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware")) return 2;
     if (!SetCurrentDirectoryA(argv[2])) return 2;
@@ -4142,7 +4415,7 @@ int main(int argc, char** argv)
     // Round-to-nearest changes the north-facing PTRUCK crop from 51 to 52 pixels.
     unsigned control;
     if (_controlfp_s(&control, _RC_CHOP, _MCW_RC)) return 1;
-    if (!Check_Aircraft_Pose()) return 1;
+    if (!focused && !Check_Aircraft_Pose()) return 1;
     CD::Override_Swap(true);
     RAMFileClass keys(const_cast<char*>(Keys), static_cast<int>(std::strlen(Keys)));
     INIClass ini;
@@ -4174,7 +4447,7 @@ int main(int argc, char** argv)
 
     // D320. Compare the transient VXL entry with unit lighting on a real
     // model. Reset the unused normal slots identically before each call.
-    {
+    if (!focused) {
         Matrix3D transform;
         transform.Make_Identity();
         unsigned char expected[VOXEL_PALETTE_SIZE];
@@ -4219,6 +4492,49 @@ int main(int argc, char** argv)
     HouseClass owner(country);
     owner.Scheme = ColorSchemes.Count() - 1;
     PlayerPtr = &owner;
+    if (rowsOnly) {
+        if (!Check_Voxel_Row_Profiles()) return 1;
+        UseVoxelCache = true;
+        grizzlyType.IsTurretEquipped = true;
+        grizzlyType.NoShadow = false;
+        grizzlyType.Speed = SPEED_TRACK;
+        grizzlyType.TooBigToFitUnderBridge = true;
+        Vehicle grizzly(grizzlyType, owner);
+        const DirType north(DIR_N << 8);
+        grizzly.PrimaryFacing.Set(north);
+        grizzly.SecondaryFacing.Set(north);
+        Dx11SpriteRaster raster;
+        if (!Check_Voxel_Bands(*device.Get(), *context.Get(), raster, grizzly, grizzlyType, argv[1]) ||
+            !Check_Shared_Contact(*device.Get(), *context.Get(), raster, grizzly)) return 1;
+        if (!Check_Sun_Shadow(*device.Get(), *context.Get(), raster, grizzly) ||
+            !Check_Ramp_Shadow(*device.Get(), *context.Get(), raster, grizzly)) return 1;
+        std::printf("PASS %s directional VXL shadow and sloping receiver.\n", argv[1]);
+        // The projected sprite queue also serves submerged hulls, ordnance
+        // and naval reflections. Exercise their own placements and replays.
+        UseVoxelCache = false;
+        type.IsTurretEquipped = true;
+        type.NoShadow = true;
+        type.TurretOffset = 24;
+        Vehicle hull(type, owner);
+        if (!Check_Dive_Rows(*device.Get(), *context.Get(), raster, hull, type, argv[1])) return 1;
+        if (!Check_Ordnance(*device.Get(), *context.Get(), raster, owner)) {
+            std::fputs("Projected ordnance or debris failed\n", stderr);
+            return 1;
+        }
+        if (!Check_Rocking_Ship(*device.Get(), *context.Get(), raster, owner, "DEST.VXL", "DEST.HVA")) {
+            std::fputs("Naval reflection depth failed\n", stderr);
+            return 1;
+        }
+        std::printf("PASS %s projected ordnance, debris, ship movement and reflection replay.\n", argv[1]);
+        return 0;
+    }
+    if (factoryOnly) {
+        UseVoxelCache = false;
+        OwnerPhase phase;
+        Dx11SpriteRaster factoryRaster;
+        std::printf("Factory-only %s\n", argv[1]);
+        return Check_Vehicle_Submission(owner, *device.Get(), *context.Get(), factoryRaster, true) ? 0 : 1;
+    }
     if (!Check_Snapshot_Lifetime(*type.Voxel.MotLib)) {
         std::fputs("VXL snapshot did not survive model reload or release its generation\n", stderr);
         return 1;
@@ -4278,65 +4594,7 @@ int main(int argc, char** argv)
     Pixels unshadowed, clipped, shadowed;
     if (!Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43, 38}, Area, unshadowed)
         || !Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_S << 8), {13, 37}, Rect(3, 4, 80, 64), clipped)) return 1;
-    // Equal screen anchors isolate the depth test from the expected Y motion.
-    // The two absolute heights straddle the projection's 728-lepton boundary.
-    {
-        const auto old = unit.PositionCoord;
-        const auto id = old.As_Cell();
-        auto& entry = Map.Array[id.X + id.Y * MAP_CELL_W];
-        auto* previous = entry;
-        CellClass water;
-        entry = &water;
-        water.Set_CellID(id);
-        water.IsMapped = true;
-        type.Underwater = true;
-        unit.PositionCoord = Coord(old.X, old.Y, 832);
-        // A diagonal heading takes the flat-ground path without consulting
-        // art for adjacent tiles. This fixture supplies only the water cell.
-        const auto facing = unit.PrimaryFacing.Current();
-        unit.PrimaryFacing.Set(DirType(DIR_NE << 8));
-        const auto surfaceZ = unit.Get_Z_Adjust();
-        const auto surfaceAnchor = unit.Render_Coord();
-        Pixels hull, below;
-        const auto drawHull = [&](Pixels& out, Bands plane) {
-            const int y=27 + Tactical::Z_Lepton_To_Pixel(surfaceAnchor.Z)
-                - Tactical::Z_Lepton_To_Pixel(unit.Render_Coord().Z);
-            return Run_Pose(*device.Get(), *context.Get(), raster, unit, DirType(DIR_N << 8), {43,y}, Area,
-                out,false,nullptr,nullptr,plane);
-        };
-        const bool surfaced = drawHull(hull,Bands::Normal);
-        unit.PositionCoord = Coord(old.X, old.Y, 688);
-        unit.DiveDepth = 144;
-        const int dy=Tactical::Z_Lepton_To_Pixel(832)-Tactical::Z_Lepton_To_Pixel(688);
-        bool diving = unit.Get_Z_Adjust()==surfaceZ-1 && unit.Get_Height()==688 && dy>0 && dy<Height &&
-            unit.Render_Coord().Z==surfaceAnchor.Z-144 && YR::Display::HullGradient(unit)==ZGRAD_GROUND &&
-            drawHull(below,Bands::Water);
-        // Compare every output pixel, including the empty area above the
-        // translated pose. Every fifth column is a solid foreground mask.
-        for (int i=0;diving && i<Width*Height;++i) {
-            const auto expected=i<dy*Width ? Background : (hull[i-dy*Width]&0xffffu);
-            diving=(below[i]&0xffffu)==expected;
-        }
-        unit.IsOnBridge=true;
-        const bool onDeck=!YR::Display::HullOffset(unit);
-        unit.IsOnBridge=false;
-        unit.IsSinking = true;
-        const bool sinking = unit.Get_Z_Adjust()!=surfaceZ && onDeck &&
-            YR::Display::HullGradient(unit)==unit.Get_Z_Gradient();
-        unit.IsSinking = false;
-        unit.DiveDepth = 0;
-        const bool cleared = unit.Get_Z_Adjust()!=surfaceZ && !YR::Display::HullOffset(unit);
-        unit.PositionCoord = old;
-        type.Underwater = false;
-        unit.PrimaryFacing.Set(facing);
-        entry = previous;
-        if (!surfaced || !diving || !sinking || !cleared) {
-            std::fprintf(stderr,"Dive draw depth failed: surface=%d dive=%d sink=%d reset=%d\n",
-                surfaced,diving,sinking,cleared);
-            return 1;
-        }
-        std::printf("PASS %s: dive water surface depth, unchanged world Z, sinking and reset, RGB565/Z and replays.\n",argv[1]);
-    }
+    if (!Check_Dive_Rows(*device.Get(), *context.Get(), raster, unit, type, argv[1])) return 1;
     localLights.Configure(true, 1);
     localLights.Begin(42);
     localLights.Add({78,30,20,78,30,20,140,0xffdd99u,1.5f});
@@ -4536,37 +4794,7 @@ int main(int argc, char** argv)
         Clear_Batch();
         return ok;
     };
-    // A single projection must cover both depth bands, including clips
-    // that leave only one side of the original seam visible.
-    auto& cell = Map[grizzly.Get_Cell()];
-    cell.IsUnderBridge = true;
-    Pixels splitPose;
-    const auto checkSplit = [&](Point2D point, Rect clip, Bands bands) {
-        if (Run_Pose(*device.Get(), *context.Get(), raster, grizzly, north, point, clip, splitPose,
-                !grizzlyType.NoShadow, nullptr, nullptr, bands)) return true;
-        std::fprintf(stderr, "Failed split pose at %d,%d in %d,%d %dx%d\n", point.X, point.Y,
-            clip.X, clip.Y, clip.Width, clip.Height);
-        return false;
-    };
-    if (!checkSplit({43, 38}, Area, Bands::Both)) return 1;
-    const int seam = UnitCompositeDirtyRect.Y + UnitCompositeDirtyRect.Height - 16 - 128;
-    grizzlyType.NoShadow = true;
-    if (!checkSplit({13, 38}, {3, 4, 80, 38 + seam + 8}, Bands::Both)
-        || !checkSplit({43, 38}, {0, 0, Width, 38 + seam}, Bands::Ground)
-        || !checkSplit({43, -seam}, Area, Bands::Vertical)) return 1;
-    cell.IsUnderBridge = false;
-    BuildingTypeClass factoryType("DX11FACTORY");
-    factoryType.IsWeaponsFactory = true;
-    BuildingClass factory;
-    factory.Class = &factoryType;
-    grizzly.RadioLinks[0] = &factory;
-    grizzly.NavCom = &cell;
-    if (!checkSplit({43, 38}, Area, Bands::Both)) return 1;
-    grizzly.NavCom = nullptr;
-    if (!checkSplit({43, 38}, Area, Bands::Normal)) return 1;
-    grizzly.Radio_Off();
-    grizzlyType.NoShadow = false;
-    std::printf("PASS %s: bridge and factory exit, cropped depth bands, one VXL draw, RGB565/Z and replays.\n", argv[1]);
+    if (!Check_Voxel_Bands(*device.Get(), *context.Get(), raster, grizzly, grizzlyType, argv[1])) return 1;
     // Change the packed bytes in the same VoxelLibrary. Its live RLE entry
     // still represents the earlier asset, so it must now take the CPU path.
     CCFileClass replacement("HTNKBARL.VXL");

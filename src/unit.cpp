@@ -353,7 +353,7 @@ static bool Queue_Sun_Shadow(UnitVoxelProjection& projection,Surface& surface,co
 	const auto receiver=ramp ? Ramp_Receiver(area,-adjust-4) : std::span<const unsigned char>{};
 	dynamicShadowOpacity=(std::max)(1u,unsigned(sunLight.ShadowOpacity()*256+0.5f)) | (unsigned(radius)<<9);
 	const bool queued=Queue_Voxel_Area(surface,area,area.Y+area.Height,source,projection.View(coverage.data()),
-		blitter,adjust,ZGRAD_GROUND,1000,0,-1,receiver);
+		blitter,adjust,ZGRAD_GROUND,1000,0,-1,{.receiver = receiver});
 	dynamicShadowOpacity=0;
 	return queued;
 }
@@ -4365,18 +4365,19 @@ void UnitClass::Unit_Draw_Voxel(Point2D xdrawpoint, Rect xcliprect, int brightne
 					}
 					const int z = Get_Z_Adjust();
 					const bool split = dirty.Height > 16 && Unit_Art_Bridge_Fudge(*this);
+					YR::Display::VoxelSurfaceContact contact;
 					if (split) {
 						// The seam is 16 rows above the original bottom, even
 						// when the clip removes part or all of either band.
-						input.groundRows = placement.GroundRows(dirty, source);
-						input.groundZAdjust = z - 5;
+						contact.groundRows = placement.GroundRows(dirty, source);
+						contact.groundZAdjust = z - 5;
 					}
 					const auto flags = Unit_Art_Flags(*this, partFlags);
 					const auto area = dest + rect.Top_Left();
 					const auto* blitter = converter->RLEBlitter_From_Flags(flags);
 					const auto gradient = split ? ZGRAD_90DEG : YR::Display::HullGradient(*this);
 					projected = YR::Display::Queue_Voxel_Area(*old_surface, area, area.Y + area.Height,
-						source + cliprect.Top_Left(), input, blitter, z, gradient, brightness, tint);
+						source + cliprect.Top_Left(), input, blitter, z, gradient, brightness, tint, -1, contact);
 					if (projected) UnitCompositeDirtyRect = dirty;
 					if (projected && reflectHull && !shrouded) {
 						// Clip independently: a mast below the waterline can reach
