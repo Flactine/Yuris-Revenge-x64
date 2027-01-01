@@ -3718,6 +3718,12 @@ walked:
 		IonBlastYDrawOffset = 0;
 
 		if (!IsWarpingIn()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A queued rider has no radio link yet. Let it use the same
+			// checked admission as a linked rider before requesting HELLO.
+			if (QueueUpToEnter && GameExtensions::Modules::fastBoardActive &&
+				GameExtensions::Modules::MissionBoard(*QueueUpToEnter,*this)>0) return;
+#endif
 			Enter_Object_Nearby();
 		}
 

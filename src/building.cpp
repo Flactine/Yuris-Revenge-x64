@@ -9366,6 +9366,9 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (IsAbsorbAllowed() && Passenger_Cargo().How_Many() > 0) {
+		const bool fastExit=GameExtensions::Modules::Movement(*Class,YR_MOVE_BUILDING_EXIT,0)!=0;
+		int remaining=Passenger_Cargo().How_Many();
+		do {
 		FootClass * passenger = Passenger_Cargo().Detach_Object();
 		const YR::Common::Engine::UnloadScope unloading(passenger);
 #else
@@ -9445,8 +9448,14 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 				Cargo.Attach(passenger);
 #endif
 				passenger->Hidden();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				break;
+#endif
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} while (fastExit && --remaining>0 && Passenger_Cargo().How_Many()==remaining);
+#endif
 		return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 	}
 

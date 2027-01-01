@@ -134,7 +134,7 @@ void Check_Numeric_Groups(KeyboardClass& keyboard,SelectionUnit& first,Selection
                  << "TeamAddSelect_" << n << '=' << (key|KN_SHIFT_BIT) << '\n'
                  << "TeamCenter_" << n << '=' << (key|KN_ALT_BIT) << '\n';
         }
-        file << "Taunt_1=116\nTaunt_8=123\n";
+        file << "Taunt_1=116\nTaunt_8=123\nDelete=110\n";
     }
     auto* previous=Keyboard;
     Keyboard=&keyboard;
@@ -142,6 +142,8 @@ void Check_Numeric_Groups(KeyboardClass& keyboard,SelectionUnit& first,Selection
     YR::Input::Bindings<CommandClass> saved;
     saved.Swap(HotkeyCommands);
     Init_Commands();
+    Require(HotkeyCommands[KN_DELETE] && !strcmp(HotkeyCommands[KN_DELETE]->Get_Unique_Name(),"Delete"),
+        "legacy decimal binding resolves to the planning Delete key");
     auto press=[](int value) {
         KeyNumType down=KeyNumType(value);
         Keyboard_Process(down);

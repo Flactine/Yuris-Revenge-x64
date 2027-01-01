@@ -1425,6 +1425,8 @@ int32_t __cdecl BindMovement(uint32_t key,int32_t value) noexcept try {
     } else if (key<=YR_MOVE_JET_NO_STOP || key==YR_MOVE_BALLOON_PATH || key==YR_MOVE_DISGUISE_SPEED) {
         if ((kind!=YR_TECHNO_UNIT && kind!=YR_TECHNO_INFANTRY) ||
             value>(key==YR_MOVE_JET_SPEED_TYPE ? SPEED_COUNT-1 : 1)) return 0;
+    } else if (key==YR_MOVE_BUILDING_ENTER || key==YR_MOVE_BUILDING_EXIT) {
+        if (kind!=YR_TECHNO_BUILDING || value>1) return 0;
     } else if (kind!=YR_TECHNO_UNIT || (key==YR_MOVE_SINK_SPEED ? (!value || value>65535) : value>1)) return 0;
     if (value<0) {
         const auto it=movement.find(bindingType);
@@ -1547,7 +1549,8 @@ QuickBinding QuickRule(const TechnoTypeClass& type) noexcept {
 }
 
 int32_t __cdecl BindFastBoard(int32_t distance) noexcept try {
-    if (!N::OnSimulationThread() || !P::binding || bindingType<0 || bindingType%4!=YR_TECHNO_UNIT ||
+    if (!N::OnSimulationThread() || !P::binding || bindingType<0 ||
+        (bindingType%4!=YR_TECHNO_UNIT && bindingType%4!=YR_TECHNO_BUILDING) ||
         distance<0 || distance>131072) return 0;
     if (distance) boardDistances.insert_or_assign(bindingType,distance);
     else boardDistances.erase(bindingType);

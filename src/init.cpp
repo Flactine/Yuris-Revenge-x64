@@ -5804,6 +5804,13 @@ bool Init_Hotkeys(void)
 			if (key && !(key & ~0x7ff)) loaded.push_back({key,found->second});
 		}
 		HotkeyCommands.Replace(loaded);
+		// Stock KeyboardMD.ini contains Delete=110 (VK_DECIMAL). The old
+		// game rebound Delete after loading. Preserve explicit rebindings,
+		// unbound commands and other actions assigned to VK_DELETE.
+		const auto deletion=commands.find("Delete");
+		if (deletion!=commands.end() && HotkeyCommands.Key(deletion->second)==VK_DECIMAL &&
+			!HotkeyCommands.Is_Present(KN_DELETE))
+			HotkeyCommands.Add_Index(KN_DELETE,deletion->second);
 		YR::Input::Clear_Configured_Hotkeys();
 		for (const auto* command : configured) YR::Input::Mark_Configured_Hotkey(command);
 		GameExtensions::SWBar::ClearHotkeys();

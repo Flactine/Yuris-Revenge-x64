@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "yrpp_b.h"
+#include "selection_art.h"
 #include "yrpp_b_commands.h"
 #include "yrpp_a_guard.h"
 #include <cmath>
@@ -19,7 +20,7 @@ struct Listener {
     void* context;
     int32_t priority;
     uint32_t keyCode,modifiers;
-    bool markerDetails,directPulse;
+    bool markerDetails,directPulse,layeredArt;
 };
 struct Channel {
     Listener listeners[Capacity];
@@ -78,6 +79,8 @@ static_assert(sizeof(YR_BEventsV1)==48 && offsetof(YR_BOperationsV1,actor)==48);
 static_assert(offsetof(YR_BEventV1,data)==112 && sizeof(YR_BEventV1)==192 && sizeof(YR_BReplyV1)==96);
 
 uint64_t AddListener(uint32_t stage,int32_t priority,uint64_t key,YR_BCallbackV1 fn,void* ctx,uint32_t code,uint32_t modifiers) noexcept {
+    const bool layered=stage==YR_B_VISIBLE_ART_LAYERED;
+    if (layered) stage=YR_B_VISIBLE_ART;
     const bool details=stage==YR_B_MARKER_WITH_DETAILS;
     const bool direct=stage==YR_B_CELL_PULSE_DIRECT;
     if (details) stage=YR_B_MARKER;
@@ -101,7 +104,7 @@ uint64_t AddListener(uint32_t stage,int32_t priority,uint64_t key,YR_BCallbackV1
     if (stage==YR_B_RULE_LAYER) layerValues[pos]={};
     if (stage==YR_B_TRIGGER_PLAN) criticalRules[pos].clear();
     const uint64_t handle=(++serial<<StageBits)|stage;
-    list.listeners[pos]={key,handle,fn,ctx,priority,code,modifiers,details,direct};
+    list.listeners[pos]={key,handle,fn,ctx,priority,code,modifiers,details,direct,layered};
     ++list.count;
     if (!Local(stage)) {
         if (!firstProvider) firstProvider=key;
@@ -217,6 +220,7 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
     // other stages, allocate a snapshot or scan world objects here.
     for (unsigned i=0;i<list.count;++i) {
         const auto& listener=list.listeners[i];
+        if (input.stage==YR_B_VISIBLE_ART && (input.kind&YR_B_SELECTION_BEFORE) && !listener.layeredArt) continue;
         if (input.stage==YR_B_TRIGGER_PLAN &&
             (input.data.trigger_plan.flags&(YR_B_CRIT_BEGIN|YR_B_CRIT_ONLY|YR_B_CRIT_RECEIVE)) && criticalRules[i].empty()) continue;
         if (input.stage==YR_B_KEY_RELEASE && listener.key!=held.provider) continue;

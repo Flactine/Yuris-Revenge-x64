@@ -3582,6 +3582,8 @@ bool TechnoClass::CanAutoTargetObject(
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Add(FrameCost::ThreatCandidates);
 	if (!object || !object->TClass || !GameExtensions::Units::Parts::Targetable(*object)) return false;
+	if (RTTI==RTTI_BUILDING && CanOccupyFire() && !GameExtensions::Garrison::AutomaticTarget(*object))
+		return false;
 	auto* mountScan=GameExtensions::Obs::MountScan::Find(*this);
 	if (mountScan && !mountScan->Allow(*object)) { value=0; return false; }
 #ifdef YR_ECS_THREAT_TRACE

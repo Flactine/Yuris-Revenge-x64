@@ -4,6 +4,8 @@
 #define INCLUDE_COM
 #include "always.h"
 #include "geometry.h"
+#include "infantry.h"
+#include "infatype.h"
 #include "_map.h"
 #include "map.h"
 #include "cell.h"
@@ -24,6 +26,7 @@ extern CCINIClass ArtINI;
 #include "bullettype.h"
 #include "classfactory.h"
 #include "drive.h"
+#include "walk.h"
 #include "anim.h"
 #include "animtype.h"
 #include "tactical.h"
@@ -66,6 +69,9 @@ void Check(bool ok,const char* message,int line) {
 }
 #define CHECK(x) Check(bool(x),#x,__LINE__)
 bool Near(double a,double b) {return std::abs(a-b)<1e-10;}
+struct Painter final:InfantryClass {
+    ~Painter() override { Class=nullptr;House=nullptr;IsInLimbo=true; }
+};
 struct Actor final:UnitClass {
     Actor(UnitTypeClass& type,HouseClass& owner,int hp=800) {
         Class=&type;House=&owner;IsActive=true;Strength=hp;IsInLimbo=false;
@@ -286,6 +292,21 @@ int wmain(int argc,wchar_t** argv) {
     WeaponTypeClass gun("AEC_GUN"),spare("AEC_SPARE");gun.Range=1024;spare.Range=1536;
     WeaponTypeClass markedGun("AEC_MARKED"),fallback("AEC_BASIC");
     put("AEC_MARKED","AttachEffect.RequiredTypes","AEC_RANGE");
+    InfantryTypeClass painterType("GGIA");
+    WarheadTypeClass painterHit("BulldogPainterWH2");
+    put("BulldogPainterWH2","AttachEffect.AttachTypes","AIMAE");
+    put("BulldogPainterWH2","Verses","1%,1%,1%,3%,3%,3%,3%,3%,3%,3%,3%");
+    put("BulldogPainterWH2","AffectsAllies","no");
+    put("BulldogPainterWH2","CellSpread",".3");
+    CHECK(painterHit.Read_INI(rules));
+    WeaponTypeClass missile("JavelinMis"),laser("TargetPainter4");
+    put("AttachEffectTypes","12","AIMAE");put("AIMAE","Duration","100");
+    put("AttachEffectTypes","34","DoNotHitMeAgain");put("DoNotHitMeAgain","Duration","10");
+    put("JavelinMis","AttachEffect.RequiredTypes","AIMAE");
+    put("TargetPainter4","AttachEffect.DisallowedGroups","AIMAE");
+    put("TargetPainter4","AttachEffect.DisallowedTypes","DoNotHitMeAgain");
+    put("TargetPainter4","AttachEffect.IgnoreFromSameSource","yes");
+    put("TargetPainter4","AttachEffect.AttachTypes","DoNotHitMeAgain");
     UnitTypeClass gat("AEC_GAT");
     BulletTypeClass shotType("AEC_PROJECTILE");
     BulletTypeClass stinger("StingerHeatSeeker");
@@ -355,6 +376,7 @@ int wmain(int argc,wchar_t** argv) {
     G::ConfigView config(nullptr,nullptr);
     const auto configure=[&]() {
         CHECK(G::BeginRules(config));G::ConfigureRuleType(config,type);G::ConfigureRuleType(config,voxelType);
+        G::ConfigureRuleType(config,painterType);
         G::ConfigureRuleType(config,gat);G::ConfigureRuleType(config,ship);G::FinalizeRules(config);
         CHECK(G::UnifiedEffect("AEC_REFLECT7"));
     };
@@ -974,6 +996,50 @@ int wmain(int argc,wchar_t** argv) {
         target.Position=Coord(tile.CellID);
         actor.Position=Coord(128,384,0);
         CHECK(actor.What_Weapon_Should_I_Use(&target)==1);
+        {
+            missile.WarheadPtr=&good;laser.WarheadPtr=&painterHit;
+            laser.Attack=1;missile.Attack=14;shotType.IsAntiAircraft=true;
+            missile.Bullet=laser.Bullet=&shotType;
+            missile.Range=1728;laser.Range=2560;
+            painterType.Weapons[0].Weapon=&missile;
+            painterType.Weapons[1].Weapon=&laser;
+            painterType.MaxStrength=135;
+            Painter painter;
+            painter.Class=&painterType;painter.House=owner.get();
+            painter.IsActive=true;painter.IsInLimbo=false;painter.Strength=135;
+            painter.Position=actor.Position;
+            target.Locomotion=static_cast<ILocomotion*>(new DriveLocomotionClass);
+            painter.Locomotion=static_cast<ILocomotion*>(new WalkLocomotionClass);
+            CHECK(SUCCEEDED(target.Locomotion->Link_To_Object(&target)));
+            CHECK(SUCCEEDED(painter.Locomotion->Link_To_Object(&painter)));
+            painter.Ammo=-1;
+            CHECK(painter.What_Weapon_Should_I_Use(&target)==1);
+            // WoD's original painter used ROF=100 for a 100-tick mark.
+            // Both slots share Arm and jitter. Tick the target every frame:
+            // legacy Phobos effects use an object clock.
+            laser.ROF=15; missile.ROF=15;
+            const auto bias=owner->ROFBias;
+            owner->ROFBias=1.;
+            painter.BurstIndex=1;
+            const int delay=painter.Rearm_Delay(1);
+            painter.BurstIndex=0;
+            owner->ROFBias=bias;
+            CHECK(delay>=15 && delay<=17);
+            CHECK(painter.Can_Fire(&target,0,true)==FIRE_CANT);
+            CHECK(painter.Can_Fire(&target,1,true)==FIRE_OK);
+            int paintDamage=1;
+            target.TechnoClass::Take_Damage(paintDamage,0,&painterHit,&painter,false,true,owner.get());
+            CHECK(painter.What_Weapon_Should_I_Use(&target)==0);
+            painter.Arm=delay;
+            CHECK(painter.Can_Fire(&target,0,true)==FIRE_REARM);
+            for(int i=0;i<delay;++i) {++Frame;G::PauseForObservation(target);}
+            CHECK(painter.What_Weapon_Should_I_Use(&target)==0);
+            CHECK(painter.Can_Fire(&target,0,true)==FIRE_OK);
+            for(int i=delay;i<100;++i) {++Frame;G::PauseForObservation(target);}
+            CHECK(!G::HasPhobosEffect(target,"AIMAE"));
+            CHECK(painter.What_Weapon_Should_I_Use(&target)==1);
+            std::puts("PASS GGIA selects painter, marked missile, then painter again");
+        }
         gat.IsGattling=true;gat.WeaponStages=3;gat.TurretCount=1;gat.WeaponCount=6;
         for (int i=0;i<3;++i) {
             gat.Weapons[i*2].Weapon=&markedGun;

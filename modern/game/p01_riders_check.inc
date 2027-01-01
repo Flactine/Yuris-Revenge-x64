@@ -147,6 +147,24 @@ static void Reboard(Types& t,HouseClass& owner) {
         Verify(next==1 && again==1 && bus.admits==2 && p.IsInTransport && p.IsInLimbo &&
             p.Transporter==&bus && bus.Cargo.How_Many()==1 && bus.Cargo.Attached_Object()==&p,
             "P01 N094 reboard and duplicate admission keep a single rider");
+        auto queued=std::make_unique<Passenger>();
+        auto& second=*queued;
+        second.Class=&t.child;second.House=&owner;second.Strength=37;
+        second.IsActive=true;second.IsInLimbo=false;second.accept=true;
+        second.CurrentMission=MISSION_MOVE;second.MissionQueue=MISSION_NONE;
+        second.QueueUpToEnter=&bus;
+        second.ObjectClass::Set_Coord(Coord(center.X+384,center.Y,center.Z));
+        Verify(M::MissionBoard(bus,second)<0 && bus.Cargo.How_Many()==1,
+            "queued rider respects exclusive board distance");
+        second.ObjectClass::Set_Coord(Coord(center.X+256,center.Y,center.Z));
+        Verify(M::MissionBoard(bus,second)==1 && !second.QueueUpToEnter &&
+            second.Transporter==&bus && bus.Cargo.How_Many()==2,
+            "waiting passenger can board before obtaining a radio link");
+        bus.CurrentMission=MISSION_UNLOAD;bus.Status=0;
+        Verify(bus.Do_MISSION_UNLOAD()==15 && !bus.Cargo.How_Many() &&
+            !p.IsInTransport && !second.IsInTransport && !second.Transporter &&
+            !p.Transporter && second.placements==1 && p.placements==3 && ScenarioInit==depth,
+            "two ground passengers exit during one unload update");
     }
     if (bus.Cargo.Attached_Object()==&p) bus.Cargo.Detach_Object();
     p.NavCom=nullptr;p.Transporter=nullptr;

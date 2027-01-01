@@ -813,6 +813,16 @@ static void CheckYardUI(HouseClass& player)
     using namespace GameExtensions;
     CheckFactorySelection();
     CheckControlAndResources(player);
+    {
+        BuildingTypeClass type("GARRISON_TARGET");
+        BuildingClass target;
+        target.Class=&type;
+        type.Risk=0;
+        Verify(!GameExtensions::Garrison::AutomaticTarget(target),"garrisons skip zero-threat buildings");
+        type.Risk=5;
+        Verify(GameExtensions::Garrison::AutomaticTarget(target),"garrisons still acquire armed buildings");
+        target.Class=nullptr;
+    }
     const auto start = AllCommands.Count();
     YR::Display::RegisterZoomCommands();
     const auto* cuts = Lookup<YR_CameraActionV1>(YR_CAMERA_ACTION_SERVICE,1);

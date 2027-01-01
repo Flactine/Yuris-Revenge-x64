@@ -20,6 +20,7 @@
 #include "animtype.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "anim.h"
+#include "game/extensions/flight_path.h"
 #include "weapon.h"
 #include "warhead.h"
 #endif
@@ -145,7 +146,11 @@ ObjectClass * AircraftTypeClass::Create_One_Of(HouseClass * house) const
 // FUNCTION: GAMEMD 0x0041CB50
 bool AircraftTypeClass::CanUseWaypoint(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	return GameExtensions::FlightPath::For(this).extended;
+#else
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0041CB60

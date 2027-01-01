@@ -60,7 +60,8 @@ namespace NetworkProtocol {
 // C8: armed repair buildings acquire damaged allies out to weapon range.
 // C9: moving units unlink their original cell and bridge layer before
 // changing occupancy. This can affect the outcome of a path search.
-inline constexpr std::int32_t Version = 0x640700C9;
+// CA: aircraft plans, garrison targeting and immediate passenger transfers.
+inline constexpr std::int32_t Version = 0x640700CA;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

@@ -6,6 +6,12 @@
 #include "index.h"
 #include <set>
 namespace GameExtensions::Garrison {
+// Explicit orders bypass this filter. Risk includes occupants and bunker weapons.
+bool AutomaticTarget(const TechnoClass& target)
+{
+    return target.Fetch_RTTI()!=RTTI_BUILDING || target.Risk()!=0;
+}
+
 // Match GarrisonModel::RosterRelationship. The building owner suffices
 // for an empty site. A mixed roster has no single representative owner.
 // Only configured occupied sites need the seat check during hover/arrival.
@@ -172,6 +178,9 @@ static bool Fire(BuildingClass& site)
         if (!gun || !gun->Bullet || !gun->WarheadPtr || gun->Suicide || gun->Spawner || gun->LimboLaunch) continue;
         const auto valid=[&](TechnoClass& t) {
             return t.IsActive && !t.IsInLimbo && t.Strength>0 && t.House && t.TClass && t.TClass->IsLegalTarget &&
+                // Automatic scans and cached targets only. Explicit attacks below
+                // keep their own legality check. Armed garrisons can add risk.
+                AutomaticTarget(t) &&
                 !member->House->Is_Ally(t.House) && t.IsClearlyVisibleTo(member->House) &&
                 site.Can_Fire(&t,0,true)==FIRE_OK;
         };

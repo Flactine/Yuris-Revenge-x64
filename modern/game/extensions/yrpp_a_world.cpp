@@ -52,6 +52,7 @@
 #include "tiberium.h"
 #include "_rules.h"
 #include "rules.h"
+#include "voc.h"
 #include "game/engine_combat.h"
 #include "game/ecs/ammunition.h"
 #include "parasite.h"
@@ -439,7 +440,9 @@ bool FastBoardReady(UnitClass& host,FootClass& rider,int distance) {
     return host.Class && !host.IsOnBridge && !rider.IsOnBridge && !host.In_Air() && !rider.In_Air() &&
         !host.IsBeingWarpedOut() && !host.IsDeactivated() && host.LiftRequest<0 &&
         (host.BoardingRider<0 || host.BoardingRider==rider.Fetch_ID()) &&
-        rider.CurrentMission==MISSION_ENTER && rider.MissionQueue==MISSION_NONE &&
+        (rider.CurrentMission==MISSION_ENTER || (rider.QueueUpToEnter==&host &&
+            (rider.CurrentMission==MISSION_MOVE || rider.CurrentMission==MISSION_GUARD))) &&
+        rider.MissionQueue==MISSION_NONE &&
         !rider.Is_Immobilized() && !rider.IsMindControlled() &&
         (rider.Fetch_RTTI()!=RTTI_UNIT || !static_cast<UnitClass&>(rider).IsDeactivated()) &&
         WithinBoardDistance(host,rider,distance);
@@ -477,11 +480,12 @@ int32_t BoardChecked(const Ref* carrier,const Ref* member,int distance) {
     const auto* riderType=distance ? rider.Techno_Type_Class() : nullptr;
     const auto* nav=distance ? rider.NavCom : nullptr;
     const auto* archive=distance ? rider.ArchiveTarget : nullptr;
+    TechnoClass* const waiting=distance ? rider.QueueUpToEnter : nullptr;
     const auto* link=distance && rider.RadioLinkCount() ? rider.FUN_0065AD30(0) : nullptr;
     const auto status=CheckBoardingRadio(carrier,member,h,r);
     if (status==YR_SIM_EXPIRED) return status;
     if (distance && (unit->Class!=hostType || rider.Techno_Type_Class()!=riderType ||
-        rider.NavCom!=nav || rider.ArchiveTarget!=archive ||
+        rider.NavCom!=nav || rider.ArchiveTarget!=archive || rider.QueueUpToEnter!=waiting ||
         (rider.RadioLinkCount() ? rider.FUN_0065AD30(0) : nullptr)!=link))
         return YR_SIM_EXPIRED;
     if (status!=1) return status;
@@ -489,6 +493,7 @@ int32_t BoardChecked(const Ref* carrier,const Ref* member,int distance) {
         FastBoardDistance(*unit->Class)!=distance || !LeavesDockRoom(*unit,rider,distance))) return YR_SIM_REJECTED;
     if (!YR::Game::PassengerLimbo::Enter(rider)) return YR_SIM_REJECTED;
     if (unit) unit->BoardingRider=-1;
+    rider.QueueUpToEnter=nullptr;
     rider.ArchiveTarget=nullptr;
     rider.IsOnBridge=false;
     rider.MissionAccumulateTime=0;
@@ -932,9 +937,57 @@ int32_t __cdecl ForceTrack(uint64_t token,const YR_TrackOrderV1* req) {
 }
 #include "yrpp_a_actions.inc"
 int MissionBoard(TechnoClass& host,FootClass& rider) {
-    if (host.Fetch_RTTI()!=RTTI_UNIT || !host.Techno_Type_Class()) return 0;
+    if (!host.Techno_Type_Class()) return 0;
     const auto distance=FastBoardDistance(*host.Techno_Type_Class());
     if (!distance) return 0;
+    if (host.Fetch_RTTI()==RTTI_BUILDING) {
+        auto& site=static_cast<BuildingClass&>(host);
+        const auto* type=site.Class;
+        const bool infantry=rider.Fetch_RTTI()==RTTI_INFANTRY;
+        if (!type || !Movement(*type,YR_MOVE_BUILDING_ENTER,0) || !site.IsAbsorbAllowed() ||
+            !(infantry ? type->InfantryAbsorb : rider.Fetch_RTTI()==RTTI_UNIT && type->UnitAbsorb)) return 0;
+        // The native absorber owns its cargo, count and power bookkeeping.
+        // Never send a building through a unit's transporter/gunner path.
+        const auto ready=[&] {
+            return site.Class==type && site.House && rider.House && site.IsOn &&
+                !site.IsBeingWarpedOut() && !site.IsWarpingIn() &&
+                rider.CurrentMission==MISSION_ENTER && rider.MissionQueue==MISSION_NONE &&
+                (rider.NavCom==&site || rider.ArchiveTarget==&site || rider.ContainsLink(&site)) &&
+                !rider.IsInLimbo && !rider.IsOnBridge && !rider.In_Air() && !rider.Is_Immobilized() &&
+                !rider.IsMindControlled() && !rider.IsTethered && !rider.IsInTransport && !rider.Transporter &&
+                WithinBoardDistance(site,rider,distance) && site.Accepts_Passenger(&rider);
+        };
+        if (!ready()) return 0;
+        const auto carrier=TechnoRefs::Make(site),member=TechnoRefs::Make(rider);
+        if (Actor(&carrier)!=&site || Actor(&member)!=&rider) return 0;
+        const auto* child=rider.Techno_Type_Class();
+        const auto status=CheckBoardingRadio(&carrier,&member,&site,&rider);
+        if (status==YR_SIM_EXPIRED || child!=rider.Techno_Type_Class() || site.Class!=type) return 1;
+        if (status!=1 || !ready() || FastBoardDistance(*type)!=distance) return 0;
+        const auto where=rider.Center_Coord();
+        if (!YR::Game::PassengerLimbo::Enter(rider)) return 1;
+        rider.QueueUpToEnter=nullptr;
+        rider.ArchiveTarget=nullptr;
+        rider.MissionAccumulateTime=0;
+        rider.sub_70DE00(0);
+        rider.SetCurrentWeaponStage(0);
+        if (infantry) {
+            rider.Absorbed=true;
+            if (rider.CountedAsOwnedSpecial) {
+                --rider.House->CurInfantry;
+                rider.CountedAsOwnedSpecial=false;
+            }
+        }
+        if (!type->Tunnel.ID) {
+            const int sound=type->EnterBioReactorSound;
+            VocClass::PlayAt(sound>=0 ? sound : Rule->EnterBioReactorSound,where,0);
+        }
+        site.Absorb_Passenger(&rider);
+        rider.Hidden();
+        if (type->ExtraPower>0) site.House->RecalcPower=true;
+        return 1;
+    }
+    if (host.Fetch_RTTI()!=RTTI_UNIT) return 0;
     if (&host==&rider || !FastBoardReady(static_cast<UnitClass&>(host),rider,distance)) return -1;
     const auto carrier=TechnoRefs::Make(host),member=TechnoRefs::Make(rider);
     if (!carrier.registration || !member.registration) return -1;

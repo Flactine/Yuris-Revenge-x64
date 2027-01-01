@@ -31,9 +31,8 @@ struct ArtPass {
     YR_BSelectionArtV1 selection{{sizeof(selection)}};
     YR_BVisibleArtV1& art=selection.base;
     static inline ArtPass* active{};
-    ArtPass(const TechnoClass* t,int px,int py) noexcept : actor(t),prior(active),x(px),y(py) {
-        if (actor) active=this;
-    }
+    ArtPass(const TechnoClass* t,int px,int py) noexcept;
+    void Draw(bool before) noexcept;
     ~ArtPass() noexcept;
     void include(int x0,int width,bool voxel) noexcept {
         if (width<=0 || x0>INT_MAX-width) return;
