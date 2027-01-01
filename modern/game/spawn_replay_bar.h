@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "hud_input.h"
 #include <algorithm>
 #include <cstdint>
 
@@ -8,12 +9,15 @@ struct BarState {
     bool visible = false, paused = false;
     int frame = 0, last = 0, fps = 0, target = -1, checkpoint = -1;
     bool checkpointFailed = false;
+    bool CanBack() const noexcept { return target < 0 && frame > 0 && last > 0; }
+    bool CanForward() const noexcept { return target < 0 && frame < last && last > 0; }
 };
 inline BarState bar{};
 enum class BarAction { None, Pause, Faster, Slower, Seek, StepBack, StepForward };
 struct BarHit { BarAction action = BarAction::None; int frame = -1; };
 struct BarRect {
     int x{}, y{}, width{}, height{};
+    bool operator==(const BarRect&) const = default;
     bool Contains(int px, int py) const noexcept
     {
         return width > 0 && height > 0 && px >= x && py >= y &&
@@ -22,9 +26,47 @@ struct BarRect {
 };
 struct BarLayout {
     BarRect panel{}, start{}, back{}, slower{}, pause{}, faster{}, forward{}, end{}, timeline{}, status{};
+    bool operator==(const BarLayout&) const = default;
+    // Rasterize into the panel's own pixels. Hit tests keep screen coordinates.
+    BarLayout Local() const noexcept
+    {
+        const auto at = [this](BarRect r) {
+            return BarRect{r.x - panel.x, r.y - panel.y, r.width, r.height};
+        };
+        return {at(panel), at(start), at(back), at(slower), at(pause), at(faster),
+            at(forward), at(end), at(timeline), at(status)};
+    }
 };
-inline BarLayout barLayout{};
-inline void ClearBarLayout() noexcept { barLayout = {}; }
+
+// Screen and input thread only. A progress update may leave every target
+// unchanged. A changed layout, reopened bar or step/pause state starts a
+// different input interval, even on the same primary page.
+struct BarPicture {
+    BarLayout layout;
+    BarState state;
+    Display::BattleCapture::Stamp since;
+    std::uint64_t generation;
+};
+inline thread_local Display::HudInputs<BarPicture> barInputs;
+inline thread_local std::uint64_t barGeneration{};
+inline void ClearBarLayout() noexcept { ++barGeneration; barInputs.Reset(); }
+inline void InvalidateBarActions() noexcept { ++barGeneration; }
+inline bool CoversBar(int x,int y) noexcept
+{
+    const auto* shown=barInputs.Shown();
+    return shown && shown->layout.panel.Contains(x,y);
+}
+inline void PublishBarLayout(const BarLayout& layout,const BarState& state) noexcept
+{
+    if (!state.visible || !layout.panel.width) return;
+    auto since=Display::battleCapture.Read();
+    if (const auto* old=barInputs.Shown(); old && old->generation==barGeneration &&
+        old->layout==layout && old->state.last==state.last &&
+        old->state.paused==state.paused && (old->state.target<0)==(state.target<0) &&
+        old->state.CanBack()==state.CanBack() && old->state.CanForward()==state.CanForward())
+        since=old->since;
+    barInputs.Begin()={layout,state,since,barGeneration};
+}
 
 // Pure screen-space layout. Hide rather than expose clipped or overlapping
 // controls on tiny windows. The renderer publishes only successfully drawn geometry.
@@ -58,25 +100,28 @@ inline int BarFrameOffset(int frame, int last, int width) noexcept
         ? int(std::int64_t((std::clamp)(frame, 0, last)) * (width - 1) / last) : 0;
 }
 
-inline BarHit HitBar(int x, int y) noexcept
+inline BarHit HitBar(int x,int y,const BarState& live) noexcept
 {
-    if (!bar.visible) { ClearBarLayout(); return {}; }
-    const auto& g = barLayout;
-    if (!g.panel.Contains(x, y)) return {};
-    if (bar.last > 0) {
-        if (g.start.Contains(x, y)) return {BarAction::Seek, 0};
-        if (g.end.Contains(x, y)) return {BarAction::Seek, bar.last};
-        if (bar.target < 0) {
-            if (bar.frame > 0 && g.back.Contains(x, y)) return {BarAction::StepBack, -1};
-            if (bar.frame < bar.last && g.forward.Contains(x, y)) return {BarAction::StepForward, -1};
-        }
+    const auto* picture=barInputs.Shown();
+    if (!picture || !live.visible || picture->generation!=barGeneration ||
+        !Display::NativeHudPress::Includes(picture->since)) return {};
+    const auto& g=picture->layout;
+    const auto& shown=picture->state;
+    if (!g.panel.Contains(x,y) || shown.last!=live.last) return {};
+    if (shown.last>0) {
+        if (g.start.Contains(x,y)) return {BarAction::Seek,0};
+        if (g.end.Contains(x,y)) return {BarAction::Seek,shown.last};
+        if (shown.CanBack() && live.CanBack() && g.back.Contains(x,y)) return {BarAction::StepBack,-1};
+        if (shown.CanForward() && live.CanForward() && g.forward.Contains(x,y)) return {BarAction::StepForward,-1};
     }
-    if (g.pause.Contains(x, y)) return {BarAction::Pause, -1};
-    if (g.slower.Contains(x, y)) return {BarAction::Slower, -1};
-    if (g.faster.Contains(x, y)) return {BarAction::Faster, -1};
-    if (bar.last > 0 && g.timeline.width > 1 && g.timeline.Contains(x, y)) {
-        const auto distance = std::int64_t(x) - g.timeline.x;
-        return {BarAction::Seek, int(distance * bar.last / (g.timeline.width - 1))};
+    // A pending pause/seek must not turn a second stale click into Resume.
+    if (g.pause.Contains(x,y) && shown.paused==live.paused && (shown.target<0)==(live.target<0))
+        return {BarAction::Pause,-1};
+    if (g.slower.Contains(x,y)) return {BarAction::Slower,-1};
+    if (g.faster.Contains(x,y)) return {BarAction::Faster,-1};
+    if (shown.last>0 && g.timeline.width>1 && g.timeline.Contains(x,y)) {
+        const auto distance=std::int64_t(x)-g.timeline.x;
+        return {BarAction::Seek,int(distance*shown.last/(g.timeline.width-1))};
     }
     return {};
 }

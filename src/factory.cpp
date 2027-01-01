@@ -441,8 +441,7 @@ bool FactoryClass::Set(TechnoTypeClass const & object, HouseClass & house, bool 
 	Object = (TechnoClass *)object.Create_One_Of(&house);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	LineProbe=-1;
-	if (Object && Object->Veterancy.Experience < 1 && AresRequirements::SpyVeteran(house, object))
-		Object->Veterancy.Set_Veteran(true);
+	if (Object) AresRequirements::ApplySpyTraining(house, *Object);
 	CorePlacement=0;
 	CoreTarget=-1;
 #endif
@@ -605,6 +604,9 @@ bool FactoryClass::Cancel_Current(int &refund, bool consume)
 #else
 		if (!House->Is_Human_Player()) {
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			House->Clear_AI_Mobile_Request(Object->Techno_Type_Class());
+#else
 			if (Object->Fetch_RTTI() == RTTI_INFANTRY) {
 				House->BuildInfantry = INFANTRY_NONE;
 			}
@@ -614,6 +616,7 @@ bool FactoryClass::Cancel_Current(int &refund, bool consume)
 			if (Object->Fetch_RTTI() == RTTI_AIRCRAFT) {
 				House->BuildAircraft = AIRCRAFT_NONE;
 			}
+#endif
 			if (Object->Fetch_RTTI() == RTTI_BUILDING) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if ((!Is_AI_Site() && !GameExtensions::Core::Yard(*this)) ||
@@ -858,6 +861,8 @@ void FactoryClass::Detach(AbstractClass const * target, bool all)
 	if (target == (AbstractClass *)Object) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (retiringLine!=this) GameExtensions::Battle::LineChange(*this,YR_B_DETACHED);
+		if (Object && !ModuleProvider && !LineInterval && House && !House->Is_Human_Player())
+			House->Clear_AI_Mobile_Request(Object->Techno_Type_Class());
 		if ((Is_AI_Site() || GameExtensions::Core::Yard(*this)) && House && Object &&
 			House->BuildStructure==Object->Techno_Type_Class()->Fetch_Heap_ID())
 			House->BuildStructure=STRUCT_NONE;
@@ -1185,6 +1190,10 @@ int Orders::Exit(FactoryClass& f,TechnoClass& site,TechnoClass*& product)
     const bool placed=GameExtensions::AirportExit::ReleaseProxy(static_cast<BuildingClass&>(site),*replacement,*order)==2;
     auto* discard=placed ? product : replacement;
     if (placed) {
+        // Proxy handoff replaces the aircraft type in this order with a Unit.
+        // Retire the original AI aircraft request while its identity is known.
+        if (!f.ModuleProvider && !f.LineInterval && f.House && !f.House->Is_Human_Player())
+            f.House->Clear_AI_Mobile_Request(order);
         f.Object=product=replacement;
         ProductionIndex::ProductChanged(f);
         GameExtensions::Battle::LineChange(f,YR_B_REPLACED);

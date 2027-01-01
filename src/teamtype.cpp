@@ -723,7 +723,7 @@ bool TeamTypeClass::Can_Recruit(FootClass * foot, HouseClass * house) const
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (foot->IsSinking || (foot->IsCrashing && !foot->IsAttackedByLocomotor)) return false;
+	if (foot->AIJob.Garrison() || foot->IsSinking || (foot->IsCrashing && !foot->IsAttackedByLocomotor)) return false;
 #endif
 	if (foot->HasAnyLink()) {
 		return(false);

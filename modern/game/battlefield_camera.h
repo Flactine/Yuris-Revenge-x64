@@ -11,6 +11,7 @@ namespace YR::Display {
 struct BattleCamera {
     int left{}, screenWidth{}, screenHeight{}, width{}, height{}, percent{100};
     bool fixed{};
+    bool operator==(const BattleCamera&) const = default;
     constexpr bool Native() const noexcept { return !fixed && percent == 100; }
     // Local half-open target inside the logical battlefield. Match the
     // original fixed view's integer truncation and right/bottom odd pixel.
@@ -112,6 +113,7 @@ struct BattleZoomRequest {
 // edges together so even a one-pixel rounding difference stays in bounds.
 struct BattleView {
     int x{}, y{}, width{}, height{};
+    bool operator==(const BattleView&) const = default;
     constexpr int X(int px, const BattleCamera& plane) const noexcept
     {
         const auto d = plane.Destination();
@@ -137,6 +139,63 @@ struct BattleView {
     }
     static constexpr int Duration = 150;
 };
+
+// One query owns one numeric mapping, including the published animation crop.
+// No game object, surface or extension loans survive capture. Current() is a
+// same-query guard; persistent gestures keep using BattleCapture::InputStamp.
+struct BattleInputView {
+    struct Area {
+        int x{}, y{}, width{}, height{};
+        bool operator==(const Area&) const = default;
+        constexpr bool Contains(int px, int py) const noexcept {
+            return width > 0 && height > 0 && px >= x && py >= y &&
+                std::int64_t(px) - x < width && std::int64_t(py) - y < height;
+        }
+    };
+    BattleCamera camera{};
+    BattleView view{};
+    Area nativeArea{}, radar0{}, radar1{}, radar2{}, radar3{}, grid0{}, grid1{}, grid2{};
+    Area shownRadar0{}, shownRadar1{}, shownRadar2{}, shownRadar3{}, shownGrid0{}, shownGrid1{}, shownGrid2{};
+    int tacticalX{}, tacticalY{}, originX{}, originY{}, frame{};
+    int shift{}, gapX{}, gapY{}, drawerLeft{};
+    std::uint64_t world{}, viewport{}, pointerGeneration{}, presentedRevision{};
+    bool ready{}, active{}, drawer{};
+    bool operator==(const BattleInputView&) const = default;
+    constexpr bool Valid() const noexcept {
+        return ready && (!active || (camera.screenWidth > 0 && camera.screenHeight > 0 &&
+            camera.width > 0 && camera.height > 0 && view.width > 0 && view.height > 0));
+    }
+    constexpr bool Contains(int x, int y) const noexcept {
+        if (!Valid() || radar0.Contains(x,y) || radar1.Contains(x,y) || radar2.Contains(x,y) ||
+            radar3.Contains(x,y) || grid0.Contains(x,y) || grid1.Contains(x,y) || grid2.Contains(x,y) ||
+            shownRadar0.Contains(x,y) || shownRadar1.Contains(x,y) || shownRadar2.Contains(x,y) ||
+            shownRadar3.Contains(x,y) || shownGrid0.Contains(x,y) || shownGrid1.Contains(x,y) || shownGrid2.Contains(x,y) ||
+            (drawer && x >= drawerLeft)) return false;
+        if (!active) return nativeArea.Contains(x,y);
+        if (!camera.Contains(x,y)) return false;
+        x += shift;
+        if (x >= camera.left + camera.screenWidth ||
+            (camera.fixed && !camera.Destination().Contains(x-camera.left,y))) return false;
+        return (!gapX || unsigned(view.X(x,camera)-gapX/2) < unsigned(camera.width-gapX)) &&
+            (!gapY || unsigned(view.Y(y,camera)-gapY/2) < unsigned(camera.height-gapY));
+    }
+    // Conversion deliberately does not call Contains: drag endpoints can be
+    // outside the image. Invalid reads leave the caller's coordinates intact.
+    constexpr void To_Render(int& x, int& y) const noexcept {
+        if (!Valid() || !active) return;
+        x = camera.left + view.X(x+shift,camera);
+        y = view.Y(y,camera);
+    }
+    // Takes screen absolute coordinates, not the result of To_Render.
+    constexpr void To_Local(int& x, int& y) const noexcept {
+        if (!Valid()) return;
+        To_Render(x,y);
+        x -= tacticalX;
+        y -= tacticalY;
+    }
+};
+BattleInputView Capture_Battlefield_Input_View() noexcept;
+bool Battlefield_Input_View_Current(const BattleInputView& view) noexcept;
 
 // Reversing changes only the direction of the clock. Repeated scroll
 // messages cannot restart the easing curve or advance it twice per frame.
@@ -183,6 +242,17 @@ void Show_Overlay_Tab() noexcept;
 bool Select_Overlay_Category(int page, bool cycle = false) noexcept;
 void Change_Build_Grid(bool toggleQuick) noexcept;
 bool Scroll_Build_Grid(int x, int y, bool up) noexcept;
+// Record after sidebar drawing, inside tactical Begin/Copied. Entry guards
+// compare the actually shown numeric controls with the current input layout.
+void Record_Battlefield_Controls() noexcept;
+// A displayed cell names a product, never an index into a mutable strip.
+struct BattlefieldCameo {
+    int viewer{-1}, tab{-1}, kind{}, id{}, variant{};
+    bool operator==(const BattlefieldCameo&) const = default;
+};
+void Record_Battlefield_Cameo(int slot, BattlefieldCameo item) noexcept;
+bool Battlefield_Cameo_Allowed(int slot, BattlefieldCameo item, bool queued=false) noexcept;
+bool Battlefield_Control_Blocked(int x, int y) noexcept;
 bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcept;
 void Cancel_Grid_Control() noexcept;
 void Invalidate_Battlefield_View() noexcept;

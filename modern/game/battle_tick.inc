@@ -27,6 +27,7 @@ class BattleTick {
 	const bool replay;
 	bool firstSkirmish{};
 #if defined(YR_X64_DX11)
+	using Barrier = YR::Display::BattleBarrier;
 	YR::Display::BattlePresentTail output;
 	YR::Display::BattlePresentTail* const next;
 
@@ -73,15 +74,17 @@ public:
 	{
 		if (!output) return;
 		// Still on the current frame. Input will be unlocked after Frame++.
-		if (!output.CanContinue() || !CanExtend() || FrameTimer ||
-			(pacing.mode == YR::Timing::PacingMode::Deadline && FrameCost::Now() < pacing.due) ||
-			(DAT_00B07784 != 0 && DAT_00B07784 <= Frame))
-			FinishDisplay();
+		if (!output.CanContinue() || !CanExtend())
+			output.Finish(Barrier::Commands);
+		else if (FrameTimer || (pacing.mode == YR::Timing::PacingMode::Deadline && FrameCost::Now() < pacing.due))
+			output.Finish(Barrier::Pacing);
+		else if (DAT_00B07784 != 0 && DAT_00B07784 <= Frame)
+			output.Finish(Barrier::Unlock);
 	}
 
 	void EndDisplay()
 	{
-		if (output && !(next && CanExtend() && output.PassTo(*next))) FinishDisplay();
+		if (output && !(next && CanExtend() && output.PassTo(*next))) output.Finish(Barrier::Handoff);
 	}
 
 	// The previous task owns the old scene and device only. A camera change
@@ -91,7 +94,7 @@ public:
 		if (!next || !*next) return;
 		if (scope.Local() && CanExtend())
 			YR::Display::Prepare_Battlefield_View(*next);
-		next->Finish();
+		next->Finish(Barrier::Scene);
 	}
 
 	void Submit(const YR::Display::BattlePresentScope& scope)
@@ -112,9 +115,12 @@ public:
 #if defined(YR_X64_DX11)
 		// Legacy frame callbacks keep their original, fully drained context.
 		// The synchronized module callbacks have already run in the batch.
-		if (output && (!next || !output.CanContinue() || !CanExtend() ||
-			GameExtensions::GameModule().HasFrameObservers()))
-			FinishDisplay();
+		if (output) {
+			if (!next || !output.CanContinue() || !CanExtend())
+				output.Finish(Barrier::Simulation);
+			else if (GameExtensions::GameModule().HasFrameObservers())
+				output.Finish(Barrier::Observer);
+		}
 #endif
 		if (firstSkirmish) Trace_Startup("Skirmish frame 0: logic returned", S_OK);
 

@@ -55,6 +55,24 @@ public:
         int maskX, maskY;         // Z and shroud use the projected cell centre.
         Box tile;                 // The other passes use Coord_Whole instead.
     };
+    // All three passes start at the same projected corner but have different
+    // footprints. Capture their numeric row spans in the producer, never any
+    // cells, fog decisions, artwork, surfaces or references to the dirty list.
+    struct Projection {
+        float rows[8]{};
+        bool operator==(const Projection&) const noexcept = default;
+    };
+    struct Scans {
+        ECS::TerrainBand pass[3];
+        template<class Origin>
+        void Build(const Origin& origin, int width, int height) noexcept
+        {
+            using P = ECS::GroundPass;
+            for (const auto p : {P::Tile, P::Shadow, P::Overlay})
+                pass[int(p)] = ECS::TerrainBand::Make(p, origin.x, origin.y,
+                    origin.columns, origin.rows, width, height);
+        }
+    };
     struct Damage {
         Box original, local, world, shroud;
     };
@@ -80,8 +98,9 @@ public:
         return Intersect(local, retained);
     }
 
-    template<class More, class Dirty, class Project>
-    void Prepare(const Stamp& next, int areas, int slots, More more, Dirty dirtyArea, Project project) noexcept
+    template<class More, class Dirty, class Project, class Origin>
+    void Prepare(const Stamp& next, int areas, int slots, More more, Dirty dirtyArea, Project project,
+        int width, int height, Projection transform, Origin origin) noexcept
     {
         if (Reading()) return;
         Reset();
@@ -93,47 +112,47 @@ public:
         stamp = next;
         pan = TerrainPan<Box>::Make(v, next.canvas, int(dx), int(dy));
         stage = Stage::Prepared;
+        mapWidth = width;
+        mapHeight = height;
+        projection = transform;
         // Keep an ordinal prefix. Later registration can append, replace,
         // merge or erase even when the final count happens to be unchanged.
         while (damageCount < areas && damageCount < Limit) {
             if (damageCount && damageCount % Chunk == 0 && !more()) return;
             const Box original = dirtyArea(damageCount);
             const Box local = Shift(original, v, int(dx), int(dy));
-            damage[damageCount++] = {original, local, World(local, v), Shroud(local, v, pan.retained)};
+            const auto world = World(local, v);
+            damage[damageCount] = {original, local, world, Shroud(local, v, pan.retained)};
+            if (world.Width > 0 && world.Height > 0)
+                scans[damageCount].Build(origin(world), width, height);
+            ++damageCount;
         }
         while (cellCount < slots && cellCount < Limit) {
             if (cellCount % Chunk == 0 && !more()) return;
             if (!project(cellCount, cells[cellCount])) return;
             ++cellCount;
         }
-    }
-
-    // Only the two panning strips are shared by all these passes. Keep
-    // their compact row spans beside the pan. Never capture a map pointer.
-    template<class Project>
-    void PrepareBands(int width, int height, Project project) noexcept
-    {
-        if (stage != Stage::Prepared || reading) return;
-        mapWidth = width;
-        mapHeight = height;
+        if (!(dx || dy) || !more()) return;
         for (int i = 0; i < 2; ++i) {
             const auto& area = i ? pan.yStrip : pan.xStrip;
-            if (area.Width <= 0 || area.Height <= 0) continue;
-            const auto origin = project(area);
-            using Pass = ECS::GroundPass;
-            for (const auto pass : {Pass::Tile, Pass::Shadow, Pass::Overlay})
-                bands[i][int(pass)] = ECS::TerrainBand::Make(pass, origin.x, origin.y,
-                    origin.columns, origin.rows, width, height);
+            if (area.Width > 0 && area.Height > 0) bands[i].Build(origin(area), width, height);
         }
         haveBands = true;
     }
 
-    const ECS::TerrainBand* Strip(ECS::GroundPass pass, const Box& area, int width, int height) const noexcept
+    // The caller supplies the original ordinal only after checking the live
+    // local rectangle. A deletion or merge can move the next region into it.
+    const ECS::TerrainBand* Scan(ECS::GroundPass pass, const Box& area, int width, int height,
+        const Projection& current, int ordinal = -1) const noexcept
     {
-        if (!haveBands || width != mapWidth || height != mapHeight || area.Width <= 0 || area.Height <= 0)
+        if (width != mapWidth || height != mapHeight || projection != current ||
+            area.Width <= 0 || area.Height <= 0)
             return nullptr;
-        if (area == pan.xStrip) return &bands[0][int(pass)];
-        if (area == pan.yStrip) return &bands[1][int(pass)];
+        if (ordinal >= 0)
+            return ordinal < damageCount && damage[ordinal].world == area ? &scans[ordinal].pass[int(pass)] : nullptr;
+        if (!haveBands) return nullptr;
+        if (area == pan.xStrip) return &bands[0].pass[int(pass)];
+        if (area == pan.yStrip) return &bands[1].pass[int(pass)];
         return nullptr;
     }
 
@@ -200,8 +219,9 @@ private:
     int damageCount{}, cellCount{};
     Damage damage[Limit];
     CellArea cells[Limit];
-    ECS::TerrainBand bands[2][3];
+    Scans bands[2], scans[Limit];
     int mapWidth{}, mapHeight{};
+    Projection projection{};
     bool haveBands{};
     inline static thread_local const TerrainPlan* reading{};
     inline static thread_local unsigned depth{};

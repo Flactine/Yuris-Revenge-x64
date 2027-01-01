@@ -117,6 +117,10 @@ python tools/check_campaign.py a.map b.map --profile RA2 --rules rulesmd.ini --r
 
 默认用来源版本的八张表检查。指定 --rules 后，用提供的文件中四类单位注册列表的并集检查目标 ID，务必提供完整列表。脚本和触发中的动画、武器、Voxel 动画与超武只检查源编号与参数格式，无法推断 MOD 隐式注册项。可重复传入 --ai 补充全局小队、脚本和编队表。报告不判断触发是否会执行，也不自动修改地图。
 
+## 32 向 SHP 抛射体的零帧间隔
+
+规则节的 `AnimLength` 大于 1、美术节设置 `Rotates=yes` 且 `AnimLow`、`AnimHigh` 均为 0 时，Ares 3.0p1 的方向动画不能使用 `AnimRate=0`，否则会除零。x64 在这种情况下按 `AnimRate=1` 取帧。需要兼容两个版本时，请在弹体图像的美术节显式填写正数。此回退不改变 `AnimLow` 或 `AnimHigh` 非零时的独立播放计时。
+
 ## 直线激光的颜色和粗细
 
 新版 x64 的 `IsLaser=yes` 可以同时使用自定义颜色和 `LaserThickness`。原先为了加粗而设置 `IsHouseColor=yes` 的武器，改成 `no` 后即可指定束心、外沿和色差。例如黑色束心配紫色外沿可写成

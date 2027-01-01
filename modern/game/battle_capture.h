@@ -13,13 +13,23 @@ class BattleCapture {
     const Surface* composite{};
     const Surface* primary{};
     std::uint64_t world{}, revision{}, cover{}, inputWorld{};
-    std::uint64_t viewport{};
+    std::uint64_t viewport{}, pointerGeneration{};
     bool replacing{}, pendingFit{}, pendingView{};
 public:
     struct Stamp {
         std::uint64_t world, revision;
         bool operator==(const Stamp&) const = default;
     };
+
+private:
+    // The actual window owner acknowledges a specific source, not whichever
+    // frame happens to be current when a deferred Present finally returns.
+    Stamp presented{};
+public:
+    Stamp PresentedPixels() const noexcept
+    {
+        return presented.world == ECS::WorldLifetime() ? presented : Stamp{};
+    }
 
     // A physical resize or an animated crop changes where pixels land.
     // It does not retire the world, the source loan or its save thumbnail.
@@ -29,13 +39,14 @@ public:
         bool operator==(const OutputStamp&) const = default;
     };
 
-    // An input gesture may span many primary copies. Only a different
-    // world, coordinate transform or covering page ends its ownership.
+    // Pointer capture may end without repainting. Keep the cancellation
+    // generation separate from page retirement and the output transform.
     struct InputStamp {
-        std::uint64_t world{}, viewport{}, cover{};
+        std::uint64_t world{}, viewport{}, pointerGeneration{};
         bool operator==(const InputStamp&) const = default;
     };
-    InputStamp Input() const noexcept { return {ECS::WorldLifetime(), viewport, cover}; }
+    InputStamp Input() const noexcept { return {ECS::WorldLifetime(), viewport, pointerGeneration}; }
+    void CancelPointer() noexcept { ++pointerGeneration; }
 
     Stamp Read() const noexcept { return {ECS::WorldLifetime(), revision}; }
     OutputStamp Output() const noexcept { return {Read(), viewport}; }
@@ -57,18 +68,27 @@ public:
         pendingView = true;
         if (planes) {
             composite = primary = nullptr;
+            presented = {};
             replacing = true;
             ++revision;
         }
     }
 
-    void Presented(std::uint64_t target, bool tactical) noexcept
+    void Presented(OutputStamp expected, bool tactical) noexcept
     {
-        if (viewport != target) return;
+        if (expected != Output()) return;
         pendingFit = false;
         // Cover() can retire the old primary and a menu can successfully
         // paint at the new size before the first new battle image exists.
-        if (tactical && primary && !Waiting()) pendingView = false;
+        if (tactical && primary && !Waiting()) {
+            pendingView = false;
+            presented = expected.pixels;
+        }
+    }
+    // Immediate, same-source acknowledgements (no queued ticket).
+    void Presented(std::uint64_t target, bool tactical) noexcept
+    {
+        Presented({Read(), target}, tactical);
     }
 
     Stamp Begin() noexcept
@@ -108,6 +128,9 @@ public:
     // A request can outlive its raster/flip ticket. A raw RGB565 repaint
     // must still wait for an actual copy, even after that ticket is gone.
     bool OwnsPrimary() const noexcept { return replacing || primary; }
+    // Native HUD users without a tactical capture have no window receipt.
+    // Cover() is different: it must not reactivate their immediate mode.
+    bool TracksHud() const noexcept { return world != 0; }
     bool Waiting() const noexcept { return replacing || (primary && world != ECS::WorldLifetime()); }
     // Same-view rendering may pump messages. Keep input live until a
     // perspective change, then wait for its first complete visible copy.
@@ -125,7 +148,10 @@ public:
     {
         if (page && (page == composite || page == primary)) {
             if (page == composite) composite = nullptr;
-            if (page == primary) primary = nullptr;
+            if (page == primary) {
+                primary = nullptr;
+                presented = {};
+            }
             ++revision;
         }
     }
@@ -136,7 +162,9 @@ public:
     {
         // Even an open/close pair inside a callback revokes the old read.
         primary = nullptr;
+        presented = {};
         replacing = false;
+        CancelPointer();
         ++cover;
         ++revision;
     }

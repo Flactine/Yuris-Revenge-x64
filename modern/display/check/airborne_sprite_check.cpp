@@ -31,6 +31,7 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -75,6 +76,49 @@ struct Shape {
         frame.Offset = static_cast<int>(reinterpret_cast<const char*>(rows.data()) -
             reinterpret_cast<const char*>(&file));
         rows.fill({8, 0, 1, 0, 2, 1, 1, 1});
+    }
+};
+
+// Each 6x3 RLE frame spells out its own nine-bit index in the three
+// unoccluded pixels per row. A truncated or stale frame is visible even
+// if the CPU renderer and both GPU paths all happen to choose it.
+struct ProjectileStrips {
+    static constexpr int Length = 11, Count = Length * 32;
+    SHPFile file{};
+    std::array<SHPFrame, Count - 1> tail{};
+    std::array<std::array<std::array<unsigned char, 8>, 3>, Count> pixels{};
+
+    ProjectileStrips()
+    {
+        file.Count = Count;
+        file.Width = 6;
+        file.Height = 3;
+        for (int i = 0; i < Count; ++i) {
+            auto& frame = i ? tail[i - 1] : file.Frames[0];
+            frame.Width = file.Width;
+            frame.Height = file.Height;
+            frame.Flags = 3;
+            frame.Offset = static_cast<int>(reinterpret_cast<const char*>(pixels[i].data()) -
+                reinterpret_cast<const char*>(&file));
+            for (int y = 0; y < 3; ++y) {
+                auto& row = pixels[i][y];
+                row = {8, 0, 1, 0, 2, 1, 1, 1};
+                for (int x = 0; x < 3; ++x)
+                    if (i & (1 << (3 * y + x))) row[x ? 5 + x : 2] = 2;
+            }
+        }
+    }
+
+    static int Read(const Pixels& actual, const Pixels& zero)
+    {
+        int index = 0;
+        for (int y = 0; y < 3; ++y) {
+            for (int x = 0; x < 3; ++x) {
+                const int pos = (9 + y) * Width + (x ? 16 + x : 13);
+                if (actual[pos] != zero[pos]) index |= 1 << (3 * y + x);
+            }
+        }
+        return index;
     }
 };
 
@@ -260,6 +304,42 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical,
     if (!draw(1, surface) || surface != body) return false;
     sprite.Class->FirersPalette = false;
     sprite.InheritedColor = -1;
+    {
+        ProjectileStrips strips;
+        auto* const original = sprite.Class->ImageData;
+        const auto velocity = sprite.Velocity;
+        const int oldFrame = Frame;
+        sprite.Class->ImageData = &strips.file;
+        sprite.Class->NoRotate = false;
+        sprite.Class->AnimLength = strips.Length;
+        sprite.Class->AnimRate = 2;
+        for (int i = 0; i < 32; ++i) {
+            const double angle = i * (M_PI / 16.);
+            sprite.Velocity.X = std::cos(angle);
+            sprite.Velocity.Y = -std::sin(angle);
+            for (int j = 0; j < strips.Length; ++j) {
+                Frame = 2 * (i * strips.Length + j) + 1;
+                const int expected = ((i + 20) % 32) * strips.Length + j;
+                if (!draw(1, surface) || surface == hidden || ProjectileStrips::Read(surface, body) != expected) {
+                    std::fprintf(stderr, "SHP frame %d produced pixel marker %d.\n",
+                        expected, ProjectileStrips::Read(surface, body));
+                    return false;
+                }
+            }
+        }
+        sprite.Class->AnimLow = 8;
+        sprite.Class->AnimHigh = 22;
+        sprite.AnimFrame = 22;
+        if (!draw(1, surface) || ProjectileStrips::Read(surface, body) != 22) return false;
+        sprite.Class->AnimLow = sprite.Class->AnimHigh = sprite.AnimFrame = 0;
+        sprite.Class->NoRotate = true;
+        sprite.Class->AnimLength = 1;
+        sprite.Class->AnimRate = 0;
+        sprite.Class->ImageData = original;
+        sprite.Velocity = velocity;
+        Frame = oldFrame;
+        std::puts("PASS: 32 animated SHP facings, 352 distinct frames and native loop precedence.");
+    }
     sprite.Class->IsShadow = true;
     if (!draw(2, shadow) || shadow == body) return false;
     sprite.Class->IsAnimPalette = true;
@@ -304,6 +384,7 @@ int main(int argc, char** argv)
     AlphaBuffer = &alpha;
     PaletteClass palette(RGBClass(0, 0, 0));
     palette[1] = RGBClass(220, 70, 30);
+    palette[2] = RGBClass(30, 170, 220);
     ConvertClass normal(palette, palette, *target, 5, false);
     palette[1] = RGBClass(20, 190, 110);
     ConvertClass alternate(palette, palette, *target, 5, false);

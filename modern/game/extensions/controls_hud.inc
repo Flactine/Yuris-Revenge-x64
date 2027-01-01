@@ -19,12 +19,12 @@ bool UIShortcut(unsigned key)
 {
     if (PlatformMenuKey(key)) return true;
     auto* s=GameModule().Widgets();
-    return s && !s->Empty() && UIInteractive() && s->Shortcut(VisibleRect.Width,HudHeight(),key);
+    return s && !s->Empty() && UIInteractive() && s->BattleShortcut(VisibleRect.Width,HudHeight(),key);
 }
 namespace {
 bool WidgetInput(int x,int y,int button) {
     auto* s=GameModule().Widgets();
-    return s && !s->Empty() && s->Input(VisibleRect.Width,HudHeight(),x,y,button,
+    return s && s->BattleInput(VisibleRect.Width,HudHeight(),x,y,button,
         x>=TacticalRect.X && x<TacticalRect.X+TacticalRect.Width &&
         y>=TacticalRect.Y && y<TacticalRect.Y+TacticalRect.Height);
 }
@@ -83,11 +83,13 @@ void WidgetTip(Surface& dst,const Controls::Node& n,DirtyBalance& dirty) {
 }
 void DrawWidgets() {
     auto* s=GameModule().Widgets();
-    if (!s || s->Empty()) return;
+    if (!s) return;
+    if (s->Empty()) { s->BeginBattleDraw(); return; }
     auto* dst=HudSurface();
     if (!dst) return;
     DirtyBalance dirty;
     const auto& list=s->DrawList(VisibleRect.Width,HudHeight());
+    s->BeginBattleDraw();
     const auto* hovered=s->Hover();
     for (auto* n:list) {
         const auto& v=n->view;
@@ -114,6 +116,7 @@ void DrawWidgets() {
             Simple_Text_Print_Wide(n->text.c_str(),dst,&box,&p,ink,TBLACK,TPF_8POINT,1);
         }
         dirty.include(box);
+        s->BattleDrawn(*n,{box.X,box.Y,box.Width,box.Height});
     }
     if (hovered) WidgetTip(*dst,*hovered,dirty);
     dirty.publish(BattleLayer::ControlSlot);

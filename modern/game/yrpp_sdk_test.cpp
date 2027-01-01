@@ -33,8 +33,12 @@ void Verify(bool ok, const char* label) {
 #include "yrpp_port_test.inc"
 }
 
-int main() {
+int main(int argc,char** argv) {
     CheckControls();
+    if (argc==2 && std::strcmp(argv[1],"--controls")==0) {
+        std::printf("PASS control SDK and presented input (%d checks).\n",checks);
+        return 0;
+    }
     CheckYRppCoords();
     CheckYRppTimer();
     CheckYRppTargets();

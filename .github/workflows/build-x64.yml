@@ -15,10 +15,6 @@ jobs:
     defaults:
       run:
         shell: pwsh
-    env:
-      FFMPEG_VERSION: ffmpeg-n8.1.4-18-g22b33bc196-win64-lgpl-shared-8.1
-      FFMPEG_SHA256: a7d6e31fcb430c7c1dfcfd476b587b33be5a5e32e68c00258995787849b44784
-      FFMPEG_URL: https://github.com/wenrui1245/Yuris-Revenge-x64/releases/download/build-deps-ffmpeg-8.1.4-22b33bc196/ffmpeg-n8.1.4-18-g22b33bc196-win64-lgpl-shared-8.1.zip
     steps:
       - name: Check out engine
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -31,53 +27,58 @@ jobs:
           path: reference/tibsun
           persist-credentials: false
 
-      - name: Restore verified FFmpeg SDK
-        id: ffmpeg-cache
+      - name: Restore FFmpeg source and build tools
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          path: reference/${{ env.FFMPEG_VERSION }}
-          key: ffmpeg-win64-lgpl-${{ env.FFMPEG_SHA256 }}
+          path: build/ffmpeg-inputs
+          key: ffmpeg-sources-win64-${{ hashFiles('tools/build-ffmpeg-static.ps1', 'tools/build-ffmpeg-static.sh') }}
 
-      - name: Download pinned FFmpeg SDK
-        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+      - name: Build the static Bink and Ogg decoders
         run: |
-          $ProgressPreference = 'SilentlyContinue'
-          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-sdk.zip'
-          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile $archive -MaximumRetryCount 3
-          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $env:FFMPEG_SHA256) {
-            throw 'FFmpeg SDK SHA-256 mismatch.'
-          }
-          Expand-Archive -LiteralPath $archive -DestinationPath reference -Force
-
-      - name: Prepare build environment
-        run: |
-          $root = Join-Path $env:GITHUB_WORKSPACE "reference/$env:FFMPEG_VERSION"
-          foreach ($file in 'include/libavcodec/avcodec.h', 'lib/avcodec.lib', 'bin/avcodec-62.dll', 'LICENSE.txt') {
-            if (-not (Test-Path -LiteralPath (Join-Path $root $file))) { throw "Missing SDK file: $file" }
-          }
-          "FFMPEG_ROOT=$root" >> $env:GITHUB_ENV
-          (Join-Path $root 'bin') >> $env:GITHUB_PATH
-          "SHORT_SHA=$($env:GITHUB_SHA.Substring(0, 8))" >> $env:GITHUB_ENV
           New-Item -ItemType Directory -Force build/ci-artifacts | Out-Null
+          pwsh -NoProfile -File ./tools/build-ffmpeg-static.ps1 -Jobs 4 2>&1 |
+            Tee-Object -FilePath build/ci-artifacts/ffmpeg.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $root = Join-Path $env:GITHUB_WORKSPACE 'reference/ffmpeg-static'
+          "FFMPEG_ROOT=$root" >> $env:GITHUB_ENV
+          "SHORT_SHA=$($env:GITHUB_SHA.Substring(0, 8))" >> $env:GITHUB_ENV
           cmake --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Configure VS2026 v145 x64
         run: |
-          cmake --preset v145-x64 "-DFFmpeg_ROOT=$env:FFMPEG_ROOT" -DBUILD_TESTING=OFF 2>&1 |
+          cmake --preset v145-x64 "-DFFmpeg_ROOT=$env:FFMPEG_ROOT" -DBUILD_TESTING=ON 2>&1 |
             Tee-Object -FilePath build/ci-artifacts/configure.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build engine
         run: |
-          cmake --build build/v145-x64 --config RelWithDebInfo --target yr_game_x64 --parallel 4 2>&1 |
+          cmake --build build/v145-x64 --config RelWithDebInfo --target yr_game_x64 yr_ogg_stream_check --parallel 4 2>&1 |
             Tee-Object -FilePath build/ci-artifacts/engine-build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Package executable and matching x64 FFmpeg runtime
+      - name: Check media and package the standalone executable
         run: |
-          & ./modern/package_x64.ps1 -ExecutablePath build/v145-x64/modern/game/RelWithDebInfo/gamemd_x64.exe -FFmpegRoot $env:FFMPEG_ROOT -OutputDirectory build/ci-package |
+          ctest --test-dir build/v145-x64 -C RelWithDebInfo -R '^(yr_game_imports_check|yr_ogg_stream_check)$' --no-tests=error --output-on-failure --output-junit "$env:GITHUB_WORKSPACE/build/ci-artifacts/media.xml" 2>&1 |
+            Tee-Object -FilePath build/ci-artifacts/media.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = 'build/v145-x64/modern/game/RelWithDebInfo/gamemd_x64.exe'
+          & ./tools/test-package-x64.ps1 -ExecutablePath $exe -FFmpegRoot $env:FFMPEG_ROOT
+          & ./modern/package_x64.ps1 -ExecutablePath $exe -FFmpegRoot $env:FFMPEG_ROOT -OutputDirectory build/ci-package |
             Format-List
+          git archive --format=zip --output=build/engine-source.zip HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload matching sources for rebuilding the executable
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Yuris-Revenge-x64-source-${{ github.run_number }}-${{ env.SHORT_SHA }}
+          path: |
+            build/engine-source.zip
+            build/ffmpeg-inputs/ffmpeg-8.1.4.tar.xz
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
 
       - name: Upload dated game package
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

@@ -3277,7 +3277,14 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 					rect.Set(0, 0, x + 60, y + 48);
 
 #if defined(YR_X64_DX11)
-					YR::Display::SidebarPanelScope cameo(YR::Display::SidebarPanelScope::Cameo(row * columns + col));
+					YR::Display::SidebarPanelScope cameo(YR::Display::SidebarPanelScope::Cameo(slot));
+					// Snapshot the same entry whose artwork is about to be resolved.
+					// Do not read it back after calling the external cameo provider.
+					YR::Display::BattlefieldCameo product{};
+					if (PlayerPtr && unsigned(index)<unsigned(BuildableCount)) {
+						const auto& entry=Buildables[index];
+						product={PlayerPtr->ID,ID,int(entry.BuildableType),entry.BuildableID,entry.IsAlt};
+					}
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					int iconFrame=0;
@@ -3450,6 +3457,9 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						}
 						Sidebar_Grid_Update_Cell(row, col, *target, hover);
 					}
+#if defined(YR_X64_DX11)
+					YR::Display::Record_Battlefield_Cameo(slot,product);
+#endif
 #endif
 				}
 			}
@@ -3910,6 +3920,10 @@ int SidebarClass::StripClass::SelectClass::Action(
 	RTTIType kind = owner->Buildables[index].BuildableType;
 	int id = owner->Buildables[index].BuildableID;
 	int arg = owner->Buildables[index].IsAlt;
+#if defined(YR_X64_DX11)
+	if (!PlayerPtr || !YR::Display::Battlefield_Cameo_Allowed(Index,
+		{PlayerPtr->ID,owner->ID,int(kind),id,arg},true)) return 1;
+#endif
 	FactoryClass *factory = owner->Buildables[index].Factory;
 
 	Map.Override_Mouse_Shape(MOUSE_NORMAL, false);

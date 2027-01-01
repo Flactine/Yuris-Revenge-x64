@@ -210,6 +210,71 @@ int CheckBuildingView()
     return 0;
 }
 
+int CheckEarlyBuildingOrigins()
+{
+    using namespace YR::ECS;
+    BuildingView view;
+    struct World { int X, Y, Z; };
+    struct Pixel { int X, Y; };
+    struct Project {
+        struct Site { int ID, x, y; bool down, native; };
+        BuildingView& view;
+        BuildingArea area{-32, -32, 32, 32};
+        std::array<Site, 5> sites{{{1, 0, 0, true, true}, {2, 100, 0, true, true},
+            {3, 2, 0, true, false}, {4, 3, 0, false, true}, {5, 5000, 0, true, true}}};
+        int samples{}, origins{};
+        bool enabled{true};
+        int Count() const { return int(sites.size()); }
+        const Site* operator[](int i) const { return &sites[i]; }
+        bool operator()(int i, int& x, int& y, BuildingRenderOrigin* origin = nullptr) {
+            ++samples;
+            const auto& site = sites[i];
+            view.RememberSlot(site.ID, i, site.down && !site.native);
+            x = site.x; y = site.y;
+            if (origin && enabled && site.down && site.native && area.Contains(x, y))
+                origin->Absolute(World{x - 128, y - 128, 0}, [&](World at) {
+                    ++origins;
+                    return Pixel{at.X - at.Y, (at.X + at.Y) / 2};
+                });
+            return site.down;
+        }
+    } project{view};
+    const auto more = [] { return true; };
+    // Ordinary serial collection must never invoke the preparation hook.
+    CHECK(view.Visit(project.area, project.Count(), project, [](int, int, int, auto&) {}) == 5);
+    CHECK(project.samples == 5 && !project.origins);
+    view.Invalidate();
+    CHECK(view.Prepare(project.area, project.Count(), project, more) == 5);
+    CHECK(project.samples == 10 && project.origins == 1);
+    bool correct = true;
+    CHECK(view.Visit(project.area, project.Count(), project, [&](int i, int, int, auto& origin) {
+        correct &= origin.ready == (i == 0);
+        if (i == 0) {
+            int late{};
+            const auto at = origin.Absolute(World{-128, -128, 0}, [&](World) { ++late; return Pixel{}; });
+            correct &= !late && at.X == 0 && at.Y == -128;
+            origin.Absolute(World{-128, -128, 1}, [&](World) { ++late; return Pixel{1, 2}; });
+            correct &= late == 1; // The real render anchor always wins.
+        }
+    }) == 5 && correct && project.samples == 10);
+    CHECK(!view.Prepare(project.area, project.Count(), project, more) && project.origins == 1);
+    project.sites[0].x = 4;
+    view.PositionChanged(project, project[0]);
+    CHECK(view.Prepare(project.area, project.Count(), project, more) == 5);
+    CHECK(project.samples == 11 && project.origins == 2);
+    project.enabled = false;
+    view.Invalidate();
+    CHECK(view.Prepare(project.area, project.Count(), project, more) == 5 && project.origins == 2);
+    CHECK(view.Visit(project.area, project.Count(), project, [&](int, int, int, auto& origin) {
+        correct &= !origin.ready;
+    }) == 5 && correct);
+    project.enabled = true;
+    RetireWorldViews();
+    CHECK(view.Prepare(project.area, project.Count(), project, more) == 5 && project.origins == 3);
+    std::puts("PASS early building origins: exact candidate, native/placed/shadow gate, serial exclusion, dirty row, live anchor and retirement.");
+    return 0;
+}
+
 int CheckEarlyBuildingView()
 {
     using namespace YR::ECS;
@@ -717,6 +782,7 @@ int main(int argc, char** argv)
 {
     if (argc == 2 && !std::strcmp(argv[1], "--building-view")) {
         auto result = CheckBuildingView();
+        if (!result) result = CheckEarlyBuildingOrigins();
         if (!result) result = CheckEarlyBuildingView();
         if (!result) result = CheckBuildingPages();
         if (!result) result = CheckBuildingEvents();
@@ -730,6 +796,7 @@ int main(int argc, char** argv)
     _mm_setcsr((state & ~_MM_ROUND_MASK) | _MM_ROUND_TOWARD_ZERO);
     int result = CheckBuildingParts();
     if (!result) result = CheckBuildingView();
+    if (!result) result = CheckEarlyBuildingOrigins();
     if (!result) result = CheckEarlyBuildingView();
     if (!result) result = CheckBuildingPages();
     if (!result) result = CheckBuildingEvents();

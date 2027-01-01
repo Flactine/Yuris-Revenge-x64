@@ -8,7 +8,8 @@
 extern GadgetClass* DAT_008B3E94;
 void __fastcall Set_Key_State(int key, bool release);
 
-bool Check_Viewport_Gadget(HWND window)
+template<class Publish>
+bool Check_Viewport_Gadget(HWND window, const Publish& publish)
 {
     using namespace YR::Display;
     struct Pointer final : Mouse {
@@ -33,12 +34,25 @@ bool Check_Viewport_Gadget(HWND window)
     } pointer;
     struct Button final : GadgetClass {
         unsigned presses{}, releases{};
+        BattlefieldCameo product{};
+        bool allowed{}, restored{};
         Button() : GadgetClass(10, 10, 40, 40, LEFTPRESS | LEFTRELEASE, true) {}
         int Draw_Me(int) override { return 0; }
         void OnMouseEnter() override {}
         void OnMouseLeave() override {}
         int Action(unsigned flags, KeyNumType& key, int modifier) override {
-            if (flags & LEFTPRESS) ++presses;
+            if (flags & LEFTPRESS) {
+                ++presses;
+                if (product.tab>=0) {
+                    allowed=Battlefield_Cameo_Allowed(3,product,true);
+                    {
+                        // A different owner can process keys inside this action.
+                        NativeHudPress nested(false);
+                        if (!Battlefield_Cameo_Allowed(3,product,true)) return 0;
+                    }
+                    restored=allowed==Battlefield_Cameo_Allowed(3,product,true);
+                }
+            }
             if (flags & LEFTRELEASE) ++releases;
             return GadgetClass::Action(flags, key, modifier);
         }
@@ -111,5 +125,33 @@ bool Check_Viewport_Gadget(HWND window)
     VIEW_CHECK(YR::Spawn::radarDrag.button == GadgetClass::LEFTHELD);
     VIEW_CHECK(message(WM_LBUTTONUP) && !YR::Spawn::radarDrag.button);
     std::puts("PASS sticky gadget cancels after a viewport change; ordinary redraw keeps radar drag and fresh clicks active.");
+    const BattlefieldCameo old{1,2,6,515,0}, replacement{1,2,6,516,0};
+    const auto down=[&] {
+        button.allowed=button.restored=false;
+        return keys.Message_Handler(window,WM_LBUTTONDOWN,0,MAKELPARAM(20,20)) && keys.Has_Queued_Input();
+    };
+    button.product=old;
+    VIEW_CHECK(publish(old) && down() && publish(old));
+    button.Input();
+    VIEW_CHECK(button.restored && button.allowed && message(WM_LBUTTONUP));
+    VIEW_CHECK(down() && publish(replacement,false) && publish(old));
+    button.Input();
+    VIEW_CHECK(button.restored && button.allowed && message(WM_LBUTTONUP));
+    VIEW_CHECK(down() && publish(replacement));
+    button.product=replacement;
+    button.Input();
+    VIEW_CHECK(button.restored && !button.allowed && message(WM_LBUTTONUP));
+    VIEW_CHECK(message(WM_LBUTTONDOWN) && button.allowed && message(WM_LBUTTONUP));
+    VIEW_CHECK(down() && publish(old) && publish(replacement));
+    button.Input();
+    VIEW_CHECK(button.restored && !button.allowed && message(WM_LBUTTONUP));
+    const auto released = button.releases;
+    VIEW_CHECK(message(WM_LBUTTONDOWN) && Button::Stuck() == &button);
+    Windows_Procedure(window, WM_CANCELMODE, 0, 0);
+    VIEW_CHECK(message(WM_LBUTTONUP) && button.releases == released && !Button::Stuck() &&
+        !YR::Spawn::radarDrag.button);
+    VIEW_CHECK(message(WM_LBUTTONDOWN) && message(WM_LBUTTONUP) && button.releases == released + 1);
+    restore.capture=battleCapture;
+    std::puts("PASS queued cameo press: unchanged clock, replacement, fresh click, ABA and nested gadget dispatch.");
     return true;
 }

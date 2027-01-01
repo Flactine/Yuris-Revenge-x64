@@ -6,6 +6,18 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/render_pointer.h"
+#include "game/battle_view.h"
+#include "game/ecs/parallel.h"
+#include "game/ecs/planning_view.h"
+#include "game/ecs/plan_hits.h"
+#include "game/ecs/tactical_markers.h"
+#include "game/render_context.h"
+#include "game/render_links.h"
+#include "game/render_planning.h"
+#include <algorithm>
+#include <memory>
+#include <vector>
 #endif
 #include "_surface.h"
 #include <string.h>
@@ -67,11 +79,10 @@ static Rect Planning_Clip()
 static bool Planning_Pointer(Point2D& point, bool relative)
 {
 #if defined(YR_X64_DX11)
-	if (YR::Display::Battlefield_Active()) {
-		if (relative) point += TacticalRect.Top_Left();
-		if (!YR::Display::Battlefield_Contains(point.X, point.Y)) return false;
-		YR::Display::Battlefield_To_Render(point.X, point.Y);
-	}
+	const auto input = YR::Display::Capture_Battlefield_Input_View();
+	if (relative) point += Point2D(input.tacticalX, input.tacticalY);
+	if (!input.Contains(point.X, point.Y)) return false;
+	input.To_Render(point.X, point.Y);
 #endif
 	return true;
 }
@@ -96,6 +107,23 @@ none:
 }
 
 bool PlanningNodeClass::PlanningModeActive;
+
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Rendering-only epoch. A virtual coordinate query can synchronously
+// remove a token or rebuild its branches while its owner stays registered.
+#if defined(YR_X64_DX11)
+// Removing a node compacts Unknown1. Changes to selection alone must not
+// invalidate an outstanding mouse release on a still-displayed node.
+static std::uint64_t planSlotGeneration;
+static void Draw_Plan_Node_At(PlanningNodeClass* node, int slot);
+#endif
+static unsigned planViewRevision;
+static void Planning_View_Changed()
+{
+	++planViewRevision;
+	PlanningNodeClass::HoverDirty = true;
+}
+#endif
 
 // SYNTHETIC: GAMEMD 0x006333D0 SYMBOL
 // _$E2
@@ -467,6 +495,9 @@ void PlanningNodeClass::Add_Member(TechnoClass * techno, EventClass const * even
 // FUNCTION: GAMEMD 0x006340B0
 void PlanningNodeClass::Remove_Member(TechnoClass * techno)
 {
+#if defined(YR_X64_DX11)
+	++planViewRevision;
+#endif
 	PlanningMemberClass * member = Get_Member(techno);
 	if (member) {
 		Detach(member);
@@ -589,6 +620,9 @@ bool PlanningNodeClass::Is_Past_Start(void)
 // FUNCTION: GAMEMD 0x00634680
 void PlanningNodeClass::Promote_Events(void)
 {
+#if defined(YR_X64_DX11)
+	++planViewRevision;
+#endif
 	int count = PlanningMembers.Count();
 	for (int i = 0; i < count; i++) {
 		EventClass * packet = PlanningMembers[i]->Packet;
@@ -888,6 +922,9 @@ void PlanningNodeClass::Detach(PlanningMemberClass * member)
 // FUNCTION: GAMEMD 0x00635120
 void PlanningNodeClass::Clear(void)
 {
+#if defined(YR_X64_DX11)
+	++planViewRevision;
+#endif
 	int branches = PlanningBranches.Count();
 	for (int i = 0; i < branches; i++) {
 		delete PlanningBranches[i];
@@ -951,15 +988,42 @@ void PlanningNodeClass::Unselect_All(void)
 
 void __fastcall FUN_00638A20(PlanningNodeClass * node);
 
+#if defined(YR_X64_DX11)
+static void Record_Plan_Head(PlanningNodeClass& node, int slot, Point2D at, Rect clip, bool listed)
+{
+	auto* hits = YR::Display::Preparing_Plan_Hits();
+	if (!hits || slot < 0 || (!listed && !clip.Is_Overlapping(Planning_Centered_Rect(at, 16)))) return;
+	const auto* leader = node.Get_Count() ? node.Member_Owner(0) : nullptr;
+	if (!leader || !leader->House) return;
+	hits->Add(planSlotGeneration, {at.X, at.Y, slot, node.Id, leader->ID, int(leader->House->HeapID), listed});
+}
+
+// Allocation fallback still emits the exact box it used for its outline.
+static void Draw_Plan_Head(PlanningNodeClass& node, int slot, int color)
+{
+	const Rect clip = Planning_Clip();
+	const auto at = node.Lead_Pixel();
+	const auto box = Planning_Centered_Rect(at, 8);
+	CompositeSurface->Draw_Rect(clip, box, color);
+	const bool listed = clip.Is_Overlapping(box);
+	if (listed) FUN_00638A20(&node);
+	Record_Plan_Head(node, slot, at, clip, listed);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00635350
 void PlanningNodeClass::Draw_Lead_Box(int color)
 {
+#if defined(YR_X64_DX11)
+	Draw_Plan_Head(*this, -1, color);
+#else
 	Rect clip = Planning_Clip();
 	Rect const & rect = Lead_Rect();
 	CompositeSurface->Draw_Rect(clip, rect, color);
 	if (clip.Is_Overlapping(rect)) {
 		FUN_00638A20(this);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00635490
@@ -1169,7 +1233,7 @@ void PlanningTokenClass::Cancel_Owner(void)
 	}
 	PlanningNodes.Clear();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	PlanningNodeClass::HoverDirty = true;
+	Planning_View_Changed();
 #endif
 	F8C = -1;
 	ClosedLoopNodeCount = -1;
@@ -1224,7 +1288,7 @@ EventClass PlanningTokenClass::Pop_Front(void)
 	Popped = packet;
 	PlanningNodes.Delete_Index(0);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	PlanningNodeClass::HoverDirty = true;
+	Planning_View_Changed();
 #endif
 	if (Loop_Start_Zero()) {
 		F99 = true;
@@ -1289,7 +1353,7 @@ void PlanningTokenClass::Remove_Node_At(int index)
 	node->Remove_Member(OwnerUnit);
 	PlanningNodes.Delete_Index(index);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	PlanningNodeClass::HoverDirty = true;
+	Planning_View_Changed();
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Both waypoint deletion and target invalidation can empty a live token.
@@ -1355,7 +1419,7 @@ void PlanningTokenClass::Add_Node(PlanningNodeClass * node)
 {
 	PlanningNodes.Add(node);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	PlanningNodeClass::HoverDirty = true;
+	Planning_View_Changed();
 #endif
 	if (F8C == -1) {
 		F8C = PlanningNodes.Count() - 1;
@@ -1425,7 +1489,7 @@ void PlanningTokenClass::Set_Loop(int count, int start)
 {
 	ClosedLoopNodeCount = count;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	PlanningNodeClass::HoverDirty = true;
+	Planning_View_Changed();
 #endif
 	StepsToClosedLoop = start;
 	F98 = true;
@@ -1482,6 +1546,16 @@ void PlanningTokenClass::Dec_Loop_Start(void)
 
 bool DAT_00AC4CB0;
 Point2DStruct PlanningMouseDown;
+
+#if defined(YR_X64_DX11)
+void YR::Display::Cancel_Planning_Pointer() noexcept
+{
+	// Cancel transient mouse ownership, never the actual plan or its nodes.
+	DAT_00AC4CB0 = false;
+	PlanningMouseDown = Point2D(-1, -1);
+	DAT_00AC4C38 = nullptr;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00637060
 void __fastcall FUN_00637060(INoticeSink * value)
@@ -1542,6 +1616,9 @@ void __fastcall Planning_Reset_State(void)
 	memset(DAT_00AC4B84, 0, sizeof(DAT_00AC4B84));
 	PlanningTokenClass::Technos.Clear();
 	PlanningTokenClass::Array.Clear();
+#if defined(YR_X64_DX11)
+	++planSlotGeneration;
+#endif
 	PlanningNodeClass::Unknown1.Clear();
 	PlanningNodeClass::Unknown2.Clear();
 	DAT_00AC4CCC = 0;
@@ -1629,11 +1706,15 @@ void __fastcall Planning_Store_Event(EventClass const & source)
 void PlanningNodeClass::Planning_Unlist_Node(PlanningNodeClass * node)
 {
 	Unknown3.Delete(node);
+#if defined(YR_X64_DX11)
+	if (Unknown1.Delete(node)) ++planSlotGeneration;
+#else
 	Unknown1.Delete(node);
+#endif
 	Unknown2.Delete(node);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DAT_00AC4C3C == node) DAT_00AC4C3C = nullptr;
-	PlanningNodeClass::HoverDirty = true;
+	Planning_View_Changed();
 #endif
 	if (DAT_00AC4CCC == node) {
 		DAT_00AC4CCC = 0;
@@ -1720,7 +1801,7 @@ void __fastcall Planning_Begin(void)
 	if (!PlanningNodeClass::PlanningModeActive) {
 		PlanningNodeClass::PlanningModeActive = true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		PlanningNodeClass::HoverDirty = true;
+		Planning_View_Changed();
 #endif
 		VocClass::PlayGlobal(Rule->StartPlanningModeSound, 1.0f, 0x2000);
 		if (DAT_00AC4B80) {
@@ -2152,8 +2233,49 @@ extern bool DAT_00AC4C08;
 int __fastcall Planning_Selection_Node_State(PlanningNodeClass * node);
 void __fastcall FUN_00634B20(PlanningNodeClass * node);
 
+#if defined(YR_X64_DX11)
+// Use the outline that reached the window, even if the next frame moved
+// the camera, the target or Unknown2. Resolve identity only on a pixel hit.
+static PlanningNodeClass* Find_Plan_Head(const YR::ECS::PlanHits& hits, Point2D point,
+	bool listedOnly, const PlanningNodeClass* expected = nullptr)
+{
+	if (hits.graph != planSlotGeneration) return nullptr;
+	auto& graph = PlanningNodeClass::Unknown1;
+	const auto resolve = [&](const YR::ECS::PlanHits::Head& head) -> PlanningNodeClass* {
+		if (unsigned(head.slot) >= unsigned(graph.Count())) return nullptr;
+		auto* node = graph[head.slot];
+		if (!node || (expected && node != expected) || node->Id != head.id || !node->Get_Count()) return nullptr;
+		const auto* leader = node->Member_Owner(0);
+		return leader && leader->ID == head.leader && leader->House && int(leader->House->HeapID) == head.house
+			? node : nullptr;
+	};
+	// Mouse move and release usually check the same head that won hover.
+	// A hint is only valid for that exact live node, never for a fresh search.
+	static std::size_t hint{};
+	if (expected && hint < hits.heads.size()) {
+		const auto& head = hits.heads[hint];
+		if (auto* node = resolve(head))
+			return head.listed && head.Contains(point.X, point.Y) ? node : nullptr;
+	}
+	for (std::size_t i = 0; i != hits.heads.size(); ++i) {
+		const auto& head = hits.heads[i];
+		if ((listedOnly && !head.listed) || !head.Contains(point.X, point.Y)) continue;
+		if (auto* node = resolve(head)) {
+			hint = i;
+			return node;
+		}
+	}
+	return nullptr;
+}
+#endif
+
 static inline PlanningNodeClass * Find_Node_At(DynamicVectorClass<PlanningNodeClass *> const & nodes, Point2D const & point)
 {
+#if defined(YR_X64_DX11)
+	const YR::ECS::PlanHits* hits;
+	if (!YR::Display::Presented_Plan_Hits(hits)) return nullptr;
+	if (hits) return Find_Plan_Head(*hits, point, &nodes == &PlanningNodeClass::Unknown2);
+#endif
 	int count = nodes.Count();
 	for (int i = 0; i < count; ++i) {
 		PlanningNodeClass * node = nodes[i];
@@ -2860,7 +2982,7 @@ void __fastcall FUN_0063AD30(PlanningNodeClass * node)
 {
 	DAT_00AC4C38 = node;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	PlanningNodeClass::HoverDirty = true;
+	Planning_View_Changed();
 #endif
 }
 
@@ -2877,6 +2999,11 @@ static inline PlanningNodeClass * Hover_Node_At(Point2D point)
 	if (!hover) {
 		hit = NULL;
 	} else {
+#if defined(YR_X64_DX11)
+		const YR::ECS::PlanHits* hits;
+		if (!YR::Display::Presented_Plan_Hits(hits)) return nullptr;
+		if (hits) return Find_Plan_Head(*hits, point, true, hover);
+#endif
 		if (hover->Hit_Test(point.X, point.Y)) {
 			hit = DAT_00AC4CCC;
 		} else {
@@ -2965,9 +3092,18 @@ static bool Extra_Planning_Paths()
 #endif
 
 // FUNCTION: GAMEMD 0x0063B0A0
+#if defined(YR_X64_DX11)
+static void Planning_Redraw_Policy(bool extra);
 void __fastcall Planning_Redraw(void)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Planning_Redraw_Policy(Extra_Planning_Paths());
+}
+static void Planning_Redraw_Policy(bool extra)
+#else
+void __fastcall Planning_Redraw(void)
+#endif
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && !defined(YR_X64_DX11)
 	const bool extra = Extra_Planning_Paths();
 #endif
 	PlanningNodeClass::Unknown2.Clear();
@@ -2980,7 +3116,11 @@ void __fastcall Planning_Redraw(void)
 #else
 		if (house->Is_Ally(PlayerPtr)) {
 #endif
+#if defined(YR_X64_DX11)
+			Draw_Plan_Node_At(node, i);
+#else
 			Planning_Draw_Node(node);
+#endif
 		}
 	}
 	int count = Technos.Count();
@@ -3000,9 +3140,18 @@ void __fastcall Planning_Redraw(void)
 void __fastcall Draw_Filled_Unit_Waypoints(TechnoClass * techno);
 
 // FUNCTION: GAMEMD 0x0063B150
+#if defined(YR_X64_DX11)
+static void Planning_Draw_All_Policy(bool extra);
 void __fastcall Planning_Draw_All(void)
 {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Planning_Draw_All_Policy(Extra_Planning_Paths());
+}
+static void Planning_Draw_All_Policy(bool extra)
+#else
+void __fastcall Planning_Draw_All(void)
+#endif
+{
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && !defined(YR_X64_DX11)
 	const bool extra = Extra_Planning_Paths();
 #endif
 	int nodes = PlanningNodeClass::Unknown1.Count();
@@ -3249,6 +3398,13 @@ void __fastcall Draw_Filled_Unit_Waypoints(TechnoClass * techno)
 
 // FUNCTION: GAMEMD 0x0063C690
 void __fastcall Planning_Draw_Node(PlanningNodeClass * node)
+#if defined(YR_X64_DX11)
+{
+	Draw_Plan_Node_At(node, -1);
+}
+
+static void Draw_Plan_Node_At(PlanningNodeClass* node, int slot)
+#endif
 {
 	Point2D pixel = node->Lead_Pixel();
 	int frame = -1;
@@ -3281,7 +3437,11 @@ void __fastcall Planning_Draw_Node(PlanningNodeClass * node)
 			Planning_Draw_Midpoint(start, pixel, color);
 		}
 	}
+#if defined(YR_X64_DX11)
+	Draw_Plan_Head(*node, slot, color);
+#else
 	node->Draw_Lead_Box(color);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x0063CA80
@@ -3556,6 +3716,10 @@ void __fastcall Planning_Draw_Dashed_Thick_Line(Point2D p1, Point2D p2, int widt
 
 // FUNCTION: GAMEMD 0x0063DB20
 // ?Is_Point_Within@?$TRect@H@@QBE_NABV?$TPoint2D@H@@@Z
+
+#if defined(YR_X64_DX11)
+#include "game/render_planning.inc"
+#endif
 
 // TEMPLATE: GAMEMD 0x0063DC80
 // ?Clear@?$DynamicVectorClass@PAVEventClass@@@@UAEXXZ

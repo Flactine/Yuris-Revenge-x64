@@ -141,7 +141,7 @@ bool Claim(FootClass& unit,int kind,TechnoClass& target,Coord protect) {
     if (!Active(h) || unit.AIJob.id || h->AIJobs.next==UINT64_MAX || !Live(&target)) return false;
     auto& j=unit.AIJob;const int cursor=j.cursor,epoch=j.assault_epoch;
     j={++h->AIJobs.next,kind,h->Fetch_ID(),Frame,Frame,target.Fetch_ID(),unit.Get_Coord().X,unit.Get_Coord().Y,
-        protect.X,protect.Y,cursor,unit.Get_Coord().X,unit.Get_Coord().Y,epoch};
+        protect.X,protect.Y,cursor,unit.Get_Coord().X,unit.Get_Coord().Y,epoch,0};
     unit.AITaskTarget=&target;
     if (kind==2) reserved[j.target].insert(&unit);else if (kind==1) ++supporting[j.owner];
     Trace(&unit,1,0,j.target);return true;
@@ -369,6 +369,16 @@ static void Release(FootClass& unit,int reason,bool stop) {
     }
     Retire(unit);
 }
+static void SendDefender(FootClass& unit,BuildingClass& site) {
+    auto& job=unit.AIJob;
+    job.garrisonIssued=1;
+    const auto id=job.id;
+    const YR::ECS::CallbackRegistration token(unit,TargetTracker);
+    Trace(&unit,2,0,job.target);
+    unit.Assign_Destination(&site,true);
+    if (!token.Current(TargetTracker) || job.id!=id || unit.AITaskTarget!=&site) return;
+    unit.QueueMission(unit.Fetch_RTTI()==RTTI_INFANTRY ? MISSION_CAPTURE:MISSION_ENTER,true);
+}
 static bool Maintain(FootClass& unit) {
     auto& j=unit.AIJob;if (!j.id) return false;
     if (!Active(unit.House) || unit.House->Fetch_ID()!=j.owner || unit.Team || !Live(&unit) || unit.MindControlledBy) {
@@ -387,14 +397,28 @@ static bool Maintain(FootClass& unit) {
     auto* target=unit.AITaskTarget;
     if (j.kind==2) {
         auto* b=target && target->Fetch_RTTI()==RTTI_BUILDING ? static_cast<BuildingClass*>(target):nullptr;
-        if (!b || !Site(*b,*unit.House) || target->Fetch_ID()!=j.target || Frame-j.progress>=1800) {
+        if (!b || !Site(*b,*unit.House) || target->Fetch_ID()!=j.target) {
             Release(unit,4,true);return false;
         }
-        const bool arrived=b->BunkerLinkedItem==&unit || (unit.IsInLimbo && unit.Transporter==b);
+        bool arrived=b->BunkerLinkedItem==&unit || (unit.IsInLimbo && unit.Transporter==b);
+        if (!arrived && unit.IsInLimbo && unit.Fetch_RTTI()==RTTI_INFANTRY) {
+            // Garrisoned infantry are stored in the local roster rather than
+            // in a transport's passenger list. Only inspect this site's seats.
+            for (int i=0;i<b->Occupants.Count();++i) if (b->Occupants[i]==&unit) {arrived=true;break;}
+        }
         if (arrived) {Release(unit,5,false);return false;}
-        if (unit.IsInLimbo) return true;
-        if (unit.NavCom && unit.NavCom!=b) {Release(unit,6,false);return false;}
-        if (!unit.NavCom) {unit.Assign_Destination(b);unit.QueueMission(unit.Fetch_RTTI()==RTTI_INFANTRY ? MISSION_CAPTURE:MISSION_ENTER,false);Trace(&unit,2,0,j.target);}
+        // A factory owns the paid unit while fabricating or waiting for the
+        // door. Its exit waypoint is not an order overriding the garrison.
+        if (unit.IsInLimbo) {j.progress=Frame;return true;}
+        if (Frame-j.progress>=1800) {Release(unit,4,true);return false;}
+        if (!j.garrisonIssued) {
+            if (!unit.HasAnyLink()) SendDefender(unit,*b);
+            return true;
+        }
+        const auto mission=unit.Fetch_RTTI()==RTTI_INFANTRY ? MISSION_CAPTURE:MISSION_ENTER;
+        if (unit.NavCom!=b || (unit.Get_Mission()!=mission && unit.MissionQueue!=mission)) {
+            Release(unit,6,false);return false;
+        }
         return true;
     }
     if (j.kind==4) {
@@ -466,7 +490,7 @@ static bool Stock(FootClass& unit) {
         const auto zone=Map.Get_Cell_Zone(&from,own->MZone,unit.IsOnBridge);
         if (zone>=0 && Map.Get_Cell_Zone(&to,own->MZone,b->IsOnBridge)!=zone) continue;
         if (!Claim(unit,2,*b,b->Get_Coord())) continue;
-        unit.Assign_Destination(b);unit.QueueMission(unit.Fetch_RTTI()==RTTI_INFANTRY ? MISSION_CAPTURE:MISSION_ENTER,false);return true;
+        SendDefender(unit,*b);return true;
     }
     return false;
 }
@@ -504,6 +528,32 @@ void FootTick(FootClass& unit) {
     if (!Idle(unit)) return;
     if (!Support(unit) && !Stock(unit)) Assault(unit);
 }
+FootClass* StartDefender(BuildingClass& producer,const TechnoTypeClass& type) {
+    auto* house=producer.House;
+    const auto category=type.Fetch_RTTI();
+    if (!house || house->Is_Human_Player() || !house->IsStarted || !producer.Class ||
+        producer.Class->ToBuild!=category || producer.Factory || producer.IsInLimbo || !producer.IsActive ||
+        producer.Strength<=0 || producer.Deactivated || producer.MissionQueue==MISSION_DECONSTRUCTION ||
+        producer.MissionQueue==MISSION_CONSTRUCTION || type.Naval ||
+        (category!=RTTI_INFANTRYTYPE && category!=RTTI_UNITTYPE)) return nullptr;
+    auto** lane=house->AI_Production_Slot(category,false);
+    const bool tank=category==RTTI_UNITTYPE;
+    if (!lane || *lane || (tank ? house->BuildUnit!=UNIT_NONE : house->BuildInfantry!=INFANTRY_NONE) ||
+        house->Factory_Producing_This(&type)) return nullptr;
+
+    // A garrison request is one ordinary production offer. Starting a
+    // separate player/sidebar queue here buys the same defender twice.
+    const YR::ECS::CallbackRegistration token(producer,TargetTracker);
+    if (tank) house->BuildUnit=UnitType(type.Fetch_Heap_ID());
+    else house->BuildInfantry=InfantryType(type.Fetch_Heap_ID());
+    producer.Factory_AI();
+    auto* f=token.Current(TargetTracker) && producer.House==house ? producer.Factory : nullptr;
+    auto* object=f ? f->Get_Object() : nullptr;
+    const bool accepted=object && object->House==house && object->TClass==&type && object->Is_Foot();
+    // A parallel producer must not pick up this same one-off request.
+    if (!accepted || *lane!=f) house->Clear_AI_Mobile_Request(&type);
+    return accepted ? static_cast<FootClass*>(object) : nullptr;
+}
 void HouseTick(HouseClass& h) {
     Diagnostics::Flush();
     if (config.mode==2 && h.AIJobs.repairTask) {
@@ -533,22 +583,19 @@ void HouseTick(HouseClass& h) {
     }
     for (int i=0;i<plan->count;++i) {
         const auto entry=plan->entries[i];if (!Needs(*b,*plan,entry.type)) continue;
-        const bool tank=b->Class->Bunker;const auto category=tank ? RTTI_UNITTYPE:RTTI_INFANTRYTYPE;
+        const bool tank=b->Class->Bunker;
         const auto* type=tank ? static_cast<TechnoTypeClass*>(UnitTypes[entry.type]):static_cast<TechnoTypeClass*>(InfantryTypes[entry.type]);
         const int lane=tank ? 3:1;
         if (!type || h.AIProduction[lane] || (tank ? h.BuildUnit!=UNIT_NONE:h.BuildInfantry!=INFANTRY_NONE) ||
             h.Can_Build(type,false,false)<=0 || !Budget(h,3,(std::max)(0,type->Cost_Of(&h)),0,false,(plan->roles&1)!=0,b->Fetch_ID())) return;
-        const auto result=h.Begin_Production(category,entry.type,type->Naval,false);
-        Receipt(h,3,result==PROD_OK);
-        if (result!=PROD_OK) {Trace(nullptr,4,int(result),b->Fetch_ID());return;}
-        auto* factory=h.AIProduction[lane] ? h.AIProduction[lane]:(tank ? h.UnitFactory:h.InfantryFactory);
-        auto* product=factory ? factory->Get_Object():nullptr;
-        if (product && product->Is_Foot() && product->House==&h && product->TClass==type) {
-            auto& f=*static_cast<FootClass*>(product);
-            if (Claim(f,2,*b,b->Get_Coord())) {
-                if (tank) h.BuildUnit=UnitType(entry.type);else h.BuildInfantry=InfantryType(entry.type);
-                h.AIJobs.garrison_frame=Frame;Trace(&f,4,0,b->Fetch_ID());
-            }
+        const YR::ECS::CallbackRegistration target(*b,TargetTracker);
+        auto* producer=type->Who_Can_Build_Me(false,true,true,&h);
+        auto* product=producer ? StartDefender(*producer,*type) : nullptr;
+        Receipt(h,3,product!=nullptr);
+        if (!target.Current(TargetTracker)) return;
+        if (!product) {Trace(nullptr,4,int(PROD_CANT),b->Fetch_ID());return;}
+        if (Site(*b,h) && Claim(*product,2,*b,b->Get_Coord())) {
+            h.AIJobs.garrison_frame=Frame;Trace(product,4,0,b->Fetch_ID());
         }
         return;
     }

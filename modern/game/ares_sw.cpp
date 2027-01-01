@@ -510,6 +510,10 @@ static bool Ranged(SuperClass const &sw, Cell const &cell, Coverage *coverage = 
         if (!own && obj->Fetch_RTTI() == RTTI_BUILDING && !Online(*static_cast<BuildingClass *>(obj))) continue;
         int range = own ? type.DesignatorRange : type.InhibitorRange;
         float radius = float(range < 0 ? type.SightRange : range);
+        // A zero range disables this source, including its own cell. In
+        // particular an aircraft over a hostile base must not qualify as a
+        // zero-radius SW.AnyDesignator for a defensive UnitDelivery.
+        if (radius <= 0 || obj->Deactivated || obj->IsUnderEMP()) continue;
         Cell center = obj->Center_Coord().As_Cell();
         if (coverage) {
             coverage->Sources.push_back({center,radius,!own});

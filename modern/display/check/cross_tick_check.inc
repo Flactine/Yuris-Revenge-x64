@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included by present_queue_check.cpp. No game, timing benchmark or user input.
 // Run a real sidebar button through the normal producer without asking
-// the presenter for a context. The temporary surfaces die inside the loan.
-bool CheckInputSidebar(bool warp)
+// the presenter for a context. The button outlives its predecessor's return.
+template<class Finish>
+bool CheckInputSidebar(bool warp, const Finish& finish)
 {
     constexpr int w = 16, h = 12;
     const Rect bounds(0, 0, w, h);
@@ -40,10 +41,20 @@ bool CheckInputSidebar(bool warp)
     const auto ink = static_cast<const unsigned short*>(ui.Get_Translate_Table())[1];
     CHECK(ink != 0x07e0);
     {
+        const auto generation = RenderDevicePublication::Read().generation;
+        const auto active = Pending_Battle_Work();
+        CHECK(generation && active && !Game_Sprite_Capture_Device(false));
+        const auto input = SpriteDetail::ProducerCapture::Read(true);
+        CHECK(input.device == (warp ? 0 : generation) && input.Current(true) == !warp && !input.Current());
+        CHECK(active == Pending_Battle_Work() && published.publication.Detached());
         SidebarInputScope buttons(true);
         CHECK((sidebarInput == &buttons) == !warp);
         CHECK(Try_Queue_Input_Button(side, ui, shape, 0, {2, 3}, bounds) == !warp);
         CHECK(bool(sidebarPips) == !warp && RasterStart::pending && Sprite_Raster_In_Flight());
+        CHECK(finish());
+        CHECK(!published.publication.Detached() && !Sprite_Raster_In_Flight());
+        CHECK(Game_Sprite_Capture_Device(false) == input.device && input.Current() == !warp);
+        CHECK((sidebarInput == &buttons) == !warp && bool(sidebarPips) == !warp);
     }
     CHECK(!sidebarInput && !sidebarPips && !side.Is_Locked());
     const auto* raw = static_cast<const unsigned short*>(side.Lock());
@@ -51,6 +62,75 @@ bool CheckInputSidebar(bool warp)
     const auto stride = side.Stride() / 2;
     const bool correct = raw[3 * stride + 2] == (warp ? 0x07e0 : ink) && raw[3 * stride + 3] == 0x07e0;
     CHECK(side.Unlock() && correct);
+    return true;
+}
+
+// Exercise the same deferred fill, native blit and preflight/commit boundary
+// used by the tactical view. The old and new publications share both surfaces.
+bool CheckProducerCommit(DSurface& visible)
+{
+    const auto generation = Game_Sprite_Capture_Device(false);
+    CHECK(generation && generation == RenderDevicePublication::Read().generation);
+    CHECK(&visible == VisibleSurface && !batch.frameActive && !published.publication.Detached());
+    const Rect bounds = visible.Get_Rect(), mark(3, 2, 2, 1);
+    DSurface composite(bounds.Width, bounds.Height);
+    ZBuffer depth(bounds);
+    ABuffer alpha(bounds);
+    struct Restore {
+        DSurface* old;
+        ZBuffer* depth;
+        ABuffer* alpha;
+        ~Restore() {
+            Clear_Batch();
+            CompositeSurface = old;
+            DepthBuffer = depth;
+            AlphaBuffer = alpha;
+        }
+    } restore{CompositeSurface, DepthBuffer, AlphaBuffer};
+    CompositeSurface = &composite;
+    DepthBuffer = &depth;
+    AlphaBuffer = &alpha;
+    CHECK(composite.Fill(0xf800));
+    {
+        SpriteFrameScope owner(true);
+        CHECK(owner && batch.frameActive && batch.capture.device == generation && batch.capture.Current());
+        {
+            SpriteFrameScope nested(true);
+            CHECK(!nested && batch.capture.device == generation);
+        }
+        CHECK(Try_Queue_Fill(composite, mark, 0x07e0) && batch.pending.size() == 1);
+        {
+            SpriteCopyScope obsolete(&visible, bounds, &composite, bounds);
+            CHECK(obsolete.Copy_Visible_Base());
+            const auto base = published.publication.Version();
+            {
+                SpriteCopyScope replacement(&visible, bounds, &composite, bounds);
+                CHECK(replacement.Copy_Visible_Base());
+                replacement.Commit();
+            }
+            const auto newer = published.publication.Version();
+            CHECK(newer != base && published.commands.size() == 1);
+            obsolete.Commit();
+            CHECK(published.publication.Version() == newer && published.commands.size() == 1);
+        }
+        // Lose the GPU between preparing a new base and publishing its
+        // deferred fill. Repair the CPU image without relabelling the draw.
+        CHECK(Try_Queue_Fill(composite, mark, 0x001f));
+        SpriteCopyScope deviceLoss(&visible, bounds, &composite, bounds);
+        CHECK(deviceLoss.Copy_Visible_Base());
+        Release_Sprite_Device();
+        CHECK(!batch.capture.device && !batch.CanPublish());
+        deviceLoss.Commit();
+        CHECK(batch.pending.empty() && published.commands.empty() && !published.incomplete.Is_Valid());
+    }
+    CHECK(!batch.frameActive && !batch.capture.world && !visible.Is_Locked());
+    const auto* raw = static_cast<const unsigned short*>(Lock_Frame_Copy(visible, {0,0}));
+    CHECK(raw);
+    const auto row = mark.Y * (visible.Stride() / 2);
+    const bool repaired = raw[row + mark.X] == 0x001f && raw[row + mark.X + 1] == 0x001f &&
+        raw[row + mark.X + 2] == 0xf800;
+    CHECK(visible.Unlock() && repaired);
+    std::puts("PASS CPU producer scope, same-address nested publication and mid-blit device loss pixel repair.");
     return true;
 }
 
@@ -166,13 +246,18 @@ bool CheckCrossTick(DSurface& source, BattlePresentTail& tail, const Begin& begi
     // must not collect a replacement posted before the next input boundary.
     CHECK(begin() && tail.PassTo(next));
     const auto beforeDevice = accepted;
+    const auto& returns = display.overlap.returns;
+    const auto urgent = returns.At(BattleBarrier::CpuAccess);
     ID3D11Device* device{};
     ID3D11DeviceContext* context{};
     CHECK(Get_Game_D3D11_Device(device, context) && device && context);
     CHECK(clean() && accepted == beforeDevice && !changes.previousRevision && !published.uploaded);
     CHECK(begin());
     const auto replacement = Pending_Battle_Work();
-    next.Finish();
+    CHECK(returns.At(BattleBarrier::CpuAccess) == urgent + 1);
+    const auto beforeStale = returns.At(BattleBarrier::Scene);
+    next.Finish(BattleBarrier::Scene);
+    CHECK(returns.At(BattleBarrier::Scene) == beforeStale);
     CHECK(tail.CanContinue() && Pending_Battle_Work() == replacement && RasterStart::pending);
     RasterStart::Release(true);
     CHECK(!p.World_Raster_Busy() && p.World_Raster_Active());
@@ -207,27 +292,34 @@ bool CheckCrossTick(DSurface& source, BattlePresentTail& tail, const Begin& begi
         CHECK(!unrelated.Local());
         BattlePresentScope input(true, &next);
         CHECK(input.Local() && display.overlap.inputs == inputs + 1 && next);
-        CHECK(CheckInputSidebar(warp));
-        CHECK(RasterStart::pending && p.World_Raster_Busy() && Sprite_Raster_In_Flight());
-        input.Present(&extra);
-        CHECK(!extra && accepted == beforeInput);
-        const auto beforeTimer = reads;
-        Request_Cursor_Present();
-        CHECK(Handle_Game_Present_Timer(window, presentTimer) && reads == beforeTimer);
-        next.Finish();
-        CHECK(clean() && accepted == beforeInput + 1 && framePending.load());
+        const auto finishInput = [&]() -> bool {
+            CHECK(RasterStart::pending && p.World_Raster_Busy() && Sprite_Raster_In_Flight());
+            input.Present(&extra);
+            CHECK(!extra && accepted == beforeInput);
+            const auto beforeTimer = reads;
+            Request_Cursor_Present();
+            CHECK(Handle_Game_Present_Timer(window, presentTimer) && reads == beforeTimer);
+            next.Finish();
+            CHECK(clean() && accepted == beforeInput + 1 && framePending.load());
+            return true;
+        };
+        CHECK(CheckInputSidebar(warp, finishInput));
     }
+    std::puts("PASS independent CPU command survives old world return without borrowing a D3D context.");
     CHECK(begin() && tail.PassTo(next));
     const auto beforeDrop = accepted;
     Forget_Sprite_Surface(&source);
     CHECK(clean() && accepted == beforeDrop && !published.surface.load());
     next.Finish();
     CHECK(begin() && tail.PassTo(next));
-    const auto beforeReady = accepted;
+    const auto beforeReady = accepted, readyReturns = returns.notBusy;
+    const auto lateInput = returns.At(BattleBarrier::Input);
     RasterStart::Release(true);
     BattlePresentScope input(true, &next);
+    CHECK(returns.notBusy == readyReturns + 1 && returns.At(BattleBarrier::Input) == lateInput);
     CHECK(input.Local() && !next && clean() && accepted == beforeReady + 1);
     CHECK(display.overlap.inputs == inputs + 1);
     std::puts("PASS next input scope, sidebar recording/fallback, unrelated surface release, primary destruction and eager return.");
+    if (!warp) CHECK(CheckProducerCommit(source));
     return true;
 }

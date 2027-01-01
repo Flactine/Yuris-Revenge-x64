@@ -71,6 +71,13 @@ inline Rect Tile_Area(Tactical& map, Cell id)
     return {at.X - ISO_TILE_PIXEL_W / 2, at.Y + TacticalRect.Y, ISO_TILE_PIXEL_W, ISO_TILE_PIXEL_H};
 }
 
+inline TerrainWork::Projection Terrain_Projection(const Tactical& map) noexcept
+{
+    const auto& x = map.PixelToCoordMatrix[0];
+    const auto& y = map.PixelToCoordMatrix[1];
+    return {{x.X, x.Y, x.Z, x.W, y.X, y.Y, y.Z, y.W}};
+}
+
 struct TerrainOrigin {
     int x, y, columns, rows;
 };
@@ -111,12 +118,12 @@ struct TerrainSample {
 };
 
 template<ECS::GroundPass Pass, class Visit>
-void Walk_Terrain(Tactical& map, const Rect& area, Visit visit)
+void Walk_Terrain(Tactical& map, const Rect& area, Visit visit, int damage = -1)
 {
     const int width = Map.PlayRect.Width, height = Map.PlayRect.Height;
     const auto* work = TerrainWork::Current(TacticalRect);
     const auto* early = work && work->Camera(map.TacPixelX, map.TacPixelY)
-        ? work->Strip(Pass, area, width, height) : nullptr;
+        ? work->Scan(Pass, area, width, height, Terrain_Projection(map), damage) : nullptr;
     const auto live = [&] {
         const auto origin = Terrain_Origin(map, area);
         return ECS::TerrainBand::Make(Pass, origin.x, origin.y, origin.columns, origin.rows,
@@ -168,11 +175,8 @@ void Prepare_Terrain(Tactical& map, More more) noexcept
             const auto at = Mask_Origin(map, id);
             out = {id.X, id.Y, at.X, at.Y, Tile_Area(map, id)};
             return true;
-        });
-    if (plan->Pending() && (map.LastTacPixelX != map.TacPixelX || map.LastTacPixelY != map.TacPixelY) && more())
-        plan->PrepareBands(Map.PlayRect.Width, Map.PlayRect.Height, [&](const Rect& area) {
-            return Terrain_Origin(map, area);
-        });
+        }, Map.PlayRect.Width, Map.PlayRect.Height, Terrain_Projection(map),
+        [&](const Rect& area) { return Terrain_Origin(map, area); });
 }
 
 } // namespace YR::Display

@@ -52,28 +52,36 @@ bool TerrainCost()
     batch.rows.emplace_back();
     for (int i = 0; i < 15215; ++i)
         batch.Queue({{i % 64, 0, 1, 1, 0, 0, 0, 0, 0, SceneRasterMode::Terrain}, {&tile}});
-    batch.terrain.Save(batch, &tile, &composite, view);
-    // Compare the same real detach/prepare/commit with and without a stale
-    // destination identity. No pixel copy or GPU submission in this fixture.
-    for (bool stale : {true, false}) {
+    {
+        SpriteCopyScope copy(&composite, view, &tile, view);
+        copy.Commit();
+    }
+    // Same commands, no CPU blit or GPU work. Invalidate just the mapping
+    // proof in the last case, keeping destination hints and pixels identical.
+    enum class Case { Stale, Clean, Revalidate };
+    for (auto kind : {Case::Stale, Case::Clean, Case::Revalidate}) {
+        const bool stale = kind == Case::Stale;
+        const bool revalidate = kind == Case::Revalidate;
         double detach = 0, prepare = 0, attach = 0;
         for (int i = 0; i < 128; ++i) {
             auto start = CostClock::now();
             if (Begin_Terrain_Frame(view, false)) return false;
             detach += ElapsedUs(start);
-            if (batch.MayTouch(&composite)) return false;
+            if (batch.MayTouch(&composite) || batch.terrain.detachedTiles != 15215 ||
+                batch.Mirror(batch.pending.back()).surface) return false;
             if (stale) batch.targets.Add(&composite);
+            if (revalidate) batch.terrain.Changed_From(0);
             start = CostClock::now();
             SpriteCopyScope copy(&composite, view, &tile, view);
             prepare += ElapsedUs(start);
             start = CostClock::now();
             copy.Commit();
             attach += ElapsedUs(start);
-            if (!batch.MayTouch(&composite) || batch.pending.size() != 15215 ||
-                batch.pending.back().mirror.surface != &composite) return false;
+            if (!batch.MayTouch(&composite) || batch.pending.size() != 15215 || batch.terrain.forwarded != 15215 ||
+                batch.Mirror(batch.pending.back()).surface != &composite) return false;
         }
-        std::printf("C3 stale=%d detach/prepare/attach_us=%.3f/%.3f/%.3f\n",
-            int(stale), detach / 128, prepare / 128, attach / 128);
+        std::printf("C3 stale=%d detach/prepare/attach_us=%.3f/%.3f/%.3f revalidate=%d\n",
+            int(stale), detach / 128, prepare / 128, attach / 128, int(revalidate));
     }
     batch.frameActive = false;
     Clear_Batch();

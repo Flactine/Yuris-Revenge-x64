@@ -36,7 +36,7 @@ function Find-ImageSection($Sections, [long]$Rva, [long]$Length) {
     throw "Import data outside the image sections at RVA $Rva."
 }
 
-function Assert-X64Image([IO.FileStream]$Stream, [Collections.IDictionary]$Runtime, [switch]$Dll) {
+function Assert-X64Image([IO.FileStream]$Stream, [Collections.IDictionary]$Runtime, [switch]$Dll, [switch]$StaticMedia) {
     $reader = [IO.BinaryReader]::new($Stream, [Text.Encoding]::ASCII, $true)
     try {
         if ($Stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5a4d) {
@@ -117,7 +117,8 @@ function Assert-X64Image([IO.FileStream]$Stream, [Collections.IDictionary]$Runti
                 $end = [Array]::IndexOf($bytes, [byte]0)
                 if ($end -le 0) { throw "Invalid import name: $($Stream.Name)" }
                 $name = [Text.Encoding]::ASCII.GetString($bytes, 0, $end)
-                if ($name -match '^(avcodec|avformat|avutil|swresample|swscale|avfilter|avdevice|postproc)(?:-\d+)?\.dll$') {
+                if ($name -match '^(?:lib)?(avcodec|avformat|avutil|swresample|swscale|avfilter|avdevice|postproc)(?:-\d+)?\.dll$') {
+                    if ($StaticMedia) { throw "Static game unexpectedly requires $name." }
                     $hasFFmpeg = $true
                     if (!$Runtime.Contains($name)) {
                         throw "$([IO.Path]::GetFileName($Stream.Name)) requires $name, missing from the selected FFmpeg runtime."
@@ -126,7 +127,7 @@ function Assert-X64Image([IO.FileStream]$Stream, [Collections.IDictionary]$Runti
             }
             if (!$terminated) { throw "Unterminated import directory: $($Stream.Name)" }
         }
-        if (!$Dll -and !$hasFFmpeg) { throw 'Game has no FFmpeg imports. Rebuild with FFmpeg_ROOT set.' }
+        if (!$Dll -and !$StaticMedia -and !$hasFFmpeg) { throw 'Game has no FFmpeg imports. Rebuild with FFmpeg_ROOT set.' }
     } finally {
         $reader.Dispose()
     }
@@ -223,14 +224,28 @@ if (!$FFmpegRoot) {
 }
 
 $sdk = Get-LocalPath $FFmpegRoot
-$bin = Join-Path $sdk 'bin'
 $runtime = [ordered]@{}
-foreach ($component in 'avcodec', 'avformat', 'avutil', 'swresample', 'swscale') {
-    $dlls = @(Get-ChildItem -LiteralPath $bin -Filter "$component-*.dll" -File)
-    if ($dlls.Count -ne 1) {
-        throw "Expected exactly one $component runtime DLL in $bin."
+$staticMedia = Test-Path -LiteralPath "$sdk/yr-static.txt" -PathType Leaf
+if ($staticMedia) {
+    # An executable built without codecs also imports zero FFmpeg DLLs.
+    # Require the hash-bound record produced by the static game target.
+    $mediaReceipt = "$exe.ffmpeg-static.sha256"
+    if (![IO.File]::Exists($mediaReceipt) -or [IO.File]::ReadAllText($mediaReceipt).Trim() -ne $verifiedHash) {
+        throw 'Missing or mismatched static FFmpeg verification record. Rebuild yr_game_x64 with the static SDK.'
     }
-    $runtime[$dlls[0].Name] = $dlls[0]
+    $copyFiles = 'gamemd_x64.exe'
+    $mediaNote = 'Bink video and Ogg audio are built into the game. See ffmpeg/BUILD.txt for the source and rebuild instructions.'
+} else {
+    $bin = Join-Path $sdk 'bin'
+    foreach ($component in 'avcodec', 'avformat', 'avutil', 'swresample', 'swscale') {
+        $dlls = @(Get-ChildItem -LiteralPath $bin -Filter "$component-*.dll" -File)
+        if ($dlls.Count -ne 1) {
+            throw "Expected exactly one $component runtime DLL in $bin."
+        }
+        $runtime[$dlls[0].Name] = $dlls[0]
+    }
+    $copyFiles = 'gamemd_x64.exe and the FFmpeg DLLs'
+    $mediaNote = 'Keep the bundled AMD64 FFmpeg DLLs alongside gamemd_x64.exe for Bink playback.'
 }
 $ffmpegLicense = Join-Path $sdk 'LICENSE.txt'
 $sdkName = Split-Path -Leaf $sdk
@@ -242,7 +257,7 @@ Build label: $Version
 FFmpeg SDK: $sdkName
 
 1. Unzip the package with Extract All.
-2. Copy gamemd_x64.exe and the FFmpeg DLLs into a separate local test copy of
+2. Copy $copyFiles into a separate local test copy of
    your legally installed Yuri's Revenge game directory.
 3. Open that test directory in File Explorer and double-click gamemd_x64.exe.
 
@@ -250,7 +265,7 @@ Optional Simplified Chinese lighting HUD (Home): copy zh-CN/stringtable98.llf
 into the game directory. If occupied, use another free stringtable00.llf to
 stringtable99.llf slot. Missing labels use built-in English.
 
-Keep the bundled AMD64 FFmpeg DLLs alongside gamemd_x64.exe for Bink playback.
+$mediaNote
 See FFmpeg-LICENSE.txt for the license included with the FFmpeg SDK.
 "@
 $readmeBytes = [Text.Encoding]::UTF8.GetBytes(($readme -replace '\r?\n', "`r`n") + "`r`n")
@@ -259,7 +274,7 @@ $source = [IO.File]::OpenRead($exe)
 $binaries = [ordered]@{}
 $temporary = $null
 try {
-    Assert-X64Image $source $runtime
+    Assert-X64Image $source $runtime -StaticMedia:$staticMedia
     foreach ($dll in $runtime.Values) {
         $binary = [IO.File]::OpenRead($dll.FullName)
         $binaries[$dll.Name] = $binary
@@ -291,8 +306,14 @@ try {
             } finally {
                 $license.Dispose()
             }
-            foreach ($notice in @('LICENSE', 'COPYING.md')) {
-                $license = [IO.File]::OpenRead((Join-Path $repo $notice))
+            $notices = [ordered]@{ 'LICENSE' = "$repo/LICENSE"; 'COPYING.md' = "$repo/COPYING.md" }
+            if ($staticMedia) {
+                $notices['ffmpeg/BUILD.txt'] = "$sdk/yr-static.txt"
+                $notices['ffmpeg/build-ffmpeg-static.sh'] = "$sdk/build-ffmpeg-static.sh"
+                $notices['ffmpeg/build-ffmpeg-static.ps1'] = "$repo/tools/build-ffmpeg-static.ps1"
+            }
+            foreach ($notice in $notices.Keys) {
+                $license = [IO.File]::OpenRead($notices[$notice])
                 try {
                     $expected[$notice] = Add-CheckedEntry $archive $notice $license
                 } finally {
@@ -337,6 +358,7 @@ try {
         BuildDate = $buildDate
         Version = $Version
         ExecutableSHA256 = $expected['gamemd_x64.exe'].Hash
+        StaticMedia = $staticMedia
     }
 } finally {
     foreach ($binary in $binaries.Values) { $binary.Dispose() }

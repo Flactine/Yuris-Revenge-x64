@@ -293,9 +293,11 @@ bool Verify(const DXGI_ADAPTER_DESC1* expected, bool upload)
     auto* mask = published.shroud.Resolve(*device, *context, Width, Height);
     CHECK(target && mask && shroudUploadBytes == (upload ? Count : 0));
     CHECK(Compare(*device, *context, *target.Get(), false) && Compare(*device, *context, *mask, true));
-    // Seed the queue's cached device as a live capture would. Release_Sprite_Device
-    // must drop it before the very first read on a new device.
-    batch.checkedDevice = device;
+    // Seed only the published numeric identity. Release_Sprite_Device must
+    // clear it before the very first read on a replacement device.
+    const auto generation = RenderDevicePublication::Read().generation;
+    CHECK(generation);
+    batch.capture.device = generation;
     return true;
 }
 
@@ -309,7 +311,8 @@ bool RemoveLocalDevice(const DXGI_ADAPTER_DESC1& expected)
     ID3D11Device* device;
     ID3D11DeviceContext* context;
     CHECK(display.presenter.Get_Device(device, context) && device == local->wrapped.Get() &&
-        device == batch.checkedDevice.Get() && CheckAdapter(*device, &expected));
+        batch.capture.device && batch.capture.device == RenderDevicePublication::Read().generation &&
+        CheckAdapter(*device, &expected));
     ComPtr<IUnknown> actual, created;
     CHECK(SUCCEEDED(local->bridge->GetD3D12Device(IID_PPV_ARGS(&actual))) &&
         SUCCEEDED(local->owner.As(&created)) && actual.Get() == created.Get());
@@ -335,6 +338,7 @@ bool Frame(const char* name, const DXGI_ADAPTER_DESC1* expected, bool upload, Re
     auto& presenter = display.presenter;
     presenter.attempts = 0;
     const bool reset = injectReset || loss != Removal::None;
+    const auto previousDevice = batch.capture.device;
     unsigned reads = 0;
     bool verified = false;
     bool removed = false;
@@ -354,7 +358,7 @@ bool Frame(const char* name, const DXGI_ADAPTER_DESC1* expected, bool upload, Re
             ++reads;
             const bool failing = reset && reads == 1;
             const bool fresh = !published.uploaded && !published.changes.previousRevision &&
-                !display.presenter.Retains_Sprite_Scene() && !batch.checkedDevice;
+                !display.presenter.Retains_Sprite_Scene() && !batch.capture.device;
             consume(frame);
             // Read back the old target too. Map completes this draw before
             // retiring the 11-on-12 device, with no outstanding draw to flush.
@@ -374,22 +378,35 @@ bool Frame(const char* name, const DXGI_ADAPTER_DESC1* expected, bool upload, Re
         }
         return read;
     });
+    ID3D11Device* currentDevice{};
+    ID3D11DeviceContext* currentContext{};
+    CHECK(display.presenter.Get_Device(currentDevice, currentContext));
+    const auto generation = RenderDevicePublication::Read().generation;
     if (loss != Removal::None) {
         std::printf("  draw=0x%08lX draw_then_present=0x%08lX retry=0x%08lX attempts=%u replacement=%p\n",
             static_cast<DWORD>(presenter.firstDraw), static_cast<DWORD>(presenter.firstResult),
-            static_cast<DWORD>(presenter.lastResult), presenter.attempts, static_cast<void*>(batch.checkedDevice.Get()));
+            static_cast<DWORD>(presenter.lastResult), presenter.attempts, static_cast<void*>(currentDevice));
         // The runtime can diagnose removal at draw or at the following Present.
         CHECK(removed && !Sprite_Raster_In_Flight());
         CHECK((loss != Removal::Present && presenter.firstDraw == DXGI_ERROR_DEVICE_REMOVED) ||
             (loss != Removal::Redraw && presenter.firstDraw == S_OK));
-        CHECK(presenter.firstResult == DXGI_ERROR_DEVICE_REMOVED && batch.checkedDevice.Get() != local->wrapped.Get());
+        CHECK(presenter.firstResult == DXGI_ERROR_DEVICE_REMOVED && currentDevice != local->wrapped.Get());
         CHECK(local->wrapped->GetDeviceRemovedReason() == DXGI_ERROR_DEVICE_REMOVED);
     }
     CHECK(size.cx == Width && size.cy == Height && verified && !injectReset && reads == (reset ? 2u : 1u));
     CHECK(presenter.attempts == reads && presenter.lastResult == S_OK);
-    CHECK(!VisibleSurface->Is_Locked() && batch.checkedDevice && batch.checkedDevice->GetDeviceRemovedReason() == S_OK);
+    CHECK(!VisibleSurface->Is_Locked() && currentDevice->GetDeviceRemovedReason() == S_OK &&
+        generation && batch.capture.device == generation);
+    CHECK(!reset || (previousDevice && generation != previousDevice));
     CHECK(display.window == MainWindow && !IsWindowVisible(MainWindow) && !display.recovery.rebuild &&
         !display.recovery.retryAt && display.lastFailure == S_OK && bool(display.hardware.next) == !expected);
+    // The CPU capture query carries no COM pointer or context lease. WARP
+    // can present the retained scene, but cannot authorize GPU capture.
+    if (!local) {
+        const auto eligible = expected ? generation : 0;
+        CHECK(Game_Sprite_Capture_Device(false) == eligible && Game_Sprite_Capture_Device(true) == eligible);
+        CHECK(batch.capture.device == generation && currentDevice->GetDeviceRemovedReason() == S_OK);
+    }
     std::printf("  scene=%d mask=%d mismatches=0 mask_upload=%zu reads=%u\n", Count, Count, shroudUploadBytes, reads);
     return true;
 }
@@ -432,7 +449,7 @@ bool DelayedSubtitle(Retry fail = Retry::None)
         ++reads;
         presenter.sourceReleased = false;
         Set_Battle_Presentation({{Width, Height}, {Width, Height}, {0,0,Width,Height}, {0,0,Width,Height}});
-        line[0] = retry && reads == 1 ? 0x001f : 0xf800;
+        line[0] = retry && reads > 1 ? 0x001f : 0xf800;
         line[1] = 0x07e0;
         Set_Battle_Hud(line, sizeof(line), {0,0,2,1}, BattleHud::SubtitleSlot);
         const bool read = Read_Window_Frame([&](const auto& frame) {
@@ -480,7 +497,7 @@ bool DelayedSubtitle(Retry fail = Retry::None)
     CHECK(display.overlays.released == before.released + !retry && display.overlays.composed == before.composed + !retry);
     CHECK(display.overlays.copied == before.copied + (retry ? 0 : 4));
     std::puts(rejectRaster ? "  PASS missing raster output reattaches bar and reborrows once"
-        : retry ? "  PASS composition failure reborrows once and draws the replacement subtitle"
+        : retry ? "  PASS composition failure reborrows the base once and preserves the sealed subtitle"
                 : "  PASS primary and mouse released before world raster, recursive paint refused, subtitle preserved");
     return true;
 }
@@ -591,7 +608,11 @@ bool RunRemoval(Removal loss, bool lowPower, const DXGI_ADAPTER_DESC1& expected,
         return false;
     }
     CHECK(hr == S_OK && Publish(alpha));
-    CHECK(Frame("11-on-12-initial", &expected, true) && batch.checkedDevice.Get() == local->wrapped.Get());
+    CHECK(Frame("11-on-12-initial", &expected, true));
+    ID3D11Device* device{};
+    ID3D11DeviceContext* context{};
+    CHECK(display.presenter.Get_Device(device, context) && device == local->wrapped.Get() &&
+        batch.capture.device == RenderDevicePublication::Read().generation);
     CHECK(Frame("11-on-12-retained", &expected, false));
     CHECK(Frame(loss == Removal::Redraw ? "remove-before-redraw" :
         loss == Removal::Raster ? "remove-before-raster" : "remove-before-present", &expected, true, loss));
@@ -661,7 +682,8 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
     CHECK(!display.hardware.next && display.recovery.rebuild && display.recovery.retryAt && display.recovery.delay == 500);
     CHECK(!display.presenter.Get_Device(device, context) && !display.presenter.Retains_Sprite_Scene() &&
         display.presenter.Redraw() == E_UNEXPECTED && !published.uploaded && !published.changes.previousRevision &&
-        !batch.checkedDevice && published.shroud.Source() && published.commands.size() == 1 && !VisibleSurface->Is_Locked());
+        !batch.capture.device && !Game_Sprite_Capture_Device(false) && !Game_Sprite_Capture_Device(true) &&
+        published.shroud.Source() && published.commands.size() == 1 && !VisibleSurface->Is_Locked());
     // Hold the deadline in the future so slow test hosts exercise the same guard.
     display.recovery.retryAt = UINT64_MAX;
     const auto delayed = Present_Game_Frame(&display, MainWindow, {Width, Height}, unexpectedRead);
@@ -671,7 +693,9 @@ bool Run(const DXGI_ADAPTER_DESC1& high, const DXGI_ADAPTER_DESC1& low, ABuffer&
     CHECK(!repeated.cx && !repeated.cy && !reads && rejectedWarp == 2 &&
         display.recovery.rebuild && display.recovery.delay == 1000 &&
         !display.presenter.Get_Device(device, context) && !published.uploaded &&
-        !published.changes.previousRevision && published.shroud.Source() && published.commands.size() == 1);
+        !published.changes.previousRevision && !batch.capture.device &&
+        !Game_Sprite_Capture_Device(false) && !Game_Sprite_Capture_Device(true) &&
+        published.shroud.Source() && published.commands.size() == 1);
     std::printf("%s rejectedHardware=%u rejectedWarp=%u device released, retry deferred, snapshot retained\n",
         stage, rejectedHardware, rejectedWarp);
     fault = Fault::None;
@@ -735,6 +759,7 @@ int main(int argc, char** argv)
     if (!DAT_00B78168) return 1;
     const bool passed = local ? RunRemoval(loss, lowPower, expected, alpha) : Run(high, low, alpha);
     Stop_Game_Display();
+    if (batch.capture.device || Game_Sprite_Capture_Device(false) || Game_Sprite_Capture_Device(true)) return 1;
     if (requestRgb888 || PaletteBank888::Active()) return 1;
     local = nullptr;
     published.commands.clear();

@@ -82,6 +82,9 @@ DynamicVectorClass<CaptureManagerClass *> CaptureManagerArray;
 #include "game/extensions/counter_runtime.h"
 #include "game/extensions/slot_runtime.h"
 #include "game/extensions/unit_nearby.h"
+#if defined(YR_X64_DX11)
+#include "game/render_links.h"
+#endif
 #include <vector>
 #endif
 
@@ -731,10 +734,38 @@ void CaptureManagerClass::DrawLinks(void) const
 		}
 		if (Owner != NULL && unit != NULL && (ownerSelected || draw)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (end!=unit || origin!=Owner) {
-				if (!origin->IsVisible || !end->IsVisible || !end->TClass || origin->IsInLimbo || end->IsInLimbo) continue;
+			const bool aboard = end!=unit || origin!=Owner;
+			if (aboard && (!origin->IsVisible || !end->IsVisible || !end->TClass || origin->IsInLimbo || end->IsInLimbo)) continue;
+#if defined(YR_X64_DX11)
+			const YR::Display::LinkQuery query;
+			const auto* const controller = Owner;
+			const auto* const sourceHouse = controller->House;
+			const auto* const recipientHouse = unit->House;
+			const auto* const recipientController = unit->MindControlledBy;
+			const auto* const carriedBy = unit->Transporter;
+			const auto* const sourceCarrier = controller->Transporter;
+			const auto startPosition = origin->PositionCoord, endPosition = end->PositionCoord;
+			const int count = ControlNodes.Count();
+			// A changed list cannot advance by the old descending index.
+			const auto linked = [&] {
+				return query.Current() && controller->CaptureManager == this && controller->House == sourceHouse &&
+					Owner == controller && ControlNodes.Count() == count && ControlNodes[index] == node &&
+					node->Unit == unit && unit->House == recipientHouse && unit->MindControlledBy == recipientController &&
+					unit->Transporter == carriedBy && controller->Transporter == sourceCarrier &&
+					origin->PositionCoord == startPosition && end->PositionCoord == endPosition &&
+					(!aboard || (origin->IsVisible && end->IsVisible && end->TClass && !origin->IsInLimbo && !end->IsInLimbo));
+			};
+			if (!sourceHouse) continue;
+#endif
+			if (aboard) {
 				Coord start=origin->Fire_Coord(-1-index%5,Coord(0,0,0));
+#if defined(YR_X64_DX11)
+				if (!linked()) return;
+#endif
 				Coord target=end->Center_Coord();
+#if defined(YR_X64_DX11)
+				if (!linked()) return;
+#endif
 				target.Z+=end->TClass->LeptonMindControlOffset;
 				if (origin==end) { start=target; start.X+=128; start.Z+=128; }
 				origin->Draw_A_Link_To(start,target,Owner->House->RemapColorRGB);
@@ -742,8 +773,18 @@ void CaptureManagerClass::DrawLinks(void) const
 			}
 #endif
 			Coord target = unit->Position;
+#if defined(YR_X64_DX11)
+			const auto* const type = unit->Techno_Type_Class();
+			if (!linked()) return;
+			if (!type) continue;
+			target.Z += type->LeptonMindControlOffset;
+			const auto start = Owner->Fire_Coord(-1 - index % 5, Coord(0, 0, 0));
+			if (!linked()) return;
+			Owner->Draw_A_Link_To(start, target, sourceHouse->RemapColorRGB);
+#else
 			target.Z += unit->Techno_Type_Class()->LeptonMindControlOffset;
 			Owner->Draw_A_Link_To(Owner->Fire_Coord(-1 - index % 5, Coord(0, 0, 0)), target, Owner->House->RemapColorRGB);
+#endif
 		}
 	}
 }

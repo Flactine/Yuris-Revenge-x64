@@ -162,6 +162,7 @@ class BulletClass : public ObjectClass
             bool levelMatch;
             bool dispersed,mirrorSide; // child ordinal is independent of the parent side
             int interceptArmor; // 0 excluded, -1 unarmored, otherwise armor + 1
+            int interceptHealth; // projectile hit points, independent of the payload damage
 			int active,pass,fire,cycles,left,group,damage,retry,age,barriers,muzzle; // slot + 1 for native shots
 			bool air,lost,turned,intercepted;
 			double firepower;

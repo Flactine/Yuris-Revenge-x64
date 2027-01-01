@@ -5,6 +5,7 @@
 #include "ares_layer.h"
 #include "ecs/visible_draw.h"
 #include "ecs/mobile_projection.h"
+#include "ecs/tactical_markers.h"
 #include "ecs/vehicle_shape.h"
 #include "ecs/foreground_view.h"
 #include "ecs/progress_view.h"
@@ -25,7 +26,7 @@ static int CheckEarlyGroundView()
     int cameras{}, probes{}, budget = 1, stop = 66;
     auto bounds = [&] { ++cameras; return Area{0, 0, 100, 100}; };
     auto more = [&] { return budget-- > 0; };
-    auto sample = [&](int i, int& x, int& y) {
+    auto sample = [&](int i, int& x, int& y, int&) {
         ++probes;
         x = -4096;
         y = 15;
@@ -68,7 +69,7 @@ static int CheckEarlyGroundView()
     probes = 0;
     budget = 5;
     int visits[257]{};
-    CHECK(view.Prepare(257, camera, bounds, more, [&](int i, int& x, int& y) {
+    CHECK(view.Prepare(257, camera, bounds, more, [&](int i, int& x, int& y, int&) {
         ++probes;
         ++visits[i];
         x = i == 8 ? -2048 : -2049;
@@ -89,7 +90,7 @@ static int CheckEarlyGroundView()
     YR::ECS::RetireWorldViews();
     budget = 1;
     probes = 0;
-    CHECK(view.Prepare(257, camera, bounds, more, [&](int i, int& x, int& y) {
+    CHECK(view.Prepare(257, camera, bounds, more, [&](int i, int& x, int& y, int&) {
         ++probes;
         x = 5000;
         y = 0;
@@ -99,7 +100,7 @@ static int CheckEarlyGroundView()
     view.Reset();
     probes = 0;
     budget = 8;
-    CHECK(view.Prepare(257, camera, bounds, more, [&](int i, int& x, int& y) {
+    CHECK(view.Prepare(257, camera, bounds, more, [&](int i, int& x, int& y, int&) {
         ++probes;
         x = i == 256 ? 4000 : -4096;
         y = 15;
@@ -127,7 +128,7 @@ static int CheckObjectCamera()
     int cameras{}, samples{}, queries{};
     bool busy = true;
     const auto more = [&] { ++queries; return busy; };
-    const auto sample = [&](int i, int& x, int& y) {
+    const auto sample = [&](int i, int& x, int& y, int&) {
         ++samples;
         x = i & 1 ? -5001 : -5000;
         y = 100;
@@ -238,9 +239,11 @@ static int CheckGroundMargin()
         }
         view.Begin(count, x, y, width, height);
         for (int n = 0; n < 3; ++n) {
-            auto& p = positions[random() % count];
+            const int slot = random() % count;
+            auto& p = positions[slot];
             const Position next{random() % 16000 - 8000, random() % 16000 - 8000};
-            view.Move(p.x, p.y, next.x, next.y);
+            view.Move(p.x, p.y, next.x, next.y, slot + 1,
+                [=](int i, int n) { return i == slot && n == count; });
             p = next;
         }
         view.Begin(count, x, y, width, height);
@@ -250,10 +253,165 @@ static int CheckGroundMargin()
             if (view.Next(i) != i) {
                 CHECK(!view.Contains(p.x, p.y));
                 CHECK(p.x < x || p.x >= x + width || p.y < y || p.y >= y + height);
-            } else if (!view.Contains(p.x, p.y)) view.Exclude(i);
+            } else if (!view.Contains(p.x, p.y)) view.Exclude(i, i + 1);
         }
     }
     std::puts("PASS shrinkable ground margin, four edges, corner, exact viewport and 16384 movement/camera batches.");
+    return 0;
+}
+
+static int CheckTacticalMarkers()
+{
+    using Index = YR::ECS::TacticalMarkers;
+    YR::ECS::MarkerDemand demand{{YR::ECS::WorldLifetime(), 3}, false, true};
+    Index roles;
+    constexpr int n = 257;
+    CHECK(!roles.Begin(Index::Minimum - 1, demand) && !roles.Begin(65537, demand));
+    CHECK(roles.Begin(n, demand));
+    for (int i = 0; i < n; ++i) roles.Idle(i, i + 1);
+    CHECK(roles.Begin(n, demand) && roles.Next(0) == n);
+    int reads{};
+    roles.Wake(65, n, [&](int i) { ++reads; return i == 64; });
+    CHECK(reads == 1 && roles.Next(0) == 64 && roles.Next(65) == n);
+    roles.Append(n);
+    CHECK(roles.Next(65) == n && roles.Matches(n + 1, demand));
+    roles.Erase(2, n + 1);
+    CHECK(roles.Next(0) == 63 && roles.Next(64) == n - 1);
+    roles.Wake(65, n, [&](int i) { ++reads; return i == 63; });
+    CHECK(reads == 3 && !roles.Active()); // shifted hint, no index scan
+    CHECK(roles.Begin(n, demand) && roles.Next(0) == 0);
+    roles.Idle(4, 5);
+    roles.Idle(90, 5 + 2048);
+    roles.Wake(5, n, [&](int i) { ++reads; return i == 4; });
+    CHECK(!roles.Active() && reads == 5);
+    CHECK(roles.Begin(n, demand));
+    roles.Idle(0, 100);
+    roles.Idle(1, -1);
+    CHECK(roles.Next(0) == 1);
+    demand.psychic = true;
+    CHECK(roles.Begin(n, demand) && roles.Next(0) == 0);
+    roles.Idle(0, 100);
+    demand.controlsSelf = false;
+    CHECK(roles.Begin(n, demand) && !roles.Next(0));
+    roles.Idle(0, 100);
+    ++demand.viewer.player;
+    CHECK(roles.Begin(n, demand) && !roles.Next(0));
+    roles.Idle(0, 100);
+    YR::ECS::RetireWorldViews();
+    roles.Wake(100, n, [&](int) { ++reads; return true; });
+    CHECK(reads == 5 && !roles.Active() && !roles.Begin(n, demand));
+    demand.viewer.world = YR::ECS::WorldLifetime();
+    CHECK(roles.Begin(65536, demand));
+    roles.Idle(65535, 100);
+    CHECK(roles.Next(65535) == 65536);
+    roles.Wake(100, 65536, [](int i) { return i == 65535; });
+    CHECK(roles.Next(65535) == 65535);
+    roles.Append(65536);
+    CHECK(!roles.Active());
+
+    // Compare sparse visits with native order through a mixed stream of
+    // admissions, withdrawals, births, shifted hints and roster changes.
+    std::vector<unsigned> ids(n);
+    std::vector<bool> needed(n);
+    unsigned id = 0, state = 304793;
+    for (auto& value : ids) value = ++id;
+    const auto roll = [&] { state = state * 1664525u + 1013904223u; return state >> 8; };
+    for (unsigned step = 0; step < 8192; ++step) {
+        const int count = int(ids.size());
+        const int slot = int(roll() % count);
+        if (!(step % 5) && count > 192) {
+            ids.erase(ids.begin() + slot);
+            needed.erase(needed.begin() + slot);
+            roles.Erase(slot, count);
+        } else if (!(step % 3) && count < 320) {
+            ids.push_back(++id);
+            needed.push_back(false);
+            roles.Append(count);
+        } else {
+            needed[slot] = !needed[slot];
+            if (needed[slot]) roles.Wake(int(ids[slot]), count, [&](int i) { return ids[i] == ids[slot]; });
+        }
+        CHECK(roles.Begin(int(ids.size()), demand));
+        int next = roles.Next(0);
+        for (int i = 0; i < int(ids.size()); ++i) {
+            if (needed[i]) CHECK(next == i);
+            if (next != i) continue;
+            if (!needed[i]) roles.Idle(i, int(ids[i]));
+            next = roles.Next(i + 1);
+        }
+        CHECK(next == int(ids.size()));
+    }
+    std::puts("PASS tactical marker order, 8192 roster edits, wake collisions, policy, viewer, world and capacity.");
+    return 0;
+}
+
+static int CheckGroundReentry()
+{
+    struct Area { int X, Y, Width, Height; };
+    GroundView view;
+    constexpr int count = 257;
+    int reads{}, matches{};
+    const auto outside = [&](int i, int& x, int& y, int& id) {
+        ++reads;
+        x = y = 9000;
+        id = i + 1;
+        return true;
+    };
+    const auto prepare = [&] {
+        return view.Prepare(count, ObjectCamera{0, 0, 128, 72}, [] { return Area{0, 0, 128, 72}; },
+            [] { return true; }, outside);
+    };
+    const auto verify = [&](int slot, int size) { ++matches; return slot == 64 && size == count; };
+    CHECK(prepare() && reads == count && view.Next(0) == count);
+    view.Move(9000, 9000, 128, 71, 65, verify);
+    CHECK(!matches && view.Next(0) == count && !view.Contains(128, 71));
+    view.Move(128, 71, 127, 71, 65, verify);
+    CHECK(matches == 1 && view.Next(0) == 64 && view.Next(65) == count);
+    CHECK(!prepare() && reads == count);
+    view.Move(127, 71, 9000, 9000, 65, verify);
+    view.Exclude(64, 65);
+    view.Move(9000, 9000, 0, 0, 65, verify);
+    CHECK(matches == 2 && view.Next(0) == 64 && view.Next(65) == count);
+
+    // Same count, but the earlier hint now belongs to a different object.
+    view.Reset();
+    CHECK(prepare());
+    view.SwapAdjacent(63);
+    view.Move(9000, 9000, 0, 0, 65, [&](int i, int n) {
+        ++matches;
+        return i == 63 && n == count;
+    });
+    CHECK(matches == 3 && !view.Active());
+    CHECK(prepare());
+    view.Insert(3, count);
+    view.Move(9000, 9000, 0, 0, 65, verify);
+    CHECK(matches == 4 && !view.Active());
+    CHECK(prepare());
+    view.Erase(64, count);
+    view.Insert(64, count - 1);
+    view.Move(9000, 9000, 0, 0, 65, verify);
+    CHECK(matches == 4 && !view.Active()); // a fresh unclassified slot
+
+    // A duplicate occurrence, a bucket collision, unknown keys and an old
+    // map must all fail closed before even asking the owner for a slot.
+    for (int other : {65, 65 + 2048}) {
+        CHECK(view.Begin(count, 0, 0, 128, 72));
+        view.Exclude(64, 65);
+        view.Exclude(65, other);
+        view.Move(9000, 9000, 0, 0, 65, verify);
+        CHECK(matches == 4 && !view.Active());
+    }
+    CHECK(prepare());
+    view.Move(9000, 9000, 0, 0, 0, verify);
+    CHECK(matches == 4 && !view.Active());
+    CHECK(prepare());
+    YR::ECS::RetireWorldViews();
+    view.Move(9000, 9000, 0, 0, 65, verify);
+    CHECK(matches == 4 && !view.Active());
+    CHECK(prepare());
+    view.Move(9000, 9000, 0, 0, 65, verify);
+    CHECK(matches == 5 && view.Next(0) == 64 && view.Next(65) == count);
+    std::puts("PASS keyed ground reentry, unchanged neighbors, slot drift, duplicates, collisions and retirement.");
     return 0;
 }
 
@@ -624,7 +782,7 @@ static int CheckMobileProjection()
         CHECK(first.Active() && !plan.Prepared());
         for (int i = 0; i < int(Plan::Limit) + 5; ++i) {
             const auto native = [&]() { pixel = {i, 0}; return true; };
-            CHECK(plan.Center(key, slot(i), Coord{i, 0, 0}, pixel, native));
+            CHECK(plan.Center(key, slot(i), Coord{i, 0, 0}, Coord{i, 0, 0}, pixel, native));
         }
         CHECK(plan.Candidates() == Plan::Limit);
         Plan::Draw nested(&plan, key);
@@ -639,12 +797,12 @@ static int CheckMobileProjection()
     {
         Plan::Draw second(&plan, key);
         CHECK(second.Active());
-        CHECK(plan.Center(key, slot(4), Coord{4, 0, 0}, pixel, fallback) && !live && pixel.X == 4);
-        CHECK(plan.Center(key, slot(3), Coord{3, 0, 0}, pixel, fallback) && live == 1);
-        CHECK(plan.Center(key, slot(20), Coord{20, 0, 0}, pixel, fallback) && live == 2);
+        CHECK(plan.Center(key, slot(4), Coord{4, 0, 0}, Coord{4, 0, 0}, pixel, fallback) && !live && pixel.X == 4);
+        CHECK(plan.Center(key, slot(3), Coord{3, 0, 0}, Coord{3, 0, 0}, pixel, fallback) && live == 1);
+        CHECK(plan.Center(key, slot(20), Coord{20, 0, 0}, Coord{20, 0, 0}, pixel, fallback) && live == 2);
         auto collision = slot(4);
         collision.id += Plan::Limit;
-        CHECK(plan.Center(key, collision, Coord{4, 0, 0}, pixel, fallback) && live == 3);
+        CHECK(plan.Center(key, collision, Coord{4, 0, 0}, Coord{4, 0, 0}, pixel, fallback) && live == 3);
         CHECK(plan.Reused() == 1);
     }
     CHECK(mobileProjectionTotals.reusedCached == 1);
@@ -658,12 +816,12 @@ static int CheckMobileProjection()
         CHECK(third.Active());
         // The later collision displaced the first slot. A rejected center
         // still writes its native coordinates and is not a visible hint.
-        CHECK(plan.Center(key, slot(4), Coord{4, 0, z}, pixel, fallback) && live == 4);
-        CHECK(!plan.Center(key, slot(20), Coord{20, 0, z}, pixel, fallback) && live == 4);
+        CHECK(plan.Center(key, slot(4), Coord{4, 0, z}, Coord{4, 0, z}, pixel, fallback) && live == 4);
+        CHECK(!plan.Center(key, slot(20), Coord{20, 0, z}, Coord{20, 0, z}, pixel, fallback) && live == 4);
         CHECK(pixel.X == 20 && pixel.Y == -128 && plan.Candidates() == 1);
         auto different = key;
         ++different.order;
-        CHECK(plan.Center(different, slot(20), Coord{20, 0, z}, pixel, fallback) && live == 5);
+        CHECK(plan.Center(different, slot(20), Coord{20, 0, z}, Coord{20, 0, z}, pixel, fallback) && live == 5);
     }
     CHECK(mobileProjectionTotals.reused == 2 && mobileProjectionTotals.reusedCached == 1);
     const auto before = reads;
@@ -673,7 +831,7 @@ static int CheckMobileProjection()
     CHECK(reads == before && !plan.Prepared());
     {
         Plan::Draw owner(&plan, key);
-        CHECK(owner.Active() && plan.Center(key, slot(1), Coord{1, 0, z}, pixel, fallback));
+        CHECK(owner.Active() && plan.Center(key, slot(1), Coord{1, 0, z}, Coord{1, 0, z}, pixel, fallback));
     }
     plan.Prepare(key, more, read, project); // no budget
     Plan::Draw expired(&plan, key);
@@ -683,7 +841,170 @@ static int CheckMobileProjection()
     RetireWorldViews();
     Plan::Draw retired(&plan, key);
     CHECK(!retired.Active());
+    {
+        // A displaced virtual center and its native position have distinct
+        // lifetimes. Reuse pixels only when the current virtual center agrees.
+        Plan offset;
+        auto k = key;
+        k.viewer.world = WorldLifetime();
+        int projected = 0, fallbackCalls = 0;
+        Coord anchor{4, 0, 0}, center{20, 0, 0};
+        const auto ready = [] { return true; };
+        const auto sample = [&](Plan::Slot, Plan::Origin& p) {
+            p = {anchor.X, anchor.Y, anchor.Z};
+            return true;
+        };
+        const auto preparePoint = [&](Plan::Origin p) {
+            ++projected;
+            return Plan::Point{p.x - k.x, -p.z, true};
+        };
+        const auto drawPoint = [&] {
+            ++fallbackCalls;
+            pixel = {center.X - k.x, -center.Z};
+            return true;
+        };
+        offset.Prepare(k, ready, sample, preparePoint);
+        {
+            Plan::Draw draw(&offset, k);
+            CHECK(draw.Active() && offset.Center(k, slot(4), anchor, center, pixel, drawPoint));
+        }
+        ++k.tick;
+        offset.Prepare(k, ready, sample, preparePoint);
+        {
+            Plan::Draw draw(&offset, k);
+            CHECK(draw.Active() && offset.Center(k, slot(4), anchor, center, pixel, drawPoint));
+            CHECK(offset.Reused() == 1 && projected == 0 && fallbackCalls == 1 && pixel.X == 20);
+        }
+        ++k.tick;
+        offset.Prepare(k, ready, sample, preparePoint);
+        center.X = 21; // a callback changes the offset after preparation
+        {
+            Plan::Draw draw(&offset, k);
+            CHECK(offset.Center(k, slot(4), anchor, center, pixel, drawPoint));
+            CHECK(!offset.Reused() && projected == 0 && fallbackCalls == 2 && pixel.X == 21);
+        }
+        ++k.tick;
+        ++anchor.Z; // same X/Y, but the raw position's altitude changed
+        center.Z = anchor.Z;
+        offset.Prepare(k, ready, sample, preparePoint);
+        {
+            Plan::Draw draw(&offset, k);
+            CHECK(offset.Center(k, slot(4), anchor, center, pixel, drawPoint));
+            CHECK(!offset.Reused() && projected == 1 && fallbackCalls == 3 && pixel.Y == -1);
+        }
+        ++k.tick;
+        ++k.x;
+        offset.Prepare(k, ready, sample, preparePoint);
+        {
+            Plan::Draw draw(&offset, k);
+            CHECK(offset.Center(k, slot(4), anchor, center, pixel, drawPoint));
+            CHECK(offset.Reused() == 1 && projected == 2 && fallbackCalls == 3 && pixel.X == 20);
+        }
+    }
+    {
+        Plan effects;
+        auto k=key;
+        k.viewer.world=WorldLifetime();
+        int unitReads{}, effectReads{}, fallbackCalls{}, projections{};
+        const auto ready=[] { return true; };
+        const auto unitSlot=[](int i) { return Plan::Slot{2,i,i+1,3}; };
+        // Deliberately alias unit IDs: effect points must not evict units.
+        const auto effectSlot=[](int i) { return Plan::Slot{3,i,i+1,70+i%3}; };
+        const auto sample=[&](Plan::Slot s,Plan::Origin& p) {
+            (s.layer==2 ? unitReads : effectReads)++;
+            p={s.index,0,0};
+            return true;
+        };
+        const auto preparePoint=[&](Plan::Origin p) {
+            ++projections;
+            return Plan::Point{p.x-k.x,-p.z,p.z<100};
+        };
+        const auto fill=[&](bool effect,int i) {
+            const auto native=[&] { ++fallbackCalls; pixel={i-k.x,0}; return true; };
+            return effects.Center(k,effect ? effectSlot(i) : unitSlot(i),Coord{i,0,0},Coord{i,0,0},pixel,native,effect);
+        };
+        effects.Prepare(k,ready,sample,preparePoint);
+        {
+            Plan::Draw draw(&effects,k);
+            // Effects arrive first in native order but retain a separate cap.
+            for (unsigned i=0;i<Plan::EffectLimit+3;++i) CHECK(fill(true,int(i)));
+            for (unsigned i=0;i<Plan::Limit;++i) CHECK(fill(false,int(i)));
+            CHECK(effects.Candidates()==Plan::Limit && effects.EffectCandidates()==Plan::EffectLimit);
+        }
+        ++k.tick;
+        int budget=1;
+        effects.Prepare(k,[&] { return budget-->0; },sample,preparePoint);
+        CHECK(unitReads==Plan::Batch && !effectReads && effects.Prepared()==Plan::Batch);
+        {
+            Plan::Draw draw(&effects,k);
+            const int before=fallbackCalls;
+            CHECK(fill(false,0) && fallbackCalls==before);
+            CHECK(fill(true,0) && fallbackCalls==before+1);
+            for (int i=1;i<3;++i) CHECK(fill(true,i));
+        }
+        ++k.tick;
+        unitReads=effectReads=0;
+        const auto unitBefore=mobileProjectionTotals;
+        const auto effectBefore=effectProjectionTotals;
+        effects.Prepare(k,ready,sample,preparePoint);
+        CHECK(unitReads==1 && effectReads==3 && effects.Prepared()==4 && !projections);
+        {
+            Plan::Draw draw(&effects,k);
+            const int before=fallbackCalls;
+            CHECK(fill(false,0) && fallbackCalls==before);
+            for (int i=0;i<3;++i) CHECK(fill(true,i));
+            CHECK(fallbackCalls==before && effects.Reused()==4);
+            auto replaced=effectSlot(0);
+            replaced.id+=Plan::EffectLimit;
+            CHECK(effects.Center(k,replaced,Coord{},Coord{},pixel,[&] { ++fallbackCalls; return true; },true));
+            CHECK(fallbackCalls==before+1); // same native ordinal, new identity
+            CHECK(effects.Center(k,effectSlot(1),Coord{1,0,1},Coord{1,0,1},pixel,
+                [&] { ++fallbackCalls; pixel={1,-1}; return true; },true));
+            CHECK(fallbackCalls==before+2 && pixel.Y==-1); // moved after preparation
+        }
+        CHECK(mobileProjectionTotals.sampled==unitBefore.sampled+1 &&
+            mobileProjectionTotals.prepared==unitBefore.prepared+1 &&
+            mobileProjectionTotals.cached==unitBefore.cached+1 &&
+            mobileProjectionTotals.reused==unitBefore.reused+1 &&
+            mobileProjectionTotals.reusedCached==unitBefore.reusedCached+1);
+        CHECK(effectProjectionTotals.sampled==effectBefore.sampled+3 &&
+            effectProjectionTotals.prepared==effectBefore.prepared+3 &&
+            effectProjectionTotals.cached==effectBefore.cached+3 &&
+            effectProjectionTotals.reused==effectBefore.reused+3 &&
+            effectProjectionTotals.reusedCached==effectBefore.reusedCached+3);
+        ++k.tick;
+        ++k.x;
+        effects.Prepare(k,ready,sample,preparePoint);
+        CHECK(projections>0);
+        {
+            Plan::Draw draw(&effects,k);
+            const int before=fallbackCalls;
+            CHECK(fill(true,2) && fallbackCalls==before && pixel.X==2-k.x);
+            auto changed=k;
+            ++changed.order;
+            CHECK(effects.Center(changed,effectSlot(2),Coord{2,0,0},Coord{2,0,0},pixel,
+                [&] { ++fallbackCalls; return true; },true) && fallbackCalls==before+1);
+        }
+        effects.Retire();
+        CHECK(!effects.Candidates() && !effects.EffectCandidates());
+        effects.Prepare(k,ready,sample,preparePoint);
+        {
+            Plan::Draw draw(&effects,k);
+            CHECK(fill(true,0));
+        }
+        ++k.tick;
+        effects.Prepare(k,ready,[](Plan::Slot,Plan::Origin& p) { p={0,0,128}; return true; },preparePoint);
+        {
+            Plan::Draw draw(&effects,k);
+            const auto before=fallbackCalls;
+            CHECK(!effects.Center(k,effectSlot(0),Coord{0,0,128},Coord{0,0,128},pixel,
+                [&] { ++fallbackCalls; return true; },true));
+            CHECK(fallbackCalls==before && pixel.Y==-128 && !effects.EffectCandidates());
+        }
+    }
+    std::puts("PASS unit-first preparation, separate effect capacity/hash, three kinds, budget, motion, camera, replacement and retirement.");
     std::puts("PASS mobile slots, caps, budget, stationary hits, altitude, collisions, rejection, nesting and retirement.");
+    std::puts("PASS displaced center reuse, changed offset, altitude and camera reprojection.");
     return 0;
 }
 
@@ -1177,6 +1498,7 @@ int main(int argc, char** argv)
     }
     if (argc == 2 && !std::strcmp(argv[1], "--vehicle-frame")) return CheckVehicleFrame();
     if (argc == 2 && !std::strcmp(argv[1], "--mobile-view")) return CheckMobileProjection();
+    if (argc == 2 && !std::strcmp(argv[1], "--tactical-markers")) return CheckTacticalMarkers();
     if (argc == 2 && !std::strcmp(argv[1], "--foreground")) {
         CHECK(CheckRenderWalk() == 0);
         CHECK(CheckForeground() == 0);
@@ -1186,6 +1508,7 @@ int main(int argc, char** argv)
     }
     if (argc == 2 && !std::strcmp(argv[1], "--ground-view")) {
         CHECK(CheckGroundView() == 0);
+        CHECK(CheckGroundReentry() == 0);
         CHECK(CheckEarlyGroundView() == 0);
         CHECK(CheckObjectCamera() == 0);
         return CheckGroundMargin();
@@ -1193,6 +1516,7 @@ int main(int argc, char** argv)
     if (argc != 1) return 2;
     CHECK(CheckVehicleFrame() == 0);
     CHECK(CheckMobileProjection() == 0);
+    CHECK(CheckTacticalMarkers() == 0);
     CHECK(CheckRenderWalk() == 0);
     CHECK(CheckSelectionView() == 0);
     CHECK(CheckHealthView() == 0);
@@ -1205,6 +1529,7 @@ int main(int argc, char** argv)
     CHECK(CheckSpriteView() == 0);
     CHECK(CheckPublicationView() == 0);
     CHECK(CheckGroundView() == 0);
+    CHECK(CheckGroundReentry() == 0);
     CHECK(CheckEarlyGroundView() == 0);
     CHECK(CheckObjectCamera() == 0);
     CHECK(CheckGroundMargin() == 0);

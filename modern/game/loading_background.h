@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "ares_ui.h"
+#include "debug_log.h"
 #include "gpu_page_art.h"
 #include <algorithm>
 #include <memory>
@@ -29,6 +30,8 @@ inline bool DrawPagePCX(Surface& target, const char* file, Point2D origin, const
 		dest.X = (tw - dest.Width) / 2;
 		dest.Y = (th - dest.Height) / 2;
 	}
+	YR::DebugLog::Write("loading: PCX source=%dx%d canvas=%dx%d display=%dx%d at=%d,%d", w, h,
+		target.Get_Width(), target.Get_Height(), dest.Width, dest.Height, dest.X, dest.Y);
 	if (auto* page = PageCapture::For(&target)) return Page_Bitmap(*page, dest, *image);
 	PageCommands software;
 	if (!Page_Bitmap(software, dest, *image)) return false;

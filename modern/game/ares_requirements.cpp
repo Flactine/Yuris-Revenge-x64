@@ -326,7 +326,8 @@ int SpyLab::StolenMoney(int available) const
 
 bool SpyVeteran(HouseClass const &owner, TechnoTypeClass const &type)
 {
-    if (!type.IsTrainable || (!owner.SpyVeterancy && !owner.WarFactoryInfiltrated)) return false;
+    if (!type.IsTrainable || (!owner.SpyVeterancy && !owner.WarFactoryInfiltrated && !owner.BarracksInfiltrated))
+        return false;
     switch (type.Fetch_RTTI()) {
         case RTTI_UNITTYPE:
             if (type.Naval) return owner.SpyVeterancy & NavalRank;
@@ -334,11 +335,21 @@ bool SpyVeteran(HouseClass const &owner, TechnoTypeClass const &type)
             // products (native queue or local line) share aircraft training.
             if (GameExtensions::Airport::Restricted(type)) return owner.SpyVeterancy & AircraftRank;
             return owner.WarFactoryInfiltrated || (owner.SpyVeterancy & VehicleRank);
-        case RTTI_INFANTRYTYPE: return owner.SpyVeterancy & InfantryRank;
+        case RTTI_INFANTRYTYPE: return owner.BarracksInfiltrated || (owner.SpyVeterancy & InfantryRank);
         case RTTI_AIRCRAFTTYPE: return owner.SpyVeterancy & AircraftRank;
-        case RTTI_BUILDINGTYPE: return owner.SpyVeterancy & BuildingRank;
+        case RTTI_BUILDINGTYPE:
+            return (owner.SpyVeterancy & BuildingRank)
+                || (owner.WarFactoryInfiltrated && !type.Naval && type.UndeploysInto);
         default: return false;
     }
+}
+
+void ApplySpyTraining(HouseClass const &owner, TechnoClass &product)
+{
+    // Factory orders can predate the infiltration. Recheck at delivery, but
+    // never replace a higher academy rank or train a captured product.
+    if (product.House == &owner && product.Veterancy.Experience < 1 && product.TClass &&
+        SpyVeteran(owner, *product.TClass)) product.Veterancy.Set_Veteran(true);
 }
 
 TechnoTypeClass const *PickVirtualBoon(HouseClass &owner, BuildingTypeClass const &type)

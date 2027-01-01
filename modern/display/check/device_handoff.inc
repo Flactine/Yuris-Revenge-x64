@@ -44,6 +44,8 @@ HRESULT Create(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driver, HMODULE software, 
         SUCCEEDED(removed->owner.As(&created)) && underlying.Get() == created.Get());
     CHECK(removed->owner->GetDeviceRemovedReason() == S_OK && originalDevice->GetDeviceRemovedReason() == S_OK);
     const auto originalPublication = RenderDevicePublication::Read().generation;
+    const auto producer = SpriteDetail::ProducerCapture::Read(false);
+    CHECK(producer.Current() && producer.device == originalPublication);
     CHECK(originalPublication);
 
     const bool wasHeld = RasterStart::hold;
@@ -68,6 +70,7 @@ HRESULT Create(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driver, HMODULE software, 
         CHECK(input.Local() && next.HasPreparationTime() && RasterStart::pending &&
             p.World_Raster_Busy() && Sprite_Raster_In_Flight() && published.publication.Detached());
         CHECK(!source.Is_Locked() && !borrowed && accepted == beforeFailure);
+        CHECK(producer.Current(true) && !producer.Current());
         // Remove only the D3D12 device created in this fixture process.
         // The genuine worker is still held; its join below submits it on
         // the removed device, rather than replacing output with a fake failure.
@@ -82,6 +85,10 @@ HRESULT Create(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driver, HMODULE software, 
             !published.publication.Detached() && !display.overlayFrame.Active());
         CHECK(!source.Is_Locked() && !borrowed && accepted == beforeFailure &&
             display.lastFailure == DXGI_ERROR_DEVICE_REMOVED && display.recovery.rebuild);
+        // No replacement yet. The generation is still published, but this
+        // device must already refuse both kinds of CPU recording.
+        CHECK(RenderDevicePublication::Read().generation == originalPublication &&
+            !producer.Current() && !producer.Current(true) && !Game_Sprite_Capture_Device(true));
         CHECK(!published.uploaded && !published.changes.previousRevision &&
             published.depth.size() == Width * Height && published.alpha.size() == Width * Height &&
             published.depth[Sample] == 0xffff && published.alpha[Sample] == 17);
@@ -104,6 +111,9 @@ HRESULT Create(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driver, HMODULE software, 
         RenderDevicePublication::Read().generation != originalPublication);
     CHECK(display.lastFailure == S_OK && !display.recovery.rebuild && !display.recovery.retryAt &&
         published.uploaded && published.changes.previousRevision);
+    const auto replacement = SpriteDetail::ProducerCapture::Read(false);
+    CHECK(!producer.Current(true) && !producer.Current() &&
+        replacement.device == (p.Uses_Warp() ? 0 : RenderDevicePublication::Read().generation));
     CHECK(published.depth[Sample] == 0xffff && published.alpha[Sample] == 17);
     // Match() reads the real swap buffer and checks the lit pixel, its raw
     // neighbor and the retained HUD. Sparse followups prove that restored

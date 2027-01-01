@@ -57,7 +57,7 @@
 #include "tracker.h"
 #include "warhead.h"
 #include "draw.hh"
-#if defined(YR_X64_DX11)
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/terrain_art.h"
 #endif
 #include <cstdio>
@@ -437,7 +437,7 @@ void TerrainClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
         GameExtensions::Battle::ScaleScope bScale;
         if (GameExtensions::Battle::Enabled(YR_B_SPRITE)) {
-            const auto* owner=unsigned(cellptr.Owner)<unsigned(Houses.Count()) ? Houses[cellptr.Owner] : nullptr;
+            const auto* owner=YR::Display::Terrain_Owner(cellptr);
             const auto r=GameExtensions::Battle::Sprite(YR_B_GROUND,ID,Class->Fetch_Heap_ID(),
                 shapenum,drawpoint.X,drawpoint.Y,tint,owner,this,IsCrumbling ? 1 : 0);
             if (r.value<0) return;

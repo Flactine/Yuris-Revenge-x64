@@ -25,6 +25,7 @@
 #include <algorithm>
 #include "house.h"
 #include "game/ecs/wave_turn.h"
+#include "display/unit_projection.h"
 #include "game/ecs/area_hits.h"
 #include "persistence/load_reference.h"
 #include "persistence/reference_kind.h"
@@ -95,6 +96,21 @@ static const float WaveLengthFactor[] = { 1.0f, 1.05f, 1.05f, 1.0f };
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 namespace WaveTurn = YR::ECS::WaveTurn;
 constexpr float WaveStep = WaveTurn::Step;
+
+// Test the distortion against the surface without raising the actual muzzle.
+// Both the sprite queue and the immediate raster must make the same decision.
+static int Sonic_Depth_Pixel(int z, const TechnoClass* source, const AbstractClass* target,
+	const WeaponTypeClass* weapon)
+{
+	const AbstractClass* origin = weapon && target && weapon->Effects.Reversed(target->Fetch_RTTI(),false)
+		? target : source;
+	if (origin && origin->Fetch_RTTI()==RTTI_UNIT) {
+		const auto& unit = static_cast<const UnitClass&>(*origin);
+		if (const int depth = YR::Display::HullOffset(unit))
+			z = (std::max)(z, unit.Get_Height() + depth);
+	}
+	return Tactical::Z_Lepton_To_Pixel(z);
+}
 #else
 const float WaveStep = 0.05f;
 #endif
@@ -132,7 +148,8 @@ WaveClass::WaveClass(Coord const & source_coord, Coord const & target_coord, Tec
 	int dx = source_coord.X - target_coord.X;
 	int dy = source_coord.Y - target_coord.Y;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (static_cast<long long>(dx) * dx + static_cast<long long>(dy) * dy < 240 * 240) {
+	if (type == WAVE_SONIC ? (!dx && !dy) :
+			static_cast<long long>(dx) * dx + static_cast<long long>(dy) * dy < 240 * 240) {
 		WaveEC = LaserEC = 0;
 		return;
 	}
@@ -699,8 +716,10 @@ void WaveClass::Draw_It(Point2D const & point, Rect const & cliprect) const
 			if (unsigned(WaveEC) >= phase.size()) return;
 			phase = phase.subspan(WaveEC);
 		}
+		const int depth = Type==WAVE_SONIC ? Sonic_Depth_Pixel(StartCoord.Z,Source,Target,FiringWeapon)
+			: Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
 		if (YR::Display::Try_Queue_Wave(*LogicalSurface, cliprect, TacticalRect, WaveShape,
-			WaveStartMiddle, Tactical::Z_Lepton_To_Pixel(StartCoord.Z), Type, wave, phase)) return;
+			WaveStartMiddle, depth, Type, wave, phase)) return;
 	}
 #endif
 	switch (Type) {
@@ -722,7 +741,11 @@ void WaveClass::Draw_Sonic(Point2D const & point, Rect const & cliprect)
 {
 	int y;
 	unsigned short zval;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	const int zpix = Sonic_Depth_Pixel(StartCoord.Z,Source,Target,FiringWeapon);
+#else
 	int zpix = Tactical::Z_Lepton_To_Pixel(StartCoord.Z);
+#endif
 
 	unsigned short * surfptr = (unsigned short *)LogicalSurface->Lock();
 	if (surfptr != NULL) {
@@ -1724,8 +1747,13 @@ void WaveClass::Update_Wave(void)
 
 	if (Target != NULL && Source != NULL && WaveEC != (int)(1.0 / WaveStep) && Source->TarCom == Target) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!FiringWeapon || (FiringWeapon->Range >= 0 &&
-			(Source->PositionCoord - Target->As_Coord()).Length() > FiringWeapon->Range)) {
+		// Can_Fire has already enforced the firing range. Retain the
+		// original sonic tracking distance after launch so a dive or
+		// movement on the next tick cannot cancel an in-flight pulse.
+		const double reach = FiringWeapon ? FiringWeapon->Range : -1;
+		const double tracking = Type==WAVE_SONIC ? (std::max)(reach, CELL_LEPTON_DIAG * 6.0) : reach;
+		if (!FiringWeapon || (reach >= 0 &&
+			(Source->PositionCoord - Target->As_Coord()).Length() > tracking)) {
 			IsWaveActive = false;
 			ShouldEnd = true;
 		}

@@ -161,6 +161,11 @@ bool Linked(const TechnoClass& o) { auto* state=Find(o); return state && state->
 bool Occupies(const TechnoClass& o) { auto* s=RuleFor(o); return !s || s->occupies; }
 bool Targetable(const TechnoClass& o) { auto* s=RuleFor(o); return !s || s->targetable; }
 bool Transparent(const TechnoClass& o) { auto* s=RuleFor(o); return s && s->transparent; }
+bool SkipPointer(const TechnoClass& o) {
+    const auto* s=RuleFor(o);
+    // Selectable=no on its own does not prevent attacking a targetable part.
+    return s && (s->transparent || (!s->targetable && o.TClass && !o.TClass->IsSelectable));
+}
 int Sort(const TechnoClass& o,int fallback) {
     TechnoClass* parent{};
     const auto* s=RuleFor(o,&parent);

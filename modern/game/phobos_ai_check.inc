@@ -14,6 +14,8 @@
 int __fastcall Find_Compatible_Passability_Row(int, int);
 namespace YR::Tests {
 struct AIReachability {
+    static void PlanMobile(HouseClass& house) { house.AI_Mobile(false); }
+
     static void Run(void (*check)(bool, const char *))
     {
         HouseTypeClass country("PHOBOSENEMY");

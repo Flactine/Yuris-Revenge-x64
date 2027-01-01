@@ -92,7 +92,11 @@ struct BattleHud {
     static constexpr unsigned DrawerSlot = 4;
     static constexpr unsigned RadarSlot = 5;
     static constexpr unsigned TooltipSlot = 10;
-    static constexpr unsigned CinemaTopSlot = 12;
+    // An observer replay can show production cards and the transport
+    // simultaneously. Neither may replace the other's layer or dirty bit.
+    static constexpr unsigned ProductionSlot = TooltipSlot + 1;
+    static constexpr unsigned ReplaySlot = ProductionSlot + 1;
+    static constexpr unsigned CinemaTopSlot = ReplaySlot + 1;
     static constexpr unsigned CinemaBottomSlot = CinemaTopSlot + 1;
     static constexpr unsigned CinemaPanelSlot = CinemaBottomSlot + 1;
     static constexpr unsigned SubtitleSlot = CinemaPanelSlot + 1;

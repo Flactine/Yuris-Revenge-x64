@@ -235,6 +235,7 @@ Coord BombardAim(BulletClass& b,Coord aim,bool deferred=false) {
     if (!profile) {b.Flow.active=-1;return aim;}
     if (!deferred && profile->interceptable && profile->armor[95]==0) {
         b.Flow.interceptArmor=*profile->armor ? 1+int(Armor_From_Name(profile->armor)):-1;
+        b.Flow.interceptHealth=(std::max)(0,b.Class->MaxStrength);
         TrackMarginal(b);
     }
     if (!deferred && !b.Flow.dispersed && profile->cycles && b.Flow.muzzle) CaptureShotMuzzle(b);

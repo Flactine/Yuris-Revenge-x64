@@ -227,6 +227,9 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		StructType JustBuiltStructure;
 		InfantryType JustBuiltInfantry;
 		UnitType JustBuiltUnit;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		UnitType JustBuiltShip;
+#endif
 		AircraftType JustBuiltAircraft;
 
 		int Blockage;
@@ -354,6 +357,7 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 		} Planner;
 		FactoryClass ** AI_Production_Slot(RTTIType type, bool naval);
 		void Release_AI_Production(FactoryClass const * order);
+		void Clear_AI_Mobile_Request(TechnoTypeClass const * type);
 #endif
 
 		unsigned char AircraftType_53D0;
@@ -472,6 +476,11 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 
 		StructType BuildStructure;
 		UnitType BuildUnit;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Naval and native airport units have UnitType IDs but different producers.
+		UnitType BuildShip;
+		UnitType BuildAirportUnit;
+#endif
 		InfantryType BuildInfantry;
 		AircraftType BuildAircraft;
 
@@ -699,7 +708,7 @@ class HouseClass : public AbstractClass, public IHouse, public IPublicHouse, pub
 #endif
 		FactoryClass * Factory_Producing_This(ObjectTypeClass const * object) const;
 
-		TechnoTypeClass const * Suggest_New_Object(RTTIType objectype, bool kennel=false) const;
+		TechnoTypeClass const * Suggest_New_Object(RTTIType objectype, bool naval=false) const;
 		BuildingTypeClass const * Suggest_New_Building(void) const;
 		void Recalc_Center(void);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)

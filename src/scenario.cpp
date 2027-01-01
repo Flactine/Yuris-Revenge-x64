@@ -700,9 +700,22 @@ bool Start_Scenario(char const * name, bool briefing, CampaignType campaign)
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (!transition.Begin(Session.Type) || !Read_Scenario(name)) {
+	const bool began = transition.Begin(Session.Type);
+#if defined(YR_X64_DX11)
+	// The loading manager takes its canvas and overlay positions from the
+	// current video mode. Select it before Compute_Rects / Draw, not after
+	// loading has already reduced the PCX to the shell's 800x600 surface.
+	const int previousWidth = VisibleRect.Width, previousHeight = VisibleRect.Height;
+	const bool switchedForLoading = began && !Debug_Map &&
+		(previousWidth != Options.ScreenWidth || previousHeight != Options.ScreenHeight) &&
+		Change_Display_Mode(Options.ScreenWidth, Options.ScreenHeight);
+#endif
+	if (!began || !Read_Scenario(name)) {
 #else
 	if (!Read_Scenario(name)) {
+#endif
+#if defined(YR_X64_DX11)
+		if (switchedForLoading) Change_Display_Mode(previousWidth, previousHeight);
 #endif
 		Show_Mouse();
 		if (Session.Type == GAME_INTERNET) {
@@ -906,7 +919,11 @@ void Toggle_Display_Mode(bool ingame)
 			Change_Display_Mode(Options.ScreenWidth, Options.ScreenHeight);
 		}
 	} else {
+#if defined(YR_X64_DX11)
+		if (VisibleRect.Width != Options.ShellWidth || VisibleRect.Height != Options.ShellHeight) {
+#else
 		if (VisibleRect.Width != Options.ShellWidth && VisibleRect.Height != Options.ShellHeight) {
+#endif
 			DebugString("Toggle display mode back to shell res\n");
 			Change_Display_Mode(Options.ShellWidth, Options.ShellHeight);
 		}
@@ -3217,8 +3234,60 @@ TechnoTypeClass const *StartRoster::Pick(long long spent, long long budget) cons
 
 TechnoTypeClass const *StartRoster::Base(HouseClass const &owner)
 {
-	if (owner.Class->StartWithConstructionYard) return owner.FirstBuildableFromArray(Rule->BuildConst);
+	const auto *cfg = YR::Spawn::Current();
+	const bool withYard = cfg ? cfg->startWithConstructionYard.value_or(owner.Class->StartWithConstructionYard)
+	                          : owner.Class->StartWithConstructionYard;
+	if (withYard) return owner.FirstBuildableFromArray(Rule->BuildConst);
 	return owner.Get_First_Ownable(Rule->BaseUnit);
+}
+
+TechnoClass *StartRoster::SpawnBase(HouseClass &owner, Coord const &waypoint)
+{
+	auto const *type = Base(owner);
+	if (!type) {
+		YR::DebugLog::Write("start: no eligible base for country=%s side=%d BuildConst=%d",
+			owner.Class->Name(), int(owner.Class->Side), int(Rule->BuildConst.Count()));
+		return nullptr;
+	}
+	auto *obj = static_cast<TechnoClass *>(type->Create_One_Of(&owner));
+	if (!obj) return nullptr;
+	Coord place = waypoint;
+	auto *yard = obj->RTTI == RTTI_BUILDING ? static_cast<BuildingClass *>(obj) : nullptr;
+	if (yard) {
+		// Start points denote the center, building coordinates the foundation origin.
+		auto cell = waypoint.As_Cell();
+		cell.X -= (yard->Class->Width() - 1) / 2;
+		cell.Y -= (yard->Class->Height(false) - 1) / 2;
+		if (Map.In_Local_Radar(cell)) place = Map[cell].Center_Coord();
+		yard->Set_Mission(MISSION_GUARD);
+	}
+	if (!obj->Unlimbo(place, DIR_N) && !Scan_Place_Object(obj, place.As_Cell(), 1)) {
+		YR::DebugLog::Write("start: failed to place country=%s base=%s", owner.Class->Name(), type->Name());
+		delete obj;
+		return nullptr;
+	}
+	if (yard) {
+		// Let normal placement validate the whole footprint before initializing
+		// an already built yard. Skip only the MCV unpacking animation.
+		yard->QueueMission(MISSION_CONSTRUCTION, true);
+		++ScenarioInit;
+		yard->Enter_Idle_Mode(false, true);
+		--ScenarioInit;
+		yard->Commence();
+		yard->IsReadyToCommence = true;
+		const Cell center = yard->PositionCoord.As_Cell();
+		owner.Set_Base_Spawn_Cell(center);
+		if (!owner.Is_Human_Player()) {
+			owner.Begin_Construction();
+			if (owner.Base.Nodes.Count()) owner.Base.Nodes[0].CellID = center;
+			owner.Base.PlacementCenter = center;
+			owner.IsStarted = owner.IsAITriggersOn = owner.IsBaseBuilding = true;
+		}
+	}
+	YR::DebugLog::Write("start: house=%d country=%s base=%s cell=%d,%d aiPlan=%d",
+		int(owner.HeapID), owner.Class->Name(), type->Name(), int(obj->PositionCell.X),
+		int(obj->PositionCell.Y), int(owner.Base.Nodes.Count()));
+	return obj;
 }
 #endif
 // FUNCTION: GAMEMD 0x006886B0
@@ -3349,19 +3418,17 @@ void Create_Units(bool official)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Session.Options.Bases) {
-			auto *base = StartRoster::Base(*hptr);
-			auto *obj = base ? static_cast<TechnoClass *>(base->Create_One_Of(hptr)) : nullptr;
-			if (obj && !obj->Unlimbo(Coord(centroid), DIR_N)) {
+			auto *obj = StartRoster::SpawnBase(*hptr, Coord(centroid));
 #else
 		if (Session.Options.Bases) {
 			TechnoClass * obj = new UnitClass(hptr->Get_First_Ownable(Rule->BaseUnit), hptr);
 			if (!obj->Unlimbo(Coord(centroid), DIR_N)) {
-#endif
 				if (!Scan_Place_Object(obj, centroid, 1)) {
 					delete obj;
 					obj = NULL;
 				}
 			}
+#endif
 			if (obj != NULL) {
 				hptr->FlagHome = CELL_NONE;
 				hptr->FlagLocation = NULL;

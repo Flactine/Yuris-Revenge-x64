@@ -37,6 +37,9 @@
 #include "swizzle.h"
 #include "terrtype.h"
 #include "xmouse.h"
+#if defined(YR_X64_DX11)
+#include "game/render_planning.h"
+#endif
 
 Mouse * MouseCursor;
 
@@ -229,6 +232,10 @@ void MouseClass::AI(KeyNumType &input, Point2D const & xy)
 
 namespace {
 std::unique_ptr<unsigned char[]> cursorSheet;
+#if defined(YR_X64_DX11)
+// Owned by the same FileSystem cache as the original MOUSE.SHA.
+const ShapeSet* waypointSheet{};
+#endif
 
 // Resolve the fixed table once when a replacement is requested. Slot 86 is
 // the runtime Ares cursor, validated separately by Use_Custom on selection.
@@ -273,6 +280,13 @@ std::unique_ptr<unsigned char[]> Read_Cursor_Sheet(const char* name)
 }
 #endif
 
+#if defined(YR_X64_DX11)
+const ShapeSet* YR::Display::WaypointArt() noexcept
+{
+	return cursorSheet ? waypointSheet : MouseClass::MouseShapes;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005BDF30
 void MouseClass::One_Time(void)
 {
@@ -291,6 +305,9 @@ void MouseClass::One_Time(void)
 				MouseShapesLoaded = false;
 				if (MouseCursor) MouseCursor->Set_Cursor(Get_Mouse_Hotspot(CurrentMouseShape),
 					MouseShapes, Get_Mouse_Current_Frame(CurrentMouseShape, IsSmall));
+#if defined(YR_X64_DX11)
+				waypointSheet = static_cast<const ShapeSet*>(FileSystem::LoadFile("MOUSE.SHA", false));
+#endif
 				cursorSheet = std::move(image);
 				return;
 			}
@@ -701,6 +718,9 @@ HRESULT MouseClass::Save(IStream * stream)
 // FUNCTION: GAMEMD 0x005BE940
 void Free_Mouse_Shapes(void)
 {
+#if defined(YR_X64_DX11)
+	waypointSheet = nullptr;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (cursorSheet) {
 		if (MouseClass::MouseShapes == reinterpret_cast<ShapeSet const*>(cursorSheet.get()))

@@ -215,6 +215,18 @@ int wmain(int argc,wchar_t** argv) {
     put("AEC_ANIM_ARMOR","ArmorMultiplier.HitAnim","AEC_ANIM_THREE");
     put("AEC_ANIM_ARMOR","ArmorMultiplier.AllowWarheads","AEC_GOOD");
     put("AEC_APPLY_WH","AttachEffect.AttachTypes","AEC_ANIM_BIRTH");
+    put("ArmorTypes","AEC_RECIPIENT","none");
+    put("ArmorTypes","MissileArmor","none");
+    Rule->ArmorTypes.Read(rules);
+    const auto recipientArmor=Armor_From_Name("AEC_RECIPIENT");
+    CHECK(recipientArmor>=ARMOR_COUNT);
+    WarheadTypeClass filter("AEC_FILTER_WH");
+    put(filter.Name(),"AttachEffect.RemoveTypes","AEC_CHAIN_AFTER");
+    put(filter.Name(),"AttachEffect.AttachTypes","AEC_ANIM_BIRTH");
+    put(filter.Name(),"Verses","0%,0%,0%,0%,0%,0%,0%,0%,0%,0%,0%");
+    put(filter.Name(),"Versus.AEC_RECIPIENT","-1%");
+    CHECK(filter.Read_INI(rules) && filter.EffectsRequireVerses);
+    CHECK(filter.Versus(ARMOR_NONE)==0. && Near(filter.Versus(recipientArmor),-.01));
     put("AEC_CHAIN_WH","AttachEffect.RemoveTypes","AEC_ANIM_CHAIN,AEC_ANIM_BIRTH,AEC_ANIM_ARMOR");
     put("AEC_CHAIN_WH","AttachEffect.AttachTypes","AEC_CHAIN_AFTER");
     fx("AEC_ANIM_STACK");put("AEC_ANIM_STACK","Cumulative","yes");put("AEC_ANIM_STACK","Cumulative.MaxCount","3");
@@ -272,9 +284,55 @@ int wmain(int argc,wchar_t** argv) {
     UnitTypeClass type("AEC_UNIT");type.MaxStrength=1000;type.Cost=100;type.Armor=ARMOR_NONE;type.IsVoxel=false;
     UnitTypeClass voxelType("AEC_VOXEL");voxelType.MaxStrength=1000;voxelType.Cost=100;voxelType.IsVoxel=true;
     WeaponTypeClass gun("AEC_GUN"),spare("AEC_SPARE");gun.Range=1024;spare.Range=1536;
+    WeaponTypeClass markedGun("AEC_MARKED"),fallback("AEC_BASIC");
+    put("AEC_MARKED","AttachEffect.RequiredTypes","AEC_RANGE");
+    UnitTypeClass gat("AEC_GAT");
     BulletTypeClass shotType("AEC_PROJECTILE");
+    BulletTypeClass stinger("StingerHeatSeeker");
+    WeaponTypeClass blockedShot("RocketBlocked");
+    WarheadTypeClass interceptHit("AEC_INTERCEPT");
+    put("AudioVisual","Gravity","6");
+    put("AEC_UNIT","Interceptor","yes");
+    put("RocketBlocked","Damage","32");
+    put("RocketBlocked","Warhead","AEC_OTHER");
+    put(interceptHit.Name(),"Versus.MissileArmor","50%");
+    CHECK(interceptHit.Read_INI(rules));
+    put(stinger.Name(),"Arm","2");
+    put(stinger.Name(),"Shadow","no");
+    put(stinger.Name(),"Proximity","no");
+    put(stinger.Name(),"Ranged","yes");
+    put(stinger.Name(),"AA","yes");
+    put(stinger.Name(),"AG","yes");
+    put(stinger.Name(),"Image","StingerRocket");
+    put(stinger.Name(),"SubjectToCliffs","no");
+    put(stinger.Name(),"SubjectToElevation","no");
+    put(stinger.Name(),"SubjectToWalls","no");
+    put(stinger.Name(),"Trajectory","Missile");
+    put(stinger.Name(),"Trajectory.Missile.PreAimCoord","125,0,220");
+    put(stinger.Name(),"Trajectory.Missile.LaunchSpeed","20");
+    put(stinger.Name(),"Trajectory.Missile.Acceleration","6");
+    put(stinger.Name(),"Trajectory.Missile.ReduceCoord","no");
+    put(stinger.Name(),"RetargetRadius","5");
+    put(stinger.Name(),"Trajectory.Speed","200.0");
+    put(stinger.Name(),"Interceptable","true");
+    put(stinger.Name(),"Interceptable.DeleteOnIntercept","false");
+    put(stinger.Name(),"Strength","5");
+    put(stinger.Name(),"Armor","MissileArmor");
+    put(stinger.Name(),"Interceptable.WeaponOverride","RocketBlocked");
+    put(stinger.Name(),"Acceleration","6");
+    CHECK(stinger.Read_INI(rules));
     type.Weapons[0].Weapon=&gun;type.Weapons[1].Weapon=&spare;
     WarheadTypeClass good("AEC_GOOD"),blocked("AEC_BLOCKED"),other("AEC_OTHER");
+    blockedShot.Attack=32;blockedShot.WarheadPtr=&other;blockedShot.Bullet=&shotType;
+    UnitTypeClass ship("MJBSHIP");ship.IsTurretEquipped=true;ship.MaxSpeed=MPHType(3);
+    ship.ROT=2;ship.TurretROT=3;ship.Weapons[0].Weapon=&gun;
+    put("General","ExpandTurretRotation","yes");
+    put("AudioVisual","Turret.IdleRotate","yes");
+    put("AudioVisual","Turret.IdleRestartMin","2");put("AudioVisual","Turret.IdleRestartMax","2");
+    put("AudioVisual","Turret.IdleIntervalMin","5");put("AudioVisual","Turret.IdleIntervalMax","5");
+    put(ship.Name(),"Turret.BodyFoundation","yes");put(ship.Name(),"Turret.BodyOrientation","yes");
+    put(ship.Name(),"Turret.BodyOrientationAngle","90");put(ship.Name(),"Turret.BodyOrientationSymmetric","yes");
+    put(ship.Name(),"Turret.Restriction","120");
     WarheadTypeClass supAll("AEC_SUP_ALL"),supType("AEC_SUP_TYPE"),supGroup("AEC_SUP_GROUP"),supFalse("AEC_SUP_FALSE"),
         supEmpty("AEC_SUP_EMPTY"),supMiss("AEC_SUP_MISS"),supRevenge("AEC_SUP_REVENGE"),critical("AEC_CRITICAL"),criticalDetonate("AEC_CRIT_DETONATE");
     WarheadTypeClass chain("AEC_CHAIN_WH"),apply("AEC_APPLY_WH");
@@ -296,7 +354,8 @@ int wmain(int argc,wchar_t** argv) {
     CHECK(ArtINI.Put_String("AEC_UNIT","SHP.Scale.Max","1.25"));
     G::ConfigView config(nullptr,nullptr);
     const auto configure=[&]() {
-        CHECK(G::BeginRules(config));G::ConfigureRuleType(config,type);G::ConfigureRuleType(config,voxelType);G::FinalizeRules(config);
+        CHECK(G::BeginRules(config));G::ConfigureRuleType(config,type);G::ConfigureRuleType(config,voxelType);
+        G::ConfigureRuleType(config,gat);G::ConfigureRuleType(config,ship);G::FinalizeRules(config);
         CHECK(G::UnifiedEffect("AEC_REFLECT7"));
     };
     configure();
@@ -336,8 +395,7 @@ int wmain(int argc,wchar_t** argv) {
         std::puts("CASE scene COM and sparse map ready");
         // Advance monotonically before creating actors. A native zero-length
         // timer created in a later frame would appear live after a rewind.
-        const int sceneStart=Frame+10;
-        Frame=sceneStart;
+        Frame+=10;
         const auto place=[&](Actor& actor,int slot) {
             actor.Position=Coord(cells[slot].CellID);
             actor.Locomotion=static_cast<ILocomotion*>(new DriveLocomotionClass);
@@ -348,6 +406,8 @@ int wmain(int argc,wchar_t** argv) {
             cells[0].OccupierPtr=cells[1].OccupierPtr=nullptr;
             a.IsDown=b.IsDown=false;a.IsInLimbo=b.IsInLimbo=true;
         };
+#include "ae_flight_check.inc"
+        const int sceneStart=Frame;
         {
             Actor target(type,*owner),invoker(type,*enemy);place(target,0);place(invoker,1);
             const int before=Anims.Count();
@@ -363,6 +423,24 @@ int wmain(int argc,wchar_t** argv) {
                 while (Anims.Count()>before) {auto* art=Anims[Anims.Count()-1];CHECK(art->OwnerObject==&target);ObjectsToDelete.Delete(art);delete art;}
                 CHECK(Anims.Count()==before);
             };
+            // The warhead's add and remove lists use the signed, unrounded
+            // armor multiplier, even when the hit itself does no HP damage.
+            CHECK(G::ApplyPhobosEffect(target,"AEC_CHAIN_AFTER",-1,&invoker));
+            Hit(target,invoker,filter,1);
+            CHECK(G::HasPhobosEffect(target,"AEC_CHAIN_AFTER"));
+            CHECK(!G::HasPhobosEffect(target,"AEC_ANIM_BIRTH") && !visible());
+            type.Armor=recipientArmor;
+            Hit(target,invoker,filter,1);
+            CHECK(!G::HasPhobosEffect(target,"AEC_CHAIN_AFTER"));
+            CHECK(G::HasPhobosEffect(target,"AEC_ANIM_BIRTH") && visible());
+            removeArt("AEC_ANIM_BIRTH");
+            type.Armor=ARMOR_NONE;
+            filter.EffectsRequireVerses=false;
+            Hit(target,invoker,filter,1);
+            CHECK(G::HasPhobosEffect(target,"AEC_ANIM_BIRTH") && visible());
+            removeArt("AEC_ANIM_BIRTH");
+            filter.EffectsRequireVerses=true;
+            std::puts("PASS AE add/remove and attached art respect zero, negative custom armor and explicit bypass");
             CHECK(G::ApplyPhobosEffect(target,"AEC_ANIM_STACK",-1,&invoker));
             auto* image=visible();CHECK(image && image->Type==&animOne && image->Owner==enemy.get() && image->AnimationInvoker==&invoker);
             const int identity=image->Fetch_ID();image->Animation.Set_Stage(5);
@@ -878,6 +956,39 @@ int wmain(int argc,wchar_t** argv) {
         CHECK(G::RemovePhobosEffect(actor,"AEC_UNITS"));
     }
     std::puts("PASS production weapon range and effect target-type filtering");
+    {
+        // The ordinary and stage-based selectors must apply the same
+        // effect gate as Can_Fire, including both sides of a stage pair.
+        markedGun.WarheadPtr=fallback.WarheadPtr=&good;
+        markedGun.Bullet=fallback.Bullet=&shotType;
+        markedGun.Range=fallback.Range=1536;
+        gat.MaxStrength=1000;
+        gat.Weapons[0].Weapon=&markedGun;gat.Weapons[1].Weapon=&fallback;
+        CellClass tile;
+        tile.CellID=Cell(1,1);tile.Land=LAND_CLEAR;
+        const int length=Map.Array.Length(), slot=MAP_CELL_H+1;
+        if (length<=slot) CHECK(Map.Array.Resize(slot+1));
+        auto* old=length>slot ? Map.Array[slot] : nullptr;
+        Map.Array[slot]=&tile;
+        Actor actor(gat,*owner),target(type,*enemy);
+        target.Position=Coord(tile.CellID);
+        actor.Position=Coord(128,384,0);
+        CHECK(actor.What_Weapon_Should_I_Use(&target)==1);
+        gat.IsGattling=true;gat.WeaponStages=3;gat.TurretCount=1;gat.WeaponCount=6;
+        for (int i=0;i<3;++i) {
+            gat.Weapons[i*2].Weapon=&markedGun;
+            gat.Weapons[i*2+1].Weapon=&fallback;
+            actor.CurrentGattlingStage=i;
+            CHECK(actor.What_Weapon_Should_I_Use(&target)==i*2+1);
+            CHECK(G::ApplyPhobosEffect(target,"AEC_RANGE"));
+            CHECK(actor.What_Weapon_Should_I_Use(&target)==i*2);
+            CHECK(G::RemovePhobosEffect(target,"AEC_RANGE"));
+            CHECK(actor.What_Weapon_Should_I_Use(&target)==i*2+1);
+        }
+        Map.Array[slot]=old;
+        if (length<=slot) Map.Array.Resize(length);
+    }
+    std::puts("PASS actual Phobos effect filters pick a valid weapon within each gattling stage");
     Frame=600;
     {
         Actor actor(type,*owner);

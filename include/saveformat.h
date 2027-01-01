@@ -31,7 +31,8 @@ namespace SaveFormat {
 // Radiation retains unapplied decay steps. Waves store sampled grid coordinates, not pointers.
 // Last-seen building art and depth origin survive construction, sale and a reload.
 // Merge these changes with the projectile state from mainline format 105.
-inline constexpr int Version = 106;
+// Separate ship and airport production orders, garrison jobs and interceptable projectile health.
+inline constexpr int Version = 107;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -122,7 +123,8 @@ inline constexpr int Version = 106;
 // Outstanding protocol rewards can have independent, linked retry cursors.
 // House trackers now serialize owned per-type arrays after the native image.
 // A fog draw record uses one byte of its former padding for the surface selection.
-inline constexpr unsigned int Layout = 0x6400009A;
+// House build lanes, garrison dispatch and BulletClass::Flow have new simulation fields.
+inline constexpr unsigned int Layout = 0x6400009B;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

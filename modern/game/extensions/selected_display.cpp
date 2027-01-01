@@ -2,6 +2,9 @@
 #include "always.h"
 #include "geometry.h"
 #include "selected_display.h"
+#include "unit_spawn.h"
+#include "tooltip_hit.h"
+#include "game/hud_input.h"
 #include "rule_views.h"
 #include "yrpp_b2_details.inc"
 #include "techno_ref.h"
@@ -146,6 +149,8 @@ struct SkinArt {
     ConvertClass* palette{};
 };
 struct State : SkinArt {
+    Tips::SelectedTip tip;
+    bool painted{};
     uint64_t generation{}, revision{}, configRevision{};
     int skin = -1, selection = -1, owner = -1;
     bool dirty = true;
@@ -169,6 +174,36 @@ struct State : SkinArt {
     wchar_t fpsText[24]{}, averageText[32]{}, clock[32]{};
 };
 State ui;
+// Only numeric presentation inputs survive the draw. Selection notifications
+// invalidate the meaning of indexes without copying or rescanning the list.
+struct InputView {
+    PhobosSelectedView view{};
+    PhobosSelectedLayout layout{};
+    PhobosSelectedOptions options{};
+    uint64_t generation{}, services{}, config{}, selection{};
+    int owner=-1, skin=-1, offset{};
+};
+YR::Display::HudInputs<InputView> inputs;
+uint64_t selectionRevision=1;
+InputView pressedView;
+
+bool SameInput(const InputView& a,const InputView& b) noexcept {
+    return a.generation==b.generation && a.services==b.services && a.config==b.config &&
+        a.selection==b.selection && a.owner==b.owner && a.skin==b.skin && a.offset==b.offset &&
+        !std::memcmp(&a.view,&b.view,sizeof(a.view)) &&
+        !std::memcmp(&a.layout,&b.layout,sizeof(a.layout)) &&
+        !std::memcmp(&a.options,&b.options,sizeof(a.options));
+}
+InputView CurrentInput() noexcept {
+    return {ui.view,ui.layout,ui.options,ui.generation,ui.revision,ui.configRevision,
+        selectionRevision,PlayerPtr ? PlayerPtr->ID : -1,ui.skin,ui.offset};
+}
+bool AcceptInput(const InputView& shown) noexcept {
+    return PlayerPtr && shown.generation==YR::Common::Scenario().generation &&
+        shown.services==ServiceRevision() && shown.config==GameModule().DisplayRevision() &&
+        shown.owner==PlayerPtr->ID && shown.view.observer==int(Session.MultiplayerObserver!=0) &&
+        (!shown.options.enabled || ui.selection==CurrentObject.Count()) && SameInput(shown,CurrentInput());
+}
 
 bool hasDetails{};
 const PhobosSelectedV1* API()
@@ -286,6 +321,7 @@ const TechnoTypeClass* Shown(TechnoClass& t)
 
 void Rebuild()
 {
+    ++selectionRevision;
     // A selection-change notification covers add/remove and type conversion.
     // Sort the selected subset once, never the global object registry.
     ui.items.clear();
@@ -409,7 +445,8 @@ Gauge Measure(TechnoClass& t, const TechnoTypeClass& type, int kind, int index)
     auto* b = t.Fetch_RTTI() == RTTI_BUILDING ? static_cast<BuildingClass*>(&t) : nullptr;
     switch (kind) {
         case PH_VALUE_AMMO: return {t.Ammo,type.MaxAmmo};
-        case PH_VALUE_PASSENGERS: return {b ? b->Passenger_Cargo().How_Many() : t.Cargo.How_Many(),type.MaxPassengers};
+        case PH_VALUE_PASSENGERS: return {b ? b->Passenger_Cargo().How_Many() :
+            GameExtensions::Units::CabinLoad(t,false),type.MaxPassengers};
         case PH_VALUE_STORAGE:
             // Native storage has four slots. The unindexed total reads those four only.
             return {int(index > 0 && index <= 4 && index <= Tiberiums.Count()
@@ -735,6 +772,7 @@ void Footer(Surface& dst, bool skin, int points, int progress)
 
 void Filter(const PhobosSelectedV1& api, int n, bool include, bool shift)
 {
+    const auto source=CurrentInput();
     const bool grouped = ui.layout.grouped != 0;
     if (unsigned(n) >= (grouped ? ui.groups.size() : ui.items.size())) return;
     if (!grouped && !include) {
@@ -742,9 +780,10 @@ void Filter(const PhobosSelectedV1& api, int n, bool include, bool shift)
         return;
     }
     const int pick = grouped ? api.pick(ui.groups[n].count, unsigned(Frame), shift) : 0;
+    if (!AcceptInput(source)) return;
     // Unselect() erases from CurrentObject. Resolve indexes first, then
     // traverse a snapshot only during a click, never while rendering.
-    std::vector<TechnoClass*> remove;
+    std::vector<YR_TechnoRefV1> remove;
     remove.reserve(ui.items.size());
     int seen = 0;
     for (int i = 0; i < int(ui.items.size()); ++i) {
@@ -752,10 +791,14 @@ void Filter(const PhobosSelectedV1& api, int n, bool include, bool shift)
         bool match = grouped ? item.group == n : i == n;
         if (match && pick >= 0) match = seen++ == pick;
         if (match != include) {
-            if (auto* unit = At(item.index)) remove.push_back(unit);
+            if (auto* unit = At(item.index)) remove.push_back(TechnoRefs::Make(*unit));
         }
     }
-    for (auto* unit : remove) unit->Unselect();
+    for (const auto& ref : remove) {
+        const TechnoClass* unit{};
+        if (TechnoRefs::ResolveRef(&ref,YR_TECHNO_ANY_TYPE,unit)==YR_TECHNO_OK && unit && unit->IsSelected)
+            const_cast<TechnoClass*>(unit)->Unselect();
+    }
     ui.dirty = true;
 }
 } // namespace
@@ -905,6 +948,7 @@ const TechnoTypeClass* HoveredType(int x, int y)
 
 void Draw()
 {
+    ui.painted = false;
     auto* dst = HudSurface();
     if (!dst || !Scen || Scen->IsInputLocked || !Rule || !PlayerPtr) {
         ui.layout = {};
@@ -946,37 +990,75 @@ void Draw()
     else if (l.multi) Multi(*dst,*api);
     Footer(*dst,skinAvailable,points,progress);
     PublishHud(0,top,l.width,l.height,6);
+    inputs.Begin() = CurrentInput();
+    ui.painted = true;
 }
 
-void Changed() { ui.dirty = true; }
-void Reset() { ui = {}; }
-void CancelInput() { ui.hovered = ui.pressed = ui.button = 0; }
+bool BlocksBattleTip(int x,int y) noexcept
+{
+    if (!Scen || Scen->IsInputLocked || !PlayerPtr) return false;
+    if (UniqueColumn::Covers(x,y)) return true;
+    return ui.painted && ui.tip.Covers(x,y,ui.view,ui.layout) && ui.revision == ServiceRevision() &&
+        ui.configRevision == GameModule().DisplayRevision();
+}
+
+void Changed() { ++selectionRevision; ui.dirty = true; }
+void Reset() { ++selectionRevision; inputs.Reset(); ui = {}; }
+void CancelInput() { ui.hovered = ui.pressed = ui.button = 0; ui.tip.pixel.owned = false; }
 
 bool Input(int x, int y, int action, bool shift, bool)
 {
     if (Scen && !Scen->IsInputLocked && PlayerPtr) {
         const auto intent=UniqueColumn::Hit(x,y);
-        if (intent.target.registration) {
-            if (action==1) {
+        if (intent.occupied) {
+            if (action==1 && intent.target.registration) {
                 if (intent.center) Map.Center_Map();
-                else if (const auto* owned=UniqueColumn::Owned(intent.target)) {
+                else if (UniqueColumn::Owned(intent.target)) {
                     if (!shift) Unselect_All();
-                    const_cast<TechnoClass*>(owned)->Select();
+                    // Unselect_All can enter callbacks and retire or replace
+                    // the target. Resolve its registration again afterwards.
+                    if (const auto* owned=UniqueColumn::Owned(intent.target))
+                        const_cast<TechnoClass*>(owned)->Select();
                 }
             }
             return true;
         }
     }
-    if (!Scen || Scen->IsInputLocked || !PlayerPtr || ui.layout.width <= 0 ||
-        ui.revision != ServiceRevision() || ui.configRevision != GameModule().DisplayRevision()) return false;
+    const auto* visible = inputs.Shown();
+    if (!Scen || Scen->IsInputLocked || !PlayerPtr || !visible || visible->layout.width<=0) return false;
+    const InputView shown=*visible;
+    // No old DLL pointer is retained. A replaced provider cannot interpret
+    // its predecessor's layout; keep only the old panel's occupied envelope.
+    if (shown.services!=ServiceRevision()) {
+        CancelInput();
+        return x>=0 && x<shown.layout.width && y>=shown.layout.bottom-shown.layout.height && y<shown.layout.bottom;
+    }
     auto* api = API();
     if (!api) return false;
-    const auto& l = ui.layout;
-    const int hit = api->hit(&ui.view,&l,x,y);
+    const auto& l = shown.layout;
+    // A synchronous provider can pump a resize or a menu switch. Bind
+    // the result to the arguments before crossing the extension boundary.
+    const Tips::SelectedTip tip(x,y,shown.view,l);
+    const auto revision = shown.services;
+    const int hit = api->hit(&tip.view,&tip.layout,x,y);
+    const auto* after=inputs.Shown();
+    if (revision != ServiceRevision() || !after || !SameInput(shown,*after) ||
+        !tip.pixel.Covers(x,y)) {
+        CancelInput();
+        return true;
+    }
+    // Hit the displayed shape even when its meaning has since changed.
+    // Old buttons consume input, but transparent pixels still reach battle.
+    if (!AcceptInput(shown)) {
+        CancelInput();
+        return hit!=PH_OUTSIDE;
+    }
+    if (hit == PH_OUTSIDE) ui.tip.pixel.owned = false;
+    else ui.tip = tip;
     ui.hovered = hit;
     if (action == 2 || action == 4) {
         const bool captured = ui.button == action-1;
-        const bool activate = captured && hit == ui.pressed;
+        const bool activate = captured && hit == ui.pressed && SameInput(pressedView,shown);
         const bool left = action == 2;
         if (captured) ui.button = ui.pressed = 0;
         if (activate && hit == PH_PROTOCOL && left) OpenProtocol();
@@ -990,6 +1072,7 @@ bool Input(int x, int y, int action, bool shift, bool)
     if (action != 1 && action != 3) return true;
     ui.button = action;
     ui.pressed = hit;
+    pressedView = shown;
     bool sound = false;
     if (hit >= PH_CAMEO && !ui.dirty && ui.selection == CurrentObject.Count() &&
         ui.view.selected == int(ui.items.size()) && ui.owner == PlayerPtr->ID) {

@@ -35,6 +35,7 @@
 #include "tactical.h"
 #include "game/battlefield_camera.h"
 #include "game/battle_capture.h"
+#include "game/hud_input.h"
 #include "display/battle_presentation.h"
 #include "game/ares_ui.h"
 #include "game/extensions/cameo_fallback.h"
@@ -81,6 +82,12 @@ const KaleidoscopeHudV1* Companion()
 }
 enum class Panel { None, Selected, Special, Lines, Observer, Choices, Upgrade, Widget, Platform };
 Panel captured[2]{};
+struct TipAudience {
+    YR::Display::BattleCapture::InputStamp input{};
+    std::uint64_t services{};
+    int player{};
+    bool painted{}, observer{};
+} tipAudience;
 bool Visible()
 {
     if (!GameActive || !ScenarioActive || !TacticalActive || !TacticalMap || !PlayerPtr ||
@@ -257,24 +264,32 @@ void DrawBalances() {
 #include "controls_hud.inc"
 void DrawUI()
 {
+    tipAudience.painted = false;
     YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot) | (1u<<BattleLayer::UniqueSlot));
     UpgradeCards::Hide();
     Banners::Draw();
-    if (!Visible()) { CancelUIInput(); ObserverCards::Hide(); LineCards::Reset(); return; }
+    if (!Visible()) { CancelUIInput(); ObserverCards::Hide(); LineCards::Hide(); return; }
+    const auto input = YR::Display::battleCapture.Input();
+    const auto services = ServiceRevision();
+    const int viewer = PlayerPtr->ID;
     SWBar::Draw();
     SelectedDisplay::UniqueDraw(BattleLayer::UniqueSlot);
     SelectedDisplay::Draw();
-    // Spectators use the inventory strip in place of local production controls.
-    if (ObserverCards::Draw()) { DrawWidgets(); return; }
-    UpgradeCards::Draw();
-    DrawBalances();
-    LineCards::Draw();
-    if (Choices::s.open) {DrawWidgets(); Choices::Draw();}
-    else {Choices::Draw(); DrawWidgets();}
-    PlatformMenu::Draw();
+    // Local production controls and spectator cards share one HUD slot.
+    const bool observer = ObserverCards::Draw();
+    if (!observer) {
+        UpgradeCards::Draw();
+        DrawBalances();
+        LineCards::Draw();
+        if (Choices::s.open) { DrawWidgets(); Choices::Draw(); }
+        else { Choices::Draw(); DrawWidgets(); }
+    } else DrawWidgets();
+    if (!observer) PlatformMenu::Draw();
+    tipAudience = {input, services, viewer, true, observer};
 }
 void CancelUIInput()
 {
+    tipAudience.painted = false;
     Choices::Tree::Cancel();
     captured[0] = captured[1] = Panel::None;
     SelectedDisplay::CancelInput();
@@ -283,6 +298,10 @@ void CancelUIInput()
 void ResetUI()
 {
     if (auto* s=GameModule().Widgets()) s->Clear();
+    UpgradeCards::inputs.Reset();
+    Choices::inputs.Reset();
+    PlatformMenu::inputs.Reset();
+    ObserverCards::inputs.Reset();
     UpgradeCards::Hide();
     CancelUIInput();
     Choices::Reset();
@@ -302,25 +321,63 @@ void SelectionChanged() {
 }
 void SupersChanged() { SWBar::Changed(); }
 
+bool UIBlocksBattleTip(int x, int y)
+{
+    // Do not call UIInteractive/Visible here: companion visibility can enter
+    // a DLL. Reuse the visibility decision made by the HUD draw instead.
+    if (!tipAudience.painted || !GameInFocus || SpecialDialog || UserInputLocked ||
+        !GameActive || !ScenarioActive || !TacticalActive || !TacticalMap || !PlayerPtr ||
+        !Map.IsSidebarActive || Debug_Map || CinemaFrame.hide_hud) return false;
+    if (tipAudience.player != PlayerPtr->ID || tipAudience.services != ServiceRevision() ||
+        !YR::Display::battleCapture.Accepts(tipAudience.input)) return false;
+    // Only local geometry and existing hit results. Never prepare a panel,
+    // fire input, walk widgets or enter a provider a second time here.
+    if (tipAudience.observer ? ObserverCards::Hit(x,y) :
+        (PlatformMenuOpen() || Choices::Hit(x,y) || UpgradeCards::Hit(x,y) || LineCards::PaintedHit(x,y))) return true;
+    if (SelectedDisplay::BlocksBattleTip(x,y) || SWBar::BlocksBattleTip(x,y)) return true;
+    const auto* widgets = GameModule().Widgets();
+    return widgets && widgets->BlocksTip(VisibleRect.Width,HudHeight(),x,y,
+        x>=TacticalRect.X && x<TacticalRect.X+TacticalRect.Width &&
+        y>=TacticalRect.Y && y<TacticalRect.Y+TacticalRect.Height);
+}
+
+bool UIModalShown() noexcept
+{
+    const auto* choices=Choices::inputs.Shown();
+    return PlatformMenu::inputs.Shown() || (choices && choices->open);
+}
+
 bool UIWheel(int x, int y, bool up)
 {
-    if (!YR::Display::battleCapture.InputReady() || !UIInteractive()) return false;
-    if (Choices::Tree::t.active && !PlatformMenuOpen()) return Choices::Wheel(up);
-    return (PlatformMenuOpen() || Battle::Labels::Pointer(x,y,up ? 1 : -1) || WidgetInput(x,y,0) || Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) || LineCards::Wheel(x,y,up) ||
-        SelectedDisplay::Input(x, y, up ? 5 : 6, false, false) || SWBar::Hit(x, y));
+    const YR::Display::HudEvent event;
+    if (!YR::Display::battleCapture.InputReady()) return true;
+    if (!UIInteractive()) return !event.Current() || UIModalShown();
+    if (!event.Current() || PlatformMenu::inputs.Shown()) return true;
+    if (Choices::TreeShown()) return Choices::Wheel(up);
+    return Battle::Labels::Pointer(x,y,up ? 1 : -1) || !event.Current() ||
+        WidgetInput(x,y,0) || Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) ||
+        LineCards::Wheel(x,y,up) || SelectedDisplay::Input(x,y,up ? 5 : 6,false,false) ||
+        !event.Current() || SWBar::Hit(x,y);
 }
 bool UIInput(unsigned key, int x, int y)
 {
     const auto code = key & 0xff;
     if (key && code != KN_LMOUSE && code != KN_RMOUSE) return false;
-    if (!YR::Display::battleCapture.InputReady() || !UIInteractive()) { CancelUIInput(); return false; }
+    const YR::Display::HudEvent event;
+    if (!YR::Display::battleCapture.InputReady() || !UIInteractive() || !event.Current()) {
+        const bool consume = !event.Current() || UIModalShown();
+        CancelUIInput();
+        return consume;
+    }
     if (!key) {
         if (PlatformMenu::Pointer(x,y,0)) return true;
-        if (Choices::Tree::t.active) {Choices::Tree::Move(x,y);return true;}
+        if (Choices::TreeShown()) {Choices::Tree::Move(x,y);return true;}
         Battle::Labels::Pointer(x,y,0);
-        if (WidgetInput(x,y,0) || Choices::Hit(x,y) || ObserverCards::Hit(x,y) || UpgradeCards::Hit(x,y)) return true;
+        if (!event.Current() || WidgetInput(x,y,0) || Choices::InputHit(x,y) ||
+            ObserverCards::InputHit(x,y) || UpgradeCards::InputHit(x,y)) return true;
         const bool selected = SelectedDisplay::Input(x,y,0,false,false);
-        return captured[0] != Panel::None || captured[1] != Panel::None || LineCards::Hit(x,y) || selected || SWBar::Hit(x,y);
+        return captured[0] != Panel::None || captured[1] != Panel::None || LineCards::Hit(x,y) ||
+            selected || !event.Current() || SWBar::Hit(x,y);
     }
     const int i = code == KN_RMOUSE;
     const bool down = !(key & KN_RLSE_BIT);
@@ -328,14 +385,17 @@ bool UIInput(unsigned key, int x, int y)
     if (!down) {
         const auto panel = owner;
         owner = Panel::None;
-        if (panel == Panel::Choices && !i) Choices::Tree::Release(x,y);
+        if (panel == Panel::Choices && !i) {
+            if (Choices::TreeShown()) Choices::Tree::Release(x,y);
+            else Choices::Tree::Cancel();
+        }
         if (panel == Panel::Widget) Battle::Widget::Release(x,y,i+1);
         if (panel == Panel::Selected) SelectedDisplay::Input(x,y,2+i*2,false,false);
         if (panel == Panel::Special) SWBar::Mouse(x,y,i+1,false);
         return panel != Panel::None;
     }
     if (PlatformMenu::Pointer(x,y,i+1)) owner=Panel::Platform;
-    else if (Choices::Tree::t.active && Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
+    else if (Choices::TreeShown() && Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
     else if (WidgetInput(x,y,i+1)) owner=Panel::Widget;
     else if (Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
     else if (ObserverCards::Mouse(x,y,i == 0)) owner = Panel::Observer;
@@ -343,8 +403,9 @@ bool UIInput(unsigned key, int x, int y)
     else if (UpgradeCards::Mouse(x,y,i!=0)) owner = Panel::Upgrade;
     else if (SelectedDisplay::Input(x,y,1+i*2,Keyboard->Down(KN_LSHIFT),Keyboard->Down(KN_LCTRL)))
         owner = Panel::Selected;
-    else if (SWBar::Mouse(x,y,i+1,true)) owner = Panel::Special;
+    else if (event.Current() && SWBar::Mouse(x,y,i+1,true)) owner = Panel::Special;
     else owner = Panel::None;
+    if (!event.Current()) { CancelUIInput(); return true; }
     return owner != Panel::None;
 }
 }

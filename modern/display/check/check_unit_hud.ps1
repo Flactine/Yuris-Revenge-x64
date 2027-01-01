@@ -6,13 +6,29 @@ param(
     [string]$MixDirectory,
     [switch]$BattleEffectsOnly,
     [switch]$NestedDrawOnly,
+    [switch]$PointerOnly,
+    [switch]$TacticalMarkersOnly,
+    [switch]$PlanningOnly,
+    [switch]$SparklesOnly,
+    [switch]$RadialOnly,
     [switch]$VehicleShapeOnly,
     [string]$EngineSourceDirectory = (Join-Path $PSScriptRoot '../../..'),
     [string]$GameSourceDirectory = (Join-Path $PSScriptRoot '../../../src')
 )
 
 $ErrorActionPreference = 'Stop'
-if (([int]$NestedDrawOnly.IsPresent + [int]$BattleEffectsOnly.IsPresent + [int]$VehicleShapeOnly.IsPresent) -gt 1) { throw 'Select one HUD fixture.' }
+$fixtures = @(
+    if ($BattleEffectsOnly)  { @{ Option = '--battle-effects' } }
+    if ($PointerOnly)        { @{ Option = '--pointer'; Native = '--native-pointer' } }
+    if ($NestedDrawOnly)     { @{ Option = '--nested-draw'; Native = '--native-walk' } }
+    if ($TacticalMarkersOnly){ @{ Option = '--tactical-markers'; Native = '--native-markers' } }
+    if ($PlanningOnly)       { @{ Option = '--planning'; Native = '--native-planning' } }
+    if ($SparklesOnly)       { @{ Option = '--sparkles'; Native = '--native-sparkles' } }
+    if ($RadialOnly)         { @{ Option = '--radial'; Native = '--native-radial' } }
+    if ($VehicleShapeOnly)   { @{ Option = '--vehicle-shape' } }
+)
+# Multiple focused cases use the same Release inputs. Link once and launch
+# a clean fixture process for each requested case and traversal mode.
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $engine = (Resolve-Path -LiteralPath $EngineSourceDirectory).Path
 $game = (Resolve-Path -LiteralPath $GameSourceDirectory).Path
@@ -32,7 +48,7 @@ try {
     # Release objects as the game. Keep source overrides for comparisons.
     $replacements = @()
     $sources = @("$PSScriptRoot/unit_hud_check.cpp")
-    if ((!$BattleEffectsOnly -and !$NestedDrawOnly -and !$VehicleShapeOnly) -or $engine -ne $repo -or $game -ne (Join-Path $repo 'src')) {
+    if (!$fixtures.Count -or $engine -ne $repo -or $game -ne (Join-Path $repo 'src')) {
         $sources += @("$engine/modern/game/gpu_sprite_batch.cpp", "$game/tactical.cpp", "$game/techno.cpp")
         $replacements = @('gpu_sprite_batch.obj', 'tactical.obj', 'techno.obj')
     }
@@ -50,21 +66,22 @@ try {
     [IO.File]::WriteAllLines($response, $arguments, [Text.Encoding]::Unicode)
     & link.exe "@$response"
     if ($LASTEXITCODE) { throw 'Unit HUD link failed.' }
+    if (!$fixtures.Count) { $fixtures = @(@{ Option = $mix }) }
     foreach ($device in 'warp', 'hardware') {
-        $options = @($device)
-        if ($BattleEffectsOnly) { $options += '--battle-effects' }
-        elseif ($NestedDrawOnly) { $options += '--nested-draw' }
-        elseif ($VehicleShapeOnly) { $options += '--vehicle-shape' }
-        elseif ($mix) { $options += $mix }
-        Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory $options
-        if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) {
-            Write-Host 'SKIP hardware (D3D feature level 11.0 unavailable)'
-            continue
-        }
-        if ($LASTEXITCODE) { throw "Unit HUD check failed on $device (exit $LASTEXITCODE)." }
-        if ($NestedDrawOnly) {
-            Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device, '--native-walk')
-            if ($LASTEXITCODE) { throw "Native display walk failed on $device (exit $LASTEXITCODE)." }
+        foreach ($fixture in $fixtures) {
+            $options = @($device)
+            if ($fixture.Option) { $options += $fixture.Option }
+            Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory $options
+            if ($device -eq 'hardware' -and $LASTEXITCODE -eq 77) {
+                Write-Host 'SKIP hardware (D3D feature level 11.0 unavailable)'
+                break
+            }
+            if ($LASTEXITCODE) { throw "Unit HUD check failed on $options (exit $LASTEXITCODE)." }
+            if ($fixture.ContainsKey('Native')) {
+                $native = $fixture.Native
+                Invoke-X64RegressionFixture $exe $dependencies.RuntimeDirectory @($device, $native)
+                if ($LASTEXITCODE) { throw "Native display walk $native failed on $device (exit $LASTEXITCODE)." }
+            }
         }
     }
 } finally {

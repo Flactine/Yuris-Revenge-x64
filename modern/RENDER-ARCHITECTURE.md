@@ -1,6 +1,6 @@
 # x64 现代化渲染架构重制计划
 
-**阶段状态**　[联合重构](#ecs-render-plan)已进入 F 和 G。主线 `12c9c138` 已纳入前一批封帧、ECS、[对局素材预载](#battle-assets-results)和[音乐管理](#music-results)改动。主工作区已合入后续改动，在此基础上实现了[离屏绘制与逻辑并行](#world-raster-overlap)，将[模拟步和窗口提交](#battle-tick)从旧主循环中分离，并接入[视角校验和状态条绘制数据](#progress-view)、[生命条、护盾及建筑选择框](#health-view)、[载员、驻军、子机与弹药显示](#pip-view)、[中心与绘制原点的共用投影](#draw-anchors)、[动画位置采集](#animation-view)、[动画绘制提交](#animation-draw)、[SHP 帧与裁剪](#shape-view)、[位图裁剪、读屏与深度](#blit-view)、[精灵绘制参数与资源绑定](#sprite-plan)、[宿主回放与表面复制](#replay-bind)、[场景命令发布](#publish-view)、[世界帧视图](#world-view)、[最终合成](#compose-view)、[战场叠层交接](#battle-paint)、[模拟步末尾的任务交接](#battle-tail)和[扩展画面生命周期](#extension-frame)。默认仍为同步。窗口线程保留输入、最终合成与交换链。H 集中验证后再决定是否改变默认值。既有记录见 [R0 至 R2](#r0-r2-results)、[R3 局部访问](#r3-results)、[R4 并行准备](#r4-results)、[R5 等待对照](#r5-results)、[R6 地形回放](#r6-results)及[R7 验收表](#r7-results)。
+**阶段状态**　[联合重构](#ecs-render-plan)已进入 F 和 G。主线 `12c9c138` 已纳入前一批封帧、ECS、[对局素材预载](#battle-assets-results)和[音乐管理](#music-results)改动。主工作区已合入后续改动，在此基础上实现了[离屏绘制与逻辑并行](#world-raster-overlap)，将[模拟步和窗口提交](#battle-tick)从旧主循环中分离，并接入[视角校验和状态条绘制数据](#progress-view)、[生命条、护盾及建筑选择框](#health-view)、[载员、驻军、子机与弹药显示](#pip-view)、[中心与绘制原点的共用投影](#draw-anchors)、[动画位置采集](#animation-view)、[动画绘制提交](#animation-draw)、[SHP 帧与裁剪](#shape-view)、[位图裁剪、读屏与深度](#blit-view)、[精灵绘制参数与资源绑定](#sprite-plan)、[宿主回放与表面复制](#replay-bind)、[场景命令发布](#publish-view)、[世界帧视图](#world-view)、[最终合成](#compose-view)、[战场叠层交接](#battle-paint)、[模拟步末尾的任务交接](#battle-tail)、[扩展画面生命周期](#extension-frame)、[已显示画面的命中表](#ecs-pointer-present)、[独立界面与输入的交接](#ecs-hud-fence)、[上一帧绘制期间的空间采集](#ecs-producer-scans)和[场景命令的采集与提交](#ecs-producer-capture)。默认仍为同步。窗口线程保留输入、最终合成与交换链。H 集中验证后再决定是否改变默认值。既有记录见 [R0 至 R2](#r0-r2-results)、[R3 局部访问](#r3-results)、[R4 并行准备](#r4-results)、[R5 等待对照](#r5-results)、[R6 地形回放](#r6-results)及[R7 验收表](#r7-results)。
 
 首要目标是减少战场复杂时的长帧，尤其是拖动镜头、成批部署单位和建筑、揭开迷雾后持续出现的卡顿。用玩家看到的帧间隔、操作响应和画面正确性决定是否采用新路径。CPU 总占用率和 GPU 占用率只作辅助观察。
 
@@ -32,7 +32,7 @@
 <a id="ecs-render-plan"></a>
 ## ECS 与渲染联合重构
 
-**当前进度**　[飞机](#ecs-air-frame)、[载具、步兵](#ecs-vehicle-frame)、[建筑动态部件](#ecs-site-frame)、[动画和粒子](#ecs-effects-frame)、[扩展图块](#ecs-extension-frame)、[弹体、体素碎片和波束](#ecs-ordnance-frame)与[战场前景](#ecs-foreground-frame)通过离线封帧和跨线程绘制。[静态楼体](#ecs-static-frame)保留地形版本，区分实际视野和迷雾记忆。[可见对象、设备归属和跨帧准备](#ecs-presentation)已接入第一批实际路径。普通单位与飞机复用同一份投影输入，建筑的下一时段阴影和[战场分箱](#world-geometry)可以与模拟重叠。[地形版本](#terrain-versions)可跨软件回放保留，封帧时与深度、透明度和体素分开移交。[前景、侧栏与 HUD](#scene-layer-handoff)已能区分局部替换、帧归还和显示失效。[读屏与页面切换](#ecs-transition-frame)已区分存档预览、窗口重绘和待提交画面。[观察者视角](#ecs-observer-frame)切换时，小地图、侧栏和输入按新画面交接。符合条件的战场可以把离屏光栅化交给辅助线程，游戏线程同时推进模拟。新增[跨帧交接](#ecs-cross-tick-frame)实验，可让一个仍在忙的任务与[下一帧输入](#ecs-input-frame)、[地形平移和脏区计算](#ecs-terrain-plan)、[建筑候选准备](#ecs-building-camera)和[地面图层排除](#ecs-ground-camera)重叠。显式启用 ECS 时还可复用[地面类别](#ecs-ground-roles)、[地图行范围](#ecs-terrain-bands)及[地格投影](#ecs-terrain-point)，并将[迟到请求](#ecs-terrain-requests)按[统一合并规则](#ecs-terrain-merge)交给下一轮。[平移交接](#ecs-terrain-handoff)、[画面归还](#ecs-plane-return)、[在途任务归属](#ecs-raster-owner)、[扩展读屏](#ecs-observer-read)和[切回 CPU](#ecs-software-handoff)已有定向验证。上一帧仍在忙时还可准备[地面图层两端](#ecs-ground-edges)。[建筑位置](#ecs-building-pages)和[地面视口](#ecs-object-camera)可跨镜头复用，并按[读档和录像跳转](#ecs-view-retirement)更新。[建筑变更](#ecs-building-events)、[重绘查询](#ecs-building-probe)和[移入画面](#ecs-ground-margin)复用原有槽位顺序。[图层变更](#ecs-layer-mutations)、[临时镜头](#ecs-nested-camera)、[前景身份](#ecs-actor-recovery)、[观察者切换](#ecs-observer-flight)、[鼠标与框选](#ecs-hit-ownership)、[绘制中增删](#ecs-render-walk)、[标记回调](#ecs-marker-walk)、[窗口交接](#ecs-viewport-window)、[战场缩放](#ecs-viewport-camera)、[手势归属](#ecs-viewport-input)、[设备恢复](#ecs-viewport-device)和[原生点击队列](#ecs-viewport-queue)已接入绘制生命周期。有跨帧余量时还可提前准备[动态单位中心投影](#ecs-mobile-projection)。[载具车身选帧](#ecs-vehicle-shape)、[普通 SHP 取样](#ecs-shape-sample)和[深度图交接](#ecs-shape-depth)在实际绘制处完成。默认保持同步。[1080P 短局对照](#handoff-comparison)测到建筑投影的主线程耗时下降，尚未证实整局提速。
+**当前进度**　[飞机](#ecs-air-frame)、[载具、步兵](#ecs-vehicle-frame)、[建筑动态部件](#ecs-site-frame)、[动画和粒子](#ecs-effects-frame)、[扩展图块](#ecs-extension-frame)、[弹体、体素碎片和波束](#ecs-ordnance-frame)与[战场前景](#ecs-foreground-frame)通过离线封帧和跨线程绘制。[静态楼体](#ecs-static-frame)保留地形版本，区分实际视野和迷雾记忆。[可见对象、设备归属和跨帧准备](#ecs-presentation)已接入第一批实际路径。普通单位与飞机复用同一份投影输入，建筑的下一时段阴影和[战场分箱](#world-geometry)可以与模拟重叠。[地形版本](#terrain-versions)可跨软件回放保留，封帧时与深度、透明度和体素分开移交。[前景、侧栏与 HUD](#scene-layer-handoff)已能区分局部替换、帧归还和显示失效。[读屏与页面切换](#ecs-transition-frame)已区分存档预览、窗口重绘和待提交画面。[观察者视角](#ecs-observer-frame)切换时，小地图、侧栏和输入按新画面交接。符合条件的战场可以把离屏光栅化交给辅助线程，游戏线程同时推进模拟。新增[跨帧交接](#ecs-cross-tick-frame)实验，可让一个仍在忙的任务与[下一帧输入](#ecs-input-frame)、[地形平移和脏区计算](#ecs-terrain-plan)、[建筑候选准备](#ecs-building-camera)和[地面图层排除](#ecs-ground-camera)重叠。显式启用 ECS 时还可复用[地面类别](#ecs-ground-roles)、[地图行范围](#ecs-terrain-bands)及[地格投影](#ecs-terrain-point)，并将[迟到请求](#ecs-terrain-requests)按[统一合并规则](#ecs-terrain-merge)交给下一轮。[平移交接](#ecs-terrain-handoff)、[画面归还](#ecs-plane-return)、[在途任务归属](#ecs-raster-owner)、[扩展读屏](#ecs-observer-read)和[切回 CPU](#ecs-software-handoff)已有定向验证。上一帧仍在忙时还可准备[地面图层两端](#ecs-ground-edges)。[建筑位置](#ecs-building-pages)和[地面视口](#ecs-object-camera)可跨镜头复用，并按[读档和录像跳转](#ecs-view-retirement)更新。[建筑变更](#ecs-building-events)、[重绘查询](#ecs-building-probe)和[移入画面](#ecs-ground-margin)复用原有槽位顺序。[图层变更](#ecs-layer-mutations)、[临时镜头](#ecs-nested-camera)、[前景身份](#ecs-actor-recovery)、[观察者切换](#ecs-observer-flight)、[鼠标与框选](#ecs-hit-ownership)、[绘制中增删](#ecs-render-walk)、[标记回调](#ecs-marker-walk)、[窗口交接](#ecs-viewport-window)、[战场缩放](#ecs-viewport-camera)、[手势归属](#ecs-viewport-input)、[设备恢复](#ecs-viewport-device)和[原生点击队列](#ecs-viewport-queue)已接入绘制生命周期。有跨帧余量时还可提前准备[动态单位中心投影](#ecs-mobile-projection)。[载具车身选帧](#ecs-vehicle-shape)、[普通 SHP 取样](#ecs-shape-sample)和[深度图交接](#ecs-shape-depth)在实际绘制处完成。[任务归还](#ecs-raster-return)按发生阶段汇总。[坐标回调](#ecs-coordinate-lifetime)返回后先确认对象仍在当前图层。[图层撤出](#ecs-layer-departure)与[选择视野](#ecs-hit-audience)共用当前画面条件。[移动中心](#ecs-mobile-center)、[地面重新入镜](#ecs-ground-reentry)和[战术标记](#ecs-tactical-markers)复用已有遍历。[连线绘制](#ecs-link-packets)使用数值输入，[关联复核](#ecs-link-read)阻止撤销后残留。[行动线和意图线](#ecs-order-links)共用终点判断。[规划路径](#ecs-plan-sheet)、[航点](#ecs-waypoint-view)、[地表闪光](#ecs-terrain-sparkles)、[范围圈](#ecs-indicator-raster)、[放置光标](#ecs-placement-grid)和[可建范围](#ecs-placement-range)已接入。[点选](#ecs-pointer-map)、[规划](#ecs-pointer-plans)与[快捷栏](#ecs-pointer-controls)按显示结果处理输入，[命令预览](#ecs-pointer-actions)和[战场提示](#ecs-pointer-tips)覆盖同步回调。新接入的[地形、建筑](#ecs-producer-scans)和[飞行特效](#ecs-producer-effects)在旧任务仍忙时准备投影。录制命令时[验证设备与发布版本](#ecs-producer-capture)。[地形保留命令](#ecs-producer-terrain)与新前景按命令边界分开，复用通过验证的瓦片。默认保持同步。[1080P 短局对照](#handoff-comparison)测到建筑投影的主线程耗时下降，尚未证实整局提速。
 
 **执行顺序**　A 至 G 先打通完整的战场路径。H 集中验证，I 再优化。开发期只做与改动直接相关的编译和正确性检查，保留必要的计数。无须为每个模块重复跑长局或证明单项提速。R0 至 R7 保留作既有工作和证据索引。
 
@@ -1052,7 +1052,7 @@ Ryzen 9 9955HX、RTX 5060 Laptop、全画质，模拟和绘制辅助线程上限
 
 ### 2026-12-31　第三十二批，单位经过镜头缓冲带
 
-[地面排除表](game/ground_view.h)记录本次实际视口及其外围的安全范围。每个跳过的槽位都在安全范围外。单位从外面移入缓冲带时，只把相应边界收至仍能排除该单位的位置。角落取剩余距离较大的一侧。无需搜索单位在图层中的序号，也不必移动位图。单位进入实际视口、镜头越过收窄后的边界或世界改变时重新检查。左上边包含，右下边不包含，沿用引擎的矩形规则。
+[地面排除表](game/ground_view.h)记录本次实际视口及其外围的安全范围。每个跳过的槽位都在安全范围外。单位从外面移入缓冲带时，只把相应边界收至仍能排除该单位的位置。角落取剩余距离较大的一侧。无需搜索单位在图层中的序号，也不必移动位图。单位进入实际视口时需要重新检查，[第五十五批](#ecs-ground-reentry)允许只恢复已核实的槽位。镜头越过收窄后的边界或世界改变时仍重建。左上边包含，右下边不包含，沿用引擎的矩形规则。
 
 [地面检查](game/view_cull_check.cpp)覆盖四边、角落、连续移动、传送、移动后平移镜头，以及 16,384 组移动和镜头变化。另有 10,000 次图层槽位变化对照。隐藏窗口的真实坐标写入和 `Draw_Objects` 先验证缓冲区内保留，再验证传送到视口内立即撤销排除。
 
@@ -1204,7 +1204,450 @@ Ryzen 9 9955HX、RTX 5060 Laptop、全画质，模拟和绘制辅助线程上限
 
 `check_battlefield_anim.ps1 -ScaledShapeOnly` 使用实际 Release 对象和预编译着色器。CPU、硬件、WARP 和软件回放均通过。沿用 `ecs-bridge-viewport-` 日志前缀，改前为 `depth-red.log`，对照为 `depth-compare.log`，最终为 `depth-resident.log`、`release7.log`。`yr_game_x64` 通过启动导入、着色器、DPI 和 SHA-256 检查，哈希为 `194128DC45E90E8198D8A5FC6AC2B64652C7419E4024954ABEFD1D0EA15E4078`。
 
-**当前优先级**　继续 F、G。下一个边界是场景准备与扩展通知之间的等待。区分需要立即读屏和只消费已发布数值的回调，未知扩展仍走同步屏障。维持至多一个在途任务，H、I 与 E13 共用实机对局、录像和性能对照。
+<a id="ecs-raster-return"></a>
+
+### 2026-12-31　第四十九批，光栅任务归还与旧扩展
+
+[扩展宿主](game/extensions/extension_host.cpp)只登记提供旧式 `after_logic` 回调的 DLL。核对本机 x64 Phobos 和万花镜的入口，两者都没有注册该回调。同步模块的 `AfterLogic` 仍在模拟批次内执行。保留旧式回调的等候点，回调可在原线程读到当前画面。此处仅核对两份扩展源码，未运行实际双 DLL。
+
+[战场循环](game/battle_tick.inc)给已有归还操作标注调用位置。[显示线程](display/game_display.cpp)核对提交序号和所属设备后，在真正收回光栅任务前取一次已有的完成标志，并给对应项目加一。无效旧票据、重复收回、单纯的几何准备和翻页均不计入。不增加逐帧文件写入、时钟采样、集合扫描或等待。关闭显示时随 `world-overlap` 汇总 [`world-collect`](PERFORMANCE.md#world-raster-switch)，随后清零。忙时归还的次数不能换算为阻塞时长。
+
+[定向检查](display/check/present_queue_check.cpp)使用真实 [BattleTick](display/check/battle_tick_check.cpp)、测试观察 DLL 和可控的在途任务。分别断言旧式回调 1 次、暂停或对话框与嵌套共 3 次、帧率控制 2 次、定时解锁 1 次、命令后结束 1 次和移交前结束 1 次。另验证设备紧急访问、旧票据、已完成任务和下一帧场景接续。`check_surface_write.ps1 -Fixture present_queue_check -CrossTickOnly` 在实体显卡和 WARP 通过。沿用日志前缀，见 `collect.log`、`release8.log`。`yr_game_x64` Release 的启动导入、着色器、DPI 和 SHA-256 校验通过，哈希为 `D1256AC8C04150D239B4E722828848A4441D957912EF15C3972C7F23B5DAF412`。
+
+<a id="ecs-coordinate-lifetime"></a>
+
+### 2026-12-31　第五十批，查询坐标时移除对象或易主
+
+[绘制遍历](../src/tactical.cpp)在战场范围检查后还会调用虚函数 `Destination_Coord`，随后才检查战争迷雾并取 `Center_Coord`。查询本身就可以撤走单位或切换场景。在提前准备投影时只能保留几何结果，不能根据上帧的投影跳过这些调用。视野、`IsVisible` 和图层顺序仍在当前画面的主线程判定，沿用已有的范围检查和地面候选索引。
+
+每次查询返回先看[当前图层位置是否仍有效](game/render_walk.h)。该位置已撤销时跳过后续绘制，原场景失效时结束本次遍历。建筑的前景序号在坐标确认后分配，建筑图像锚点、动画、地形阴影和其他对象的投影也沿用这项检查。移动单位在前景查询中易主时可能保留原来的图层位置，因此绘制前景和取建筑图像锚点时还要对照查询前的所属方。只读取已有标志和所属方，无需按地址重新查找对象或增加扫描。
+
+[定向用例](display/check/unit_hud_check.cpp)在主体和前景两个阶段分别查询目的地和中心坐标，在这四处各测试移除单位或撤销旧场景，并在两个前景查询点分别切换单位的所属方。修复前，移除后仍会绘制，易主后旧标记仍会提交。修复后，单个单位撤出或易主时相邻单位仍完整绘制一次，撤销原场景时没有后续绘制。`check_unit_hud.ps1 -NestedDrawOnly` 在实体显卡和 WARP 上分别覆盖默认路径与 ECS 投影，十种情形均通过。专门注入变更的是移动单位，其他类型复用相应保护。沿用 `ecs-bridge-viewport-` 日志前缀，见 `center-red.log`、`center-final.log`、`owner-red.log`、`owner-final.log`、`release10.log`。`yr_game_x64` Release 的启动导入、着色器、DPI 和 SHA-256 校验通过，哈希为 `F1E454FC2AB825721FBD6BBCA4834592B3D517B6CE55198A9E3BCC45923CA0E5`。
+
+<a id="ecs-layer-departure"></a>
+
+### 2026-12-31　第五十一批，图层撤出
+
+[显示层提交与撤出](../src/display.cpp)现在区分三种情况。正式撤走对象时清除 `IsVisible`。已经登记的对象在一次同步操作中换层时，成功登记后沿用本次可见状态。新加入或换层失败的对象要等实际绘制后才能变为可见。
+
+[嵌套镜头](../src/tactical.cpp)保存可见性时同时记下对象有无提交给地图。恢复时若原来登记的对象已经撤出，就不再写回旧的可见状态。直接通过图层提交的对象仍沿用原来的恢复规则。[实际图层用例](display/check/layer_visibility_check.inc)覆盖永久撤出、嵌套撤出、已绘制的地面单位升空，以及相邻单位继续绘制。
+
+<a id="ecs-live-fog"></a>
+
+### 2026-12-31　第五十二批，移动后复核迷雾
+
+[主体和前景绘制](../src/tactical.cpp)在目的地回调结束后重新读取当前位置。对象可以保持同一图层登记，同时已经从可见格移到迷雾里。后续范围与迷雾检查使用新位置。若取中心、底图、主体或前景回调使本次坐标失效，则停止拼接旧位置的后续图像。保留已经提交的像素，下一次绘制在当前位置重新判断。
+
+[移动用例](display/check/layer_visibility_check.inc)在六个时机让单位从可见格进入迷雾，检查后续阶段、邻居和返回视野的第一帧。仅复用正在绘制的对象及其图层登记，无需增加视野扫描。
+
+<a id="ecs-hit-audience"></a>
+
+### 2026-12-31　第五十三批，选择与视野
+
+[选择列表](../src/tactical.cpp)按场景、当前玩家、观察模式、调试或全图视野以及战争迷雾条件识别可用画面。普通滚屏和模拟帧推进不使绝对像素失效。点选、框选和快捷选择先通过已有的范围或像素检查，再用当前视野排除刚刚进入迷雾的候选。
+
+原生[感知查询](../src/techno.cpp)和扩展指针过滤都可能在确认目标前改变画面。返回后核对当前输入画面、登记、所属方、位置和玩家视野。切换同一玩家的全图视野也会撤销这次命中。指针提示和滚动沿用已经过滤的结果，避免在检查之后再次无保护地查询目标。直接查询格子也遵守相同约束。
+
+[感知用例](display/check/pointer_sense_check.inc)分别启用和关闭扩展过滤，覆盖移除、易主、全图视野改变及旧场景退出。观察者和视口专项另覆盖换人、视野遮盖、拖框中途失效与正常平移。
+
+<a id="ecs-mobile-center"></a>
+
+### 2026-12-31　第五十四批，移动对象中心
+
+[移动投影表](game/ecs/mobile_projection.h)把原始位置与实际 `Center_Coord` 分开记录。静止单位的绘制中心可能偏离原始坐标。镜头未变时可复用原像素，镜头改变时重新投影已知中心。单位移动时用原始位置预估，绘制时仍调用原有虚函数核对实际中心，高度或偏移发生变化就按当前值计算。
+
+上限仍为 256 个候选，跨帧准备表增加 3 KiB 坐标数据。没有额外调用坐标虚函数，也没有单独遍历移动单位。[数值检查](game/view_cull_check.cpp)和[跨帧绘制](display/check/battle_tick_check.cpp)覆盖中心偏移、改变偏移和高度、静止复用与镜头移动，核对底图、主体和标记坐标。
+
+<a id="ecs-ground-reentry"></a>
+
+### 2026-12-31　第五十五批，地面单位重新入镜
+
+[地面视口](game/ground_view.h)保留原有的八格缓冲。单位从外面移入缓冲时仅收紧边界。真正进入视口时，[位置写入](../src/object.cpp)按 ECS 编号核对一个候选槽，确认场景、图层长度、排除位及实际对象均相符后，仅清除此槽的排除位。表中不留对象地址，位置写入期间不分配内存、不搜索图层。
+
+有编号的对象首次被排除时才尝试分配 2,048 项记录，槽号和代次共 16 KiB。换位后候选不符、编号碰撞、重复登记、无法分配或缺少编号时，撤销整张排除表，由后续原有遍历重建。没有为维护候选而增加一份随排序或插删同步移动的编号数组。
+
+[定向检查](game/view_cull_check.cpp)覆盖插删、排序、碰撞、重复登记、跨局、16,384 组位置及镜头变化。[真实图层检查](display/check/battle_tick_check.cpp)在 257 个槽位中传送一个单位，确认只恢复它的槽位，其他 256 个保持排除。重复登记的对象进入视口时改为整表失效。这些是槽位检查结果，尚未测量一局游戏的命中率。
+
+<a id="ecs-tactical-markers"></a>
+
+### 2026-12-31　第五十六批，战术标记按需遍历
+
+[战术标记](game/ecs/tactical_markers.h)与地面视口使用不同的数据。行动线、自动部署、控制关系和空袭标记按 `Technos` 原顺序处理，连线的一端可以在屏幕外或运输工具内。首次遍历时标出没有标记需求的槽位，后续按 64 位字跳过。选中、设置部署、易主、建立控制或空袭关系由[原有写入点](../include/objectlinks.h)唤醒。新增和删除沿用原来的登记位置。无法确认位置时恢复顺序遍历。
+
+[绘制入口](../src/tactical.cpp)只对启用 ECS、拥有当前玩家且未切换嵌套画面的 64 至 65,536 个登记槽启用这张表。按需分配 8 KiB 位图与 4 KiB 槽号，另有少量状态。玩家、场景、探测需求改变后，下一轮从原遍历重新分类。回调切换玩家时停止旧玩家的处理。存在心灵探测建筑或扩展订阅 `YR_B_ORDER_POLICY` 时，保留其他所属方的访问及原有回调顺序。没有探测塔也要保留订阅者的查询。
+
+[数值检查](game/view_cull_check.cpp)覆盖 8,192 次登记变更、容量边界、碰撞和场景撤销。[游戏对象检查](display/check/tactical_marker_check.inc)覆盖屏外顺序、规划模式、步兵和载具部署、心控及空袭唤醒、无探测塔时订阅命令策略、易主、切换观察玩家和遍历中的增删。验证使用测试订阅者，正式双扩展联机测试留待集中验收。
+
+<a id="ecs-counter-markers"></a>
+
+### 2026-12-31　第五十七批，计数器与心控连线
+
+[计数器连线](game/extensions/counter_slots.inc)在原有查询中同时判断是否存在 `$In:` 传入控制记录。计分、弹药或热量记录本身不要求持续访问对象。符合条件时沿用原有绘制，避免为了分类再找一次或重复画线。规划模式不依据临时隐藏的线条取消角色。建立、转交传入记录与[通用计数器写入](game/extensions/counter_runtime.cpp)都会通知标记遍历，最后一条记录撤销后由下次正常分类移出。读档时按恢复后的记录重新分类。
+
+[游戏对象检查](display/check/tactical_marker_check.inc)通过原有计数器读取函数加载普通记录和传入控制记录，验证前者可跳过、后者保留及清除后退出。测试覆盖角色和调用顺序，尚未逐条比较所有连线的实际像素。
+
+本轮日志位于 `build/render-arch-v145/render-architecture/world-raster/`。`ecs-bridge-views-` 前缀下，`mobile-values.log`、`ground-values.log` 和 `marker-values.log` 分别对应 `yr_view_cull_check` 的三个专项。`observer.log` 和 `viewport.log` 为观察者及视口专项。第五十七批的 Release 对象文件在实体显卡和 WARP 上通过 `check_unit_hud.ps1 -NestedDrawOnly`、`-TacticalMarkersOnly` 与 `check_surface_write.ps1 -Fixture present_queue_check -CrossTickOnly`，见 `latest-hud.log`、`latest-markers.log`、`latest-cross.log`。前两项分别检查默认及 ECS 路径。`yr_game_x64` Release 启动导入、内嵌着色器、DPI 和 SHA-256 校验通过，见 `ecs-bridge-markers-release3.log`。哈希为 `312A30177ACEB8489AFA2F9B0435602873B9BC000318C1B0F91C5A90A7A3FD2E`。
+
+<a id="ecs-link-packets"></a>
+
+### 2026-12-31　第五十八批，战术连线绘制数据
+
+[连线数据](game/ecs/tactical_links.h)只保存绘制需要的数值，不携带单位、控制节点、样式指针或 DLL 回调。主线程负责选择、视野、颜色及本地随机闪烁，随后按原顺序交给[画布接口](game/render_links.h)。每条线直接提交，沿用现有 CPU 画布和显卡命令队列，无新增容器及线程等待。
+
+- [心控弧线](../src/techno.cpp)沿用世界坐标的 32 段抛物线。原来先投影两个端点，再对每段两头做投影，共 66 次。现在投影两端和 31 个中间点，共 33 次。相邻段复用未裁切的端点，只对副本裁切。两端都超出屏幕时，中段仍可见。弧高使用等价整数式，保留高度取整和通道变化。
+- [枢纽连线](game/extensions/unit_spawn.cpp)复用之前检查迷雾时确认的中心，每个已接纳的子建筑省去两次中心查询。按配置的高度、峰值、线宽和脉冲绘制，保留两个端点的原有投影范围检查。
+- [空袭指示](../src/tactical.cpp)使用两端较高处的深度、原有颜色及朝向。只在生产端取一次闪烁值，绘制时保持准星、四段主线和两侧渐淡线的顺序。
+
+[画面对照](display/check/tactical_link_check.inc)按旧算法生成参考像素，再移动实时镜头核对已采样数据。检查两端都超出接受范围但中间穿过视口、端点高差、相位回绕、多种线宽、单独脉冲、空袭准星、颜色与深度。另对投影调用和分段次数做断言。
+
+<a id="ecs-link-read"></a>
+
+### 2026-12-31　第五十九批，撤销连线
+
+[连线查询](game/render_links.h)只在主线程同步调用期间有效。已有登记序号和数量、显示层版本、当前玩家与画面条件变化时，不再继续取用先前的对象。接收扩展颜色后还要确认空袭任务、目标、位置、画布与裁切范围仍匹配。计数器删除传入记录、清除记录表以及枢纽登记结构改变时，分别更新局部版本，用于停止访问可能已经失效的迭代器。均不新增存档字段。
+
+[心控管理器](../src/capturemanager.cpp)在同一次逆序遍历中检查选中状态、搭载关系与剩余显示时间。查完坐标后再次核对控制节点和两端，没有为核对身份额外搜索控制列表。控制者和被控制者各自在原有的标记位置提交，保留与其他标记的覆盖顺序。
+
+[撤销测试](display/check/tactical_marker_check.inc)先实际画出连线，再从 `Fire_Coord` 回调中移除当前控制节点。修复前仍有旧线，修复后没有残留像素。另用 `YR_B_AIR_DRAW` 测试订阅者在返回颜色时取消空袭，不再提交旧准星和轨迹。枢纽和计数器的完整扩展对局仍待后续实测。
+
+本轮使用 `yr_game_x64` Release，启动导入、内嵌着色器、DPI 与 SHA-256 校验通过。沿用上一批的日志目录，见 `ecs-bridge-links-release2.log`，哈希为 `7F499659BAD056E9D7F60E874A07979F60290C6286D988FB2CFB38F02D128B35`。`ecs-bridge-views-links-cancel-red.log` 记录撤销失败，`ecs-bridge-views-links-cancel2.log` 记录修复后的默认与 ECS 路径。`ecs-bridge-views-links-cross2.log` 记录共用绝对投影函数的跨帧专项，均覆盖实体显卡与 WARP。
+
+<a id="ecs-order-links"></a>
+
+### 2026-12-31　第六十批，行动线和心灵探测意图线
+
+[行动线与意图线](../src/foot.cpp)各自决定能否显示，再共用一次终点取样。攻击优先取炮塔坐标和原有预判结果。移动取最后一个航点，没有航点时取当前导航目标。桥上移动保留地面高度与桥面高度之和，攻击建筑仍取建筑的目标坐标。取样后核对当前命令、归属、位置、航点和显示画面，命令已撤销就停止提交。无需搜索整条路线。
+
+[绘制数据](game/ecs/tactical_links.h)只带两个屏幕坐标、端点及线条颜色、阴影与虚线偏移。[画布接口](../src/techno.cpp)保留先画阴影、再画端点和主线的顺序，裁切前只加一次视口纵向偏移。探测虚线的闪烁和相位由本地时钟取样，偏移用无符号运算处理计时器回绕。两条路径仍使用原有的 16 位虚线掩码。
+
+[定向检查](display/check/tactical_link_check.inc)使用真实桥格、两个航点和建筑，验证计时结束不查坐标、强制显示、桥面及攻击优先级，以及取坐标时撤销路线、改令或易主。参考图覆盖实线、带阴影的虚线与反向裁切。另核对完整的 1,024 个闪烁相位和时钟边界。`check_unit_hud.ps1 -TacticalMarkersOnly` 在实体显卡和 WARP 上均通过，分别覆盖默认与 ECS 路径。首轮用例将桥下对照点放在画布下边界之外，调整测试镜头后，桥上和桥下的两个断言同时生效。
+
+`yr_game_x64` Release 的启动导入、内嵌着色器、DPI 与 SHA-256 校验通过。日志为 `ecs-bridge-orders-release1.log` 和 `ecs-bridge-views-orders-2.log`。哈希为 `2DD11DF8CCB949F442EA88258DCF3AE5AD153CE64CD8A024256410F5E6806133`。
+
+<a id="ecs-deployment-sites"></a>
+
+### 2026-12-31　第六十一批，部署虚影与边角
+
+[部署预览](../src/tactical.cpp)在主线程确认建造位置、所需地块与可见性。[绘制数据](game/ecs/placement_view.h)只保留坐标、帧号与深度。坡面禁用帧、建造中间帧及格线各按原来的规则取值。单格、单行和完整矩形分别只投影一、二、四个不同的角。两种描边继续使用各自的半格取整方式。
+
+部署倒计时的查询可以触发扩展。返回后先检查视图、登记、归属、格子与截止帧，再画虚影。撤销后的淡出只留边界、身份和本地计时信息，持续十个逻辑帧。对象易主、换观察方或离开本局立即清除，计时器回绕不延长显示。
+
+<a id="ecs-hub-foundation"></a>
+
+### 2026-12-31　第六十二批，不规则占地与生成进度
+
+[建筑预览](game/render_placement.h)在同一次透明绘制中共享方向和美术所需的视野结果。对生产枢纽先验证原点，再依照实际占地列表检查。空洞不遮挡虚影。即使第 36 格不可见，也不能先画已通过检查的前 32 格。
+
+枢纽中心只投影一次。栈上保留前 32 个已投影顶点，超出的部分在全部确认后再投影。没有占地格数限制。倒计时和受阻状态共用进度宽度计算，文本及字体仍由当前绘制环境解析。
+
+<a id="ecs-plan-sheet"></a>
+
+### 2026-12-31　第六十三批，规划路径的描边和着色
+
+[规划绘制](game/render_planning.inc)从原有节点与成员读取位置、路径、命令和颜色，生成[线段与节点方框](game/ecs/planning_view.h)。默认先画轮廓，再填色。每层保留入边、主节点与单位线的顺序，填色层仍在交叉处补画方框。虚线只读取一次本地时钟。鼠标命中列表仍由主线程维护。
+
+当离线扩展订阅路线权限时，保留两次询问的位置，第二次按当前图重新取样。递归访问不能覆盖尚未消费的结果。线段和方框各有 65,536 条容量上限，分配失败或达到上限时在本层提交前回退原绘法。回调期间图或所属方改变则丢弃过期结果。
+
+<a id="ecs-planning-demand"></a>
+
+### 2026-12-31　第六十四批，只唤醒需要显示路线的单位
+
+[路线候选](game/ecs/tactical_markers.h)沿用战术标记的登记和槽位改动。只有开启规划显示才需要单独的位图。选择、写入首条规划命令、易主及槽位挪动会唤醒相应位置，退出时解除跟踪。失去可靠索引时仍按原顺序检查。
+
+[规划管理器](../src/planmgr.cpp)在增删令牌、分支、清空和编辑悬停点时更新修订号。绘完其他战术标记后重新核对视图、玩家权限、选择和悬停节点，避免指向已被撤回的命令。测试里 74 个静止槽位预热后，默认路径检查 74 个，ECS 路径访问 0 个。两条路径都没有请求单位起点。
+
+<a id="ecs-rally-guides"></a>
+
+### 2026-12-31　第六十五批，建筑集结点
+
+[集结点](game/render_navigation.inc)按原选择顺序逆向访问，不扫描全场建筑。主、副集结线共用一次建筑中心查询。目标替换、取消、出售、失去控制权或改变观察方时跳过旧结果。保留桥面高度、两次黑幕处理和虚线、阴影合计三次裁切的顺序。
+
+<a id="ecs-waypoint-view"></a>
+
+### 2026-12-31　第六十六批，玩家航点与空路径
+
+[航点绘制](game/ecs/navigation_view.h)按原来的两轮可见性判断，保留当前点、下一点和循环入口，单轮内不重复投影相邻端点。结束后恢复八个临时改色的 RGB565 和 RGB888 表项。鼠标被替换时借用[鼠标资源](../src/mouse.cpp)已持有的原航点图像。
+
+[玩家路径](../src/house.cpp)只在写入时创建。空槽查询、选择、放置检测和绘制都不再创建空对象。移动单位和飞机对缺失路径及越界编号有显式处理，正常抵达仍走原来的结束分支。检查包含空槽、首次命令、1,500 个航点、闭环和调色板恢复。
+
+<a id="ecs-terrain-sparkles"></a>
+
+### 2026-12-31　第六十七批，矿石和水面的闪光
+
+[闪光取样](game/render_sparkles.inc)沿用可见地块的访问顺序、帧率门槛、16 位画布限制、随机数顺序和原有时间步。过期判断仍覆盖被裁切的闪光，亮度只在原裁切范围内推进。地块类型、战争迷雾、墙体和无效覆盖物仍由主线程判断。
+
+[屏幕点](game/ecs/sparkle_view.h)每 64 个按原顺序交给画布。没有点或全部进入显卡队列时无需额外锁定画布。直接写入 CPU 像素时按需锁定一次，逐点保留与队列的覆盖顺序，锁定失败不会写入或多解锁。检查包含空闲、重叠、重建、裁切、跨批次与随机序列。
+
+<a id="ecs-shared-route"></a>
+
+### 2026-12-31　第六十八批，多单位共用的规划节点
+
+[共享路线](game/render_planning.inc)在单次取样的栈上保存 64 个节点入口，命中时复核节点、方框和入边。首成员直接读取。至少八名成员且首次查询非首成员时，才建立临时成员索引。同一位置优先保留第一个成员，再按当前所属单位验证。位置冲突、编号超界和分配失败都可以按原规则查找。
+
+[定向检查](display/check/planning_view_check.inc)中，16 个成员共用一处目的地时只投影一次。移除首成员及另一成员后，余下 14 条路线仍按原顺序出现。任务查询中退出的单位不会再被解引用。
+
+<a id="ecs-indicator-raster"></a>
+
+### 2026-12-31　第六十九批，建筑、移动单位和超武的范围圈
+
+[范围圈取样](game/render_radial.inc)按当前选择、正在放置的建筑及瞄准中的超武分别执行权限和状态判断。建筑圈在绘制策略回调前后检查供电、登记和归属。放置及超武各有自己的脉冲时钟，同心圆共用一次屏幕中心。
+
+[范围圈](game/ecs/radial_view.h)只包含中心、半径、颜色、取样时钟和绘制选项。[像素绘制](../src/building.cpp)沿用原有椭圆、阴影、裁切及扫线规则。检查包含移动单位、断电、四个方向的扫线、同心圈、小数半径和绘制期间逻辑帧改变。
+
+<a id="ecs-placement-slots"></a>
+
+### 2026-12-31　第七十批，同类建筑的最近范围圈
+
+[建筑索引](game/building_index.cpp)为当前玩家最后查询的建筑类型保留一份有序槽号。[槽位维护](game/ecs/buildable_slots.h)沿用原有登记变更通知。追加只补尾部，移除或替换使变动位置之后的结果失效。类型转换、换玩家、读档和离开本局会使旧索引失效。
+
+只在同类型中重新核对活动状态和距离。距离沿用原来的整数截断和两倍半径限制，最近的八个并列位置可在栈上保存。再多时按原顺序重访同类槽位，不截断显示。测试核对 11 个并列位置、追加、替换、转换和移除。
+
+<a id="ecs-enhancer-preview"></a>
+
+### 2026-12-31　第七十一批，增强器预览的回调有效期
+
+[增强器预览](game/enhancer_preview.h)给每次同步收集分配独立编号。服务回调和最终发布都重新查找所属玩家。只在编号、建筑类型、位置与规则版本匹配时公开完整结果。查询重入、来源消失、规则失效或玩家数据在原地址重建时，旧结果不能进入新预览。编号只用于本地显示。
+
+[定向检查](display/check/radial_view_check.inc)既模拟重建、嵌套请求和撤销规则，也在进程内登记范围圈监听器，在回调中关闭建筑。未加载两个独立的扩展 DLL。
+
+<a id="ecs-placement-grid"></a>
+
+### 2026-12-31　第七十二批，放置光标和三种墙体的自动延伸
+
+[放置光标](game/render_placement_grid.inc)和[单格绘制](../src/cell.cpp)使用相同的整数等距投影，保留有效格、复制格、不可建造格以及坡面深度。自定义占地只访问列表中的格子。闸门的起始偏移不再传给下一份普通占地。缺少精灵资源时仍返回原来的放置判定。
+
+激光围栏沿途检查坡度、通行和地形对象。火风暴墙只与受控制的同类墙体连接。普通围墙要求覆盖物类型与玩家编号都匹配。后两种仍询问原可建造规则。每个方向先按距离顺序收集高度，连接成功才绘制中间格，首尾不重复绘制。缺格和中断不会留下半条延伸线。
+
+[放置格检查](display/check/placement_grid_check.inc)在独立目录生成临时的 `PLACE.SHP`，经原显示层加载。对比软件参考图与预编译着色器回放，覆盖两轮透明度、稀疏占地、闸门后复制、坡面、四个方向及多格高差。首轮离屏初始化缺少雷达按钮依赖的工具提示管理器，测试补齐后通过，游戏启动逻辑未改。
+
+<a id="ecs-placement-range"></a>
+
+### 2026-12-31　第七十三批，可建范围填色和虚线边界
+
+[分类阶段](game/extensions/range_tiles.inc)沿用既有的覆盖判定和从左到右的投影列顺序。每个[数值记录](game/ecs/range_view.h)用四个字节描述格子在局部区域中的坐标、建造状态和四条外露边。原本保留整数下标的位置现在能直接回答绘制所需的问题。换画面所属方、切换迷雾规则或全图回放、观察权限变化、离开本局时，旧的分类结果均不可用。
+
+[显示阶段](game/extensions/range_paint.inc)仍检查当前黑幕和战争迷雾，地块中心只读取一次，颜色按当前样式解析。先提交半透明填色，再按四边次序画虚线。填色使用画布绝对位置，线条使用相对视口的位置，避免重复加入偏移。只清理本轮涉及的行段。上一轮被放弃时也会在开始下一轮前清空残留。
+
+[专项](display/check/placement_grid_check.inc)另用独立的逐格参考图核对半透明扫描线、内部公共边、滚屏、裁切和禁用颜色。逐项检查缓存期间重盖黑幕、雾中格、切换观察权限和对局、未完成的画面更换视口。范围数据由测试构造，未启动外部扩展来提供实际的可建范围。
+
+<a id="ecs-placement-checks"></a>
+
+**本轮定向验收**　`yr_game_x64` 的 x64 Release 构建通过旧版 Windows 启动导入、DPI、内嵌着色器和 SHA-256 校验。成品哈希为 `9D07C5EEEEC8BB8121BB9BE312194DD37F63F88606014B10C847DEF8D706E067`。用[专项脚本](display/check/check_unit_hud.ps1)一次选择下表四项，与同目录的 Release 对象链接一次。各项在独立进程检查实体显卡、WARP 与默认、ECS 投影两种遍历，16 种组合均通过。
+
+| 专项 | 覆盖内容 |
+| --- | --- |
+| `-PlanningOnly` | 部署、放置格、围墙、可建范围、规划、航点与集结线 |
+| `-TacticalMarkersOnly` | 战术标记休眠、唤醒、易主和既有连线 |
+| `-SparklesOnly` | 闪光生命周期、随机顺序、画布锁和有序回放 |
+| `-RadialOnly` | 范围圈、同类索引、增强器及回调失效 |
+
+构建日志 `ecs-bridge-range-sweep-release.log` 和专项日志 `ecs-bridge-views-bridge61-73.log` 位于 `build/render-arch-v145/render-architecture/world-raster/`。两种遍历都保持同步。离屏检查使用小型自制图像与进程内回调，未覆盖正式字库排版、双 DLL 联动、玩家对局或整局帧率。
+
+<a id="ecs-pointer-map"></a>
+
+### 2026-12-31　第七十四批，屏幕坐标与地形反算
+
+一次[输入取样](game/battlefield_camera.cpp)记录视口、裁切、缩放、平移、地图黑边、浮动雷达与生产栏占用的矩形，以及当前观察者所属的画面代次。点选、部署、建筑光标和规划使用同一套屏幕到战术坐标换算。拖框起点须落在战场内，终点允许越过边界。鼠标阈值仍按物理像素计算。左上角 `(0,0)` 是有效起点。
+
+[地形反算](game/ecs/pointer_view.h)按投影射线穿过的地块逐段处理。两个反算分量单调，同一个格子的像素形成一段连续区间。先估算分界，再用原投影矩阵核对两侧，必要时二分查界。保留整数向零截断、地表高度、桥面与桥头的先后关系。鼠标移动时才需要这次计算。地形、桥和视野可以在两次输入之间变化，逐帧烘焙整张屏幕的命中图反而需要维护所有像素。
+
+[位置刷新](../src/display.cpp)和[建筑放置](../src/house.cpp)只请求地形。完整[点选](../src/tactical.cpp)复用同一条射线的地块和地面坐标，只有通过暗幕与雾检查后才查询对象。绘制下一幅画面时，部署轮廓与[编队引导](game/extensions/heading.inc)仍投影到该画面的相机。编队和定向超武都未启用时直接返回。
+
+<a id="ecs-pointer-bands"></a>
+
+### 2026-12-31　第七十五批，点选与框选
+
+[命中表](game/pointer_hit_list.h)随原有可选项写入。ECS 路径每连续 32 项记录一对 32 位掩码，每位覆盖 64 像素，按 2048 像素周期复用。未对齐的宽框即使短于一个周期也可能覆盖全部 32 位。只有能证明整组不相交时才跳过，别名只会多做精确检查。普通路径按原序逐个检查，超过 8192 项的尾部同样保留。坐标椭圆、严格小于 200、同距取首项、含端点的框选和重复对象回调顺序不变。
+
+驻军建筑外形可远离中心点。只有满足原有驻军模式时才检查当前选中的步兵资格，保留原来的混选顺序。在还没找到直接命中对象时不能用中心点掩码排除墙面。地块占用链仅在原有过滤规则要求时继续读取。没有增加全场建筑或单位搜索。
+
+<a id="ecs-pointer-present"></a>
+
+### 2026-12-31　第七十六批，显示成功后切换命中表
+
+[主画面](../src/gscreen.cpp)在前景绘制期间收集下一张表。游戏线程同时保留当前可用和待显示的两张表。每张表绑定对局、源画面编号、相机原点和观察权限。成功复制到主表面后仍保持旧命中，直到[窗口](display/game_display.cpp)确认同一份源画面和视口。同步显示、排队翻转和跨输入的光栅化归还共用[确认条件](game/battle_capture.h)。下一次读取或复用前交换两个表的身份，无须复制对象。
+
+| 情况 | 玩家输入 |
+| --- | --- |
+| 首幅画面已经开始制作，尚未显示 | 禁用对象与地面回退。前景绘制开始前也适用 |
+| 正常平移，新画面绘制中或只完成复制 | 按屏幕上已有的对象位置和相机原点查询地形 |
+| 视口变换或动画裁切 | 取消旧按下，等待新映射成功显示。仅裁切时可以保留同一源画面的世界坐标 |
+| 过期回执、遮挡、失败或任务取消 | 不发布候选表。旧回执不能为后来的画面解锁 |
+| 设备表面撤销、换图、加载、回放跳转或切换观察权限 | 拒绝旧表，等待有效画面。临时相机不能覆盖主画面的命中表 |
+
+原生前 500 项继续使用现有数组，第二表额外保留 500 项。溢出按需增长并复用容量，战术相机销毁时释放。扩容失败不发布半张表。对象撤出同时解除两表中的全部引用，每组的身份掩码只用于跳过确定无关的组。原生对象、事件及规划图始终留在游戏线程中。
+
+<a id="ecs-pointer-visibility"></a>
+
+### 2026-12-31　第七十七批，实时可见性与选兵
+
+[鼠标解析](../src/scroll.cpp)对一次调用整体提交地格、坐标、对象、雾和暗幕。读取敌方隐形目标时记录[实际侦测地块](game/pointer_sight.h)，保留虚函数返回的偏移。过滤回调回来后先核对对象登记、操作者、帧、相机、视野和地块，再核对侦测是否仍有效。后一个候选可以撤销前一个候选的侦测，因此还要保留当前最优项和墙面备选项的依据。无需再次调用取中心的虚函数。被中断的对象命中整次失效，避免误发地面命令。
+
+[可见单位、己方单位与同类型选兵](../src/uicmnds.cpp)在一次命令内只接收同一幅画面。筛选中发生显示切换、目标撤出或归属变化时丢弃部分结果。主动展开到全地图的快捷键仍遵循原有规则。
+
+<a id="ecs-pointer-plans"></a>
+
+### 2026-12-31　第七十八批，规划节点与按键配对
+
+[规划轮廓](game/render_planning.inc)顺带写入[节点中心、图槽号、节点编号及领队身份](game/ecs/plan_hits.h)，跟随对应的主画面发布。命中范围继续用 8×8 方框向四边各扩大 4 像素，右、下边界不含。实际点击时按当前图验证领队与所属方，目标移动不改变已显示的位置。节点删除压缩列表后旧槽失效，末尾追加节点保留既有顺序。单纯切换选中节点不会打断合法的松开操作。
+
+[输入消息](../src/scroll.cpp)区分左键、右键、规划和编队。没有成功按下的释放、左右键交叉释放、跨视口的旧拖动都不能连接规划节点或结束另一种操作。正常更新一帧允许延续按下。规划点击不持有窗口捕获，取消时只清理临时状态，已排队执行的编队命令继续保留。
+
+<a id="ecs-pointer-controls"></a>
+
+### 2026-12-31　第七十九批，浮动侧栏手势
+
+[侧栏输入](game/battlefield_camera.cpp)按下时只记录本次操作的控件、位置、尺寸、视口和必要的槽位版本。建造进度、其他分栏的普通重绘和保持快捷项身份的队列重新编号不打断拖动。若快捷栏的项目发生增删、滚动请求还没反映在当前格子、分类按钮或雷达展开按钮换了位置，旧释放只消费一次，不执行交换或打开菜单。隐藏栏、相机布局替换和规则重载也会撤销相关操作。独立于关卡事件和生产逻辑。
+
+<a id="ecs-pointer-actions"></a>
+
+### 2026-12-31　第八十批，从命中到动作判定
+
+[战场指针读取](game/pointer_read.h)的有效期限定在一次悬停、按键或提示请求内。命中精灵、建筑外墙或地块占用者时带回实际使用的反隐地块。无选中部队时，[动作判定](../src/scroll.cpp)使用已有结果。雷达和直接调用仍独立检查可见性。选中部队后，[原有代表选择](../src/init.cpp)保留距离、集体进入及扩展判定。距离计算仍需要目标位置。
+
+[回调返回后](../src/tactical.cpp)先检查目标是否撤出或被同址对象替换，再复核画面、视野、归属、地面及反隐覆盖。按下和松开分别取样，不跨消息传递对象。失效的动作不能按空地或普通无动作处理。松开后如需由扩展执行双击选兵，还要确认原服务及点击对象仍有效。[单位提示](../src/display.cpp)先读取名字，确认命中仍有效后才读取乘客。
+
+<a id="ecs-pointer-tips"></a>
+
+### 2026-12-31　第八十一批，界面遮挡与战场提示
+
+[战场提示入口](game/extensions/extension_ui.cpp)仅判断本次界面已绘制的控件，重置、视口变更、玩家和扩展服务切换会废弃旧结果。观察者卡片与生产卡片按实际绘制分支互斥。协议、升级和生产卡片沿用本地命中规则。专用的生产、观察者与扩展提示继续按原顺序绘制。
+
+[超武栏](game/extensions/sw_sidebar.cpp)复用绘制时的悬停位置。[SelectedDisplay](game/extensions/selected_display.cpp)记录提供方接受的像素及其数值布局，回调中发生换页、布局更新或窗口切换时不再使用原结果。[自定义控件](game/ui_controls.h)只查询最后一次已经计算好的命中，保留按钮间隙与模态区域。没有当前像素的有效判定时，不根据整个控件包围框猜测是否遮挡。查询过程不发送输入事件、不重建控件、也不再次调用 DLL。
+
+<a id="ecs-pointer-checks"></a>
+
+**本轮定向验收**　VS 2026 v145 的 `yr_game_x64` Release 通过旧版 Windows 启动导入、DPI、内嵌着色器和成品 SHA-256 校验。构建哈希为 `D2BCE92D3C6B3FE4EC21600A3B8BD3CC52E9C4AA927C3FC51ED4C4FCF171A85B`。
+
+| 入口 | 结果 |
+| --- | --- |
+| [指针](display/check/check_unit_hud.ps1) `-PointerOnly` | 实体显卡与 WARP，默认和 ECS 遍历均通过。[41,385 条独立参考射线](display/check/pointer_projection_check.inc)逐点一致，平地样本最多访问 13 个主地格、计算 39 次逆投影。含有符号原点、两向桥头、宽桥面及缺失格 |
+| [边界](display/check/pointer_bounds_check.inc)、[画面](display/check/pointer_frame_check.inc)、[手势](display/check/pointer_gesture_check.inc)与[侦测](display/check/pointer_input_check.inc) | 同一像素先命中旧单位与 `(8,8)`，成功显示后命中新单位与 `(9,9)`。覆盖 500、512、8192 项边界，偏移反隐地块、回调撤销、跨键松开及已完成的窗口尺寸变化 |
+| [规划](display/check/planning_view_check.inc) `-PlanningOnly` 与 `-NestedDrawOnly` | 硬件与 WARP 通过，含目标移动、图压缩、临时镜头、RGB565 轮廓与生产着色器回放。三项 HUD 专项共 12 组 |
+| [窗口队列](display/check/check_surface_write.ps1) `-Fixture present_queue_check -ViewportOnly` | [硬件和 WARP](display/check/viewport_camera_check.cpp)均通过。包括真实确认表、持有光栅任务期间切换、缩放往返、失败重试和遮挡。硬件另覆盖忙翻转撤销 |
+| [相机数值](game/battlefield_camera_check.cpp)和[侧栏](display/check/viewport_camera_check.cpp) | 核对缩放锚点、纹理中心、遮挡与尺寸上限。实体显卡和 WARP 验证快捷栏改序、删除、重编号、翻页、分类与展开按钮 |
+| [动作和名字](display/check/pointer_input_check.inc)及[界面命中](display/check/pointer_tip_check.inc) | 最后一次仅跑指针专项，实体显卡和 WARP 的默认与 ECS 路径共四组。验证反隐只取一次、原生雷达独立查询、代表撤出目标、嵌套调用、翻页、模态控件和按钮间隙。底栏与超武栏覆盖宿主命中数据，未接入外部提供方 |
+| [快捷键](game/check_type_selection.ps1) | 以游戏相同的 x64 显示宏链接。两次独立运行结果一致，覆盖同类选兵、重复扩选、组合键与键位恢复 |
+
+日志目录为 `build/render-arch-v145/render-architecture/world-raster/`。最终构建日志为 `ecs-bridge-pointer-tip-release.log`，最后的指针专项为 `ecs-bridge-views-pointer-tip.log`。同轮较早的定向记录包括 `ecs-bridge-views-pointer-proof.log`、`ecs-bridge-views-pointer-viewport-grid.log`、`ecs-bridge-views-pointer-camera.log` 和 `ecs-bridge-views-pointer-type.log`。本轮使用离屏输入及进程内回调，未运行双 DLL 的真实编队策略、正式对局、全量回归或帧率对比。存档、同步协议和扩展 ABI 沿用原版本。
+
+<a id="ecs-hud-fence"></a>
+
+### 2026-12-31　第八十二批，重试沿用原画面的界面
+
+[窗口绘制](display/game_display.cpp)派发离屏工作时，把本次界面、鼠标形状和战场的输出版本交给同一个绘制任务。原提交凭据仍然只能消费一次。光栅或最终合成失败、交换链拒绝和遮挡后重画时，只有[交接对象](display/battle_overlay_frame.h)能为仍有效的旧内容签发一次新的提交凭据。窗口、世界、设备、遮盖、视口、逻辑尺寸或像素版本不一致时放弃。成功显示或撤销后释放。期间准备的新界面使用另一份存储，鼠标位置可以在提交前更新。
+
+<a id="ecs-hud-input"></a>
+
+### 2026-12-31　第八十三批，显示成功后接管输入
+
+[画面记录](game/battle_capture.h)区分绘制、复制到主表面和成功显示。[各面板](game/hud_input.h)保存玩家正在看的布局和正在准备的布局。前者在窗口确认成功时切换。提交失败时仍按旧布局定位，随后用当前玩家、可见性和控件身份复核权限。新画面未绘制的面板随成功显示自然退出。覆盖页、换局与视口过渡分别检查。没有战场窗口的 SDK 使用者保留同步行为。
+
+- [扩展入口](game/extensions/extension_ui.cpp)在一次输入经过多次回调时检查画面是否已被替换。[控件树](game/ui_controls.h)在原绘制顺序中记录裁剪后可见控件，按最上层响应，保留模态遮挡。底栏、超武栏和独有单位栏核对布局与对象身份。
+- [协议面板](game/extensions/protocol_panel.inc)检查卡片、等级和二次确认。确认状态必须真的出现在屏幕上。[生产卡片](game/extensions/line_cards.inc)核对被选中的工厂，[升级卡片](game/extensions/upgrade_cards.inc)核对宿主和升级产品。平台菜单切换和光照滑块拖动同样检查操作归属。
+
+### 2026-12-31　第八十四批，观察者与分组栏
+
+[观察者面板](game/extensions/observer_sidebar.inc)和[侧栏控件](game/battlefield_camera.cpp)按已显示的玩家、页码、按钮与分类处理按下和松开。正常进度刷新、同一对象重编号可继续操作。切换阵营视角、同盟关系、布局或移除快捷项会中止旧拖动。已捕获的快捷栏拖动也可以在没有活动按钮时撤销。
+
+### 2026-12-31　第八十五批，实际绘出的建造图标
+
+[原生侧栏](../src/sidebar.cpp)在绘制或清空槽位时登记玩家、页签、类别、注册号和变体。只在主战场绘制期间记录。数量相同而产品不同也视为替换。点击与固定到快捷栏都需要匹配实际显示的图标。
+
+### 2027-01-01　第八十六批，排队中的原生鼠标输入
+
+[键盘环形队列](../src/keyboard.cpp)记录鼠标按下时看见的画面版本。[原生按钮](../src/gadget.cpp)只在实际分发按下时借用它。嵌套分发返回后恢复外层状态。进度跳动或画过但从未显示的替换项不会使原点击作废。如果玩家看到了另一种产品，再切回原产品也需要重新按下。平台菜单隐藏过程中保留原页面的按键归属。
+
+### 2027-01-01　第八十七批，录像条与生产栏的层次
+
+[录像条](game/spawn_replay_bar.h)和生产面板各有独立的[界面图层](display/battle_presentation.h)，重叠位置由录像条覆盖。独立 HUD 的[录像条](../src/gscreen.cpp)直接在自己的 RGB565 像素内画按钮和时间轴，捕获前绘制的其他文字无法覆盖它。屏幕命中仍用原坐标，合成表面直绘保留原脏区处理。[窗口](../src/winstub.cpp)阻止按键落到下面的卡片或滑块，保留录像键盘队列顺序。[播放控制](../src/mainloop.cpp)按显示时与执行时的两份状态判断暂停、逐帧和定位。正常进度更新不中断操作。已点暂停但尚未显示继续按钮时，第二次点击不会恢复播放。隐藏至画面切换期间仍遮住下层。
+
+### 2027-01-01　第八十八批，简报提供方与绘制寿命
+
+[画面入口](../src/gscreen.cpp)在文字或配置变更时保存简报内容。服务、场景和玩家变更也会使缓存失效。[变量读取](game/brief_format.h)后先核对提供方与画面，再写入槽位。回调撤销服务后停止使用原引用和原生回退。拒绝同一面板嵌套绘制。行距变化重新绘制，位置及底色透明度单独更新。超时空临时画面不发布主界面输入，也不重入录像条、任务页和简报。
+
+### 2027-01-01　第八十九批，取消鼠标操作
+
+按 Win、窗口失焦、系统取消或应用停用时，[窗口](../src/winstub.cpp)在释放鼠标捕获前撤销当前手势。撤销与画面退役分开，保留显示内容及坐标映射。未消费的按下和迟到的松开一起失效，原生按钮清除按下状态，普通键盘输入照常出队。正常松手引发的捕获变更不会误删合规点击。
+
+<a id="ecs-hud-checks"></a>
+
+**定向验证**　v145 Release 的 `yr_game_x64` 通过启动导入、DPI、内嵌着色器及成品哈希检查。第八十九批的镜像 SHA-256 为 `4080659E008A338E6B3D69936D27C1C39EAF29068322961519BAA9D66AE32C39`。
+
+| 入口 | 已覆盖 |
+| --- | --- |
+| [提交队列](display/check/check_surface_write.ps1) 的 `present_queue_check`，使用预编译着色器 | 独显、核显和 WARP 回读图层独占及重叠像素。工作线程重试、交换失败和遮挡后窗口重绘保留旧 HUD，成功后释放 |
+| 同一入口的 `-ViewportOnly`、`-ObserverViewOnly` | 硬件和 WARP 验证原生产品替换、手势、窗口取消、协议、观察者和视角撤销。硬件另含进程内模拟设备移除。较早一次设备用例访问冲突，随后同一文件单跑五次和两次更新后的集成运行均通过，未定位到可重复原因 |
+| [录像控制](../tools/test-native-ares.ps1) `-Suite replay-bar` | 只运行[录像条检查](game/spawn_replay_bar_check.inc)，覆盖长录像、缩小窗口、未显示的替换、可见切换往返、暂停、追帧、隐藏和覆盖 |
+| [页面检查](display/menu-check/check_game_pages.ps1) `-UseGameShaders`、[控件](game/yrpp_sdk_test.cpp) | 硬件和 WARP 校验简报回调、重入、槽位删除与撤销后的回退。控件使用 `--controls` 选择入口 |
+
+日志目录为 `build/render-arch-v145/render-architecture/world-raster/`。本批包括 `ecs-bridge-hud-pointer-release.log` 和 `ecs-bridge-views-hud-` 开头的 `replay-pair`、`replay-observer`、`replay-page`、`replay-bar`、`pointer-camera`、`pointer-cancel` 等专项记录。未启动正式对局、加载真实双扩展或执行整局录像及性能测试。存档、同步、录像格式和公开 ABI 保持原样。
+
+<a id="ecs-producer-scans"></a>
+
+### 2027-01-01　第九十批，提前准备地形扫描范围
+
+上一帧的离屏任务仍在绘制，且本地跨帧与 ECS 准备条件成立时，[生产端](../src/tactical.cpp)把脏矩形和镜头平移露出的两条边交给[地形计划](game/terrain_plan.h)。同一个角点投影给地块、地面阴影和反向覆盖物三次绘制提供扫描范围。沿用前 128 个脏区的次序和每 32 项一次的预算判断，没有额外走一遍脏区表。
+
+[正式访问](game/terrain_camera.h)先核对场景、相机、裁剪结果、地图宽高和逆投影矩阵。脏区按原序号及当前内容验证。列表被替换、窗口改变或只准备了一部分时，未命中处现场计算。地块、旗标、迷雾、贴图及绘制回调仍在正式访问时读取。计划只保存数值，不借用原生列表或设备。
+
+### 2027-01-01　第九十一批，提前准备原生建筑阴影的绘制原点
+
+[建筑候选](game/ecs/building_view.h)更新冷行和脏行时，复用同一次坐标读取与原生类型判断。已放置、处于本次候选区且阴影开关都开启的原生建筑可以先计算半格偏移后的投影。缓存外沿、关闭阴影、派生类和普通串行访问不执行该步骤。正式阴影访问仍调用真实的 `Render_Coord()`，验证坐标后复用。可见性、迷雾、素材与虚函数副作用均留在原位置。
+
+**专项验证**　[地形数值](game/ground_redraw_check.cpp)覆盖 2,795,535 个像素分类和 20,199 个有序扫描样例，其中 9 个按预期回退。[真表面检查](display/check/terrain_smudge_check.cpp)在硬件和 WARP 上对照静止、四向平移、脏区替换、地块变化、深度与透明度环变化以及 RLE 和原始瓦片回放，颜色、深度和透明度一致。[建筑数值](game/render_preparation_check.cpp)覆盖 65,536 个槽和 4,096 批相机及对象变化。[跨帧检查](display/check/battle_tick_check.cpp)让旧任务保持在途，验证原生建筑命中、派生类不提前调用、缓存边缘和关闭阴影回退。
+
+记录位于同一日志目录的 `ecs-bridge-views-producer-values.log`、`ecs-bridge-views-producer-ground.log` 和 `ecs-bridge-views-producer-cross-fixed.log`。独立录像条的屏幕与局部坐标另见 `ecs-bridge-views-producer-replay-bar.log`。以上离线检查没有测量对局帧率。
+
+<a id="ecs-producer-effects"></a>
+
+### 2027-01-01　第九十二批，弹体、体素碎片和单粒子
+
+[移动投影表](game/ecs/mobile_projection.h)的单位区保留 256 个位置，特效另有 64 个位置。沿用上次实际访问的图层、槽位、编号与类型。每次有跨帧准备机会时先处理单位，再用剩余时间处理特效，分段检查预算。未登记的特效继续按原方式绘制。未新增效果列表扫描，也没有将动画宿主或波束端点当作单个中心。
+
+[正式绘制](../src/tactical.cpp)照常访问真实中心，验证对象仍然在场后才查询记录。中心变化即用当前值。回调删除弹体时图层顺序改变，相邻对象当帧走现场投影，等下一次稳定访问后再登记。准备结果只提供坐标，不改变是否可见、绘制顺序或特效时机。
+
+显示关闭时，单位仍计入 `world-mobile`，特效单列 `world-effects`。两者都只在确实采样后输出一次，字段沿用 `sampled`、`prepared`、`cached`、`reused` 和 `reused_cached`。两组命中率可分开比较。
+
+<a id="ecs-producer-capture"></a>
+
+### 2027-01-01　第九十三批，命令录制和设备归属
+
+[显示端](display/dx11_presenter.cpp)在初始化时读取实际适配器，保留硬件计算能力判断。[游戏显示入口](display/game_display.cpp)只向录制端提供设备代号。WARP、正在关闭的窗口、已知失效且尚待重建的设备都不能授权硬件录制。原来为判断能力而取得的 DX11 即时上下文、设备裸指针和持有设备的 COM 缓存已从 [CPU 命令队列](game/gpu_sprite_state.h)移除。
+
+[生产端](game/gpu_sprite_batch.cpp)按世界和设备代号核对本次录制。输入期间的侧栏按钮能在旧帧占用设备期间收集，并在旧帧归还后继续使用。世界绘制、读屏与[超时空场景捕获](game/gpu_chrono.inc)仍需独占访问。普通主画面开始前继续收回旧任务。旧帧的发布容器、即时上下文与原生表面都不交给下一帧提前写入。
+
+### 2027-01-01　第九十四批，主画面复制的归属检查
+
+在原生复制前完成旧内容的必要回放，记录此时的发布版本。只有目标、世界和发布版本仍相符，且没有正在借用的旧帧，才提交录制结果。嵌套绘制即使复用了相同的两块内存表面，外层迟到的提交及其修复步骤也不能清空新画面。只发生设备失效且复制仍归本次录制时，沿用有界的软件重画来补回像素。
+
+<a id="ecs-producer-terrain"></a>
+
+### 2027-01-01　第九十五批，上一帧地形与新前景
+
+[地形历史](game/gpu_terrain_history.h)记录地形复制时的实际命令数。像素行可以复用，行号相同的前景和地形仍属于不同阶段。局部 CPU 读屏按原有顺序保留未画的命令和仍有用途的光照、材质记录。在同一次压缩中记下新的分界。锁面失败时，只扣除已成功画完的部分，重试不会把透明像素再叠一次。
+
+上一帧的镜像仍可供迟到的 CPU 读屏使用。只有下一次确认表面、视口和深度、透明度环都匹配后，[录制端](game/gpu_sprite_state.h)才丢弃前景、断开合成表面并把目标索引还原为地形表面。每条保留命令的主目标都在上一次背景复制时核对过。其他局部复制可以覆盖个别目标，由录制端的代号统一撤销。锁面、依赖查询、裁切、回放、重排和表面销毁均使用当前有效的镜像。
+
+### 2027-01-01　第九十六批，未变化的地形瓦片
+
+[背景复制](game/gpu_sprite_batch.cpp)把相同坐标的地形到合成画面复制关联到同一个目标。断开后，旧命令仍然拥有地形及其像素行，不能通过旧合成表面读取。仅在原生复制前后都确认映射未变化时，才整体重新关联最前面连续的 TMP 命令。重绘过的部分、新增命令和非 TMP 绘制仍逐条判断。局部回放从最早受影响的前驱截断可复用范围，平移、临时复制、换表面及资源重排会缩短或清空范围。仅保留该范围内的第一个已解析水面和光照位置。裁切后的复制不会把原范围外的命令挂到新目标上。
+
+<a id="ecs-producer-verification"></a>
+
+**第九十二至九十六批验证**　VS 2026 v145 x64 Release 的 `yr_game_x64` 通过旧系统启动导入、DPI、内嵌着色器和产物哈希检查。第九十六批成品的 SHA-256 为 `21BB62B6AECB396E023099B511C0CDD938CB5C721361DE4FA1138BD5DD37C7ED`。
+
+| 定向检查 | 结果与范围 |
+| --- | --- |
+| [投影数值](game/view_cull_check.cpp)及[跨帧](display/check/check_surface_write.ps1)的 `-CrossTickOnly` | 单位区、特效区、移动、视口、替换与撤出。硬件与 WARP 的原生绘制验证提前准备不触发虚调用，同层删除保持邻居次序，原生侧栏和晚到的画面按实际归属处理。硬件另验同地址嵌套提交和复制中设备失效。最终运行前后核对 13 个输入，含源码、对象文件及成品 |
+| [设备交接](display/check/device_handoff.inc)与[视口](display/check/check_surface_write.ps1) | 隐藏窗口下模拟丢失设备和重建。独显、核显及 WARP 切换验证 CPU 回放与画面恢复。覆盖设备丢失后旧代号仍在、录制资格已失效的窗口。未拔除实体显卡 |
+| [表面](display/check/surface_write_check.cpp)及[地形](display/check/terrain_smudge_check.cpp) | 硬件与 WARP 覆盖同一像素行上的新旧命令、前景和地形两处锁面失败、局部重试、目标地址重用、代号回绕、不同裁切范围、15,215 条重排和 148 帧往返。直接构造首帧的平移用例补齐观察者登记，保留原像素及复制量断言 |
+| [世界帧](display/check/check_battlefield_anim.ps1)的 `-WorldFrameOnly` | 硬件与 WARP 使用构建内的着色器，检查地形版本、部分更新、遮挡、色彩和深度、透明度环、图层借用及 CPU 回放 |
+| [命令依赖与复制](display/check/check_pending_replay_cost.ps1)的 `-TerrainMirrorsOnly` | 对照 1,024 组随机依赖，固定 15,215 条命令做 384 次复制，详见[成本范围](PERFORMANCE.md#ecs-terrain-copy) |
+
+日志在 `build/render-arch-v145/render-architecture/world-raster/`。设备及投影专项为 `ecs-bridge-views-recording-*`，最终构建为 `ecs-bridge-terrain-attach-release.log`，地形、表面、封帧、跨帧和命令专项为 `ecs-bridge-views-terrain-attach-*`。早期一次跨帧检查在编译期间改变了投影表布局，旧对象与新头文件混用后出现断言及堆错误。重建相关对象并固定输入后通过。第八十九批记录的单次设备检查访问冲突未能复现，仍待实机观察。以上未运行长局、真实双扩展或全量回归。本轮未改动公开接口、存档和同步格式。
+
+**当前优先级**　F 接下来分离镜头平移的命令裁切准备与实际颜色、深度和透明度环写入。默认同步绘制，跨帧任务至多一个在途，普通主画面录制前仍要等待归还。H、I 与 E13 共用实机对局、录像和性能对照。
 
 ## 既有 R0 至 R7 实验记录
 

@@ -23,6 +23,92 @@ int main()
     constexpr BattleCamera tall{0, 100, 100, 480, 640, 100, true};
     static_assert(tall.Destination().x == 12 && tall.Destination().w == 75 && !tall.Native());
     static_assert(BattleCamera{0, 100, 100, 8192, 64, 100, true}.Destination().h == 1);
+    BattleInputView input;
+    int px = 41, py = -5;
+    Require(!input.Valid() && !input.Contains(px,py));
+    input.To_Render(px,py);
+    Require(px == 41 && py == -5);
+    input.To_Local(px,py);
+    Require(px == 41 && py == -5);
+    input.ready = true;
+    input.tacticalX = 168;
+    input.tacticalY = 32;
+    input.nativeArea = {170,34,100,80};
+    Require(input.Contains(170,34) && !input.Contains(169,34) && !input.Contains(170,114));
+    px = 180; py = 42;
+    input.To_Render(px,py);
+    Require(px == 180 && py == 42);
+    input.To_Local(px,py);
+    Require(px == 12 && py == 10);
+    input.active = true;
+    input.camera = wide;
+    input.view = view;
+    input.tacticalY = 0;
+    Require(input.Valid() && !input.Contains(168,11) && input.Contains(168,12));
+    px = 168; py = 12;
+    input.To_Local(px,py);
+    Require(px == 3 && py == 3);
+    px = 167; py = 11;
+    input.To_Render(px,py);
+    Require(px == 164 && py < 0); // Preserve the drag outside the letterbox.
+    input.shift = 10;
+    Require(input.Contains(168,12) && !input.Contains(258,12));
+    px = 168; py = 12;
+    input.To_Local(px,py);
+    Require(px == view.X(178,wide) && py == view.Y(12,wide));
+    input.radar0 = {168,12,5,5};
+    Require(!input.Contains(168,12) && input.Contains(173,12));
+    input.radar0 = {};
+    input.grid2 = {173,12,5,5};
+    Require(!input.Contains(173,12));
+    input.grid2 = {};
+    input.drawer = true; input.drawerLeft = 240;
+    Require(!input.Contains(240,12));
+    input.drawer = false;
+    input.shift = 0;
+    input.gapX = 20;
+    Require(!input.Contains(168,12) && input.Contains(170,12));
+    input.gapX = 0;
+    auto changed = input;
+    ++changed.originX; Require(changed != input);
+    changed = input; ++changed.viewport; Require(changed != input);
+    changed = input; ++changed.world; Require(changed != input);
+    changed = input; ++changed.pointerGeneration; Require(changed != input);
+    changed = input; ++changed.frame; Require(changed != input);
+    input.view = BattleView{0,0,640,480}.Towards({80,60,320,240},75);
+    px = 190; py = 35;
+    const int expectedX = wide.left+input.view.X(px,wide);
+    const int expectedY = input.view.Y(py,wide);
+    input.To_Render(px,py);
+    Require(px == expectedX && py == expectedY);
+    changed = input; ++changed.view.x; Require(changed != input);
+    for (int left : {0,168}) {
+        for (int zoom : {50,75,100,125,200}) {
+            BattleInputView scaled;
+            scaled.ready = scaled.active = true;
+            scaled.tacticalX = left;
+            scaled.camera = BattleCamera::Make(left,801,601,zoom);
+            scaled.view = {13,17,scaled.camera.width-20,scaled.camera.height-30};
+            scaled.shift = 19;
+            for (int x : {left-30,left,left+400,left+820}) {
+                int rx=x, ry=-15;
+                scaled.To_Render(rx,ry);
+                Require(rx == left+scaled.view.X(x+19,scaled.camera));
+                Require(ry == scaled.view.Y(-15,scaled.camera));
+                rx=x; ry=600;
+                scaled.To_Local(rx,ry);
+                Require(rx == scaled.view.X(x+19,scaled.camera));
+                Require(ry == scaled.view.Y(600,scaled.camera));
+            }
+            Require(scaled.Contains(left,0) && !scaled.Contains(left+782,0));
+            auto revoked = scaled;
+            revoked.ready = false;
+            Require(!revoked.Valid() && !revoked.Contains(left,0));
+        }
+    }
+    input.camera.screenWidth = 0;
+    Require(!input.Valid() && !input.Contains(168,12));
+
     BattleSlide edge;
     Require(!edge.Active());
     edge.Aim(true, 1000);
@@ -129,5 +215,5 @@ int main()
     Require(full.Towards(detail, 250, 500).width == full.Towards(detail, 75).width);
     Require(full.Towards(detail, 500, 500).height == detail.height);
     Require(!BattleCamera::Make(0, 3672, 2128, 50).Fits(168));
-    std::puts("Battle camera: input, bar, sidebar, anchor, texture centers and allocation bounds passed.");
+    std::puts("Battle camera: numeric input snapshots, bar, sidebar, anchor, texture centers and allocation bounds passed.");
 }

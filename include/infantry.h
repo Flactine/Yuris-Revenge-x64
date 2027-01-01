@@ -48,7 +48,8 @@ class InfantryClass : public FootClass
 		int unknown_int_6E8;
 		int unused_6EC;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		int AutoDeployCell, AutoDeployOwner;
+		YR_MARKER_VALUE(int, AutoDeployCell);
+		int AutoDeployOwner;
 		unsigned AutoDeployDeadline;
 		unsigned DeployMs,DeploySample;
 		// NavCom owns the actual reference and is restored by the native loader.

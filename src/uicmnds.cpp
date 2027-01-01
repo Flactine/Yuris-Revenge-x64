@@ -10,6 +10,9 @@
 #include "cast.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/type_select.h"
+#if defined(YR_X64_DX11)
+#include "game/render_pointer.h"
+#endif
 #include "game/hotkey_settings.h"
 #include "game/extensions/core_delivery.h"
 #include "game/extensions/unit_runtime.h"
@@ -1107,9 +1110,29 @@ TechnoList * __fastcall Collect_Technos(bool (__fastcall * test)(TechnoClass *, 
 	return result;
 }
 
+#if defined(YR_X64_DX11)
+template<class Test, class Arg>
+static TechnoList* Collect_Presented_Units(Test test, Arg arg)
+{
+	struct Selection {
+		TechnoList* list;
+		Test test;
+		Arg arg;
+	} selection{new TechnoList, test, arg};
+	if (!YR::Display::Visit_Presented_Technos(&selection, [](void* state, TechnoClass* item) {
+		auto& query = *static_cast<Selection*>(state);
+		return !query.test(item, query.arg) || query.list->Add(item);
+	})) selection.list->Clear();
+	return selection.list;
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00731F70
 TechnoList * __fastcall Collect_Visible(bool (__fastcall * test)(TechnoClass *, int), int arg)
 {
+#if defined(YR_X64_DX11)
+	return Collect_Presented_Units(test, arg);
+#else
 	TechnoList * result = new TechnoList;
 	int count = TacticalMap->Selectable_Count();
 	for (int i = 0; i < count; i++) {
@@ -1119,6 +1142,7 @@ TechnoList * __fastcall Collect_Visible(bool (__fastcall * test)(TechnoClass *, 
 		}
 	}
 	return result;
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00732050
@@ -1203,6 +1227,9 @@ int __fastcall Find_Name(DynamicVectorClass<char const *> * list, char const * n
 
 static inline TechnoList * Collect_Owned_Visible(void)
 {
+#if defined(YR_X64_DX11)
+	return Collect_Presented_Units(Is_Owned_Active, 0);
+#else
 	TechnoList * list = new TechnoList;
 	int count = TacticalMap->Selectable_Count();
 	for (int i = 0; i < count; ++i) {
@@ -1215,6 +1242,7 @@ static inline TechnoList * Collect_Owned_Visible(void)
 		}
 	}
 	return list;
+#endif
 }
 
 static bool __fastcall Combatant_Selection_Test(TechnoClass * techno, int unused)
@@ -1295,6 +1323,9 @@ typedef bool (__fastcall *NamedUnitTest)(TechnoClass *, char const *);
 
 static inline TechnoList * Collect_Visible_Named_Units(NamedUnitTest test, char const * name)
 {
+#if defined(YR_X64_DX11)
+	return Collect_Presented_Units(test, name);
+#else
 	TechnoList * list = new TechnoList(0, NULL);
 	int count = TacticalMap->Selectable_Count();
 	for (int i = 0; i < count; i++) {
@@ -1307,6 +1338,7 @@ static inline TechnoList * Collect_Visible_Named_Units(NamedUnitTest test, char 
 		}
 	}
 	return list;
+#endif
 }
 
 static inline TechnoList * Collect_Named_Units(NamedUnitTest test, char const * name)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include "../network/spawn_delivery.h"
@@ -89,6 +90,8 @@ struct Config {
     bool disableGameSpeed = false, skipScoreScreen = false, aiNamesByDifficulty = false;
     bool observerShowAI = false;
     bool bases = true, bridgeDestroy = true, crates = false, shortGame = false;
+    // Omitted preserves each country's choice. Bases=no always suppresses both.
+    std::optional<bool> startWithConstructionYard;
     bool superweapons = true, buildOffAlly = false, multiEngineer = false;
     bool alliesAllowed = false, harvesterTruce = false, fogOfWar = false, mcvRedeploy = true;
     bool specialHouseIsAlly = true, readMissionSection = false;

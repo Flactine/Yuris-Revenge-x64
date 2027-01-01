@@ -4,6 +4,7 @@
 #define INCLUDE_COM
 #include "../../../src/mainloop.cpp"
 #include "game/gpu_sprite_batch.h"
+#include "display/lighting_controls.h"
 #include "game/ecs/building_view.h"
 #include "game/ground_view.h"
 #include "game/view_cull.h"
@@ -12,6 +13,10 @@
 #include "game/ecs/mobile_projection.h"
 #include "game/ecs/visible_draw.h"
 #include "unit.h"
+#include "bullet.h"
+#include "vanim.h"
+#include "particle.h"
+#include "game/render_effect.h"
 #include "_rect.h"
 #include "building.h"
 #include "cell.h"
@@ -27,6 +32,33 @@
 #define TICK_CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "tick line %d: %s\n", __LINE__, #expr); return false; } } while (false)
 
 namespace {
+// Real non-Techno layouts and RTTI, with material drawing replaced by a
+// receipt for the existing candidate -> RenderEffectScope handoff.
+template<class Base>
+struct ProjectionEffect final : Base {
+    mutable unsigned centers{}, pre{}, bodies{};
+    mutable Point2D underlay{}, body{};
+    mutable bool ready{true};
+    int delta{};
+    bool withdraw{};
+    ProjectionEffect() { if (this->ID<=0) this->Create_ID(); }
+    Coord Center_Coord() const override {
+        ++centers;
+        const Coord at=this->PositionCoord+Coord(delta,0,0);
+        if (withdraw) Map.Remove(this);
+        return at;
+    }
+    void Draw_Pre_Render(const Point2D& pixel,const Rect&) const override { ++pre; underlay=pixel; }
+    bool Render(Rect&,bool,bool) const override {
+        ++bodies;
+        ready &= YR::Display::RenderEffectScope::Project(this,this->PositionCoord+Coord(delta,0,0),body);
+        return true;
+    }
+    bool At(unsigned pass,Point2D expected) const {
+        return ready && pre==pass && bodies==pass && underlay==expected && body==expected;
+    }
+};
+
 // The viewport, slot numbers and counts deliberately stay identical across
 // transitions. Only the world can tell the old projections from the new.
 bool CheckCameraTransitions()
@@ -50,7 +82,7 @@ bool CheckCameraTransitions()
         int bounds{}, positions{}, found{}, sampled{};
         const bool prepared = groundView.Prepare(GroundView::Minimum, camera,
             [&] { ++bounds; return Rect(0, 0, 128, 72); }, [] { return true; },
-            [&](int i, int& x, int& y) { ++sampled; x = y = i == slot ? 1 : 30000; return true; });
+            [&](int i, int& x, int& y, int&) { ++sampled; x = y = i == slot ? 1 : 30000; return true; });
         TICK_CHECK(prepared == cold && bounds == int(cold) && (sampled > 0) == cold);
         TICK_CHECK(groundView.Next(0) == slot && groundView.Next(slot + 1) == GroundView::Minimum);
         bool stale{};
@@ -202,6 +234,57 @@ bool CheckBuildingCamera(const std::function<bool()>& publish)
     const auto& roles = YR::ECS::groundRoles;
     TICK_CHECK(roles && roles->Matches(ground.Count()) && roles->Building(0) == ground.Count());
     TICK_CHECK(roles->Terrain(ground.Count() - 1) == -1);
+    {
+        struct CustomOrigin final : BuildingClass {
+            using BuildingClass::BuildingClass;
+            mutable int queries{};
+            Coord Render_Coord() const override { ++queries; return PositionCoord + Coord(256, 0, 0); }
+        } custom(&type, &owner);
+        custom.PositionCoord = nearSite.PositionCoord;
+        custom.IsDown = true;
+        const auto oldFar = farSite.PositionCoord;
+        const auto oldSun = sunLight.shadows;
+        farSite.PositionCoord = Coord(20 * 256, 20 * 256, 0);
+        sunLight.shadows = DrawShapeShadows = true;
+        auto& sites = YR::ECS::CurrentBuildingView();
+        sites.Invalidate();
+        TICK_CHECK(prepare());
+        int ready{}, fallback{}, samples{}, late{};
+        const auto inspect = [&](bool expected) {
+            bool valid = true;
+            const auto count = sites.Visit({-544, -400, 672, 472}, Buildings.Count(),
+                [&](int, int&, int&) { ++samples; return false; },
+                [&](int i, int, int, auto& origin) {
+                    if (!i) {
+                        valid &= origin.ready == expected;
+                        if (origin.ready) {
+                            ++ready;
+                            const Coord anchor = nearSite.PositionCoord - Coord(CELL_LEPTON/2, CELL_LEPTON/2, 0);
+                            const auto pixel = tactical.Coord_To_Pixel_Absolute(anchor);
+                            const auto cached = origin.Absolute(anchor, [&](const Coord& at) {
+                                ++late; return tactical.Coord_To_Pixel_Absolute(at);
+                            });
+                            valid &= cached.X == pixel.X && cached.Y == pixel.Y;
+                        }
+                    } else {
+                        valid &= !origin.ready;
+                        ++fallback;
+                    }
+                });
+            return valid && count == Buildings.Count();
+        };
+        // Far lies in the cache travel margin, but outside the requested
+        // shadow area. The subtype must not execute its virtual origin.
+        TICK_CHECK(inspect(true) && ready == 1 && fallback == 2 && !samples && !late && !custom.queries);
+        DrawShapeShadows = false;
+        sites.Invalidate();
+        TICK_CHECK(prepare() && inspect(false) && !custom.queries);
+        custom.IsDown = false;
+        farSite.PositionCoord = oldFar;
+        sunLight.shadows = oldSun;
+        sites.Invalidate();
+        std::puts("PASS real cross-tick native shadow origin; subtype, travel margin and disabled shadows stay cold.");
+    }
     tactical.Draw_Objects(true);
     TICK_CHECK(!marked.IsVisible && groundView.Next(0) == ground.Count());
 
@@ -233,8 +316,9 @@ bool CheckBuildingCamera(const std::function<bool()>& publish)
     tactical.Draw_Objects(true);
     TICK_CHECK(groundView.Next(0) == ground.Count());
     marked.PositionCoord = Coord(256, 256, 0);
-    TICK_CHECK(!groundView.Active());
-    std::puts("PASS early offscreen edges, live middle, retained movement margin and real teleport into the viewport.");
+    TICK_CHECK(groundView.Populated() && groundView.Next(0) == live &&
+        groundView.Next(live + 1) == ground.Count());
+    std::puts("PASS early offscreen edges, retained movement margin and one-slot real teleport into the viewport.");
     {
         const auto& mobiles = YR::ECS::mobileProjection;
         const auto savedFrame = Frame;
@@ -264,11 +348,20 @@ bool CheckBuildingCamera(const std::function<bool()>& publish)
         marked.delta = 256;
         tactical.Draw_Objects(true);
         TICK_CHECK(marked.At(5, {0, 60}) && !mobiles->Reused());
+        // Keep the virtual center displaced for another complete handoff.
+        // A stationary native anchor must reuse its actual center pixel,
+        // rather than prepare PositionCoord and then project again at draw.
+        const auto offsetStats = YR::ECS::mobileProjectionTotals;
+        TICK_CHECK(prepare() && mobiles->Prepared() == 1);
+        tactical.Draw_Objects(true);
+        TICK_CHECK(marked.At(6, {0, 60}) && mobiles->Reused() == 1);
+        TICK_CHECK(YR::ECS::mobileProjectionTotals.cached == offsetStats.cached + 1 &&
+            YR::ECS::mobileProjectionTotals.reusedCached == offsetStats.reusedCached + 1);
         marked.delta = 0;
         TICK_CHECK(prepare() && mobiles->Prepared() == 1);
         tactical.TacPixelX += 2;
         tactical.Draw_Objects(true);
-        TICK_CHECK(marked.At(6, {-32, 45}) && !mobiles->Reused());
+        TICK_CHECK(marked.At(7, {-32, 45}) && !mobiles->Reused());
         tactical.TacPixelX -= 2;
         marked.IsInLimbo = true;
         marked.IsVisible = false;
@@ -277,6 +370,73 @@ bool CheckBuildingCamera(const std::function<bool()>& publish)
         Frame = savedFrame;
         std::puts("PASS moving and stationary cross-tick projection reaches underlay, body and marker; move, virtual center and camera use live pixels.");
     }
+    {
+        ProjectionEffect<BulletClass> shot;
+        ProjectionEffect<VoxelAnimClass> debris;
+        ProjectionEffect<ParticleClass> particle;
+        ObjectClass* effects[]{&shot,&debris,&particle};
+        struct ResetEffects {
+            ObjectClass** effects;
+            ~ResetEffects() {
+                for (int i=0;i<3;++i) {
+                    Map.Remove(effects[i]);
+                    effects[i]->IsInLimbo=true;
+                }
+                // Default material-less effect destructors do not enter play.
+                GameActive=false;
+            }
+        } resetEffects{effects};
+        TICK_CHECK(!DisplayClass::Layer[LAYER_AIR].Count());
+        const auto add=[&](ObjectClass& object) {
+            object.PositionCoord=Coord(256,256,0);
+            object.IsInLimbo=false;
+            object.Layer=LAYER_AIR;
+            return DisplayClass::Layer[LAYER_AIR].Submit(&object,false);
+        };
+        TICK_CHECK(add(shot) && add(debris) && add(particle));
+        TICK_CHECK(prepare());
+        const auto& plan=YR::ECS::mobileProjection;
+        tactical.Draw_Objects(true);
+        TICK_CHECK(shot.At(1,{0,30}) && debris.At(1,{0,30}) && particle.At(1,{0,30}));
+        TICK_CHECK(plan && plan->EffectCandidates()==3);
+        const auto savedFrame=Frame;
+        ++Frame;
+        for (auto* object:effects) object->PositionCoord=Coord(512,256,0);
+        const auto queries=shot.centers+debris.centers+particle.centers;
+        TICK_CHECK(prepare() && plan->Prepared()==3);
+        TICK_CHECK(shot.centers+debris.centers+particle.centers==queries);
+        tactical.Draw_Objects(true);
+        TICK_CHECK(shot.At(2,{30,45}) && debris.At(2,{30,45}) && particle.At(2,{30,45}) && plan->Reused()==3);
+        TICK_CHECK(prepare() && plan->Prepared()==3);
+        particle.delta=256; // Preserve the real center override after staging.
+        tactical.Draw_Objects(true);
+        TICK_CHECK(shot.At(3,{30,45}) && debris.At(3,{30,45}) && particle.At(3,{60,60}) && plan->Reused()==2);
+        TICK_CHECK(prepare() && plan->Prepared()==3);
+        shot.withdraw=true; // Center callback withdraws its current occurrence.
+        tactical.Draw_Objects(true);
+        TICK_CHECK(shot.bodies==3 && debris.At(4,{30,45}) && particle.At(4,{60,60}));
+        // Remove advances displayLayerRevision. The neighbors must use
+        // live centers without registering their shifted slots under the
+        // previous revision. Rebuild on the first stable pass only.
+        TICK_CHECK(shot.Layer==LAYER_NONE && !plan->EffectCandidates() && !plan->Reused());
+        TICK_CHECK(prepare() && !plan->Prepared());
+        tactical.Draw_Objects(true);
+        TICK_CHECK(shot.bodies==3 && debris.At(5,{30,45}) && particle.At(5,{60,60}));
+        TICK_CHECK(plan->EffectCandidates()==2 && prepare() && plan->Prepared()==2);
+        tactical.Draw_Objects(true);
+        TICK_CHECK(debris.At(6,{30,45}) && particle.At(6,{60,60}) && plan->Reused()==2);
+        Frame=savedFrame;
+        // Cleanup runs before effects; restore play after their destructors.
+        std::puts("PASS real projectile/debris/particle staged centers, no early virtual calls, live override, withdrawal and ordered neighbors.");
+    }
+    GameActive=true;
+    // The padding actor has multiple actual registrations. Opening only
+    // one could hide the rest. Move it back before any rendering.
+    TICK_CHECK(groundView.Populated());
+    distant.PositionCoord = Coord(256, 256, 0);
+    TICK_CHECK(!groundView.Active());
+    distant.PositionCoord = Coord(30000, 30000, 0);
+    std::puts("PASS ambiguous ground reentry invalidates the remaining real layer exclusions.");
     // Prove that the real boundary prepared the exact native range, but
     // neither a pick nor the decision to display a building was retained.
     int projected{}, candidates{};
@@ -485,7 +645,7 @@ bool CheckBuildingCamera(const std::function<bool()>& publish)
     const int oldCount = ground.Count();
     TICK_CHECK(groundView.Prepare(oldCount, ObjectCamera{0, 0, 128, 72},
         [] { return Rect(0, 0, 128, 72); }, [] { return true; },
-        [](int i, int& x, int& y) { x = y = i ? 30000 : 1; return true; }));
+        [](int i, int& x, int& y, int&) { x = y = i ? 30000 : 1; return true; }));
     TICK_CHECK(groundView.Next(0) == 0 && groundView.Next(1) == oldCount && roles->Building(0) == oldCount);
     auto revision = displayLayerRevision;
     TICK_CHECK(ground.Submit(&farSite, false));

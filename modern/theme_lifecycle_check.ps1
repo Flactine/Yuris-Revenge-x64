@@ -26,13 +26,20 @@ if ($MediaBuild) {
     $sdk = ($cache | Where-Object { $_ -match '^FFmpeg_ROOT:PATH=' }) -replace '^FFmpeg_ROOT:PATH=', ''
     if (!$sdk) { throw 'Missing FFmpeg_ROOT in the media build' }
     $mediaCompile = @('/DYR_HAVE_AUDIO_OGG', "/I$sdk/include", "$PSScriptRoot/audio/ogg_stream.cpp")
-    foreach ($name in @('avcodec', 'avformat', 'avutil', 'swresample')) {
-        $lib = @(Get-ChildItem -LiteralPath (Join-Path $MediaBuild 'ffmpeg-msvc') -Filter "$name-*.lib")
-        if ($lib.Count -ne 1) { throw "Expected one import library for $name" }
-        $mediaLink += @($lib[0].FullName, "/DELAYLOAD:$($lib[0].BaseName).dll")
+    $components = 'avcodec', 'avformat', 'avutil', 'swresample'
+    if (Test-Path -LiteralPath "$sdk/yr-static.txt") {
+        $mediaCompile += '/DYR_FFMPEG_STATIC'
+        $mediaLink += 'bcrypt.lib', 'ole32.lib', 'user32.lib'
+        foreach ($name in $components) { $mediaLink += "$sdk/lib/$name.lib" }
+    } else {
+        foreach ($name in $components) {
+            $lib = @(Get-ChildItem -LiteralPath (Join-Path $MediaBuild 'ffmpeg-msvc') -Filter "$name-*.lib")
+            if ($lib.Count -ne 1) { throw "Expected one import library for $name" }
+            $mediaLink += @($lib[0].FullName, "/DELAYLOAD:$($lib[0].BaseName).dll")
+        }
+        $env:PATH = "$sdk/bin;$env:PATH"
     }
     $scenarios += 'ogg'
-    $env:PATH = "$sdk/bin;$env:PATH"
 }
 Push-Location $out
 try {

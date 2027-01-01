@@ -6,6 +6,8 @@
 #endif
 #include "geometry.h"
 #include "sw_sidebar.h"
+#include "game/hud_input.h"
+#include "tooltip_hit.h"
 #include "sw_sidebar_api.h"
 #include "extension_ui.h"
 #include "game/ui_tutorial.h"
@@ -113,12 +115,14 @@ struct Column {
     Rect area;
 };
 struct Local {
+    Tips::TipPixel tip;
     uint64_t revision{}, generation{}, configRevision{};
     const PhobosSWBarV1* api{};
     const HouseClass* owner{};
     const HouseTypeClass* country{};
     int side = -1, skin = -1, width{}, height{}, lastCount = -1;
     bool dirty = true, expanded = true, pressed{};
+    uint64_t pressedLayout{};
     PhobosSWOptionsV1 options{};
     Art art, previous;
     int previousSkin = -1;
@@ -134,6 +138,32 @@ struct Local {
 } state;
 // Survives a skin/provider reset until the native strip has reconciled.
 bool routingChanged{};
+// Keep the last painted footprint when routing or input invalidates its slots.
+// Until Draw replaces it, old pixels must consume clicks without activating a
+// newly prepared (and still invisible) slot. No duplicate slot traversal.
+struct PaintedInput {
+    Rect panel{0,0,0,0}, toggle{0,0,0,0};
+    bool expanded{};
+    uint64_t layout{};
+    bool Covers(int x, int y) const {
+        const Point2D point(x,y);
+        return toggle.Is_Point_Within(point) || (expanded && panel.Is_Point_Within(point));
+    }
+};
+YR::Display::HudInputs<PaintedInput> paintedInputs;
+uint64_t layoutRevision = 1;
+
+bool InputLayoutReady()
+{
+    const auto* painted = paintedInputs.Shown();
+    return painted && painted->layout == layoutRevision && !state.dirty && Scen && PlayerPtr &&
+        !PlayerPtr->IsDefeated && !Scen->IsInputLocked && state.owner == PlayerPtr &&
+        state.country == PlayerPtr->Class && state.side == Scen->PlayerSideIndex &&
+        state.generation == YR::Common::Scenario().generation &&
+        state.revision == ServiceRevision() && state.configRevision == GameModule().DisplayRevision() &&
+        state.width == HudWidth() && state.height == HudHeight() &&
+        state.lastCount == PlayerPtr->SuperWeapon.Count();
+}
 
 const char* SideName(int index)
 {
@@ -142,6 +172,7 @@ const char* SideName(int index)
 
 void Skin(int skin)
 {
+    ++layoutRevision;
     auto& s = state;
     PhobosSWArtV1 home{}, requested{};
     YR_SidebarConfigV2 cfg{SideName(s.side), nullptr, Read, nullptr};
@@ -161,6 +192,7 @@ void Skin(int skin)
 
 void Position()
 {
+    ++layoutRevision;
     auto& s = state;
     const auto& o = s.options;
     const auto& art = s.art;
@@ -204,6 +236,7 @@ SuperClass* Current(int id)
 
 void Rebuild()
 {
+    ++layoutRevision;
     auto& s = state;
     s.dirty = false;
     s.pressed = false;
@@ -246,6 +279,7 @@ bool Prepare(bool routingOnly = false)
     const int side = Scen->PlayerSideIndex;
     if (s.revision != revision || s.generation != generation || s.configRevision != GameModule().DisplayRevision() || s.owner != PlayerPtr ||
         s.country != PlayerPtr->Class || s.side != side) {
+        ++layoutRevision;
         routingChanged |= !s.slots.empty();
         s = {};
         s.revision = revision;
@@ -483,8 +517,8 @@ void RegisterCommands()
         for (int i = 0; i < 10; ++i) AllCommands.Add(new Command(i));
 }
 
-void Changed() { state.dirty = true; }
-void Reset() { routingChanged |= !state.slots.empty(); state = {}; }
+void Changed() { state.dirty = true; ++layoutRevision; }
+void Reset() { routingChanged |= !state.slots.empty(); state = {}; ++layoutRevision; paintedInputs.Reset(); }
 
 bool SyncRouting()
 {
@@ -501,15 +535,20 @@ bool Routed(int index)
 
 void Draw()
 {
+    state.tip.owned = false;
     auto* target = HudSurface();
     if (state.flashes) ++state.pass;
-    if (!target || !Prepare()) return;
+    if (!target) return;
+    // A completed draw with no bar replaces the old footprint with absence.
+    // The host's HUD presentation handoff protects this replacement too.
+    if (!Prepare()) return;
     const auto& s = state;
     const auto& art = s.art;
     const int edge = Yard::Boundary(s.previousSkin,s.skin);
     const int color = DSurface::Build_Hicolor_Pixel(DAT_00B0FA1C);
     const auto mouse = MouseCursor ? MouseCursor->Get_Mouse_Point() : Point2D(-1, -1);
     const int hover = Find(mouse.X, mouse.Y);
+    state.tip.Record(mouse.X, mouse.Y, hover != None);
     if (s.expanded) {
         const auto& r = s.panel;
         if (SeparateHud()) target->Fill_Rect(r, 0xf81f);
@@ -539,33 +578,51 @@ void Draw()
         if (hover == Toggle) target->Draw_Rect(t, color);
         PublishHud(t.X, t.Y, t.Width, t.Height, 9);
     }
+    paintedInputs.Begin() = {s.panel,s.toggle,s.expanded,layoutRevision};
 }
 
-void CancelInput() { state.pressed = false; }
+bool BlocksBattleTip(int x,int y) noexcept
+{
+    return state.tip.Covers(x,y) && state.owner == PlayerPtr && state.revision == ServiceRevision() &&
+        state.configRevision == GameModule().DisplayRevision() && state.width == HudWidth() && state.height == HudHeight();
+}
+
+void CancelInput() { state.pressed = false; state.tip.owned = false; }
 int HoveredSpecial(int x, int y, int* anchorX, int* anchorY)
 {
-    if (!state.expanded || state.dirty || state.slots.empty() || state.revision != ServiceRevision() ||
+    if (!InputLayoutReady() || !state.expanded || state.slots.empty() || state.revision != ServiceRevision() ||
         state.owner != PlayerPtr || !PlayerPtr || PlayerPtr->IsDefeated || !Scen || Scen->IsInputLocked ||
         state.configRevision != GameModule().DisplayRevision() || !state.options.enabled || !UIInteractive()) return -1;
     const int id = Find(x, y, anchorX, anchorY);
     return id >= 0 && Current(id) ? id : -1;
 }
 
-bool Hit(int x, int y) { return Prepare() && Find(x, y) != None; }
+bool Hit(int x, int y) {
+    const auto* painted = paintedInputs.Shown();
+    return painted && painted->Covers(x,y);
+}
 
 bool Mouse(int x, int y, int button, bool down)
 {
     auto& s = state;
-    if (!Prepare()) { s.pressed = false; return false; }
+    const bool covered = Hit(x,y);
+    if (!InputLayoutReady()) {
+        const bool wasPressed = s.pressed;
+        s.pressed = false;
+        return covered || wasPressed;
+    }
     const int id = Find(x, y);
     if (button == 1 && !down) {
         const bool wasPressed = s.pressed;
         s.pressed = false;
-        if (wasPressed && id == Toggle) Switch();
-        return wasPressed || id != None;
+        if (wasPressed && id == Toggle && s.pressedLayout == layoutRevision) Switch();
+        return wasPressed || covered;
     }
-    if (down && button == 1) s.pressed = id == Toggle;
-    if (id == None) return false;
+    if (down && button == 1) {
+        s.pressed = id == Toggle;
+        s.pressedLayout = layoutRevision;
+    }
+    if (id == None) return covered;
     if (down && button == 2) Map.IsTargettingMode = SUPER_NONE;
     if (down && button == 1 && id >= 0 && Current(id)) Activate(id);
     return true;

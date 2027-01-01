@@ -67,32 +67,33 @@ handling. The MIX playback callback uses offsets relative to its movie entry.
 The CMake targets require no game EXE, assets, or Syringe. The original
 VC6 source-matching and link commands still select the original LCW code.
 
-The default x64 build runs without FFmpeg. If a Bink movie is requested, the
-movie log reports that Bink playback is unavailable and the game continues.
-To enable native playback of loose and MIX Bink 1 movies, use an AMD64 shared
-FFmpeg SDK with the Bink demuxer, Bink video decoder and both Bink audio
-decoders enabled. The verified SDK is the BtbN FFmpeg 8.1.4 win64 LGPL shared
-build. Point `FFmpeg_ROOT` to the extracted directory containing `include`,
-`lib` and `bin`.
+The x64 release can decode loose and MIX Bink 1 movies and Ogg Vorbis
+music inside the executable. Use PowerShell 7, Git for Windows, the Visual
+Studio x64 C++ tools and Windows tar.exe with XZ and Zstandard support.
 
 ```powershell
-cmake --preset v145-x64 -DFFmpeg_ROOT=C:/path/to/ffmpeg-sdk
+pwsh -NoProfile -File .\tools\build-ffmpeg-static.ps1
+cmake --preset v145-x64 "-DFFmpeg_ROOT=$PWD/reference/ffmpeg-static"
 cmake --build --preset v145-x64 --target yr_game_x64
 ```
 
-Copy `avcodec-62.dll`, `avformat-62.dll`, `avutil-60.dll`,
-`swresample-6.dll` and `swscale-9.dll` from that SDK's `bin` directory
-to the folder containing the built `gamemd_x64.exe`. Keep the DLLs from the
-same SDK version. The x64 game delay-loads the codecs on first use. If the
-runtime or a required OS export is missing, Bink and Ogg decoding are
-unavailable. A matching WAV can still be used for music. The pinned SDK
-ships GNU import libraries, so CMake uses its export definitions to generate
-MSVC delay-load compatible import libraries in the build directory.
-`yr_game_imports_check` inspects the linked executable for accidental
-startup dependencies, including all five media libraries.
+The script verifies the SHA-256 of the FFmpeg 8.1.4 source, NASM and GNU
+Make archives in `build/ffmpeg-inputs`. Use `-ArchiveDirectory` to relocate
+the cache and `-Offline` to require all inputs locally. It installs static
+libraries, headers, the license, the build recipe and `yr-static.txt` in
+`reference/ffmpeg-static`. A fresh configure uses that SDK when present.
+The static EXE has no normal or delayed FFmpeg DLL imports. The link
+checks produce a matching `.ffmpeg-static.sha256` record for packaging.
 
-To return to a default build in the same build tree, reconfigure with
-`-DFFmpeg_ROOT=`. The Win32 build uses its original Bink DLL imports.
+For a legacy shared build, point `FFmpeg_ROOT` at the shared AMD64 SDK
+with `include`, `lib` and `bin` directories. Install its matching
+`avcodec-62.dll`, `avformat-62.dll`, `avutil-60.dll`, `swresample-6.dll` and
+`swscale-9.dll` next to the game. Only this build delay-loads the five DLLs.
+
+An empty `FFmpeg_ROOT` disables Bink and Ogg decoding. The game skips
+unavailable movies and can still use matching WAV tracks. To opt out in an
+existing build tree, reconfigure with `-DFFmpeg_ROOT=`. The Win32 build
+uses its original Bink DLL imports.
 
 ### Older Windows desktops
 

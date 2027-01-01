@@ -12,6 +12,7 @@
 #include "simulation_bridge.h"
 #include "rules_session.h"
 #include "techno_ref.h"
+#include "unit_spawn.h"
 #include "game/ares_conversion.h"
 #include "game/common_orders.h"
 #include "game/production_index.h"
@@ -448,10 +449,10 @@ bool LeavesDockRoom(UnitClass& host,FootClass& rider,int distance) {
     if (!first || first==&rider || !first->Is_Foot() || static_cast<FootClass*>(first)->NavCom!=&host ||
         !WithinBoardDistance(host,*first,distance)) return true;
     const auto& type=*host.Class;
-    if (!type.PassengersBySize) return host.Cargo.How_Many()<type.MaxPassengers-1;
+    if (!type.PassengersBySize) return Units::CabinLoad(host,false)<type.MaxPassengers-1;
     // Only for a competing nearby radio link after successful admission.
     // The native hold has no cached size. Use its exact per-seat rounding.
-    return host.Cargo.GetTotalSize()+rider.Techno_Type_Class()->Size+
+    return Units::CabinLoad(host,true)+rider.Techno_Type_Class()->Size+
         first->Techno_Type_Class()->Size<=type.MaxPassengers;
 }
 int32_t BoardChecked(const Ref* carrier,const Ref* member,int distance) {

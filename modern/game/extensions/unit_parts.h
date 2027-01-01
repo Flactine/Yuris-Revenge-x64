@@ -9,6 +9,7 @@ TechnoClass* Parent(const TechnoClass&);
 bool Occupies(const TechnoClass&);
 bool Targetable(const TechnoClass&);
 bool Transparent(const TechnoClass&);
+bool SkipPointer(const TechnoClass&);
 bool Filter();
 bool Low(const TechnoClass&);
 int Sort(const TechnoClass&,int);

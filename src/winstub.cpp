@@ -12,6 +12,7 @@
 #include "game/extensions/heading.h"
 #include "game/extensions/yrpp_b_commands.h"
 #include "game/spawn_playback.h"
+#include "game/spawn_replay_bar.h"
 #include "keyboard.h"
 #endif
 #include <windows.h>
@@ -70,6 +71,7 @@ extern bool Isolated_Input_Playback();
 #include "game/sidebar_scale.h"
 #include "game/gpu_sprite_batch.h"
 #include "game/battle_capture.h"
+#include "game/lighting_input.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "display/window_presentation.h"
@@ -250,11 +252,18 @@ static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM pos
 	if (!wheel && !ClientToScreen(hwnd, &screen)) return false;
 	POINT logical = screen;
 	if (!WindowPresentation::GameWindow.Map_Hover_Point(hwnd, logical)) return wheel;
-	if (wheel && YR::Display::lightingPanel.Contains(logical.x,logical.y)) {
+	if (YR::Spawn::Replay::Playing() && YR::Spawn::Replay::CoversBar(logical.x,logical.y)) return true;
+	if (const auto* panel = YR::Display::Lighting_At(logical.x,logical.y)) {
+		if (!wheel || !panel->Current()) return true;
 		YR::Display::lightingPanel.Press(logical.x,logical.y,GET_WHEEL_DELTA_WPARAM(keys) > 0 ? 1 : -1);
 		Map.Flag_To_Redraw();
 		return true;
 	}
+	if (GameExtensions::UIModalShown()) {
+		if (wheel) GameExtensions::UIWheel(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0);
+		return true;
+	}
+	if (YR::Display::Battlefield_Control_Blocked(logical.x, logical.y)) return true;
 	if (wheel && YR::Display::Scroll_Build_Grid(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0)) return true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (wheel && GameExtensions::UIWheel(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0)) return true;
@@ -298,14 +307,15 @@ void WindowPresentation::Update_Game_Cursor_Clip(HWND window, bool captured, boo
 	GameCursor.Update(window, logical, gameplay && GameWindow.Is_Attached(window));
 }
 
-static bool In_Windowed_Match()
+static bool Uses_Scaled_Dialogs()
 {
-	return WindowedMode && GameActive && ScenarioActive;
+	// A fullscreen host stays monitor-sized even on 800x600 front-end pages.
+	return !WindowedMode || (GameActive && ScenarioActive);
 }
 
 static bool Can_Scale_Game_Window()
 {
-	return In_Windowed_Match() && !SpecialDialog && !WS_Top_Window();
+	return WindowedMode && GameActive && ScenarioActive && !SpecialDialog && !WS_Top_Window();
 }
 
 namespace OwnerDraw { bool Scroll_Reading_Text(HWND dialog, POINT point, int delta); }
@@ -317,20 +327,20 @@ bool YR::Display::Route_Game_Dialog_Mouse(MSG& msg)
 	if (msg.message == WM_MOUSEWHEEL && !GetCapture() && GameInFocus) {
 		const POINTS screen = MAKEPOINTS(msg.lParam);
 		POINT point{screen.x, screen.y};
-		if (In_Windowed_Match()) {
+		if (Uses_Scaled_Dialogs()) {
 			if (!WindowPresentation::GameWindow.Map_Hover_Point(MainWindow, point)) return false;
 			ClientToScreen(MainWindow, &point);
 		}
 		if (OwnerDraw::Scroll_Reading_Text(WS_Top_Window(), point, GET_WHEEL_DELTA_WPARAM(msg.wParam))) return false;
 	}
-	if (!In_Windowed_Match()) return true;
+	if (!Uses_Scaled_Dialogs()) return true;
 	return WindowPresentation::Route_Dialog_Mouse(MainWindow, WS_Top_Window(), {VideoModeWidth, VideoModeHeight}, msg);
 }
 
 bool YR::Display::Get_Dialog_Cursor(HWND control, POINT& point)
 {
 	if (!GetCursorPos(&point)) return false;
-	if (In_Windowed_Match() && IsChild(MainWindow, control)
+	if (Uses_Scaled_Dialogs() && IsChild(MainWindow, control)
 		&& WindowPresentation::GameWindow.Map_Screen_Point(MainWindow, point)) {
 		MapWindowPoints(MainWindow, control, &point, 1);
 		return true;
@@ -344,7 +354,7 @@ void YR::Display::Prepare_Game_Dialog_Window()
 	const HWND window = MainWindow;
 	WindowPresentation::Update_Game_Cursor_Clip(window, false);
 	if (WindowedMode) {
-		WindowPresentation::Prepare_Dialog_Client(window, {VideoModeWidth, VideoModeHeight}, In_Windowed_Match());
+		WindowPresentation::Prepare_Dialog_Client(window, {VideoModeWidth, VideoModeHeight}, Uses_Scaled_Dialogs());
 	}
 }
 #endif
@@ -359,12 +369,18 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #if defined(YR_X64_DX11)
 	if (hwnd==MainWindow && (message==WM_LBUTTONDOWN || message==WM_LBUTTONDBLCLK || message==WM_LBUTTONUP) &&
 		YR::LoadingNotes::Click(message!=WM_LBUTTONUP)) return 0;
+	const bool cancelPointer = hwnd == MainWindow && WindowPresentation::Cancels_Game_Pointer(message, wParam);
+	if (cancelPointer) {
+		// Revoke queued down/up pairs before ReleaseCapture can reenter.
+		// A normal WM_CAPTURECHANGED on button-up is not a cancellation.
+		YR::Display::battleCapture.CancelPointer();
+	}
 	if (hwnd == MainWindow && GameActive && ScenarioActive) {
 		// Windows may route hover and wheel messages to an inactive window.
 		// Reject them before either the HUD, map or keyboard queue sees them.
 		if (message >= WM_MOUSEMOVE && message <= WM_MOUSEHWHEEL &&
 			(!GameInFocus || (!WindowPresentation::DesktopCursor::Owns_Input(hwnd) && !Isolated_Input_Playback()))) return 0;
-		if (WindowPresentation::Cancels_Game_Pointer(message, wParam)) {
+		if (cancelPointer) {
 			if (GetCapture() == hwnd) ReleaseCapture();
 		}
 	}
@@ -467,8 +483,13 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 	static UINT hudRelease = 0;
 #if defined(YR_X64_DX11)
 	static YR::Display::BattleCapture::InputStamp capturedView{};
+	static YR::Display::LightingInput slider{};
 #endif
+#if defined(YR_X64_DX11)
+	if (cancelPointer || message == WM_CAPTURECHANGED) {
+#else
 	if (message == WM_CAPTURECHANGED || message == WM_CANCELMODE || message == WM_KILLFOCUS) {
+#endif
 		const bool owned = hudRelease != 0;
 		hudRelease = 0;
 		GameExtensions::CancelUIInput();
@@ -510,7 +531,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			!YR::Display::battleCapture.InputReady() && !WS_Top_Window() && !Game::IsMoviePlaying()) return 0;
 		if (lighting.held) {
 			if (mouse.inside && (message == WM_MOUSEMOVE || message == WM_LBUTTONUP) &&
-				YR::Display::battleCapture.Accepts(capturedView)) {
+				YR::Display::battleCapture.Accepts(capturedView) && slider.Current()) {
 				lighting.Drag(mouse.logical.x);
 				Map.Flag_To_Redraw();
 			}
@@ -521,16 +542,29 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			}
 			return 0;
 		}
-		if (message == WM_MOUSEMOVE && mouse.inside && lighting.Contains(mouse.logical.x,mouse.logical.y) && lighting.step) {
+		// The recording controls are painted above the other HUD layers.
+		// Preserve keyboard ordering (including H/seek) without dispatching
+		// a second press to a production card or lighting slider underneath.
+		if (press && mouse.inside && !hudRelease && YR::Spawn::Replay::Playing() &&
+			YR::Spawn::Replay::CoversBar(mouse.logical.x,mouse.logical.y) &&
+			!SpecialDialog && !GetCapture() && !WS_Top_Window() && !Game::IsMoviePlaying()) {
+			if (Keyboard && (message==WM_LBUTTONDOWN || message==WM_LBUTTONDBLCLK))
+				Keyboard->Message_Handler(hwnd,message,static_cast<UINT>(wParam),
+					static_cast<LONG>(MAKELPARAM(mouse.client.x,mouse.client.y)));
+			return 0;
+		}
+		const auto* light = mouse.inside ? YR::Display::Lighting_At(mouse.logical.x,mouse.logical.y) : nullptr;
+		if (message == WM_MOUSEMOVE && light && light->Current() && lighting.step) {
 			const int row=(mouse.logical.y-lighting.y)/lighting.step-2;
 			if (row>=0 && row<lighting.Count() && lighting.row!=row) {
 				lighting.row=row;
 				Map.Flag_To_Redraw();
 			}
 		}
-		if ((message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) && mouse.inside &&
-			lighting.Contains(mouse.logical.x,mouse.logical.y) && GameActive && ScenarioActive && TacticalActive &&
+		if (press && light && GameActive && ScenarioActive && TacticalActive &&
 			!SpecialDialog && !WS_Top_Window() && !GetCapture() && !UserInputLocked && !Game::IsMoviePlaying()) {
+			if (!light->Current() || (message != WM_LBUTTONDOWN && message != WM_LBUTTONDBLCLK)) return 0;
+			slider = *light;
 			capturedView = YR::Display::battleCapture.Input();
 			lighting.held = true;
 			lighting.Press(mouse.logical.x,mouse.logical.y);
@@ -557,7 +591,12 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		if (press && !mouse.inside) return 0;
 #if defined(YR_X64_DX11)
 		const bool right = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK;
-		if ((right || message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_LBUTTONUP) &&
+		const bool modal = press && GameExtensions::UIModalShown();
+		if (press && !GetCapture() && !WS_Top_Window() && GameActive && ScenarioActive && TacticalActive &&
+			!SpecialDialog && !Game::IsMoviePlaying() &&
+			(modal ? (message == WM_MBUTTONDOWN || message == WM_MBUTTONDBLCLK) :
+				YR::Display::Battlefield_Control_Blocked(mouse.logical.x,mouse.logical.y))) return 0;
+		if (!modal && (right || message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_LBUTTONUP) &&
 			GameActive && ScenarioActive && TacticalActive && !SpecialDialog && !WS_Top_Window() && !GetCapture() &&
 			YR::Display::Pick_Grid_Control(mouse.inside ? mouse.logical.x : -1, mouse.inside ? mouse.logical.y : -1,
 				(GetKeyState(VK_MENU) & 0x8000) != 0, right, message == WM_LBUTTONUP)) return 0;
@@ -566,14 +605,15 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 			GameActive && Keyboard && !GetCapture() && !WS_Top_Window()) {
 #if defined(YR_X64_DX11)
 			// The press callback itself may open a page or change the view.
-			const auto origin = YR::Display::battleCapture.Input();
+			const YR::Display::HudEvent event;
+			const auto origin = event.input;
 #endif
 			const bool handled = GameExtensions::UIInput(leftPress ? KN_LMOUSE : KN_RMOUSE, mouse.logical.x, mouse.logical.y);
 			if (handled && leftPress && GameExtensions::Heading::AwaitingDirection())
 				GameExtensions::Heading::CancelAim();
 #if defined(YR_X64_DX11)
 			// Even an unhandled press cannot fall through to a *new* map.
-			if (origin != YR::Display::battleCapture.Input() || (handled && !YR::Display::battleCapture.Accepts(origin))) {
+			if (!event.Current() || (modal && !handled)) {
 				GameExtensions::CancelUIInput();
 				return 0;
 			}
@@ -630,7 +670,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 
 #if defined(YR_X64_DX11)
 		case WM_GETDPISCALEDSIZE:
-			if (hwnd == MainWindow && lParam && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
+			if (hwnd == MainWindow && WindowedMode && lParam && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
 				return WindowData::Scale_Window_Frame(hwnd, static_cast<UINT>(wParam),
 					*reinterpret_cast<SIZE *>(lParam));
 			}
@@ -639,6 +679,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 		case WM_DPICHANGED:
 			if (hwnd == MainWindow && lParam && !IsIconic(hwnd) && !IsZoomed(hwnd)) {
 				const auto& bounds = *reinterpret_cast<const RECT *>(lParam);
+				if (!WindowedMode && WindowData::Cover_Monitor(hwnd, &bounds)) return 0;
 				SetWindowPos(hwnd, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
 					bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_NOZORDER);
 				return 0;
@@ -717,6 +758,7 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 
 #if defined(YR_X64_DX11)
 		case WM_DISPLAYCHANGE:
+			if (hwnd == MainWindow && !WindowedMode && !IsIconic(hwnd)) WindowData::Cover_Monitor(hwnd);
 			YR::Display::Refresh_Game_Color_Output(hwnd, true);
 			break;
 #endif
@@ -1004,10 +1046,10 @@ void Create_Main_Window(HINSTANCE instance, int command_show, int width, int hei
 #endif
 	} else {
 #if defined(YR_X64_DX11)
-		// Keep the selected logical resolution at 1:1 in the borderless window.
-		MainWindow = YR::Files::CreateMain(instance, title, WS_EX_TOPMOST,
+		MainWindow = YR::Files::CreateMain(instance, title, 0,
 			WS_POPUP | WS_CLIPCHILDREN, width, height);
-		if (MainWindow) WindowData::Resize_Centered(MainWindow, width, height);
+		if (MainWindow && !WindowData::Cover_Monitor(MainWindow))
+			WindowData::Resize_Centered(MainWindow, width, height);
 #else
 		MainWindow = CreateWindowEx(WS_EX_TOPMOST, "Yuri's Revenge", "Yuri's Revenge", WS_POPUP|WS_CLIPCHILDREN, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), NULL, NULL, instance, NULL);
 #endif

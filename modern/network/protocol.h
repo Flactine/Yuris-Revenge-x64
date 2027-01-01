@@ -53,7 +53,9 @@ namespace NetworkProtocol {
 // before comparing costs. Old peers can enqueue different buildings.
 // C5: repair target acquisition and escort, projectile contact snapping,
 // vehicle directional armor and directional superweapon orders.
-inline constexpr std::int32_t Version = 0x640700C5;
+// C6: spawn yard override, independent factory orders, garrison dispatch,
+// infiltration, attachment targeting, boarding and projectile resolution.
+inline constexpr std::int32_t Version = 0x640700C6;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

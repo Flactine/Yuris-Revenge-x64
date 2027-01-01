@@ -347,6 +347,8 @@ void NegativeCases()
         changed([](Config& c) { c.slots[1].spectator = true; }) &&
         changed([](Config& c) { ++c.slots[1].start; }) &&
         changed([](Config& c) { --c.slots[2].difficulty; }) &&
+        changed([](Config& c) { c.startWithConstructionYard = true; }) &&
+        changed([](Config& c) { c.startWithConstructionYard = false; }) &&
         changed([](Config& c) { c.shortGame = true; }), "seed, timing, name, house or match settings differ");
     Check(!changed([](Config& c) { c.disableChat = true; c.quickMatch = true; }),
         "local chat and name preferences do not affect the handshake");

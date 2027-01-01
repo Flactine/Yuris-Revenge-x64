@@ -35,7 +35,13 @@ struct TerrainHistory {
         Commands = 1, Growth = 2, Rows = 4, Words = 8, Tables = 16, Lookups = 32
     };
     std::size_t initialCommands{};
+    // Exact retained command boundary, including non-TMP draws. Row indices
+    // may be shared across this boundary. Only valid while tile is live.
+    std::size_t retainedCommands{};
     std::size_t forwarded{}, publishedPrefix{};
+    // The leading TMPs from the last confirmed mapping can be attached
+    // together. They are not forwarded or publishable while detached.
+    std::size_t detachedTiles{};
     // Saved by the same tile -> composite pass as forwarded. Subsequent
     // edits can only shorten that prefix until the next copy.
     std::size_t firstResolvedWater = SIZE_MAX, firstResolvedTile = SIZE_MAX;
@@ -49,6 +55,7 @@ struct TerrainHistory {
     void Changed_From(std::size_t first)
     {
         if (forwarded > first) forwarded = first;
+        if (detachedTiles > first) detachedTiles = first;
         if (publishedPrefix > first) publishedPrefix = first;
     }
     std::uint64_t id{};
@@ -78,12 +85,17 @@ struct TerrainHistory {
             maps(*alpha, firstA, pending.target.alpha, pending.target.alphaStride);
     }
 
-    bool Matches(const Surface* currentTile, const Surface* currentComposite, const Rect& viewport) const
+    bool Same_Mapping(const Surface* currentComposite, const Rect& viewport) const
     {
-        return tile && tile == currentTile && composite == currentComposite && view == viewport &&
+        return composite == currentComposite && view == viewport &&
             depth && depth == DepthBuffer && alpha && alpha == AlphaBuffer &&
             scroll == depth->Get_Scroll() && firstZ == DepthBuffer->Get_Buffer_Offset({0, 0}) &&
             firstA == Shroud_Offset(*AlphaBuffer, {0, 0}, 1, 1, true);
+    }
+
+    bool Matches(const Surface* currentTile, const Surface* currentComposite, const Rect& viewport) const
+    {
+        return tile && tile == currentTile && Same_Mapping(currentComposite, viewport);
     }
 
     template<class Stream>
@@ -115,6 +127,7 @@ struct TerrainHistory {
         }
         tile = source;
         composite = dest;
+        retainedCommands = stream.pending.size();
         if (!id) {
             initialCommands = stream.pending.size();
             New_Stream();

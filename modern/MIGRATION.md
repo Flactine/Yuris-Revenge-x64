@@ -64,6 +64,10 @@ S2 将 Multi1 和 Multi2 至 Multi8 写入原生遭遇战槽位。沿用客户�
 
 S3 复用原生战役与存档加载。仅当 `ReadMissionSection` 已开启且按地图名查不到节时，才在客户端配置中寻找原任务节。读档从存档元数据确定类型，忽略客户端空白地图。遭遇战读档按存档模式号查一次游戏模式表。以上步骤均不增加逐帧扫描。
 
+遭遇战或联机可在 `spawn.ini` 的 `[Settings]` 写 `StartInMultiplayer.WithConst=yes`，直接从对应国家的建造场开局。写 `no` 使用基地车。省略时沿用国家段的设置。`Bases=no` 时两者都不生成。这个开关独立于 `UnitCount`，AI 直接开局时也会建立基地规划。联机各端应提供相同的开关值。
+
+载入地图时先采用游戏分辨率。能完整容纳的 PCX 按原始像素居中绘制，超出画面时等比缩小。
+
 S4 接受 2 至 8 名真人，总席位含 AI 和观察者最多 8 个。`[Settings]` 填本机的 Name、Side、Color、Port、Host，各方共享 Scenario、PlayerCount、GameID、Seed 和 Protocol（默认 2，也可同时选 0）。`[Other1]` 起连续填入其他人的 Name、Side、Color、Port 和 Ip。玩家表本机在首位，人类 MultiN 按颜色升序，AI 排在其后。显式指定国家和颜色。联机恢复仍需原始席位配置。
 
 房主和客机均可选择观察者。联机时，玩家节的 `IsSpectator` 和 `[IsSpectator] MultiN` 可以单独提供，同时提供时须一致。离线和联机都只接受已标为观察者的真人使用 `[SpawnLocations] MultiN=90`。观察者保留唯一颜色和连接，参与握手和帧同步。其镜头可定位到地图起点，但不参与出生点分配、初始部队生成、组队和计分。所有真人都旁观时需有 AI 参战。开局复用已有的颜色排序和席位读取过程，按 MultiN 直接查询身份，避免按名称反复扫描玩家列表。
@@ -121,7 +125,7 @@ S4 接受 2 至 8 名真人，总席位含 AI 和观察者最多 8 个。`[Setti
 | `[Options]` | `DisableEdgeScrolling=yes` | 关闭鼠标触边滚屏。保留键盘、右键拖动和雷达定位，不改变地图自身的滚屏许可。 |
 | `[Options]` | `AllowChat=no` | 联机开局静音所有席位，参战者可在外交面板逐个恢复。转入观战时重新应用本机偏好。房间的 `DisableChat=yes` 仍禁止收发聊天。 |
 | `[Options]` | `AllowTaunts=no` | 联机开局关闭语音嘲讽的发送和播放，同时静音全军喝彩音效。外交面板中的嘲讽开关立即生效。喝彩动作、战役和普通遭遇战不受影响。省略时沿用现有 LAN 偏好。 |
-| `[Video]` | `Video.Windowed=yes` 和 `NoWindowFrame=yes` | 同时开启时，DX11 窗口居中且无边框，沿用游戏分辨率。仅影响窗口模式，不覆盖 `-FULLSCREEN`。 |
+| `[Video]` | `Video.Windowed`、`NoWindowFrame` | 未设置时全屏覆盖当前显示器。前者为 `yes` 时以游戏分辨率开窗口，后者为 `yes` 时隐藏窗口边框。命令行 `-WIN` 和 `-FULLSCREEN` 优先。 |
 | `[Debug]` | `DumpTypes=yes` | 载入成功后向游戏目录导出 `DumpRulesTypes.ini`。也可临时使用 `-SPAWN -DumpTypes`，命令行优先。默认关闭。 |
 | `[Debug]` | `MPDebug=yes` | 在联机或 `ForceMultiplayer` 中启用原生同步诊断，优先于 `[Options] MPDEBUG`。快速匹配始终关闭。 |
 | `[Debug]` | `MPDebug.Show=no` | 启用联机诊断后隐藏统计面板，默认显示。同步记录仍在运行。 |

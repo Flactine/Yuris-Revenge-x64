@@ -210,6 +210,7 @@ void Init_Random(void);
 void Reset_Radar_Event_Cells(void);
 Cell Recall_Radar_Event_Cell(void);
 Cell Recall_Previous_Radar_Event_Cell(void);
+extern CCINIClass ArtINI;
 namespace {
 int failures = 0;
 void Check(bool result, const char* name)
@@ -627,6 +628,88 @@ void ParallelQueues(RulesClass& rules, HouseTypeClass& country)
     ai.Detach(second.Factory, true);
     Check(!*ai.AI_Production_Slot(RTTI_UNITTYPE, false), "order invalidation releases the slot");
     cancel(second); cancel(third);
+    {
+        VehicleOrder ship("AISHIP");
+        ship.Naval = true;
+        BuildingTypeClass port("AIPORT");
+        port.ToBuild = RTTI_UNITTYPE;
+        port.Naval = true;
+        BuildingClass harbor(&port, &ai);
+        harbor.CurrentMission = MISSION_GUARD;
+        {
+            // Exercise the real team deficit pass rather than feeding both
+            // factory slots directly. A busy land line must not hide a ship.
+            tank.Ownable = ship.Ownable = plant.Ownable = port.Ownable = 1;
+            tank.Level = ship.Level = 1;
+            ai.Control.TechLevel = 10;
+            first.IsInLimbo = harbor.IsInLimbo = false;
+            ai.Buildings.Add(&first);
+            ai.Buildings.Add(&harbor);
+            TaskForceClass force("AIMIXED");
+            force.ClassCount = 2;
+            force.Members[0] = EnlistedMemberClass(1, &tank);
+            force.Members[1] = EnlistedMemberClass(1, &ship);
+            ScriptTypeClass script("AIMIXSCRIPT");
+            TeamTypeClass type("AIMIXTEAM");
+            type.TaskForce = &force;
+            type.Script = &script;
+            type.Process_Task_Force();
+            TeamClass task(&type, &ai);
+            ai.BuildUnit = ai.BuildShip = UNIT_NONE;
+            YR::Tests::AIReachability::PlanMobile(ai);
+            Check(ai.BuildUnit == tank.HeapID && ai.BuildShip == ship.HeapID,
+                "one mixed task force creates independent land and naval requests");
+            ai.BuildShip = UNIT_NONE;
+            YR::Tests::AIReachability::PlanMobile(ai);
+            Check(ai.BuildUnit == tank.HeapID && ai.BuildShip == ship.HeapID,
+                "an outstanding land request does not block replenishing a naval order");
+            ai.Buildings.Delete(&harbor);
+            ai.Buildings.Delete(&first);
+            first.IsInLimbo = harbor.IsInLimbo = true;
+        }
+        ai.BuildShip = ship.HeapID;
+        const bool started = start(first);
+        harbor.Factory_AI();
+        Check(started && harbor.Factory && harbor.Factory != first.Factory &&
+            harbor.Factory == *ai.AI_Production_Slot(RTTI_UNITTYPE, true) &&
+            harbor.Factory->Get_Object() && harbor.Factory->Get_Object()->TClass == &ship &&
+            first.Factory->Get_Object() && first.Factory->Get_Object()->TClass == &tank,
+            "one AI produces a tank and a ship concurrently with parallel queues disabled");
+        cancel(harbor);
+        Check(ai.BuildShip == UNIT_NONE && ai.BuildUnit == tank.HeapID &&
+            !*ai.AI_Production_Slot(RTTI_UNITTYPE, true) && first.Factory == *lane,
+            "cancelling the navy leaves the pending tank and its factory intact");
+        ai.BuildShip = ship.HeapID;
+        cancel(first);
+        Check(ai.BuildShip == ship.HeapID && ai.BuildUnit == UNIT_NONE,
+            "cancelling land production preserves the ship request");
+        ai.Clear_AI_Mobile_Request(&ship);
+        {
+            VehicleOrder jumpjet("AIJET");
+            HouseClass saved(&country);
+            const auto crc = [&] { CRCEngine digest; saved.Compute_CRC(digest); return digest(); };
+            const auto empty = crc();
+            saved.BuildUnit = tank.HeapID;
+            const auto ground = crc();
+            saved.BuildShip = ship.HeapID;
+            const auto navy = crc();
+            saved.BuildAirportUnit = jumpjet.HeapID;
+            const auto airport = crc();
+            saved.JustBuiltShip = ship.HeapID;
+            Check(empty != ground && ground != navy && navy != airport && airport != crc(),
+                "pending mobile lanes and the last naval product contribute independently to the simulation CRC");
+            const bool restored = NativeSaveStateCheck::RoundTrip(saved, [&] {
+                saved.BuildUnit = saved.BuildShip = saved.BuildAirportUnit = saved.JustBuiltShip = UNIT_NONE;
+                // Anger and scouting records refer to the existing houses.
+                Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&country), &country);
+                Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&ai), &ai);
+                Swizzler.Here_I_Am(reinterpret_cast<SwizzleID>(&rival), &rival);
+            });
+            Check(restored && saved.BuildUnit == tank.HeapID && saved.BuildShip == ship.HeapID &&
+                saved.BuildAirportUnit == jumpjet.HeapID && saved.JustBuiltShip == ship.HeapID,
+                "house stream preserves land, ship and airport requests and the last naval delivery");
+        }
+    }
     tank.Naval = true;
     Check(!start(first) && !*ai.AI_Production_Slot(RTTI_UNITTYPE, false), "mismatched factories cannot reserve a queue");
     tank.Naval = false;
@@ -648,6 +731,46 @@ struct RegisteredMobile final : Entity {
     ~RegisteredMobile() override { this->IsInLimbo = true; this->Class = nullptr; this->House = nullptr; }
 };
 using RegisteredUnit = RegisteredMobile<UnitClass>;
+
+void GarrisonQueue(HouseTypeClass& country)
+{
+    // A real FootClass is required here. The ordinary Product fixture
+    // deliberately has no locomotor, recruitment state or AI job.
+    struct Defender final : InfantryTypeClass {
+        using InfantryTypeClass::InfantryTypeClass;
+        ObjectClass* Create_One_Of(HouseClass* owner) const override {
+            return new RegisteredMobile<InfantryClass>(*const_cast<Defender*>(this), *owner, true);
+        }
+    } defender("AIDEFENDER");
+    defender.Cost = 100;
+    HouseClass ai(&country);
+    ai.IsStarted = true;
+    ai.Credits = 2000;
+    BuildingTypeClass barracks("AIBARRACKS");
+    barracks.ToBuild = RTTI_INFANTRYTYPE;
+    BuildingClass first(&barracks, &ai), second(&barracks, &ai);
+    first.CurrentMission = second.CurrentMission = MISSION_GUARD;
+    first.Strength = second.Strength = 100;
+    first.IsInLimbo = second.IsInLimbo = false;
+    first.IsActive = second.IsActive = true;
+    auto* product = GameExtensions::AIField::StartDefender(first, defender);
+    Check(product && first.Factory && first.Factory->Get_Object() == product &&
+        *ai.AI_Production_Slot(RTTI_INFANTRYTYPE, false) == first.Factory &&
+        !ai.InfantryFactory && ai.BuildInfantry == defender.HeapID,
+        "garrison defender uses only the ordinary AI barracks factory");
+    Check(!GameExtensions::AIField::StartDefender(second, defender) && !second.Factory,
+        "a second barracks cannot pick up an outstanding garrison order");
+    for (auto* site : { &first, &second }) {
+        if (site->Factory) {
+            site->Factory->Abandon();
+            delete site->Factory;
+            site->Factory = nullptr;
+        }
+        site->IsInLimbo = true;
+    }
+    Check(ai.BuildInfantry == INFANTRY_NONE && !*ai.AI_Production_Slot(RTTI_INFANTRYTYPE, false),
+        "a cancelled garrison order releases the AI slot and pending infantry");
+}
 
 void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& country)
 {
@@ -790,6 +913,11 @@ void TeamLimits(RulesClass& rules, ScenarioClass& scenario, HouseTypeClass& coun
     tank.BuildLimit = 2;
     ai.UQuantity.Increment(tank.HeapID);
     Check(allowed(), "one recruit plus one build slot can fill a campaign team");
+    recruit.AIJob.id = 1;
+    recruit.AIJob.kind = 2;
+    Check(!recruit.Is_Recruitable(&ai) && !allowed(),
+        "a team cannot count a defender already reserved for a bunker");
+    recruit.AIJob = {};
     recruit.IsInLimbo = true;
     Check(!allowed(), "limbo members cannot cover the missing slot");
     recruit.IsInLimbo = false;
@@ -1511,6 +1639,11 @@ int main(int argc, char** argv)
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     RulesClass rules;
     Rule = &rules;
+    if (argc==2 && !strcmp(argv[1],"--replay-bar")) {
+        SpawnReplayBarChecks();
+        std::puts("PASS native replay bar checks");
+        return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"--module-replay")) {
         ScenarioClass scenario;
         Scen=&scenario;
@@ -1545,6 +1678,7 @@ int main(int argc, char** argv)
     HouseTypeClass country("LIMITCOUNTRY");
     CampaignAlliesCheck(country);
     ParallelQueues(rules, country);
+    GarrisonQueue(country);
     const auto registrations = [] {
         return std::array{Technos.Count(), Feet.Count(), Units.Count(), Buildings.Count()};
     };

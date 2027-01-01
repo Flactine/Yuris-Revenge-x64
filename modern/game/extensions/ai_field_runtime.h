@@ -2,11 +2,13 @@
 #pragma once
 #include <stdint.h>
 class FactoryClass;class BuildingClass;class BuildingTypeClass;class Cell;class TeamClass;
-class FootClass;class HouseClass;class TechnoClass;class CCINIClass;
+class FootClass;class HouseClass;class TechnoClass;class TechnoTypeClass;class CCINIClass;
 namespace GameExtensions::AIField {
 struct JobState {
     uint64_t id;
     int32_t kind,owner,started,progress,target,home_x,home_y,protect_x,protect_y,cursor,last_x,last_y,assault_epoch;
+    int32_t garrisonIssued;
+    bool Garrison() const { return id && kind==2; }
 };
 struct SupportMemberState { int32_t team,owner,mission,queue; };
 struct TeamSupportState {
@@ -32,6 +34,7 @@ void Clear();
 uint64_t Digest();
 void FootTick(FootClass&);
 void HouseTick(HouseClass&);
+FootClass* StartDefender(BuildingClass&,const TechnoTypeClass&);
 void Damaged(TechnoClass&,TechnoClass*);
 void Retire(FootClass&);
 bool Budget(HouseClass&,int source,int cost,int startup,bool recovery=false,bool antiAir=false,int key=0);

@@ -1,6 +1,6 @@
 # Native x64 offline test package
 
-Build the v145-x64 game with `FFmpeg_ROOT` set to the AMD64 shared SDK. Then
+Build the [static FFmpeg SDK and x64 game](../README.md#optional-bink-video-playback), then
 double-click `package_x64.cmd` in the repository root. It uses Windows
 PowerShell 5.1, selects the newest `gamemd_x64.exe` from the v145-x64 Release and
 RelWithDebInfo directories, and reads `FFmpeg_ROOT` from the build's CMake cache.
@@ -16,9 +16,12 @@ compiled shader programs against the actual executable. It writes
 this hash before publishing the ZIP. This is a build consistency check and
 does not authenticate the publisher. The game runs without the record.
 
-For an executable outside the CMake build tree, copy the matching verification
-record beside it and pass the same SDK used to link it. Rebuild older EXEs
-with the current `yr_game_x64` target to produce the record.
+For static builds, the packager also requires the matching
+`gamemd_x64.exe.ffmpeg-static.sha256` record, checks the SDK marker
+`yr-static.txt` and rejects FFmpeg imports in either import table.
+When moving the EXE for packaging, keep its verification records beside
+it and pass the original SDK directory. Rebuild older EXEs with the
+current `yr_game_x64` target to produce the records.
 
 ```powershell
 ./modern/package_x64.ps1 `
@@ -27,13 +30,14 @@ with the current `yr_game_x64` target to produce the record.
   -OutputDirectory ./build/offline-package
 ```
 
-The ZIP contains `gamemd_x64.exe` and the SDK's `avcodec`, `avformat`, `avutil`,
-`swresample`, and `swscale` runtime DLLs beside it. It also includes the project
-license files, `FFmpeg-LICENSE.txt`, and `README.txt`. Before writing a ZIP, the
-script checks the AMD64 headers and the FFmpeg DLL names imported by the game
-and the five runtime libraries. It also checks embedded original filenames and
-major versions when present. Use the SDK that built the game even when two
-builds use the same DLL names. Import names alone cannot distinguish patch releases.
+The static package includes `gamemd_x64.exe`, the project licenses,
+`FFmpeg-LICENSE.txt`, `README.txt`, the optional Chinese lighting HUD
+translation and the FFmpeg recipe in `ffmpeg/`. It contains no FFmpeg
+DLLs. The workflow publishes matching engine and FFmpeg sources separately.
+
+For a shared build only, the packager includes the five matching AMD64
+runtime DLLs. It checks their dependencies, original filenames and major
+versions when available. Always use the same SDK that built the game.
 
 The packager reads each binary's section table and import descriptors once per
 package and reuses the current section for adjacent DLL names. This checks
@@ -45,6 +49,6 @@ To check rejection of mismatched runtimes, run `tools/test-package-x64.ps1`
 with `-ExecutablePath` and `-FFmpegRoot` as above. It uses private copies of
 the SDK files and leaves the original SDK and existing packages unchanged.
 
-Extract the ZIP and copy its EXE and DLLs into a test copy of your installed
-Yuri's Revenge game directory. See the [native Bink setup](../README.md#optional-bink-video-playback)
-for the supported SDK and build commands.
+Copy the EXE into a test installation of Yuri's Revenge. For a shared
+build, copy its five runtime DLLs too. Clients that check `RequiredFiles`
+should only require those DLLs for shared builds.

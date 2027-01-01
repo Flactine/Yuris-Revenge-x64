@@ -11,7 +11,9 @@ namespace YR::ECS {
 struct MobileProjectionTotals {
     std::uint64_t sampled{}, prepared{}, cached{}, reused{}, reusedCached{};
 };
-inline thread_local MobileProjectionTotals mobileProjectionTotals;
+// Keep unit measurements comparable with earlier builds. Effects can have
+// different lifetimes and hit rates, even when both use the same time budget.
+inline thread_local MobileProjectionTotals mobileProjectionTotals, effectProjectionTotals;
 
 class MobileProjection final {
 public:
@@ -35,12 +37,15 @@ public:
         bool accepted;
     };
     static constexpr unsigned Limit = 256;
+    // Short-lived effects never displace the original unit hint budget or
+    // its hash entries. Prepare units first; effects use only remaining time.
+    static constexpr unsigned EffectLimit = 64;
     static constexpr unsigned Batch = 16;
 
 private:
     struct Hint {
         Slot slot;
-        Origin center;
+        Origin position, center;
         int x, y;
     };
     struct Entry {
@@ -52,14 +57,23 @@ private:
     };
     // The two arrays have distinct owners within a draw. A new visible
     // hint cannot overwrite a later object's prepared center.
-    Hint hints[Limit]{};
-    Entry points[Limit]{};
+    Hint hints[Limit + EffectLimit]{};
+    Entry points[Limit + EffectLimit]{};
     Key target{};
     std::uint64_t pass{};
-    unsigned count{}, prepared{}, reused{}, reusedCached{};
+    struct Usage {
+        unsigned prepared{}, reused{}, reusedCached{};
+        void Complete(MobileProjectionTotals& totals) const noexcept
+        {
+            totals.reused += reused;
+            totals.reusedCached += reusedCached;
+        }
+    } units{}, transient{};
+    unsigned count{}, effects{};
     bool armed{}, drawing{};
 
-    static unsigned Index(Slot slot) noexcept { return unsigned(slot.id) % Limit; }
+    static unsigned Index(Slot slot, bool effect) noexcept
+    { return effect ? Limit + unsigned(slot.id) % EffectLimit : unsigned(slot.id) % Limit; }
 
 public:
     // One bounded batch at a time, only if the old raster is still busy.
@@ -69,7 +83,9 @@ public:
     {
         if (drawing) return;
         const auto prior = count;
-        count = prepared = reused = reusedCached = 0;
+        const auto priorEffects = effects;
+        count = effects = 0;
+        units = transient = {};
         armed = false;
         if (!more() || pass == UINT64_MAX || key.viewer.world != WorldLifetime()) return;
         const bool follows = key.viewer == target.viewer && key.viewport == target.viewport &&
@@ -80,24 +96,35 @@ public:
         target = key;
         armed = true;
         if (!follows) return;
-        unsigned i = 0, cached = 0;
-        for (; i < prior; ++i) {
-            if (i && !(i % Batch) && !more()) break;
-            const auto& hint = hints[i];
-            Origin center{};
-            if (!read(hint.slot, center)) continue;
-            // Previous hints came only from accepted live centers. A
-            // change of altitude alone still requires a fresh projection.
-            const bool unchanged = sameCamera && hint.center == center;
-            const Point value = unchanged ? Point{hint.x, hint.y, true} : project(center);
-            cached += unchanged;
-            // Collisions can only turn a hit into a normal live projection.
-            points[Index(hint.slot)] = {pass, hint.slot, center, value, unchanged};
-            ++prepared;
-        }
-        mobileProjectionTotals.sampled += i;
-        mobileProjectionTotals.prepared += prepared;
-        mobileProjectionTotals.cached += cached;
+        // Consume the two disjoint hint ranges in priority order. Each
+        // range can stop on a budget boundary without touching the other.
+        const auto prepare = [&](bool effect, unsigned size, Usage& use, MobileProjectionTotals& totals) {
+            const auto* first = hints + (effect ? Limit : 0);
+            unsigned i = 0, cached = 0;
+            for (; i < size; ++i) {
+                if (i && !(i % Batch) && !more()) break;
+                const auto& hint = first[i];
+                Origin position{};
+                if (!read(hint.slot, position)) continue;
+                // A stationary actor can have a displaced virtual center.
+                // A changed camera projects that center again. A moving
+                // actor uses its anchor until the live center is checked.
+                const bool stationary = hint.position == position;
+                const Origin center = stationary ? hint.center : position;
+                const bool unchanged = sameCamera && stationary;
+                const Point value = unchanged ? Point{hint.x, hint.y, true} : project(center);
+                cached += unchanged;
+                // Collisions can only turn a hit into a normal live projection.
+                points[Index(hint.slot, effect)] = {pass, hint.slot, center, value, unchanged};
+                ++use.prepared;
+            }
+            totals.sampled += i;
+            totals.prepared += use.prepared;
+            totals.cached += cached;
+            return i == size;
+        };
+        if (prior && !prepare(false, prior, units, mobileProjectionTotals)) return;
+        if (priorEffects && (!prior || more())) prepare(true, priorEffects, transient, effectProjectionTotals);
     }
 
     // A nested or unrelated repaint may neither take nor populate the
@@ -116,39 +143,44 @@ public:
         ~Draw()
         {
             if (!owner) return;
-            mobileProjectionTotals.reused += owner->reused;
-            mobileProjectionTotals.reusedCached += owner->reusedCached;
+            owner->units.Complete(mobileProjectionTotals);
+            owner->transient.Complete(effectProjectionTotals);
             owner->drawing = false;
         }
         Draw(const Draw&) = delete;
         MobileProjection* Active() const noexcept { return owner; }
     };
 
-    // Called only for a foot that passed the native view and fog tests.
+    // Called only for a foot or supported effect after its native view tests.
     // Center_Coord may be virtual and may differ from the sampled position.
     template<class Coord, class Pixel, class Live>
-    bool Center(Key key, Slot slot, const Coord& center, Pixel& pixel, Live&& live) noexcept
+    bool Center(Key key, Slot slot, const Coord& position, const Coord& center, Pixel& pixel,
+        Live&& live, bool effect = false) noexcept
     {
         if (!drawing || target != key || slot.id <= 0) return live();
-        const auto& candidate = points[Index(slot)];
-        const Origin position{center.X, center.Y, center.Z};
+        const auto& candidate = points[Index(slot, effect)];
+        const Origin origin{center.X, center.Y, center.Z};
         bool accepted;
-        if (candidate.pass == pass && candidate.slot == slot && candidate.center == position) {
+        if (candidate.pass == pass && candidate.slot == slot && candidate.center == origin) {
             pixel.X = candidate.point.x;
             pixel.Y = candidate.point.y;
             accepted = candidate.point.accepted;
-            ++reused;
-            reusedCached += candidate.cached;
+            auto& use = effect ? transient : units;
+            ++use.reused;
+            use.reusedCached += candidate.cached;
         } else {
             accepted = live();
         }
-        if (accepted && count < Limit) hints[count++] = {slot, position, pixel.X, pixel.Y};
+        auto& written = effect ? effects : count;
+        if (accepted && written < (effect ? EffectLimit : Limit)) hints[(effect ? Limit : 0) + written++] = {
+            slot, {position.X, position.Y, position.Z}, origin, pixel.X, pixel.Y};
         return accepted;
     }
-    void Retire() noexcept { armed = false; count = 0; target = {}; }
+    void Retire() noexcept { armed = false; count = effects = 0; target = {}; }
     unsigned Candidates() const noexcept { return count; }
-    unsigned Prepared() const noexcept { return prepared; }
-    unsigned Reused() const noexcept { return reused; }
+    unsigned EffectCandidates() const noexcept { return effects; }
+    unsigned Prepared() const noexcept { return units.prepared + transient.prepared; }
+    unsigned Reused() const noexcept { return units.reused + transient.reused; }
 };
 
 // Allocate only after a real cross-tick opportunity, never in the

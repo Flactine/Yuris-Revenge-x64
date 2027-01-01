@@ -85,6 +85,9 @@ bool TerrainGeometry()
                 ++projects;
                 area = {i, 2, i + 33, i - 12, {i, i + 7, 60, 30}};
                 return true;
+            }, 120, 98, {}, [](Box area) {
+                struct Origin { int x, y, columns, rows; };
+                return Origin{1, 2, area.Width / 60, area.Height / 15};
             });
     };
     prepare(original, 9, 3, 0);
@@ -228,26 +231,70 @@ bool TerrainBands()
     Plan plan;
     const Box view{2, 5, 1920, 1080};
     const Plan::Stamp now{view, view, 9, -9, 0, 0, 22, {1, 3}, 7, false};
-    plan.Prepare(now, 0, 0, [] { return true; }, [](int) { return Box{}; },
-        [](int, Plan::CellArea&) { return false; });
     struct Origin { int x, y, columns, rows; };
     int projected{};
-    plan.PrepareBands(120, 98, [&](Box area) {
-        ++projected;
-        return Origin{60, 74, area.Width / 60, area.Height / 15};
-    });
+    plan.Prepare(now, 0, 0, [] { return true; }, [](int) { return Box{}; },
+        [](int, Plan::CellArea&) { return false; }, 120, 98, {}, [&](Box area) {
+            ++projected;
+            return Origin{60, 74, area.Width / 60, area.Height / 15};
+        });
     CHECK_PLAN(projected == 2);
     const auto* pan = plan.Pan(now);
     CHECK_PLAN(pan && plan.Background(now));
     for (auto pass : {Pass::Tile, Pass::Shadow, Pass::Overlay}) {
-        const auto* a = plan.Strip(pass, pan->xStrip, 120, 98);
-        const auto* b = plan.Strip(pass, pan->yStrip, 120, 98);
+        const auto* a = plan.Scan(pass, pan->xStrip, 120, 98, {});
+        const auto* b = plan.Scan(pass, pan->yStrip, 120, 98, {});
         CHECK_PLAN(a && b && a != b && a->clipped && b->clipped && a->end > b->end);
-        CHECK_PLAN(!plan.Strip(pass, view, 120, 98) && !plan.Strip(pass, pan->xStrip, 121, 98) &&
-            !plan.Strip(pass, pan->yStrip, 120, 99));
+        CHECK_PLAN(!plan.Scan(pass, view, 120, 98, {}) && !plan.Scan(pass, pan->xStrip, 121, 98, {}) &&
+            !plan.Scan(pass, pan->yStrip, 120, 99, {}));
     }
     plan.Reset();
-    CHECK_PLAN(!plan.Strip(Pass::Overlay, pan->xStrip, 120, 98));
+    CHECK_PLAN(!plan.Scan(Pass::Overlay, pan->xStrip, 120, 98, {}));
+    // A stationary camera still shares the three dirty passes. Only one
+    // projection per nonempty area, in the existing bounded collection.
+    auto still = now;
+    still.previousX = still.x;
+    still.previousY = still.y;
+    const Box dirty[] = {{-8, -4, 150, 80}, {1930, 12, 5, 5}, {103, 75, 240, 120}};
+    const Plan::Projection basis{{1, 2, 0, 4, -1, 2, 0, 5}};
+    const auto project = [](Box area) {
+        return Origin{area.X / 4 - 2, 122 - area.Y / 3, area.Width / 60, area.Height / 15};
+    };
+    projected = 0;
+    plan.Prepare(still, 3, 0, [] { return true; }, [&](int i) { return dirty[i]; },
+        [](int, Plan::CellArea&) { return false; }, 120, 98, basis, [&](Box area) {
+            ++projected;
+            return project(area);
+        });
+    CHECK_PLAN(projected == 2 && plan.Pan(still) && plan.Background(still));
+    for (const int i : {0, 2}) {
+        const auto* damage = plan.Find(i, dirty[i], true);
+        CHECK_PLAN(damage && plan.Find(i, damage->local, false) == damage);
+        const auto& area = damage->world;
+        const auto origin = project(area);
+        auto changed = basis;
+        changed.rows[3] += 1;
+        for (const auto pass : {Pass::Tile, Pass::Shadow, Pass::Overlay}) {
+            const auto* cached = plan.Scan(pass, area, 120, 98, basis, i);
+            const auto live = Band::Make(pass, origin.x, origin.y, origin.columns, origin.rows, 120, 98);
+            CHECK_PLAN(cached && live.begin == cached->begin && live.end == cached->end &&
+                live.clipped == cached->clipped && live.x == cached->x && live.y == cached->y);
+            for (int row = live.begin; row < live.end; ++row) {
+                const auto a = cached->At(row), b = live.At(row);
+                CHECK_PLAN(a.x == b.x && a.y == b.y && a.count == b.count);
+            }
+            CHECK_PLAN(!plan.Scan(pass, area, 120, 98, changed, i) &&
+                !plan.Scan(pass, area, 121, 98, basis, i) && !plan.Scan(pass, area, 120, 99, basis, i) &&
+                !plan.Scan(pass, area, 120, 98, basis, 1) && !plan.Scan(pass, area, 120, 98, basis, 3) &&
+                !plan.Scan(pass, area, 120, 98, basis, 2-i));
+        }
+        // Removing the middle area shifts the last one into its slot.
+        CHECK_PLAN(!plan.Find(1, damage->local, false));
+    }
+    const auto firstWorld = plan.Find(0, dirty[0], true)->world;
+    plan.Reset();
+    CHECK_PLAN(!plan.Scan(Pass::Tile, firstWorld, 120, 98, basis, 0));
+    std::puts("PASS one corner per dirty area, three ordered passes, stale ordinal, deletion, transform and map rejection.");
     std::printf("PASS %d signed scans (%d fallback), %llu of %llu ordered cells, both strips, %zu-byte plan.\n",
         cases, wrapped, static_cast<unsigned long long>(admitted), static_cast<unsigned long long>(scanned), sizeof(Plan));
     return true;

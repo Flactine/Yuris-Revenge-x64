@@ -269,6 +269,13 @@ static void CheckFactoryDispatch()
         const bool armed=job.Start(false);
         const int rate=job.Build_Rate();
         auto* site=Site::Waiting(&job);
+        typeSite.BuildCat=0;
+        Check(site && Site::ForTab(owner,&job,false)==site && !Site::ForTab(owner,&job,true) &&
+            !Site::ForTab(rival,&job,false), "Q recalls only an owned pending structure");
+        typeSite.BuildCat=5;
+        Check(site && Site::ForTab(owner,&job,true)==site && !Site::ForTab(owner,&job,false),
+            "W recalls a pending defense without a completed-product pointer");
+        typeSite.BuildCat=0;
         Frame+=rate;
         Check(assigned && armed && site && ProductionIndex::Advance()==1 &&
             !job.Completion() && owner.Credits==108, "E10 pending yard foundation waits without paying");
@@ -282,6 +289,7 @@ static void CheckFactoryDispatch()
             // Simulate just the placement state change, with no map footprint.
             site->IsInLimbo=false;
             site->ActuallyPlacedOnMap=false;
+            Check(!Site::ForTab(owner,&job,false), "a placed foundation is not a new placement order");
             auto* linked=Site::Order(*site);
             if (linked) ProductionIndex::ClockChanged(*linked);
             Check(linked==&job && ProductionIndex::Advance()==1 && !ProductionIndex::Advance() &&
@@ -291,6 +299,7 @@ static void CheckFactoryDispatch()
         }
         retire(job.Get_Object());
         job.Abandon();
+        Check(!Site::ForTab(owner,&job,false), "cancelling an order clears its hotkey candidate");
         Check(!YR::Common::TriggerCount(owner,typeSite) && !ProductionIndex::Advance() && owner.Credits==108,
             "E10 cancelled yard order leaves no placement waiter");
         using GameExtensions::Battle::Cameo::PresentCount;

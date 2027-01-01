@@ -47,6 +47,7 @@ class JumpjetLocomotionClass : public LocomotionClass, public IPiggyback
 		void Take_Off_Here();
 		static constexpr int CargoClearance = 16;
 		void Hover_In_Place();
+        bool Is_Hovering() const { return CurrentState==HOVERING; }
 		void Crash_On_Landing() { CurrentState = CRASHING; }
 		virtual Point2DStruct STDMETHODCALLTYPE Shadow_Point(void) override;
 		DirType Body_Angle() const { return Facing.Current(); }

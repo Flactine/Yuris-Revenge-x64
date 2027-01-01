@@ -190,6 +190,13 @@ int main(int argc, char** argv)
 #endif
     DSurface surface(limit + 2, 2);
     if (!CheckClosure()) return 2;
+#ifndef C1_COUNT
+    if (argc == 2 && !std::strcmp(argv[1], "--terrain-mirrors")) {
+        if (!TerrainCost()) return 4;
+        std::puts("PASS 1024 predecessor comparisons and 15215 retained draws across 384 copies.");
+        return 0;
+    }
+#endif
     batch.rows.emplace_back();
     batch.pending.reserve(limit);
 #ifdef C1_COUNT

@@ -39,6 +39,8 @@ void UpdateParticles(BuildingClass&, FactoryClass&);
 bool SidebarClock(FactoryClass*);
 int BuildingClock(const BuildingClass&);
 BuildingClass* Waiting(FactoryClass*);
+BuildingClass* ForTab(const HouseClass&, FactoryClass*, bool defense);
+bool RecallTab(bool defense);
 FactoryClass* Order(const BuildingClass&);
 bool Finish(BuildingClass&, FactoryClass&);
 void Lost(BuildingClass&, FactoryClass&);

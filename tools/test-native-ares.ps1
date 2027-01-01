@@ -6,7 +6,7 @@ param(
     [ValidateSet('Debug', 'Release', 'RelWithDebInfo')]
     [string]$Configuration = 'RelWithDebInfo',
     [switch]$SkipBuild,
-    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'official', 'modules', 'submarine', 'battle', 'ordnance', 'joint', 'module-replay', 'ecs', 'assets')]
+    [ValidateSet('all', 'original', 'production', 'building', 'ai', 'phobos', 'yrpp', 'official', 'modules', 'submarine', 'battle', 'ordnance', 'joint', 'module-replay', 'replay-bar', 'ecs', 'assets')]
     [string]$Suite = 'all',
     [ValidateSet('Off', 'Time', 'Allocations')]
     [string]$SyncPerf = 'Off',
@@ -92,6 +92,7 @@ if ($SyncPerf -ne 'Off') {
 [IO.Directory]::CreateDirectory($outputDir) | Out-Null
 $fixtureArgs = @()
 if ($Suite -eq 'module-replay') { $fixtureArgs = @('--module-replay') }
+if ($Suite -eq 'replay-bar') { $fixtureArgs = @('--replay-bar') }
 if ($Suite -eq 'joint') {
     if (!$ModuleDll -or !$BattleDll) { throw 'Supply both -ModuleDll and -BattleDll for the joint SDK fixture.' }
     $fixtureArgs = @((Resolve-Path -LiteralPath $ModuleDll).Path,(Resolve-Path -LiteralPath $BattleDll).Path)
@@ -130,6 +131,7 @@ if ($Suite -eq 'phobos') {
 }
 $fixtures = switch ($Suite) {
     'module-replay' { 'native_ares_production_check' }
+    'replay-bar' { 'native_ares_production_check' }
     'modules' { 'yrpp_a_native_check' }
     'submarine' { 'yrpp_a_native_check' }
     'battle' { 'yrpp_b_native_check' }
@@ -202,7 +204,7 @@ foreach ($fixture in $fixtures) {
 "@
     Invoke-NativeFixtureBuild $fixture $xml 'Build'
     $runArgs = $fixtureArgs
-    if ($fixture -in 'native_ares_production_check', 'battle_assets_check' -and $Suite -ne 'module-replay' -and $dependencies.RuntimeDirectory) {
+    if ($fixture -in 'native_ares_production_check', 'battle_assets_check' -and $Suite -notin 'module-replay', 'replay-bar' -and $dependencies.RuntimeDirectory) {
         $runArgs = @('--ogg-fixture', (Join-Path $repoRoot 'modern/audio/ogg_stream_fixture.ogg'))
     }
     $result = Invoke-X64RegressionFixture $testExe $dependencies.RuntimeDirectory $runArgs

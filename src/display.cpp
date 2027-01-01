@@ -6,6 +6,9 @@
 #include "always.h"
 #if defined(YR_X64_DX11)
 #include "game/battlefield_camera.h"
+#include "game/render_pointer.h"
+#include "game/pointer_read.h"
+#include "game/extensions/extension_ui.h"
 #include "palette_bank.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -609,20 +612,13 @@ Cell DisplayClass::Set_Cursor_Pos(Cell const & xpos)
 	Cell pos = xpos;
 
 	if (pos == CELL_NONE) {
+#if defined(YR_X64_DX11)
+		if (!MouseCursor || !YR::Display::Resolve_Battle_Cell(MouseCursor->Get_Mouse_Point(), pos))
+			return ZoneCell;
+#else
 		Point2D const & current = MouseCursor->Get_Mouse_Point();
 		Rect bounds = TacticalRect;
-#if defined(YR_X64_DX11)
-		if (YR::Display::Battlefield_Active()) {
-			if (!YR::Display::Battlefield_Contains(current.X, current.Y)) return ZoneCell;
-			Point2D pixel = current;
-			YR::Display::Battlefield_To_Render(pixel.X, pixel.Y);
-			pos = TacticalMap->Pixel_To_Cell(pixel);
-		} else
-#endif
 		if (bounds.Is_Point_Within(current)) {
-#if defined(YR_X64_DX11)
-			if (!YR::Display::Battlefield_Contains(current.X, current.Y)) return ZoneCell;
-#endif
 			result = Map.Click_Cell_Calc(Get_Mouse_Point());
 			if (result != CELL_NONE) {
 				pos = result;
@@ -630,6 +626,7 @@ Cell DisplayClass::Set_Cursor_Pos(Cell const & xpos)
 		} else {
 			pos = TacticalMap->Pixel_To_Cell(Get_Mouse_Point() - bounds.TopLeft);
 		}
+#endif
 	}
 
 	if (CursorSize == NULL) {
@@ -760,6 +757,9 @@ void DisplayClass::Submit(ObjectClass const * object)
 	if (object) {
 #if defined(YR_X64_DX11)
 		YR::Display::RenderWalk<LAYER_COUNT>::Move move(object);
+		// Only a synchronous transfer can carry a body that was painted
+		// in the old layer. A new occurrence waits for its first draw.
+		const bool carried = object->Layer != LAYER_NONE && object->IsVisible;
 #endif
 		if (object->Layer != LAYER_NONE) {
 			void (DisplayClass::*remove)(ObjectClass const *) = &DisplayClass::Remove;
@@ -769,6 +769,9 @@ void DisplayClass::Submit(ObjectClass const * object)
 		if (layer != LAYER_NONE) {
 			if (Layer[layer].Submit(object, (layer == LAYER_GROUND))) {
 				((ObjectClass *)object)->Layer = layer;
+#if defined(YR_X64_DX11)
+				const_cast<ObjectClass*>(object)->IsVisible = carried;
+#endif
 			}
 		}
 	}
@@ -781,6 +784,9 @@ void DisplayClass::Remove(ObjectClass const * object)
 		if (object->Layer != LAYER_NONE) {
 #if defined(YR_X64_DX11)
 			++YR::Display::displayLayerRevision;
+			// No later walk will clear an absent slot. Withdraw visibility
+			// here, even on the repair path and on a failed re-submission.
+			const_cast<ObjectClass*>(object)->IsVisible = false;
 			// Delete normally looks up this slot itself. Share that lookup
 			// with the ground index and keep the original first-match rule.
 			auto& layer = Layer[object->Layer];
@@ -1485,6 +1491,12 @@ bool DisplayClass::Good_Reinforcement_Cell(Cell const & outcell, Cell const & in
 // FUNCTION: GAMEMD 0x004AAC10
 int DisplayClass::TacticalClass::Action(unsigned flags, KeyNumType & key, int modifier)
 {
+#if defined(YR_X64_DX11)
+	const auto screen = flags & (LEFTPRESS|LEFTRELEASE|RIGHTPRESS|RIGHTRELEASE)
+		? Point2D(Keyboard->MouseQX, Keyboard->MouseQY) : Get_Mouse_Point();
+	Cell cell;
+	if (!YR::Display::Resolve_Battle_Cell(screen, cell)) return false;
+#else
 	int x, y;
 	bool fog, shadow;
 	ObjectClass * object = NULL;
@@ -1502,16 +1514,12 @@ int DisplayClass::TacticalClass::Action(unsigned flags, KeyNumType & key, int mo
 
 	Coord coord;
 	Cell cell;
-#if !defined(YR_X64_DX11)
 	TacticalMap->Pixel_To_Coord(pixel);
-#endif
 
 	pixel -= TacticalRect.Top_Left();
 
-#if defined(YR_X64_DX11)
-	if (!YR::Display::Battlefield_Contains(x, y)) return false;
-#endif
 	Map.Resolve_Point(pixel, cell, coord, object, fog, shadow);
+#endif
 
 	if (cell != Map.ZoneCell) {
 		Map.Set_Cursor_Pos(cell);
@@ -2568,11 +2576,10 @@ void DisplayClass::Mouse_Left_Press(Point2D const & point)
 // Measure the drag threshold in physical pixels. Map endpoints only when
 // handing a rectangle to Tactical, which tracks selectable objects in pixels
 // relative to the rendered map.
-static Point2D Selection_Pixel(Point2D point)
+static Point2D Selection_Pixel(const YR::Display::BattleInputView& view, Point2D point)
 {
-	point += TacticalRect.Top_Left();
-	YR::Display::Battlefield_To_Render(point.X, point.Y);
-	point -= TacticalRect.Top_Left();
+	point += Point2D(view.tacticalX, view.tacticalY);
+	view.To_Local(point.X, point.Y);
 	point.X = std::clamp(point.X, 0, TacticalRect.Width - 1);
 	point.Y = std::clamp(point.Y, 0, TacticalRect.Height - 1);
 	return point;
@@ -2582,17 +2589,28 @@ static Point2D Selection_Pixel(Point2D point)
 // FUNCTION: GAMEMD 0x004AC380
 void DisplayClass::Mouse_Left_Held(Point2D const & point)
 {
-	if (IsRubberBand && !IsWaypointMode && !PlaceBeaconMode) {
 #if defined(YR_X64_DX11)
-		if (YR::Display::Battlefield_Active()) {
-			const Point2D end = Selection_Pixel(point);
-			if (end != TacticalMap->RubberBandEnd) {
-				TacticalMap->IsToRedraw = true;
-				TacticalMap->Modify_Rubber_Band(end);
-			}
-			return;
-		}
-#endif
+	if (!IsRubberBand && !IsTentative) return;
+	const auto input = YR::Display::Capture_Battlefield_Input_View();
+	if (!input.Valid() || TacticalRect.Width <= 0 || TacticalRect.Height <= 0) return;
+	const bool starting = !IsRubberBand;
+	if (starting) {
+		if ((point - Point2D(Band.BandX, Band.BandY)).Length() <= 4) return;
+		IsRubberBand = true;
+		IsTentative = false;
+	}
+	if (IsWaypointMode || PlaceBeaconMode) return;
+	// Press and end use one published crop. Drag endpoints can lie outside
+	// the half-open battlefield and are clipped after mapping.
+	if (starting) TacticalMap->Start_Rubber_Band(Selection_Pixel(input, Point2D(Band.BandX, Band.BandY)));
+	const auto end = Selection_Pixel(input, point);
+	if (starting || end != TacticalMap->RubberBandEnd) {
+		TacticalMap->IsToRedraw = true;
+		TacticalMap->Modify_Rubber_Band(end);
+	}
+	if (starting && MouseCursor) Map.Override_Mouse_Shape(MOUSE_NORMAL);
+#else
+	if (IsRubberBand && !IsWaypointMode && !PlaceBeaconMode) {
 		Rect rect = TacticalRect;
 		Point2D npoint = point;
 		int x = npoint.X;
@@ -2614,18 +2632,13 @@ void DisplayClass::Mouse_Left_Held(Point2D const & point)
 				IsTentative = false;
 				if (!IsWaypointMode && !PlaceBeaconMode) {
 					TacticalMap->IsToRedraw = true;
-#if defined(YR_X64_DX11)
-					if (YR::Display::Battlefield_Active()) {
-						TacticalMap->Start_Rubber_Band(Selection_Pixel(Point2D(Band.BandX, Band.BandY)));
-						TacticalMap->Modify_Rubber_Band(Selection_Pixel(point));
-					} else
-#endif
 					TacticalMap->Start_Rubber_Band((Point2D &)Band);
 					Map.Override_Mouse_Shape(MOUSE_NORMAL);
 				}
 			}
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004AC4F0
@@ -3699,9 +3712,12 @@ char const * DisplayClass::Help_Text(int id)
 	Point2D const & mp = MouseCursor->Get_Mouse_Point();
 	Point2D point(mp.X - bx, mp.Y - by);
 #if defined(YR_X64_DX11)
-	if (!YR::Display::Battlefield_Contains(mp.X, mp.Y)) return NULL;
-#endif
+	if (GameExtensions::UIBlocksBattleTip(mp.X, mp.Y)) return NULL;
+	YR::Display::BattlePointRead read;
+	if (!read.Resolve(point, cell, coord, object, fog, shadow)) return NULL;
+#else
 	Map.Resolve_Point(point, cell, coord, object, fog, shadow);
+#endif
 
 	if (DAT_00A8F7D8) {
 		swprintf(DAT_008A0630, L"(%d,%d)", coord.X / 256, coord.Y / 256);
@@ -3716,7 +3732,9 @@ char const * DisplayClass::Help_Text(int id)
 		return(NULL);
 	}
 	TechnoClass * techno = As_Techno(object);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+	// Resolve_Point already performed the guarded sight query for this hit.
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (techno && !YR::View::VisibleToPointer(*techno)) return NULL;
 #else
 	if (techno != NULL && !techno->IsOwnedByPlayer) {
@@ -3731,6 +3749,9 @@ char const * DisplayClass::Help_Text(int id)
 
 	if (object != NULL) {
 		wchar_t const * text = object->Full_Name();
+#if defined(YR_X64_DX11)
+		if (!read.Current()) return NULL;
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (techno) text=GameExtensions::Tips::CargoText(*techno,text);
 #endif

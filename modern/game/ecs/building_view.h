@@ -81,7 +81,6 @@ class BuildingView {
             }
             placed |= std::uint64_t{1} << row;
             positions[row] = {x, y};
-            origins[row].ready = false;
         }
 
         // No ordering by position is implied by the native collection.
@@ -207,6 +206,16 @@ class BuildingView {
             const int page = examined / Slots;
             auto& block = pages[page];
             const int end = (std::min)(examined + Slots, size);
+            // Only the producer can populate a cold origin in the slot it
+            // just sampled. Serial collection still projects on actual use.
+            const auto sample = [&](int i, int& x, int& y) {
+                auto& origin = block.origins[i - examined];
+                origin.ready = false;
+                if constexpr (std::is_same_v<Submit, std::nullptr_t> &&
+                    requires { project(i, x, y, &origin); })
+                    return project(i, x, y, &origin);
+                else return project(i, x, y);
+            };
             block.previous = tail;
             block.selected = 0;
             if (examined < projected) {
@@ -222,7 +231,7 @@ class BuildingView {
                     block.dirty &= block.dirty - 1;
                     int x{}, y{};
                     block.customOrigin &= ~(std::uint64_t{1} << row);
-                    const bool placed = project(examined + row, x, y);
+                    const bool placed = sample(examined + row, x, y);
                     if (!Current()) return examined; // No row of this page submitted yet.
                     block.placed &= ~(std::uint64_t{1} << row);
                     if (placed) block.Store(row, x, y);
@@ -238,7 +247,7 @@ class BuildingView {
                 block.placed = block.dirty = block.customOrigin = 0;
                 for (int i = examined; i < end; ++i) {
                     int x{}, y{};
-                    const bool placed = project(i, x, y);
+                    const bool placed = sample(i, x, y);
                     if (!Current()) return i;
                     if (!placed) continue;
                     const int row = i - examined;

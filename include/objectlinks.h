@@ -164,14 +164,32 @@ public:
 // and swizzling bypass the property. MSVC rejects taking its address.
 #define YR_LINKS_CHANGED(owner) ObjectLinks::Changed(owner)
 #define YR_RAW_LINK(name) link_##name
-#define YR_OBJECT_LINK(type, name) \
+#define YR_OBJECT_LINK(type, name) YR_OBJECT_LINK_SET(type, name, (void)0)
+#define YR_OBJECT_LINK_SET(type, name, notify) \
     type* link_##name; \
     type* Read_##name() const { return link_##name; } \
     type* Write_##name(type* value) { \
-        if (link_##name != value) { link_##name = value; ObjectLinks::Changed(this); } \
+        if (link_##name != value) { \
+            link_##name = value; \
+            notify; \
+            ObjectLinks::Changed(this); \
+        } \
         return value; \
     } \
     __declspec(property(get=Read_##name, put=Write_##name)) type* name
+// Marker membership is conservative. Waking on activation is enough;
+// the next visit can put an idle slot back to sleep. Keep the raw save
+// fields, widths and reference bookkeeping identical.
+#define YR_MARKER_LINK(type, name) \
+    YR_OBJECT_LINK_SET(type, name, if (value) Wake_Tactical_Marker())
+#define YR_MARKER_VALUE(type, name) \
+    type link_##name; \
+    type Read_##name() const { return link_##name; } \
+    type Write_##name(type value) { \
+        if (value && !link_##name) Wake_Tactical_Marker(); \
+        return link_##name = value; \
+    } \
+    __declspec(property(get=Read_##name, put=Write_##name)) type name
 // The native save image retains the raw pointers. Indexed property writes
 // edit just the changed slot, including writes made outside BuildingClass.
 #define YR_ANIM_LINK(name, sole) \
@@ -211,6 +229,8 @@ public:
 #define YR_COLLECT_LINKS void Collect_Object_Links(ObjectLinks::Collector&) const override
 #else
 #define YR_OBJECT_LINK(type, name) type* name
+#define YR_MARKER_LINK(type, name) type* name
+#define YR_MARKER_VALUE(type, name) type name
 #define YR_ANIM_LINK(name, sole) AnimClass* name
 #define YR_ANIM_SLOTS(name, count) AnimClass* name[count]
 #define YR_LINKS_CHANGED(owner) ((void)0)

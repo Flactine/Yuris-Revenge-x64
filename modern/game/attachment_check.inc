@@ -59,6 +59,62 @@ static void AttachmentChecks(HouseClass &owner)
         Check(shot.Shape_Number() == 6, "native AnimLow and AnimHigh sequences retain priority");
         Frame = oldFrame;
     }
+    {
+        // Ares 3.0p1 reads the strip length from the projectile and its
+        // animation clock and rotation flag from the selected art section.
+        constexpr auto art = "AE_STRIP_ART";
+        BulletTypeClass shell("AE_STRIP");
+        CCINIClass rules;
+        rules.Put_String(shell.Name(), "Image", art);
+        rules.Put_String(shell.Name(), "Inviso", "yes"); // No external art required.
+        rules.Put_Int(shell.Name(), "AnimLength", 11);
+        ArtINI.Put_String(art, "Rotates", "yes");
+        ArtINI.Put_Int(art, "AnimRate", 2);
+        Check(shell.Read_INI(rules) && !shell.NoRotate && shell.AnimLength == 11 && shell.AnimRate == 2,
+            "32-way SHP reads Rotates, AnimRate and AnimLength from distinct INIs");
+        BulletClass shot;
+        shot.Construct(&shell, nullptr, nullptr, 0, nullptr, 1, false);
+        const int oldFrame = Frame;
+        bool strips = true;
+        for (int i = 0; i < 32; ++i) {
+            const double angle = i * (M_PI / 16.);
+            shot.Velocity.X = std::cos(angle);
+            shot.Velocity.Y = -std::sin(angle);
+            for (Frame = 0; Frame <= 44; ++Frame) {
+                const int expected = ((i + 20) % 32) * 11 + (Frame / 2) % 11;
+                strips &= shot.Shape_Number() == expected && shot.Shape_Number() == expected;
+            }
+        }
+        Check(strips, "32-way SHP covers all 352 frames, repeated draws, rate and wrap");
+        // These adjacent slopes straddle a strip boundary with the legacy
+        // atan table. The general-purpose DirType rounds the middle one down.
+        Frame = 21;
+        shot.Velocity.X = -10.;
+        shot.Velocity.Y = -32.;
+        Check(shot.Shape_Number() == 340, "32-way SHP before Ares facing boundary");
+        shot.Velocity.Y = -33.;
+        Check(shot.Shape_Number() == 340, "32-way SHP matches Ares facing at velocity -10,-33");
+        shot.Velocity.Y = -34.;
+        Check(shot.Shape_Number() == 329, "32-way SHP after Ares facing boundary");
+        shell.TrajectoryFacing = 2;
+        shot.Flow.facingX = 1.;
+        Check(shot.Shape_Number() == 230, "32-way SHP keeps explicit stable trajectory facing");
+        ArtINI.Put_Int(art, "AnimLow", 8);
+        ArtINI.Put_Int(art, "AnimHigh", 22);
+        Check(shell.Read_INI(rules) && shell.AnimLow == 8 && shell.AnimHigh == 22,
+            "projectile animation bounds load from the art section");
+        shot.Construct(&shell, nullptr, nullptr, 0, nullptr, 1, false);
+        Check(shot.Shape_Number() == 0 && shot.AnimRate == 2,
+            "projectiles with AnimLow start at frame zero before the loop");
+        shot.AnimFrame = 22;
+        Frame = 100;
+        Check(shot.Shape_Number() == 22, "AnimHigh is inclusive and independent of global phase");
+        shell.AnimHigh = 0;
+        shot.AnimFrame = 8;
+        Check(shot.Shape_Number() == 8, "AnimLow alone also selects the per-projectile frame");
+        ArtINI.Clear(art);
+        Frame = oldFrame;
+    }
     VehicleOrder type("AE_HOST");
     WarheadTypeClass wh("AE_TEST");
     CCINIClass ini;

@@ -693,14 +693,11 @@ bool MultiplayerGameMode::SpawnBaseUnits(HouseClass * house, unsigned unused)
 		return(true);
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	auto *type = StartRoster::Base(*house);
-	if (type != nullptr) {
-		auto *unit = static_cast<TechnoClass *>(type->Create_One_Of(house));
+	return StartRoster::SpawnBase(*house, house->FUN_0050DF30()) != nullptr;
 #else
 	UnitTypeClass const * type = house->Get_First_Ownable(Rule->BaseUnit);
 	if (type != NULL) {
 		UnitClass * unit = new UnitClass(type, house);
-#endif
 		if (unit != NULL) {
 			if (unit->Unlimbo(house->FUN_0050DF30())) {
 				return(true);
@@ -712,6 +709,7 @@ bool MultiplayerGameMode::SpawnBaseUnits(HouseClass * house, unsigned unused)
 		}
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x005D70F0

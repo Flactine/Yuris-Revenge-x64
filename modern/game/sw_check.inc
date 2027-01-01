@@ -397,6 +397,13 @@ static void SWChecks(RulesClass &)
             jammer.IsInLimbo = true;
             invalid.SW.Inhibitors.Words.Clear();
             invalid.SW.AnyDesignator = true;
+            plane.DesignatorRange = 0;
+            Check(!preview(Cell(8,8)) && !AresSW::Valid(failed,Cell(8,8),false),
+                "zero-range aircraft cannot designate the cell directly below for a defense delivery");
+            plane.DesignatorRange = 2;
+            air.Deactivated = true;
+            Check(!preview(Cell(8,8)), "an inactive aircraft cannot designate despite a positive radius");
+            air.Deactivated = false;
             {
                 YR::Common::Engine::InputScope pass;
                 Check(preview(Cell(9,8)) && preview(Cell(10,8)) && !preview(Cell(14,12)) && preview(Cell(9,8)),

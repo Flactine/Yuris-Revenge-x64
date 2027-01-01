@@ -100,12 +100,76 @@ void Draw(const UnitClass& t,int shape,bool hasBarrel,bool ahead,const Matrix& p
         }
     }
 }
-inline DirType Direction(const UnitClass& t,const AbstractClass* aim,DirType native,int kind) {
+inline DirType Direction(const UnitClass& t,const AbstractClass* aim,DirType native,int kind,int detail=0) {
     if (!Enabled(YR_B_ROTATION) || !t.Class || !t.IsActive || t.IsInLimbo) return native;
     auto e=Context(t,false,t.CurrentWeaponNumber,aim);
     e.position={t.PositionCoord.X,t.PositionCoord.Y,t.PositionCoord.Z};
     e.data.scene.layer=t.LastFireBulletFrame;
     e.data.scene.observer=t.NavCom ? 1 : 0;
+    e.data.scene.palette=detail;
     return DirType(Read(e,kind,0,65535,native.As_Int()&65535));
+}
+// Use one validated snapshot for the hull, the physical turret pivot and
+// the actual target. Can_Fire separately asks for the unprojected bearing.
+inline void Aim(UnitClass& t,const AbstractClass* target,DirType bearing,int kind,bool turnBody=false) {
+    if (!Enabled(YR_B_ROTATION) || !t.Class || !t.IsActive || t.IsInLimbo || t.Class->TurretSpins) {
+        t.SecondaryFacing.Set_Desired(bearing);
+        return;
+    }
+    auto e=Context(t,false,t.CurrentWeaponNumber,target);
+    auto& d=e.data.scene;
+    e.position={t.PositionCoord.X,t.PositionCoord.Y,t.PositionCoord.Z};
+    d.layer=t.LastFireBulletFrame;d.observer=t.NavCom!=nullptr;
+    const int aim=bearing.As_Int()&65535;
+    if (turnBody) {
+        d.palette=1+aim;
+        const int hull=Read(e,17,0,65535,d.facing);
+        if (hull!=d.facing) {
+            t.PrimaryFacing.Set_Desired(DirType(hull));
+            d.facing=t.PrimaryFacing.Current().As_Int()&65535;
+        }
+    }
+    d.palette=t.PrimaryFacing.Is_Rotating() ?
+        (t.PrimaryFacing.Is_Rotating_CW() ? 256:-256)*std::clamp(int(t.Class->ROT),0,127) : 0;
+    const int pivot=Read(e,20,0,65535,d.brightness);
+    if (pivot!=d.brightness) {
+        t.SecondaryFacing.Set(DirType(pivot));
+        d.brightness=pivot;
+    }
+    d.palette=kind==1;
+    t.SecondaryFacing.Set_Desired(DirType(Read(e,kind,0,65535,aim)));
+}
+inline void TurnRate(UnitClass& t,int rate) {
+    // Set(current) alone can retain the previous desired heading.
+    const auto current=t.SecondaryFacing.Current();
+    t.SecondaryFacing.Set_Desired(current);
+    t.SecondaryFacing.Set(current);
+    t.SecondaryFacing.Set_ROT(rate);
+}
+inline void StopIdle(UnitClass& t) {
+    if (!t.IdleTimer.Is_Active()) return;
+    t.IdleTimer=0;
+    t.IdleTimer.Stop();
+    TurnRate(t,t.Class->Turret_Rate());
+}
+inline bool Idle(UnitClass& t,bool fixed) {
+    // The inherited timer is serialized and checked by the engine. Infantry
+    // uses its own instance for random animations. Only UnitClass enters here.
+    const bool restart=!t.IdleTimer.Is_Active();
+    if (!restart && t.IdleTimer>0) return true;
+    auto e=Context(t,false,t.CurrentWeaponNumber,nullptr);
+    e.data.scene.palette=restart ? 1:2;
+    const int ticks=Read(e,21,1,INT_MAX);
+    if (ticks<=0) return false;
+    t.IdleTimer=ticks;
+    if (restart) {
+        if (!fixed) Aim(t,nullptr,t.PrimaryFacing.Current(),19);
+    } else {
+        e.data.scene.palette=fixed;
+        const int heading=Read(e,22,0,65535,e.data.scene.brightness);
+        TurnRate(t,Read(e,23,1,127,t.Class->Turret_Rate()));
+        t.SecondaryFacing.Set_Desired(DirType(heading));
+    }
+    return true;
 }
 }

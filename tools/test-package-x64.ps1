@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Negative cases for the shared SDK used in the Windows build workflow.
+# Positive and negative package checks for both static and shared FFmpeg.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$ExecutablePath,
@@ -50,16 +50,38 @@ function Assert-PackageRejected([string]$Expected, [string]$Image = $ExecutableP
 $null = New-Item -ItemType Directory -Path $bin
 try {
     Copy-Item -LiteralPath (Join-Path $FFmpegRoot 'LICENSE.txt') -Destination $scratch
+    $copy = Join-Path $scratch 'gamemd_x64.exe'
+    Copy-Item -LiteralPath $ExecutablePath -Destination $copy
+    Assert-PackageRejected 'Missing game verification record' $copy
+    Copy-Item -LiteralPath "$ExecutablePath.verified.sha256" -Destination "$copy.verified.sha256"
+    if (Test-Path -LiteralPath "$FFmpegRoot/yr-static.txt") {
+        Copy-Item -LiteralPath "$FFmpegRoot/yr-static.txt","$FFmpegRoot/build-ffmpeg-static.sh" -Destination $scratch
+        Assert-PackageRejected 'Missing or mismatched static FFmpeg' $copy
+        [IO.File]::WriteAllText("$copy.ffmpeg-static.sha256", ('0' * 64))
+        Assert-PackageRejected 'Missing or mismatched static FFmpeg' $copy
+        Copy-Item -LiteralPath "$ExecutablePath.ffmpeg-static.sha256" -Destination "$copy.ffmpeg-static.sha256" -Force
+        [IO.File]::AppendAllText($copy, 'changed')
+        Assert-PackageRejected 'Game image changed after verification' $copy
+        $result = & $package -ExecutablePath $ExecutablePath -FFmpegRoot $scratch -OutputDirectory $output
+        $zip = [IO.Compression.ZipFile]::OpenRead($result.Archive)
+        try {
+            if (!$result.StaticMedia -or ($zip.Entries | Where-Object FullName -like '*.dll')) {
+                throw 'Static archive unexpectedly contains runtime DLLs.'
+            }
+            foreach ($name in 'gamemd_x64.exe','FFmpeg-LICENSE.txt','ffmpeg/BUILD.txt',
+                'ffmpeg/build-ffmpeg-static.sh','ffmpeg/build-ffmpeg-static.ps1','zh-CN/stringtable98.llf') {
+                if (!$zip.GetEntry($name)) { throw "Missing package entry: $name" }
+            }
+        } finally { $zip.Dispose() }
+        Write-Output 'PASS static package with codecs, license, source manifest, rebuild scripts and no DLLs'
+        return
+    }
     # Keep the real DLL bytes, including their PE headers, in an isolated SDK.
     foreach ($component in 'avcodec', 'avformat', 'avutil', 'swresample', 'swscale') {
         $dll = @(Get-ChildItem -LiteralPath (Join-Path $FFmpegRoot 'bin') -Filter "$component-*.dll" -File)
         if ($dll.Count -ne 1) { throw "Expected one $component DLL for the test." }
         Copy-Item -LiteralPath $dll[0].FullName -Destination $bin
     }
-    $copy = Join-Path $scratch 'gamemd_x64.exe'
-    Copy-Item -LiteralPath $ExecutablePath -Destination $copy
-    Assert-PackageRejected 'Missing game verification record' $copy
-    Copy-Item -LiteralPath "$ExecutablePath.verified.sha256" -Destination "$copy.verified.sha256"
     [IO.File]::AppendAllText($copy, 'changed')
     Assert-PackageRejected 'Game image changed after verification' $copy
     foreach ($component in 'avcodec', 'swresample') {

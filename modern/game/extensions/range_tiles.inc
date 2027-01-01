@@ -19,11 +19,15 @@ void Coverage::classify(const Cell* footprint,std::vector<unsigned char>& tiles)
             tiles[index(i+offset->X,j+offset->Y)]=Legal;
     }
 }
-const DisplayLayer& Preview(HouseClass& owner,BuildingTypeClass& target,int x,int y,int w,int h,int refresh) {
+const DisplayLayer& Preview(HouseClass& owner, BuildingTypeClass& target, int x, int y, int w, int h,
+    int refresh, YR::ECS::RangeAudience audience)
+{
     auto& layer=displayLayer;
-    if (layer.type==target.HeapID && layer.owner==owner.HeapID && x==layer.x && y==layer.y &&
+    if (layer.audience==audience && layer.type==target.HeapID && layer.owner==owner.HeapID && x==layer.x && y==layer.y &&
         w==layer.w && h==layer.h && unsigned(Frame)-unsigned(layer.updated)<unsigned(refresh)) return layer;
     layer.visible.clear();
+    layer.boundaries=0;
+    layer.audience=audience;
     layer.type=target.HeapID; layer.owner=owner.HeapID; layer.updated=Frame;
     layer.x=x; layer.y=y; layer.w=w; layer.h=h;
     auto& bounds=rangeWork;
@@ -45,16 +49,37 @@ const DisplayLayer& Preview(HouseClass& owner,BuildingTypeClass& target,int x,in
         else tiles[k]=Coverage::Blocked;
     }
     bounds.classify(target.Occupy_List(true),tiles);
-    // Visit projected columns from left to right. Consecutive spans on a
-    // scanline can then be combined without sorting on each paint.
-    for (int col=1-h;col<w;++col) {
-        const int end=(std::min)(h,w-col);
-        for (int j=(std::max)(0,-col);j<end;++j) {
-            const int k=j*w+j+col;
-            if (tiles[k]!=Coverage::Legal && (!bounds.cells[k].allow || bounds.cells[k].deny))
-                tiles[k]=Coverage::Outside;
-            if (tiles[k]) layer.visible.push_back(k);
+    layer.Outline(bounds);
+    return layer;
+}
+
+void DisplayLayer::Outline(const Coverage& bounds)
+{
+    static_assert(MAP_CELL_W <= YR::ECS::RangeTile::Axis && MAP_CELL_H <= YR::ECS::RangeTile::Axis);
+    // The classification is complete. The only remaining mutation is a
+    // non-legal tile becoming Outside, so edge tests are order independent.
+    visible.clear();
+    boundaries = 0;
+    if (w <= 0 || h <= 0 || w > MAP_CELL_W || h > MAP_CELL_H ||
+        w != bounds.w || h != bounds.h || tiles.size() < unsigned(w*h) ||
+        bounds.cells.size() < unsigned(w*h)) return;
+    const auto legal = [&](int i, int j) {
+        return unsigned(i) < unsigned(w) && unsigned(j) < unsigned(h) && tiles[j*w+i] == Coverage::Legal;
+    };
+    // Keep the original column order, without a second pass or a sort.
+    for (int col=1-h; col<w; ++col) {
+        const int end = (std::min)(h,w-col);
+        for (int j=(std::max)(0,-col); j<end; ++j) {
+            const int i=j+col, k=j*w+i;
+            unsigned sides = 0;
+            if (tiles[k] == Coverage::Legal) {
+                sides = unsigned(!legal(i-1,j)) | (unsigned(!legal(i,j-1)) << 1) |
+                    (unsigned(!legal(i+1,j)) << 2) | (unsigned(!legal(i,j+1)) << 3);
+                boundaries += sides != 0;
+            } else if (!bounds.cells[k].allow || bounds.cells[k].deny) {
+                tiles[k] = Coverage::Outside;
+            }
+            if (tiles[k]) visible.emplace_back(i, j, tiles[k], sides);
         }
     }
-    return layer;
 }

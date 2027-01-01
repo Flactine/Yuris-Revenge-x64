@@ -10,6 +10,7 @@
 #include "game/type_select.h"
 #if defined(YR_X64_DX11)
 #include "game/battle_capture.h"
+#include "game/hud_input.h"
 #include "globals.h"
 #endif
 #endif
@@ -32,7 +33,8 @@ using PointerView = YR::Display::BattleCapture::InputStamp;
 // metadata outside the legacy class and its recorded (key, x, y) stream.
 // Tag the header slot, never the coordinate words or keyboard characters.
 struct PointerQueue {
-	PointerView event[256]{};
+	struct Entry { PointerView view{}; std::uint64_t shown{}; };
+	Entry event[256]{};
 	PointerView held[VK_MBUTTON + 1]{};
 
 	void Remember(int slot, unsigned button, bool release) noexcept
@@ -41,7 +43,7 @@ struct PointerQueue {
 			battleCapture.OwnsPrimary() ? battleCapture.Input() : PointerView{};
 		if (release && held[button].world) view = held[button];
 		held[button] = release ? PointerView{} : view;
-		event[slot] = view;
+		event[slot] = {view, view.world && !release ? battleCapture.PresentedPixels().revision : 0};
 	}
 };
 thread_local PointerQueue pointerQueue;
@@ -113,10 +115,11 @@ unsigned short WWKeyboardClass::Buff_Get(void)
 		const auto y = Fetch_Element();
 #if defined(YR_X64_DX11)
 		if (this == Keyboard) {
-			const auto origin = pointerQueue.event[slot];
+			const auto [origin,shown] = pointerQueue.event[slot];
 			// Check() can pump another resize just before Get(). Consume
 			// this whole record without waiting for (or stealing) the next.
 			if (origin.world && !battleCapture.Accepts(origin)) return 0;
+			YR::Display::NativeHudPress::Fetched({origin.world,shown});
 		}
 #endif
 		MouseQX = x;

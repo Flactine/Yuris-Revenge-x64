@@ -23,6 +23,7 @@
 #include "game/frame_cost.h"
 #if defined(YR_X64_DX11)
 #include "game/ground_view.h"
+#include "game/ecs/tactical_markers.h"
 #include "game/ecs/building_view.h"
 #include "globals.h"
 #include "game/draw_projection.h"
@@ -159,7 +160,7 @@ ObjectClass::ObjectClass(void) :
 	IsToDisplay(false),
 	IsInLimbo(true),
 	InOpenToppedTransport(false),
-	IsSelected(false),
+	YR_RAW_LINK(IsSelected)(false),
 	IsAnimAttached(false),
 	YR_RAW_LINK(Parachute)(NULL),
 	IsOnBridge(false),
@@ -2027,13 +2028,27 @@ ObjectClass * Vector_Closest_Object(DynamicVectorClass<ObjectClass *> const & li
 	return(closest);
 }
 
+#if defined(YR_X64_DX11)
+void ObjectClass::Wake_Tactical_Marker() const noexcept
+{
+	if (auto* markers = YR::ECS::tacticalMarkers.get(); markers && markers->Active() && Is_Techno()) {
+		markers->Wake(ID, Technos.Count(), [this](int i) { return Technos[i] == this; });
+	}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x005F6940
 void ObjectClass::Set_Coord(Coord const & coord)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool changed = YR::ECS::SpatialWrite{Position}.Store(coord, [this](int x, int y, int nx, int ny) {
 #if defined(YR_X64_DX11)
-		if (Layer == LAYER_GROUND) YR::Display::groundView.Move(x, y, nx, ny);
+		if (Layer == LAYER_GROUND) {
+			YR::Display::groundView.Move(x, y, nx, ny, ID, [this](int slot, int count) noexcept {
+				const auto& layer = DisplayClass::Layer[LAYER_GROUND];
+				return layer.Count() == count && layer[slot] == this;
+			});
+		}
 #endif
 	});
 	const auto kind = Fetch_RTTI();

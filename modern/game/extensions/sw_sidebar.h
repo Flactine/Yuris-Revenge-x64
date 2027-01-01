@@ -11,6 +11,7 @@ void BindingChanged(const CommandClass* command, int key);
 int HoveredSpecial(int x, int y, int* anchorX = nullptr, int* anchorY = nullptr);
 void CancelInput();
 void Draw();
+bool BlocksBattleTip(int x,int y) noexcept;
 bool Hit(int x, int y);
 bool Mouse(int x, int y, int button, bool down);
 void Reset();

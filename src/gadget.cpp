@@ -14,6 +14,7 @@
 #include "game/radar_drag.h"
 #if defined(YR_X64_DX11)
 #include "game/battle_capture.h"
+#include "game/hud_input.h"
 #include "toggle.h"
 #endif
 #endif
@@ -295,6 +296,7 @@ KeyNumType GadgetClass::Input(void)
 	}
 
 #if defined(YR_X64_DX11)
+	YR::Display::NativeHudPress click(this == GScreenClass::Buttons && (key == KN_LMOUSE || key == KN_RMOUSE));
 	if (pressedView.world && !battleCapture.Accepts(pressedView)) cancelPress();
 	if (key == KN_LMOUSE || key == KN_RMOUSE) {
 		pressedView = this == GScreenClass::Buttons && battleCapture.OwnsPrimary()

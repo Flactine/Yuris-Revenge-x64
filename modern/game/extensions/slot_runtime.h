@@ -20,7 +20,9 @@ bool Transfer(TechnoClass& from,TechnoClass& to,TechnoClass& target,bool commit)
 bool HasConnections(const TechnoClass&);
 double NativeOverload(TechnoClass&);
 int DynamicValue(TechnoClass&,const char*,bool excess,double&);
-void DrawContributors(TechnoClass&);
+// With classify=true, report even dormant incoming links. The marker
+// index uses the same lower_bound as the actual draw.
+bool DrawContributors(TechnoClass&, bool classify = false);
 int TransferPending(TechnoClass& from,TechnoClass& to,int count);
 bool ReceivePending(TechnoClass& to,TechnoClass& target);
 }

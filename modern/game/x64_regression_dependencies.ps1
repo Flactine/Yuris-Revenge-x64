@@ -51,7 +51,13 @@ function Get-X64RegressionDependencies(
 ) {
     $gameDir = Join-Path $BuildDirectory 'modern/game'
     $projectFile = Join-Path $gameDir 'yr_game_x64.vcxproj'
+    $cache = Join-Path $BuildDirectory 'CMakeCache.txt'
+    $mediaRoot = $null
     $runtimeDirectory = $null
+    if (Test-Path -LiteralPath $cache -PathType Leaf) {
+        $entry = Select-String -LiteralPath $cache -Pattern '^FFmpeg_ROOT:[^=]+=(.+)$' | Select-Object -First 1
+        if ($entry) { $mediaRoot = $entry.Matches[0].Groups[1].Value }
+    }
 
     if (Test-Path -LiteralPath $projectFile -PathType Leaf) {
         # Use the real target's SDK/import libraries, including absolute FFmpeg paths.
@@ -77,8 +83,8 @@ function Get-X64RegressionDependencies(
             if ($library -match '[\\/]') {
                 if (![IO.Path]::IsPathRooted($library)) { $library = Join-Path $gameDir $library }
                 $library = (Resolve-Path -LiteralPath $library).Path
-                if ([IO.Path]::GetFileName($library) -match '^(lib)?avformat[.]lib$') {
-                    $runtimeDirectory = Join-Path (Split-Path (Split-Path $library -Parent) -Parent) 'bin'
+                if (!$mediaRoot -and [IO.Path]::GetFileName($library) -match '^(lib)?avformat[.]lib$') {
+                    $mediaRoot = Split-Path (Split-Path $library -Parent) -Parent
                 }
             }
             # LINK splits response files on whitespace, including bare names
@@ -94,9 +100,6 @@ function Get-X64RegressionDependencies(
                     $libraries += "/DELAYLOAD:$dll"
                 }
             }
-            $root = Select-String -LiteralPath (Join-Path $BuildDirectory 'CMakeCache.txt') -Pattern '^FFmpeg_ROOT:[^=]+=(.+)$' |
-                Select-Object -First 1
-            if ($root) { $runtimeDirectory = Join-Path $root.Matches[0].Groups[1].Value 'bin' }
         }
     } else {
         # Retain support for older builds saved as an object and header snapshot.
@@ -111,23 +114,20 @@ function Get-X64RegressionDependencies(
             $libraries += 'ddraw.lib'
         }
 
-        $cache = Join-Path $BuildDirectory 'CMakeCache.txt'
-        if (Test-Path -LiteralPath $cache -PathType Leaf) {
-            $rootEntry = Select-String -LiteralPath $cache -Pattern '^FFmpeg_ROOT:[^=]+=(.+)$' |
-                Select-Object -First 1
-            if ($rootEntry) {
-                $ffmpeg = $rootEntry.Matches[0].Groups[1].Value
-                $runtimeDirectory = Join-Path $ffmpeg 'bin'
-                $libraries += 'xaudio2.lib'
-                foreach ($component in 'avformat', 'avcodec', 'avutil', 'swresample', 'swscale') {
-                    $path = Join-Path $ffmpeg "lib/$component.lib"
-                    $libraries += '"' + (Resolve-Path -LiteralPath $path).Path + '"'
-                }
+        if ($mediaRoot) {
+            if (Test-Path -LiteralPath "$mediaRoot/yr-static.txt") { $libraries += 'bcrypt.lib' }
+            $libraries += 'xaudio2.lib'
+            foreach ($component in 'avformat', 'avcodec', 'avutil', 'swresample', 'swscale') {
+                $path = Join-Path $mediaRoot "lib/$component.lib"
+                $libraries += '"' + (Resolve-Path -LiteralPath $path).Path + '"'
             }
         }
     }
 
-    return [pscustomobject]@{ Libraries = $libraries; RuntimeDirectory = $runtimeDirectory }
+    if ($mediaRoot -and !(Test-Path -LiteralPath "$mediaRoot/yr-static.txt")) {
+        $runtimeDirectory = Join-Path $mediaRoot 'bin'
+    }
+    return [pscustomobject]@{ Libraries = $libraries; RuntimeDirectory = $runtimeDirectory; MediaRoot = $mediaRoot }
 }
 
 function Invoke-X64RegressionFixture([string]$Executable, [string]$RuntimeDirectory, [string[]]$Arguments) {

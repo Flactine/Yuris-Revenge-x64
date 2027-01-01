@@ -202,8 +202,11 @@ class TechnoClass : public RadioClass
 		HouseClass * YR_RAW_LINK(House);
 		HouseClass * Read_House() const { return YR_RAW_LINK(House); }
 		HouseClass * Write_House(HouseClass *owner) {
-			if (YR_RAW_LINK(House) != owner && YR_RAW_LINK(EnteredByInfType) != INFANTRY_NONE)
-				Change_Hidden_Infantry(owner, YR_RAW_LINK(EnteredByInfType));
+			if (YR_RAW_LINK(House) != owner) {
+				Wake_Tactical_Marker();
+				if (YR_RAW_LINK(EnteredByInfType) != INFANTRY_NONE)
+					Change_Hidden_Infantry(owner, YR_RAW_LINK(EnteredByInfType));
+			}
 			return YR_RAW_LINK(House) = owner;
 		}
 		__declspec(property(get=Read_House, put=Write_House)) HouseClass * House;
@@ -237,7 +240,7 @@ class TechnoClass : public RadioClass
 		unsigned unknown_280;
 		int ChronoLockRemaining;
 		Coord ChronoDestCoords;
-		YR_OBJECT_LINK(AirstrikeClass, Airstrike);
+		YR_MARKER_LINK(AirstrikeClass, Airstrike);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AirstrikeClass * IncomingAirstrike;
 #endif
@@ -252,8 +255,8 @@ class TechnoClass : public RadioClass
 		YR_OBJECT_LINK(AbstractClass, TarCom);
 		YR_OBJECT_LINK(AbstractClass, SuspendedTarCom);
 
-		YR_OBJECT_LINK(CaptureManagerClass, CaptureManager);
-		YR_OBJECT_LINK(TechnoClass, MindControlledBy);
+		YR_MARKER_LINK(CaptureManagerClass, CaptureManager);
+		YR_MARKER_LINK(TechnoClass, MindControlledBy);
 		bool MindControlledByAUnit;
 		YR_ANIM_LINK(MindControlRingAnim, false);
 		HouseClass * MindControlledByHouse;

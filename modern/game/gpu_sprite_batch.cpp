@@ -140,6 +140,7 @@ static std::atomic<std::uint64_t> rasterInFlight{};
 // Mutable capture belongs to the producer until copied into sidebarCopy.
 thread_local std::optional<SidebarHudPass> sidebarPips;
 thread_local const SidebarInputScope* sidebarInput = nullptr;
+thread_local ProducerCapture sidebarCapture;
 thread_local bool drawingRadarHeader = false;
 thread_local RadarGradientSource radarSource;
 thread_local bool copyingSidebarHud = false;
@@ -268,8 +269,9 @@ Rect Bounds(const SpriteRasterCommand& command)
 Rect Bounds_On(const PendingDraw& pending, const Surface* surface)
 {
     if (surface == pending.target.surface) return Bounds(pending.command);
-    if (surface && surface == pending.mirror.surface) {
-        return pending.mirror.Bounds(pending.command);
+    const auto& mirror = batch.Mirror(pending);
+    if (surface && surface == mirror.surface) {
+        return mirror.Bounds(pending.command);
     }
     return {0, 0, 0, 0};
 }
@@ -411,13 +413,7 @@ void Clear_Batch(bool keepCleanBase = false)
     batch.reusingTerrain = false;
     batch.pan = {0, 0};
     batch.chrono.reset();
-    batch.pending.clear();
-    batch.actorSources = {};
-    batch.rows.clear();
-    batch.bytes.clear();
-    batch.tables.clear();
-    batch.indexed.Reset();
-    batch.lookups.clear();
+    batch.Clear_Commands();
 }
 
 // No window/device access here. The publication may still belong to the
@@ -439,23 +435,6 @@ static void Sync_Producer_World() noexcept
     sidebarInput = nullptr;
     sidebarHudUsed = false;
     Reset_Chrono();
-}
-
-bool Hardware_Device()
-{
-    if (batch.checkedDevice.Get() != batch.device) {
-        batch.checkedDevice = batch.device;
-        batch.hardware = false;
-        Microsoft::WRL::ComPtr<IDXGIDevice> dxgi;
-        Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
-        Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter1;
-        DXGI_ADAPTER_DESC1 description{};
-        if (SUCCEEDED(batch.checkedDevice.As(&dxgi)) && SUCCEEDED(dxgi->GetAdapter(&adapter)) &&
-            SUCCEEDED(adapter.As(&adapter1)) && SUCCEEDED(adapter1->GetDesc1(&description))) {
-            batch.hardware = !(description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE);
-        }
-    }
-    return batch.hardware;
 }
 
 bool Enabled(const char* name)
@@ -1318,7 +1297,7 @@ static bool Replay_Draw(const PendingDraw& pending, unsigned* reflectedRow)
         if (!batch.chrono || !(snapshot = batch.chrono->Software())) return false;
     }
     const auto& target = pending.target;
-    const auto& mirror = pending.mirror;
+    const auto& mirror = batch.Mirror(pending);
     const SpriteLockScope suppress(target.surface, mirror.surface);
     const ReplayLock primary(target.surface, command.x, command.y, target.pixels);
     if (!primary.pixels) return false;
@@ -1407,7 +1386,7 @@ struct ReplayPage {
             return Columns(r);
         };
         auto covered = insert(Coverage_On(draw, draw.target.surface).bounds);
-        if (draw.mirror.surface) covered |= insert(Coverage_On(draw, draw.mirror.surface).bounds);
+        if (auto* mirror = batch.Mirror(draw).surface) covered |= insert(Coverage_On(draw, mirror).bounds);
         return covered;
     }
 
@@ -1432,8 +1411,9 @@ struct ReplayIndex {
 
     bool MayTouch(const PendingDraw& draw, TerrainRect dest, TerrainRect copy) const
     {
+        const auto* mirror = batch.Mirror(draw).surface;
         if (!(depth && draw.target.depth) && !targets.Contains(draw.target.surface) &&
-            !(draw.mirror.surface && targets.Contains(draw.mirror.surface))) return false;
+            !(mirror && targets.Contains(mirror))) return false;
         return (columns & (ReplayPage::Columns(dest) | ReplayPage::Columns(copy))) != 0;
     }
 
@@ -1442,7 +1422,7 @@ struct ReplayIndex {
         const unsigned page = (slot / 64) % Pages;
         if (page == used) pages[used++] = {};
         targets.Add(draw.target.surface);
-        if (draw.mirror.surface) targets.Add(draw.mirror.surface);
+        if (auto* mirror = batch.Mirror(draw).surface) targets.Add(mirror);
         depth |= draw.target.depth != nullptr;
         columns |= pages[page].Add(index, draw, slot++ & 63, box);
     }
@@ -1453,10 +1433,12 @@ bool Needs_Earlier_Draw(const PendingDraw& later, const Coverage<SpriteRasterRow
     if (earlier.command.No_Software_Pixels() || later.command.No_Software_Pixels()) return false;
     if ((later.target.surface == earlier.target.surface || (later.target.depth && earlier.target.depth)) &&
         Overlaps(area, Coverage_On(earlier, earlier.target.surface))) return true;
-    if (later.target.surface != earlier.target.surface && later.target.surface == earlier.mirror.surface &&
+    const auto* previous = batch.Mirror(earlier).surface;
+    if (later.target.surface != earlier.target.surface && later.target.surface == previous &&
         Overlaps(area, Coverage_On(earlier, later.target.surface))) return true;
-    return later.mirror.surface && (later.mirror.surface == earlier.target.surface || later.mirror.surface == earlier.mirror.surface) &&
-        Overlaps(Coverage_On(later, later.mirror.surface), Coverage_On(earlier, later.mirror.surface));
+    const auto* mirror = batch.Mirror(later).surface;
+    return mirror && (mirror == earlier.target.surface || mirror == previous) &&
+        Overlaps(Coverage_On(later, mirror), Coverage_On(earlier, mirror));
 }
 
 // Only a partial CPU read needs the transitive closure. Visit each earlier
@@ -1472,14 +1454,14 @@ std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::s
 
     auto i = last;
     auto& tail = batch.pending[last];
-    if (selected == 1 && !tail.mirror.surface) {
+    if (selected == 1 && !batch.Mirror(tail).surface) {
         // A single isolated read needs no index. Test its bounds directly
         // until a second draw is needed, then continue from there.
         const auto area = Coverage_On(tail, tail.target.surface);
         while (i) {
             const auto& earlier = batch.pending[i - 1];
             const auto& c = earlier.command;
-            if (earlier.mirror.surface || Is_Warp(c.mode) ||
+            if (batch.Mirror(earlier).surface || Is_Warp(c.mode) ||
                 (c.y < area.bounds.y + area.bounds.height && area.bounds.y < c.y + c.height &&
                  c.x < area.bounds.x + area.bounds.width && area.bounds.x < c.x + c.width)) {
                 if (Needs_Earlier_Draw(tail, area, earlier)) break;
@@ -1502,11 +1484,12 @@ std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::s
             --remaining;
             // Only selected predecessors expand this envelope. Distant
             // commands need no page probes, even when folded bins collide.
+            const auto& mirror = batch.Mirror(draw);
             const auto& c = draw.command;
             if (!Is_Warp(c.mode) && !index.box.Hits(c.x, c.y, c.width, c.height) &&
-                (!draw.mirror.surface || !index.box.Hits(draw.mirror.x, draw.mirror.y, c.width, c.height))) continue;
+                (!mirror.surface || !index.box.Hits(mirror.x, mirror.y, c.width, c.height))) continue;
             const auto dest = Coverage_On(draw, draw.target.surface).bounds;
-            const auto copy = draw.mirror.surface ? Coverage_On(draw, draw.mirror.surface).bounds : TerrainRect{};
+            const auto copy = mirror.surface ? Coverage_On(draw, mirror.surface).bounds : TerrainRect{};
             if (!index.MayTouch(draw, dest, copy)) continue;
             // Adjacent overlapping commands form long chains. Try the newest
             // occupied bucket first, including after the page ring wraps.
@@ -1514,7 +1497,7 @@ std::size_t Select_Predecessors(std::size_t selected, std::size_t& first, std::s
             for (unsigned p = 0; p < index.used && !draw.selection.selected; ++p) {
                 const auto& bins = index.pages[(newest / 64 - p) % ReplayIndex::Pages];
                 auto bits = bins.Candidates(dest);
-                if (draw.mirror.surface) bits |= bins.Candidates(copy);
+                if (mirror.surface) bits |= bins.Candidates(copy);
                 while (bits && !draw.selection.selected) {
                     const auto recent = newest & 63;
                     const auto bit = !p && (bits & (ReplayPage::Mask{1} << recent))
@@ -1556,11 +1539,15 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
     FrameCost::Timer paint(FrameCost::ReplayPaint);
     const bool all = selected == count;
     auto kept = all ? std::size_t{} : range.first;
+    // This is the only compaction that can consume a retained primary
+    // without invalidating the saved surface pair. Record the cut once
+    // as it passes; no scan, including on a failed lock and retry.
+    const auto retained = batch.terrain.tile ? batch.terrain.retainedCommands : 0;
     for (auto i = kept; i < count; ++i) {
         auto& pending = batch.pending[i];
         auto& command = pending.command;
         const bool mirror = (command.tint & 0x80000000u) && pending.target.surface == CompositeSurface &&
-            pending.target.depth && pending.target.alpha && !pending.mirror.surface && !command.Ordered_RLE() &&
+            pending.target.depth && pending.target.alpha && !batch.Mirror(pending).surface && !command.Ordered_RLE() &&
             (command.mode == SceneRasterMode::Voxel || command.mode == SceneRasterMode::IndexedSprite ||
                 command.mode == SceneRasterMode::LitSprite);
         unsigned reflectedRow = UINT_MAX;
@@ -1572,6 +1559,7 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
             // Drop only completed draws. Keep the failed draw and the suffix
             // in submission order, unmarked for the next independent access.
             for (auto rest = i; rest < count; ++rest) batch.pending[rest].selection.selected = false;
+            if (i < retained) batch.terrain.retainedCommands -= i - kept;
             batch.pending.erase(batch.pending.begin() + kept, batch.pending.begin() + i);
             return false;
         } else if ((mirror && (!pending.voxel || reflectedRow != UINT_MAX)) ||
@@ -1604,7 +1592,7 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
             if (kept!=i) batch.pending[kept]=std::move(pending);
             ++kept;
         } else if (pending.command.emission > 0 && bloomSettings.enabled.load(std::memory_order_relaxed)) {
-            const bool background = TileSurface && (pending.target.surface == TileSurface || pending.mirror.surface == TileSurface);
+            const bool background = TileSurface && (pending.target.surface == TileSurface || batch.Mirror(pending).surface == TileSurface);
             auto& cmd = pending.command;
             const bool recover = (background || pending.target.surface == CompositeSurface) && pending.target.depth && pending.target.alpha &&
                 (cmd.mode == SceneRasterMode::LitSprite || cmd.mode == SceneRasterMode::IndexedSprite) &&
@@ -1628,6 +1616,7 @@ bool Replay_Selected(ReplayRange range, const char* reason, const GpuReplayAcces
                 ++kept;
             }
         }
+        if (i + 1 == retained) batch.terrain.retainedCommands = kept;
     }
     batch.pending.resize(kept);
     paint.Stop();
@@ -2076,7 +2065,7 @@ bool Materialize_Published(const Surface* surface, const Coverage<Row>* region, 
 static bool Transparent_Sprite_Area(const PendingDraw& draw, const ReplayBox& box, int x, int y)
 {
     const auto& c = draw.command;
-    if (!draw.target.depth || draw.voxel || draw.target.surface == draw.mirror.surface ||
+    if (!draw.target.depth || draw.voxel || draw.target.surface == batch.Mirror(draw).surface ||
         (c.mode != SceneRasterMode::IndexedSprite && c.mode != SceneRasterMode::LitSprite &&
             c.mode != SceneRasterMode::ShadowSprite && !Is_Blend(c.mode)) ||
         c.voxelSlot != SpriteRasterCommand::NoVoxel || c.Ordered_RLE() || Is_Hud_Art(c) ||
@@ -2198,7 +2187,7 @@ bool Materialize(const Surface* surface, const Coverage<Row>* region, const char
     if (region) box.Include(region->bounds);
     const bool tinyAccess = region && !region->rows && region->bounds.width <= 8 && region->bounds.height <= 8;
     for (auto& pending : batch.pending) {
-        if (pending.target.surface != surface && pending.mirror.surface != surface) continue;
+        if (pending.target.surface != surface && batch.Mirror(pending).surface != surface) continue;
         const auto& c = pending.command;
         if (c.No_Software_Pixels()) continue;
         if (region && !Is_Warp(c.mode)) {
@@ -3000,16 +2989,10 @@ SidebarInputScope::SidebarInputScope(bool eligible)
         !Sprites_Enabled() || !YR::Display::Sidebar_Scale_Native() ||
         !YR::Display::Sidebar_Columns_Native() || !YR::Display::Sidebar_Cameo_Hud_Fits() ||
         Floating_Radar()) return;
-    if (Sprite_Raster_In_Flight()) {
-        // The input pass records commands in the producer's sidebarPips.
-        // Borrowing the immediate context just to ask for a feature level
-        // would cancel the previous frame. The live device publishes both
-        // compute support and software fallback when it is initialized.
-        const auto info = RenderDevicePublication::Read();
-        if (!Game_Display_Owner() || !info.generation || !(info.capabilities & YR_RENDER_VISIBLE_WORLD) ||
-            (info.capabilities & YR_RENDER_WARP)) return;
-    } else if (!Get_Game_D3D11_Device(batch.device, batch.context) ||
-        batch.device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || !Hardware_Device()) return;
+    // The transport here is CPU-only. It never asks the renderer to
+    // cancel, expose its context or return the previous world publication.
+    sidebarCapture = ProducerCapture::Read(true);
+    if (!sidebarCapture.device) return;
     sidebarInput = this;
 }
 
@@ -3031,7 +3014,8 @@ bool Try_Queue_Input_Button(Surface& target, ConvertClass& convert, const ShapeS
         typeid(target) != typeid(DSurface) || target.Is_Direct_Draw() || target.Is_Locked() ||
         !target.Can_Lock() || pixelBorrows.Exposed(&target)) return false;
     const auto draw = Describe_Hud_Shape(target, convert, Sidebar_Art(shape), frame, point, window, SHAPE_NORMAL);
-    if (!draw) return false;
+    // A lazy SHP load may have re-entered the engine or changed the device.
+    if (!draw || !sidebarInput || !sidebarCapture.Current(true)) return false;
     // These are underlays, even for transparent skins. Group adjacent
     // buttons on one line without coupling the header to the bottom row.
     SidebarPanelScope panel(SidebarPanelScope::InputButtons);
@@ -3305,10 +3289,18 @@ SpriteFrameScope::SpriteFrameScope(bool eligible)
         if (eligible) renderBudget.Path(false);
         return;
     }
-    const bool hardware=eligible && Get_Game_D3D11_Device(batch.device,batch.context) &&
-        batch.device->GetFeatureLevel()>=D3D_FEATURE_LEVEL_11_0 && Hardware_Device();
-    if (eligible) renderBudget.Path(hardware);
-    if (!hardware || !Acquire_Mouse_Mutex(mutex, 100)) {
+    // Drawing into native surfaces is still a barrier. Unlike the input
+    // stream this frame may edit rings and replace the published scene.
+    if (eligible) Cancel_Battle_Raster();
+    const auto source = eligible ? ProducerCapture::Read(false) : ProducerCapture{};
+    if (eligible) renderBudget.Path(source.device != 0);
+    if (sidebarInput && sidebarCapture != source) {
+        sidebarInput = nullptr;
+        Materialize_Sidebar_Source();
+    }
+    if (!source.device || !Acquire_Mouse_Mutex(mutex, 100) || !source.Current() || batch.world != source.world) {
+        if (mutex) ReleaseMutex(mutex);
+        mutex = nullptr;
         Flush_Sprite_Batch();
         if (batch.pending.empty()) Clear_Batch();
         Hide_Sidebar_Hud();
@@ -3322,6 +3314,7 @@ SpriteFrameScope::SpriteFrameScope(bool eligible)
         surfaceWork = &counters;
     }
     pendingSun.Reset();
+    batch.capture = source;
     batch.frameActive = true;
     active = true;
 }
@@ -3340,6 +3333,7 @@ SpriteFrameScope::~SpriteFrameScope()
         Map.Flag_To_Redraw(GS_REDRAW_ALL);
     }
     batch.frameActive = false;
+    batch.capture = {};
     if (mutex && !BattleMouseHandoff::Offer(mutex)) ReleaseMutex(mutex);
     if (surfaceWork) {
         surfaceWork->Report();
@@ -3512,7 +3506,7 @@ static bool Keep_Ordered_Edges(PendingDraw& pending, const Rect& kept)
 bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
 {
     auto& draw = pending.command;
-    if (pending.target.surface != TileSurface || pending.mirror.surface || pending.voxel || !pending.target.pixels ||
+    if (pending.target.surface != TileSurface || batch.Mirror(pending).surface || pending.voxel || !pending.target.pixels ||
         !pending.target.alpha || (!Is_Terrain(draw.mode) && draw.mode != SceneRasterMode::LitSprite &&
         draw.mode != SceneRasterMode::IndexedSprite && draw.mode != SceneRasterMode::ShadowSprite &&
         !Is_Blend(draw.mode))) return false;
@@ -3557,6 +3551,20 @@ bool Clip_For_Pan(PendingDraw& pending, const Rect& source)
     return true;
 }
 
+// Only Begin_Terrain_Frame can arm this prefix, after checking the complete
+// pair. Repeat the identity and plane checks at both ends of the native blit:
+// a nested read, replacement or pan may intervene before Commit.
+static std::size_t Reattachable_Tiles(const Surface* dest, const Rect& destRect,
+    const Surface* source, const Rect& sourceRect) noexcept
+{
+    const auto& history = batch.terrain;
+    if (!history.detachedTiles || batch.terrainDestination ||
+        history.detachedTiles > batch.pending.size() || source != TileSurface || dest != CompositeSurface ||
+        destRect != sourceRect || batch.pending.front().target.surface != source ||
+        !history.Same_Mapping(dest, sourceRect)) return 0;
+    return history.detachedTiles;
+}
+
 SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     const Surface* source, const Rect& sourceRect)
     : SpriteCopyScope(dest, destRect, source, sourceRect, false)
@@ -3582,8 +3590,12 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
             locks.Require_Access(dest);
             locks.Require_Access(source);
         };
-        if (published.incomplete.Is_Valid() && published.surface == dest &&
-            !Contains(destRect, published.incomplete)) {
+        // A device/world change invalidates recording even when all raw
+        // surface addresses happen to be reused. Fall through to a CPU copy.
+        if (!batch.CanPublish() || published.publication.Detached() ||
+            (published.incomplete.Is_Valid() && published.surface == dest &&
+                !Contains(destRect, published.incomplete))) {
+            Sync_Producer_World();
             retryBlit();
             return;
         }
@@ -3615,6 +3627,9 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
                 return;
             }
         }
+        // Preflight can itself consume an older CPU replay. Remember the
+        // publication remaining after it, before calling the native blit.
+        destinationVersion = published.publication.Version();
     } else {
         const auto area = Rect_Coverage(destRect);
         if (!Materialize(dest, &area, "SpriteCopyScope.destination", tracksCopies)) {
@@ -3637,7 +3652,7 @@ SpriteCopyScope::SpriteCopyScope(Surface* dest, const Rect& destRect,
     ReplayRange selected;
     const auto& history = batch.terrain;
     const auto skip = history.tile && source == history.composite && dest == VisibleSurface &&
-        Contains(sourceRect, history.view) ? history.forwarded : 0;
+        Contains(sourceRect, history.view) ? history.forwarded : Reattachable_Tiles(dest, destRect, source, sourceRect);
     for (auto& pending : std::span(batch.pending).subspan(skip)) {
         const Rect area = Bounds_On(pending, source);
         if ((pending.command.mode == SceneRasterMode::RgbMultiplyingLine ||
@@ -3698,7 +3713,7 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
         batch.visible.source = nullptr;
     }
     auto& saved = batch.terrain;
-    if (full || !saved.Matches(TileSurface, CompositeSurface, view)) {
+    if (full || !saved.Matches(TileSurface, CompositeSurface, view) || saved.retainedCommands > batch.pending.size()) {
         // Discard the entire draw stream. Only the exact, undamaged pair
         // may survive until this redraw's one-to-one background blit.
         auto& base = batch.base;
@@ -3710,26 +3725,17 @@ bool Begin_Terrain_Frame(const Rect& view, bool full)
     }
     // The previous foreground was transient. Remove its suffix even if some
     // predecessors have already been consumed by a CPU surface read.
-    while (!batch.pending.empty() && batch.pending.back().command.firstRow >= saved.rows)
-        batch.pending.pop_back();
+    batch.pending.resize(saved.retainedCommands);
     batch.actorSources = {}; // The retained prefix contains terrain only.
     saved.Changed_From(batch.pending.size());
+    saved.detachedTiles = saved.forwarded;
     saved.forwarded = 0;
     batch.rows.resize(saved.rows);
     batch.bytes.resize(saved.bytes);
     batch.tables.resize(saved.tables);
     batch.indexed.Trim(batch.tables);
     batch.lookups.resize(saved.lookups);
-    // Every remaining draw owns a second destination from the previous blit.
-    // Detach it before replacing the composite or touching either surface.
-    // The previous Composite would otherwise still be a candidate, forcing
-    // Materialize(destination) to read the full stream before reattachment.
-    // Rebuild the two identities during the required detach, including pans.
-    batch.targets = {};
-    for (auto& pending : batch.pending) {
-        pending.mirror = {};
-        batch.targets.Add(pending.target.surface);
-    }
+    batch.Detach_Mirrors(saved.tile);
     saved.tile = nullptr; // A failed or skipped background copy cannot be reused.
     batch.reusingTerrain = true;
     return false;
@@ -3755,6 +3761,7 @@ void Invalidate_Terrain_Frame() noexcept
     // clear writes RGB565. Outside that pass invalidate both as before.
     if (!batch.frameActive || !batch.base.redrawing) batch.base.tile = nullptr;
     batch.terrain.tile = nullptr;
+    batch.terrain.detachedTiles = 0;
 }
 
 bool SpriteCopyScope::Can_Reuse_Background(const Surface& dest, const Rect& area, const Surface& source)
@@ -3883,7 +3890,7 @@ bool Pan_Terrain_Frame(const Rect& destRect, const Rect& sourceRect)
         draw.x += shift.X;
         draw.y += shift.Y;
         pending.target.RebindColor(dest, pixels, pitch, draw.x, draw.y);
-        pending.mirror = {};
+        batch.Forward(pending, {});
         if (&pending != &batch.pending[kept]) batch.pending[kept] = std::move(pending);
         ++kept;
     }
@@ -4415,7 +4422,7 @@ struct TerrainPacking {
             const bool tile = Has_Terrain_Depth(c.mode) && !c.Water_Material() &&
                 (c.Light_Only() || (c.mode == SceneRasterMode::TerrainDepth &&
                     c.voxelSlot == SpriteRasterCommand::NoVoxel && !c.voxelX && !c.voxelY));
-            if (draw.target.surface != source || draw.mirror.surface || draw.selection.selected ||
+            if (draw.target.surface != source || b.Mirror(draw).surface || draw.selection.selected ||
                 draw.afterWorld || draw.voxel || draw.actorPass != ECS::ActorPass::None) {
                 covered.global = barrier = spriteBarrier = i + 1;
                 continue;
@@ -4664,17 +4671,28 @@ void Save_Terrain(Batch& b, const Surface* source, const Surface* dest, const Re
 void SpriteCopyScope::Commit()
 {
     if (!tracksCopies) return;
-    if (dest == VisibleSurface) {
-        try {
-            Publish(dest, destRect, source, sourceRect, trackedColor, published);
-            if (published.incomplete.Is_Valid()) published.incomplete = {0, 0, 0, 0};
-            return;
-        } catch (const std::bad_alloc&) {
-            published.Clear_Commands();
-            published.uploaded = false;
-            if (published.bar) published.bar->resident = false;
-            if (sidebarCopy.target == dest && sidebarCopy.pass) sidebarCopy.pending = true;
+    if (batch.capture.world && batch.capture.world != ECS::WorldLifetime()) {
+        Sync_Producer_World();
+        return;
+    }
+    if (destinationVersion || dest == VisibleSurface) {
+        // A reentrant copy can publish a successor at the same address.
+        // Neither the old commit nor its low-memory repair owns that image.
+        if (dest != VisibleSurface || destinationVersion != published.publication.Version() ||
+            published.publication.Detached()) return;
+        // A scoped blit can re-enter the engine after preparation. Never
+        // tag that old capture with the replacement renderer's generation.
+        if (batch.CanPublish()) {
+            try {
+                Publish(dest, destRect, source, sourceRect, trackedColor, published);
+                if (published.incomplete.Is_Valid()) published.incomplete = {0, 0, 0, 0};
+                return;
+            } catch (const std::bad_alloc&) {}
         }
+        published.Clear_Commands();
+        published.uploaded = false;
+        if (published.bar) published.bar->resident = false;
+        if (sidebarCopy.target == dest && sidebarCopy.pass) sidebarCopy.pending = true;
         // One bounded repair attempt. A failed flush still owns a live suffix,
         // so the base-only blit must not be mistaken for a complete picture.
         Flush_Sprite_Batch();
@@ -4703,19 +4721,32 @@ void SpriteCopyScope::Commit()
     if (background) {
         tileClear = compositeClear = {};
         terrainHandoff.Copied(source, dest, sourceRect);
+        // Save replaces the mapping. Compare the old one first. A pan,
+        // readback, intervening copy or packing can also shorten this prefix
+        // through Changed_From, including during Save_Terrain itself.
+        batch.terrain.detachedTiles = Reattachable_Tiles(dest, destRect, source, sourceRect);
         Save_Terrain(batch, source, dest, sourceRect);
     } else Damage_Terrain_Base(dest, destRect);
     if (!background && !batch.MayTouch(source)) return;
     const bool expired = background && !batch.terrain.tile;
     if (expired) FrameCost::Add(FrameCost::TerrainBudgetDrops);
     if (!background || expired) batch.terrain.Changed_From(0);
-    // Count the uninterrupted prefix during the mandatory forwarding pass.
-    // A later copy to any other destination revokes this proof.
-    std::size_t forwarded = 0, firstResolvedWater = SIZE_MAX, firstResolvedTile = SIZE_MAX;
+    // Leading unchanged TMPs still refer to the shared destination slot.
+    // Revalidate only the tail. Preserve water/light cutoffs strictly inside
+    // the surviving prefix; a changed first marker must be found afresh.
+    const auto skip = batch.terrain.detachedTiles;
+    batch.terrain.detachedTiles = 0;
+    auto forwarded = skip;
+    auto firstResolvedWater = batch.terrain.firstResolvedWater < skip ? batch.terrain.firstResolvedWater : SIZE_MAX;
+    auto firstResolvedTile = batch.terrain.firstResolvedTile < skip ? batch.terrain.firstResolvedTile : SIZE_MAX;
     if (!batch.pending.empty()) batch.targets.Add(dest);
-    for (auto& pending : batch.pending) {
+    for (auto& pending : std::span(batch.pending).subspan(skip)) {
         if (pending.target.surface != source || !Contains(sourceRect, Bounds(pending.command))) {
-            if (background) batch.terrain.tile = nullptr;
+            if (background) {
+                batch.terrain.tile = nullptr;
+                // A clipped-out draw must never inherit the new binding.
+                if (pending.terrainCopy) batch.Forward(pending, batch.Mirror(pending));
+            }
             continue;
         }
         if (background && batch.terrain.tile && !batch.terrain.Mapped(pending)) batch.terrain.tile = nullptr;
@@ -4728,10 +4759,15 @@ void SpriteCopyScope::Commit()
             }
             ++forwarded;
         }
-        pending.mirror = {dest, pending.command.x + destRect.X - sourceRect.X,
-            pending.command.y + destRect.Y - sourceRect.Y};
+        if (background) {
+            pending.terrainCopy = true;
+        } else {
+            batch.Forward(pending, {dest, pending.command.x + destRect.X - sourceRect.X,
+                pending.command.y + destRect.Y - sourceRect.Y});
+        }
     }
     if (background) {
+        batch.terrainDestination = batch.pending.empty() ? nullptr : dest;
         batch.terrain.forwarded = batch.terrain.tile ? forwarded : 0;
         batch.terrain.firstResolvedWater = firstResolvedWater;
         batch.terrain.firstResolvedTile = firstResolvedTile;
@@ -4797,6 +4833,7 @@ SpritePresentScope::~SpritePresentScope()
 
 void Release_Sprite_Device() noexcept
 {
+    batch.capture.device = 0;
     terrainHandoff.Invalidate();
     Sync_Producer_World();
     if (sidebarInput) {
@@ -4806,10 +4843,6 @@ void Release_Sprite_Device() noexcept
     batch.base.deferred.Restore();
     batch.visible.source = nullptr;
     batch.base.tile = nullptr;
-    batch.checkedDevice.Reset();
-    batch.device = nullptr;
-    batch.context = nullptr;
-    batch.hardware = false;
     const SpritePresentScope guard(VisibleSurface);
     if (!guard || !VisibleSurface) {
         pendingDeviceReset.store(true, std::memory_order_release);
@@ -5257,6 +5290,7 @@ void Forget_Sprite_Surface(const Surface* surface)
         batch.base.tile = nullptr;
     }
     if (surface == batch.terrain.tile || surface == batch.terrain.composite) batch.terrain = {};
+    if (surface == batch.terrainDestination) batch.terrainDestination = nullptr;
     if (radarSource.surface == surface) radarSource = {};
     if (sidebarPips && sidebarPips->target == surface) {
         sidebarInput = nullptr;
@@ -5271,9 +5305,11 @@ void Forget_Sprite_Surface(const Surface* surface)
     std::size_t kept = 0;
     for (auto& pending : batch.pending) {
         if (pending.target.surface == surface) continue;
-        if (pending.mirror.surface == surface) pending.mirror = {};
         batch.targets.Add(pending.target.surface);
-        if (pending.mirror.surface) batch.targets.Add(pending.mirror.surface);
+        if (auto* mirror = batch.Mirror(pending).surface) {
+            if (mirror == surface) batch.Forward(pending, {});
+            else batch.targets.Add(mirror);
+        }
         if (&pending != &batch.pending[kept]) batch.pending[kept] = std::move(pending);
         ++kept;
     }
@@ -6674,6 +6710,7 @@ void Flush_Sprite_Batch()
         return;
     }
     batch.pending.clear();
+    batch.terrainDestination = nullptr;
 }
 
 void Flush_Before_Plane_Release()

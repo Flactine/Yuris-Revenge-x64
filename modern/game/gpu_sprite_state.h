@@ -198,11 +198,13 @@ struct ReplaySelection {
 struct PendingDraw {
     SpriteRasterCommand command;
     ReplayTarget target;
-    ReplayMirror mirror;
+    ReplayMirror mirror; // Storage only. Resolve through ProducerCommands::Mirror before use.
     ReplaySelection selection;
     bool afterWorld = false; // Stays with the command through partial batch flushes.
     bool retainTerrainMaterial = false; // This paint also stands in for an earlier resolved TMP.
     ECS::ActorPass actorPass = ECS::ActorPass::None;
+    bool terrainCopy{}; // Coordinates follow the command in a one-to-one copy.
+    std::uint32_t mirrorEpoch{}; // Both fields fit the gap before the voxel owner.
     std::shared_ptr<const OwnedVoxelProjection> voxel;
 };
 static_assert(std::is_trivially_copyable_v<ReplayTarget> && std::is_trivially_copyable_v<ReplayMirror>);
@@ -536,28 +538,9 @@ struct TerrainBase {
     }
 };
 
-struct FrozenScene;
-struct Batch {
-    // Distinct from the window's publication. The game thread may retain
-    // terrain and deferred commands without ever submitting a visible copy.
-    std::uint64_t world = ECS::WorldLifetime();
-    TerrainBase base;
-    VisibleBase visible;
-    VisibleBase sidebar;
-    TerrainHistory terrain;
-    bool reusingTerrain = false;
-    bool bloomBackgroundLost = false;
-    Point2D pan{0, 0};
-    std::shared_ptr<FrozenScene> chrono;
-    const Surface* surface = nullptr;
-    const Surface* terrainSurface = nullptr;
-    bool frameActive = false;
-    bool capturing = false;
-    bool capturingTerrain = false;
-    ID3D11Device* device = nullptr;
-    ID3D11DeviceContext* context = nullptr;
-    Microsoft::WRL::ComPtr<ID3D11Device> checkedDevice;
-    bool hardware = false;
+// Mutable recording is a game-thread CPU stream. Raw planes/surfaces last
+// only to replay or Forget; neither the presenter nor its worker borrows it.
+struct ProducerCommands {
     std::vector<PendingDraw> pending;
     ECS::ActorSources actorSources;
     // Non-owning index hints. Revalidate against the current vector on each hit.
@@ -591,6 +574,43 @@ struct Batch {
         }
     } targets;
 
+    // A one-to-one background copy gives the whole retained prefix a
+    // second destination. Keep it readable for late CPU access until the
+    // next validated reuse, independently of publication or stream packing.
+    Surface* terrainDestination{};
+    std::uint32_t mirrorEpoch = 1;
+
+    ReplayMirror Mirror(const PendingDraw& draw) const noexcept
+    {
+        if (draw.terrainCopy) return terrainDestination
+            ? ReplayMirror{terrainDestination, draw.command.x, draw.command.y} : ReplayMirror{};
+        // A standalone draw can carry a direct mirror before being queued.
+        return !draw.mirrorEpoch || draw.mirrorEpoch == mirrorEpoch ? draw.mirror : ReplayMirror{};
+    }
+
+    void Forward(PendingDraw& draw, ReplayMirror dest) const noexcept
+    {
+        draw.terrainCopy = false;
+        draw.mirror = dest;
+        draw.mirrorEpoch = mirrorEpoch;
+    }
+
+    void Detach_Mirrors(const Surface* primary) noexcept
+    {
+        // Every retained primary was checked by the successful copy. No
+        // surviving command may contribute the old composite to Targets.
+        terrainDestination = nullptr;
+        targets = {};
+        if (pending.empty()) return;
+        targets.Add(primary);
+        if (++mirrorEpoch == 0) {
+            // Don't allow an ancient binding to become valid on wrap.
+            mirrorEpoch = 1;
+            for (auto& draw : pending)
+                if (!draw.terrainCopy) Forward(draw, {});
+        }
+    }
+
     void Queue(PendingDraw&& draw)
     {
         draw.afterWorld = localLights.foreground;
@@ -618,13 +638,70 @@ struct Batch {
         FrameCost::Add(FrameCost::QueuedCommands);
         if (pending.size() == 1) targets = {};
         targets.Add(pending.back().target.surface);
-        if (auto* mirror = pending.back().mirror.surface) targets.Add(mirror);
+        if (const auto mirror = Mirror(pending.back()); mirror.surface) {
+            Forward(pending.back(), mirror);
+            targets.Add(mirror.surface);
+        }
     }
 
     bool MayTouch(const Surface* surface) const
     {
         return !pending.empty() && targets.Contains(surface);
     }
+
+    void Clear_Commands() noexcept
+    {
+        pending.clear();
+        terrainDestination = nullptr;
+        targets = {};
+        actorSources = {};
+        rows.clear();
+        bytes.clear();
+        tables.clear();
+        indexed.Reset();
+        lookups.clear();
+    }
+};
+
+// A CPU producer only needs to know which world/device it is recording
+// for. An input capture can coexist with a detached WorldTicket, but cannot
+// authorize touching that ticket's buffers, surfaces or immediate context.
+struct ProducerCapture {
+    std::uint64_t world{}, device{};
+
+    static ProducerCapture Read(bool independent) noexcept
+    {
+        return {ECS::WorldLifetime(), Game_Sprite_Capture_Device(independent)};
+    }
+    bool Current(bool independent = false) const noexcept
+    {
+        return device && world == ECS::WorldLifetime() && device == Game_Sprite_Capture_Device(independent);
+    }
+    bool operator==(const ProducerCapture&) const = default;
+};
+
+struct FrozenScene;
+struct Batch : ProducerCommands {
+    // Distinct from the window's publication. The game thread may retain
+    // terrain and deferred commands without ever submitting a visible copy.
+    std::uint64_t world = ECS::WorldLifetime();
+    TerrainBase base;
+    VisibleBase visible;
+    VisibleBase sidebar;
+    TerrainHistory terrain;
+    bool reusingTerrain = false;
+    bool bloomBackgroundLost = false;
+    Point2D pan{0, 0};
+    std::shared_ptr<FrozenScene> chrono;
+    const Surface* surface = nullptr;
+    const Surface* terrainSurface = nullptr;
+    bool frameActive = false;
+    bool capturing = false;
+    bool capturingTerrain = false;
+    ProducerCapture capture;
+    // An offscreen CPU pass has no device. A revoked device-backed frame
+    // retains its world until scope exit so it cannot become an offline pass.
+    bool CanPublish() const noexcept { return !capture.world || capture.Current(); }
 };
 
 extern thread_local Batch batch;

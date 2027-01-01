@@ -1055,6 +1055,15 @@ static bool Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass*& source,H
     try {
         // Receipt counters and reflected damage run after an actual hull loss.
         auto* b=Bound(*api,wh->Name(),YR_AE_WARHEAD);
+        if (b && wh->EffectsRequireVerses) {
+            // Phobos tests the signed multiplier, not the rounded HP change.
+            // A non-pierced shield supplies the effective armor. Keep the
+            // independent observation binding below even for an immune target.
+            const auto* type=u.Techno_Type_Class();
+            int armor=type ? type->Armor : -1;
+            if (type && Shield::enabled) Shield::TargetArmor(u,*wh,armor);
+            if (!type || wh->Versus(ArmorType(armor))==0.) b=nullptr;
+        }
         const auto* k=ObservationCatalog();
         const auto* s=k && k->enabled() ? Source(*Policy(),wh->Name(),true) : nullptr;
         if (!b && (!s || !s->attach.ids)) return true;

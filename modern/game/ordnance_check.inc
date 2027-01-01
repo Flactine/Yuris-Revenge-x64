@@ -140,6 +140,17 @@ static void CheckRanks(HouseClass& owner,UnitTypeClass& jet,UnitTypeClass& tank,
 {
     using namespace AresRequirements;
     CHECK(GameExtensions::Airport::Restricted(jet)==airport && !GameExtensions::Airport::Restricted(tank));
+    if (GameExtensions::Airport::Native(jet)) {
+        owner.BuildAirportUnit=jet.HeapID;
+        owner.BuildUnit=tank.HeapID;
+        owner.Clear_AI_Mobile_Request(&tank);
+        CHECK(owner.BuildUnit==UNIT_NONE && owner.BuildAirportUnit==jet.HeapID);
+        owner.BuildUnit=tank.HeapID;
+        owner.Clear_AI_Mobile_Request(&jet);
+        CHECK(owner.BuildAirportUnit==UNIT_NONE && owner.BuildUnit==tank.HeapID);
+        owner.Clear_AI_Mobile_Request(&tank);
+        std::puts("PASS independent AI airport Jumpjet and tank requests");
+    }
     auto* saved=PlayerPtr;
     PlayerPtr=&owner;
     jet.AltCameoData=&tank;
@@ -612,6 +623,14 @@ static __declspec(noinline) int Run(HouseTypeClass& country,bool airport)
     std::puts("PASS EMPulse.TargetSelf uses the firing site for the instant impact");
 
     auto& pulse=ready(emp);
+    // Exercise the real BulletClass::AI clock during a managed flight. Even
+    // with a rotating strip configured, the native sequence plays its intro
+    // once, includes AnimHigh, and then repeats from AnimLow.
+    mother.NoRotate=false;
+    mother.AnimLength=11;
+    mother.AnimLow=2;
+    mother.AnimHigh=4;
+    mother.AnimRate=2;
     source.Credits=10000;
     CHECK(AresSW::PreviewTarget(pulse,at));
     CHECK(ExecuteOrder(pulse,at,false,false)==Result::Activated && source.Credits==7500 && !pulse.IsReady);
@@ -629,10 +648,16 @@ static __declspec(noinline) int Run(HouseTypeClass& country,bool airport)
         }
     }
     CHECK(charged && launcher.PulseIndex==-1 && Bullets.Count()==cnt+1 && Bullets[cnt]->Class==&mother);
+    constexpr int sequence[]={0,0,1,1,2,2,3,3,4,4,2,2,3};
+    int checkedFrames=0;
     bool apex=false;
     int peak=0;
     for(int step=0; step<200 && Bullets.Count()>cnt; ++step) {
         int total=Bullets.Count();
+        if (step<int(std::size(sequence))) {
+            CHECK(Bullets[cnt]->Class==&mother && Bullets[cnt]->Shape_Number()==sequence[step]);
+            ++checkedFrames;
+        }
         for(int i=total-1;i>=cnt;--i) if(Bullets[i]->IsActive && !Bullets[i]->IsInLimbo) Bullets[i]->AI();
         ++Frame;
         Process_Deferred_Deletion();
@@ -644,6 +669,8 @@ static __declspec(noinline) int Run(HouseTypeClass& country,bool airport)
         }
     }
     CHECK(apex && peak==36 && Bullets.Count()==cnt && Anims.Count()==before+36 && source.Credits==7500);
+    CHECK(checkedFrames==int(std::size(sequence)));
+    std::puts("PASS projectile AnimLow/AnimHigh intro, inclusive loop and two-tick rate during flight");
     clear();
     std::puts("PASS artillery charge, linked free strike, 65-degree arc, 3 children and 36 terminal impacts");
     for(auto* site:{&launcher,&other}) {

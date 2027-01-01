@@ -12,6 +12,9 @@
 #include "counter_evaluation.h"
 #include "slot_runtime.h"
 #include "game/passenger_limbo.h"
+#if defined(YR_X64_DX11)
+#include "game/render_links.h"
+#endif
 #include "game/frame_trace.h"
 #include "game/engine_lifetime.h"
 #include "game/engine_combat.h"
@@ -149,6 +152,9 @@ void GameExtensions::Garrison::Mark(TechnoClass& u,int target,unsigned deadline,
     u.CounterData->entries["$Garrison"]={double(target),deadline,building};
 }
 namespace GameExtensions::Counters {
+// Protect the ordered incoming-link iterator against erasure or replacement
+// by a synchronous coordinate callback. No per-ledger or saved state.
+static uint64_t incomingRevision{};
 // A snapshot reads only this house's registered loan slots, never world objects.
 // Each outstanding contract has to contribute its current unpaid principal.
 int64_t NetCash(const HouseClass& house) {
@@ -854,8 +860,16 @@ int32_t __cdecl put(void* raw,int32_t index,const char* key,const YR_CounterValu
     try {
         auto*& book=*address;
         if (!book) book=new CounterLedger;
-        return counter_capacity::write(book->entries,key,*in,
+        const auto before=book->entries.size();
+        const bool written=counter_capacity::write(book->entries,key,*in,
             c.kind==YR_CT_SHOT && index==YR_CT_UNIT,c.insertedMeter);
+        // A provider can also create an incoming row through the general
+        // counter service, bypassing the native slot acquisition code.
+        if (written && before!=book->entries.size() && !strncmp(key,"$In:",4)) {
+            auto* actor=index==YR_CT_UNIT ? c.unit : index==YR_CT_TARGET ? c.target : nullptr;
+            if (actor) actor->Wake_Tactical_Marker();
+        }
+        return written;
     } catch (...) { return 0; }
 }
 int32_t __cdecl cash(void* raw,int32_t index,int32_t delta) noexcept {
@@ -1756,25 +1770,25 @@ bool HasRoom(TechnoClass& unit,RadioClass* from) {
     if (Active(YR_CT_SEAT)) {
         if (const auto* a=Slots::Service(); a && a->count(type->Name(),YR_SLOT_SEAT))
             return Slots::Seat(*a,unit,*passenger,false)>=0;
-        const auto gate=Run(YR_CT_SEAT,unit.House,type->Name(),&unit,passenger,unit.Cargo.GetTotalSize());
+        const auto gate=Run(YR_CT_SEAT,unit.House,type->Name(),&unit,passenger,Units::CabinLoad(unit,true));
         if (gate&YR_CT_HANDLED) return !(gate&YR_CT_DENY);
     }
     if (sling>=0) {
         auto* ref=TargetTracker.Find_Index(sling);
         const auto* p=passenger->Techno_Type_Class();
-        if (!ref || !ref->Data || ref->Data->Fetch_RTTI()!=RTTI_UNIT ||
-            static_cast<UnitClass*>(ref->Data)->Transporter!=&unit ||
+        if (!ref || !ref->Data || ref->Data->Fetch_ID()!=sling ||
+            (ref->Data->Fetch_RTTI()!=RTTI_UNIT && ref->Data->Fetch_RTTI()!=RTTI_AIRCRAFT) ||
+            static_cast<FootClass*>(ref->Data)->Transporter!=&unit ||
             !type->Passengers.Permits(p) || p->Size>type->SizeLimit || type->MaxPassengers<=0) return false;
-        if (!type->PassengersBySize) return unit.Cargo.How_Many()-1<type->MaxPassengers;
-        // Preserve the engine's stepwise truncation, excluding only the external load.
-        int size=0,left=unit.Cargo.How_Many();
-        for (auto* item=unit.Cargo.Attached_Object();item && left-->0;item=static_cast<FootClass*>(item->Next))
-            if (item!=ref->Data) size=int(size+item->Techno_Type_Class()->Size);
-        return size+p->Size<=type->MaxPassengers;
+        return Units::CabinLoad(unit,type->PassengersBySize)+(type->PassengersBySize ? p->Size : 1)<=type->MaxPassengers;
     }
     return type->Has_Room(unit.Cargo,passenger->Techno_Type_Class());
 }
-void Clear(CounterLedger*& book) noexcept { delete book; book=nullptr; }
+void Clear(CounterLedger*& book) noexcept {
+    if (book) ++incomingRevision;
+    delete book;
+    book=nullptr;
+}
 long Save(IStream* stream,const CounterLedger* book) noexcept {
     uint32_t count=book ? static_cast<uint32_t>(book->entries.size()) : 0;
     ULONG n{};

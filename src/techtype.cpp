@@ -825,11 +825,7 @@ void const * TechnoTypeClass::Get_Cameo_Data(void) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 bool TechnoTypeClass::Use_Alternate_Icon() const
 {
-	if (!IsTrainable || !PlayerPtr) return false;
-	if (AresRequirements::SpyVeteran(*PlayerPtr, *this)) return true;
-	const auto type = Fetch_RTTI();
-	return (PlayerPtr->BarracksInfiltrated && type == RTTI_INFANTRYTYPE)
-		|| (PlayerPtr->WarFactoryInfiltrated && !Naval && type == RTTI_BUILDINGTYPE && UndeploysInto);
+	return PlayerPtr && AresRequirements::SpyVeteran(*PlayerPtr, *this);
 }
 #endif
 // FUNCTION: GAMEMD 0x007120D0

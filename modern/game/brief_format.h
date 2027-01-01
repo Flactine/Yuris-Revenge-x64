@@ -7,6 +7,19 @@
 #include <vector>
 
 namespace YR::Text {
+// A callback may pump another paint. The nested paint must not alter the
+// panel whose vectors and raster are still borrowed by the outer paint.
+class BriefPaintScope {
+    bool& active;
+    bool entered;
+public:
+    explicit BriefPaintScope(bool& busy) noexcept : active(busy), entered(!busy) { if (entered) active=true; }
+    ~BriefPaintScope() { if (entered) active=false; }
+    BriefPaintScope(const BriefPaintScope&)=delete;
+    BriefPaintScope& operator=(const BriefPaintScope&)=delete;
+    explicit operator bool() const noexcept { return entered; }
+};
+
 // A local vector substitute: scramble ASCII letters/digits, retaining other
 // scripts and whitespace without requiring IHCore's private glyph tables.
 inline bool AnimateBrief(std::wstring& text, unsigned tick, unsigned row)
@@ -61,13 +74,15 @@ inline bool AnimateBrief(std::wstring& text, unsigned tick, unsigned row)
 
 // Query a borrowed provider only during this call; a failed read publishes nothing.
 // Native keys are explicit fallbacks and never replace a successful provider.
-template<class Native>
+template<class Native, class Current>
 bool ReadBriefVariable(const YR_BriefVariablesV1* provider, const std::wstring& key,
-    int& value, Native native)
+    int& value, Native native, Current current)
 {
     int32_t next{};
-    if (provider && provider->struct_size >= sizeof(*provider) && provider->read &&
-        provider->read(reinterpret_cast<const uint16_t*>(key.c_str()), &next) == 1) {
+    const bool accepted = provider && provider->struct_size >= sizeof(*provider) && provider->read &&
+        provider->read(reinterpret_cast<const uint16_t*>(key.c_str()), &next) == 1;
+    if (!current()) return false;
+    if (accepted) {
         value = next;
         return true;
     }
@@ -75,6 +90,13 @@ bool ReadBriefVariable(const YR_BriefVariablesV1* provider, const std::wstring& 
     if (!native(key == YR_BRIEF_NATIVE_CREDITS, next)) return false;
     value = next;
     return true;
+}
+
+template<class Native>
+bool ReadBriefVariable(const YR_BriefVariablesV1* provider, const std::wstring& key,
+    int& value, Native native)
+{
+    return ReadBriefVariable(provider,key,value,native,[] { return true; });
 }
 
 // Store offsets, never a view into a DLL, a live scenario flag or a color table.
@@ -90,6 +112,23 @@ struct BriefFormat {
         std::wstring external;
     };
     std::vector<Slot> slots;
+
+    // Check immediately after the callback, before touching its borrowed
+    // slot again. Owners exclude re-entry while this operation is active.
+    template<class Read, class Current>
+    bool Refresh(Read read, Current current, bool& changed)
+    {
+        changed = false;
+        for (auto& slot : slots) {
+            int next{};
+            const bool ok = (slot.index >= 0 || !slot.external.empty()) && read(slot,next);
+            if (!current()) return false;
+            changed |= ok != slot.available || (ok && slot.value != next);
+            slot.available = ok;
+            slot.value = next;
+        }
+        return current();
+    }
 
     template<class Bind>
     void Add(unsigned row, std::wstring_view markup, Bind bind)

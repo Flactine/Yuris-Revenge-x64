@@ -182,6 +182,11 @@ enum {
     // CLAIM consumes this contact. REARM also changes weapon (dx=index,
     // dy=final signed damage). REPLACE also changes type and max speed.
     // To retire/detonate the incoming shot, reply at its own FLIGHT.
+    // A negative original supplies ~original hit points AFTER this strike
+    // (zero for an unarmored round). Zero preserves the legacy contract.
+    // Set count=TRACK to commit that result, OR FINISH for retirement.
+    // REARM/REPLACE can request the resolved weapon's DAMAGE instead of
+    // dy, with ADD to accumulate it on the incoming payload.
     YR_B_INTERCEPT,
     // Positive spread: INTERCEPT_AREA runs first with no incoming.
     // Submit tracked candidates in strictly ascending registration order
@@ -1494,6 +1499,7 @@ typedef struct YR_BPulseV1 {
     int32_t (__cdecl *next)(void*,YR_BOccupantV1*);
 } YR_BPulseV1;
 enum { YR_B_INTERCEPT_CLAIM=1,YR_B_INTERCEPT_REARM,YR_B_INTERCEPT_REPLACE };
+enum { YR_B_INTERCEPT_TRACK=1,YR_B_INTERCEPT_FINISH=2,YR_B_INTERCEPT_DAMAGE=4,YR_B_INTERCEPT_ADD=8 };
 enum { YR_B_SPAWN_DISTANCE=1,YR_B_SPAWN_HEIGHT=2,YR_B_SPAWN_FACE=4 };
 enum { YR_B_EDGE_FIXED=1,YR_B_EDGE_RANDOM,YR_B_EDGE_CLOSEST };
 enum { YR_B_DEATH_EXPLODES=1,YR_B_DEATH_CARGO,YR_B_DEATH_CRUSHED,YR_B_DEATH_DESTROY_FX,

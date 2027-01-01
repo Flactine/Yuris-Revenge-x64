@@ -10,6 +10,9 @@
 #include "game/ecs/object_turn.h"
 #include "game/ecs/actor_jobs.h"
 #include "game/ecs/hidden_actor_turn.h"
+#if defined(YR_X64_DX11)
+#include "game/render_links.h"
+#endif
 #include "game/ecs/effect_turn.h"
 #include "game/extensions/carrier_deck.h"
 #include "combat.h"
@@ -363,6 +366,15 @@ struct HubVisual {
     uint64_t clear{};
 };
 std::unordered_map<const TechnoClass*,HubVisual> hubVisuals;
+// A synchronous coordinate callback can erase the host or rehash this map.
+// Count structural changes at the existing writes without a second lookup.
+uint64_t hubRevision{};
+HubVisual& HubRecord(const TechnoClass* host)
+{
+    auto [it, inserted] = hubVisuals.try_emplace(host);
+    if (inserted) ++hubRevision;
+    return it->second;
+}
 struct HubBarOffset { int x{},y{}; };
 std::unordered_map<const TechnoTypeClass*,HubBarOffset> hubBarOffsets;
 std::unordered_map<int,const TechnoTypeClass*> squadTypes;
@@ -591,7 +603,7 @@ bool MemberTick(TechnoClass& member)
 	}
 	if (data.kind==YR_SPAWN_HUB) {
 		if (parent->CurrentMission==MISSION_DECONSTRUCTION) return Withdraw(member,true);
-		auto& visual=hubVisuals[parent];
+		auto& visual=HubRecord(parent);
 		visual.id=parent->Fetch_ID();
 		visual.children[index]=member.Fetch_ID()+1;
 		return false;
@@ -857,7 +869,7 @@ bool Place(TechnoClass& parent,const Plan& plan,unsigned slot,const YR_UnitGiftV
 			parent.SquadHead=created->Fetch_ID();
 		}
 		created->SpawnSlot=int(slot) | (data.flags&YR_SPAWN_REMOVE ? RemoveWithParent : 0);
-		if (data.kind==YR_SPAWN_HUB) hubVisuals[&parent].children[slot]=created->Fetch_ID()+1;
+		if (data.kind==YR_SPAWN_HUB) HubRecord(&parent).children[slot]=created->Fetch_ID()+1;
 	} else if ((data.flags&YR_GIFT_TARGET) && parent.TarCom && parent.TarCom!=&parent &&
 			parent.TarCom!=created && created->Is_Weapon_Equipped()) {
 		const int which=created->What_Weapon_Should_I_Use(parent.TarCom);
@@ -1059,7 +1071,12 @@ bool MatchesGiftMark(const TechnoTypeClass* type,const char* name) {
 #include "hub_planning.inc"
 void DrawHubs(HubStatus status,HubLink link)
 {
-    if (!RulesActive() || !PlayerPtr || (!status && !link)) return;
+    if (hubVisuals.empty() || !RulesActive() || !PlayerPtr || (!status && !link)) return;
+#if defined(YR_X64_DX11)
+    const YR::Display::LinkQuery query;
+    const auto revision=hubRevision;
+    const auto current=[&] { return revision==hubRevision && query.Current(); };
+#endif
     // Drawing visits only registered hubs and their <=64 configured slots.
     // Only visible missing slots search locally, at most once per retry interval.
     for (auto& [key,visual]:hubVisuals) {
@@ -1068,8 +1085,20 @@ void DrawHubs(HubStatus status,HubLink link)
         auto& host=*static_cast<TechnoClass*>(raw);
         if (!host.IsActive || host.IsInLimbo || host.Strength<=0 || host.House!=PlayerPtr ||
             host.CurrentMission==MISSION_DECONSTRUCTION || host.CurrentMission==MISSION_CONSTRUCTION ||
-            host.MissionQueue==MISSION_DECONSTRUCTION || Map.Is_Fogged(host.Center_Coord()) ||
-            !Map.In_Radar(host.PositionCoord.As_Cell()) || Map[host.PositionCoord.As_Cell()].Is_Shrouded()) continue;
+            host.MissionQueue==MISSION_DECONSTRUCTION) continue;
+        // The fog query and each accepted outgoing link share the exact
+        // same virtual center. The renderer never receives the live host.
+#if defined(YR_X64_DX11)
+        const auto position=host.PositionCoord;
+#endif
+        const auto center=host.Center_Coord();
+#if defined(YR_X64_DX11)
+        if (!current()) return;
+        if (host.House!=PlayerPtr || !host.IsActive || host.IsInLimbo || host.Strength<=0 ||
+            host.PositionCoord!=position) continue;
+#endif
+        if (Map.Is_Fogged(center) || !Map.In_Radar(host.PositionCoord.As_Cell()) ||
+            Map[host.PositionCoord.As_Cell()].Is_Shrouded()) continue;
         auto* plan=Find(host);
         if (!plan || plan->data.kind!=YR_SPAWN_HUB) continue;
         auto display=plan->display;
@@ -1080,9 +1109,21 @@ void DrawHubs(HubStatus status,HubLink link)
             if (host.SpawnMask&bit) {
                 auto* child=LinkedMember(host,visual.children[slot]-1);
                 if (link && child && child->IsActive && !child->IsInLimbo && child->Strength>0 &&
-                    child->House==PlayerPtr && (host.IsSelected || child->IsSelected) &&
-                    !Map.Is_Fogged(child->Center_Coord()) && Map.In_Radar(child->PositionCoord.As_Cell()) &&
-                    !Map[child->PositionCoord.As_Cell()].Is_Shrouded()) link(host,*child,plan->display);
+                    child->House==PlayerPtr && (host.IsSelected || child->IsSelected)) {
+#if defined(YR_X64_DX11)
+                    const auto before=child->PositionCoord;
+#endif
+                    const auto endpoint=child->Center_Coord();
+#if defined(YR_X64_DX11)
+                    if (!current() || host.House!=PlayerPtr || !host.IsActive || host.IsInLimbo ||
+                        host.PositionCoord!=position || host.Strength<=0) return;
+                    if (!(host.SpawnMask&bit) || visual.children[slot]!=child->ID+1 ||
+                        child->House!=PlayerPtr || !child->IsActive || child->IsInLimbo || child->Strength<=0 ||
+                        child->PositionCoord!=before || (!host.IsSelected && !child->IsSelected)) continue;
+#endif
+                    if (!Map.Is_Fogged(endpoint) && Map.In_Radar(child->PositionCoord.As_Cell()) &&
+                        !Map[child->PositionCoord.As_Cell()].Is_Shrouded()) link(center,endpoint,plan->display);
+                }
                 continue;
             }
             if (!status || host.SpawnDelay<0) continue;
@@ -1128,7 +1169,7 @@ void ForgetTurnType(const TechnoTypeClass& type) noexcept
     if (!jobs.Empty()) jobs.Remove(&type);
     if (!Death::types.empty() && Death::types.erase(&type)) ++Death::revision;
 }
-void ClearHubTimers() { Deck::Clear(); Parts::live.clear(); Hull::Clear(); Death::Clear(); slingIndex.Clear(); patrolTimers.clear(); hubTimers.clear(); hubRespawnTotals.clear(); hubSites.clear(); hubVisuals.clear(); ClearDraft(); ClearDeployMarkers(); }
+void ClearHubTimers() { Deck::Clear(); Parts::live.clear(); Hull::Clear(); Death::Clear(); slingIndex.Clear(); patrolTimers.clear(); hubTimers.clear(); hubRespawnTotals.clear(); hubSites.clear(); hubVisuals.clear(); ++hubRevision; ClearDraft(); ClearDeployMarkers(); }
 void ResetTypes() {
     jobs.Clear();
 	FlightPath::flights.clear();
@@ -1161,6 +1202,19 @@ void TransferFeedback(TechnoClass& unit,bool receive)
 }
 // Snapshot only the selected squad, never all units. Selection callbacks
 // may delete or transfer members, so revalidate each ID before dispatch.
+int CabinLoad(const TechnoClass& host,bool bySize)
+{
+	const auto& cargo=host.Cargo;
+	const int sling=host.Fetch_RTTI()==RTTI_UNIT ? static_cast<const UnitClass&>(host).LiftedUnit : -1;
+	if (sling<0) return bySize ? cargo.GetTotalSize() : cargo.How_Many();
+	int load=0, left=cargo.How_Many();
+	for (auto* p=cargo.Attached_Object(); p && left-->0; p=static_cast<FootClass*>(p->Next)) {
+		if (p->Fetch_ID()==sling && p->Transporter==&host) continue;
+		load+=bySize ? int(p->Techno_Type_Class()->Size) : 1;
+	}
+	return load;
+}
+
 SlingOptions Sling(const UnitClass& carrier)
 {
 	if (!slingOptions.empty() && LiftRulesActive()) {
@@ -1960,7 +2014,7 @@ void ForgetHub(const BuildingClass& host)
 	if (!hubSites.empty()) hubSites.erase(&host);
 	if (!hubTimers.empty()) hubTimers.erase(&host);
 	hubRespawnTotals.erase(&host);
-	hubVisuals.erase(&host);
+	if (hubVisuals.erase(&host)) ++hubRevision;
 }
 long SaveHub(const BuildingClass& host,IStream* s)
 {
@@ -2093,9 +2147,10 @@ static void RemoveMember(TechnoClass& member,int* knownLink)
 	}
 	if (plan->data.kind==YR_SPAWN_HUB) {
 		if (auto* type=Traits(plan->slots[index]->Name());type && (type->flags&YR_HUB_NO_RESPAWN)) return;
-		auto& visual=hubVisuals[parent];
+		auto& visual=HubRecord(parent);
 		visual.id=parent->Fetch_ID();
 		visual.refresh[index]=0;
+		++hubRevision; // the timer maps may also rehash below
 		const auto bit=1ull<<index;
 		auto& totals=hubRespawnTotals[parent];
 		totals.slots|=bit;
@@ -2138,7 +2193,7 @@ static bool RunSpawnJobs(TechnoClass& actor,Jobs::Selection work,const YR::ECS::
 	auto* plan=Find(actor);
 	if (!plan) return false;
 	const auto& data=plan->data;
-	if (data.kind==YR_SPAWN_HUB) hubVisuals[&actor].id=actor.Fetch_ID();
+	if (data.kind==YR_SPAWN_HUB) HubRecord(&actor).id=actor.Fetch_ID();
 	if (SquadLostPower(actor,data)) return false;
 	if (data.kind==YR_SPAWN_PATROL && !Online(actor)) {
 		if (!(data.flags&YR_SPAWN_KEEP)) {

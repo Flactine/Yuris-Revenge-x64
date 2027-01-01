@@ -23,7 +23,8 @@ class UnitClass : public FootClass
 		bool IsFollowing;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		int SeekerIndex, SeekerRetry;
-		int AutoDeployCell, AutoDeployOwner;
+		YR_MARKER_VALUE(int, AutoDeployCell);
+		int AutoDeployOwner;
 		unsigned AutoDeployDeadline;
 		CDTimerClass<FrameTimerClass> DeployFireTimer;
 		const WeaponTypeClass* Deploy_Fire_Weapon(int& slot) const;

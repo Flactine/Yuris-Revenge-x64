@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Run from an x64 VS developer shell at the repo root.
 param([string]$BuildDirectory = 'build/combo-input/current',
-      [string]$OutputDirectory = 'build/gpu-c1-cost')
+      [string]$OutputDirectory = 'build/gpu-c1-cost',
+      [switch]$TerrainMirrorsOnly)
 $ErrorActionPreference = 'Stop'
 $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $repo = (Resolve-Path -LiteralPath "$PSScriptRoot/../../..").Path
@@ -33,20 +34,26 @@ function Add-CostProbe([string]$source, [string]$anchor, [string]$probe) {
     }
     return $source.Replace($anchor, "$probe $anchor")
 }
-$batch = Add-CostProbe $batch 'auto selected = range.count;' '::ReplayCost::initialHits = range.count;'
-$batch = Add-CostProbe $batch 'const auto& earlier = batch.pending[i - 1];' '++::ReplayCost::visited;'
-$batch = Add-CostProbe $batch 'if (!Is_Warp(c.mode) && !index.box.Hits' '++::ReplayCost::visited;'
-$batch = Add-CostProbe $batch 'if (Needs_Earlier_Draw(tail, area, earlier))' '++::ReplayCost::compared;'
-$batch = Add-CostProbe $batch 'const auto& later = batch.pending[next];' '++::ReplayCost::compared;'
-$counterDecl = 'namespace ReplayCost { extern unsigned long long initialHits, visited, compared; }'
+$passes = @('time')
+$fixtureArgs = @('--terrain-mirrors')
+if (!$TerrainMirrorsOnly) {
+    $passes = @('count','time')
+    $fixtureArgs = @()
+    $batch = Add-CostProbe $batch 'auto selected = range.count;' '::ReplayCost::initialHits = range.count;'
+    $batch = Add-CostProbe $batch 'const auto& earlier = batch.pending[i - 1];' '++::ReplayCost::visited;'
+    $batch = Add-CostProbe $batch 'if (!Is_Warp(c.mode) && !index.box.Hits' '++::ReplayCost::visited;'
+    $batch = Add-CostProbe $batch 'if (Needs_Earlier_Draw(tail, area, earlier))' '++::ReplayCost::compared;'
+    $batch = Add-CostProbe $batch 'const auto& later = batch.pending[next];' '++::ReplayCost::compared;'
+    $counterDecl = 'namespace ReplayCost { extern unsigned long long initialHits, visited, compared; }'
+}
 Push-Location -LiteralPath $out
 try {
-    [IO.File]::WriteAllText("$out/c1_counted.cpp", "$counterDecl`n$batch")
-    foreach ($mode in 'count','time') {
+    foreach ($mode in $passes) {
         $name = "${fixture}_$mode"
         $options = $flags + "/Fo$name.obj"
         $queue = $sourcePath
         if ($mode -eq 'count') {
+            [IO.File]::WriteAllText("$out/c1_counted.cpp", "$counterDecl`n$batch")
             $options += '/DC1_COUNT'
             $queue = "$out/c1_counted.cpp"
         }
@@ -59,9 +66,9 @@ try {
         [IO.File]::WriteAllLines("$out/$name.rsp", $link, [Text.Encoding]::Unicode)
         & link.exe "@$name.rsp"
         if ($LASTEXITCODE) { throw "$name link failed" }
-        Invoke-X64RegressionFixture "$out/$name.exe" $deps.RuntimeDirectory @()
+        Invoke-X64RegressionFixture "$out/$name.exe" $deps.RuntimeDirectory $fixtureArgs
         if ($LASTEXITCODE) { throw "$name failed" }
-        if ($mode -eq 'time') {
+        if ($mode -eq 'time' -and !$TerrainMirrorsOnly) {
             foreach ($trace in 'off','default','fast') {
                 $csv = "gpu_cost_$trace.csv"
                 Invoke-X64RegressionFixture "$out/$name.exe" $deps.RuntimeDirectory @($trace, $csv)

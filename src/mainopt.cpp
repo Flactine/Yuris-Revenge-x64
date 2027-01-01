@@ -835,7 +835,8 @@ bool Change_Display_Mode(int width, int height)
 	if (!primary || !hidden || !alternate || !composite || !tile || !sidebar) return fail_mode();
 
 	Hide_Mouse();
-	if (!WindowData::Resize_Centered(window, width, height)) {
+	if (!(WindowedMode ? WindowData::Resize_Centered(window, width, height)
+	                   : WindowData::Cover_Monitor(window))) {
 		Show_Mouse();
 		return fail_mode();
 	}

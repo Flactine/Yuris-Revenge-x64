@@ -61,6 +61,37 @@ Handle Start(std::vector<unsigned char>& bytes, bool ahead)
     return movie;
 }
 
+// The video comparison disables the audio device. Still verify that a
+// minimal static SDK can demux and decode a real soundtrack without XAudio.
+void CheckAudio(std::vector<unsigned char>& bytes)
+{
+    auto movie = Start(bytes,false);
+    auto* m = static_cast<Movie*>(movie.get());
+    Check(avcodec_find_decoder(AV_CODEC_ID_BINKAUDIO_DCT) && avcodec_find_decoder(AV_CODEC_ID_BINKAUDIO_RDFT),
+        "both Bink audio codecs available");
+    for (unsigned i=0; i<m->input->nb_streams; ++i) {
+        const auto* parameters = m->input->streams[i]->codecpar;
+        if (parameters->codec_type != AVMEDIA_TYPE_AUDIO) continue;
+        auto codec = OpenCodec(parameters);
+        Check(bool(codec), "open Bink audio codec");
+        while (av_read_frame(m->input,m->packet) >= 0) {
+            if (m->packet->stream_index == int(i)) {
+                Check(avcodec_send_packet(codec.get(),m->packet) >= 0, "submit audio packet");
+                const auto result = avcodec_receive_frame(codec.get(),m->audioFrame);
+                if (result >= 0) {
+                    Check(m->audioFrame->nb_samples > 0 && m->audioFrame->sample_rate == codec->sample_rate &&
+                        m->audioFrame->data[0], "decoded audio samples");
+                    std::printf("PASS Bink audio: %d samples at %d Hz\n", m->audioFrame->nb_samples,codec->sample_rate);
+                    return;
+                }
+                Check(result == AVERROR(EAGAIN), "decode audio packet");
+            }
+            av_packet_unref(m->packet);
+        }
+        Check(false, "no frames in first Bink audio stream");
+    }
+}
+
 void Compare(BinkInfo* a, BinkInfo* b)
 {
     Check(a->FrameNum == b->FrameNum && a->LastFrameNum == b->LastFrameNum, "frame order");
@@ -241,6 +272,7 @@ int wmain(int argc, wchar_t** argv)
     std::vector<unsigned char> bytes(header[1] + 8);
     Check(std::fread(bytes.data(), 1, bytes.size(), file) == bytes.size() && !std::fclose(file), "read BIK");
     av_log_set_level(AV_LOG_ERROR);
+    CheckAudio(bytes);
     Exercise(bytes);
     FailAndClose(bytes);
     if (argc == 4) {

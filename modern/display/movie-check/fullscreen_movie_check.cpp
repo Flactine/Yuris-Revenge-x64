@@ -37,6 +37,7 @@ extern "C" {
 }
 #include <vector>
 #include <optional>
+#include <source_location>
 #include <string>
 
 extern const char Keys[];
@@ -217,9 +218,10 @@ struct BackdropMouse final : Mouse {
     bool Is_Hidden() const override { return false; }
     void Hide_Mouse() override {}
     void Show_Mouse() override {}
-    void Release_Mouse() override {}
-    void Capture_Mouse() override {}
-    bool Is_Captured() const override { return false; }
+    bool captured = false;
+    void Release_Mouse() override { captured = false; }
+    void Capture_Mouse() override { captured = true; }
+    bool Is_Captured() const override { return captured; }
     void Conditional_Hide_Mouse(Rect) override {}
     void Conditional_Show_Mouse() override {}
     int Get_Mouse_State() const override { return 0; }
@@ -247,10 +249,15 @@ void Check_Front_End_Copy(Dx11Driver driver)
     Compare_Pixels(size, 0, true, black);
     // Inspect the real publication, then give the same damage to the
     // swap-chain draw. Keep cursor paints coalesced with the base.
-    const auto expect = [&](FrameDamage expected) {
+    const auto expect = [&](FrameDamage expected, std::source_location at = std::source_location::current()) {
         const auto damage = baseDirty.Take();
-        Check(framePending.exchange(false) && damage.edges == expected.edges && damage.second == expected.second
-            && !primary->Is_Locked() && !hidden->Is_Locked(), "front end damage and locks");
+        const bool pending = framePending.exchange(false);
+        if (!pending || damage.edges != expected.edges || damage.second != expected.second ||
+            primary->Is_Locked() || hidden->Is_Locked()) {
+            std::fprintf(stderr, "front end line %u pending %d locked %d/%d damage %016llx/%016llx expected %016llx/%016llx\n",
+                at.line(),pending,primary->Is_Locked(),hidden->Is_Locked(),damage.edges,damage.second,expected.edges,expected.second);
+            Check(false, "front end damage and locks");
+        }
         baseDirty.Merge(damage);
     };
     framePending.store(false);
@@ -261,6 +268,10 @@ void Check_Front_End_Copy(Dx11Driver driver)
     BackdropMouse mouse;
     MouseCursor = &mouse;
     Update_Visible_Surface(true, HiddenSurface);
+    expect(FrameDamage::Unchanged_Copy());
+    mouse.Capture_Mouse(); // Fixture flag only. Needs_Cursor_Blit skips uncaptured pointers.
+    Update_Visible_Surface(true, HiddenSurface);
+    mouse.Release_Mouse();
     MouseCursor = nullptr;
     Check(hidden->Get_Pixel({31, 23}) == 0, "cursor restored on source");
     expect(FrameDamage::Region({31, 23, 32, 24}));
@@ -282,7 +293,8 @@ void Check_Front_End_Copy(Dx11Driver driver)
 
     // Exercise the game's actual WM_PAINT source, including a nested paint
     // while a read-only client holds the primary. No OS input or visible HWND.
-    Check(WindowPresentation::GameWindow.Attach(MainWindow, size, Present_Game_Frame, &display), "attach paint");
+    Check(WindowPresentation::GameWindow.Attach(MainWindow, size, Present_Game_Frame, &display,
+        Read_Window_Frame, Client_Size_Changed), "attach paint");
     const auto busyPaint = [&] {
         const Rect unchanged(0, 0, 0, 0);
         Check(primary->Lock() != nullptr, "borrow before paint");

@@ -7,7 +7,7 @@
 class HouseClass;
 
 namespace YR::ECS {
-// A position projection over House::Buildings. The local sidebar has one,
+// A position projection over House::Buildings. Sidebar and placement each keep one,
 // while signal consumers keep one per queried house. Do not retain building
 // pointers, live availability or answers from a module callback.
 class BuildableSlots final {
@@ -23,6 +23,10 @@ public:
         std::uint64_t revision{};
         std::uint64_t roster{}; // A whole set of house projections may be retired mid-query.
     };
+
+    bool Current(const HouseClass& house, const Cursor& cursor) const noexcept {
+        return owner == &house && revision == cursor.revision;
+    }
 
     void Reset(const HouseClass* selected = nullptr) {
         owner = selected;

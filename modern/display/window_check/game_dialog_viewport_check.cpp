@@ -97,6 +97,17 @@ void Check()
     auto native = mouse(button, WM_LBUTTONDOWN, 715, 184);
     Require(route(native) && native.hwnd == button && native.lParam == MAKELPARAM(75, 24),
         "no double scaling for a native button");
+
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    Require(GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info) &&
+        WindowData::Cover_Monitor(window) && GetWindowRect(window, &current) && EqualRect(&current, &info.rcMonitor),
+        "desktop fullscreen covers the entire monitor, even at a lower game resolution");
+    Require((GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 && !IsWindowVisible(window),
+        "fullscreen does not force the host above other applications or activate a hidden window");
+    WindowPresentation::Prepare_Dialog_Client(window, {800, 600}, true);
+    Require(WindowData::Cover_Monitor(window, &info.rcMonitor) && GetWindowRect(window, &current)
+        && EqualRect(&current, &info.rcMonitor), "a DPI update preserves the full monitor");
 }
 } // namespace
 

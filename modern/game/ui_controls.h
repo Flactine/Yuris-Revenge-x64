@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "extensions/controls_api.h"
+#include "hud_input.h"
 #include <algorithm>
 #include <array>
 #include <map>
@@ -79,6 +80,24 @@ private:
     Node* target{};
     bool blocked{},hitDirty=true;
     Client native{};
+    struct Painted {
+        YR_Control id{};
+        Box clip{};
+        unsigned modal{};
+        bool target{},root{};
+    };
+    struct Paint {
+        std::vector<Painted> nodes;
+        uint64_t revision{};
+        int width{},height{};
+        YR_Control hit{},hover{};
+        int x{},y{};
+        bool known{},tactical{},blocked{};
+    };
+    YR::Display::HudInputs<Paint> painted;
+    Paint* painting{};
+    uint64_t layoutRevision{};
+    void Invalidate() { dirty=true; ++layoutRevision; }
 
     static Client* Get(void* context) {
         auto* c=static_cast<Client*>(context);
@@ -129,7 +148,7 @@ private:
         if (!n || n->parent || n->open || modal>YR_UI_SCREEN) return 0;
         auto& s=*n->owner->scene;
         s.roots.push_back(n);
-        n->open=true; n->modal=modal; s.dirty=true;
+        n->open=true; n->modal=modal; s.Invalidate();
         return 1;
     }
     static void Remove(std::vector<Node*>& list,Node* n) {
@@ -141,7 +160,7 @@ private:
             n.parent->Clamp();
             n.parent=nullptr;
         } else if (n.open) Remove(roots,&n);
-        dirty=true;
+        Invalidate();
     }
     void Release(Node& n) {
         for (auto* child:n.children) Release(*child);
@@ -167,7 +186,7 @@ private:
                 auto entry=s.nodes.extract(it++);
                 if (s.dispatching) s.retired.push_back(std::move(entry));
             }
-            s.dirty=true;
+            s.Invalidate();
         }
         return 1;
     }
@@ -208,8 +227,13 @@ private:
         }
         if (!Size(v.width) || !Size(v.height) || !Offset(v.x) || !Offset(v.y) ||
             v.anchor>YR_UI_BOTTOM_RIGHT || v.opacity>100 || (v.enabled|v.visible|v.border|v.hover_border)>1) return 0;
+        // A provider may repeat its layout every tick. Identical writes do
+        // not invalidate a click on the previous, still visible frame.
+        const auto& old=n->view;
+        if (v.x!=old.x || v.y!=old.y || v.width!=old.width || v.height!=old.height ||
+            v.anchor!=old.anchor || v.visible!=old.visible || v.enabled!=old.enabled)
+            n->owner->scene->Invalidate();
         n->view=v;
-        if (d->mask&31) n->owner->scene->dirty=true;
         return 1;
     }
     static int32_t __cdecl Text(void* ctx,YR_Control id,const YR_ControlTextV1* d) {
@@ -302,7 +326,7 @@ private:
         n->grid.widths=nullptr;
         if (d->mode!=YR_UI_GRID) n->grid.columns=n->grid.rows=1;
         n->Clamp();
-        n->owner->scene->dirty=true;
+        n->owner->scene->Invalidate();
         return 1;
     }
     static int32_t __cdecl Select(void* ctx,YR_Control id,int32_t index,uint32_t relative) {
@@ -310,7 +334,7 @@ private:
         if (!n || n->kind!=YR_UI_PAGES || relative>1) return 0;
         const auto page=int64_t(index)+(relative?n->page:0);
         if (page<0 || page>=n->Pages()) return 0;
-        if (page!=n->page) n->owner->scene->dirty=true;
+        if (page!=n->page) n->owner->scene->Invalidate();
         n->page=int(page);
         return 1;
     }
@@ -330,6 +354,7 @@ private:
         if (!s.dirty && n->paintIndex<s.visible.size() && s.visible[n->paintIndex]==n) {
             s.Children(*n,false);
             s.hitDirty=true;
+            ++s.layoutRevision;
         }
         return 1;
     }
@@ -373,6 +398,7 @@ private:
     }
     void Ensure(int w,int h) {
         if (!dirty && w==width && h==height) return;
+        if (w!=width || h!=height) ++layoutRevision;
         dirty=false;
         hitDirty=true;
         width=w; height=h;
@@ -411,7 +437,7 @@ public:
         return &c.api;
     }
     void Clear() {
-        roots.clear(); visible.clear(); nodes.clear(); dirty=true;
+        roots.clear(); visible.clear(); nodes.clear(); painted.Reset(); painting=nullptr; Invalidate();
         mx=my=-1;
         hovered=target=nullptr;
         hitDirty=true;
@@ -423,10 +449,90 @@ public:
         Ensure(w,h);
         return visible;
     }
+    // Native battlefield input follows the geometry actually drawn. Keep
+    // values rather than node pointers: close/unload may release a node
+    // before the next draw. Public Input/Shortcut retain eager layout.
+    void BeginBattleDraw() {
+        painting=&painted.Begin();
+        painting->nodes.clear();
+        painting->revision=layoutRevision;
+        painting->known=false;
+        painting->width=width; painting->height=height;
+    }
+    void BattleDrawn(const Node& n,Box clip) {
+        if (painting) painting->nodes.push_back({n.id,clip,n.modal,n.Button() || n.kind==YR_UI_CHECKBOX,!n.parent});
+    }
+    bool BattleInput(int w,int h,int x,int y,int button,bool tactical) {
+        auto* shown=painted.Shown();
+        mx=x; my=y; overTactical=tactical;
+        hovered=target=nullptr;
+        blocked=false;
+        hitDirty=true;
+        if (!shown) return false;
+        // Cache geometry and IDs inside its own displayed bank. Candidate
+        // painting and Hover() must not replace this completed hit.
+        if (!shown->known || shown->x!=x || shown->y!=y || shown->tactical!=tactical) {
+            shown->known=true;
+            shown->x=x; shown->y=y; shown->tactical=tactical;
+            shown->hit=shown->hover=0;
+            shown->blocked=false;
+            for (auto i=shown->nodes.rbegin();i!=shown->nodes.rend();++i) {
+                if (i->clip.Contains(x,y)) {
+                    if (!shown->hover) shown->hover=i->id;
+                    if (i->target) { shown->hit=i->id; break; }
+                    if (i->root && i->modal>=YR_UI_AREA) { shown->blocked=true; break; }
+                }
+                if (i->root && (i->modal==YR_UI_SCREEN || (tactical && i->modal==YR_UI_TACTICAL))) {
+                    shown->blocked=true; break;
+                }
+            }
+        }
+        blocked=shown->blocked;
+        const bool consumed=shown->hit || shown->blocked;
+        const bool current=shown->revision==layoutRevision && shown->width==w && shown->height==h;
+        if (current) {
+            hitDirty=false;
+            if (shown->hover) {
+                const auto found=nodes.find(shown->hover);
+                if (found!=nodes.end()) hovered=&found->second;
+            }
+            if (shown->hit) {
+                const auto found=nodes.find(shown->hit);
+                if (found!=nodes.end()) {
+                    target=&found->second;
+                    const bool toggle=target->kind==YR_UI_CHECKBOX;
+                    if (button && target->enabled && !(toggle && button==2))
+                        Fire(*target,toggle?YR_UI_TOGGLE:button==2?YR_UI_RIGHT_CLICK:YR_UI_CLICK);
+                }
+            }
+        }
+        return consumed;
+    }
+    bool BattleShortcut(int w,int h,unsigned vk) {
+        const auto* shown=painted.Shown();
+        if (!vk || vk>254 || !shown || shown->revision!=layoutRevision || shown->width!=w || shown->height!=h) return false;
+        for (auto i=shown->nodes.rbegin();i!=shown->nodes.rend();++i) {
+            const auto found=nodes.find(i->id);
+            if (found==nodes.end()) continue;
+            auto& n=found->second;
+            if (n.enabled) for (unsigned e=0;e<4;++e) {
+                const auto& b=n.actions[e];
+                if (b.call && (b.vk==vk || (!b.vk && e==YR_UI_CLOSE && vk==27))) return Fire(n,e);
+            }
+            if (i->root && (i->modal==YR_UI_SCREEN || i->modal==YR_UI_TACTICAL)) break;
+        }
+        return false;
+    }
     const Node* Hover() {
         if (dirty) return nullptr;
         Hit();
         return hovered;
+    }
+    // Only the last completed hit can occlude the battlefield tooltip.
+    // A dirty layout must wait for normal input/drawing to resolve it.
+    bool BlocksTip(int w,int h,int x,int y,bool tactical) const noexcept {
+        return active && !dirty && !hitDirty && width==w && height==h &&
+            mx==x && my==y && overTactical==tactical && (target || blocked);
     }
     bool Input(int w,int h,int x,int y,int button,bool tactical) {
         if (Empty()) return false;

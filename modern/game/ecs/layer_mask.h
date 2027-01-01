@@ -17,6 +17,7 @@ public:
     static constexpr int Bits = 64, Capacity = 65536;
     void Clear(int count) noexcept { std::memset(words, 0, ((count + Bits - 1) / Bits) * sizeof(Word)); }
     void Exclude(int i) noexcept { words[i / Bits] |= Bit(i); }
+    void Include(int i) noexcept { words[i / Bits] &= ~Bit(i); }
     // Exclude a consumed interval without visiting the layer's objects.
     void ExcludeRange(int first, int end) noexcept
     {

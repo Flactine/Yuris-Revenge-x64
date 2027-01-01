@@ -59,12 +59,7 @@ struct OwnerState {
     std::unordered_map<int, unsigned> Unscored;
     std::unordered_map<int,std::map<int,BuildingClass*>> Enhancers;
     std::unordered_map<int,std::map<std::uint64_t,BuildingClass*>> CoreExits;
-    struct Preview {
-        std::vector<Ring> rings;
-        Cell center{0,0};
-        int plant=-1;
-        std::uint64_t revision{};
-    } preview;
+    RingPreview preview;
     struct Supply { std::uint64_t Revision = 0; bool Online = false; };
     std::uint64_t PowerRevision = 0;
     std::vector<unsigned> SourceCounts, OnlineSources;
@@ -78,6 +73,8 @@ struct OwnerState {
 };
 struct Index {
     YR::ECS::BuildableSlots buildables;
+    YR::ECS::BuildableSlots placement;
+    int placementType = -1;
     std::unordered_map<HouseClass const*,YR::ECS::BuildableSlots> receivers;
     std::uint64_t receiverGeneration = 1;
     std::map<int, BuildingClass*> Forwarders;
@@ -164,14 +161,26 @@ int32_t __cdecl CountEnhancers(void* context,int32_t source,int32_t radius)
     if (!plant || !plant->House) return 0;
     return CountGrid(plant->House,plant,source,radius);
 }
+struct RingRequest {
+    const HouseClass* house;
+    std::uint64_t key;
+};
+static OwnerState* RingOwner(const HouseClass* house) noexcept
+{
+    auto& owners = State().Owners;
+    const auto it = owners.find(house);
+    return it == owners.end() ? nullptr : &it->second;
+}
 static int32_t __cdecl CollectRings(void* context,int32_t source,int32_t radius) noexcept
 {
     const auto range=radius/CELL_LEPTON;
     if (range<=0) return 0;
-    auto& owner=*static_cast<OwnerState*>(context);
-    auto& preview=owner.preview;
-    const auto group=owner.Enhancers.find(source);
-    if (!preview.revision || group==owner.Enhancers.end()) return 0;
+    const auto& request = *static_cast<const RingRequest*>(context);
+    auto* owner = RingOwner(request.house);
+    if (!owner || owner->preview.collecting != request.key) return 0;
+    auto& preview = owner->preview;
+    const auto group = owner->Enhancers.find(source);
+    if (!preview.revision || group == owner->Enhancers.end()) return 0;
     // Only when the cursor, recipient, rules or membership changes. Each
     // powered source of a matching type has an independent distance test.
     try {
@@ -191,22 +200,22 @@ std::span<const Ring> EnhancerPreview(const HouseClass* house,int plant,Cell cen
 {
     const auto rev=GameExtensions::RuleViews::EnhancerPreviewRevision();
     if (!rev || !house || plant<0) return {};
-    auto& owners=State().Owners;
-    auto it=owners.find(house);
-    if (it==owners.end() || it->second.Enhancers.empty()) return {};
-    auto& preview=it->second.preview;
-    if (preview.revision!=rev || preview.center!=center || preview.plant!=plant) {
-        const auto* e=GameExtensions::Lookup<YR_PowerEnhancerV1>(YR_POWER_ENHANCER_SERVICE,1);
-        if (!e || !e->adjust || !e->source || !e->reset || !e->configure) return {};
-        preview.center=center;
-        preview.plant=plant;
-        preview.revision=rev;
-        preview.rings.clear();
-        double factor=1.;
-        int64_t bonus=0;
-        e->adjust(plant,&it->second,CollectRings,&factor,&bonus);
-    }
-    return preview.rings;
+    auto* owner = RingOwner(house);
+    if (!owner || owner->Enhancers.empty()) return {};
+    return RingPreview::Collect(owner->preview, plant, center, rev, [&]() -> RingPreview* {
+        auto* current = RingOwner(house);
+        return current ? &current->preview : nullptr;
+    }, [&](std::uint64_t key) {
+        const auto* e = GameExtensions::Lookup<YR_PowerEnhancerV1>(YR_POWER_ENHANCER_SERVICE,1);
+        if (!e || !e->adjust || !e->source || !e->reset || !e->configure) return false;
+        RingRequest request{house, key};
+        double factor = 1.;
+        int64_t bonus = 0;
+        // This is a source discovery request. CollectRings intentionally
+        // reports zero bonuses, so no power modifier is a valid outcome.
+        e->adjust(plant, &request, CollectRings, &factor, &bonus);
+        return rev == GameExtensions::RuleViews::EnhancerPreviewRevision();
+    });
 }
 static int GridSources(const HouseClass* house,const TechnoClass* plant,
     const Coord* center,int source,int radius,int footprint)
@@ -605,6 +614,9 @@ void EditBuildableSlots(HouseClass const* owner, int first, bool erased)
 {
     auto& index = State();
     index.buildables.Edit(owner, first, erased);
+    // Drop the affected suffix lazily. No shifting a second list of slots
+    // while the player is no longer placing this type.
+    index.placement.Edit(owner, first, false);
     const auto it = index.receivers.find(owner);
     if (it != index.receivers.end()) it->second.Edit(owner, first, erased);
 }
@@ -621,6 +633,9 @@ void RadarTypeChanged(HouseClass const& owner, BuildingTypeClass const& before, 
 {
     // In-place conversion keeps the physical list intact. Only a change of
     // eligibility needs a new projection; radar <-> satellite is a live read.
+    auto& index = State();
+    if (index.placementType == before.HeapID || index.placementType == after.HeapID)
+        index.placement.Forget(&owner);
     if (PotentialReceiver(before) == PotentialReceiver(after)) return;
     auto& rows = State().receivers;
     if (const auto it = rows.find(&owner); it != rows.end()) it->second.Reset(&owner);
@@ -644,6 +659,24 @@ int NextRadarSlot(HouseClass const& owner, YR::ECS::BuildableSlots::Cursor& curs
     });
 }
 
+int NextPlacementSlot(const HouseClass& owner, int type, YR::ECS::BuildableSlots::Cursor& cursor)
+{
+    auto& index = State();
+    if (index.placementType != type) {
+        index.placementType = type;
+        index.placement.Reset(&owner);
+    }
+    return index.placement.Next(owner, owner.Buildings.Count(), cursor, [&](int slot) {
+        const auto* site = owner.Buildings[slot];
+        return site && site->Class && site->Class->HeapID == type;
+    });
+}
+
+bool PlacementCurrent(const HouseClass& owner, const YR::ECS::BuildableSlots::Cursor& cursor)
+{
+    return State().placement.Current(owner, cursor);
+}
+
 int NextBuildableSlot(HouseClass const& owner, YR::ECS::BuildableSlots::Cursor& cursor)
 {
     return State().buildables.Next(owner, owner.Buildings.Count(), cursor, [&](int slot) {
@@ -657,6 +690,7 @@ void Forget(HouseClass const* owner)
     AresFirestorm::Forget(owner);
     auto& index = State();
     index.buildables.Forget(owner);
+    index.placement.Forget(owner);
     if (index.receivers.erase(owner)) ++index.receiverGeneration;
     index.SuperOwners.erase(owner);
     auto found = index.Owners.find(owner);
@@ -674,6 +708,8 @@ void Clear()
     GameExtensions::Counters::ClearStations();
     auto& index = State();
     index.buildables.Reset();
+    index.placement.Reset();
+    index.placementType = -1;
     InvalidateRadarSlots();
     index.Forwarders.clear();
     index.Buildings.clear();

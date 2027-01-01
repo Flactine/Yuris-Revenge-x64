@@ -74,7 +74,7 @@ bool ReadAssetSuffix(char (&suffix)[3])
     return !Files::startup.suffix[0] && Enabled() && ClientSuffix(suffix);
 }
 
-ClientOptions ClientOptions::Read(bool spawned, int& width, int& height)
+ClientOptions ClientOptions::Read(bool spawned, int& width, int& height, std::optional<bool> windowOverride)
 {
     ClientOptions options;
     char suffix[3] = "MD", path[66];
@@ -111,6 +111,8 @@ ClientOptions ClientOptions::Read(bool spawned, int& width, int& height)
     options.skipCreateAppMutex = !GetPrivateProfileStringA("Debug","SkipCreateAppMutex","",
         setting,sizeof setting,path) || flag("Debug","SkipCreateAppMutex").value_or(false);
     options.runInBackground = flag("Options","RunInBackground").value_or(true);
+    options.windowed = windowOverride.value_or(flag("Video", "Video.Windowed").value_or(false));
+    options.frameless = options.windowed && flag("Video", "NoWindowFrame").value_or(false);
     if (!spawned) return options;
     options.quickExit = flag("Options", "QuickExit").value_or(false);
     options.dumpTypes = flag("Debug", "DumpTypes").value_or(false);
@@ -119,8 +121,6 @@ ClientOptions ClientOptions::Read(bool spawned, int& width, int& height)
     options.allowChat = flag("Options", "AllowChat").value_or(true);
     options.allowTaunts = flag("Options", "AllowTaunts");
     options.disableEdgeScrolling = flag("Options", "DisableEdgeScrolling").value_or(false);
-    options.frameless = flag("Video", "Video.Windowed").value_or(false) &&
-        flag("Video", "NoWindowFrame").value_or(false);
     const auto debug = flag("Debug", "MPDebug");
     options.mpDebug = debug ? *debug : flag("Options", "MPDEBUG").value_or(false);
     options.showDebug = flag("Debug", "MPDebug.Show").value_or(true);

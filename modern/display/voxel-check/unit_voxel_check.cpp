@@ -3813,9 +3813,71 @@ bool Check_Vehicle_Submission(HouseClass& owner, ID3D11Device& device,
             ok = false;
         }
     }
+    if (ok) {
+        // Diving SHP units compare against the surface exactly like
+        // underwater voxels. The same frame must survive every water row.
+        SHPReference image("DLPH.SHP");
+        type.ImageData = &image;
+        const int startWalk = type.StartWalkFrame, idleRate = type.IdleRate, startFire = type.StartFiringFrame;
+        const bool noShadow = type.NoShadow;
+        type.StartWalkFrame = 0;
+        type.IdleRate = 8;
+        type.WalkFrames = 6;
+        type.StartStandFrame = FACING_COUNT * type.WalkFrames;
+        type.FiringFrames = 6;
+        type.StartFiringFrame = FACING_COUNT * (type.WalkFrames + type.StandingFrames);
+        type.NoShadow = true;
+        const auto old = tank.PositionCoord;
+        type.IsTurretEquipped = false;
+        type.Underwater = true;
+        tank.DiveDepth = 128;
+        tank.PositionCoord = Coord(old.X, old.Y, -tank.DiveDepth);
+        tank.IsDown = true;
+        tank.IsInLimbo = false;
+        const auto draw = [&](bool water, Pixels& out) {
+            if (!Begin_Actor_Draw(false, blank)) return false;
+            if (water) for (int y = 0; y < Height; ++y)
+                DepthBuffer->Set(DepthBuffer->Get_Buffer_Offset({0, y}), Width, DepthBuffer->Get_Scroll_Delta(y) - 1);
+            tank.Draw_It({43, 35}, Area);
+            if (!Read(*LogicalSurface, out)) return false;
+            // This sprite does not write depth, so compare RGB565 samples.
+            bool any = false;
+            for (auto& pixel : out) {
+                pixel &= 0xffff;
+                any |= pixel != Background;
+            }
+            return any;
+        };
+        auto below = std::make_unique<Pixels>();
+        for (int f = 0; f < FACING_COUNT && ok; ++f) {
+            tank.PrimaryFacing.Set(DirType(f << 13));
+            for (int k = 0; k < 12 && ok; ++k) {
+                tank.FiringSyncDelay = k < 6 ? -1 : (k - 6) * 2;
+                tank.TotalFramesWalked = k % 6;
+                ok = draw(false, expected) && draw(true, *below) && *below == expected;
+                if (!ok) std::fprintf(stderr, "FAIL submerged SHP body lost pixels to water: facing %d, frame %d\n", f, k);
+            }
+        }
+        tank.PrimaryFacing.Set(DirType(DIR_N << 8));
+        tank.TotalFramesWalked = 0;
+        tank.FiringSyncDelay = -1;
+        tank.IsInLimbo = true;
+        tank.IsDown = false;
+        tank.PositionCoord = old;
+        tank.DiveDepth = 0;
+        type.ImageData = &panel.file;
+        type.StartWalkFrame = startWalk;
+        type.IdleRate = idleRate;
+        type.StartFiringFrame = startFire;
+        type.NoShadow = noShadow;
+        type.WalkFrames = type.FiringFrames = type.StartStandFrame = 0;
+        type.Underwater = false;
+        type.IsTurretEquipped = true;
+        YR::Common::Detail::current.phase = YR::Common::Phase::Running;
+    }
     type.ImageData = nullptr;
     type.IsVoxel = true;
-    if (ok) std::puts("PASS native SHP body, mixed SHP+VXL barrel, both shadow orders and delayed HUD replay.");
+    if (ok) std::puts("PASS native SHP body, submerged water depth, mixed SHP+VXL barrel, both shadow orders and delayed HUD replay.");
     // Lose ownership while borrowing both the unloading art and the
     // eight-bit canvas. No body, shadow or stale foreground may escape.
     UnitTypeClass harvester("OREBOARD");

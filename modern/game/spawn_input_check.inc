@@ -145,6 +145,19 @@ static void RepairGuard(void (*check)(bool, const char*), KeyboardClass& keys, H
             "repair guard does not pursue a target beyond the weapon range");
         place(CELL_LEPTON, 100);
         check(!scan(), "repair guard ignores a healthy neighbor");
+        // Repair drones allow friendly orders. An out-of-range healthy
+        // ally must not turn that permission into an attack cursor.
+        type.AttackFriendlies = type.AttackCursorOnFriendlies = true;
+        place(6 * CELL_LEPTON, 100);
+        check(truck.What_Action(&tank, false) == ACTION_SELECT,
+            "repair cursor ignores a healthy friendly beyond weapon range");
+        place(CELL_LEPTON, 100);
+        check(truck.What_Action(&tank, false) == ACTION_SELECT,
+            "repair cursor ignores a healthy friendly in weapon range");
+        place(6 * CELL_LEPTON, 50);
+        check(truck.What_Action(&tank, false) == ACTION_GREPAIR,
+            "repair cursor still orders a repair at range");
+        type.AttackFriendlies = type.AttackCursorOnFriendlies = false;
         place(CELL_LEPTON, 50);
         check(scan() == &tank && !truck.NavCom, "repair guard retains adjacent repairs");
         tank.Strength = 100;

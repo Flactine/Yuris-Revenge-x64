@@ -727,7 +727,7 @@ bool Check_Replay_Retirement()
     CHECK(batch.MayTouch(&old) && batch.MayTouch(&replacement));
     Forget_Sprite_Surface(&old);
     CHECK(batch.pending.size() == 2 && !batch.MayTouch(&old));
-    const auto& detached = batch.pending.front().mirror;
+    const auto& detached = batch.Mirror(batch.pending.front());
     CHECK(!detached.surface && !detached.x && !detached.y);
     old.fail = true;
     const Rect sample(2, 1, 1, 1);
@@ -737,6 +737,93 @@ bool Check_Replay_Retirement()
     old.fail = false;
     CHECK(primary.Get_Pixel({0,0}) == 0x7bef && primary.Get_Pixel({1,0}) == 0x7bef &&
         old.Get_Pixel({3,1}) == 0 && old.Get_Pixel({0,0}) == 0);
+    return true;
+}
+
+// Real background forwarding, delayed surface reads and failed mirror locks.
+// All draws deliberately use the same raster row, including the foreground.
+bool Check_Terrain_Mirror_Retirement()
+{
+    Clear_Batch();
+    ReplaySurface tile, composite, other;
+    CHECK(tile.Fill(0) && composite.Fill(0) && other.Fill(0));
+    auto* rgb = static_cast<unsigned short*>(tile.Lock());
+    auto* old = static_cast<unsigned short*>(composite.Lock());
+    CHECK(rgb && old && tile.Unlock() && composite.Unlock());
+    TileSurface = &tile;
+    CompositeSurface = &composite;
+    batch.frameActive = true;
+    CHECK(Begin_Terrain_Frame(Area, true));
+    auto* z = reinterpret_cast<unsigned short*>(DepthBuffer->Get_Buffer_Offset({0, 0}));
+    auto* a = reinterpret_cast<unsigned short*>(Shroud_Offset(*AlphaBuffer, {0, 0}, 1, 1, true));
+    batch.rows.emplace_back();
+    SpriteRasterCommand blend{0, 0, 1, 1, 0, 129, 0, 0, 0xffff, SceneRasterMode::Solid, 0};
+    for (int i = 0; i != 5; ++i) {
+        blend.x = i;
+        batch.Queue({blend, {&tile, rgb + i, z + i, a + i, tile.Stride(), Width, Width}});
+    }
+    const auto attach = [&] {
+        SpriteCopyScope copy(&composite, Area, &tile, Area);
+        copy.Commit();
+        return batch.terrain.tile == &tile && batch.terrain.retainedCommands == batch.pending.size() &&
+            batch.MayTouch(&composite) && batch.Mirror(batch.pending.back()).surface == &composite;
+    };
+    CHECK(attach());
+    blend.x = 12;
+    batch.Queue({blend, {&composite}});
+    const Rect firstTwo(0, 0, 2, 1), middle(2, 0, 1, 1);
+    composite.failOn = 2;
+    CHECK(!Materialize(&composite, &firstTwo, "check.terrain.failure"));
+    CHECK(batch.terrain.retainedCommands == 4 && batch.pending.size() == 5 &&
+        rgb[0] == 0x7bef && old[0] == rgb[0] && !rgb[1] && !old[1]);
+    CHECK(Materialize(&tile, &middle, "check.terrain.middle") && rgb[2] == 0x7bef && old[2] == rgb[2]);
+    CHECK(batch.terrain.retainedCommands == 3 && batch.pending.size() == 4);
+    // An ordinary partial copy may override one, but not all, destinations.
+    {
+        const Rect from(3, 0, 1, 1), to(8, 0, 1, 1);
+        SpriteCopyScope copy(&other, to, &tile, from);
+        copy.Commit();
+    }
+    CHECK(batch.Mirror(batch.pending[1]).surface == &other && batch.Mirror(batch.pending[1]).x == 8);
+    const auto epoch = batch.mirrorEpoch;
+    CHECK(!Begin_Terrain_Frame(Area, false) && batch.pending.size() == 3 && batch.mirrorEpoch != epoch);
+    CHECK(batch.MayTouch(&tile) && !batch.MayTouch(&composite) && !batch.MayTouch(&other));
+    for (const auto& draw : batch.pending) CHECK(!batch.Mirror(draw).surface);
+    composite.fail = other.fail = true;
+    CHECK(Materialize(&tile, &firstTwo, "check.terrain.retry") && batch.pending.size() == 2);
+    CHECK(rgb[0] == 0x7bef && rgb[1] == 0x7bef && !old[1] && !old[12]);
+    // Cross the retained cut before a failed foreground lock. Only one
+    // of the two backgrounds shares that foreground's read rectangle.
+    composite.fail = other.fail = false;
+    CHECK(attach());
+    blend.x = 2;
+    batch.Queue({blend, {&composite}});
+    composite.failOn = 2;
+    const Rect throughForeground(2, 0, 2, 1);
+    CHECK(!Materialize(&composite, &throughForeground, "check.terrain.foreground"));
+    CHECK(batch.terrain.retainedCommands == 1 && batch.pending.size() == 2 && rgb[3] == 0x7bef && old[3] == rgb[3]);
+    CHECK(!Begin_Terrain_Frame(Area, false) && batch.pending.size() == 1 && !batch.MayTouch(&composite));
+    // Reusing the same addresses must bind only the new copy. Force a
+    // wrap with a direct mirror overriding the shared destination.
+    batch.mirrorEpoch = UINT32_MAX;
+    CHECK(attach());
+    {
+        SpriteCopyScope copy(&other, Area, &tile, Area);
+        copy.Commit();
+    }
+    CHECK(batch.Mirror(batch.pending.front()).surface == &other);
+    CHECK(!Begin_Terrain_Frame(Area, false) && batch.mirrorEpoch == 1);
+    CHECK(!batch.Mirror(batch.pending.front()).surface && !batch.MayTouch(&composite) && !batch.MayTouch(&other));
+    Forget_Sprite_Surface(&composite);
+    composite.fail = true;
+    CHECK(Materialize(&tile, nullptr, "check.terrain.wrap") && batch.pending.empty());
+    CHECK(rgb[3] == 0x7bef && rgb[4] == 0x7bef && old[3] == rgb[3] && !old[4]);
+    composite.fail = false;
+    batch.frameActive = false;
+    Clear_Batch();
+    TileSurface = CompositeSurface = nullptr;
+    std::printf("PASS terrain mirrors: shared foreground row, partial reads, lock retry, rebind + wrap (%zu bytes/draw)\n",
+        sizeof(PendingDraw));
     return true;
 }
 
@@ -893,6 +980,7 @@ bool Run(ID3D11Device& device, ID3D11DeviceContext& context)
     DepthBuffer = &depth;
     AlphaBuffer = &alpha;
     CHECK(Check_Translated_Camera() && Check_Publication_Order() && Check_Replay_Retirement());
+    CHECK(Check_Terrain_Mirror_Retirement());
     CHECK(Check_Replay_Failure(true, false, false) && Check_Replay_Failure(false, true, false) &&
         Check_Replay_Failure(true, true, false) && Check_Replay_Failure(true, false, true) &&
         Check_Replay_Failure(false, true, true) && Check_Partial_Replay() && Check_Replay_Depth() && Check_Weather_Replay());

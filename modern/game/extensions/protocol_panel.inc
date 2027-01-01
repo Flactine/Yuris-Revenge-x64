@@ -23,8 +23,28 @@ struct State {
     bool open{},visible{};
     char request[64]{};
     protocol_grid::Layout grid{};
-    Card cards[48]{};
+    Card armedCard{};
 } s;
+// Only the visible page is retained. No row or string is borrowed from the
+// provider, and a modal click always belongs to the page actually shown.
+struct PanelInput {
+    uint64_t revision{};
+    int owner{},count{},armed{-1};
+    bool open{};
+    protocol_grid::Layout grid{};
+    uint64_t tree{};
+    int dx{},dy{};
+    Card cards[48]{};
+};
+YR::Display::HudInputs<PanelInput> inputs;
+bool SameCard(const Card& a,const Card& b) {
+    return a.level==b.level && a.confirm==b.confirm && !std::strcmp(a.id,b.id);
+}
+bool Current(const PanelInput& p) {
+    return PlayerPtr && !PlayerPtr->IsDefeated && p.owner==int(PlayerPtr->HeapID) &&
+        s.owner==p.owner && s.visible && s.revision==p.revision && p.revision==ServiceRevision() &&
+        p.open==s.open && (!p.open || p.grid.page==s.page);
+}
 bool Inside(Box r,int x,int y) {return x>=r.x && y>=r.y && x<r.x+r.w && y<r.y+r.h;}
 int Color(int rgb) {return DSurface::Build_Hicolor_Pixel(rgb>>16,(rgb>>8)&255,rgb&255);}
 void Fill(Surface& dst,Box b,int rgb) {
@@ -68,17 +88,38 @@ bool Read(YR_CounterViewV1& view) {
 }
 }
 void Reset();
-bool Choose(int item,const Card& card) {
+bool Choose(int item,Card card);
+#include "protocol_tree_panel.inc"
+bool MatchesLayout(const PanelInput& p) {
+    return Current(p) && (p.tree ? Tree::t.active && p.tree==Tree::t.revision &&
+        p.dx==Tree::t.dx && p.dy==Tree::t.dy : !Tree::t.active);
+}
+bool TreeShown() {
+    const auto* p=inputs.Shown();
+    return p && p->tree && MatchesLayout(*p);
+}
+bool Choose(int item,Card card) {
+    const auto* p=inputs.Shown();
+    if (!p || !p->open || !MatchesLayout(*p)) return true;
     if (!card.enabled || !card.id[0] || s.pending>=0) return true;
-    if (card.confirm && s.armed!=item) {s.armed=item;return true;}
+    // A double click arriving before the confirmation label was presented
+    // must never purchase the card. The ID and level also have to match.
+    if (card.confirm && (p->armed!=item || s.armed!=item || !SameCard(card,s.armedCard))) {
+        s.armed=item;
+        s.armedCard=card;
+        return true;
+    }
     s.armed=-1;
-    if (!PlayerPtr || s.owner!=PlayerPtr->HeapID || s.revision!=ServiceRevision()) {Reset();return true;}
+    const auto audience=YR::Display::battleCapture.Input();
+    const int owner=p->owner;
+    const auto revision=p->revision;
     if (Modules::PostChoice(item,card.level,card.id)!=0) return true;
+    if (!YR::Display::battleCapture.Accepts(audience) || !PlayerPtr || owner!=int(PlayerPtr->HeapID) ||
+        s.owner!=owner || revision!=ServiceRevision() || s.revision!=revision) return true;
     s.pending=item;
     strcpy_s(s.request,card.id);
     return true;
 }
-#include "protocol_tree_panel.inc"
 void Reset() {
     Tree::t={};
     YR::Display::battleHud.mask&=~(1u<<slot);
@@ -101,30 +142,41 @@ bool Open() {
 bool Hit(int x,int y) {
     return s.visible && (s.open || Inside(s.grid.button,x,y));
 }
+bool InputHit(int x,int y) {
+    const auto* p=inputs.Shown();
+    return p && (p->open || Inside(p->grid.button,x,y));
+}
 bool Wheel(bool up) {
-    if (!s.visible || !s.open) return false;
-    if (Tree::t.active) {
-        Tree::Cancel();
-        Tree::Shift(0,up?-protocol_tree::stride/2:protocol_tree::stride/2);
-        return true;
+    const auto* p=inputs.Shown();
+    if (!p || !p->open) return false;
+    if (MatchesLayout(*p)) {
+        if (p->tree) {
+            Tree::Cancel();
+            Tree::Shift(0,up?-protocol_tree::stride/2:protocol_tree::stride/2);
+            return true;
+        }
+        s.page=(std::clamp)(s.page+(up?-1:1),0,p->grid.pages-1);
+        s.armed=-1;
     }
-    s.page=(std::clamp)(s.page+(up?-1:1),0,s.grid.pages-1);
-    s.armed=-1;
     return true;
 }
 bool Mouse(int x,int y,bool left) {
-    if (!Hit(x,y)) return false;
+    const auto* p=inputs.Shown();
+    if (!p || (!p->open && !Inside(p->grid.button,x,y))) return false;
+    if (!MatchesLayout(*p)) return true;
     if (!left) {Tree::Close();return true;}
-    if (!s.open) {Open();return true;}
-    if (Tree::t.active) {Tree::Press(x,y);return true;}
-    int item=s.grid.hit(x,y);
+    if (!p->open) {Open();return true;}
+    if (p->tree) {Tree::Press(x,y);return true;}
+    const int item=p->grid.hit(x,y);
     if (item==-3 || item==-4) return Wheel(item==-3);
     if (item<0) {
         if (item!=-2) s.open=false;
         s.armed=-1;
         return true;
     }
-    return Choose(item,s.cards[item-s.grid.page*s.grid.cols*s.grid.rows]);
+    const int local=item-p->grid.page*p->grid.cols*p->grid.rows;
+    if (unsigned(local)>=unsigned(p->count)) return true;
+    return Choose(item,p->cards[local]);
 }
 void Draw() {
     if (!Counters::Active(YR_CT_PANEL)) {if (s.visible) Reset();return;}
@@ -140,15 +192,61 @@ void Draw() {
     status.base.draw=1;
     auto& snapshot=status.base;
     auto& view=snapshot.base;
-    if (!Read(view) || !view.button) {Reset();return;}
+    const auto source=YR::Display::battleCapture.Read();
+    const auto revision=s.revision;
+    const int owner=s.owner;
+    const auto current=[&] {
+        return source==YR::Display::battleCapture.Read() && revision==ServiceRevision() &&
+            s.revision==revision && s.owner==owner && PlayerPtr && owner==int(PlayerPtr->HeapID);
+    };
+    const bool available=Read(view);
+    if (!current()) return;
+    if (!available || !view.button) {Reset();return;}
     if (snapshot.open_requested) s.open=true;
     s.grid=protocol_grid::make(TacticalRect.X,TacticalRect.Y,TacticalRect.Width,TacticalRect.Height,
         view.columns,view.lines,s.page,view.count);
     s.page=s.grid.page;
     s.visible=true;
-    if (s.open && catalog.revision && catalog.nodes && Tree::Draw(*dst,catalog)) return;
+    // A tree is modal too. Publish its viewport and identity through
+    // the same receipt as the grid before accepting a pointer event.
+    if (s.open && catalog.revision && catalog.nodes && Tree::Draw(*dst,catalog)) {
+        if (!current() || !s.open) return;
+        auto& picture=inputs.Begin();
+        picture.revision=s.revision;
+        picture.owner=s.owner;
+        picture.grid=s.grid;
+        picture.open=true;
+        picture.tree=Tree::t.revision;
+        picture.dx=Tree::t.dx;
+        picture.dy=Tree::t.dy;
+        picture.armed=s.armed;
+        picture.count=0;
+        return;
+    }
     if (Tree::t.active) {Tree::Cancel();Tree::t.active=false;s.armed=-1;}
-    const auto& g=s.grid;
+    const auto g=s.grid;
+    const int first=g.cols*g.rows*g.page;
+    YR_ChoiceV1 rows[48];
+    if (s.open) {
+        // Finish both provider calls before borrowing the candidate bank.
+        // An inner page draw must not be overwritten by a superseded one.
+        std::fill_n(rows,std::size(rows),YR_ChoiceV1{});
+        view.first=first;
+        view.capacity=g.cols*g.rows;
+        view.rows=rows;
+        const bool filled=Read(view);
+        if (!current() || !s.open || s.page!=g.page) return;
+        if (!filled || view.first!=first || view.rows!=rows || view.capacity!=g.cols*g.rows ||
+            view.capacity>int(std::size(rows)) || view.count<first) {Reset();return;}
+    }
+    auto& picture=inputs.Begin();
+    picture.revision=s.revision;
+    picture.owner=s.owner;
+    picture.grid=s.grid;
+    picture.open=s.open;
+    picture.armed=-1;
+    picture.count=0;
+    picture.tree=0;
     wchar_t label[128]{};
     const auto region=s.open ? g.body:g.button;
     Fill(*dst,region,0x112536);
@@ -165,11 +263,6 @@ void Draw() {
         else swprintf_s(label,L"\u534f\u8bae  %d",view.points);
         Label(*dst,g.button,3,label,0xffd77a);
     } else {
-        YR_ChoiceV1 rows[48]{};
-        view.first=g.cols*g.rows*g.page;
-        view.capacity=g.cols*g.rows;
-        view.rows=rows;
-        if (!Read(view)) {Reset();return;}
         Background(*dst,g.body,skin.main_background,skin.palette,false);
         Background(*dst,g.body,skin.bottom_background,skin.palette,true);
         Box title=g.body;title.w-=g.close.w;
@@ -189,11 +282,11 @@ void Draw() {
         Label(*dst,foot,3,tip ? tip : label,0xf1f6f7);
         // Rendering needs the visible rows only. Store IDs by value so an
         // unload between drawing and the input event never retains DLL data.
-        const int count=(std::min)(view.capacity,view.count-view.first);
+        const int count=picture.count=(std::min)(view.capacity,view.count-first);
         for (int i=0;i<count;++i) {
             auto b=g.item(i); b.x+=2;b.y+=2;b.w-=4;b.h-=4;
             auto& row=rows[i];
-            auto& card=s.cards[i];card={};
+            auto& card=picture.cards[i];card={};
             if (!row.id || !*row.id || strnlen(row.id,64)>=64) continue;
             if (YR::Tutorial::Wants(YR::Tutorial::Kind::ProtocolOption) &&
                 YR::Tutorial::observed.wanted->id==view.first+i+1)
@@ -201,7 +294,8 @@ void Draw() {
             strcpy_s(card.id,row.id);
             card.level=row.level;
             card.enabled=row.enabled!=0;card.confirm=row.confirm!=0;
-            const bool armed=s.armed==view.first+i;
+            const bool armed=s.armed==view.first+i && SameCard(card,s.armedCard);
+            if (armed) picture.armed=s.armed;
             if (hover==i) dst->Draw_Rect(Rect(b.x-1,b.y-1,b.w+2,b.h+2),Color(0xffd77a));
             Fill(*dst,b,armed?0x74542a:card.enabled?0x225464:0x263646);
             // Only the currently visible bounded rows. A single reusable scratch

@@ -18,8 +18,10 @@ extern "C" {
 #include <libswresample/swresample.h>
 }
 
+#ifndef YR_FFMPEG_STATIC
 #include "../ffmpeg_runtime.h"
 #define YR_SWRESAMPLE YR_CODEC_NAME("swresample",LIBSWRESAMPLE_VERSION_MAJOR)
+#endif
 
 namespace {
 
@@ -118,8 +120,12 @@ AudioOggStream * Fail(AudioOggStream * stream)
 
 bool AudioOggAvailable() noexcept
 {
+#ifdef YR_FFMPEG_STATIC
+	return true;
+#else
 	static const bool ready=YR::Media::CommonCodecs() && YR::Media::ResolveImports(YR_SWRESAMPLE);
 	return ready;
+#endif
 }
 
 AudioOggStream * AudioOggOpen(FileClass * file, int * rate, int * channels, long long * frames)

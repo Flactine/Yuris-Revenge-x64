@@ -545,12 +545,35 @@ bool Hit(int x,int y)
     const auto& b = state.bounds;
     return b.Is_Valid() && x >= b.X && x < b.X+b.Width && y >= b.Y && y < b.Y+b.Height && Current();
 }
+struct PanelInput {
+    Rect bounds{0,0,0,0};
+    int player{},house{};
+    bool expanded{};
+};
+static YR::Display::HudInputs<PanelInput> inputs;
+static void RecordPanel(const HouseClass& owner)
+{
+    inputs.Begin()={state.bounds,state.player,int(owner.HeapID),state.expanded};
+}
+bool InputHit(int x,int y)
+{
+    const auto* p=inputs.Shown();
+    return p && p->bounds.Is_Point_Within(Point2D(x,y));
+}
+static HouseClass* ResolvePanel(const PanelInput& panel)
+{
+    auto* owner=Current();
+    return owner && int(owner->HeapID)==panel.house && panel.player==state.player &&
+        panel.expanded==state.expanded ? owner : nullptr;
+}
 bool Wheel(int x,int y,bool up)
 {
-    if (!Hit(x,y)) return false;
-    if (state.expanded && y >= state.bounds.Y+Header) {
-        const int row = (y-state.bounds.Y-Header)/RowHeight;
-        state.offset[row] = std::clamp(state.offset[row]+(up?-1:1),0,(std::max)(0,state.totals[row]-state.capacity));
+    const auto* p=inputs.Shown();
+    if (!p || !p->bounds.Is_Point_Within(Point2D(x,y))) return false;
+    if (p->expanded && y>=p->bounds.Y+Header && ResolvePanel(*p)) {
+        const int row=(y-p->bounds.Y-Header)/RowHeight;
+        if (unsigned(row)<2) state.offset[row]=std::clamp(state.offset[row]+(up?-1:1),0,
+            (std::max)(0,state.totals[row]-state.capacity));
     }
     return true;
 }
@@ -674,21 +697,23 @@ static bool ClickPlayer(int x,int y)
 }
 bool Mouse(int x,int y,bool left)
 {
-    if (!Hit(x,y)) return left && ClickPlayer(x,y);
-    if (y >= state.bounds.Y+Header) return true;
-    auto* owner = Current();
+    const auto* p=inputs.Shown();
+    if (!p || !p->bounds.Is_Point_Within(Point2D(x,y))) return left && ClickPlayer(x,y);
+    if (y>=p->bounds.Y+Header) return true;
+    auto* owner=ResolvePanel(*p);
+    if (!owner) return true;
     if (!left) {
         if (trackSight && owner && unsigned(owner->HeapID)<32u) {
             RefreshPerspective(viewed == int(owner->HeapID) ? -1 : int(owner->HeapID));
         }
         return true;
     }
-    const int local = x-state.bounds.X;
+    const int local = x-p->bounds.X;
     if (!state.expanded || local < 24) {
         state.expanded = !state.expanded;
         if (state.expanded) Start();
         else if (viewed>=0) RefreshPerspective(-1);
-    } else if (local < 48 || local >= state.bounds.Width-24) {
+    } else if (local < 48 || local >= p->bounds.Width-24) {
         const int count = (std::min)(8,Map.DiplomacyNumHouses);
         if (count<=0) return true;
         state.player = (state.player + (local < 48 ? count-1 : 1)) % count;
@@ -749,7 +774,7 @@ bool Draw()
     const auto panel = PanelLayout::Make(YR::Display::Battlefield_Screen_Left(),TacticalRect.Y,
         HudWidth(),YR::Display::Battlefield_Screen_Height(),state.expanded);
     if (!owner || !panel.capacity) { Hide(); return false; }
-    if (LineCards::bounds.Is_Valid()) LineCards::Reset();
+    if (LineCards::bounds.Is_Valid()) LineCards::Hide();
     state.capacity = panel.capacity;
     const int width = panel.width;
     state.bounds = Rect(panel.x,panel.y,width,panel.height);
@@ -792,6 +817,7 @@ bool Draw()
             }
         }
     }
+    RecordPanel(*owner);
     YR::Display::Set_Battle_Hud(pixels,dst.Stride(),
         {panel.x,panel.y,panel.x+width,panel.y+panel.height},PanelSlot);
     return true;

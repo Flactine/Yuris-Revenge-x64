@@ -5,12 +5,15 @@
 #include <optional>
 
 namespace YR::Spawn {
+// Explicit -WIN/-FULLSCREEN override the local video profile, never spawn.ini.
+inline std::optional<bool> commandLineWindowed;
+
 // Local preferences live outside the synchronized lobby and recorded spawn.ini.
 struct ClientOptions {
     bool allowChat = true;
     std::optional<bool> allowTaunts;
     bool disableEdgeScrolling = false;
-    bool frameless = false;
+    bool windowed = false, frameless = false;
     bool mpDebug = false, showDebug = true;
     bool dumpTypes = false;
     bool quickExit = false;
@@ -18,7 +21,8 @@ struct ClientOptions {
     bool forceMultiplayer = false, writeStatistics = false;
     bool skipCreateAppMutex = false, singleProcAffinity = false, skipScoreScreen = false;
 
-    static ClientOptions Read(bool spawned, int& width, int& height);
+    static ClientOptions Read(bool spawned, int& width, int& height,
+        std::optional<bool> windowOverride = std::nullopt);
 
     void ApplyCommunication(bool (&enabled)[8], bool& taunts) const noexcept
     {

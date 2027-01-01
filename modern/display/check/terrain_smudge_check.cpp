@@ -532,10 +532,26 @@ bool Check_Initial_Background(ID3D11Device& device, ID3D11DeviceContext& context
         return true;
     };
     CHECK(verifyShore() && draw(0, 0) && !Begin_Terrain_Frame(view, false));
+    CHECK(!batch.terrainDestination && batch.terrain.detachedTiles == 5 && !batch.terrain.forwarded);
+    CHECK(!batch.Mirror(batch.pending.front()).surface && !batch.MayTouch(&composite));
+    CHECK(draw(0, 0) && batch.terrain.forwarded == 5 && !batch.terrain.detachedTiles &&
+        batch.terrainDestination == &composite && batch.Mirror(batch.pending.back()).surface == &composite);
+    CHECK(!Begin_Terrain_Frame(view, false) && batch.terrain.detachedTiles == 5);
     const auto oldCoast = batch.terrain.id;
     batch.bytes.resize(TerrainHistory::MaxWords+1);
     CHECK(draw(0, 0) && batch.terrain.id != oldCoast && batch.bytes.size() < 512 && verifyShore());
+    // A shorter copy cannot adopt tags left by the old full viewport.
+    CHECK(!Begin_Terrain_Frame(view, false) && batch.terrain.detachedTiles == 5);
+    const Rect outside(560, view.Y, 32, 32);
+    {
+        SpriteCopyScope copy(&composite, outside, &tile, outside);
+        CHECK(composite.Blit_From(outside, tile, outside));
+        copy.Commit();
+    }
+    CHECK(!batch.terrain.tile && !batch.terrain.detachedTiles && batch.pending.size() == 5);
+    for (const auto& pending : batch.pending) CHECK(!batch.Mirror(pending).surface);
     std::puts("PASS mixed shore, cropped overhang, shared rows, mask lifetime, pan and repacking.");
+    std::puts("PASS retained terrain: detach, reattach, packing and mismatched copy bounds.");
     // A flat diamond paints index zero. The overlapping extra skips
     // zero, then a read-only shadow fails at equal Z on both surfaces.
     CHECK(start());
@@ -1524,10 +1540,19 @@ struct Fixture {
                 CHECK(plan && plan->Pending() && plan->FindCell(0, 1, 1));
                 using Scan = YR::ECS::GroundPass;
                 for (const auto scan : {Scan::Tile, Scan::Shadow, Scan::Overlay}) {
-                    CHECK(bool(plan->Strip(scan, plan->Geometry().xStrip, 1, 1)) == bool(dx));
-                    CHECK(bool(plan->Strip(scan, plan->Geometry().yStrip, 1, 1)) == bool(dy));
+                    CHECK(bool(plan->Scan(scan, plan->Geometry().xStrip, 1, 1, Terrain_Projection(tactical))) == bool(dx));
+                    CHECK(bool(plan->Scan(scan, plan->Geometry().yStrip, 1, 1, Terrain_Projection(tactical))) == bool(dy));
                 }
-                CHECK(plan->Find(1, {43, 21, 5, 6}, true) && !TerrainWork::Reading());
+                const auto* dirty = plan->Find(1, {43, 21, 5, 6}, true);
+                CHECK(dirty && !TerrainWork::Reading());
+                const auto basis = Terrain_Projection(tactical);
+                auto other = basis;
+                other.rows[7] += 1;
+                for (const auto scan : {Scan::Tile, Scan::Shadow, Scan::Overlay}) {
+                    CHECK(plan->Scan(scan, dirty->world, 1, 1, basis, 1));
+                    CHECK(!plan->Scan(scan, dirty->world, 1, 1, basis, 0));
+                    CHECK(!plan->Scan(scan, dirty->world, 1, 1, other, 1));
+                }
                 CHECK(Tactical::DirtyAreas.Count() == 4 && Tactical::DirtyAreas[0].Area.X == -6);
                 CHECK(TileSurface == oldTile && CompositeSurface == oldComposite);
             }
@@ -2313,8 +2338,11 @@ struct Fixture {
                 CHECK(TileSurface->Unlock());
             }
             batch.frameActive = true;
-            const auto stamp = Terrain_Stamp(tactical);
-            YR::ECS::groundAudience.Begin(stamp.audience, stamp.fog);
+            // start() seeds the background directly instead of rendering the
+            // first camera frame. Give it the same owner as a real initial
+            // PAN, otherwise the first scroll is a viewer change/full redraw.
+            const auto owner = Terrain_Stamp(tactical);
+            YR::ECS::groundAudience.Begin(owner.audience, owner.fog);
             CHECK(Begin_Terrain_Frame(View, false) && copy() && publish(Width * Height, 0));
             return true;
         };

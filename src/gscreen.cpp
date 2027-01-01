@@ -70,6 +70,8 @@ extern bool Debug_Map;
 #if defined(YR_X64_DX11)
 #include "display/battle_presentation.h"
 #include "display/lighting_controls.h"
+#include "game/lighting_input.h"
+#include "game/hud_input.h"
 #include "game/extensions/atmosphere.h"
 #include "_rules.h"
 #include "rules.h"
@@ -104,6 +106,8 @@ extern bool Debug_Map;
 #include "bsurface.h"
 #include <algorithm>
 #include <cwchar>
+#include <memory>
+#include <new>
 #include <vector>
 extern const wchar_t *AresReleaseNote;
 namespace OwnerDraw {
@@ -116,7 +120,11 @@ namespace {
 YR_MissionPageV1 missionView{};
 static bool missionVisible{};
 struct BriefPanel {
-	uint64_t epoch{}, revision{}, generation{};
+	uint64_t epoch{}, revision{}, generation{}, configuration{};
+	bool painting{};
+	struct SourceLine { std::wstring text, markup; bool styled{}; };
+	std::vector<SourceLine> sourceLines;
+	int sourceWidth{};
 	int player{-1};
 	bool vectorFont{};
 	bool jumping{};
@@ -127,6 +135,7 @@ struct BriefPanel {
 	std::vector<std::wstring> lines;
 	std::vector<unsigned short> pixels;
 	Rect raster{0, 0, 0, 0};
+	int rasterAdvance{};
 
 	// Only the configuration pass performs name lookup. No borrowed scenario
 	// data is retained across changes of map, player or saved-game generation.
@@ -167,7 +176,8 @@ struct BriefPanel {
 		if (!scoped && slot.index<0) slot.external.assign(name);
 	}
 
-	static bool Read(const YR::Text::BriefFormat::Slot& slot, int& value)
+	template<class Current>
+	static bool Read(const YR::Text::BriefFormat::Slot& slot, int& value, Current current)
 	{
 		if (!slot.external.empty()) {
 			const auto* vars=GameExtensions::Lookup<YR_BriefVariablesV1>(YR_BRIEF_VARIABLES_SERVICE,1);
@@ -175,7 +185,7 @@ struct BriefPanel {
 				if (!Scen || (credits && !PlayerPtr)) return false;
 				number=credits ? PlayerPtr->Available_Money() : Frame;
 				return true;
-			});
+			},current);
 		}
 		if (slot.mission) {
 			value=!missionVisible ? 0 : slot.index==0 ? missionView.count :
@@ -197,40 +207,61 @@ struct BriefPanel {
 		return true;
 	}
 
-	void Update(BitFont& font, const YR_BriefTextV1& text)
+	template<class Current>
+	bool Update(BitFont& font, const YR_BriefTextV1& text, Current valid)
 	{
 		const auto current = YR::Common::Scenario().generation;
 		const int owner = PlayerPtr ? int(PlayerPtr->ID) : -1;
+		const auto config = GameExtensions::GameModule().DisplayRevision();
 		const bool changed = epoch != GameExtensions::GameModule().ServiceRevision() ||
-			revision != text.revision || generation != current || player != owner;
+			revision != text.revision || generation != current || player != owner || configuration != config;
 		if (changed) {
+			// Copy only on a text/configuration change, before any variable
+			// provider can revoke the DLL's borrowed strings.
+			sourceLines.resize(text.count);
 			format.slots.clear();
-			for (unsigned i = 0; i < text.count; ++i)
-				if (text.lines[i].markup) format.Add(i,text.lines[i].markup,Bind);
+			for (unsigned i = 0; i < text.count; ++i) {
+				auto& dst=sourceLines[i];
+				const auto& src=text.lines[i];
+				dst.text=src.text ? src.text : L"";
+				dst.markup=src.markup ? src.markup : L"";
+				dst.styled=src.markup!=nullptr;
+				if (dst.styled) format.Add(i,dst.markup,Bind);
+			}
+			sourceWidth=text.max_line_width;
+			const auto textRevision=text.revision;
 			generation = current;
 			player = owner;
+			configuration=config;
+			revision=textRevision;
+			epoch=GameExtensions::GameModule().ServiceRevision();
 		}
 		const unsigned tick = unsigned(Frame)/4u;
-		if (!format.Refresh(Read) && !changed && (!jumping || jumpTick == tick) && face == font.InternalPTR &&
-			lineHeight == font.field_1C && vectorFont == YR::Text::Enabled()) return;
+		bool refreshed{};
+		if (!format.Refresh([&](const auto& slot,int& value) { return Read(slot,value,valid); },valid,refreshed)) {
+			epoch=0; // Retry the configuration instead of acknowledging a partial refresh.
+			return false;
+		}
+		if (!refreshed && !changed && (!jumping || jumpTick == tick) && face == font.InternalPTR &&
+			lineHeight == font.field_1C && vectorFont == YR::Text::Enabled()) return true;
 		vectorFont = YR::Text::Enabled();
 		jumpTick = tick;
 		jumping = false;
 		size_t cursor = 0;
-		lines.resize(text.count);
+		lines.resize(sourceLines.size());
 		width = height = 0;
-		for (unsigned i = 0; i < text.count; ++i) {
-			const auto& src = text.lines[i];
+		for (unsigned i = 0; i < sourceLines.size(); ++i) {
+			const auto& src = sourceLines[i];
 			auto& line = lines[i];
-			const bool styled = src.markup && vectorFont;
-			const auto* source = styled ? src.markup : src.text;
-			format.Render(i,line,source ? source : L"",styled,cursor);
+			const bool styled = src.styled && vectorFont;
+			const auto& source = styled ? src.markup : src.text;
+			format.Render(i,line,source,styled,cursor);
 			if (styled) {
 				jumping |= YR::Text::AnimateBrief(line,tick,i);
 				YR::Text::CompileCsf(line);
 			}
 			int w = 0, h = 0;
-			if (!line.empty() && font.GetTextDimension(line.c_str(), &w, &h, text.max_line_width)) {
+			if (!line.empty() && font.GetTextDimension(line.c_str(), &w, &h, sourceWidth)) {
 				width = MAX(width, w);
 				height = MAX(height, h);
 			}
@@ -238,8 +269,8 @@ struct BriefPanel {
 		face = font.InternalPTR;
 		lineHeight = font.field_1C;
 		epoch = GameExtensions::GameModule().ServiceRevision();
-		revision = text.revision;
 		raster.Set(0, 0, 0, 0);
+		return valid();
 	}
 
 	void Paint(Surface& dst, BitFont& font, const Rect& clip, int x, int y, int step)
@@ -308,22 +339,46 @@ void Draw_Mission_Page(Surface& hud,const Rect& view)
 void Draw_Brief_Panel(Surface& hud, Rect view)
 {
 	static BriefPanel panel;
+	YR::Text::BriefPaintScope paint(panel.painting);
+	if (!paint) return;
+	const auto services=GameExtensions::GameModule().ServiceRevision();
+	const auto config=GameExtensions::GameModule().DisplayRevision();
+	const auto generation=YR::Common::Scenario().generation;
+	const auto* scenario=Scen;
+	const auto* player=PlayerPtr;
+	auto* font = BitFont::Instance;
+	if (!font || !font->InternalPTR || !BitText::Instance) return;
+	const auto* face=font->InternalPTR;
+#if defined(YR_X64_DX11)
+	const auto image=YR::Display::battleCapture.Read();
+	const auto cover=YR::Display::battleCapture.CoverRevision();
+#endif
+	const auto current=[&] {
+		return services==GameExtensions::GameModule().ServiceRevision() &&
+			config==GameExtensions::GameModule().DisplayRevision() &&
+			generation==YR::Common::Scenario().generation && scenario==Scen && player==PlayerPtr &&
+			font==BitFont::Instance && face==font->InternalPTR
+#if defined(YR_X64_DX11)
+			&& image==YR::Display::battleCapture.Read() && cover==YR::Display::battleCapture.CoverRevision()
+#endif
+			;
+	};
 	const auto* service = GameExtensions::Lookup<YR_BriefV1>(YR_BRIEF_SERVICE, 1);
 	const auto* text = service && service->text && service->place ? service->text(service->state) : nullptr;
+	if (!current()) return;
 	if (!text || !text->count || !text->lines) {
 		if (panel.face) {
 #if defined(YR_X64_DX11)
 			YR::Display::Set_Battle_Hud(nullptr, 0, {}, YR::Display::BattleHud::BriefSlot);
 #endif
 			panel = {};
+			panel.painting=true;
 		}
 		return;
 	}
-	auto* font = BitFont::Instance;
-	if (!font || !font->InternalPTR || !BitText::Instance) return;
 	// The brief service already decoded legacy escapes, including literal ##.
 	const YR::Text::LayoutScope formatted(YR::Text::LayoutRole::FormattedPanel);
-	panel.Update(*font,*text);
+	if (!panel.Update(*font,*text,current)) return;
 
 	const int inset = std::clamp(GameExtensions::CinemaFrame.bar_height, 0, view.Height / 2);
 	view.Y += inset;
@@ -340,6 +395,7 @@ void Draw_Brief_Panel(Surface& hud, Rect view)
 #endif
 	YR_BriefBoxV1 box{};
 	if (!service->place(service->state, view.Width, view.Height, panel.width, panel.height, &box)) return;
+	if (!current()) return;
 	if (box.width <= 0 || box.width > view.Width || box.height <= 0 || box.height > view.Height + 4000 ||
 		box.x < 0 || box.x > view.Width || box.y < -4000 || box.y >= view.Height ||
 		box.padding < 0 || box.padding > 4096 || box.advance < 1 || box.advance > 65536) return;
@@ -354,20 +410,22 @@ void Draw_Brief_Panel(Surface& hud, Rect view)
 		auto& layers = YR::Display::battleHud;
 		auto& layer = layers.layers[slot];
 		const Rect raster(x - rect.X, y - rect.Y, rect.Width, rect.Height);
-		const bool rebuild = raster != panel.raster;
+		const bool rebuild = raster != panel.raster || panel.rasterAdvance != box.advance;
 		if (rebuild) {
 			panel.pixels.assign(size_t(rect.Width) * rect.Height, 0);
 			BSurface target(rect.Width, rect.Height, 2, panel.pixels.data());
 			panel.Paint(target, *font, target.Get_Rect(), raster.X, raster.Y, box.advance);
 			panel.raster = raster;
+			panel.rasterAdvance = box.advance;
 		}
 		// The HUD mask is renewed each frame. Retain the upload revision
 		// while only the on-screen location changes (e.g. moving bars).
 		const RECT bounds{rect.X, rect.Y, rect.X + rect.Width, rect.Y + rect.Height};
-		if (rebuild || !layer.data)
+		if (rebuild || layer.data != panel.pixels.data())
 			YR::Display::Set_Battle_Hud(panel.pixels.data(), rect.Width * 2, bounds, slot, box.backdrop_percent);
 		else {
 			layer.bounds = bounds;
+			layer.backdropOpacity = (std::min)(100u, box.backdrop_percent);
 			layers.mask |= 1u << slot;
 		}
 		return;
@@ -411,6 +469,7 @@ void Draw_Lighting_Panel(const Rect& view)
 	for (int i=0;i<p.Count();++i) state.values[i] = p.Value(i);
 	if (state == previous && !pixels.empty() && battleHud.layers[slot].data == pixels.data()) {
 		battleHud.mask |= 1u << slot;
+		lightingInputs.Begin() = LightingInput::Layout();
 		return;
 	}
 	const RECT boundsOnScreen{p.x,p.y,p.x+p.width,p.y+p.height};
@@ -578,17 +637,15 @@ void Draw_Lighting_Panel(const Rect& view)
 	font->SetClipMode(clip);
 	font->SetBounds(&bounds);
 	Set_Battle_Hud(pixels.data(),p.width*2,boundsOnScreen,slot);
+	if (battleHud.mask & (1u << slot)) lightingInputs.Begin() = LightingInput::Layout();
 	previous = state;
 }
 #endif
 
-void Draw_Replay_Bar(Surface& hud, const Rect& view)
+void Paint_Replay_Bar(Surface& hud, BitFont* font, const YR::Spawn::Replay::BarLayout& g,
+	const YR::Spawn::Replay::BarState& bar)
 {
 	using namespace YR::Spawn::Replay;
-	auto* font = BitFont::Instance;
-	if (!font || !font->InternalPTR || !BitText::Instance) return;
-	const auto g = MakeBarLayout(view.X, view.Y, view.Width, view.Height, font->field_1C);
-	if (!g.panel.width) return;
 	const auto rect = [](BarRect r) { return Rect(r.x, r.y, r.width, r.height); };
 	const auto border = DSurface::Build_Hicolor_Pixel(144, 128, 72);
 	const auto track = DSurface::Build_Hicolor_Pixel(40, 48, 40);
@@ -597,8 +654,8 @@ void Draw_Replay_Bar(Surface& hud, const Rect& view)
 	const auto panel = rect(g.panel);
 	hud.Fill_Rect(panel, DSurface::Build_Hicolor_Pixel(8, 12, 16));
 	hud.Draw_Rect(panel, border);
-	const bool canBack = bar.target < 0 && bar.frame > 0;
-	const bool canForward = bar.target < 0 && bar.frame < bar.last;
+	const bool canBack = bar.CanBack();
+	const bool canForward = bar.CanForward();
 	hud.Draw_Rect(rect(g.start), border);
 	hud.Draw_Rect(rect(g.back), canBack ? border : track);
 	hud.Draw_Rect(rect(g.pause), border);
@@ -660,16 +717,46 @@ void Draw_Replay_Bar(Surface& hud, const Rect& view)
 	font->SetShadowColor(shadow);
 	font->SetClipMode(clip);
 	font->SetBounds(&bounds);
+}
+
+void Draw_Replay_Bar(Surface& hud, const Rect& view, const YR::Spawn::Replay::BarState bar)
+{
+	using namespace YR::Spawn::Replay;
+	auto* font = BitFont::Instance;
+	if (!font || !font->InternalPTR || !BitText::Instance) return;
+	const auto g = MakeBarLayout(view.X, view.Y, view.Width, view.Height, font->field_1C);
+	if (!g.panel.width) return;
+	const auto& p = g.panel;
 #if defined(YR_X64_DX11)
-	YR::Tutorial::Mark(YR::Tutorial::Kind::Replay,{panel.X,panel.Y,panel.Width,panel.Height});
-	// Slot 11 lies between tooltip (10) and the cinema layers (12+).
-	// Publish in logical screen coordinates so zoom never scales the controls.
-	if (&hud != CompositeSurface)
-		YR::Display::Publish_Battle_Hud(panel.X, panel.Y, panel.Width, panel.Height, 11);
-	else
+	YR::Tutorial::Mark(YR::Tutorial::Kind::Replay,{p.x,p.y,p.width,p.height});
+	if (&hud != CompositeSurface) {
+		// Set_Battle_Hud borrows pixels until capture. Drawing on the shared
+		// HUD would let later messages and performance overlays overwrite them.
+		constexpr auto slot = YR::Display::BattleHud::ReplaySlot;
+		static thread_local std::unique_ptr<unsigned short[]> pixels;
+		static thread_local size_t capacity = 0;
+		const auto required = size_t(p.width) * p.height;
+		if (required > capacity) {
+			auto* next = new (std::nothrow) unsigned short[required];
+			if (!next) {
+				YR::Display::Set_Battle_Hud(nullptr, 0, {}, slot);
+				return;
+			}
+			pixels.reset(next);
+			capacity = required;
+		}
+		BSurface target(p.width, p.height, 2, pixels.get());
+		Paint_Replay_Bar(target, font, g.Local(), bar);
+		YR::Display::Set_Battle_Hud(pixels.get(), p.width * 2,
+			{p.x, p.y, p.x + p.width, p.y + p.height}, slot);
+		if (!(YR::Display::battleHud.mask & (1u << slot))) return;
+	} else
 #endif
-		TacticalMap->Register_Dirty_Area(panel - TacticalRect.TopLeft);
-	barLayout = g;
+	{
+		Paint_Replay_Bar(hud, font, g, bar);
+		TacticalMap->Register_Dirty_Area(Rect(p.x, p.y, p.width, p.height) - TacticalRect.TopLeft);
+	}
+	PublishBarLayout(g, bar);
 }
 } // namespace
 
@@ -768,6 +855,7 @@ Rect YR::PerfHud::Panel::Draw(Surface& destination, const Rect& view, int bottom
 #include "game/gpu_sprite_batch.h"
 #include "game/battle_view.h"
 #include "game/battle_capture.h"
+#include "game/render_pointer.h"
 #include "game/render_context.h"
 #include "game/cinema_frame.h"
 #include "game/ecs/view_transition.h"
@@ -1150,8 +1238,9 @@ void GScreenClass::Render(void)
 	const auto cinema = Begin_Cinema_Frame();
 	// A nested chrono render targets a temporary surface, never the user's
 	// screenshot or save preview. The primary is committed separately.
-	const auto capture = activeWorld && !DAT_00A9FA94
+	const auto capture = activeWorld && !DAT_00A9FA94 && !YR::Display::RenderContext::Changes()
 		? YR::Display::battleCapture.Begin() : YR::Display::BattleCapture::Stamp{};
+	YR::Display::HudPaintScope hudPaint(capture);
 	if (YR::Display::lightingPanel.ReadyToSave()) YR::Display::Save_Lighting_Settings();
 	const bool drawTactical = !FUN_0053BAE0() ||
 		!YR::Display::chronoCut.Fits(CompositeSurface->Get_Width(), CompositeSurface->Get_Height());
@@ -1226,6 +1315,9 @@ void GScreenClass::Render(void)
 		costSidebar.Stop();
 		FrameCost::Timer costForeground(FrameCost::Foreground);
 #endif
+#if defined(YR_X64_DX11)
+		YR::Display::PointerFrame hits(capture);
+#endif
 		TacticalMap->Render(CompositeSurface, redraw, DRAW_PASS_FOREGROUND);
 #if defined(YR_X64_DX11)
 	} else {
@@ -1242,12 +1334,19 @@ void GScreenClass::Render(void)
 	}
 
 	if (Buttons) Buttons->Draw_All(false);
+#if defined(YR_X64_DX11)
+	if (hudPaint.Current()) YR::Display::Record_Battlefield_Controls();
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if ((Map.IsTargettingMode!=SUPER_NONE || GameExtensions::Heading::Dragging() || GameExtensions::Heading::Forming()) && MouseCursor) {
 		const auto point=MouseCursor->Get_Mouse_Point();
 		GameExtensions::Heading::Guide(point.X,point.Y);
 	}
-	GameExtensions::DrawUI();
+#if defined(YR_X64_DX11)
+	// The temporary chrono target has no interactive HUD of its own.
+	if (!YR::Display::RenderContext::Changes() && (!activeWorld || hudPaint.Current()))
+#endif
+		GameExtensions::DrawUI();
 #endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1262,10 +1361,15 @@ void GScreenClass::Render(void)
 	Draw_Cinema_Frame(*hud, cinema);
 #endif
 	const int noteHeight = AresReleaseNote ? Draw_Release_Note(AresReleaseNote, *hud, view) : 0;
+#if defined(YR_X64_DX11)
+	const bool mainHud = hudPaint.Current();
+#else
+	constexpr bool mainHud = true;
 	YR::Spawn::Replay::ClearBarLayout();
-	if (YR::Spawn::Replay::bar.visible && YR::Spawn::Replay::Playing() && GameActive && ScenarioActive && TacticalActive && TacticalMap)
-		Draw_Replay_Bar(*hud, view);
-	if (GameActive && ScenarioActive && TacticalActive && TacticalMap) {
+#endif
+	if (mainHud && GameActive && ScenarioActive && TacticalActive && TacticalMap) {
+		if (YR::Spawn::Replay::bar.visible && YR::Spawn::Replay::Playing())
+			Draw_Replay_Bar(*hud, view, YR::Spawn::Replay::bar);
 		Draw_Mission_Page(*hud, view);
 		Draw_Brief_Panel(*hud, view);
 	}
@@ -1279,8 +1383,9 @@ void GScreenClass::Render(void)
 	}
 #endif
 #if defined(YR_X64_DX11)
-	if (YR::Display::lightingPanel.open && GameActive && ScenarioActive && TacticalActive && TacticalMap)
-		Draw_Lighting_Panel(view);
+	if (YR::Display::lightingPanel.open && activeWorld && TacticalMap) {
+		if (hudPaint.Current()) Draw_Lighting_Panel(view);
+	}
 	else if (YR::Display::battleHud.mask & (1u << YR::Display::BattleHud::LightingSlot))
 		YR::Display::Set_Battle_Hud(nullptr,0,{},YR::Display::BattleHud::LightingSlot);
 #endif

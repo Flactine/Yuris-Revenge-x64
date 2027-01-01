@@ -640,12 +640,13 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 		ResetPacing();
 	}
 
-	void UpdateBar()
+	YR::Spawn::Replay::BarState BarStateNow() const
 	{
 		using namespace YR::Spawn::Replay;
-		bar = {navigation.visible, paused && !navigation.Seeking(), Frame, navigation.last, fps, navigation.target,
-			CheckpointFrame(), checkpoint_failed};
+		return {navigation.visible && !navigation.restarting, paused && !navigation.Seeking(),
+			Frame, navigation.last, fps, navigation.target, CheckpointFrame(), checkpoint_failed};
 	}
+	void UpdateBar() { YR::Spawn::Replay::bar = BarStateNow(); }
 
 	// Skipped draws can hide a whole series of invalidations while replay
 	// simulation keeps its current generation. Retire presentation data
@@ -681,7 +682,9 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 	void Click()
 	{
 		using namespace YR::Spawn::Replay;
-		const auto hit = HitBar(Keyboard->MouseQX, Keyboard->MouseQY);
+		// Replay drains the keyboard directly, outside GadgetClass::Input.
+		const YR::Display::NativeHudPress click(true);
+		const auto hit = HitBar(Keyboard->MouseQX, Keyboard->MouseQY, BarStateNow());
 		if (hit.action == BarAction::Seek) {
 			SeekTo(Frame, hit.frame);
 		} else if (hit.action == BarAction::StepBack || hit.action == BarAction::StepForward) {
@@ -748,7 +751,7 @@ struct ReplayView : YR::Spawn::Replay::Controls {
 						if (frame > 0) YR::Spawn::Replay::SeekTo(Frame, frame);
 					} else if (plain == KN_H) {
 						nav.visible = !nav.visible;
-						YR::Spawn::Replay::ClearBarLayout();
+						YR::Spawn::Replay::InvalidateBarActions();
 						Map.Flag_To_Redraw();
 					} else if (plain == KN_HOME || plain == KN_END)
 						YR::Spawn::Replay::SeekTo(Frame, plain == KN_HOME ? 0 : nav.last);
@@ -1020,6 +1023,7 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 			nav.paused = replay_view.paused;
 			nav.overrideFPS = replay_view.overridden ? replay_view.fps : 0;
 			YR::Spawn::Replay::bar = {};
+			YR::Spawn::Replay::ClearBarLayout();
 			replay_view.initialized = false;
 			GameActive = false;
 			return true;

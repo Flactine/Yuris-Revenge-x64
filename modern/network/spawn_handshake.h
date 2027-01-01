@@ -55,6 +55,7 @@ class Handshake {
         add(cfg.unitCount);
         add(cfg.techLevel);
         add(cfg.bases);
+        add(!cfg.startWithConstructionYard ? 0u : (*cfg.startWithConstructionYard ? 2u : 1u));
         add(cfg.bridgeDestroy);
         add(cfg.crates);
         add(cfg.shortGame);

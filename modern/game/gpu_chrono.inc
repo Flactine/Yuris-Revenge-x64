@@ -35,8 +35,7 @@ bool Freeze_Chrono(Surface& source, int reservedRows)
         reservedRows < 0 || reservedRows >= bounds.Height || source.Bytes_Per_Pixel() != 2 ||
         source.Stride() != bounds.Width * 2 || DSurface::Get_Primary_Color_Mode() != COLORMODE_565) return false;
     const SpritePresentScope guard(&source);
-    if (!guard || (!batch.frameActive && (!Get_Game_D3D11_Device(batch.device, batch.context) ||
-        batch.device->GetFeatureLevel() < D3D_FEATURE_LEVEL_11_0 || !Hardware_Device()))) return false;
+    if (!guard || (batch.frameActive ? !batch.CanPublish() : !Game_Sprite_Capture_Device(false))) return false;
     if (batch.chrono) {
         // A failed flush still references the previous cut. Never freeze
         // that suffix into a second scene with nested replay dependencies.

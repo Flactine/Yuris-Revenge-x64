@@ -4,6 +4,8 @@
 #include "ecs/world_lifetime.h"
 #include "ecs/layer_mask.h"
 #include <algorithm>
+#include <memory>
+#include <new>
 
 namespace YR::Display {
 
@@ -24,6 +26,26 @@ class GroundView {
     static constexpr int Capacity = ECS::LayerMask::Capacity;
     static constexpr int Margin = 8 * 256; // Eight cells of camera travel.
     ECS::LayerMask outside;
+
+    // A sort, insertion or erase may move a slot. Don't pay to maintain a
+    // reverse index on each edit. Confirm one suggested ordinal against the
+    // live layer only when a mover actually enters the viewport. Two excluded
+    // occurrences in the same bucket are ambiguous, even for the same actor.
+    struct Reentry {
+        struct Hint { std::uint32_t epoch; int slot; };
+        static constexpr unsigned Buckets = 2048;
+        Hint hints[Buckets]{};
+        std::uint32_t epoch = 1;
+
+        Hint& At(int id) noexcept { return hints[unsigned(id) % Buckets]; }
+        void Remember(int id, int slot) noexcept
+        {
+            auto& hint = At(id);
+            hint = {epoch, hint.epoch == epoch ? -1 : slot};
+        }
+    };
+    std::unique_ptr<Reentry> reentry;
+    bool attempted = false;
     std::uint64_t lifetime{};
     int size = 0;
     bool populated = false, drawing = false;
@@ -102,6 +124,9 @@ public:
         right = std::int64_t(x) + width + Margin;
         bottom = std::int64_t(y) + height + Margin;
         outside.Clear(size);
+        // No table clearing per camera change. Never match a wrapped stamp.
+        if (reentry && !++reentry->epoch) reentry.reset();
+        attempted = false;
         return true;
     }
 
@@ -129,11 +154,11 @@ public:
             // slot that stopped the forward walk or cross it in reverse.
             if (visited && !(visited % Bits) && !more()) break;
             const int i = reverse ? --end : first++;
-            int x{}, y{};
-            if (!sample(i, x, y) || Contains(x, y)) {
+            int x{}, y{}, id{};
+            if (!sample(i, x, y, id) || Contains(x, y)) {
                 if (reverse) break;
                 reverse = true;
-            } else Exclude(i);
+            } else Exclude(i, id);
         }
         return true;
     }
@@ -141,8 +166,10 @@ public:
     // All excluded positions are outside [left,right) x [top,bottom).
     // A step into the travel margin can shrink this certificate without
     // changing a single slot. Use the axis with more room at corners.
-    // Once the object reaches the actual viewport, resume the native walk.
-    void Move(int x, int y, int newX, int newY) noexcept
+    // Entering the viewport reopens only a proven slot. Stale or ambiguous
+    // hints resume the native walk, without a second pass to find an object.
+    template<class SameSlot>
+    void Move(int x, int y, int newX, int newY, int id, SameSlot&& same) noexcept
     {
         if (!Populated() || Contains(x, y) || !Contains(newX, newY)) return;
         const auto dx = std::int64_t(newX) - viewport.x;
@@ -155,11 +182,35 @@ public:
         } else if (gapY >= 0) {
             if (dy < 0) top = std::int64_t(newY) + 1;
             else bottom = newY;
-        } else Reset();
+        } else {
+            if (reentry && id > 0 && lifetime == ECS::WorldLifetime()) {
+                auto& hint = reentry->At(id);
+                if (hint.epoch == reentry->epoch && unsigned(hint.slot) < unsigned(size) &&
+                    outside.Excluded(hint.slot) && same(hint.slot, size)) {
+                    outside.Include(hint.slot);
+                    hint = {};
+                    return;
+                }
+            }
+            Reset();
+        }
     }
 
-    void Exclude(int i) noexcept
+    void Move(int x, int y, int newX, int newY) noexcept
     {
+        Move(x, y, newX, newY, 0, [](int, int) { return false; });
+    }
+
+    void Exclude(int i, int id = 0) noexcept
+    {
+        // Allocate only on a keyed ECS exclusion, never in a position write.
+        if (id > 0) {
+            if (!reentry && !attempted) {
+                attempted = true;
+                reentry.reset(new (std::nothrow) Reentry);
+            }
+            if (reentry) reentry->Remember(id, i);
+        }
         outside.Exclude(i);
         populated = true;
     }

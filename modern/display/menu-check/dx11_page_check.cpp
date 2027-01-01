@@ -1407,6 +1407,42 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
                 unicode==L"\u76ee\u6807 \xD83D\xDE00[reset]",
                 "brief jump retains unavailable script glyphs and UTF16 pairs");
         }
+        {
+            bool busy=false, current=true, changed=false;
+            YR::Text::BriefFormat guarded;
+            guarded.Add(0,L"[var=external]",[](auto name,auto& slot) { slot.external.assign(name); });
+            {
+                YR::Text::BriefPaintScope outer(busy);
+                Check(bool(outer) && busy,"brief outer paint owns the panel");
+                const bool accepted=guarded.Refresh([&](const auto&,int& value) {
+                    YR::Text::BriefPaintScope nested(busy);
+                    Check(!nested && busy,"brief variable callback cannot reenter panel writes");
+                    value=19;
+                    return true;
+                },[&] { return current; },changed);
+                Check(accepted && changed && guarded.slots[0].value==19,
+                    "brief non-reentrant variable refresh publishes its value");
+                Check(!guarded.Refresh([&](const auto&,int&) {
+                    // Model disconnect/reconfiguration freeing the borrowed slot.
+                    guarded.slots.clear();
+                    guarded.slots.shrink_to_fit();
+                    current=false;
+                    return true;
+                },[&] { return current; },changed) && guarded.slots.empty(),
+                    "brief invalidation returns before writing a revoked slot");
+            }
+            Check(!busy,"brief paint ownership is released after rejection");
+            int value=7, nativeReads=0;
+            YR_BriefVariablesV1 revoked{sizeof(revoked),
+                +[](const uint16_t*,int32_t* out) -> int32_t { *out=123; return 1; }};
+            Check(!YR::Text::ReadBriefVariable(&revoked,YR_BRIEF_NATIVE_CREDITS,value,
+                [&](bool,int32_t&) { ++nativeReads; return true; },[] { return false; }) &&
+                value==7 && !nativeReads,"brief revoked callback cannot publish its result");
+            revoked.read=+[](const uint16_t*,int32_t*) -> int32_t { return 0; };
+            Check(!YR::Text::ReadBriefVariable(&revoked,YR_BRIEF_NATIVE_FRAME,value,
+                [&](bool,int32_t&) { ++nativeReads; return true; },[] { return false; }) &&
+                value==7 && !nativeReads,"brief revoked callback cannot enter native fallback");
+        }
         YR::Text::BriefFormat external;
         {
             YR::Text::BriefFormat adapted;

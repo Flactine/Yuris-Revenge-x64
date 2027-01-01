@@ -1019,7 +1019,8 @@ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, char *command_line, int comm
 		// the client's profile. Claim the instance before creating the window.
 		auto& preferences = YR::Spawn::clientOptions;
 		preferences = YR::Spawn::ClientOptions::Read(YR::Spawn::Enabled(),
-			Options.ScreenWidth, Options.ScreenHeight);
+			Options.ScreenWidth, Options.ScreenHeight, YR::Spawn::commandLineWindowed);
+		WindowedMode = preferences.windowed;
 		YR::Spawn::secondaryInstance = !YR::Spawn::gameOutputs.Claim();
 		const auto claim = YR::Spawn::secondaryInstance && !preferences.skipCreateAppMutex
 			? YR::Spawn::InstanceResult::AlreadyRunning

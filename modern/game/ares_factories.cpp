@@ -283,6 +283,7 @@ void Clone(HouseClass &owner, TechnoTypeClass const &type)
         if (!copy || copy->Fetch_RTTI() != type.Fetch_RTTI()) copy = &type;
         auto *obj = static_cast<TechnoClass *>(copy->Create_One_Of(&owner));
         if (!obj) continue;
+        AresRequirements::ApplySpyTraining(owner, *obj);
         GameExtensions::Modules::CloneStrength(*source.Class,*obj);
         if (source.Exit_Object(obj, CELL_NONE) != 2) delete obj;
     }

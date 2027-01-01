@@ -421,8 +421,11 @@ static void SpawnPreferenceChecks()
     bool taunts = true;
     prefs.ApplyCommunication(muted, taunts);
     Check(!muted[0] && !muted[7] && taunts && !prefs.allowTaunts && prefs.mpDebug &&
-        prefs.showDebug && !prefs.frameless && !prefs.disableEdgeScrolling,
+        prefs.showDebug && !prefs.windowed && !prefs.frameless && !prefs.disableEdgeScrolling,
         "MD initializes chat masks and preserves unspecified taunts and window style");
+    const auto forcedWindow = ClientOptions::Read(true, w, h, true);
+    Check(forcedWindow.windowed && forcedWindow.frameless && !ClientOptions::Read(false, w, h).windowed,
+        "-WIN respects the local border option, unconfigured launch defaults to fullscreen");
     Check(CreateDirectoryW(L"Resources", nullptr) &&
         WritePrivateProfileStringA("Settings", "SettingsFile", "ra2mo.ini", defs) &&
         WritePrivateProfileStringA("Options", "QuickExit", "yes", mo) &&
@@ -460,7 +463,13 @@ static void SpawnPreferenceChecks()
     prefs.ApplyCommunication(muted, taunts);
     Check(muted[0] && !taunts && prefs.allowChat && prefs.disableEdgeScrolling &&
         prefs.forceMultiplayer && prefs.writeStatistics && !prefs.mpDebug &&
-        prefs.frameless && w == 1920 && h == 1080, "custom client uses its own flags and Debug takes precedence");
+        prefs.windowed && prefs.frameless && w == 1920 && h == 1080, "custom client uses its own flags and Debug takes precedence");
+    const auto forcedFull = ClientOptions::Read(true, w, h, false);
+    Check(!forcedFull.windowed && !forcedFull.frameless,
+        "-FULLSCREEN overrides the customized window setting");
+    Check(WritePrivateProfileStringA("Video", "NoWindowFrame", "no", mo), "set framed window");
+    const auto framed = ClientOptions::Read(true, w, h);
+    Check(framed.windowed && !framed.frameless, "framed window remains independently selectable");
     Check(prefs.quickExit, "spawner enables QuickExit from the selected client profile");
     Check(prefs.dumpTypes, "spawner enables rule dump from client debug preferences");
     SpawnDumpChecks();
@@ -694,10 +703,12 @@ static void SpawnConfigChecks()
     Check(parse("\xef\xbb\xbf[Settings]\r\nScenario=spawnmap.ini\r\nName=\xe7\x8e\xa9\xe5\xae\xb6\r\n"
                 "PlayerCount=1\nSide=1\nColor=2\nAIPlayers=2\nSeed=-1\nGameSpeed=1\nShortGame=True\n"
                 "Credits=15000\nTechLevel=8\nUnitCount=5\nMCVRedeploy=no\nCrates=Yes\n"
+                "StartInMultiplayer.WithConst=yes\n"
                 "[HouseHandicaps]\nMulti2=2\nMulti3=0\n[HouseCountries]\nMulti2=0\nMulti3=2\n"
                 "[HouseColors]\nMulti2=0\nMulti3=5\nMulti4=9\n[Multi1_Alliances]\nHouseAllyTwo=1\n"
                 "[Multi2_Alliances]\nHouseAllyOne=0\n[SpawnLocations]\nMulti1=0\nMulti2=1") &&
         cfg.mode == Mode::Skirmish && cfg.seed == UINT32_MAX && cfg.aiPlayers == 2 &&
+        cfg.startWithConstructionYard == true &&
         cfg.gameSpeed == 1 && cfg.shortGame && cfg.crates && !cfg.mcvRedeploy && cfg.credits == 15000 &&
         cfg.unitCount == 5 && cfg.techLevel == 8 && !wcscmp(cfg.name, L"\u73a9\u5bb6") &&
         cfg.slots[0].country == 1 && cfg.slots[0].color == 2 && cfg.slots[0].start == 0 &&

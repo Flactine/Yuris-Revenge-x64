@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <vector>
+#include "../ecs/range_view.h"
 class BuildingTypeClass;
 class HouseClass;
 class Cell;
@@ -26,9 +27,13 @@ struct Coverage {
 struct DisplayLayer {
     int type=-1,owner=-1,updated{},x{},y{},w{},h{};
     std::vector<unsigned char> tiles;
-    std::vector<int> visible;
+    std::vector<YR::ECS::RangeTile> visible;
+    std::size_t boundaries{};
+    YR::ECS::RangeAudience audience{};
+    void Outline(const Coverage& bounds);
 };
-const DisplayLayer& Preview(HouseClass& owner,BuildingTypeClass& target,int x,int y,int w,int h,int refresh);
+const DisplayLayer& Preview(HouseClass& owner, BuildingTypeClass& target, int x, int y, int w, int h,
+    int refresh, YR::ECS::RangeAudience audience);
 void Project(Coverage&,const HouseClass&,const BuildingTypeClass&,int x,int y,int w,int h);
 bool Direct(int x,int y);
 void PrepareGrid(const HouseClass&,const BuildingTypeClass&,int x,int y);

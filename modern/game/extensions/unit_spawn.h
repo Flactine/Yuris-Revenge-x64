@@ -2,12 +2,14 @@
 #pragma once
 #include <cstdint>
 class TechnoClass;
+class FootClass;
 class AircraftClass;
 class HouseClass;
 class TechnoTypeClass;
 class BuildingClass;
 class BuildingTypeClass;
 class Cell;
+class Coord;
 struct YR_SidebarConfigV2;
 struct IStream;
 struct YR_UnitSpawnDisplayV1;
@@ -16,6 +18,10 @@ namespace YR::ECS { class ObjectTurn; }
 namespace GameExtensions::Units {
 inline const TechnoClass* restoringPassenger=nullptr;
 bool WaitingForMagazine(AircraftClass&);
+// Cargo keeps the external payload linked for save/load, transport death and
+// damage. Cabin capacity and passenger pips count only seated riders.
+int CabinLoad(const TechnoClass& host,bool bySize);
+bool HoverBoarding(const FootClass& host);
 void DeathOwner(TechnoClass&,HouseClass*);
 void HiddenDeath(TechnoClass&);
 void ForgetDeath(TechnoClass&);
@@ -36,7 +42,7 @@ bool UndoHub(bool all);
 using HubPreview=void (*)(const BuildingTypeClass&,const Cell&,bool);
 void PreviewHub(const Cell&,HubPreview);
 using HubStatus=void (*)(const BuildingTypeClass&,const Cell&,bool,int64_t,int,const YR_UnitSpawnDisplayV1&);
-using HubLink=void (*)(const TechnoClass&,const TechnoClass&,const YR_UnitSpawnDisplayV1&);
+using HubLink=void (*)(const Coord&,const Coord&,const YR_UnitSpawnDisplayV1&);
 void DrawHubs(HubStatus,HubLink);
 inline bool planningHub{};
 void ForgetHub(const BuildingClass&);

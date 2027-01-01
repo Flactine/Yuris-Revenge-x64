@@ -304,7 +304,7 @@ InfantryClass::InfantryClass(InfantryTypeClass const * type, HouseClass * house)
 #endif
 	unknown_int_6E8(2)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	, AutoDeployCell(0), AutoDeployOwner(-1), AutoDeployDeadline(0), DeployMs(0), DeploySample(0)
+	, YR_RAW_LINK(AutoDeployCell)(0), AutoDeployOwner(-1), AutoDeployDeadline(0), DeployMs(0), DeploySample(0)
 	, CaptureFrames(0), CaptureBegan(0), CaptureBy(-1), CaptureSite(-1), CaptureFrom(-1)
 #endif
 {
@@ -3594,7 +3594,12 @@ not_engineer_building:
 				bool try_enter = true;
 				if (object->Is_Foot()) {
 					FootClass const * foot = (FootClass const *)object;
-					if ((foot->Team != NULL && !foot->Team->Class->IsLoadable) || foot->Locomotion->Is_Moving()) {
+					if ((foot->Team != NULL && !foot->Team->Class->IsLoadable) ||
+						(foot->Locomotion->Is_Moving()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						&& !GameExtensions::Units::HoverBoarding(*foot)
+#endif
+					)) {
 						action = ACTION_NO_ENTER;
 						try_enter = false;
 					}

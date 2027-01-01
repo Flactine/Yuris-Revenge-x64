@@ -22,6 +22,7 @@
 #include "game/world_geometry.h"
 #include "game/battle_capture.h"
 #include "game/ecs/mobile_projection.h"
+#include "game/ecs/tactical_markers.h"
 #include "game/performance_hud.h"
 #include "game/frame_cost.h"
 #include "render_budget.h"
@@ -90,7 +91,7 @@ struct ScreenshotRequest {
 class BattlePaint {
     BattleOverlayExchange& exchange;
     BattleOverlayExchange::Ticket overlay{};
-    BattleCapture::Stamp source{};
+    BattleCapture::OutputStamp source{};
     CursorMotion motion;
     SIZE logical{}, client{};
 
@@ -108,7 +109,8 @@ public:
         if (overlay || bounds.cx <= 0 || bounds.cy <= 0) return false;
         overlay = exchange.Capture(epoch, size, hud, cursor);
         if (!overlay) return false;
-        source = battleCapture.Read();
+        source = battleCapture.Output();
+        exchange.Retain(overlay,epoch,source.pixels.revision);
         logical = size;
         client = bounds;
         if (cursor.indices && cursor.palette && cursor.width && cursor.height)
@@ -118,9 +120,11 @@ public:
 
     bool Current(BattleOverlayEpoch epoch, SIZE size, SIZE bounds) const noexcept
     {
-        return source == battleCapture.Read() && size.cx == logical.cx && size.cy == logical.cy &&
+        return source == battleCapture.Output() && size.cx == logical.cx && size.cy == logical.cy &&
             bounds.cx == client.cx && bounds.cy == client.cy && exchange.Current(overlay, epoch);
     }
+
+    BattleCapture::OutputStamp Source() const noexcept { return source; }
 
     bool Dispatch(BattlePaint& pending) noexcept
     {
@@ -136,8 +140,7 @@ public:
 
     void ReleaseLayers() noexcept
     {
-        if (!overlay) return;
-        exchange.Cancel(std::exchange(overlay, {}));
+        if (overlay) exchange.Cancel(std::exchange(overlay, {}));
         // If the draw never took the last point, polling may have suppressed
         // a paint request. Close the old sequence before asking for another.
         if (motion.Opened()) {
@@ -169,6 +172,10 @@ struct GameDisplay {
         bool finishing{};
         bool crossTick{};
         unsigned started{}, completed{}, discarded{}, passed{}, inputs{};
+        struct Returns {
+            unsigned notBusy{}, busy[unsigned(BattleBarrier::Count)]{};
+            unsigned At(BattleBarrier at) const noexcept { return busy[unsigned(at)]; }
+        } returns;
     } overlap{overlayFrame, presenter};
     struct OverlayStats {
         unsigned released{}, fallback{}, composed{}, retries{};
@@ -205,6 +212,8 @@ struct GameDisplay {
     bool presented = false;
     bool deferBattle = false;
     SIZE presentedClient{}, presentedLogical{};
+    BattleCapture::OutputStamp queuedOutput{};
+    std::uint64_t queuedOutputTicket{};
     bool gpuMenu = false;
     bool loadingPresentation = false;
     bool allowUpscale = true;
@@ -290,7 +299,10 @@ void Stage_Battle_Hud(GameDisplay& game) noexcept
         return;
     }
     const auto hud = BattleHudView::Current();
-    if (game.overlayFrame.Stage(OverlayEpoch(), hud.logical, hud)) {
+    const auto epoch=OverlayEpoch();
+    if (game.overlayFrame.Retained() && !game.overlayFrame.Active() &&
+        !game.overlayFrame.Matches(epoch,battleCapture.Read().revision)) game.overlayFrame.Retire();
+    if (game.overlayFrame.Stage(epoch, hud.logical, hud)) {
         ++game.overlays.staged;
         game.overlays.copied += game.overlayFrame.StagedBytes();
         YR_VXL_ADD(overlay_staged, 1);
@@ -405,7 +417,12 @@ void Finish_Pending_Frame(GameDisplay& game, bool discard) noexcept
     if (!Display_Thread() || stopPending || !game.presenter.Has_Queued_Present()) return;
     const DisplayOperation operation;
     const HWND window = game.window;
+    const auto output = game.queuedOutput;
+    const bool ownsOutput = game.queuedOutputTicket == game.presenter.Queued_Ticket() &&
+        game.presenter.Queued_Frame_Current();
+    game.queuedOutputTicket = 0;
     const HRESULT result = game.presenter.Finish_Queued_Present(discard);
+    if (result==S_OK || discard || !ownsOutput || !battleCapture.TracksHud()) game.overlayFrame.Retire();
     if (stopPending || !window || game.window != window) return;
     if (result == E_ABORT) {
         baseDirty.Invalidate();
@@ -413,6 +430,8 @@ void Finish_Pending_Frame(GameDisplay& game, bool discard) noexcept
         return;
     }
     if (result == S_OK) {
+        if (ownsOutput) battleCapture.Presented(output,
+            UncoveredBattle() && !game.loadingPresentation && !game.fullscreen.active);
         game.lastFailure = S_OK;
         return;
     }
@@ -568,19 +587,25 @@ HRESULT Compose_Battle(GameDisplay& game, BattlePaint& paint, PendingSceneCompos
     return result;
 }
 
-void Finish_Overlapped_Battle(GameDisplay& game, bool cancel) noexcept
+void Finish_Overlapped_Battle(GameDisplay& game, bool cancel, BattleBarrier at) noexcept
 {
     auto& pending = game.overlap;
     if (!pending.raster || pending.finishing) return;
     const DisplayOperation operation;
     pending.finishing = true;
     const auto window = game.window;
+    const auto output = pending.Source();
     RECT bounds{};
     cancel = cancel || !window || !CanDelayBattlePaint() ||
         !Battle_Paint_Current(game, pending, game.presentedLogical, game.presentedClient) ||
         IsIconic(window) || !GetClientRect(window, &bounds) ||
         game.presentedClient.cx != bounds.right - bounds.left || game.presentedClient.cy != bounds.bottom - bounds.top;
     PendingSceneComposition composite{};
+    // Only this exact owner reached the collection point. An old ticket,
+    // an already returned task and a nested message must not count twice.
+    // Busy is an observation before Collect, not a measurement of wait time.
+    if (game.presenter.World_Raster_Busy()) ++pending.returns.busy[unsigned(at)];
+    else ++pending.returns.notBusy;
     HRESULT result = pending.raster.Collect(composite, cancel);
     if (result == S_OK && !cancel && !stopPending && game.window == window) {
         ++game.overlays.rasterized;
@@ -602,7 +627,9 @@ void Finish_Overlapped_Battle(GameDisplay& game, bool cancel) noexcept
     }
     pending.ReleaseLayers();
     pending.finishing = false;
+    if (cancel || (result==S_OK && !stopPending)) game.overlayFrame.Retire();
     if (result == S_OK && !cancel && !stopPending) {
+        if (game.window == window) battleCapture.Presented(output, true);
         ++pending.completed;
         YR_VXL_ADD(overlap_completed, 1);
         game.lastFailure = S_OK;
@@ -623,12 +650,14 @@ void Finish_Overlapped_Battle(GameDisplay& game, bool cancel) noexcept
         game.lastFailure = result;
         // Retry at most once, without another asynchronous handoff. Never
         // enter the window pump from a CPU access or a teardown barrier.
-        if (!cancel && !battleFrameOpen && UncoveredBattle()) {
+        if (!cancel && !battleFrameOpen && UncoveredBattle() && (game.recovery.rebuild ||
+            (output==battleCapture.Output() && game.overlayFrame.Matches(OverlayEpoch(),output.pixels.revision)))) {
             ++game.overlays.retries;
             YR_VXL_ADD(overlay_retry, 1);
             Present_Game_Window(window);
         }
     }
+    if (!battleCapture.TracksHud()) game.overlayFrame.Retire();
 }
 
 using BattleStage = BattlePresentTicket::Stage;
@@ -647,7 +676,8 @@ BattlePresentTicket Pending_Battle_Work() noexcept
     return {};
 }
 
-void End_Battle_Work(BattlePresentTicket work, BattleEnd action) noexcept
+void End_Battle_Work(BattlePresentTicket work, BattleEnd action,
+    BattleBarrier at = BattleBarrier::Other) noexcept
 {
     if (!work || work != Pending_Battle_Work()) return;
     const bool discard = action == BattleEnd::Discard || stopping || stopPending || !UncoveredBattle() ||
@@ -675,7 +705,7 @@ void End_Battle_Work(BattlePresentTicket work, BattleEnd action) noexcept
         }
         break;
     case BattleStage::Raster:
-        Finish_Overlapped_Battle(display, discard);
+        Finish_Overlapped_Battle(display, discard, at);
         break;
     case BattleStage::Flip:
         Finish_Pending_Frame(display, discard);
@@ -742,7 +772,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         ~EndGeometry() { stage.Cancel(ticket); }
     } staged{game.geometry, game.geometry.Ticket()};
     if (!BattleOwnsPresent() || game.screenshot || (staged.ticket && (!battleCapture.FitReady() || !game.geometry.Current()))) {
-        game.overlayFrame.DropPending();
+        if (!game.overlayFrame.Retained()) game.overlayFrame.DropPending();
         game.geometry.Cancel(staged.ticket);
     }
     // Host publishes the new input mapping only on a successful paint.
@@ -760,7 +790,14 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     SIZE logical{};
     bool frameAllowUpscale = true;
     unsigned menuDrawn = 0;
+    BattleCapture::OutputStamp submittedOutput{};
     const auto drawOnce = [&](bool allowDetach, bool& retryLocked) -> HRESULT {
+        submittedOutput = battleCapture.Output();
+        auto& exchange=game.overlayFrame;
+        if (exchange.Retained() && !exchange.Matches(OverlayEpoch(),submittedOutput.pixels.revision))
+            exchange.Retire();
+        const bool replay=exchange.Retained();
+        if (!allowDetach && !replay) return E_ABORT;
         // A retry after device loss cannot accept pixels from the failed draw.
         if (game.screenshot) {
             game.screenshot->copied = false;
@@ -826,7 +863,11 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             };
             // Capture the last overlays before transferring the world. Menus,
             // video and readback retain their original draw order.
-            if (allowDetach && !tutorial.mask && UseSealedFrame() && BattleOwnsPresent() && !showRadar && !screen.active &&
+            if (replay && (page || screen.active || showRadar || game.loadingPresentation || !UncoveredBattle())) {
+                result=E_ABORT;
+                return;
+            }
+            if (!replay && allowDetach && !tutorial.mask && UseSealedFrame() && BattleOwnsPresent() && !showRadar && !screen.active &&
                 !game.loadingPresentation && !game.screenshot && !page) {
                 POINT origin{};
                 const auto cursor = Get_Game_Cursor(&origin);
@@ -878,7 +919,15 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
                         game.radar.traced = true;
                     }
                 }
-                result = Draw_Hud_Layer(game, currentHud(), false);
+                if (replay) {
+                    // A retry reborrows the base and samples the current pointer.
+                    // Use only the immutable layers reserved for this primary.
+                    const auto epoch=OverlayEpoch();
+                    const auto ticket=exchange.Replay(epoch,submittedOutput.pixels.revision,logical);
+                    result=exchange.Submit(ticket,epoch,[&](const BattleHudView& sealed,const CursorView&,SIZE) {
+                        return Draw_Hud_Layer(game,sealed,false);
+                    });
+                } else result = Draw_Hud_Layer(game, currentHud(), false);
                 if (result != S_OK) return;
                 if (screen.active) {
                     ID3D11Device* device;
@@ -958,7 +1007,8 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
             }
         });
         if (read) {
-            if ((cover != battleCapture.CoverRevision() || viewport != battleCapture.Viewport()) && SUCCEEDED(result)) {
+            if ((cover != battleCapture.CoverRevision() || viewport != battleCapture.Viewport() ||
+                (replay && submittedOutput != battleCapture.Output())) && SUCCEEDED(result)) {
                 baseDirty.Invalidate();
                 Request_Cursor_Present();
                 return E_ABORT;
@@ -1047,10 +1097,13 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     HRESULT result = game.recovery.rebuild ? S_FALSE : present(allowQueue);
     if (stopPending || game.window != window) return {};
     if (result == Dx11Presenter::Queued) {
+        game.queuedOutput = submittedOutput;
+        game.queuedOutputTicket = game.presenter.Queued_Ticket();
         // The source dimensions are only known after the borrow. Never
         // change mouse mapping on the strength of a refused submission.
         if (game.presentedLogical.cx == logical.cx && game.presentedLogical.cy == logical.cy) return {};
         result = game.presenter.Finish_Queued_Present();
+        game.queuedOutputTicket = 0;
         if (stopPending || game.window != window) return {};
     }
     if (game.recovery.rebuild || Lost_Presenter(game, result)) {
@@ -1099,6 +1152,10 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
         if (result == S_OK) result = present(false);
         if (stopPending || game.window != window) return {};
     }
+    // A host without a tactical capture has no persistent primary identity.
+    // Keep a lease there only for a synchronous retry or an unfinished job.
+    if (result==S_OK || (!battleCapture.TracksHud() && !game.overlap.raster))
+        game.overlayFrame.Retire();
     if (result == E_ABORT && !game.recovery.rebuild) {
         baseDirty.Invalidate();
         Request_Cursor_Present();
@@ -1141,7 +1198,7 @@ SIZE Present_Game_Frame(void* context, HWND window, SIZE client, const WindowPre
     if (result == S_OK && viewport == battleCapture.Viewport()) {
         game.presentedClient = client;
         game.presentedLogical = logical;
-        battleCapture.Presented(viewport,
+        battleCapture.Presented(submittedOutput,
             UncoveredBattle() && !game.loadingPresentation && !game.fullscreen.active);
     }
     if (!game.presented && result == S_OK) {
@@ -1181,6 +1238,7 @@ void Cover_Battle_Presentation() noexcept
     battleCapture.Cover();
     End_Battle_Work(Pending_Battle_Work(), BattleEnd::Discard);
     display.overlayFrame.DropPending();
+    display.overlayFrame.Retire();
     Clear_Battle_Shake();
     baseDirty.Invalidate();
     Request_Cursor_Present();
@@ -1793,6 +1851,14 @@ void Configure_Battle_Renderer(unsigned width,unsigned height)
 }
 #endif
 
+std::uint64_t Game_Sprite_Capture_Device(bool independent) noexcept
+{
+    // A lost presenter can remain published until the next window paint.
+    // Its generation alone does not authorize more scene recording.
+    if (!Display_Thread() || stopPending || stopping || !display.window || display.recovery.rebuild) return 0;
+    return display.presenter.Sprite_Capture_Device(independent);
+}
+
 bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept
 {
     Cancel_Battle_Raster();
@@ -1869,15 +1935,32 @@ void Stop_Game_Display() noexcept
     if (overlap.started) {
         DebugLog::Write("world-overlap: started=%u completed=%u discarded=%u passed=%u inputs=%u",
             overlap.started, overlap.completed, overlap.discarded, overlap.passed, overlap.inputs);
+        const auto& reason = overlap.returns;
+        DebugLog::Write("world-collect: not_busy=%u busy_cpu=%u busy_simulation=%u busy_observer=%u "
+            "busy_commands=%u busy_pacing=%u busy_unlock=%u busy_handoff=%u busy_input=%u busy_scene=%u busy_other=%u",
+            reason.notBusy, reason.At(BattleBarrier::CpuAccess), reason.At(BattleBarrier::Simulation),
+            reason.At(BattleBarrier::Observer), reason.At(BattleBarrier::Commands), reason.At(BattleBarrier::Pacing),
+            reason.At(BattleBarrier::Unlock), reason.At(BattleBarrier::Handoff), reason.At(BattleBarrier::Input),
+            reason.At(BattleBarrier::Scene), reason.At(BattleBarrier::Other));
+        overlap.returns = {};
         overlap.started = overlap.completed = overlap.discarded = overlap.passed = overlap.inputs = 0;
     }
     publishedDisplay.store(0, std::memory_order_release);
     if (ECS::mobileProjection) ECS::mobileProjection->Retire();
-    const auto mobile = std::exchange(ECS::mobileProjectionTotals, ECS::MobileProjectionTotals{});
-    if (mobile.sampled) {
-        DebugLog::Write("world-mobile: sampled=%llu prepared=%llu cached=%llu reused=%llu reused_cached=%llu",
-            mobile.sampled, mobile.prepared, mobile.cached, mobile.reused, mobile.reusedCached);
+    if (ECS::tacticalMarkers) ECS::tacticalMarkers->Reset();
+    const auto markers = std::exchange(ECS::tacticalMarkerTotals, ECS::TacticalMarkerTotals{});
+    if (markers.passes) {
+        DebugLog::Write("world-markers: passes=%llu visited=%llu skipped=%llu wake_misses=%llu",
+            markers.passes, markers.visited, markers.skipped, markers.wakeMisses);
     }
+    const auto reportProjections = [](const char* label, ECS::MobileProjectionTotals& totals) {
+        const auto sample = std::exchange(totals, ECS::MobileProjectionTotals{});
+        if (sample.sampled)
+            DebugLog::Write("%s: sampled=%llu prepared=%llu cached=%llu reused=%llu reused_cached=%llu",
+                label, sample.sampled, sample.prepared, sample.cached, sample.reused, sample.reusedCached);
+    };
+    reportProjections("world-mobile", ECS::mobileProjectionTotals);
+    reportProjections("world-effects", ECS::effectProjectionTotals);
     const auto geometry = std::exchange(RasterBins::stagedCounts, RasterBins::StagedCounts{});
     if (geometry.staged) {
         DebugLog::Write("world-geometry: staged=%llu ready=%llu late=%llu layout_changed=%llu",
@@ -1938,6 +2021,8 @@ void Stop_Game_Display() noexcept
     display.presented = false;
     display.presentedClient = {};
     display.presentedLogical = {};
+    display.queuedOutput = {};
+    display.queuedOutputTicket = 0;
     display.deferBattle = false;
     display.overlap.crossTick = false;
     display.gpuMenu = false;
@@ -2059,7 +2144,7 @@ BattlePresentScope::BattlePresentScope(bool enabled, BattlePresentTail* previous
     const bool prepare = enabled && previous && previous->received && Can_Overlap_Battle_Raster(previous->work);
     if (!prepare && previous && *previous) {
         const auto before = displayGeneration;
-        previous->Finish();
+        previous->Finish(BattleBarrier::Input);
         if (before != displayGeneration) return;
     }
     if (!stopPending && enabled && display.window && !battleFrameOpen &&
@@ -2083,7 +2168,8 @@ void Cancel_Battle_Raster() noexcept
     // Urgent CPU access only needs the borrowed context/command storage.
     // Do not draw, consume geometry or call Present from this barrier.
     if (Display_Thread() && display.overlap.raster)
-        End_Battle_Work({BattleStage::Raster, displayGeneration, display.overlap.raster.Serial()}, BattleEnd::Discard);
+        End_Battle_Work({BattleStage::Raster, displayGeneration, display.overlap.raster.Serial()},
+            BattleEnd::Discard, BattleBarrier::CpuAccess);
 }
 
 void Finish_Battle_Present() noexcept
@@ -2115,13 +2201,13 @@ bool BattlePresentTail::PassTo(BattlePresentTail& next) noexcept
     return true;
 }
 
-void BattlePresentTail::Finish() noexcept
+void BattlePresentTail::Finish(BattleBarrier at) noexcept
 {
     if (!work || !Display_Thread()) return;
     // Consume before a draw can pump nested events. A screenshot, load or
     // redraw may have retired this job and queued a different one.
     received = false;
-    End_Battle_Work(std::exchange(work, {}), BattleEnd::Complete);
+    End_Battle_Work(std::exchange(work, {}), BattleEnd::Complete, at);
 }
 
 void BattlePresentScope::Present(BattlePresentTail* tail) const

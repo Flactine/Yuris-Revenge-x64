@@ -19,7 +19,12 @@ endif()
 if(imports MATCHES "d3dcompiler(_[0-9]+)?[.]dll")
     message(FATAL_ERROR "Unexpected runtime shader compiler dependency in ${IMAGE}")
 endif()
-if(MEDIA)
+if(STATIC_MEDIA)
+    # Inspect both normal and delayed import tables after the final link.
+    if(imports MATCHES "[ \t](lib)?(avcodec|avformat|avutil|swscale|swresample|avfilter|avdevice|postproc)(-[0-9]+)?[.]dll[\r\n]")
+        message(FATAL_ERROR "Static FFmpeg build still imports ${CMAKE_MATCH_0}")
+    endif()
+elseif(MEDIA)
     # Check each of the five SDK components before accepting the image.
     string(FIND "${imports}" "section contains the following delay load imports:" offset)
     if(offset LESS 0)

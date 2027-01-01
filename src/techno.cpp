@@ -58,6 +58,7 @@
 #include "game/extensions/drop_crate.h"
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/yrpp_b_native.h"
+#include "bitfont.h"
 #include "game/extensions/yrpp_b2_settled.inc"
 #include "game/extensions/yrpp_b2_intent.inc"
 #include "game/extensions/yrpp_b2_radar.inc"
@@ -133,6 +134,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "game/view_cull.h"
 #include "game/ecs/progress_view.h"
 #include "game/ecs/foreground_view.h"
+#include "game/ecs/tactical_markers.h"
 #include "game/draw_projection.h"
 #include "game/render_actor.h"
 #include <memory>
@@ -144,6 +146,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #if defined(YR_X64_DX11)
 #include "game/ui_tutorial.h"
 #endif
+#include "game/render_links.h"
 #include "game/ecs/pip_view.h"
 #include "game/ecs/selection_view.h"
 #endif
@@ -201,6 +204,10 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "session.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/observer_visibility.h"
+#if defined(YR_X64_DX11)
+#include "game/pointer_sight.h"
+#include "game/common_space.h"
+#endif
 #endif
 #include "shapeset.h"
 #include "slavemgr.h"
@@ -618,7 +625,11 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	QueuedVoiceSoundController.Init();
 	QueuedVoiceIndex = -1;
 	PlayingVoiceIndex = -1;
+#if defined(YR_X64_DX11)
+	if (Technos.Add(this)) YR::ECS::TacticalMarkers::Appended(Technos.Count() - 1, this);
+#else
 	Technos.Add(this);
+#endif
 	HousePtrTracker.Add(this);
 	AbstractFlags |= 1;
 	InitialOwner = house;
@@ -849,6 +860,14 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 
 	TechnoClass * techno = (target->AbstractFlags & 1) ? (TechnoClass *)target : NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Check weapon-specific attached effects when choosing the pair, not
+	// just after selection in Can_Fire. A missing mark may require the
+	// other gun in the current stage even if its armor and AA flags match.
+	const auto selectable = [&](const WeaponTypeClass& w, int slot) {
+		return (!GameExtensions::Battle::Enabled(YR_B_SPECIAL_RULE) ||
+			GameExtensions::Battle::Special::Allowed(*this,target,w,slot,false)) &&
+			(!techno || GameExtensions::Obs::PAE::EffectsAllow(this,techno,w));
+	};
     if (target->Fetch_RTTI()==RTTI_CELL) {
         const auto* cell=static_cast<const CellClass*>(target);
         const auto* wall=cell->Overlay!=OVERLAY_NONE ? OverlayTypes[cell->Overlay] : nullptr;
@@ -896,8 +915,7 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 		const auto eligible = [&](const WeaponTypeClass& w, int slot) {
 			return w.Bullet && w.WarheadPtr && (!airborne || w.Bullet->IsAntiAircraft)
 				&& w.WarheadPtr->Versus(techno->TClass->Armor) != 0.0
-				&& (!GameExtensions::Battle::Enabled(YR_B_SPECIAL_RULE) ||
-					GameExtensions::Battle::Special::Allowed(*this,target,w,slot,false));
+				&& selectable(w, slot);
 		};
 		if (!eligible(*secondary, first + 1)) return first;
 		if (!eligible(*primary, first)) return first + 1;
@@ -966,12 +984,8 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Forced choices retain priority; ordinary fallback respects both filters.
-	if (GameExtensions::Battle::Enabled(YR_B_SPECIAL_RULE)) {
-		const bool primaryAllowed=GameExtensions::Battle::Special::Allowed(*this,target,*primary,0,false);
-		const bool secondaryAllowed=GameExtensions::Battle::Special::Allowed(*this,target,*secondary,1,false);
-		if (!primaryAllowed && secondaryAllowed) return 1;
-		if (!secondaryAllowed) return 0;
-	}
+	if (!selectable(*secondary, 1)) return 0;
+	if (!selectable(*primary, 0)) return 1;
 	if (!GameExtensions::Battle::AllowFallback(*this,*target,*primary,*secondary)) return 0;
 	if (!techno && (TClass->NavalTargeting == 7 || TClass->LandTargeting == 2)) {
 		const auto* cell = Weapon_Point_Cell(target);
@@ -1570,7 +1584,14 @@ TechnoClass::~TechnoClass(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	AresSW::ResetHover();
 #endif
+#if defined(YR_X64_DX11)
+	// Share DynamicVector::Delete's one native ordinal lookup.
+	const int markerSlot = Technos.ID(this);
+	if (markerSlot >= 0 && Technos.Delete_Index(markerSlot))
+		YR::ECS::TacticalMarkers::Removed(markerSlot, Technos.Count() + 1, this);
+#else
 	Technos.Delete(this);
+#endif
 	HousePtrTracker.Delete(this);
 
 	if (BehindAnim != NULL) {
@@ -1855,6 +1876,9 @@ bool YR::View::SharesCloak(const TechnoClass& object)
 
 bool YR::View::VisibleToPointer(const TechnoClass& object)
 {
+	// A child may have its own projected sprite even with OccupiesCell=no.
+	// Apply the click-through rule before the friendly visibility shortcut.
+	if (GameExtensions::Units::Parts::SkipPointer(object)) return false;
 	if (object.IsOwnedByPlayer) return true;
 	if (object.Techno_Type_Class()->IsInvisible) return false;
 	bool cloaked = object.Cloak == CLOAKED;
@@ -1864,6 +1888,35 @@ bool YR::View::VisibleToPointer(const TechnoClass& object)
 		cloaked |= building.TranslucencyLevel == 15;
 	}
 	return !cloaked || SharesCloak(object) || object.Is_Sensed_By_Player();
+}
+#endif
+
+#if defined(YR_X64_DX11)
+namespace {
+thread_local YR::View::PointerSight* readingSight{};
+}
+bool YR::View::PointerSight::Read(const TechnoClass& object)
+{
+	if (object.Cloak != CLOAKED && (object.RTTI != RTTI_BUILDING ||
+		static_cast<const BuildingClass&>(object).TranslucencyLevel != 15))
+		return VisibleToPointer(object);
+
+	subject = &object;
+	struct Restore {
+		PointerSight* previous;
+		~Restore() { readingSight = previous; }
+	} restore{readingSight};
+	readingSight = this;
+	if (VisibleToPointer(object)) return true;
+	subject = nullptr;
+	return false;
+}
+
+bool YR::View::PointerSight::Current() const noexcept
+{
+	if (!subject) return true;
+	if (!sensed) return SharesCloak(*subject);
+	return PlayerPtr && Common::Space::Lookup(Map, at) == sensed && sensed->Is_Sensed(PlayerPtr->HeapID);
 }
 #endif
 
@@ -2169,6 +2222,26 @@ struct SelectionPainter {
 
 // Only the synchronous sink knows about SHPs, the clip rectangle and the
 // current target. Material bindings never enter the ECS view or cross frames.
+// A control group is independent of cargo capacity, custom seats and ammo.
+// Anchor the badge to the actual bar, including the type's bracket delta.
+void Draw_Mobile_Group(const TechnoClass& unit, const HealthView& view, const Rect& clip)
+{
+	if (unsigned(unit.Group) >= 10 || !unit.House || !BitFont::Instance || !BitText::Instance) return;
+	view.Bounds(YR::Display::CurrentBattleView(), [&](int left, int top, int, int height) {
+		const wchar_t text[] = {wchar_t(L'0' + (unit.Group + 1) % 10), 0};
+		const auto size = Drawing_GetTextDimensions(text, Point2D(0, 0), 0x49, 0, 0);
+		const Point2D where(left - size.Width - 4, top + (height - size.Height) / 2);
+		// Text is clip-relative, surface primitives are absolute.
+		const Rect outline(clip.X + where.X - 2, clip.Y + where.Y - 1, size.Width + 4, size.Height + 2);
+		const Rect box = Intersect(outline, clip);
+		if (!box.Is_Valid()) return;
+		const int color = DSurface::Build_Hicolor_Pixel(unit.House->RemapColorRGB);
+		LogicalSurface->Fill_Rect(box, 0);
+		LogicalSurface->Draw_Rect(box, color);
+		Simple_Text_Print_Wide(text, LogicalSurface, &clip, &where, color, 0, (TextPrintType)0x49, 1);
+	});
+}
+
 void Submit_Health_Board(const HealthView& view, const ShapeSet* board, const Rect& clip)
 {
 	view.DrawBoard(YR::Display::CurrentBattleView(), [&](int frame, int x, int y) {
@@ -2802,9 +2875,16 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 					}
 				}
 			}
-			if (!(hide & YR_B_HIDE_PIPS))
+			if (!(hide & YR_B_HIDE_PIPS)) {
+				Draw_Pips(xpoint + Point2D(-10, 10), xpoint, cliprect);
+#if defined(YR_X64_DX11)
+				if (!YR::Display::ActorCurrent(this)) return;
 #endif
+				Draw_Mobile_Group(*this, view, cliprect);
+			}
+#else
 			Draw_Pips(xpoint + Point2D(-10, 10), xpoint, cliprect);
+#endif
 		}
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -3916,6 +3996,13 @@ bool TechnoClass::TryAutoTargetOccupant(ThreatType method, int mask, Cell const 
 	while (tentative != NULL) {
 		if (tentative != this) {
 			tech = (TechnoClass *)As_Techno(tentative);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A linked, untargetable occupant cannot claim the first enemy
+			// slot. Continue along this cell so the hull behind it is tested
+			// with its own weapon, armor, detection and alliance rules.
+			if (tech && tentative->Next && !GameExtensions::Units::Parts::Targetable(*tech))
+				tech = nullptr;
+#endif
 			if (tech) {
 				if (Combat_Damage() < 0) {
 					if (tech->HealthRatio < Rule->ConditionGreen && House->Is_Ally(tech)) break;
@@ -7269,11 +7356,12 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 				}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-				// The legacy constructor deletes itself for short paths. Never assign a dangling wave.
+				// A sonic weapon delivers its damage through the wave, even
+				// against another hull less than one cell away.
 				auto canDrawWave = [&]() {
 					const long long dx = fire_coord.X - target_coord.X;
 					const long long dy = fire_coord.Y - target_coord.Y;
-					return dx * dx + dy * dy >= 240 * 240;
+					return weapon->IsSonic ? (dx != 0 || dy != 0) : dx * dx + dy * dy >= 240 * 240;
 				};
 				if ((weapon->IsSonic || weapon->HasLaserWave()) && canDrawWave()) {
 					// The documented Wave.IsLaser uses the wider of the two legacy shapes.
@@ -7801,6 +7889,14 @@ ActionType TechnoClass::What_Action(ObjectClass const * object, bool disallow_fo
 #endif
 			flag = (Techno_Type_Class()->AttackFriendlies || (Techno_Type_Class()->AttackCursorOnFriendlies && !bomb_ok) || flag);
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A ranged or rearming repair vehicle can report FIRE_RANGE or
+		// FIRE_REARM before it checks the recipient's health. Suppress
+		// the automatic friendly attack cursor, keeping force and escort.
+		if (RTTI == RTTI_UNIT && flag && weapon && weapon->Attack < 0 &&
+			object->Is_Techno() && object->HealthRatio >= Rule->ConditionGreen)
+			flag = false;
+#endif
 		enemy = (!House->Is_Ally(object) || flag);
 
 		if (disg && flag) {
@@ -9897,9 +9993,40 @@ int TechnoClass::Get_Z_Adjust(void) const
 	return zadjust - 1;
 }
 
+#if defined(YR_X64_DX11)
+YR::ECS::OrderLink YR::Display::ProjectOrderLink(const Coord& start, const Coord& end, int pixel)
+{
+	Point2D a, b;
+	TacticalMap->Coord_To_Pixel(start, a);
+	TacticalMap->Coord_To_Pixel(end, b);
+	return {{a.X, a.Y}, {b.X, b.Y}, pixel, pixel};
+}
+
+void YR::Display::SubmitOrderLink(const ECS::OrderLink& link, DSurface& target, const Rect& clip)
+{
+	const auto draw = [&](int y, int pins, int ink, int offset) {
+		Point2D a(link.start.x, link.start.y + clip.Y + y);
+		Point2D b(link.end.x, link.end.y + clip.Y + y);
+		target.Fill_Rect(Intersect(clip, Rect(a.X - 2, a.Y - 2, 3, 3)), pins);
+		target.Fill_Rect(Intersect(clip, Rect(b.X - 2, b.Y - 2, 3, 3)), pins);
+		if (!Clip_Line_To_Rect(a, b, clip)) return;
+		if (offset < 0) target.Draw_Line(a, b, ink);
+		else target.Draw_Masked_Dashed_Line(a, b, ink, DAT_00843128, offset, false);
+	};
+	if (link.shadow >= 0) draw(1, link.shadow, link.shadow, -1);
+	draw(0, link.pins, link.ink, link.offset);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x007049C0
 void TechnoClass::FUN_007049C0(Coord start, Coord end, RGBClass color, unsigned char a, unsigned char b) const
 {
+#if defined(YR_X64_DX11)
+	auto link = YR::Display::ProjectOrderLink(start, end, DSurface::Build_Hicolor_Pixel(color));
+	if (b) link.shadow = NormalDrawer->Convert_Pixel(0);
+	if (a) link.offset = (0x7FFFFFFF - Frame) % 15;
+	YR::Display::SubmitOrderLink(link, *CompositeSurface, TacticalRect);
+#else
 	Point2D start_point;
 	Point2D end_point;
 	TacticalMap->Coord_To_Pixel(start, start_point);
@@ -9934,11 +10061,18 @@ void TechnoClass::FUN_007049C0(Coord start, Coord end, RGBClass color, unsigned 
 			CompositeSurface->Draw_Line(start_point, end_point, pixel);
 		}
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00704E40
 void TechnoClass::Draw_A_Link_To(Coord src, Coord dst, RGBClass color)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	YR::Display::SubmitMindLink({{src.X, src.Y, src.Z}, {dst.X, dst.Y, dst.Z},
+		{color.Get_Red(), color.Get_Green(), color.Get_Blue()},
+		TacticalMap->TacPixelX, TacticalMap->TacPixelY, unsigned(timeGetTime() >> 4)},
+		*CompositeSurface, TacticalRect);
+#else
 	RGBClass segment_color;
 	RGBClass white(255, 255, 255);
 	Point2D from;
@@ -9985,6 +10119,7 @@ void TechnoClass::Draw_A_Link_To(Coord src, Coord dst, RGBClass color)
 		inverse--;
 		previous = next;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00705270
@@ -10050,9 +10185,10 @@ void TechnoClass::FUN_00705860(Coord start, Coord end)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// Keep the whole designator line in front of the higher endpoint.
 	start_height=end_height=MIN(start_height,end_height);
-#endif
+#else
 	int dx = abs(end_point.X - start_point.X);
 	int dy = abs(end_point.Y - start_point.Y);
+#endif
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	auto * surface = dynamic_cast<DSurface *>(LogicalSurface);
@@ -10075,7 +10211,29 @@ void TechnoClass::FUN_00705860(Coord start, Coord end)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	const int rgb=GameExtensions::Battle::Special::Color(*this,5,-1,Airstrike ? Airstrike->Target : nullptr);
+	int rgb = -1;
+	if (GameExtensions::Battle::Enabled(YR_B_AIR_DRAW)) {
+		const AirstrikeClass* const strike = Airstrike;
+		const auto* const victim = strike ? strike->Target : nullptr;
+#if defined(YR_X64_DX11)
+		// Revalidate the target as well as the emitter after the tint callback.
+		const YR::Display::LinkQuery query;
+		const auto* const owner = House;
+		const auto position = PositionCoord;
+		const auto targetPosition = victim ? victim->PositionCoord : COORD_NONE;
+		const auto* const building = victim && victim->RTTI == RTTI_BUILDING ?
+			static_cast<const BuildingClass*>(victim) : nullptr;
+		const auto* const targetOwner = building ? building->House : nullptr;
+		const auto clip = TacticalRect;
+#endif
+		rgb = GameExtensions::Battle::Special::Color(*this,5,-1,victim);
+#if defined(YR_X64_DX11)
+		if (!query.Current() || LogicalSurface != surface || TacticalRect != clip ||
+			House != owner || PositionCoord != position || Airstrike != strike ||
+			(strike && (strike->Owner != this || strike->Target != victim)) ||
+			(victim && victim->PositionCoord != targetPosition) || (building && building->House != targetOwner)) return;
+#endif
+	}
 	if (rgb>=0) {
 		// Reuse the native local flicker sample. No simulation draw.
 		const auto tint=[r](int channel){ return MIN(255,(channel*r+127)/255); };
@@ -10083,12 +10241,12 @@ void TechnoClass::FUN_00705860(Coord start, Coord end)
 		color.Set_Green(tint((rgb>>8)&255));
 		color.Set_Blue(tint(rgb&255));
 	}
-#endif
+	YR::Display::SubmitAirstrikeLink({{start_point.X, start_point.Y}, {end_point.X, end_point.Y},
+		{color.Get_Red(), color.Get_Green(), color.Get_Blue()}, start_height, rgb >= 0},
+		*surface, TacticalRect);
+#else
 	if (end_point.Y < start_point.Y) {
 		int pixel = DSurface::Build_Hicolor_Pixel(255, 0, 0);
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (rgb>=0) pixel=DSurface::Build_Hicolor_Pixel(color.Get_Red(),color.Get_Green(),color.Get_Blue());
-#endif
 		Point2D start_cross;
 		Point2D end_cross;
 		start_cross.X = end_point.X - 2;
@@ -10153,6 +10311,7 @@ void TechnoClass::FUN_00705860(Coord start, Coord end)
 		previous = current;
 		start_height = height;
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00705CA0
@@ -10167,6 +10326,10 @@ Coord TechnoClass::GetAttackCoordinates(void) const
 // FUNCTION: GAMEMD 0x00705D10
 void TechnoClass::FUN_00705D10(PlanningTokenClass * token)
 {
+#if defined(YR_X64_DX11)
+	// The first waypoint can be installed after its owner was deselected.
+	if (token && !PlanningToken) Wake_Tactical_Marker();
+#endif
 	PlanningToken = token;
 }
 
@@ -10319,6 +10482,14 @@ void TechnoClass::Techno_Draw_Object(ShapeSet const * shapefile, int shapenum, P
 					shadow = false;
 				}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (const int depth = YR::Display::HullOffset(static_cast<const UnitClass&>(*this))) {
+					// SHP hulls use the same water plane as voxels. Leave the
+					// projected position alone. Draw_Shape supplies the -2 bias.
+					zadjust -= TacticalMap->Z_Lepton_To_Pixel(Get_Height() + depth);
+					zgrad = ZGRAD_GROUND;
+					shadow = false;
+					break;
+				}
 				if (flying && HeightAGL > 0) {
 					zadjust -= TacticalMap->Z_Lepton_To_Pixel(Get_Height());
 					break;
@@ -12105,8 +12276,10 @@ int TechnoClass::Pip_Count(void) const
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (RTTI == RTTI_BUILDING && As_Building(this)->Class->Tunnel.ID)
 				return As_Building(this)->Passenger_Cargo().How_Many();
-#endif
+			current = GameExtensions::Units::CabinLoad(*this,false);
+#else
 			current = Cargo.How_Many();
+#endif
 			maximum = Techno_Type_Class()->Max_Pips();
 			break;
 
@@ -12729,13 +12902,16 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 		PipSlots seats(capacity, absorb ? PipOrder::Absorbed : PipOrder::Cargo);
 		// Resolve shared tunnel cargo here. Visit each displayed passenger
 		// once without a preliminary size pass or retaining object pointers.
-		auto* passenger = (absorb ? structure->Passenger_Cargo() : Cargo).Attached_Object();
-		while (passenger && !seats.Full()) {
+		const auto& manifest = absorb ? structure->Passenger_Cargo() : Cargo;
+		const int sling = RTTI == RTTI_UNIT ? static_cast<const UnitClass*>(this)->LiftedUnit : -1;
+		auto* passenger = manifest.Attached_Object();
+		for (int left=manifest.How_Many(); passenger && left-->0 && !seats.Full();
+				passenger=static_cast<FootClass*>(static_cast<ObjectClass*>(passenger->Next))) {
+			if (sling>=0 && passenger->Fetch_ID()==sling && passenger->Transporter==this) continue;
 			const auto kind = passenger->Fetch_RTTI();
 			const int frame = kind == RTTI_INFANTRY ? static_cast<InfantryClass const*>(passenger)->Class->Pip
 				: kind == RTTI_UNIT ? (absorb ? 4 : 5) : 1;
 			seats.Add(frame, sized ? int(passenger->Techno_Type_Class()->Size) : 1);
-			passenger = static_cast<FootClass*>(static_cast<ObjectClass*>(passenger->Next));
 		}
 		view.Seats(CurrentBattleView(), seats, type->Gunner, paint);
 	} else {
@@ -12942,6 +13118,10 @@ void TechnoClass::Draw_Pips(Point2D const &point, Point2D const &center, Rect co
 	}
 #endif
 	if (Fetch_RTTI() != RTTI_BUILDING) Draw_Text_Overlay(point + Point2D(-10, 10), point, window);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Mobile badges are drawn by Draw_Health_Bar even when Draw_Pips exits early.
+	if (!building) return;
+#endif
 	if (Group >= 0 && Group < 10) {
 		int group = Group + 1;
 		if (group == 10) group = 0;
@@ -14254,8 +14434,25 @@ bool TechnoClass::Is_Radar_Visible(DetectedType & detected) const
 bool TechnoClass::Is_Sensed_By_Player(void) const
 {
 	if (PlayerPtr != NULL) {
+#if defined(YR_X64_DX11)
+		// A virtual center query may retire the map or the local viewer.
+		// In either case avoid indexing a replacement map with the old center.
+		const auto world = YR::ECS::WorldLifetime();
+		const auto* const viewer = PlayerPtr;
+		const Coord center = Center_Coord();
+		if (world != YR::ECS::WorldLifetime() || PlayerPtr != viewer) return false;
+		if (readingSight && readingSight->subject == this) {
+			const auto* tile = YR::Common::Space::Lookup(Map, center);
+			if (!tile || !tile->Is_Sensed(viewer->HeapID)) return false;
+			readingSight->sensed = tile;
+			readingSight->at = center.As_Cell();
+			return true;
+		}
+		return Map[center].Is_Sensed(viewer->HeapID);
+#else
 		CellClass * cptr = &Map[Center_Coord()];
 		return(cptr->Is_Sensed(PlayerPtr->HeapID));
+#endif
 	}
 	return(false);
 }

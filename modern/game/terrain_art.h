@@ -3,12 +3,21 @@
 
 #include "_convert.h"
 #include "cell.h"
+#include "globals.h"
 #include "lightcon.h"
 #include "terrtype.h"
+#include "vector.h"
 
 namespace YR::Display {
 
 inline constexpr int OreDrillLift = 16;
+
+// Preserve an unowned tile as such. The sprite provider chooses the viewer's
+// color scheme only when a palette actually requests a remap.
+inline HouseClass* Terrain_Owner(const CellClass& cell)
+{
+    return unsigned(cell.Owner) < unsigned(Houses.Count()) ? Houses[cell.Owner] : nullptr;
+}
 
 struct TerrainArt {
     ConvertClass* drawer;

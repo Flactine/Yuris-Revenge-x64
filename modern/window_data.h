@@ -74,6 +74,23 @@ inline bool Scale_Window_Frame(HWND window, UINT dpi, SIZE& pending)
 }
 #endif
 
+// Desktop fullscreen retains the selected logical resolution. Use the entire
+// monitor (including the taskbar), without a mode switch or topmost window.
+inline bool Cover_Monitor(HWND window, const RECT* suggested = nullptr)
+{
+    if (!window) return false;
+    const HMONITOR display = suggested ? MonitorFromRect(suggested, MONITOR_DEFAULTTONEAREST)
+        : MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    if (!GetMonitorInfoW(display, &monitor)) return false;
+    const RECT& bounds = monitor.rcMonitor;
+    RECT current{};
+    if (GetWindowRect(window, &current) && EqualRect(&current, &bounds)) return true;
+    return SetWindowPos(window, nullptr, bounds.left, bounds.top, bounds.right - bounds.left,
+        bounds.bottom - bounds.top, SWP_NOACTIVATE | SWP_NOZORDER) != 0;
+}
+
 inline bool Resize_Centered(HWND window, int clientWidth, int clientHeight)
 {
     RECT bounds{0, 0, clientWidth, clientHeight};

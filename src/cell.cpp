@@ -51,6 +51,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/common_coverage.h"
 #include "game/ecs/cell_signals.h"
+#include "game/render_placement.h"
 #endif
 #include "lightstorm.h"
 #include "_alpha.h"
@@ -1556,7 +1557,9 @@ InfantryClass * CellClass::Cell_Infantry(bool bridge) const
 // FUNCTION: GAMEMD 0x0047EC90
 bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & cliprect, bool zeroalpha)
 {
+#if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Point2D point = Point2D(30, -1);
+#endif
 
 	bool ok = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -1569,12 +1572,16 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 			loco = ((BuildingTypeClass const *)pending)->Speed;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (IsCursorHere && !pending) return false;
+#else
 		int lift = 15 * Height;
 		point -= Point2D(0, lift);
 		int height_offset = -2 - lift;
 		if (Ramp) {
 			height_offset -= 10;
 		}
+#endif
 
 		if (IsCursorHere && Map.PendingObject->RTTI == RTTI_BUILDINGTYPE) {
 			Coord coord = Coord(CellID);
@@ -1609,7 +1616,7 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 						&& Map.PendingObject->RTTI == RTTI_BUILDINGTYPE
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						&& (Is_Clear_To_Build(loco, (BuildingTypeClass *)Map.PendingObject, PlayerPtr) ||
-							(vacate=GameExtensions::Placing::Preview(*this, *(BuildingTypeClass *)Map.PendingObject, *PlayerPtr)))
+							(PlayerPtr && (vacate=GameExtensions::Placing::Preview(*this, *(BuildingTypeClass *)Map.PendingObject, *PlayerPtr))))
 #else
 						&& Is_Clear_To_Build(loco, (BuildingTypeClass *)Map.PendingObject, PlayerPtr)
 #endif
@@ -1619,7 +1626,8 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 			}
 		}
 
-		ShapeFlags_Type flags = ShapeFlags_Type(zeroalpha ? 0x10600 : 0x20600);
+		ShapeFlags_Type flags = ShapeFlags_Type(SHAPE_CENTER | SHAPE_WIN_REL |
+			(zeroalpha ? SHAPE_ZERO_ALPHA : SHAPE_NONZERO_ALPHA));
 		int validFrame=0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!Debug_Map && pending && pending->RTTI==RTTI_BUILDINGTYPE) {
@@ -1638,8 +1646,15 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 						((ShapeSet*)DisplayClass::PlacementShapes)->Get_Count());
 			}
 		}
-#endif
 
+		const auto* art = static_cast<const ShapeSet*>(DisplayClass::PlacementShapes);
+		if (!art || !LogicalSurface || !NormalDrawer) return ok;
+		const auto sprite = YR::ECS::PlacementSprite::Cursor(
+			{xpoint.X + ISO_TILE_PIXEL_W / 2, xpoint.Y}, Height * (ISO_TILE_PIXEL_H / 2),
+			Ramp, IsFoundationCopyHere, ok, validFrame);
+		if (unsigned(sprite.frame) < unsigned(art->Get_Count()))
+			YR::Display::Submit_Preview(*LogicalSurface, cliprect, *NormalDrawer, *art, sprite, flags);
+#else
 		if (IsFoundationCopyHere) {
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet *)DisplayClass::PlacementShapes,
 				1, point + xpoint, cliprect, flags, 0, height_offset);
@@ -1650,6 +1665,7 @@ bool CellClass::Draw_Placement_Cursor(Point2D const & xpoint, Rect const & clipr
 			Draw_Shape(*LogicalSurface, *NormalDrawer, (ShapeSet *)DisplayClass::PlacementShapes,
 				Ramp + 2, point + xpoint, cliprect, flags, 0, height_offset);
 		}
+#endif
 	}
 
 	return(ok);

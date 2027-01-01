@@ -187,16 +187,34 @@ target_compile_definitions(yr_modern_core PRIVATE
 target_include_directories(yr_modern_core PUBLIC modern PRIVATE "${legacy_headers}" "${legacy_headers}/vqalib")
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    set(FFmpeg_ROOT "" CACHE PATH "AMD64 shared FFmpeg SDK for native Bink playback")
+    set(yr_default_media "")
+    if(EXISTS "${PROJECT_SOURCE_DIR}/reference/ffmpeg-static/yr-static.txt")
+        set(yr_default_media "${PROJECT_SOURCE_DIR}/reference/ffmpeg-static")
+    endif()
+    set(FFmpeg_ROOT "${yr_default_media}" CACHE PATH "AMD64 FFmpeg SDK for Bink and Ogg (empty disables media)")
+    set(yr_static_media OFF)
     if(FFmpeg_ROOT)
         find_path(bink_ffmpeg_include NAMES libavformat/avformat.h
             PATHS "${FFmpeg_ROOT}/include" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+        # A .lib may be an import library or a static archive. Only opt in
+        # for the self-contained SDK produced by build-ffmpeg-static.ps1.
+        if(EXISTS "${FFmpeg_ROOT}/yr-static.txt")
+            set(yr_static_media ON)
+            message(STATUS "Bink and Ogg: static FFmpeg (no runtime DLLs)")
+            target_compile_definitions(yr_modern_core PRIVATE YR_FFMPEG_STATIC)
+            target_link_libraries(yr_modern_core PRIVATE ole32 user32 bcrypt)
+        endif()
         # The pinned SDK's GNU import archives link successfully but MSVC
         # ignores /DELAYLOAD for them. Use lib.exe's short import records
         # when the shared SDK supplies export definitions. Never edit the SDK.
         set(media_import_dir "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg-msvc")
         file(MAKE_DIRECTORY "${media_import_dir}")
         foreach(component IN ITEMS avformat avcodec avutil swresample swscale)
+            if(yr_static_media)
+                find_file(bink_${component} NAMES "${component}.lib"
+                    PATHS "${FFmpeg_ROOT}/lib" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+                continue()
+            endif()
             if(component STREQUAL "avutil")
                 set(version_header version.h)
             else()
@@ -226,6 +244,11 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8)
             endif()
         endforeach()
         function(yr_delay_media target)
+            if(yr_static_media)
+                # The Bink fixture also compiles client.cpp directly.
+                target_compile_definitions(${target} PRIVATE YR_FFMPEG_STATIC)
+                return()
+            endif()
             foreach(component IN LISTS ARGN)
                 target_link_options(${target} PRIVATE "/DELAYLOAD:${media_${component}}")
             endforeach()

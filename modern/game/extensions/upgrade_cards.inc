@@ -3,7 +3,14 @@ namespace GameExtensions::UpgradeCards {
 namespace {
 constexpr unsigned slot=YR::Display::BattleHud::UpgradeSlot;
 Rect bounds(0,0,0,0);
-int hostId=-1,offset=0,pageHost=-1,page=0,pageSize=0,pageCount=0;
+int hostId=-1,pageHost=-1,page=0;
+struct Input {
+    YR::Common::TechnoRef host;
+    Rect bounds{0,0,0,0};
+    int page{},pages{},offset{};
+    std::vector<int> products;
+};
+YR::Display::HudInputs<Input> inputs;
 BuildingClass* Selected() {
     if (!UpgradeWork::enabled || Map.PendingObject || CurrentObject.Count()!=1) return nullptr;
     auto* object=CurrentObject[0];
@@ -21,16 +28,30 @@ bool Hit(int x,int y)
 {
     return hostId>=0 && bounds.Is_Point_Within(Point2D(x,y));
 }
+bool InputHit(int x,int y)
+{
+    const auto* frame=inputs.Shown();
+    return frame && frame->bounds.Is_Point_Within(Point2D(x,y));
+}
 bool Mouse(int x,int y,bool cancel)
 {
-    if (!Hit(x,y)) return false;
+    const auto* frame=inputs.Shown();
+    if (!frame || !frame->bounds.Is_Point_Within(Point2D(x,y))) return false;
     auto* host=Selected();
-    if (host && host->Fetch_ID()==hostId) {
-        const int column=(x-bounds.X)/60;
-        if (pageCount>1 && (column==0 || column==pageSize+1)) {
-            page=(page+pageCount+(column ? 1 : -1))%pageCount;
-            Hide();
-        } else UpgradeWork::Choose(*host,offset+column-(pageCount>1),cancel);
+    if (!host || YR::Common::Resolve(frame->host).object!=host || host->House!=PlayerPtr ||
+        host->Fetch_ID()!=pageHost || frame->page!=page) return true;
+    const int column=(x-frame->bounds.X)/60;
+    const bool paged=frame->pages>1;
+    if (paged && (column==0 || column==int(frame->products.size())+1)) {
+        page=(page+(column?1:frame->pages-1))%frame->pages;
+        Hide();
+    } else {
+        const int index=column-int(paged);
+        if (unsigned(index)>=frame->products.size()) return true;
+        const int slot=frame->offset+index;
+        const auto* option=UpgradeWork::Option(*host,slot);
+        if (option && option->Fetch_Heap_ID()==frame->products[index])
+            UpgradeWork::Choose(*host,slot,cancel);
     }
     return true;
 }
@@ -52,14 +73,24 @@ void Draw()
     const int capacity=HudWidth()/60;
     if (capacity<3) return;
     if (pageHost!=host->Fetch_ID()) { pageHost=host->Fetch_ID(); page=0; }
-    const int count=pageSize=UpgradeWork::Page(row.count,capacity,page,pageCount,offset);
+    int pageCount{},offset{};
+    const int count=UpgradeWork::Page(row.count,capacity,page,pageCount,offset);
     if (!count) return;
     const bool paged=pageCount>1;
     const int width=60*(count+2*int(paged));
     const int left=std::clamp(at.X+row.x-width/2,0,HudWidth()-width);
     const int top=at.Y+row.y-24;
     if (count<=0 || top<TacticalRect.Y || top+48>HudHeight()) return;
-    bounds=Rect(left,top,width,48);
+    const auto source=YR::Display::battleCapture.Read();
+    auto* const owner=PlayerPtr;
+    auto& frame=inputs.Begin();
+    frame.bounds=Rect(0,0,0,0);
+    try {frame.products.resize(count);} catch (const std::bad_alloc&) {return;}
+    frame.host=YR::Common::Reference(*host);
+    frame.page=page;
+    frame.pages=pageCount;
+    frame.offset=offset;
+    frame.bounds=bounds=Rect(left,top,width,48);
     const int x=left+(paged ? 60 : 0);
     if (paged) {
         for (int side:{-1,1}) {
@@ -74,12 +105,16 @@ void Draw()
     // the host identity and rules on click instead of retaining any pointers.
     for (int i=0;i<count;++i) {
         auto* product=UpgradeWork::Option(*host,offset+i);
+        frame.products[i]=product ? product->Fetch_Heap_ID() : -1;
         const Rect box(x+60*i,top,60,48);
         dst->Fill_Rect(box,0x1082);
         if (!product) continue;
         const auto& type=*product;
         const auto fallback=GameExtensions::Battle::Cameo::Resolve(type.Icon.Image(false),
             static_cast<const ShapeSet*>(type.CameoData),PlayerPtr,type.Fetch_RTTI(),type.Fetch_Heap_ID());
+        // Resolving missing art may enter an extension. A replacement
+        // capture owns its own vector and may have resized the same bank.
+        if (YR::Display::battleCapture.Read()!=source || PlayerPtr!=owner) return;
         if (auto* image = fallback.picture) {
             dst->Blit_From(box,*image,image->Get_Rect(),false,true);
         } else {
@@ -109,6 +144,6 @@ void Draw()
             }
         }
     }
-    PublishHud(x,top,bounds.Width,48,slot);
+    PublishHud(left,top,bounds.Width,48,slot);
 }
 }

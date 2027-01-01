@@ -1,6 +1,126 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 void CheckControls() {
     using namespace GameExtensions::Controls;
+    {
+        Scene native(nullptr);
+        Client client;
+        const auto& api=*native.Bind(client);
+        YR_ControlDescV1 desc{sizeof(desc),YR_UI_BUTTON,0,0,20,20,L"native"};
+        const auto button=api.create(&client,&desc);
+        int calls=0;
+        api.bind_input(&client,button,YR_UI_CLICK,65,
+            [](void* p,YR_Control,uint32_t,int32_t) { ++*static_cast<int*>(p); },&calls);
+        api.open(&client,button,0);
+        Verify(!native.BattleInput(100,100,2,2,1,true) && !calls,
+            "native controls require a draw before their first click");
+        const auto draw=[&] {
+            const auto& list=native.DrawList(100,100);
+            native.BeginBattleDraw();
+            for (auto* n:list) native.BattleDrawn(*n,n->clip);
+        };
+        native.DrawList(100,100);
+        Verify(!native.BattleInput(100,100,2,2,1,true),"layout queries do not publish native hits");
+        draw();
+        Verify(native.BattleInput(100,100,2,2,1,true) && calls==1 &&
+            native.BattleShortcut(100,100,65) && calls==2,"drawn native controls accept click and shortcut");
+        YR_ControlViewV1 view{};
+        view.struct_size=sizeof(view); view.mask=YR_UI_POS; view.x=40;
+        api.set_view(&client,button,&view);
+        native.DrawList(100,100);
+        Verify(native.BattleInput(100,100,2,2,1,true) && !native.BattleInput(100,100,42,2,1,true) &&
+            !native.BattleShortcut(100,100,65) && calls==2,
+            "moving consumes the old painted hit without activating an undrawn layout");
+        draw();
+        Verify(api.set_view(&client,button,&view) && native.BattleShortcut(100,100,65) && calls==3,
+            "an identical layout refresh retains the displayed shortcut");
+        Verify(native.BattleInput(100,100,42,2,1,true) && calls==4,"redraw publishes the moved control");
+        view.mask=YR_UI_VISIBLE; view.visible=0;
+        api.set_view(&client,button,&view);
+        Verify(native.BattleInput(100,100,42,2,0,true) &&
+            native.BattleInput(100,100,42,2,1,true) && calls==4,
+            "hidden controls consume old painted hover and clicks until redrawn");
+        draw();
+        Verify(!native.BattleInput(100,100,42,2,1,true),"hidden redraw clears the old footprint");
+        view.visible=1;
+        api.set_view(&client,button,&view);
+        Verify(!native.BattleInput(100,100,42,2,1,true),"showing a control waits for a matching draw");
+        draw();
+        api.close(&client,button);
+        Verify(native.BattleInput(100,100,42,2,1,true) && calls==4,
+            "closed controls retain only their old painted occlusion without a dangling borrow");
+        draw();
+        Verify(!native.BattleInput(100,100,42,2,1,true),"drawing an empty scene retires old occlusion");
+    }
+    {
+        auto& capture=YR::Display::battleCapture;
+        capture.Reset();
+        Scene native(nullptr);
+        Client client;
+        const auto& api=*native.Bind(client);
+        YR_ControlDescV1 desc{sizeof(desc),YR_UI_BUTTON,0,0,20,20,L"handoff"};
+        const auto button=api.create(&client,&desc);
+        int calls=0;
+        api.bind_input(&client,button,YR_UI_CLICK,0,
+            [](void* p,YR_Control,uint32_t,int32_t) { ++*static_cast<int*>(p); },&calls);
+        api.open(&client,button,0);
+        const auto draw=[&] {
+            const auto& list=native.DrawList(100,100);
+            native.BeginBattleDraw();
+            for (auto* n:list) native.BattleDrawn(*n,n->clip);
+        };
+        const auto* page=reinterpret_cast<const Surface*>(uintptr_t(1));
+        const auto* primary=reinterpret_cast<const Surface*>(uintptr_t(2));
+        auto stamp=capture.Begin();
+        draw();
+        Verify(!native.BattleInput(100,100,2,2,1,true),"first candidate has no shown native hit");
+        Verify(capture.Complete(stamp,page),"complete first widget page");
+        capture.Copied(page,primary);
+        Verify(!native.BattleInput(100,100,2,2,1,true),"copy alone does not expose widget input");
+        capture.Presented(capture.Output(),true);
+        Verify(native.BattleInput(100,100,2,2,1,true) && calls==1,"presentation exposes first widget page");
+        YR_ControlViewV1 view{};
+        view.struct_size=sizeof(view); view.mask=YR_UI_POS; view.x=40;
+        api.set_view(&client,button,&view);
+        stamp=capture.Begin();
+        draw();
+        const auto oldOnly=[&] {
+            return native.BattleInput(100,100,2,2,1,true) &&
+                !native.BattleInput(100,100,42,2,1,true) && calls==1;
+        };
+        Verify(oldOnly(),"candidate draw preserves old painted occlusion");
+        Verify(capture.Complete(stamp,page) && oldOnly(),"completion preserves old widget input");
+        capture.Copied(page,primary);
+        Verify(oldOnly(),"primary copy still waits for widget presentation");
+        capture.Presented(capture.Output(),true);
+        Verify(!native.BattleInput(100,100,2,2,1,true) &&
+            native.BattleInput(100,100,42,2,1,true) && calls==2,"presentation atomically moves widget input");
+        stamp=capture.Begin();
+        draw();
+        Verify(native.BattleInput(100,100,42,2,0,true),"ordinary redraw retains the shown hit");
+        struct Reenter {
+            Scene& scene;
+            const YR_ControlsV1& api;
+            Client& client;
+            bool missed{};
+        } reenter{native,api,client};
+        api.bind_input(&client,button,YR_UI_CLICK,0,
+            [](void* p,YR_Control id,uint32_t,int32_t) {
+                auto& r=*static_cast<Reenter*>(p);
+                r.api.close(&r.client,id);
+                r.missed=!r.scene.BattleInput(100,100,90,90,0,true);
+            },&reenter);
+        Verify(native.BattleInput(100,100,42,2,1,true) && reenter.missed,
+            "reentrant retirement preserves the actual press consumption");
+        Verify(native.BattleInput(100,100,42,2,1,true) && calls==2,
+            "waiting redraw cannot dereference a retired shown target");
+        stamp=capture.Begin();
+        draw();
+        Verify(capture.Complete(stamp,page),"complete empty widget page");
+        capture.Copied(page,primary);
+        capture.Presented(capture.Output(),true);
+        Verify(!native.BattleInput(100,100,42,2,1,true),"shown empty page retires old widget hit");
+        capture.Reset();
+    }
     Scene scene([](const YR_ControlSkinV1& d){ return !std::strcmp(d.file,"valid.shp"); });
     Client a,b;
     auto& ui=*scene.Bind(a);

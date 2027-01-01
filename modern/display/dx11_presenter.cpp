@@ -99,6 +99,7 @@ struct Dx11Presenter::State {
     Dx11Cursor cursor;
     Dx11SpriteRaster spriteRaster;
     RenderDevicePublication publication;
+    bool spriteCapture{}; // Immutable while the device is published.
     Dx11Bloom bloomProcessor;
     ID3D11ShaderResourceView* bloom = nullptr;
     RECT bloomWorld{};
@@ -571,6 +572,14 @@ HRESULT Dx11Presenter::InitializeAdapter(HWND window, RECT client, IDXGIAdapter*
     ComPtr<IDXGIAdapter> adapter;
     result = dxgiDevice->GetAdapter(adapter.GetAddressOf());
     if (FAILED(result)) return result;
+    // Resolve the native sprite path once on the actual adapter. A failed
+    // capability query preserves presentation and uses the CPU drawing path.
+    if (!warp && next->device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0) {
+        ComPtr<IDXGIAdapter1> hardware;
+        DXGI_ADAPTER_DESC1 description{};
+        next->spriteCapture = SUCCEEDED(adapter.As(&hardware)) && SUCCEEDED(hardware->GetDesc1(&description)) &&
+            !(description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE);
+    }
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11) && defined(YR_ZEP_BENCHMARK)
     adapter.As(&next->memoryAdapter);
 #endif
@@ -1133,6 +1142,18 @@ bool Dx11Presenter::Calibrate(unsigned width,unsigned height)
         width,height,state->software);
 }
 #endif
+
+std::uint64_t Dx11Presenter::Sprite_Capture_Device(bool independent) const noexcept
+{
+    if (!Owner_Thread() || resetRequested || !state || !state->spriteCapture) return 0;
+    // In flight only the immutable capability and generation may be read.
+    // The render thread can still be using the resources behind this state.
+    if (rasterBorrowed) {
+        if (!independent) return 0;
+    } else if (!state->Idle() || state->awaitingComposition) return 0;
+    const auto device = state->publication.Generation();
+    return device == RenderDevicePublication::Read().generation ? device : 0;
+}
 
 bool Dx11Presenter::Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) const noexcept
 {

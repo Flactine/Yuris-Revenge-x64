@@ -45,6 +45,7 @@
 #include "game/recording_rules.h"
 #include "game/extensions/map_rules.h"
 #include "game/extensions/mission_actions.h"
+#include "game/extensions/site.h"
 #include "event.h"
 #include "game/extensions/map_variables.h"
 #include "game/spawn.h"
@@ -2617,8 +2618,7 @@ bool Parse_Command_Line(int argc, char * argv[])
 	DumpTypesRequested = false;
 	NoExceptionHandler = false;
 	AresDebug::AllowControl = AresDebug::Logging = false;
-	// A normal launch can use the desktop format through window presentation.
-	WindowedMode = true;
+	YR::Spawn::commandLineWindowed.reset();
 #endif
 
 	for (int index = 1; index < argc; index++) {
@@ -2769,12 +2769,16 @@ bool Parse_Command_Line(int argc, char * argv[])
 			continue;
 		}
 		if (stricmp(string, "-WIN") == 0) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			YR::Spawn::commandLineWindowed = true;
+#else
 			WindowedMode = true;
+#endif
 			continue;
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (stricmp(string, "-FULLSCREEN") == 0) {
-			WindowedMode = false;
+			YR::Spawn::commandLineWindowed = false;
 			continue;
 		}
 #endif
@@ -4032,6 +4036,9 @@ class SetStructureTabCommandClass : public CommandClass
 #endif
 			if (Map.Column[0].FUN_006ABAC0()) {
 				Map.SetTab(0);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (GameExtensions::Site::RecallTab(false)) return;
+#endif
 				BuildingClass * building = FUN_007342A0();
 				if (building != NULL) {
 					PlayerPtr->Manual_Place(building->Who_Can_Build_Me(false, false), building);
@@ -4066,6 +4073,9 @@ class SetDefenseTabCommandClass : public CommandClass
 #endif
 			if (Map.Column[1].FUN_006ABAC0()) {
 				Map.SetTab(1);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (GameExtensions::Site::RecallTab(true)) return;
+#endif
 				BuildingClass * building = FUN_007342B0();
 				if (building != NULL) {
 					PlayerPtr->Manual_Place(building->Who_Can_Build_Me(false, false), building);
@@ -6467,6 +6477,9 @@ bool __fastcall Prep_For_Side(int side)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/group_order.h"
+#if defined(YR_X64_DX11)
+#include "game/pointer_read.h"
+#endif
 #include "game/extensions/client_presentation.h"
 #include "game/extensions/yrpp_a_actions_api.h"
 #include "game/extensions/yrpp_a_guard.h"
@@ -6486,7 +6499,11 @@ static bool GroupEnterEnabled(ObjectClass* target,uint32_t stage)
 	return api->enter(stage,CurrentObject.Count(),unit->Class->Fetch_Heap_ID(),
 		unit->House==PlayerPtr,unit->In_Air())==1;
 }
-static ObjectClass* SelectionRepresentative(Cell const* cell,ObjectClass const* target,bool* canEnter)
+static ObjectClass* SelectionRepresentative(Cell const* cell,ObjectClass const* target,bool* canEnter
+#if defined(YR_X64_DX11)
+	, YR::Display::BattlePointRead* read = nullptr
+#endif
+)
 #else
 // FUNCTION: GAMEMD 0x005353D0
 ObjectClass * __fastcall Best_Selected_Object(Cell const * cell, ObjectClass const * target)
@@ -6495,6 +6512,19 @@ ObjectClass * __fastcall Best_Selected_Object(Cell const * cell, ObjectClass con
 	ObjectClass * best_obj = NULL;
 	int best_value = -1;
 	int best_distance = 0x7FFFFFFF;
+#if defined(YR_X64_DX11)
+	// Preserve the existing representative walk. A passenger policy or
+	// virtual center can withdraw either a prior winner or the target.
+	const auto sequence = TargetTracker.RegistrationSequence();
+	const int live = TargetTracker.Count(), selected = CurrentObject.Count();
+	const auto interrupted = [&](int index, const ObjectClass* item) {
+		if (!read || (read->Registered() && sequence == TargetTracker.RegistrationSequence() &&
+			live == TargetTracker.Count() && selected == CurrentObject.Count() && CurrentObject[index] == item))
+			return false;
+		read->Cancel();
+		return true;
+	};
+#endif
 
 	if (CurrentObject.Count() > 0) {
 		for (int index = 0; index < CurrentObject.Count(); index++) {
@@ -6502,8 +6532,12 @@ ObjectClass * __fastcall Best_Selected_Object(Cell const * cell, ObjectClass con
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			// Reuse the representative pass. Only the first legal rider is
 			// needed. A cached answer would go stale on capacity/owner changes.
-			if (canEnter && !*canEnter && obj!=target && obj->Is_Foot() &&
-				obj->What_Action(target,false)==ACTION_ENTER) *canEnter=true;
+			if (canEnter && !*canEnter && obj!=target && obj->Is_Foot()) {
+				*canEnter = obj->What_Action(target,false) == ACTION_ENTER;
+#if defined(YR_X64_DX11)
+				if (interrupted(index, obj)) return nullptr;
+#endif
+			}
 #endif
 			int value = 0;
 
@@ -6530,11 +6564,17 @@ ObjectClass * __fastcall Best_Selected_Object(Cell const * cell, ObjectClass con
 				bool has_cell = cell != NULL;
 				if (has_cell || target != NULL) {
 					Coord here = obj->Center_Coord();
+#if defined(YR_X64_DX11)
+					if (interrupted(index, obj)) return nullptr;
+#endif
 					Coord there;
 					if (has_cell) {
 						there = cell->As_Coord(0);
 					} else {
 						there = target->Center_Coord();
+#if defined(YR_X64_DX11)
+						if (interrupted(index, obj)) return nullptr;
+#endif
 					}
 					distance = here.Distance_To(there);
 				}
@@ -6560,10 +6600,27 @@ ObjectClass * __fastcall Best_Selected_Object(Cell const * cell, ObjectClass con
 
 ActionType GameExtensions::GroupOrder::Hover(ObjectClass* target)
 {
+#if defined(YR_X64_DX11)
+	return Hover(target, nullptr);
+}
+
+ActionType GameExtensions::GroupOrder::Hover(ObjectClass* target, YR::Display::BattlePointRead* read)
+{
+#endif
 	bool enter=false;
-	auto* first=SelectionRepresentative(nullptr,target,GroupEnterEnabled(target,YR_GROUP_HOVER)?&enter:nullptr);
+	const bool group=GroupEnterEnabled(target,YR_GROUP_HOVER);
+#if defined(YR_X64_DX11)
+	if (read && !read->Registered()) return ACTION_NONE;
+	auto* first=SelectionRepresentative(nullptr,target,group ? &enter : nullptr,read);
+	if (!first && read) read->Cancel();
+#else
+	auto* first=SelectionRepresentative(nullptr,target,group ? &enter : nullptr);
+#endif
 	if (!first) return ACTION_NONE;
 	const auto action=first->What_Action(target,false);
+#if defined(YR_X64_DX11)
+	if (read && !read->Registered()) return ACTION_NONE;
+#endif
 	return enter && (action==ACTION_NONE || action==ACTION_MOVE || action==ACTION_NOMOVE ||
 		action==ACTION_NO_ENTER || action==ACTION_SELECT) &&
 		GameExtensions::Client::Visual(YR_UI_GROUP_ENTER,1,1,action) ? ACTION_ENTER : action;

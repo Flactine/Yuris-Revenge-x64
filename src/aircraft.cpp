@@ -1687,9 +1687,13 @@ int AircraftClass::Do_MISSION_MOVE_Normal(void)
 					proceed_to_wp = true;
 				}
 				if (proceed_to_wp) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					FootClass::Advance_Waypoint_Path();
+#else
 					WaypointClass * wp = PlayerPtr->Paths[CurrentPath]->Get_Waypoint(NextWaypoint);
 					WaypointClass * nwp = PlayerPtr->Paths[CurrentPath]->Get_Next_Waypoint(wp);
 					Execute_Waypoint_Path(nwp);
+#endif
 				}
 			}
 
@@ -2029,9 +2033,13 @@ int AircraftClass::Do_MISSION_PATROL(void)
 					proceed_to_wp = true;
 				}
 				if (proceed_to_wp) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					FootClass::Advance_Waypoint_Path();
+#else
 					WaypointClass * wp = PlayerPtr->Paths[CurrentPath]->Get_Waypoint(NextWaypoint);
 					WaypointClass * nwp = PlayerPtr->Paths[CurrentPath]->Get_Next_Waypoint(wp);
 					Execute_Waypoint_Path(nwp);
+#endif
 				}
 			}
 

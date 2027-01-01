@@ -344,6 +344,9 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	JustBuiltStructure(STRUCT_NONE),
 	JustBuiltInfantry(INFANTRY_NONE),
 	JustBuiltUnit(UNIT_NONE),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	JustBuiltShip(UNIT_NONE),
+#endif
 	JustBuiltAircraft(AIRCRAFT_NONE),
 	Blockage(0),
 	RepairTimer(0),
@@ -466,6 +469,10 @@ HouseClass::HouseClass(HouseTypeClass const * type) :
 	PickEnemyTimer(0),
 	BuildStructure(STRUCT_NONE),
 	BuildUnit(UNIT_NONE),
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	BuildShip(UNIT_NONE),
+	BuildAirportUnit(UNIT_NONE),
+#endif
 	BuildInfantry(INFANTRY_NONE),
 	BuildAircraft(AIRCRAFT_NONE),
 	RatioAITriggerTeam(100),
@@ -1060,6 +1067,29 @@ FactoryClass ** HouseClass::AI_Production_Slot(RTTIType type, bool naval)
 		case RTTI_AIRCRAFTTYPE: return &AIProduction[2];
 		case RTTI_UNITTYPE: return &AIProduction[naval ? 4 : 3];
 		default: return nullptr;
+	}
+}
+
+void HouseClass::Clear_AI_Mobile_Request(TechnoTypeClass const * type)
+{
+	if (!type) return;
+	// A parallel factory or a defense offer can be making a different product.
+	// Never retire a newer request, even when it has the same production category.
+	const int id = type->Fetch_Heap_ID();
+	switch (type->Fetch_RTTI()) {
+		case RTTI_UNITTYPE: {
+			auto & request = type->Naval ? BuildShip :
+				GameExtensions::Airport::Native(*type) ? BuildAirportUnit : BuildUnit;
+			if (request == id) request = UNIT_NONE;
+			break;
+		}
+		case RTTI_INFANTRYTYPE:
+			if (BuildInfantry == id) BuildInfantry = INFANTRY_NONE;
+			break;
+		case RTTI_AIRCRAFTTYPE:
+			if (BuildAircraft == id) BuildAircraft = AIRCRAFT_NONE;
+			break;
+		default: break;
 	}
 }
 
@@ -1965,6 +1995,13 @@ void HouseClass::AI()
 			}
 #endif
 			bool none = BuildUnit == -1 && BuildInfantry == -1 && BuildAircraft == -1;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			none = none && BuildShip == UNIT_NONE && BuildAirportUnit == UNIT_NONE;
+			if (BuildShip != UNIT_NONE && !UnitTypes[BuildShip]->Who_Can_Build_Me(true, true, true, this))
+				none = true;
+			if (BuildAirportUnit != UNIT_NONE && !UnitTypes[BuildAirportUnit]->Who_Can_Build_Me(true, true, true, this))
+				none = true;
+#endif
 			if (BuildUnit != -1 && !UnitTypes[BuildUnit]->Who_Can_Build_Me(true, true, true, this))
 				none = true;
 			if (BuildInfantry != -1 && !InfantryTypes[BuildInfantry]->Who_Can_Build_Me(true, true, true, this))
@@ -3296,6 +3333,11 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 							Map.CursorSize = Map.CurrentFoundationCopy_Data;
 							if (Map.PendingObject != NULL) {
 								Map.Set_Cursor_Shape(Map.PendingObject->Occupy_List(true));
+#if defined(YR_X64_DX11)
+								// Refresh only the footprint. The object under the
+								// cursor does not participate in re-arming placement.
+								Map.Set_Cursor_Pos();
+#else
 								Point2D client = MouseCursor->Get_Mouse_Point();
 								TacticalMap->Pixel_To_Coord(client);
 								client -= TacticalRect.Top_Left();
@@ -3306,6 +3348,7 @@ bool HouseClass::Place_Object(RTTIType type, int id, bool naval, Cell const & ce
 								bool shadow;
 								Map.Resolve_Point(client, hit, hitcoord, target, fog, shadow);
 								Map.Set_Cursor_Pos(hit);
+#endif
 							}
 							Map.FUN_004A8D50(0);
 							Map.CurrentBuildingCopy = 0;
@@ -3353,11 +3396,16 @@ void HouseClass::Just_Built(TechnoClass * product)
 
 	TechnoTypeClass const * ttype = product->Techno_Type_Class();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	AresRequirements::ApplySpyTraining(*this, *product);
 	AresFactories::Clone(*this, *ttype);
 #endif
 
 	switch (product->Fetch_RTTI()) {
 		case RTTI_UNIT:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (ttype->Naval) JustBuiltShip = UnitType(ttype->Fetch_Heap_ID());
+			else
+#endif
 			JustBuiltUnit = (UnitType)ttype->Fetch_Heap_ID();
 			if (!ttype->DontScore) {
 				PUQuantity.Increment(ttype->Fetch_Heap_ID());
@@ -3567,7 +3615,7 @@ bool HouseClass::Does_Enemy_Building_Exist(StructType btype) const
 }
 
 // FUNCTION: GAMEMD 0x004FBD80
-TechnoTypeClass const * HouseClass::Suggest_New_Object(RTTIType objecttype, bool kennel) const
+TechnoTypeClass const * HouseClass::Suggest_New_Object(RTTIType objecttype, bool naval) const
 {
 	switch (objecttype) {
 		case RTTI_AIRCRAFT:
@@ -3579,6 +3627,9 @@ TechnoTypeClass const * HouseClass::Suggest_New_Object(RTTIType objecttype, bool
 
 		case RTTI_UNIT:
 		case RTTI_UNITTYPE:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (naval) return BuildShip == UNIT_NONE ? nullptr : UnitTypes[BuildShip];
+#endif
 			if (BuildUnit != UNIT_NONE) {
 				return(UnitTypes[BuildUnit]);
 			}
@@ -4689,6 +4740,9 @@ bool HouseClass::AI_Raise_Money(UrgencyType urgency)
 			}
 #endif
 			BuildUnit = UNIT_NONE;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			BuildShip = BuildAirportUnit = UNIT_NONE;
+#endif
 			BuildInfantry = INFANTRY_NONE;
 			BuildAircraft = AIRCRAFT_NONE;
 			BuildStructure = STRUCT_NONE;
@@ -4882,18 +4936,27 @@ struct HouseClass::ProductionDemand {
 	TeamProduction::Demand Vehicles, Soldiers, Planes;
 	std::vector<int> Choices;
 	bool Ready = false;
+	bool UnitsCovered = false;
+	bool NeedsShip = false;
+	bool NeedsAirportUnit = false;
+	enum class Line { Ordinary, Ship, AirportUnit };
 
 	template<class Type, class TypeList, class Objects>
 	void Decide(HouseClass * house, Type & build, TypeList const & types, Objects const & objects,
-		TeamProduction::Demand & category)
+		TeamProduction::Demand & category, Line line = Line::Ordinary)
 	{
 		if (!Ready) {
+			UnitsCovered = NeedsShip = NeedsAirportUnit = false;
 			Vehicles.Reset();
 			Soldiers.Reset();
 			Planes.Reset();
 			TeamProduction::Collect(Teams, house, [this](TechnoTypeClass const * type, int quantity, int frame) {
 				switch (type->RTTI) {
-					case RTTI_UNITTYPE: Vehicles.Add(type->Fetch_Heap_ID(), quantity, frame, UnitTypes.Count()); break;
+					case RTTI_UNITTYPE:
+						NeedsShip |= type->Naval;
+						if (!NeedsAirportUnit && !type->Naval) NeedsAirportUnit = GameExtensions::Airport::Native(*type);
+						Vehicles.Add(type->Fetch_Heap_ID(), quantity, frame, UnitTypes.Count());
+						break;
 					case RTTI_INFANTRYTYPE: Soldiers.Add(type->Fetch_Heap_ID(), quantity, frame, InfantryTypes.Count()); break;
 					case RTTI_AIRCRAFTTYPE: Planes.Add(type->Fetch_Heap_ID(), quantity, frame, AircraftTypes.Count()); break;
 					default: break;
@@ -4901,7 +4964,9 @@ struct HouseClass::ProductionDemand {
 			});
 			Ready = true;
 		}
-		constexpr bool aircraft=std::is_same_v<std::remove_cvref_t<decltype(*objects[0])>,AircraftClass>;
+		if ((line == Line::Ship && !NeedsShip) || (line == Line::AirportUnit && !NeedsAirportUnit)) return;
+		using Object = std::remove_cvref_t<decltype(*objects[0])>;
+		constexpr bool aircraft=std::is_same_v<Object,AircraftClass>;
 		std::optional<ProductionAdmission::Docks> docks;
 		if constexpr (aircraft) {
 			const auto* policy=GameExtensions::Phase3Rules::Base();
@@ -4912,13 +4977,25 @@ struct HouseClass::ProductionDemand {
 				// when any candidate remains. No second aircraft scan.
 				category.Cover(objects,house,[&](const AircraftClass& plane) { docks->Observe(plane); });
 			} else category.Cover(objects,house);
+		} else if constexpr (std::is_same_v<Object,UnitClass>) {
+			// Ground, ship and airport requests share one snapshot. A recruit is
+			// deducted exactly once, even if several producers are idle.
+			if (!UnitsCovered) category.Cover(objects,house);
+			UnitsCovered = true;
 		} else category.Cover(objects,house);
 		const int earliest = category.Candidates(Choices, [&](int id) {
+			if constexpr (std::is_same_v<Object,UnitClass>) {
+				auto const * type = types[id];
+				if (!type || type->Naval != (line == Line::Ship)) return false;
+				if (!type->Naval && (line == Line::AirportUnit ? !GameExtensions::Airport::Native(*type) :
+					GameExtensions::Airport::Restricted(*type))) return false;
+			}
 			if (!Can_Produce_Team_Member(*house,types[id]) || types[id]->Cost_Of(house)>house->Available_Money()) return false;
 			if constexpr (aircraft) return !docks || docks->Allows(*house,*types[id]);
 			return true;
 		});
-		// Even an empty category consumes the original probability roll.
+		// Preserve the original probability rolls when no additional line has demand.
+		if (line != Line::Ordinary && earliest < 0) return;
 		if (Random_Double(0, 0x7FFFFFFE) < house->AI_Rule_Value(Rule->FillEarliestTeamProbability) / 100.0) {
 			build = Type(earliest);
 		} else if (!Choices.empty()) {
@@ -4934,6 +5011,10 @@ void HouseClass::AI_Mobile(bool checkHarvester)
 	static ProductionDemand demand;
 	demand.Ready = false;
 	AI_Unit(demand);
+	if (BuildShip == UNIT_NONE)
+		demand.Decide(this, BuildShip, UnitTypes, Units, demand.Vehicles, ProductionDemand::Line::Ship);
+	if (BuildAirportUnit == UNIT_NONE)
+		demand.Decide(this, BuildAirportUnit, UnitTypes, Units, demand.Vehicles, ProductionDemand::Line::AirportUnit);
 	if (checkHarvester) {
 		auto const * harvester = Get_First_Ownable(Rule->HarvesterUnit);
 		if (harvester && BuildUnit == harvester->HeapID) return;
@@ -6174,6 +6255,9 @@ void HouseClass::Make_Enemy(ObjectClass * object, bool announce)
 // FUNCTION: GAMEMD 0x00502160
 void HouseClass::Place_Waypoint(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(SelectedPath) >= PATH_COUNT) return;
+#endif
 	if (Can_Place_Waypoint(coord.As_Cell())) {
 		Ensure_Path(SelectedPath);
 		Paths[SelectedPath]->Add_Waypoint(coord);
@@ -6183,7 +6267,11 @@ void HouseClass::Place_Waypoint(Coord const & coord)
 // FUNCTION: GAMEMD 0x00502290
 bool HouseClass::Select_Waypoint(Coord const & coord)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(SelectedPath) >= PATH_COUNT || !Paths[SelectedPath]) return false;
+#else
 	Ensure_Path(SelectedPath);
+#endif
 	return(Paths[SelectedPath]->Select_Waypoint(coord));
 }
 
@@ -6191,7 +6279,11 @@ bool HouseClass::Select_Waypoint(Coord const & coord)
 bool HouseClass::Can_Place_Waypoint(Cell const & cell)
 {
 	for (PathType path = PATH_FIRST; path < PATH_COUNT; path++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Paths[path]) continue;
+#else
 		Ensure_Path(path);
+#endif
 		for (int index = 0; index < Paths[path]->Waypoint_Count(); index++) {
 			WaypointClass * wp = Paths[path]->Get_Waypoint(index);
 			if (wp->Location.As_Cell() == cell && path != SelectedPath) {
@@ -6206,7 +6298,11 @@ bool HouseClass::Can_Place_Waypoint(Cell const & cell)
 WaypointClass * HouseClass::Waypoint_At(Cell const & cell)
 {
 	for (PathType path = PATH_FIRST; path < PATH_COUNT; path++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Paths[path]) continue;
+#else
 		Ensure_Path(path);
+#endif
 		for (int index = 0; index < Paths[path]->Waypoint_Count(); index++) {
 			WaypointClass * waypt = Paths[path]->Get_Waypoint(index);
 			if (waypt->Location.As_Cell() == cell) {
@@ -6221,7 +6317,11 @@ WaypointClass * HouseClass::Waypoint_At(Cell const & cell)
 bool HouseClass::Fetch_Waypoint_Data(WaypointClass * waypt, PathType & xpath, char & waypt_id)
 {
 	for (PathType path = PATH_FIRST; path < PATH_COUNT; path++) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!Paths[path]) continue;
+#else
 		Ensure_Path(path);
+#endif
 		for (int index = 0; index < Paths[path]->Waypoint_Count(); index++) {
 			if (Paths[path]->Get_Waypoint(index) == waypt) {
 				xpath = path;
@@ -6543,6 +6643,9 @@ void HouseClass::Compute_CRC(CRCEngine & crc) const
     crc(AIJobs.temp_product);crc(AIJobs.temp_type);crc(AIJobs.temp_ready);crc(AIJobs.temp_next);crc(AIJobs.temp_spacing_used);
     if (AIAttacker) crc(AIAttacker->Fetch_ID());if (AIVictim) crc(AIVictim->Fetch_ID());
 	crc(static_cast<int>(PermanentPlans));
+	crc(int(BuildUnit)); crc(int(BuildShip)); crc(int(BuildAirportUnit)); crc(int(BuildInfantry)); crc(int(BuildAircraft));
+	crc(int(JustBuiltUnit)); crc(int(JustBuiltShip));
+	crc(BarracksInfiltrated); crc(WarFactoryInfiltrated);
 	if (DefensePluginHost>=0) crc(DefensePluginHost);
 	if (Planner.generated) {
 		crc(Planner.generated); crc(Planner.idleAt); crc(Planner.demand); crc(Planner.order);
@@ -6771,7 +6874,11 @@ HRESULT STDMETHODCALLTYPE HouseClass::Load(IStream * stream)
         Swizzle_Pointer(&YR_RAW_LINK(AIVictim));
 		Swizzle_Pointer(&Primary_ForDefenses);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (unsigned(Planner.generated)>1 || unsigned(Planner.demand)>unsigned(BuildingTypes.Count()) ||
+		const auto invalidUnit = [](UnitType id) {
+			return id != UNIT_NONE && unsigned(id) >= unsigned(UnitTypes.Count());
+		};
+		if (invalidUnit(BuildShip) || invalidUnit(BuildAirportUnit) || invalidUnit(JustBuiltShip) ||
+		    unsigned(Planner.generated)>1 || unsigned(Planner.demand)>unsigned(BuildingTypes.Count()) ||
 		    unsigned(Planner.order)>unsigned(UnitTypes.Count()) || Expansion.vehicle<0 || Expansion.step< -1 || Expansion.step>1024 ||
 		    unsigned(Expansion.origin)>MAP_CELL_W*MAP_CELL_H || unsigned(Expansion.preferred)>MAP_CELL_W*MAP_CELL_H ||
 		    unsigned(Expansion.team)>1) return Swizzler.Fail(STG_E_INVALIDHEADER);
@@ -7442,6 +7549,9 @@ int HouseClass::Fetch_Object_Size(void) const
 // FUNCTION: GAMEMD 0x00504740
 WaypointPathClass * HouseClass::Ensure_Path(PathType path)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (unsigned(path) >= PATH_COUNT) return nullptr;
+#endif
 	WaypointPathClass *wp = Paths[path];
 	if (wp == NULL) {
 		wp = new WaypointPathClass(path);
@@ -9189,7 +9299,12 @@ PathType HouseClass::New_Waypoint_Path(void) const
 	for (int i = 0; i < PATH_COUNT; i++) {
 		WaypointPathClass * path = Paths[i];
 		if (path == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Looking for a free index must not register an unowned path.
+			return (PathType)i;
+#else
 			path = new WaypointPathClass();
+#endif
 		}
 		if (path->Waypoint_Count() == 0) {
 			return((PathType)i);
@@ -9203,6 +9318,9 @@ bool HouseClass::Can_Add_Waypoint_To_Path(void) const
 {
 	if (SelectedPath < 0 || SelectedPath >= PATH_COUNT) return(false);
 	WaypointPathClass * path = Paths[SelectedPath];
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (!path) return Rule->MaxWaypointPathLength > 0;
+#endif
 	return(path->Waypoint_Count() < Rule->MaxWaypointPathLength && path->Current_Waypoint() == -1);
 }
 

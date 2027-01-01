@@ -2,19 +2,20 @@
 
 [Native x64 build](../.github/workflows/build-x64.yml) 在每次推送和手动运行时执行。没有路径过滤或取消旧运行的设置；一次推送包含多条提交时，构建该次推送的最终提交。当前仅构建现代 x64 引擎。
 
-工作流使用 `windows-2025-vs2026`、Visual Studio 2026 的 v145 工具集及 CMake x64 预设，输出 `RelWithDebInfo` 程序。TibSun 参考头文件固定到 `dbfbfbfaac40364ce7e1cd8fad7bcade5c6fb0d4`。FFmpeg 固定为已验证的 8.1.4 AMD64 LGPL shared SDK，下载时检查 SHA-256，并按哈希缓存。官方 Actions 也固定到具体提交。
+工作流使用 `windows-2025-vs2026`、Visual Studio 2026 的 v145 工具集及 CMake x64 预设，输出 `RelWithDebInfo` 程序。TibSun 参考头文件固定到 `dbfbfbfaac40364ce7e1cd8fad7bcade5c6fb0d4`。
 
-FFmpeg 从本仓库的[固定构建依赖 Release](https://github.com/wenrui1245/Yuris-Revenge-x64/releases/tag/build-deps-ffmpeg-8.1.4-22b33bc196) 下载。该附件是保留原许可证的上游原包，Release 说明记录了原始下载地址和 SHA-256；避免依赖上游会定期删除的每日构建附件。它不是游戏发行版。
+[静态媒体构建脚本](../tools/build-ffmpeg-static.ps1) 校验 FFmpeg 8.1.4 源码、NASM 和 GNU Make 的 SHA-256，使用本次构建的工具链生成静态库。缓存只保存输入压缩包。Bink 和 Ogg 解码随 EXE 交付。
 
-每次运行先构建完整程序和测试目标，再运行 CTest。包含原生 Ares 专项脚本的分支还会运行该专项。只有构建与测试全部通过，才调用现有 `package_x64.ps1` 生成日期命名的离线包。
+每次运行构建游戏及 Ogg 检查程序，再用 CTest 检查 EXE 导入表和 Ogg 流式解码。通过打包专项测试后，调用 `package_x64.ps1` 生成离线包。
 
-游戏链接后，`tools/verify-game-x64.ps1` 先检查最终 EXE 的 PerMonitorV2 清单，再用本次构建的着色器工具从源码重新编译 12 个程序，逐一比对 EXE 中的完整字节码。检查只在构建时执行，读取一次 EXE，按每个程序搜索一次，避免仅凭生成文件时间判断版本。成功后才在 EXE 旁写入 `gamemd_x64.exe.verified.sha256`。打包时复用压缩过程计算的哈希，拒绝缺少记录或内容变更的程序。复制构建产物用于打包时需保留配套记录，运行游戏无需此文件。
+游戏链接后，`tools/verify-game-x64.ps1` 先检查最终 EXE 的 PerMonitorV2 清单，再用本次构建的着色器工具从源码重新编译 12 个程序，逐一比对 EXE 中的完整字节码。检查只在构建时执行，读取一次 EXE，按每个程序搜索一次，避免仅凭生成文件时间判断版本。成功后才在 EXE 旁写入 `gamemd_x64.exe.verified.sha256`。静态媒体版还会核对普通和延迟导入表，写入 `gamemd_x64.exe.ffmpeg-static.sha256`。打包时复用压缩过程计算的哈希，拒绝缺少记录或内容变更的程序。复制构建产物用于打包时需保留配套记录，运行游戏无需这两份记录。
 
-`yr_game_raster_warp` 和 `yr_game_raster_hardware` 直接使用本次生成的预编译着色器，覆盖 VXL 阴影透明度、与地形投影的重叠顺序及水面效果。无硬件设备时仅跳过硬件项。独立的 DX11 测试继续覆盖运行时编译路径。
+本地渲染专项测试 `yr_game_raster_warp` 和 `yr_game_raster_hardware` 直接使用本次生成的预编译着色器，覆盖 VXL 阴影透明度、与地形投影的重叠顺序及水面效果。无硬件设备时仅跳过硬件项。独立的 DX11 测试继续覆盖运行时编译路径。
 
 在仓库的 **Actions → Native x64 build → 对应运行 → Artifacts** 下载：
 
-- `Yuris-Revenge-x64-运行编号-提交短哈希`：日期命名的 ZIP，含 EXE、匹配的五个 FFmpeg DLL、说明和许可证。
+- `Yuris-Revenge-x64-运行编号-提交短哈希` 提供日期命名的 ZIP，含 EXE、可选中文翻译、说明、许可证和媒体构建脚本。
+- `Yuris-Revenge-x64-source-运行编号-提交短哈希` 提供同一提交的引擎源码和所用 FFmpeg 源码。
 - `Yuris-Revenge-x64-symbols-运行编号-提交短哈希`：与该 EXE 对应的 PDB 调试符号。
 - `Yuris-Revenge-x64-logs-运行编号`：构建日志、CTest 日志和 JUnit 测试结果。构建失败时也尽量保留已有日志。
 

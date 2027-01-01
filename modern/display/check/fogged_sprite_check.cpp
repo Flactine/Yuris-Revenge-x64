@@ -39,6 +39,8 @@
 #include "_surface.h"
 #include "game/gpu_sprite_test.h"
 #include "game/frozen_turret.h"
+#include "game/extensions/yrpp_b_native.h"
+#include "game/terrain_art.h"
 #include "palette_bank.h"
 #include "rgb888_frame_test.h"
 #include <d3d11.h>
@@ -295,7 +297,7 @@ bool Register(FoggedObjectClass& snapshot, RTTIType kind)
 }
 
 bool Run(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& context, Tactical& tactical, CellClass& cell,
-    FoggedObjectClass& snapshot, bool dirty, bool shifted = false, bool flat = false)
+    FoggedObjectClass& snapshot, bool dirty, bool shifted = false, bool flat = false, bool customTerrain = false)
 {
     tactical.TacPixelX = -16;
     const bool drill = snapshot.RTTI == RTTI_TERRAIN &&
@@ -386,7 +388,7 @@ bool Run(Dx11SpriteRaster& raster, ID3D11Device& device, ID3D11DeviceContext& co
     }
     const auto body = cpu[10 * Width + (shifted ? 12 : 16)];
     const auto shadow = cpu[10 * Width + 18];
-    const unsigned expected = drill ? 0x001fu : attachment ? 0x07e0u : 0xf800u;
+    const unsigned expected = (drill || customTerrain) ? 0x001fu : attachment ? 0x07e0u : 0xf800u;
     if (!(body & expected) || (body >> 16) == 0xffffu ||
         (shadow & 0xffffu) != ((Background >> 1) & 0x7bef) || (shadow >> 16) == 0xffffu) {
         std::fprintf(stderr, "Missing snapshot body, attachment or shadow: %08X / %08X.\n", body, shadow);
@@ -985,6 +987,59 @@ int main(int argc, char** argv)
     special[1] = special[2] = RGBClass(0, 0, 230);
     ColorScheme custom;
     custom.Converter = new LightConvertClass(special, special, *tile);
+    {
+        namespace B = GameExtensions::Battle;
+        // Only the remembered type and owner are available. A provider may
+        // supply new frames and positions too, but fog must keep its snapshot.
+        struct Probe { int type, house, scheme, color; int calls{}; bool valid{true}; const char* file{}; };
+        Probe probe{tree.Fetch_Heap_ID(), int(owner.HeapID), int(owner.Scheme), ColorSchemes.ID(&custom)};
+        const auto pick = [](void* ctx, const YR_BEventV1* e, YR_BReplyV1* reply) -> int32_t {
+            if (e->kind != YR_B_GROUND) return YR_B_PASS;
+            auto& p = *static_cast<Probe*>(ctx);
+            ++p.calls;
+            const auto& v = e->data.picture;
+            p.valid &= e->type_index == p.type && e->instance == -1 && v.frame == 0 &&
+                v.owner_slot == p.house && v.palette == p.scheme && !v.maximum && !v.health;
+            reply->count = p.file ? YR_B_PALETTE_FILE : p.color + 1;
+            reply->palette_file = p.file;
+            reply->owner.slot = 0;
+            reply->value = 1;
+            reply->dx = 12;
+            return YR_B_SET;
+        };
+        FoggedObjectClass snapshot;
+        snapshot.House = &owner;
+        B::Connecting(true);
+        const auto token = B::Service()->subscribe(YR_B_SPRITE, 0, 43, pick, &probe);
+        B::Connecting(false);
+        ok = ok && token && Register(snapshot, RTTI_TERRAIN) && snapshot.Records.Add({&tree})
+            && Run(raster, *device.Get(), *context.Get(), tactical, cell, snapshot, false, false, false, true)
+            && Run(raster, *device.Get(), *context.Get(), tactical, cell, snapshot, true, false, false, true)
+            && probe.calls > 0 && probe.valid;
+        // Exercise the same .pal reply used by Phobos. Write a private
+        // six-bit palette once, without replacing an existing asset.
+        char name[24]{};
+        std::snprintf(name, sizeof name, "yrfog%08lx.pal", GetCurrentProcessId());
+        const auto file = CreateFileA(name, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return 1;
+        unsigned char pal[768]{};
+        pal[5] = pal[8] = 58;
+        DWORD written{};
+        const bool ready = WriteFile(file,pal,sizeof pal,&written,nullptr) && written == sizeof pal;
+        CloseHandle(file);
+        probe.file = name;
+        probe.calls = 0;
+        ok = ok && ready && Run(raster,*device.Get(),*context.Get(),tactical,cell,snapshot,false,false,false,true)
+            && Run(raster,*device.Get(),*context.Get(),tactical,cell,snapshot,true,false,false,true)
+            && probe.calls > 0 && probe.valid;
+        if (!DeleteFileA(name)) return 1;
+        probe.file = "yrfog_missing.pal";
+        ok = ok && check(snapshot); // Missing custom file falls back to the tile palette.
+        B::Service()->unsubscribe(token);
+        if (!ok) std::fprintf(stderr, "Frozen terrain palette or snapshot changed (%d requests).\n", probe.calls);
+        ok = ok && check(snapshot); // No extension installed.
+        if (ok) std::puts("PASS frozen terrain .pal, scheme, missing file, provider removal and remembered owner");
+    }
     {
         FoggedObjectClass snapshot;
         tree.IsTiberiumSpawn = true;

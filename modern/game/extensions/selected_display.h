@@ -6,6 +6,7 @@ class TechnoClass;
 namespace GameExtensions::SelectedDisplay {
 bool Experience(TechnoClass& unit,int& current,int& maximum);
 void Draw();
+bool BlocksBattleTip(int x,int y) noexcept;
 void UniqueRestoring(const TechnoClass&,unsigned long long) noexcept;
 void UniqueConverted(const TechnoClass&) noexcept;
 void UniqueClear();

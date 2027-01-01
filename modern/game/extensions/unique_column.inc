@@ -24,7 +24,14 @@ struct State {
     State(const State&)=delete;
     State& operator=(const State&)=delete;
 } cards;
+struct InputView {
+    Ref shown[8]{};
+    int count{},left{},owner=-1;
+    uint64_t generation{},revision{};
+};
+YR::Display::HudInputs<InputView> inputs;
 void Clear() noexcept {
+    inputs.Reset();
     cards.count=0;
     cards.first=cards.last=nullptr;
     cards.index.clear();
@@ -131,17 +138,36 @@ Rect Render(Surface& dst,int width,int height,bool separate) {
         }
         cards.shown[cards.count++]=current->ref;
     }
+    if (cards.count) {
+        auto& input=inputs.Begin();
+        input={};
+        input.count=cards.count;
+        input.left=cards.left;
+        input.owner=PlayerPtr->ID;
+        input.generation=cards.generation;
+        input.revision=cards.revision;
+        // At most eight cards, in the same bounded walk as their drawing.
+        std::copy_n(cards.shown,cards.count,input.shown);
+    }
     return Rect(cards.left,35,60,cards.count?cards.count*50-2:0);
 }
-struct Intent { Ref target{}; bool center{}; };
+struct Intent { Ref target{}; bool center{},occupied{}; };
+bool Covers(int x,int y) noexcept {
+    return cards.count && x>=cards.left && x<cards.left+60 &&
+        y>=35 && y<35+cards.count*50 && (y-35)%50<48 && Live() && cards.enabled && !PlayerPtr->IsDefeated;
+}
 Intent Hit(int x,int y) noexcept {
-    if (!Live() || !cards.enabled || PlayerPtr->IsDefeated || x<cards.left || x>=cards.left+60 ||
-        y<35 || y>=35+cards.count*50 || (y-35)%50>=48) return {};
-    auto ref=cards.shown[(y-35)/50];
+    const auto* input=inputs.Shown();
+    if (!input || !input->count || x<input->left || x>=input->left+60 ||
+        y<35 || y>=35+input->count*50 || (y-35)%50>=48) return {};
+    const Intent stale{{},false,true};
+    if (!Live() || !cards.enabled || PlayerPtr->IsDefeated || input->owner!=PlayerPtr->ID ||
+        input->generation!=cards.generation || input->revision!=ServiceRevision()) return stale;
+    auto ref=input->shown[(y-35)/50];
     auto it=cards.index.find(ref.id);
-    if (it==cards.index.end() || !Same(ref,it->second.ref)) return {};
+    if (it==cards.index.end() || !Same(ref,it->second.ref)) return stale;
     auto* t=Owned(ref);
-    if (!t || !cards.types.contains(t->Techno_Type_Class())) return {};
+    if (!t || !cards.types.contains(t->Techno_Type_Class())) return stale;
     // Follow only this passenger's chain on a click. Reject link cycles.
     auto* slow=t;
     bool step=false;
@@ -149,11 +175,11 @@ Intent Hit(int x,int y) noexcept {
         const TechnoClass* carrier=t->Transporter;
         ref=TechnoRefs::Make(*carrier);
         t=Owned(ref);
-        if (!t) return {};
+        if (!t) return stale;
         if (step) slow=slow->Transporter;
         step=!step;
-        if (slow==t) return {};
+        if (slow==t) return stale;
     }
-    return t->IsInLimbo ? Intent{} : Intent{ref,t->IsSelected && CurrentObject.Count()==1};
+    return t->IsInLimbo ? stale : Intent{ref,t->IsSelected && CurrentObject.Count()==1,true};
 }
 } // namespace UniqueColumn

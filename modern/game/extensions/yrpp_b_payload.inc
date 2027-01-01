@@ -2003,7 +2003,22 @@ YR_BReplyV1 InterceptContact(const BulletClass& strike,const BulletClass& incomi
     e.data.intercept={&a,&b,HouseKey(incoming.Firing_Owner()),incoming.Class->Fetch_ID(),
         YR::Common::Scenario().generation,{incoming.PositionCoord.X,incoming.PositionCoord.Y,incoming.PositionCoord.Z},
         strike.Class->IsInvisible,strike.Warhead ? strike.Warhead->SpreadFactor : 0.};
-    return Decide(e);
+    // Keep hit points separate from payload damage. A zero verse is immune,
+    // even if the interceptor carries a replacement weapon. Nonzero fractional
+    // damage truncates toward zero, including a negative (repair) multiplier.
+    if (incoming.Flow.interceptArmor>0 && strike.Warhead) {
+        const double versus=strike.Warhead->Versus(ArmorType(incoming.Flow.interceptArmor-1));
+        if (versus!=0. && std::isfinite(versus)) {
+            const int damage=int(std::clamp(double(strike.Strength)*versus,double(INT_MIN),double(INT_MAX)));
+            e.original=~int(std::clamp<int64_t>(int64_t(incoming.Flow.interceptHealth)-damage,0,INT_MAX));
+        }
+    } else if (incoming.Flow.interceptArmor<0) e.original=~0;
+    auto result=Decide(e);
+    if (result.value<=0) return {};
+    if (e.original<0 && (result.count&YR_B_INTERCEPT_TRACK))
+        result.impact_damage=~e.original;
+    else result.count=0;
+    return result;
 }
 int InterceptArea(const BulletClass& strike,YR_BPointV1 pos,
     bool (*apply)(BulletClass*,const YR_BReplyV1&)) noexcept {

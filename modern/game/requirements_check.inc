@@ -230,6 +230,73 @@ static void RequirementsChecks(RulesClass &rules)
         owner.WarFactoryInfiltrated = false;
         PlayerPtr = savedPlayer;
     }
+    {
+        InfantryOrder soldier("RQGI");
+        VehicleOrder tank("RQTANK");
+        soldier.IsTrainable = tank.IsTrainable = true;
+        BuildingTypeClass barracks("RQRAX"), plant("RQWAR");
+        barracks.ToBuild = RTTI_INFANTRYTYPE;
+        plant.ToBuild = RTTI_UNITTYPE;
+        BuildingClass infantrySite(&barracks, &rival), vehicleSite(&plant, &rival);
+        auto *savedPlayer = PlayerPtr;
+        PlayerPtr = nullptr;
+        infantrySite.Infiltrate(&owner);
+        PlayerPtr = &owner;
+        {
+            Queue order(owner, soldier);
+            Check(owner.BarracksInfiltrated && !owner.SpyVeterancy &&
+                order.factory.Get_Object() && order.factory.Get_Object()->Veterancy.Is_Veteran() &&
+                soldier.Use_Alternate_Icon() && !tank.Use_Alternate_Icon(),
+                "native barracks infiltration trains the product and updates only infantry icons");
+        }
+        owner.BarracksInfiltrated = false;
+        PlayerPtr = nullptr;
+        CCINIClass spy;
+        for (auto* site : { &barracks, &plant }) {
+            spy.Put_String(site->Name(), "SpyEffect.Custom", "yes");
+            spy.Put_String(site->Name(), "SpyEffect.RevealProduction", "yes");
+            spy.Put_String(site->Name(), site == &barracks ? "SpyEffect.InfantryVeterancy" :
+                "SpyEffect.VehicleVeterancy", "yes");
+            site->Requirements.Read(spy, *site);
+            site->Intelligence.Read(spy, site->Name());
+        }
+        {
+            Queue pending(owner, tank);
+            auto* product = pending.factory.Get_Object();
+            infantrySite.Infiltrate(&owner);
+            Check(!owner.BarracksInfiltrated && owner.SpyVeterancy == AresRequirements::InfantryRank &&
+                product && !product->Veterancy.Is_Veteran(), "custom barracks leaves vehicles untrained");
+            PlayerPtr = &owner;
+            for (auto& strip : Map.Column) strip.IsToRedraw = false;
+            vehicleSite.Infiltrate(&owner);
+            bool refreshed = Map.SidebarClass::IsToRedraw;
+            for (const auto& strip : Map.Column) refreshed &= strip.IsToRedraw;
+            Check(refreshed, "spy training refreshes the cached production strips without changing availability");
+            if (product) owner.Just_Built(product);
+            Check(!owner.WarFactoryInfiltrated && soldier.Use_Alternate_Icon() && tank.Use_Alternate_Icon() &&
+                product && product->Veterancy.Is_Veteran(),
+                "infiltration during production trains the vehicle on delivery and preserves barracks training");
+            if (product) {
+                product->Veterancy.Set_Elite(true);
+                AresRequirements::ApplySpyTraining(owner, *product);
+                Check(product->Veterancy.Is_Elite(), "spy training never downgrades an elite product");
+            }
+        }
+        {
+            Queue next(owner, tank);
+            Check(next.factory.Get_Object() && next.factory.Get_Object()->Veterancy.Is_Veteran(),
+                "custom vehicle infiltration also trains subsequent orders");
+        }
+        soldier.IsTrainable = false;
+        {
+            Queue blocked(owner, soldier);
+            Check(!soldier.Use_Alternate_Icon() && blocked.factory.Get_Object() &&
+                !blocked.factory.Get_Object()->Veterancy.Is_Veteran(),
+                "Trainable=no excludes both the product and its alternate icon");
+        }
+        owner.SpyVeterancy = 0;
+        PlayerPtr = savedPlayer;
+    }
     owner.ABQuantity.Increment(first.HeapID);
     owner.ABQuantity.Increment(second.HeapID);
     owner.StolenTechs = 1;

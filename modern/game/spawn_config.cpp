@@ -511,6 +511,9 @@ bool ParseConfig(std::string_view bytes, Config& output, std::wstring& error, bo
         read.Number("Credits", cfg.credits, 0, INT_MAX);
         read.Number("UnitCount", cfg.unitCount, 0, 255);
         read.Flag("Bases", cfg.bases);
+        bool withYard = false;
+        if (read.Flag("StartInMultiplayer.WithConst", withYard))
+            cfg.startWithConstructionYard = withYard;
         read.Flag("BridgeDestroy", cfg.bridgeDestroy);
         read.Flag("Crates", cfg.crates);
         read.Flag("ShortGame", cfg.shortGame);

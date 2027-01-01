@@ -23,6 +23,16 @@
 - 方向计算、生产来源查询、目标转格和单次命中均直接访问现有状态。只有要求同时播放多项动画时按已有动画列表逐项创建，每次命中各创建一次，未新增对象表扫描、逐帧缓存或存档字段。
 - `tools/test-native-ares.ps1 -Suite phobos` 覆盖 8、16、32 向素材。使用 `-Suite ordnance -PhobosDll <路径> -KaleidoscopeDll <路径>` 核对生产与图标、弹头动画、炮位自爆、付费和免费连携、抛物线与二级分裂。
 
+### 32 向 SHP 抛射体
+
+按 Ares 3.0p1 的 `new/projectiles/animations.html` 和 `BulletClass_GetAnimFrame` 核对。帧号和方向组号均从 0 起算。
+
+1. 美术节的 `AnimLow`、`AnimHigh` 任一非零，整张 SHP 由每颗弹体独立播放。先从第 0 帧播到 `AnimHigh`（含），再从 `AnimLow` 开始循环。此时不叠加方向偏移，`AnimLength` 不参与。下限为 2、上限为 4 且 `AnimRate=2` 时依次显示 `0 0 1 1 2 2 3 3 4 4 2 2 …`。
+2. 两者均为 0 时，`Rotates=no` 使用第 0 帧。设置 `Rotates=yes` 时，规则节的 `AnimLength` 指定每个方向的帧数，美术节的 `AnimRate` 指定每帧持续的游戏帧数。组内进度按全局游戏帧计算，同一帧重复绘制不推进动画。每组只有一帧时直接使用方向组号。
+3. 方向换算先将弧度按一圈 65535 个单位截断，再从 `0x3fff` 减去该值，最后按 32 向取最近组并套用原版帧序。速度 `(-10,-33)` 属于第 30 组，`(-10,-34)` 属于第 29 组。Phobos 显式指定的显示朝向仍然优先。
+
+用 `tools/test-native-ares.ps1` 的 `production`、`ordnance` 两组分别检查配置、方向分界、循环与飞行计时。用 `modern/display/check/check_battlefield_anim.ps1 -Fixture airborne_sprite_check -UseGameShaders` 比较 32 组各 11 帧的 CPU、DX11 和回放输出。
+
 ## 第一批原版修复
 
 | 修复 | 原生入口 | 对照条件 |

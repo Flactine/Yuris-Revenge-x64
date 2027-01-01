@@ -38,6 +38,8 @@
 #include "game/ground_redraw.h"
 #include "game/animation_submit.h"
 #include "game/ecs/building_parts.h"
+#include "game/extensions/yrpp_b_native.h"
+#include "game/terrain_art.h"
 #include "scenario.h"
 #include "overtype.h"
 #endif
@@ -50,7 +52,6 @@
 #include "tactical.h"
 #include "terrain.h"
 #if defined(YR_X64_DX11)
-#include "game/terrain_art.h"
 #include "game/frozen_turret.h"
 #include "bsurface.h"
 #include "voxdrsys.h"
@@ -460,6 +461,7 @@ FoggedObjectClass::FoggedObjectClass(TerrainClass * object) :
 	Register_Fogged_Object(this);
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	House = YR::Display::Terrain_Owner(Map[object->Get_Cell()]);
 	const int frame = object->Is_Animating() ? object->Fetch_Stage() + !object->Class->IsAnimated : int(object->Strength < 2);
 	Records.Add(DrawRecord(object->Class, frame, 0, 0));
 #else
@@ -586,8 +588,16 @@ static void Paint_Fogged_Snapshot(FoggedObjectClass* data, const Rect& rect)
 			if (!cellptr->Drawer) return;
 #endif
 #if defined(YR_X64_DX11)
-			const auto art = YR::Display::Terrain_Art(*static_cast<const TerrainTypeClass*>(type), *cellptr);
+			const auto& terrain = *static_cast<const TerrainTypeClass*>(type);
+			auto art = YR::Display::Terrain_Art(terrain, *cellptr);
 			xy.Y -= art.lift;
+			if (GameExtensions::Battle::Enabled(YR_B_SPRITE)) {
+				// Ask for the palette of the remembered type and owner only.
+				// No live terrain, health or frame updates may cross the fog.
+				const auto reply = GameExtensions::Battle::Sprite(YR_B_GROUND, -1,
+					terrain.Fetch_Heap_ID(), shapenum, xy.X, xy.Y, art.brightness, data->House);
+				art.drawer = GameExtensions::Battle::SpritePalette(reply, art.drawer);
+			}
 			const int shadowZ = zadjust - 3;
 			Draw_Shape(*LogicalSurface, *art.drawer, shape, shapenum, xy, rect, ShapeFlags_Type(SHAPE_CENTER|SHAPE_WIN_REL|SHAPE_ALPHA|SHAPE_ZWRITE), NULL, zadjust - 12, ZGRAD_90DEG, art.brightness);
 #else

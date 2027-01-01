@@ -24,6 +24,9 @@ void DrawUI();
 bool CheckControlSkin(const YR_ControlSkinV1&);
 bool UIShortcut(unsigned key);
 bool UIInteractive();
+bool UIModalShown() noexcept;
+// Read only: panels with local hit geometry from the current HUD draw.
+bool UIBlocksBattleTip(int x, int y);
 void ResetUI();
 void SelectionChanged();
 void SupersChanged();

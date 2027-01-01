@@ -104,6 +104,9 @@ public:
     HRESULT Finish_Queued_Present(bool discard = false) noexcept;
     // S_FALSE indicates a suspended window or no uploaded frame.
     HRESULT Redraw();
+    // A value-only capability, never an immediate-context borrow. Independent
+    // work owns its inputs and may overlap a submitted raster.
+    std::uint64_t Sprite_Capture_Device(bool independent) const noexcept;
     bool Get_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) const noexcept;
     // Stop accepting borrows now. The enclosing display operation releases
     // dependent pages, menus and the presenter together on its final Reset.

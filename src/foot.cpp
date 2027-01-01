@@ -93,6 +93,9 @@
 #include "game/ecs/capture_exit.h"
 #include "game/ecs/ordered_pass.h"
 #include "game/ecs/cell_signals.h"
+#if defined(YR_X64_DX11)
+#include "game/render_links.h"
+#endif
 #include "game/engine_combat.h"
 #include "game/ecs/weapon_range.h"
 #include "game/common_space.h"
@@ -2300,9 +2303,13 @@ bool FootClass::Enter_Idle_Mode(bool initial, bool resume_waypoint)
 
 		if (CurrentMission != MISSION_PATROL || Status == 0) {
 			if (CurrentPath != PATH_NONE && resume_waypoint) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				FootClass::Advance_Waypoint_Path();
+#else
 				WaypointClass * wp = PlayerPtr->Paths[CurrentPath]->Get_Waypoint(NextWaypoint);
 				WaypointClass * next_wp = PlayerPtr->Paths[CurrentPath]->Get_Next_Waypoint(wp);
 				Execute_Waypoint_Path(next_wp);
+#endif
 			}
 		}
 
@@ -2533,8 +2540,13 @@ void FootClass::Per_Cell_Process(PCPType why)
 	}
 
 	if (CurrentPath != PATH_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		auto* path = PlayerPtr && unsigned(CurrentPath) < PATH_COUNT ? PlayerPtr->Paths[CurrentPath] : nullptr;
+		auto* next_waypoint = path ? path->Get_Waypoint(NextWaypoint) : nullptr;
+#else
 		WaypointPathClass * path = PlayerPtr->Paths[CurrentPath];
 		WaypointClass * next_waypoint = path->Get_Waypoint(NextWaypoint);
+#endif
 		if (next_waypoint != NULL) {
 			Cell wp_cell = next_waypoint->Location;
 			if (Map.DraggedWaypoint == next_waypoint) {
@@ -2691,10 +2703,11 @@ int FootClass::Do_MISSION_ENTER(void)
 		Transmit_Message(RADIO_CAN_LOAD,host)==RADIO_ROGER) {
 		if (boarding) {
 			auto& carrier=*static_cast<UnitClass*>(host);
-			if (carrier.NavCom || carrier.LiftRequest>=0 || carrier.CurrentMission==MISSION_UNLOAD) return 1;
+			if ((carrier.NavCom && !GameExtensions::Units::HoverBoarding(carrier)) ||
+				carrier.LiftRequest>=0 || carrier.CurrentMission==MISSION_UNLOAD) return 1;
 			if (carrier.BoardingRider>=0 && carrier.BoardingRider!=Fetch_ID()) return 1;
 			carrier.BoardingRider=Fetch_ID();
-			if (carrier.HeightAGL>16) return 1;
+			if (carrier.HeightAGL>JumpjetLocomotionClass::CargoClearance) return 1;
 			carrier.BoardingRider=-1;
 		}
 		if (ContainsLink(host)) Transmit_Message(RADIO_OVER_OUT,host);
@@ -3287,6 +3300,9 @@ bool FootClass::Is_Allowed_To_Leave_Map(void) const
 // FUNCTION: GAMEMD 0x004DA230
 bool FootClass::Is_Recruitable(HouseClass const * house) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (AIJob.Garrison()) return false;
+#endif
 	if (house == NULL) {
 		return(false);
 	}
@@ -3932,6 +3948,7 @@ HRESULT STDMETHODCALLTYPE FootClass::Load(IStream * stream)
 		unknown_5A0 = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
         if (AIJob.kind<0 || AIJob.kind>4 || AIJob.cursor<0 || (AIJob.kind==0)!=(AIJob.id==0) ||
+            unsigned(AIJob.garrisonIssued)>1 || (AIJob.garrisonIssued && !AIJob.Garrison()) ||
             unsigned(AIDefenseMotion.valid)>1 || AIDefenseMotion.elapsed<0) return Swizzler.Fail(STG_E_INVALIDHEADER);
         Swizzle_Pointer(&YR_RAW_LINK(AITaskTarget));
         Swizzle_Pointer(&YR_RAW_LINK(AIDeployNext));Swizzle_Pointer(&YR_RAW_LINK(AISupportTarget));Swizzle_Pointer(&YR_RAW_LINK(AISupportDestination));
@@ -4162,6 +4179,7 @@ void FootClass::Compute_CRC(CRCEngine & crc) const
     crc(AIJob.kind);crc(AIJob.owner);crc(AIJob.started);crc(AIJob.progress);crc(AIJob.target);
     crc(AIJob.home_x);crc(AIJob.home_y);crc(AIJob.protect_x);crc(AIJob.protect_y);crc(AIJob.cursor);
     crc(AIJob.last_x);crc(AIJob.last_y);crc(AIJob.assault_epoch);
+    crc(AIJob.garrisonIssued);
     if(AIDeployNext) crc(AIDeployNext->Fetch_ID());
     crc(AIDeployMotion.x);crc(AIDeployMotion.y);crc(AIDeployMotion.z);crc(AIDeployMotion.owner);crc(AIDeployMotion.air);crc(AIDeployMotion.valid);
     crc(AIDeployment.active);crc(AIDeployment.x);crc(AIDeployment.y);crc(AIDeployment.z);crc(AIDeployment.weapon);
@@ -4371,9 +4389,62 @@ void FootClass::On_Movement_Blocked(void)
 	}
 }
 
+#if defined(YR_X64_DX11)
+namespace {
+// Selection and detector coverage have separate policies. Once authorized,
+// they use the same attack prediction, last waypoint and bridge elevation.
+bool Sample_Order_Link(const FootClass& unit, bool attack, Coord& start, Coord& end)
+{
+	const YR::Display::LinkQuery query;
+	const auto* const owner = unit.House;
+	const auto position = unit.PositionCoord;
+	const auto* const enemy = unit.TarCom;
+	const auto* const destination = unit.NavCom;
+	const int count = attack ? 0 : unit.RouteQueue.Count();
+	const AbstractClass* const endpoint = attack ? enemy : (count ? unit.RouteQueue[count - 1] : destination);
+	if (!endpoint) return false;
+	const auto* const target = endpoint->Is_Techno() ? static_cast<const TechnoClass*>(endpoint) : nullptr;
+	const auto* const targetHouse = target ? target->House : nullptr;
+	const auto targetPosition = target ? target->PositionCoord : COORD_NONE;
+	const bool active = unit.IsActive, limbo = unit.IsInLimbo, selected = unit.IsSelected;
+	const bool targetActive = target && target->IsActive, targetLimbo = target && target->IsInLimbo;
+	const auto current = [&] {
+		if (!query.Current() || unit.House != owner || unit.PositionCoord != position || unit.TarCom != enemy ||
+			unit.IsActive != active || unit.IsInLimbo != limbo || unit.IsSelected != selected) return false;
+		if (!attack && (unit.NavCom != destination || unit.RouteQueue.Count() != count ||
+			(count && unit.RouteQueue[count - 1] != endpoint))) return false;
+		return !target || (target->House == targetHouse && target->PositionCoord == targetPosition &&
+			target->IsActive == targetActive && target->IsInLimbo == targetLimbo);
+	};
+
+	if (attack) {
+		start = unit.Turret_Coord();
+		if (!current()) return false;
+		end = unit.Predict_Target_Coord();
+		return current();
+	}
+
+	start = position;
+	end = endpoint->Center_Coord();
+	if (!current()) return false;
+	if (Map.In_Radar(end.As_Cell()) && Map[end].IsUnderBridge)
+		end.Z = BRIDGE_LEPTON_HEIGHT + Map.Get_Height_GL(end);
+	return true;
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x004DC060
 void FootClass::Draw_Action_Line(bool force, int unknown) const
 {
+#if defined(YR_X64_DX11)
+	const bool attack = TarCom != nullptr;
+	if ((!attack && !NavCom) || (!force && !(ActionLineTimer > 0))) return;
+	Coord start, end;
+	if (!Sample_Order_Link(*this, attack, start, end)) return;
+	const auto color = DSurface::Deconstruct_Hicolor_Pixel(NormalDrawer->Convert_Pixel(attack ? RED : GREEN));
+	FUN_007049C0(start, end, color, attack ? 0 : unknown, 0);
+#else
 	if (!TarCom && !NavCom) {
 		return;
 	}
@@ -4401,15 +4472,34 @@ void FootClass::Draw_Action_Line(bool force, int unknown) const
 			FUN_007049C0(start_coord, end_coord, color, unknown, 0);
 		}
 	}
+#endif
 }
 
+#if !defined(YR_X64_DX11)
 bool DAT_00822540[16] = {
 	true, true, true, true, true, false, false, false, true, true, true, true, true, false, false, false,
 };
+#endif
 
 // FUNCTION: GAMEMD 0x004DC340
 void FootClass::FUN_004DC340(void)
 {
+#if defined(YR_X64_DX11)
+	const bool attack = TarCom != nullptr;
+	if ((!attack && !NavCom) || !House) return;
+	Coord start, end;
+	if (!Sample_Order_Link(*this, attack, start, end)) return;
+	auto color = House->RemapColorRGB;
+	auto link = YR::Display::ProjectOrderLink(start, end, DSurface::Build_Hicolor_Pixel(color));
+	const auto now = unsigned(timeGetTime());
+	const auto glow = YR::ECS::OrderLink::Glow(now);
+	if (glow >= 0) {
+		color.Adjust(glow, RGBClass(255, 255, 255));
+		link.ink = DSurface::Build_Hicolor_Pixel(color);
+	}
+	link.offset = YR::ECS::OrderLink::Dash(now);
+	YR::Display::SubmitOrderLink(link, *CompositeSurface, TacticalRect);
+#else
 	RGBClass white(255, 255, 255);
 	RGBClass color;
 
@@ -4463,6 +4553,7 @@ void FootClass::FUN_004DC340(void)
 		int offset = (-(int)now >> 5) & 0xf;
 		CompositeSurface->Draw_Masked_Dashed_Line(start_point, end_point, DSurface::Build_Hicolor_Pixel(color.Get_Red(), color.Get_Green(), color.Get_Blue()), DAT_00822540, offset, false);
 	}
+#endif
 }
 
 // FUNCTION: GAMEMD 0x004DC760
@@ -4492,10 +4583,18 @@ bool FootClass::Should_Delete_Off_Map(void)
 // FUNCTION: GAMEMD 0x004DC810
 void FootClass::Set_Waypoint_Path(PathType path, char index)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	auto* route = PlayerPtr && unsigned(path) < PATH_COUNT ? PlayerPtr->Paths[path] : nullptr;
+	auto* wpc = route ? route->Get_Waypoint(index) : nullptr;
+	if (wpc) {
+		CurrentPath = path;
+		NextWaypoint = index;
+#else
 	if (path != PATH_NONE) {
 		CurrentPath = path;
 		NextWaypoint = index;
 		WaypointClass * wpc = PlayerPtr->Paths[path]->Get_Waypoint(index);
+#endif
 		WaypointTargetCell = wpc->Location.As_Cell();
 	} else {
 		CurrentPath = PATH_NONE;
@@ -5114,8 +5213,16 @@ Cell FootClass::Move_Order(Cell const & where, bool consider_fog)
 void FootClass::Advance_Waypoint_Path(void)
 {
 	if (CurrentPath != PATH_NONE) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// An empty slot is not materialized by a render or pointer query.
+		// A retired path takes the normal end-of-route branch.
+		auto* path = PlayerPtr && unsigned(CurrentPath) < PATH_COUNT ? PlayerPtr->Paths[CurrentPath] : nullptr;
+		auto* wp = path ? path->Get_Waypoint(NextWaypoint) : nullptr;
+		auto* next_wp = wp ? path->Get_Next_Waypoint(wp) : nullptr;
+#else
 		WaypointClass * wp = PlayerPtr->Paths[CurrentPath]->Get_Waypoint(NextWaypoint);
 		WaypointClass * next_wp = PlayerPtr->Paths[CurrentPath]->Get_Next_Waypoint(wp);
+#endif
 		Execute_Waypoint_Path(next_wp);
 	}
 }

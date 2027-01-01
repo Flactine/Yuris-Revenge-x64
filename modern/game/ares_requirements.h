@@ -6,6 +6,7 @@
 class CCINIClass;
 class CRCEngine;
 class TechnoTypeClass;
+class TechnoClass;
 class BuildingTypeClass;
 class HouseTypeClass;
 class BuildingClass;
@@ -32,6 +33,7 @@ struct SpyLab {
 TechnoTypeClass const *PickVirtualBoon(HouseClass &, BuildingTypeClass const &);
 void PickBoon(BuildingClass &building, bool captured);
 bool SpyVeteran(HouseClass const &owner, TechnoTypeClass const &type);
+void ApplySpyTraining(HouseClass const &owner, TechnoClass &product);
 struct Group {
     char Name[64];
     int Start, Count;

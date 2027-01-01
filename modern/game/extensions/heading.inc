@@ -574,18 +574,43 @@ double GuideScale(const char* text)
 }
 void Guide(int x,int y)
 {
+    // A policy may pump input or request another preview. Keep this query's
+    // numeric mapping and its shared layout/ghost buffers under one owner.
+    static bool guiding{};
+    if (guiding || (!line.drawing && draft.slot < 0)) return;
+    guiding=true;
+    struct PreviewScope {
+        bool& active;
+        ~PreviewScope() { active=false; }
+    } previewScope{guiding};
+#if defined(YR_X64_DX11)
+    const auto input=YR::Display::Capture_Battlefield_Input_View();
+    if (!input.Valid()) return;
+#endif
     if (line.drawing && TacticalMap && CompositeSurface && RulesActive()) {
         x=line.cursorX;
         y=line.cursorY;
         if (!FormationDrag(line.rawX-line.startX,line.rawY-line.startY)) return;
 #if defined(YR_X64_DX11)
-        if (!YR::Display::Battlefield_Contains(x,y)) return;
-        YR::Display::Battlefield_To_Render(x,y);
+        if (!input.Contains(x,y)) return;
+        input.To_Render(x,y);
 #endif
         // Pixel_To_Cell subtracts the tactical origin, just as on release.
         const auto dest=TacticalMap->Pixel_To_Cell(Point2D(x,y));
         if (dest==line.start || !Map.In_Radar(dest)) return;
-        LayoutFormation(dest,line.rawX,line.rawY);
+        const auto gestureStart=line.start;
+        const int gestureX=line.startX,gestureY=line.startY;
+        const int pointerX=line.rawX,pointerY=line.rawY;
+        LayoutFormation(dest,pointerX,pointerY);
+#if defined(YR_X64_DX11)
+        // layout() is external code. Validate before touching any surface,
+        // map cell or member; resolve members afresh only after this guard.
+        if (!YR::Display::Battlefield_Input_View_Current(input)) return;
+#endif
+        if (!line.drawing || !TacticalMap || !CompositeSurface || !RulesActive() ||
+            !PlayerPtr || line.owner!=int(PlayerPtr->HeapID) || line.dirty ||
+            line.start!=gestureStart || line.startX!=gestureX || line.startY!=gestureY ||
+            line.rawX!=pointerX || line.rawY!=pointerY || line.end!=dest) return;
         const int face=dest==line.start ? 0 : (DirType().Direction(line.start.As_Coord(),dest.As_Coord()).As_Int()+1024)&0xf800;
         const int vx=dest.X-line.start.X,vy=dest.Y-line.start.Y;
         const double length=(std::max)(1.,std::hypot(2.*(vx-vy),double(vx+vy)));
@@ -623,8 +648,8 @@ void Guide(int x,int y)
     if (options==dragging.end()) return;
     x=draft.x; y=draft.y;
 #if defined(YR_X64_DX11)
-    if (!YR::Display::Battlefield_Contains(x,y)) return;
-    YR::Display::Battlefield_To_Render(x,y);
+    if (!input.Contains(x,y)) return;
+    input.To_Render(x,y);
 #endif
     const Point2D cursor(x,y);
     if (!TacticalRect.Is_Point_Within(cursor)) return;

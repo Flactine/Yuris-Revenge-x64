@@ -4,6 +4,7 @@
 #define INCLUDE_COM
 #include "game/battlefield_camera.cpp"
 #include "game/engine_scenario.h"
+#include "game/render_pointer.h"
 #include "display/window_presentation.h"
 #include "wwmous.h"
 #include "keyboard.h"
@@ -15,6 +16,7 @@ extern KeyboardClass* Keyboard;
 
 extern Rect TacticalDimensions;
 extern HWND MainWindow;
+LRESULT CALLBACK Windows_Procedure(HWND, UINT, WPARAM, LPARAM);
 #define VIEW_CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "viewport line %d: %s\n", __LINE__, #expr); return false; } } while (false)
 
 #include "viewport_gadget.inc"
@@ -97,10 +99,19 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
     GameActive = ScenarioActive = TacticalActive = true;
     Debug_Map = UserInputLocked = false;
     tactical.Set_View_Dimensions(TacticalRect);
+    const auto add = [&]() -> bool {
+        return tactical.Add_To_Selectables(&first, {20, 20}) &&
+            tactical.Add_To_Selectables(&second, {30, 30});
+    };
     const auto populate = [&]() -> bool {
-        tactical.SelectableCount = 0;
-        VIEW_CHECK(tactical.Add_To_Selectables(&first, {20, 20}) &&
-            tactical.Add_To_Selectables(&second, {30, 30}));
+        if (battleCapture.OwnsPrimary()) {
+            // A real window has to consume the exact presented table. No
+            // untagged inserts, even after the primary copy is complete.
+            VIEW_CHECK(tactical.Selectable_Count() == 2 && !add());
+        } else {
+            tactical.SelectableCount = 0;
+            VIEW_CHECK(add());
+        }
         tactical.RubberBandStart = {10, 10};
         tactical.RubberBandEnd = {40, 40};
         (Map.*ViewportGesture::band) = (Map.*ViewportGesture::tentative) = true;
@@ -149,13 +160,30 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
     TileSurface = initial.tile.release();
     DepthBuffer = initial.depth.release();
     AlphaBuffer = initial.alpha.release();
-    const auto render = [&]() -> bool {
+    const auto render = [&](const BattlefieldCameo* product=nullptr) -> bool {
         const auto stamp = battleCapture.Begin();
+        HudPaintScope paintScope(stamp);
+        if (product) {
+            Record_Battlefield_Cameo(3,*product);
+            // A private chrono surface rendered during the screen must
+            // not erase the main strip's input identity.
+            HudPaintScope secondary({});
+            Record_Battlefield_Cameo(3,{});
+        }
+        if (!battleCapture.PresentedPixels().world)
+            VIEW_CHECK(!tactical.Selectable_Count() && !tactical.Selectable_Object(0));
         CompositeSurface->Fill(0x001f);
+        {
+            PointerFrame producing(stamp);
+            VIEW_CHECK(add());
+        }
+        Record_Battlefield_Controls();
         VIEW_CHECK(battleCapture.Complete(stamp, CompositeSurface));
         VisibleSurface->Fill(0x001f);
         battleCapture.Copied(CompositeSurface, VisibleSurface);
         VIEW_CHECK(battleCapture.Visible(VisibleSurface) && !battleCapture.Waiting());
+        if (!battleCapture.PresentedPixels().world)
+            VIEW_CHECK(!tactical.Selectable_Count() && !tactical.Selectable_Object(1));
         Request_Game_Present();
         return true;
     };
@@ -165,7 +193,110 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
         VIEW_CHECK(presented == count + unsigned(expect));
         return true;
     };
+    const auto inputView = [&](bool ready) -> bool {
+        const auto view = Capture_Battlefield_Input_View();
+        VIEW_CHECK(view.Valid() == ready && Battlefield_Input_View_Current(view) == ready);
+        const auto crop = Battlefield_View();
+        VIEW_CHECK(view.view.x == crop.x && view.view.y == crop.y &&
+            view.view.width == crop.width && view.view.height == crop.height);
+        const auto point = [&](int x, int y) -> bool {
+            int renderX = x, renderY = y, localX = x, localY = y;
+            view.To_Render(renderX, renderY);
+            view.To_Local(localX, localY);
+            if (!ready) {
+                VIEW_CHECK(!view.Contains(x,y) && renderX == x && renderY == y && localX == x && localY == y);
+            } else {
+                int expectedX = x, expectedY = y;
+                Battlefield_To_Render(expectedX, expectedY);
+                VIEW_CHECK(view.Contains(x,y) == Battlefield_Contains(x,y));
+                VIEW_CHECK(renderX == expectedX && renderY == expectedY &&
+                    localX == expectedX - TacticalRect.X && localY == expectedY - TacticalRect.Y);
+            }
+            return true;
+        };
+        // Include outside drag endpoints and every half-open UI/image edge.
+        // This bounded test traversal checks numeric mappings, never objects.
+        for (int y = -1; y <= 481; y += 17)
+            for (int x = -1; x <= 641; x += 19) VIEW_CHECK(point(x,y));
+        for (int x : {view.camera.left-1, view.camera.left,
+            view.camera.left+view.camera.screenWidth-1, view.camera.left+view.camera.screenWidth,
+            view.drawerLeft-1, view.drawerLeft})
+            for (int y : {-1, 0, view.camera.screenHeight-1, view.camera.screenHeight})
+                VIEW_CHECK(point(x,y));
+        for (const auto& area : {view.nativeArea, view.radar0, view.radar1, view.radar2,
+            view.radar3, view.grid0, view.grid1, view.grid2}) {
+            for (int x : {area.x-1, area.x, area.x+area.width-1, area.x+area.width})
+                for (int y : {area.y-1, area.y, area.y+area.height-1, area.y+area.height})
+                    VIEW_CHECK(point(x,y));
+        }
+        if (ready) {
+            // Moving the animation clock cannot resample an unpublished crop.
+            const auto start = motion.start;
+            motion.start -= std::chrono::milliseconds(17);
+            const bool stable = view == Capture_Battlefield_Input_View() && Battlefield_Input_View_Current(view);
+            motion.start = start;
+            VIEW_CHECK(stable);
+            const auto frame = Frame;
+            ++Frame;
+            const bool oldFrame = Battlefield_Input_View_Current(view);
+            Frame = frame;
+            VIEW_CHECK(!oldFrame && Battlefield_Input_View_Current(view));
+            const auto origin = tactical.TacPixelX;
+            ++tactical.TacPixelX;
+            const bool oldOrigin = Battlefield_Input_View_Current(view);
+            tactical.TacPixelX = origin;
+            VIEW_CHECK(!oldOrigin && Battlefield_Input_View_Current(view));
+        }
+        return true;
+    };
+    const auto occludedInputView = [&]() -> bool {
+        struct RestorePanels {
+            BattleCamera originalCamera = camera;
+            RadarPanelLayout radar = floatingRadar;
+            BuildGrid grid = buildGrid;
+            BattleSlide slide = drawer;
+            decltype(battlePresentation) presentation = battlePresentation;
+            Rect area = TacticalRect;
+            ~RestorePanels() {
+                camera = originalCamera;
+                floatingRadar = radar; buildGrid = grid; drawer = slide;
+                battlePresentation = presentation; TacticalRect = area;
+            }
+        } restore;
+        // Published left radar and right grid/drawer bands use real production
+        // containment. Restore the numeric layout before any render or paint.
+        floatingRadar = {};
+        // A floating panel activates even a 100 percent camera. A normal
+        // docked view has no dedicated planes until they are first needed.
+        if (!camera.screenWidth) camera = BattleCamera::Make(TacticalRect.X, TacticalRect.Width, TacticalRect.Height, 100);
+        floatingRadar.left = 13; floatingRadar.width = 80; floatingRadar.height = 100;
+        floatingRadar.shell = true;
+        buildGrid = {};
+        buildGrid.columns = 2; buildGrid.left = 320; buildGrid.top = 120;
+        buildGrid.width = 120; buildGrid.height = 160; buildGrid.rowHeight = 32;
+        buildGrid.upper.rows = 1; buildGrid.lower.y = 64;
+        buildGrid.header = 28; buildGrid.footer = 20; buildGrid.shellWidth = 36;
+        drawer.elapsed = 1;
+        battlePresentation.drawerWidth = camera.screenWidth > 0 ? 24 : 0;
+        TacticalRect.X = 7; TacticalRect.Y = 11;
+        VIEW_CHECK(inputView(true));
+        auto view = Capture_Battlefield_Input_View();
+        VIEW_CHECK(!view.Contains(20,20) && !view.Contains(400,160));
+        if (view.drawer) VIEW_CHECK(!view.Contains(view.drawerLeft,200));
+        floatingRadar.shell = false;
+        floatingRadar.width = Sidebar_Screen_Width() + 80;
+        floatingRadar.gauge = 7; floatingRadar.bevel = 5;
+        floatingRadar.bandY = 12; floatingRadar.bandHeight = 20;
+        buildGrid.support = false;
+        VIEW_CHECK(!Battlefield_Input_View_Current(view) && inputView(true));
+        floatingRadar.hidden = true;
+        VIEW_CHECK(inputView(true));
+        view = Capture_Battlefield_Input_View();
+        VIEW_CHECK(!view.Contains(view.radar0.x,view.radar0.y));
+        return true;
+    };
     VIEW_CHECK(render() && paint() && battleCapture.InputReady());
+    VIEW_CHECK(inputView(true) && occludedInputView());
     const auto prior = battleCapture.Output();
     VIEW_CHECK(Battlefield_Zoom_Input(228, 240, -120, false, true));
     request.widenAt = 0;
@@ -173,6 +304,7 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
     VIEW_CHECK(camera.percent == 75 && motion.target == 75 && native.primary.get() == nativePrimary);
     VIEW_CHECK(VisibleSurface != nativePrimary && battleCapture.Output() != prior && WorldLifetime() == before);
     VIEW_CHECK(battleCapture.Waiting() && !battleCapture.InputReady() && !tactical.Selectable_Count());
+    VIEW_CHECK(inputView(false));
     VIEW_CHECK(paint(false) && !battleCapture.InputReady());
     // A covering page can present successfully on this very same HWND.
     // It must not confirm that a tactical frame used the new planes.
@@ -181,6 +313,7 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
     Set_Loading_Presentation(false);
     VIEW_CHECK(covered && !battleCapture.InputReady() && !battleCapture.OwnsPrimary());
     VIEW_CHECK(render() && !battleCapture.InputReady() && paint() && battleCapture.InputReady());
+    VIEW_CHECK(inputView(true) && occludedInputView());
 
     VIEW_CHECK(populate() && preserved());
     const auto zoomed = battleCapture.Output();
@@ -188,11 +321,13 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
     Apply_Battlefield_Zoom();
     VIEW_CHECK(!motion.target && camera.percent == 75 && battleCapture.Read() == zoomed.pixels);
     VIEW_CHECK(battleCapture.Viewport() != zoomed.viewport && !battleCapture.InputReady());
+    VIEW_CHECK(inputView(false));
     VIEW_CHECK(tactical.SelectableCount == 2 && !(Map.*ViewportGesture::band) &&
         !(Map.*ViewportGesture::tentative) && tactical.RubberBandStart == Point2D(0, 0) &&
         tactical.RubberBandEnd == Point2D(0, 0));
     VIEW_CHECK(battleCapture.Preview(CompositeSurface) && battleCapture.Visible(VisibleSurface));
     VIEW_CHECK(paint() && battleCapture.InputReady() && WorldLifetime() == before);
+    VIEW_CHECK(inputView(true) && occludedInputView());
     const auto idle = battleCapture.Output();
     Apply_Battlefield_Zoom();
     VIEW_CHECK(battleCapture.Output() == idle && battleCapture.InputReady());
@@ -203,8 +338,24 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
     VIEW_CHECK(VisibleSurface == nativePrimary && !Battlefield_Active() && !native.primary);
     VIEW_CHECK(!battleCapture.Visible(nativePrimary) && !battleCapture.InputReady());
     VIEW_CHECK(render() && !battleCapture.InputReady() && paint() && battleCapture.InputReady());
+    VIEW_CHECK(inputView(true));
     VIEW_CHECK(WorldLifetime() == before);
     std::puts("PASS 100 -> 75 -> 100 camera exchange, cover, new copy, animated crop, thumbnail and input publication.");
+
+    // The row, count, tab and physical ordinal stay constant. A second
+    // replacement before Present must keep A visible and discard B.
+    const BattlefieldCameo a{1,2,6,520,0}, b{1,2,6,521,0}, c{1,2,6,521,1}, blank{};
+    VIEW_CHECK(render(&a) && !Battlefield_Cameo_Allowed(3,a) && paint());
+    VIEW_CHECK(Battlefield_Cameo_Allowed(3,a) && !Battlefield_Cameo_Allowed(3,b));
+    VIEW_CHECK(!Battlefield_Cameo_Allowed(3,{1,2,7,520,0}) &&
+        !Battlefield_Cameo_Allowed(3,{2,2,6,520,0}) && !Battlefield_Cameo_Allowed(3,{1,3,6,520,0}));
+    VIEW_CHECK(render() && paint() && Battlefield_Cameo_Allowed(3,a)); // retained, no redraw
+    VIEW_CHECK(render(&b) && Battlefield_Cameo_Allowed(3,a) && !Battlefield_Cameo_Allowed(3,b));
+    VIEW_CHECK(render(&c) && Battlefield_Cameo_Allowed(3,a) && !Battlefield_Cameo_Allowed(3,c));
+    VIEW_CHECK(paint() && Battlefield_Cameo_Allowed(3,c) && !Battlefield_Cameo_Allowed(3,b));
+    VIEW_CHECK(render(&blank) && Battlefield_Cameo_Allowed(3,c) && paint() && !Battlefield_Cameo_Allowed(3,c));
+    VIEW_CHECK(!Battlefield_Cameo_Allowed(-1,a) && !Battlefield_Cameo_Allowed(1024,a));
+    std::puts("PASS retained cameo: same-slot replacement, rejected candidate, nested paint, variant and empty cell.");
 
     // A drag may legitimately span many new frames. A release on the same
     // slot after an intervening resize must still cancel the old drag.
@@ -227,6 +378,7 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
     const int left = grid.X(0) + 1, right = grid.X(1) + 1;
     const auto beginDrag = [&]() {
         grid.revision = quickBar.revision;
+        if (!render() || !paint()) return false;
         return Pick_Grid_Control(left, 1, true, false, false) && quickBar.drag == 0;
     };
     const auto drop = [&]() {
@@ -247,6 +399,64 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
     VIEW_CHECK(page && render() && paint() && battleCapture.InputReady());
     VIEW_CHECK(drop() && quickBar.revision == order && quickBar.items[0].index == 1);
     std::puts("PASS quick-bar drag crosses a normal frame, cancels after resize or page even if the new paint is already visible.");
+
+    // Only input-affecting data can retire a held control. Neither a new
+    // progress stage nor native queue reindexing changes the pinned order.
+    VIEW_CHECK(beginDrag());
+    grid.stages[2] = 37;
+    quickBar.Shift(0, 0, 1);
+    VIEW_CHECK(drop() && quickBar.revision == order + 1 && quickBar.items[0].index == 1);
+    VIEW_CHECK(beginDrag() && quickBar.Add({1, 5}));
+    const auto pinned = quickBar.revision;
+    grid.revision = pinned; // New list already drawn before the button-up.
+    VIEW_CHECK(drop() && quickBar.revision == pinned && quickBar.items[0].index == 1);
+    VIEW_CHECK(beginDrag());
+    grid.top = 1; // Release still lands in the same local row.
+    VIEW_CHECK(drop() && quickBar.revision == pinned);
+    grid.top = 0;
+    VIEW_CHECK(beginDrag());
+    quickBar.Page(2, 1);
+    VIEW_CHECK(drop() && quickBar.revision == pinned); // scroll requested but not drawn
+    quickBar.Page(2, -1);
+    VIEW_CHECK(beginDrag());
+    quickBar.Remove(2); // Native removal already reset quickBar.drag.
+    VIEW_CHECK(drop() && !Pick_Grid_Control(right, 1, true, false, true));
+    VIEW_CHECK(beginDrag());
+    RetireGridPress();
+    VIEW_CHECK(drop() && !Pick_Grid_Control(right, 1, true, false, true));
+    grid.revision = quickBar.revision;
+    VIEW_CHECK(render() && paint() && !Battlefield_Control_Blocked(left,1));
+    grid.left = 160;
+    VIEW_CHECK(render()); // Copied replacement, but the old controls are still visible.
+    VIEW_CHECK(Battlefield_Control_Blocked(left,1) && Battlefield_Control_Blocked(left+160,1));
+    VIEW_CHECK(!Battlefield_Control_Blocked(600,400) && !Battlefield_Contains(left,1));
+    VIEW_CHECK(!Capture_Battlefield_Input_View().Contains(left,1));
+    VIEW_CHECK(Pick_Grid_Control(left,1,true,false,false) && quickBar.drag == -1);
+    const auto pageOffset = quickBar.offset;
+    VIEW_CHECK(Scroll_Build_Grid(left,1,false) && quickBar.offset == pageOffset);
+    VIEW_CHECK(paint() && !Battlefield_Control_Blocked(left+160,1));
+    grid.left = 0;
+    VIEW_CHECK(render() && paint());
+    const auto quick = grid;
+    grid.six = true;
+    grid.header = 16;
+    grid.lower.y = 0;
+    VIEW_CHECK(render() && paint());
+    VIEW_CHECK(Pick_Grid_Control(1, 1, false, false, false) && gridPress.control == GridGesture::Category);
+    grid.top = 1;
+    VIEW_CHECK(!gridPress.Current() && Pick_Grid_Control(1, 1, false, false, true));
+    grid = {};
+    const auto radar = floatingRadar;
+    floatingRadar.left = 100;
+    floatingRadar.width = 160;
+    floatingRadar.hidden = true;
+    VIEW_CHECK(render() && paint());
+    VIEW_CHECK(Pick_Grid_Control(259, 1, false, false, false) && gridPress.control == GridGesture::Grip);
+    floatingRadar.left = 101;
+    VIEW_CHECK(!gridPress.Current() && Pick_Grid_Control(259, 1, false, false, true));
+    floatingRadar = radar;
+    grid = quick;
+    std::puts("PASS grid gestures: stable progress/reindex, changed pins/geometry, pending page, removed shortcut, category and radar grip.");
 
     // Keyboard clicks have their own lifetime. A posted (key,x,y) can
     // stay in the ring across several more window messages and presents.
@@ -281,9 +491,26 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
         VIEW_CHECK(mouse(WM_LBUTTONDBLCLK) && take(KN_LMOUSE) && take(KN_LMOUSE | KN_RLSE_BIT));
         VIEW_CHECK(!keys.Has_Queued_Input());
         std::puts("PASS queued down/key/up, ordinary frame, late release and double click across resize and page changes.");
+
+        const auto before = battleCapture.Output();
+        const auto shown = battleCapture.PresentedPixels();
+        const auto cover = battleCapture.CoverRevision();
+        const auto press = battleCapture.Input();
+        VIEW_CHECK(mouse(WM_LBUTTONDOWN) && keys.Put(KN_C));
+        Windows_Procedure(window, WM_CANCELMODE, 0, 0);
+        VIEW_CHECK(!battleCapture.Accepts(press) && battleCapture.InputReady());
+        VIEW_CHECK(battleCapture.Output() == before && battleCapture.PresentedPixels() == shown &&
+            battleCapture.CoverRevision() == cover);
+        VIEW_CHECK(mouse(WM_LBUTTONUP) && take(KN_NONE) && take(KN_C) && take(KN_NONE));
+        VIEW_CHECK(mouse(WM_LBUTTONDOWN) && mouse(WM_LBUTTONUP));
+        Windows_Procedure(window, WM_CAPTURECHANGED, 0, 0);
+        VIEW_CHECK(take(KN_LMOUSE) && take(KN_LMOUSE | KN_RLSE_BIT) && !keys.Has_Queued_Input());
+        std::puts("PASS cancelled pointer: held up, queued down and adjacent key, normal capture release and unchanged image.");
     }
 
-    VIEW_CHECK(Check_Viewport_Gadget(window));
+    VIEW_CHECK(Check_Viewport_Gadget(window,[&](const BattlefieldCameo& item,bool show=true) {
+        return render(&item) && (!show || paint());
+    }));
     // Empty at slot 254, so the next three words cross the array end.
     // With 253 words queued the two remaining slots must not admit part
     // of a mouse packet or corrupt the ordinary keys immediately behind it.
@@ -321,16 +548,19 @@ bool Check_Viewport_Selection(HWND window, const unsigned& presented)
     Apply_Battlefield_Zoom();
     VIEW_CHECK(motion.target == 150 && camera.percent == 100 && VisibleSurface == nativePrimary);
     VIEW_CHECK(!battleCapture.Accepts(wheel) && !battleCapture.InputReady() && tactical.SelectableCount == 2);
+    VIEW_CHECK(inputView(false));
     VIEW_CHECK(!(Map.*ViewportGesture::band) && !(Map.*ViewportGesture::tentative) &&
         tactical.RubberBandStart == Point2D(0, 0) && tactical.RubberBandEnd == Point2D(0, 0));
     const auto changed = battleCapture.Output();
     SetCrop(battlePresentation.crop);
     VIEW_CHECK(battleCapture.Output() == changed && paint() && battleCapture.InputReady());
+    VIEW_CHECK(inputView(true) && occludedInputView());
     VIEW_CHECK(!battleCapture.Accepts(wheel) && battleCapture.Read() == pageStamp);
     const auto current = battleCapture.Input();
     Reset_Battlefield_Zoom();
     VIEW_CHECK(!Battlefield_Active() && !battleCapture.Accepts(current) && paint() && battleCapture.InputReady());
     VIEW_CHECK(battleCapture.Read() == pageStamp && WorldLifetime() == before);
     std::puts("PASS two wheel notches, unchanged crop, animated zoom-in cancellation, stable hits and restored fit.");
+    std::puts("PASS captured published input mappings: native, zoom, animated crop, UI bands, pending barrier and same-query retirement.");
     return true;
 }

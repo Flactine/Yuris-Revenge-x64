@@ -1057,7 +1057,7 @@ bool TeamClass::Can_Add(FootClass * obj, int & typeindex, bool flag) const
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	if (obj->IsSinking || (obj->IsCrashing && !obj->IsAttackedByLocomotor)) return false;
+	if (obj->AIJob.Garrison() || obj->IsSinking || (obj->IsCrashing && !obj->IsAttackedByLocomotor)) return false;
 #endif
 	if (obj->HasAnyLink()) {
 		if (obj->RTTI != RTTI_AIRCRAFT || !((AircraftClass *)obj)->Class->IsAirportBound) {

@@ -33,6 +33,8 @@ bool Check_Battle_Boundaries(const std::function<bool()>& publish, const std::fu
 #endif
 #if defined(YR_CHECK_OBSERVER_VIEW)
 bool Check_Observer_View(bool (*exercise)(bool (*)()));
+bool Stage_Observer_Panel(bool replacement);
+bool Check_Observer_Presented();
 #endif
 #if defined(YR_CHECK_VIEWPORT)
 bool Check_Viewport_Selection(HWND, const unsigned&);
@@ -110,7 +112,7 @@ constexpr unsigned Red = 0xff0000, Green = 0x00ff00, Blue = 0x0000ff;
 constexpr int HudX = 20, HudY = 10;
 unsigned short hudPixel{};
 unsigned expectedHud{};
-bool compareHud{}, replaceHudAfterBorrow{};
+bool compareHud{}, replaceHudAfterBorrow{}, checkRetriedLayers{};
 void PublishHud(unsigned short color);
 HWND window{};
 std::array<std::uint16_t,Width * Height> pixels{};
@@ -129,15 +131,17 @@ Clock::time_point lastAccepted{};
 bool Match(const ScreenshotFrame& frame)
 {
     if (frame.width != Width || frame.height != Height) return false;
-    if (checkLayers) {
+    if (checkLayers || checkRetriedLayers) {
         const auto pixel = [&](int x, int y) {
             const auto* data = static_cast<const unsigned char*>(frame.pixels) + y * frame.pitch;
             return reinterpret_cast<const unsigned*>(data)[x] & 0xffffff;
         };
         if (pixel(110, 16) != Green || pixel(62, 60) != Green ||
-            pixel(42, 24) != Red || pixel(46, 29) != Blue) {
-            std::fprintf(stderr, "drawer=%06x subtitle=%06x origin=%06x pointer=%06x\n",
-                pixel(110, 16), pixel(62, 60), pixel(42, 24), pixel(46, 29));
+            pixel(64, 60) != Green || pixel(65, 60) != Blue || pixel(66, 60) != Blue ||
+            (checkLayers && (pixel(42, 24) != Red || pixel(46, 29) != Blue))) {
+            std::fprintf(stderr, "drawer=%06x subtitle=%06x production=%06x overlap=%06x replay=%06x origin=%06x pointer=%06x\n",
+                pixel(110, 16), pixel(62, 60), pixel(64, 60), pixel(65, 60), pixel(66, 60),
+                pixel(42, 24), pixel(46, 29));
             return false;
         }
     }
@@ -382,6 +386,31 @@ bool CheckOverlayExchange()
     CHECK(active && publish(0x5678));
     CHECK(!queue.Stage({}, size, hud) && !queue.Pending() && queue.Active());
     CHECK(queue.Submit(active, {11,22,34}, skip) == E_ABORT && !queue.Active());
+    // The first ticket is consumed even if a required layer fails. Recovery
+    // owns a different ticket in the same slot, with no extra image storage.
+    active = queue.Capture(epoch, size, hud, {});
+    const auto failed = [](const auto&, const auto&, SIZE) -> HRESULT { return E_FAIL; };
+    queue.Retain(active,epoch,71);
+    CHECK(active && publish(0x4321) && queue.Submit(active, epoch, failed) == E_FAIL);
+    CHECK(!queue.Replay(epoch,72,size) && !queue.Replay({11,23,33},71,size));
+    CHECK(!queue.Replay(epoch,71,{3,2}) && !queue.Capture(epoch,size,hud,{}));
+    const auto recovery=queue.Replay(epoch,71,size);
+    CHECK(recovery && recovery.content != active.content && queue.Current(recovery, epoch));
+    CHECK(!queue.Current(active, epoch) && queue.Submit(active, epoch, skip) == E_ABORT);
+    CHECK(queue.AllocatedBytes() == 16 && publish(0x2345) && queue.Pending());
+    CHECK(queue.Submit(recovery, epoch, [&](const auto& saved, const auto&, SIZE) -> HRESULT {
+        return saved.layers[0].data[0] == 0x5678 ? S_OK : E_FAIL;
+    }) == S_OK);
+    CHECK(!queue.Active() && queue.Pending() && queue.AllocatedBytes()==16 && queue.Matches(epoch,71));
+    queue.Retire();
+    CHECK(!queue.Active() && queue.Pending() && queue.AllocatedBytes()==8);
+    CHECK(queue.Submit(recovery,epoch,skip)==E_ABORT && !queue.Replay(epoch,71,size));
+    active = queue.Capture(epoch,size,hud,{});
+    queue.Retain(active,epoch,72);
+    CHECK(queue.Submit(active,epoch,[&](const auto&,const auto&,SIZE) -> HRESULT {
+        queue.Reset();
+        return E_FAIL;
+    })==E_FAIL && !queue.Retained() && !queue.Active() && !queue.AllocatedBytes());
     BattleHudFrame limited;
     CHECK(limited.Capture(hud, 8) && !limited.Capture(hud, 7) && !limited.AllocatedBytes());
     CHECK(queue.Stage(epoch, size, hud));
@@ -446,7 +475,9 @@ bool CheckHudFailures()
     auto beforeReads = reads, beforeAccepted = accepted;
     auto retries = display.overlays.retries;
     hook = {E_FAIL, 1};
-    Battle(nullptr); // Sealed draw, with no asynchronous Present to obscure counts.
+    replaceHudAfterBorrow = true;
+    Battle(nullptr); // Two new publications cannot replace the green retry.
+    CHECK(!replaceHudAfterBorrow && display.overlayFrame.Pending() && !display.overlayFrame.Active());
     CHECK(hook.calls == 2 && hook.unlocked == 1 && hook.locked == 1 && !hook.remaining);
     CHECK(reads == beforeReads + 2 && accepted == beforeAccepted + 1 && display.overlays.retries == retries + 1);
     CHECK(display.lastFailure == S_OK && !p.Has_Queued_Present() && !bad && !mismatches);
@@ -811,7 +842,27 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
     auto& p = display.presenter;
     if (!YR::Workers::AllowedHelpers()) {
         CHECK(!crossTick && viewport == ViewportCheck::None); // A synchronous fallback cannot certify the carry path.
-        if (changeViewer) return changeViewer();
+#if defined(YR_CHECK_OBSERVER_VIEW)
+        if (changeViewer) {
+            // No worker available: still exercise publication and cancellation
+            // with both pictures, without claiming a raster overlap.
+            FixtureFormat::Set565();
+            std::unique_ptr<DSurface> page(DSurface::Create_Memory_Surface(2,2));
+            CHECK(page);
+            const auto stage=[&](bool pending) {
+                const auto start=battleCapture.Begin();
+                if (!Stage_Observer_Panel(pending) || !battleCapture.Complete(start,page.get())) return false;
+                battleCapture.Copied(page.get(),page.get());
+                if (!pending) battleCapture.Presented(battleCapture.Output(),true);
+                return true;
+            };
+            const bool ok=stage(false) && stage(true) && changeViewer() && stage(false) && Check_Observer_Presented();
+            battleCapture.Forget(page.get());
+            CHECK(ok);
+            std::puts("PASS synchronous observer handoff without worker overlap.");
+            return true;
+        }
+#endif
         std::puts("SKIP world overlap: no permitted helper thread; existing synchronous checks still ran.");
         return true;
     }
@@ -842,13 +893,22 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
     const SpriteRasterCommand* stream{};
     std::uint64_t revision{};
     unsigned acceptedAtDispatch{};
+    bool pairTest{};
+#if defined(YR_CHECK_OBSERVER_VIEW)
+    bool replacePanel{};
+#endif
     const auto seed = [&]() -> bool {
         CHECK(!Sprite_Raster_In_Flight() && !p.World_Raster_Active());
         // This is the linked queue's real publication, not a second TLS or
         // a stand-in worker. The source callback borrows this memory surface.
+        // As in GScreen, start the new capture before reusing its surfaces.
+        const auto capture=transitionsOnly || pairTest ? battleCapture.Begin() : BattleCapture::Stamp{};
         Forget_Sprite_Surface(&source);
-        if (transitionsOnly) {
-            CHECK(battleCapture.Complete(battleCapture.Begin(), &source));
+        if (transitionsOnly || pairTest) {
+#if defined(YR_CHECK_OBSERVER_VIEW)
+            if (changeViewer) CHECK(Stage_Observer_Panel(replacePanel));
+#endif
+            CHECK(battleCapture.Complete(capture, &source));
             battleCapture.Copied(&source, &source);
         }
         const SpriteLockScope raw(&source);
@@ -911,6 +971,8 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
                 CHECK(Sprite_Raster_In_Flight() && published.publication.Detached());
                 CHECK(published.commands.empty() && !source.Is_Locked() && !borrowed);
                 CHECK(accepted == acceptedAtDispatch && !p.Has_Queued_Present());
+                if (viewport != ViewportCheck::None)
+                    CHECK(battleCapture.PresentedPixels() != battleCapture.Output().pixels);
                 return true;
             }
             tail.Finish();
@@ -934,7 +996,29 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
     }
     if (viewport == ViewportCheck::Window) {
         RasterStart::hold = true;
-        const auto exchange = [&](bool resize) -> bool {
+        // A sealed frame is not a displayed frame. Confirm the exact held
+        // candidate only when its original raster ticket actually presents.
+        CHECK(begin() && RasterStart::pending);
+        const auto rasterOutput = battleCapture.Output();
+        CHECK(battleCapture.PresentedPixels() != rasterOutput.pixels);
+        tail.Finish();
+        CHECK(released() && battleCapture.PresentedPixels() == rasterOutput.pixels);
+        enum class Change { Resize, Crop, Planes };
+        const auto exchange = [&](Change change) -> bool {
+            // Exercise the production camera's plane-retirement entry here.
+            // The camera allocator/zoom animation is checked separately by
+            // Check_Viewport_Selection; this fixture retains its fixed-size
+            // raster source so its GPU/HUD/Z/alpha readback stays comparable.
+            struct RestoreMap {
+                Tactical* prior = TacticalMap;
+                ~RestoreMap() { TacticalMap = prior; }
+            } restoreMap;
+            Tactical tactical;
+            std::unique_ptr<DSurface> replacement;
+            if (change == Change::Planes) {
+                replacement.reset(DSurface::Create_Memory_Surface(Width, Height));
+                CHECK(replacement && replacement->Fill(0xf800));
+            }
             CHECK(begin() && tail.CanContinue() && RasterStart::pending);
             const auto old = Pending_Battle_Work();
             const auto before = battleCapture.Output();
@@ -945,41 +1029,125 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
             {
                 BattlePresentScope input(true, &next);
                 CHECK(input.Local() && next.HasPreparationTime());
-                if (resize) {
+                if (change == Change::Resize) {
                     WindowPresentation::GameWindow.On_Size(window, SIZE_MINIMIZED);
                     WindowPresentation::GameWindow.On_Size(window, SIZE_RESTORED);
+                } else if (change == Change::Planes) {
+                    tactical.Retire_Viewport_Input(true);
                 } else {
                     battleCapture.ChangeCamera(false);
                 }
                 // Only the old owner may return the loan. No new work on an
                 // obsolete fit, no waiting or borrowing from the notification.
                 CHECK(RasterStart::pending && !next.HasPreparationTime() && Pending_Battle_Work() == old);
-                CHECK(!battleCapture.InputReady() && battleCapture.Output() != before &&
-                    battleCapture.Read() == before.pixels && battleCapture.Preview(&source));
+                CHECK(!battleCapture.InputReady() && battleCapture.Output() != before);
+                if (change == Change::Planes) {
+                    CHECK(battleCapture.Read() != before.pixels && battleCapture.Waiting() &&
+                        !battleCapture.Preview(&source) && !battleCapture.Visible(&source));
+                } else {
+                    CHECK(battleCapture.Read() == before.pixels && battleCapture.Preview(&source));
+                }
                 next.Finish();
                 CHECK(released() && !RasterStart::pending && !Pending_Battle_Work());
+                CHECK(battleCapture.PresentedPixels() != before.pixels);
                 CHECK(display.overlap.discarded == discardCount + 1 && painted == accepted &&
                     reads == borrows && framePending.load() && published.commands.data() == stream);
+            }
+            if (change == Change::Planes) {
+                CHECK(!published.uploaded && !published.changes.previousRevision);
+                // Neither a timer nor a normal paint may borrow the retired
+                // primary. Completing a new composite alone is insufficient.
+                const auto beforeCopyReads = reads;
+                Battle(&tail);
+                CHECK(!tail && reads == beforeCopyReads && accepted == painted && battleCapture.Waiting());
+                const auto fresh = battleCapture.Begin();
+                CHECK(battleCapture.Complete(fresh, replacement.get()));
+                Battle(&tail);
+                CHECK(!tail && reads == beforeCopyReads && accepted == painted &&
+                    battleCapture.Preview(replacement.get()) && !battleCapture.InputReady());
+                {
+                    // The fixture publishes its command/plane stream directly
+                    // in seed(). A public Blit_From would notify the producer
+                    // of a new scene copy and replace that synthetic stream.
+                    // Copy locked rows as seed() does, then publish the actual
+                    // completed-primary ownership through Copied below.
+                    const SpriteLockScope raw(&source, replacement.get());
+                    const auto* from = static_cast<const unsigned char*>(replacement->Lock());
+                    CHECK(from);
+                    auto* to = static_cast<unsigned char*>(source.Lock());
+                    if (!to) {
+                        replacement->Unlock();
+                        CHECK(to);
+                    }
+                    for (int row = 0; row != Height; ++row)
+                        std::memcpy(to + row * source.Stride(), from + row * replacement->Stride(),
+                            Width * sizeof(unsigned short));
+                    CHECK(source.Unlock() && replacement->Unlock());
+                }
+                battleCapture.Copied(replacement.get(), &source);
+                CHECK(!battleCapture.Waiting() && battleCapture.Visible(&source) && !battleCapture.InputReady());
             }
             // Same source, same HUD, same depth/alpha. A refused source and
             // an occluded swap must not prematurely confirm the mapping.
             refuseRead = true;
+            const auto candidate = battleCapture.Output();
             Battle(&tail);
             refuseRead = false;
             CHECK(!battleCapture.InputReady() && !tail && accepted == painted);
+            CHECK(battleCapture.PresentedPixels() != candidate.pixels);
             syncStatus = DXGI_STATUS_OCCLUDED;
             Battle(&tail);
             CHECK(!battleCapture.InputReady() && !tail && accepted == painted && framePending.load());
+            CHECK(battleCapture.PresentedPixels() != candidate.pixels);
             Battle(&tail);
             CHECK(battleCapture.InputReady() && accepted == painted + 1 && !tail && !bad && !mismatches);
+            CHECK(battleCapture.PresentedPixels() == candidate.pixels);
             CHECK(!Pending_Battle_Work() && released() && published.depth[Sample] == 0xffff &&
                 published.alpha[Sample] == 17 && published.uploaded);
             End_Battle_Work(old, BattleEnd::Complete);
             CHECK(accepted == painted + 1 && !Pending_Battle_Work());
             return true;
         };
-        CHECK(exchange(true) && exchange(false));
+        CHECK(exchange(Change::Resize) && exchange(Change::Crop) && exchange(Change::Planes));
+        // Exercise real raw/CPU-source submission with no sealed scene. A
+        // software chain may submit synchronously; hardware may retain a flip.
+        Forget_Sprite_Surface(&source);
+        CHECK(source.Fill(0xf800));
+        expected = expectedNeighbor = Red;
+        const auto captureRaw = [&]() -> bool {
+            const auto stamp = battleCapture.Begin();
+            CHECK(battleCapture.Complete(stamp, &source));
+            battleCapture.Copied(&source, &source);
+            return true;
+        };
+        CHECK(captureRaw());
+        const auto raw = battleCapture.Output();
+        probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
+        Battle(&tail);
+        if (p.Has_Queued_Present()) {
+            CHECK(battleCapture.PresentedPixels() != raw.pixels);
+            tail.Finish();
+        } else probeStatus = S_OK;
+        CHECK(battleCapture.PresentedPixels() == raw.pixels && !Pending_Battle_Work());
+        // Repainting the same revision is valid and remains idempotent.
+        Battle(nullptr);
+        CHECK(battleCapture.Output() == raw && battleCapture.PresentedPixels() == raw.pixels);
+        CHECK(captureRaw());
+        probeStatus = DXGI_ERROR_WAS_STILL_DRAWING;
+        Battle(&tail);
+        if (p.Has_Queued_Present()) {
+            const auto retired = battleCapture.Output();
+            CHECK(captureRaw());
+            const auto successor = battleCapture.Output();
+            tail.Finish();
+            CHECK(battleCapture.PresentedPixels() != retired.pixels &&
+                battleCapture.PresentedPixels() != successor.pixels && !Pending_Battle_Work());
+            Battle(nullptr);
+            CHECK(battleCapture.PresentedPixels() == successor.pixels);
+        } else probeStatus = S_OK;
+        std::puts("PASS exact presented pixels: held raster, cancelled view, failed/occluded retry, raw source and optional queued flip identity.");
         std::puts("PASS viewport: invalidated cross-input work, returned loan once, occluded/failed retry, restored scene/HUD/Z/alpha.");
+        std::puts("PASS plane handoff: production retirement during held raster, no old-primary read, fresh composite/copy and successful-present input barrier.");
         return true;
     }
 #endif
@@ -1116,12 +1284,27 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
             CHECK(source.Unlock() && current);
             return true;
         };
+        const auto prior = display.overlap.returns;
         CHECK(Check_Battle_Boundaries(seed, readback) && released() && !bad && !mismatches);
+        const auto delta = [&](BattleBarrier at) {
+            return display.overlap.returns.At(at) - prior.At(at);
+        };
+        CHECK(delta(BattleBarrier::Observer) == 1 && delta(BattleBarrier::Simulation) == 3);
+        CHECK(delta(BattleBarrier::Pacing) == 2 && delta(BattleBarrier::Unlock) == 1);
+        CHECK(delta(BattleBarrier::Commands) == 1 && delta(BattleBarrier::Handoff) == 1);
+        CHECK(delta(BattleBarrier::Scene) > 0);
+        std::puts("PASS actual collection gates separate observer, simulation, pacing, input unlock, commands, handoff and scene.");
 #endif
         return true;
     }
 
     if (changeViewer) {
+#if defined(YR_CHECK_OBSERVER_VIEW)
+        CHECK(begin());
+        tail.Finish();
+        CHECK(released() && battleCapture.PresentedPixels()==battleCapture.Output().pixels);
+        replacePanel=true;
+#endif
         CHECK(begin() && changeViewer());
         tail.Finish();
         CHECK(released() && accepted == acceptedAtDispatch && !battleCapture.Preview(&source));
@@ -1130,6 +1313,9 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
         CHECK(begin());
         tail.Finish();
         CHECK(released() && accepted == acceptedAtDispatch + 1 && !bad && !mismatches);
+#if defined(YR_CHECK_OBSERVER_VIEW)
+        CHECK(Check_Observer_Presented());
+#endif
         std::puts("PASS old observer raster retired, stale WM_PAINT rejected and new owner displayed.");
         return true;
     }
@@ -1209,9 +1395,14 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
     // producer reuses both buffers. Only the pointer position may advance.
     const RECT world{0, 0, Width, Height};
     Set_Battle_Presentation({{Width, Height}, {Width, Height}, world, world});
-    unsigned short drawer[]{0x07e0, 0x07e0}, subtitle = 0x07e0;
+    unsigned short drawer[]{0x07e0, 0x07e0}, subtitle = 0x07e0, replay[2]{};
     const auto updateHud = [&](unsigned width) {
         battlePresentation.drawerWidth = width;
+        // The production panel and replay controls may coexist. Their shared
+        // pixel must follow the visible replay bar's input priority.
+        replay[0] = replay[1] = width ? 0x001f : 0x07e0;
+        Set_Battle_Hud(drawer, sizeof drawer, {64,60,66,61}, BattleHud::ProductionSlot);
+        Set_Battle_Hud(replay, sizeof replay, {65,60,67,61}, BattleHud::ReplaySlot);
         Set_Battle_Hud(drawer, sizeof drawer, {110,16,112,17}, BattleHud::DrawerSlot);
         Set_Battle_Hud(&subtitle, sizeof subtitle, {62,60,63,61}, BattleHud::SubtitleSlot);
     };
@@ -1247,7 +1438,59 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
     injectMouse = false;
     CHECK(released() && accepted == beforeMenu && framePending.load() && !CursorMotion::Publish(45, 25));
     CHECK(display.overlays.moved == moved + 1 && !display.overlayFrame.Pending());
-    std::puts("PASS paired world, drawer, subtitle, late pointer motion and menu cancellation.");
+    std::puts("PASS paired world, drawer, subtitle, production/replay order, late pointer motion and menu cancellation.");
+
+    // A real worker completes after both UI layers and the performance
+    // pixel change. A single HUD failure must reborrow only the base. The
+    // replacement slot is still eligible for a later, independent frame.
+    Set_Battle_Presentation({{Width, Height}, {Width, Height}, world, world});
+    drawer[0] = drawer[1] = subtitle = 0x07e0;
+    updateHud(2);
+    CHECK(begin());
+    drawer[0] = drawer[1] = subtitle = 0x001f;
+    updateHud(0);
+    PublishHud(0x001f);
+    CHECK(display.overlayFrame.Stage(OverlayEpoch(), {Width, Height}, BattleHudView::Current()));
+    hudSubmissionCheck = {E_FAIL, 1};
+    checkRetriedLayers = true;
+    tail.Finish();
+    checkRetriedLayers = false;
+    CHECK(released() && accepted == acceptedAtDispatch + 1 && !bad && !mismatches);
+    CHECK(hudSubmissionCheck.unlocked == 1 && hudSubmissionCheck.locked == 1 && hudSubmissionCheck.calls == 2);
+    CHECK(display.overlayFrame.Pending() && !display.overlayFrame.Retained() && display.lastFailure == S_OK);
+    hudSubmissionCheck = {};
+    Set_Battle_Presentation();
+    std::puts("PASS worker retry keeps the submitted world, drawer, subtitle and HUD despite a producer replacement.");
+
+    // A successful HUD draw followed by a failed/occluded swap still needs
+    // its original pairing. Test an immediate retry and a later WM_PAINT.
+    const auto priorCapture=battleCapture;
+    pairTest=true;
+    for (const HRESULT fault : {HRESULT(E_FAIL),HRESULT(DXGI_STATUS_OCCLUDED)}) {
+        Set_Battle_Presentation({{Width,Height},{Width,Height},world,world});
+        drawer[0]=drawer[1]=subtitle=0x07e0;
+        updateHud(2);
+        CHECK(begin());
+        const auto picture=battleCapture.Output();
+        drawer[0]=drawer[1]=subtitle=0x001f;
+        updateHud(0);
+        PublishHud(0x001f);
+        CHECK(display.overlayFrame.Stage(OverlayEpoch(),{Width,Height},BattleHudView::Current()));
+        syncStatus=fault;
+        checkRetriedLayers=true;
+        tail.Finish();
+        if (fault==DXGI_STATUS_OCCLUDED) {
+            CHECK(accepted==acceptedAtDispatch && display.overlayFrame.Retained());
+            CHECK(battleCapture.PresentedPixels()!=picture.pixels && Paint());
+        }
+        checkRetriedLayers=false;
+        CHECK(released() && accepted==acceptedAtDispatch+1 && !bad && !mismatches);
+        CHECK(!display.overlayFrame.Retained() && battleCapture.PresentedPixels()==picture.pixels);
+        Set_Battle_Presentation();
+    }
+    pairTest=false;
+    battleCapture=priorCapture;
+    std::puts("PASS rejected and occluded swaps keep the exact prior HUD through owner retry and WM_PAINT.");
 
     // The worker really completes, but a persistent required-HUD failure
     // must reject both this composite and the owner's synchronous retry.

@@ -890,6 +890,24 @@ void BulletClass::AI(void)
 			return;
 		}
 	}
+    // Mix MissileTrajectory::OnEarlyUpdate spends the previous moving speed
+    // before steering or firing periodic weapons. On exhaustion it detonates
+    // here, never one accelerated segment past the requested range. The
+    // unique curve supplies a negative distance to bypass this check.
+    if (!dropping && Class->TrajectoryRanged && (Class->TrajectoryFlags&YR_SHOT_MISSILE) &&
+        Class->TrajectoryDistance>=0) {
+        // Magnitude() uses a legacy approximate float square root. Recover
+        // the normalized double speed without losing an integer cap to ULPs.
+        const double speed=std::sqrt(Velocity.X*Velocity.X+Velocity.Y*Velocity.Y+Velocity.Z*Velocity.Z);
+        const int spend=int((std::min)(double(INT_MAX),speed+1.e-9));
+        if (Range<=spend && Warhead) {
+            Range=0;
+            Mark();
+            GameExtensions::B3::EndFlight<YR::Common::Combat::Engine::Identity>(*this,true);
+            return;
+        }
+        Range=(std::max)(0,Range)-spend;
+    }
     // No borrowed rules survive a callback. Copy once only for active flight rules.
     YR_BFlightRulesV1 flightRules;
     bool periodic=false,retargeted=false;
@@ -1204,7 +1222,7 @@ void BulletClass::AI(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	using YR::ECS::ProjectileContact;
 	ProjectileContact contact{coord,impact,forced,collided};
-	if (Class->TrajectoryRanged && segment.Managed() && impact!=IMPACT_EDGE) {
+	if (Class->TrajectoryRanged && !(Class->TrajectoryFlags&YR_SHOT_MISSILE) && segment.Managed() && impact!=IMPACT_EDGE) {
         // Keep the trajectory's endpoint. Native clipping would replace it.
         const double speed=std::sqrt(Velocity.X*Velocity.X+Velocity.Y*Velocity.Y+Velocity.Z*Velocity.Z);
         // Lead sampling can retain a facing vector while held at the muzzle.
@@ -1440,27 +1458,37 @@ void BulletClass::AI(void)
 // FUNCTION: GAMEMD 0x00468000
 int BulletClass::Shape_Number(void) const
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Ares 3.0p1 BulletClass_GetAnimFrame: native sequences own the
+	// entire SHP. Only a rotating strip uses the global animation clock.
+	if (Class->AnimLow || Class->AnimHigh) return AnimFrame;
+	if (Class->NoRotate) return 0;
+
+	const auto facing = BulletFacing(*this);
+	const double angle = fastmath::atan2(-facing.Y, facing.X);
+	// The order matters at strip boundaries. Ares truncates the angle in
+	// 65535 units before subtracting it from a quarter turn. DirType's
+	// general radian constructor subtracts first and uses a different scale.
+	DirType dir;
+	dir.Raw = static_cast<unsigned short>(0x3fff - static_cast<int>(angle * (65535.0 / (2.0 * M_PI))));
+	const int strip = TechnoClass::BodyShape[dir.As_Dir32()];
+	const int length = Class->AnimLength;
+	if (length <= 1) return strip;
+	const int rate = Class->AnimRate ? Class->AnimRate : 1;
+	return strip * length + (::Frame / rate) % length;
+#else
 	int shapenum = 0;
 
 	if (!Class->NoRotate) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-        const auto facing=BulletFacing(*this);
-        shapenum = TechnoClass::BodyShape[DirType(fastmath::atan2(-facing.Y, facing.X)).As_Dir32()];
-#else
 		shapenum = TechnoClass::BodyShape[DirType(fastmath::atan2(-Velocity.Y, Velocity.X)).As_Dir32()];
-#endif
 	}
 
 	if (Class->AnimLow || Class->AnimHigh) {
 		shapenum = AnimFrame;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	} else if (!Class->NoRotate && Class->AnimLength > 1) {
-		const int rate = Class->AnimRate ? Class->AnimRate : 1;
-		shapenum = shapenum * Class->AnimLength + (::Frame / rate) % Class->AnimLength;
-#endif
 	}
 
 	return(shapenum);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00468090
@@ -2354,7 +2382,15 @@ void BulletClass::Detonate(Coord const & coord)
 	const bool launched = !IsInLimbo; // Direct damage can also use a temporary shot in limbo.
 	if (GameExtensions::Battle::Enabled(YR_B_INTERCEPT)) {
 		const auto apply=[](BulletClass* incoming,const YR_BReplyV1& decision) {
-			if (decision.value==YR_B_INTERCEPT_CLAIM) return true;
+            // A partial intercept may rearm the payload without making the
+            // missile ineligible for the next interceptor.
+            const auto commit=[&](bool legacy) {
+                if (decision.count&YR_B_INTERCEPT_TRACK) {
+                    incoming->Flow.interceptHealth=decision.impact_damage;
+                    if (decision.count&YR_B_INTERCEPT_FINISH) incoming->Flow.intercepted=true;
+                } else if (legacy) incoming->Flow.intercepted=true;
+            };
+            if (decision.value==YR_B_INTERCEPT_CLAIM) {commit(false);return true;}
 			if ((decision.value==YR_B_INTERCEPT_REARM || decision.value==YR_B_INTERCEPT_REPLACE) &&
 				unsigned(decision.dx)<unsigned(Weapons.Count())) {
 				auto* weapon=Weapons[decision.dx];
@@ -2363,11 +2399,14 @@ void BulletClass::Detonate(Coord const & coord)
 				// Keep the original fuse, source, launch range and target.
 				if (weapon && weapon->WarheadPtr && !weapon->LimboLaunch && !weapon->Spawner &&
 					(!replace || (weapon->Bullet && weapon->Bullet->Scalable==incoming->Class->Scalable))) {
-					incoming->Flow.intercepted=true;
+                    commit(true);
 					incoming->WeaponType=weapon;
 					incoming->Warhead=const_cast<WarheadTypeClass*>(weapon->WarheadPtr);
 					incoming->IsBright=weapon->IsBright;
-					incoming->Strength=decision.dy;
+                    if (decision.count&YR_B_INTERCEPT_DAMAGE) {
+                        const int prior=(decision.count&YR_B_INTERCEPT_ADD) ? incoming->Strength:0;
+                        incoming->Strength=int(std::clamp<int64_t>(int64_t(prior)+weapon->Attack,-INT_MAX,INT_MAX));
+                    } else incoming->Strength=decision.dy;
 					if (replace && incoming->Class!=weapon->Bullet) {
 						incoming->Class=const_cast<BulletTypeClass*>(weapon->Bullet);
 						incoming->MaxSpeed=weapon->MaxSpeed;
@@ -3304,7 +3343,7 @@ void BulletClass::Compute_CRC(CRCEngine& crc) const
     crc(Flow.mountID);crc(Flow.mountX);crc(Flow.mountY);crc(Flow.mountZ);crc(Flow.mountAngle);
     crc(Flow.beamUntil);
     crc(Flow.dropTarget);crc(Flow.dropX);crc(Flow.dropY);crc(Flow.dropZ);crc(int(Flow.technoTarget));
-    crc(Flow.interceptArmor);crc(Flow.muzzle);crc(Flow.active);crc(Flow.pass);crc(Flow.fire);crc(Flow.cycles);crc(Flow.left);crc(Flow.group);
+    crc(Flow.interceptArmor);crc(Flow.interceptHealth);crc(Flow.muzzle);crc(Flow.active);crc(Flow.pass);crc(Flow.fire);crc(Flow.cycles);crc(Flow.left);crc(Flow.group);
 	crc(Flow.damage);crc(Flow.retry);crc(Flow.age);crc(int(Flow.air));crc(int(Flow.lost));crc(int(Flow.turned));crc(Flow.firepower);crc(Flow.critFirepower);crc(Flow.barriers);crc(int(Flow.intercepted));
     crc(Flow.facingX);crc(Flow.facingY);crc(Flow.facingZ);
 	if (ReturnMode) { crc(int(ReturnMode)); crc(Payback ? Payback->Fetch_ID() : -1); }

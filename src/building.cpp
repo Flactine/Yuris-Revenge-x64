@@ -11,6 +11,8 @@
 #if defined(YR_X64_DX11)
 #include "game/draw_projection.h"
 #include "game/ecs/building_view.h"
+#include "game/render_radial.h"
+#include "game/ecs/callback_registration.h"
 #include "game/ecs/foreground_view.h"
 #include "game/battle_view.h"
 #include "game/view_cull.h"
@@ -313,9 +315,23 @@ static inline bool Is_Cell(AbstractClass const * target)
 bool __fastcall Building_Player_Detector_Covers_Target(TechnoClass * techno)
 {
 	HouseClass * owner = techno->House;
+#if defined(YR_X64_DX11)
+	if (!PlayerPtr || PlayerPtr->Is_Ally(owner)) return false;
+	if (GameExtensions::Battle::Enabled(YR_B_ORDER_POLICY)) {
+		// A policy may synchronously retire this view. Check the borrowed
+		// actor and viewer before opening the detector roster or its targets.
+		const auto* const viewer = PlayerPtr;
+		const auto world = YR::ECS::WorldLifetime();
+		const YR::ECS::CallbackRegistration actor(*techno, TargetTracker);
+		if (!GameExtensions::Battle::OrderRule(YR_B_POLICY_PSYCHIC,*techno,1) ||
+			world != YR::ECS::WorldLifetime() || viewer != PlayerPtr ||
+			!actor.Current(TargetTracker) || techno->House != owner) return false;
+	}
+#else
 	if (PlayerPtr->Is_Ally(owner)) return false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!GameExtensions::Battle::OrderRule(YR_B_POLICY_PSYCHIC,*techno,1)) return false;
+#endif
 #endif
 	int count = PlayerPtr->PsychicDetectionBuildings.Count();
 	for (int i = 0; i < count; i++) {
@@ -5167,7 +5183,14 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 	if (base->Fetch_RTTI()==RTTI_UNIT && GameExtensions::Airport::Restricted(*base->Techno_Type_Class()) &&
 		Class->ToBuild==RTTI_AIRCRAFTTYPE) {
 		if (!GameExtensions::Airport::Allows(*this,*base->Techno_Type_Class())) return 1;
-		return GameExtensions::AirportExit::Release(*this,*base)==2 ? 2 : 1;
+		if (GameExtensions::AirportExit::Release(*this,*base)!=2) return 1;
+		// A native airport Jumpjet bypasses the vehicle exit below. Only
+		// consume its request after successful takeoff, never on a retry.
+		if (GameExtensions::Airport::Native(*base->Techno_Type_Class())) {
+			House->Update_Production_Mode(RTTI_UNIT);
+			House->Clear_AI_Mobile_Request(base->Techno_Type_Class());
+		}
+		return 2;
 	}
 	const bool independent = (IndependentFactory && IndependentFactory->Get_Object() == base) ||
 		(IndependentInfantry && IndependentInfantry->Get_Object() == base) ||
@@ -5188,8 +5211,7 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 	const auto notifyProduction = [&] {
 		if (Class->IsHospital || Class->IsArmory || independent || AresFactories::IsCloner(*Class)) return;
 		House->Update_Production_Mode(base->Fetch_RTTI());
-		if (base->Fetch_RTTI() == RTTI_UNIT) House->BuildUnit = UNIT_NONE;
-		else House->BuildInfantry = INFANTRY_NONE;
+		House->Clear_AI_Mobile_Request(base->Techno_Type_Class());
 	};
 #endif
 	base->IsInPlayfield = true;
@@ -5206,7 +5228,11 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 		case RTTI_AIRCRAFT:
 
 			House->Update_Production_Mode(RTTI_AIRCRAFT);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			House->Clear_AI_Mobile_Request(base->Techno_Type_Class());
+#else
 			House->BuildAircraft = AIRCRAFT_NONE;
+#endif
 
 			if (!HasFreeLink(base) && (!House->IonSensitivesShouldBeOffline() || air->Class->IsAirportBound)) {
 
@@ -10683,7 +10709,7 @@ void BuildingClass::Factory_AI(void)
 					if (slot && *slot) return;
 				}
 #endif
-				TechnoTypeClass const * techno = House->Suggest_New_Object(Class->ToBuild, false);
+				TechnoTypeClass const * techno = House->Suggest_New_Object(Class->ToBuild, Class->Naval);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (techno && Class->ToBuild==RTTI_BUILDINGTYPE && !House->Is_Human_Player()) {
 					// The planner keeps this target until opening. A parallel yard
@@ -10700,7 +10726,7 @@ void BuildingClass::Factory_AI(void)
 					// Both requests retain their real type and existing deficit bookkeeping.
 					// Alternate preference without consuming simulation RNG; each idle
 					// airport considers at most these two already selected requests.
-					auto* jumpjet = House->Suggest_New_Object(RTTI_UNITTYPE, false);
+					auto* jumpjet = House->BuildAirportUnit != UNIT_NONE ? UnitTypes[House->BuildAirportUnit] : nullptr;
 					if (jumpjet && (!GameExtensions::Airport::Native(*jumpjet) ||
 						House->Factory_Producing_This(jumpjet))) jumpjet = nullptr;
 					auto eligible = [&](TechnoTypeClass const* candidate) {
@@ -13590,6 +13616,9 @@ int BuildingClass::GetRadialIndicatorRange(void) const
 // FUNCTION: GAMEMD 0x00456750
 void BuildingClass::Draw_Radial_Indicator(DWORD which)
 {
+#if defined(YR_X64_DX11)
+	YR::Display::Draw_Building_Radial(*this, (which & 0xff) != 0);
+#else
 	int range = GetRadialIndicatorRange();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (range>0 && IsOn && House && GameExtensions::Battle::Ring(*this,House->Is_Player_Control())) {
@@ -13615,39 +13644,28 @@ void BuildingClass::Draw_Radial_Indicator(DWORD which)
 			DrawRadialIndicator(Center_Coord(), House->RemapColorRGB, (float)range, *(bool *)&which, true, false, true);
 		}
 	}
+#endif
 }
 
 // SYNTHETIC: GAMEMD 0x00456970 SYMBOL
 // _$E297
 
 
-// FUNCTION: GAMEMD 0x00456980
-void __fastcall DrawRadialIndicator(Coord center, RGBClass color, float radius_in, bool draw_line, bool adjust_color, bool in_pixels, bool whole)
+// The screen-space rasterizer has no dependency on a building, weapon,
+// player, current camera, wall clock or global surface.
+static void Paint_Radial_Pixels(Surface& dest, const Rect& clip, Point2D point, int radius,
+	RGBClass color, bool draw_line, bool adjust_color, int tick)
 {
-	if (whole) {
-		radius_in = (float)(int)radius_in;
-	}
-	int radius;
-	if (in_pixels) {
-		radius = (int)radius_in;
-	} else {
-		radius = (int)(((double)radius_in + 0.5) / fastmath::sqrt(2.0) * 60.0);
-	}
-
-	Point2D point;
-	TacticalMap->Coord_To_Pixel(center, point);
-	point += TacticalRect.TopLeft;
-
 	Rect bounds = Rect(point.X - radius, point.Y - radius / 2, radius * 2, radius);
-	Rect clipped = Intersect(bounds, TacticalRect);
+	Rect clipped = Intersect(bounds, clip);
 	if (clipped.Width > 0 && clipped.Height > 0) {
 		RGBClass black;
 		RGBClass ring = color;
 		if (adjust_color) {
 			ring.Adjust(50, black);
 		}
-		LogicalSurface->Draw_Ellipse(point, radius, radius / 2, TacticalRect, DSurface::Build_Hicolor_Pixel(ring));
-		LogicalSurface->Draw_Ellipse(point, radius - 1, radius / 2 - 1, TacticalRect, DSurface::Build_Hicolor_Pixel(ring));
+		dest.Draw_Ellipse(point, radius, radius / 2, clip, DSurface::Build_Hicolor_Pixel(ring));
+		dest.Draw_Ellipse(point, radius - 1, radius / 2 - 1, clip, DSurface::Build_Hicolor_Pixel(ring));
 
 		if (draw_line) {
 			static double intensities[4] = {0.05, 0.2, 0.4, 1.0};
@@ -13656,7 +13674,7 @@ void __fastcall DrawRadialIndicator(Coord center, RGBClass color, float radius_i
 			double radius_y = radius / 2;
 
 			for (int i = 0; i < 4; i++) {
-				double angle = (double)(::Frame + i) * 0.005;
+				double angle = (double)(tick + i) * 0.005;
 				angle = angle - (double)(int)(angle * 0.15915494309189535) * 6.283185307179586;
 				Point2D end;
 
@@ -13677,10 +13695,63 @@ void __fastcall DrawRadialIndicator(Coord center, RGBClass color, float radius_i
 					end = point + Point2D(xoffset, ydist);
 				}
 
-				LogicalSurface->Draw_Depth_Antialiased_Line(TacticalRect, point - TacticalRect.TopLeft, end - TacticalRect.TopLeft, color, -500, -500, 0, 1, 1, 1, (float)intensities[i]);
+				dest.Draw_Depth_Antialiased_Line(clip, point - clip.TopLeft, end - clip.TopLeft, color, -500, -500, 0, 1, 1, 1, (float)intensities[i]);
 			}
 		}
 	}
+}
+
+#if defined(YR_X64_DX11)
+namespace YR::Display {
+RadialRaster::RadialRaster(const Coord& world)
+	: dest(LogicalSurface), clip(TacticalRect), center{}, tick(::Frame)
+{
+	if (!TacticalMap || !dest) { dest = nullptr; return; }
+	Point2D point;
+	TacticalMap->Coord_To_Pixel(world, point);
+	center = {point.X + clip.X, point.Y + clip.Y};
+}
+
+static void Paint_Radial(Surface& dest, const Rect& clip, const ECS::RadialRing& ring)
+{
+	Paint_Radial_Pixels(dest, clip, Point2D(ring.center.x, ring.center.y), ring.radius,
+		RGBClass(ring.color.r, ring.color.g, ring.color.b), ring.sweep, ring.shade, ring.tick);
+}
+
+void RadialRaster::Draw(const RGBClass& color, float radius, bool sweep, bool shade, bool pixels, bool whole) const
+{
+	if (!dest || !(radius >= 0 && radius < float(INT_MAX))) return;
+	if (whole) radius = float(int(radius));
+	const double size = pixels ? radius : (double(radius) + 0.5) / fastmath::sqrt(2.0) * 60.0;
+	if (size < 1.0 || size > INT_MAX / 2) return;
+	Paint_Radial(*dest, clip, {center, int(size), tick,
+		{color.Get_Red(), color.Get_Green(), color.Get_Blue()}, sweep, shade});
+}
+} // namespace YR::Display
+#endif
+
+// FUNCTION: GAMEMD 0x00456980
+void __fastcall DrawRadialIndicator(Coord center, RGBClass color, float radius_in, bool draw_line, bool adjust_color, bool in_pixels, bool whole)
+{
+#if defined(YR_X64_DX11)
+	YR::Display::RadialRaster(center).Draw(color, radius_in, draw_line, adjust_color, in_pixels, whole);
+#else
+	if (whole) {
+		radius_in = (float)(int)radius_in;
+	}
+	int radius;
+	if (in_pixels) {
+		radius = (int)radius_in;
+	} else {
+		radius = (int)(((double)radius_in + 0.5) / fastmath::sqrt(2.0) * 60.0);
+	}
+
+	Point2D point;
+	TacticalMap->Coord_To_Pixel(center, point);
+	point += TacticalRect.TopLeft;
+
+	Paint_Radial_Pixels(*LogicalSurface, TacticalRect, point, radius, color, draw_line, adjust_color, ::Frame);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00456E00
@@ -13753,6 +13824,15 @@ void BuildingClass::Infiltrate(HouseClass * house)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (!House || !house || House == house || House->Is_Ally(house)) return;
+	const auto refreshVeteranCameos = [house] {
+		if (house != PlayerPtr && !house->Is_Player_Control()) return;
+		// Sidebar chrome and production strips are cached separately. A
+		// training change need not add or remove any buildable, so Recalc()
+		// alone cannot invalidate the existing PCX/SHP product pictures.
+		Map.SidebarClass::IsToRedraw = true;
+		for (auto& strip : Map.Column) strip.IsToRedraw = true;
+		Map.Flag_To_Redraw();
+	};
     struct AchievementSpyScope {
         const BuildingTypeClass* type;HouseClass* actor;HouseClass* previous;int before;
         ~AchievementSpyScope() {GameExtensions::Control::EventInfiltrated(*type,*actor,previous,int64_t(actor->Available_Money())-before);}
@@ -13831,7 +13911,7 @@ void BuildingClass::Infiltrate(HouseClass * house)
 		house->SpyVeterancy |= effect.Veteran;
 		if (Class->Requirements.UndoReverse) AresRequirements::Undo(*House);
 		house->Production_Status_Changed();
-		if (house == PlayerPtr && effect.Veteran) Map.SidebarClass::IsToRedraw = true;
+		if (effect.Veteran) refreshVeteranCameos();
 		if (const auto* site=GameExtensions::RuleViews::SiteFor(Class)) {
 			// Copy all inputs before any launch. Never read this building or
 			// its borrowed policy after an effect has been committed.
@@ -13953,9 +14033,13 @@ void BuildingClass::Infiltrate(HouseClass * house)
 		} else if (Class->ToBuild == RTTI_UNITTYPE) {
 			house->WarFactoryInfiltrated = true;
 			house->IsRecalcNeeded = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			refreshVeteranCameos();
+#else
 			if (house->Is_Player_Control()) {
 				Map.SidebarClass::IsToRedraw = true;
 			}
+#endif
 			if (House->Is_Player_Control() && announce) {
 				VoxClass::Play("EVA_TechnologyStolen", -1, -1);
 			}
@@ -13966,9 +14050,13 @@ void BuildingClass::Infiltrate(HouseClass * house)
 		} else if (Class->ToBuild == RTTI_INFANTRYTYPE) {
 			house->BarracksInfiltrated = true;
 			house->IsRecalcNeeded = true;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			refreshVeteranCameos();
+#else
 			if (house->Is_Player_Control()) {
 				Map.SidebarClass::IsToRedraw = true;
 			}
+#endif
 			if (House->Is_Player_Control() && announce) {
 				VoxClass::Play("EVA_TechnologyStolen", -1, -1);
 			}

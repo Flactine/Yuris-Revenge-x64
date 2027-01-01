@@ -96,7 +96,12 @@ class ObjectClass : public AbstractClass
 
 		bool InOpenToppedTransport;
 
-		bool IsSelected;
+#if defined(YR_X64_DX11)
+		void Wake_Tactical_Marker() const noexcept;
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
+		void Wake_Tactical_Marker() const noexcept {}
+#endif
+		YR_MARKER_VALUE(bool, IsSelected);
 
 		bool IsAnimAttached;
 

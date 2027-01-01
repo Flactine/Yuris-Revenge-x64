@@ -344,14 +344,17 @@ double NativeOverload(TechnoClass& actor) {
     }
     return actor.CounterData ? Read(actor,"$Heat").value : 0.;
 }
-void DrawContributors(TechnoClass& target) {
-    if (!target.CounterData || !Active(YR_CT_MIND) || !RulesActive() || !PlayerPtr ||
-        !target.IsActive || target.Strength<=0) return;
+bool DrawContributors(TechnoClass& target, bool classify) {
+    if (!target.CounterData) return false;
+    const bool enabled=Active(YR_CT_MIND) && RulesActive() && PlayerPtr &&
+        target.IsActive && target.Strength>0;
+    if (!enabled && !classify) return false;
     const auto& rows=target.CounterData->entries;
     auto it=rows.lower_bound("$In:");
-    if (it==rows.end() || !it->first.starts_with("$In:")) return;
+    if (it==rows.end() || !it->first.starts_with("$In:")) return false;
+    if (!enabled) return true;
     auto* end=target.Transporter && Units::KeepControl() ? target.Transporter : &target;
-    if (end->IsInLimbo || !end->IsVisible || !end->TClass) return;
+    if (end->IsInLimbo || !end->IsVisible || !end->TClass) return true;
     char key[32];
     sprintf_s(key,"$Line:%d",target.Fetch_ID());
     // Only the recipient's incoming links. The source may be aboard or
@@ -373,12 +376,34 @@ void DrawContributors(TechnoClass& target) {
         if (edge.value<0. || edge.value>7. || !(unsigned(edge.value)&audience)) continue;
         if (!owner.IsSelected && !origin->IsSelected && !target.IsSelected && !end->IsSelected &&
             uint32_t(Frame)>=edge.frame) continue;
+#if defined(YR_X64_DX11)
+        const YR::Display::LinkQuery query;
+        const auto revision=incomingRevision;
+        const auto* const giver=owner.House;
+        const auto* const receiver=target.House;
+        const auto* const sourceCarrier=owner.Transporter;
+        const auto* const targetCarrier=target.Transporter;
+        const auto from=origin->PositionCoord, to=end->PositionCoord;
+        const auto current=[&] {
+            return revision==incomingRevision && query.Current() && owner.House==giver && target.House==receiver &&
+                owner.Transporter==sourceCarrier && target.Transporter==targetCarrier && end->TClass &&
+                origin->IsVisible && end->IsVisible && !origin->IsInLimbo && !end->IsInLimbo &&
+                origin->PositionCoord==from && end->PositionCoord==to;
+        };
+#endif
         Coord where=end->Center_Coord();
+#if defined(YR_X64_DX11)
+        if (!current()) return true;
+#endif
         where.Z+=end->TClass->LeptonMindControlOffset;
         Coord start=origin->Fire_Coord(-1-index++%5,Coord(0,0,0));
+#if defined(YR_X64_DX11)
+        if (!current()) return true;
+#endif
         if (origin==end) {start=where; start.X+=128; start.Z+=128;}
         origin->Draw_A_Link_To(start,where,owner.House->RemapColorRGB);
     }
+    return true;
 }
 static bool Evict(TechnoClass& u,const Slot& s,unsigned position,double cap,bool apply) {
     if (!(s.flags&(YR_SLOT_OLDEST|YR_SLOT_NEWEST)) || s.cost>cap+0.0001 || !u.CounterData) return false;
@@ -407,7 +432,7 @@ static bool Evict(TechnoClass& u,const Slot& s,unsigned position,double cap,bool
         const auto rest=ledger.lower_bound(peer);
         if (rest==ledger.end() || !rest->first.starts_with(peer)) ledger.erase("$Line:"+std::to_string(id));
         if (auto* v=Find(id);v && v->CounterData) {
-            v->CounterData->entries.erase(Key("$In:",u.Fetch_ID(),position));
+            if (v->CounterData->entries.erase(Key("$In:",u.Fetch_ID(),position))) ++incomingRevision;
             Evaluate(*v);
         }
     }
@@ -445,6 +470,7 @@ static bool Plan(TechnoClass& u,TechnoClass& v,bool apply,const char* weapon) {
         Book(u)[outgoing]={s.cost,i,v.Fetch_ID()};
         Book(u)[Key("$Slot:",i,v.Fetch_ID())]={s.cost,++Book(u)[s.name].frame,v.Fetch_ID()};
         Book(v)[Key("$In:",u.Fetch_ID(),i)]={s.strength,i,u.Fetch_ID()};
+        v.Wake_Tactical_Marker();
         Book(u)[s.name].value+=s.cost;
         LoadChanged(u,s);
         RememberLink(u,v,s);
@@ -585,7 +611,7 @@ static void Disconnect(TechnoClass& u,TechnoClass& v) {
             load=(std::max)(0.,load-row.value);
             LoadChanged(u,s);
         }
-        v.CounterData->entries.erase(Key("$In:",u.Fetch_ID(),row.frame));
+        if (v.CounterData->entries.erase(Key("$In:",u.Fetch_ID(),row.frame))) ++incomingRevision;
     }
 }
 void Released(TechnoClass& u,TechnoClass& v) {
@@ -639,6 +665,7 @@ static bool MoveLinks(TechnoClass& from,TechnoClass& to,TechnoClass& target,bool
         Book(to)[Key("$Out:",target.Fetch_ID(),i)]={moved.slot.cost,i,target.Fetch_ID()};
         Book(to)[Key("$Slot:",i,target.Fetch_ID())]={moved.slot.cost,++Book(to)[moved.slot.name].frame,target.Fetch_ID()};
         Book(target)[Key("$In:",to.Fetch_ID(),i)]={moved.slot.strength,i,to.Fetch_ID()};
+        target.Wake_Tactical_Marker();
         Book(to)[moved.slot.name].value+=moved.slot.cost;
         LoadChanged(to,moved.slot);
         RememberLink(to,target,moved.slot);

@@ -55,6 +55,9 @@
 #include "display/game_cursor_clip.h"
 #include "game/battlefield_camera.h"
 #include "game/battle_capture.h"
+#include "game/render_pointer.h"
+#include "game/pointer_read.h"
+#include "game/extensions/placement_forms.h"
 #endif
 
 #include <math.h>
@@ -161,19 +164,14 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 		return(false);
 	}
 
+#if defined(YR_X64_DX11)
+	return YR::Display::Resolve_Battle_Point(point, cell, coord, object, fog, shadow);
+#else
 	// All callers pass physical positions relative to the tactical button.
 	// Cell lookup needs absolute pixels, object picking uses local pixels.
 	Point2D pixel = point + TacticalRect.Top_Left();
 	Point2D local = point;
 	Point2D ground = pixel;
-#if defined(YR_X64_DX11)
-	if (!YR::Display::Battlefield_Contains(pixel.X, pixel.Y)) return false;
-	if (YR::Display::Battlefield_Active()) {
-		YR::Display::Battlefield_To_Render(pixel.X, pixel.Y);
-		local = pixel - TacticalRect.Top_Left();
-	}
-	ground = local;
-#endif
 	cell = (TacticalMap != NULL) ? TacticalMap->Pixel_To_Cell(pixel) : CELL_NONE;
 	coord = (TacticalMap != NULL) ? TacticalMap->Pixel_To_Coord(ground) : COORD_NONE;
 
@@ -194,7 +192,6 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 
 		if (!shadow && !fog) {
 			object = TacticalMap->Get_Selectable_Object(local);
-
 			TechnoClass * techno = Dynamic_Cast<TechnoClass *>(object);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (techno && !YR::View::VisibleToPointer(*techno)) object = NULL;
@@ -216,10 +213,17 @@ bool ScrollClass::Resolve_Point(Point2D const & point, Cell & cell, Coord & coor
 		return(true);
 	}
 	return(false);
+#endif
 }
 
 // FUNCTION: GAMEMD 0x00692610
+#if defined(YR_X64_DX11)
+// Radar and direct callers never have a tactical sight receipt.
+static ActionType Pointer_Action(Cell const& cell, ObjectClass* object, bool check_fog,
+	YR::Display::BattlePointRead* read)
+#else
 ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, bool check_fog)
+#endif
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Map.IsTargettingMode != SUPER_NONE && !Map.PendingObject) {
@@ -248,12 +252,25 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 	if (CurrentObject.Count()) {
 		if (object != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+			action = GameExtensions::GroupOrder::Hover(object, read);
+#else
 			action = GameExtensions::GroupOrder::Hover(object);
+#endif
 #else
 			action = Best_Selected_Object(NULL, object)->What_Action(object, false);
 #endif
 		} else {
+#if defined(YR_X64_DX11)
+			auto* representative = Best_Selected_Object(&cell, nullptr);
+			if (!representative || (read && !read->Registered())) {
+				if (read) read->Cancel();
+				return ACTION_NONE;
+			}
+			action = representative->What_Action(cell, check_fog, false);
+#else
 			action = Best_Selected_Object(&cell, NULL)->What_Action(cell, check_fog, false);
+#endif
 		}
 
 	} else {
@@ -261,7 +278,9 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 		visible = true;
 		techno = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)object);
 
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+		if (!read && techno && !YR::View::VisibleToPointer(*techno)) visible = false;
+#elif defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (techno && !YR::View::VisibleToPointer(*techno)) visible = false;
 #else
 		if (techno != NULL && !techno->IsOwnedByPlayer && ((techno->Cloak == CLOAKED && !Map[techno->Center_Coord()].Is_Sensed(PlayerPtr->HeapID)) || techno->TClass->IsInvisible)) {
@@ -277,7 +296,11 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 #endif
 
 		if (visible) {
-			if (object != NULL && object->CanBeSelected() && (object->RTTI != RTTI_BUILDING || !((BuildingClass *)object)->IsFogged) && (techno == NULL || !techno->IsALoaner)) {
+			const bool selectable = object != NULL && object->CanBeSelected();
+#if defined(YR_X64_DX11)
+			if (read && object && !read->Registered()) return ACTION_NONE;
+#endif
+			if (selectable && (object->RTTI != RTTI_BUILDING || !((BuildingClass *)object)->IsFogged) && (techno == NULL || !techno->IsALoaner)) {
 				action = ACTION_SELECT;
 			}
 
@@ -388,6 +411,22 @@ ActionType ScrollClass::What_Action(Cell const & cell, ObjectClass * object, boo
 
 	return(action);
 }
+
+#if defined(YR_X64_DX11)
+ActionType ScrollClass::What_Action(Cell const& cell, ObjectClass* object, bool check_fog)
+{
+	return Pointer_Action(cell, object, check_fog, nullptr);
+}
+
+bool YR::Display::BattlePointRead::Action(ObjectClass* object, bool checkFog, ActionType& result)
+{
+	if (object != target || !Registered()) return false;
+	const auto action = Pointer_Action(hit, object, checkFog, this);
+	if (!Current()) return false;
+	result = action;
+	return true;
+}
+#endif
 
 // FUNCTION: GAMEMD 0x00692B60
 void ScrollClass::Scroll_Edge(Point2D const & point)
@@ -503,16 +542,34 @@ void ScrollClass::Scroll_Edge(Point2D const & point)
 // SYNTHETIC: GAMEMD 0x00692F20 SYMBOL
 // _$E145
 
+#if defined(YR_X64_DX11)
+namespace {
+// A planner can consume the down message without taking Win32 capture.
+// Both it and an ordinary drag are owned by the original input generation.
+thread_local YR::Display::BattleCapture::InputStamp pressedView{};
+enum class PressOwner { None, Left, Right, Planner, Formation };
+thread_local PressOwner pressedBy{};
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00692F30
 void ScrollClass::Scroll_AI(void)
 {
 #if defined(YR_X64_DX11)
+	// The renderer can invalidate a press between messages. Do not advance
+	// a stale drag from the polling path while waiting for WM_*BUTTONUP.
+	if ((IsMouseDown || pressedBy == PressOwner::Planner) && !YR::Display::battleCapture.Accepts(pressedView)) {
+		Inertia = 0;
+		Abort_Drag_Select();
+		return;
+	}
+	if (!YR::Display::battleCapture.InputReady()) return;
 	// Map.Input can pump focus changes before reaching this point.
 	if (!WindowPresentation::DesktopCursor::Owns_Input(MainWindow)) {
 		// Only advance a recorded left drag. No edge scrolling, pointer
 		// capture or physical cursor ownership on an isolated desktop.
 		extern bool Isolated_Input_Playback();
-		if (IsMouseDown && !UserInputLocked && Isolated_Input_Playback() && Keyboard->Down(KN_LMOUSE))
+		if (IsMouseDown && pressedBy == PressOwner::Left && !UserInputLocked && Isolated_Input_Playback() && Keyboard->Down(KN_LMOUSE))
 			Map.Mouse_Left_Held(MouseCursor->Get_Mouse_Point() - TacticalRect.Top_Left());
 		return;
 	}
@@ -533,11 +590,18 @@ void ScrollClass::Scroll_AI(void)
 		}
 
 		if (IsMouseDown == true) {
+#if defined(YR_X64_DX11)
+			if (pressedBy == PressOwner::Left && Keyboard->Down(KN_LMOUSE))
+				Map.Mouse_Left_Held(point);
+			else if (pressedBy == PressOwner::Right && Keyboard->Down(KN_RMOUSE))
+				Map.Scroll_Coast(point);
+#else
 			if (Keyboard->Down(KN_LMOUSE)) {
 				Map.Mouse_Left_Held(point);
 			} else if (Keyboard->Down(KN_RMOUSE)) {
 				Map.Scroll_Coast(point);
 			}
+#endif
 			return;
 		} else {
 			Cell cell;
@@ -545,9 +609,16 @@ void ScrollClass::Scroll_AI(void)
 			ObjectClass * object;
 			bool fog;
 			bool shadow;
+#if defined(YR_X64_DX11)
+			YR::Display::BattlePointRead read;
+			ActionType action;
+			if (read.Resolve(point, cell, coord, object, fog, shadow) && read.Action(object, true, action))
+				Map.Mouse_Left_Up(cell, shadow, object, action);
+#else
 			if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
 				Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
 			}
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (YR::Spawn::clientOptions.disableEdgeScrolling) return;
 #endif
@@ -650,8 +721,7 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 #if defined(YR_X64_DX11)
 	// WM_SIZE can be nested in DXGI, so release native capture here on
 	// the next pointer message. A -> B -> A must cancel the old press too.
-	static thread_local YR::Display::BattleCapture::InputStamp pressedView{};
-	const bool changed = IsMouseDown && message >= WM_MOUSEMOVE && message <= WM_MBUTTONDBLCLK &&
+	const bool changed = (IsMouseDown || pressedBy == PressOwner::Planner) && message >= WM_MOUSEMOVE && message <= WM_MBUTTONDBLCLK &&
 		!YR::Display::battleCapture.Accepts(pressedView);
 	if (WindowPresentation::Cancels_Game_Pointer(message, wParam) || changed) {
 		Inertia = 0;
@@ -659,10 +729,12 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		if (GameExtensions::Heading::Forming()) GameExtensions::Heading::Cancel();
 		if (IsDragOperation) Set_Default_Mouse(MOUSE_NORMAL, false);
 		IsCoastScrollAllowed = IsDragOperation = false;
-		if (IsMouseDown) Abort_Drag_Select();
+		if (IsMouseDown || pressedBy == PressOwner::Planner) Abort_Drag_Select();
 		if (!changed || (message != WM_LBUTTONDOWN && message != WM_RBUTTONDOWN)) return;
 	}
-	if (!IsMouseDown && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message==WM_LBUTTONDBLCLK))
+	if (message >= WM_MOUSEMOVE && message <= WM_MBUTTONDBLCLK && !YR::Display::battleCapture.InputReady())
+		return;
+	if (!IsMouseDown && pressedBy != PressOwner::Planner && (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN || message == WM_LBUTTONDBLCLK))
 		pressedView = YR::Display::battleCapture.Input();
 #endif
 	if (UserInputLocked != false && message != WM_CAPTURECHANGED) {
@@ -729,6 +801,9 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			if (message==WM_CAPTURECHANGED || !Resolve_Point(pos,cell,coord,object,fog,shadow))
 				GameExtensions::Heading::Cancel();
 			else GameExtensions::Heading::EndFormation(cell,p.x,p.y);
+#if defined(YR_X64_DX11)
+			pressedBy = PressOwner::None;
+#endif
 			IsMouseDown=false;
 			if (message!=WM_CAPTURECHANGED) ReleaseCapture();
 		}
@@ -742,6 +817,11 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			if (IsDragOperation) Set_Default_Mouse(MOUSE_NORMAL,false);
 			IsDragOperation=IsCoastScrollAllowed=false;
 			BASECLASS::Abort_Drag_Select();
+#if defined(YR_X64_DX11)
+			if (pressedBy == PressOwner::Planner || pressedBy == PressOwner::Right)
+				YR::Display::Cancel_Planning_Pointer();
+			pressedBy = PressOwner::Formation;
+#endif
 			IsMouseDown=true;
 			// The first button normally owns capture. Reacquiring it can
 			// synchronously deliver WM_CAPTURECHANGED and cancel this line.
@@ -766,11 +846,19 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			break;
 #endif
 		case WM_LBUTTONDOWN: {
+#if defined(YR_X64_DX11)
+			if (IsMouseDown || pressedBy == PressOwner::Planner) break;
+#endif
 			POINTS pts = MAKEPOINTS(lParam);
 			point.X = pts.x - TacticalRect.X;
 			point.Y = pts.y - TacticalRect.Y;
 
+#if defined(YR_X64_DX11)
+			YR::Display::BattlePointRead read;
+			if (read.Resolve(point, cell, coord, object, fog, shadow)) {
+#else
 			if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (!IsMouseDown && Keyboard && Keyboard->Down(KN_D) && Planning_Active() &&
 					!Map.IsRepairMode && !Map.IsSellMode && !Map.IsPowerMode && !Map.PlaceBeaconMode &&
@@ -779,18 +867,53 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 					return;
 				}
 #endif
+#if defined(YR_X64_DX11)
+				if (Planning_Left_Press(point)) {
+					pressedBy = PressOwner::Planner;
+					if (!YR::Display::battleCapture.Accepts(pressedView)) Abort_Drag_Select();
+					break;
+				}
+				{
+#else
 				if (!Planning_Left_Press(point) && IsMouseDown == false) {
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+					ActionType action;
+					if (!read.Current() || !read.Action(object, true, action)) {
+						Abort_Drag_Select();
+						break;
+					}
+#else
 					ActionType action = What_Action(cell, object, true);
+#endif
 					if (GameExtensions::MouseMode() == YR_MOUSE_RIGHT && Modern_Right_Click_Orders()
 						&& action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT) action = ACTION_NONE;
+#if defined(YR_X64_DX11)
+					if (!read.Current()) {
+						Abort_Drag_Select();
+						break;
+					}
+#endif
 					Map.Mouse_Left_Up(cell, shadow, object, action);
 #else
 					Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
 #endif
+#if defined(YR_X64_DX11)
+					if (!YR::Display::battleCapture.Accepts(pressedView)) {
+						Abort_Drag_Select();
+						break;
+					}
+#endif
 					Map.Mouse_Left_Press(point);
+#if defined(YR_X64_DX11)
+					pressedBy = PressOwner::Left;
+					IsMouseDown = true;
+					SetCapture(MainWindow);
+#else
 					SetCapture(MainWindow);
 					IsMouseDown = true;
+#endif
 				}
 			}
 			break;
@@ -801,54 +924,103 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 			point.X = pts.x - TacticalRect.X;
 			point.Y = pts.y - TacticalRect.Y;
 
-			if (!Planning_Left_Up(point) && IsMouseDown) {
 #if defined(YR_X64_DX11)
-				const bool zoomed = YR::Display::Battlefield_Active();
-				if (zoomed && IsRubberBand) Map.Mouse_Left_Held(point);
-				if (zoomed && !YR::Display::Battlefield_Contains(pts.x, pts.y)) {
-					// A captured drag may end over the sidebar. Finish its box,
-					// but never issue a map command through the interface.
-					if (IsRubberBand) {
+			// Ignore an unrelated release, including a press rejected over a
+			// black border or HUD. A right drag owns no left planning action.
+			if (pressedBy != PressOwner::Planner && pressedBy != PressOwner::Left) break;
+			pressedBy = PressOwner::None;
+			if (Planning_Left_Up(point)) {
+				if (IsMouseDown) {
+					BASECLASS::Abort_Drag_Select();
+					IsMouseDown = false;
+					if (GetCapture() == MainWindow) ReleaseCapture();
+				}
+				break;
+			}
+			if (IsMouseDown) {
+#else
+			if (!Planning_Left_Up(point) && IsMouseDown) {
+#endif
+#if defined(YR_X64_DX11)
+				if (IsRubberBand) Map.Mouse_Left_Held(point);
+				YR::Display::BattlePointRead read;
+				if (!read.Resolve(point, cell, coord, object, fog, shadow)) {
+					// Only a real captured box may finish over a panel. A
+					// retired pick must never reach What_Action on CELL_NONE.
+					if (IsRubberBand && YR::Display::battleCapture.Accepts(pressedView) &&
+						!YR::Display::Battlefield_Contains(pts.x, pts.y)) {
 						Map.Mouse_Left_Release(COORD_NONE, CELL_NONE, nullptr, ACTION_NONE);
 					} else {
-						BASECLASS::Abort_Drag_Select();
+						Abort_Drag_Select();
+						break;
 					}
 				} else
 #endif
 				{
-#if defined(YR_X64_DX11)
-					if (!Resolve_Point(point, cell, coord, object, fog, shadow) && !IsRubberBand) {
-						BASECLASS::Abort_Drag_Select();
-						IsMouseDown = false;
-						ReleaseCapture();
-						break;
-					}
-#else
+#if !defined(YR_X64_DX11)
 					Resolve_Point(point, cell, coord, object, fog, shadow);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+					ActionType action;
+					if (!read.Action(object, false, action)) {
+						Abort_Drag_Select();
+						break;
+					}
+#else
 					ActionType action = What_Action(cell, object, false);
+#endif
 					const auto* service = GameExtensions::MouseControl();
+#if defined(YR_X64_DX11)
+					const auto provider = service ? GameExtensions::ServiceRevision() : 0;
+#endif
 					const bool custom = service && service->mode(service->state) == YR_MOUSE_RIGHT;
 					ObjectClass* clicked = object;
+#if defined(YR_X64_DX11)
+					if (service && (provider != GameExtensions::ServiceRevision() || !read.Current())) {
+						Abort_Drag_Select();
+						break;
+					}
+#endif
 					if (custom && Modern_Right_Click_Orders() && action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT
 						&& (action != ACTION_NONE || CurrentObject.Count())) {
-						if (GameExtensions::Client::Visual(YR_UI_CLEAR,1,1,action,CurrentObject.Count()))
-							Unselect_All();
+						const bool clear = GameExtensions::Client::Visual(YR_UI_CLEAR,1,1,action,CurrentObject.Count());
+#if defined(YR_X64_DX11)
+						if (!read.Current()) {
+							Abort_Drag_Select();
+							break;
+						}
+#endif
+						if (clear) Unselect_All();
 						action = ACTION_NONE;
 						// Native ACTION_NONE would immediately reselect the cancelled target.
 						object = nullptr;
 					}
+#if defined(YR_X64_DX11)
+					if (custom && !read.Current()) {
+						Abort_Drag_Select();
+						break;
+					}
+#endif
 					Map.Mouse_Left_Release(coord, cell, object, action);
 #else
 					Map.Mouse_Left_Release(coord, cell, object, What_Action(cell, object, false));
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+					// Dispatch may have removed the unit or replaced the provider.
+					if (custom && provider == GameExtensions::ServiceRevision() && read.Current() &&
+						GameExtensions::MouseControl() == service) {
+#else
 					if (custom) {
+#endif
 						POINT pos{};
 						int32_t range = -1;
 						if (GetCursorPos(&pos) && service->release(service->state, pos.x, pos.y, GetTickCount(), GetDoubleClickTime(), &range)) {
-							Select_Mobile_Type(clicked, range);
+#if defined(YR_X64_DX11)
+							if (provider == GameExtensions::ServiceRevision() && read.Current())
+#endif
+								Select_Mobile_Type(clicked, range);
 						}
 					}
 #endif
@@ -862,17 +1034,32 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		case WM_RBUTTONDOWN: {
 			POINTS pts = MAKEPOINTS(lParam);
 #if defined(YR_X64_DX11)
-			if (YR::Display::floatingRadar.Contains(pts.x, pts.y)) break;
+			if (pressedBy == PressOwner::Planner || YR::Display::floatingRadar.Contains(pts.x, pts.y)) break;
 #endif
 			point.X = pts.x - TacticalRect.X;
 			point.Y = pts.y - TacticalRect.Y;
 
+#if !defined(YR_X64_DX11)
 			Planning_Mouse_Down(point);
+#endif
 			if (IsMouseDown == false) {
 				if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
+#if defined(YR_X64_DX11)
+					Planning_Mouse_Down(point);
+#endif
 					Map.Mouse_Right_Press(point);
+#if defined(YR_X64_DX11)
+					if (!YR::Display::battleCapture.Accepts(pressedView)) {
+						Abort_Drag_Select();
+						break;
+					}
+					pressedBy = PressOwner::Right;
+					IsMouseDown = true;
+					SetCapture(MainWindow);
+#else
 					SetCapture(MainWindow);
 					IsMouseDown = true;
+#endif
 				}
 			}
 			break;
@@ -881,7 +1068,8 @@ void ScrollClass::Message_Handler(HWND hwnd, UINT & message, UINT & wParam, LONG
 		case WM_RBUTTONUP: {
 			POINTS pts = MAKEPOINTS(lParam);
 #if defined(YR_X64_DX11)
-			if (!IsMouseDown && YR::Display::floatingRadar.Contains(pts.x, pts.y)) break;
+			if (pressedBy != PressOwner::Right || !IsMouseDown) break;
+			pressedBy = PressOwner::None;
 #endif
 			Point2D pos;
 			pos.X = pts.x - TacticalRect.X;
@@ -1136,6 +1324,27 @@ void ScrollClass::Mouse_Right_Release(Point2D const & point)
 		ObjectClass * object = NULL;
 		bool fog = false;
 		bool shadow = false;
+#if defined(YR_X64_DX11)
+		YR::Display::BattlePointRead read;
+		if (read.Resolve(point, cell, coord, object, fog, shadow)) {
+			const bool custom = GameExtensions::MouseMode() == YR_MOUSE_RIGHT;
+			if (!read.Current()) return;
+			ActionType action;
+			if (custom) {
+				if (read.Action(object, false, action)) Map.Mouse_Left_Release(coord, cell, object, action);
+				return;
+			}
+			if (object && ScenarioActive && GameActive && !Debug_Map) {
+				const bool hidden = object->Visual_Character() == VISUAL_HIDDEN;
+				if (!read.Current()) return;
+				if (hidden) object = nullptr;
+			}
+			if (!object) {
+				// Native visual policy can intentionally target the ground.
+				action = What_Action(cell, nullptr, false);
+				if (!read.Current()) return;
+			} else if (!read.Action(object, false, action)) return;
+#else
 		if (Resolve_Point(point, cell, coord, object, fog, shadow)) {
 			if (GameExtensions::MouseMode() == YR_MOUSE_RIGHT) {
 				// Reuse native action dispatch, outside the left-button gesture tracker.
@@ -1147,6 +1356,7 @@ void ScrollClass::Mouse_Right_Release(Point2D const & point)
 				object = NULL;
 			}
 			ActionType action = What_Action(cell, object, false);
+#endif
 			if (action != ACTION_NONE && action != ACTION_SELECT && action != ACTION_TOGGLE_SELECT
 				&& action != ACTION_SELECT_BEACON && action != ACTION_SELECT_NODE) {
 				if (Planning_Active()) {
@@ -1157,6 +1367,9 @@ void ScrollClass::Mouse_Right_Release(Point2D const & point)
 						return;
 					}
 				}
+#if defined(YR_X64_DX11)
+				if (!read.Current()) return;
+#endif
 				Active_Click(object, cell, action);
 				TechnoClass::Reset_Action_Line_Timer();
 				FUN_00731CF0();
@@ -1186,12 +1399,28 @@ void ScrollClass::Mouse_Right_Press(Point2D const & point)
 // FUNCTION: GAMEMD 0x006938C0
 void ScrollClass::Abort_Drag_Select(void)
 {
+#if defined(YR_X64_DX11)
+	const bool hadCapture = IsMouseDown;
+	pressedBy = PressOwner::None;
+	YR::Display::Cancel_Planning_Pointer();
+	// Already-issued formations can still have orders waiting for the
+	// next event budget. Aborting another gesture must not drop that tail.
+	// An interrupted drag has no confirmed endpoint. The normal button-up
+	// path alone can issue a directional order. Leave two-click aiming intact.
+	if (GameExtensions::Heading::Forming() || GameExtensions::Heading::Dragging())
+		GameExtensions::Heading::Cancel();
+	GameExtensions::Placing::ResetDrag(false);
+#endif
 	BASECLASS::Abort_Drag_Select();
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (IsDragOperation && MouseCursor) Set_Default_Mouse(MOUSE_NORMAL, false);
 	IsDragOperation = IsCoastScrollAllowed = false;
 #endif
 	IsMouseDown = false;
+#if defined(YR_X64_DX11)
+	// Planner presses do not take capture. An overlay may own the HWND now.
+	if (!hadCapture) return;
+#endif
 	HWND hwnd = GetCapture();
 	if (hwnd == MainWindow) {
 		ReleaseCapture();

@@ -188,6 +188,7 @@ endif()
 if(MSVC)
     set(yr_check_game_imports "${CMAKE_COMMAND}" "-DLINKER=${CMAKE_LINKER}"
         "-DIMAGE=$<TARGET_FILE:yr_game_x64>" "-DMEDIA=$<BOOL:${FFmpeg_ROOT}>"
+        "-DSTATIC_MEDIA=${yr_static_media}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_game_imports.cmake")
     get_filename_component(yr_linker_name "${CMAKE_LINKER}" NAME_WE)
     string(TOLOWER "${yr_linker_name}" yr_linker_name)
@@ -201,6 +202,7 @@ add_custom_command(TARGET yr_game_x64 POST_BUILD
     COMMAND powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass
         -File "${PROJECT_SOURCE_DIR}/tools/verify-game-x64.ps1"
         -ExecutablePath "$<TARGET_FILE:yr_game_x64>" -ShaderTool "$<TARGET_FILE:yr_build_raster_shaders>"
+        -StaticMedia "${yr_static_media}"
     COMMENT "Verifying embedded game shaders and window DPI policy"
     VERBATIM)
 set(YR_GAME_DATA_DIR "" CACHE PATH "Installed Yuri's Revenge game data for Visual Studio debugging")
@@ -212,7 +214,7 @@ if(YR_GAME_DATA_DIR)
         EXCLUDE_FROM_ALL FALSE
         VS_DEBUGGER_WORKING_DIRECTORY "${YR_GAME_DATA_DIR}"
         VS_DEBUGGER_ENVIRONMENT "YR_X64_GAME_DIR=${YR_GAME_DATA_DIR}\nYR_X64_STARTUP_TRACE=$<TARGET_FILE_DIR:yr_game_x64>/yr-x64-debug.log")
-    if(FFmpeg_ROOT)
+    if(FFmpeg_ROOT AND NOT yr_static_media)
         set_property(TARGET yr_game_x64 APPEND_STRING PROPERTY VS_DEBUGGER_ENVIRONMENT
             "\nPATH=${FFmpeg_ROOT}/bin;%PATH%")
     endif()
@@ -318,10 +320,16 @@ if(BUILD_TESTING)
         target_compile_definitions(yr_game_movie_check PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
         target_include_directories(yr_game_movie_check SYSTEM PRIVATE "${bink_ffmpeg_include}")
         target_link_libraries(yr_game_movie_check PRIVATE "${bink_swscale}" "${bink_avutil}" d3d11 dxgi user32)
+        if(yr_static_media)
+            target_link_libraries(yr_game_movie_check PRIVATE bcrypt)
+        endif()
         foreach(driver IN ITEMS warp hardware)
             add_test(NAME yr_game_movie_${driver} COMMAND yr_game_movie_check ${driver})
-            set_tests_properties(yr_game_movie_${driver} PROPERTIES SKIP_RETURN_CODE 77
-                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${FFmpeg_ROOT}/bin")
+            set_tests_properties(yr_game_movie_${driver} PROPERTIES SKIP_RETURN_CODE 77)
+            if(NOT yr_static_media)
+                set_tests_properties(yr_game_movie_${driver} PROPERTIES
+                    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${FFmpeg_ROOT}/bin")
+            endif()
         endforeach()
     endif()
     add_executable(yr_counter_capacity_check extensions/counter_capacity_check.cpp)
@@ -555,8 +563,10 @@ if(BUILD_TESTING)
         yr_delay_media(yr_ogg_stream_check avutil avcodec avformat swresample)
         add_test(NAME yr_ogg_stream_check COMMAND yr_ogg_stream_check
             "${CMAKE_CURRENT_SOURCE_DIR}/../audio/ogg_stream_fixture.ogg")
-        set_tests_properties(yr_ogg_stream_check PROPERTIES
-            ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${FFmpeg_ROOT}/bin")
+        if(NOT yr_static_media)
+            set_tests_properties(yr_ogg_stream_check PROPERTIES
+                ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${FFmpeg_ROOT}/bin")
+        endif()
     endif()
 endif()
 

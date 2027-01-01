@@ -47,6 +47,7 @@
 #include "game/extensions/unit_spawn.h"
 #include "game/ecs/object_turn.h"
 #include "game/extensions/unit_parts.h"
+#include "game/observer_visibility.h"
 #include "game/extensions/carrier_deck.h"
 #include "game/extensions/unit_hull.h"
 #include "game/extensions/advanced_drive.h"
@@ -962,6 +963,8 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
         auto* part=Units[count];
         CHECK(part && part->Class==child.get() && P::Linked(*part) && !P::Targetable(*part));
         CHECK(!P::Occupies(*part) && P::Transparent(*part) && !part->IsInLimbo);
+        CHECK(!P::SkipPointer(*host) && P::SkipPointer(*part) && !YR::View::VisibleToPointer(*part));
+        CHECK(!part->CanBeSelected() && P::Targetable(*host));
         CHECK(placedCoord.Z==host->PositionCoord.Z+12 && placedCoord.Y<host->PositionCoord.Y);
         CHECK(P::Sort(*part,0)==host->Sort_Y()+1 && P::Low(*part));
         host->EMPLockRemaining=9;
@@ -6841,6 +6844,7 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
             actor.Update_Lift();
             CHECK(actor.LiftRequest==-1 && actor.LiftedUnit==rider.Fetch_ID() &&
                 rider.IsInLimbo && rider.Transporter==&actor && actor.Cargo.Attached_Object()==&rider);
+            CHECK(!GameExtensions::Units::CabinLoad(actor,false) && !GameExtensions::Units::CabinLoad(actor,true));
             // The sling must not take the only cabin seat. Dropping a
             // payload behind a seated rider must preserve that rider.
             other.MaxPassengers=1;
@@ -6849,6 +6853,8 @@ static __declspec(noinline) int HostChecks(wchar_t** argv,RulesClass& rules,Scen
             input.rider=Make(second);
             ++Frame; tick();
             CHECK(result.accepted==1 && actor.Cargo.How_Many()==2 && second.Next==&rider);
+            CHECK(GameExtensions::Units::CabinLoad(actor,false)==1 &&
+                GameExtensions::Units::CabinLoad(actor,true)==int(second.Techno_Type_Class()->Size));
             second.InOpenToppedTransport=true;
             {
                 const auto facing=actor.PrimaryFacing;

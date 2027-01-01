@@ -23,6 +23,8 @@ void Bind_Preparation_Lifetime() noexcept;
 void Stop_Game_Display() noexcept;
 void Refresh_Game_Color_Output(HWND window, bool modeChange);
 void Configure_Battle_Renderer(unsigned width,unsigned height);
+// Zero declines capture. No device/context reference or implicit synchronization.
+std::uint64_t Game_Sprite_Capture_Device(bool independent) noexcept;
 bool Get_Game_D3D11_Device(ID3D11Device*& device, ID3D11DeviceContext*& context) noexcept;
 // Damage and cursor requests may be published from other threads.
 void Request_Game_Present() noexcept;
@@ -82,6 +84,12 @@ struct BattlePresentTicket {
     bool operator==(const BattlePresentTicket&) const = default;
 };
 
+// Main-thread boundary that actually collected a raster. Ownership and
+// completion still use the ticket, independently of this diagnostic tag.
+enum class BattleBarrier : std::uint8_t {
+    Other, CpuAccess, Simulation, Observer, Commands, Pacing, Unlock, Handoff, Input, Scene, Count
+};
+
 // One exact ticket, normally drained immediately after logic. A busy
 // offscreen raster may move once into the match owner's next-input barrier.
 // Neither the renderer nor the worker stores a pointer to a stack object.
@@ -98,7 +106,7 @@ public:
     // Only for interruptible camera preparation by the window thread.
     bool HasPreparationTime() const noexcept;
     bool PassTo(BattlePresentTail& next) noexcept;
-    void Finish() noexcept;
+    void Finish(BattleBarrier at = BattleBarrier::Other) noexcept;
     ~BattlePresentTail() { if (work) Finish(); }
 };
 void Finish_Battle_Present() noexcept;

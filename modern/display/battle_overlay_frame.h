@@ -45,6 +45,18 @@ public:
         published = {nextContent.fetch_add(1, std::memory_order_relaxed) + 1};
         return published;
     }
+private:
+    friend class BattleOverlayExchange;
+    // Reborrow only a completed, immutable HUD. A new ticket is required
+    // even if the last submission reached the back buffer but not the screen.
+    Ticket Reissue(BattleOverlayEpoch current, SIZE size) noexcept
+    {
+        if (consuming || published || !current.Valid() || current!=epoch ||
+            size.cx!=logical.cx || size.cy!=logical.cy) return {};
+        published = {nextContent.fetch_add(1, std::memory_order_relaxed) + 1};
+        return published;
+    }
+public:
     bool Current(Ticket ticket, BattleOverlayEpoch current) const noexcept
     {
         return ticket.content && ticket.content == published.content && current == epoch && current.Valid();
@@ -99,6 +111,8 @@ private:
     BattleOverlayFrame* current = &first;
     BattleOverlayFrame* staged{};
     Ticket lease{}, pending{};
+    BattleOverlayEpoch retained{};
+    std::uint64_t pixels{};
     bool submitting{};
     std::size_t copied{};
 
@@ -106,7 +120,7 @@ private:
     {
         current->Cancel(lease);
         lease = {};
-        if (staged && staged != current) {
+        if (!retained.Valid() && staged && staged != current) {
             current->Reset();
             current = staged;
         }
@@ -121,6 +135,31 @@ public:
         return !submitting && ticket.content == lease.content && current->Current(ticket, epoch);
     }
     bool Pending() const noexcept { return bool(pending); }
+
+    // Drawing the HUD consumes its ticket. Only a successful window flip
+    // retires the pairing with the primary. While waiting, Stage still has
+    // the spare slot and both images share the same allocation limit.
+    bool Retained() const noexcept { return retained.Valid(); }
+    void Retain(Ticket ticket, BattleOverlayEpoch epoch, std::uint64_t revision) noexcept
+    {
+        if (Current(ticket,epoch)) { retained=epoch; pixels=revision; }
+    }
+    bool Matches(BattleOverlayEpoch epoch, std::uint64_t revision) const noexcept
+    {
+        return Retained() && retained==epoch && pixels==revision;
+    }
+    void Retire() noexcept
+    {
+        if (!Retained()) return;
+        retained={};
+        if (!lease) Release();
+    }
+    Ticket Replay(BattleOverlayEpoch epoch, std::uint64_t revision, SIZE logical) noexcept
+    {
+        if (lease || !Matches(epoch,revision)) return {};
+        lease=current->Reissue(epoch,logical);
+        return lease;
+    }
     std::size_t CopiedBytes() const noexcept { return copied; }
     std::size_t AllocatedBytes() const noexcept
     {
@@ -135,6 +174,7 @@ public:
     void Reset() noexcept
     {
         DropPending();
+        retained={};
         current->Reset();
         if (!submitting) lease = {};
         copied = 0;
@@ -145,7 +185,7 @@ public:
     {
         auto* slot = current;
         auto budget = BattleHudFrame::MaxBytes;
-        if (lease) {
+        if (lease || Retained()) {
             if (!second) second.reset(new (std::nothrow) BattleOverlayFrame);
             if (!second) return {};
             slot = current == &first ? second.get() : &first;
@@ -161,7 +201,7 @@ public:
     Ticket Capture(BattleOverlayEpoch epoch, SIZE size, const BattleHudView& hud,
         const CursorView& mouse) noexcept
     {
-        if (lease) return {};
+        if (lease || Retained()) return {};
         // The mask, layout, opacity and cursor may have changed during logic.
         // Refresh the metadata while reusing pixels with matching revisions.
         if (pending && !current->Current(pending, epoch)) DropPending();

@@ -956,6 +956,23 @@ BuildingClass* Waiting(FactoryClass* f) {
          Lines::FoundationFactory(*b)!=f)) return nullptr;
     return (Core::NeedsPlacement(*f) || Enabled(*b->House,*b->Class)) ? b : nullptr;
 }
+BuildingClass* ForTab(const HouseClass& h,FactoryClass* f,bool defense) {
+    if (!f || f->Get_House()!=&h || f->Is_Suspended()) return nullptr;
+    auto* b=Waiting(f);
+    return b && b->Class && (b->Class->BuildCat==5)==defense ? b : nullptr;
+}
+bool RecallTab(bool defense) {
+    // Right-click only dismisses the cursor. Resolve the live order again:
+    // the sidebar's completed-product pointer is never set for a foundation.
+    if (!PlayerPtr || !PlayerPtr->Is_Human_Player() || Map.PendingObject || Map.PendingObjectPtr) return false;
+    auto& h=*PlayerPtr;
+    auto* primary=h.Fetch_Factory(RTTI_BUILDINGTYPE,false,defense ? 5 : 0);
+    if (auto* b=ForTab(h,primary,defense); b && Prompt(primary,b->Class->HeapID)) return true;
+    for (const auto& card:Lines::Cards(h)) {
+        if (auto* b=ForTab(h,card.factory,defense); b && Prompt(card.factory,b->Class->HeapID)) return true;
+    }
+    return false;
+}
 bool Prompt(FactoryClass* f,int id) {
     auto* b=Waiting(f);
     if (!b || b->Class->HeapID!=id || b->House!=PlayerPtr || f->Is_Suspended()) return false;

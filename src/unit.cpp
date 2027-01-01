@@ -51,6 +51,7 @@
 #include "event.h"
 bool __fastcall Planning_Active(void);
 #include "game/extensions/transport_geometry.h"
+#include "game/extensions/unit_spawn.h"
 #include "game/extensions/sea_coverage.h"
 #include "game/extensions/sea_traffic.h"
 #include "index.h"
@@ -206,6 +207,11 @@ namespace Unsorted { }
 #include "game/extensions/yrpp_b3_death.inc"
 #include "game/extensions/yrpp_b3_mount.inc"
 #include "game/extensions/yrpp_b3_rig.inc"
+#include "game/spawn.h"
+#include "_xmouse.h"
+#if defined(YR_X64_DX11)
+#include "game/battlefield_camera.h"
+#endif
 #include "game/extensions/yrpp_b3_delay.inc"
 #include "game/extensions/yrpp_b3_air.inc"
 
@@ -489,7 +495,7 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 	IsFollowing(false),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	SeekerIndex(-1), SeekerRetry(0),
-	AutoDeployCell(0), AutoDeployOwner(-1), AutoDeployDeadline(0), DeployFireTimer(0), DeployMs(0), DeploySample(0),
+	YR_RAW_LINK(AutoDeployCell)(0), AutoDeployOwner(-1), AutoDeployDeadline(0), DeployFireTimer(0), DeployMs(0), DeploySample(0),
 	LiftRequest(-1), LiftedUnit(-1), DiveDepth(0), SurfaceDelay(0), DiveDirection(0), BoardingRider(-1),
 	DriveX(0), DriveY(0), DriveZ(0), DriveSeen(-1), DriveDistance(0), DriveAltitude(0),
 	DriveHurt(-1), DriveTick(-1), DriveLift(0), DriveBoost(0), DriveSpin(0),
@@ -512,6 +518,8 @@ UnitClass::UnitClass(UnitTypeClass const * type, HouseClass * house) :
 {
 #if !defined(YR_MODERN_BUILD) || !defined(_WIN64)
 	Create_ID();
+#else
+    IdleTimer.Stop();
 #endif
 	Units.Add(this);
 	SecondaryFacing.Set(PrimaryFacing.Current());
@@ -802,10 +810,53 @@ static bool At_Lift_Point(const UnitClass& carrier, const FootClass& target)
 
 // A hovering jumpjet is not marked IsOnBridge. Measure from the surface
 // at the hook, just as Movement_AI does when it lowers the carrier.
+// A released sling load commonly occupies the cell directly below the cabin.
+// Check the centre then the eight exits starting behind the carrier, just as
+// for a ground unload. Never detach the rider until a valid exit exists.
+static const CellClass* Cabin_Drop_Point(const UnitClass& carrier, FootClass& rider, Coord& drop)
+{
+	const auto origin=carrier.PositionCoord.As_Cell();
+	const int rear=carrier.PrimaryFacing.Current().Right_180().Round_To_8();
+	const bool oldBridge=rider.IsOnBridge;
+	for (int i=-1; i<FACING_COUNT; ++i) {
+		const auto cell=i<0 ? origin : Adjacent_Cell(origin,Facing_Add(rear,i));
+		const auto* tile=YR::Common::Space::Lookup(Map,cell);
+		if (!tile || !Map.In_Radar(cell) || (tile->IsUnderBridge && !tile->IsBridgeTraversable)) continue;
+		rider.IsOnBridge=tile->IsUnderBridge;
+		if (rider.Can_Enter_Cell(tile,FACING_NONE,-1,nullptr,true)!=MOVE_OK) continue;
+		drop=tile->Center_Coord();
+		if (rider.Fetch_RTTI()==RTTI_INFANTRY) {
+			drop=tile->Closest_Free_Spot(drop,false,rider.IsOnBridge,false);
+			if (drop==COORD_NONE) continue;
+		}
+		const int floor=tile->Get_Height(drop)+(rider.IsOnBridge ? BRIDGE_LEPTON_HEIGHT : 0);
+		drop.Z=(std::max)(carrier.PositionCoord.Z,floor+200);
+		return tile;
+	}
+	rider.IsOnBridge=oldBridge;
+	return nullptr;
+}
+
 static bool At_Sling_Height(const UnitClass& carrier, const CellClass& tile, bool deck)
 {
 	const int surface=tile.Get_Height(carrier.PositionCoord)+(deck ? BRIDGE_LEPTON_HEIGHT : 0);
 	return std::abs(carrier.PositionCoord.Z-surface)<=JumpjetLocomotionClass::CargoClearance;
+}
+
+bool GameExtensions::Units::HoverBoarding(const FootClass& host)
+{
+	// Balloon hover keeps Is_Moving() set to hold altitude, and can retain
+	// the last destination cell after arrival. Neither implies forward travel.
+	if (host.Fetch_RTTI()!=RTTI_UNIT || !host.TClass || !host.TClass->BalloonHover ||
+		!host.Locomotion || !host.IsActive || host.IsInLimbo || host.Strength<=0) return false;
+	const auto& unit=static_cast<const UnitClass&>(host);
+	if (unit.IsCrashing || unit.IsDeactivated() || unit.LiftRequest>=0 ||
+		unit.CurrentMission==MISSION_UNLOAD || (unit.MissionQueue!=MISSION_NONE && unit.MissionQueue!=unit.CurrentMission) ||
+		(unit.NavCom && unit.NavCom!=unit.Get_Cell_Ptr())) return false;
+	const auto* jet=JumpjetLocomotionClass::From(unit.Locomotion);
+	if (!jet || !jet->Is_Hovering()) return false;
+	const auto* cfg=LiftTraits(unit.TClass->Name());
+	return cfg && (cfg->flags&YR_LIFT_ENABLE);
 }
 
 bool UnitClass::LowerForCargo() const
@@ -830,7 +881,7 @@ bool UnitClass::LowerForCargo() const
 			At_Lift_Point(*this,unit) && unit.Locomotion && !unit.Locomotion->Is_Moving() &&
 			Can_Tote(*this,unit);
 	}
-	if (BoardingRider<0 || NavCom || !House) return false;
+	if (BoardingRider<0 || !House || (NavCom && !GameExtensions::Units::HoverBoarding(*this))) return false;
 	auto* entry=TargetTracker.Find_Index(BoardingRider);
 	auto* obj=entry ? entry->Data : nullptr;
 	if (!obj || obj->Fetch_ID()!=BoardingRider || (obj->Fetch_RTTI()!=RTTI_UNIT && obj->Fetch_RTTI()!=RTTI_INFANTRY)) return false;
@@ -1351,11 +1402,54 @@ void UnitClass::AI(void)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+// Local cursor coordinates are deliberately unavailable in a network match
+// and in either direction of the replay pipeline.
+static bool IdleCursorDirection(UnitClass& unit) {
+    if (!unit.IsSelected || !unit.House || !unit.House->Is_Player_Control() ||
+        (Session.Type!=GAME_NORMAL && Session.Type!=GAME_SKIRMISH) || !MouseCursor || !TacticalMap) return false;
+    const auto* launch=YR::Spawn::Current();
+    if (launch && (launch->LiveNetwork() || launch->recordReplay || *launch->replayFile)) return false;
+    using namespace GameExtensions::Battle;
+    auto e=Rig::Context(unit,false,unit.CurrentWeaponNumber,nullptr);
+    if (!Rig::Read(e,24,0,1)) return false;
+    Rig::StopIdle(unit);
+    auto pixel=MouseCursor->Get_Mouse_Point();
+#if defined(YR_X64_DX11)
+    if (!YR::Display::Battlefield_Contains(pixel.X,pixel.Y)) return true;
+    if (YR::Display::Battlefield_Active()) YR::Display::Battlefield_To_Render(pixel.X,pixel.Y);
+#endif
+    if (!TacticalRect.Is_Point_Within(pixel)) return true;
+    auto cursor=TacticalMap->Pixel_To_Coord(pixel);
+    if (cursor==COORD_NONE) return true;
+    const int offset=int(unit.Get_Coord().Z*(CELL_LEPTON/(2.*LEVEL_LEPTON_H)));
+    const Cell cell=Coord(cursor.X+offset,cursor.Y+offset,0).As_Cell();
+    if (Map.In_Radar(cell)) Rig::Aim(unit,nullptr,unit.GetTargetDirection(&Map[cell]),1);
+    return true;
+}
+#endif
 // FUNCTION: GAMEMD 0x00736990
 void UnitClass::Rotation_AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (EMPLockRemaining) return;
+    if (Class->IsTurretEquipped && !Class->TurretSpins && !TarCom && IsActive && !IsInLimbo &&
+        GameExtensions::Battle::Enabled(YR_B_ROTATION) &&
+        Frame-LastFireBulletFrame>=Rule->GuardAreaTargetingDelay+5) {
+        const auto* weapon=GetTurretWeapon();
+        const bool locked=FUN_0070E240(weapon) && static_cast<const YRWeaponDataStruct*>(weapon)->TurretLocked;
+        if (!locked) {
+            const auto* jet=Class->JumpJet ? JumpjetLocomotionClass::From(Locomotion):nullptr;
+            const bool hover=jet && jet->Is_Hovering();
+            const bool guard=CurrentMission==MISSION_GUARD && !NavCom;
+            const bool fixed=BunkerLinkedItem || !Class->MaxSpeed || (Class->IsSimpleDeployer && Deployed);
+            if (IdleCursorDirection(*this) || ((guard || hover) && GameExtensions::Battle::Rig::Idle(*this,fixed))) {
+                IsRotating=TurretIsRotating=SecondaryFacing.Is_Rotating();
+                return;
+            }
+        }
+    }
+    GameExtensions::Battle::Rig::StopIdle(*this);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	// A newly acquired target preempts an idle turret's return to the hull facing.
@@ -1374,16 +1468,15 @@ void UnitClass::Rotation_AI(void)
 #endif
 			)) {
 				if (((YRWeaponDataStruct const *)weapon)->TurretLocked) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    GameExtensions::Battle::Rig::Aim(*this,TarCom,PrimaryFacing.Current(),19);
+#else
 					SecondaryFacing.Set_Desired(PrimaryFacing.Current());
+#endif
 				} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-					if (GameExtensions::Battle::Enabled(YR_B_ROTATION) && !NavCom && !IsAttackedByLocomotor &&
-						Locomotion && !Locomotion->Is_Moving()) {
-						const auto body=PrimaryFacing.Current();
-						const auto wanted=GameExtensions::Battle::Rig::Direction(*this,TarCom,body,17);
-						if (wanted!=body) PrimaryFacing.Set_Desired(wanted);
-					}
-					SecondaryFacing.Set_Desired(GameExtensions::Battle::Rig::Direction(*this,TarCom,dir,1));
+                    GameExtensions::Battle::Rig::Aim(*this,TarCom,dir,1,
+                        !NavCom && !IsAttackedByLocomotor && Locomotion && !Locomotion->Is_Moving());
 #else
 					SecondaryFacing.Set_Desired(dir);
 #endif
@@ -1424,16 +1517,15 @@ void UnitClass::Rotation_AI(void)
 					) {
 						if (!IsAttackedByLocomotor) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-							SecondaryFacing.Set_Desired(GameExtensions::Battle::Rig::Direction(*this,NavCom,GetTargetDirection(NavCom),18));
+                            GameExtensions::Battle::Rig::Aim(*this,NavCom,GetTargetDirection(NavCom),18);
 #else
 							SecondaryFacing.Set_Desired(GetTargetDirection(NavCom));
 #endif
 						}
 					} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-						if (locked) SecondaryFacing.Set_Desired(PrimaryFacing.Current());
-						else if (GameExtensions::Battle::Mount::Choice(*this,false,2,1,0,1))
-							SecondaryFacing.Set_Desired(GameExtensions::Battle::Rig::Direction(*this,nullptr,PrimaryFacing.Current(),19));
+                        if (locked || GameExtensions::Battle::Mount::Choice(*this,false,2,1,0,1))
+                            GameExtensions::Battle::Rig::Aim(*this,nullptr,PrimaryFacing.Current(),19);
 #else
 						SecondaryFacing.Set_Desired(PrimaryFacing.Current());
 #endif
@@ -1608,7 +1700,11 @@ void UnitClass::Firing_AI(void)
 
 			case FIRE_FACING:
 				if (!Class->HasTurret && Class->IsTurretEquipped) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+                    SecondaryFacing.Set_Desired(GameExtensions::Battle::Rig::Direction(*this,TarCom,GetTargetDirection(TarCom),1,1));
+#else
 					SecondaryFacing.Set_Desired(GetTargetDirection(TarCom));
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				} else if (auto *jet = JumpjetLocomotionClass::From(Locomotion)) {
 					jet->Face_Target(GetTargetDirection(TarCom));
@@ -1844,7 +1940,7 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 		case RADIO_IM_IN:
 			maxpass = Class->MaxPassengers;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if ((Class->PassengersBySize ? Cargo.GetTotalSize() : Cargo.How_Many()) == maxpass) {
+			if (GameExtensions::Units::CabinLoad(*this,Class->PassengersBySize) == maxpass) {
 #else
 			if (Cargo.GetTotalSize() == maxpass) {
 #endif
@@ -1853,6 +1949,15 @@ RadioMessageType UnitClass::Receive_Message(RadioClass * from, RadioMessageType 
 			return(RADIO_ATTACH);
 
 		case RADIO_DOCKING:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// Hold the position above the boarding point. The passenger
+			// approaches on foot and requests descent in MISSION_ENTER.
+			if (GameExtensions::Units::HoverBoarding(*this)) {
+				if (!from || from==this || !from->Is_Foot() || !House || !House->Is_Ally(from) ||
+					!GameExtensions::Counters::HasRoom(*this,from)) return RADIO_NEGATIVE;
+				return RADIO_ROGER;
+			}
+#endif
 			if ((Locomotion->Is_Moving() || NavCom != NULL) && CurrentMission == MISSION_MOVE) {
 				return(RADIO_NEGATIVE);
 			}
@@ -5245,12 +5350,16 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 		if (cfg && (cfg->flags&YR_LIFT_ENABLE) && !(cfg->flags&YR_LIFT_PARADROP) && HeightAGL>16) return 1;
 		if (cfg && (cfg->flags&YR_LIFT_PARADROP)) {
 			auto* rider=Cargo.Attached_Object();
-			auto* tile=Get_Cell_Ptr();
-			if (!rider || !tile || rider->Can_Enter_Cell(tile)!=MOVE_OK) return 15;
-			const auto drop=PositionCoord;
+			if (!rider) return 15;
+			const bool oldBridge=rider->IsOnBridge, oldFalling=rider->IsFalling;
+			Coord drop;
+			const auto* tile=Cabin_Drop_Point(*this,*rider,drop);
+			if (!tile) return 15;
 			rider=RemoveFirstPassenger();
 			const YR::Common::Engine::UnloadScope unloading(rider);
 			if (!rider->Paradrop(drop)) {
+				rider->IsOnBridge=oldBridge;
+				rider->IsFalling=oldFalling;
 				AddPassenger(rider);
 				return 15;
 			}
@@ -6663,7 +6772,11 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 				if (type->NoManualEnter) return ACTION_SELECT;
 #endif
 				if (object != NULL && (object->AbstractFlags & 4) &&
-					((FootClass const *)object)->Locomotion->Is_Moving()) {
+					((FootClass const *)object)->Locomotion->Is_Moving()
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& !GameExtensions::Units::HoverBoarding(*static_cast<const FootClass*>(object))
+#endif
+				) {
 					action = ACTION_NO_ENTER;
 				} else {
 					switch (((UnitClass *)this)->Transmit_Message(

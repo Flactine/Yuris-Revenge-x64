@@ -206,6 +206,74 @@ struct WaveTurns {
                 "E11 wave retirement in a damage callback stops the current and later cells");
             cells[1].OccupierPtr=cells[2].OccupierPtr=nullptr;
         }
+        auto* savedCamera=TacticalMap;
+        {
+            Tactical camera;
+            const auto origin=firer.PositionCoord;
+            // The shot is already committed. In case two only the vertical
+            // separation would push the raw 3D distance past weapon range.
+            firer.Position=Coord(128,384,-128);
+            firer.DiveDepth=128;
+            firer.TarCom=&first;
+            type.Underwater=true;
+            type.Weapons[0].Weapon=&gun;
+            type.Weapons[0].FireFLH=Point3D(0,0,0);
+            gun.IsSonic=true;
+            gun.Range=3*CELL_LEPTON;
+            for (int offset : {192, 3*CELL_LEPTON}) {
+                first.Position=Coord(128+offset,384,0);
+                auto& tile=cells[first.PositionCell.X];
+                tile.OccupierPtr=&first;
+                const int beforeHit=first.sum;
+                WaveClass sonic(first.PositionCoord,firer.PositionCoord,&firer,WAVE_SONIC,&first,0,&gun);
+                for (int tick=0;tick<19 && sonic.WaveEC>0;++tick) sonic.AI();
+                if (!sonic.IsActive) ObjectsToDelete.Delete(&sonic);
+                check(first.sum>beforeHit,offset<240 ? "sonic wave damages a close target in the adjacent cell" :
+                    "sonic wave retains its target at the horizontal range boundary");
+                tile.OccupierPtr=nullptr;
+            }
+            // Flat water occupies the -1 plane. Test an actual distortion,
+            // including the destination pixels, without changing gameplay Z.
+            auto* savedDepth = DepthBuffer;
+            auto* savedSurface = LogicalSurface;
+            const auto savedRect = TacticalRect;
+            TacticalRect = Rect(0,0,16,16);
+            ZBuffer depth(TacticalRect);
+            DepthBuffer = &depth;
+            std::unique_ptr<DSurface> surface(DSurface::Create_Memory_Surface(16,16));
+            LogicalSurface = surface.get();
+            const auto color = [](int x, int y) { return 0x39e7 + y * 32 + x; };
+            Point2D outline[] = {{0, 0}, {8, 0}, {16, 0}, {16, 16}, {8, 16}, {0, 16}};
+            WaveClass wave;
+            wave.Type = WAVE_SONIC;
+            wave.WaveShape.Count = 6;
+            wave.WaveShape.Vertices = outline;
+            wave.Direction = FACING_S;
+            wave.WaveStartMiddle = Point2D(0,0);
+            wave.WaveEC = 44;
+            wave.Source = &firer;
+            wave.StartCoord = firer.PositionCoord;
+            for (int y = 0; y < 16; ++y) {
+                depth.Set(depth.Get_Buffer_Offset({0,y}),16,depth.Get_Scroll_Delta(y)-1);
+                for (int x = 0; x < 16; ++x)
+                    surface->Put_Pixel({x,y}, color(x,y));
+            }
+            wave.Draw_Sonic(Point2D(0,0), Rect(0,0,16,16));
+            bool visible = false;
+            for (int y = 3; y <= 12; ++y)
+                for (int x = 3; x <= 12; ++x)
+                    visible |= surface->Get_Pixel({x,y}) != color(x,y);
+            check(visible && wave.StartCoord.Z == -128,
+                "submerged sonic distortion clears the water depth without moving its origin");
+            wave.Source = nullptr;
+            LogicalSurface = savedSurface;
+            DepthBuffer = savedDepth;
+            TacticalRect = savedRect;
+            firer.TarCom=nullptr;
+            firer.Position=origin;
+            firer.DiveDepth=0;
+        }
+        TacticalMap=savedCamera;
         for (int i=0;i<4;++i) Map.Array[row+i]=old[i];
         Map.Array.Resize(length);
         check(Waves.Count()==before && ObjectsToDelete.Count()==pending,

@@ -380,7 +380,11 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 				break;
 
 			case TEVENT_BUILD_UNIT:
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (house->JustBuiltUnit != Data.Unit && house->JustBuiltShip != Data.Unit) return(false);
+#else
 				if (house->JustBuiltUnit != Data.Unit) return(false);
+#endif
 				tripped = true;
 				break;
 

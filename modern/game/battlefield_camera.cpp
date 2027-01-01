@@ -3,6 +3,7 @@
 #include "always.h"
 #include "game/battlefield_camera.h"
 #include "game/battle_capture.h"
+#include "game/hud_input.h"
 #include "game/battlefield_bounds.h"
 #include "game/extensions/cinema.h"
 #include "game/extensions/service_lookup.h"
@@ -133,11 +134,159 @@ BattleCamera docked;
 bool wantRadar = false;
 SidebarVisibility visibility;
 bool modularActive{};
-bool forcedRadar{}, gripPressed{}, discardGridRelease{};
-int categoryPressed{-1};
-BattleCapture::InputStamp gridPress{};
-uint64_t sidebarRevision{};
+bool forcedRadar{}, discardGridRelease{};
+// A frame may update the progress of six queues without moving an input
+// target. Keep only the identity and geometry of the control actually held.
+struct GridGesture {
+    enum Control { None, Category, Grip, Shortcut } control{};
+    BattleCapture::InputStamp view{};
+    int source{-1};
+    struct Geometry {
+        int x{}, y{}, width{}, height{}, columns{}, step{}, scale{};
+        unsigned revision{};
+        bool operator==(const Geometry&) const = default;
+    } area;
+
+    static Geometry Layout(Control kind) noexcept
+    {
+        const auto& g = buildGrid;
+        if (kind == Grip) {
+            const auto& r = floatingRadar;
+            return {r.left + r.width - r.GripWidth(), 0, r.GripWidth(), r.GripHeight()};
+        }
+        if (kind == Category) return {g.left, g.top + g.lower.y, g.width, g.header};
+        return {g.left, g.top + g.upper.y, g.width, g.rowHeight, g.columns,
+            g.nativeCells ? -1 : g.pitch, Sidebar_Scale_Percent(), g.revision};
+    }
+    void Start(Control kind, int slot = -1) noexcept
+    {
+        *this = {kind, battleCapture.Input(), slot, Layout(kind)};
+    }
+    bool Current() const noexcept
+    {
+        if (!battleCapture.Accepts(view) || area != Layout(control) || UserInputLocked) return false;
+        if (control == Category) return buildGrid.six && !buildGrid.slide;
+        if (control == Grip) return floatingRadar.hidden;
+        // Native cameo reindexing preserves the shortcut order. Replacing,
+        // inserting or deleting a pinned item changes its own revision.
+        return !buildGrid.slide && quickBar.drag == source && area.revision == quickBar.revision &&
+            buildGrid.upper.rows && buildGrid.upper.offset == quickBar.offset;
+    }
+};
+GridGesture gridPress;
 bool forcedWide = false;
+struct ControlAreas {
+    BattleInputView::Area radar0{}, radar1{}, radar2{}, radar3{}, grid0{}, grid1{}, grid2{};
+    bool Contains(int x, int y) const noexcept {
+        return radar0.Contains(x,y) || radar1.Contains(x,y) || radar2.Contains(x,y) || radar3.Contains(x,y) ||
+            grid0.Contains(x,y) || grid1.Contains(x,y) || grid2.Contains(x,y);
+    }
+};
+// Fixed numeric metadata only. No copied queue, object, surface or DLL loans.
+struct ControlFrame {
+    BuildGrid grid;
+    RadarPanelLayout radar;
+    ControlAreas areas;
+    int scale{}, quickOffset{}, requested[6]{}, player{-1};
+    unsigned quickRevision{}, vehicleRevision{};
+    int vehiclePage{};
+    uint64_t settings{};
+    bool forced{};
+};
+HudInputs<ControlFrame> controlInputs;
+
+// The native sidebar is retained: a normal repaint of the clock or another
+// slot need not touch this cell. Only the visible and the replacing identity
+// matter. A second rejected replacement cannot evict the visible identity.
+struct CameoVersion {
+    BattleCapture::Stamp since{};
+    BattlefieldCameo item{};
+    bool Includes(BattleCapture::Stamp frame) const noexcept {
+        return since.world && since.world==frame.world && since.revision<=frame.revision;
+    }
+};
+struct CameoCell { CameoVersion latest, prior; };
+CameoCell cameoCells[SidebarClass::StripClass::SELECT_STRIDE];
+
+ControlFrame CurrentControls() noexcept
+{
+    const auto view = Capture_Battlefield_Input_View();
+    return {buildGrid,floatingRadar,{view.radar0,view.radar1,view.radar2,view.radar3,view.grid0,view.grid1,view.grid2},
+        Sidebar_Scale_Percent(),quickBar.offset,{offsets[0],offsets[1],offsets[2],offsets[3],offsets[4],offsets[5]},
+        PlayerPtr ? PlayerPtr->ID : -1,quickBar.revision,vehiclePages.revision,vehiclePages.page,
+        GameExtensions::Yard::SettingsRevision(),forcedWide};
+}
+
+struct ControlKey {
+    enum Kind { None, Grip, Category, Quick, Build, Panel, Radar } kind{};
+    int target{}, tab{}, page{}, offset{}, requested{}, x{}, y{}, width{}, height{}, columns{}, pitch{}, scale{}, rowHeight{}, header{}, shellWidth{};
+    unsigned revision{}, available{};
+    uint64_t settings{};
+    int player{-1};
+    bool native{}, forced{}, valid{true};
+    bool operator==(const ControlKey&) const = default;
+};
+
+ControlKey ControlAt(const ControlFrame& frame, int x, int y) noexcept
+{
+    ControlKey key;
+    const auto& g = frame.grid;
+    const auto& r = frame.radar;
+    if (const int category = g.CategoryAt(x,y); category >= 0 && !frame.forced) {
+        key.kind = ControlKey::Category; key.target = category;
+        key.x = g.left; key.y = g.top+g.lower.y; key.width = g.width; key.height = g.header;
+        key.available = (g.available >> category) & 1u;
+    } else if (r.Grip(x,y) && !frame.forced) {
+        key.kind = ControlKey::Grip;
+        key.x = r.left+r.width-r.GripWidth(); key.y = 0;
+        key.width = r.GripWidth(); key.height = r.GripHeight();
+    } else if (g.Contains(x,y)) {
+        const auto& pane = g.At(y);
+        const int slot = g.SlotAt(x,y);
+        key.kind = slot < 0 ? ControlKey::Panel : pane.tab < 0 ? ControlKey::Quick : ControlKey::Build;
+        key.target = slot < 0 ? g.FooterAt(y) : slot-pane.first;
+        key.tab = pane.tab; key.page = g.six ? g.category : pane.tab;
+        key.offset = pane.offset;
+        key.requested = pane.tab < 0 ? frame.quickOffset :
+            unsigned(key.page)<6 ? frame.requested[key.page] : 0;
+        key.revision = pane.tab < 0 ? frame.quickRevision : g.categoryRevision;
+        key.x = g.left; key.y = g.top+pane.y; key.width = g.width;
+        key.height = pane.rows*g.rowHeight; key.columns = g.columns; key.pitch = g.pitch;
+        key.native = g.nativeCells;
+        key.rowHeight = g.rowHeight; key.header = g.header; key.shellWidth = g.shellWidth;
+        key.valid = pane.tab < 0 ? g.revision == frame.quickRevision && pane.offset == frame.quickOffset :
+            pane.offset == key.requested;
+        if (pane.tab == 3 && g.six)
+            key.valid = key.valid && g.categoryRevision == frame.vehicleRevision && g.category == frame.vehiclePage;
+        if (slot >= 0) {
+            // Another pane or an extra row may change without moving this
+            // control. Compare this cell, never the whole panel's height.
+            const int local = slot-pane.first, col = local%g.columns;
+            key.x = g.left+g.X(col);
+            key.y = g.top+pane.y+(pane.tab < 0 ? 0 : g.header)+local/g.columns*g.rowHeight;
+            key.width = g.CellWidth(col); key.height = g.rowHeight;
+        } else {
+            key.height += g.header; key.available = unsigned(g.footer);
+        }
+        if (g.slide) key.target = -2;
+    } else if (r.Contains(x,y)) {
+        key.kind = ControlKey::Radar;
+        key.x = r.left; key.y = r.gauge; key.width = r.width; key.height = r.height;
+        r.ToDesign(x,y,0,key.target,key.tab);
+    } else return key;
+    key.scale = frame.scale; key.settings = frame.settings; key.player = frame.player;
+    key.forced = frame.forced;
+    return key;
+}
+void RetireGridPress() noexcept
+{
+    // A native shortcut can hold drag ownership even after its gadget
+    // has already been retired by an observer/house transition.
+    if (gridPress.control == GridGesture::None && quickBar.drag < 0) return;
+    discardGridRelease = true;
+    Cancel_Grid_Control();
+}
+uint64_t sidebarRevision{};
 
 struct Preparation {
     Planes planes;
@@ -308,6 +457,7 @@ bool Install(int zoom, Point2D center, bool floating = Floating_Radar(), const C
         drawerPanel.reset();
         gridPanel.reset();
         gridArt.reset();
+        RetireGridPress();
         buildGrid = {};
         gridSlide = {};
         if (floating) docked = old;
@@ -487,8 +637,123 @@ void Mask_Native_Map_Edges(Surface& surface)
     if (right) surface.Fill_Rect(Rect(area.X + area.Width, area.Y, right, area.Height), 0);
 }
 
+BattleInputView Capture_Battlefield_Input_View() noexcept
+{
+    BattleInputView out;
+    out.camera = camera;
+    out.view = Battlefield_View(); // Published crop, never sample the animation clock again.
+    out.active = Battlefield_Active();
+    out.tacticalX = TacticalRect.X;
+    out.tacticalY = TacticalRect.Y;
+    out.frame = Frame;
+    const auto stamp = battleCapture.Input();
+    out.world = stamp.world;
+    out.viewport = stamp.viewport;
+    out.pointerGeneration = stamp.pointerGeneration;
+    out.presentedRevision = battleCapture.PresentedPixels().revision;
+    out.ready = GameActive && (ScenarioActive || Debug_Map) && TacticalActive && TacticalMap && battleCapture.InputReady();
+    if (TacticalMap) {
+        out.originX = TacticalMap->TacPixelX;
+        out.originY = TacticalMap->TacPixelY;
+    }
+    const auto area = NativeMapArea();
+    out.nativeArea = {area.X,area.Y,area.Width,area.Height};
+    out.shift = int(battlePresentation.shift);
+    out.gapX = battlePresentation.outside.cx;
+    out.gapY = battlePresentation.outside.cy;
+    out.drawer = drawer.Active() && battlePresentation.drawerWidth;
+    out.drawerLeft = camera.screenWidth - int(battlePresentation.drawerWidth);
+    const auto& r = floatingRadar;
+    if (r.hidden) {
+        out.radar0 = {r.left+r.width-r.GripWidth(),0,r.GripWidth(),r.GripHeight()};
+    } else if (r.shell || !r.bandHeight) {
+        out.radar0 = {r.left,0,r.width,r.height};
+    } else {
+        out.radar0 = {r.left+r.width-Sidebar_Screen_Width(),0,Sidebar_Screen_Width(),r.height};
+        out.radar1 = {r.left,0,r.width,r.gauge};
+        out.radar2 = {r.left,r.height-r.bevel,r.width,r.bevel};
+        out.radar3 = {r.left,r.gauge+r.bandY,r.width,r.bandHeight};
+    }
+    const auto& g = buildGrid;
+    if (g.columns) {
+        // Three disjoint kinds of panel band, clipped to the sliding bounds.
+        // This is fixed arithmetic; no objects, controls or collections scanned.
+        const auto band = [&](int left, int top, int right, int bottom) {
+            left = (std::max)(left,g.left+g.slide);
+            right = (std::min)(right,g.left+g.width);
+            top = (std::max)(top,g.top);
+            bottom = (std::min)(bottom,g.top+g.height);
+            return BattleInputView::Area{left,top,(std::max)(0,right-left),(std::max)(0,bottom-top)};
+        };
+        out.grid0 = band(g.TabLeft()+g.slide,g.top,g.left+g.width,g.top+g.height);
+        if (g.upper.rows) out.grid1 = band(g.left+g.slide,g.top,g.left+g.width,
+            g.top+(g.support ? g.lower.y : (std::min)(g.lower.y,g.rowHeight)));
+        const int rim = g.support ? Sidebar_To_Screen(24) : 0;
+        const int start = (std::max)(g.upper.rows ? g.lower.y : 0,g.lower.y+(g.six ? 0 : g.header-rim));
+        out.grid2 = band(g.left+g.slide,g.top+start,g.left+g.width,g.top+g.height-g.footer+rim);
+    }
+    if (battleCapture.TracksHud()) if (const auto* shown = controlInputs.Shown()) {
+        const auto& a = shown->areas;
+        out.shownRadar0 = a.radar0; out.shownRadar1 = a.radar1;
+        out.shownRadar2 = a.radar2; out.shownRadar3 = a.radar3;
+        out.shownGrid0 = a.grid0; out.shownGrid1 = a.grid1; out.shownGrid2 = a.grid2;
+    }
+    return out;
+}
+
+void Record_Battlefield_Cameo(int slot, BattlefieldCameo item) noexcept
+{
+    if (unsigned(slot)>=std::size(cameoCells) || !HudPaintScope::Current()) return;
+    auto& cell=cameoCells[slot];
+    const auto frame=battleCapture.Read();
+    if (cell.latest.Includes(frame) && cell.latest.item==item) return;
+    const auto shown=battleCapture.PresentedPixels();
+    if (cell.latest.Includes(shown)) cell.prior=cell.latest;
+    // A -> B -> A with B never displayed is still one uninterrupted A.
+    // A *visible* B above retires A, so a queued press cannot outlive it.
+    cell.latest=cell.prior.Includes(shown) && cell.prior.item==item ?
+        cell.prior : CameoVersion{frame,item};
+}
+
+bool Battlefield_Cameo_Allowed(int slot, BattlefieldCameo item, bool queued) noexcept
+{
+    if (!battleCapture.TracksHud()) return true;
+    if (unsigned(slot)>=std::size(cameoCells) || item.tab<0 || !battleCapture.InputReady()) return false;
+    const auto& cell=cameoCells[slot];
+    const auto shown=battleCapture.PresentedPixels();
+    const auto& visible=cell.latest.Includes(shown) ? cell.latest : cell.prior;
+    return visible.Includes(shown) && visible.item==item &&
+        (!queued || NativeHudPress::Includes(visible.since));
+}
+
+void Record_Battlefield_Controls() noexcept
+{
+    controlInputs.Begin() = CurrentControls();
+}
+
+bool Battlefield_Control_Blocked(int x, int y) noexcept
+{
+    // Direct geometry users and SDK/offline callers retain their synchronous
+    // contract. A real tactical source always needs its exact visible receipt.
+    if (!battleCapture.TracksHud()) return false;
+    const auto current = CurrentControls();
+    const auto* shown = controlInputs.Shown();
+    if (!shown) return current.areas.Contains(x,y);
+    if (shown->scale != current.scale)
+        return shown->areas.Contains(x,y) || current.areas.Contains(x,y);
+    const auto old = ControlAt(*shown,x,y), next = ControlAt(current,x,y);
+    return old != next || (next.kind != ControlKey::None && !next.valid);
+}
+
+bool Battlefield_Input_View_Current(const BattleInputView& view) noexcept
+{
+    return view.Valid() && view == Capture_Battlefield_Input_View();
+}
+
 bool Battlefield_Contains(int x, int y) noexcept
 {
+    if (battleCapture.TracksHud()) if (const auto* shown = controlInputs.Shown())
+        if (shown->areas.Contains(x,y)) return false;
     if (floatingRadar.Contains(x, y) || floatingRadar.Grip(x,y) || buildGrid.Contains(x, y)) return false;
     if (drawer.Active() && battlePresentation.drawerWidth && x >= camera.screenWidth - int(battlePresentation.drawerWidth))
         return false;
@@ -635,7 +900,7 @@ void Change_Build_Grid(bool toggleQuick) noexcept
     if (forcedWide || Debug_Map || UserInputLocked || !Map.IsSidebarActive || Map.Is_Playing_Movie() ||
         PlayerPtr == DAT_00AC1198) return;
     wantRadar = true;
-    quickBar.drag = -1;
+    RetireGridPress();
     if (toggleQuick) {
         if (!requestedColumns) requestedColumns = 2;
         quickBar.enabled = !quickBar.enabled;
@@ -673,6 +938,7 @@ bool Select_Overlay_Category(int page, bool cycle) noexcept
 
 bool Scroll_Build_Grid(int x, int y, bool up) noexcept
 {
+    if (Battlefield_Control_Blocked(x,y)) return true;
     if (!buildGrid.Contains(x, y)) return false;
     if (!battleCapture.InputReady()) return true;
     const auto& pane = buildGrid.At(y);
@@ -690,18 +956,16 @@ bool Scroll_Build_Grid(int x, int y, bool up) noexcept
 
 void Cancel_Grid_Control() noexcept
 {
-    categoryPressed = -1;
     quickBar.drag = -1;
-    if (gripPressed && floatingRadar.hidden) battleHud.mask &= ~(1u << BattleHud::RadarSlot);
-    gripPressed = false;
+    if (gridPress.control == GridGesture::Grip && floatingRadar.hidden) battleHud.mask &= ~(1u << BattleHud::RadarSlot);
+    gridPress = {};
 }
 
 void Invalidate_Battlefield_View() noexcept
 {
     // Only interactive state and retained pixels belong to the last view.
     // Keep the user's grid, shortcuts, panel positions and zoom.
-    discardGridRelease |= categoryPressed >= 0 || gripPressed || quickBar.drag >= 0;
-    Cancel_Grid_Control();
+    RetireGridPress();
     GameExtensions::CancelUIInput();
     Clear_Battle_Hud();
     radarViewDirty = true;
@@ -711,53 +975,61 @@ void Invalidate_Battlefield_View() noexcept
 
 bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcept
 {
-    if (release && std::exchange(discardGridRelease, false)) return true;
-    if (!release && !right) discardGridRelease = false;
-    const bool held = categoryPressed >= 0 || gripPressed || quickBar.drag >= 0;
-    if (held && release ? !battleCapture.Accepts(gridPress) : !battleCapture.InputReady()) {
-        Cancel_Grid_Control();
-        return held || !release;
-    }
     const auto& g = buildGrid;
-    if (release && categoryPressed >= 0) {
-        const int page = std::exchange(categoryPressed,-1);
-        if (g.CategoryAt(x,y) == page) Select_Overlay_Category(page);
-        return true;
-    }
-    if (!release && !forcedWide && !UserInputLocked && g.CategoryAt(x,y) >= 0) {
-        categoryPressed = right ? -1 : g.CategoryAt(x,y);
-        if (!right) gridPress = battleCapture.Input();
-        return true;
-    }
-    if (release && gripPressed) {
-        Cancel_Grid_Control();
-        if (floatingRadar.Grip(x,y) && !GameExtensions::TogglePlatformMenu()) Show_Overlay_Tab();
-        return true;
-    }
-    if (!release && !forcedWide && !UserInputLocked && floatingRadar.Grip(x,y)) {
-        gripPressed = !right;
-        if (gripPressed) {
-            gridPress = battleCapture.Input();
-            battleHud.mask &= ~(1u << BattleHud::RadarSlot);
+    if (release) {
+        if (std::exchange(discardGridRelease, false)) return true;
+        if (gridPress.control == GridGesture::None) return false;
+        if (!gridPress.Current() || forcedWide) {
+            Cancel_Grid_Control();
+            return true;
+        }
+        const auto held = gridPress;
+        // Preserve a legitimate held gesture across normal frames, but do
+        // not drop it onto a replacement control that has not been shown.
+        if (Battlefield_Control_Blocked(x,y)) { Cancel_Grid_Control(); return true; }
+        if (held.control == GridGesture::Shortcut) {
+            const int slot = g.SlotAt(x, y);
+            quickBar.Drop(slot >= 0 && slot < g.upper.count ? g.upper.offset + slot : -1);
+            gridPress = {};
+        } else {
+            Cancel_Grid_Control();
+            if (held.control == GridGesture::Category) {
+                if (g.CategoryAt(x,y) == held.source) Select_Overlay_Category(held.source);
+            } else if (floatingRadar.Grip(x,y) && !GameExtensions::TogglePlatformMenu()) {
+                Show_Overlay_Tab();
+            }
         }
         return true;
     }
-    if (release) {
-        if (quickBar.drag < 0) return false;
-        const int slot = g.SlotAt(x, y);
-        quickBar.Drop(!UserInputLocked && slot >= 0 && slot < g.upper.count ? g.upper.offset + slot : -1);
-        return true;
+    if (Battlefield_Control_Blocked(x,y)) return true;
+    if (gridPress.control != GridGesture::None) {
+        if (right) return true;
+        Cancel_Grid_Control();
     }
-    quickBar.drag = -1;
+    if (!right) discardGridRelease = false;
+    if (!battleCapture.InputReady()) return true;
+    if (!forcedWide && !UserInputLocked) {
+        if (const int page = g.CategoryAt(x,y); page >= 0) {
+            if (!right) gridPress.Start(GridGesture::Category, page);
+            return true;
+        }
+        if (floatingRadar.Grip(x,y)) {
+            if (!right) {
+                gridPress.Start(GridGesture::Grip);
+                battleHud.mask &= ~(1u << BattleHud::RadarSlot);
+            }
+            return true;
+        }
+    }
     if (g.slide || !g.Contains(x, y) || UserInputLocked) return false;
     if (g.upper.rows && (alt || right)) {
         const int slot = g.SlotAt(x, y);
         if (slot >= 0 && slot < g.upper.count) {
-            if (g.revision != quickBar.revision) return true;
+            if (g.revision != quickBar.revision || g.upper.offset != quickBar.offset) return true;
             if (right) quickBar.Remove(g.upper.offset + slot);
             else {
-                gridPress = battleCapture.Input();
                 quickBar.drag = g.upper.offset + slot;
+                gridPress.Start(GridGesture::Shortcut, quickBar.drag);
             }
             return true;
         }
@@ -766,7 +1038,10 @@ bool Pick_Grid_Control(int x, int y, bool alt, bool right, bool release) noexcep
             if (item.tab == Map.ActiveTabIndex && unsigned(item.tab) < 4) {
                 const int count = Map.Column[item.tab].BuildableCount;
                 item.index = GameExtensions::LineSidebar::Source(item.tab,item.index,count);
-                if (item.index < count && quickBar.Add(item)) quickBar.offset = quickBar.count - 1;
+                if (unsigned(item.index)>=unsigned(count) || !PlayerPtr) return true;
+                const auto& product=Map.Column[item.tab].Buildables[item.index];
+                if (Battlefield_Cameo_Allowed(slot,{PlayerPtr->ID,item.tab,int(product.BuildableType),
+                    product.BuildableID,product.IsAlt}) && quickBar.Add(item)) quickBar.offset=quickBar.count-1;
             }
             return true;
         }
@@ -791,6 +1066,7 @@ static void ClearGrid()
 {
     gridSlide = {};
     if (!buildGrid.columns) return;
+    if (gridPress.control != GridGesture::Grip) RetireGridPress();
     buildGrid = {};
     Set_Battle_Hud(nullptr, 0, {}, BattleHud::DrawerSlot);
     gridPanel.reset();
@@ -911,6 +1187,7 @@ static void UpdateGrid()
     buildGrid.slide = g.slide;
     if (buildGrid != g) {
         buildGrid = g;
+        if (gridPress.control != GridGesture::None && !gridPress.Current()) RetireGridPress();
         Map.IsForceCompleteRedraw = true;
         Map.IsToBlitSidebar = true;
     }
@@ -1003,8 +1280,8 @@ static void ApplyModularSidebar()
     if (sidebarRevision != GameExtensions::Yard::SettingsRevision() || !layout.overlay) {
         sidebarRevision = GameExtensions::Yard::SettingsRevision();
         visibility = {};
-        forcedRadar = gripPressed = false;
-        categoryPressed = -1;
+        forcedRadar = false;
+        RetireGridPress();
         modularActive = layout.overlay;
         wantRadar = layout.overlay;
         requestedColumns = 0;
@@ -1030,6 +1307,7 @@ static void ApplyModularSidebar()
     }
     const bool hidden = !forcedRadar && visibility.state == SidebarVisibility::Hidden;
     if (floatingRadar.hidden != hidden) {
+        if (gridPress.control == GridGesture::Grip) RetireGridPress();
         floatingRadar.hidden = hidden;
         battleHud.mask &= ~((1u << BattleHud::RadarSlot) | (1u << BattleHud::DrawerSlot));
         Map.IsForceCompleteRedraw = Map.IsToBlitSidebar = true;
@@ -1121,6 +1399,7 @@ void Apply_Battlefield_Zoom()
 
 void Reset_Battlefield_Zoom(bool resume)
 {
+    if (!resume) controlInputs.Reset();
     forcedWide = false;
     zoomOptions.messageRevision = 0;
     GameExtensions::CinemaFrame = {};
@@ -1128,14 +1407,13 @@ void Reset_Battlefield_Zoom(bool resume)
         pendingCut = {};
         zoomOptions = {};
         modularActive = false;
-        categoryPressed = -1;
-        forcedRadar = gripPressed = false;
+        RetireGridPress();
+        forcedRadar = false;
         sidebarRevision = 0;
         visibility = {};
         floatingRadar.hidden = false;
         wantRadar = false;
         requestedColumns = 0;
-        quickBar.drag = -1;
         offsets[0] = offsets[1] = offsets[2] = offsets[3] = offsets[4] = offsets[5] = 0;
     }
     const int zoom = motion.target ? motion.target : camera.percent;
@@ -1314,10 +1592,10 @@ bool Draw_Floating_Radar(bool changed, int output, int drain)
         battleHud.mask &= ~(1u << BattleHud::DrawerSlot);
         // Reuse the cached radar texture for a small recovery button.
         if (!(battleHud.mask & (1u << BattleHud::RadarSlot))) {
-            r.customGrip = Draw_Sidebar_Grip(*radarPanel,gripPressed);
+            r.customGrip = Draw_Sidebar_Grip(*radarPanel,gridPress.control == GridGesture::Grip);
             if (!r.customGrip) {
                 const Rect box(0,0,r.GripWidth(),r.GripHeight());
-                radarPanel->Fill_Rect(box,box,gripPressed ? 0x346b : 0x1063);
+                radarPanel->Fill_Rect(box,box,gridPress.control == GridGesture::Grip ? 0x346b : 0x1063);
                 radarPanel->Draw_Rect(box,0xad76);
                 const int s = r.GripWidth() / 4;
                 radarPanel->Draw_Line(Point2D(s,2*s),Point2D(3*s,s),0xffff);

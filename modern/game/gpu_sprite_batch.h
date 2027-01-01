@@ -112,6 +112,8 @@ private:
     const Rect& sourceRect;
     bool tracksCopies;
     bool trackedColor = false;
+    // Only a prepared replacement of the visible scene has a revision.
+    std::uint64_t destinationVersion{};
     const SpriteCopyScope* parent;
     friend class SpriteAccessScope;
 };

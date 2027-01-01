@@ -54,13 +54,13 @@ Regenerate the solution with the path to your installed game data.
 cmake --preset v145-x64 "-DYR_GAME_DATA_DIR=C:/Games/YurisRevenge"
 ```
 
-Open `YurisRevenge-x64.slnx` in the repository root with Visual Studio 2026, select **RelWithDebInfo | x64**, set `yr_game_x64` as the startup project, and press **F5**. This tracked solution references the CMake-generated game projects with relative paths. Run the configure command above after a fresh checkout or after cleaning `build`. The startup project runs the executable from the build directory and reads MIX, INI, and other game files from `YR_GAME_DATA_DIR`. If `FFmpeg_ROOT` is configured, the debugger adds the SDK's `bin` directory to the process PATH.
+Open `YurisRevenge-x64.slnx` in the repository root with Visual Studio 2026, select **RelWithDebInfo | x64**, set `yr_game_x64` as the startup project, and press **F5**. This tracked solution references the CMake-generated game projects with relative paths. Run the configure command above after a fresh checkout or after cleaning `build`. The startup project runs the executable from the build directory and reads MIX, INI, and other game files from `YR_GAME_DATA_DIR`. When using a shared FFmpeg SDK, the debugger adds the SDK's `bin` directory to the process PATH.
 
 To work with all automated test projects, open the generated `build/v145-x64/yr_modern.slnx` instead.
 
 ## Automatic builds
 
-Every push runs the [native x64 build workflow](.github/workflows/build-x64.yml) on GitHub Actions with VS2026/v145. After a successful build and regression run, download the dated game package (including matching x64 FFmpeg DLLs) and PDB symbols from that run's **Artifacts**. Build and test logs are also retained. [CI details](modern/CI.md)
+Every push runs the [native x64 build workflow](.github/workflows/build-x64.yml) on GitHub Actions with VS2026/v145. Download the dated game ZIP from **Artifacts**. It includes an EXE with built-in Bink and Ogg decoding. The matching sources, PDB symbols and logs are separate artifacts. [CI details](modern/CI.md)
 
 ## Run the game
 
@@ -112,17 +112,17 @@ Launchers and third-party extensions can have their own graphics requirements.
 
 ### Optional Bink video playback
 
-Use the verified FFmpeg 8.1.4 win64 LGPL shared SDK to play Bink 1 movies. Point `FFmpeg_ROOT` at the extracted directory containing `include`, `lib`, and `bin`, then rebuild.
+Build the small static FFmpeg 8.1.4 SDK once to include Bink 1 movies and Ogg Vorbis music in `gamemd_x64.exe`. Run these commands at the repository root with Git for Windows and the x64 Visual Studio toolchain installed.
 
 ```powershell
-$ffmpegSdk = 'C:/path/to/ffmpeg-sdk'
-cmake --preset v145-x64 "-DFFmpeg_ROOT=$ffmpegSdk"
+pwsh -NoProfile -File .\tools\build-ffmpeg-static.ps1
+cmake --preset v145-x64 "-DFFmpeg_ROOT=$PWD/reference/ffmpeg-static"
 cmake --build --preset v145-x64 --target yr_game_x64
 ```
 
-Copy the rebuilt executable and `avcodec-62.dll`, `avformat-62.dll`, `avutil-60.dll`, `swresample-6.dll`, and `swscale-9.dll` from the SDK's `bin` directory into the game directory. A build with `FFmpeg_ROOT` unset skips Bink movies. [Native Bink build notes](modern/README.md)
+The resulting EXE needs no FFmpeg DLLs. A fresh configure picks up the local static SDK automatically. Reconfigure existing build trees explicitly as shown above, or set `-DFFmpeg_ROOT=` to disable both decoders. [Build options and offline inputs](modern/README.md)
 
-To package a build with the matching x64 FFmpeg runtime, double-click `package_x64.cmd` in the repository root. [Offline packaging](modern/OFFLINE-PACKAGE.md)
+To make a game ZIP with the matching notices, double-click `package_x64.cmd` in the repository root. [Offline packaging](modern/OFFLINE-PACKAGE.md)
 
 ### In-game performance display
 

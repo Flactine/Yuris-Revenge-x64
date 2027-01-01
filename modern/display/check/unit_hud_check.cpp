@@ -14,9 +14,16 @@
 #include "building.h"
 #include "builtype.h"
 #include "ccfile.h"
+#include "ccini.h"
+#include "cctooltip.h"
+#include "filesystem.h"
+#include "game/gpu_panel.h"
+#include <filesystem>
 #include "cd.h"
 #include "cell.h"
 #include "display.h"
+#include "dialog.h"
+#include "overlay_font.h"
 #include "draw.h"
 #include "globals.h"
 #include "house.h"
@@ -40,25 +47,82 @@
 #include "unittype.h"
 #include "vanim.h"
 #include "game/render_context.h"
+#include "bsurface.h"
+#include "pixelfx.h"
+#include "overtype.h"
+#include "tiberium.h"
+#include "game/render_sparkles.h"
+#include "game/render_radial.h"
+#include "game/building_index.h"
+#include "game/enhancer_preview.h"
+#include "suprtype.h"
 #include <cstring>
 #include <string>
 #include <thread>
 #include <optional>
 #include "display/check/actor_replay.h"
 #include "game/ground_view.h"
+#include "game/ecs/tactical_markers.h"
+#include "game/render_links.h"
+#include "game/render_placement.h"
+#include "game/render_pointer.h"
+#include "game/pointer_read.h"
+#include "game/extensions/extension_ui.h"
+#include "game/extensions/tooltip_hit.h"
+#include "game/ui_controls.h"
+#include "game/ecs/pointer_view.h"
+#include "game/pointer_hit_list.h"
+#include "game/battlefield_camera.h"
+#include "game/battle_capture.h"
+#include "game/extensions/build_range.h"
+#include "game/extensions/rule_views.h"
+#include "game/render_planning.h"
+#include "game/ecs/planning_view.h"
+#include "game/ecs/navigation_view.h"
+#include "game/extensions/hub_geometry.h"
+#include "_palette.h"
+#include "waypoint.h"
+#include "planning.h"
+#include "event.h"
+#include "mouse.h"
+#include "options.h"
+#include "game/extensions/unit_policy.h"
+#include "game/extensions/unit_spawn.h"
+#include "airstrike.h"
+#include "capmgr.h"
 #include "game/battle_view.h"
 #include "game/ecs/parallel.h"
 #include "game/ecs/visible_draw.h"
 #include "game/common_object.h"
 #include "game/extensions/visible_art.h"
+#include "game/extensions/counter_runtime.h"
 #include "game/extensions/yrpp_b.h"
 #include "game/extensions/selected_display_api.h"
 #include "game/render_effect.h"
 #include "game/render_actor.h"
 #include "display/water_settings.h"
 
+#include "xmouse.h"
+extern Mouse* MouseCursor;
+extern bool UserInputLocked;
+extern PlanningNodeClass* __fastcall Planning_Node_At(Point2D);
+extern bool DAT_00AC4CB0;
+extern Point2DStruct PlanningMouseDown;
+extern PlanningNodeClass* DAT_00AC4C38;
+extern void __stdcall FUN_0063AB00(Point2D);
+extern CCToolTip* ToolTips;
 extern Rect TacticalDimensions;
 extern const char Keys[];
+extern void __fastcall Planning_Redraw();
+extern void __fastcall Planning_Draw_All();
+extern void __fastcall Planning_Draw_Remembered();
+extern PlanningNodeClass* DAT_00AC4CCC;
+extern PlanningNodeClass* DAT_00AC4BF0;
+extern void __fastcall FUN_00638DC0(PlanningNodeClass*);
+extern PlanningTokenClass* __fastcall Planning_New_Token(TechnoClass*);
+extern DynamicVectorClass<TechnoClass*>* __fastcall Collect_Visible(bool (__fastcall *)(TechnoClass*,int),int);
+extern int FUN_00731CD0();
+extern int FUN_00731CE0();
 
 namespace {
 using namespace YR::Display;
@@ -273,6 +337,7 @@ struct Pass {
     SHPReference* retireBody = nullptr;
     int bodyInk = -1;
     int bodyFrame = -1;
+    bool checkGroup = false;
 };
 
 struct Scene {
@@ -386,6 +451,25 @@ struct Scene {
             if (!capture) {
                 Read(*LogicalSurface, expected);
                 Require((expected != base) == (count != 0), "missing or unexpected reference pixels");
+                if (pass.checkGroup) {
+                    // Default 17-pip vehicle board. Both screen primitives and
+                    // the text must account for the nonzero Window origin once.
+                    const auto size = Drawing_GetTextDimensions(L"1", {0,0}, 0x49, 0, 0);
+                    const int x = Window.X + position.X - 17 - size.Width - 6;
+                    const int y = Window.Y + position.Y + subject.TClass->PixelSelectionBracketDelta - 27
+                        + (5 - size.Height) / 2 - 1;
+                    const auto at = y * Width + x;
+                    if (subject.Group < 0) {
+                        Require(expected[at] == base[at], "unassigned vehicle has no group badge");
+                    } else {
+                        Require((expected[at] & 0xffff) == 0xffff, "badge sits next to actual vehicle health bar");
+                        bool ink = false;
+                        for (int row = 1; row <= size.Height; ++row)
+                            for (int col = 1; col < size.Width + 3; ++col)
+                                ink |= (expected[at + row * Width + col] & 0xffff) == 0xffff;
+                        Require(ink, "control group number inside the badge");
+                    }
+                }
                 if (pass.extensionTiles) {
                     for (const int phase : {YR_B_MARKER_BEFORE, YR_B_MARKER_AFTER}) {
                         const auto i = (Window.Y + phase) * Width + Window.X + 1;
@@ -477,6 +561,15 @@ struct Scene {
                 if (pass.selectionFrame && cmd.mode == SceneRasterMode::DepthShadedLine) {
                     Require(!cmd.depthWrite, "selection frame must preserve scene depth");
                     sawSelectionFrame = true;
+                    continue;
+                }
+                if (pass.checkGroup && (cmd.mode == SceneRasterMode::Solid ||
+                    cmd.mode == SceneRasterMode::ParametricLine || cmd.mode == SceneRasterMode::GlyphMask ||
+                    cmd.mode == SceneRasterMode::GlyphAlpha)) {
+                    // Unlike lit sprites, HUD fills/glyphs have no Z test and
+                    // a parametric line stores its error term in baseZ.
+                    Require(!cmd.depthWrite && pending.afterWorld && subject.Group >= 0,
+                        "group primitives must stay in the foreground and preserve depth");
                     continue;
                 }
                 Require(!cmd.depthWrite && cmd.baseZ == -1, "foreground depth");
@@ -763,7 +856,7 @@ struct NestedUnit final : UnitClass {
     }
 };
 
-struct WalkUnit final : UnitClass {
+struct WalkUnit : UnitClass {
     WalkUnit() : UnitClass(nullptr, nullptr) {}
     bool Limbo() override { return true; }
     Coord Destination_Coord(TechnoClass*) const override { return Center_Coord(); }
@@ -800,6 +893,79 @@ struct WalkUnit final : UnitClass {
         if (late) ApplyEdit();
     }
 };
+
+// A coordinate override can withdraw its own occurrence before any of
+// the normal actor draw callbacks. Never run the next callback on that slot.
+void Check_Coordinate_Edits(Tactical& camera, HouseClass& owner, UnitTypeClass& type)
+{
+    RunningScope running;
+    struct Probe final : WalkUnit {
+        enum When { Off, Destination, Center, MarkerDestination, Marker } at = Off;
+        HouseClass* transfer{};
+        bool retire{};
+        mutable bool fired{};
+        void Withdraw(When phase) const
+        {
+            if (at != phase || fired) return;
+            fired = true;
+            if (transfer) const_cast<Probe*>(this)->House = transfer;
+            else if (retire) YR::ECS::RetireWorldViews();
+            else Map.Remove(const_cast<Probe*>(this));
+        }
+        Coord Destination_Coord(TechnoClass*) const override
+        {
+            const auto p = PositionCoord;
+            Withdraw(bodies ? MarkerDestination : Destination);
+            return p;
+        }
+        Coord Center_Coord() const override
+        {
+            const auto p = PositionCoord;
+            Require(!fired, "a retired destination must stop before the next center query");
+            Withdraw(bodies ? Marker : Center);
+            return p;
+        }
+    };
+    HouseClass second(owner.Class);
+    enum Change { Remove, Retire, Transfer };
+    for (const auto at : {Probe::Destination, Probe::Center, Probe::MarkerDestination, Probe::Marker})
+    for (const auto change : {Remove, Retire, Transfer}) {
+        const int earlier = at == Probe::Marker || at == Probe::MarkerDestination;
+        const bool retire = change == Retire;
+        // The marker belongs to a body that was already drawn for the first owner.
+        if (change == Transfer && !earlier) continue;
+        Probe first, next;
+        next.key = 1;
+        for (auto* actor : {&first, &next}) {
+            actor->Class = &type;
+            actor->House = &owner;
+            actor->IsInLimbo = false;
+            actor->IsDown = true;
+            actor->Strength = 100;
+            actor->PositionCoord = Coord(1664, 1664, 0);
+            Map.Submit(actor);
+        }
+        first.at = at;
+        first.retire = retire;
+        if (change == Transfer) first.transfer = &second;
+        localLights.Begin(unsigned(Frame));
+        camera.Draw_Objects(true);
+        Require(first.fired, "expected a coordinate callback during the native walk");
+        if (change == Transfer)
+            Require(first.House == &second && !first.post, "a transferred unit cannot reuse the original marker");
+        Require(first.pre == earlier && first.bodies == earlier && !first.post,
+            "retired coordinate must not reach an underlay, body or marker");
+        Require(next.pre == (!retire || earlier) && next.bodies == next.pre && next.post == !retire,
+            "only a live successor in this world may finish drawing");
+        for (auto* actor : {&first, &next}) {
+            Map.Remove(actor);
+            actor->Class = nullptr;
+            actor->House = nullptr;
+        }
+    }
+    std::puts("PASS foreground ownership changes during destination and center queries.");
+    std::puts("PASS destination and body/marker centers withdraw their slot or retire the world without a stale draw.");
+}
 
 void Check_Walk_Edits(Tactical& camera, HouseClass& owner, UnitTypeClass& type)
 {
@@ -878,6 +1044,13 @@ void Check_Walk_Edits(Tactical& camera, HouseClass& owner, UnitTypeClass& type)
     std::puts("PASS native walk self/earlier removal, front/tail insertion, sort, cross-layer move and world retirement.");
 }
 
+#include "layer_visibility_check.inc"
+#include "tactical_marker_check.inc"
+#include "tactical_link_check.inc"
+#include "planning_view_check.inc"
+#include "sparkle_view_check.inc"
+#include "radial_view_check.inc"
+
 // These native callbacks deliberately re-enter engine code. Public battle
 // services cannot mutate the simulation from a pointer filter.
 struct PointerProvider {
@@ -948,6 +1121,8 @@ struct PointerProvider {
         std::puts("PASS pointer accept/reject, detach, replacement, transfer, pan, nested preview and retirement.");
     }
 };
+
+#include "pointer_sense_check.inc"
 
 void Check_Nested(Scene& scene, HouseClass& owner, UnitTypeClass& type, const ShapeSet* body)
 {
@@ -1366,9 +1541,15 @@ void Check_Aircraft(Scene& scene, HouseClass& owner, const ShapeSet* shapes, boo
 }
 
 #include "vehicle_shape_check.inc"
+#include "pointer_tip_check.inc"
+#include "pointer_gesture_check.inc"
+#include "pointer_input_check.inc"
+#include "pointer_projection_check.inc"
+#include "pointer_bounds_check.inc"
+#include "pointer_frame_check.inc"
 
-void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, bool effectsOnly, bool nestedOnly,
-    bool vehicleOnly)
+enum class Focus { All, Effects, Nested, Pointer, Vehicle, Markers, Plans, Sparkles, Radial };
+void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, Focus focus)
 {
     RulesClass rules;
     Rule = &rules;
@@ -1376,7 +1557,8 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, bo
     Scen = &scenario;
     Scen->Special.IsFogOfWar = false;
     GameActive = false;
-    Map.MapClass::One_Time();
+    if (focus == Focus::Plans) Setup_Placement_Map();
+    else Map.MapClass::One_Time();
     Tactical tactical;
     TacticalRect = TacticalDimensions = Window;
     ColorSetup::Set_RGB565();
@@ -1441,7 +1623,48 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, bo
         DepthBuffer = nullptr;
         AlphaBuffer = nullptr;
     };
-    if (vehicleOnly) {
+    if (focus == Focus::Pointer) {
+        vehicle.IsSelected = passenger.IsSelected = false;
+        Check_Pointer_Projection(scene);
+        Check_Pointer_Input(scene, owner, type, vehicle);
+        Check_Pointer_Tip_UI();
+        Check_Pointer_Bounds(scene, owner, type, vehicle);
+        Check_Pointer_Box(scene, vehicle);
+        Check_Pointer_Frame(scene, owner, type, vehicle);
+        Check_Selectable_View(scene.tactical, owner, type);
+        Check_Pointer_Sense(scene.tactical, owner, type);
+        cleanup();
+        return;
+    }
+    if (focus == Focus::Radial) {
+        Check_Radial(scene, owner, type, vehicle);
+        cleanup();
+        return;
+    }
+    if (focus == Focus::Sparkles) {
+        Check_Sparkles(scene, vehicle);
+        cleanup();
+        return;
+    }
+    if (focus == Focus::Plans) {
+        vehicle.IsSelected = passenger.IsSelected = false;
+        Check_Placement_Grid(scene, owner, vehicle);
+        Check_Placement_Range(scene, owner, vehicle);
+        Check_Placement(scene, owner, type, vehicle);
+        Check_Planning_Paths(scene, owner, type, vehicle);
+        Check_Navigation(scene, owner, vehicle);
+        cleanup();
+        return;
+    }
+    if (focus == Focus::Markers) {
+        vehicle.IsSelected = passenger.IsSelected = false;
+        Check_Tactical_Links(scene, vehicle);
+        Check_Order_Endpoints(tactical, owner, type, buildingType);
+        Check_Tactical_Markers(tactical, owner, type, vehicle, passenger);
+        cleanup();
+        return;
+    }
+    if (focus == Focus::Vehicle) {
         vehicle.bodyFrame = CheckVehicleShape();
         Require(vehicle.bodyFrame > 0 && vehicle.bodyFrame < rle.file.Count, "selected vehicle frame for replay");
         CheckVehicleArt(scene, vehicle);
@@ -1450,26 +1673,7 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, bo
         cleanup();
         return;
     }
-    if (nestedOnly) {
-        if (YR::ECS::SimulationConfigured()) {
-            Check_Nested(scene, owner, type, reinterpret_cast<const ShapeSet*>(&rle.file));
-            Check_Nested_Effect(scene);
-        } else {
-            RunningScope running;
-            Check_Walk_Edits(scene.tactical, owner, type);
-        }
-        cleanup();
-        return;
-    }
-    if (effectsOnly) {
-        Check_Aircraft(scene, owner, reinterpret_cast<const ShapeSet*>(&rle.file), true);
-        cleanup();
-        return;
-    }
-    vehicle.Cargo.Attach(&passenger);
-    vehicle.body = reinterpret_cast<const ShapeSet*>(&rle.file);
-    scene.Check("body, elite, selection, yellow HP, passenger", vehicle, {58, 46}, 14, {.world = true});
-    {
+    const auto checkGround = [&] {
         // The same offscreen fixture fills several whole mask words without
         // allocating hundreds of game objects. Only the moving slot is unique.
         auto& layer = DisplayClass::Layer[LAYER_GROUND];
@@ -1488,7 +1692,10 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, bo
         tactical.Draw_Objects(true);
         Require(!vehicle.IsVisible && groundView.Populated(), "cached offscreen ground");
         vehicle.PositionCoord = home;
-        Require(!groundView.Active(), "teleport invalidates exclusion");
+        if (YR::ECS::SimulationConfigured())
+            Require(groundView.Populated() && groundView.Next(0) == GroundView::Minimum, "teleport reopens one slot");
+        else
+            Require(!groundView.Active(), "native teleport invalidates exclusion");
         tactical.Draw_Objects(true);
         Require(vehicle.IsVisible && groundView.Next(0) == GroundView::Minimum, "teleport restores HUD");
         layer.Sort();
@@ -1508,7 +1715,73 @@ void Run(ID3D11Device& device, ID3D11DeviceContext& context, const char* mix, bo
         distant.Class = nullptr;
         distant.House = nullptr;
         std::printf("PASS ground spatial exclusion, teleport, layer sort and reinsertion\n");
+    };
+    if (focus == Focus::Nested) {
+        const auto center = tactical.Coord_To_Pixel_Absolute(vehicle.Center_Coord());
+        const int x = std::exchange(tactical.TacPixelX, center.X - 58);
+        const int y = std::exchange(tactical.TacPixelY, center.Y - 46);
+        vehicle.body = reinterpret_cast<const ShapeSet*>(&rle.file);
+        checkGround();
+        vehicle.body = nullptr;
+        tactical.TacPixelX = x;
+        tactical.TacPixelY = y;
+        Check_Coordinate_Edits(scene.tactical, owner, type);
+        Check_Selectable_View(scene.tactical, owner, type);
+        Check_Moving_Visibility(scene.tactical, owner, type);
+        Check_Pointer_Sense(scene.tactical, owner, type);
+        Check_Layer_Visibility(scene.tactical, owner, type);
+        if (YR::ECS::SimulationConfigured()) {
+            Check_Nested(scene, owner, type, reinterpret_cast<const ShapeSet*>(&rle.file));
+            Check_Nested_Effect(scene);
+        } else {
+            RunningScope running;
+            Check_Walk_Edits(scene.tactical, owner, type);
+        }
+        cleanup();
+        return;
     }
+    if (focus == Focus::Effects) {
+        Check_Aircraft(scene, owner, reinterpret_cast<const ShapeSet*>(&rle.file), true);
+        cleanup();
+        return;
+    }
+    vehicle.Cargo.Attach(&passenger);
+    {
+        YR::Check::OverlayFont font;
+        BitText text;
+        const auto color = owner.RemapColorRGB;
+        const int maxAmmo = type.MaxAmmo, ammo = vehicle.Ammo, wrap = type.PipWrap;
+        const auto oldFont = BitFont::Instance;
+        const auto oldText = BitText::Instance;
+        BitFont::Instance = &font;
+        BitText::Instance = &text;
+        owner.RemapColorRGB = RGBClass(255,255,255);
+        type.PipScale = PIPSCALE_NONE;
+        type.PixelSelectionBracketDelta = -13;
+        vehicle.Group = 0;
+        scene.Check("APOC group without a passenger pip scale",vehicle,{70,56},-1,{.checkGroup=true});
+        vehicle.Group = 9;
+        scene.Check("APOC tenth group",vehicle,{70,56},-1,{.checkGroup=true});
+        vehicle.Group = -1;
+        scene.Check("APOC unassigned",vehicle,{70,56},-1,{.checkGroup=true});
+        type.PipScale = PIPSCALE_AMMO;
+        type.PixelSelectionBracketDelta = -8;
+        type.PipWrap = type.MaxAmmo = vehicle.Ammo = 3;
+        vehicle.Group = 0;
+        scene.Check("HTNK group with ammo pips",vehicle,{70,56},-1,{.checkGroup=true});
+        vehicle.Group = -1;
+        type.PipScale = PIPSCALE_PASSENGERS;
+        type.PixelSelectionBracketDelta = 0;
+        type.PipWrap = wrap;
+        type.MaxAmmo = maxAmmo;
+        vehicle.Ammo = ammo;
+        owner.RemapColorRGB = color;
+        BitText::Instance = oldText;
+        BitFont::Instance = oldFont;
+    }
+    vehicle.body = reinterpret_cast<const ShapeSet*>(&rle.file);
+    scene.Check("body, elite, selection, yellow HP, passenger", vehicle, {58, 46}, 14, {.world = true});
+    checkGround();
     vehicle.body = nullptr;
     scene.Check_Access(vehicle, reinterpret_cast<const ShapeSet*>(&raw.file));
     owner.UnitsSelfHeal = 1;
@@ -1742,7 +2015,18 @@ int main(int argc, char** argv)
 {
     if ((argc != 2 && argc != 3) || (std::strcmp(argv[1], "warp") && std::strcmp(argv[1], "hardware"))) return 2;
     const bool warp = !std::strcmp(argv[1], "warp");
-    const bool nativeWalk = argc == 3 && !std::strcmp(argv[2], "--native-walk");
+    const auto option = [&](const char* name) { return argc == 3 && !std::strcmp(argv[2], name); };
+    const bool nativeWalk = option("--native-pointer") || option("--native-walk") || option("--native-markers") ||
+        option("--native-planning") || option("--native-sparkles") || option("--native-radial");
+    const auto focus =
+        option("--pointer") || option("--native-pointer") ? Focus::Pointer :
+        option("--native-markers") || option("--tactical-markers") ? Focus::Markers :
+        option("--native-planning") || option("--planning") ? Focus::Plans :
+        option("--native-sparkles") || option("--sparkles") ? Focus::Sparkles :
+        option("--native-radial") || option("--radial") ? Focus::Radial :
+        option("--native-walk") || option("--nested-draw") ? Focus::Nested :
+        option("--vehicle-shape") ? Focus::Vehicle :
+        option("--battle-effects") ? Focus::Effects : Focus::All;
     SetEnvironmentVariableA("YR_X64_ECS_WORKERS", nativeWalk ? nullptr : "0");
     SetEnvironmentVariableA("YR_X64_GPU_SPRITES", "1");
     SetEnvironmentVariableA("YR_X64_GPU_TERRAIN", "1");
@@ -1753,17 +2037,20 @@ int main(int argc, char** argv)
     if (FAILED(D3D11CreateDevice(nullptr, warp ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE,
         nullptr, 0, &level, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())))
         return warp ? 1 : 77;
-    const bool effectsOnly = argc == 3 && !std::strcmp(argv[2], "--battle-effects");
-    const bool nestedOnly = nativeWalk || (argc == 3 && !std::strcmp(argv[2], "--nested-draw"));
     Require(YR::ECS::SimulationConfigured() != nativeWalk, "requested display traversal mode");
-    const bool vehicleOnly = argc == 3 && !std::strcmp(argv[2], "--vehicle-shape");
-    Run(*device.Get(), *context.Get(), argc == 3 && !effectsOnly && !nestedOnly && !vehicleOnly ? argv[2] : nullptr,
-        effectsOnly, nestedOnly, vehicleOnly);
+    Run(*device.Get(), *context.Get(), argc == 3 && focus == Focus::All ? argv[2] : nullptr, focus);
+    if (focus == Focus::Pointer || focus == Focus::Sparkles || focus == Focus::Plans || focus == Focus::Markers || focus == Focus::Radial) {
+        const char* feature = focus == Focus::Pointer ? "pointer input" : focus == Focus::Sparkles ? "terrain sparkles" : focus == Focus::Plans ?
+            "planning views" : focus == Focus::Radial ? "radial views" : "tactical marker walk";
+        std::printf("PASS %s %s %s.\n", argv[1], nativeWalk ? "native" : "ECS", feature);
+        return 0;
+    }
     if (nativeWalk) {
         std::printf("PASS %s default game display walk without ECS projection.\n", argv[1]);
         return 0;
     }
     std::printf("PASS %s %s RGB565, depth, clipping and replay\n", argv[1],
-        vehicleOnly ? "vehicle frame" : effectsOnly ? "battle effects" : nestedOnly ? "nested draw" : "unit HUD");
+        focus == Focus::Vehicle ? "vehicle frame" : focus == Focus::Effects ? "battle effects" :
+        focus == Focus::Nested ? "nested draw" : "unit HUD");
     return 0;
 }
