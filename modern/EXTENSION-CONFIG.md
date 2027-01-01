@@ -13,7 +13,32 @@
 | 按剩余血量或计数器切换效果 | 低血触发、通用计数器 | 先定义 AE，再引用 ID。每一种触发器的联机支持单独判定 |
 | 录制或播放比赛 | 启动器使用的 spawn.ini | 所有参与方使用同一套模拟配置，并保留录制时的地图与规则 |
 
-本手册收录两份说明书的配置章节。原万花镜说明书也包含旧平台用法，单项以标有 x64 的说明为准。章节中未明确开放的旧功能，不能据此认定已支持联机。当前引擎合并了[国家与统计扩展](YRPP-X64-ECS-PLAN.md#ecs-capacity)、[死亡结算调整](YRPP-X64-ECS-PLAN.md#e8-death-settlement)、[特效调度和恢复](YRPP-X64-ECS-PLAN.md#e12-verification)及[地图事件调整](YRPP-X64-ECS-PLAN.md#e12-ordered-tags)，并更新了[迷雾建筑记录](YRPP-X64-ECS-PLAN.md#ecs-render-static)，使用存档格式 107、布局 0x6400009B，联机与原生录像协议为 0x640700C6。与此前的主线和实验版均不兼容。请先开新局。联机各端请使用同一测试包、地图与规则。
+本手册收录两份说明书的配置章节。原万花镜说明书也包含旧平台用法，单项以标有 x64 的说明为准。章节中未明确开放的旧功能，不能据此认定已支持联机。当前引擎合并了[国家与统计扩展](YRPP-X64-ECS-PLAN.md#ecs-capacity)、[死亡结算调整](YRPP-X64-ECS-PLAN.md#e8-death-settlement)、[特效调度和恢复](YRPP-X64-ECS-PLAN.md#e12-verification)及[地图事件调整](YRPP-X64-ECS-PLAN.md#e12-ordered-tags)，并更新了[迷雾建筑记录](YRPP-X64-ECS-PLAN.md#ecs-render-static)，使用存档格式 108、布局 0x6400009C，联机与原生录像协议为 0x640700C7。与此前的主线和实验版均不兼容。请先开新局。联机各端请使用同一测试包、地图与规则。
+
+## 注册军衔图标
+
+在 [InsigniaTypes] 用未占用的键注册样式，把 InsigniaType 加到使用它的单位节。以下示例用原有图集的第 14、15 帧显示老兵、精英军衔，新兵不显示。将 YOURUNIT 换成实际单位的注册名。
+
+```ini
+[InsigniaTypes]
+WodCrew=WodCrewRanks
+
+[WodCrewRanks]
+InsigniaFrame.Veteran=14
+InsigniaFrame.Elite=15
+
+[YOURUNIT]
+InsigniaType=WodCrewRanks
+```
+
+若自制图集 rank.shp 依次收录新兵、老兵和精英三帧，将 [WodCrewRanks] 中的两行换成以下内容。文件名也可写成 rank。
+
+```ini
+Insignia=rank.shp
+InsigniaFrames=0,1,2
+```
+
+显示敌军军衔仍受 EnemyInsignia 和 Insignia.ShowEnemy 限制。伪装单位使用观察方看见的类型，图标不会透露真实武器或载员。
 
 ## 统一 AE · 一次注册，两边共用
 

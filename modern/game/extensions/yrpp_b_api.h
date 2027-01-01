@@ -1173,10 +1173,20 @@ typedef struct YR_BUnitArtV1 {
 // kind gives the size of YR_BBadgeInputV1. When available, occupied()
 // returns the native total passenger size once per badge callback or -1
 // outside the query. Only call it for rules using size instead of count.
+// VIEW_FILTERED: the host has checked visibility, EnemyInsignia and the
+// viewer's disguise. Use display_kind with type_index, never the original
+// actor type. With MASKED, cargo and weapon details are unavailable.
+enum { YR_B_BADGE_VIEW_FILTERED=1, YR_B_BADGE_MASKED=2 };
 typedef struct YR_BBadgeInputV1 {
     int32_t rank,weapon,passengers;
     int32_t (__cdecl *occupied)(void);
+    uint32_t view_flags;
+    int32_t display_kind;
 } YR_BBadgeInputV1;
+// A filtered host understands these reply.count values. Zero inherits
+// the previous draw. A named style can instead use the stock pip sheet
+// or intentionally omit a rookie badge without exposing type-local art.
+enum { YR_B_BADGE_USE_PIPS=1, YR_B_BADGE_HIDE=2 };
 typedef struct YR_BBadgeV1 {
     uint32_t struct_size;
     char image[32],palette[32];

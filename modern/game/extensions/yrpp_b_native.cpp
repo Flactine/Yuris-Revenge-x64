@@ -1420,6 +1420,7 @@ ConvertClass* SpritePalette(const YR_BReplyV1& reply,ConvertClass* fallback) noe
     } catch (...) { return fallback; }
 }
 namespace {
+int KindOf(const TechnoTypeClass*) noexcept;
 thread_local YR_TechnoRefV1 badgeRef{};
 thread_local int badgeSize=-1;
 int32_t __cdecl BadgeOccupancy() noexcept {
@@ -1534,23 +1535,31 @@ bool BadgePosition(const TechnoClass& t,const BadgeView& view,int& x,int& y,int 
 }
 bool Badge(const TechnoClass& t,const BadgeView& view,const ShapeSet*& shape,int& frame,ConvertClass*& palette) noexcept {
     if (badgeRef.registration || !Enabled(YR_B_BADGE) || !t.TClass || t.IsInLimbo || !t.IsActive) return false;
-    if (view.masked && view.type.Fetch_RTTI()!=t.TClass->Fetch_RTTI()) return false;
     auto e=Native(YR_B_BADGE,frame,view.owner,&t);
     if (!e.actor.registration) return false;
+    // DrawVeterancyPips has already selected the visible type and owner
+    // and checked the viewer's permission. Do not re-query simulation
+    // state (unavailable in network games and native replays) to draw it.
+    const int kind=view.masked ? KindOf(&view.type) : e.actor.kind;
+    if (unsigned(kind)>YR_TECHNO_BUILDING) return false;
+    if (!view.owner) e.owner.generation=e.actor.generation;
     e.type_index=view.type.Fetch_Heap_ID();
     e.instance=t.Fetch_ID();
     e.kind=sizeof(YR_BBadgeInputV1);
     e.data.badge={t.Veterancy.Is_Elite()?2:t.Veterancy.Is_Veteran()?1:0,
-        view.masked ? 0 : t.CurrentWeaponNumber,view.masked ? 0 : t.Cargo.How_Many(),
-        view.masked ? nullptr : BadgeOccupancy};
+        view.masked ? -1 : t.CurrentWeaponNumber,view.masked ? -1 : t.Cargo.How_Many(),
+        view.masked ? nullptr : BadgeOccupancy,
+        YR_B_BADGE_VIEW_FILTERED | (view.masked ? unsigned(YR_B_BADGE_MASKED) : 0u),kind};
     badgeRef=e.actor;
     badgeSize=-1;
     const auto result=Decide(e);
     badgeRef={};
     badgeSize=-1;
     if (!result.badge) return false;
+    if (result.count==YR_B_BADGE_HIDE) { frame=-1;return true; }
     const auto files=*result.badge;
-    const ShapeSet* art=shape;
+    const ShapeSet* art=result.count==YR_B_BADGE_USE_PIPS ?
+        static_cast<const ShapeSet*>(view.type.PipShapes) : shape;
     if (files.image[0]) art=LocalShape(files.image,e.owner.generation);
     if (!art || unsigned(result.value)>=unsigned(art->Get_Count()) || art->Get_Count()<=0) return false;
     if (files.palette[0]) {

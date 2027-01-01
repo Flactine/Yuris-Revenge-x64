@@ -55,7 +55,9 @@ namespace NetworkProtocol {
 // vehicle directional armor and directional superweapon orders.
 // C6: spawn yard override, independent factory orders, garrison dispatch,
 // infiltration, attachment targeting, boarding and projectile resolution.
-inline constexpr std::int32_t Version = 0x640700C6;
+// C7: player auto-repair, self effects after in-place conversion, and
+// matching underwater attack orders to the selected unit's weapon.
+inline constexpr std::int32_t Version = 0x640700C7;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

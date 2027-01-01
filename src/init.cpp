@@ -6477,6 +6477,7 @@ bool __fastcall Prep_For_Side(int side)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/group_order.h"
+#include "game/extensions/sea_coverage.h"
 #if defined(YR_X64_DX11)
 #include "game/pointer_read.h"
 #endif
@@ -6621,6 +6622,33 @@ ActionType GameExtensions::GroupOrder::Hover(ObjectClass* target, YR::Display::B
 #if defined(YR_X64_DX11)
 	if (read && !read->Registered()) return ACTION_NONE;
 #endif
+	// A mixed fleet's nearest representative may lack an ASW weapon.
+	// Only a blocked hover over a detected enemy diver needs a second
+	// look. Click dispatch still rechecks each recipient independently.
+	const int count = CurrentObject.Count();
+	if ((action == ACTION_NOMOVE || action == ACTION_NONE) && count > 1 && !enter &&
+		target && target->RTTI == RTTI_UNIT && PlayerPtr && !PlayerPtr->Is_Ally(target)) {
+		const auto& boat = *static_cast<const UnitClass*>(target);
+		if (!Sea::Submerged(boat) || !Sea::Visible(boat, PlayerPtr)) return action;
+		const auto sequence = TargetTracker.RegistrationSequence();
+		const int live = TargetTracker.Count();
+		for (int i = 0; i < count; ++i) {
+			auto* member = CurrentObject[i];
+			if (!member || member == first || member == target || !member->Is_Techno()) continue;
+			const auto alternate = member->What_Action(target, false);
+#if defined(YR_X64_DX11)
+			if (read && !read->Registered()) return ACTION_NONE;
+#endif
+			if (sequence != TargetTracker.RegistrationSequence() || live != TargetTracker.Count() ||
+				count != CurrentObject.Count() || member != CurrentObject[i]) {
+#if defined(YR_X64_DX11)
+				if (read) read->Cancel();
+#endif
+				return ACTION_NONE;
+			}
+			if (alternate == ACTION_ATTACK) return ACTION_ATTACK;
+		}
+	}
 	return enter && (action==ACTION_NONE || action==ACTION_MOVE || action==ACTION_NOMOVE ||
 		action==ACTION_NO_ENTER || action==ACTION_SELECT) &&
 		GameExtensions::Client::Visual(YR_UI_GROUP_ENTER,1,1,action) ? ACTION_ENTER : action;

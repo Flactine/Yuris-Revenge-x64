@@ -341,6 +341,7 @@ RulesClass::RulesClass(void) :
 	GateDownSound(VOC_NONE),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	UnitsUnsellable(false), RepairStopOnInsufficientFunds(true), AlliedSolidTransparency(false),
+	PlayerAutoRepair(false),
 #endif
 	JumpjetTurnRate(3),
 	JumpjetSpeed(30),
@@ -2210,6 +2211,7 @@ bool RulesClass::General(CCINIClass const & ini)
 		for (int i = 0; i < 5; ++i) SeekerStats[i] = ini.Get_Int(GENERAL, seekerKeys[i], SeekerStats[i]);
 #endif
 		RepairStopOnInsufficientFunds = ini.Get_Bool(GENERAL, "RepairStopOnInsufficientFunds", RepairStopOnInsufficientFunds);
+		PlayerAutoRepair = ini.Get_Bool(GENERAL, "PlayerAutoRepair", PlayerAutoRepair);
 #endif
 		URepairRate = ini.Get_Float(GENERAL, "URepairRate", URepairRate);
 		IRepairRate = ini.Get_Float(GENERAL, "IRepairRate", IRepairRate);

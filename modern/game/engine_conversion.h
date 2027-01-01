@@ -14,6 +14,7 @@ inline void CommitLinks(const Change& change) {
     if (change.RetainsIdentity()) {
         result.Cargo.InvalidatePassengerTypes();
         if (result.Transporter) result.Transporter->Cargo.InvalidatePassengerTypes();
+        GameExtensions::PrepareConvertedEffects(result);
     } else {
         if ((source.MindControlledBy || source.MindControlledByHouse || source.MindControlledByAUnit) &&
             ((source.RTTI==RTTI_UNIT && result.RTTI==RTTI_BUILDING) ||

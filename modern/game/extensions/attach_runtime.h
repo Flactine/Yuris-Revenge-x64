@@ -10,6 +10,7 @@ namespace GameExtensions {
 int CommandAttach(TechnoClass&,TechnoClass*,const YR_EffectItemV1*,uint32_t) noexcept;
 int CommandDetach(TechnoClass&,bool,const char* const*,uint32_t) noexcept;
 int CommandTransfer(TechnoClass&,TechnoClass&) noexcept;
+void PrepareConvertedEffects(TechnoClass&) noexcept;
 int ActivePhobosTypes(const TechnoClass&) noexcept;
 bool UnifiedEffect(const char* id) noexcept;
 bool CanGrantEffect(const char* id,int duration) noexcept;

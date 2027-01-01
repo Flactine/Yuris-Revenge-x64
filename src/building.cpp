@@ -10939,15 +10939,25 @@ void BuildingClass::Update_Overpowerers(void)
 void BuildingClass::Repair_AI(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	// Ask only for an active repair or a damaged building eligible to start.
-	// Command state is synchronized by the module. Never read HUD state here.
-	const int automatic=(IsRepairing || (Strength<Class->MaxStrength && !House->DidRepair)) &&
-		House->Is_Human_Player() ? GameExtensions::Battle::Advice::Actor(YR_B_ECON_AUTO_REPAIR,*this) : -1;
+	// PlayerAutoRepair starts each eligible building directly, independently
+	// of the AI's IQ, budget threshold and one-start-per-house latch. Only
+	// ExtendedPlayerRepair owns the synchronized player switch and HUD.
+	const bool playerRepair = (IsRepairing || (Strength < Class->MaxStrength &&
+		(Rule->PlayerAutoRepair || !House->DidRepair))) && House->Is_Human_Player();
+	const int automatic = playerRepair ? GameExtensions::Battle::Advice::Actor(YR_B_ECON_AUTO_REPAIR,*this) : -1;
 	if (automatic==0) {
 		if (IsRepairing) Repair(0);
 		return;
 	}
-	if ((automatic==1 || House->IQ >= Rule->IQRepairSell) &&
+	if (playerRepair && Rule->PlayerAutoRepair) {
+		// As in the original hook, skip manual-click audio and use the normal
+		// paid repair ticks below. The synchronized off switch above wins.
+		if (!IsRepairing) {
+			const auto mission = Get_Mission();
+			if (mission != MISSION_CONSTRUCTION && mission != MISSION_DECONSTRUCTION && Can_Repair())
+				IsRepairing = true;
+		}
+	} else if ((automatic==1 || House->IQ >= Rule->IQRepairSell) &&
 		Get_Mission()!=MISSION_CONSTRUCTION && Get_Mission()!=MISSION_DECONSTRUCTION) {
 #else
 	if (House->IQ >= Rule->IQRepairSell && Get_Mission() != MISSION_CONSTRUCTION && Get_Mission() != MISSION_DECONSTRUCTION) {

@@ -7834,7 +7834,21 @@ ActionType TechnoClass::What_Action(ObjectClass const * object, bool disallow_fo
 			? Get_Class_Weapon_Data(primary) : nullptr;
 		if (!slot || !GameExtensions::Battle::BelowAllowed(*this,*static_cast<const FootClass*>(object),slot->Weapon)) return ACTION_NONE;
 	}
-	if (tunnel || object->Considered_Vehicle()) {
+	// The legacy height cutoff excludes a diving hull just like a buried
+	// unit. Admit sonar contacts through the selected weapon's water policy,
+	// then let the usual ownership, cursor and Can_Fire checks decide.
+	const auto canTargetDiver = [&]() {
+		if (object->RTTI != RTTI_UNIT) return false;
+		const auto& boat = *static_cast<const UnitClass*>(object);
+		if (!GameExtensions::Sea::Submerged(boat)) return false;
+		const auto* gun = YR::ECS::WeaponAt(*this, primary);
+		if (!gun || !gun->Bullet || !gun->WarheadPtr || gun->Attack < 0) return false;
+		if (GameExtensions::Sea::unified) return GameExtensions::Sea::CanAim(*this, boat, gun);
+		// Legacy per-weapon naval policy lives in Can_Fire. Ctrl would
+		// otherwise skip it below.
+		return GameExtensions::Sea::Visible(boat, House) && (!ctrldown || Cursor_Attack_Allowed(*this, object, primary));
+	};
+	if (tunnel || object->Considered_Vehicle() || canTargetDiver()) {
 #else
 	if (object->Considered_Vehicle()) {
 #endif

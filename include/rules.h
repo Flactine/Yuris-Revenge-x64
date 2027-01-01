@@ -349,6 +349,7 @@ class RulesClass
 		VocType GateDownSound;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		bool UnitsUnsellable, RepairStopOnInsufficientFunds, AlliedSolidTransparency;
+		bool PlayerAutoRepair;
 #endif
 		int JumpjetTurnRate;
 		int JumpjetSpeed;

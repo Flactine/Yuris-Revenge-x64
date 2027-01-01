@@ -2026,6 +2026,21 @@ static void CRC(const Book& b,CRCEngine& crc)
 }
 #include "ordered_layers.inc"
 #include "effect_commands.inc"
+void PrepareConvertedEffects(TechnoClass& unit) noexcept
+{
+    // An in-place conversion bypasses Unlimbo. Existing effect books already
+    // detect a new type in PAE::Update; a bare actor would skip that tick.
+    if (Obs::PAE::Find(unit) || !unit.IsActive || unit.IsInLimbo || unit.Strength<=0 ||
+        unit.DestructionSettled || unit.IsCrashing || unit.IsSinking || !unit.TClass) return;
+    const auto* api=Obs::PAE::Api();
+    if (!api) return;
+    try {
+        const auto* binding=Obs::PAE::Bound(*api,unit.TClass->Name(),YR_AE_UNIT);
+        // Leave seeded at zero. Let the next normal simulation update own the
+        // timers, animation starts and triggers, never the conversion stack.
+        if ((binding && binding->add.count) || Obs::PAE::Levels(unit)) Obs::PAE::Need(unit);
+    } catch (...) {}
+}
 bool UnifiedEffect(const char* name) noexcept {
     if (!name || !*name) return false;
     const auto* a=Obs::PAE::Api();

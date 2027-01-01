@@ -28,6 +28,7 @@ inline void ResetLayeredRules(RulesClass &rules)
     rules.EMPAIRecoverMission = MISSION_HUNT;
     rules.TogglePowerAllowed = false;
     rules.TogglePowerDelay = 45;
+    rules.PlayerAutoRepair = false;
 }
 
 // Hash effective simulation values, never INI storage, addresses or art.
@@ -43,6 +44,7 @@ inline void AddSimulationRules(CRCEngine &crc, RulesClass const &rules)
     crc(rules.TogglePowerAllowed);
     crc(rules.TogglePowerDelay);
     crc(rules.IQTogglePower);
+    crc(rules.PlayerAutoRepair);
     const auto &list = rules.TeamDelays;
     const int easy = list.Count() ? list[0] : 0;
     const int normal = list.Count() > 1 ? list[1] : easy;
