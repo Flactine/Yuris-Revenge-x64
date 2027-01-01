@@ -209,6 +209,20 @@ def external_inputs(opts):
     return hashlib.sha256(json.dumps(evidence(files), sort_keys=True).encode()).hexdigest()
 
 
+def engine_outputs(build, ffmpeg):
+    # Extra checks share this build tree. Their binaries are not inputs to these targets.
+    game = build / "modern/game"
+    release = game / "Release"
+    yield build / "Release/yrpp_catalog_check.exe"
+    yield game / "shader-tool/Release/yr_build_raster_shaders.exe"
+    yield release / "gamemd_x64.exe"
+    yield release / "gamemd_x64.exe.verified.sha256"
+    if ffmpeg:
+        yield release / "yr_ogg_stream_check.exe"
+        if (Path(ffmpeg) / "yr-static.txt").is_file():
+            yield release / "gamemd_x64.exe.ffmpeg-static.sha256"
+
+
 def native(cache, kind, key):
     source = ROOT / "Telescope-x64" if kind == KA else ROOT
     build = Path(config("yr.pushBuild", str(source / "build/v145-x64"))).resolve()
@@ -244,6 +258,9 @@ def native(cache, kind, key):
         yield folder / "tests.xml"
         yield settings
         yield from build.rglob("CTestTestfile.cmake")
+        if kind == ENGINE:
+            yield from engine_outputs(build, opts.get("FFmpeg_ROOT"))
+            return
         for file in build.rglob("Release/*"):
             if file.suffix.lower() in (".exe", ".dll", ".sha256") and "CMakeFiles" not in file.parts:
                 yield file
@@ -270,8 +287,11 @@ def native(cache, kind, key):
             require(actual == set(names), "missing engine checks")
             require(external_inputs(opts) == key["external"], "external headers or libraries changed")
             game = build / "modern/game/Release/gamemd_x64.exe"
-            require(digest(game) == Path(str(game) + ".verified.sha256").read_text("utf-8-sig").strip().lower(),
-                    "missing or stale final game verification")
+            image = digest(game)
+            for path in engine_outputs(build, opts.get("FFmpeg_ROOT")):
+                if path.suffix == ".sha256":
+                    require(image == path.read_text("utf-8-sig").strip().lower(),
+                            "missing or stale final game verification: " + path.name)
         else:
             dll = "Kaleidoscope-x64.dll" if kind == KA else "Phobos-x64.dll"
             require((build / "Release" / dll).is_file(), "missing " + dll)

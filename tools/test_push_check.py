@@ -67,6 +67,35 @@ class PushTests(unittest.TestCase):
             lib.write_bytes(b"new")
             self.assertNotEqual(third, pc.external_inputs(opts))
 
+    def test_engine_receipt_tracks_only_its_products(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp)
+            game = build / "modern/game/Release/gamemd_x64.exe"
+            kit = build / "ffmpeg"
+            kit.mkdir()
+            unrelated = build / "modern/persistence/Release/yr_save_roundtrip_check.exe"
+            unrelated.parent.mkdir(parents=True)
+            unrelated.write_bytes(b"before")
+            expected = {game, game.with_name(game.name + ".verified.sha256"),
+                        build / "Release/yrpp_catalog_check.exe",
+                        build / "modern/game/shader-tool/Release/yr_build_raster_shaders.exe"}
+            for path in expected:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"checked")
+            self.assertEqual(set(pc.engine_outputs(build, "")), expected)
+            before = pc.evidence(pc.engine_outputs(build, ""))
+            unrelated.write_bytes(b"after")
+            self.assertEqual(before, pc.evidence(pc.engine_outputs(build, "")))
+            game.write_bytes(b"changed")
+            self.assertNotEqual(before, pc.evidence(pc.engine_outputs(build, "")))
+            expected.add(game.with_name("yr_ogg_stream_check.exe"))
+            self.assertEqual(set(pc.engine_outputs(build, kit)), expected)
+            (kit / "yr-static.txt").touch()
+            expected.add(game.with_name(game.name + ".ffmpeg-static.sha256"))
+            self.assertEqual(set(pc.engine_outputs(build, kit)), expected)
+            with self.assertRaises(FileNotFoundError):
+                pc.evidence(pc.engine_outputs(build, kit))
+
     def test_receipts_bind_success_to_inputs_and_all_outputs(self):
         calls = []
 
