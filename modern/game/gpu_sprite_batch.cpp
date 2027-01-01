@@ -2781,8 +2781,23 @@ void Publish_Commands(const Surface* source, const Rect& sourceRect, const Rect&
             published.commands.push_back(command.Wake_Area(destRect.X, destRect.Y,
                 destRect.X + destRect.Width, destRect.Y + destRect.Height));
         }
-        if (pending.actorPass != ECS::ActorPass::None)
+        if (pending.actorPass != ECS::ActorPass::None) {
             published.actors.Append(pending.actorPass, begin, published.commands.size(), published.projections.size());
+            if (pending.selection.motion && ECS::RenderMotion::active) {
+                const auto mode = command.mode;
+                const bool flat = mode == SceneRasterMode::Solid || mode == SceneRasterMode::GlyphMask ||
+                    mode == SceneRasterMode::GlyphAlpha || mode == SceneRasterMode::ExtensionArgb ||
+                    mode == SceneRasterMode::ParametricLine || mode == SceneRasterMode::MaskedLine;
+                const bool shape = mode == SceneRasterMode::IndexedSprite || mode == SceneRasterMode::Voxel ||
+                    mode == SceneRasterMode::LitSprite || mode == SceneRasterMode::ShadowSprite || Is_Blend(mode);
+                const bool positioned = pending.selection.phase != 255 && !command.Light_Only() &&
+                    !command.Ordered_RLE() && !command.Has_Wake() && !command.lightStride &&
+                    (pending.voxel || !command.voxelY);
+                ECS::RenderMotion::active->Emit(batch.motionTicket, pending.selection.motion, pending.actorPass,
+                    begin, published.commands.size(), command, (flat || shape) && positioned,
+                    shape && !Is_Hud_Art(command), pending.selection.phase);
+            }
+        }
         if (Is_Terrain(command.mode)) {
             // Terrain capture verifies that its Z/A pointers map to the planes copied above.
             ++published.terrain;
@@ -2898,6 +2913,11 @@ void Publish(Surface* dest, const Rect& destRect, const Surface* source, const R
         });
     }
     Publish_Overlays(destRect, plan->sidebar, published);
+    if (batch.motionTicket && ECS::RenderMotion::active)
+        ECS::RenderMotion::active->Publish(batch.motionTicket, published.MotionSource(),
+            dest == VisibleSurface && !batch.actorSources.mixed && !published.actors.Empty() &&
+            published.actors.CanDetach(ECS::WorldLifetime(), published.publication.Version(), published.terrain,
+                published.render.worldEnd, published.hudStart, published.voxels.size(), published.projections.size()));
     // The forwarding pass already proved one output command per leading
     // tile. No pixel, command or pointer comparison on the render thread.
     // A device may have missed several publications, so keep the same id
@@ -5142,7 +5162,7 @@ HRESULT PublishedScene::Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView 
                 hasPause ? pause.spare.get() : nullptr, hasPause ? Color_Box(pause.remaining) : ScenePlaneRect{}},
             radar,
             chrono ? chrono->Resolve(presenter) : ChronoView{}, view.camera,
-            usePasses ? &render : nullptr};
+            usePasses ? &render : nullptr, nullptr, hasPause ? MotionPublication{} : MovingScene()};
         return presenter.Submit_Sprite_Scene(input, indexed.Matches(tables) ? &indexed : nullptr, &settings);
     };
     Prepare_Bar(presenter.Retains_Sprite_Scene());
@@ -5169,6 +5189,8 @@ static void Finish_Sprite_Attempt(HRESULT result, std::uint64_t attempt,
         if (result == S_OK) published.changes = {0, attempt};
     }
     published.uploaded = result == S_OK;
+    if (auto* motion = ECS::RenderMotion::active)
+        motion->Uploaded(changed && published.uploaded ? published.MotionSource() : ECS::MotionPublication{});
     const auto count = published.commands.size();
     if (changed && result == S_OK) FrameCost::Add(FrameCost::SceneCommands, static_cast<unsigned>(count));
     Trace_Gpu_Path("scene", changed ? "submit" : "redraw", count, area, result);
@@ -6088,8 +6110,10 @@ static bool Capture_Shared_Row(const SpriteDraw& submission, const unsigned char
 static PendingDraw Bind_Pending(const SpriteRasterCommand& command, const ECS::SpriteView& draw,
     const SpriteTarget& output)
 {
-    return {command, {output.dest, output.destPixels, output.depth, output.alpha,
+    PendingDraw pending{command, {output.dest, output.destPixels, output.depth, output.alpha,
         draw.pitch, draw.depthStride, draw.alphaStride}};
+    pending.selection.phase = draw.depth.motionPhase;
+    return pending;
 }
 
 // Both live and prepared layouts own the same compact visible plane.
@@ -7087,6 +7111,9 @@ bool Try_Queue_Voxel(const SpriteDraw& submission, const VoxelProjectionInput& p
             draw.tint | (directional ? (dynamicShadowOpacity & 511u) << 16 : 0u),
             draw.mode == SceneRasterMode::LitSprite ? SceneRasterMode::Voxel : draw.mode, 0};
         auto pending = Bind_Pending(command, draw, output);
+        // A slope's lift mask and a factory/bridge's ground band are
+        // evaluated at the original footprint. Do not slide them off it.
+        if (!receiver.empty() || layout.groundRows) pending.selection.phase = 255;
         pending.voxel = std::move(voxel);
         batch.Queue(std::move(pending));
         if (hullImage) {

@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_slot_colors.h"
+#include "game/pause_footer.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game_exit.h"
@@ -4563,6 +4564,11 @@ BOOL CALLBACK ClassifyLayoutBand(HWND window, LPARAM lparam)
 	WinData *data = Find_Data(window);
 	if (data != NULL) {
 		HWND parent = GetParent(window);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// Match only the stock button's artwork. Keep separate draw state.
+		if (GetDlgCtrlID(window) == YR::PauseFooter::About && YR::PauseFooter::Button(parent) == window)
+			window = GetDlgItem(parent, YR::PauseFooter::Controls);
+#endif
 		if (FUN_00609BC0(parent, window)) {
 			data->LayoutBand = 1;
 			return TRUE;

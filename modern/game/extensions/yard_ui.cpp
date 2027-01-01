@@ -4,7 +4,7 @@
 #include "geometry.h"
 #include "yard_ui.h"
 #include "client_presentation.h"
-#include "loose_assets.h"
+#include "resource_files.h"
 #include "service_lookup.h"
 #include "companion_ui.h"
 #include "client_binding.h"
@@ -155,21 +155,13 @@ struct Panel {
                     art[i].assign(bytes.get(),bytes.get()+n);
             }
         };
-        const auto* fileApi=Lookup<YR_LooseAssetsV1>(YR_LOOSE_ASSETS_SERVICE,1);
-        const auto* priority=fileApi && fileApi->struct_size>=sizeof(YR_ArchivePriorityV1)?
-            reinterpret_cast<const YR_ArchivePriorityV1*>(fileApi):nullptr;
         NativeFolder loose(side);
         collect([&](const char* name,unsigned char* dst,int limit) {
-            if (priority && priority->base.begin && priority->base.read && priority->preferred) {
-                char path[96];
-                std::snprintf(path,sizeof path,"sidebar/%d/native/%s",side,name);
-                if (priority->preferred(path)) return 0;
-            }
             return loose.read(name,dst,limit);
         });
-        if (fileApi && fileApi->struct_size>=sizeof(YR_ArchiveAssetsV1)) {
-            const auto* reader=reinterpret_cast<const YR_ArchiveAssetsV1*>(fileApi);
-            if (reader->begin && reader->read) collect([&](const char* name,unsigned char* dst,int limit) {
+        const auto* reader=Lookup<YR_ResourceFilesV1>(YR_RESOURCE_FILES_SERVICE,1);
+        if (reader && reader->begin && reader->size && reader->read) {
+            collect([&](const char* name,unsigned char* dst,int limit) {
                 char path[96];
                 std::snprintf(path,sizeof path,"sidebar/%d/native/%s",side,name);
                 const int n=reader->read(path,dst,uint32_t(limit));

@@ -3,6 +3,7 @@
 
 #include "game/gpu_page_art.h"
 #include "game/coop_briefing.h"
+#include "game/pause_footer.h"
 #include "display/menu_paint.h"
 #include "draw.h"
 #include "resource_ids.h"
@@ -153,7 +154,7 @@ inline void Add_Pause_Control(PauseControls& bounds, int id, RECT rect)
     UnionRect(&bounds, &bounds, &rect);
     // Keep the description separate on Save. Load and Delete have no
     // edit field, so the list itself forms their lower band.
-    const bool upper = id == IDC_MSGBOX_TEXT || id == 1036 || id == IDC_MISSION_SAVE_LIST || id == -1;
+    const bool upper = id == YR::Spawn::CoopBriefingLabel || id == IDC_MSGBOX_TEXT || id == 1036 || id == IDC_MISSION_SAVE_LIST || id == -1;
     auto& band = upper ? bounds.upper : bounds.lower;
     UnionRect(&band, &band, &rect);
 }
@@ -186,6 +187,9 @@ inline bool Pause_Control_Area(HWND dialog, int type, PauseControls& controls)
     if (type == IDD_OPT_CTRL_SP || type == IDD_OPT_CTRL_MP) {
         // The scroll bar is inside the text bounds. Keep the software text
         // and bar visible through the DX11 background, including on refresh.
+        if (YR::PauseFooter::Button(dialog) &&
+            (!Include_Pause_Control(dialog, YR::PauseFooter::Version, controls) ||
+             !Include_Pause_Control(dialog, YR::PauseFooter::About, controls))) return false;
         HWND label = GetDlgItem(dialog, YR::Spawn::CoopBriefingLabel);
         return !label || !(GetWindowLong(label, GWL_STYLE) & WS_VISIBLE) ||
             Include_Pause_Control(dialog, YR::Spawn::CoopBriefingLabel, controls);

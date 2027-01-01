@@ -225,6 +225,8 @@ PREVIOUS = {
 # Digests of changed headers in the released kits. A digest only authorizes
 # replacement of the same file name, never arbitrary local changes.
 KIT_HISTORY = {
+    "render_pass.inc": ["266216e6d87503f7f05c97aa091464f00052fd9742fc478bc8be94a80e22ff4a"],
+    "render_api.h": ["4a9129367b960d6c6d332e6eb5b32794e0564c1bf7cb0910e3d018ef5e2cdc0a"],
     "weapon_policy.h": [
         "d91dc54f9007a10c8bfa0424077cf6c24d3a10a3154e48df714d9ad0b44e4d3f",
     ],
@@ -241,6 +243,7 @@ KIT_HISTORY = {
     "client_plans.h": ["0971888960d83fd3da1c0f3a234b0a98022fdcf7b6d309ab00faaac318a54ce4"],
     "achievement.h": ["c709aa218484fc5b24079bdffdfc93311ac7da272be9789d4c2b5924a99547bc"],
     "yrpp_c.h": [
+        "71297dc9779234909708fd8187600f7e0f4c89f7007db90ba4bb8daff4df0870",
         "6c9ad5104982026c1e22b16bf7a8b19c73494745abb6e17dbcad2b4d5ce7e37d",
         "c78e750c2d43af6978b6ebb2d002668e55e95a141e6ff01b5e466fbff7c28055", "85d35fc31ada6597c4cfaa61042233fae619b16698f3fb36cbfa99d730487eec", "953073704018c4defb1e4b627381e5bcc2dd8c9a8d3ef6913cc482d710896702",
     ],
@@ -345,6 +348,7 @@ KIT_HISTORY = {
         "43f613e190589315b2e803a0245959cc6df17562cbde57272d4c3b6d98e543af"
     ],
     "yrpp_catalog.hpp": [
+        "be5c0b98f0a8a686d94f8f61ea8d2043ae850dd18f609f5a00133d7123eaa665",
         "456313affd584c18dd58b592e82a8aa447df8a2b1a1c0c43ed83484e7d0e6722",
         "fd860dd3e964af99b67324548b1a80907201339bc39f0d0348f26e41a82a79fe",
         "d0b0ff9b6b4a40f18f0d1d6ed5fc409824d06c9f1fb6e6a2c2571a49d2ea412a",
@@ -352,6 +356,7 @@ KIT_HISTORY = {
         "ed2b35972b9b4a589faaa413c0921d242352953e766d91cf2df4806b39a27bc6"
     ],
     "yrpp_contracts.inc": [
+        "bc14976696c24c3f5faef622700f464e4a0ce1b81763d45376d60ec5c6580ca4",
         "39df7c5264dd2b19f1dd5c54b1fcdf95cfb5a088c403c66bf4267655e694ba45",
         "bbcdff00247489483849bb7abcd26875cf8113f3c0dd9253032d140ab7e06182",
         "0073d0943a10e9509bf5fadbccea06b3c77602f7e15809899dad91b4e3b485a5",

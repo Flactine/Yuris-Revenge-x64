@@ -10,6 +10,9 @@
 #include "game/spawn.h"
 #include "game/ares_csf.h"
 #include "game/coop_briefing.h"
+#include "game/pause_footer.h"
+#include "game/extensions/service_lookup.h"
+#include "msgbox.h"
 #include "game/save_preview.h"
 #include "resource_ids.h"
 extern int VideoModeWidth, VideoModeHeight, SidebarWidth;
@@ -287,6 +290,11 @@ static BOOL Game_Options_On_COMMAND(HWND window, WPARAM wparam)
 
 // FUNCTION: GAMEMD 0x004F11B0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static const YR_PauseInfoV1* Pause_Info()
+{
+	return GameExtensions::Lookup<YR_PauseInfoV1>(YR_PAUSE_INFO_SERVICE, 1);
+}
+
 static void Add_Coop_Briefing(HWND window, WORD resource)
 {
 	const auto* cfg = YR::Spawn::Current();
@@ -310,8 +318,26 @@ BOOL CALLBACK Game_Options_Dialog_Proc(HWND window, UINT message, WPARAM wparam,
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (DialogData::Handle_Close_Command(window, message, wparam, 0x686)) return TRUE;
 	// Register the label with the normal owner-drawn controls.
-	if (message == WM_INITDIALOG && lparam) Add_Coop_Briefing(window, *reinterpret_cast<const WORD*>(lparam));
+	if (message == WM_INITDIALOG && lparam) {
+		Add_Coop_Briefing(window, *reinterpret_cast<const WORD*>(lparam));
+		YR::PauseFooter::Add(window, Pause_Info());
+	}
+	if (message == WM_NCDESTROY) RemovePropA(window, YR::PauseFooter::Property);
+	if (message == WM_COMMAND && YR::PauseFooter::Click(window, wparam, lparam)) {
+		if (const auto* info = Pause_Info(); YR::PauseFooter::Valid(info)) {
+			// The modal pump may close the menu. Never retain plugin storage across it.
+			const auto text = *info;
+			EnableWindow(window, FALSE);
+			WWMessageBox(text.title).Process(text.message, text.back, nullptr, nullptr);
+			if (IsWindow(window) && YR::PauseFooter::Button(window) == reinterpret_cast<HWND>(lparam)) {
+				EnableWindow(window, TRUE);
+				SetFocus(reinterpret_cast<HWND>(lparam));
+			}
+		}
+		return TRUE;
+	}
 	INT_PTR rc = UI::StandardDialogProc(window, message, wparam, lparam);
+	if (message == WM_INITDIALOG) YR::PauseFooter::Finish(window, Pause_Info());
 #else
 	BOOL rc = UI::StandardWndProc(window, message, wparam, lparam);
 #endif

@@ -21,7 +21,8 @@ using Microsoft::WRL::ComPtr;
 struct SceneEffects {
     UINT world[4]; float intensity, exposure; UINT debug, enabled, visibility, waterEnabled;
     int x, y; float time, waves, reflection; UINT daylight;
-    float relief, ao, clouds, clock, rayX, rayY, sunlight, pad;
+    float relief, ao, clouds, clock, rayX, rayY, sunlight;
+    UINT hasMotionInk;
     ScenePlaneRect halo;
 };
 static_assert(sizeof(SceneEffects) == 112);
@@ -293,18 +294,34 @@ bool Dx11FrameRenderer::Draw(ID3D11DeviceContext& context, ID3D11RenderTargetVie
     return true;
 }
 
+bool Dx11FrameRenderer::Prepare_Motion(ID3D11Device& device)
+{
+    if (!triedMotion) {
+        triedMotion = true;
+        Programs::Code code;
+        if (SUCCEEDED(code.Load(Programs::MotionScene)))
+            device.CreatePixelShader(code.data(), code.size(), nullptr, motionPixelShader.GetAddressOf());
+    }
+    return motionPixelShader != nullptr;
+}
+
 bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
     UINT clientWidth, UINT clientHeight, ID3D11ShaderResourceView& pixels,
     UINT sceneWidth, UINT sceneHeight, const BattlePresentation& layout,
     ID3D11ShaderResourceView* bloom, RECT bloomWorld, float bloomIntensity, ID3D11ShaderResourceView* emissionMask,
     float exposure, unsigned debug, ID3D11ShaderResourceView* visibility,
     ID3D11ShaderResourceView* water, WaterView camera, ID3D11ShaderResourceView* reflectionRows,
-    ScenePlaneRect bloomBounds, FrameSceneColor color) const
+    ScenePlaneRect bloomBounds, FrameSceneColor color, MotionTiles tiles) const
 {
     if (!spritePixelShader || !spriteDimensions || !clientWidth || !clientHeight
         || !sceneWidth || !sceneHeight) return false;
     if (color != FrameSceneColor::RGB565 && color != FrameSceneColor::BGRA8) return false;
     const bool bgra8 = color == FrameSceneColor::BGRA8;
+    if (tiles) {
+        if (!motionPixelShader || (bgra8 && !tiles.high) ||
+            (tiles.world && bgra8 && !tiles.world.high)) return false;
+        visibility = tiles.visibility;
+    }
     // Both formats use the same postprocessing constants. Without b1 even
     // neutral effects would read undefined state; leave the target untouched.
     if (!bloomDimensions) return false;
@@ -316,9 +333,11 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     // Ground relief also uses the material plane. Only actual water needs
     // the wave and reflection code. The general program covers either case.
     const bool dry = !water || !camera.enabled;
-    context.PSSetShader(dry && dryPixelShader ? dryPixelShader.Get() : spritePixelShader.Get(), nullptr, 0);
+    context.PSSetShader(tiles ? motionPixelShader.Get() :
+        dry && dryPixelShader ? dryPixelShader.Get() : spritePixelShader.Get(), nullptr, 0);
     context.PSSetConstantBuffers(0, 1, spriteDimensions.GetAddressOf());
-    auto* input = &pixels;
+    const bool replay = tiles && tiles.world;
+    auto* input = replay ? (bgra8 ? tiles.world.high : tiles.world.base) : &pixels;
     context.PSSetShaderResources(0, 1, &input);
     // Debug views and non-unit exposure can affect pixels outside the halo.
     if (exposure != 1.f || debug || bloomBounds.left >= bloomBounds.right ||
@@ -341,12 +360,14 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
         reflectionRows ? camera.reflection : 0.f, camera.daylight,
         detail && water ? camera.surface.relief : 0.f, detail && water ? camera.surface.ao : 0.f,
         detail ? camera.surface.Clouds()*camera.sunStrength : 0.f, camera.cloudTime,
-        camera.rayX, camera.rayY, camera.sunStrength, 0, bloomBounds};
+        camera.rayX, camera.rayY, camera.sunStrength, UINT(replay), bloomBounds};
     if (bloomDimensions) context.UpdateSubresource(bloomDimensions.Get(), 0, nullptr, &parameters, 0, 0);
     context.PSSetConstantBuffers(1, 1, bloomDimensions.GetAddressOf());
     ID3D11ShaderResourceView* effects[]{bloom, emissionMask, visibility, water,
-        detail ? ground.field.Get() : nullptr, reflectionRows};
-    const UINT effectCount = reflectionRows ? 6 : (detail ? 5 : 4);
+        detail ? ground.field.Get() : nullptr, reflectionRows, tiles.map,
+        bgra8 ? tiles.high : tiles.normal, tiles.water, tiles.emission, tiles.mirrors,
+        tiles.world.receivers, tiles.world.ink};
+    const UINT effectCount = replay ? ARRAYSIZE(effects) : tiles ? 11 : reflectionRows ? 6 : (detail ? 5 : 4);
     context.PSSetShaderResources(1, effectCount, effects);
     ID3D11SamplerState* filters[]{detail ? ground.wrap.Get() : nullptr, bloomClamp.Get()};
     const UINT filterCount = bloom ? 2 : (detail ? 1 : 0);
@@ -358,7 +379,7 @@ bool Dx11FrameRenderer::Draw_Sprite_Scene(ID3D11DeviceContext& context, ID3D11Re
     VxlBench::ProjectionTiming::MarkOutput(context);
 #endif
     // A subsequent sprite batch writes the same buffers as compute UAVs.
-    ID3D11ShaderResourceView* emptyViews[7]{};
+    ID3D11ShaderResourceView* emptyViews[ARRAYSIZE(effects) + 1]{};
     context.PSSetShaderResources(0, effectCount + 1, emptyViews);
     ID3D11SamplerState* emptyFilters[2]{};
     if (filterCount) context.PSSetSamplers(0, filterCount, emptyFilters);

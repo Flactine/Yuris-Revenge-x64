@@ -58,7 +58,9 @@ namespace NetworkProtocol {
 // C7: player auto-repair, self effects after in-place conversion, and
 // matching underwater attack orders to the selected unit's weapon.
 // C8: armed repair buildings acquire damaged allies out to weapon range.
-inline constexpr std::int32_t Version = 0x640700C8;
+// C9: moving units unlink their original cell and bridge layer before
+// changing occupancy. This can affect the outcome of a path search.
+inline constexpr std::int32_t Version = 0x640700C9;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

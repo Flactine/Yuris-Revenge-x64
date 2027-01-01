@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "dx11_world_ink.inc"
 R"(
 cbuffer World : register(b0) {
     uint4 header;
@@ -17,6 +18,21 @@ StructuredBuffer<uint> original : register(t0);
 StructuredBuffer<uint> overlay : register(t1);
 StructuredBuffer<uint> original888 : register(t2);
 RWStructuredBuffer<uint> result : register(u0);
+RWStructuredBuffer<uint> detached : register(u1);
+RWStructuredBuffer<uint> pageOrigins : register(u2);
+StructuredBuffer<uint4> pageList : register(t3);
+
+// Internal only. Each bit represents visible input changes in a 32x32
+// block. Stack bits vertically so a long reflection needs very few reads.
+uint Columns() { return (extent.x + 31u) >> 5u; }
+void MarkChange(uint2 p) {
+    uint at = (p.y >> 10u)*Columns() + (p.x >> 5u);
+    InterlockedOr(pageOrigins[at], 1u << ((p.y >> 5u) & 31u));
+}
+void ReplaceVisible(uint i, uint value, inout uint difference) {
+    [branch] if (options & 2048u) difference |= result[i] ^ value;
+    result[i] = value;
+}
 
 [numthreads(8, 8, 1)]
 void Filter(uint2 p : SV_DispatchThreadID) {
@@ -86,6 +102,11 @@ void Shadow(uint2 p : SV_DispatchThreadID) {
         float3 cut = 0;
         [unroll] for (uint k = 0; k < 2; ++k) {
             uint slot = at + 2*k*pixels;
+#ifdef RETAIN_INPUT
+            // Never give a program an SRV of the two private source pairs.
+            // A later shadow trace needs both unmodified contributions.
+            slot += 2u*pixels;
+#endif
             uint rgb = result[slot];
             [branch] if (rgb) cut += Decode(rgb) * Blocked(p, result[slot+pixels], i, pixels);
         }
@@ -93,38 +114,118 @@ void Shadow(uint2 p : SV_DispatchThreadID) {
         loss = uint(255.0 * (1.0 - float(reduced.x+reduced.y+reduced.z) /
             float(energy.x+energy.y+energy.z)) + 0.5);
     }
-    result[at] = (reduced.r << 20) | (reduced.g << 10) | reduced.b;
+    uint pair = (reduced.r << 20) | (reduced.g << 10) | reduced.b;
+#ifdef RETAIN_INPUT
+    // A blocker inside a page can change a receiver far outside it. Only
+    // published irradiance and loss affect the dirty map, never source XY.
+    [branch] if (options & 2048u)
+        if (pair != result[at] || loss != result[at+pixels]) MarkChange(p);
+#endif
+    result[at] = pair;
     result[at + pixels] = loss;
 }
 
-[numthreads(8, 8, 1)]
+[numthreads(8,8,1)]
 void Resolve(uint2 p : SV_DispatchThreadID) {
     if (any(p >= extent)) return;
     uint i = p.x + p.y * extent.x;
     uint packed = result[inputBase + i];
     bool eligible = (packed >> 16u) != 0u;
-#ifdef LAST_PASS
+    uint ink = eligible ? overlay[i] : 0u;
+#if defined(LAST_PASS) || defined(RETAIN_INPUT)
     uint base = original[i];
     if (eligible) base = (base & 0xffff0000u) | (packed & 65535u);
-    if (inputBase && !eligible) result[i] = original888[i];
 #else
     uint base = packed;
 #endif
-    uint ink = overlay[i];
-    uint a = ink >> 24u;
-    if (eligible && a) {
-        uint3 rgb = (ink >> uint3(16, 8, 0)) & 255u;
-        uint3 limits = uint3(31, 63, 31);
-        uint3 before = (packed >> uint3(11, 5, 0)) & limits;
-        uint3 outRGB = (before * (255u - a) * 255u + rgb * limits * a + 32512u) / 65025u;
-        base = (base & 0xffff0000u) | (outRGB.r << 11) | (outRGB.g << 5) | outRGB.b;
-        if (inputBase) {
-            uint hi = result[i];
-            uint3 full = (hi >> uint3(16,8,0)) & 255u;
-            full = (full * (255u-a) + rgb*a + 127u) / 255u;
-            result[i] = (hi & 0xff000000u) | (full.r<<16) | (full.g<<8) | full.b;
+#ifdef RETAIN_INPUT
+    // A sampler may update the filtered input later. Keep the original
+    // presentation (including markers and HUD) on an independent resource.
+    detached[inputBase + i] = WorldInk(base, ink, false);
+    if (inputBase) detached[i] = WorldInk(eligible ? result[i] : original888[i], ink, true);
+#else
+    result[inputBase + i] = WorldInk(base, ink, false);
+    if (inputBase) {
+#ifdef LAST_PASS
+        if (!eligible) result[i] = original888[i];
+#endif
+        if (ink >> 24u) result[i] = WorldInk(result[i], ink, true);
+    }
+#endif
+}
+
+// Host-only. Two 8x8 groups own one 16x8 page. The private input planes
+// have the same logical layout as a scene, with a compact pixel stride.
+// t0 and t1 are unfiltered here. Both are unbound before program dispatch.
+[numthreads(8,8,1)]
+void PatchWorld(uint3 id : SV_DispatchThreadID) {
+    uint2 top = pageList[id.z].xy;
+    uint2 p = top + id.xy;
+    if ((options & 1024u) && !any(id.xy)) pageOrigins[id.z] = top.x | (top.y << 16u);
+    if (any(p < first) || any(p >= last)) return;
+    uint pixels = extent.x * extent.y;
+    uint i = p.y*extent.x + p.x;
+    uint pitch, stride;
+    original.GetDimensions(pitch,stride);
+    uint j = id.z*128u + id.y*16u + id.x;
+    uint tag = j + (inputBase ? pitch : 0u);
+    uint kind = overlay[tag];
+    bool visible = kind != 0u;
+    uint change = 0u;
+    ReplaceVisible(inputBase+i, visible ? (kind << 16u) | (original[j] & 65535u) : 0u, change);
+    if (inputBase) ReplaceVisible(i, visible ? overlay[j] : 0u, change);
+    if (options & 32u) {
+        tag += pitch;
+        ReplaceVisible(inputBase+pixels+i, visible ? overlay[tag] : 0u, change);
+    }
+    if (layerBase) {
+        tag += pitch;
+        ReplaceVisible(layerBase+i, visible ? overlay[tag] : 0u, change);
+        ReplaceVisible(layerBase+pixels+i, visible ? overlay[tag+pitch] : 0u, change);
+    }
+    if (shadowBase) {
+        // Four raw words are private. Only Shadow's two filtered words
+        // immediately before them are in the public SRV.
+        [unroll] for (uint k=0; k<4; ++k)
+            result[shadowBase+(2u+k)*pixels+i] = visible ? overlay[tag+(2u+k)*pitch] : 0u;
+    }
+    if (change) MarkChange(p);
+    // Point-local programs leave every untouched native ink pixel intact.
+    if (options & 1024u) detached[i] = 0u;
+}
+
+cbuffer Footprint : register(b3) { uint reach; };
+AppendStructuredBuffer<uint> affected : register(u3);
+
+// Consider each output page once, regardless of how many inputs it shares
+// with other pages. The output's declared *read* box is intentionally
+// asymmetric (e.g. reflections can read far upwards, not downwards).
+[numthreads(8,8,1)]
+void GatherWorldPages(uint2 id : SV_DispatchThreadID) {
+    uint2 top = id * uint2(16,8);
+    uint2 end = top + uint2(15,7);
+    if (any(top >= last) || any(end < first)) return;
+    uint4 distance = (reach >> uint4(0,8,16,24)) & 255u;
+    uint2 a = (max(top, distance.xy) - distance.xy) >> 5u;
+    uint2 b = min(end + distance.zw, extent - 1u) >> 5u;
+    [loop] for (uint row = a.y >> 5u; row <= (b.y >> 5u); ++row) {
+        uint bits = row == (a.y >> 5u) ? (0xffffffffu << (a.y & 31u)) : 0xffffffffu;
+        if (row == (b.y >> 5u)) bits &= 0xffffffffu >> (31u - (b.y & 31u));
+        [loop] for (uint x = a.x; x <= b.x; ++x) {
+            if (original[row * Columns() + x] & bits) {
+                affected.Append(top.x | (top.y << 16u));
+                return;
+            }
         }
     }
-    result[inputBase + i] = base;
+}
+
+// Keep the normal transparent-output guarantee even if a shader chooses
+// to omit a write on the newly exposed ground. Count stays GPU-resident.
+[numthreads(8,8,1)]
+void ClearWorldPages(uint3 id : SV_DispatchThreadID) {
+    uint xy = original[id.z];
+    uint2 p = uint2(xy & 65535u, xy >> 16u) + id.xy;
+    if (all(p < extent)) result[p.y * extent.x + p.x] = 0u;
 }
 )"

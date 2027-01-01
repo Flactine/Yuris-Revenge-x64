@@ -13253,7 +13253,9 @@ off:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void AresSensorCoverage(Cell center, int radius, HousesType house, bool add, bool disguise)
 {
-	if (unsigned(house) >= 24 || radius <= 0) return;
+	// Delete_All_Objects retires the whole cell array. Earlier objects may
+	// already be gone and no sensor state survives this pass.
+	if (YR::Common::Engine::MapDisposal::Active() || unsigned(house) >= 24 || radius <= 0) return;
 	const int extent = radius > MAP_CELL_W + MAP_CELL_H ? MAP_CELL_W + MAP_CELL_H : radius;
 	const int x0 = MAX(0, center.X - extent + 1), x1 = MIN(int(MAP_CELL_W), center.X + extent);
 	const int y0 = MAX(0, center.Y - extent + 1), y1 = MIN(int(MAP_CELL_H), center.Y + extent);

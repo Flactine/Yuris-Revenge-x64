@@ -171,8 +171,11 @@ std::uint64_t __cdecl Install(const YR_RenderPassDescV1* desc) noexcept
 {
     auto& r = registry;
     if (!N::OnSimulationThread() || !r.connecting || r.installed || r.busy || r.count == r.slots.size() ||
-        !desc || desc->struct_size < sizeof(*desc) || !desc->key || desc->reserved ||
-        !ValidInputs(desc->inputs & ~(YR_RENDER_SEASONAL_ART | YR_RENDER_WEATHER_PANEL)) ||
+        !desc || desc->struct_size < sizeof(*desc) || !desc->key ||
+        ((desc->reserved != 0) != ((desc->inputs & YR_RENDER_REGIONAL) != 0)) ||
+        (desc->reserved && (desc->inputs & YR_RENDER_PIXEL_LOCAL)) ||
+        !ValidInputs(desc->inputs & ~(YR_RENDER_SEASONAL_ART | YR_RENDER_WEATHER_PANEL |
+            YR_RENDER_PIXEL_LOCAL | YR_RENDER_REGIONAL)) ||
         ((desc->inputs & (YR_RENDER_SEASONAL_ART | YR_RENDER_WEATHER_PANEL)) &&
             (seasonalClock.owner || weatherPanel.owner)) ||
         !ComputeContainer(static_cast<const unsigned char*>(desc->bytecode), desc->byte_count)) return 0;
@@ -213,6 +216,8 @@ std::uint64_t __cdecl Install(const YR_RenderPassDescV1* desc) noexcept
         if (!++nextHandle) ++nextHandle;
         p->handle = nextHandle;
         p->inputs = desc->inputs & RenderInputMask;
+        p->margins = desc->reserved;
+        p->pixelLocal = (desc->inputs & YR_RENDER_PIXEL_LOCAL) != 0;
         if (desc->inputs & YR_RENDER_SEASONAL_ART) {
             candidate.owner = p->handle;
             seasonalClock = std::move(candidate);

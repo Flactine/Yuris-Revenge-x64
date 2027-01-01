@@ -25,6 +25,7 @@
 #include "game/ground_view.h"
 #include "game/ecs/tactical_markers.h"
 #include "game/ecs/building_view.h"
+#include "game/ecs/render_motion.h"
 #include "globals.h"
 #include "game/draw_projection.h"
 #include "game/render_effect.h"
@@ -823,6 +824,9 @@ void ObjectClass::Mark_For_Redraw(void)
 bool ObjectClass::Limbo(void)
 {
 	if (GameActive && !IsInLimbo) {
+#if defined(YR_X64_DX11)
+		if (auto* motion = YR::ECS::RenderMotion::active) motion->Remove(ID);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (IsFalling && Is_Foot()) GameExtensions::Battle::Descent(*static_cast<FootClass*>(this),false);
 #endif
@@ -1718,6 +1722,10 @@ void Store_Object_Height(ObjectClass& object, int height, bool relative)
 		YR::ECS::BuildingPositionChanged(Buildings, &object);
 #endif
 	YR::ECS::SpatialWrite{object.Position}.Height(height);
+#if defined(YR_X64_DX11)
+	if (auto* motion = YR::ECS::RenderMotion::active)
+		motion->Write(object.ID, object.Position, object.IsOnBridge);
+#endif
 	if (marked) object.Mark(MARK_DOWN);
 }
 }
@@ -2059,6 +2067,8 @@ void ObjectClass::Set_Coord(Coord const & coord)
 	if (changed && kind == RTTI_AIRCRAFT && IsDown && !IsInLimbo)
 		ObjectClass::Mark_For_Redraw();
 #if defined(YR_X64_DX11)
+	if (changed && YR::ECS::RenderMotion::active)
+		YR::ECS::RenderMotion::active->Write(ID, Position, IsOnBridge);
 	// A limbo/marked-up building will invalidate when it enters the map.
 	if (changed && kind == RTTI_BUILDING && IsDown) YR::ECS::BuildingPositionChanged(Buildings, this);
 #endif

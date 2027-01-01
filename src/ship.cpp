@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+#include "game/ecs/render_motion.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/battle_scene.h"
 #endif
@@ -582,6 +585,9 @@ void STDMETHODCALLTYPE ShipLocomotionClass::Unlimbo(void)
 // FUNCTION: GAMEMD 0x0069FC10
 boolean STDMETHODCALLTYPE ShipLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	const YR::ECS::RenderMotion::Movement movementStep(LinkedTo);
+#endif
 	Set_Slope(LinkedTo->Get_Cell_Ptr()->Ramp);
 
 	if (TrackNumber != -1 && IsDriving) {

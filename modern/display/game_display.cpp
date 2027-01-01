@@ -5,6 +5,9 @@
 #include "cpu_presenter.h"
 #include "tutorial_layer.h"
 #include "battle_overlay_frame.h"
+#include "battle_samples.h"
+#include "game/render_clock.h"
+#include "game/ecs/render_motion.h"
 #include "cursor_motion.h"
 #include "vxl_benchmark.h"
 #include "device_recovery.h"
@@ -44,6 +47,7 @@
 #include <wrl/client.h>
 
 void Trace_Startup(const char* stage, HRESULT result);
+extern HANDLE DAT_00B78168;
 
 namespace YR::Display {
 namespace {
@@ -127,6 +131,7 @@ public:
     }
 
     BattleCapture::OutputStamp Source() const noexcept { return source; }
+    BattleOverlayExchange::Ticket Layers() const noexcept { return overlay; }
 
     bool Dispatch(BattlePaint& pending) noexcept
     {
@@ -167,6 +172,21 @@ struct GameDisplay {
     CpuPresenter cpu;
     SpriteDetail::WorldGeometry geometry;
     BattleOverlayExchange overlayFrame;
+    struct Samples {
+        unsigned rate{}, tick{};
+        std::uint64_t ticket{}, revision{};
+        BattleOverlayEpoch epoch{};
+        BattleOverlayExchange::Ticket layers{};
+        Dx11Presenter::SampleSource scene{};
+        SIZE logical{}, client{};
+        int x{}, y{};
+        unsigned width{}, height{};
+        std::uint64_t armed{}, captured{}, attempted{}, shown{}, unchanged{}, busy{}, interrupted{};
+        std::uint64_t moved{}, units{}, pages{}, refs{}, uploads{}, reuse{}, refused{};
+        std::uint64_t held{}, projectionBytes{};
+        std::uint64_t worldReplays{}, localReplays{}, regionalReplays{}, worldPixels{}, worldBlocked{};
+        bool fixedActors{};
+    } samples;
     // One submitted world plus its overlays. The simulation is free to
     // advance, but a second submission cannot overtake this ticket.
     struct PendingBattle : BattlePaint {
@@ -583,7 +603,25 @@ HRESULT Compose_Battle(GameDisplay& game, BattlePaint& paint, PendingSceneCompos
                 ++game.overlays.moved;
                 YR_VXL_ADD(cursor_latched, 1);
             }
-            return Draw_Cursor_Layer(game, latest, size);
+            const auto pointer = Draw_Cursor_Layer(game, latest, size);
+            auto& s = game.samples;
+            // Record only a detached battle image produced by this tick.
+            // Capture does not imply Present. The wait rechecks both receipts.
+            if (s.ticket && !s.layers && pointer == S_OK && s.epoch == OverlayEpoch() &&
+                paint.Source() == battleCapture.Output() && paint.Source().pixels.revision == s.revision) {
+                s.scene = game.presenter.Sample_Source(s.tick);
+                if (s.scene) {
+                    s.layers = paint.Layers();
+                    s.logical = size;
+                    s.client = client;
+                    s.x = latest.x;
+                    s.y = latest.y;
+                    s.width = latest.width;
+                    s.height = latest.height;
+                    ++s.captured;
+                }
+            }
+            return pointer;
         });
     if (result == S_OK) {
         ++game.overlays.released;
@@ -1238,6 +1276,8 @@ void Client_Size_Changed() noexcept
 
 bool Game_Display_Owner() noexcept { return Display_Thread(); }
 
+#include "battle_samples.inc"
+
 void Cover_Battle_Presentation() noexcept
 {
     if (!Display_Thread() || !display.window || stopping || stopPending) return;
@@ -1299,6 +1339,7 @@ HRESULT Start_Game_Display(HWND window, int width, int height, RenderMode mode,
     display.deferBattle = !display.cpu.Active() && pipeline.deferred;
     display.overlap.crossTick = display.deferBattle && pipeline.crossTick;
     display.overlap.doubleFrame = display.overlap.crossTick && pipeline.doubleFrame;
+    display.samples.rate = display.deferBattle && UseSealedFrame() ? Read_Sample_Rate() : 0;
     display.hardware.Schedule(GetTickCount64(), display.presenter.Uses_Warp());
     wchar_t menu[2]{};
     const DWORD configured = GetEnvironmentVariableW(L"YR_X64_GPU_MENU", menu, 2);
@@ -2062,6 +2103,29 @@ void Stop_Game_Display() noexcept
     display.queuedOutputTicket = 0;
     display.deferBattle = false;
     display.overlap.crossTick = display.overlap.doubleFrame = false;
+    const auto& samples = display.samples;
+    if (samples.rate) {
+        DebugLog::Write("world-samples: hz=%u armed=%llu captured=%llu attempted=%llu shown=%llu "
+            "unchanged=%llu busy=%llu interrupted=%llu",
+            samples.rate, samples.armed, samples.captured, samples.attempted, samples.shown,
+            samples.unchanged, samples.busy, samples.interrupted);
+        DebugLog::Write("world-motion-display: shown=%llu actors=%llu rasterTiles=%llu rangeRefs=%llu "
+            "uploadBytes=%llu reused=%llu refused=%llu held=%llu projectionBytes=%llu "
+            "worldReplays=%llu localReplays=%llu regionalReplays=%llu worldPixelBudget=%llu worldBlocked=%llu",
+            samples.moved, samples.units, samples.pages, samples.refs, samples.uploads,
+            samples.reuse, samples.refused, samples.held, samples.projectionBytes,
+            samples.worldReplays, samples.localReplays, samples.regionalReplays, samples.worldPixels, samples.worldBlocked);
+    }
+    if (ECS::renderMotion) {
+        const auto& m = ECS::renderMotion->Counts();
+        DebugLog::Write("world-motion: tracked=%llu collisions=%llu invalidated=%llu discontinuous=%llu "
+            "changed=%llu ready=%llu samples=%llu maxAxis=%.3f grouped=%llu rejected=%llu "
+            "groupSamples=%llu pixelMoves=%llu",
+            m.tracked, m.collisions, m.invalidated, m.discontinuous, m.changed, m.ready, m.samples, m.maxOffset,
+            m.grouped, m.rejected, m.groupSamples, m.pixelMoves);
+        ECS::renderMotion.reset();
+    }
+    display.samples = {};
     display.overlap.offer = {};
     display.gpuMenu = false;
     framePending.store(false, std::memory_order_relaxed);

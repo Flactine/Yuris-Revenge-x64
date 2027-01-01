@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ui_tutorial_runtime.h"
 #include "ui_tutorial_layout.h"
+#include "pause_footer.h"
 #include "display/cpu_presenter.h"
 #include <commctrl.h>
 #include <cstdio>
@@ -253,6 +254,47 @@ HWND createDialog(HMODULE data,HWND host,int id){
     REQUIRE(!IsWindowVisible(dialog)); // hidden parent
     return dialog;
 }
+void pauseFooter(HWND host,HMODULE data) {
+    using namespace YR::PauseFooter;
+    const YR_PauseInfoV1 info{sizeof(YR_PauseInfoV1),L"Test v1",L"About",L"Test credits",L"Back"};
+    for(int id:{181,255,3002}) {
+        HWND dialog=createDialog(data,host,id);
+        Add(dialog,nullptr);
+        auto invalid=info;
+        --invalid.struct_size;
+        Add(dialog,&invalid);
+        invalid=info;
+        for(auto& c:invalid.title)c=L'x';
+        Add(dialog,&invalid);
+        REQUIRE(!Button(dialog)&&!GetDlgItem(dialog,Version));
+        Add(dialog,&info);
+        HWND button=Button(dialog),label=GetDlgItem(dialog,Version);
+        REQUIRE(button&&label&&button==GetDlgItem(dialog,About));
+        Add(dialog,&info);
+        REQUIRE(button==Button(dialog)&&label==GetDlgItem(dialog,Version));
+        for(int width:{640,800,1920}) {
+            int height=width==640?480:width==800?600:1080;
+            REQUIRE(MoveWindow(dialog,0,0,width,height,FALSE));
+            REQUIRE(MoveWindow(GetDlgItem(dialog,Help),8,height-25,360,18,FALSE));
+            REQUIRE(MoveWindow(GetDlgItem(dialog,Controls),width-162,100,160,34,FALSE));
+            Finish(dialog,&info);
+            RECT a{},b{},h{},c{};
+            REQUIRE(Button(dialog)&&GetWindowRect(label,&a)&&GetWindowRect(button,&b));
+            REQUIRE(GetWindowRect(GetDlgItem(dialog,Help),&h)&&GetWindowRect(GetDlgItem(dialog,Controls),&c));
+            REQUIRE(a.left>=h.left&&a.right<b.left&&a.top==b.top&&a.bottom==b.bottom&&
+                b.bottom<h.top&&b.right<=c.left&&b.right-b.left==c.right-c.left&&b.bottom-b.top==34);
+        }
+        REQUIRE(Click(dialog,MAKEWPARAM(About,BN_CLICKED),LPARAM(button)));
+        REQUIRE(!Click(dialog,MAKEWPARAM(About,BN_CLICKED),LPARAM(label)));
+        REQUIRE(!Click(dialog,MAKEWPARAM(About,BN_CLICKED),0));
+        EnableWindow(dialog,FALSE);
+        REQUIRE(!Click(dialog,MAKEWPARAM(About,BN_CLICKED),LPARAM(button)));
+        RemovePropA(dialog,Property);
+        REQUIRE(DestroyWindow(dialog));
+    }
+    std::puts("PASS pause footer on SP, internet and MP templates, 640/800/1920, validation and command routing");
+}
+
 void walkthrough(HWND host,const wchar_t* file,HMODULE data){
     Guide g;
     Config config;
@@ -345,6 +387,7 @@ int wmain(int count,wchar_t** args) {
         data=LoadLibraryExW(args[2],nullptr,LOAD_LIBRARY_AS_DATAFILE|LOAD_LIBRARY_AS_IMAGE_RESOURCE);
         REQUIRE(data);
     }
+    if(data) pauseFooter(window,data);
     walkthrough(window,args[1],data);
     if(data)REQUIRE(FreeLibrary(data));
     REQUIRE(DestroyWindow(window));

@@ -160,7 +160,15 @@ int wmain(int argc, wchar_t** argv)
     CHECK(!pass->install(&desc) && !requestedRenderInputs);
     desc.inputs = YR_RENDER_SHADOWED_LIGHT | YR_RENDER_SURFACES;
     CHECK(!pass->install(&desc) && !requestedRenderInputs);
-    desc.inputs = RenderInputMask;
+    desc.inputs = 0x80000000u | YR_RENDER_PIXEL_LOCAL;
+    CHECK(!pass->install(&desc) && !requestedRenderInputs);
+    desc.inputs = RenderInputMask | YR_RENDER_REGIONAL;
+    CHECK(!pass->install(&desc) && !requestedRenderInputs);
+    desc.reserved = YR_RenderMargins(16,226,16,32);
+    desc.inputs |= YR_RENDER_PIXEL_LOCAL;
+    CHECK(!pass->install(&desc) && !requestedRenderInputs);
+    desc.reserved = 0;
+    desc.inputs = RenderInputMask | YR_RENDER_PIXEL_LOCAL;
     const auto occupied = +[](const N::ScenarioNotice&) noexcept {};
     CHECK(N::ObserveScenario(27, occupied));
     CHECK(!pass->install(&desc) && !prepareWorldPasses && !requestedRenderInputs);
@@ -196,6 +204,7 @@ int wmain(int argc, wchar_t** argv)
     }
     CHECK(probe.calls == 3 && submission.passes[0].program->dxbc == first->dxbc);
     CHECK(submission.passes[0].parameters.words[5] == 7);
+    CHECK(submission.passes[0].program->pixelLocal && submission.passes[0].Inputs() == RenderInputMask);
     CHECK(renderScenario == 41);
     { N::Engine::Transition rejected(N::Phase::Loading); }
     CHECK(renderScenario == 41);

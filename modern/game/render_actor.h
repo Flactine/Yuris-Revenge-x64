@@ -6,6 +6,7 @@
 #include "ecs/foreground_view.h"
 #include "ecs/parallel.h"
 #include "ecs/visible_draw.h"
+#include "ecs/render_motion.h"
 #include "view_cull.h"
 #include "building.h"
 #include "scenario.h"
@@ -113,6 +114,10 @@ public:
         live = TargetTracker.Count();
         frame = {view, ref.generation, tick, x, y, w, h};
         draw = {&frame, pass};
+        if (auto* motion = ECS::RenderMotion::active; motion && liveSlot && record && !site &&
+            actor.House == PlayerPtr && (ref.kind == RTTI_UNIT || ref.kind == RTTI_INFANTRY ||
+            ref.kind == RTTI_AIRCRAFT))
+            draw.motion = motion->Offer(*record, pass);
         active = this;
         // A retained tile belongs to the terrain stream, not to this
         // tick's transient actor suffix. Do not inherit an outer marker.

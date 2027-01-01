@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+#include "game/ecs/render_motion.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
 #include "game/extensions/yrpp_a_choices.h"
@@ -121,6 +124,9 @@ CoordStruct STDMETHODCALLTYPE WalkLocomotionClass::Head_To_Coord(void)
 // FUNCTION: GAMEMD 0x0075AC80
 boolean STDMETHODCALLTYPE WalkLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	const YR::ECS::RenderMotion::Movement movementStep(LinkedTo);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (GameExtensions::Battle::Enabled(YR_B_WAKE) && LinkedTo) {
 		const bool custom=GameExtensions::Battle::Enabled(YR_B_UNIT_RULE);

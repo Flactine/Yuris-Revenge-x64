@@ -30,6 +30,19 @@ cbuffer YR_RenderLayout : register(b2) {
 StructuredBuffer<uint> YR_Layers : register(t1);
 StructuredBuffer<uint> YR_FullColor : register(t2);
 
+// For YR_RENDER_PIXEL_LOCAL or YR_RENDER_REGIONAL. b2 sets the bit on
+// sparse replays only. The original frame, device and world origin do not
+// change. t3 contains just a public source origin per active 16x8 page.
+StructuredBuffer<uint> YR_PageOrigins : register(t3);
+uint2 YR_SourcePixel(uint3 id) {
+    uint2 pixel = id.xy;
+    [branch] if (YR_Options & (1024u | 2048u)) {
+        uint xy = YR_PageOrigins[id.z];
+        pixel += uint2(xy & 65535u, xy >> 16u);
+    }
+    return pixel;
+}
+
 static const uint YR_RECEIVER_NONE = 0u, YR_RECEIVER_LAND = 1u, YR_RECEIVER_SOIL = 2u;
 static const uint YR_RECEIVER_SHORE = 3u, YR_RECEIVER_WATER = 4u, YR_RECEIVER_COASTAL_WATER = 5u;
 static const uint YR_RECEIVER_SPRITE = 6u, YR_RECEIVER_VOXEL = 7u, YR_RECEIVER_BUILDING = 8u;

@@ -36,7 +36,8 @@ public:
         ID3D11ShaderResourceView* visibility = nullptr,
         ID3D11ShaderResourceView* water = nullptr, WaterView camera = {},
         ID3D11ShaderResourceView* reflectionRows = nullptr, ScenePlaneRect bloomBounds = {},
-        FrameSceneColor color = FrameSceneColor::RGB565) const;
+        FrameSceneColor color = FrameSceneColor::RGB565, MotionTiles tiles = {}) const;
+    bool Prepare_Motion(ID3D11Device& device);
     HRESULT Draw_Battle_Hud(ID3D11Device& device, ID3D11DeviceContext& context, ID3D11RenderTargetView& target,
         UINT clientWidth, UINT clientHeight, const BattleHudView& hud = BattleHudView::Current());
 
@@ -71,7 +72,8 @@ private:
     Microsoft::WRL::ComPtr<ID3D11BlendState> hudBlend;
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vertexShader;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> pixelShader;
-    Microsoft::WRL::ComPtr<ID3D11PixelShader> spritePixelShader, dryPixelShader;
+    Microsoft::WRL::ComPtr<ID3D11PixelShader> spritePixelShader, dryPixelShader, motionPixelShader;
+    bool triedMotion{};
     Microsoft::WRL::ComPtr<ID3D11Buffer> spriteDimensions;
     Microsoft::WRL::ComPtr<ID3D11Buffer> bloomDimensions;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> bloomClamp;

@@ -2,6 +2,12 @@
 
 ## 给模组作者的快速入口
 
+### x64 素材扩展
+
+引擎从独立扩展查询 [yr.resource.files v1](game/extensions/resource_files.h)。将支持此服务的 ResourceProvider.dll 和 expandmd00.zip 至 expandmd99.zip 放到主程序旁。散件优先，其次是编号从高到低的 ZIP，最后为原生 MIX。sidebar.zip 仅提供侧栏素材。单项解压后上限 512 MiB。INI、脚本及可执行文件不会从这里加载。使用显式扩展清单时需加入 DLL。
+
+全局规则初始化时用 begin 建立只读索引。热路径从服务表按名查找，CCFile 持有独立副本。扩展缺失、接口不匹配或读取失败时可以继续走原生路径。万花镜的 yr.loose.assets 仅处理 Files.IgnoreRoot。旧式明文 HPK 与 MIX 中嵌套 ZIP 的加载已移除。
+
 在原生 x64 引擎中，两份扩展可以独立使用。需要共享效果时，同时启用两份扩展。两个扩展使用同一套规则与地图，无需把一个扩展的文件放进另一个扩展的源码目录。
 
 | 要做什么 | 配置位置 | 先查什么 |

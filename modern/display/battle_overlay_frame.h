@@ -26,7 +26,7 @@ private:
     CursorFrame cursor;
     BattleOverlayEpoch epoch{};
     SIZE logical{};
-    Ticket published{};
+    Ticket published{}, captured{};
     bool consuming{}, resetAfterConsume{};
 public:
     Ticket Capture(BattleOverlayEpoch current, SIZE size, const BattleHudView& source,
@@ -42,7 +42,7 @@ public:
         }
         epoch = current;
         logical = size;
-        published = {nextContent.fetch_add(1, std::memory_order_relaxed) + 1};
+        captured = published = {nextContent.fetch_add(1, std::memory_order_relaxed) + 1};
         return published;
     }
 private:
@@ -67,7 +67,7 @@ public:
     }
     void Reset() noexcept
     {
-        published = {};
+        captured = published = {};
         epoch = {};
         if (consuming) { resetAfterConsume = true; return; }
         resetAfterConsume = false;
@@ -161,6 +161,16 @@ public:
         return lease;
     }
     std::size_t CopiedBytes() const noexcept { return copied; }
+    // Reissue the same immutable HUD only while the original slot is
+    // still current. Neither reserve an extra layer copy nor keep the
+    // normal retry lease open across a timer wait.
+    Ticket Sample(Ticket image, BattleOverlayEpoch epoch, SIZE logical) noexcept
+    {
+        if (!image || lease || submitting || pending || Retained() ||
+            current->captured.content != image.content) return {};
+        lease = current->Reissue(epoch, logical);
+        return lease;
+    }
     std::size_t AllocatedBytes() const noexcept
     {
         return first.AllocatedBytes() + (second ? second->AllocatedBytes() : 0);

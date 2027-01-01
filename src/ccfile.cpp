@@ -21,6 +21,7 @@
 #include <cstdint>
 #if defined(_WIN64)
 #include "game/extensions/archive_file.h"
+#include "game/extensions/resource_files.h"
 #endif
 #endif
 
@@ -198,7 +199,7 @@ int CCFileClass::Open(int rights)
 				BASECLASS::Close();
 				triedLoose=true;
 			}
-			if (n!=0 && n>=-1048576 && n<=1048576) {
+			if (n!=0 && n>=-YR_RESOURCE_LIMIT && n<=YR_RESOURCE_LIMIT) {
 				archiveCandidate=true;
 				const auto bytes=n>0 ? n : -n;
 				// Buffer owns the copy. An open stream survives DLL unload.

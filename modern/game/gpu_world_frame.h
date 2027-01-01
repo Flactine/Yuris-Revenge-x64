@@ -174,6 +174,7 @@ public:
         depthContent = scene.depthContent;
         world = view;
         terrain = scene.prefix;
+        motion = scene.MovingScene();
         overlay = cut;
         keepColor = keep;
         // HUD draws are part of the same command/row/table stream. Its map
@@ -315,7 +316,7 @@ private:
                 mask ? std::span<const unsigned short>{} : std::span<const unsigned short>(buffers.alpha),
                 changes, mask, depthContent, world.bounds, terrain, keepColor},
             radar ? &*radar : nullptr, {}, world.camera, render.count ? &render : nullptr,
-            geometry.Active() ? &geometry : nullptr};
+            geometry.Active() ? &geometry : nullptr, motion};
         return submit(input, streams.indexed.Matches(streams.tables) ? &streams.indexed : nullptr);
     }
 
@@ -369,6 +370,7 @@ private:
     std::optional<RadarMap> radar;
     RenderSubmission render{};
     TerrainStreamPrefix terrain{};
+    MotionPublication motion{};
     SidebarTicket overlay{};
     ECS::WorldSceneView world{};
     WorldFlight flight;

@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+#include "game/ecs/render_motion.h"
+#endif
 #include "geometry.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ecs/spatial.h"
@@ -98,6 +101,9 @@ CoordStruct STDMETHODCALLTYPE MechLocomotionClass::Head_To_Coord(void)
 // FUNCTION: GAMEMD 0x005B0060
 boolean STDMETHODCALLTYPE MechLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	const YR::ECS::RenderMotion::Movement movementStep(LinkedTo);
+#endif
 	Movement_AI(true);
 	return(Is_Moving());
 }

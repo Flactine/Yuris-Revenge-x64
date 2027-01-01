@@ -6,6 +6,7 @@
 #include "client_binding.h"
 #include "loose_assets.h"
 #include "archive_file.h"
+#include "resource_files.h"
 #include "archive_asset_kind.h"
 #include "mixfile.h"
 #include "achievement.h"
@@ -58,38 +59,29 @@ namespace GameExtensions::LooseAssets {
 static int ResolveAsset(const char* path,void* dst,int capacity) noexcept
 {
     if (!path || !*path || YR::ArchiveAssets::Classify(path)==YR::ArchiveAssets::Kind::NativeOnly) return 0;
-    const auto* prefix=Lookup<YR_LooseAssetsV1>(YR_LOOSE_ASSETS_SERVICE,1);
-    if (!prefix || prefix->struct_size<sizeof(YR_ArchiveFilesV1)) return 0;
-    const auto* api=reinterpret_cast<const YR_ArchiveFilesV1*>(prefix);
-    if (!api->size || !api->base.base.base.read) return 0;
-    if (dst) return capacity>0 ? api->base.base.base.read(path,static_cast<uint8_t*>(dst),capacity) : 0;
-    const auto bytes=api->size(path);
-    if (bytes<=0 || bytes>1048576) return 0;
-    const auto preferred=api->base.base.preferred;
-    return preferred && preferred(path) ? bytes : -bytes;
+    const auto* files=Lookup<YR_ResourceFilesV1>(YR_RESOURCE_FILES_SERVICE,1);
+    if (!files || !files->begin || !files->size || !files->read) return 0;
+    if (dst) return capacity>0 && capacity<=YR_RESOURCE_LIMIT ?
+        files->read(path,static_cast<uint8_t*>(dst),capacity) : 0;
+    const auto bytes=files->size(path);
+    return bytes>0 && bytes<=YR_RESOURCE_LIMIT ? -bytes : 0;
 }
 void Configure(CCINIClass& ini,bool first)
 {
-    if (first) resolve=nullptr;
-    const auto* api=Lookup<YR_LooseAssetsV1>(YR_LOOSE_ASSETS_SERVICE,1);
-    if (!api || !api->parse) { if (first && active.load()) Publish(); return; }
-    if (first && api->struct_size>=sizeof(YR_ArchiveAssetsV1)) {
-        const auto* archives=reinterpret_cast<const YR_ArchiveAssetsV1*>(api);
-        if (archives->begin && archives->read) {
+    if (first) {
+        resolve=nullptr;
+        const auto* files=Lookup<YR_ResourceFilesV1>(YR_RESOURCE_FILES_SERVICE,1);
+        if (files && files->begin && files->size && files->read) {
             wchar_t path[32768]{};
-            auto n=GetModuleFileNameW(nullptr,path,32768);
+            const auto n=GetModuleFileNameW(nullptr,path,32768);
             auto* split=n && n<32768 ? wcsrchr(path,L'\\') : nullptr;
             if (split) *split=0;
-            archives->begin(split ? reinterpret_cast<const uint16_t*>(path) : nullptr);
-            if (split && api->struct_size>=sizeof(YR_ArchiveMountV1)) {
-                auto* service=static_cast<const YR_ArchiveMountV1*>(
-                    GameModule().FindService(YR_LOOSE_ASSETS_SERVICE,1,sizeof(YR_ArchiveMountV1)));
-                if (service && service->mount_zip && &service->base.base.base==api)
-                    MixFileClass::Visit_Zip_Members(service->mount_zip);
-                if (api->struct_size>=sizeof(YR_ArchiveFilesV1)) resolve=ResolveAsset;
-            }
+            if (files->begin(split ? reinterpret_cast<const uint16_t*>(path) : nullptr) && split)
+                resolve=ResolveAsset;
         }
     }
+    const auto* api=Lookup<YR_LooseAssetsV1>(YR_LOOSE_ASSETS_SERVICE,1);
+    if (!api || !api->parse) { if (first && active.load()) Publish(); return; }
     constexpr auto section="GlobalControls",key="Files.IgnoreRoot";
     ini.Reset();
     if (!ini.Is_Present(section,key)) {

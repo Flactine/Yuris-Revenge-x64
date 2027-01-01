@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+#include "game/ecs/render_motion.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/battle_scene.h"
 #include "game/extensions/unit_hull.h"
@@ -489,6 +492,9 @@ void STDMETHODCALLTYPE DriveLocomotionClass::Unlimbo(void)
 // FUNCTION: GAMEMD 0x004B0500
 boolean STDMETHODCALLTYPE DriveLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	const YR::ECS::RenderMotion::Movement movementStep(LinkedTo);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const auto* cfg=GameExtensions::AdvancedDrive::Get(*LinkedTo);
 	if (!cfg) return Process_Track();

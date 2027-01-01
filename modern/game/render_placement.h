@@ -8,6 +8,7 @@ class BuildingTypeClass;
 class Cell;
 class Tactical;
 struct YR_UnitSpawnDisplayV1;
+struct YR_PreviewV1;
 
 namespace GameExtensions::BuildRange { struct DisplayLayer; }
 namespace GameExtensions::RuleViews { struct PlacementGrid; }
@@ -22,6 +23,7 @@ inline void Submit_Preview(Surface& target, const Rect& clip, ConvertClass& pale
 
 // Game-thread producers, also exercised by the game-linked HUD fixture.
 ECS::RangeAudience Placement_Audience() noexcept;
+void Draw_Cursor_Image(Tactical& view, const BuildingTypeClass& form, Cell origin, const YR_PreviewV1& art);
 void Draw_Range_Cells(Tactical& view, Surface& target, const Rect& clip,
     const GameExtensions::BuildRange::DisplayLayer& layer,
     const GameExtensions::RuleViews::PlacementGrid& grid);

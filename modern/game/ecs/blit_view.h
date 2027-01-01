@@ -119,6 +119,9 @@ inline int WarpPhase(int x, int y) noexcept { return ((y ^ x) & 1) | ((y & 1) <<
 
 struct BlitDepth {
     int z{}, fraction{}, denominator{}, numerator{}, wrap{};
+    // 0 disallows translation, 1 is linear, 2..4 encode the residue
+    // before the native three-line snap. This is per draw, never per row.
+    std::uint8_t motionPhase{};
 
     static void Step(int& value, int& part, int denominator, int numerator, int wrap) noexcept
     {
@@ -140,12 +143,18 @@ struct BlitGradient {
     BlitDepth Begin(int scroll, int top, int bottom, int offset, bool depthPlane) const noexcept
     {
         const int row = topDown ? top : bottom - 1;
-        BlitDepth state{std::uint16_t(scroll - row) + offset, 0, denominator, numerator, wrap};
+        const auto origin = std::uint16_t(scroll - row);
+        BlitDepth state{origin + offset, 0, denominator, numerator, wrap};
+        const int quantum = topDown ? line : depthPlane ? 1 : numerator / denominator;
+        // A move across a depth ring wrap or a change of sign would also
+        // change truncation. Keep such placements at the original Y.
+        if (origin >= 32 && origin < 65536 - 32 && state.z >= 32)
+            state.motionPhase = quantum == 1 ? 1 : quantum == 3 ? std::uint8_t(2 + state.z % 3) : 0;
         if (topDown) {
             state.z = (state.z / line) * line;
         } else if (!depthPlane) {
             const int count = bottom - top;
-            const int ratio = numerator / denominator;
+            const int ratio = quantum;
             state.z = (state.z / ratio) * ratio - count / ratio;
             state.fraction = numerator - count % ratio;
             if (state.fraction == numerator) {

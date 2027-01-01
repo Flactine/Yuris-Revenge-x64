@@ -137,6 +137,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "game/ecs/tactical_markers.h"
 #include "game/draw_projection.h"
 #include "game/render_actor.h"
+#include "game/ecs/render_motion.h"
 #include <memory>
 #include <new>
 #endif
@@ -8803,6 +8804,9 @@ void TechnoClass::Set_Owner(HouseClass * newowner)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (House != newowner) {
         GameExtensions::Counters::InvalidateEchoSources();
+#if defined(YR_X64_DX11)
+		if (auto* motion = YR::ECS::RenderMotion::active) motion->Remove(ID);
+#endif
 		if (CounterData) GameExtensions::Counters::Slots::Removed(*this);
 		GameExtensions::Aiming::Forget(*this);
 		GameExtensions::Forget(*this);
