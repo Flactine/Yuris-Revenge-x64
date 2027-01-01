@@ -7,7 +7,7 @@
 ## 接入顺序
 
 1. 扩展照常导出 `YR_Extension_Query` 和 `YR_Extension_Services`。在 `connect` 中用 `YRpp::FindV1` 获取下表的可选服务。纯 C 消费者用 `registry->find`，同时核对登记大小、表头 `struct_size` 和每个需要的函数指针。查询完成即丢弃登记表。
-2. 用非零且稳定的 64 位提供方键和 `YR_RenderPassDescV1` 安装一段预编译的 `cs_5_0` 程序。描述符清零后填写 `struct_size`，保留字段必须为零。接入旧宿主或安装返回零时关闭这项显示功能，保留扩展本来的独立功能。连接时可能还没有图形设备，仍可登记，设备创建后再验证着色器。
+2. 用非零且稳定的 64 位提供方键和 `YR_RenderPassDescV1` 安装一段预编译的 `cs_5_0` 程序。描述符清零后填写 `struct_size`，除下文的[区域声明](#regional)外，保留字段必须为零。移除可选声明重试后仍无法安装时关闭这项显示功能，保留扩展本来的独立功能。连接时可能还没有图形设备，仍可登记，设备创建后再验证着色器。
 3. 每次发布符合条件的战场，宿主同步调用 `prepare`。返回 1 提交，0 跳过本次，其余值视为失败。省略回调时参数全零。帧和参数指针只在调用期间有效。`user` 和回调由插件持有，保留到注销或宿主断开为止。禁止重入、等待 GPU、写游戏对象或抽取模拟随机数。
 4. `remove(handle)` 可在游戏线程、准备回调之外永久撤销本次连接的程序。临时开关建议通过 `prepare` 返回 0。模块停止时，宿主先撤销全部程序再断开任一 DLL。连接中途失败同样撤销。断开函数只清理插件自身的借用和状态。
 
@@ -76,7 +76,7 @@ x64 C ABI 采用 8 字节打包上限、固定宽度整数和 `__cdecl`。`YR_Re
 | `native_effects` | 低 4 位表示水面、地表细节、云影与日照。第 8 至 15 位由 `YR_Theater()` 读取，0 未知，1 温带，2 雪地，3 城市，4 沙漠，5 新城市，6 月球 |
 | `daylight_rgb`、`sun_ray_x`、`sun_ray_y`、`sunlight`、`cloud_seconds` | 画面日照色 `0xRRGGBB`、原生地表光线方向参数、日间强度和云影时钟。调色关闭时颜色为白色 |
 
-着色器使用 `[numthreads(8,8,1)]` 和 `SV_DispatchThreadID`。宿主按源图宽高向上取整调度。每个线程只写自身像素，邻域采样也要检查 `YR_Visible`。`t0` 只读，`u0` 在每段开始前清为全透明。`YR_Write` 采用直通透明度，打包为 `0xAARRGGBB`，宿主保留 RGB565 合成，并在扩展表面通道与原生 RGB888 同时生效时独立进行 8 位通道混色。前一段的合成色会进入后一段的输入，未写或透明像素保留已有色。
+着色器使用 `[numthreads(8,8,1)]` 和 `SV_DispatchThreadID`。完整绘制时宿主按源图宽高向上取整调度。每个线程只写自身像素，邻域采样也要检查 `YR_Visible`。`t0` 只读，`u0` 的本次输出范围在执行前清为全透明。`YR_Write` 采用直通透明度，打包为 `0xAARRGGBB`，宿主保留 RGB565 合成，并在扩展表面通道与原生 RGB888 同时生效时独立进行 8 位通道混色。前一段的合成色会进入后一段的输入，未写或透明像素保留已有色。
 
 ~~~hlsl
 #include "render_pass.inc"
@@ -94,6 +94,22 @@ void Main(uint3 id : SV_DispatchThreadID) {
 ~~~
 
 以上示例需要 `inputs = YR_RENDER_BUILDING_HEIGHT | YR_RENDER_LOCAL_LIGHT`。用 Windows SDK 的 `fxc.exe /T cs_5_0 /E Main /O3` 离线编译。实际构建和服务降级处理见 `render_probe.cmake`、`render_example.cpp` 与 `render_example.hlsl`。示例只标记可见战场顶部 12 行，供开发验证。
+
+<a id="regional"></a>
+
+## 显示采样与读写范围（ABI 1，可选）
+
+同一个逻辑步中，单位显示位置改变时，宿主可复用已封存的程序、参数与战场遮罩。只执行着色器，不重复调用 `prepare`。完整调度保留原来的 `id.xy`。如果需要按页调度，使用新版 `render_pass.inc`，将上例的坐标改为 `uint2 p = YR_SourcePixel(id);`，并在 `YR_RenderPassDescV1.inputs` 选择下表的一种方式。原有 ABI、描述符大小和设备能力位保持不变。
+
+| 声明 | `reserved` | 对着色器的要求 |
+|---|---|---|
+| 省略 | 0 | 保留完整调度。读取范围无法确定时选此项 |
+| `YR_RENDER_PIXEL_LOCAL` | 0 | 只读写当前像素，不依赖相邻像素或组内状态 |
+| `YR_RENDER_REGIONAL` | `YR_RenderMargins(left, top, right, bottom)` | 每个输出像素读取的全部源像素均在声明范围内。四个距离各为 0 至 255 个源像素，至少一个非零，须覆盖全部模式和采样点 |
+
+- 两个标志互斥。它们约束调度，不额外开放图层。使用 `[numthreads(8,8,1)]`，只写自身像素。输出由已封存的参数和允许读取的可见输入确定。每次读取仍须检查可见性。
+- 局部调度保留 8×8 分组对齐。`YR_SourcePixel` 通过 `b2` 的选项位和 `t3` 的 16×8 页起点换算源坐标。不要依赖页序、调度顺序或 `id.z`。使用组同步时，边缘线程也必须经过同步点。完整调度中该函数返回 `id.xy`。
+- 旧宿主拒绝新标志时，先清除对应标志并把 `reserved` 复位为零，以同一个完整描述符和 DXBC 重试。这样可以保留天气面板等独立协商的能力。宿主也可根据[显示预算](PERFORMANCE.md#ecs-world-motion)改为整屏调度或保留原生位置。
 
 ## 表面与受光
 
