@@ -81,17 +81,20 @@ class BattleHudOrder {
     static constexpr unsigned balance = 1u << BattleHud::SidebarBalanceSlot;
     static constexpr int radar = 32 - first + BattleHud::RadarSlot;
     unsigned mask;
-    bool sidebar;
+    static constexpr unsigned collection = 1u << BattleHud::CollectionSlot;
+    unsigned sidebar;
 public:
     explicit BattleHudOrder(unsigned bits) noexcept
-        : mask(std::rotr(bits & ~balance, first)), sidebar((bits & balance) != 0) {}
+        : mask(std::rotr(bits & ~(balance | collection), first)), sidebar(bits & (balance | collection)) {}
     explicit operator bool() const noexcept { return mask || sidebar; }
     unsigned Next() noexcept
     {
         const int bit = std::countr_zero(mask);
         if (sidebar && bit > radar) {
-            sidebar = false;
-            return BattleHud::SidebarBalanceSlot;
+            // Publish the flyout over the drawer and its balances, below tooltip text.
+            const int slot = std::countr_zero(sidebar);
+            sidebar &= sidebar - 1;
+            return slot;
         }
         mask &= mask - 1;
         return (bit + first) % 32u;

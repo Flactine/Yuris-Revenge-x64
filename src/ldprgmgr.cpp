@@ -1007,7 +1007,11 @@ void LoadProgressMgr::Draw(void)
 		ColorScheme * scheme = Progress.Loading_Scheme();
 		RGBClass rgb = scheme->HSV;
 		int text_color = DSurface::Build_Hicolor_Pixel(rgb);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		preview->DrawMap(*ProgressSurface, LoadBarSHPRect);
+#else
 		preview->DrawMap(*ProgressSurface);
+#endif
 		delete preview;
 
 		wchar_t const * country_name = Country_Name(country);

@@ -511,22 +511,30 @@ wchar_t const * StringTable::LoadString(char const * label, char ** extra, Strin
 		if (!IsLoaded) return L"***FATAL*** String Manager failed to initilaized properly";
 		if (auto *entry = text.Table.Find(label)) {
 			if (extra && !entry->Extra.empty()) *extra = entry->Extra.data();
-			if (!extra && entry->original && GameExtensions::Battle::LocalUI::Flag(YR_B_UI_CSF_SPACES))
-				return entry->BorrowOriginal();
+			const bool preserve = !extra && entry->original && GameExtensions::Battle::LocalUI::Flag(YR_B_UI_CSF_SPACES);
 #if defined(YR_X64_DX11)
-			if (!entry->prepared && YR::Text::Enabled()) {
-				// Early startup may already have handed out Text.c_str().
-				if (entry->Text.find(L'[') != std::wstring::npos) {
-					auto value = entry->Text;
-					YR::Text::CompileCsf(value);
-					if (value.size() < entry->Text.size())
-						entry->styled = std::make_shared<const std::wstring>(std::move(value));
+			if (YR::Text::RichTextEnabled()) {
+				if (!entry->prepared) {
+					// Keep previously handed-out strings and both spacing modes valid.
+					auto compile = [](const std::wstring& source, auto& target) {
+						if (source.find(L'[') == std::wstring::npos) return;
+						auto value = source;
+						YR::Text::CompileCsf(value);
+						if (value.size() < source.size())
+							target = std::make_shared<const std::wstring>(std::move(value));
+					};
+					compile(entry->Text,entry->styled);
+					if (entry->original) compile(*entry->original,entry->styledOriginal);
+					entry->prepared = true;
 				}
-				entry->prepared = true;
+				if (preserve && entry->styledOriginal) {
+					entry->borrowed = true;
+					return entry->styledOriginal->c_str();
+				}
+				if (!preserve && entry->styled) return entry->styled->c_str();
 			}
-			if (entry->styled && YR::Text::Enabled()) return entry->styled->c_str();
 #endif
-			return entry->Text.c_str();
+			return preserve ? entry->BorrowOriginal() : entry->Text.c_str();
 		}
 	}
 	// Literal casing matters. Keep a stable address for type names, including

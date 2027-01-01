@@ -2,6 +2,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "tooltip_ui.h"
+#include "collection_ui.h"
 #include "client_presentation.h"
 #include "yrpp_b2_tip.inc"
 #include <cmath>
@@ -414,9 +415,15 @@ bool Paint(const PhobosTooltipV1* api, Surface& target, Point2D mouse, bool prod
     const auto* text = last.WithDetails(base,details);
     auto* font = BitFont::Instance;
     if (!font || !BitText::Instance) return false;
-    const int left = Battlefield_Screen_Left();
+    int left = Battlefield_Screen_Left();
     int right = (std::min)(target.Get_Width(),left + HudWidth());
     if (production && Floating_Radar()) right = buildGrid.columns ? buildGrid.left : floatingRadar.left;
+    const TechnoTypeClass* hovered=nullptr;
+    int start=0,end=0;
+    if (production && Collections::Tip(hovered,start,end)) {
+        if (Options.IsSidebarOnRight || Floating_Radar()) right=(std::min)(right,start-3);
+        else left=(std::max)(left,end+3);
+    }
     const int available = right - left - 4;
     const int bottom = (std::min)(target.Get_Height(),HudHeight()-32);
     if (available < 40 || bottom < 24) return false;
@@ -621,6 +628,10 @@ const wchar_t* CargoText(const TechnoClass& host,const wchar_t* name,int* displa
 }
 bool Draw(bool sidebar, int id)
 {
+    const TechnoTypeClass* variant=nullptr;
+    int start=0,end=0;
+    const bool collection=Collections::Tip(variant,start,end);
+    if (collection && (!variant || sidebar)) return true;
     if (!sidebar && MouseCursor) {
         const auto p = MouseCursor->Get_Mouse_Point();
         if (ObserverCards::Hit(p.X,p.Y)) {
@@ -632,7 +643,7 @@ bool Draw(bool sidebar, int id)
         }
     }
     const auto* api = ServiceTable();
-    const bool production = id >= 1000;
+    const bool production = collection || id >= 1000;
     if (!production && (sidebar || !api)) return false;
     if (!Scen || !Rule || !MouseCursor || !PlayerPtr) return false;
     if (api) {
@@ -650,7 +661,8 @@ bool Draw(bool sidebar, int id)
     std::wstring_view details;
     std::wstring costs;
     if (production) {
-        if (!Cameo(id-1000,type,special)) return false;
+        if (collection) type=variant;
+        else if (!Cameo(id-1000,type,special)) return false;
         if (sidebar && phobos) return true; // paint only once after the rest of the HUD
         if (type && CurrentObject.Count()>=2) details = Lines::GroupDetails(*PlayerPtr,*type);
         if (type) {
@@ -686,7 +698,7 @@ bool Draw(bool sidebar, int id)
                 details=costs;
             }
         }
-        if (!phobos && details.empty()) return false;
+        if (!phobos && details.empty() && !collection) return false;
         if (sidebar) return true;
     } else {
         type = SelectedDisplay::HoveredType(mouse.X,mouse.Y);
@@ -702,6 +714,11 @@ bool Draw(bool sidebar, int id)
     if (!dst) return false;
     if (phobos && Compose(*api,type,special,selected))
         return Paint(api,*dst,mouse,production,special>=0,ui.last.text,details);
+    if (collection) {
+        wchar_t title[512]{};
+        _snwprintf_s(title,_TRUNCATE,L"%ls\n$%d",type->UIName ? type->UIName : L"",int(type->Cost_Of(PlayerPtr)));
+        return Paint(nullptr,*dst,mouse,true,false,title,details);
+    }
     if (details.empty()) return false;
     // Keep the game's own name and price formatting. Its 256-character
     // sidebar buffer cannot hold a row for every selected producer.

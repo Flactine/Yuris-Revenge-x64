@@ -1354,6 +1354,64 @@ void Test(ID3D11Device& device, ID3D11DeviceContext& gpu, const std::string& dir
     }
     Check(spans.ops.size()==3 && spans.ops.front().kind==PageCommands::Image &&
         spans.ops[1].ink==0xf800 && spans.ops[2].ink==31, "INI icon alias and gradient preset");
+    {
+        // Explicit off wins even when a companion requests a vector font.
+        std::string bitmapIni = fontIni;
+        bitmapIni.replace(bitmapIni.find("Enabled=yes"),11,"Enabled=no");
+        fixture(L"YR-Font.ini",std::vector<unsigned char>(bitmapIni.begin(),bitmapIni.end()));
+        YR::Text::Configure(&legacy);
+        Check(DeleteFileW(L"YR-Font.ini"), "release bitmap settings");
+        Check(!YR::Text::Enabled() && YR::Text::RichTextEnabled() && !YR::Text::Legacy() &&
+            !YR::Text::HasPrivateFile() && !YR::Text::Measure(*font,L"Plain",nullptr,nullptr,0) &&
+            before == font->String_Pixel_Width(L"FPS 60  12345",0), "preserve plain GAME.FNT path");
+        auto compile = [](const wchar_t* raw) {
+            std::wstring s(raw);
+            YR::Text::CompileCsf(s);
+            Check(s.find(L'[')==s.npos, "recognized bitmap markup");
+            return s;
+        };
+        auto red = compile(L"[color=#AA0000][b]AB[/b][/color]");
+        auto green = compile(L"[color=#55FF55]AB[/color]");
+        auto under = compile(L"[u][b]AB[/b][/u]");
+        auto mixedBitmap = compile(L"[icon=badge][Gold]AB[/Gold][font=Heading][size=24][i]Test[/i][/size][/font]");
+        const int plain = font->String_Pixel_Width(L"AB",0);
+        Check(font->String_Pixel_Width(red.c_str(),0) == plain+2 &&
+            font->String_Pixel_Width(green.c_str(),0) == plain &&
+            font->String_Pixel_Width(under.c_str(),0) == plain+2, "bitmap bold advances and zero-width tags");
+        int wrappedHeight{};
+        font->GetTextDimension(under.c_str(),nullptr,&wrappedHeight,plain);
+        Check(wrappedHeight==2*font->field_1C, "bitmap styled wrap");
+        GamePage bitmap;
+        bitmap.size = page.size;
+        bitmap.background.Box(0,0,800,600,0x1bef);
+        scratch.Fill(0x1bef);
+        font->Bounds = {};
+        auto renderBitmap = [&](Surface& surface) {
+            text.Print(font,&surface,red.c_str(),20,30,0,0);
+            text.Print(font,&surface,green.c_str(),20,70,0,0);
+            text.Print(font,&surface,under.c_str(),20,110,0,0);
+            text.Print(font,&surface,mixedBitmap.c_str(),20,150,0,0);
+        };
+        renderBitmap(scratch);
+        {
+            PageCapture capture(&scratch,&bitmap.background);
+            renderBitmap(scratch);
+        }
+        auto& ops = bitmap.background.ops;
+        Check(ops.size()==19 && ops[1].kind==PageCommands::Glyph && ops[1].ink==0xa800 &&
+            ops[4].ink==0xa800 && ops[5].ink==0x57ea && ops[6].ink==0x57ea &&
+            ops[11].kind==PageCommands::Fill && ops[11].w==plain+2 &&
+            ops[12].kind==PageCommands::Image && ops[13].ink==0xf800 && ops[14].ink==31 &&
+            ops[15].kind==PageCommands::GrayGlyph && ops[15].h==24, "bitmap glyphs, decorations, gradient and icon");
+        Dx11Page bitmapLayer;
+        Check(bitmapLayer.Begin(device,bitmap.size),"bitmap page setup");
+        Compare(device,gpu,bitmapLayer,bitmap,scratch);
+        YR::Text::Configure();
+        Check(!YR::Text::Enabled() && YR::Text::RichTextEnabled() &&
+            font->String_Pixel_Width(compile(L"[u][b]AB[/b][/u]").c_str(),0)==plain+2,
+            "no INI still supports bitmap rich text");
+        std::puts("PASS GAME.FNT rich text without DirectWrite, plain metrics, wrap, colors, icons and replay");
+    }
     YR::Text::Configure(&legacy);
     int tracked{}, plainDigits{}, tall{};
     Check(YR::Text::Measure(*font,L"1234",&tracked,&tall,0), "legacy font fallback");

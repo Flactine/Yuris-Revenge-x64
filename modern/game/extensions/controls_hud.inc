@@ -18,6 +18,7 @@ bool CheckControlSkin(const YR_ControlSkinV1& skin)
 bool UIShortcut(unsigned key)
 {
     if (PlatformMenuKey(key)) return true;
+    if (key==VK_ESCAPE && Collections::Escape()) return true;
     auto* s=GameModule().Widgets();
     return s && !s->Empty() && UIInteractive() && s->BattleShortcut(VisibleRect.Width,HudHeight(),key);
 }

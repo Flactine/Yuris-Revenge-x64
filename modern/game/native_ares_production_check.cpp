@@ -1298,6 +1298,12 @@ static void FactionDefaults(RulesClass &rules)
 
 static void PreviewChanges()
 {
+    Check(MapPreviewClass::LoadingFrame(Rect(560, 240, 800, 600)) == Rect(1059, 619, 216, 166) &&
+          MapPreviewClass::LoadingFrame(Rect(112, 84, 800, 600)) == Rect(611, 463, 216, 166),
+          "loading preview follows the centered 800 panel at 1920x1080 and 1024x768");
+    Check(MapPreviewClass::LoadingFrame(Rect(0, 0, 800, 600)) == Rect(499, 379, 216, 166) &&
+          MapPreviewClass::LoadingFrame(Rect(0, 0, 640, 480)) == Rect(385, 270, 200, 200),
+          "loading preview keeps the original offsets at native sizes");
     CCINIClass header;
     header.Put_String("Header", "Waypoint1", "17");
     const TPoint2D<int> fallback(9, 13);

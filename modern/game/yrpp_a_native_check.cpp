@@ -5,6 +5,7 @@
 #include "../../src/crush_policy.h"
 #include "extensions/yrpp_b.h"
 #include "extensions/local_chat.h"
+#include "extensions/unit_collections.h"
 #include "game/sight_cells.h"
 #include "game/common_sync_report.h"
 #include "game/shroud_changes.h"
@@ -2192,6 +2193,32 @@ int wmain(int argc,wchar_t** argv) {
         } else {
             CHECK(!module.Load(argv[3]));
             CHECK(module.FindService("Kaleidoscope.HUD",1,1) && !module.FindService("Phobos.SelectedDisplay",1,1));
+        }
+        // Older independent modules need not publish the optional flyout.
+        if (const auto* icons=static_cast<const YR_CollectionsV1*>(
+            module.FindService(YR_COLLECTION_SERVICE,1,sizeof(YR_CollectionsV1)))) {
+            YR_SidebarConfigV2 settings{"",nullptr,[](void*,uint32_t layer,const char* section,
+                const char* key,char* text,uint32_t size)->int32_t {
+                if (layer!=YR_INI_RULES || strcmp(section,"UnitCollections")) return 0;
+                const char* value=!strcmp(key,"Group1") ? "AMFV, AMFVE1, AMFVEM, AMFVGGI" :
+                    !strcmp(key,"Group2") ? "OTHER,amfve1" : "";
+                return snprintf(text,size,"%s",value);
+            },nullptr};
+            CHECK(icons->configure(&settings));
+            const auto main=icons->member("amfv");
+            CHECK(main && !(main%YR_COLLECTION_MAX) && icons->member("AMFVEM")==main+2 &&
+                icons->member("AMFVGGI")==main+3 && !icons->member("OTHER"));
+            YR_CollectionTimerV1 timer{100};
+            YR_CollectionViewV1 view{};
+            auto step=[&](unsigned now,int hover,int y=80) {
+                return icons->layout(&timer,now,hover,550,y,60,48,640,400,1,3,&view);
+            };
+            CHECK(!step(249,1) && step(250,1) && view.columns==3 && view.price &&
+                view.x>=0 && view.x+view.w<=640 && view.y==128);
+            CHECK(step(270,1,344) && view.y+view.h==344);
+            CHECK(step(300,0) && step(499,0) && !step(500,0));
+            CHECK(!icons->configure(nullptr) && !icons->member("AMFV"));
+            std::puts("PASS unit collections: membership, overlap, hover, bounds, linger and reset");
         }
         const auto* crew=static_cast<const YR_CountryCrewV1*>(
             module.FindService(YR_COUNTRY_CREW_SERVICE,1,sizeof(YR_CountryCrewV1)));

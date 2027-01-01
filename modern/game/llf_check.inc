@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/llf.h"
+#include "game/vector_font.h"
 #include "game/extensions/heading.h"
 #include "mixfile.h"
 #include "crc.h"
@@ -80,7 +81,7 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
     const auto disk = CD::Get_Required_Disk();
     CD::Set_Required_Disk(DISK_LOCAL);
     if (write("base.csf", base) && write("stringtable99.csf", patch) &&
-        write("stringtable00.llf", std::string("Name:Base: LLF\nWinner: low")) &&
+        write("stringtable00.llf", std::string("Name:Base: LLF\nWinner: low\nName:Bitmap: [u][b]AB[/b][/u]\nBrief:Bitmap: [color=#55FF55]Title[/color]")) &&
         write("stringtable99.llf", std::string("Winner: high\nTXT_RELEASE_NOTE: beta\nYRHUD:Reset: test\nYRHUD:Off: \nTXT_HK_APPLY: \xe5\xba\x94\xe7\x94\xa8\nMSG:DirectionalSW_Bearing: Aim here")) &&
         write("language-test.mix", mix)) {
         MixFileClass archive("language-test.mix", nullptr);
@@ -91,6 +92,15 @@ static void CheckLLF(const std::vector<unsigned char>& base, const std::vector<u
             lookup("FromMix") == L"loaded" && lookup("winner") == L"high" &&
             AresReleaseNote && !wcscmp(AresReleaseNote, L"beta"),
             "LLF 00 overrides CSF 99, sparse MIX and loose LLF overlay in numeric order");
+        YR::Text::Configure();
+        const auto styled = lookup("Name:Bitmap");
+        const auto colored = lookup("Brief:Bitmap");
+        Check(!YR::Text::Enabled() && YR::Text::RichTextEnabled() &&
+            styled.find(L'[')==styled.npos && styled.find(L"AB")!=styled.npos &&
+            styled.data()==lookup("Name:Bitmap").data() &&
+            colored.find(L'[')==colored.npos && colored.find(L"Title")!=colored.npos,
+            "LLF bitmap markup and stable string pointers without a vector font");
+        YR::Text::Close();
         const auto revision = AresCSF::TextRevision();
         Check(!wcscmp(AresCSF::CommandText("TXT_HK_APPLY",L"Apply",L"fallback"),L"\u5e94\u7528"),
             "hotkey labels use the LLF translation ahead of either language fallback");

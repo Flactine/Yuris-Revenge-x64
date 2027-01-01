@@ -256,7 +256,7 @@ A CSF or LLF value can contain `[Warning]Alert[/Warning] [font=Title][i]Power[/i
 
 ### Rich text in CSF and LLF
 
-Enable the vector font above, then add tags to the translated value. These examples use LLF. In a CSF editor, enter just the value.
+Both bitmap and vector fonts support rich text in translated values without a separate switch. These examples use LLF. In a CSF editor, enter just the value.
 
 ```yaml
 Brief:Bridge: [bg=#173653][color=#FFDC70][b]Primary objective[/b][/color][/bg][br]Hold the [u]east bridge[/u].
@@ -271,7 +271,9 @@ Info:Price: Cost[tab][s]1200[/s] [color=#66FF99]900[/color]
 | `[style=Warning]Alert[/style]` | Apply `[TextStyle.Warning]` from `YR-Font.ini`. The shorthand `[Warning]Alert[/Warning]` also works |
 | `[[b]example[[/b]` | Display `[b]example[/b]` literally |
 
-Presets also accept `Background=#173653`, `Underline=yes` and `Strike=yes`. Nest up to 16 levels and keep format placeholders intact, for example `[b]%s[/b]`. Styling applies to localized strings rendered with the main game font. Turning off vector fonts leaves the tags visible.
+Presets also accept `Background=#173653`, `Underline=yes` and `Strike=yes`. Nest up to 16 levels and keep format placeholders intact, for example `[b]%s[/b]`. Styling applies to localized strings rendered with the main game font.
+
+When vector fonts are disabled or unavailable, the game uses `GAME.FNT`. In bitmap mode, `[font=...]` keeps the same face and preserves other styles. `[size=...]` uses nearest-neighbor scaling and `[i]` slants the pixel rows. Missing characters still use the original placeholder.
 
 #### Inline icons and gradients
 

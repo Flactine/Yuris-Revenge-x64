@@ -12,6 +12,7 @@
 #include "heading.h"
 #include "control_session.h"
 #include "cameo_order.h"
+#include "collection_ui.h"
 #include "tooltip_ui.h"
 #include "extension_host.h"
 #include "service_lookup.h"
@@ -374,7 +375,7 @@ void ConfigureScenarioDisplay(CCINIClass* map)
     const auto* selection = Lookup<YR_SelectionV1>(YR_SELECTION_SERVICE, 1);
     const auto* health = Lookup<YR_HealthBarV1>(YR_HEALTH_BAR_SERVICE, 1);
     if ((!service || !service->configure) && (!selection || !selection->configure_type) &&
-        (!health || !health->configure_type) && !CameoOrder::Available() && !Tips::Available() &&
+        (!health || !health->configure_type) && !CameoOrder::Available() && !Collections::Available() && !Tips::Available() &&
         !Yard::Available() && !Yard::FactoryTabsAvailable() && !FactoryOverlay::Available() && !HaveRulesServices() &&
         !Policies::Tail<YR_ClientHudV1>("Kaleidoscope.HUD")) return;
     const auto* defaults = PlayerPtr && PlayerPtr->Class ? PlayerPtr->Side_Defaults() : nullptr;
@@ -396,6 +397,7 @@ void ConfigureScenarioDisplay(CCINIClass* map)
     const bool observerCards = ObserverCards::Configure(&config);
     FactoryOverlay::Configure(&config);
     const bool ordering = CameoOrder::Begin(config);
+    const bool collections = Collections::Configure(&config);
     const bool tips = Tips::Begin(config);
     // Share one pass over type definitions at scenario start / restore. The
     // borrowed map is gone at first selection or cameo insertion. Keeping it
@@ -404,11 +406,12 @@ void ConfigureScenarioDisplay(CCINIClass* map)
         if (ordering) CameoOrder::Apply(config, type);
         if (tips) Tips::Apply(config, type);
     };
-    if (factoryTabs || observerCards || rules || ordering || tips || (selection && selection->configure_type) || (health && health->configure_type)) {
+    if (factoryTabs || observerCards || rules || ordering || collections || tips || (selection && selection->configure_type) || (health && health->configure_type)) {
         for (int i = 0; i < TechnoTypes.Count(); ++i) {
             const auto* type = TechnoTypes[i];
             if (!type) continue;
             display(*type);
+            if (collections) Collections::Bind(*type);
             if (factoryTabs && type->Fetch_RTTI() == RTTI_BUILDINGTYPE)
                 Yard::ConfigureFactoryTab(map, static_cast<const BuildingTypeClass&>(*type));
             if (observerCards) ObserverCards::Type(config,*type);
@@ -454,6 +457,7 @@ void ClearScenarioDisplay()
     ObserverCards::Configure(nullptr);
     FactoryOverlay::Configure(nullptr);
     CameoOrder::Clear();
+    Collections::Configure(nullptr);
     Tips::Clear();
     const auto* service = Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1);
     if (service && service->configure) service->configure(service->state, nullptr);
@@ -462,7 +466,7 @@ void ClearScenarioDisplay()
 void RestoreScenarioDisplay(const char* name)
 {
     if (!Lookup<YR_ScenarioDisplayV1>(YR_SCENARIO_DISPLAY_SERVICE, 1) &&
-        !CameoOrder::Available() && !Tips::Available() && !Yard::Available() &&
+        !CameoOrder::Available() && !Collections::Available() && !Tips::Available() && !Yard::Available() &&
         !Yard::FactoryTabsAvailable() && !FactoryOverlay::Available() && !HaveRulesServices() &&
         !Policies::Tail<YR_ClientHudV1>("Kaleidoscope.HUD")) return;
     // Rebuild derived configuration after object fixups. Open the map only once.

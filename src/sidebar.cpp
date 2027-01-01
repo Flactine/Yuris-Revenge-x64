@@ -34,6 +34,11 @@
 #include "game/extensions/tooltip_ui.h"
 #include "game/extensions/sw_sidebar.h"
 #include "game/extensions/cameo_order.h"
+#include "game/extensions/collection_ui.h"
+#include "bsurface.h"
+#include "game/extensions/service_lookup.h"
+#include "game/hud_input.h"
+#include <unordered_map>
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_sidebar.h"
@@ -1878,6 +1883,9 @@ void SidebarClass::Recalc(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (!previous && LineUI::Filtered()) LineUI::priorTop[index] = Column[index].TopIndex;
 		LineUI::views[index].Reset();
+#if defined(YR_X64_DX11)
+		GameExtensions::Collections::ClearTab(index);
+#endif
 #endif
 		if (Column[index].Recalc() && index == ActiveTabIndex) {
 			Column[index].IsToRedraw = true;
@@ -2951,6 +2959,11 @@ static void Draw_Cameo_Backdrop(Surface & target, Rect box)
 }
 #endif
 
+static void ActivateProduct(SidebarClass::StripClass* owner, int index, unsigned& flags, int modifier);
+#if defined(YR_X64_DX11)
+#include "game/extensions/collection_ui.inc"
+#endif
+
 // FUNCTION: GAMEMD 0x006A9540
 void SidebarClass::StripClass::Draw_It(bool complete)
 {
@@ -3365,7 +3378,11 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 						auto* builder = independent ? factory : PlayerPtr->Fetch_Factory(GameExtensions::Airport::Kind(*obj), obj->Naval, lane);
 						if (builder || lineCount) {
 							const int total = independent ? lineCount : builder->Total(obj);
-							if (total > 1 || (total > 0 && (!builder || !builder->Is_Currently_Producing(obj)))) {
+							if ((total > 1 || (total > 0 && (!builder || !builder->Is_Currently_Producing(obj))))
+#if defined(YR_X64_DX11)
+								&& !GameExtensions::Collections::Parent(ID,index,obj)
+#endif
+							) {
 #else
 						FactoryClass * builder = PlayerPtr->Fetch_Factory(obj->Fetch_RTTI(), obj->Naval, lane);
 						if (builder != NULL) {
@@ -3444,6 +3461,7 @@ void SidebarClass::StripClass::Draw_It(bool complete)
 
 #if defined(YR_X64_DX11)
 					if (brightness > 1.0) GameExtensions::Yard::Brighten(*target, Rect(x, y, 60, 48), brightness);
+					if (obj) GameExtensions::Collections::Badge(*target,ID,index,*obj,x,y);
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					if (scaled_cells) {
@@ -3702,7 +3720,7 @@ bool SidebarClass::StripClass::Recalc(void)
 #if defined(YR_X64_DX11)
 			// Piggyback on native reconciliation, after selected-line filtering.
 			// An unknown vehicle type leaves the four native pages intact.
-			if (visible && tech && classify)
+			if (visible && tech && classify && !GameExtensions::Collections::Enabled())
 				YR::Display::vehiclePages.Add(YR::Display::VehiclePages::Classify(
 					Buildables[index].BuildableType == RTTI_AIRCRAFTTYPE, tech->ConsideredAircraft, tech->Naval));
 #endif
@@ -3773,6 +3791,9 @@ bool SidebarClass::StripClass::Recalc(void)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#if defined(YR_X64_DX11)
+	GameExtensions::Collections::GroupTab(*this);
+#endif
 	if (!LineUI::selectionOnly)
 #endif
 	Map.FUN_006A6820(ID);
@@ -3896,9 +3917,6 @@ int SidebarClass::StripClass::SelectClass::Action(
 		return 1;
 	}
 
-	TechnoTypeClass const *choice = 0;
-	int spc = -1;
-
 	auto* owner = Strip;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	int index = owner->TopIndex * Sidebar_Grid_Columns() + Index;
@@ -3921,13 +3939,26 @@ int SidebarClass::StripClass::SelectClass::Action(
 		index = LineUI::Source(owner->ID,index,owner->BuildableCount);
 	if (index < 0 || index >= owner->BuildableCount) return 1;
 #endif
+#if defined(YR_X64_DX11)
+	const auto& item = owner->Buildables[index];
+	if (!PlayerPtr || !YR::Display::Battlefield_Cameo_Allowed(Index,
+		{PlayerPtr->ID,owner->ID,int(item.BuildableType),item.BuildableID,item.IsAlt},true)) return 1;
+#endif
+	ActivateProduct(owner,index,flags,modifier);
+	ControlClass::Action(flags,key,0);
+	return 1;
+}
+
+// Both the gadget and the flyout have verified the presented item. Share all
+// production, placement, pre-order, modifier and cancellation decisions.
+static void ActivateProduct(SidebarClass::StripClass* owner,int index,unsigned& flags,int modifier)
+{
+	constexpr auto LEFTUP=GadgetClass::LEFTUP, LEFTPRESS=GadgetClass::LEFTPRESS, RIGHTPRESS=GadgetClass::RIGHTPRESS;
+	const TechnoTypeClass* choice = nullptr;
+	int spc = -1;
 	RTTIType kind = owner->Buildables[index].BuildableType;
 	int id = owner->Buildables[index].BuildableID;
 	int arg = owner->Buildables[index].IsAlt;
-#if defined(YR_X64_DX11)
-	if (!PlayerPtr || !YR::Display::Battlefield_Cameo_Allowed(Index,
-		{PlayerPtr->ID,owner->ID,int(kind),id,arg},true)) return 1;
-#endif
 	FactoryClass *factory = owner->Buildables[index].Factory;
 
 	Map.Override_Mouse_Shape(MOUSE_NORMAL, false);
@@ -4013,8 +4044,7 @@ int SidebarClass::StripClass::SelectClass::Action(
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if ((flags & (LEFTPRESS | RIGHTPRESS)) &&
 			(LineUI::Selection() != LineUI::selected || LineUI::Click(*choice,factory,(flags & RIGHTPRESS) != 0,multiple))) {
-			ControlClass::Action(flags, key, 0);
-			return 1;
+			return;
 		}
 #endif
 
@@ -4082,8 +4112,7 @@ int SidebarClass::StripClass::SelectClass::Action(
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (kind==RTTI_BUILDINGTYPE && ((factory && GameExtensions::Core::AwaitingExit(*factory)) ||
 				GameExtensions::Site::Prompt(factory,id))) {
-				ControlClass::Action(flags,key,0);
-				return 1;
+				return;
 			}
 #endif
 			if (factory != 0 && (!factory->Is_Building())) {
@@ -4158,12 +4187,10 @@ int SidebarClass::StripClass::SelectClass::Action(
 				const auto decision=GameExtensions::Preorder::Check(*PlayerPtr,*choice);
 				if (decision==GameExtensions::Preorder::Decision::Reject) {
 					VoxClass::Play("EVA_UnableToComply", -1, -1);
-					ControlClass::Action(flags,key,0);
-					return 1;
+					return;
 				}
 				if (GameExtensions::Core::Full(*PlayerPtr,*choice,true)) {
-					ControlClass::Action(flags,key,0);
-					return 1;
+					return;
 				}
 #endif
 				factory = PlayerPtr->Fetch_Factory(
@@ -4182,8 +4209,7 @@ int SidebarClass::StripClass::SelectClass::Action(
 						VocClass::PlayGlobal(Rule->GUIBuildSound,1.0f,0x2000,nullptr);
 						enqueue(naval);
 					} else VoxClass::Play("EVA_UnableToComply",-1,-1);
-					ControlClass::Action(flags,key,0);
-					return 1;
+					return;
 				}
 #endif
 				bool busy;
@@ -4295,8 +4321,6 @@ int SidebarClass::StripClass::SelectClass::Action(
 		flags = 0;
 	}
 
-	ControlClass::Action(flags, key, 0);
-	return 1;
 }
 
 // FUNCTION: GAMEMD 0x006AB990

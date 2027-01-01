@@ -68,6 +68,12 @@ struct Entry {
     std::vector<unsigned char> pixels;
 };
 
+struct GlyphCache {
+    unsigned short index[65536]{};
+    unsigned next{};
+    Entry cache[2048];
+};
+
 struct Font {
     ComPtr<IDWriteFactory2> factory;
     FaceSet primary;
@@ -107,9 +113,7 @@ struct Font {
     std::vector<unsigned char> scratch;
     // FIFO ownership, direct hash lookup. A colliding variant never
     // borrows another glyph's pixels, and eviction cannot remove newer hits.
-    unsigned short index[65536]{};
-    unsigned next{};
-    Entry cache[2048];
+    std::unique_ptr<GlyphCache> glyphs;
 
     bool LoadFile(const wchar_t* path, unsigned faceIndex, Face& file)
     {
@@ -245,6 +249,8 @@ bool Open(const wchar_t* family, const wchar_t* file, unsigned faceIndex, unsign
     }
     if (family && *family) fresh->LoadFamily(family, weight >= 1 && weight <= 999 ? weight : 400, fresh->primary.system);
     if (!fresh->primary.file && !fresh->primary.system) return false;
+    fresh->glyphs.reset(new (std::nothrow) GlyphCache);
+    if (!fresh->glyphs) return false;
     font = std::move(fresh);
     return true;
 }
@@ -324,19 +330,26 @@ void Configure(const LegacyOptions* fallback)
             font->legacy = *fallback;
             font->legacy.digitTracking = std::clamp(fallback->digitTracking,-8,8);
         }
-        return;
+    } else if (Yes(main[L"Enabled"])) {
+        main.try_emplace(L"Family", L"Microsoft YaHei UI");
+        if (!Open(main[L"Family"].c_str(), main[L"File"].c_str(), Number(main[L"FaceIndex"],0,65535),
+                  Number(main[L"Weight"],1,999,400), Yes(main[L"LegacyWidths"]))) {
+            YR::DebugLog::Message(L"YR-Font.ini: no usable DirectWrite face, retaining GAME.FNT.\n");
+        }
     }
-    if (!Yes(main[L"Enabled"])) return;
-    main.try_emplace(L"Family", L"Microsoft YaHei UI");
-    if (!Open(main[L"Family"].c_str(), main[L"File"].c_str(), Number(main[L"FaceIndex"],0,65535),
-              Number(main[L"Weight"],1,999,400), Yes(main[L"LegacyWidths"]))) {
-        YR::DebugLog::Message(L"YR-Font.ini: no usable DirectWrite face, retaining GAME.FNT.\n");
-        return;
+    if (!font) {
+        // Preserve the CSF compiler, icon registry and span layout on GAME.FNT.
+        // Ordinary bitmaps need neither a DirectWrite factory nor a glyph cache.
+        font.reset(new (std::nothrow) Font);
+        if (!font) return;
     }
     Font& f = *font;
-    f.primary.size = Number(main[L"Size"],4,64);
-    f.sized = f.primary.size != 0;
+    if (Enabled() && !f.useLegacy) {
+        f.primary.size = Number(main[L"Size"],4,64);
+        f.sized = f.primary.size != 0;
+    }
     for (const auto& [alias,value] : ini[L"Fonts"]) {
+        if (!Enabled() || f.useLegacy) break;
         if (alias.empty() || value.empty() || f.faces.size() >= 128) continue;
         auto& config = ini[L"Font."+alias];
         FaceSet face;
@@ -370,7 +383,8 @@ void Configure(const LegacyOptions* fallback)
     }
 }
 
-bool Enabled() { return font != nullptr; }
+bool Enabled() { return font && font->factory.Get(); }
+bool RichTextEnabled() { return font != nullptr; }
 const LegacyOptions* Legacy() { return font && font->useLegacy ? &font->legacy : nullptr; }
 static thread_local LayoutRole currentRole{};
 LayoutScope::LayoutScope(LayoutRole role) : previous(currentRole) { currentRole = Legacy() ? role : LayoutRole::Normal; }
@@ -383,10 +397,40 @@ int CounterY(int y)
 }
 bool HasPrivateFile() { return font && font->primary.file.Get(); }
 
+// Only explicit resizing or italic needs a derived mask. Keep GAME.FNT's
+// hard edges, including at non-integral scales. BitFont::Blit can submit
+// this 0/255 mask through the same clipped CPU and retained GPU paths.
+static bool BitmapGlyph(Entry& e, bool italic)
+{
+    auto* face = BitFont::Instance;
+    if (!face || !face->InternalPTR) return false;
+    const auto& data = *face->InternalPTR;
+    const auto* bits = face->GetCharacterBitmap(e.ch);
+    if (!bits || !e.width || *bits != e.width || data.Stride < (e.width+7)/8 ||
+        data.FontHeight < 1 || data.FontHeight > 64) return false;
+    ++bits;
+    const int h = e.height, sourceH = data.FontHeight;
+    const int w = std::clamp((e.width*h + sourceH/2)/sourceH,1,128);
+    const int skew = italic && e.ch != L' ' ? h/4 : 0;
+    const int pitch = w + skew;
+    e.pixels.assign(pitch*h,0);
+    for (int y = 0; y < h; ++y) {
+        const auto* row = bits + ((2*y+1)*sourceH/(2*h))*data.Stride;
+        auto* dst = e.pixels.data() + y*pitch + (h-1-y)*skew/(h-1);
+        for (int x = 0; x < w; ++x) {
+            const int sx = (2*x+1)*e.width/(2*w);
+            dst[x] = row[sx/8] & (0x80 >> (sx%8)) ? 255 : 0;
+        }
+    }
+    e.result = {static_cast<unsigned char>(pitch),e.pixels.data(),h};
+    return true;
+}
+
 const Glyph* Lookup(wchar_t ch, int legacyWidth, int height)
 {
     auto* f = font.get();
-    if (!f || ch < 32 || (ch >= 0xd800 && ch <= 0xdfff) || legacyWidth < 0 ||
+    if (!f || (!f->factory && !f->active.size && !f->active.italic)) return nullptr;
+    if (ch < 32 || (ch >= 0xd800 && ch <= 0xdfff) || legacyWidth < 0 ||
         legacyWidth > 128 || height < 4 || height > 64) return nullptr;
     const int id = f->faces.empty() ? -1 : f->Select(ch);
     const FaceSet& face = id < 0 ? f->primary : f->faces[id];
@@ -397,14 +441,19 @@ const Glyph* Lookup(wchar_t ch, int legacyWidth, int height)
     uint64_t key = ch | (uint64_t(height)<<16) | (uint64_t(id+1)<<24) |
         (uint64_t(f->active.italic)<<32) | (uint64_t(f->legacyWidths ? legacyWidth : 0)<<33);
     const auto bucket = [](uint64_t value) { return (value * 0x9e3779b97f4a7c15ULL) >> 48; };
-    auto& slot = f->index[bucket(key)];
+    if (!f->glyphs) {
+        f->glyphs.reset(new (std::nothrow) GlyphCache);
+        if (!f->glyphs) return nullptr;
+    }
+    auto& glyphs = *f->glyphs;
+    auto& slot = glyphs.index[bucket(key)];
     if (slot) {
-        const auto& hit = f->cache[slot-1];
+        const auto& hit = glyphs.cache[slot-1];
         if (hit.key == key) return hit.result.width ? &hit.result : nullptr;
     }
-    const auto idSlot = f->next++ % std::size(f->cache);
-    auto& e = f->cache[idSlot];
-    auto& old = f->index[bucket(e.key)];
+    const auto idSlot = glyphs.next++ % std::size(glyphs.cache);
+    auto& e = glyphs.cache[idSlot];
+    auto& old = glyphs.index[bucket(e.key)];
     if (old == idSlot+1) old = 0;
     slot = static_cast<unsigned short>(idSlot+1);
     e.key = key;
@@ -413,6 +462,7 @@ const Glyph* Lookup(wchar_t ch, int legacyWidth, int height)
     e.height = height;
     e.result = {};
     try {
+        if (!f->factory) return BitmapGlyph(e,f->active.italic) ? &e.result : nullptr;
         auto raster = [&](const FaceSet& slot) {
             return f->Raster(e,slot.file.Get()) || f->Raster(e,slot.system.Get());
         };
@@ -509,7 +559,10 @@ bool Apply(Font& f, const String& key, const String& value, Style& style)
         else return false;
         return true;
     }
-    if (!_wcsicmp(key.c_str(),L"font")) return (style.face = f.Alias(value)) >= 0;
+    if (!_wcsicmp(key.c_str(),L"font")) {
+        // A bitmap font has only one face. Consume the scope without changing it.
+        return !f.factory || (style.face = f.Alias(value)) >= 0;
+    }
     if (!_wcsicmp(key.c_str(),L"size")) return (style.size = Number(value,4,64)) != 0;
     if (!_wcsicmp(key.c_str(),L"color")) {
         style.gradientEnd = -1;

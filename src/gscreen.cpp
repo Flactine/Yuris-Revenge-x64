@@ -126,7 +126,7 @@ struct BriefPanel {
 	std::vector<SourceLine> sourceLines;
 	int sourceWidth{};
 	int player{-1};
-	bool vectorFont{};
+	bool richText{};
 	bool jumping{};
 	unsigned jumpTick{};
 	YR::Text::BriefFormat format;
@@ -243,8 +243,8 @@ struct BriefPanel {
 			return false;
 		}
 		if (!refreshed && !changed && (!jumping || jumpTick == tick) && face == font.InternalPTR &&
-			lineHeight == font.field_1C && vectorFont == YR::Text::Enabled()) return true;
-		vectorFont = YR::Text::Enabled();
+			lineHeight == font.field_1C && richText == YR::Text::RichTextEnabled()) return true;
+		richText = YR::Text::RichTextEnabled();
 		jumpTick = tick;
 		jumping = false;
 		size_t cursor = 0;
@@ -253,7 +253,7 @@ struct BriefPanel {
 		for (unsigned i = 0; i < sourceLines.size(); ++i) {
 			const auto& src = sourceLines[i];
 			auto& line = lines[i];
-			const bool styled = src.styled && vectorFont;
+			const bool styled = src.styled && richText;
 			const auto& source = styled ? src.markup : src.text;
 			format.Render(i,line,source,styled,cursor);
 			if (styled) {

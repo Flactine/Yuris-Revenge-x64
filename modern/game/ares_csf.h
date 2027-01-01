@@ -25,6 +25,7 @@ struct Entry {
     bool prepared = false;
     unsigned char llfSource = 0; // Number + 1. Zero identifies a binary CSF entry.
     std::shared_ptr<const std::wstring> styled;
+    std::shared_ptr<const std::wstring> styledOriginal;
     std::shared_ptr<const std::wstring> original;
     bool borrowed = false;
 
@@ -60,7 +61,10 @@ class Table {
     // Retain only previously handed-out strings, until table unload.
     std::vector<std::shared_ptr<const std::wstring>> retired;
     void Retire(const Entry& item) {
-        if (item.borrowed) retired.push_back(item.original);
+        if (item.borrowed) {
+            retired.push_back(item.original);
+            if (item.styledOriginal) retired.push_back(item.styledOriginal);
+        }
     }
 
     static void Decode(Entry& item) {

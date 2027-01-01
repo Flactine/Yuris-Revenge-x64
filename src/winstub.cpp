@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/extension_ui.h"
+#include "game/extensions/collection_ui.h"
 #include "game/file_names.h"
 #include "game/window_title.h"
 #include "game/extensions/gesture_pixels.h"
@@ -263,7 +264,7 @@ static bool Battlefield_Gesture(HWND hwnd, UINT message, WPARAM keys, LPARAM pos
 		if (wheel) GameExtensions::UIWheel(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0);
 		return true;
 	}
-	if (YR::Display::Battlefield_Control_Blocked(logical.x, logical.y)) return true;
+	if (GameExtensions::Collections::Hit(logical.x,logical.y) || YR::Display::Battlefield_Control_Blocked(logical.x, logical.y)) return true;
 	if (wheel && YR::Display::Scroll_Build_Grid(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0)) return true;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (wheel && GameExtensions::UIWheel(logical.x, logical.y, GET_WHEEL_DELTA_WPARAM(keys) > 0)) return true;
@@ -592,11 +593,12 @@ LRESULT CALLBACK Windows_Procedure(HWND hwnd, UINT message, UINT wParam, LONG lP
 #if defined(YR_X64_DX11)
 		const bool right = message == WM_RBUTTONDOWN || message == WM_RBUTTONDBLCLK;
 		const bool modal = press && GameExtensions::UIModalShown();
-		if (press && !GetCapture() && !WS_Top_Window() && GameActive && ScenarioActive && TacticalActive &&
+		const bool flyout = !modal && GameExtensions::Collections::Hit(mouse.logical.x,mouse.logical.y);
+		if (press && !flyout && !GetCapture() && !WS_Top_Window() && GameActive && ScenarioActive && TacticalActive &&
 			!SpecialDialog && !Game::IsMoviePlaying() &&
 			(modal ? (message == WM_MBUTTONDOWN || message == WM_MBUTTONDBLCLK) :
 				YR::Display::Battlefield_Control_Blocked(mouse.logical.x,mouse.logical.y))) return 0;
-		if (!modal && (right || message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_LBUTTONUP) &&
+		if (!modal && !flyout && (right || message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK || message == WM_LBUTTONUP) &&
 			GameActive && ScenarioActive && TacticalActive && !SpecialDialog && !WS_Top_Window() && !GetCapture() &&
 			YR::Display::Pick_Grid_Control(mouse.inside ? mouse.logical.x : -1, mouse.inside ? mouse.logical.y : -1,
 				(GetKeyState(VK_MENU) & 0x8000) != 0, right, message == WM_LBUTTONUP)) return 0;

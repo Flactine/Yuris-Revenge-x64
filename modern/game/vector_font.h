@@ -33,6 +33,8 @@ int CounterY(int y);
 void Configure(const LegacyOptions* fallback = nullptr);
 void Close();
 bool Enabled();
+// Bitmap text can use the layout engine without a DirectWrite face.
+bool RichTextEnabled();
 bool HasPrivateFile();
 void CompileCsf(std::wstring& text);
 // The font must already hold the target lock for this text pass.

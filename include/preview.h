@@ -5,6 +5,9 @@
 #pragma once
 
 #include "point.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+#include "rect.h"
+#endif
 
 #include <windows.h>
 
@@ -29,7 +32,12 @@ public:
 	void Create_Preview(void);
 	void Blit_Preview(HWND window);
 	void DrawStartPoints(HWND window);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	static Rect LoadingFrame(Rect const & panel);
+	void DrawMap(XSurface & surface, Rect const & panel);
+#else
 	void DrawMap(XSurface & surface);
+#endif
 
 	unsigned * Create_Paletted_Preview(int, int & size);
 	void Create_Preview_Surface(char * buffer);

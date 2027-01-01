@@ -200,8 +200,23 @@ void MapPreviewClass::Blit_Preview(HWND window)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+Rect MapPreviewClass::LoadingFrame(Rect const & panel)
+{
+	// Coordinates are authored on the load panel. A 1024-wide window, for
+	// example, normally displays a centered 800-wide panel, not 1024 art.
+	if (panel.Width == DAT_007F5BE4) return Rect(499, 379, 216, 166).Bias_To(panel);
+	if (panel.Width == WideScreenThreshold) return Rect(570, 424, 300, 260).Bias_To(panel);
+	return Rect(385, 270, 200, 200).Bias_To(panel);
+}
+#endif
+
 // FUNCTION: GAMEMD 0x00640A40
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+void MapPreviewClass::DrawMap(XSurface & surface, Rect const & panel)
+#else
 void MapPreviewClass::DrawMap(XSurface & surface)
+#endif
 {
 	if (SurfacePtr != NULL) {
 		CellClass * cptr;
@@ -285,6 +300,9 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 #if defined(YR_X64_DX11)
 		};
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Rect framerect = LoadingFrame(panel);
+#else
 		Rect framerect;
 		if (VideoModeWidth == DAT_007F5BE4) {
 			framerect = Rect(499, 379, 216, 166);
@@ -293,6 +311,7 @@ void MapPreviewClass::DrawMap(XSurface & surface)
 		} else {
 			framerect = Rect(385, 270, 200, 200);
 		}
+#endif
 
 		Rect srcrect = SurfacePtr->Get_Rect();
 		int scale = Min_Ref(1000 * framerect.Width / srcrect.Width, 1000 * framerect.Height / srcrect.Height);

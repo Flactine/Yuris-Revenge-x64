@@ -5,6 +5,7 @@
 #include "heading.h"
 #include "../ui_controls.h"
 #include "tooltip_ui.h"
+#include "collection_ui.h"
 #include "banners.h"
 #include "game/extensions/yard_ui.h"
 #include "game/extensions/client_presentation.h"
@@ -80,7 +81,7 @@ const KaleidoscopeHudV1* Companion()
     if (auto* peer = Presentation::Companion(hud)) return peer;
     return Lookup<KaleidoscopeHudV1>("Kaleidoscope.HUD", 1);
 }
-enum class Panel { None, Selected, Special, Lines, Observer, Choices, Upgrade, Widget, Platform };
+enum class Panel { None, Selected, Special, Lines, Observer, Choices, Upgrade, Widget, Platform, Collection };
 Panel captured[2]{};
 struct TipAudience {
     YR::Display::BattleCapture::InputStamp input{};
@@ -265,7 +266,8 @@ void DrawBalances() {
 void DrawUI()
 {
     tipAudience.painted = false;
-    YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot) | (1u<<BattleLayer::UniqueSlot));
+    YR::Display::battleHud.mask &= ~(balanceMask | (1u<<BattleLayer::ControlSlot) | (1u<<BattleLayer::UniqueSlot) |
+        (1u<<BattleLayer::CollectionSlot));
     UpgradeCards::Hide();
     Banners::Draw();
     if (!Visible()) { CancelUIInput(); ObserverCards::Hide(); LineCards::Hide(); return; }
@@ -284,7 +286,10 @@ void DrawUI()
         if (Choices::s.open) { DrawWidgets(); Choices::Draw(); }
         else { Choices::Draw(); DrawWidgets(); }
     } else DrawWidgets();
-    if (!observer) PlatformMenu::Draw();
+    if (!observer) {
+        PlatformMenu::Draw();
+        Collections::Draw();
+    } else Collections::Cancel();
     tipAudience = {input, services, viewer, true, observer};
 }
 void CancelUIInput()
@@ -294,6 +299,7 @@ void CancelUIInput()
     captured[0] = captured[1] = Panel::None;
     SelectedDisplay::CancelInput();
     SWBar::CancelInput();
+    Collections::Cancel();
 }
 void ResetUI()
 {
@@ -334,7 +340,7 @@ bool UIBlocksBattleTip(int x, int y)
     // fire input, walk widgets or enter a provider a second time here.
     if (tipAudience.observer ? ObserverCards::Hit(x,y) :
         (PlatformMenuOpen() || Choices::Hit(x,y) || UpgradeCards::Hit(x,y) || LineCards::PaintedHit(x,y))) return true;
-    if (SelectedDisplay::BlocksBattleTip(x,y) || SWBar::BlocksBattleTip(x,y)) return true;
+    if (Collections::Hit(x,y) || SelectedDisplay::BlocksBattleTip(x,y) || SWBar::BlocksBattleTip(x,y)) return true;
     const auto* widgets = GameModule().Widgets();
     return widgets && widgets->BlocksTip(VisibleRect.Width,HudHeight(),x,y,
         x>=TacticalRect.X && x<TacticalRect.X+TacticalRect.Width &&
@@ -354,6 +360,7 @@ bool UIWheel(int x, int y, bool up)
     if (!UIInteractive()) return !event.Current() || UIModalShown();
     if (!event.Current() || PlatformMenu::inputs.Shown()) return true;
     if (Choices::TreeShown()) return Choices::Wheel(up);
+    if (Collections::Hit(x,y)) return true;
     return Battle::Labels::Pointer(x,y,up ? 1 : -1) || !event.Current() ||
         WidgetInput(x,y,0) || Choices::Wheel(up) || ObserverCards::Wheel(x,y,up) ||
         LineCards::Wheel(x,y,up) || SelectedDisplay::Input(x,y,up ? 5 : 6,false,false) ||
@@ -372,6 +379,7 @@ bool UIInput(unsigned key, int x, int y)
     if (!key) {
         if (PlatformMenu::Pointer(x,y,0)) return true;
         if (Choices::TreeShown()) {Choices::Tree::Move(x,y);return true;}
+        if (Collections::Hit(x,y)) return true;
         Battle::Labels::Pointer(x,y,0);
         if (!event.Current() || WidgetInput(x,y,0) || Choices::InputHit(x,y) ||
             ObserverCards::InputHit(x,y) || UpgradeCards::InputHit(x,y)) return true;
@@ -396,6 +404,7 @@ bool UIInput(unsigned key, int x, int y)
     }
     if (PlatformMenu::Pointer(x,y,i+1)) owner=Panel::Platform;
     else if (Choices::TreeShown() && Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
+    else if (Collections::Press(x,y,i!=0,Keyboard->Down(KN_LSHIFT) || Keyboard->Down(KN_RSHIFT))) owner=Panel::Collection;
     else if (WidgetInput(x,y,i+1)) owner=Panel::Widget;
     else if (Choices::Mouse(x,y,i == 0)) owner=Panel::Choices;
     else if (ObserverCards::Mouse(x,y,i == 0)) owner = Panel::Observer;
