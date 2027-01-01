@@ -185,6 +185,8 @@ Ares.FixCratesOnLoad=yes
 
 Ares 3.0p1 在 `rulesmd.ini` 中使用 `[#include]`。x64 版还允许在 `artmd.ini` 和 `uimd.ini` 中拆分配置，三处均接受 `[$Include]` 别名。若需同时兼容 Ares，请保留规则文件的 `[#include]` 写法，并在发布时把美术和界面子文件按加载顺序合回各自主文件。
 
+战役地图也可以用 `[$Include]` 或 `[#include]` 引用公共规则，例如在 `[$Include]` 下写 `0=ra2champion.ini`。公共文件从游戏资源路径读取，只补充地图未填写的键。同名键以地图为准。遭遇战和联机地图不展开这些引用。
+
 ## 禁用按钮的默认文字颜色
 
 Ares 3.0p1 的 `uimd.ini` 在 `[UISettings]` 下默认使用 `Color.Button.Disabled=167,0,0`。x64 版省略该键时保留阵营按钮原有的明暗处理。若要固定为 Ares 默认的深红色，请显式填写 `Color.Button.Disabled=167,0,0`。

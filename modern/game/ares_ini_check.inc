@@ -58,13 +58,23 @@ static void IniCompositionCheck()
     const auto a = root + "a.ini", b = root + "b.ini", c = root + "c.ini";
     auto child = save(a, "[Child]\nA=4\n[$Include]\n1="+b);
     auto nested = save(b, "[Child]\nA=5\nB=6\n[#include]\n1="+a);
-    auto last = save(c, "[Child]\nB=7");
+    auto last = save(c, "[Child]\nB=7\n[YENGINEER]\nTechLevel=-1");
     if (child && nested && last) {
         parsed.Put_String("#include", "1", a.c_str());
         parsed.Put_String("#include", "2", c.c_str());
         parsed.Load_Includes("rulesmd.ini");
         Check(parsed.Get_Int("Child","A",0)==5 && parsed.Get_Int("Child","B",0)==7,
             "nested includes apply depth first, skip cycles and preserve sibling order");
+
+        CCINIClass mission;
+        mission.Put_String("$Include", "0", a.c_str());
+        mission.Put_String("$Include", "1", c.c_str());
+        mission.Put_Int("Child", "A", 42);
+        mission.Load_Includes("all01t.map", true);
+        Check(mission.Get_Int("YENGINEER", "TechLevel", 2) == -1 &&
+            mission.Get_Int("Child", "A", 0) == 42 && mission.Get_Int("Child", "B", 0) == 7 &&
+            !mission.Is_Present("$Include") && !mission.Is_Present("#include"),
+            "campaign includes supply missing rules, keep mission overrides and terminate cycles");
     } else Check(false, "create INI include fixtures");
     if (child) DeleteFileA(a.c_str());
     if (nested) DeleteFileA(b.c_str());
