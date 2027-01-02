@@ -37,7 +37,13 @@ try {
         # DIA already validated the exact GUID and age before adding the index.
         # Bind both files to their post-link bytes for packaging on another PC.
         $revision = [IO.File]::ReadAllText($RevisionFile).Split('"')[1]
-        $symbolHash = (Get-FileHash -LiteralPath $Symbols -Algorithm SHA256).Hash
+        $pdb = [IO.File]::OpenRead($Symbols)
+        try {
+            $pdbSha = [Security.Cryptography.SHA256]::Create()
+            try {
+                $symbolHash = [BitConverter]::ToString($pdbSha.ComputeHash($pdb)).Replace('-', '')
+            } finally { $pdbSha.Dispose() }
+        } finally { $pdb.Dispose() }
         [IO.File]::WriteAllLines($buildRecord, [string[]]@(
             "Commit=$revision", "Image=$hash", "PDB=$symbolHash"), [Text.Encoding]::ASCII)
     }
