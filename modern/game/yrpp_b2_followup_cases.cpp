@@ -193,7 +193,7 @@ Result Order(SuperClass& sw,bool automatic,SuperClass*& committed){
     return Result::NormalDebit;
 }
 struct TechnoClass {
-    int ShieldPoints;
+    struct { int HP; } ShieldData;
     bool Is_Techno()const{return true;}
     int Fetch_ID()const{return 5;}
 };
@@ -302,7 +302,7 @@ void Check(){
     }
     assert(!ProductionAdmission::calls);
     active=false;
-    assert(!Broken(600,&shield));shield.ShieldPoints=0;assert(Broken(600,&shield));
+    assert(!Broken(600,&shield));shield.ShieldData.HP=0;assert(Broken(600,&shield));
     played=false;Exit(true,true);assert(!played && ProductionAdmission::calls==1);
     ProductionAdmission::enabled=true;Exit(true,false);assert(played);
 }

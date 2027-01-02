@@ -282,7 +282,10 @@ static bool Received(TechnoClass& u,TechnoClass*& source,const WarheadTypeClass*
     const bool lethal=u.Strength<=0;
     auto valid=[&] {
         if (!victim.Matches(&u) || !u.IsActive || (!lethal && (u.Strength<=0 || u.DestructionSettled))) return false;
-        if (source && (!attacker.Matches(source) || !source->IsActive || source->Strength<=0)) source=nullptr;
+        // A lethal self-hit still belongs to this registered victim until
+        // CreditDeath. A different shooter killed by a reaction is invalid.
+        if (source && (!attacker.Matches(source) || !source->IsActive ||
+            (source->Strength<=0 && !(lethal && source==&u)))) source=nullptr;
         return true;
     };
     const auto* firingHouse=source ? source->House : nullptr;

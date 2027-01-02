@@ -471,25 +471,26 @@ void TimerChanges() {
         UnitClass unit;
         const auto ref = Reference(unit);
         unit.Strength = 10;
-        const ShieldClock clock{unit.ShieldDue, unit.ShieldTemporalAt};
-        unit.ShieldTemporalAt = 3; // already frozen when loaded
-        unit.ShieldDue = INT_MAX - 1;
+        int due=0, frozenAt=-1;
+        const ShieldClock clock{due, frozenAt};
+        frozenAt = 3; // already frozen when loaded
+        due = INT_MAX - 1;
         clock.Observe(7, true);
         Check(clock.Waiting(INT_MAX) && !clock.Ready(INT_MAX), "frozen clock blocks even a due shield");
         clock.Observe(8, false);
-        Check(unit.ShieldDue == INT_MAX && clock.Waiting(INT_MAX - 1) && clock.Ready(INT_MAX),
+        Check(due == INT_MAX && clock.Waiting(INT_MAX - 1) && clock.Ready(INT_MAX),
               "thaw saturates a restored clock near INT_MAX");
-        unit.ShieldDue = 0;
+        due = 0;
         clock.Observe(9, true);
         clock.Observe(10, false);
-        Check(!unit.ShieldDue && clock.Waiting(10) && !clock.Ready(10), "thaw never arms an idle clock");
+        Check(!due && clock.Waiting(10) && !clock.Ready(10), "thaw never arms an idle clock");
         Check(!EffectInputs::MayDiscard(unit, EffectInputs::Conditional),
               "passive watches without an active condition can sleep");
         unit.TarCom = &unit;
         Check(EffectInputs::MayDiscard(unit, EffectInputs::TargetRange) &&
               !EffectInputs::MayDiscard(unit, YR_AE_DRAIN | YR_AE_SELL), "wake only subscribed conditions");
         unit.TarCom = nullptr;
-        unit.ShieldDue = 100;
+        unit.ShieldData.Timers.Respawn = {0,100};
         unit.IsInLimbo = true;
         Enter(unit);
         Check(deadlines.Size() == 1, "entry restores timer");
@@ -511,18 +512,18 @@ void TimerChanges() {
         Check(!seen, "early timer");
         deadlines.VisitDue(100, note);
         Check(seen == 1, "due on reentry");
-        unit.ShieldDue = 150;
+        unit.ShieldData.Timers.Respawn = {0,150};
         deadlines.VisitDue(100, note);
         Check(seen == 1, "ignore stale cached deadline");
         for (int i = 0; i < 10000; ++i) {
-            unit.ShieldDue = i + 1;
+            unit.ShieldData.Timers.Respawn = {0,i + 1};
             deadlines.Sync(ref, unit);
         }
         Check(deadlines.Size() == 1, "repeated hits have bounded storage");
-        unit.ShieldDue = 0;
+        unit.ShieldData.Timers.Respawn = {0,0};
         deadlines.Sync(ref, unit);
         Check(!deadlines.Size(), "cancel full shield");
-        unit.ShieldDue = INT_MAX;
+        unit.ShieldData.Timers.Respawn = {0,INT_MAX};
         deadlines.Sync(ref, unit);
         deadlines.VisitDue(INT_MAX, note);
         Check(seen == 2, "saturated deadline");
@@ -533,13 +534,13 @@ void TimerChanges() {
         Check(load.Begin(GAME_NORMAL), "load roster without creation callbacks");
         UnitClass live, absent, dead, full;
         for (auto* actor : {&live, &absent, &dead, &full}) {
-            actor->ShieldDue = 90;
+            actor->ShieldData.Timers.Respawn = {0,90};
             actor->Strength = 10;
             actor->IsInLimbo = false;
         }
         absent.IsInLimbo = true;
         dead.Strength = 0;
-        full.ShieldDue = 0;
+        full.ShieldData.Timers.Respawn = {0,0};
         Check(!deadlines.Size(), "do not publish partially restored timers");
         load.Commit();
         const auto active = Reference(live);
@@ -590,13 +591,13 @@ double Replay(UnitClass* units, const std::vector<Entity>& refs, const Trace& tr
     for (int f = 0; f < frames; ++f) {
         for (const auto& change : trace[f]) {
             auto& u = units[change.unit];
-            u.ShieldDue = change.due;
+            u.ShieldData.Timers.Respawn = {0,change.due};
             if constexpr (!full) timers.Sync(refs[change.unit], u);
         }
         if constexpr (full) {
             for (int i = 0; i < population; ++i) {
                 const auto& u = units[i];
-                if (!u.IsInLimbo && u.Strength > 0 && u.ShieldDue && u.ShieldDue <= f)
+                if (!u.IsInLimbo && u.Strength > 0 && u.ShieldDeadline() && u.ShieldDeadline() <= f)
                     out[f].push_back(refs[i].id);
             }
         } else {
@@ -621,7 +622,7 @@ void CompareTimers() {
         Check(refs[i].registration != 0, "benchmark registration");
         unit.IsInLimbo = false;
         unit.Strength = 10;
-        unit.ShieldDue = 0;
+        unit.ShieldData.Timers.Respawn = {0,0};
     }
     struct Case { int active; bool burst; };
     for (const auto [active, burst] : {Case{0,false}, Case{32,false}, Case{1024,false}, Case{1024,true}}) {

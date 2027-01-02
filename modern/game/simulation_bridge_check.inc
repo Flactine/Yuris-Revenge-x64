@@ -1252,10 +1252,16 @@ static void CheckSimulationBridge(HouseClass& player)
             !CanDeployHarvester(&type,false,true) && CanDeployHarvester(&type,false,false) &&
             !CanDeployHarvester(&type,true,false) && CanDeployHarvester(&unlisted,false,true),
             "shared ammo group and harvester deploy restrictions bind during setup");
+        const auto convertedPoints=[](int hp) {
+            GameExtensions::Shield::ShieldTypeClass before{100},after{50};
+            GameExtensions::Shield::ShieldClass shield;
+            shield.Initialize(hp);
+            shield.ConvertCheck(&before,&after,nullptr,false);
+            return shield.HP;
+        };
         Verify(GameExtensions::Phase3Rules::SparkleDelay()==12 && KeepProtection(&type,false) &&
             KeepProtection(&type,true) && !KeepProtection(&unlisted,true) &&
-            GameExtensions::Shield::ConvertPoints(25,100,50)==13 &&
-            !GameExtensions::Shield::ConvertPoints(0,100,50),
+            convertedPoints(25)==13 && !convertedPoints(0) && convertedPoints(150)==75,
             "chrono delay, deployment protection and proportional shield rounding");
         PH_InputOptionsV1 wheel{};
         Verify(AllowWheel(wheel,true,true,true,true),"unconfigured wheel retains native behavior");
@@ -2378,7 +2384,7 @@ static void CheckSimulationBridge(HouseClass& player)
         const auto startFrame = Frame;
         using namespace GameExtensions;
         Shield::Tick(actor);
-        Verify(actor.ShieldPoints == 10 && actor.ShieldDue == startFrame + 45,
+        Verify(actor.ShieldData.HP == 15 && actor.ShieldDeadline() == startFrame + 45,
             "S0 map shield binds initial points and deadline");
         YR::ECS::ShieldDeadlines timers;
         const auto entity = Native::Reference(actor);
@@ -2394,7 +2400,7 @@ static void CheckSimulationBridge(HouseClass& player)
         Frame += 44;
         Verify(timers.Size() == 1 && !due(), "E1 no premature candidate");
         Shield::Tick(actor);
-        Verify(actor.ShieldPoints == 10 && actor.ShieldDue == startFrame + 45,
+        Verify(actor.ShieldData.HP == 15 && actor.ShieldDeadline() == startFrame + 45,
             "S0 shield remains unchanged before deadline");
         ++Frame;
         Verify(due() == 1, "E1 native shield reaches deadline");
@@ -2402,68 +2408,72 @@ static void CheckSimulationBridge(HouseClass& player)
         timers.Sync(entity, actor);
         Verify(!due(), "E1 repeated native tick cannot consume old deadline");
         Shield::Tick(actor);
-        Verify(actor.ShieldPoints == 15 && actor.ShieldDue == startFrame + 90,
+        Verify(actor.ShieldData.HP == 20 && actor.ShieldDeadline() == startFrame + 90,
             "S0 shield heals once on deadline even on repeated tick");
-        Frame = actor.ShieldDue;
+        Frame = actor.ShieldDeadline();
         actor.Deactivated = true;
         Shield::Tick(actor);
-        Verify(due() == 1 && actor.ShieldPoints == 15 && actor.ShieldDue == Frame,
-            "E1 offline shield retains its overdue timer");
+        Verify(due() == 0 && actor.ShieldData.HP == 20 && !actor.ShieldDeadline() &&
+            !actor.ShieldData.Timers.SelfHealing.IsTicking() && !actor.ShieldData.Timers.SelfHealing.TimeLeft,
+            "E1 offline Pause preserves zero remaining without a running deadline");
         ++Frame;
         actor.Deactivated = false;
         Shield::Tick(actor);
         timers.Sync(entity, actor);
-        Verify(!due() && actor.ShieldPoints == 20 && actor.ShieldDue == Frame + 45,
+        Verify(!due() && actor.ShieldData.HP == 25 && actor.ShieldDeadline() == Frame + 45,
             "E1 online recovery uses the current frame");
         WarheadTypeClass hitType("E1HIT");
-        Frame = actor.ShieldDue;
+        TechnoClass* attacker=nullptr;
+        Frame = actor.ShieldDeadline();
         Verify(due() == 1, "E1 due before damage");
         for (int i = 0; i < 2; ++i) {
             int hit = 2;
-            Shield::Damage(actor, hit, hit, 0, &hitType);
+            Verify(Shield::PrepareReceipt(actor) && Shield::Receive(actor,attacker,hitType,hit,0,&player) && !hit,"E1 ordinary receipt");
             timers.Sync(entity, actor);
             Shield::Tick(actor);
-            Verify(!due() && timers.Size() == 1 && actor.ShieldPoints == 18 - i * 2 &&
-                   actor.ShieldDue == Frame + 45, "E1 damage precedes tick and restarts healing");
+            Verify(!due() && timers.Size() == 1 && actor.ShieldData.HP == 23 - i * 2 &&
+                   actor.ShieldDeadline() == Frame + 45, "E1 damage precedes tick and restarts healing");
             ++Frame;
         }
         int fatal = 100;
-        Verify(Shield::Damage(actor, fatal, fatal, 0, &hitType), "E1 shield breaks");
+        Verify(Shield::PrepareReceipt(actor) && Shield::Receive(actor,attacker,hitType,fatal,0,&player) && !actor.ShieldData.HP, "E1 shield breaks");
         timers.Sync(entity, actor);
         Frame += 89;
-        Verify(!due() && actor.ShieldDue == Frame + 1, "E1 respawn replaces healing");
+        Verify(!due() && actor.ShieldDeadline() == Frame + 1, "E1 respawn replaces healing");
         ++Frame;
         Verify(due() == 1, "E1 respawn candidate");
         Shield::Tick(actor);
         timers.Sync(entity, actor);
-        Verify(!due() && actor.ShieldPoints == 20, "E1 native respawn");
+        Verify(!due() && actor.ShieldData.HP == 20, "E1 native respawn");
         UnitTypeClass plain("E1PLAIN");
         actor.Class = &plain;
         Shield::Tick(actor);
         timers.Sync(entity, actor);
-        Verify(!timers.Size() && !actor.ShieldDue && !actor.ShieldPoints,
+        Verify(!timers.Size() && !actor.ShieldDeadline() && !actor.ShieldData.HP,
             "E1 unshielded conversion cancels timer");
         actor.Class = &type;
         Frame = startFrame;
         Shield::Tick(actor);
         timers.Sync(entity, actor);
-        Verify(timers.Size() == 1 && actor.ShieldPoints == 10 && actor.ShieldDue == Frame + 45,
+        Verify(timers.Size() == 1 && actor.ShieldData.HP == 15 && actor.ShieldDeadline() == Frame + 45,
             "E1 conversion back binds the original profile");
         {
             TemporalClass freeze(&actor);
             actor.TemporalTargetingMe=&freeze;
+            Shield::Temporal(actor,true);
             Shield::Tick(actor);
             Frame+=50;
             Shield::Tick(actor);
-            Verify(actor.ShieldPoints==10 && actor.ShieldTemporalAt==startFrame &&
-                actor.ShieldDue==startFrame+45,"E6 frozen shield keeps its original deadline");
+            Verify(actor.ShieldData.HP==15 && actor.ShieldData.Temporal &&
+                !actor.ShieldData.Timers.SelfHealing.IsTicking() &&
+                actor.ShieldData.Timers.SelfHealing.TimeLeft==45 && !actor.ShieldDeadline(),"E6 frozen shield keeps its original deadline");
             actor.TemporalTargetingMe=nullptr;
             Shield::Tick(actor);
             Shield::Tick(actor);
-            Verify(actor.ShieldPoints==10 && actor.ShieldTemporalAt==-1 && actor.ShieldDue==Frame+45,
+            Verify(actor.ShieldData.HP==15 && !actor.ShieldData.Temporal && actor.ShieldDeadline()==Frame+45,
                 "E6 thaw shifts the deadline exactly once");
             Frame=startFrame;
-            actor.ShieldDue=startFrame+45;
+            actor.ShieldData.Timers.SelfHealing.Start(45);
         }
         // Leave the rest of the bridge fixture at its original S0 checkpoint.
         Frame += 45;

@@ -3136,7 +3136,22 @@ int32_t __cdecl Publish(void*,const YR_ServicesV1* s) {
         }};
     static auto shieldTable=shield;
     shieldTable.base.base.base.base.struct_size=advertised ? sizeof(PhobosShieldRulesV1) : sizeof(shieldTable);
-    if (s->publish(s->context,YR_SHIELD_POLICY_SERVICE,1,&shieldTable,
+    if (!std::strncmp(prefix,"shield-",7)) {
+        static PH_ShieldFullV1 partial{};
+        partial.base.base.base.base=shield;
+        partial.base.base.base.base.base.base.base.base.struct_size=sizeof(partial);
+        if (std::strcmp(prefix,"shield-type")) partial.type=[](const YR_SidebarConfigV2*,const char*,PH_ShieldTypeV1* v) {
+            v->rule={"B_SHIELD",100,37,1,5,50,10,1000};
+            return 1;
+        };
+        if (std::strcmp(prefix,"shield-effects")) partial.effects=[](const YR_SidebarConfigV2*,const char*,PH_ShieldEffectsV1* v) {
+            v->cookie=v->detonate=1;
+            v->heal.duration=60;
+            return 1;
+        };
+        if (std::strcmp(prefix,"shield-matches")) partial.matches=[](int32_t,const char*) {return int(PH_SHIELD_MATCH_HEAL);};
+        if (s->publish(s->context,YR_SHIELD_POLICY_SERVICE,1,&partial,sizeof(partial))) return 1;
+    } else if (s->publish(s->context,YR_SHIELD_POLICY_SERVICE,1,&shieldTable,
             registered ? sizeof(PhobosShieldRulesV1) : sizeof(shieldTable))) return 1;
     static const YR_QueuePolicyV1 queue{sizeof(queue),
         [](const YR_SidebarConfigV2* cfg)->int32_t { return cfg!=nullptr; }};

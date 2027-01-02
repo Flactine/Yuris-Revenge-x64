@@ -9,20 +9,22 @@ constexpr int Delta(int after,int before) noexcept {
     return change>INT_MAX ? INT_MAX : change<INT_MIN ? INT_MIN : int(change);
 }
 inline void Report(int kind,int amount,int type,const HouseClass* owner,
-                   const AbstractClass* actor,const AbstractClass* target,YR_BPointV1 point) noexcept {
-    if (!amount || !Enabled(YR_B_SETTLED)) return;
+                   const AbstractClass* actor,const AbstractClass* target,YR_BPointV1 point,
+                   int display=0) noexcept {
+    if ((!amount && !(kind==YR_B_SETTLED_SHIELD && display)) || !Enabled(YR_B_SETTLED)) return;
     auto e=Native(YR_B_SETTLED,amount,owner,actor,target);
     e.kind=kind;
     e.type_index=type;
     e.position=point;
+    if (kind==YR_B_SETTLED_SHIELD) e.data.shield_settled={sizeof(e.data.shield_settled),display};
     Reduce(e);
 }
 template<class Object>
 void Change(int kind,int after,int before,int type,const HouseClass* owner,
-            const Object& actor,const AbstractClass* target=nullptr) {
-    if (after==before || !Enabled(YR_B_SETTLED)) return;
+            const Object& actor,const AbstractClass* target=nullptr,int display=0) {
+    if ((after==before && !(kind==YR_B_SETTLED_SHIELD && display)) || !Enabled(YR_B_SETTLED)) return;
     const auto p=actor.Center_Coord();
-    Report(kind,Delta(after,before),type,owner,&actor,target,{p.X,p.Y,p.Z});
+    Report(kind,Delta(after,before),type,owner,&actor,target,{p.X,p.Y,p.Z},display);
 }
 inline int Audio(int kind,int original,int count,const HouseClass* owner,
                  const AbstractClass* actor,const AbstractClass* target) noexcept {

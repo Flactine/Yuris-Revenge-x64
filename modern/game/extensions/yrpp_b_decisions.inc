@@ -101,7 +101,7 @@ int32_t __cdecl Actor(const YR_TechnoRefV1* ref,int32_t slot,YR_BActorV1* out) n
     if (!t || !t->TClass || slot< -1 || slot>=TechnoTypeClass::MAX_WEAPONS) return 0;
     auto pos=t->Center_Coord();
     YR_BActorV1 a{sizeof(a),HouseKey(t->House),{pos.X,pos.Y,pos.Z},t->Ammo,t->DriverKilled,t->Strength,-1,0,0,-1};
-    a.falling=t->IsFalling; a.shield=t->ShieldPoints;
+    a.falling=t->IsFalling; a.shield=t->ShieldData.HP;
     a.mission=int(t->CurrentMission); a.armor=int(t->TClass->Armor);
     if (t->Is_Foot()) a.parasite=Ref(static_cast<FootClass*>(t)->ParasiteEatingMe);
     if (slot>=0) {

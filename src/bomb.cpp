@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/directional_hit.h"
 #include "game/extensions/battle_visuals.h"
 #include "animtype.h"
 #include "session.h"
@@ -174,7 +175,10 @@ void BombClass::Detonate(void)
 			auto *wh = settings && settings->Warhead ? settings->Warhead : Rule->IvanWarhead;
 			if (wh) {
 				auto* victim=Target->Owner_HouseClass();
-				Explosion_Damage(coord, damage, Owner, wh, true, OwnerHouse);
+				{
+					GameExtensions::Directional::Explosion intended(Target->Is_Techno() ? static_cast<TechnoClass*>(Target) : nullptr);
+					Explosion_Damage(coord, damage, Owner, wh, true, OwnerHouse);
+				}
 				if (auto *anim = Combat_Anim(damage, wh, Map[Cell(coord)].Land_Type(), coord)) {
 					auto* effect=new AnimClass(anim,coord,0,1,ShapeFlags_Type(0x2600),Get_Explosion_Z(coord));
 					if (effect) {

@@ -14,6 +14,7 @@ constexpr bool ValidMetric(int kind,int index) noexcept {
     if (index<0 || kind<PH_VALUE_HP || kind>YR_B_MARKER_SHIELD) return false;
     switch (kind) {
     case PH_VALUE_HP: return index<=1; // index 1: apparent disguise health
+    case YR_B_MARKER_SHIELD: return index<=1;
     case PH_VALUE_STORAGE: return index<=4;
     case PH_VALUE_SPAWNS: case PH_VALUE_SUPER: case PH_VALUE_FACTORY: return index<=2;
     case PH_VALUE_SPAWN_TIMER: return true;
@@ -28,6 +29,10 @@ struct DetailScope {
     int width,height,left,top;
     uint64_t provider{};
     int reads{},pictures{};
+    // Only this visible actor and this marker pass. The value and optional
+    // bracket offset must reflect the same dynamic shield binding.
+    int shieldHP{},shieldStrength{},shieldOffset{};
+    bool measuredShield{};
     bool Current() const noexcept;
     bool Take(uint64_t key,bool image) noexcept {
         if (!key || !Current()) return false;

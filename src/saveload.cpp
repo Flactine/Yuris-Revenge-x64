@@ -19,6 +19,7 @@
 #include "game/transport_restore.h"
 #include "game/extensions/upgrade_work.h"
 #include "game/extensions/counter_runtime.h"
+#include "game/extensions/shields.h"
 #include "persiststream.h"
 #include "persistence/save_file.h"
 #include "persistence/policy_block.h"
@@ -1071,6 +1072,12 @@ bool NativeSave::FinishScenarioLoad(const LineSnapshot& lines)
 	// Post_Load_Game restores native indexes. Radar needs live module samples.
 	Post_Load_Game();
 	if (!GameExtensions::Counters::FinishQueueRestore()) return false;
+	// Validate persisted rule references only after map bindings exist. The
+	// save has no separate shield roster. One load-only pass covers limbo too.
+	if (GameExtensions::Shield::HasCatalog()) {
+		for (int i=0;i<Technos.Count();++i)
+			if (auto* t=Technos[i];t && !GameExtensions::Shield::Restore(*t)) return false;
+	}
 	if (!GameExtensions::UpgradeWork::RestoreBatches()) return false;
 	if (!GameExtensions::Lines::Restore(lines)) return false;
 	if (!GameExtensions::Control::Validate()) return false;

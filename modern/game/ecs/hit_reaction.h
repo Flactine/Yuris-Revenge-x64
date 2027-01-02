@@ -13,6 +13,7 @@
 #include "teamtype.h"
 #include "weapon.h"
 #include "warhead.h"
+#include "game/extensions/shields.h"
 
 namespace YR::ECS {
 // Keep the chosen slot, never the borrowed weapon pointer. The type and its
@@ -67,7 +68,8 @@ struct ReturnFire {
         if (!data || !data->Weapon) return -1;
         const auto* warhead=data->Weapon->WarheadPtr;
         const auto* type=attacker->Techno_Type_Class();
-        return !warhead || (type && warhead->Can_Retaliate(type->Armor)) ? slot : -1;
+        return !warhead || (type && warhead->Can_Retaliate(
+            ArmorType(GameExtensions::Shield::Armor(*static_cast<TechnoClass*>(attacker),warhead)))) ? slot : -1;
     }
 };
 

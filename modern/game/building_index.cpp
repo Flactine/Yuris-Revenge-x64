@@ -3,6 +3,7 @@
 #include "always.h"
 #include "geometry.h"
 #include "building_index.h"
+#include "extensions/shields.h"
 #include "extensions/yrpp_b2_followup_access.h"
 #include "enhancer_preview.h"
 #include "production_admission.h"
@@ -48,7 +49,7 @@ struct Record {
     int FactorySlot = -1;
     bool ExcludeBonus = false;
     int CoreExit = -1;
-    int Source = -1, Tunnel = 0, Enhancer = -1;
+    int Source = -1, Tunnel = 0, Enhancer = -1, ShieldProvider = -1;
     bool FirestormWall = false, Station = false, Dock = false;
     std::uint64_t Token = 0, FactoryToken = 0;
 };
@@ -105,8 +106,10 @@ int FactorySlot(RTTIType type, bool naval)
     }
     return slot + (naval ? 1 : 0);
 }
-void Adjust(OwnerState& state, Record const& record, bool add)
+void Adjust(OwnerState& state, Record const& record, bool add,BuildingClass const* building)
 {
+    if (record.ShieldProvider>=0)
+        GameExtensions::Shield::RegisterProvider(record.Owner->Fetch_ID(),record.ShieldProvider,building,add);
     if (record.ExcludeBonus) state.ExcludedFactories[record.FactorySlot] += add ? 1 : -1;
     if (record.Unscored >= 0) {
         if (add) ++state.Unscored[record.Unscored];
@@ -301,7 +304,7 @@ void Remove(BuildingClass const* building)
                 else MoveCargo(previous, entries.begin()->second);
             }
         }
-        Adjust(owner->second, record->second, false);
+        Adjust(owner->second, record->second, false,building);
         if (record->second.FactorySlot >= 0) owner->second.Factories[record->second.FactorySlot].erase(record->second.FactoryToken);
         if (record->second.CoreExit>=0) {
             auto& groups=owner->second.CoreExits;
@@ -328,6 +331,8 @@ void Synchronize(BuildingClass* building)
     }
     Record next;
     next.Owner = building->House;
+    if (GameExtensions::Shield::WatchBuilding(building->Class->HeapID))
+        next.ShieldProvider=building->Class->HeapID;
     next.Dock = building->Class->NumberOfDocks>0;
     if (const auto* core=GameExtensions::Lookup<YR_CorePolicyV1>(YR_CORE_POLICY_SERVICE,1);
         core && core->is_exit && core->is_exit(building->Class->HeapID))
@@ -364,7 +369,7 @@ void Synchronize(BuildingClass* building)
             if (id >= 0 && id < BuildingTypes.Count()) { next.Upgrades[slot] = id; upgraded = true; }
         }
     }
-    if (!next.Dock && !next.Station && next.CoreExit<0 && next.Enhancer<0 && next.Unscored < 0 && !next.Tunnel && next.Source < 0 && !next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
+    if (next.ShieldProvider<0 && !next.Dock && !next.Station && next.CoreExit<0 && next.Enhancer<0 && next.Unscored < 0 && !next.Tunnel && next.Source < 0 && !next.Boon && !next.FirestormWall && !next.Academy && !next.Cloner && !next.Forwarder && next.FactorySlot < 0 && !upgraded && next.Plans.Country < 0) { Remove(building); return; }
     auto& index = State();
     auto previous = index.Buildings.find(building);
     if (previous != index.Buildings.end() && previous->second.Owner == next.Owner &&
@@ -375,11 +380,12 @@ void Synchronize(BuildingClass* building)
         previous->second.ExcludeBonus == next.ExcludeBonus &&
         previous->second.Dock == next.Dock && previous->second.Station == next.Station && previous->second.Forwarder == next.Forwarder && previous->second.FactorySlot == next.FactorySlot) {
         if (previous->second.Upgrades == next.Upgrades && previous->second.Plans == next.Plans &&
-            previous->second.Source == next.Source && previous->second.Boon == next.Boon) return;
+            previous->second.ShieldProvider==next.ShieldProvider && previous->second.Source == next.Source && previous->second.Boon == next.Boon) return;
         auto& owner = index.Owners.at(next.Owner);
-        Adjust(owner, previous->second, false);
-        Adjust(owner, next, true);
+        Adjust(owner, previous->second, false,building);
+        Adjust(owner, next, true,building);
         previous->second.Source = next.Source;
+        previous->second.ShieldProvider=next.ShieldProvider;
         previous->second.Upgrades = next.Upgrades;
         previous->second.Boon = next.Boon;
         previous->second.Plans = next.Plans;
@@ -398,7 +404,7 @@ void Synchronize(BuildingClass* building)
         owner.Enhancers[next.Enhancer].emplace(building->Fetch_ID(),building);
         next.Owner->RecalcPower=true;
     }
-    Adjust(owner, next, true);
+    Adjust(owner, next, true,building);
     if (next.Tunnel) {
         auto& entries = owner.Tunnels[next.Tunnel];
         auto* old = entries.empty() ? building : entries.begin()->second;
@@ -705,6 +711,7 @@ void Forget(HouseClass const* owner)
 }
 void Clear()
 {
+    GameExtensions::Shield::ResetOnline();
     GameExtensions::Counters::ClearStations();
     auto& index = State();
     index.buildables.Reset();

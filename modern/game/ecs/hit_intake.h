@@ -19,6 +19,9 @@ struct HitIntake {
         if (!forced) target.Timing(amount);
         // Spy contact is independent of damage (including zero damage).
         if (!target.Infiltrate()) return Route::Removed;
+        // A receipt may change ownership. Check the new house before scaling.
+        if constexpr (requires { target.Receipt(amount); })
+            if (!target.Receipt(amount)) return Route::Removed;
         if (!forced && !target.AffectsHouse()) return block();
         return Route::Accept;
     }
@@ -28,8 +31,14 @@ struct HitIntake {
         relative=!forced && target.Relative();
         const int raw=target.Scale(amount);
         amount=relative ? target.Convert(raw) : raw;
-        if (!target.Observe(amount,raw)) return false;
-        if (amount && !target.Critical(amount)) return false;
+        if constexpr (requires { target.Intercept(amount,relative); }) {
+            if (!target.Intercept(amount,relative)) return false;
+            if (target.rejected) { amount=0; return true; }
+            if (!target.Observe(amount,target.shieldContact ? amount : raw)) return false;
+        } else {
+            if (!target.Observe(amount,raw)) return false;
+            if (amount && !target.Critical(amount)) return false;
+        }
         return target.Attach();
     }
 
@@ -37,9 +46,13 @@ struct HitIntake {
     // hull commit. Counter rebates quote the original unreflected projectile.
     template<class Runtime>
     double Prepare(Runtime& target,int& amount) const {
-        amount=target.Directional(amount);
-        target.Contact(amount);
-        amount=target.Modify(amount);
+        if constexpr (requires { target.Intercept(amount,relative); }) {
+            if (!target.shieldContact) target.PrepareDamage(amount);
+        } else {
+            amount=target.Directional(amount);
+            target.Contact(amount);
+            amount=target.Modify(amount);
+        }
         return forced ? 0. : target.Rebate();
     }
 };

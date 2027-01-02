@@ -20,8 +20,14 @@ struct HitProtection {
 
     template<class Runtime>
     Route Resolve(Runtime& target,int& damage) const {
+        return Resolve(target,damage,!forced && target.Curtain() ? target.Protection(damage) : 0);
+    }
+
+    // A prior intake owns the policy decision. The physical curtain may
+    // still appear or expire during callbacks before the hull is reached.
+    template<class Runtime>
+    Route Resolve(Runtime& target,int& damage,int protection) const {
         const auto block=[&] {damage=0;return Route::Blocked;};
-        const int protection=!forced && target.Curtain() ? target.Protection(damage) : 0;
         if (negative && protection<0) return block();
         if (!forced && !damage && target.Warhead()) {
             if (!relative && !target.AllowZero()) return Route::Blocked;

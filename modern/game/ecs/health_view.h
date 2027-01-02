@@ -53,6 +53,11 @@ public:
         return {key, {anchor.x + 2 - size, y + 1}, {anchor.x + 1, y}, size, height, 0, false};
     }
     int Length() const noexcept { return length; }
+    template<class Paint>
+    void DrawShield(BattleView current, Paint&& paint) const
+    {
+        if (current == view && diagonal && length > 0) paint(origin, length);
+    }
     // Full strip, including the unfilled end. Coordinates are relative to
     // the marker clip, just like Draw. Do not expose a previous perspective.
     template<class Report>

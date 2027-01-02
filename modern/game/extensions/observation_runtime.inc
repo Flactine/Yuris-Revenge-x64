@@ -294,6 +294,9 @@ namespace Obs {
 void TraceLeases(std::FILE* file,const ObjectClass& object)
 {
     const auto& u=static_cast<const TechnoClass&>(object);
+    if (GameExtensions::Shield::enabled || u.ShieldProfile || u.ShieldOverride)
+        std::fprintf(file,"SH %d %d %d %d %d %d\n",u.Fetch_ID(),u.ShieldProfile,
+            u.ShieldData.HP,u.ShieldDeadline(),u.ShieldOverride,u.ShieldData.LastBreakFrame);
     std::fprintf(file,"U %d %s %d %d %d %d %d %d %d\n",u.Fetch_ID(),
         u.TClass ? u.TClass->Name() : "-",u.Strength,u.House ? u.House->Fetch_ID() : -1,
         u.MindControlledBy ? u.MindControlledBy->Fetch_ID() : -1,u.Cargo.How_Many(),u.IsIronCurtained(),int(u.CurrentMission),int(u.Ammo));
@@ -2350,18 +2353,9 @@ static bool EchoDamage(TechnoClass& victim,const std::vector<const Def*>& groups
     }
     return true;
 }
-// Per-hit scope: a shield break can recurse or detach an effect. Keep only
-// the pre-hit rule IDs and generations, never a borrowed slot across callbacks.
+// The shield has already settled. Carry only the health floor to the hull.
 struct ShieldHit {
-    struct Candidate { uint32_t id,epoch; };
-    Book* book{};
     int floor{};
-    Candidate first{};
-    std::vector<Candidate> others;
-    void add(Book& b,Candidate c) {
-        if (!book) { book=&b; first=c; }
-        else others.push_back(c);
-    }
 };
 // A warhead can restore a spent charge or remove protection even on
 // a zero-damage hit. Only check the rule that actually stopped action 32.
@@ -2423,37 +2417,8 @@ static bool TryEvade(TechnoClass& victim,Book& b,Book::Slot& slot,const Def& r,V
     EvadeVisual(victim,r.evade_failed,false,&starts);
     return false;
 }
-static bool EvadeHull(TechnoClass& victim,ShieldHit& pending) noexcept
-{
-    const auto* api=Policy();
-    if (!api || !pending.book || victim.Observations!=pending.book) return false;
-    try {
-        VisualStarts starts;
-        const auto roll=[&](ShieldHit::Candidate c) {
-            auto* b=victim.Observations;
-            const auto* r=RuleAt(*api,c.id);
-            if (!r || !r->evasion || b!=pending.book) return false;
-            const auto found=b->slots.find(r->name);
-            if (found==b->slots.end() || !found->second.active || found->second.state.epoch!=c.epoch) return false;
-            if (!TryEvade(victim,*b,found->second,*r,starts)) return false;
-            if (found->second.managed && !found->second.state.remaining) {
-                const YR::Common::Combat::Engine::EffectRecipient receiver(&victim);
-                PAE::Remove(victim,r->name,0,true);
-                if (!receiver.LiveRecipient(&victim)) return true;
-            }
-            starts.Flush(victim);
-            return true;
-        };
-        if (roll(pending.first)) return true;
-        // Preserve the order captured before shield processing.
-        for (auto c:pending.others) if (roll(c)) return true;
-        if (!starts.Flush(victim)) return true;
-    } catch (...) { Clear(victim); }
-    return false;
-}
 int HullDamage(TechnoClass& victim,ShieldHit& pending,int damage) noexcept
 {
-    if (pending.book && EvadeHull(victim,pending)) return 0;
     // Cap only the damage that survived the real armor and shield pipeline.
     if (!pending.floor) return damage;
     return (std::min)(damage,(std::max)(0,int(victim.Strength)-pending.floor));
@@ -2511,10 +2476,7 @@ static bool Hit(TechnoClass& victim,const WarheadTypeClass* wh,int& damage,int r
             if (!echo && r->shared_damage) groups.push_back(r);
             auto& state=slot->state;
             if (r->evasion && (!w || !w->bypass_evasion) && state.remaining && Frame>=state.evadeAt) {
-                Shield::Sample shield{};
-                if (!forced && wh && Shield::enabled && (pending.book || Shield::Read(victim,shield))) {
-                    pending.add(b,{id,state.epoch});
-                } else if (TryEvade(victim,b,*slot,*r,starts,hit,id)) {
+                if (TryEvade(victim,b,*slot,*r,starts,hit,id)) {
                     // A successful roll ends further rolls. Retire the
                     // owning layers after iteration, never inside b.active.
                     if (slot->managed && !state.remaining) spent=slot->state.name;
@@ -3166,15 +3128,24 @@ void SeedScenarioObservations()
     // on restore (which already owns the serialized leases and managers).
     const auto* api=Obs::Policy();
     const bool controls=Counters::Active(YR_CT_MIND);
+    const bool seats=Counters::Active(YR_CT_SEAT);
     // A transport may have received its starting cargo before either DLL
     // bound its type rules. Reuse this one startup pass and seed occupied
     // rosters only. Later transfers use CargoClass::RosterChanged.
     const bool phobos=Obs::PAE::Api()!=nullptr;
     const bool passengers=phobos || (api && api->has_passengers && api->has_passengers());
-    if (!api && !controls && !passengers) return;
+    const bool shields=Shield::WatchesBuildings();
+    if (!api && !controls && !passengers && !seats && !shields) return;
     for (int i=0,n=Technos.Count();i<n;++i) {
         auto* unit=Technos[i];
         if (!unit || !unit->IsActive || unit->IsInLimbo || !unit->TClass || unit->Strength<=0) continue;
+        // Preplaced buildings were registered before SelfHealing.EnabledBy
+        // was bound. Refresh the watched entries before the first unit AI.
+        if (shields && unit->Fetch_RTTI()==RTTI_BUILDING) {
+            auto* building=static_cast<BuildingClass*>(unit);
+            if (building->Class && Shield::WatchBuilding(building->Class->HeapID))
+                BuildingIndex::Synchronize(building);
+        }
         if (controls && !unit->CaptureManager && Counters::Slots::Controller(*unit))
             unit->CaptureManager=new CaptureManagerClass(unit,1,false);
         if (api) Obs::Seed(*unit);
@@ -3182,7 +3153,10 @@ void SeedScenarioObservations()
         // subscriptions and innate layers in this same startup pass. Defer
         // activation triggers until normal simulation can mutate the roster.
         if (phobos) Obs::PAE::Seed(*unit,false);
-        if (passengers && unit->Cargo.How_Many()) ObservationPassengers(*unit);
+        if ((seats || passengers) && unit->Cargo.How_Many()) {
+            if (seats) Counters::Slots::Roster(*unit);
+            if (passengers) ObservationPassengers(*unit);
+        }
     }
 }
 bool GiftMarked(TechnoClass& u) noexcept {

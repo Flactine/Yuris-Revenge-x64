@@ -1120,6 +1120,20 @@ void RulesClass::Initialize(CCINIClass & ini)
 #include <unordered_set>
 #include <string>
 
+namespace {
+struct ListedTypeNames {
+	std::unordered_set<std::string> known;
+	bool Remember(char const *name) {
+		char key[25];
+		strncpy_s(key, name, _TRUNCATE);
+		_strlwr_s(key);
+		return known.emplace(key).second;
+	}
+	static bool Valid(char const *name) {
+		return name && *name && _stricmp(name, "none") && _stricmp(name, "<none>");
+	}
+};
+
 // A reference can first appear in a later map or game mode. Register the
 // declarations before Objects reads their definitions from this INI layer.
 template<class T>
@@ -1130,20 +1144,90 @@ static void Register_Listed_Types(CCINIClass const &ini, char const *section, Dy
 
 	// Once per explicit list, seed a temporary index from existing IDs. Calling
 	// Find_Or_Make for each declaration would rescan the entire growing vector.
-	std::unordered_set<std::string> known;
-	known.reserve(types.Count() + ini.Entry_Count(section));
-	auto remember = [&](char const *name) {
-		char key[25];
-		strncpy_s(key, name, _TRUNCATE);
-		_strlwr_s(key);
-		return known.emplace(key).second;
-	};
-	for (int i = 0; i < types.Count(); ++i) remember(types[i]->Name());
+	ListedTypeNames names;
+	names.known.reserve(types.Count() + list->EntryIndex.Count());
+	for (int i = 0; i < types.Count(); ++i) names.Remember(types[i]->Name());
 	for (auto *entry = list->EntryList.First(); entry && entry->Is_Valid(); entry = entry->Next()) {
 		auto *name = entry->Value;
-		if (!name || !*name || !_stricmp(name, "none") || !_stricmp(name, "<none>")) continue;
-		if (remember(name)) new T(name);
+		if (names.Valid(name) && names.Remember(name)) new T(name);
 	}
+}
+
+bool Shield_Weapon_Layer()
+{
+	if (!GameExtensions::B3::CanReadLayer()) return false;
+	const auto *base = GameExtensions::Lookup<YR_ShieldPolicyV1>(YR_SHIELD_POLICY_SERVICE, 1);
+	const auto *api = GameExtensions::Policies::Tail<PH_ShieldFullV1>(YR_SHIELD_POLICY_SERVICE);
+	return base && base->begin && base->bind && api && api->type && api->effects && api->matches;
+}
+}
+
+// This is the Objects weapon pass, also used by the isolated host check.
+void Read_Weapon_Layer(CCINIClass &ini)
+{
+	auto *base = RuleINI != &ini ? RuleINI : nullptr;
+	const bool shield = Shield_Weapon_Layer() &&
+		(ini.Is_Present("ShieldTypes") || (base && base->Is_Present("ShieldTypes")));
+	int weapon = 0, projectile = 0, warhead = 0;
+	if (!shield) {
+		for (; weapon < Weapons.Count(); ++weapon) Weapons[weapon]->Read_INI(ini);
+		for (; projectile < BulletTypes.Count(); ++projectile) BulletTypes[projectile]->Read_INI(ini);
+		for (; warhead < ::Warheads.Count(); ++warhead) ::Warheads[warhead]->Read_INI(ini);
+		return;
+	}
+	// Populate the name index during the existing read. Techno weapons can
+	// have been added since [WeaponTypes], including in this map layer.
+	ListedTypeNames names;
+	names.known.reserve(Weapons.Count());
+	for (; weapon < Weapons.Count(); ++weapon) {
+		names.Remember(Weapons[weapon]->Name());
+		Weapons[weapon]->Read_INI(ini);
+	}
+	for (; projectile < BulletTypes.Count(); ++projectile) BulletTypes[projectile]->Read_INI(ini);
+
+	// Projectile references may have appended other weapons. Preserve their
+	// normal read order, but never create a second copy for a shield.
+	for (; weapon < Weapons.Count(); ++weapon) names.Remember(Weapons[weapon]->Name());
+	auto declare = [&](const char *section, const char *key) {
+		auto *entry = ini.Find_Entry(section, key);
+		if (!entry && base) entry = base->Find_Entry(section, key);
+		auto *id = entry ? entry->Value : nullptr;
+		if (names.Valid(id) && strnlen(id, 25) < 25 &&
+			(ini.Is_Present(id) || (base && base->Is_Present(id))) && names.Remember(id))
+			new WeaponTypeClass(id);
+	};
+	// Only the declared shield lists need enumeration, once per layer. A
+	// map can override an existing shield without repeating [ShieldTypes].
+	auto shields = [&](CCINIClass const &source) {
+		auto *list = source.Find_Section("ShieldTypes");
+		if (!list) return;
+		for (auto *e = list->EntryList.First(); e && e->Is_Valid(); e = e->Next())
+			if (names.Valid(e->Value)) declare(e->Value, "BreakWeapon");
+	};
+	if (base) shields(*base);
+	shields(ini);
+
+	// Shield.BreakWeapon also applies to implicit warheads. Visit each new
+	// dependency once, appending only at the tail so cycles terminate. Only
+	// a type first materialized here needs its base definition before a map.
+	bool dependencies = false;
+	auto read = [&](auto *type) {
+		if (base && base->Is_Present(type->Name())) type->Read_INI(*base);
+		type->Read_INI(ini);
+	};
+	do {
+		for (; warhead < ::Warheads.Count(); ++warhead) {
+			auto *wh = ::Warheads[warhead];
+			if (dependencies) read(wh);
+			else wh->Read_INI(ini);
+			declare(wh->Name(), "Shield.BreakWeapon");
+		}
+		dependencies = true;
+		for (; weapon < Weapons.Count(); ++weapon) read(Weapons[weapon]);
+		const int beforeProjectiles = Weapons.Count();
+		for (; projectile < BulletTypes.Count(); ++projectile) read(BulletTypes[projectile]);
+		for (int i = beforeProjectiles; i < Weapons.Count(); ++i) names.Remember(Weapons[i]->Name());
+	} while (warhead < ::Warheads.Count() || weapon < Weapons.Count());
 }
 #endif
 
@@ -3890,6 +3974,10 @@ bool RulesClass::Objects(CCINIClass & ini)
 		InfantryTypes[iindex]->Read_INI(ini);
 	}
 	int windex;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	Read_Weapon_Layer(ini);
+	AresPowers::ReadDefaults(ini);
+#else
 	for (windex = 0; windex < Weapons.Count(); windex++) {
 		Weapons[windex]->Read_INI(ini);
 	}
@@ -3899,8 +3987,6 @@ bool RulesClass::Objects(CCINIClass & ini)
 	for (int whead = 0; whead < ::Warheads.Count(); whead++) {
 		::Warheads[whead]->Read_INI(ini);
 	}
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	AresPowers::ReadDefaults(ini);
 #endif
 	for (windex = 0; windex < Weapons.Count(); windex++) {
 		Weapons[windex]->Init_Max_Speed();

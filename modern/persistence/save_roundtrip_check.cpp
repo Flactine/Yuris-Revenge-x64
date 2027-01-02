@@ -86,7 +86,7 @@ void NativeSave::WaitForAutoSave(bool)
 
 namespace {
 using namespace YR::Common;
-std::array<ScenarioNotice, 32> notices;
+std::array<ScenarioNotice, 36> notices;
 unsigned recorded{};
 void Record(const ScenarioNotice& notice) noexcept {
     Require(recorded < notices.size(), "bounded lifecycle trace");
@@ -805,10 +805,14 @@ void CheckProductionLoad(const SaveFixture &file)
             Scenario().mode == initial.mode && Frame == initial.frame && !early.objectReads,
             "version mismatch emits exactly one preflight N06 without changing the current game");
     };
+    rejectVersion(110, 0x6400009EU);
+    rejectVersion(109, 0x6400009DU);
     rejectVersion(108, 0x6400009CU);
     rejectVersion(107, 0x6400009BU);
     rejectVersion(106, 0x6400009AU);
     rejectVersion(105, 0x64000093U); // isolated AE layout
+    rejectVersion(105, 0x64000099U); // before shield clock and identity state
+    rejectVersion(106, 0x64000099U);
     rejectVersion(83, 0x64000081U); // before the default projectile in the saved type vector
     rejectVersion(82, 0x64000080U); // before dynamic variables and module state budgets
     rejectVersion(77, 0x6400006FU); // before persistent debris trailer phase
@@ -877,6 +881,7 @@ void CheckProductionLoad(const SaveFixture &file)
     }
     rejectVersion(SaveFormat::Version + 1, SaveFormat::Layout);
     rejectVersion(SaveFormat::Version, SaveFormat::Layout + 1);
+    Require(recorded == notices.size(), "one rejection per version and policy preflight");
     recorded = 0;
     Require(Save(file, SaveFormat::Version, SaveFormat::Layout - 1, false, false, savedType) == S_OK,
         "publish previous layout with an otherwise valid stream");

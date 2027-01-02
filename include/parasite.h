@@ -56,6 +56,7 @@ class ParasiteClass : public AbstractClass
 		bool UpdateGrapple(void);
 		void UpdateSquid(void);
 		void ExitUnit(void);
+		void SuppressAndExit() { SuppressionTimer = 50; ExitUnit(); }
 		bool CanInfect(FootClass * victim) const;
 		void TryInfect(FootClass * target);
 		bool CanExistOnVictimCell(void) const;

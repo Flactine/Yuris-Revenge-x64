@@ -12,6 +12,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rule_views.h"
 #include "game/extensions/shield_break.h"
+#include "game/extensions/target_effects.h"
 #include "game/extensions/unit_hull.h"
 #include "game/ares_requirements.h"
 #include "houstype.h"
@@ -50,6 +51,7 @@
 #include "mouse.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/cell_spread.h"
+#include <memory_resource>
 #include "game/ecs/area_entry.h"
 #include "game/ecs/area_delivery.h"
 #include "game/ecs/area_aftermath.h"
@@ -328,47 +330,134 @@ int GameExtensions::Battle::MapImpact(const WarheadTypeClass& wh,const TechnoCla
 	return out.ore;
 }
 
-// Once per opted-in detonation, before wall chains and native damage.
-// Damage hits cannot supply this set: they are capped, filtered, and
-// process aircraft first. Visit only the affected cells and air bins.
-// No per-frame index; deduplication lasts only for this non-mutating
-// query and ammo write. Never sort or issue callbacks in hash order.
-static bool FieldAmmo(const Coord& center, int damage, TechnoClass* source,
-                      const WarheadTypeClass& wh, HouseClass* owner, int mode)
+// Phobos-Recya 314a8b2, WarheadTypeExt::Detonate and getCellSpreadItemsExt.
+// Reuse the ammo field query for every configured effect. Once per blast,
+// snapshot only the occupied cells and air bins in reach. Native damage
+// cannot provide this set: it runs later, caps footprints, visits air first
+// and can be replaced entirely by NoCellSpread. Callbacks can invalidate
+// the next recipient. Mix's DistinctCollector compares *a < *b (unsigned
+// UniqueID). One local sort combines ordering and deduplication, without
+// a tree allocation per item. Only Traction orders by distance first.
+bool GameExtensions::Battle::TargetEffects::Detonate(const Coord& center,TechnoClass*& source,
+    HouseClass* owner,const WarheadTypeClass& wh,int damage,const Directional::Shot* shot,
+    TechnoClass* target,const Coord* bullet,bool& changed)
 {
-	using namespace GameExtensions::Battle;
-	const YR::ECS::AmmoVolume volume{center,double(wh.SpreadFactor)*CELL_LEPTON_W,mode==YR_B_FIELD_CYLINDER};
+	if (!Scen || Scen->Special.IsInert) return false;
+	const YR_BPointV1 at{center.X,center.Y,center.Z};
+	if (!owner && source) owner=source->House;
+	const bool attach=AttachmentDue(wh,true);
+	const bool fracture=Shield::ProbesBreak(wh);
+	const YR::Common::Combat::Engine::Identity attacker(source),recipient(target);
+	BlastDraws draws;
+	const bool critical=BeginCriticalBlast(draws,at,source,owner,wh,damage,shot,fracture || attach);
+	if (source && !attacker.Matches(source)) source=nullptr;
+	const bool perTarget=fracture || attach || critical || draws.otherEffects;
+	int mode=0;
+	if (wh.SpreadFactor>0 && std::isfinite(wh.SpreadFactor) && Enabled(YR_B_FIELD_AMMO) && Map.Is_Valid(center.As_Cell())) {
+		auto query=Native(YR_B_FIELD_AMMO,0,owner,source);
+		query.kind=YR_B_FIELD_QUERY;
+		query.position=at;
+		query.data.impact_ammo.warhead=wh.Fetch_ID();
+		query.data.impact_ammo.spread=wh.SpreadFactor;
+		query.data.impact_ammo.damage=damage;
+		mode=Reduce(query,0,YR_B_FIELD_CYLINDER);
+	}
+	if (!perTarget && !mode) return draws.chances!=0;
+	const TargetEffects effects{perTarget && (Enabled(YR_B_HIT_RELEASE) || Enabled(YR_B_HIT_CHANGE)),
+		fracture || (perTarget && Shield::ProbesBreak(wh,false,true)),attach,
+		perTarget && Enabled(YR_B_TRIGGER_PLAN),false,
+		target && wh.SpreadFactor<=0 && Enabled(YR_B_IMPACT_AMMO) ? YR_B_POINT_HIT : mode,
+		bullet ? YR_BPointV1{bullet->X,bullet->Y,bullet->Z} : at};
+	const bool timing=perTarget && Enabled(YR_B_TARGET_TIMING);
+	auto detonateTarget=[&](TechnoClass& unit,int distance) {
+		if (!unit.IsActive || unit.IsInLimbo || unit.Strength<=0 || !unit.TClass || unit.DestructionSettled) return;
+		if (timing) TargetTiming(YR_B_AT_DETONATION,unit,source,owner,wh,damage,distance,at);
+		if (!effects.Apply(draws,unit,source,owner,wh,damage,distance,shot,changed)) changed=true;
+	};
+	auto shape=[&](unsigned stage,int max) {
+		if (!Enabled(stage)) return 0;
+		auto e=Native(stage,0,owner,source);
+		e.type_index=wh.Fetch_ID();e.position=at;
+		e.data.hit_policy.warhead=wh.Name();
+		e.data.hit_policy.amount=damage;
+		return Reduce(e,0,max);
+	};
+	if (!(wh.SpreadFactor>0)) {
+		// Bullet position and its explicit target are independent of the
+		// later physical snap distance. DamageArea has no implicit cell target.
+		if (!target || !recipient.Matches(target) || !target->IsActive || target->IsInLimbo) return true;
+		const Coord location=target->Get_Coord(),point=bullet ? *bullet : center;
+		const int mask=bullet ? shape(YR_B_BLAST_SHAPE,YR_B_BLAST_CYLINDER|YR_B_BLAST_SKIP_AIR|YR_B_BLAST_SKIP_GROUND) : 0;
+		const double dx=double(point.X)-location.X,dy=double(point.Y)-location.Y;
+		const double dz=(mask&YR_B_BLAST_CYLINDER) ? 0. : double(point.Z)-location.Z;
+		const double squared=dx*dx+dy*dy+dz*dz;
+		constexpr double tolerance=CELL_LEPTON_W/4.;
+		if (bullet ? squared<tolerance*tolerance &&
+			((!(mask&YR_B_BLAST_SKIP_AIR) && target->In_Air()) ||
+			 (!(mask&YR_B_BLAST_SKIP_GROUND) && target->On_Ground()) ||
+			 (target->In_Which_Layer()==LAYER_UNDERGROUND && shape(YR_B_BLAST_DEPTH,2))) :
+			squared<=tolerance*tolerance) detonateTarget(*target,0);
+		return true;
+	}
+	if (!std::isfinite(wh.SpreadFactor) || !Map.Is_Valid(center.As_Cell())) return true;
+	const bool flat=mode==YR_B_FIELD_CYLINDER || (perTarget &&
+		(shape(YR_B_BLAST_SHAPE,YR_B_BLAST_CYLINDER|YR_B_BLAST_SKIP_AIR|YR_B_BLAST_SKIP_GROUND)&YR_B_BLAST_CYLINDER));
+	const double radius=double(wh.SpreadFactor)*CELL_LEPTON_W;
 	const auto origin=center.As_Cell();
 	const int rings=AreaDamage::Radius(wh.SpreadFactor);
-	std::optional<std::unordered_set<int>> seen;
-	bool changed=false;
+	struct Item {
+		AreaDamage::Hit hit;
+		double order;
+	};
+	alignas(Item) unsigned char storage[12*sizeof(Item)];
+	std::pmr::monotonic_buffer_resource local(storage,sizeof(storage));
+	std::pmr::vector<Item> items(&local);
+	items.reserve(12);
 	auto visit=[&](TechnoClass& unit,CellClass* tile) {
 		if (!unit.IsActive || !unit.IsDown || unit.IsInLimbo || unit.Strength<=0 ||
-			!unit.TClass || unit.TClass->MaxAmmo<=0 || unit.Ammo<0) return;
+			!unit.TClass || (!perTarget && (unit.TClass->MaxAmmo<=0 || unit.Ammo<0))) return;
 		const bool building=unit.Fetch_RTTI()==RTTI_BUILDING;
 		if (building && (!tile || static_cast<BuildingClass&>(unit).Class->IsInvisibleInGame)) return;
 		const Coord point=building ? tile->Center_Coord() : unit.PositionCoord;
+		const YR::ECS::AmmoVolume volume{center,radius,flat && (building || !tile)};
 		const double squared=volume.SquaredDistance(point,building && tile->CellID==origin,
 			!tile && unit.Fetch_RTTI()==RTTI_AIRCRAFT);
 		if (squared<0.) return;
-		if (!seen) seen.emplace();
-		if (!seen->insert(unit.Fetch_ID()).second) return;
-		if (ImpactAmmo(mode,unit,source,owner,wh,damage,int(std::sqrt(squared)),
-			{center.X,center.Y,center.Z},{},YR_B_FIELD_AMMO)) changed=true;
+		double order=0.;
+		if (draws.traction) {
+			const Coord location=unit.Get_Coord();
+			const double x=double(location.X)-center.X,y=double(location.Y)-center.Y,z=double(location.Z)-center.Z;
+			order=x*x+y*y+z*z;
+		}
+		items.push_back({{&unit,int(std::sqrt(squared)),-1,YR::Common::Combat::Engine::Identity(&unit)},order});
 	};
 	AreaDamage::Cells cells(origin,rings);
-	Cell at;
-	while (cells.Next(at)) {
-		if (!Map.Is_Valid(at)) continue;
-		auto& tile=Map[at];
-		YR::ECS::BlastOccupiers<ObjectClass> occupants{tile.Cell_Occupier(),tile.Cell_Bridge_Occupier()};
-		while (auto* item=occupants.Next()) {
+	Cell cell;
+	while (cells.Next(cell)) {
+		if (!Map.Is_Valid(cell)) continue;
+		auto& tile=Map[cell];
+		// CellClass::GetContent picks one chain by BridgeHead (0x100).
+		// The native damage pass below still inspects both layers.
+		for (auto* item=tile.Cell_Occupier(tile.IsUnderBridge);item;item=item->Next) {
 			if (item->Is_Techno()) visit(*static_cast<TechnoClass*>(item),&tile);
 		}
 	}
-	YR::ECS::VisitBlastAir(AircraftTracker,origin,AreaDamage::Radius(wh.SpreadFactor*2.f),
-		[&](TechnoClass* unit) { visit(*unit,nullptr); });
-	return changed;
+	// Same bin bounds as FillCurrentVector(Game::F2I(spread)) in the x64
+	// tracker. Read the bins directly to preserve any outstanding query.
+	// Only the distance test above quarters an aircraft's squared distance.
+	const int extent=(std::max)(1,int((std::min)(wh.SpreadFactor,float(AreaDamage::MaxRadius))));
+	YR::ECS::VisitBlastAir(AircraftTracker,origin,extent,[&](TechnoClass* unit) { visit(*unit,nullptr); });
+	if (items.size()>1) std::sort(items.begin(),items.end(),[](const Item& a,const Item& b) {
+		if (a.order!=b.order) return a.order<b.order;
+		return unsigned(a.hit.identity.id)<unsigned(b.hit.identity.id);
+	});
+	int previous=0;
+	for (const auto& item:items) {
+		if (previous && item.hit.identity.id==previous) continue;
+		previous=item.hit.identity.id;
+		if (auto* unit=item.hit.LiveTarget()) detonateTarget(*static_cast<TechnoClass*>(unit),item.hit.Distance);
+	}
+	return true;
 }
 
 namespace {
@@ -401,45 +490,29 @@ struct NativeAreaEntry {
 		return YR::ECS::AreaEntry::Ordinary(wh,damage,research);
 	}
 
-	int AmmoQuery(bool field) const {
-		using namespace GameExtensions::Battle;
-		auto e=Native(field ? YR_B_FIELD_AMMO : YR_B_SPREAD_AMMO,0,
-			owner ? owner : source ? source->House : nullptr,source);
-		if (field) e.kind=YR_B_FIELD_QUERY;
-		e.position={at.X,at.Y,at.Z};
-		e.data.impact_ammo.warhead=wh.Fetch_ID();
-		e.data.impact_ammo.spread=wh.SpreadFactor;
-		e.data.impact_ammo.damage=damage;
-		return Reduce(e,0,field ? YR_B_FIELD_CYLINDER : 1);
-	}
-
-	int FieldMode() const {
-		return wh.SpreadFactor>0 && std::isfinite(wh.SpreadFactor) &&
-			GameExtensions::Battle::Enabled(YR_B_FIELD_AMMO) && Map.Is_Valid(at.As_Cell()) ? AmmoQuery(true) : 0;
-	}
-
-	bool ApplyField(int mode) const {
-		const bool hit=FieldAmmo(at,damage,source,wh,owner,mode);
+	YR::ECS::AreaEntry::Pulse Detonate(TechnoClass* target) const {
+		using Pulse=GameExtensions::Directional::Shot::Effects;
+		const auto stage=projectile ? projectile->effects : Pulse::Pending;
+		bool fieldHit=stage==Pulse::Hit;
+		const bool dispatched=stage==Pulse::Pending ?
+			GameExtensions::Battle::TargetEffects::Detonate(at,source,owner,wh,damage,
+				projectile,target,nullptr,fieldHit) : stage!=Pulse::Native;
 		RefreshSource();
-		return hit;
-	}
-
-	bool Critical() const {
-		using namespace GameExtensions::Battle;
 		draws.center={at.X,at.Y,at.Z};
 		draws.positioned=true;
-		if (!MayDetonateCritical(wh)) return false;
-		const bool active=BeginCriticalBlast(draws,draws.center,source,owner,wh,damage,projectile);
-		RefreshSource();
-		return active;
+		return {dispatched,fieldHit};
 	}
 
 	bool SpreadAmmo() const {
 		using namespace GameExtensions::Battle;
-		return wh.SpreadFactor>0 && Enabled(YR_B_SPREAD_AMMO) && Enabled(YR_B_IMPACT_AMMO) && AmmoQuery(false);
+		if (!(wh.SpreadFactor>0) || !Enabled(YR_B_SPREAD_AMMO) || !Enabled(YR_B_IMPACT_AMMO)) return false;
+		auto e=Native(YR_B_SPREAD_AMMO,0,owner ? owner : source ? source->House : nullptr,source);
+		e.position={at.X,at.Y,at.Z};
+		e.data.impact_ammo.warhead=wh.Fetch_ID();
+		e.data.impact_ammo.spread=wh.SpreadFactor;
+		e.data.impact_ammo.damage=damage;
+		return Reduce(e,0,1)!=0;
 	}
-
-	bool BreakShield() const { return GameExtensions::Shield::ProbesBreak(wh); }
 };
 
 bool Burrowed(ObjectClass* object) {
@@ -476,15 +549,9 @@ struct NativeAreaTarget {
 		GameExtensions::Battle::TargetTiming(YR_B_AT_DETONATION,*unit,blast.source,blast.owner,blast.wh,
 			amount,distance,blast.draws.center);
 	}
-	bool Fracture() const {
-		return GameExtensions::Shield::DetonationBreak(*unit,blast.source,blast.wh,amount,distance);
-	}
-	bool Trigger() const {
-		return GameExtensions::Battle::TriggerHit(blast.draws,*unit,blast.source,blast.owner,
-			blast.wh,amount,distance,blast.projectile);
-	}
-	bool Release() const {
-		return GameExtensions::Battle::ReleaseHit(*unit,blast.source,blast.owner,blast.wh,amount);
+	bool Apply(const GameExtensions::Battle::TargetEffects& effects,bool& hit) const {
+		return effects.Apply(blast.draws,*unit,blast.source,blast.owner,blast.wh,amount,distance,
+			blast.projectile,hit) && (!hit || Refresh());
 	}
 	bool Ammo() const {
 		// Per-hit ammo uses raw blast strength even for a merged building.
@@ -630,7 +697,9 @@ int __fastcall Explosion_Damage(
 	ObjectClass *object;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const GameExtensions::Directional::ImpactArt* impactArt=nullptr;
-	const auto* projectile=GameExtensions::Directional::Explosion::Take(&impactArt);
+	TechnoClass* areaTarget=nullptr;
+	const auto* projectile=GameExtensions::Directional::Explosion::Take(&impactArt,&areaTarget);
+	const YR::Common::Combat::Engine::Identity intended(areaTarget);
 	const YR::Common::Combat::Engine::Identity attacker(source);
 	if (warhead && GameExtensions::Battle::Enabled(YR_B_AREA)) {
 		strength=GameExtensions::Battle::Damage(YR_B_AREA,source,nullptr,house,strength,
@@ -654,16 +723,20 @@ int __fastcall Explosion_Damage(
 	if (!warhead || Scen->Special.IsInert) return 1;
 	GameExtensions::Battle::BlastDraws hitDraws;
 	NativeAreaEntry request{coord,*warhead,source,house,strength,researcher!=nullptr,projectile,hitDraws,attacker};
-	const auto entry=YR::ECS::AreaEntry::Begin(request);
+	const auto entry=YR::ECS::AreaEntry::Begin(request,[&] {
+		return request.Detonate(areaTarget && intended.Matches(areaTarget) ? areaTarget : nullptr);
+	});
 	const auto sea=GameExtensions::Sea::unified && GameExtensions::RulesActive() ?
 		GameExtensions::Sea::Impact(warhead) : GameExtensions::Sea::ImpactRule{};
 	const bool seaPulse=sea.rise && sea.frames!=0;
 	// A surfacing-only pulse needs recipients, not ordinary damage or side effects.
 	if (!entry.Collect() && !seaPulse) return entry.EarlyResult();
 	YR::ECS::AreaHits groups;
-	const bool timing=GameExtensions::Battle::Enabled(YR_B_TARGET_TIMING);
-	const bool triggerHit=GameExtensions::Battle::Enabled(YR_B_TRIGGER_PLAN);
-	const bool release=GameExtensions::Battle::Enabled(YR_B_HIT_RELEASE) || GameExtensions::Battle::Enabled(YR_B_HIT_CHANGE);
+	const bool timing=!entry.dispatched && GameExtensions::Battle::Enabled(YR_B_TARGET_TIMING);
+	const bool triggerHit=!entry.dispatched && GameExtensions::Battle::Enabled(YR_B_TRIGGER_PLAN);
+	const bool release=!entry.dispatched && (GameExtensions::Battle::Enabled(YR_B_HIT_RELEASE) ||
+		GameExtensions::Battle::Enabled(YR_B_HIT_CHANGE));
+	const GameExtensions::Battle::TargetEffects targetEffects{release,false,false,triggerHit};
 #else
 	if (!strength || Scen->Special.IsInert || warhead == 0) {
 		return 1;
@@ -1097,7 +1170,8 @@ int __fastcall Explosion_Damage(
 		}
 		const bool first=unit && delivery.NeedsPulse() && groups.FirstPulse(record);
 		const bool curtain=unit && effects && warhead->CurtainDuration && groups.LastCurtain(object,j);
-		if (delivery.Commit(target,first,affect,effects,curtain)) hit=true;
+		if (delivery.Commit(target,first,affect,effects,curtain,
+			[&](bool& changed) { return target.Apply(targetEffects,changed); })) hit=true;
 	}
 	request.RefreshSource();
 #else

@@ -46,7 +46,7 @@ __declspec(noinline) inline bool Fast(const TechnoClass& u) {
     const auto* t = u.Techno_Type_Class();
     if (!t) return true;
     const int key = 1 + int(t->Fetch_RTTI()) + 256 * int(t->Fetch_Heap_ID());
-    return u.ShieldProfile == key && (!u.ShieldDue || u.ShieldDue > Frame);
+    return u.ShieldProfile == key && (!u.ShieldDeadline() || u.ShieldDeadline() > Frame);
 }
 
 inline void BeginFrame() {
@@ -69,7 +69,7 @@ class Call {
     TechnoClass& unit;
     int due;
 public:
-    Call(TechnoClass& u, bool damage) : unit(u), due(u.ShieldDue) {
+    Call(TechnoClass& u, bool damage) : unit(u), due(u.ShieldDeadline()) {
         if (sample.frame != Frame) BeginFrame();
         if (!damage && settings.repeat && Fast(u)) {
             unsigned sum = 0;
@@ -83,7 +83,7 @@ public:
         sample.Add(damage);
         sample.Add(u.Fetch_ID());
         sample.Add(u.ShieldProfile);
-        sample.Add(u.ShieldPoints);
+        sample.Add(u.ShieldData.HP);
         sample.Add(due);
         if (settings.indexed) {
             if (!Binding::Active()) ++sample.misses;
@@ -93,13 +93,13 @@ public:
         }
     }
     ~Call() {
-        if (settings.indexed && due != unit.ShieldDue && Binding::Active())
+        if (settings.indexed && due != unit.ShieldDeadline() && Binding::Active())
             timers.Sync(Common::Reference(unit), unit);
         if (!settings.trace) return;
-        sample.changes += due != unit.ShieldDue;
+        sample.changes += due != unit.ShieldDeadline();
         sample.Add(unit.ShieldProfile);
-        sample.Add(unit.ShieldPoints);
-        sample.Add(unit.ShieldDue);
+        sample.Add(unit.ShieldData.HP);
+        sample.Add(unit.ShieldDeadline());
     }
 };
 } // namespace YR::ECS::Probe

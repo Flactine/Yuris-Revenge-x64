@@ -17,9 +17,6 @@ struct NativeHitProtection {
     int Health() const {return unit.Strength;}
     bool Warping() const {return unit.IsBeingWarpedOut();}
     bool Psychedelic() const {return warhead->Psychedelic;}
-    int Protection(int damage) const {
-        return GameExtensions::Battle::Protection(unit,warhead,source,house,damage,true);
-    }
     bool SameType() const {
         if (!source) return false;
         const auto* type=unit.Techno_Type_Class();

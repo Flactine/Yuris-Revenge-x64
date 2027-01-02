@@ -3,6 +3,7 @@
 #include "geometry.h"
 #include "type_updates.h"
 #include "game/ecs/type_components.h"
+#include "shields.h"
 #include "choice_route.h"
 #include "counter_replay.h"
 #include "choice_command.h"
@@ -239,6 +240,7 @@ void Activate() noexcept {
     missionActive=false;
     if (hub.enabled) for (auto& [key,slot]:hub.slots) missionActive |= slot.api.mission!=nullptr;
     Battle::EnableSimulation(hub.enabled);
+    if (hub.enabled) Shield::ActivateProfiles();
 }
 bool Sender(int slot,int32_t id) noexcept {
     if (unsigned(slot)>=posted.size() || unsigned(slot)>=unsigned(Houses.Count())) return false;

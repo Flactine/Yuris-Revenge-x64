@@ -410,8 +410,23 @@ bool Convert_Actor_Type(TechnoClass &object, TechnoTypeClass &target)
                 !t.NaturalParticleSystem && !t.LightIntensity && !t.Spawns && !t.SensorsSight &&
                 t.NumberOfDocks<=1 && !t.IsDockUnload && !t.Bunker && !t.HasSpotlight && !t.UndeploysInto;
         };
+        // Native Map placement and removal both clamp height - 1 to at
+        // least one. Art heights 1 and 2 share that cover only when the
+        // same cells are hidden. Compare the fixed art offsets once here,
+        // never scan or unregister the building's occupied map cells.
+        auto sameHeightCover=[&] {
+            if (old->OccupyHeight==next.OccupyHeight) return true;
+            if (old->CustomFoundation || next.CustomFoundation ||
+                !(old->OccupyHeight==1 && next.OccupyHeight==2 ||
+                  old->OccupyHeight==2 && next.OccupyHeight==1) ||
+                old->CanHideThings!=next.CanHideThings) return false;
+            for (int i=0;i<ARRAY_SIZE(old->AddOccupy);++i)
+                if (old->AddOccupy[i]!=next.AddOccupy[i] ||
+                    old->RemoveOccupy[i]!=next.RemoveOccupy[i]) return false;
+            return true;
+        };
         if (!supported(*old) || !supported(next) || !old->Same_Foundation(next) ||
-            old->NumberOfDocks!=next.NumberOfDocks || old->OccupyHeight!=next.OccupyHeight || old->IsBibbed!=next.IsBibbed ||
+            old->NumberOfDocks!=next.NumberOfDocks || !sameHeightCover() || old->IsBibbed!=next.IsBibbed ||
             old->SuperWeapon!=next.SuperWeapon || old->SuperWeapon2!=next.SuperWeapon2 ||
             old->ToBuild!=next.ToBuild || old->Naval!=next.Naval || old->CanBeOccupied!=next.CanBeOccupied ||
             old->Power!=next.Power || old->ExtraPower!=next.ExtraPower ||

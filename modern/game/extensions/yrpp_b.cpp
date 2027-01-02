@@ -217,8 +217,13 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
     // other stages, allocate a snapshot or scan world objects here.
     for (unsigned i=0;i<list.count;++i) {
         const auto& listener=list.listeners[i];
-        if (input.stage==YR_B_TRIGGER_PLAN &&
-            (input.data.trigger_plan.flags&(YR_B_CRIT_BEGIN|YR_B_CRIT_ONLY|YR_B_CRIT_RECEIVE)) && criticalRules[i].empty()) continue;
+        if (input.stage==YR_B_TRIGGER_PLAN && criticalRules[i].empty()) {
+            const auto flags=input.data.trigger_plan.flags;
+            // A pure shield/AE detonation can request shared draws even if
+            // this scenario has no critical rules in its warhead catalog.
+            if (input.kind==YR_B_HIT_ORDERS ||
+                ((flags&(YR_B_CRIT_BEGIN|YR_B_CRIT_ONLY|YR_B_CRIT_RECEIVE)) && !(flags&YR_B_BLAST_EFFECTS))) continue;
+        }
         if (input.stage==YR_B_KEY_RELEASE && listener.key!=held.provider) continue;
         if (listener.keyCode && (listener.keyCode!=input.data.input.key ||
             listener.modifiers!=input.data.input.modifiers)) continue;
@@ -323,7 +328,7 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                 const auto& plan=input.data.shield_plan;
                 if (!plan.before || reply.value!=1 || reply.dx<0 || reply.dx>plan.before->maximum ||
                     reply.dy<0 || (reply.dy && reply.dy<input.tick) || reply.count>INT32_MAX ||
-                    (reply.dx==plan.before->maximum && reply.dy) ||
+                    (reply.dx==plan.before->maximum && reply.dy && plan.before->heal>=0) ||
                     (input.kind==YR_B_SHIELD_RECOVER && reply.count)) continue;
                 result=reply;
                 break;
@@ -569,7 +574,9 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                     if (reply.value!=YR_B_POLICY_SINGLE || reply.dx<0) continue;
                 } else if (reply.value!=YR_B_POLICY_DENY &&
                     (input.kind!=YR_B_POLICY_RECEIVE || !reply.value ||
-                    (reply.value & ~(YR_B_POLICY_SCALE|YR_B_POLICY_ALLIED|YR_B_POLICY_KEEP_ONE|YR_B_POLICY_KEEP_ZERO)) ||
+                    (reply.value & ~(YR_B_POLICY_SCALE|YR_B_POLICY_ALLIED|YR_B_POLICY_KEEP_ONE|YR_B_POLICY_KEEP_ZERO|YR_B_POLICY_HEALTH)) ||
+                    ((reply.value&YR_B_POLICY_HEALTH) && (input.original!=YR_B_POLICY_HEALTH ||
+                        !(reply.value&YR_B_POLICY_SCALE) || !std::isfinite(reply.vy) || !std::isfinite(reply.vz))) ||
                     ((reply.value&YR_B_POLICY_KEEP_ZERO) && !(reply.value&YR_B_POLICY_KEEP_ONE)) ||
                     ((reply.value&YR_B_POLICY_KEEP_ONE) && !(reply.value&YR_B_POLICY_SCALE)) ||
                     ((reply.value & YR_B_POLICY_SCALE) && (!std::isfinite(reply.vx) || reply.vx<0.)))) continue;
@@ -695,7 +702,7 @@ YR_BReplyV1 Dispatch(const YR_BEventV1& input,int32_t low,int32_t high,double (*
                 if (!reply.count || reply.count>YR_B_MAX_ACTIONS) continue;
                 if (rc==YR_B_STOP && reply.value==YR_B_REQUEST_ROLLS && !reply.actions) {
                     if (!sample) break;
-                    const unsigned shared=input.kind==YR_B_BEFORE_HIT ? unsigned(reply.dx) : 0;
+                    const unsigned shared=input.kind==YR_B_BEFORE_HIT || input.kind==YR_B_HIT_ORDERS ? unsigned(reply.dx) : 0;
                     if (shared>3 || (reply.count==1 && shared>1) || (shared && !blast)) break;
                     static_assert(Capacity<=16);
                     double draws[YR_B_MAX_ACTIONS];

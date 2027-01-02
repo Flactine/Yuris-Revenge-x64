@@ -98,7 +98,7 @@ static bool Restricted(const RuleData& r,const YR_AttachModifiersRuleV1* m) noex
 static int64_t ReadyAt(int delay) noexcept {
     return delay>0 ? int64_t(Frame)+delay : 0;
 }
-enum class ArmorQuery { Estimate, Duration, Impact };
+enum class ArmorQuery { Estimate, Duration, Shield, Impact };
 static double Armor(TechnoClass& unit,const WarheadTypeClass* warhead,HouseClass* source,ArmorQuery mode,
                     VisualStarts* starts=nullptr,const Book::Factors* prior=nullptr) {
     double value=prior ? prior->armor : Stats(unit).armor;

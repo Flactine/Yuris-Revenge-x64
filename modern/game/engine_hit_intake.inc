@@ -70,31 +70,76 @@ struct NativeHitIntake {
         attacker.Refresh(source,unit);
         return true;
     }
-    bool AffectsHouse() const {
-        return !warhead || warhead->Affects_House(source && source->House ? source->House : house,unit.House);
+    int receipt=0,beforeDirection=0,protection=0;
+    bool rejected=false,shieldContact=false,negative=false;
+    bool Receipt(int amount) {
+        receipt=amount;
+        negative=amount<0;
+        if (!warhead || !amount) return true;
+        const YR::Common::Combat::Engine::HitSource attacker(source);
+        if (!GameExtensions::Battle::ReceiveEffects(unit,source,house,*warhead,amount,distance,projectile)) return false;
+        attacker.Refresh(source,unit,&house);
+        return true;
+    }
+    bool AffectsHouse() {
+        rejected=warhead && !warhead->Affects_House(source && source->House ? source->House : house,unit.House);
+        // The shield still applies its own minimum and combat clocks on a rejected hit.
+        return !rejected || (receipt && GameExtensions::Shield::enabled && GameExtensions::Shield::PrepareReceipt(unit));
     }
     bool Relative() const {return warhead && warhead->Uses_Relative_Damage();}
-    int Scale(int amount) const {return policy.Scale(amount);}
+    int Scale(int amount) {
+        if (policy.sourceHealth || policy.targetHealth) {
+            double multiplier=1.;
+            if (source && source->TClass && source->TClass->MaxStrength>0)
+                multiplier+=policy.sourceHealth*(double(source->Strength)/source->TClass->MaxStrength);
+            if (unit.TClass && unit.TClass->MaxStrength>0)
+                multiplier+=policy.targetHealth*(double(unit.Strength)/unit.TClass->MaxStrength);
+            policy.factor*=multiplier;
+        }
+        return policy.Scale(amount);
+    }
     int Convert(int amount) const {return shared ? amount : warhead->Relative_Damage(unit,amount);}
     bool Observe(int& amount,int raw) {
         return GameExtensions::Obs::Hit(unit,warhead,amount,raw,source,house,forced,noCrew,pending,projectile);
     }
-    bool Critical(int amount) const {
-        if (!warhead || !GameExtensions::Battle::MayReceiveCritical(*warhead)) return true;
-        const YR::Common::Combat::Engine::Identity target(&unit);
-        const YR::Common::Combat::Engine::HitSource attacker(source);
-        if (!GameExtensions::Battle::DirectCriticalHit(unit,source,house,*warhead,amount,distance)) return true;
-        if (!target.Matches(&unit) || !unit.IsActive || unit.IsInLimbo || unit.Strength<=0 ||
-            unit.DestructionSettled) return false;
-        attacker.Refresh(source,unit);
+    bool Attach() const {
+        return shared || GameExtensions::Obs::PAE::Hit(unit,warhead,source,house,false);
+    }
+    void PrepareDamage(int& amount) const {
+        if (warhead && !GameExtensions::Battle::OnReceipt(*warhead))
+            GameExtensions::Battle::ContactAmmo(unit,source,house,warhead,amount,distance);
+        amount=Modify(amount);
+    }
+    bool Intercept(int& amount,bool relative) {
+        // Decide once, before direction, shield absorption and sharing change the amount.
+        protection=!forced && unit.IsIronCurtained()
+            ? GameExtensions::Battle::Protection(unit,warhead,source,house,amount,true) : 0;
+        beforeDirection=amount;
+        // A peer resolves the same angle against its own facing without a projectile.
+        const int incoming=shared && credit ? credit->incoming : projectile ? projectile->incoming : -1;
+        bearing=relative && !shared
+            ? GameExtensions::Directional::Apply(projectile,unit,warhead,amount,distance,forced)
+            : GameExtensions::Directional::Resolve(projectile,incoming,unit,warhead,amount,distance,forced,receipt,policy);
+        amount=bearing.amount;
+        if (!relative) negative=amount<0;
+        const bool bound=!forced && warhead && GameExtensions::Shield::enabled && amount &&
+            (rejected || GameExtensions::Shield::PrepareReceipt(unit));
+        shieldContact=bound && (!unit.IsIronCurtained() || protection>0);
+        if (bound) {
+            if (shieldContact && !rejected) PrepareDamage(amount);
+            if (!GameExtensions::Shield::Receive(unit,source,*warhead,amount,distance,house,!shieldContact)) return false;
+        }
+        // Mix consumes a protected lethal remainder before sharing damage.
+        if (!rejected && !forced && amount>0 && warhead && unit.Strength>0 && (!unit.IsIronCurtained() || protection>0) &&
+            !unit.IsBeingWarpedOut() && !unit.TClass->IsImmune &&
+            (GameExtensions::WarheadPolicy::SuppressKill(warhead) || GameExtensions::PhobosUnkillable(unit)) &&
+            Modify_Damage(amount,warhead,unit.TClass->Armor,distance)>=unit.Strength) {
+            YR::Common::Combat::Engine::SetHealth(unit,1,YR::Common::Combat::Change::Damage);
+            unit.EstimatedHealth=1;
+            amount=0;
+        }
         return true;
     }
-    bool Attach() const {return GameExtensions::Obs::PAE::Hit(unit,warhead,source,house);}
-    int Directional(int amount) {
-        bearing=GameExtensions::Directional::Apply(projectile,unit,warhead,amount,distance,forced);
-        return bearing.amount;
-    }
-    void Contact(int amount) const {GameExtensions::Battle::ContactAmmo(unit,source,house,warhead,amount,distance);}
     int Modify(int amount) const {
         if (!GameExtensions::Battle::Enabled(YR_B_DAMAGE)) return amount;
         const auto* type=unit.Techno_Type_Class();

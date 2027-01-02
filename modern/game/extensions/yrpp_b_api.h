@@ -505,7 +505,10 @@ enum { YR_B_WARP_MULTIPLIERS=1, YR_B_WARP_VERSUS=2 };
 enum { YR_B_AT_DETONATION=1, YR_B_AT_RECEIVE };
 enum { YR_B_POLICY_PROJECTILE=1,YR_B_POLICY_AREA,YR_B_POLICY_RECEIVE,
     YR_B_POLICY_FOOTPRINT,YR_B_POLICY_DIRECT,
-    YR_B_POLICY_SHRAPNEL }; // DENY suppresses fragments only, not the parent impact.
+    YR_B_POLICY_SHRAPNEL, // DENY suppresses fragments only, not the parent impact.
+    // Before changing shield or granting AE. instance is -1 for disabled
+    // Verses checks, 0 for ground and 1 for air. DENY suppresses effects only.
+    YR_B_POLICY_EFFECTS };
 enum { YR_B_SHRAPNEL_EMIT=1, YR_B_SHRAPNEL_UNIQUE=2, YR_B_SHRAPNEL_WEAPON=4 };
 enum { YR_B_POLICY_MERGE=8,YR_B_POLICY_SINGLE=16 };
 // KEEP_ONE requires SCALE. A nonzero factor truncating a nonzero input
@@ -518,6 +521,11 @@ enum { YR_B_POLICY_MERGE=8,YR_B_POLICY_SINGLE=16 };
 // KEEP_ZERO explicitly extends KEEP_ONE to a zero multiplier. Only
 // valid with SCALE and KEEP_ONE. Zero input always remains zero.
 enum { YR_B_POLICY_KEEP_ONE=32,YR_B_POLICY_KEEP_ZERO=64 };
+// RECEIVE only. An original of HEALTH permits HEALTH|SCALE in the
+// response. vx is the house multiplier, vy and vz the source and target
+// health coefficients. Sample health after receipt effects, before armor.
+// Zero original retains V1's nonnegative precomputed SCALE.
+enum { YR_B_POLICY_HEALTH=128 };
 enum { YR_B_POLICY_DENY=1,YR_B_POLICY_SCALE=2,YR_B_POLICY_ALLIED=4 };
 // RENDER.kind is 1 for an observer, 0 for a player, -1 when unavailable.
 // RENDER.tick is Frame. These fields are for local presentation only.
@@ -1403,7 +1411,15 @@ enum { YR_B_CRIT_SURFACE=0x10000, YR_B_CRIT_WATER=0x20000,
        YR_B_CRIT_STRANGE=0x40000, YR_B_CRIT_INTERCEPTED=0x80000, YR_B_CRIT_SHIELDED=0x100000,
        YR_B_CRIT_BEGIN=0x200000, YR_B_CRIT_FIREPOWER=0x400000,
        YR_B_CRIT_ONLY=0x800000, YR_B_CRIT_IN_APPLY=0x1000000,
-       YR_B_CRIT_PROTOCOL=0x2000000, YR_B_CRIT_RECEIVE=0x4000000 };
+       YR_B_CRIT_PROTOCOL=0x2000000, YR_B_CRIT_RECEIVE=0x4000000,
+       // Parent eligibility was decided before editing the target. Critical
+       // immunity, Crit.* filters and liveness still use the current state.
+       YR_B_CRIT_PREQUALIFIED=0x8000000,
+       // BEGIN: host-side shield or attach effects already open the gate.
+       // PHASED_HIT negotiates the optional HIT_ORDERS substage. A provider
+       // requests it in CRIT_CONTEXT.index and retains BEFORE_HIT for Crit.
+       YR_B_BLAST_EFFECTS=0x10000000, YR_B_PHASED_HIT=0x20000000 };
+enum { YR_B_CONTEXT_EFFECTS=1, YR_B_CONTEXT_ORDERS=2, YR_B_CONTEXT_TRACTION=4 };
 // CRITICAL marks only DIRECT/SPLASH/FULL_WARHEAD returned by BEFORE_HIT.
 // It negotiates the per-original-warhead recursion guard; ordinary payloads
 // retain their existing nonrecursive behavior.
@@ -1419,7 +1435,11 @@ enum { YR_B_AFTER_SHOT=5,YR_B_AFTER_KILL,YR_B_AFTER_IMPACT,YR_B_AFTER_HIT,
     // SPLASH, FULL_WARHEAD or FULL_WEAPON, optionally OR AT_PROVIDER.
     // Leave source, target and owner zero. Host chooses the first powered
     // in-range provider and rejects AT_PROVIDER when none is eligible.
-    YR_B_AFTER_SUPER };
+    YR_B_AFTER_SUPER,
+    // Ordered commands (including ReturnWarhead) before shield and AE.
+    // Same payload, lifetime and shared sample channels as BEFORE_HIT.
+    // With CRIT_RECEIVE these commands belong to a damage receipt.
+    YR_B_HIT_ORDERS };
 enum { YR_B_FROM_TRANSPORT=1,YR_B_FORCED_HIT=2 };
 enum { YR_B_RESPONSE_RETALIATE=1,YR_B_RESPONSE_TAG,YR_B_RESPONSE_BASE,YR_B_RESPONSE_ALERT };
 enum { YR_B_SEARCH_RANGE=1,YR_B_SEARCH_ZONE,YR_B_SEARCH_REQUEST,YR_B_SEARCH_BONUS,YR_B_SEARCH_FINAL,
@@ -1855,6 +1875,8 @@ enum { YR_B_MARKER_SELECTED=1,YR_B_MARKER_HOVER=2,YR_B_MARKER_NATIVE=4,
 // passenger, otherwise the current garrison index. Per provider and pass
 // at most 32 reads and 22 portraits. Both return 1 on success only
 // and expire when the callback returns. Never save either function.
+// SHIELD index 0 reports HP/strength. Optional index 1 returns signed
+// BracketDelta in current and 1 in maximum. Older hosts return 0.
 enum { YR_B_MARKER_WITH_DETAILS=0x10000|YR_B_MARKER,YR_B_MARKER_SHIELD=19 };
 typedef int32_t (__cdecl *YR_BMeasureV1)(int32_t kind,int32_t index,int32_t* current,int32_t* maximum);
 typedef int32_t (__cdecl *YR_BPortraitV1)(const YR_TechnoRefV1*,int32_t seat,int32_t x,int32_t y);
@@ -2088,6 +2110,8 @@ typedef struct YR_BEventV1 {
             YR_BHouseV1 recipient;
             int32_t warhead,damage,distance,capacity,airborne,layer;
             float spread;
+            // Optional within the V1 union. Zero on earlier hosts.
+            uint32_t flags; // YR_B_CRIT_PREQUALIFIED: original target passed POLICY_EFFECTS
         } impact_ammo;
         // GUARD_MODE: after native gunner area guard eligibility. SET
         // 0 to downgrade to guard. mode is the current gunner weapon.
@@ -2226,6 +2250,15 @@ typedef struct YR_BEventV1 {
             uint8_t relation,rank,self,berserk,neutral,asleep,affects_enemies,harmless;
             int32_t incoming,facing;
         } hit_policy;
+        // HIT_RELEASE / HIT_CHANGE only. Same prefix through amount.
+        // Old hosts zero the unused distance word. No union growth.
+        struct {
+            const char* warhead;
+            YR_BHouseV1 victim;
+            double verses;
+            int32_t amount;
+            uint32_t flags; // YR_B_CRIT_PREQUALIFIED
+        } hit_transfer;
         YR_BPageV1 page;
         YR_BMarkerV1 marker;
         YR_BBarLocalV1 bar_local;
@@ -2239,6 +2272,12 @@ typedef struct YR_BEventV1 {
         } map_impact;
         YR_BClickTestV1 click;
         struct { const char *primary,*candidate; int32_t primary_mode,candidate_mode; } type_match;
+        // SETTLED_SHIELD only. original remains the actual nonnegative loss.
+        // When the full member is present, display is the signed shield hit
+        // after damage limits, before available HP. Zero suppresses the label
+        // (e.g. forced break). A repair can have original=0 and display<0.
+        // Older hosts leave struct_size zero. Fall back to positive loss.
+        struct { uint32_t struct_size; int32_t display; } shield_settled;
     } data;
 } YR_BEventV1;
 // SET passes a checked scalar to the next listener. STOP accepts and ends.

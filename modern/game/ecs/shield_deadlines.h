@@ -40,7 +40,7 @@ template<bool Ordered> class ShieldTimers : private Components<int> {
         if (i >= Size() || dense[i].value > frame) return;
         const auto& entry = dense[i];
         const auto* unit = Common::Resolve(entry.entity).object;
-        if (unit && unit->ShieldDue == entry.value && !unit->IsInLimbo && unit->Strength > 0)
+        if (unit && unit->ShieldDeadline() == entry.value && !unit->IsInLimbo && unit->Strength > 0)
             record(entry.entity);
         if constexpr (Ordered) {
             Visit(2 * i + 1, frame, record);
@@ -58,7 +58,7 @@ public:
     void Rebuild() {
         for (int i = 0; i < Technos.Count(); ++i) {
             const auto* u = Technos[i];
-            if (u && u->ShieldDue > 0 && !u->IsInLimbo && u->Strength > 0)
+            if (u && u->ShieldDeadline() > 0 && !u->IsInLimbo && u->Strength > 0)
                 Sync(Common::Reference(*u), *u);
         }
     }
@@ -72,11 +72,11 @@ public:
 
     void Sync(Entity e, const TechnoClass& unit) {
         if (Common::Resolve(e).object != &unit) return;
-        if (unit.IsInLimbo || unit.Strength <= 0 || unit.ShieldDue <= 0) {
+        if (unit.IsInLimbo || unit.Strength <= 0 || unit.ShieldDeadline() <= 0) {
             Erase(e);
             return;
         }
-        Repair(StoreResolved(e, unit.ShieldDue));
+        Repair(StoreResolved(e, unit.ShieldDeadline()));
     }
 
     // Record candidates only. No mutation in callbacks, no simulation in heap

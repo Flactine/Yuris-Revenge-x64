@@ -9,6 +9,7 @@
 #include "game/extensions/yrpp_a.h"
 #include "game/ecs/lifetime.h"
 #include "game/ecs/shield_deadlines.h"
+#include "game/extensions/shields.h"
 namespace RestoreFailures {
 struct Fields final : StreamFixture {
     std::vector<ULARGE_INTEGER> ends;
@@ -1410,9 +1411,24 @@ static void CheckCommonRestore(HouseClass& other) {
         CommonSyncChecks::Site building(type, source);
         building.Attach_Tag(&marker);
         building.Strength = 67;
+        // This host has no provider. An empty binding is valid, but the
+        // following opaque six-clock image is deliberately *invalid*. It
+        // probes relocation and the ECS shadow index only. It must never
+        // qualify as a successful native shield load.
+        Check(!GameExtensions::Shield::HasCatalog() && GameExtensions::Shield::Restore(building),
+            "unbound factory is valid in a provider-free host");
         building.ShieldProfile = 42;
-        building.ShieldPoints = 13;
-        building.ShieldDue = Frame + 45;
+        building.ShieldData.HP = 13;
+        auto& clocks=building.ShieldData.Timers;
+        clocks.SelfHealing.Start(45);
+        clocks.Respawn.Start(29);
+        clocks.Respawn.Pause();
+        clocks.SelfHealing_WHModifier.Start(30);
+        clocks.Respawn_WHModifier.Start(31);
+        clocks.SelfHealing_CombatRestart.Start(32);
+        clocks.Respawn_CombatRestart.Start(33);
+        Check(!GameExtensions::Shield::Restore(building),
+            "raw projection fixture has no registered shield identity and must fail shield validation");
         building.ArchivedTarget = &building;
         building.IsActive = true;
         building.IsOn = false;
@@ -1482,6 +1498,8 @@ static void CheckCommonRestore(HouseClass& other) {
             HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         Check(read && status == expected, "native graph distinguishes missing, wrong and conflicting mappings");
         if (complete && slots && SUCCEEDED(status) && NativeSave::ValidateScenarioRoots()) {
+            Check(!GameExtensions::Shield::Restore(*site),
+                "successful swizzle does not make the malformed shield acceptable for native restore");
             site->Effects.Tick(*site);
             Check(site->Effects.Query(effect).remaining == 2 && site->CurrentTargets[0] == site &&
                 site->AttackedTargets[0] == site && site->CurrentTargetThreatValues[0] == 23 &&
@@ -1492,12 +1510,26 @@ static void CheckCommonRestore(HouseClass& other) {
             NativeSave::RebuildScenarioIndexes();
             Check(!ShieldBinding::Active() && !shieldTimers.Size(),
                 "shield index stays unpublished until references and native indexes are committed");
+            // Commit the isolated graph to exercise its observers. This
+            // fixture does not enter the native world loader or run shield AI.
             load.Commit();
             GameExtensions::Modules::RebuildRestoredRadar();
             const auto* restoredDue = shieldTimers.Get(Reference(*site));
             Check(ShieldBinding::Active() && !shieldTimers.Get(before) && restoredDue &&
-                *restoredDue == Frame + 45 && site->ShieldPoints == 13 && site->ShieldProfile == 42,
-                "restored shield deadline belongs to the relocated building in the new generation");
+                *restoredDue == Frame + 45 && site->ShieldData.HP == 13 && site->ShieldProfile == 42 &&
+                !site->ShieldData.Timers.Respawn.IsTicking() && site->ShieldData.Timers.Respawn.GetTimeLeft()==29 &&
+                site->ShieldData.Timers.SelfHealing.IsTicking() &&
+                site->ShieldData.Timers.SelfHealing_WHModifier.IsTicking() &&
+                site->ShieldData.Timers.Respawn_WHModifier.IsTicking() &&
+                site->ShieldData.Timers.SelfHealing_CombatRestart.IsTicking() &&
+                site->ShieldData.Timers.Respawn_CombatRestart.IsTicking() &&
+                site->ShieldData.Timers.SelfHealing_WHModifier.GetTimeLeft()==30 &&
+                site->ShieldData.Timers.Respawn_WHModifier.GetTimeLeft()==31 &&
+                site->ShieldData.Timers.SelfHealing_CombatRestart.GetTimeLeft()==32 &&
+                site->ShieldData.Timers.Respawn_CombatRestart.GetTimeLeft()==33,
+                "ECS shadow deadline and all six raw timers relocate to the new graph generation");
+            Check(!GameExtensions::Shield::Restore(*site),
+                "publishing the shadow index cannot legitimize an unknown shield identity");
             const int savedFrame = Frame;
             const bool coolingDown = house->DidRepair && house->RepairTimer.Value() == 37;
             Frame = savedFrame + 36;

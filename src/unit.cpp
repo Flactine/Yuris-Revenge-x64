@@ -15,6 +15,7 @@
 #include "game/observer_visibility.h"
 #include "game/extensions/advanced_drive.h"
 #include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/shields.h"
 #include "game/extensions/site.h"
 #include "game/extensions/yrpp_b2_economy.inc"
 #include "game/extensions/yrpp_b2_weeds.inc"
@@ -627,6 +628,9 @@ UnitClass::~UnitClass(void)
 // FUNCTION: GAMEMD 0x007359F0
 void UnitClass::Tunnel_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ShieldAnimation) GameExtensions::Shield::Release(*this);
+#endif
 	bool finished = Tubes[CurrentTube]->Dirs[CurrentTubeDir] == FACING_NONE;
 	if (!finished) {
 		int distance = Distance(LastTubeCoord);
@@ -1661,7 +1665,11 @@ void UnitClass::Firing_AI(void)
 				if (Combat_Damage(primary) < 0) {
 					AbstractClass * obj = TarCom;
 					if (obj != NULL && (obj->AbstractFlags & 2) && obj->Fetch_RTTI() == RTTI_UNIT) {
-						if (((ObjectClass *)obj)->HealthRatio >= Rule->ConditionGreen) {
+						if (((ObjectClass *)obj)->HealthRatio >= Rule->ConditionGreen
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							&& !GameExtensions::Shield::CanRepair(*this,*static_cast<TechnoClass*>(obj),primary)
+#endif
+						) {
 							Assign_Target(NULL);
 						}
 					} else {
@@ -6602,7 +6610,11 @@ ActionType UnitClass::What_Action(ObjectClass const * object, bool disallow_forc
 			if (object->IsStrange() && object != this && object->Considered_Vehicle()) {
 				if (object->Fetch_RTTI() != RTTI_AIRCRAFT ||
 					Map[object->Center_Coord()].Cell_Building() == NULL) {
-					if (object->HealthRatio < Rule->ConditionGreen) {
+					if (object->HealthRatio < Rule->ConditionGreen
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						|| (object->Is_Techno() && GameExtensions::Shield::CanRepair(*this,*static_cast<const TechnoClass*>(object)))
+#endif
+					) {
 						action = ACTION_GREPAIR;
 					}
 				}
@@ -7179,7 +7191,11 @@ FireErrorType UnitClass::Can_Fire(AbstractClass * target, int which, bool check_
 
 		if (Combat_Damage() < 0) {
 			TechnoClass const * techno = Dynamic_Cast<TechnoClass const *>((AbstractClass const *)target);
-			if (techno == NULL || !techno->IsStrange() || techno->HealthRatio >= Rule->ConditionGreen) {
+			if (techno == NULL || !techno->IsStrange() || (techno->HealthRatio >= Rule->ConditionGreen
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !GameExtensions::Shield::CanRepair(*this,*techno,which)
+#endif
+			)) {
 				return(FIRE_ILLEGAL);
 			}
 		}

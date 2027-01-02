@@ -15,6 +15,7 @@
 #include "globals.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_effects.h"
+#include "game/extensions/shield_class.h"
 #include "persistence/techno_factory.h"
 // Threat selection updates the distributed-fire candidates in simulation.
 #define YR_THREAT_CONST
@@ -351,8 +352,9 @@ class TechnoClass : public RadioClass
 		bool OperatorDeactivated, PowerDeactivated;
 		AresEffects::List Effects;
 		ObservationBook* Observations; // Preserve during derived NoInit placement construction.
-		int ShieldProfile, ShieldPoints, ShieldDue;
-        int ShieldOverride, ShieldAnimation, ShieldTemporalAt, ShieldBrokenAt;
+		int ShieldProfile, ShieldOverride, ShieldAnimation;
+        GameExtensions::Shield::ShieldClass ShieldData;
+        int ShieldDeadline() const { return ShieldData.Deadline(); }
 #endif
 
 		bool IsSinking;

@@ -28,6 +28,7 @@
 #include "game/extensions/cameo_fallback.h"
 #include "game/building_status.h"
 #include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/shields.h"
 #include "game/extensions/yrpp_b3_special.inc"
 #include "game/extensions/yrpp_b2_followup_access.h"
 #include "game/extensions/b2_p5_access.h"
@@ -3444,7 +3445,9 @@ static bool Nearby_Enemies(BuildingClass& site, Cell center, int radius, Match m
 
 static double Siege_Damage(TechnoClass& actor,TechnoClass& target)
 {
-	if (actor.Deactivated || actor.Is_Immobilized() || target.ShieldPoints>0 || target.IsIronCurtained() ||
+	GameExtensions::Shield::Sample shield;
+	if (actor.Deactivated || actor.Is_Immobilized() ||
+		(GameExtensions::Shield::enabled && GameExtensions::Shield::Read(target,shield)) || target.IsIronCurtained() ||
 		(actor.Fetch_RTTI()==RTTI_BUILDING && !actor.IsPowerOnline()) || !actor.IsCloseEnoughToAttack(&target)) return 0.;
 	const int weapon=actor.What_Weapon_Should_I_Use(&target);
 	if (weapon<0 || !actor.Is_Valid_Weapon_Index(weapon)) return 0.;
@@ -3707,7 +3710,7 @@ void BuildingClass::AI(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (Factory) Factory->Set_Local_Power(powered && IsPoweredOn);
 		const bool enhancer=BuildingIndex::IsEnhancer(Class->HeapID);
-		if (Class->IsPowerProvider || enhancer) BuildingIndex::Synchronize(this);
+		if (Class->IsPowerProvider || enhancer || GameExtensions::Shield::WatchBuilding(Class->HeapID)) BuildingIndex::Synchronize(this);
 		if (enhancer && House) House->RecalcPower=true;
 #endif
 	} else if (Class->WorkingSound != -1 || Class->NotWorkingSound != -1) {
@@ -11725,7 +11728,7 @@ void BuildingClass::DisableTemporal(void)
 	IsOn = false;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (House && Class->FactoryPlant) GameExtensions::Counters::PlantRosterChanged(*House);
-	if (Class->IsPowerProvider || BuildingIndex::IsEnhancer(Class->HeapID)) BuildingIndex::Synchronize(this);
+	if (Class->IsPowerProvider || BuildingIndex::IsEnhancer(Class->HeapID) || GameExtensions::Shield::WatchBuilding(Class->HeapID)) BuildingIndex::Synchronize(this);
 #endif
 	for (int i = 0; i < BANIM_COUNT; i++) {
 		AnimClass * anim = Anims[i];
@@ -11749,7 +11752,7 @@ void BuildingClass::EnableTemporal(void)
 	IsOn = RestorePowerAfterTemporal;
 	RestorePowerAfterTemporal = false;
 	if (House && Class->FactoryPlant) GameExtensions::Counters::PlantRosterChanged(*House);
-	if (Class->IsPowerProvider || BuildingIndex::IsEnhancer(Class->HeapID)) BuildingIndex::Synchronize(this);
+	if (Class->IsPowerProvider || BuildingIndex::IsEnhancer(Class->HeapID) || GameExtensions::Shield::WatchBuilding(Class->HeapID)) BuildingIndex::Synchronize(this);
 #else
 	IsOn = true;
 #endif
@@ -11824,7 +11827,7 @@ void BuildingClass::Power_On(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Factory) Factory->Set_Local_Power(IsPowerOnline());
 	if (House && Class->FactoryPlant) GameExtensions::Counters::PlantRosterChanged(*House);
-	if (Class->IsPowerProvider || BuildingIndex::IsEnhancer(Class->HeapID)) BuildingIndex::Synchronize(this);
+	if (Class->IsPowerProvider || BuildingIndex::IsEnhancer(Class->HeapID) || GameExtensions::Shield::WatchBuilding(Class->HeapID)) BuildingIndex::Synchronize(this);
 	if (Class->IsSensorArray) SensorArrayActivate(CELL_NONE);
 	if (Class->DetectDisguise) DisguiseDetectorActivate(CELL_NONE);
 #endif
@@ -11848,7 +11851,7 @@ void BuildingClass::Power_Off(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (Factory) Factory->Set_Local_Power(false);
 	if (House && Class->FactoryPlant) GameExtensions::Counters::PlantRosterChanged(*House);
-	if (Class->IsPowerProvider || BuildingIndex::IsEnhancer(Class->HeapID)) BuildingIndex::Synchronize(this);
+	if (Class->IsPowerProvider || BuildingIndex::IsEnhancer(Class->HeapID) || GameExtensions::Shield::WatchBuilding(Class->HeapID)) BuildingIndex::Synchronize(this);
 	if (House && House->FirestormDefenseActivated) AresFirestorm::Offline(*this);
 	AresPrism::Cancel(*this);
 	if (SensorActive) SensorArrayDeactivate(CELL_NONE);

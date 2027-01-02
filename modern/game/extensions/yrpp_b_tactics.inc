@@ -411,11 +411,11 @@ int32_t __cdecl TargetFacts(YR_BHouseV1 viewer,const YR_TechnoRefV1* firer,
         const auto* type=static_cast<const BuildingClass*>(t)->Class;
         v.width=type->Width(); v.height=type->Height(false);
     }
-    v.armor=t->TClass->Armor;
+    v.armor=Shield::Armor(*t,Warheads[warhead]);
     v.damage100=EstimateDamage(100,Warheads[warhead],*t,0);
     if (out->struct_size>=sizeof(YR_BTargetDetailsV1)) {
         auto* details=reinterpret_cast<YR_BTargetDetailsV1*>(out);
-        details->verses_nonzero=Warheads[warhead]->Versus(t->TClass->Armor)!=0.;
+        details->verses_nonzero=Warheads[warhead]->Versus(ArmorType(v.armor))!=0.;
         details->protection=t->IsIronCurtained() ? (t->ForceShielded ? YR_B_FORCE : YR_B_IRON) : 0;
         v.struct_size=sizeof(*details);
     }
@@ -507,5 +507,6 @@ void Colorize(const TechnoClass& t,int kind,bool shrouded,int& brightness,unsign
     const unsigned view=viewer.observer || viewer.player_slot<0 || viewer.owner_slot<0 ? 3 :
         viewer.player_slot==viewer.owner_slot ? 0 : viewer.allied ? 1 : 2;
     GameExtensions::PhobosTint(t,view,tint,delta);
+    if (GameExtensions::Shield::enabled) GameExtensions::Shield::OverlayTint(t,view,tint,delta);
     if (delta) brightness=int(std::clamp<int64_t>(int64_t(brightness)+delta,0,4000));
 }

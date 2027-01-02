@@ -143,6 +143,8 @@ void ExitSharing(HouseClass& owner, HouseClass& other)
     gun.MissionQueue = MISSION_NONE;
     static const Cell exits[11]{};
     a.ExitList = exits;
+    // NoInit skips the normal RadioClass constructor. Door recovery reads slot 0.
+    gun.SetLinkCount(1);
     gun.Do_MISSION_UNLOAD();
     Check(gun.Ready_To_Next_Mission() && gun.Commence() && gun.CurrentMission == MISSION_GUARD,
         "a closed armed exit returns to guard without waiting for a turret animation");

@@ -145,6 +145,7 @@ void testProtocolGrid()
 #include "simulation_bridge_check.inc"
 #include "factory_overlay_check.inc"
 #include "yrpp_read_check.inc"
+#include "game/extensions/directional_hit.h"
 #include "phase6_host_check.inc"
 
 // Optional fixture diagnostics. Keep the original exception and exit code.

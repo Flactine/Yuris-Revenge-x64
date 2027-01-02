@@ -27,6 +27,10 @@ struct Shot {
     bool reflected{};
     int attacker{}; // direct weapon owner at the synchronous impact boundary
     bool intercepted{};
+    // The projectile hook runs before DamageArea, including NoCellSpread.
+    // Nested explosions consume their own hand-off, never the outer pulse.
+    enum class Effects : unsigned char { Pending, Native, Applied, Hit };
+    Effects effects=Effects::Pending;
     double firepower=-1.; // shot-time multiplier; negative means no projectile snapshot
     // Synchronous deferred critical impact art. Native slots only, never a
     // provider pointer. This Shot is stack state, not saved object layout.
@@ -37,7 +41,7 @@ struct Shot {
     mutable int critAnimations[CritCapacity],critGroups[CritCapacity];
     ImpactArt art{};
 };
-int Bearing(double dx,double dy);
+int Bearing(double dx,double dy,bool inviso=false);
 struct DamageResult {
     int amount;
     int incoming{-1}, weapon{-1};
@@ -49,18 +53,27 @@ DamageResult Apply(const Shot*,TechnoClass&,const WarheadTypeClass*,int damage,i
 struct Explosion {
     inline static thread_local const Shot* pending{};
     inline static thread_local const ImpactArt* pendingArt{};
+    inline static thread_local TechnoClass* areaTarget{};
     const Shot* previous;
     const ImpactArt* previousArt;
-    explicit Explosion(const Shot& shot) : previous(pending),previousArt(pendingArt) {
-        pending=shot.incoming>=0 || shot.weapon || shot.intercepted || shot.firepower>=0. ? &shot : nullptr;
-        pendingArt=&shot.art;
-    }
-    ~Explosion() { pending=previous; pendingArt=previousArt; }
-    static const Shot* Take(const ImpactArt** art=nullptr) {
-        auto* result=pending;
-        if (art) *art=pendingArt;
+    TechnoClass* previousTarget;
+    explicit Explosion(TechnoClass* target) : previous(pending),previousArt(pendingArt),previousTarget(areaTarget) {
         pending=nullptr;
         pendingArt=nullptr;
+        areaTarget=target;
+    }
+    explicit Explosion(const Shot& shot) : Explosion(nullptr) {
+        pending=shot.effects!=Shot::Effects::Pending || shot.incoming>=0 || shot.weapon || shot.intercepted || shot.firepower>=0. ? &shot : nullptr;
+        pendingArt=&shot.art;
+    }
+    ~Explosion() { pending=previous; pendingArt=previousArt;areaTarget=previousTarget; }
+    static const Shot* Take(const ImpactArt** art=nullptr,TechnoClass** target=nullptr) {
+        auto* result=pending;
+        if (art) *art=pendingArt;
+        if (target) *target=areaTarget;
+        pending=nullptr;
+        pendingArt=nullptr;
+        areaTarget=nullptr;
         return result;
     }
 };
@@ -84,8 +97,8 @@ struct Hit {
         if (art) *art=current->art;
         const auto* hit=current;
         current=nullptr;
-        // A synchronous share can credit a kill. It is not a projectile
-        // contact and must never repeat facing, reflection or weapon triggers.
+        // A synchronous share carries kill credit and the incoming angle.
+        // Only direct contacts can trigger reflection or weapon effects.
         if (credit) *credit=hit->shot;
         return hit->kind==Direct ? hit->shot : nullptr;
     }

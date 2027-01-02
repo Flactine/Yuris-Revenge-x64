@@ -35,6 +35,7 @@
 #include "game/ares_triggers.h"
 #include "animtype.h"
 #include "game/extensions/techno_policy.h"
+#include "game/extensions/shields.h"
 #include "game/extensions/yrpp_a.h"
 #include "game/extensions/yrpp_b_native.h"
 
@@ -209,6 +210,9 @@ void TemporalClass::AI(void)
 	if (Target != NULL && Target->TemporalTargetingMe == this && NextTemporal != NULL) {
 		Target->TemporalTargetingMe = NULL;
 		Target->BeingWarpedOut = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Shield::Temporal(*Target,false);
+#endif
 		Detach();
 		return;
 	}
@@ -250,6 +254,7 @@ void TemporalClass::AI(void)
 			*Target, Target->IsUnderEMP() || Target->Deactivated, true);
 	}
 	WarpRemaining = WarpRemaining > step ? WarpRemaining - step : 0;
+	if (Target) GameExtensions::Shield::Temporal(*Target,true);
 #else
 	WarpRemaining -= GetWarpPerStep();
 #endif
@@ -434,6 +439,9 @@ void TemporalClass::FUN_0071ACB0(void)
 	if (Target != NULL) {
 		Target->TemporalTargetingMe = NULL;
 		Target->BeingWarpedOut = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Shield::Temporal(*Target,false);
+#endif
 		Target = NULL;
 		YR_LINKS_CHANGED(Owner);
 	}
@@ -445,6 +453,9 @@ void TemporalClass::Restore_Target(void)
 	if (Target != NULL) {
 		Target->TemporalTargetingMe = NULL;
 		Target->BeingWarpedOut = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Shield::Temporal(*Target,false);
+#endif
 		if (Target->Fetch_RTTI() == RTTI_BUILDING) {
 			BuildingClass * building = (BuildingClass *)Target;
 			building->House->RecalcPower = true;
@@ -465,6 +476,9 @@ void TemporalClass::JustLetGo(void)
 {
 	if (Target != NULL) {
 		Target->BeingWarpedOut = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Shield::Temporal(*Target,false);
+#endif
 		Target->TemporalTargetingMe = NULL;
 		Target = NULL;
 		YR_LINKS_CHANGED(Owner);
@@ -511,6 +525,9 @@ void TemporalClass::Detach(void)
 	if (!Target) return;
 #endif
 	Target->BeingWarpedOut = false;
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		GameExtensions::Shield::Temporal(*Target,false);
+#endif
 	Target->TemporalTargetingMe = NULL;
 	Target = NULL;
 	YR_LINKS_CHANGED(Owner);

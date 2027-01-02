@@ -148,9 +148,11 @@ static void RelativeChecks(RulesClass &rules)
     Check(target.Strength == 99 && !damage, "an ineffective hit cannot cull a target");
     cull.Modifier[type.Armor] = 1;
     damage = 1;
+    // Inactive recipients leave before armor or culling. Exercise both
+    // states with the same target, warhead, health and incoming damage.
     target.IsActive = false;
     Check(target.ObjectClass::Take_Damage(damage, 0, &cull) == RESULT_ALREADY_DESTROYED &&
-        target.Strength == 99, "a retired target cannot be culled");
+        target.Strength == 99 && damage == 1, "an inactive target cannot be culled");
     target.IsActive = true;
     damage = 1;
     target.ObjectClass::Take_Damage(damage, 0, &cull);

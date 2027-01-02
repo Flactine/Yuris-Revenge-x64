@@ -27,7 +27,7 @@ double PhobosFirepower(const TechnoClass&) noexcept;
 double PhobosCritChance(const TechnoClass&,const char* warhead,double base) noexcept;
 bool PhobosUnkillable(const TechnoClass&) noexcept;
 // Called once with actual hull loss, before any trigger can change either endpoint.
-bool CreditDamage(TechnoClass*&,ObjectClass&,int,const WarheadTypeClass*,HouseClass*);
+bool CreditDamage(TechnoClass*&,ObjectClass&,int,const WarheadTypeClass*,HouseClass*&);
 double PhobosSpeed(const TechnoClass&) noexcept;
 double PhobosROF(const TechnoClass&) noexcept;
 }

@@ -45,7 +45,7 @@ try {
     if ($LASTEXITCODE) {throw 'native fixture link'}
     $savedPrefix=$env:YR_B1_TEST_PREFIX
     try {
-        foreach ($prefix in @('registered','advertised',$null)) {
+        foreach ($prefix in @('registered','advertised','shield-type','shield-effects','shield-matches','shield-named',$null)) {
             $env:YR_B1_TEST_PREFIX=$prefix
             Invoke-X64RegressionFixture "$out/yrpp_b_native_check.exe" $deps.RuntimeDirectory @("$out/b_native_peer.dll")
             if ($LASTEXITCODE) {throw "native fixture $prefix failed ($LASTEXITCODE)"}

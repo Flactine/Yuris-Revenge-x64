@@ -72,7 +72,7 @@ int TemporalStep(const TechnoClass&,const TechnoClass&,const WeaponTypeClass&,in
 int32_t PlaceWreck(const YR_PlacementV1&,YR_TechnoRefV1*) noexcept;
 bool QuietRelease(const TechnoClass&) noexcept;
 bool HitCredits(const WarheadTypeClass&,const TechnoClass*,const HouseClass*,YR_BPointV1,bool);
-bool ReleaseHit(TechnoClass&,const TechnoClass*,const HouseClass*,const WarheadTypeClass&,int);
+bool ReleaseHit(TechnoClass&,const TechnoClass*,HouseClass*&,const WarheadTypeClass&,int);
 bool ExpelParasite(const FootClass&,const TechnoClass*,const HouseClass*,const WarheadTypeClass*,int) noexcept;
 void TargetTiming(int,const TechnoClass&,const TechnoClass*,const HouseClass*,
     const WarheadTypeClass&,int,int,YR_BPointV1) noexcept;
@@ -80,6 +80,7 @@ struct HitDecision {
     bool deny=false,allied=false;
     double factor=1.;
     bool keepOne=false,keepZero=false;
+    double sourceHealth=0.,targetHealth=0.;
     int Scale(int amount) const noexcept;
 };
 HitDecision HitPolicy(int,const TechnoClass&,const TechnoClass*,const HouseClass*,
@@ -87,7 +88,7 @@ HitDecision HitPolicy(int,const TechnoClass&,const TechnoClass*,const HouseClass
     const Directional::Shot* shot=nullptr) noexcept;
 bool ImpactAmmo(int,TechnoClass&,const TechnoClass*,const HouseClass*,const WarheadTypeClass&,
                 int amount,int distance,YR_BPointV1 impact,YR_BPointV1 projectile={},
-                int stage=YR_B_IMPACT_AMMO) noexcept;
+                int stage=YR_B_IMPACT_AMMO,bool qualified=false) noexcept;
 int EstimateDamage(int,const WarheadTypeClass*,const TechnoClass&,int) noexcept;
 void PreviewNotice(const TechnoClass*,const TechnoClass*,const HouseClass*,const WarheadTypeClass*,int) noexcept;
 void CombatPreview(const TechnoClass*,const TechnoClass*,const HouseClass*,const WarheadTypeClass*,int,int) noexcept;
@@ -187,9 +188,10 @@ void Ordnance(const YR_BEventV1&) noexcept;
 bool Trigger(const YR_BEventV1&,const char* weapon,const char* warhead,YR_BHouseV1 victim={},
     unsigned flags=0,BlastDraws* blast=nullptr,int distance=0,int incoming=-1) noexcept;
 bool TriggerHit(BlastDraws&,const TechnoClass&,const TechnoClass*,const HouseClass*,
-    const WarheadTypeClass&,int damage,int distance,const Directional::Shot*) noexcept;
+    const WarheadTypeClass&,int damage,int distance,const Directional::Shot*,bool qualified=false,
+    bool early=false,bool receipt=false) noexcept;
 bool BeginCriticalBlast(BlastDraws&,YR_BPointV1,const TechnoClass*,const HouseClass*,
-    const WarheadTypeClass&,int damage,const Directional::Shot*) noexcept;
+    const WarheadTypeClass&,int damage,const Directional::Shot*,bool effects=false) noexcept;
 // Resolve through the battle registry. These are host-only immediate operations.
 const WarheadTypeClass* ReactionWarhead(const char*) noexcept;
 WeaponTypeClass* ReactionWeapon(const char*) noexcept;
@@ -199,8 +201,6 @@ inline bool ReactionBurst(TechnoClass& target,TechnoClass* firer,HouseClass& own
                           const WarheadTypeClass& wh,WeaponTypeClass* weapon) noexcept {
     return ReactionBurst(target,firer,&owner,amount,wh,weapon);
 }
-bool DirectCriticalHit(const TechnoClass&,const TechnoClass*,const HouseClass*,
-    const WarheadTypeClass&,int damage,int distance) noexcept;
 bool MayReceiveCritical(const WarheadTypeClass&) noexcept;
 bool MayDetonateCritical(const WarheadTypeClass&) noexcept;
 bool CriticalImpactArt(const Directional::Shot&,YR_BPointV1,const TechnoClass*,const HouseClass*,

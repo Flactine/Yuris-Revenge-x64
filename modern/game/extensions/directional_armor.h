@@ -20,6 +20,13 @@ typedef struct YR_DirectionalArmorV1 {
     int32_t (__cdecl *damage)(const char* vehicle,const char* warhead,
         int32_t facing,int32_t incoming,int32_t damage);
 } YR_DirectionalArmorV1;
+// Optional tail for combining recipient and directional multipliers before
+// the single signed integer conversion. Returns one for an unbound pair.
+typedef struct YR_DirectionalFactorV1 {
+    YR_DirectionalArmorV1 base;
+    double (__cdecl *factor)(const char* vehicle,const char* warhead,
+        int32_t facing,int32_t incoming);
+} YR_DirectionalFactorV1;
 #pragma pack(pop)
 #ifdef __cplusplus
 }

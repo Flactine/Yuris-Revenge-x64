@@ -37,12 +37,14 @@ extern CCINIClass ArtINI;
 #include "game/extensions/attach_effect.h"
 #include "game/extensions/attach_runtime.h"
 #include "game/extensions/observation_runtime.h"
+#include "game/extensions/yrpp_a_actions_api.h"
 #include "game/extensions/yrpp_b_api.h"
 #include "game/extensions/service_lookup.h"
 #include "game/extensions/rules_session.h"
 #include "game/extensions/attach_shp.h"
 #include "game/extensions/battle_visuals.h"
 #include "game/extensions/directional_hit.h"
+#include "game/extensions/shields.h"
 #include "game/extensions/yrpp_b_native.h"
 #include "game/engine_scenario.h"
 #include "game/engine_combat.h"
@@ -221,12 +223,17 @@ int wmain(int argc,wchar_t** argv) {
     const auto recipientArmor=Armor_From_Name("AEC_RECIPIENT");
     CHECK(recipientArmor>=ARMOR_COUNT);
     WarheadTypeClass filter("AEC_FILTER_WH");
+    // This armor matrix calls Take_Damage directly. The blast-only and
+    // zero-damage controls below exercise the other timing paths.
+    put(filter.Name(),"ApplyPerTargetEffectsOnDetonate","no");
     put(filter.Name(),"AttachEffect.RemoveTypes","AEC_CHAIN_AFTER");
     put(filter.Name(),"AttachEffect.AttachTypes","AEC_ANIM_BIRTH");
     put(filter.Name(),"Verses","0%,0%,0%,0%,0%,0%,0%,0%,0%,0%,0%");
     put(filter.Name(),"Versus.AEC_RECIPIENT","-1%");
     CHECK(filter.Read_INI(rules) && filter.EffectsRequireVerses);
     CHECK(filter.Versus(ARMOR_NONE)==0. && Near(filter.Versus(recipientArmor),-.01));
+    put("AEC_RECEIPT_WH","AttachEffect.AttachTypes","AEC_ANIM_BIRTH");
+    put("AEC_RECEIPT_WH","ApplyPerTargetEffectsOnDetonate","no");
     put("AEC_CHAIN_WH","AttachEffect.RemoveTypes","AEC_ANIM_CHAIN,AEC_ANIM_BIRTH,AEC_ANIM_ARMOR");
     put("AEC_CHAIN_WH","AttachEffect.AttachTypes","AEC_CHAIN_AFTER");
     fx("AEC_ANIM_STACK");put("AEC_ANIM_STACK","Cumulative","yes");put("AEC_ANIM_STACK","Cumulative.MaxCount","3");
@@ -335,18 +342,49 @@ int wmain(int argc,wchar_t** argv) {
     put(ship.Name(),"Turret.Restriction","120");
     WarheadTypeClass supAll("AEC_SUP_ALL"),supType("AEC_SUP_TYPE"),supGroup("AEC_SUP_GROUP"),supFalse("AEC_SUP_FALSE"),
         supEmpty("AEC_SUP_EMPTY"),supMiss("AEC_SUP_MISS"),supRevenge("AEC_SUP_REVENGE"),critical("AEC_CRITICAL"),criticalDetonate("AEC_CRIT_DETONATE");
-    WarheadTypeClass chain("AEC_CHAIN_WH"),apply("AEC_APPLY_WH");
+    WarheadTypeClass chain("AEC_CHAIN_WH"),blastApply("AEC_APPLY_WH"),apply("AEC_RECEIPT_WH");
     WarheadTypeClass shared("AEC_SHARED"),each("AEC_INDEPENDENT"),power("AEC_POWER");
     WarheadTypeClass nativeDirect("AEC_NATIVE_DIRECT"),nativeBlast("AEC_NATIVE_BLAST"),nativeCustom("AEC_NATIVE_CUSTOM_DIRECT"),
         nativeFull("AEC_NATIVE_CUSTOM_FULL"),nativeChild("AEC_NATIVE_CHILD"),nativeSelf("AEC_NATIVE_SELF"),
         nativeCycleA("AEC_NATIVE_CYCLE_A"),nativeCycleB("AEC_NATIVE_CYCLE_B");
-    for (auto* wh:{&chain,&apply,&good,&blocked,&other,&supAll,&supType,&supGroup,&supFalse,&supEmpty,&supMiss,&supRevenge,&critical,&criticalDetonate,
+    for (auto* wh:{&chain,&blastApply,&apply,&good,&blocked,&other,&supAll,&supType,&supGroup,&supFalse,&supEmpty,&supMiss,&supRevenge,&critical,&criticalDetonate,
             &shared,&each,&power,&nativeDirect,&nativeBlast,&nativeCustom,&nativeFull,&nativeChild,&nativeSelf,&nativeCycleA,&nativeCycleB}) {
         put(wh->Name(),"Verses","100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%");
         CHECK(wh->Read_INI(rules));wh->AffectsOwner=1;wh->AffectsAllies=true;wh->AllowZeroDamage=false;
     }
     put(nativeChild.Name(),"Verses","200%,200%,200%,200%,200%,200%,200%,200%,200%,200%,200%");
     CHECK(nativeChild.Read_INI(rules));
+    // Phobos-Recya 314a8b2. Separate objects keep the production rule lookups
+    // and the original unshielded controls live in the same session.
+    auto guard=std::make_unique<UnitTypeClass>("AEC_GUARD");
+    guard->MaxStrength=1000;guard->Cost=100;guard->Armor=ARMOR_NONE;
+    guard->IsVoxel=false;guard->CanRetaliate=false;
+    put("ShieldTypes","1","AEC_FIELD");
+    put("AEC_FIELD","Strength","100");put("AEC_FIELD","Armor","none");
+    put("AEC_FIELD","ApplyArmorMult","yes");
+    put("AEC_FIELD","SelfHealing.RestartInCombat","yes");put("AEC_FIELD","SelfHealing.RestartInCombatDelay","13");
+    put("AEC_FIELD","Respawn.RestartInCombat","yes");put("AEC_FIELD","Respawn.RestartInCombatDelay","17");
+    put("AEC_GUARD","ShieldType","AEC_FIELD");
+    put("AEC_GUARD","DirectionalArmor","yes");
+    put("AEC_GUARD","DirectionalArmor.FrontField","0.5");put("AEC_GUARD","DirectionalArmor.BackField","0.25");
+    put("AEC_GUARD","DirectionalArmor.FrontMultiplier","2");put("AEC_GUARD","DirectionalArmor.BackMultiplier","1");
+    put("AEC_GUARD","DirectionalArmor.SideMultiplier","3");
+    fx("AEC_REFLECT_CHANGE");put("AEC_REFLECT_CHANGE","ReflectDamage","yes");
+    put("AEC_REFLECT_CHANGE","ReflectDamage.Warhead","AEC_CHANGE");
+    put("AEC_REFLECT_CHANGE","ReflectDamage.Warhead.Detonate","no");
+    put("AEC_REFLECT_CHANGE","ReflectDamage.UseInvokerAsOwner","no");
+    put("AEC_REFLECT_CHANGE","ReflectDamage.Override","7");put("AEC_REFLECT_CHANGE","ReflectDamage.AffectsHouse","enemies");
+    WarheadTypeClass bearing("AEC_BEARING"),allied("AEC_ALLIED"),change("AEC_CHANGE"),partial("AEC_PARTIAL");
+    put("AEC_BEARING","Directional","yes");
+    put("AEC_ALLIED","Shield.ReceivedDamage.Minimum","3");
+    put("AEC_CHANGE","ChangeOwner","yes");put("AEC_CHANGE","ApplyPerTargetEffectsOnDetonate","no");
+    put("AEC_PARTIAL","Shield.PassPercent","50%");
+    for (auto* wh:{&bearing,&allied,&change,&partial}) {
+        put(wh->Name(),"Verses","100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%");
+        put(wh->Name(),"NoCellSpread","yes");put(wh->Name(),"AffectsEnemies","yes");
+        put(wh->Name(),"AffectsOwner","no");put(wh->Name(),"AffectsAllies","no");
+        CHECK(wh->Read_INI(rules));wh->PreventScatter=true;wh->Malicious=false;
+    }
     gun.WarheadPtr=&good;spare.WarheadPtr=&good;Rule->C4Warhead=&good;
     // ART cap belongs to the product. Pre-clamping 1.5 to 1.25 and only
     // then applying 0.5 would incorrectly produce 0.625 instead of 0.75.
@@ -355,7 +393,7 @@ int wmain(int argc,wchar_t** argv) {
     G::ConfigView config(nullptr,nullptr);
     const auto configure=[&]() {
         CHECK(G::BeginRules(config));G::ConfigureRuleType(config,type);G::ConfigureRuleType(config,voxelType);
-        G::ConfigureRuleType(config,gat);G::ConfigureRuleType(config,ship);G::FinalizeRules(config);
+        G::ConfigureRuleType(config,gat);G::ConfigureRuleType(config,ship);G::ConfigureRuleType(config,*guard);G::FinalizeRules(config);
         CHECK(G::UnifiedEffect("AEC_REFLECT7"));
     };
     configure();
@@ -478,6 +516,21 @@ int wmain(int argc,wchar_t** argv) {
                 // A warhead can create an animation on its first hit. Armor
                 // impact art has its own iteration over matching layers.
                 cells[0].Overlay=gold.HeapID;cells[0].OverlayData=2;
+                // A direct receipt of a blast-only WH (including a shared
+                // secondary hit) must not start the animation. The same WH
+                // detonated at the cell must start it exactly once.
+                CHECK(Hit(target,invoker,blastApply)==20);
+                CHECK(cells[0].Overlay==gold.HeapID && !G::HasPhobosEffect(target,"AEC_ANIM_BIRTH") && !visible());
+                blastApply.SpreadFactor=.5f;blastApply.PercentAtMax=1.;blastApply.PreventScatter=true;blastApply.Malicious=false;
+                const int beforeBlast=target.Strength;
+                Explosion_Damage(target.PositionCoord,20,&invoker,&blastApply,false,invoker.House);
+                CHECK(target.Strength==beforeBlast-29);
+                CHECK(cells[0].Overlay==OVERLAY_NONE && !G::HasPhobosEffect(target,"AEC_ANIM_BIRTH"));
+                CHECK(G::HasPhobosEffect(target,"AEC_CHAIN_AFTER") && !visible());
+                removeArt("AEC_CHAIN_AFTER");
+                cells[0].Overlay=gold.HeapID;cells[0].OverlayData=2;
+                CHECK(Hit(target,invoker,apply,0)==0);
+                CHECK(cells[0].Overlay==gold.HeapID && !G::HasPhobosEffect(target,"AEC_ANIM_BIRTH") && !visible());
                 CHECK(Hit(target,invoker,apply)==29);
                 CHECK(cells[0].Overlay==OVERLAY_NONE && !G::HasPhobosEffect(target,"AEC_ANIM_BIRTH"));
                 CHECK(G::HasPhobosEffect(target,"AEC_CHAIN_AFTER") && !visible());
@@ -635,6 +688,7 @@ int wmain(int argc,wchar_t** argv) {
             target.Next=nullptr;witness.IsDown=false;witness.IsInLimbo=true;detach(target,attacker);
         }
         std::puts("PASS death expire weapon cumulative-only-once emits one shot for two ending leases");
+#include "shield_hit13_check.inc"
         gun.Bullet=oldBullet;spare.Bullet=oldSpareBullet;gun.Attack=oldAttack;gun.Burst=oldBurst;gun.MaxSpeed=oldSpeed;
         good.SpreadFactor=oldSpread;good.PercentAtMax=oldPercent;good.PreventScatter=oldScatter;good.Malicious=oldMalicious;
         type.DamageSelf=oldSelf;type.CanRetaliate=oldRetaliate;

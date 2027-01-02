@@ -29,6 +29,10 @@
 #include "game/extensions/extension_sidebar.h"
 #include "game/extensions/health_bar.h"
 #include "game/extensions/shields.h"
+#include "game/extensions/shield_visuals.h"
+#include "game/extensions/shield_break.h"
+#include "game/extensions/optional_policies.h"
+#include "game/extensions/target_effects.h"
 #include "game/extensions/cargo_view.h"
 #include "game/extensions/presentation_policy.h"
 #include "game/extensions/factory_overlay.h"
@@ -269,7 +273,14 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "game/extensions/control_session.h"
 #include "game/extensions/achievement_combat.h"
 #include "game/extensions/observation_runtime.inc"
+double GameExtensions::Shield::HitArmor(TechnoClass& u,const WarheadTypeClass& wh,HouseClass* owner) {
+	if (!u.House) return 1.;
+	const double armor=u.House->GetArmorMultiplier(u.TClass)*u.ArmorBias*u.Effects.Armor*
+		Obs::PAE::Armor(u,&wh,owner,Obs::PAE::ArmorQuery::Shield);
+	return u.Has_Ability(ABILITY_STRONGER) ? armor*Rule->VeteranArmor : armor;
+}
 namespace GameExtensions::Battle {
+#include "game/extensions/target_effects.inc"
 int TemporalStep(const TechnoClass& source,const TechnoClass& t,const WeaponTypeClass& weapon,
     int slot,int base) noexcept {
     const auto* wh=weapon.WarheadPtr;
@@ -324,17 +335,28 @@ double PayloadFactor(const TechnoClass& t) noexcept {
 }
 #include "game/extensions/weapon_behavior.inc"
 namespace GameExtensions::Directional {
-DamageResult Apply(const Shot* shot,TechnoClass& target,const WarheadTypeClass* wh,int amount,int distance,bool forced)
+static DamageResult Resolve(const Shot* shot,int incoming,TechnoClass& target,const WarheadTypeClass* wh,
+	int amount,int distance,bool forced,int receipt,Battle::HitDecision scale)
 {
 	DamageResult out{amount};
-	if (!shot || !amount || forced || !wh || target.Fetch_RTTI()!=RTTI_UNIT ||
-		unsigned(distance)>64 || unsigned(shot->incoming)>65535 || !RulesActive()) return out;
+	if (!receipt || forced || !wh || target.Fetch_RTTI()!=RTTI_UNIT ||
+		unsigned(distance)>64 || unsigned(incoming)>65535 || !RulesActive()) return out;
 	const auto* policy=Service();
 	if (!policy || !policy->directional(wh->Name())) return out;
-	out.amount=policy->damage(target.Techno_Type_Class()->Name(),wh->Name(),
-		target.PrimaryFacing.Current().As_Int() & 65535,shot->incoming,amount);
-	if (shot->reflected || amount<0 || !Counters::Active(YR_CT_REFLECT)) return out;
-	out.incoming=shot->incoming;
+	const auto* type=target.Techno_Type_Class()->Name();
+	const int facing=target.PrimaryFacing.Current().As_Int() & 65535;
+	// Hooks.ReceiveDamage.cpp:61-114 combines all factors before truncation.
+	const auto* extension=Policies::Tail<YR_DirectionalFactorV1>(YR_DIRECTIONAL_ARMOR_SERVICE);
+	if (extension && extension->factor) {
+		const double factor=extension->factor(type,wh->Name(),facing,incoming);
+		if (factor!=1.) {
+			scale.factor*=factor;
+			scale.keepOne=scale.keepZero=true;
+			out.amount=scale.Scale(receipt);
+		}
+	} else out.amount=policy->damage(type,wh->Name(),facing,incoming,amount);
+	if (!shot || shot->reflected || amount<0 || !Counters::Active(YR_CT_REFLECT)) return out;
+	out.incoming=incoming;
 	if (const auto* weapon=shot->weapon; weapon && weapon->WarheadPtr==wh) {
 		const auto& ids=Obs::weaponIDs;
 		const auto it=ids.find(weapon->Name());
@@ -342,6 +364,10 @@ DamageResult Apply(const Shot* shot,TechnoClass& target,const WarheadTypeClass* 
 			out.weapon=it->second;
 	}
 	return out;
+}
+DamageResult Apply(const Shot* shot,TechnoClass& target,const WarheadTypeClass* wh,int amount,int distance,bool forced)
+{
+	return Resolve(shot,shot ? shot->incoming : -1,target,wh,amount,distance,forced,amount,{});
 }
 }
 
@@ -553,8 +579,7 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	DriverKilled(false), SurvivorsDone(false),
 	OperatorDeactivated(false), PowerDeactivated(false), Effects{nullptr, 1, 1, 1, 1, false},
 	Observations(nullptr),
-	ShieldProfile(0), ShieldPoints(0), ShieldDue(0),
-    ShieldOverride(0), ShieldAnimation(0), ShieldTemporalAt(-1), ShieldBrokenAt(-1),
+	ShieldProfile(0), ShieldOverride(0), ShieldAnimation(0), ShieldData{},
 #endif
 	IsSinking(false),
 	WasSinkingAlready(false),
@@ -621,6 +646,9 @@ TechnoClass::TechnoClass(HouseClass * house) :
 	Disguise(NULL),
 	DisguisedAsHouse(NULL)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	ShieldData.Initialize();
+#endif
 	TurretRotateSoundController.Init();
 	GattlingSoundController.Init();
 	UnusedGattlingSoundController.Init();
@@ -916,16 +944,14 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 		const bool airborne = techno->In_Air();
 		const auto eligible = [&](const WeaponTypeClass& w, int slot) {
 			return w.Bullet && w.WarheadPtr && (!airborne || w.Bullet->IsAntiAircraft)
-				&& w.WarheadPtr->Versus(techno->TClass->Armor) != 0.0
+				&& (techno->Layer!=LAYER_UNDERGROUND || GameExtensions::Battle::BelowAllowed(*this,*techno,&w))
+				&& w.WarheadPtr->Versus(ArmorType(GameExtensions::Shield::Armor(*techno,w.WarheadPtr))) != 0.0
 				&& selectable(w, slot);
 		};
 		if (!eligible(*secondary, first + 1)) return first;
-		if (!eligible(*primary, first)) return first + 1;
-		if (!airborne) {
-			if (!techno->IsOnBridge && Naval_Weapon_Cell(*techno->Get_Cell_Ptr()))
-				return SelectNavalTargeting(target) == 1 ? first + 1 : first;
-			if (TClass->LandTargeting == 2) return first + 1;
-		}
+		if (!airborne && !techno->IsOnBridge && Naval_Weapon_Cell(*techno->Get_Cell_Ptr()))
+			return SelectNavalTargeting(target) == 1 ? first + 1 : first;
+		if (!eligible(*primary, first) || TClass->LandTargeting == 2) return first + 1;
 		return first;
 #else
 		if (secondary->Bullet->IsAntiAircraft && techno != NULL && techno->In_Air()) {
@@ -1007,14 +1033,19 @@ int TechnoClass::What_Weapon_Should_I_Use(AbstractClass * target) const
 
 	if (techno != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (secondary->WarheadPtr->Versus(techno->TClass->Armor) == 0.0) {
+		{
+			int primaryArmor=int(techno->TClass->Armor);
+			if (GameExtensions::Shield::TargetArmor(*techno,*primary->WarheadPtr,primaryArmor) &&
+				primary->WarheadPtr->Versus(ArmorType(primaryArmor))==0.) return 1;
+		}
+		if (secondary->WarheadPtr->Versus(ArmorType(GameExtensions::Shield::Armor(*techno,secondary->WarheadPtr))) == 0.0) {
 #else
 		if (secondary->WarheadPtr->Modifier[techno->TClass->Armor] == 0.0) {
 #endif
 			return(0);
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (primary->WarheadPtr->Versus(techno->TClass->Armor) == 0.0) {
+		if (primary->WarheadPtr->Versus(ArmorType(GameExtensions::Shield::Armor(*techno,primary->WarheadPtr))) == 0.0) {
 #else
 		if (primary->WarheadPtr->Modifier[techno->TClass->Armor] == 0.0) {
 #endif
@@ -1434,6 +1465,9 @@ void TechnoClass::Init(void)
 		IsTurretRotateSoundPlaying = 1;
 		TurretIsRotating = 0;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+        if (GameExtensions::Shield::enabled && !ShieldProfile &&
+            YR::Common::Scenario().phase!=YR::Common::Phase::Loading)
+            GameExtensions::Shield::PrepareReceipt(*this);
         if (House && GameExtensions::Battle::Enabled(YR_B_SCAN_INITIAL) &&
             YR::Common::Scenario().phase!=YR::Common::Phase::Loading)
             GameExtensions::Battle::InitialScan(*this);
@@ -1835,8 +1869,7 @@ RadioMessageType TechnoClass::Receive_Message(RadioClass * from, RadioMessageTyp
 #endif
 
 					if (Is_Foot() && ((FootClass *)this)->ParasiteEatingMe != NULL) {
-						((FootClass *)this)->ParasiteEatingMe->ParasiteImUsing->SuppressionTimer = 50;
-						((FootClass *)this)->ParasiteEatingMe->ParasiteImUsing->ExitUnit();
+						((FootClass *)this)->ParasiteEatingMe->ParasiteImUsing->SuppressAndExit();
 					}
 
 					if (HealthRatio > Rule->ConditionYellow || HeightAGL < -10) {
@@ -2644,6 +2677,15 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 #if defined(YR_X64_DX11)
 	if (customMarker && !YR::Display::ActorCurrent(this)) return;
 #endif
+	const auto paintShield=[&](const ShapeSet* shp,int frame,const Point2D& point,bool alpha) {
+#if defined(YR_X64_DX11)
+		if (alpha) Draw_Unit_Marker(*NormalDrawer,shp,frame,point,cliprect,SHAPE_ALPHA);
+		else Draw_Unit_Marker(*NormalDrawer,shp,frame,point,cliprect);
+#else
+		Draw_Shape(*LogicalSurface,*NormalDrawer,shp,frame,point,cliprect,
+			ShapeFlags_Type((alpha ? SHAPE_ALPHA : 0)|SHAPE_WIN_REL|SHAPE_CENTER));
+#endif
+	};
 #endif
 	if (RTTI == RTTI_BUILDING) {
 		Get_Height_AGL();
@@ -2657,6 +2699,9 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 		const Point2D p2(layout.base.x, layout.base.y);
 		if (!(hide & YR_B_HIDE_BAR)) {
 			const auto view = HealthView::Building(viewer, anchor, layout);
+			view.DrawShield(viewer, [&](YR::ECS::HealthPoint start, int length) {
+				GameExtensions::Shield::DrawBar(*this,Point2D(start.x,start.y),length,false,paintShield);
+			});
 			const int frame = Is_Yellow_HP() ? 2 : Is_Red_HP() ? 4 : 1;
 			Draw_Native_Health(*this, view, HealthRatio, frame, cliprect);
 		}
@@ -2730,6 +2775,7 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 
 	} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		if (!(hide & YR_B_HIDE_BAR)) GameExtensions::Shield::DrawBar(*this,xpoint,0,(hide&YR_B_HIDE_BOARD)!=0,paintShield);
 		int pip_rows = 1;
 		CounterDrawContext bars{xpoint+Point2D(0,TClass->PixelSelectionBracketDelta-(RTTI==RTTI_INFANTRY ? 24 : 25)),cliprect,*this};
 		GameExtensions::Counters::DrawBars(*this,&bars,PaintCounterBar);
@@ -2757,27 +2803,6 @@ void TechnoClass::Draw_Health_Bar(Point2D const & xpoint, Rect const & cliprect,
 						pip_rows = bar->rows;
 					}
 				}
-			}
-			GameExtensions::Shield::Sample shield;
-			const bool shieldVisible = GameExtensions::Shield::enabled && (RTTI==RTTI_UNIT || RTTI==RTTI_AIRCRAFT) &&
-				ObjectTypeClass::PipShapes && static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes)->Get_Count()>16 &&
-				GameExtensions::Shield::Read(*this,shield);
-#if defined(YR_X64_DX11)
-			if (!YR::Display::ActorCurrent(this)) return;
-#endif
-			if (shieldVisible) {
-				const auto* art=shield.style.board[0] ? static_cast<const ShapeSet*>(AresUI::Shape(shield.style.board)) : nullptr;
-				if (!art || art->Get_Count()<=0 || art->Get_Width()<=0 || art->Get_Height()<=0) {
-					art=static_cast<const ShapeSet*>(ObjectTypeClass::SelectShapes);
-					shield.style.length=17;
-					shield.style.rows=1;
-				}
-				const auto view = HealthView::Shield(viewer, anchor, delta, pip_rows, shield.offset,
-					shield.style.length, shield.style.rows);
-				const auto* pip = static_cast<const ShapeSet*>(ObjectTypeClass::PipShapes);
-				const int frame = pip->Get_Count() > 19 ? 19 : 16;
-				if (IsSelected && art) Submit_Health_Board(view, art, cliprect);
-				Submit_Health_Pips(view, pip, frame, YR_BarFill(view.ShieldCount(shield.points, shield.maximum), 0), cliprect);
 			}
 		}
 		const auto view = HealthView::Mobile(viewer, anchor, delta, infantry, health_bar_count, pip_rows);
@@ -3020,6 +3045,7 @@ bool TechnoClass::Limbo(void)
     }
     if (removed && CounterData && Fetch_RTTI()==RTTI_AIRCRAFT)
 		GameExtensions::Units::ResetMagazineDock(*static_cast<AircraftClass*>(this));
+	if (removed) GameExtensions::Shield::Release(*this);
 	if (removed) GameExtensions::Units::Parts::Hide(*this);
 	if (removed) GameExtensions::Units::HiddenDeath(*this);
 	if (removed && GameExtensions::Battle::Enabled(YR_B_MOTION)) GameExtensions::Battle::Motion(*this,true);
@@ -3615,7 +3641,7 @@ bool TechnoClass::CanAutoTargetObject(
 			!GameExtensions::Battle::OrderRule(YR_B_POLICY_DEPLETED,*this,0,object,weapon)) return true;
 		if (!weapon || !weapon->WarheadPtr) return false;
 		const auto* type = object->TClass;
-		return type && acquisitionWarhead && !acquisitionWarhead->Can_Passive_Acquire(type->Armor);
+		return type && acquisitionWarhead && !acquisitionWarhead->Can_Passive_Acquire(ArmorType(GameExtensions::Shield::Armor(*object,acquisitionWarhead)));
 	};
 	const bool checkFire = search.ChecksFire();
 	const bool blocked = checkFire && RTTI == RTTI_UNIT && static_cast<const UnitClass*>(this)->Movement_Blocked(true);
@@ -3645,7 +3671,7 @@ bool TechnoClass::CanAutoTargetObject(
 #endif
 	if (weapon != NULL && weapon->WarheadPtr != NULL
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		&& acquisitionWarhead && !acquisitionWarhead->Can_Passive_Acquire(object->TClass->Armor)) return(false);
+		&& acquisitionWarhead && !acquisitionWarhead->Can_Passive_Acquire(ArmorType(GameExtensions::Shield::Armor(*object,acquisitionWarhead)))) return(false);
 #else
 		&& (float)weapon->WarheadPtr->Modifier[object->TClass->Armor]
 			<= 0.02f) return(false);
@@ -3703,7 +3729,11 @@ bool TechnoClass::CanAutoTargetObject(
 		&& !controlled_transport) {
 		if (House->Is_Ally(object)) {
 			if (Combat_Damage() < 0 || engineer) {
-				if (object->HealthRatio == Rule->ConditionGreen) return(false);
+				if (object->HealthRatio == Rule->ConditionGreen
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					&& (engineer || !GameExtensions::Shield::Repairable(*object,acquisitionWarhead))
+#endif
+				) return(false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 				if (object->In_Air()) {
 					if (!Can_Heal_Air(weapon)) return false;
@@ -4051,7 +4081,11 @@ bool TechnoClass::TryAutoTargetOccupant(ThreatType method, int mask, Cell const 
 #endif
 			if (tech) {
 				if (Combat_Damage() < 0) {
-					if (tech->HealthRatio < Rule->ConditionGreen && House->Is_Ally(tech)) break;
+					if (House->Is_Ally(tech) && (tech->HealthRatio < Rule->ConditionGreen
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						|| GameExtensions::Shield::CanRepair(*this,*tech)
+#endif
+					)) break;
 				} else {
 					if ((!House->Is_Ally(tech) && !controlled)
 						|| Friendly_Acquisition(*this,*tech)
@@ -4619,7 +4653,10 @@ void TechnoClass::Techno_AI(bool& actorLost)
 	if (GameExtensions::Modules::typeTicksActive) GameExtensions::Modules::TickTypeComponents(*this);
 	if (BurstIndex>0 && !TarCom && GameExtensions::Battle::Enabled(YR_B_BURST_CONTROL))
 		GameExtensions::Battle::RecountBurst(*this,nullptr,-1,Effects.ROF*GameExtensions::Obs::PAE::Stats(*this).rof);
-	if (GameExtensions::Shield::enabled) GameExtensions::Shield::Tick(*this);
+	if (GameExtensions::Shield::enabled && !GameExtensions::Shield::Tick(*this)) {
+		actorLost = true;
+		return;
+	}
 	if (Observations) GameExtensions::Obs::Tick(*this);
 	if ((IsUnderEMP() || Deactivated) && TemporalTargetingMe == nullptr)
 		GameExtensions::TechnoPolicy::FreezeTimers(*this,true,false);
@@ -5869,7 +5906,7 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 	}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (BulletClass::At_Capacity(*this,weapon->Bullet))
-        return weapon->Attack>=0 || (techno && techno->HealthRatio<Rule->ConditionGreen) ? FIRE_REARM : FIRE_ILLEGAL;
+        return weapon->Attack>=0 || (techno && (techno->HealthRatio<Rule->ConditionGreen || GameExtensions::Shield::Repairable(*techno,weapon->WarheadPtr))) ? FIRE_REARM : FIRE_ILLEGAL;
     if (weapon->Bullet->IsAntiAircraft && TClass->LandTargeting!=1 && !target->In_Air()) {
 		const auto* payload=GameExtensions::Phase3Rules::Payload(weapon->Bullet);
 		if (payload && (payload->present&YR_PAYLOAD_AA_ONLY) &&
@@ -6044,7 +6081,7 @@ FireErrorType TechnoClass::Can_Fire(AbstractClass * target, int weaponIndex, boo
 		// Manual orders still use the control weapon if no passive payload qualified.
 		const auto* spawnWarhead=Aggressive_Spawn_Warhead(*this,weapon,techno);
 		const auto* hitWarhead=spawnWarhead ? spawnWarhead : weapon->WarheadPtr;
-		if (!hitWarhead->Versus_Flags(techno->Techno_Type_Class()->Armor)) {
+		if (!hitWarhead->Versus_Flags(ArmorType(GameExtensions::Shield::Armor(*techno,hitWarhead)))) {
 #else
 		if (weapon->WarheadPtr->Modifier[techno->Techno_Type_Class()->Armor] == 0.0) {
 #endif
@@ -6734,6 +6771,9 @@ void AnimClass::Update_Firing_Anim()
 	Set_Coord(unit.Fire_Coord(slot,Coord(0,0,0))-unit.Center_Coord());
 }
 #endif
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static Coord PredictShotCoord(const TechnoClass& shooter, AbstractClass* aim, const WeaponTypeClass* gun);
+#endif
 BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -7109,15 +7149,26 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 			bullet->IsInaccurate = true;
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// The counter borrows a weapon, never the unit's current order.
+		// TarCom may be null or refer to an unrelated combatant.
+		auto* shotAim = reflected ? target : TarCom;
+#else
+		auto* shotAim = TarCom;
+#endif
 		if (!bullet->IsInaccurate && !btype->IsInaccurate) {
-			TechnoClass * tarcom = As_Techno(TarCom);
+			TechnoClass * tarcom = As_Techno(shotAim);
 			WeaponTypeClass * bweapon = bullet->Get_Weapon_Type();
 			if (tarcom != NULL && bweapon != NULL) {
 				tarcom->EstimatedHealth -= Estimate_Damage(tarcom, bweapon);
 			}
 		}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		Coord displacement = PredictShotCoord(*this,shotAim,reflected ? weapon : nullptr) - fire_coord;
+#else
 		Coord displacement = Predict_Target_Coord() - fire_coord;
+#endif
 
 		if (btype->IsInaccurate && btype->IsArcing) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -7217,7 +7268,13 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 			}
 
 			int planar = Point2D(displacement).Length();
-			valid_arc = Calculate_Projectile_Pitch(Should_Use_High_Arc(which), max_speed, planar, displacement.Z, gravity, pitch);
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			const bool high = reflected ? (weapon->IsLobber || LaunchGeometry::HighArc(Get_Coord(),shotAim->Center_Coord()))
+			                            : Should_Use_High_Arc(which);
+#else
+			const bool high = Should_Use_High_Arc(which);
+#endif
+			valid_arc = Calculate_Projectile_Pitch(high, max_speed, planar, displacement.Z, gravity, pitch);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		} else if (GameExtensions::Modules::InitialFacing(*bullet->Class)) {
 #else
@@ -7231,7 +7288,7 @@ BulletClass * TechnoClass::Fire_At(AbstractClass * target, int which)
 		} else {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 			if (displacement.Z > 200 || displacement.Z < -200) {
-				if (const auto* building = As_Building(TarCom)) {
+				if (const auto* building = As_Building(shotAim)) {
 					const Coord turret = Turret_Coord(which);
 					displacement.Z = 200 * building->Class->ZHeight - turret.Z;
 				}
@@ -8015,7 +8072,7 @@ ActionType TechnoClass::What_Action(ObjectClass const * object, bool disallow_fo
 					}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 					const bool direct = !ttype->NoManualFire && (!weapon || !weapon->WarheadPtr || !object->Is_Techno()
-						|| weapon->WarheadPtr->Can_Force_Fire(object->Class_Of()->Armor));
+						|| weapon->WarheadPtr->Can_Force_Fire(ArmorType(GameExtensions::Shield::Armor(*static_cast<const TechnoClass*>(object),weapon->WarheadPtr))));
 					if (infil_ok || (direct && (ctrldown || Cursor_Attack_Allowed(*this,object,primary)))) {
 #else
 					if (Can_Fire((ObjectClass *)object, primary, true) != (FireErrorType)5 || infil_ok || ctrldown) {
@@ -8845,8 +8902,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const GameExtensions::AchievementCombat::Damage achievementHit(*this,warhead,source);
-	const bool negative=damage<0;
-	const int beforeDirection=damage;
+	bool negative=damage<0;
 	const GameExtensions::Directional::ImpactArt* impactArt=nullptr;
 	const GameExtensions::Directional::Shot* credit=nullptr;
 	const auto* projectile=GameExtensions::Directional::Hit::Take(this,damage,&impactArt,&credit);
@@ -8910,10 +8966,22 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	}
 #endif
 	if (!intake.Receive(incoming,damage)) return RESULT_ALREADY_DESTROYED;
+	if (incoming.rejected) return RESULT_NONE;
+	negative=incoming.negative;
+	const int beforeDirection=incoming.beforeDirection;
 	if (forced && !damage) GameExtensions::Obs::FinishBlockedHit(*this,damage);
+	// The legacy receive hook counts the contact after sharing and before
+	// mitigation, including zero, healing and self hits. A blocked action 32
+	// retry is still working on the same contact.
+	if (GameExtensions::Counters::Active(YR_CT_HIT) && warhead && IsActive && Strength>0) {
+		const auto* attempt=forced && !damage ? YR::Common::Combat::Engine::DestroyAttempt::Match(damage) : nullptr;
+		if (!attempt || !attempt->retry)
+			GameExtensions::Counters::Run(YR_CT_HIT,source && source->House ? source->House : house,
+				warhead->Name(),source,this,1);
+	}
 	using Protection=YR::ECS::HitProtection;
 	NativeHitProtection defender{*this,source,house,warhead,incoming.policy.allied};
-	switch (Protection{forced,negative,intake.relative}.Resolve(defender,damage)) {
+	switch (Protection{forced,negative,intake.relative}.Resolve(defender,damage,incoming.protection)) {
 		case Protection::Route::Blocked:return RESULT_NONE;
 		case Protection::Route::Removed:return RESULT_ALREADY_DESTROYED;
 		case Protection::Route::Frenzy:return RESULT_LIGHT;
@@ -8924,7 +8992,7 @@ ResultType TechnoClass::Take_Damage(int & damage, int distance, WarheadTypeClass
 	const YR::Common::Combat::Engine::HitSource hitSource(source);
 	const double rebate=intake.Prepare(incoming,damage);
 	ResultType result = Take_Hull_Damage(damage,distance,warhead,source,forced,house,
-		(incoming.pending.book || incoming.pending.floor) ? &incoming.pending : nullptr,&hullChange);
+		incoming.pending.floor ? &incoming.pending : nullptr,&hullChange);
 	if (result==RESULT_ALREADY_DESTROYED) return result;
 	const YR::ECS::HitOutcome receipt{{result,hullChange},damage,negative,forced};
 #if defined(YR_X64_DX11)
@@ -9286,36 +9354,34 @@ static bool Growth(TechnoClass& unit, unsigned reason, double amount, const Hous
 	unit.Veterancy.Experience = float(result);
 	return true;
 }
-static void CreditChange(TechnoClass* source, ObjectClass& target, int before)
+bool CreditHealthChange(TechnoClass*& source, ObjectClass& target, int before,HouseClass** credit)
 {
-	if (!source || source == &target || !source->IsActive || before == target.Strength ||
-		!target.Is_Techno()) return;
-	const auto* owner = static_cast<TechnoClass&>(target).House;
-	if (!owner) return;
+	if (before==target.Strength || !target.Is_Techno()) return true;
+	auto& unit=static_cast<TechnoClass&>(target);
+	// Nested hits have their own credit. Keep this commit's signed change.
 	const double delta = double(before) - (std::max)(0,target.Strength);
-	if (delta>0 && before>0) Obs::Contribution(static_cast<TechnoClass&>(target),*source);
-	if (delta) Growth(*source,delta > 0 ? YR_XP_DAMAGE : YR_XP_REPAIR,std::abs(delta),owner);
-}
-bool CreditHealthChange(TechnoClass* source, ObjectClass& target, int before)
-{
-	CreditChange(source,target,before);
-	if (target.Is_Techno() && before!=target.Strength && target.Strength>0) {
-		auto& unit=static_cast<TechnoClass&>(target);
-		if (Obs::PAE::Find(unit)) {
-			const YR::Common::Combat::Engine::Identity id(&unit);
-			Obs::PAE::Update(unit,0,false);
-			return id.Matches(&unit) && unit.IsActive && unit.Strength>0 && !unit.DestructionSettled;
-		}
+	if (unit.Strength>0 && Obs::PAE::Find(unit)) {
+		// Activation can synchronously spring 606 on damage or healing.
+		// Refresh both endpoints before credit, without advancing unit AI.
+		const YR::Common::Combat::Engine::EffectRecipient recipient(&unit);
+		const YR::Common::Combat::Engine::HitSource attacker(source);
+		Obs::PAE::Update(unit,0,false);
+		if (!recipient.LiveRecipient(&unit)) return false;
+		attacker.Refresh(source,unit,credit);
 	}
+	if (!source || source==&target || !source->IsActive || !unit.House) return true;
+	if (delta>0 && before>0) Obs::Contribution(unit,*source);
+	if (delta) Growth(*source,delta > 0 ? YR_XP_DAMAGE : YR_XP_REPAIR,std::abs(delta),unit.House);
 	return true;
 }
-bool CreditDamage(TechnoClass*& source,ObjectClass& target,int before,const WarheadTypeClass* wh,HouseClass* house)
+bool CreditDamage(TechnoClass*& source,ObjectClass& target,int before,const WarheadTypeClass* wh,HouseClass*& house)
 {
-	CreditChange(source,target,before);
 	if (!target.Is_Techno() || before<=target.Strength) return true;
+	const int loss=before-(std::max)(0,target.Strength);
+	if (!CreditHealthChange(source,target,before,&house)) return false;
 	auto& unit=static_cast<TechnoClass&>(target);
 	if (!unit.Observations && !(source && source->Observations)) return true;
-	return Obs::PAE::Responses::Received(unit,source,wh,house,before-(std::max)(0,target.Strength));
+	return Obs::PAE::Responses::Received(unit,source,wh,house,loss);
 }
 }
 // Ares 3.0p1, new/customizableveterancy. A proxy changes the XP recipient,
@@ -11627,7 +11693,8 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 	if (all && target == HijackerHouse) HijackerHouse = nullptr;
 	if (all && target == PassengerOriginalHouse) PassengerOriginalHouse = nullptr;
 	// Hidden controllers can remain alive and continue controlling the unit.
-	if (all && target == MindControlledBy) {
+	if (all && target == MindControlledBy &&
+		!(YR::Game::PassengerLimbo::Boarding(target) && GameExtensions::Units::KeepControl())) {
 		MindControlledBy = NULL;
 	}
 #endif
@@ -11757,7 +11824,11 @@ void TechnoClass::Detach(AbstractClass const * target, bool all)
 		if (ArchivedTarget == target) {
 			ArchivedTarget = NULL;
 		}
-		if (CaptureManager != NULL) {
+		if (CaptureManager != NULL
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			&& !(YR::Game::PassengerLimbo::Boarding(target) && GameExtensions::Units::KeepControl())
+#endif
+		) {
 			CaptureManager->FUN_00471F90((AbstractClass *)target);
 		}
 	}
@@ -13717,14 +13788,39 @@ void TechnoClass::Try_To_Cloak(void)
 }
 
 // FUNCTION: GAMEMD 0x0070BCB0
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+static Coord PredictShotCoord(const TechnoClass& shooter, AbstractClass* aim, const WeaponTypeClass* gun)
+{
+	if (!aim) return COORD_NONE;
+	if (aim->RTTI==RTTI_BUILDING) return static_cast<const BuildingClass*>(aim)->Target_Coord();
+	Coord coord = aim->As_Coord();
+	if (aim->RTTI!=RTTI_UNIT) return coord;
+	auto* unit = static_cast<UnitClass*>(aim);
+	if (!unit->Locomotion->Is_Moving()) return coord;
+	const int speed = unit->Current_Speed();
+	const int distance = shooter.Distance(aim);
+	const bool borrowed = gun!=nullptr;
+	if (!gun) {
+		const auto* slot = shooter.GetTurretWeapon();
+		if (!slot || !slot->Weapon) return coord;
+		gun = slot->Weapon;
+	}
+	const int projectileSpeed = gun->Get_Speed(distance);
+	if (borrowed && projectileSpeed==0) return coord;
+	const int travel = double(distance) / (projectileSpeed * 0.9) * speed;
+	return Move_Coord(coord,unit->PrimaryFacing.Current(),travel);
+}
+
+Coord TechnoClass::Predict_Target_Coord(void) const
+{
+	return PredictShotCoord(*this,TarCom,nullptr);
+}
+#else
 Coord TechnoClass::Predict_Target_Coord(void) const
 {
 	Coord coord = COORD_NONE;
 
 	if (TarCom != NULL) {
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (TarCom->RTTI==RTTI_BUILDING) return static_cast<const BuildingClass*>(TarCom)->Target_Coord();
-#endif
 		coord = TarCom->As_Coord();
 
 		if (TarCom != NULL && TarCom->RTTI == RTTI_UNIT) {
@@ -13751,6 +13847,8 @@ Coord TechnoClass::Predict_Target_Coord(void) const
 
 	return coord;
 }
+
+#endif
 
 // FUNCTION: GAMEMD 0x0070BE50
 int TechnoClass::Get_Predator_Offset(void) const
@@ -14016,8 +14114,23 @@ void TechnoClass::Compute_CRC(CRCEngine & crc) const
 	crc(BountyAwarded); crc(DestructionSettled);
     crc(IsWreckage);crc(WreckPrepared);
     for (int value:WreckPlan) crc(value); crc(StanceOverride); crc(StanceActive); crc(int(DropCrateOverride));
-	crc(ShieldProfile); crc(ShieldPoints); crc(ShieldDue);
-    crc(ShieldOverride); crc(ShieldAnimation); crc(ShieldTemporalAt); crc(ShieldBrokenAt);
+	crc(ShieldProfile); crc(ShieldOverride); crc(ShieldAnimation);
+    const auto& shield=ShieldData;
+    crc(shield.HP); crc(shield.LastBreakFrame); crc(int(shield.identity));
+    crc(shield.Online); crc(shield.Temporal); crc(shield.Attached); crc(shield.IsSelfHealingEnabled);
+    crc(shield.LastTechnoHealthRatio);
+    crc(shield.SelfHealing_Warhead); crc(shield.SelfHealing_Rate_Warhead);
+    crc(shield.SelfHealing_RestartInCombat_Warhead); crc(shield.SelfHealing_RestartInCombatDelay_Warhead);
+    crc(shield.Respawn_Warhead); crc(shield.Respawn_Rate_Warhead);
+    crc(shield.Respawn_RestartInCombat_Warhead); crc(shield.Respawn_RestartInCombatDelay_Warhead);
+    crc(shield.RespawnEffect); crc(shield.RespawnOrigin); crc(shield.InheritArmor);
+    const auto clockCRC=[&](const auto& t) { crc(t.StartTime); crc(t.TimeLeft); };
+    clockCRC(shield.Timers.SelfHealing_CombatRestart);
+    clockCRC(shield.Timers.SelfHealing);
+    clockCRC(shield.Timers.SelfHealing_WHModifier);
+    clockCRC(shield.Timers.Respawn_CombatRestart);
+    clockCRC(shield.Timers.Respawn);
+    clockCRC(shield.Timers.Respawn_WHModifier);
 	crc(ExtraThreatLastValid); crc(ExtraThreatLastEmpty); crc(int(ExtraThreatLostTick));
 	crc(ExtraThreatLastPoint.X);crc(ExtraThreatLastPoint.Y);crc(ExtraThreatLastPoint.Z);
 	crc(DriverKilled); crc(SurvivorsDone);
@@ -14358,7 +14471,7 @@ double TechnoClass::Target_Threat(TechnoClass * target, Coord const & firing_coo
 		if (reverse && reverse->WarheadPtr) {
 			reverseSlot = other;
 			const bool attackingMe = target->TarCom == this;
-			rating.Reverse(attackingMe,reverse->WarheadPtr->Versus(type->Armor));
+			rating.Reverse(attackingMe,reverse->WarheadPtr->Versus(ArmorType(GameExtensions::Shield::Armor(*this,reverse->WarheadPtr))));
 		}
 		rating.Special(target->Techno_Type_Class()->SpecialThreatValue);
 		if (House->Enemy != HOUSE_NONE && House->Enemy == target->House->HeapID)
@@ -14366,7 +14479,8 @@ double TechnoClass::Target_Threat(TechnoClass * target, Coord const & firing_coo
 	}
 	if (weapon && weapon->WarheadPtr) {
 		const auto* payload = Aggressive_Spawn_Warhead(*this,weapon,target);
-		rating.Forward((payload ? payload : weapon->WarheadPtr)->Versus(target->Class_Of()->Armor));
+		const auto* wh=payload ? payload : weapon->WarheadPtr;
+		rating.Forward(wh->Versus(ArmorType(GameExtensions::Shield::Armor(*target,wh))));
 	}
 	rating.Health(target->HealthRatio);
 	const bool explicitOrigin = firing_coord != COORD_NONE;

@@ -13,6 +13,7 @@
 #include "game/extensions/garrison_runtime.h"
 #include "game/extensions/yrpp_b_commands.h"
 #include "game/extensions/yrpp_b_native.h"
+#include "game/extensions/shields.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/yrpp_a.h"
@@ -2006,6 +2007,9 @@ static inline double _Tube_Divisor(FacingType dir)
 // FUNCTION: GAMEMD 0x0051B350
 void InfantryClass::Tunnel_AI(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (ShieldAnimation) GameExtensions::Shield::Release(*this);
+#endif
 	bool finished = Tubes[CurrentTube]->Dirs[CurrentTubeDir] == FACING_NONE;
 	if (!finished) {
 		int distance = Distance(LastTubeCoord);
@@ -2637,7 +2641,11 @@ FireErrorType InfantryClass::Can_Fire(AbstractClass * target, int which, bool ch
 	}
 	if (Combat_Damage() < 0) {
 		InfantryClass * infantry = As_Infantry(target);
-		if (infantry == NULL || infantry->HealthRatio >= Rule->ConditionGreen) {
+		if (infantry == NULL || (infantry->HealthRatio >= Rule->ConditionGreen
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				&& !GameExtensions::Shield::CanRepair(*this,*infantry,which)
+#endif
+			)) {
 			return FIRE_ILLEGAL;
 		}
 	}
@@ -3420,7 +3428,11 @@ not_engineer_building:
 		if (House->Is_Ally(object)) {
 			if (object->Fetch_RTTI() == RTTI_INFANTRY) {
 				if (object != this) {
-					if (object->HealthRatio < Rule->ConditionGreen) {
+					if (object->HealthRatio < Rule->ConditionGreen
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						|| (object->Is_Techno() && GameExtensions::Shield::CanRepair(*this,*static_cast<const TechnoClass*>(object)))
+#endif
+					) {
 						return(ACTION_HEAL);
 					}
 				} else {
@@ -4338,7 +4350,11 @@ void InfantryClass::Firing_AI(void)
 					if (Combat_Damage(primary) < 0) {
 						AbstractClass * obj = TarCom;
 						if (obj != NULL && (obj->AbstractFlags & 2) && obj->Fetch_RTTI() == RTTI_INFANTRY) {
-							if (((ObjectClass *)obj)->HealthRatio >= Rule->ConditionGreen) {
+							if (((ObjectClass *)obj)->HealthRatio >= Rule->ConditionGreen
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+							&& !GameExtensions::Shield::CanRepair(*this,*static_cast<TechnoClass*>(obj),primary)
+#endif
+						) {
 								Assign_Target(NULL);
 							}
 						} else {

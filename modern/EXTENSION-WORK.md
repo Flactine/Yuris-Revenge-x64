@@ -128,12 +128,12 @@ K4.2、K4.3、K12.3 使用正式 Release x64 的 `-SPAWN -WIN -play` 与本地 s
 | S10 配置分层与 S14、S15 转换试点 | [配置工具](game/extensions/yrpp_ini.hpp)、[预览](../tools/yrpp_batch.py) | H00 本地工具，不新增配置回调 | 规则视图、弹药判断 | 选择、资金、施工、射击 | [读取分歧和状态](game/yrpp_port_test.inc)、[转换安全边界](../tools/test_yrpp_batch.py) | 本地验证，未发布 |
 | 玩家选择与通用计数器 | YR_CounterEventV1 可选尾字段 | H00 | 复用 HUD | 10、13 章，玩家与 AI 统一结算 | 只读查询、确认、扣费、冷却与存读 | 本地 |
 | 载员与心控槽 | YR_CounterPolicyV1 可选 slots | combat，H00 管理 ABI | 原生控制节点 | 10.13、10.14 | 缺服务回退与占用清理 | 本地 |
-| 护盾与表现 | yr.shield.policy v1、yr.health_bar、yr.loose.assets | effects | N005 | 2.6、3.5、3.7 | 吸收、恢复、资源缺失回退 | 本地 |
+| [护盾与表现](PHOBOS-EXTENSION.md#护盾与受击顺序) | yr.shield.policy v1、yr.health_bar、yr.loose.assets | effects | N005 | 2.6、3.5、3.7 | 引擎持有护盾和计时器，按规则吸收、恢复，ECS 提供建筑血条位置，资源缺失回退 | 本地 |
 | 建造、潜航与盘旋 | yr.unit.policy 可选尾字段 | state | 无依赖 | 4、5、7 章 | 停靠、合法目标与回退 | 本地 |
 | 驻军和拦截 | phobos.interceptor v1 和 YR_CounterSlotsV1 | combat | 拦截参数 | 6.3、8.8 | 有效目标及来源校验 | 本地 |
 | 任务进度 | yr.mission.display v1 | effects | 无依赖 | 2.8、12.1 | 只读查询与失效 | 本地 |
 | N001 附加效果 | `phobos.attach_effect` v1 | combat | 发布 pAE 配置 | 9.3、10.1、10.11、10.12 各用独立来源 | 来源挂摘、读档与缺席回退 | 本地 |
-| N126 来袭方向和武器 | `yr.directional.armor` v1 与 `YR_CT_REFLECT` | state，H00 负责反击 | 方向减伤 | 10.15 记录与反击 | 独立角度、来源、反射不递归 | 本地 |
+| N126 来袭方向和武器 | `yr.directional.armor` v1 与 `YR_CT_REFLECT` | state，H00 负责反击 | 方向减伤 | 10.15 记录与反击 | 可选 YR_DirectionalFactorV1 合并倍率，分摊只继承来向，反射不递归 | 本地 |
 | 损失、任务与资源 | `YR_CounterEventV1` 尾字段 | H00，effects 负责任务 | 不依赖 | 12.1 损失和抽取、10 章资源、11.3 金融、13.2 协议 | 生产收据、取消退款、只读取样、国家限额及解锁 | 本地 |
 | N020 增幅及载员电力 | `yr.power.enhancer` v1 | state | 电厂增幅 | 6.4 按实际电力组合 | 缺席回退、来源失效和所有权 | 本地 |
 | 场景临时地形、光照与灯源 | `yr.environment.effects` v1 | effects | 无依赖 | 第 14 章 | 到期、受击和跨局恢复 | 本地 |

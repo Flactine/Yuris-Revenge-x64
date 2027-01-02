@@ -11,7 +11,7 @@
 #include "unit.h"
 #include "game/extensions/yrpp_b3_air.inc"
 #include "game/extensions/phase3_rules.h"
-#include "game/extensions/shields.h"
+#include "game/extensions/shield_visuals.h"
 #include "game/ares_ui.h"
 #include "ccini.h"
 #include "builtype.h"
@@ -134,6 +134,19 @@ inline AnimClass::AnimClass(NoInitClass const & x) : BASECLASS(x), Animation(x),
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/attached_visual.h"
 static AnimAttachmentIndex<ObjectClass, AnimClass> AnimAttachments;
+
+static void RemoveAnimationAttachment(AnimClass* anim)
+{
+	// A direct Release or reparent can bypass AnimPointerExpired. All
+	// detach paths still have the previous owner at this point.
+	if (anim->OwnerObject && GameExtensions::Shield::enabled &&
+			AnimAttachments.Find(anim->Fetch_ID())==anim && anim->OwnerObject->Is_Techno()) {
+		auto& owner=*static_cast<TechnoClass*>(anim->OwnerObject);
+		if (owner.ShieldAnimation && owner.ShieldAnimation==anim->Fetch_ID())
+			GameExtensions::Shield::ForgetIdle(owner);
+	}
+	AnimAttachments.Remove(anim);
+}
 
 AnimClass* YR::Visuals::Attached(int id) noexcept
 {
@@ -547,8 +560,8 @@ AnimClass::~AnimClass(void)
 			if (OwnerObject && Type && GameExtensions::Battle::Enabled(YR_B_UNLINK))
 			    GameExtensions::Battle::Life(YR_B_UNLINK,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
 			        {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},nullptr,nullptr,OwnerObject->Fetch_ID());
-			AnimAttachments.Remove(this);
-		AnchorMode=0;
+			RemoveAnimationAttachment(this);
+			AnchorMode=0;
 #endif
 			OwnerObject = NULL;
 		}
@@ -570,7 +583,7 @@ AnimClass::~AnimClass(void)
 	if (OwnerObject && Type && GameExtensions::Battle::Enabled(YR_B_UNLINK))
 	    GameExtensions::Battle::Life(YR_B_UNLINK,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
 	        {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},nullptr,nullptr,OwnerObject->Fetch_ID());
-	AnimAttachments.Remove(this);
+	RemoveAnimationAttachment(this);
 	AnchorMode=0;
 #endif
 	OwnerObject = NULL;
@@ -808,9 +821,10 @@ static YR::ECS::AnimationOffset AnimBracketOffset(const AnimClass& anim, const R
 	}
 	// Shield callbacks may change the host. All geometry and both rules
 	// have been copied, and neither host nor the type cache is read again.
-	GameExtensions::Shield::Sample shield{};
-	const bool hasShield = view.ReadShield() && GameExtensions::Shield::Read(*parent, shield);
-	return view.Resolve({origin.X, origin.Y}, fallback, hasShield, shield.offset);
+	int shieldDelta{};
+	const bool hasShield = view.ReadShield() && GameExtensions::Shield::enabled &&
+		GameExtensions::Shield::BracketOffset(*parent, shieldDelta);
+	return view.Resolve({origin.X, origin.Y}, fallback, hasShield, shieldDelta);
 }
 
 // A one-level remap cannot turn black at alpha zero. Custom registries
@@ -1875,7 +1889,7 @@ void AnimClass::Attach_To(ObjectClass * owner)
 		if (OwnerObject && Type && GameExtensions::Battle::Enabled(YR_B_UNLINK))
 		    GameExtensions::Battle::Life(YR_B_UNLINK,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
 		        {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},nullptr,nullptr,OwnerObject->Fetch_ID());
-		AnimAttachments.Remove(this);
+		RemoveAnimationAttachment(this);
 		AnchorMode=0;
 #endif
 		OwnerObject = NULL;
@@ -2091,6 +2105,10 @@ void AnimClass::Detach(AbstractClass const * target, bool all)
 	// Keep the original (possibly customized) ring across a cloak or pack.
 	if (target && target==OwnerObject && OwnerObject->Is_Techno()) {
 		const auto* owner=static_cast<const TechnoClass*>(OwnerObject);
+		// Resolve the policy on the currently attached art, including a
+		// damaged variant that is about to change on the next shield tick.
+		if (!all && owner->ShieldAnimation==ID && Type && YR::View::DetachingForCloak(*owner) &&
+			!ArtINI.Get_Bool(Type->Name(),"DetachOnCloak",true)) return;
 		if (owner->MindControlRingAnim==this &&
 			(all ? YR::Common::Conversion::Engine::RetainsControlDuringPacking(*owner)
 				: YR::View::DetachingForCloak(*owner))) return;
@@ -2112,7 +2130,7 @@ void AnimClass::Detach(AbstractClass const * target, bool all)
 		if (OwnerObject && Type && GameExtensions::Battle::Enabled(YR_B_UNLINK))
 		    GameExtensions::Battle::Life(YR_B_UNLINK,YR_B_ANIMATION,ID,Type->Fetch_Heap_ID(),
 		        {PositionCoord.X,PositionCoord.Y,PositionCoord.Z},nullptr,nullptr,OwnerObject->Fetch_ID());
-		AnimAttachments.Remove(this);
+		RemoveAnimationAttachment(this);
 		AnchorMode=0;
 #endif
 		OwnerObject = NULL;
@@ -2535,6 +2553,12 @@ void AnimClass::Post_Load_Game(void)
 		AnimClass * anim = Anims[i];
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		AnimAttachments.Add(anim);
+		// References are fixed up here. Reuse the load pass to restore
+		// exactly the shield leases owned by these attachments.
+		if (anim->OwnerObject && anim->OwnerObject->Is_Techno()) {
+			auto& owner=*static_cast<TechnoClass*>(anim->OwnerObject);
+			if (owner.ShieldAnimation==anim->Fetch_ID()) GameExtensions::Shield::RestoreIdle(owner);
+		}
 #endif
 		if (anim->Type->IsAnimatedTiberium) {
 			CellClass * cptr = &Map[anim->Get_Coord()];

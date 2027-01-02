@@ -13,7 +13,7 @@
 #include "yrpp_a_guard.h"
 #include <cmath>
 #include "selected_display_api.h"
-#include "shields.h"
+#include "shield_visuals.h"
 #include "attach_runtime.h"
 #include "foot.h"
 #include "extension_ui.h"
@@ -702,7 +702,7 @@ void Multi(Surface& dst,const PhobosSelectedV1& api)
             if (shieldTop) curtain();
             if (Shield::enabled && Friendly(*t)) {
                 Shield::Sample shield{};
-                if (Shield::Read(*t,shield) && shield.maximum>0 && shield.points>0) {
+                if (Shield::DrawSample(*t,shield)) {
                     const int width=Gauge{shield.points,shield.maximum}.Width(50);
                     if (width) dst.Fill_Rect(Rect(x+5,y+3,width,3),Color(0x9999ff));
                 }
@@ -1119,20 +1119,32 @@ int32_t __cdecl ReadMetric(int32_t kind,int32_t index,int32_t* current,int32_t* 
             *maximum=cap;
             return 1;
         }
-        if (!PlayerPtr || !t.House || !SelectedDisplay::Friendly(t)) return 0;
+        if (!PlayerPtr || !t.House) return 0;
+        if (kind==YR_B_MARKER_SHIELD) {
+            // Marker::Paint has already excluded fog, shroud and hidden
+            // actors. A digital label may opt into visible enemy shields,
+            // but an apparent disguise must not reveal the real shield.
+            if (!scope->measuredShield) {
+                if (!Shield::enabled || (!SelectedDisplay::Friendly(t) &&
+                        (t.IsDisguisedAs(PlayerPtr) || !t.IsClearlyVisibleTo(PlayerPtr)))) return 0;
+                Shield::Sample shield{};
+                if (!Shield::DrawSample(t,shield)) return 0;
+                scope->shieldHP=shield.points;
+                scope->shieldStrength=shield.maximum;
+                scope->shieldOffset=shield.offset;
+                scope->measuredShield=true;
+            }
+            *current=index ? scope->shieldOffset : scope->shieldHP;
+            *maximum=index ? 1 : scope->shieldStrength;
+            return 1;
+        }
+        if (!SelectedDisplay::Friendly(t)) return 0;
         const auto* type=t.Techno_Type_Class();
         if (!type) return 0;
-        SelectedDisplay::Gauge result;
-        if (kind==YR_B_MARKER_SHIELD) {
-            Shield::Sample shield{};
-            if (!Shield::enabled || !Shield::Read(t,shield)) return 0;
-            result={shield.points,shield.maximum};
-        } else {
-            if (kind==PH_VALUE_SPAWN_TIMER && index>0 &&
-                (!t.SpawnManager || index>t.SpawnManager->SpawnedNodes.Count() ||
-                 !t.SpawnManager->SpawnedNodes[index-1])) return 0;
-            result=SelectedDisplay::Measure(t,*type,kind,index);
-        }
+        if (kind==PH_VALUE_SPAWN_TIMER && index>0 &&
+            (!t.SpawnManager || index>t.SpawnManager->SpawnedNodes.Count() ||
+             !t.SpawnManager->SpawnedNodes[index-1])) return 0;
+        const auto result=SelectedDisplay::Measure(t,*type,kind,index);
         if (result.current<0 || result.maximum<=0) return 0;
         *current=result.current;
         *maximum=result.maximum;

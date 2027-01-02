@@ -34,7 +34,8 @@ namespace SaveFormat {
 // Separate ship and airport production orders, garrison jobs and interceptable projectile health.
 // The effective player building repair option now survives a save.
 // Counter field ownership, converted slot bindings and pending grants.
-inline constexpr int Version = 110;
+// Shield identity, previous carrier health and six independent clocks.
+inline constexpr int Version = 111;
 // Deconstruction phases 3 and 4 carry a settled invoice through a save.
 // Signed map variables, including the campaign restart checkpoint.
 // Scripted packing phases and timed team orders require the new map service set.
@@ -128,7 +129,7 @@ inline constexpr int Version = 110;
 // House build lanes, garrison dispatch and BulletClass::Flow have new simulation fields.
 // RulesClass::PlayerAutoRepair occupies a former alignment byte.
 // Conditional counter work on TechnoType and versioned counter ledgers.
-inline constexpr unsigned int Layout = 0x6400009E;
+inline constexpr unsigned int Layout = 0x6400009F;
 inline constexpr bool Accepts(int version, unsigned int layout)
 {
 	return version == Version && layout == Layout;

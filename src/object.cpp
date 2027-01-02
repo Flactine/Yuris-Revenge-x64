@@ -38,6 +38,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/ares_drop.h"
 #include "game/engine_hit_watch.h"
+#include "game/extensions/counter_runtime.h"
 #include "game/ecs/hull_hit.h"
 #include "game/ecs/hull_damage.h"
 #include "game/ecs/hull_events.h"
@@ -1071,42 +1072,48 @@ RadioMessageType ObjectClass::Receive_Message(RadioClass *, RadioMessageType mes
 }
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-bool GameExtensions::Shield::FinishBreak(TechnoClass& u,TechnoClass*& source,
-    const WarheadTypeClass* wh,const char* planned)
-{
-    // Resolve the fallback only for ordinary depletion. Copy the name before
-    // a map action can destroy either actor or invalidate the rules session.
-    char fallback[128]{};
-    if (!planned) {
-        BrokenWeapon(u,wh,fallback);
-        planned=fallback;
-    }
-    const int profile=u.ShieldProfile;
-    const YR::Common::Combat::Engine::Identity subject(&u), attacker(source);
-    const auto live=[&] {
-        if (source && !attacker.Matches(source)) source=nullptr;
-        return subject.Matches(&u) && u.IsActive && u.Strength>0 && !u.DestructionSettled;
-    };
-    if (u.Tag) u.Tag->Spring(TEventType(GameExtensions::MapEvents::ShieldBroken),&u);
-    if (!live()) return false;
-    if (!u.IsInLimbo && !u.ShieldPoints && u.ShieldProfile==profile) {
-        const int id=BreakArt(u,wh);
-        if (!live()) return false;
-        if (unsigned(id)<unsigned(AnimTypes.Count()) && AnimTypes[id] &&
-            !u.IsInLimbo && !u.ShieldPoints && u.ShieldProfile==profile) {
-            auto* effect=new AnimClass(AnimTypes[id],u.PositionCoord);
-            if (!live()) return false;
-            if (effect) Battle::BindInvoker(*effect,&u,u.House);
-        }
-    }
-    if (*planned && RulesActive() && !u.IsInLimbo && !u.ShieldPoints) {
-        Battle::EmitShieldWeapon(u,planned);
-        return live();
-    }
-    return true;
-}
-
 namespace {
+// Record just this hull write before 606 or death callbacks can change HP
+// again. Publish on return as in HouseCounterHooks::Damage. Each nested
+// write owns its own amount, without walking a stack of earlier hits.
+struct HullCounterChange {
+	using Identity=YR::Common::Combat::Engine::Identity;
+	Identity actor,recipient;
+	TechnoClass* source=nullptr;
+	TechnoClass* target=nullptr;
+	HouseClass *owner=nullptr,*other=nullptr;
+	const WarheadTypeClass* head=nullptr;
+	int delta=0;
+	HullCounterChange(ObjectClass& victim,const WarheadTypeClass* wh,TechnoClass* from,HouseClass* house)
+	{
+		if (!wh || (!GameExtensions::Counters::Active(YR_CT_DAMAGE) && !GameExtensions::Counters::Active(YR_CT_HEAL)) ||
+			!victim.Is_Techno()) return;
+		// A shield-break trigger can change ownership or retire the source.
+		target=static_cast<TechnoClass*>(&victim);
+		owner=from && from->House ? from->House : house;
+		other=target->House;
+		head=wh;
+	}
+	void Record(int before,TechnoClass* from)
+	{
+		if (!target || before<=0) return;
+		const int amount=before-(std::max)(0,target->Strength);
+		if (!amount || !GameExtensions::Counters::Active(amount>0 ? YR_CT_DAMAGE : YR_CT_HEAL)) return;
+		delta=amount;
+		source=from;
+		recipient=Identity(target);
+		actor=source==target ? recipient : Identity(source);
+	}
+	~HullCounterChange()
+	{
+		if (!delta) return;
+		auto* victim=recipient.Matches(target) ? target : nullptr;
+		auto* from=source==target ? victim : actor.Matches(source) ? source : nullptr;
+		GameExtensions::Counters::Run(delta>0 ? YR_CT_DAMAGE : YR_CT_HEAL,owner,head->Name(),
+			from,victim,std::abs(delta),other);
+	}
+};
+
 struct NativeHullHit {
 	ObjectClass& object;
 	TechnoClass*& source;
@@ -1114,6 +1121,7 @@ struct NativeHullHit {
 	int distance;
 	GameExtensions::Obs::ShieldHit* pending;
 	YR::Common::Combat::HealthChange* settled;
+	HullCounterChange& credit;
 
 	bool Relative() const { return warhead && warhead->Uses_Relative_Damage(); }
 	bool Techno() const { return object.Is_Techno(); }
@@ -1124,19 +1132,6 @@ struct NativeHullHit {
 			!static_cast<BuildingClass&>(object).Class->CanC4;
 	}
 
-	bool Absorb(int& damage,int raw) const {
-		if (!GameExtensions::Shield::enabled || !Techno()) return false;
-		auto& victim=static_cast<TechnoClass&>(object);
-		const int prior=victim.ShieldPoints;
-		const bool broken=GameExtensions::Shield::Damage(victim,damage,raw,distance,warhead);
-		if (prior>victim.ShieldPoints && GameExtensions::Battle::Enabled(YR_B_SETTLED))
-			GameExtensions::Battle::Settled::Change(YR_B_SETTLED_SHIELD,prior,victim.ShieldPoints,
-				warhead ? warhead->Fetch_ID() : -1,victim.House,victim,source);
-		return broken;
-	}
-	bool FinishBreak() const {
-		return GameExtensions::Shield::FinishBreak(static_cast<TechnoClass&>(object),source,warhead);
-	}
 	bool ApplyEvasion(int& damage) const {
 		if (!pending) return true;
 		auto& victim=static_cast<TechnoClass&>(object);
@@ -1155,6 +1150,7 @@ struct NativeHullHit {
 	bool Heal(unsigned amount,int maximum) const {
 		const auto change=YR::Common::Combat::Engine::Heal(object,amount,maximum);
 		if (settled) *settled=change;
+		if (change.Delta()) credit.Record(change.before,source);
 		return change.Delta()!=0;
 	}
 	bool Credit(int previous) const { return GameExtensions::CreditHealthChange(source,object,previous); }
@@ -1245,6 +1241,11 @@ struct NativeHullEvents {
 ResultType ObjectClass::Take_Damage(int & damage, int distance, WarheadTypeClass const * warhead, TechnoClass * source, bool forced, bool, HouseClass * killer)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Direct base calls (including non-virtual scripted hits) bypass TechnoClass.
+	if (!forced && warhead && Is_Techno() && GameExtensions::Shield::enabled && damage && IsActive && Strength>0 &&
+		GameExtensions::Shield::PrepareReceipt(*static_cast<TechnoClass*>(this)) &&
+		!GameExtensions::Shield::Receive(*static_cast<TechnoClass*>(this),source,*warhead,damage,distance,killer))
+		return RESULT_ALREADY_DESTROYED;
 	return Take_Hull_Damage(damage,distance,warhead,source,forced,killer,nullptr);
 }
 ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadTypeClass* warhead,
@@ -1266,7 +1267,8 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		using YR::ECS::HullHit;
-		NativeHullHit hit{*this,source,warhead,distance,pending,settled};
+		HullCounterChange credit(*this,warhead,source,killer);
+		NativeHullHit hit{*this,source,warhead,distance,pending,settled,credit};
 		const auto outcome=HullHit::Resolve(hit,damage,oldstrength,maxstrength,distance,forced);
 		if (outcome==HullHit::Result::Removed) return RESULT_ALREADY_DESTROYED;
 		if (outcome==HullHit::Result::Complete) return RESULT_NONE;
@@ -1304,6 +1306,7 @@ ResultType ObjectClass::Take_Hull_Damage(int& damage,int distance,const WarheadT
 		result=severity==HullDamage::Severity::Major ? RESULT_MAJOR :
 			severity==HullDamage::Severity::Half ? RESULT_HALF : RESULT_LIGHT;
 		if (settled) *settled={oldstrength,Strength,YR::Common::Combat::Change::Damage};
+		credit.Record(oldstrength,source);
 		using YR::ECS::HullEvents;
 		NativeHullEvents events{*this,source,warhead,killer};
 		const auto end=HullEvents::Resolve(events,oldstrength,severity);

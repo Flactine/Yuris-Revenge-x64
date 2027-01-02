@@ -23,9 +23,9 @@ struct HullHit {
                 damage=target.Armor(raw);
 
             if (raw>0 && damage>=0) {
-                // Even zero hull damage can deplete a shield with its own armor.
+                // Native shields have already committed the receipt before sharing.
                 if (!damage && !relative && target.BuildingMinimum()) damage=1;
-                if (target.Absorb(damage,raw)) {
+                if constexpr (requires { target.Absorb(damage,raw); }) if (target.Absorb(damage,raw)) {
                     if (!target.FinishBreak()) return Result::Removed;
                     // A break trigger or weapon may have changed health or type.
                     // The outer hit must not undo the nested change.

@@ -180,28 +180,41 @@ static void CheckControlAndResources(HouseClass& player)
             "allied sight uses current relations without changing individual history");
     }
     {
-        YR_ShieldRuleV1 policy{};
-        policy.maximum=100; policy.heal=15; policy.interval=3;
-        policy.respawn=40; policy.delay=8; policy.absorb=1000;
-        int hp=30,due=0;
-        Verify(Shield::Absorb(policy,hp,38)==8 && !hp,"broken shield passes excess");
-        Shield::Schedule(policy,11,hp,due);
-        Shield::Recover(policy,18,hp,due);
-        Verify(!hp && due==19,"shield stays broken before deadline");
-        Shield::Recover(policy,19,hp,due);
-        Verify(hp==40 && due==22,"shield respawn schedules self healing");
-        Shield::Recover(policy,22,hp,due);
-        Verify(hp==55 && due==25,"shield healing increments once");
-        int separate=30;
-        Verify(Shield::AbsorbArmor(policy,separate,100,50)==40 && separate==0,
-            "overflow returns to hull armor units");
-        separate=30;
-        Verify(!Shield::AbsorbArmor(policy,separate,100,0) && separate==30,
-            "shield armor immunity suppresses direct damage");
-        Verify(!Shield::AbsorbArmor(policy,separate,0,20) && separate==10,
-            "hull immunity does not prevent shield damage");
-        policy.absorb=750; policy.pass=250; policy.discard=1;
-        Verify(Shield::Absorb(policy,hp,100)==25 && !hp,"overflow discarded, bypass preserved");
+        // Same ShieldClass used by TechnoClass and the live provider fixture.
+        Shield::ShieldTypeClass policy{100,15,40,3,8};
+        Shield::ShieldClass s;
+        s.Initialize(30);
+        const int saved=Frame;
+        Frame=11;
+        int shown=0;
+        auto hit=[&](int raw,int adjusted,double versus,double absorb=1.,double pass=0.,double hullVersus=1.) {
+            return s.ReceiveDamage(&policy,raw,adjusted,absorb,pass,1.,versus,hullVersus,INT_MIN,INT_MAX,shown);
+        };
+        Verify(hit(38,38,1.)==8 && !s.HP,"broken shield passes excess");
+        Frame=18;
+        s.RespawnShield(&policy);
+        Verify(!s.HP && s.Deadline()==19,"shield stays broken before deadline");
+        Frame=19;
+        s.RespawnShield(&policy);
+        s.SelfHealing(&policy);
+        Verify(s.HP==40 && s.Deadline()==22,"shield respawn schedules self healing");
+        Frame=22;
+        s.SelfHealing(&policy);
+        Verify(s.HP==55 && s.Deadline()==25,"shield healing increments once");
+        policy.AbsorbOverDamage=true;
+        Verify(hit(100,100,1.,.75,.25)==25 && !s.HP,"overflow discarded, bypass preserved");
+        policy.AbsorbOverDamage=false;
+        s.Initialize(30);
+        Verify(hit(100,50,.5)==40 && s.HP==0,"overflow returns to hull armor units");
+        s.Initialize(30);
+        Verify(!hit(100,0,0.) && s.HP==30,"shield armor immunity suppresses direct damage");
+        Verify(!hit(20,20,1.,1.,0.,0.) && s.HP==10,"hull immunity does not prevent shield damage");
+        // 314a8b2 ShieldClass::ReceiveDamage, negative shield hit at full HP.
+        // The sign of raw damage times the hull versus decides the remainder.
+        s.Initialize(100);
+        Verify(hit(20,-20,-1.,1.,0.,0.)==20 && s.HP==100 && !hit(20,-20,-1.) && s.HP==100,
+            "full shield distinguishes immune and vulnerable hulls on an inverted hit");
+        Frame=saved;
     }
     {
         namespace Lift=GameExtensions::Transport;

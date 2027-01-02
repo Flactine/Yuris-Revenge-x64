@@ -54,6 +54,7 @@ struct BlastDraws {
     uint32_t chances=0;
     bool chanceArt=false,critArt=false;
     bool critEnabled=false;
+    bool otherEffects=false,hitOrders=false,traction=false;
     YR_BPointV1 center{};
     bool positioned=false;
     const Directional::Shot* shot{}; // borrowed for this synchronous explosion only

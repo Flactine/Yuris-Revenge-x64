@@ -35,6 +35,7 @@
 #include "economic_visual_api.h"
 #include "rule_views.h"
 #include "shield_break.h"
+#include "target_effects.h"
 #include "ordered_layers.h"
 #include "shields.h"
 #include "yrpp_b_commands.h"
@@ -652,7 +653,7 @@ bool HitCredits(const WarheadTypeClass& wh,const TechnoClass* source,const House
 bool QuietRelease(const TechnoClass& t) noexcept {
     return quietVictim && quietVictim==Ref(&t).registration;
 }
-bool ReleaseHit(TechnoClass& t,const TechnoClass* source,const HouseClass* owner,
+bool ReleaseHit(TechnoClass& t,const TechnoClass* source,HouseClass*& owner,
     const WarheadTypeClass& wh,int amount) {
     if (!t.IsActive || t.IsInLimbo || t.Strength<=0 || t.DestructionSettled || t.IsSinking) return false;
     const int mask=(t.MindControlledBy && t.MindControlledBy->CaptureManager ? YR_B_FREE_VICTIM : 0) |
@@ -664,9 +665,7 @@ bool ReleaseHit(TechnoClass& t,const TechnoClass* source,const HouseClass* owner
     if (!e.target.registration) return false;
     e.kind=mask;
     e.type_index=wh.Fetch_ID();
-    e.data.hit_policy.warhead=wh.Name();
-    e.data.hit_policy.victim=HouseKey(t.House);
-    e.data.hit_policy.amount=amount;
+    e.data.hit_transfer={wh.Name(),HouseKey(t.House),0.,amount,YR_B_CRIT_PREQUALIFIED};
     const int flags=mask ? Reduce(e,0,15) : 0;
     if (!(flags&mask) && !change) return false;
     auto present=[&] {
@@ -685,6 +684,8 @@ bool ReleaseHit(TechnoClass& t,const TechnoClass* source,const HouseClass* owner
         t.MindControlledBy->CaptureManager->FreeUnit(&t);
         if (!present()) return true;
         changed=!t.MindControlledBy;
+        owner=t.House;
+        e.owner=HouseKey(owner);
     }
     if ((flags&mask&YR_B_FREE_CONTROLLED) && t.CaptureManager && t.CaptureManager->Owner==&t) {
         // Only the existing owner's captive list, once on an explicit all-release.
@@ -697,13 +698,15 @@ bool ReleaseHit(TechnoClass& t,const TechnoClass* source,const HouseClass* owner
         e.stage=YR_B_HIT_CHANGE;
         e.kind=1;
         e.instance=t.TClass->Fetch_Heap_ID();
-        e.data.hit_policy.victim=HouseKey(t.House);
+        e.data.hit_transfer.victim=HouseKey(t.House);
         const int mode=Reduce(e,0,2);
         auto* next=mode ? House(e.owner) : nullptr;
-        if (next && next!=t.House && !next->IsDefeated && !t.IsMindControlled() &&
+        if (next && (next!=t.House || mode==2) && !next->IsDefeated && !t.IsMindControlled() &&
             (mode!=2 || !t.TClass->ImmuneToPsionics)) {
             YR::Common::Engine::OwnerTransfer transfer(t,next);
-            const bool accepted=t.Captured(next,true);
+            // FreeUnit can already have restored this house. ApplyOwnerChange
+            // still applies permanent control without a second owner change.
+            const bool accepted=next==t.House || t.Captured(next,true);
             if (!present()) return true;
             if (accepted && t.House==next) {
                 changed=true;
@@ -717,7 +720,7 @@ bool ReleaseHit(TechnoClass& t,const TechnoClass* source,const HouseClass* owner
                         const bool site=t.Fetch_RTTI()==RTTI_BUILDING;
                         const int dz=site ? static_cast<BuildingClass&>(t).Class->ZHeight*LEVEL_LEPTON_H :
                             t.TClass->MindControlRingOffset;
-                        auto* fx=new AnimClass(art,t.Center_Coord()+Coord(0,0,dz),0,1,ShapeFlags_Type(0x600),0,false);
+                        auto* fx=new AnimClass(art,t.Position+Coord(0,0,dz),0,1,ShapeFlags_Type(0x600),0,false);
                         if (fx && (fx->IsInLimbo || !present() || t.House!=next)) fx->Release();
                         else if (fx) {
                             t.MindControlRingAnim=fx;
@@ -734,7 +737,7 @@ bool ReleaseHit(TechnoClass& t,const TechnoClass* source,const HouseClass* owner
             e.kind=3;
             e.original=e.current=-1;
             e.instance=t.TClass->Fetch_Heap_ID();
-            e.data.hit_policy.victim=HouseKey(t.House);
+            e.data.hit_transfer.victim=HouseKey(t.House);
             const int to=Reduce(e,-1,INT_MAX);
             if (to>=0 && to!=e.instance) {
                 const bool converted=Delivery::Commit({e.target,e.instance,t.House->Fetch_ID(),to});
@@ -775,7 +778,7 @@ void TargetTiming(int phase,const TechnoClass& t,const TechnoClass* source,const
     e.type_index=wh.Fetch_ID();
     if (t.TClass) {
         e.instance=YR_B_TIMING_FACTS |
-            (wh.Versus(t.TClass->Armor)!=0.0 ? YR_B_TIMING_NONZERO : 0) |
+            (wh.Versus(ArmorType(Shield::Armor(t,wh)))!=0.0 ? YR_B_TIMING_NONZERO : 0) |
             (t.IsBeingWarpedOut() ? YR_B_TIMING_WARPING : 0) |
             (t.TClass->IsVoxel ? YR_B_TIMING_VOXEL : 0);
     }
@@ -798,9 +801,17 @@ int HitDecision::Scale(int amount) const noexcept {
 }
 HitDecision HitPolicy(int phase,const TechnoClass& t,const TechnoClass* source,const HouseClass* owner,
     const WarheadTypeClass& wh,int amount,int distance,int projectile,const Directional::Shot* shot) noexcept {
-    if (!Enabled(YR_B_HIT_POLICY) || !t.IsActive || !t.TClass || t.DestructionSettled) return {};
+    const bool effects=phase==YR_B_POLICY_EFFECTS;
+    if (effects && (!t.IsActive || t.IsInLimbo || !t.TClass || t.Strength<=0 || t.DestructionSettled ||
+        t.IsSinking || t.IsBeingWarpedOut() || !wh.Affects_House(source && source->House ? source->House : owner,t.House)))
+        return {true};
+    if (!effects && (!Enabled(YR_B_HIT_POLICY) || !t.IsActive || !t.TClass || t.DestructionSettled)) return {};
+    const auto armor=effects ? ArmorType(Shield::Armor(t,wh)) : t.TClass->Armor;
+    const auto verses=wh.Versus(armor);
+    if (effects && wh.EffectsRequireVerses && !verses) return {true};
+    if (effects && !Enabled(YR_B_HIT_POLICY)) return {};
     const auto* from=source && source->House ? source->House : owner;
-    auto e=Native(YR_B_HIT_POLICY,0,from,source,&t);
+    auto e=Native(YR_B_HIT_POLICY,phase==YR_B_POLICY_RECEIVE ? YR_B_POLICY_HEALTH : 0,from,source,&t);
     if (!e.target.registration) return {};
     e.kind=phase;
     e.type_index=wh.Fetch_ID();
@@ -808,8 +819,9 @@ HitDecision HitPolicy(int phase,const TechnoClass& t,const TechnoClass* source,c
     auto& h=e.data.hit_policy;
     h.warhead=wh.Name();
     h.victim=HouseKey(t.House);
-    h.armor=t.TClass->Armor;
-    h.verses=wh.Versus(t.TClass->Armor);
+    h.armor=armor;
+    h.verses=verses;
+    if (effects) e.instance=wh.EffectsRequireVerses ? int(t.In_Air()) : -1;
     h.projectile=projectile;
     h.amount=amount;
     h.distance=distance;
@@ -837,10 +849,11 @@ HitDecision HitPolicy(int phase,const TechnoClass& t,const TechnoClass* source,c
     const auto r=Decide(e);
     return {r.value==YR_B_POLICY_DENY,(r.value&YR_B_POLICY_ALLIED)!=0,
         (r.value&YR_B_POLICY_SCALE) ? r.vx : 1.,(r.value&YR_B_POLICY_KEEP_ONE)!=0,
-        (r.value&YR_B_POLICY_KEEP_ZERO)!=0};
+        (r.value&YR_B_POLICY_KEEP_ZERO)!=0,
+        (r.value&YR_B_POLICY_HEALTH) ? r.vy : 0.,(r.value&YR_B_POLICY_HEALTH) ? r.vz : 0.};
 }
 bool ImpactAmmo(int phase,TechnoClass& t,const TechnoClass* source,const HouseClass* owner,
-    const WarheadTypeClass& wh,int amount,int distance,YR_BPointV1 impact,YR_BPointV1 projectile,int stage) noexcept {
+    const WarheadTypeClass& wh,int amount,int distance,YR_BPointV1 impact,YR_BPointV1 projectile,int stage,bool qualified) noexcept {
     if (!t.IsActive || t.IsInLimbo || t.Strength<=0 || t.DestructionSettled || t.IsSinking ||
         !t.TClass || t.TClass->MaxAmmo<=0 || t.Ammo<0 || !t.House || t.IsBeingWarpedOut()) return false;
     auto e=Native(stage,t.Ammo,owner ? owner : source ? source->House : nullptr,source,&t);
@@ -850,7 +863,8 @@ bool ImpactAmmo(int phase,TechnoClass& t,const TechnoClass* source,const HouseCl
     e.position=impact;
     const int layer=LiveLayer(t);
     e.data.impact_ammo={projectile,{t.Position.X,t.Position.Y,t.Position.Z},HouseKey(t.House),
-        wh.Fetch_ID(),amount,distance,t.TClass->MaxAmmo,int(t.In_Air()),layer,float(wh.SpreadFactor)};
+        wh.Fetch_ID(),amount,distance,t.TClass->MaxAmmo,int(t.In_Air()),layer,float(wh.SpreadFactor),
+        qualified ? unsigned(YR_B_CRIT_PREQUALIFIED) : 0u};
     const int rounds=Reduce(e,0,t.TClass->MaxAmmo);
     if (rounds==t.Ammo) return false;
     t.Ammo=rounds;
@@ -1047,8 +1061,8 @@ int32_t ProbeCandidate(const TechnoClass* a,const TechnoClass* t,int slot,int ch
     const auto* w=data ? data->Weapon : nullptr;
     if (!w || !w->Bullet || !w->WarheadPtr || !t->Get_Cell_Ptr() || !a->Get_Cell_Ptr()) return 0;
     const auto land=t->Get_Cell_Ptr()->Land_Type();
-    const auto armor=t->TClass->Armor;
     const auto* wh=w->WarheadPtr;
+    const auto armor=ArmorType(Shield::Armor(*t,wh));
     if ((wh->Parasite && a->Is_Foot() && !static_cast<const FootClass*>(a)->ParasiteImUsing) ||
         (wh->MindControl && !wh->PermanentControl && !a->CaptureManager)) return 0;
     const auto verdict=concrete ? a->Can_Fire(const_cast<TechnoClass*>(t),slot,checkRange!=0) :

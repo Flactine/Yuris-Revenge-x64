@@ -53,6 +53,18 @@ static int CheckHealthView()
         [](int x, int y, int z) { return HealthPoint{x - y, x + y - z}; });
     CHECK(layout.length == 3 && layout.base.x == -8 && layout.base.y == -2);
     const auto building = HealthView::Building(key, anchor, layout);
+    auto shieldBar = [&](HealthPoint start, int length) {
+        marks.push_back({-1, start.x, start.y, -1, length});
+    };
+    building.DrawShield(changed, shieldBar);
+    building.DrawShield(retired, shieldBar);
+    vehicle.DrawShield(key, shieldBar);
+    HealthView::Building(key, anchor, {}).DrawShield(key, shieldBar);
+    HealthView::Building(key, anchor, {{}, {}, -1}).DrawShield(key, shieldBar);
+    CHECK(marks.empty());
+    building.DrawShield(key, shieldBar);
+    CHECK((marks == std::vector<Mark>{{-1,107,188,-1,3}}));
+    marks.clear();
     building.DrawBoard(key, board);
     building.Draw(key, 4, 4 + 2, pip);
     CHECK((marks == std::vector<Mark>{{4,107,188,0,1}, {0,103,190,1,1}, {0,99,192,2,1}}));

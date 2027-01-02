@@ -9,7 +9,7 @@ bool Live(const TechnoClass& t) {
         !t.Deactivated && !t.OperatorDeactivated && !t.PowerDeactivated && !t.IsUnderEMP() && !t.IsBeingWarpedOut();
 }
 double Health(const TechnoClass& t) {
-    Shield::Sample shield{};return (std::max)(1,t.Strength)+(Shield::Read(t,shield) ? (std::max)(0,shield.points):0);
+    return (std::max)(1,t.Strength);
 }
 double Speed(TechnoClass& t) {
     if (!t.Is_Foot() || !t.TClass || !t.House) return 0.;
@@ -41,12 +41,6 @@ WeaponEstimate Weapon(TechnoClass& source,TechnoClass& victim,bool passenger=fal
     if (victim.Has_Ability(ABILITY_STRONGER)) armor*=Rule->VeteranArmor;
     const double firepower=Battle::PayloadFactor(source)*(source.Has_Ability(ABILITY_FIREPOWER) ? Rule->VeteranCombat:1.);
     double damage=double(w->Attack)*firepower*wh->Versus(victim.TClass->Armor);
-    Shield::Sample shield{};int shieldArmor=-1;
-    if (Shield::Read(victim,shield) && shield.points>0 && Shield::TargetArmor(victim,*wh,shieldArmor)) {
-        const double hull=(std::max)(1,victim.Strength),total=hull+shield.points;
-        const double versus=(hull*wh->Versus(victim.TClass->Armor)+shield.points*wh->Versus(ArmorType(shieldArmor)))/total;
-        damage=double(w->Attack)*firepower*versus;
-    }
     if (!(armor>0.) || !std::isfinite(armor) || !(damage>0.) || !std::isfinite(damage)) return out;
     out.damage=damage/armor*(std::max)(1,w->Burst);
     double rof=double(w->ROF)*(source.House ? source.House->ROFBias:1.)*source.Effects.ROF;
@@ -100,6 +94,10 @@ struct Neighborhood {
 }
 static PH_ExchangeV1 Exchange(TeamClass& team,FootClass& leader,TechnoClass& target,int& scanBudget) {
     using namespace ExchangeForecast;
+    // A shield can absorb, spill, break or respawn during this horizon.
+    // The linear hull-only estimator cannot predict that exchange.
+    Shield::Sample shield{};
+    if (Shield::enabled && Shield::Read(target,shield)) return {};
     PH_ExchangeV1 out{};out.health=Health(target);
     out.eligible=Live(target) && Visible(*team.House,target) && TeamCombatOrders::CanAttack(leader,target) && !target.IsIronCurtained();
     std::vector<Member> members;
@@ -107,6 +105,7 @@ static PH_ExchangeV1 Exchange(TeamClass& team,FootClass& leader,TechnoClass& tar
     const Coord goal=target.Center_Coord();
     for (auto* member=team.Get_Member();member;member=member->Member) {
         if (!Live(*member) || member->House!=team.House) continue;
+        if (Shield::enabled && Shield::Read(*member,shield)) return {};
         const double cost=(std::max)(0,member->TClass->Cost_Of(member->House)),health=Health(*member);
         totalCost+=cost;totalHealth+=health;
         const auto shot=Weapon(*member,target);const double distance=member->Distance(&target),speed=Speed(*member);

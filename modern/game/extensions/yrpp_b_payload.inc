@@ -369,11 +369,39 @@ int32_t __cdecl DetonateNow(uint64_t token,const YR_BPayloadV1* in,int32_t proje
     const auto* wh=Warheads[in->index];
     return DetonateResolved(in,actor,target,type,wh,nullptr);
 }
+// A resolved native child can carry shield changes even when a public command
+// cannot reenter the SDK. Restore the outer warhead on all exits.
+struct ShieldBurst {
+    inline static thread_local const ShieldBurst* current{};
+    const ShieldBurst* enclosing=current;
+    const WarheadTypeClass* previous=Shield::burstWarhead;
+    const WeaponTypeClass* weapon;
+    int firer;
+    const TechnoClass* passenger=nullptr;
+    explicit ShieldBurst(const WarheadTypeClass* wh,const WeaponTypeClass* w=nullptr,const TechnoClass* actor=nullptr)
+        : weapon(w),firer(actor ? actor->Fetch_ID() : 0) {
+        Shield::burstWarhead=wh;
+        current=this;
+    }
+    ~ShieldBurst() {Shield::burstWarhead=previous;current=enclosing;}
+    static bool CanEmit(const TechnoClass& unit,const WeaponTypeClass* w) {
+        if (!ReadOnlyScope::Active()) return true;
+        if (!current || InCallback()) return false;
+        // Only when a nested break emits a weapon. The synchronous call
+        // chain distinguishes A -> B from feedback A -> B -> A without
+        // allocating a registry or blocking a different carrier's weapon.
+        const int id=unit.Fetch_ID();
+        for (auto* it=current;it;it=it->enclosing)
+            if (it->weapon==w && it->firer==id) return false;
+        return true;
+    }
+};
 // Engine-owned, already resolved payloads use native Bullet_Explodes(true).
 // Keep the capability restrictions on untrusted public SDK calls below.
 int NativeBurst(const YR_BPayloadV1* in,TechnoClass* actor,AbstractClass* target,
     const BulletTypeClass* type,const WarheadTypeClass* wh,WeaponTypeClass* weapon,bool bright) noexcept {
     if (!type || !wh) return YR_SIM_REJECTED;
+    const ShieldBurst burst(wh,weapon,actor);
     ReadOnlyScope guard;
     const Coord point(in->position.x,in->position.y,in->position.z);
     auto* shot=Create_Bullet(type,target,actor,in->damage,wh,100,bright);
@@ -438,8 +466,12 @@ int32_t __cdecl FieldHit(uint64_t token,const YR_BFieldHitV1* in,int32_t* result
         return status;
     }
     ReadOnlyScope guard;
-    *result=in->action==YR_B_DIRECT ? int(t->Take_Damage(amount,0,wh,a,false,true,owner)) :
-        Explosion_Damage(point,amount,a,wh,true,owner);
+    const ShieldBurst burst(wh);
+    if (in->action==YR_B_DIRECT) *result=int(t->Take_Damage(amount,0,wh,a,false,true,owner));
+    else {
+        Directional::Explosion intended(t);
+        *result=Explosion_Damage(point,amount,a,wh,true,owner);
+    }
     return YR_SIM_SAMPLED;
 }
 // Commit only against this hit's original recipient. An earlier action in
@@ -447,7 +479,7 @@ int32_t __cdecl FieldHit(uint64_t token,const YR_BFieldHitV1* in,int32_t* result
 int HitOrder(const YR_BPayloadV1& in,const YR_BEventV1& event,int32_t* result,
     TechnoClass* source,TechnoClass* victim,HouseClass* house) noexcept {
     *result=0;
-    if (event.kind!=YR_B_BEFORE_HIT || in.distance ||
+    if ((event.kind!=YR_B_BEFORE_HIT && event.kind!=YR_B_HIT_ORDERS) || in.distance ||
         unsigned(in.index)>unsigned(in.action==YR_B_ORDER_SELL)) return YR_SIM_BAD_ARGUMENT;
     auto* owner=House(event.data.trigger_plan.victim_owner);
     if (!victim || victim!=Live(&event.target) || !owner || victim->House!=owner ||
@@ -647,11 +679,13 @@ int ApplyPayload(const YR_BPayloadV1* in,int32_t* result,const YR_BEventV1* even
     } else {
         if (unsigned(index)>=unsigned(Warheads.Count()) || !Warheads[index]) return YR_SIM_BAD_ARGUMENT;
         int amount=in->damage;
+        const ShieldBurst burst(Warheads[index]);
         if (in->action==YR_B_DIRECT) {
             if (!t) return YR_SIM_EXPIRED;
             *result=int(t->Take_Damage(amount,in->distance,Warheads[index],a,false,false,h));
         } else {
             if (!WorldPoint(in->position)) return YR_SIM_BAD_ARGUMENT;
+            Directional::Explosion intended(t);
             *result=Explosion_Damage(Coord(in->position.x,in->position.y,in->position.z),amount,a,Warheads[index],true,h);
         }
     }
@@ -676,7 +710,8 @@ bool ReactionBurst(TechnoClass& target,TechnoClass* firer,HouseClass* owner,int 
     // Expiry uses the batch's original position, including for a dying holder.
     if (expiryPosition) row.position=*expiryPosition;
     else {
-        if (!target.IsActive || target.IsInLimbo || target.Strength<=0 || target.DestructionSettled) return false;
+        if (!target.IsActive || (target.IsInLimbo && !(firer==&target && PassengerHit(target))) ||
+            target.Strength<=0 || target.DestructionSettled) return false;
         const auto at=target.As_Coord();
         row.position={at.X,at.Y,at.Z};
     }
@@ -693,20 +728,28 @@ bool ReactionBurst(TechnoClass& target,TechnoClass* firer,HouseClass* owner,int 
     return NativeBurst(&row,firer,&target,projectile,&wh,weapon,
         weapon ? weapon->IsBright : wh.IsBright)==YR_SIM_SAMPLED;
 }
+bool RegisteredShieldWeapon(const char* name) noexcept {
+    // Read<false> during map binding or load. Use the native catalog before
+    // Ready, without granting extensions access to live simulation objects.
+    if (!name || !*name || strnlen(name,96)>=96) return false;
+    try {
+        const int i=AssetOrdinal(assets[YR_TYPE_WEAPON],Weapons,YR::Common::Scenario().generation,
+                                 YR_TYPE_WEAPON,name,-1);
+        return unsigned(i)<unsigned(Weapons.Count()) && Weapons[i] && !_stricmp(Weapons[i]->Name(),name);
+    } catch (...) { return false; }
+}
+bool PassengerHit(const TechnoClass& u) noexcept {
+    return ShieldBurst::current && ShieldBurst::current->passenger==&u;
+}
 bool EmitShieldWeapon(TechnoClass& u,const char* name) noexcept {
-    if (ReadOnlyScope::Active() || !u.House || !u.IsActive || u.IsInLimbo || u.Strength<=0 ||
+    if ((ReadOnlyScope::Active() && !ShieldBurst::current) || !u.House || !u.IsActive || (u.IsInLimbo && !PassengerHit(u)) || u.Strength<=0 ||
         u.DestructionSettled || !name || !*name) return false;
     const int index=Asset(YR::Common::Scenario().generation,YR_TYPE_WEAPON,name,-1);
     if (unsigned(index)>=unsigned(Weapons.Count())) return false;
     auto* w=Weapons[index];
     if (!w || _stricmp(w->Name(),name) || w->Attack==INT_MIN) return false;
-    YR_BPayloadV1 row{};
-    const auto at=u.As_Coord();
-    row.position={at.X,at.Y,at.Z};
-    row.damage=w->Attack;
-    // The existing immediate detonation scope blocks recursive emissions.
-    return WorldPoint(row.position) &&
-        DetonateResolved(&row,&u,&u,w->Bullet,w->WarheadPtr,w)==YR_SIM_SAMPLED;
+    if (!w->WarheadPtr || !ShieldBurst::CanEmit(u,w)) return false;
+    return ReactionBurst(u,&u,*u.House,w->Attack,*w->WarheadPtr,w);
 }
 bool PointDestination(const BulletClass& shot,YR_BPointV1& out) noexcept {
     if (!creating || creating->child!=&shot || !creating->exact) return false;
@@ -1023,7 +1066,13 @@ static bool CommitBatch(const YR_BEventV1& event,const YR_BReplyV1& choice,Blast
         if (item.action==YR_B_CRIT_CONTEXT) {
             if (!blast || !(event.data.trigger_plan.flags&YR_B_CRIT_BEGIN) || std::isnan(item.vx)) return false;
             if (i+1!=choice.count) return false;
-            blast->critEnabled|=item.vx>0.;continue;
+            blast->critEnabled|=item.vx>0.;
+            if (event.data.trigger_plan.flags&YR_B_PHASED_HIT) {
+                blast->otherEffects|=(item.index&YR_B_CONTEXT_EFFECTS)!=0;
+                blast->hitOrders|=(item.index&YR_B_CONTEXT_ORDERS)!=0;
+                blast->traction|=(item.index&YR_B_CONTEXT_TRACTION)!=0;
+            }
+            continue;
         }
         if (item.action==YR_B_CRIT_ANIM || item.action==YR_B_CHANCE_ANIM) {
             if (!blast || event.stage!=YR_B_TRIGGER_PLAN || event.kind!=YR_B_BEFORE_HIT ||
@@ -1120,15 +1169,16 @@ bool Trigger(const YR_BEventV1& batch,const char* weapon,const char* warhead,YR_
     return applied || extras;
 }
 bool BeginCriticalBlast(BlastDraws& draws,YR_BPointV1 at,const TechnoClass* actor,const HouseClass* house,
-    const WarheadTypeClass& wh,int damage,const Directional::Shot* shot) noexcept {
+    const WarheadTypeClass& wh,int damage,const Directional::Shot* shot,bool effects) noexcept {
     draws.center=at;draws.positioned=true;draws.shot=shot;
-    if (!MayDetonateCritical(wh) || !Enabled(YR_B_TRIGGER_PLAN) || (ReadOnlyScope::Active() && !CriticalApplyScope::current)) return false;
+    if (!Enabled(YR_B_TRIGGER_PLAN) || (!effects && !MayDetonateCritical(wh)) || (ReadOnlyScope::Active() && !CriticalApplyScope::current)) return false;
     auto e=Native(YR_B_TRIGGER_PLAN,0,house ? house : actor ? actor->House : nullptr,actor);
     e.owner.generation=YR::Common::Scenario().generation;
     e.kind=YR_B_BEFORE_HIT;e.position=at;
     e.data.ordnance.weapon=shot && shot->weapon ? shot->weapon->Fetch_ID() : -1;
     e.data.ordnance.warhead=wh.Fetch_ID();e.data.ordnance.damage=damage;
-    unsigned flags=YR_B_CRIT_BEGIN|YR_B_CRIT_PROTOCOL;
+    unsigned flags=YR_B_CRIT_BEGIN|YR_B_CRIT_PROTOCOL|YR_B_PHASED_HIT;
+    if (effects) flags|=YR_B_BLAST_EFFECTS;
     if (CriticalApplyScope::current) flags|=YR_B_CRIT_ONLY;
     if (CriticalApplyScope::Contains(wh.Fetch_ID())) flags|=YR_B_CRIT_IN_APPLY;
     Trigger(e,shot && shot->weapon ? shot->weapon->Name() : nullptr,wh.Name(),{},flags,&draws);
@@ -1166,7 +1216,8 @@ struct SeatSnapshot {
     YR_BHouseV1 owner;
     bool linked;
 };
-bool HitSeats(YR_BEventV1 e,const WarheadTypeClass& wh,YR_BHouseV1 carrierOwner,int distance) noexcept {
+bool HitSeats(YR_BEventV1 e,const WarheadTypeClass& wh,YR_BHouseV1 carrierOwner,YR_BPointV1 center,
+              unsigned flags,int incoming) noexcept {
     auto* host=Live(&e.target);
     if (!host || !host->House || host->House!=House(carrierOwner) || !host->IsActive ||
         host->IsInLimbo || host->Strength<=0 || host->DestructionSettled || !host->Cargo.How_Many()) return false;
@@ -1178,8 +1229,16 @@ bool HitSeats(YR_BEventV1 e,const WarheadTypeClass& wh,YR_BHouseV1 carrierOwner,
     if (count>unsigned(Technos.Count())) return false;
     const auto o=e.data.ordnance;
     e.stage=YR_B_SEAT_HIT;
+    e.kind=YR_B_BEFORE_HIT;
     e.instance=int(count);
-    e.data.trigger_plan={o.weapon,o.warhead,o.damage,0,0,nullptr,nullptr,wh.Name(),carrierOwner,distance,-1};
+    // Mix uses the full 3-D distance, not the selection radius or air
+    // adjustment. ReceiveDamage supplies zero coordinates and leaves the
+    // eighth argument at -1 (the seventh argument is a bool).
+    const auto position=host->As_Coord();
+    const Coord origin=(flags&YR_B_CRIT_RECEIVE) ? Coord(0,0,0) : Coord(center.x,center.y,center.z);
+    const int distance=(position-origin).Length();
+    e.data.trigger_plan={o.weapon,o.warhead,o.damage,flags&YR_B_CRIT_PREQUALIFIED,0,
+        nullptr,nullptr,wh.Name(),carrierOwner,distance,incoming};
     double (*draw)()=nullptr;
     if (Scen && Scen->RandomNumber.Valid_State() && !Scen->RandomNumber.unknown_00)
         draw=[] { return Random_Double(0.,1.); };
@@ -1211,8 +1270,9 @@ bool HitSeats(YR_BEventV1 e,const WarheadTypeClass& wh,YR_BHouseV1 carrierOwner,
         seat=static_cast<FootClass*>(seat->Next);
     }
     if (seat || !n) return false;
-    const auto position=host->As_Coord();
     const bool fatal=r.value==YR_B_SEAT_FATAL;
+    Directional::Shot direction;
+    direction.incoming=incoming;
     ReadOnlyScope guard;
     bool lostGunner=false;
     for (unsigned i=0;i<n;++i) {
@@ -1236,6 +1296,11 @@ bool HitSeats(YR_BEventV1 e,const WarheadTypeClass& wh,YR_BHouseV1 carrierOwner,
         int amount=fatal ? rider->TClass->MaxStrength : r.dx;
         if (fatal && amount<=0) continue;
         rider->Position=position;
+        // The checked roster and the carrier's coordinates are valid only
+        // during this receipt. Do not make arbitrary limbo objects live.
+        ShieldBurst seatHit(&wh);
+        seatHit.passenger=rider;
+        Directional::Hit bearing(!fatal && incoming>=0 ? &direction : nullptr,rider,amount);
         const auto result=rider->Take_Damage(amount,distance,&wh,source,fatal,true,owner);
         if (Live(&e.target)!=host || host->House!=House(carrierOwner) || !host->IsActive ||
             host->Strength<=0 || host->IsInLimbo || host->DestructionSettled) return true;
@@ -1264,23 +1329,33 @@ bool HitSeats(YR_BEventV1 e,const WarheadTypeClass& wh,YR_BHouseV1 carrierOwner,
 }
 }
 bool TriggerHit(BlastDraws& draws,const TechnoClass& victim,const TechnoClass* actor,const HouseClass* house,
-    const WarheadTypeClass& wh,int damage,int distance,const Directional::Shot* shot) noexcept {
+    const WarheadTypeClass& wh,int damage,int distance,const Directional::Shot* shot,bool qualified,bool early,bool receipt) noexcept {
+    if (early && CriticalApplyScope::current) return false;
     if ((ReadOnlyScope::Active() && !CriticalApplyScope::current) || !victim.IsActive || victim.IsInLimbo || victim.Strength<=0 ||
         victim.DestructionSettled || !victim.House) return false;
+    // The receive hook passes no BulletExt. Only the synchronous
+    // direction survives for nested passenger damage.
+    const int passengerBearing=receipt && shot ? shot->incoming : -1;
+    if (receipt) shot=nullptr;
     const auto* weapon=shot ? shot->weapon : nullptr;
     auto e=Native(YR_B_TRIGGER_PLAN,0,house ? house : actor ? actor->House : nullptr,actor,&victim);
     if (!e.target.registration) return false;
     const auto at=victim.As_Coord();
-    e.kind=YR_B_BEFORE_HIT;
+    e.kind=early ? YR_B_HIT_ORDERS : YR_B_BEFORE_HIT;
     e.owner.generation=YR::Common::Scenario().generation;
     e.position={at.X,at.Y,at.Z};
     e.data.ordnance.weapon=weapon ? weapon->Fetch_ID() : -1;
     e.data.ordnance.warhead=wh.Fetch_ID();
     e.data.ordnance.damage=damage;
     const auto original=HouseKey(victim.House);
-    const bool seats=damage && victim.Cargo.How_Many() && Enabled(YR_B_SEAT_HIT);
+    const bool seats=early==draws.hitOrders && damage && victim.Cargo.How_Many() &&
+        Enabled(YR_B_SEAT_HIT) && receipt==OnReceipt(wh);
     unsigned flags=YR_B_CRIT_PROTOCOL | (shot && shot->intercepted ? YR_B_CRIT_INTERCEPTED : 0);
-    if (CriticalApplyScope::current) flags|=YR_B_CRIT_ONLY;
+    if (early || draws.hitOrders) flags|=YR_B_PHASED_HIT;
+    if (receipt) flags|=YR_B_CRIT_RECEIVE;
+    if (CriticalApplyScope::current || (receipt && !early)) flags|=YR_B_CRIT_ONLY;
+    if (qualified) flags|=YR_B_CRIT_PREQUALIFIED;
+    if (receipt) {draws.center=e.position;draws.positioned=true;}
     if (CriticalApplyScope::Contains(wh.Fetch_ID())) flags|=YR_B_CRIT_IN_APPLY;
     draws.shot=shot;
     if (victim.IsStrange()) flags|=YR_B_CRIT_STRANGE;
@@ -1291,26 +1366,7 @@ bool TriggerHit(BlastDraws& draws,const TechnoClass& victim,const TechnoClass* a
     }
     const bool applied=Trigger(e,weapon ? weapon->Name() : nullptr,wh.Name(),original,flags,
         &draws,distance,shot ? shot->incoming : -1);
-    return (seats && HitSeats(e,wh,original,distance)) || applied;
-}
-bool DirectCriticalHit(const TechnoClass& victim,const TechnoClass* actor,const HouseClass* house,
-    const WarheadTypeClass& wh,int damage,int distance) noexcept {
-    if (!damage || !MayReceiveCritical(wh) || !Enabled(YR_B_TRIGGER_PLAN) || !victim.IsActive || victim.IsInLimbo || victim.Strength<=0 ||
-        victim.DestructionSettled || !victim.House || (ReadOnlyScope::Active() && !CriticalApplyScope::current)) return false;
-    auto e=Native(YR_B_TRIGGER_PLAN,0,actor ? actor->House : house,actor,&victim);
-    e.owner.generation=YR::Common::Scenario().generation;
-    const auto at=victim.As_Coord();e.position={at.X,at.Y,at.Z};e.kind=YR_B_BEFORE_HIT;
-    e.data.ordnance.weapon=-1;e.data.ordnance.warhead=wh.Fetch_ID();e.data.ordnance.damage=damage;
-    unsigned flags=YR_B_CRIT_PROTOCOL|YR_B_CRIT_ONLY|YR_B_CRIT_RECEIVE;
-    if (CriticalApplyScope::Contains(wh.Fetch_ID())) flags|=YR_B_CRIT_IN_APPLY;
-    if (victim.IsStrange()) flags|=YR_B_CRIT_STRANGE;
-    if (Shield::BlocksCritical(victim)) flags|=YR_B_CRIT_SHIELDED;
-    if (const auto* cell=victim.Get_Cell_Ptr()) {
-        flags|=YR_B_CRIT_SURFACE;
-        if (cell->Land_Type()==LAND_WATER) flags|=YR_B_CRIT_WATER;
-    }
-    BlastDraws draws;draws.center=e.position;draws.positioned=true;
-    return Trigger(e,nullptr,wh.Name(),HouseKey(victim.House),flags,&draws,distance);
+    return (seats && HitSeats(e,wh,original,draws.center,flags,passengerBearing)) || applied;
 }
 bool MayReceiveCritical(const WarheadTypeClass& wh) noexcept {return (ActiveCriticalModes()&2) && (CriticalModes(CriticalOrdinal(wh))&2);}
 bool MayDetonateCritical(const WarheadTypeClass& wh) noexcept {return (ActiveCriticalModes()&1) && (CriticalModes(CriticalOrdinal(wh))&1);}
@@ -1589,7 +1645,7 @@ void ShieldCommitted(int kind,const TechnoClass& t,const WarheadTypeClass* wh,in
     state.due=oldDue;
     e.kind=kind;
     e.type_index=wh ? wh->Fetch_ID() : -1;
-    e.data.shield_plan={&state,wh ? wh->Name() : nullptr,raw,distance,t.ShieldPoints,t.ShieldDue,hull};
+    e.data.shield_plan={&state,wh ? wh->Name() : nullptr,raw,distance,t.ShieldData.HP,t.ShieldDeadline(),hull};
     Reduce(e,0,0);
 }
 bool ShieldPlan(int kind,const TechnoClass& t,const WarheadTypeClass* wh,int raw,int distance,
@@ -2192,7 +2248,9 @@ bool WorldHit(const BulletClass& origin,YR_BPointV1 point) noexcept {
             a->DestructionSettled)) a=nullptr;
         const auto at=t->As_Coord();
         if (!WorldPoint({at.X,at.Y,at.Z})) continue;
+        const ShieldBurst burst(wh);
         if (choice.value==YR_B_WORLD_AREA) {
+            Directional::Explosion intended(t);
             Explosion_Damage(at,int(damage),a,wh,true,h);
             continue;
         }

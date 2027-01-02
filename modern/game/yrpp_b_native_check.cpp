@@ -515,6 +515,34 @@ int wmain(int argc,wchar_t** argv) {
     CHECK(B::RuleLayer(YR_B_LAYER_ROTATION,3,1,5)==2);
     probe->pulse(5500,5,nullptr);
     CHECK(B::RuleLayer(YR_B_LAYER_UPDATES,7,3)==3); // legal mask but not declared
+    // Actual maps bind the catalog before Ready. A dynamic-only profile
+    // has no carrier or attaching warhead to switch the shield phase on.
+    if (const auto* prefix=std::getenv("YR_B1_TEST_PREFIX"); prefix && !std::strcmp(prefix,"shield-named")) {
+        CCINIClass onlyNamed;
+        CHECK(onlyNamed.Put_String("ShieldTypes","1","B_SHIELD"));
+        GameExtensions::ConfigView earlyRules(&onlyNamed,nullptr);
+        CHECK(GameExtensions::BeginRules(earlyRules));
+        CHECK(!B::Enabled(YR_B_SHIELD_PROFILE) && !GameExtensions::Shield::enabled);
+        start.Commit();
+        CHECK(B::Enabled(YR_B_SHIELD_PROFILE) && GameExtensions::Shield::enabled);
+        UnitTypeClass receiver("B_UNBOUND");
+        receiver.MaxStrength=100;
+        Actor test;
+        test.Class=&receiver;
+        test.House=&player;
+        test.Strength=100;
+        test.IsInLimbo=false;
+        test.IsActive=true;
+        const auto id=B::Ref(&test);
+        CHECK(id.registration!=0);
+        probe->mount(&id,"B_SHIELD");
+        CHECK(GameExtensions::Shield::Tick(test) && test.ShieldData.HP==37);
+        GameExtensions::EndRules();
+        N::Engine::Retire();
+        module.Stop();
+        std::puts("PASS B1 dynamic-only named shield on Ready");
+        return 0;
+    }
     start.Commit();
     CHECK(!B::Enabled(YR_B_RULE_LAYER) && B::RuleLayer(YR_B_LAYER_UPDATES,7,3)==3);
     CHECK(!B::Operations()->set_layer(0,1,1));
@@ -627,6 +655,32 @@ int wmain(int argc,wchar_t** argv) {
     airType.IsAntiAircraft=true;
     CHECK(GameExtensions::RulesActive());
 #include "yrpp_b2_p5_check.inc"
+    if (const char* prefix=std::getenv("YR_B1_TEST_PREFIX"); prefix && !std::strncmp(prefix,"shield-",7)) {
+        namespace S=GameExtensions::Shield;
+        UnitTypeClass receiver("B_RECEIVER");
+        receiver.Armor=ArmorType(1);
+        Actor test;
+        test.Class=&receiver;
+        test.House=&player;
+        test.Strength=100;
+        test.IsInLimbo=false;
+        test.IsActive=true;
+        GameExtensions::ConfigureRuleType(shieldConfig,receiver);
+        WarheadTypeClass w("B1_PIERCE");
+        S::Warhead(shieldConfig,w.Name());
+        S::Tick(test);
+        TechnoClass* source=nullptr;
+        CHECK(!S::DetonationBreak(test,source,w,1,0));
+        CHECK(S::Restore(test));
+        CHECK(!test.ShieldData.Timers.SelfHealing_WHModifier.HasStarted() && test.ShieldData.HP==100);
+        YR_BShieldV1 preview{sizeof(preview)};
+        CHECK(S::Inspect(test,&w,preview) && preview.pierced);
+        GameExtensions::EndRules();
+        N::Engine::Retire();
+        module.Stop();
+        std::printf("PASS B1 %s incomplete shield service, legacy piercing and restore\n",prefix);
+        return 0;
+    }
 #include "yrpp_b1_progress_check.inc"
     {
         namespace Action=GameExtensions::MissionActions;
@@ -789,19 +843,22 @@ int wmain(int argc,wchar_t** argv) {
         shielded.Class=&receiver;
         GameExtensions::ConfigureRuleType(shieldConfig,donor);
         CHECK(Shield::TargetArmor(shielded,wh,effective) && effective==3);
-        CHECK(!shielded.ShieldPoints);
+        CHECK(!shielded.ShieldData.HP);
+        TechnoClass* shieldSource=nullptr;
         const auto boundShield=B::Ref(&shielded);
         YR_BShieldV1 shieldInfo{sizeof(shieldInfo)};
         CHECK(B::Operations()->shield(&boundShield,-1,&shieldInfo)==1 && !shieldInfo.initialized &&
-            !shielded.ShieldPoints && shieldInfo.points==100 && shieldInfo.maximum==100 &&
+            !shielded.ShieldData.HP && shieldInfo.points==100 && shieldInfo.maximum==100 &&
             shieldInfo.armor==3 && shieldInfo.requires_power && !shieldInfo.offline);
         --shieldInfo.struct_size;
         CHECK(B::Operations()->shield(&boundShield,-1,&shieldInfo)==YR_SIM_BAD_ARGUMENT);
         ++shieldInfo.struct_size;
         CHECK(B::Operations()->shield(&boundShield,INT_MAX,&shieldInfo)==YR_SIM_BAD_ARGUMENT);
         Shield::Tick(shielded);
-        CHECK(shielded.ShieldPoints==100);
+        CHECK(shielded.ShieldData.HP==100);
         shielded.Deactivated=true;
+        CHECK(Shield::TargetArmor(shielded,wh,effective));
+        Shield::Tick(shielded);
         CHECK(!Shield::TargetArmor(shielded,wh,effective));
         CHECK(B::Operations()->shield(&boundShield,-1,&shieldInfo)==1 && shieldInfo.initialized &&
             shieldInfo.offline && shieldInfo.points==100);
@@ -809,12 +866,14 @@ int wmain(int argc,wchar_t** argv) {
             int hp=90,due=0,hit=10;
             CHECK(!B::ShieldPlan(YR_B_SHIELD_HIT,shielded,&wh,10,0,hp,due,hit));
             shielded.Deactivated=false;
+            CHECK(!Shield::TargetArmor(shielded,wh,effective));
+            Shield::Tick(shielded);
             for (int invalid : {77,78,79}) {
                 CHECK(!B::ShieldPlan(YR_B_SHIELD_HIT,shielded,&wh,invalid,0,hp,due,hit));
                 CHECK(hp==90 && !due && hit==10);
             }
             CHECK(B::ShieldPlan(YR_B_SHIELD_HIT,shielded,&wh,10,0,hp,due,hit) &&
-                hp==70 && due==Frame+5 && hit==3 && shielded.ShieldPoints==100);
+                hp==70 && due==Frame+5 && hit==3 && shielded.ShieldData.HP==100);
             hit=0;
             CHECK(B::ShieldPlan(YR_B_SHIELD_RECOVER,shielded,nullptr,0,0,hp,due,hit) &&
                 !hit && probe->timing(78)==5);
@@ -822,26 +881,27 @@ int wmain(int argc,wchar_t** argv) {
             effective=1;
             hit=10;
             CHECK(!Shield::TargetArmor(shielded,skip,effective) && effective==1);
-            CHECK(!Shield::Damage(shielded,hit,10,0,&skip) && hit==10 && shielded.ShieldPoints==100 &&
+            CHECK(Shield::PrepareReceipt(shielded) && Shield::Receive(shielded,shieldSource,skip,hit,0,shielded.House) && hit==10 && shielded.ShieldData.HP==100 &&
                 probe->timing(88)==2 && !probe->timing(89));
             const int savedFrame=Frame;
-            CHECK(!Shield::Damage(shielded,hit,10,0,&wh) && hit==3 &&
-                shielded.ShieldPoints==70 && shielded.ShieldDue==Frame+5 && probe->timing(89)==1);
+            CHECK(Shield::PrepareReceipt(shielded) && Shield::Receive(shielded,shieldSource,wh,hit,0,shielded.House) && hit==3 &&
+                shielded.ShieldData.HP==70 && shielded.ShieldDeadline()==Frame+5 && probe->timing(89)==1);
             hit=80;
-            CHECK(Shield::Damage(shielded,hit,80,0,&wh) && !hit && !shielded.ShieldPoints &&
-                shielded.ShieldDue==Frame+5 && probe->timing(89)==2);
+            CHECK(Shield::PrepareReceipt(shielded) && Shield::Receive(shielded,shieldSource,wh,hit,0,shielded.House) && !hit && !shielded.ShieldData.HP &&
+                shielded.ShieldDeadline()==Frame+5 && probe->timing(89)==2);
             CHECK(!Shield::TargetArmor(shielded,wh,effective));
             Frame+=4;
             Shield::Tick(shielded);
-            CHECK(!shielded.ShieldPoints && probe->timing(89)==2);
+            CHECK(!shielded.ShieldData.HP && probe->timing(89)==2);
             ++Frame;
             shielded.Deactivated=true;
             Shield::Tick(shielded);
-            CHECK(!shielded.ShieldPoints && probe->timing(89)==2);
+            CHECK(!shielded.ShieldData.HP && probe->timing(89)==2);
             shielded.Deactivated=false;
             Shield::Tick(shielded);
             Shield::Tick(shielded);
-            CHECK(shielded.ShieldPoints==100 && !shielded.ShieldDue && probe->timing(89)==3);
+            std::printf("B126 resume hp=%d due=%d commits=%d\n",shielded.ShieldData.HP,shielded.ShieldDeadline(),probe->timing(89));
+            CHECK(shielded.ShieldData.HP==100 && !shielded.ShieldDeadline() && probe->timing(89)==3);
             CHECK(Shield::TargetArmor(shielded,wh,effective) && effective==3);
             Frame=savedFrame;
             std::puts("b126 shield targeting, hit, break and deferred respawn OK");
@@ -857,7 +917,7 @@ int wmain(int argc,wchar_t** argv) {
             int hit=9,armor=1;
             CHECK(Shield::Inspect(shielded,&pierce,preview) && preview.pierced && !preview.shatter);
             CHECK(!Shield::TargetArmor(shielded,pierce,armor) && armor==1);
-            CHECK(!Shield::Damage(shielded,hit,9,0,&pierce) && hit==9 && shielded.ShieldPoints==100);
+            CHECK(Shield::PrepareReceipt(shielded) && Shield::Receive(shielded,shieldSource,pierce,hit,0,shielded.House) && hit==9 && shielded.ShieldData.HP==100);
             CHECK(Shield::Inspect(shielded,&shatter,preview) && !preview.pierced && preview.shatter);
             CHECK(Shield::TargetArmor(shielded,shatter,armor) && armor==3);
             Actor other;
@@ -867,7 +927,7 @@ int wmain(int argc,wchar_t** argv) {
             other.IsInLimbo=false;
             other.Strength=100;
             Shield::Tick(other);
-            CHECK(Shield::Damage(other,hit,9,0,&shatter) && !other.ShieldPoints);
+            CHECK(Shield::PrepareReceipt(other) && Shield::Receive(other,shieldSource,shatter,hit,0,other.House) && !other.ShieldData.HP);
         }
         {
             namespace D=GameExtensions::Directional;
@@ -900,7 +960,7 @@ int wmain(int argc,wchar_t** argv) {
             rules.MaxDamage=500;
             shielded.TechnoClass::Take_Damage(amount,0,&angled,&actor,false,false,&player);
             // One 2x directional adjustment, then the probe's +1 DAMAGE hook.
-            CHECK(shielded.Strength==100 && shielded.ShieldPoints==85 && !D::Hit::Take(&shielded,amount));
+            CHECK(shielded.Strength==100 && shielded.ShieldData.HP==85 && !D::Hit::Take(&shielded,amount));
             WarheadTypeClass guard("B_GUARD");
             shielded.IronCurtainTimer=15;
             shielded.ForceShielded=0;
@@ -911,12 +971,12 @@ int wmain(int argc,wchar_t** argv) {
             // and converts other positive inputs to healing.
             amount=14;
             shielded.TechnoClass::Take_Damage(amount,0,&guard,&actor,false,false,&player);
-            CHECK(shielded.IsIronCurtained() && shielded.Strength==100 && shielded.ShieldPoints==70);
+            CHECK(shielded.IsIronCurtained() && shielded.Strength==100 && shielded.ShieldData.HP==70);
             shielded.ForceShielded=1;
             CHECK(B::Protection(shielded,&guard,&actor,&player,7)==-1);
             amount=-7;
             CHECK(shielded.TechnoClass::Take_Damage(amount,0,&guard,&actor,false,false,&player)==RESULT_NONE &&
-                !amount && shielded.ShieldPoints==70 && shielded.IsIronCurtained());
+                !amount && shielded.ShieldData.HP==70 && shielded.IsIronCurtained());
             shielded.IronCurtainTimer=0;
             shielded.ForceShielded=0;
             rules.MaxDamage=cap;
@@ -2364,24 +2424,32 @@ int wmain(int argc,wchar_t** argv) {
         const auto key=B::Ref(&guarded);
         CHECK(key.registration);
         Shield::Sample preview{};
+        TechnoClass* mountSource=nullptr;
         const auto nativeProfile=guarded.ShieldProfile;
         probe->mount(&key,"B_MISSING");
         CHECK(!Shield::Read(guarded,preview) && guarded.ShieldProfile==nativeProfile);
         probe->mount(&key,"b_replaced");
         CHECK(Shield::Read(guarded,preview) && preview.points==40 && guarded.ShieldProfile==nativeProfile);
+        // The read-only view exposes the initial HP. Each fresh binding
+        // then receives the original AI's immediate first heal (1 or 4).
         Shield::Tick(guarded);
-        CHECK(guarded.ShieldPoints==40);
+        CHECK(guarded.ShieldData.HP==41);
         probe->mount(&key,"B_SAVED_GUARD");
         int armor=-1;
-        CHECK(Shield::TargetArmor(guarded,wh,armor) && guarded.ShieldPoints==40);
+        CHECK(Shield::TargetArmor(guarded,wh,armor) && guarded.ShieldData.HP==41);
         Shield::Tick(guarded);
-        CHECK(guarded.ShieldPoints==120);
+        CHECK(guarded.ShieldData.HP==124);
         int hit=17;
-        CHECK(!Shield::Damage(guarded,hit,17,0,&wh) && !hit && guarded.ShieldPoints==103);
-        const int due=guarded.ShieldDue;
+        CHECK(Shield::PrepareReceipt(guarded) && Shield::Receive(guarded,mountSource,wh,hit,0,guarded.House) && !hit && guarded.ShieldData.HP==128);
+        // The registered B peer explicitly changes 17 to -4 in YR_B_ARMOR.
+        // Use its pass-through input too, to check real damage and restoration.
+        hit=15;
+        CHECK(Shield::PrepareReceipt(guarded) && Shield::Receive(guarded,mountSource,wh,hit,0,guarded.House) &&
+            !hit && guarded.ShieldData.HP==113);
+        const int due=guarded.ShieldDeadline();
         CHECK(due>Frame);
         Shield::Tick(guarded);
-        CHECK(guarded.ShieldPoints==103 && guarded.ShieldDue==due);
+        CHECK(guarded.ShieldData.HP==113 && guarded.ShieldDeadline()==due);
         std::vector<uint8_t> bytes;
         CHECK(M::Capture(bytes) && M::Preflight(bytes,true));
         auto invalid=bytes;
@@ -2389,7 +2457,7 @@ int wmain(int argc,wchar_t** argv) {
         auto marker=std::search(invalid.begin(),invalid.end(),name,name+sizeof(name));
         CHECK(marker!=invalid.end());
         *marker='X';
-        CHECK(!M::Preflight(invalid,true) && guarded.ShieldPoints==103);
+        CHECK(!M::Preflight(invalid,true) && guarded.ShieldData.HP==113);
         auto truncated=bytes;
         truncated.pop_back();
         CHECK(!M::Preflight(truncated,true));
@@ -2403,20 +2471,20 @@ int wmain(int argc,wchar_t** argv) {
         // validated stable name and rebound actor can request continuity.
         guarded.ShieldProfile=0;
         CHECK(!B::FlightTarget(key));
-        CHECK(Shield::Read(guarded,preview) && preview.points==103 && !guarded.ShieldProfile);
+        CHECK(Shield::Read(guarded,preview) && preview.points==113 && !guarded.ShieldProfile);
         Shield::Tick(guarded);
-        CHECK(guarded.ShieldProfile && guarded.ShieldDue==due && guarded.ShieldPoints==103);
+        CHECK(guarded.ShieldProfile && guarded.ShieldDeadline()==due && guarded.ShieldData.HP==113);
         auto rebound=B::Ref(&guarded);
         probe->mount(&rebound,nullptr);
         CHECK(!Shield::Read(guarded,preview) && !Shield::TargetArmor(guarded,wh,armor));
         Shield::Tick(guarded);
-        CHECK(!guarded.ShieldPoints && !guarded.ShieldDue);
+        CHECK(!guarded.ShieldData.HP && !guarded.ShieldDeadline());
         probe->mount(&rebound,"B_REPLACED");
         Shield::Tick(guarded);
-        CHECK(guarded.ShieldPoints==40);
+        CHECK(guarded.ShieldData.HP==41);
         probe->mount(nullptr,nullptr);
         Shield::Tick(guarded);
-        CHECK(!Shield::Read(guarded,preview) && !guarded.ShieldPoints && !guarded.ShieldDue);
+        CHECK(!Shield::Read(guarded,preview) && !guarded.ShieldData.HP && !guarded.ShieldDeadline());
         std::puts("b134 shield attachment, replacement, read-only preview, durable rebind and detach OK");
     });
     YR_BTacticsV1 order{sizeof(order)};
@@ -5228,18 +5296,29 @@ int wmain(int argc,wchar_t** argv) {
                         S::Warhead(shieldConfig,invalid.Name());
                         S::Tick(guard);
                         TechnoClass* source=&block;
-                        CHECK(S::ProbesBreak(pulse) && guard.ShieldPoints==100);
-                        CHECK(!S::DetonationBreak(guard,source,invalid,0,0) && guard.ShieldPoints==100);
+                        CHECK(S::ProbesBreak(pulse) && guard.ShieldData.HP==100);
+                        CHECK(!S::DetonationBreak(guard,source,invalid,0,0) && guard.ShieldData.HP==100);
                         const auto count=probe->timing(165),ordinary=probe->timing(166);
                         CHECK(Explosion_Damage(at,0,&block,&pulse,false,&computer)==0);
-                        CHECK(!guard.ShieldPoints && guard.ShieldDue>Frame && probe->timing(165)==count+1);
+                        CHECK(!guard.ShieldData.HP && guard.ShieldDeadline()>Frame && probe->timing(165)==count+1);
                         CHECK(guard.shots==1 && guard.blocked==1 && probe->timing(166)==ordinary);
-                        const int due=guard.ShieldDue;
+                        const int due=guard.ShieldDeadline();
                         Explosion_Damage(at,0,&block,&pulse,false,&computer);
-                        CHECK(guard.shots==1 && guard.ShieldDue==due && probe->timing(165)==count+1);
-                        guard.ShieldPoints=100; guard.ShieldDue=0;
+                        CHECK(guard.shots==1 && guard.ShieldDeadline()==due && probe->timing(165)==count+1);
+                        // B_SHIELD respawns after 10 frames. The peer's
+                        // YR_B_SHIELD_RECOVER plan returns 100 points, due 0.
+                        const int initialFrame=Frame;
+                        const auto recover=[&] {
+                            const int broken=Frame;
+                            CHECK(guard.ShieldDeadline()==broken+10);
+                            Frame=broken+9;
+                            CHECK(S::Tick(guard) && !guard.ShieldData.HP && guard.ShieldDeadline()==broken+10);
+                            ++Frame;
+                            CHECK(S::Tick(guard) && guard.ShieldData.HP==100 && !guard.ShieldDeadline());
+                        };
+                        recover();
                         int hull=20;
-                        CHECK(S::Damage(guard,hull,20,0,&pulse) && S::FinishBreak(guard,source,&pulse));
+                        CHECK(S::PrepareReceipt(guard) && S::Receive(guard,source,pulse,hull,0,guard.House) && !guard.ShieldData.HP);
                         CHECK(guard.shots==2 && probe->timing(166)==ordinary+1);
                         CCINIClass triggerIni;
                         char row[80]{};
@@ -5255,8 +5334,7 @@ int wmain(int argc,wchar_t** argv) {
                         TagClass tag(&tagType);
                         tag.Trigger->IsEnabled=true;
                         guard.Tag=&tag;
-                        guard.ShieldPoints=100;
-                        guard.ShieldDue=0;
+                        recover();
                         CHECK(S::DetonationBreak(guard,source,pulse,0,0));
                         std::printf("N005 tag hits=%d strength=%d shots=%d enabled=%d\n",guard.forcedHits,guard.Strength,guard.shots,int(tag.Trigger->IsEnabled));
                         // No map provider in this peer. Event 600 must stay inactive.
@@ -5269,8 +5347,8 @@ int wmain(int argc,wchar_t** argv) {
                         pulse.PercentAtMax=1.f;
                         const auto fracture=[&](int health,int nested) {
                             guard.Strength=health;
-                            guard.ShieldPoints=100;
-                            guard.ShieldDue=0;
+                            guard.ShieldData.HP=100;
+                            guard.ShieldData.Timers={};
                             guard.nested=nested;
                             int amount=15;
                             return guard.ObjectClass::Take_Damage(amount,0,&pulse,nullptr,false,false,&computer);
@@ -5284,8 +5362,8 @@ int wmain(int argc,wchar_t** argv) {
                         guard.nestedWh=&pulse;
                         auto observe=[&](int hp,int nested,int expected) {
                             guard.Strength=hp;
-                            guard.ShieldPoints=100;
-                            guard.ShieldDue=0;
+                            guard.ShieldData.HP=100;
+                            guard.ShieldData.Timers={};
                             guard.nested=nested;
                             const auto prior=probe->timing(176);
                             int amount=14; // the peer adds one at YR_B_DAMAGE
@@ -5301,6 +5379,7 @@ int wmain(int argc,wchar_t** argv) {
                         guard.Strength=100;
                         guard.nested=0;
                         tile.OccupierPtr=nullptr;
+                        Frame=initialFrame;
                         std::puts("N005 actual zero blast, ordinary depletion and nested emission OK");
                     });
                     gunner.GattlingValue=23;
@@ -5705,70 +5784,78 @@ int wmain(int argc,wchar_t** argv) {
             const auto priorCost=gun.AmmoCost;
             gun.AreaFire=true;
             gun.AmmoCost=3;
-            projectile.IsAntiAircraft=true;
-            gunner.CurrentMission=MISSION_UNLOAD;
-            probe->read(&stats);
-            const auto first=stats.calls[YR_B_FALLBACK];
-            CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&attacker)==1);
-            gunner.CurrentMission=MISSION_NONE;
-            const auto priorStrike=wh.Airstrike;
-            wh.Airstrike=true;
-            CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&attacker)==0);
-            wh.Airstrike=priorStrike;
-            const auto priorAmmo=gunner.Ammo;
-            const auto capacity=armed.MaxAmmo;
-            const auto threshold=armed.NoAmmoAmount;
-            const auto emptySlot=armed.NoAmmoWeapon;
-            armed.MaxAmmo=5;
-            armed.NoAmmoAmount=1;
-            armed.NoAmmoWeapon=1;
-            gunner.Ammo=1;
-            CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&attacker)==1);
-            gunner.Ammo=priorAmmo;
-            armed.MaxAmmo=capacity;
-            armed.NoAmmoAmount=threshold;
-            armed.NoAmmoWeapon=emptySlot;
-            const int fixedSlot=armed.OpenTransportWeapon;
-            armed.OpenTransportWeapon=1;
-            gunner.InOpenToppedTransport=true;
-            CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&attacker)==1);
-            gunner.InOpenToppedTransport=false;
-            armed.OpenTransportWeapon=fixedSlot;
-            probe->read(&stats);
-            CHECK(stats.calls[YR_B_FALLBACK]==first);
-            CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&attacker)==0);
-            probe->read(&stats);
-            CHECK(stats.calls[YR_B_FALLBACK]==first+1);
-            struct Flying final : UnitClass {
-                bool In_Air() const override { return true; }
-                ~Flying() override { Class=nullptr; House=nullptr; IsInLimbo=true; }
-            } plane;
-            plane.Class=&armed;
-            plane.House=&computer;
-            plane.Strength=100;
-            plane.IsActive=true;
-            plane.IsInLimbo=false;
-            plane.Position=actor.Position;
-            // The shared projectile makes both slots AA-capable. Permitting
-            // fallback does not force the secondary when the primary works.
-            CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==0);
-            {
+            for (const bool sharedFirst : {false,true}) {
+                projectile.IsAntiAircraft=true;
+                gunner.CurrentMission=MISSION_UNLOAD;
+                probe->read(&stats);
+                const auto first=stats.calls[YR_B_FALLBACK];
+                CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&attacker)==1);
+                gunner.CurrentMission=MISSION_NONE;
+                const auto priorStrike=wh.Airstrike;
+                wh.Airstrike=true;
+                CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&attacker)==0);
+                wh.Airstrike=priorStrike;
+                const auto priorAmmo=gunner.Ammo;
+                const auto capacity=armed.MaxAmmo;
+                const auto threshold=armed.NoAmmoAmount;
+                const auto emptySlot=armed.NoAmmoWeapon;
+                armed.MaxAmmo=5;
+                armed.NoAmmoAmount=1;
+                armed.NoAmmoWeapon=1;
+                gunner.Ammo=1;
+                CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&attacker)==1);
+                gunner.Ammo=priorAmmo;
+                armed.MaxAmmo=capacity;
+                armed.NoAmmoAmount=threshold;
+                armed.NoAmmoWeapon=emptySlot;
+                const int fixedSlot=armed.OpenTransportWeapon;
+                armed.OpenTransportWeapon=1;
+                gunner.InOpenToppedTransport=true;
+                CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&attacker)==1);
+                gunner.InOpenToppedTransport=false;
+                armed.OpenTransportWeapon=fixedSlot;
+                probe->read(&stats);
+                CHECK(stats.calls[YR_B_FALLBACK]==first);
+                CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&attacker)==0);
+                probe->read(&stats);
+                CHECK(stats.calls[YR_B_FALLBACK]==first+1);
+                struct Flying final : UnitClass {
+                    bool In_Air() const override { return true; }
+                    ~Flying() override { Class=nullptr; House=nullptr; IsInLimbo=true; }
+                } plane;
+                plane.Class=&armed;
+                plane.House=&computer;
+                plane.Strength=100;
+                plane.IsActive=true;
+                plane.IsInLimbo=false;
+                plane.Position=actor.Position;
+                // ECS starts with a shared AA projectile. The shield regression
+                // keeps a ground-only primary through the drain check instead.
+                if (sharedFirst)
+                    CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==0);
                 BulletTypeClass groundOnly("B_GROUND_ONLY");
                 groundOnly.IsAntiAircraft=false;
                 mainGun.Bullet=&groundOnly;
                 CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==1);
-                mainGun.Bullet=&projectile;
+                if (sharedFirst) mainGun.Bullet=&projectile;
+                projectile.IsAntiAircraft=false;
+                CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==0);
+                const auto priorDrain=gun.DrainWeapon;
+                const auto allowDrain=armed.Drainable;
+                gun.DrainWeapon=armed.Drainable=true;
+                CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==1);
+                gun.DrainWeapon=priorDrain;
+                armed.Drainable=allowDrain;
+                probe->read(&stats);
+                if (!sharedFirst) {
+                    CHECK(stats.calls[YR_B_FALLBACK]==first+3);
+                    mainGun.Bullet=&projectile;
+                    projectile.IsAntiAircraft=true;
+                    CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==0);
+                    probe->read(&stats);
+                }
+                CHECK(stats.calls[YR_B_FALLBACK]==first+4);
             }
-            projectile.IsAntiAircraft=false;
-            CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==0);
-            const auto priorDrain=gun.DrainWeapon;
-            const auto allowDrain=armed.Drainable;
-            gun.DrainWeapon=armed.Drainable=true;
-            CHECK(gunner.TechnoClass::What_Weapon_Should_I_Use(&plane)==1);
-            gun.DrainWeapon=priorDrain;
-            armed.Drainable=allowDrain;
-            probe->read(&stats);
-            CHECK(stats.calls[YR_B_FALLBACK]==first+4);
             gun.AreaFire=priorArea;
             gun.AmmoCost=priorCost;
             projectile.IsAntiAircraft=priorAA;

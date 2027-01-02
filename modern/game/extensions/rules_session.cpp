@@ -89,6 +89,7 @@
 #include "mouse.h"
 #include "yrpp_b2_settled.inc"
 #include "shields.inc"
+#include "target_effects.h"
 #include <algorithm>
 
 namespace GameExtensions {
@@ -460,22 +461,61 @@ static bool BeginSharedRules(const YR_SidebarConfigV2& cfg,bool network=false) {
     }
     return counters || sharedEffects.pending;
 }
+// One phase for DetonateOnOneUnit, including warheads with no AE.
+struct EffectTiming { bool blast,attach; };
+static std::map<std::string,EffectTiming,Shield::CaseLess> attachmentTiming;
+static void BindTargetTiming(const YR_SidebarConfigV2& cfg,const char* name,bool shared,bool attach) {
+    bool blast=true;
+    auto w=Shield::overrides.find(name);
+    if (!shared && w!=Shield::overrides.end() && w->second.complete) blast=w->second.full.detonate!=0;
+    else {
+        const auto flag=[&](const char* section,bool fallback) {
+            constexpr auto key="ApplyPerTargetEffectsOnDetonate";
+            bool value=RuleINI ? RuleINI->Get_Bool(section,key,fallback) : fallback;
+            if (auto* map=ConfigView::Map(cfg.context)) value=map->Get_Bool(section,key,value);
+            return value;
+        };
+        blast=flag(name,flag("CombatDamage",true));
+    }
+    if (shared) { CP::Mix(0x41450002u); CP::Mix(blast); }
+    if (attach || !blast) attachmentTiming.insert_or_assign(name,EffectTiming{blast,attach});
+    else if (auto i=attachmentTiming.find(name);i!=attachmentTiming.end()) attachmentTiming.erase(i);
+}
 static void BindSharedEffects(const YR_SidebarConfigV2& cfg,const char* id,unsigned kind) {
     if (!id || !sharedEffects.current()) return;
     CounterView reader{cfg,true};
     CP::Mix(kind); CP::Text(id);
     const auto* full=sharedEffects.attributes ? AttachAPI() : nullptr;
     if (full) full->bind(&reader.view,CounterView::Has,id,kind);
-    if (sharedEffects.behavior) {
-        if (const auto* k=ObservationCatalog()) k->bind(&reader.view,CounterView::Has,id,kind);
+    const auto* companion=sharedEffects.behavior ? ObservationCatalog() : nullptr;
+    if (companion) companion->bind(&reader.view,CounterView::Has,id,kind);
+    if (kind==YR_AE_WARHEAD) {
+        const bool bound=(full && full->binding(id,kind)) || (companion && companion->binding(id,kind));
+        BindTargetTiming(cfg,id,true,bound);
     }
+}
+bool Battle::AttachmentDue(const WarheadTypeClass& wh,bool blast) {
+    if (attachmentTiming.empty()) return false;
+    const auto at=attachmentTiming.find(wh.Name());
+    return at!=attachmentTiming.end() && at->second.attach && at->second.blast==blast && (AttachRulesActive() || ObservationRulesActive());
+}
+bool Battle::OnReceipt(const WarheadTypeClass& wh) {
+    if (attachmentTiming.empty()) return false;
+    const auto at=attachmentTiming.find(wh.Name());
+    return at!=attachmentTiming.end() && !at->second.blast;
 }
 static void BindEffects(const YR_SidebarConfigV2& config,const char* id,unsigned kind) {
     const auto* full=AttachAPI();
     if (full && full->enabled()) full->bind(&config,HasEntry,id,kind);
     // Populate both provider catalogues. Resolve the one binding for a
     // particular grant at use time, independently of module load order.
-    if (const auto* a=ObservationCatalog(); a && a->enabled()) a->bind(&config,HasEntry,id,kind);
+    const auto* companion=ObservationCatalog();
+    if (companion && companion->enabled()) companion->bind(&config,HasEntry,id,kind);
+    if (kind==YR_AE_WARHEAD) {
+        const bool bound=(full && full->enabled() && full->binding(id,kind)) ||
+            (companion && companion->enabled() && companion->binding(id,kind));
+        BindTargetTiming(config,id,false,bound);
+    }
 }
 // Country grants publish only through the provider's AttachOnOwnerChange
 // gate, so binding every house type stays cheap.
@@ -545,6 +585,7 @@ bool IsSaveAction(const SuperWeaponTypeClass& type) {
     return !saveActions.empty() && RulesActive() && saveActions.contains(&type);
 }
 bool BeginRules(const YR_SidebarConfigV2& config) {
+    attachmentTiming.clear();
     SelectedDisplay::UniqueClear();
     sharedEffects={};
     synced=nullptr;
@@ -791,7 +832,7 @@ void FinalizeRules(const YR_SidebarConfigV2& config) {
     const auto* effects=revision ? AttachAPI() : nullptr;
     const auto* neutral=revision ? ObservationCatalog() : nullptr;
     const bool attachEnabled=sharedEffects.current() || (effects && effects->enabled()) || (neutral && neutral->enabled());
-    TechnoPolicy::ConfigureWarheads(config,unit || weapon || counters || attachEnabled || Shield::enabled || RuleViews::HaveImpacts() || (revision && Directional::Service()) ? warhead : nullptr);
+    TechnoPolicy::ConfigureWarheads(config,unit || weapon || counters || attachEnabled || Shield::HasCatalog() || RuleViews::HaveImpacts() || (revision && Directional::Service()) ? warhead : nullptr);
     TechnoPolicy::ConfigureWeapons(config,unit || weapon || counters || attachEnabled || RuleViews::HaveWeapons() || Phase3Rules::HasBeam() ? bind : nullptr);
     if (counters) {
         Counters::mask=counters->events();
@@ -833,6 +874,7 @@ void EndRules() {
     if (const auto* api=Directional::Service()) api->begin(nullptr);
     Environment::Clear();
     UpgradeWork::Clear();
+    attachmentTiming.clear();
     Shield::Clear();
     Counters::Reset();
     Units::ResetTypes();

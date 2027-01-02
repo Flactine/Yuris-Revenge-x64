@@ -1563,24 +1563,16 @@ static const YR_AttachCumulativeRemoveV1* CumulativeRemove(const Binding& b) noe
     const auto ok=[](const int32_t* p,uint32_t n) {return !n || (p && n<=4096);};
     return ok(t->remove_min,t->remove_min_count) && ok(t->remove_max,t->remove_max_count) ? t : nullptr;
 }
-static bool Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass*& source,HouseClass* owner) noexcept {
-    if (echo) return true;
+static bool Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass*& source,HouseClass* owner,bool phobos) noexcept {
     auto* api=Api();
     if (!api || !wh || !u.IsActive || u.IsInLimbo || u.Strength<=0) return true;
     try {
         // Receipt counters and reflected damage run after an actual hull loss.
         const Catalog* binder=nullptr;
-        auto* b=Bound(*api,wh->Name(),YR_AE_WARHEAD,&binder);
-        if (b && wh->EffectsRequireVerses) {
-            // Phobos tests the signed multiplier, not the rounded HP change.
-            // A non-pierced shield supplies the effective armor. Keep the
-            // independent observation binding below even for an immune target.
-            const auto* type=u.Techno_Type_Class();
-            int armor=type ? type->Armor : -1;
-            if (type && Shield::enabled) Shield::TargetArmor(u,*wh,armor);
-            if (!type || wh->Versus(ArmorType(armor))==0.) b=nullptr;
-        }
-        const auto* k=ObservationCatalog();
+        auto* b=phobos ? Bound(*api,wh->Name(),YR_AE_WARHEAD,&binder) : nullptr;
+        // TargetEffects::Apply checked Phobos eligibility against the original
+        // armor before a conversion or shield break could change it.
+        const auto* k=phobos ? nullptr : ObservationCatalog();
         const auto* s=k && k->enabled() ? Source(*Policy(),wh->Name(),true) : nullptr;
         if (!b && (!s || !s->attach.ids)) return true;
         // The first effect can start a chain reaction even without an
@@ -1588,7 +1580,7 @@ static bool Hit(TechnoClass& u,const WarheadTypeClass* wh,TechnoClass*& source,H
         const YR::Common::Combat::Engine::Identity recipient(&u);
         const YR::Common::Combat::Engine::HitSource attacker(source);
         const auto valid=[&] {
-            if (!recipient.Matches(&u) || !u.IsActive || u.Strength<=0 || u.DestructionSettled) return false;
+            if (!recipient.Matches(&u) || !u.IsActive || u.IsInLimbo || u.Strength<=0 || u.DestructionSettled) return false;
             attacker.Refresh(source,u);
             return true;
         };

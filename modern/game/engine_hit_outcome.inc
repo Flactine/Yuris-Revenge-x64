@@ -53,10 +53,6 @@ struct NativeHitOutcome {
         if (lethal && Health()<=0 && rebate!=0. && credit && credit->weapon)
             C::Run(YR_CT_REBATE,source->House,credit->weapon->Name(),source,&unit,
                 rebate<0 ? before : rebate,nullptr,rebate<0 ? nullptr : &rebate);
-        if (C::Active(YR_CT_HIT)) C::Run(YR_CT_HIT,source->House,warhead->Name(),source,&unit,1);
-        const auto change=loss>0 ? YR_CT_DAMAGE : YR_CT_HEAL;
-        if (loss && C::Active(change))
-            C::Run(change,source->House,warhead->Name(),source,&unit,std::abs(double(loss)));
         return true;
     }
     void DelayHealing() const {
@@ -109,13 +105,14 @@ struct NativeHitOutcome {
                 unit,source,0,0,1,source==&unit,loss));
     }
     Resume AfterHit(int loss) const {
-        const Identity target(&unit);
+        const YR::Common::Combat::Engine::EffectRecipient target(&unit);
         const auto* owner=unit.House;
         const bool settled=unit.DestructionSettled;
         GameExtensions::Battle::CombatTrigger(YR_B_AFTER_HIT,source,&unit,
             source && projectile && projectile->attacker==source->Fetch_ID() ? projectile->weapon : nullptr,
             warhead,loss,forced,house);
-        if (!target.Matches(&unit) || Health()<=0 || !unit.IsActive || unit.IsInLimbo ||
+        if (!target.Matches(&unit) || Health()<=0 || !unit.IsActive ||
+            (!target.wasInLimbo && unit.IsInLimbo) ||
             (!settled && unit.DestructionSettled)) return Resume::Removed;
         if (unit.House!=owner) return Resume::Transferred;
         hitSource.Refresh(source,unit);

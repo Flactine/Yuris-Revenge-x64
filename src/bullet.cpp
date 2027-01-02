@@ -37,6 +37,8 @@ namespace { void ForgetMarginal(int id); }
 #include "game/extensions/yrpp_b3_flight.inc"
 #include "game/render_effect.h"
 #include "game/extensions/shields.h"
+#include "game/extensions/shield_break.h"
+#include "game/extensions/target_effects.h"
 #include "laser.h"
 #include "ebolt.h"
 #include "radbeam.h"
@@ -2139,13 +2141,14 @@ void BulletClass::Bullet_Explodes(bool forced)
 
 // FUNCTION: GAMEMD 0x004690B0
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-int GameExtensions::Directional::Bearing(double dx,double dy)
+int GameExtensions::Directional::Bearing(double dx,double dy,bool inviso)
 {
 	if ((!dx && !dy) || !std::isfinite(dx) || !std::isfinite(dy)) return -1;
-	// Y increases southwards. Reverse the flight vector before measuring
-	// clockwise from north. Use a full 65536 step turn at sector boundaries.
-	const double turns=fastmath::atan2(-dx,dy)*(65536.0/(2.*M_PI));
-	return int(std::round(turns)) & 65535;
+	// Mix DetonateLogics + YRpp-Mix DirStruct(double). Only the service
+	// boundary reverses the flight direction to its incoming bearing.
+	const double rad=inviso ? fastmath::atan2(dy,dx) : -fastmath::atan2(dy,dx);
+	const int dir=static_cast<int>(rad/(-2.*M_PI/65536.));
+	return (dir+16384+32768)&65535;
 }
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -2270,9 +2273,7 @@ struct NativeProjectileImpact {
 	void PrepareShot(GameExtensions::Directional::Shot& shot) const {
 		using YR::ECS::ImpactDirection;
 		const auto* weapon = round.WeaponType && round.WeaponType->WarheadPtr==round.Warhead ? round.WeaponType : nullptr;
-		const auto direction = [&] {
-			return ImpactDirection::Read(round.Class->IsInvisible,round.SourceCoords,round.TargetCoords,round.Velocity);
-		};
+		const bool instant=round.Class->IsInvisible;
 #if defined(YR_X64_DX11)
 		if (!round.ReflectedShot && !round.Flow.intercepted && weapon &&
 			GameExtensions::Rendering::KineticRound(weapon->Name())) {
@@ -2280,13 +2281,11 @@ struct NativeProjectileImpact {
 			auto* target = round.TarCom;
 			const bool actor = target && target->Is_Techno();
 			if (actor ? ImpactDirection::Contact(at,target->Center_Coord()) : !round.ImpactClipped) {
-				const auto v = direction();
+				const auto v = ImpactDirection::Read(instant,round.SourceCoords,round.TargetCoords,round.Velocity);
 				shot.art = {actor ? target->Fetch_ID() : 0,float(v.x-v.y),float((v.x+v.y)*0.5),true};
 			}
 		}
 #endif
-		shot.intercepted = round.Flow.intercepted;
-		shot.firepower = round.Flow.critFirepower;
 		// Preserve the firing identity when reflection is the only active counter.
 		if (GameExtensions::Counters::Active(YR_CT_REFLECT) || GameExtensions::Counters::Active(YR_CT_REBATE)) {
 			auto* source=round.Firing_Unit();
@@ -2298,8 +2297,12 @@ struct NativeProjectileImpact {
 		}
 		const auto* service = GameExtensions::RulesActive() ? GameExtensions::Directional::Service() : nullptr;
 		if (service ? service->directional(round.Warhead->Name()) : weapon && policy) {
-			const auto v = direction();
-			shot.incoming = GameExtensions::Directional::Bearing(v.x,v.y);
+			// Engrave and Tracing have virtual motion only. Invisible rounds
+			// use the source relative to the target, unlike kinetic impact art.
+			if ((round.Class->TrajectoryFlags&(YR_SHOT_CUSTOM|YR_SHOT_PHYSICAL))!=YR_SHOT_CUSTOM) {
+				const auto v = ImpactDirection::Read(instant,round.TargetCoords,round.SourceCoords,round.Velocity);
+				shot.incoming = GameExtensions::Directional::Bearing(v.x,v.y,instant);
+			}
 			shot.weapon = weapon;
 			shot.reflected = round.ReflectedShot;
 		}
@@ -2315,13 +2318,7 @@ static int SingleImpact(AbstractClass* target,Coord at,int snap,int damage,const
 	auto* obj=As_Object(target);
 	YR::ECS::ImpactParticipants<YR::Common::Combat::Engine::Identity> pair(obj,source);
 	const auto refresh=[&] { return pair.Refresh(obj,source); };
-	BlastDraws draws;
-	// The critical roll belongs to the blast, even when the target has gone.
-	if (MayDetonateCritical(*wh)) {
-		BeginCriticalBlast(draws,{at.X,at.Y,at.Z},source,house,*wh,damage,&shot);
-		if (!refresh()) return 1;
-	} else if (!obj || !obj->IsActive || !obj->IsDown || obj->IsInLimbo || obj->Strength<=0) return 1;
-	if (Scen->Special.IsInert) return 1;
+	if (!refresh() || Scen->Special.IsInert) return 1;
 	int64_t reach=snap;
 	if (obj->Fetch_RTTI()==RTTI_BUILDING) {
 		const auto* type=static_cast<BuildingClass*>(obj)->Class;
@@ -2343,19 +2340,17 @@ static int SingleImpact(AbstractClass* target,Coord at,int snap,int damage,const
 	bool blocked=false;
 	if (victim) {
 		if (HitPolicy(YR_B_POLICY_AREA,*victim,source,house,*wh,damage,0).deny || !refresh()) return 1;
-		if (Enabled(YR_B_TARGET_TIMING)) {
-			TargetTiming(YR_B_AT_DETONATION,*victim,source,house,*wh,damage,0,{at.X,at.Y,at.Z});
-			if (!refresh()) return 1;
-		}
-		// A nested hit may already have consumed the victim. Do not deliver
-		// a second hit, and do not classify a committed hit as a miss.
-		if (Enabled(YR_B_TRIGGER_PLAN)) {
-			TriggerHit(draws,*victim,source,house,*wh,damage,0,&shot);
-			if (!refresh()) return 0;
-		}
-		if (Enabled(YR_B_HIT_RELEASE) || Enabled(YR_B_HIT_CHANGE)) {
-			ReleaseHit(*victim,source,house,*wh,damage);
-			if (!refresh()) return 0;
+		if (shot.effects==GameExtensions::Directional::Shot::Effects::Native) {
+			if (Enabled(YR_B_TARGET_TIMING)) {
+				TargetTiming(YR_B_AT_DETONATION,*victim,source,house,*wh,damage,0,{at.X,at.Y,at.Z});
+				if (!refresh()) return 1;
+			}
+			const TargetEffects effects{Enabled(YR_B_HIT_RELEASE) || Enabled(YR_B_HIT_CHANGE),
+				false,false,Enabled(YR_B_TRIGGER_PLAN)};
+			BlastDraws draws;
+			bool changed=false;
+			if (effects.Any() && (!effects.Apply(draws,*victim,source,house,*wh,damage,0,&shot,changed) ||
+				!refresh())) return 0;
 		}
 		if (victim->IsIronCurtained() && !victim->ForceShielded) {
 			blocked=Protection(*victim,wh,source,house,damage)<=0;
@@ -2432,11 +2427,29 @@ void BulletClass::Detonate(Coord const & coord)
 	}
 	if (GameExtensions::Battle::Enabled(YR_B_WORLD_HIT) &&
 		GameExtensions::Battle::WorldHit(*this,{coord.X,coord.Y,coord.Z})) return;
+	// Mix WarheadType/Hooks.cpp 46920B. Dispatch exactly once here, before
+	// special projectile handling, the physical snap gate and DamageArea.
+	GameExtensions::Directional::Shot criticalShot;
+	if (Warhead) {
+		criticalShot.intercepted=Flow.intercepted;
+		criticalShot.firepower=Flow.critFirepower;
+		criticalShot.weapon=WeaponType && WeaponType->WarheadPtr==Warhead ? WeaponType : nullptr;
+		TechnoClass* source=Payback;
+		auto* target=As_Techno(TarCom);
+		const auto point=Get_Coord();
+		bool changed=false;
+		const bool dispatched=GameExtensions::Battle::TargetEffects::Detonate(
+			coord,source,Firing_Owner(),*Warhead,Strength,&criticalShot,target,&point,changed);
+		if (!detonating.Matches(this) || !IsActive) return;
+		using Pulse=GameExtensions::Directional::Shot::Effects;
+		criticalShot.effects=changed ? Pulse::Hit : dispatched ? Pulse::Applied : Pulse::Native;
+	}
 	const bool denyPoint=Warhead && TarCom && TarCom->Is_Techno() &&
 		GameExtensions::Battle::Enabled(YR_B_HIT_POLICY) &&
 		GameExtensions::Battle::HitPolicy(YR_B_POLICY_PROJECTILE,*static_cast<TechnoClass*>(TarCom),
 			Payback,Firing_Owner(),*Warhead,Strength,0,Class ? Class->Fetch_ID() : -1).deny;
-	if (!denyPoint && GameExtensions::Battle::Enabled(YR_B_IMPACT_AMMO) && Warhead && Warhead->SpreadFactor<=0 &&
+	if (criticalShot.effects==GameExtensions::Directional::Shot::Effects::Native &&
+		!denyPoint && GameExtensions::Battle::Enabled(YR_B_IMPACT_AMMO) && Warhead && Warhead->SpreadFactor<=0 &&
 		TarCom && TarCom->Is_Techno()) {
 		GameExtensions::Battle::ImpactAmmo(YR_B_POINT_HIT,*static_cast<TechnoClass*>(TarCom),Payback,
 			Firing_Owner(),*Warhead,Strength,0,{coord.X,coord.Y,coord.Z},
@@ -2475,10 +2488,6 @@ void BulletClass::Detonate(Coord const & coord)
 #endif
 	int result = 1;
 	bool nullified = false;
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-	GameExtensions::Directional::Shot criticalShot;
-#endif
-
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	const bool shakeX = Warhead->ShakeXlo || Warhead->ShakeXhi;
 	const bool shakeY = Warhead->ShakeYlo || Warhead->ShakeYhi;

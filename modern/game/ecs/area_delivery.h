@@ -37,21 +37,13 @@ struct AreaDelivery {
 
     bool NeedsPulse() const { return timing || fracture || trigger || release || ammo || emp; }
 
-    template<class Runtime>
-    bool Commit(Runtime& target, bool first, bool affect, bool effects, bool curtain) const {
+    template<class Runtime, class Apply>
+    bool Commit(Runtime& target, bool first, bool affect, bool effects, bool curtain, Apply apply) const {
         bool hit=false;
         if (first && affect) {
             if (!onlyBreak && timing) target.Timing();
-            if (fracture && target.Fracture()) {
-                hit=true;
-                if (!target.Refresh()) return true;
-            }
+            if ((fracture || (!onlyBreak && (trigger || release))) && !apply(hit)) return true;
             if (onlyBreak) return hit;
-            if (trigger && target.Trigger() && !target.Refresh()) return true;
-            if (release && target.Release()) {
-                hit=true;
-                if (!target.Refresh()) return true;
-            }
             if (ammo && target.Ammo()) hit=true;
         }
         if (onlyBreak) return hit;
@@ -69,6 +61,24 @@ struct AreaDelivery {
             return true;
         }
         return hit;
+    }
+
+    // Separate callbacks can retire the target between any two effects.
+    template<class Runtime>
+    bool Commit(Runtime& target, bool first, bool affect, bool effects, bool curtain) const {
+        return Commit(target,first,affect,effects,curtain,[&](bool& hit) {
+            if (fracture && target.Fracture()) {
+                hit=true;
+                if (!target.Refresh()) return false;
+            }
+            if (onlyBreak) return true;
+            if (trigger && target.Trigger() && !target.Refresh()) return false;
+            if (release && target.Release()) {
+                hit=true;
+                if (!target.Refresh()) return false;
+            }
+            return true;
+        });
     }
 };
 }

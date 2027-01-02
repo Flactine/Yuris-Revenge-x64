@@ -402,6 +402,77 @@ typedef struct PH_ShieldRuntimeV1 {
     int32_t (__cdecl *idle)(const YR_SidebarConfigV2*,const char*,PH_ShieldIdleV1*);
 } PH_ShieldRuntimeV1;
 
+// Mix-ECpack 314a8b2. Optional offline suffix. Bind once per registered shield
+// and warhead during configuration. Results are caller-owned, except for the
+// name lists which are borrowed until the next provider call. Copy them first.
+// Cookies expire at begin(), including scenario shutdown. No mutation or RNG
+// during matches(). A zero return from type/effects means no applicable rule.
+typedef struct PH_ShieldNamesV1 {
+    const char* const* names;
+    uint32_t count;
+} PH_ShieldNamesV1;
+typedef struct PH_ShieldClockV1 {
+    double amount; // |amount| <= 1 means a proportion of Strength
+    int32_t rate,restart,delay,duration,reset,has_amount;
+    // Times in frames. For a warhead -1 inherits rate/restart/delay.
+} PH_ShieldClockV1;
+typedef struct PH_ShieldFXV1 {
+    PH_ShieldNamesV1 hit_anim,break_anim,respawn_anim;
+    char break_weapon[128],respawn_weapon[128];
+    int32_t skip_hit,flash,flash_size,flash_red,flash_green,flash_blue,flash_black;
+} PH_ShieldFXV1;
+typedef struct PH_ShieldVisualV1 {
+    double yellow,red; // -1 selects the engine thresholds
+    int32_t pips[3],building[3],empty,hide;
+    char background[128],idle[6][128]; // green, yellow, red then damaged variants
+    int32_t offline_action,temporal_action; // none=0, hides=1, temporal=2, paused=3, both=4
+    int32_t tint[3]; // RGB, -1 per component when unset
+    double tint_intensity;
+    int32_t tint_houses; // owner=1, allies=2, enemies=4, neutral=8
+    PH_ShieldFXV1 fx;
+} PH_ShieldVisualV1;
+typedef struct PH_ShieldTypeV1 {
+    YR_ShieldRuleV1 rule; // signed heal. minimum/maximum below are per-hit clamps
+    double absorb,pass;
+    int32_t minimum,maximum,apply_armor,transfer,convert,immune_crit,immune_berserk,powered;
+    // transfer/convert = -1 when omitted, otherwise boolean
+    char armor[128],inherit_from[128];
+    int32_t inherit;
+    PH_ShieldClockV1 heal,respawn;
+    PH_ShieldNamesV1 enabled_by;
+    PH_ShieldVisualV1 visual;
+} PH_ShieldTypeV1;
+typedef struct PH_ShieldEffectsV1 {
+    int32_t cookie,detonate,require_verses,shatter;
+    double absorb,pass,min_multiplier,max_multiplier;
+    int32_t minimum,maximum,has_absorb,has_pass,has_min,has_max;
+    PH_ShieldClockV1 heal,respawn;
+    PH_ShieldFXV1 fx;
+    PH_ShieldEditV1 edits; // same ordered lists as edit(), copied before the next call
+} PH_ShieldEffectsV1;
+// PIERCE and BREAK are independent eligibility decisions. ABSORB selects both
+// percentage overrides. HEAL and RESPAWN only test the matching type filters.
+enum { PH_SHIELD_MATCH_PIERCE=1, PH_SHIELD_MATCH_BREAK=2, PH_SHIELD_MATCH_ABSORB=4,
+       PH_SHIELD_MATCH_HEAL=8, PH_SHIELD_MATCH_RESPAWN=16 };
+typedef struct PH_ShieldFullV1 {
+    PH_ShieldRuntimeV1 base;
+    int32_t (__cdecl *type)(const YR_SidebarConfigV2*,const char* shield,PH_ShieldTypeV1*);
+    int32_t (__cdecl *effects)(const YR_SidebarConfigV2*,const char* wh,PH_ShieldEffectsV1*);
+    int32_t (__cdecl *matches)(int32_t cookie,const char* shield); // mask, -1 on invalid input
+} PH_ShieldFullV1;
+
+// Optional ABI 1 continuation. Call resolve once after begin, before binding
+// types. exists returns 1 for registered techno names and is borrowed only
+// for that call. Without it the original string-based inheritance applies.
+// carrier writes a registered NUL-terminated name to caller-owned storage,
+// returning 1 on success, 0 on missing/unregistered names or short output.
+// The host uses the existing type() result. No retained pointers or runtime I/O.
+typedef struct PH_ShieldBindingV1 {
+    PH_ShieldFullV1 base;
+    int32_t (__cdecl *carrier)(const YR_SidebarConfigV2*,const char* techno,char* shield,uint32_t bytes);
+    void (__cdecl *resolve)(int32_t (__cdecl *exists)(const char* techno));
+} PH_ShieldBindingV1;
+
 typedef struct PhobosSiteRulesV1 {
     PhobosPlacingAutoV1 base;
     int32_t (__cdecl *placement_rules)(const YR_SidebarConfigV2*, const char*, PH_PlacementRulesV1* out, uint32_t bytes);

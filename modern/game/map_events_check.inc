@@ -91,9 +91,9 @@ static void CheckNativeMapEvents(HouseClass& player)
             !strcmp(row,"1,600,2,0,0"),"600 shield break is an object event with two FA2 operands");
         TriggerClass notify(&broken);
         const auto event=TEventType(MapEvents::ShieldBroken);
-        unit.ShieldPoints=10;
+        unit.ShieldData.HP=10;
         Verify(!notify.Should_Spring(event,&unit,false,true),"600 ignores a live shield");
-        unit.ShieldPoints=0;
+        unit.ShieldData.HP=0;
         Verify(!notify.Should_Spring(TEVENT_TIME,&unit,false,true) &&
             !notify.Should_Spring(event,nullptr,false,true) && notify.Should_Spring(event,&unit,false,true),
             "600 requires the specific shield break signal and attached unit");

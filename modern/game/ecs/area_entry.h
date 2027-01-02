@@ -9,7 +9,7 @@ namespace YR::ECS {
 // capped hit list. Even an empty field suppresses the per-hit ammo policy.
 struct AreaEntry {
     int oreLevels;
-    bool ordinary, fieldHit, areaAmmo, fracture, onlyBreak;
+    bool ordinary, fieldHit, areaAmmo, fracture, onlyBreak, dispatched;
 
     bool Collect() const { return !onlyBreak || fracture; }
     int EarlyResult() const { return fieldHit ? 0 : 1; }
@@ -19,19 +19,35 @@ struct AreaEntry {
         return damage || wh.AllowZeroDamage || wh.EMPDuration || wh.CurtainDuration || research;
     }
 
-    template<class Runtime>
-    static AreaEntry Begin(Runtime& runtime) {
+    // A projectile can bring a completed detonation into DamageArea. A
+    // combined dispatch already owns fracture and critical recipients.
+    struct Pulse {
+        bool dispatched, hit;
+        bool criticalPending=false;
+    };
+
+    template<class Runtime, class Detonate>
+    static AreaEntry Begin(Runtime& runtime, Detonate detonate) {
         AreaEntry entry{};
         entry.oreLevels = runtime.MapEffects();
         entry.ordinary = runtime.Ordinary();
-        const int field = runtime.FieldMode();
-        if (field) entry.fieldHit = runtime.ApplyField(field);
-        // The critical roll belongs to the blast, before deciding whether
-        // a zero-damage warhead needs any native candidates.
-        const bool critical = runtime.Critical();
-        entry.areaAmmo = !field && runtime.SpreadAmmo();
+        const auto pulse = detonate();
+        entry.dispatched = pulse.dispatched;
+        entry.fieldHit = pulse.hit;
+        entry.areaAmmo = !entry.dispatched && runtime.SpreadAmmo();
+        entry.onlyBreak = !entry.ordinary && !entry.areaAmmo && !pulse.criticalPending;
+        return entry;
+    }
+
+    // A split field leaves critical and fracture delivery on native hits.
+    template<class Runtime>
+    static AreaEntry Begin(Runtime& runtime) {
+        auto entry = Begin(runtime, [&] {
+            const int field = runtime.FieldMode();
+            const bool hit = field && runtime.ApplyField(field);
+            return Pulse{field!=0, hit, runtime.Critical()};
+        });
         entry.fracture = runtime.BreakShield();
-        entry.onlyBreak = !entry.ordinary && !entry.areaAmmo && !critical;
         return entry;
     }
 };

@@ -137,8 +137,8 @@ bool TEventClass::operator () (TEventType event, HouseClass const * house, Objec
 	if (Event==GameExtensions::MapEvents::ShieldBroken) {
 		if (event!=Event || !object || !object->Is_Techno() || !GameExtensions::MapRules::Active() ||
 			!GameExtensions::MapEvents::Available()) return false;
-		const int points=static_cast<const TechnoClass*>(object)->ShieldPoints;
-		return GameExtensions::B2::Choose(YR_B2_SHIELD_EVENT,int(event),object->Fetch_ID(),points,0,!points)!=0;
+		const int points=static_cast<const TechnoClass*>(object)->ShieldData.HP;
+		return GameExtensions::B2::Choose(YR_B2_SHIELD_EVENT,int(event),object->Fetch_ID(),points,0,points<=0)!=0;
 	}
 	if (Event==GameExtensions::MapEvents::EffectAttached)
 		return event==Event && GameExtensions::MapEvents::Evaluate(*this,house,object);
