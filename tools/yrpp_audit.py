@@ -42,7 +42,7 @@ NATIVE = {
     "K16": ("src/cell.cpp", "void CellClass::Recalc_Passability("),
     "K17": ("deployment_selection.h", "bool UpgradeDeployMove("),
     "K25": ("effect_commands.inc", "int CommandTransfer("),
-    "P02": ("shields.inc", "bool Damage("),
+    "P02": ("shields.inc", "bool Receive("),
     "A04": ("team_orders.cpp", "void __cdecl Issue("),
     "A09": ("rules_session.cpp", "bool SameRecruit("),
     "A10": ("simulation_bridge.cpp", "int32_t __cdecl ReadVariable("),
