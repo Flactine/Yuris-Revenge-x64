@@ -233,9 +233,7 @@ void Tick(BuildingClass& host)
         if (host.House->Is_Human_Player() || !host.House->Class || host.House->Class->IsMultiplayPassive) return;
         auto& list=spec->explicitAI ? spec->autoList : spec->buttons;
         if (list.empty()) return;
-        const auto* cfg=YR::Spawn::Current();
-        if (cfg && (cfg->mode==YR::Spawn::Mode::Network || cfg->replayFile[0] ||
-            (cfg->recordReplay && cfg->mode!=YR::Spawn::Mode::Load))) return;
+        // The host lookup already checks RulesActive(), including local YRRP.
         if (w.batch==-2) return;
         const bool useBatch=w.batch!=-1 && !spec->weights.empty();
         if (w.batch>0 && !useBatch) return;

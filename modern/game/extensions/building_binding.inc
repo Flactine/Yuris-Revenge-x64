@@ -79,7 +79,7 @@ bool PlacementMode(unsigned& direction) {
     return session.defaults.placing!=0;
 }
 bool CampaignRedeploy(const CCINIClass* map) {
-    const auto* p=OfflineSession() ? PublishedBuildingPolicy() : nullptr;
+    const auto* p=LocalRulesSession() ? PublishedBuildingPolicy() : nullptr;
     const auto src=Source(map);
     return p && p->campaign(&src);
 }

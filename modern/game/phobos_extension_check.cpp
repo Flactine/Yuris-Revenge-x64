@@ -42,7 +42,7 @@ extern FacingType Facing_Between_Points(Point2D const&,Point2D const&);
 #include <fstream>
 #include <string>
 
-extern CCINIClass UIMDINI;
+extern CCINIClass UIMDINI, RA2MDINI;
 #include "extensions/protocol_grid.h"
 namespace {
 void Verify(bool ok, const char* message)
@@ -244,6 +244,15 @@ int wmain(int argc, wchar_t** argv)
     if (phase6) {
         Verify(!_wputenv_s(L"YR_X64_AUTOLOAD",L"0"),"isolate explicit official loading matrix");
         const bool passed=OfficialMatrix(player,config,argv[2],argv[3]);
+        // Spawn::Enable is process-wide. Run the launcher fixture last.
+        Verify(!_wputenv_s(L"YR_X64_EXTENSION",argv[2]) && !_wputenv_s(L"YR_X64_EXTENSIONS",argv[3]),
+            "select official DLLs for local replay rules");
+        module.Load_Configured();
+        Verify(module.FindService(YR_RANGE_POLICY_SERVICE,1,1)!=nullptr,"replay provider present");
+        YR::Spawn::Enable();
+        const_cast<YR::Spawn::Config*>(YR::Spawn::Current())->recordReplay=true;
+        CheckAdjacency(player);
+        module.Stop();
         RuleINI=nullptr;
         return passed ? 0 : 1;
     }

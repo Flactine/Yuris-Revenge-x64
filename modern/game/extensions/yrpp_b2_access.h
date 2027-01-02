@@ -7,13 +7,7 @@
 
 namespace GameExtensions::B2 {
 // BeginRules configures map policies before assigning the rules revision.
-// Exclude launcher recording here as well as native recording and playback.
-inline bool Binding() {
-    if (!OfflineSession()) return false;
-    const auto* cfg=YR::Spawn::Current();
-    return !cfg || LauncherAllowed(cfg->mode==YR::Spawn::Mode::Network,cfg->replayFile[0]!=0,
-        cfg->recordReplay,cfg->mode==YR::Spawn::Mode::Load);
-}
+inline bool Binding() { return LocalRulesSession(); }
 inline int32_t __cdecl ReadBool(void* context,const char* section,const char* key,int32_t fallback) {
     auto* ini=static_cast<CCINIClass*>(context);
     if (!ini || !section || !key) return fallback!=0;

@@ -3,8 +3,8 @@
 #include "yrpp_b2_plans.h"
 
 namespace GameExtensions::B2 {
-constexpr bool LauncherAllowed(bool network,bool replay,bool record,bool load) {
-    return !network && !replay && (!record || load);
+constexpr bool LauncherAllowed(bool network,bool replayPath,bool localPlayback) {
+    return !network && (!replayPath || localPlayback);
 }
 // Tail already checks the published extent. Check the provider's own
 // header through the embedded prefix before consulting any callback.

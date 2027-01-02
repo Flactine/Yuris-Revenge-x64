@@ -8,7 +8,10 @@ namespace YR::Spawn::Replay {
 // it could replay orders under a different set of simulation rules.
 struct NativeMarker {
     unsigned bytes = 24;
-    unsigned tag = 0x04343658; // X64, revision 4
+    // Revision 4 recorded only shared providers. Revision 5 binds all local
+    // rules for single-player. Network recordings retain revision 4.
+    static constexpr unsigned Shared = 0x04343658, Local = 0x05343658;
+    unsigned tag = Shared;
     unsigned protocol = NetworkProtocol::Version;
 
     unsigned modulesLo = unsigned(GameExtensions::ModuleProtocol::Declared());
@@ -17,8 +20,8 @@ struct NativeMarker {
     unsigned loadedLo = unsigned(GameExtensions::ModuleProtocol::Loaded());
     unsigned loadedHi = unsigned(GameExtensions::ModuleProtocol::Loaded()>>32);
     uint64_t Loaded() const { return (uint64_t(loadedHi)<<32)|loadedLo; }
-    bool Compatible() const {
-        return bytes == NativeMarker{}.bytes && tag == NativeMarker{}.tag &&
+    bool Compatible(bool network) const {
+        return bytes == NativeMarker{}.bytes && (tag == Shared || (!network && tag == Local)) &&
             NetworkProtocol::Matches_Build(protocol) && modulesLo==NativeMarker{}.modulesLo &&
             modulesHi==NativeMarker{}.modulesHi && bool(Loaded())==bool(modulesLo || modulesHi);
     }

@@ -346,7 +346,8 @@ bool PreparePlayback(Config& request, std::wstring& error)
     navigation.seat = spectator ? -1 : recorded.replayViewPlayer;
     revealMap = spectator || !recorded.replayShroudEnabled || (recorded.HasRoster() && recorded.Observer(house));
     request = recorded;
-    playback = initial.mode == GAME_IPX ? Playback::Multiplayer : Playback::Offline;
+    playback = initial.mode == GAME_IPX ? Playback::Multiplayer :
+        initial.localRules ? Playback::Offline : Playback::LegacyOffline;
     return true;
 }
 

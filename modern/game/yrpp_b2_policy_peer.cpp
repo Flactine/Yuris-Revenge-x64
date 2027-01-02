@@ -47,7 +47,7 @@ int32_t __cdecl Publish(void*,const YR_ServicesV1* r) {
         *a=0; *b=next;
         return 1;
     };
-    return r->publish(r->context,YR_AI_PLANNING_SERVICE,1,&team,sizeof(team));
+    return r->publish(r->context,YR_AI_ROUTES_SERVICE,1,&team,sizeof(team));
 #else
     static YR_BuildPlansV1 world{};
     world.base.base.struct_size=sizeof(world);

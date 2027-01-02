@@ -10,6 +10,7 @@ namespace YR::Spawn::Replay {
 struct Metadata {
     int mode{}, uniqueID{}, seed{}, first{}, second{}, table[250]{}, speed{}, lastFrame{};
     std::string ini, map;
+    bool localRules{};
 };
 
 struct DecodedFrame {

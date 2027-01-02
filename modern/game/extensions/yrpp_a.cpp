@@ -444,10 +444,8 @@ void AnimationPlacement(const AnimClass& effect) noexcept {
         N::Scenario().frame,pos.X,pos.Y,pos.Z,
         {generation,house ? int(house->HeapID) : -1,house ? house->Fetch_ID() : -1},
         effect.AnimationInvoker ? TechnoRefs::Make(*effect.AnimationInvoker) : YR_TechnoRefV1{}};
-    // New placement semantics require matching simulation capability. Keep
-    // the original prefix for synchronized sessions and recorded games.
-    const auto* settings=YR::Spawn::Current();
-    if (OfflineSession() && !YR::Spawn::Replay::Playing() && (!settings || !settings->recordReplay)) {
+    // Keep the original prefix for peers and pre-revision-5 recordings.
+    if (LocalRulesSession()) {
         event.struct_size=sizeof(facts);
         facts.flags=YR_ANIM_CAN_RANDOM;
         const auto* origin=effect.AnimationInvoker ? effect.AnimationInvoker->House : nullptr;

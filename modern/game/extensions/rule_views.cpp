@@ -272,10 +272,7 @@ static const Plans* PlanPrefix(uint32_t bytes) {
 }
 #define PH_PLAN_CALLBACK(field) PlanPrefix(offsetof(Plans,field)+sizeof(Plans::field))
 bool LayerOption(const CCINIClass& ini,unsigned operation,int previous,int& result,const char* section) {
-    if (!OfflineSession()) return false;
-    const auto* cfg=YR::Spawn::Current();
-    if (cfg && (cfg->mode==YR::Spawn::Mode::Network || cfg->replayFile[0] ||
-        (cfg->recordReplay && cfg->mode!=YR::Spawn::Mode::Load))) return false;
+    if (!LocalRulesSession()) return false;
     const auto* p=PH_PLAN_CALLBACK(layer);
     if (!p || !p->layer) return false;
     const CCINIClass* layer=&ini;

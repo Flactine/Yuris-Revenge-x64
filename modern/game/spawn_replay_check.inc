@@ -344,7 +344,7 @@ static void SpawnReplayChecks()
     const size_t next = events + 300 * 111;
     Check(final && pos == stats && u32(stream, 0) == 0 && u32(stream, 4) == 300 &&
         (flags & ~1u) == (2 | 8 | 16 | 64) && u32(stream, first) == 0x12345678 && u32(stream, first + 4) == 4 &&
-        u32(stream, first + 8) == 24 && u32(stream, first + 12) == 0x04343658 &&
+        u32(stream, first + 8) == 24 && u32(stream, first + 12) == 0x05343658 &&
         NetworkProtocol::Matches_Build(u32(stream, first + 16)) &&
         stream.size() == next + 24 && stream[events] == EventClass::MEGAMISSION && stream[events + 1] == 0 &&
         stream[events + 2] == 2 && stream[events + 7] == char(0xcd) && stream[events + 30] == 0 &&
@@ -365,7 +365,7 @@ static void SpawnReplayChecks()
     Check(write("spawnmap.ini", map + "x") && !Replay::PreparePlayback(playback, error) &&
         !Replay::Playing() && write("spawnmap.ini", map), "reject stale map without replacing it");
     const bool opened = Replay::PreparePlayback(playback, error);
-    Check(opened && Replay::FullMap() && !Replay::Spectating() && playback.mode == Mode::Skirmish && playback.aiPlayers == 1 &&
+    Check(opened && Replay::playback==Replay::Playback::Offline && Replay::FullMap() && !Replay::Spectating() && playback.mode == Mode::Skirmish && playback.aiPlayers == 1 &&
         !playback.writeStatistics && !playback.recordReplay && playback.disableSaveLoad && !playback.autoSaveInterval &&
         playback.replayPlaybackSpeed == 60 && playback.replayFreeCamera && !playback.replayShowSelections &&
         playback.gameSpeed == 4, "restore recorded lobby without recording or autosaving playback");
@@ -420,6 +420,19 @@ static void SpawnReplayChecks()
         return rejected;
     };
     const size_t base = 1084 + launch.size() + map.size() + 5;
+    {
+        auto previous = bytes;
+        const unsigned shared = Replay::NativeMarker::Shared;
+        if (base + first + 16 <= previous.size())
+            memcpy(previous.data() + base + first + 12, &shared, sizeof shared);
+        Check(write(cfg.replayFileOut,previous) && ParseConfig(overlay,playback,error) &&
+            Replay::PreparePlayback(playback,error) && Replay::playback==Replay::Playback::LegacyOffline,
+            "revision 4 uses the original shared-only extension set");
+        Replay::ClosePlayback();
+        Replay::NativeMarker local;
+        local.tag=Replay::NativeMarker::Local;
+        Check(local.Compatible(false) && !local.Compatible(true),"local rules forbidden on network recordings");
+    }
     Check(damage(base + first + 28) && damage(base + first + 32),
         "reject configuration markers for a replay with no module owners");
     Check(damage(base + first + 20) && damage(base + first + 24),

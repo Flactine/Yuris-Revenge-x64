@@ -18,9 +18,7 @@ inline int32_t __cdecl ReadLayer(void* context,uint32_t source,const char* secti
     return n;
 }
 inline bool CanReadLayer() {
-    const auto* launch=YR::Spawn::Current();
-    return OfflineSession() && (!launch || (launch->mode!=YR::Spawn::Mode::Network &&
-        !launch->replayFile[0] && (!launch->recordReplay || launch->mode==YR::Spawn::Mode::Load)));
+    return LocalRulesSession();
 }
 inline bool ReturnPlan(const CCINIClass& ini,const char* section,int prior,YR_ReturnPlanV1& plan) {
     if (!CanReadLayer()) return false;

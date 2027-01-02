@@ -22,11 +22,11 @@ static void BindTerrain(const CCINIClass* map,const YR_BuildingPolicyV1& policy)
 void PrepareTerrain(const CCINIClass& map) {
     const auto* api=RuleTail<PhobosSiteRulesV1>(PH_PLACING_SERVICE,1,
         offsetof(PhobosSiteRulesV1,placement_rules)+sizeof(session.placement_rules));
-    if (api && api->placement_rules && OfflineSession()) if (auto* p=PublishedBuildingPolicy()) BindTerrain(&map,*p);
+    if (api && api->placement_rules && LocalRulesSession()) if (auto* p=PublishedBuildingPolicy()) BindTerrain(&map,*p);
 }
 static unsigned TerrainFlags(const ObjectClass* o) {
     if (!o || o->RTTI!=RTTI_TERRAIN || session.terrainRevision!=GameModule().ServiceRevision() ||
-        !OfflineSession()) return 0;
+        !LocalRulesSession()) return 0;
     const auto it=session.terrain.find(static_cast<const TerrainClass*>(o)->Class);
     return it==session.terrain.end() ? 0u : it->second;
 }
