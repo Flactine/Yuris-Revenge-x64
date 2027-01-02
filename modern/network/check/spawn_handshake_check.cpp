@@ -263,6 +263,10 @@ void NegativeCases()
         std::memcpy(packet.bytes + 4, &version, sizeof version);
         return recipient.Accept(1, packet.bytes, packet.size) && recipient.Failed() && !recipient.Complete();
     };
+    for (auto version : {0x640700C9u, 0x640700CAu, 0x640700CBu}) {
+        Handshake previous(guest, 1, 2, 3);
+        Check(rejectVersion(previous, version), "reject pre-merge shield and movement protocols");
+    }
     Handshake future(guest, 1, 2, 3);
     Handshake prior(guest, 1, 2, 3);
     Handshake oldFields(guest, 1, 2, 3);

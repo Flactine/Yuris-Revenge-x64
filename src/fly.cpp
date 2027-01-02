@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+#include "game/ecs/render_motion.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rule_views.h"
 #include "game/ecs/aircraft_render_pose.h"
@@ -150,6 +153,9 @@ CoordStruct STDMETHODCALLTYPE FlyLocomotionClass::Destination(void)
 // FUNCTION: GAMEMD 0x004CCB40
 boolean STDMETHODCALLTYPE FlyLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	const YR::ECS::RenderMotion::Movement movementStep(LinkedTo);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (GameExtensions::Core::HoldFlight(*LinkedTo) && Is_Powered()) return false;
 #endif

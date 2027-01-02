@@ -666,20 +666,25 @@ static void AutoDeathChecks(HouseClass& player,HouseClass& enemy) {
         auto type=std::make_unique<AircraftTypeClass>("A_FLIGHT");
         U::IndexType(*type,cfg);
         const auto initial=F::For(type.get());
-        CHECK(!initial.extended && !initial.smooth && !initial.scramble && !initial.Hover());
+        CHECK(!type->CanUseWaypoint() && !initial.extended && !initial.smooth && !initial.scramble && !initial.Hover());
         values={{"General.ExtendedAircraftMissions","yes"},{"General.ExtendedAircraftMissions.UnlandDamage","5"},
             {"A_FLIGHT.ExtendedAircraftMissions.RearApproach","no"},
             {"A_FLIGHT.ExtendedAircraftMissions.SmoothMoving","yes"},
             {"m.A_FLIGHT.ExtendedAircraftMissions.SmoothMoving","no"}};
         U::IndexType(*type,cfg);
         const auto m=F::For(type.get());
-        CHECK(m.extended && m.descend && m.scramble && !m.rear && !m.smooth && m.Hover() && m.damage==5);
+        CHECK(type->CanUseWaypoint() && m.extended && m.descend && m.scramble && !m.rear && !m.smooth && m.Hover() && m.damage==5);
         CHECK(m.DamageDue(11,8,1) && !m.DamageDue(12,8,1) && m.DamageDue(15,8,1));
         values["A_FLIGHT.ExtendedAircraftMissions.UnlandDamage"]="0";
         values["A_FLIGHT.ExtendedAircraftMissions.FastScramble"]="no";
         U::IndexType(*type,cfg);
         const auto steady=F::For(type.get());
         CHECK(steady.Hover() && !steady.DamageDue(11,8,1) && !steady.scramble);
+        values["m.A_FLIGHT.ExtendedAircraftMissions"]="no";
+        U::IndexType(*type,cfg);
+        CHECK(!type->CanUseWaypoint());
+        values.erase("m.A_FLIGHT.ExtendedAircraftMissions");
+        U::IndexType(*type,cfg);
         CHECK(F::ApproachLevel(600,20,100,200,true)==310 && F::ApproachLevel(600,20,0,200,true)==20);
         CHECK(F::ApproachLevel(600,20,100,200,false)==600 && F::ApproachLevel(600,20,0,0,true)==600);
         CHECK(F::Aligned(65530,10) && !F::Aligned(16384,0) && !F::Aligned(0,32768));

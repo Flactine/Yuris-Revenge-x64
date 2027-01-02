@@ -2,6 +2,8 @@
 #include "../render_probe.h"
 #include <charconv>
 #include <cwchar>
+#include <cstring>
+#include <limits>
 #include "../lighting_controls.h"
 #include "../../game/performance_hud.h"
 using namespace YR::Display;
@@ -14,7 +16,30 @@ int main(int argc,char** argv) {
     REQUIRE(!slow.ChooseGPU(RenderMode::GPU,false,16));
     REQUIRE(slow.ChooseGPU(RenderMode::GPU,true,16));
     REQUIRE(!slow.ChooseGPU(RenderMode::CPU,true,16));
-    REQUIRE(slow.ChooseGPU(RenderMode::Auto,true,33));
+    // Relaxing the frame cap must not hide a large CPU advantage.
+    REQUIRE(!slow.ChooseGPU(RenderMode::Auto,true,33));
+    RenderBudget selection;
+    selection.profile = {3.82f,0,7.50f};
+    selection.SelectPath(true);
+    REQUIRE(!selection.useGPU && !selection.actualGPU && !selection.Enhancements());
+    REQUIRE(!std::strcmp(selection.decision,"cpu-advantage"));
+    selection.requested = RenderMode::GPU;
+    selection.SelectPath(true);
+    REQUIRE(selection.useGPU && selection.actualGPU && selection.Enhancements());
+    selection.SelectPath(false);
+    REQUIRE(!selection.useGPU && !selection.actualGPU && !std::strcmp(selection.decision,"no-hardware"));
+    selection.requested = RenderMode::Auto;
+    selection.profile = {2.31f,0,0.86f};
+    selection.SelectPath(true);
+    REQUIRE(selection.useGPU && selection.actualGPU && selection.Enhancements());
+    REQUIRE((!RenderProfile{3.73f,0,8.21f}.ChooseGPU(RenderMode::Auto,true,16)));
+    REQUIRE((RenderProfile{4,0,6}.ChooseGPU(RenderMode::Auto,true,16)));
+    REQUIRE((RenderProfile{0.5f,0,1.49f}.ChooseGPU(RenderMode::Auto,true,16)));
+    REQUIRE((!RenderProfile{0.5f,0,1.50f}.ChooseGPU(RenderMode::Auto,true,16)));
+    REQUIRE((RenderProfile{0,0,27}.ChooseGPU(RenderMode::Auto,true,16)));
+    REQUIRE((RenderProfile{6,0,0}.ChooseGPU(RenderMode::Auto,true,16)));
+    REQUIRE((RenderProfile{6,0,std::numeric_limits<float>::quiet_NaN()}.ChooseGPU(RenderMode::Auto,true,16)));
+    std::puts("PASS automatic battle path: CPU 3.82 vs GPU 7.50 ms at 60 Hz, thresholds, overrides, unavailable adapter");
     RenderBudget budget;
     REQUIRE(budget.Predict(Effect::Water,false,false,true,0).current<0);
     budget.profile.gpu=5;

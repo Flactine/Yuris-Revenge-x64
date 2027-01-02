@@ -141,6 +141,7 @@ PlanningTokenClass * __fastcall Planning_New_Token(TechnoClass * techno);
 #include "game/ecs/tactical_markers.h"
 #include "game/draw_projection.h"
 #include "game/render_actor.h"
+#include "game/ecs/render_motion.h"
 #include <memory>
 #include <new>
 #endif
@@ -3607,6 +3608,8 @@ bool TechnoClass::CanAutoTargetObject(
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	FrameCost::Add(FrameCost::ThreatCandidates);
 	if (!object || !object->TClass || !GameExtensions::Units::Parts::Targetable(*object)) return false;
+	if (RTTI==RTTI_BUILDING && CanOccupyFire() && !GameExtensions::Garrison::AutomaticTarget(*object))
+		return false;
 	auto* mountScan=GameExtensions::Obs::MountScan::Find(*this);
 	if (mountScan && !mountScan->Allow(*object)) { value=0; return false; }
 #ifdef YR_ECS_THREAT_TRACE
@@ -8860,6 +8863,9 @@ void TechnoClass::Set_Owner(HouseClass * newowner)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (House != newowner) {
         GameExtensions::Counters::InvalidateEchoSources();
+#if defined(YR_X64_DX11)
+		if (auto* motion = YR::ECS::RenderMotion::active) motion->Remove(ID);
+#endif
 		if (CounterData) GameExtensions::Counters::Slots::Removed(*this);
 		GameExtensions::Aiming::Forget(*this);
 		GameExtensions::Forget(*this);

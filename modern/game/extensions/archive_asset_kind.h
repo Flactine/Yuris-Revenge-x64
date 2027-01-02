@@ -2,7 +2,7 @@
 #pragma once
 #include <string_view>
 namespace YR::ArchiveAssets {
-enum class Kind { NativeOnly, Art, Data };
+enum class Kind { NativeOnly, Art, Data, Config };
 constexpr bool Extension(std::string_view a,std::string_view b) noexcept
 {
     if (a.size()!=b.size()) return false;
@@ -22,7 +22,16 @@ constexpr Kind Classify(std::string_view path) noexcept
         Extension(ext,".vxl") || Extension(ext,".hva") || Extension(ext,".tem") ||
         Extension(ext,".sno") || Extension(ext,".urb") || Extension(ext,".des") ||
         Extension(ext,".ubn") || Extension(ext,".lun")) return Kind::Art;
-    // Passive native data only; configuration, scripts and containers stay native.
+    if (Extension(ext,".ini")) {
+        // User and launcher settings must never come from an expansion.
+        const auto leaf=path.substr(path.find_last_of("/\\")+1);
+        if (Extension(leaf,"ra2.ini") || Extension(leaf,"ra2md.ini") ||
+            Extension(leaf,"keyboard.ini") || Extension(leaf,"keyboardmd.ini") ||
+            Extension(leaf,"spawn.ini") || Extension(leaf,"spawnmap.ini") ||
+            Extension(leaf,"ddraw.ini") || Extension(leaf,"debug.ini")) return Kind::NativeOnly;
+        return Kind::Config;
+    }
+    // Scripts and containers stay native.
     if (Extension(ext,".csf") || Extension(ext,".fnt") || Extension(ext,".wav") ||
         Extension(ext,".ogg") || Extension(ext,".aud") || Extension(ext,".vqa") || Extension(ext,".bik")) return Kind::Data;
     return Kind::NativeOnly;

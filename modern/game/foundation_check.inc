@@ -105,6 +105,33 @@ static void FoundationChecks(RulesClass &)
         HouseTypeClass country("F_COUNTRY");
         HouseClass owner(&country);
         type.IsFootprint = true;
+        // A single Next cannot be present on two floors. Simulate a
+        // locomotor that has already changed position when it lifts.
+        {
+            InfantryTypeClass recruit("F_MOVING");
+            RegisteredMobile<InfantryClass> first(recruit, owner);
+            first.IsDiscoveredByPlayer = true;
+            first.Position = Coord(128,128,0);
+            tile.Occupy_Down(&first, false);
+            tile.Occupy_Down(&first, false);
+            Check(tile.OccupierPtr == &first && !first.Next, "duplicate occupancy cannot form a self-link");
+            {
+                RegisteredMobile<InfantryClass> second(recruit, owner);
+                second.IsDiscoveredByPlayer = true;
+                second.Position = first.Position;
+                tile.Occupy_Down(&second, false);
+                first.Position = last.Center_Coord();
+                first.IsOnBridge = true;
+                first.IsDown = true;
+                first.Mark(MARK_UP);
+                Check(tile.OccupierPtr == &second && !second.Next && !first.unknown_7C,
+                    "lift splices the original chain after a cell and deck change");
+                last.Occupy_Down(&second, true);
+                Check(!tile.OccupierPtr && last.BridgeOccupierPtr == &second,
+                    "new deck cannot keep an alias in the old cell");
+            }
+            Check(!last.BridgeOccupierPtr && !tile.OccupierPtr, "retirement without Limbo leaves no pathfinding target");
+        }
         BuildingClass building(&type, &owner);
         building.IsDiscoveredByPlayer = true;
         Cell origin(0, 0);

@@ -68,7 +68,7 @@ cmake --preset v145-x64 "-DYR_GAME_DATA_DIR=C:/Games/YurisRevenge"
 
 ## 自动构建
 
-每次推送都会通过 GitHub Actions 使用 VS2026/v145 自动构建 x64 程序并运行回归。成功后，在该次运行的 **Artifacts** 下载按日期命名的程序包（含匹配的 x64 FFmpeg DLL）和 PDB 调试符号，也可下载构建与测试日志。[自动构建说明](modern/CI.md)
+每次推送都会通过 GitHub Actions 使用 VS2026/v145 自动构建 x64 程序并运行回归。成功后，在该次运行的 **Artifacts** 下载按日期命名的程序包（含内置 FFmpeg 的 EXE、配套 PDB 和注明 Git 提交号与文件哈希的 build.txt），也可下载构建与测试日志。[自动构建说明](modern/CI.md)
 
 ## 运行游戏
 

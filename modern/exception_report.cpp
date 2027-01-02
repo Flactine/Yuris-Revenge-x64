@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "exception_report.h"
+#include "crash_index.h"
+#if __has_include("yr_crash_revision.h")
+#include "yr_crash_revision.h"
+#else
+#define YR_CRASH_REVISION "unversioned"
+#endif
 #include "exception_dialog.h"
 #include "windows_file.h"
 
@@ -117,6 +123,7 @@ void Append_Identity(Report& report)
         Utf8(slash ? slash + 1 : path, name, sizeof(name));
     }
     report.Append("程序            %s（原生 x64）\r\n", *name ? name : "文件名未取得");
+    report.Append("源码提交        %s\r\n", YR_CRASH_REVISION);
     const auto base = reinterpret_cast<ULONG_PTR>(GetModuleHandleW(nullptr));
     IMAGE_DOS_HEADER dos{};
     IMAGE_NT_HEADERS64 nt{};
@@ -129,23 +136,8 @@ void Append_Identity(Report& report)
     }
     report.Append("程序标识        PE %08lX / 映像大小 %08lX\r\n",
         nt.FileHeader.TimeDateStamp, nt.OptionalHeader.SizeOfImage);
-    if (nt.OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DEBUG) return;
-    const auto& directory = nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
-    if (directory.VirtualAddress >= nt.OptionalHeader.SizeOfImage ||
-        directory.Size > nt.OptionalHeader.SizeOfImage - directory.VirtualAddress) return;
-    // A PE debug directory has separate records. Inspect at most 16, once per
-    // crash, to find its exact PDB identity without hashing the entire file.
-    const auto count = directory.Size / sizeof(IMAGE_DEBUG_DIRECTORY);
-    for (unsigned i = 0; i < count && i < 16; ++i) {
-        IMAGE_DEBUG_DIRECTORY entry{};
-        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(base + directory.VirtualAddress + i * sizeof(entry)),
-                &entry, sizeof(entry), nullptr)) break;
-        struct CodeView { DWORD signature; GUID guid; DWORD age; } cv{};
-        if (entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry.SizeOfData < sizeof(cv) ||
-            entry.AddressOfRawData >= nt.OptionalHeader.SizeOfImage ||
-            sizeof(cv) > nt.OptionalHeader.SizeOfImage - entry.AddressOfRawData ||
-            !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(base + entry.AddressOfRawData), &cv, sizeof(cv), nullptr) ||
-            cv.signature != 0x53445352) continue;
+    CrashIndex::Identity cv{};
+    if (CrashIndex::Identify(reinterpret_cast<HMODULE>(base), cv)) {
         const auto& g = cv.guid;
         report.Append("符号匹配标识    %08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X / %lu\r\n",
             g.Data1, g.Data2, g.Data3, g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3],
@@ -153,6 +145,25 @@ void Append_Identity(Report& report)
         return;
     }
     report.Append("符号匹配标识    程序未嵌入可读取的 PDB 标识。\r\n");
+}
+
+// No disk access, allocations or DbgHelp on the failing thread. A fault
+// in optional symbol metadata must not suppress the primary crash report.
+CrashIndex::Site Embedded(HMODULE module, DWORD64 address)
+{
+    __try {
+        return CrashIndex::Resolve(module, DWORD(address - reinterpret_cast<ULONG_PTR>(module)));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return {};
+    }
+}
+
+unsigned Append_Location(Report& report, const CrashIndex::Site& site)
+{
+    report.Append(" %s+0x%lX", site.function, site.displacement);
+    if (!site.file) return 1;
+    report.Append(" [%s 第 %lu 行]", site.file, site.line);
+    return 3;
 }
 
 // A module-relative location can be compared across ASLR sessions of one
@@ -170,6 +181,13 @@ void Append_Site(Report& report, const EXCEPTION_RECORD& record)
     const auto offset = reinterpret_cast<ULONG_PTR>(record.ExceptionAddress) -
                         reinterpret_cast<ULONG_PTR>(region.AllocationBase);
     if (*name) report.Append("故障位置        %08lX / %s+0x%llX\r\n", record.ExceptionCode, name, offset);
+    const auto site = Embedded(static_cast<HMODULE>(region.AllocationBase),
+                               reinterpret_cast<ULONG_PTR>(record.ExceptionAddress));
+    if (site.function) {
+        report.Append("故障指令位于   ");
+        Append_Location(report, site);
+        report.Append("\r\n");
+    }
 }
 
 void Append_Summary(Report& report, const EXCEPTION_RECORD* record, const ExceptionReport::GameContext* game)
@@ -374,6 +392,16 @@ unsigned Append_Frame(Report& report, const Symbols& symbols, unsigned index, DW
         }
     }
 
+    // Keep the raw PC/RVA above. Caller frames hold the return address
+    // after CALL; the previous byte belongs to the call instruction itself.
+    const DWORD64 lookup = index && module && address > reinterpret_cast<ULONG_PTR>(module)
+        ? address - 1 : address;
+    const auto site = module ? Embedded(module, lookup) : CrashIndex::Site{};
+    if (site.file) {
+        resolved = Append_Location(report, site);
+        report.Append("\r\n");
+        return resolved;
+    }
     constexpr ULONG symbolCapacity = 256;
     alignas(SYMBOL_INFOW) unsigned char storage[sizeof(SYMBOL_INFOW) + symbolCapacity * sizeof(wchar_t)] = {};
     auto* symbol = reinterpret_cast<PSYMBOL_INFOW>(storage);
@@ -381,19 +409,21 @@ unsigned Append_Frame(Report& report, const Symbols& symbols, unsigned index, DW
     symbol->MaxNameLen = symbolCapacity;
     DWORD64 displacement = 0;
     // With export-only symbols, DbgHelp may return the nearest preceding export.
-    if (symbols.Find(address, symbol, displacement)
+    if (symbols.Find(lookup, symbol, displacement)
         && (displacement == 0 || displacement < symbol->Size)) {
         char name[symbolCapacity * 3]{};
         Utf8(symbol->Name, name, sizeof(name));
         report.Append(" %s+0x%llX", *name ? name : "[函数名无法转换]", displacement);
         resolved = 1;
-        IMAGEHLP_LINEW64 line{};
-        line.SizeOfStruct = sizeof(line);
-        if (symbols.Line(address, line) && line.FileName) {
-            char file[MAX_PATH * 3]{};
-            Utf8(Leaf(line.FileName), file, sizeof(file));
-            if (*file) { report.Append(" [%s 第 %lu 行]", file, line.LineNumber); resolved |= 2; }
-        }
+    } else if (site.function) {
+        resolved = Append_Location(report, site);
+    }
+    IMAGEHLP_LINEW64 line{};
+    line.SizeOfStruct = sizeof(line);
+    if (symbols.Line(lookup, line) && line.FileName && line.LineNumber) {
+        char file[MAX_PATH * 3]{};
+        Utf8(Leaf(line.FileName), file, sizeof(file));
+        if (*file) { report.Append(" [%s 第 %lu 行]", file, line.LineNumber); resolved |= 2; }
     }
     report.Append("\r\n");
     return resolved;
@@ -409,7 +439,8 @@ __declspec(noinline) void Append_Stack(Report& report, const CONTEXT& captured, 
     frame.AddrStack = {context.Rsp, 0, AddrModeFlat};
     frame.AddrFrame = {context.Rsp, 0, AddrModeFlat};
 
-    report.Append("Stack trace:\r\n");
+    report.Append("Stack trace:\r\n"
+        "首帧按异常指令定位，其余帧按返回地址前一字节定位。优化、内联和同码折叠可能影响归属。\r\n");
     unsigned resolved = Append_Frame(report, symbols, 0, captured.Rip);
     unsigned names = resolved & 1;
     unsigned lines = (resolved >> 1) & 1;
@@ -435,7 +466,7 @@ __declspec(noinline) void Append_Stack(Report& report, const CONTEXT& captured, 
         "调用栈          已记录 %u 层，最多 32 层。停止展开不代表已经找到根因。\r\n"
         "函数名          已解析 %u 层。\r\n源码位置        已解析 %u 层。\r\n",
         index, names, lines);
-    if (!symbols.Ready()) report.Append("符号服务        未能初始化，已保留原始地址。\r\n");
+    if (!symbols.Ready()) report.Append("符号服务        DbgHelp 未能初始化，仍保留原始地址和可用的内嵌信息。\r\n");
     if (!lines) report.Append("定位提示        未取得匹配的源码行信息，请保留同一构建的 EXE 和 PDB。\r\n");
 }
 

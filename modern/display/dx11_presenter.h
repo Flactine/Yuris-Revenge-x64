@@ -5,6 +5,7 @@
 #include "frame_damage.h"
 #include "screenshot_frame.h"
 #include "window_resource.h"
+#include "scene_motion.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -28,6 +29,7 @@ struct Rgb565FrameView {
 struct SpriteRasterInput;
 struct BattleHudView;
 struct ScenePresentation;
+struct WaterView;
 struct PendingSceneComposition;
 class SceneColors888;
 struct CursorView;
@@ -86,6 +88,18 @@ public:
     bool Retains_Sprite_Scene() const noexcept;
     bool Can_Stage_Bins(unsigned width, unsigned height, std::size_t commands, std::size_t rows) const noexcept;
     void Update_Clouds(float time, float opacity) noexcept;
+
+    // Additional display-only samples may only use an acknowledged hardware
+    // scene. A busy flip is dropped, never converted to a queued or sync flip.
+    struct SampleSource {
+        std::uint64_t device{}, scene{};
+        float waves{}, clouds{};
+        WaterView At(const WaterView& from, float fraction) const noexcept;
+        explicit operator bool() const noexcept { return device && scene; }
+    };
+    SampleSource Sample_Source(unsigned tick) const noexcept;
+    HRESULT Present_Sample(SampleSource, float fraction, const BattleHudView&, const CursorView&, SIZE,
+        SceneMotion poses = {}, MotionResult* result = nullptr, bool force = true);
     bool Uses_Warp() const noexcept;
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
     bool Calibrate(unsigned width,unsigned height);
@@ -124,8 +138,11 @@ private:
     // Per owner, survives device replacement. Zero denotes no pending flip.
     std::uint64_t flipSerial{};
     bool rasterBorrowed{}; // Owner-only gate; callback never reads the presenter.
-    HRESULT Redraw_Scene(const ScenePresentation& settings);
-    HRESULT Present_Frame(bool allowQueue, bool retry) noexcept;
+    HRESULT Redraw_Scene(const ScenePresentation& settings, const WaterView* sample = nullptr,
+        MotionTiles tiles = {});
+    HRESULT Present_Frame(bool allowQueue, bool retry, bool sample = false) noexcept;
+    template<class Draw>
+    HRESULT Draw_Frame(const Draw& draw, bool allowQueue, bool sample);
     HRESULT InitializeAdapter(HWND window, RECT client, IDXGIAdapter* adapter, bool warp, bool requireBattle = false);
     struct State;
     WindowResource<State> state;

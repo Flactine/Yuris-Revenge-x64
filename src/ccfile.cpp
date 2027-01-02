@@ -21,6 +21,7 @@
 #include <cstdint>
 #if defined(_WIN64)
 #include "game/extensions/archive_file.h"
+#include "game/extensions/resource_files.h"
 #endif
 #endif
 
@@ -75,6 +76,15 @@ int CCFileClass::Read(void * buffer, int size)
 	bool opened = false;
 
 	if (!Is_Open()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A one-shot whole-file read closes immediately. Let the provider
+		// copy verified bytes directly, preserving the normal loose override.
+		if (auto resolve=GameExtensions::LooseAssets::resolve; resolve && buffer && size>0 && size<=YR_RESOURCE_LIMIT) {
+			const int n=resolve(File_Name(),nullptr,0);
+			if (n==-size && GameExtensions::LooseAssets::CanPreload() &&
+				!BASECLASS::Is_Available() && resolve(File_Name(),buffer,size)==size) return size;
+		}
+#endif
 		if (Open()) {
 			opened = true;
 		}
@@ -198,7 +208,7 @@ int CCFileClass::Open(int rights)
 				BASECLASS::Close();
 				triedLoose=true;
 			}
-			if (n!=0 && n>=-1048576 && n<=1048576) {
+			if (n!=0 && n>=-YR_RESOURCE_LIMIT && n<=YR_RESOURCE_LIMIT) {
 				archiveCandidate=true;
 				const auto bytes=n>0 ? n : -n;
 				// Buffer owns the copy. An open stream survives DLL unload.

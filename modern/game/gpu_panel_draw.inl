@@ -110,13 +110,14 @@ bool Try_Queue_Panel_Art(Surface& target, ConvertClass& convert, const ShapeSet*
     const bool scene = part == SidebarPanelScope::CommandBar || part == SidebarPanelScope::TacticalMarker;
     if (!scene && !Can_Queue_Sidebar(target)) return false;
     if (part == SidebarPanelScope::TacticalMarker) {
-        // ConvertClass only uses ZERO/NONZERO on the raw 50% blitter.
-        // Both placement passes select ordinary transparent or 75% artwork.
-        const unsigned effect = flags & SHAPE_TRANSLUCENT75;
-        if (effect && effect != SHAPE_TRANSLUCENT75) return false;
+        // The RLE 50% blitter ignores ZERO/NONZERO. A Phobos building
+        // preview can use that blend even when its grid uses 25% or 75%.
         flags = ShapeFlags_Type(flags & ~(SHAPE_ZERO_ALPHA | SHAPE_NONZERO_ALPHA));
     }
     const auto draw = Describe_Hud_Shape(target, convert, shape, frame, point, window, flags);
+    // Raw 50% markers still need the native per-pixel alpha test.
+    if (part == SidebarPanelScope::TacticalMarker && draw && draw->sourceStride &&
+        draw->mode == SceneRasterMode::Blend50) return false;
     return draw && (scene ? Queue_Scene_Art(target, *draw) : Queue_Panel_Draw(target, *draw));
 }
 

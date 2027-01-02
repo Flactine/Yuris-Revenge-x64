@@ -22,7 +22,7 @@ float BankNear(uint2 at, uint distance) {
     uint2 lo = max(at, bloomWorld.xy + distance) - distance;
     uint2 hi = min(at + distance, bloomWorld.zw - 1u);
     uint4 i = uint4(lo.x, hi.x, at.x, at.x) + frameSize.x * uint4(at.y, at.y, lo.y, hi.y);
-    uint4 tags = uint4(waterPlane[i.x], waterPlane[i.y], waterPlane[i.z], waterPlane[i.w]);
+    uint4 tags = uint4(MaterialAt(i.x), MaterialAt(i.y), MaterialAt(i.z), MaterialAt(i.w));
     return any(tags == 0x40000000u) ? 1.0 : 0.0;
 }
 
@@ -37,10 +37,10 @@ float3 ReflectedColor(uint2 src, uint tag) {
 float3 WallNeighbor(int2 at, float3 fallback, uint kind) {
     if (at.x < int(bloomWorld.x) || at.x >= int(bloomWorld.z)) return fallback;
     uint i = at.y * frameSize.x + at.x;
-    uint row = reflectionRows[i];
-    [branch] if (row > bloomWorld.y && row <= bloomWorld.w && (waterPlane[i] & 0x80000000u)) {
+    uint row = MirrorAt(i);
+    [branch] if (row > bloomWorld.y && row <= bloomWorld.w && (MaterialAt(i) & 0x80000000u)) {
         uint2 src = uint2(at.x, row - 1u);
-        uint source = waterPlane[src.y * frameSize.x + src.x];
+        uint source = MaterialAt(src.y * frameSize.x + src.x);
         if ((source & 0xff0000u) && (source & 0xf3000000u) == kind && (source & 65535u) == uint(at.y) + 1u)
             return ReflectedColor(src, source);
     }
@@ -70,17 +70,17 @@ float3 ApplyWater(float3 base, float2 pixel, uint2 at, uint tag) {
         int2 sampleAt = int2(at) + int2(round(clamp(distortion, -5, 5)));
         [branch] if (all(sampleAt >= int2(bloomWorld.xy)) && all(sampleAt < int2(bloomWorld.zw))) {
             uint i = sampleAt.y * frameSize.x + sampleAt.x;
-            uint row = reflectionRows[i];
+            uint row = MirrorAt(i);
             // A mirrored VXL carries its own native color in the row slot.
             // Test the final receiver again after shroud, scenery and HUD.
-            [branch] if ((row & 0x40000000u) && (waterPlane[i] & 0x80000000u)) {
+            [branch] if ((row & 0x40000000u) && (MaterialAt(i) & 0x80000000u)) {
                 float3 reflected = UnpackFramePixel(row);
                 color = lerp(color, reflected * float3(0.78,0.87,0.97), reflectionStrength * max(light, 0.55));
-            } else if (row > bloomWorld.y && row <= bloomWorld.w && (waterPlane[i] & 0x80000000u)) {
+            } else if (row > bloomWorld.y && row <= bloomWorld.w && (MaterialAt(i) & 0x80000000u)) {
                 uint2 src = uint2(sampleAt.x, row - 1u);
                 // Reject world occlusion. UI covering a donor retains its
                 // original color, while UI covering water still masks the effect.
-                uint source = waterPlane[src.y * frameSize.x + src.x];
+                uint source = MaterialAt(src.y * frameSize.x + src.x);
                 if ((source & 65535u) == uint(sampleAt.y) + 1u && !(source & 0xf0000000u)) {
                     float fade = light * saturate(1 - (sampleAt.y - float(src.y)) / 448.0);
                     float3 reflected = ReflectedColor(src, source);

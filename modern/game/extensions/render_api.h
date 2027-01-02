@@ -87,8 +87,30 @@ typedef struct YR_RenderPassDescV1 {
     YR_PrepareRenderV1 prepare; // Optional. NULL runs with zero parameters.
     void* user;
     uint32_t inputs;        // Union across active passes. Zero for colour and class only.
-    uint32_t reserved;      // Must be zero.
+    uint32_t reserved;      // Zero unless YR_RENDER_REGIONAL. See YR_RenderMargins.
 } YR_RenderPassDescV1;
+
+// Optional promise, not a device capability or a new input plane. Each
+// thread addresses YR_SourcePixel(id) in render_pass.inc and only reads
+// and writes that pixel. Never inspect adjacent texels or group state.
+// The host may dispatch isolated 16x8 pages. Without this flag the original
+// source-coordinate dispatch is retained. Older hosts reject unknown flags,
+// so retry installation without it. The DXBC works in either mode.
+#define YR_RENDER_PIXEL_LOCAL 1024u
+
+// Optional alternative for a bounded neighbourhood. Store the maximum input
+// reach in desc.reserved in source pixels, including all modes and all taps.
+// Absolute coordinates come from YR_SourcePixel(id), with numthreads(8,8,1).
+// Groups keep their original 8x8 alignment, but order and id.z are private.
+// Each thread may write only its own output. Results must be deterministic
+// given the sealed parameters and visible input within these margins.
+// Use neither replay flag for unbounded reads. On older hosts retry the
+// SAME descriptor with this bit removed and reserved restored to zero.
+#define YR_RENDER_REGIONAL 2048u
+static inline uint32_t YR_RenderMargins(uint8_t left, uint8_t top, uint8_t right, uint8_t bottom)
+{
+    return left | ((uint32_t)top << 8) | ((uint32_t)right << 16) | ((uint32_t)bottom << 24);
+}
 
 // Optional extended descriptor. Set pass.struct_size to sizeof the full
 // structure and include YR_RENDER_SEASONAL_ART in pass.inputs. An older host

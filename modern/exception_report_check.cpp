@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "exception_report.h"
+#include "crash_index.h"
 
 #include <cstdio>
 #include <cstring>
@@ -35,6 +36,28 @@ bool Catch_Access_Violation(void* page)
     return false;
 }
 
+bool Check_Index()
+{
+    using namespace CrashIndex;
+    struct Sample {
+        Header header;
+        Function fn;
+        Line line;
+        File file;
+        char text[12];
+    } sample{{Version, {0x53445352, {}, 2}, 1, 1, 1, 12}, {20, 10, 0}, {22, 3, 0, 91}, {4}, "Run\0foo.cpp"};
+    const auto id = sample.header.pdb;
+    auto wrong = id;
+    ++wrong.age;
+    const auto site = Lookup(&sample.header, sizeof(sample), id, 23);
+    if (!site.function || !site.file || std::strcmp(site.function, "Run") || std::strcmp(site.file, "foo.cpp") ||
+        site.displacement != 3 || site.line != 91 || Lookup(&sample.header, sizeof(sample), wrong, 23).function ||
+        Lookup(&sample.header, sizeof(sample), id, 25).file || Lookup(&sample.header, sizeof(sample), id, 30).function ||
+        Lookup(&sample.header, sizeof(sample) - 1, id, 23).file) return false;
+    sample.fn.name = 12;
+    return !Lookup(&sample.header, sizeof(sample), id, 23).function;
+}
+
 bool Check_Live_Exception()
 {
     void* page = VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT | MEM_TOP_DOWN, PAGE_NOACCESS);
@@ -60,6 +83,11 @@ bool Check_Live_Exception()
         && std::strstr(exceptionText, expectedRip)
         && std::strstr(exceptionText, "Instruction bytes:")
         && std::strstr(exceptionText, "yr_exception_report_check.exe+0x")
+        && std::strstr(exceptionText, "源码提交")
+#ifdef YR_CHECK_CRASH_INDEX
+        && std::strstr(exceptionText, "故障指令位于")
+        && std::strstr(exceptionText, "exception_report_check.cpp 第")
+#endif
         && std::strstr(exceptionText, "Crash_On_Read+0x")
         && std::strstr(exceptionText, "#01 ")
         && std::strstr(exceptionText, "【诊断完整性】")
@@ -227,7 +255,7 @@ int main(int argc, char** argv)
         std::fputs("Exception report fallback failed validation.\n", stderr);
         return 1;
     }
-    if (!Check_Encoding_And_Limits() || !Check_Files()) {
+    if (!Check_Index() || !Check_Encoding_And_Limits() || !Check_Files()) {
         std::fputs("UTF-8, bounds, archive or write-failure regression failed.\n", stderr);
         return 1;
     }

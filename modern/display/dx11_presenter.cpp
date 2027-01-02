@@ -242,6 +242,8 @@ struct Dx11Presenter::State {
     // A composed buffer cannot be patched after HUD/cursor drawing. A
     // revocation must reject that buffer, not a later native page/redraw.
     bool composedExtension{};
+    ScenePresentation displaySettings{};
+    std::uint64_t composedScene{}, shownScene{};
     bool BackbufferCurrent() const noexcept
     {
         return !composedExtension || spriteRaster.Extension_View() != nullptr;
@@ -251,6 +253,7 @@ struct Dx11Presenter::State {
     {
         awaitingComposition = 0;
         composedExtension = false;
+        shownScene = 0;
         scene = scene888 = bloom = nullptr;
     }
     void AbandonComposition() noexcept
@@ -932,7 +935,7 @@ HRESULT Dx11Presenter::Finish_Queued_Present(bool discard) noexcept
     return Present_Frame(false, true);
 }
 
-HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
+HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry, bool sampleOnly) noexcept
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
     if (rasterBorrowed) return E_UNEXPECTED;
@@ -945,6 +948,7 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
     // never complete an old call into a newly attached device.
     const auto chain = state->swapChain;
     const ComPtr<IDXGISwapChain1> probe = allowQueue ? state->flip.Get() : nullptr;
+    if (sampleOnly && !probe) return S_FALSE;
     const auto source = battleCapture.Output();
     state->phase = State::Phase::Calling;
     const auto issue = [&](IDXGISwapChain1* attempt) {
@@ -955,7 +959,7 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
         using namespace std::chrono;
         const auto measured = FrameCost::active ? FrameCost::Now() : 0;
         auto& sample = PerfHud::presentation;
-        const bool stamp = (sample.drawing || retry) && sample.stamp < 0;
+        const bool stamp = !sampleOnly && (sample.drawing || retry) && sample.stamp < 0;
         const auto start = stamp ? duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count() : 0;
 #endif
         const auto result = SubmitSwapChain(*chain.Get(), attempt);
@@ -988,7 +992,7 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
         result = E_ABORT;
     } else if (!resetRequested && probe && UnsupportedFlip(result)) {
         state->flip.Reset(); // No more probes on this chain.
-        result = issue(nullptr);
+        result = sampleOnly ? S_FALSE : issue(nullptr);
     }
     if (resetRequested || !state || state->swapChain.Get() != chain.Get()) return E_UNEXPECTED;
     // A successful call can also pump a resize. It cannot be undone, but
@@ -997,7 +1001,11 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
         state->DropScene();
         result = E_ABORT;
     }
-    if (result == S_OK && state->composedExtension) state->spriteRaster.Extension_Presented();
+    if (result == S_OK && !sampleOnly) {
+        if (state->composedExtension) state->spriteRaster.Extension_Presented();
+        state->shownScene = state->scene ? state->composedScene : 0;
+    }
+    if (sampleOnly && result == DXGI_ERROR_WAS_STILL_DRAWING) result = S_FALSE;
     if (probe && state->flip && result == DXGI_ERROR_WAS_STILL_DRAWING) {
         // Only the existing backbuffer is retained. No source or draw
         // callback survives, and the retry cannot enter this branch.
@@ -1011,7 +1019,8 @@ HRESULT Dx11Presenter::Present_Frame(bool allowQueue, bool retry) noexcept
     return result;
 }
 
-HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw, bool allowQueue)
+template<class Draw>
+HRESULT Dx11Presenter::Draw_Frame(const Draw& draw, bool allowQueue, bool sample)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
     if (rasterBorrowed) return E_UNEXPECTED;
@@ -1020,6 +1029,7 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw, b
     if (!state || !state->Idle() || deferredPresent) return E_UNEXPECTED;
 
     const auto swapChain = state->swapChain;
+    if (!sample) state->shownScene = 0;
     const auto drawingSource = battleCapture.Output();
     bool ready = false;
     {
@@ -1043,7 +1053,78 @@ HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw, b
     // still reports a loss that occurs after this check.
     const HRESULT reason = state->device->GetDeviceRemovedReason();
     if (FAILED(reason)) return reason;
-    return Present_Frame(allowQueue, false);
+    return Present_Frame(allowQueue, false, sample);
+}
+
+HRESULT Dx11Presenter::Draw_Then_Present(const std::function<HRESULT()>& draw, bool allowQueue)
+{
+    return Draw_Frame(draw, allowQueue, false);
+}
+
+Dx11Presenter::SampleSource Dx11Presenter::Sample_Source(unsigned tick) const noexcept
+{
+    if (!Retains_Sprite_Scene() || !state->flip || state->software || !state->Idle() ||
+        state->minimized || !state->target || !state->BackbufferCurrent() ||
+        !state->composedScene || state->composedExtension != bool(state->spriteRaster.Extension_View()))
+        return {};
+    const auto& water = state->water;
+    // Only continuous quantities advance. Wave impacts, terrain, fog, light
+    // membership, actor visibility and the native tick remain unchanged.
+    // Camera() already froze time = tick * speed / 60. Only the initial
+    // frame has no prior time from which to recover the interval.
+    const auto wave = water.enabled && water.tick == tick && water.waves > 0.f &&
+        state->spriteRaster.Water_View() ? (tick ? water.time / float(tick) :
+        waterSettings.speed.load(std::memory_order_relaxed) / 60.f) : 0.f;
+    const int rate = int(CloudMotion::Speed(water.surface.cloudSpeed) * CloudMotion::steps + .5f);
+    const auto clouds = water.sunStrength > 0.f && water.surface.Clouds() > 0.f ?
+        float(rate) / (60 * CloudMotion::steps) : 0.f;
+    return {state->publication.Generation(), state->composedScene, wave, clouds};
+}
+
+WaterView Dx11Presenter::SampleSource::At(const WaterView& from, float fraction) const noexcept
+{
+    auto water = from;
+    water.time += waves * fraction;
+    water.cloudTime += clouds * fraction;
+    if (water.cloudTime >= 512.f) water.cloudTime -= 512.f;
+    return water;
+}
+
+HRESULT Dx11Presenter::Present_Sample(SampleSource source, float fraction, const BattleHudView& hud,
+    const CursorView& cursor, SIZE logical, SceneMotion poses, MotionResult* result, bool force)
+{
+    MotionResult scratch{};
+    auto& movement = result ? *result : scratch;
+    movement = {};
+    if (!source || !(fraction > 0 && fraction < 1) || !Retains_Sprite_Scene() ||
+        !state->flip || state->software || !state->Idle() || state->minimized || !state->BackbufferCurrent() ||
+        state->publication.Generation() != source.device || source.scene != state->composedScene ||
+        source.scene != state->shownScene || state->composedExtension != bool(state->spriteRaster.Extension_View()))
+        return E_ABORT;
+
+    const auto water = source.At(state->water, fraction);
+    // Only detached pages can be sampled. Extension images remain intact,
+    // as do the source used by captures, retained redraws and transitions.
+    return Draw_Frame([&]() -> HRESULT {
+        MotionTiles tiles{};
+        if (poses) {
+            if (state->renderer.Prepare_Motion(*state->device.Get()))
+                tiles = state->spriteRaster.Sample_Motion(*state->context.Get(), poses, fraction, movement);
+            else movement.refused = true;
+        }
+        if (!force && (!movement.changed || movement.refused)) {
+            movement.skipped = true;
+            return S_FALSE;
+        }
+        const auto redraw = Redraw_Scene(state->displaySettings, &water, tiles);
+        if (redraw != S_OK) return redraw;
+        if (hud.mask) {
+            const auto layer = Draw_Battle_Hud(hud);
+            if (FAILED(layer)) return layer;
+        }
+        const auto pointer = Draw_Cursor(cursor, logical);
+        return FAILED(pointer) ? pointer : S_OK;
+    }, true, true);
 }
 
 HRESULT Dx11Presenter::Redraw()
@@ -1059,7 +1140,7 @@ HRESULT Dx11Presenter::Redraw()
     return Redraw_Scene(settings);
 }
 
-HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation& settings)
+HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation& settings, const WaterView* sample, MotionTiles tiles)
 {
     if (!Owner_Thread()) return RPC_E_WRONG_THREAD;
     if (rasterBorrowed) return E_UNEXPECTED;
@@ -1085,6 +1166,7 @@ HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation& settings)
         const auto& bloomSettings = settings.bloom;
         const auto extension = state->spriteRaster.Extension_Views();
         auto* composite = extension.normal;
+        if (tiles.world && !composite) return E_ABORT;
         // Effects can change while the scene is retained. The high-precision
         // path declines unsupported composites before binding or clearing the
         // target. In that case display this submission's complete 565 result.
@@ -1095,14 +1177,18 @@ HRESULT Dx11Presenter::Redraw_Scene(const ScenePresentation& settings)
                 layout, bloom, state->bloomWorld,
                 bloom || format == FrameSceneColor::RGB565 ? bloomSettings.intensity : 0.f,
                 state->spriteRaster.Emission_View(), bloomSettings.exposure, bloomSettings.debug,
-                state->spriteRaster.Bloom_Visibility_View(), state->spriteRaster.Water_View(), state->water,
-                state->spriteRaster.Reflection_View(), state->bloomProcessor.Composite_Bounds(), format);
+                state->spriteRaster.Bloom_Visibility_View(), state->spriteRaster.Water_View(), sample ? *sample : state->water,
+                state->spriteRaster.Reflection_View(), state->bloomProcessor.Composite_Bounds(), format, tiles);
         };
         auto* highScene = composite ? extension.high : state->scene888;
         const bool high = highScene && settings.rgb888 &&
             draw(*highScene, FrameSceneColor::BGRA8);
         if (!high && !draw(composite ? *composite : *state->scene, FrameSceneColor::RGB565)) return E_FAIL;
         state->composedExtension = composite != nullptr;
+        if (!sample) {
+            ++state->composedScene;
+            state->displaySettings = settings;
+        }
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
 #ifdef YR_ZEP_BENCHMARK
         // Count the view that survived composition. A requested mode or

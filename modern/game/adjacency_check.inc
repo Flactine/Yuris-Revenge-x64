@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "game/extensions/adjacency_api.h"
+#include "game/extensions/rule_views.h"
+#include "game/spawn_playback.h"
+#include "game/yrpp_module_protocol.h"
+#include "game/extensions/rules_session.h"
 #include "game/extensions/build_range.h"
 #include "side.h"
 #include "game/extensions/range_policy.h"
@@ -138,6 +142,49 @@ static void CheckAdjacency(HouseClass& h)
         configure(&map);
         Verify((R::Policy(&h,&target)&YR_PROVIDER_RADIUS) && allowed(13) && !allowed(14) && visible(13) && !visible(14),
             "companion provider radius remains independent of target radius");
+        if (const auto* cfg=YR::Spawn::Current(); cfg && cfg->recordReplay) {
+            namespace Replay=YR::Spawn::Replay;
+            using namespace GameExtensions::RuleViews;
+            ini.Put_String("General","BuildingProductionQueue","yes");
+            ini.Put_String(target.Name(),"Cameo.AlwaysExist","yes");
+            ini.Put_String("AudioVisual","PlacementPreview","yes");
+            RA2MDINI.Put_String("Phobos","ShowPlacementPreview","yes");
+            configure(&map);
+            Verify(PreviewArt(&target) && allowed(13) && !allowed(14) && visible(13),
+                "YRRP recording binds Phobos preview and companion provider boundary");
+            Verify(QueueBuildings() && Type(&target) && Type(&target)->cameo_always,
+                "YRRP recording binds global queue and per-building cameo options");
+            const auto bound=ModuleProtocol::Loaded();
+            auto& request=*const_cast<YR::Spawn::Config*>(cfg);
+            request.recordReplay=false;
+            request.replayFile[0]='x';
+            Replay::playback=Replay::Playback::Offline;
+            configure(&map);
+            Verify(!OfflineSession() && PreviewArt(&target) && allowed(13) && !allowed(14) &&
+                visible(13) && bound==ModuleProtocol::Loaded(),
+                "YRRP playback preserves placement rules and module digest without local input");
+            RA2MDINI.Put_String("Phobos","ShowPlacementPreview","no");
+            configure(&map);
+            Verify(!PreviewArt(&target) && allowed(13) && bound==ModuleProtocol::Loaded(),
+                "YRRP player preview preference stays outside simulation rules");
+            Verify(QueueBuildings() && Type(&target) && Type(&target)->cameo_always,
+                "YRRP playback retains global queue and per-building cameo options");
+            CCINIClass changed;
+            changed.Put_String(faction.Name(),"Construction.AdjacentProvider","no");
+            configure(&changed);
+            Verify(!(R::Policy(&h,&target)&YR_PROVIDER_RADIUS) && bound!=ModuleProtocol::Loaded(),
+                "changed map rules invalidate recorded configuration");
+            Replay::playback=Replay::Playback::LegacyOffline;
+            configure(&map);
+            Verify(!RulesActive() && !PreviewArt(&target) && !R::Policy(&h,&target),
+                "revision 4 recordings retain shared rules only");
+            Replay::playback=Replay::Playback::Multiplayer;
+            configure(&map);
+            Verify(!RulesActive() && !R::Policy(&h,&target),"network playback cannot opt into local rules");
+            Replay::playback=Replay::Playback::Inactive;
+            request.replayFile[0]=0;
+            request.recordReplay=true;
+        }
         map.Put_String(target.Name(),"Construction.UnlimitedPlacement","yes");
         configure(&map);
         Verify(allowed(16) && !visible(16),"companion unlimited placement retains precedence and hides projection");

@@ -16,8 +16,11 @@ Module::~Module()=default;
 void Module::Stop() { ++ServiceEpoch; }
 Module& GameModule() { static Module m(nullptr); return m; }
 static bool active=true;
-bool OfflineSession() noexcept { return true; }
-bool RulesActive() noexcept { return active; }
+bool LocalRulesSession() noexcept {
+    return B2::LauncherAllowed(YR::Spawn::config.mode==YR::Spawn::Mode::Network,
+        YR::Spawn::config.replayFile[0]!=0,false);
+}
+bool RulesActive() noexcept { return active && LocalRulesSession(); }
 static YR_UnitOverrideV1 unit{sizeof(unit),1};
 static YR_WorldOverrideV1 world{sizeof(world),1};
 static uint32_t bytes;
@@ -71,8 +74,11 @@ int main() {
     assert(!choice() && !decision() && B2::WorldOverride(true));
     active=true;
     YR::Spawn::config.recordReplay=true;
-    assert(!decision() && !choice() && !B2::WorldOverride(true));
+    assert(choice() && !result && decision() && result==1 && B2::WorldOverride(true));
     YR::Spawn::config.recordReplay=false;
+    YR::Spawn::config.replayFile[0]='x';
+    assert(!decision() && !choice() && !B2::WorldOverride(true));
+    YR::Spawn::config.replayFile[0]=0;
     YR::Spawn::config.mode=YR::Spawn::Mode::Network;
     assert(!decision() && !choice());
     YR::Spawn::config.mode=YR::Spawn::Mode::Skirmish;

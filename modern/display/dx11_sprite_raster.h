@@ -8,6 +8,7 @@
 #include <span>
 
 #include "scene_raster_mode.h"
+#include "scene_motion.h"
 #include "dx11_voxel_raster.h"
 #include "scene_plane_damage.h"
 #include "water_settings.h"
@@ -460,6 +461,7 @@ struct SpriteRasterInput {
     WaterView water{};
     const RenderSubmission* render{}; // Optional. Borrowed only through Render.
     RasterBins::Preparation* stagedBins{}; // Optional one-attempt detached CPU layout.
+    MotionPublication motion{}; // Opt in to sampling this exact immutable publication.
 };
 
 enum class RasterFailure : unsigned {
@@ -489,6 +491,9 @@ public:
     ID3D11ShaderResourceView* Extension_View() const noexcept { return Extension_Views().normal; }
     ID3D11ShaderResourceView* Extension_High_View() const noexcept { return Extension_Views().high; }
     void Extension_Presented() noexcept;
+    // Immediate display owner only, after retirement of the native raster.
+    MotionTiles Sample_Motion(ID3D11DeviceContext& context, SceneMotion poses, float fraction,
+        MotionResult& result) noexcept;
     // Structured uint2, packed RGBA16F (linear light and HUD occlusion).
     ID3D11ShaderResourceView* Emission_View() const noexcept;
     ScenePlaneRect Emission_Bounds() const noexcept;

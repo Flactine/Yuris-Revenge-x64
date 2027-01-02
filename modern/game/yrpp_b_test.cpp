@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "extensions/extension_host.h"
 #include "extensions/yrpp_b.h"
+#include "extensions/selection_art.h"
 #include "extensions/yrpp_a_guard.h"
 #include <cstdio>
 #include <cstdlib>
@@ -53,6 +54,46 @@ int32_t __cdecl Trajectory(void* next,const YR_BEventV1* e,YR_BReplyV1* r) {
     r->vx=e->kind==BadSpeed ? 32768 : 12;
     return YR_B_STOP;
 }
+void CheckLayerAndBlastDispatch() {
+    auto* api=Service();
+    int legacy=0,layered=0,triggers=0;
+    auto count=[](void* user,const YR_BEventV1*,YR_BReplyV1*)->int32_t {
+        ++*static_cast<int*>(user);
+        return YR_B_PASS;
+    };
+    Connecting(true);
+    CHECK(api->subscribe(YR_B_VISIBLE_ART,1,11,count,&legacy));
+    CHECK(api->subscribe(YR_B_VISIBLE_ART_LAYERED,0,12,count,&layered));
+    CHECK(api->subscribe(YR_B_TRIGGER_PLAN,0,12,count,&triggers));
+    Connecting(false);
+    EnableSimulation(true);
+    auto art=Event(YR_B_VISIBLE_ART);
+    art.kind=YR_B_MARKER_SELECTED|YR_B_SELECTION_BEFORE;
+    Reduce(art);
+    CHECK(layered==1 && !legacy);
+    art.kind=YR_B_MARKER_SELECTED;
+    Reduce(art);
+    CHECK(layered==2 && legacy==1);
+
+    CHECK(!ActiveCriticalModes());
+    BlastDraws blast{};
+    auto hit=Event(YR_B_TRIGGER_PLAN);
+    hit.kind=YR_B_BEFORE_HIT;
+    for (auto flag : {YR_B_CRIT_BEGIN,YR_B_CRIT_ONLY,YR_B_CRIT_RECEIVE}) {
+        hit.data.trigger_plan.flags=flag;
+        ChooseTrigger(hit,nullptr,&blast);
+    }
+    hit.kind=YR_B_HIT_ORDERS;
+    hit.data.trigger_plan.flags=0;
+    ChooseTrigger(hit,nullptr,&blast);
+    CHECK(!triggers);
+    hit.kind=YR_B_BEFORE_HIT;
+    hit.data.trigger_plan.flags=YR_B_CRIT_BEGIN|YR_B_CRIT_PROTOCOL|YR_B_PHASED_HIT|YR_B_BLAST_EFFECTS;
+    ChooseTrigger(hit,nullptr,&blast);
+    CHECK(triggers==1 && !blast.critEnabled);
+    EnableSimulation(false);
+    Disconnect();
+}
 void CheckTrajectory() {
     auto p=Service();
     for (auto stage:{YR_B_INITIAL,YR_B_PATH}) {
@@ -83,6 +124,7 @@ void CheckTrajectory() {
 #include "yrpp_crit_protocol_check.inc"
 int wmain(int argc,wchar_t** argv) {
     CHECK(argc==3);
+    CheckLayerAndBlastDispatch();
     CheckTrajectory();
     CheckCriticalProtocol();
     auto p=Service();

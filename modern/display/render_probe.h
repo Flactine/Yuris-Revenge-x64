@@ -304,8 +304,7 @@ struct Cache {
 inline bool ConfigureCpu(unsigned width, unsigned height) noexcept
 {
     auto& budget = renderBudget;
-    budget.useGPU = false;
-    budget.Path(false);
+    budget.SelectPath(false);
     if (budget.width == width && budget.height == height && budget.profile.cpu > 0) return true;
     budget.Restart();
     budget.profile = {};
@@ -328,8 +327,7 @@ inline bool Configure(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Fr
     const bool capable=!software && device.GetFeatureLevel()>=D3D_FEATURE_LEVEL_11_0;
     const bool testGPU=capable && state.requested!=RenderMode::CPU;
     state.profile={};
-    state.useGPU=testGPU;
-    state.Path(testGPU);
+    state.SelectPath(capable);
     if (!width || !height || width>16384 || height>16384) return false;
     try {
         const bool high=testGPU && requestRgb888;
@@ -379,8 +377,8 @@ inline bool Configure(ID3D11Device& device, ID3D11DeviceContext& context, Dx11Fr
             }
         }
         if (info.Valid(false)) state.profile=info.p;
-        state.useGPU=state.profile.ChooseGPU(state.requested,capable,state.budget);
-        state.Path(state.useGPU);
+        // Cached timings use the current policy and target on every load.
+        state.SelectPath(capable);
         return hit;
     } catch (const std::bad_alloc&) { return false; }
 }

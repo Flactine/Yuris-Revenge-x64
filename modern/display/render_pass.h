@@ -58,6 +58,8 @@ struct RenderProgram {
     std::atomic<std::uint64_t> submittedFlash{};
     std::uint64_t handle{};
     unsigned inputs{}, cacheSlot{}; // Independent of transient per-frame draw order.
+    std::uint32_t margins{}; // YR_RenderMargins, zero outside regional replay.
+    bool pixelLocal{}; // Immutable, never folded into the GPU input mask.
     std::atomic<bool> active{true};
     std::atomic<std::uint32_t> status{YR_RENDER_PENDING};
 };

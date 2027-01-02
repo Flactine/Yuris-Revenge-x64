@@ -61,6 +61,8 @@ constexpr bool AfterWorld(ActorPass pass) noexcept
 struct ActorDraw {
     const ActorFrame* source;
     ActorPass pass;
+    // Owner-thread token. Copies only into the producer scratch slot.
+    std::uint16_t motion{};
 };
 inline thread_local const ActorDraw* activeActorDraw{};
 
@@ -77,7 +79,10 @@ class ActorPassScope {
 public:
     ActorPassScope(const ActorFrame* source, ActorPass pass) noexcept
         : current{source, pass}
-    { activeActorDraw = source ? &current : nullptr; }
+    {
+        if (previous && previous->source == source) current.motion = previous->motion;
+        activeActorDraw = source ? &current : nullptr;
+    }
     explicit ActorPassScope(ActorPass pass) noexcept
         : ActorPassScope(activeActorDraw ? activeActorDraw->source : nullptr, pass) {}
     void Set(ActorPass pass) noexcept { current.pass = pass; }

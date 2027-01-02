@@ -7,6 +7,7 @@
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/achievement_combat.h"
 #include "game/extensions/advanced_drive.h"
+#include "game/cell_membership.h"
 #endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/ai_task_diagnostics.h"
@@ -388,6 +389,8 @@ FootClass::FootClass(NoInitClass const & x) :
 FootClass::~FootClass(void)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// A failed or bypassed Limbo must not leave a retiring vtable in the map.
+	if (unknown_7C) YR::CellMembership::Release(*this, true);
     if (AIJob.id) GameExtensions::AIField::Diagnostics::Record(this,3,17,AIJob.target);
     GameExtensions::AIField::Retire(*this);
 	EndPursuit(*this);
@@ -449,6 +452,10 @@ bool FootClass::Mark(MarkType mark)
 	if (BASECLASS::Mark(mark)) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		if (mark==MARK_UP && Fetch_RTTI()==RTTI_UNIT) GameExtensions::Hull::Remove(*static_cast<UnitClass*>(this));
+		if (mark == MARK_UP && unknown_7C) {
+			YR::CellMembership::Release(*this);
+			return true;
+		}
 		if (!GameExtensions::Units::Parts::Occupies(*this)) return true;
 #endif
 		if (In_Which_Layer() == LAYER_GROUND) {
@@ -3710,6 +3717,12 @@ walked:
 		IonBlastYDrawOffset = 0;
 
 		if (!IsWarpingIn()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			// A queued rider has no radio link yet. Let it use the same
+			// checked admission as a linked rider before requesting HELLO.
+			if (QueueUpToEnter && GameExtensions::Modules::fastBoardActive &&
+				GameExtensions::Modules::MissionBoard(*QueueUpToEnter,*this)>0) return;
+#endif
 			Enter_Object_Nearby();
 		}
 

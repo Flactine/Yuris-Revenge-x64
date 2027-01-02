@@ -78,7 +78,7 @@ struct Panel {
     int rows = 0;
     TRect<int> Draw(Surface& destination, const TRect<int>& view, int bottomInset) const;
     void Format(Mode mode, double target, const Frames& frames);
-    void UpdateLoad(const Load& load, const wchar_t* adapter = L"");
+    void UpdateLoad(const Load& load, const wchar_t* adapter = L"", bool useGPU = true);
 private:
     mutable const void* face = nullptr;
     mutable int measured = 0, lineHeight = 0;
@@ -87,7 +87,7 @@ Mode Current();
 void Cycle();
 void Reset();
 void Pause();
-// Input-to-input interval for diagnostics, separate from the DX11 HUD history.
+// Input-to-input interval for diagnostics, separate from the presentation history.
 std::int64_t Tick(double target);
 const Panel& Read();
 } // namespace YR::PerfHud

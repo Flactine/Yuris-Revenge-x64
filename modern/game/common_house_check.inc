@@ -130,8 +130,11 @@ static void Sync(HouseClass& owner, HouseClass& other, BuildingClass& subject, B
     DAT_00AC51FC = savedCRC;
     DAT_00AFA26C = savedRandom;
     Scen->RandomNumber = random;
-    Check(NetworkProtocol::Matches_Build(0x640700C9u) &&
-          !NetworkProtocol::Matches_Build(0x640700C8u) &&
+    Check(NetworkProtocol::Matches_Build(0x640700CCu) &&
+        !NetworkProtocol::Matches_Build(0x640700CBu) &&
+        !NetworkProtocol::Matches_Build(0x640700CAu) &&
+        !NetworkProtocol::Matches_Build(0x640700C9u) &&
+        !NetworkProtocol::Matches_Build(0x640700C8u) &&
         !NetworkProtocol::Matches_Build(0x640700C7u) &&
         !NetworkProtocol::Matches_Build(0x640700C6u) &&
         !NetworkProtocol::Matches_Build(0x640700C5u) &&

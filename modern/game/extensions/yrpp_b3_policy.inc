@@ -8,7 +8,7 @@ template<size_t N> inline bool Text(const char (&text)[N]) {
     return std::memchr(text,0,N)!=nullptr;
 }
 inline const YR_UnitPlansV1* Plans(bool early=false) {
-    if (!(early ? OfflineSession() : RulesActive())) return nullptr;
+    if (!(early ? LocalRulesSession() : RulesActive())) return nullptr;
     const auto* p=Policies::Tail<YR_UnitPlansV1>(YR_UNIT_POLICY_SERVICE);
     return p && p->semantics==1 ? p : nullptr;
 }

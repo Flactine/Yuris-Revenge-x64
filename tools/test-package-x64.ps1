@@ -60,6 +60,11 @@ try {
         [IO.File]::WriteAllText("$copy.ffmpeg-static.sha256", ('0' * 64))
         Assert-PackageRejected 'Missing or mismatched static FFmpeg' $copy
         Copy-Item -LiteralPath "$ExecutablePath.ffmpeg-static.sha256" -Destination "$copy.ffmpeg-static.sha256" -Force
+        Assert-PackageRejected 'Missing matching PDB' $copy
+        $pdb = Join-Path $scratch 'gamemd_x64.pdb'
+        Copy-Item -LiteralPath "$ExecutablePath.build.txt" -Destination "$copy.build.txt"
+        [IO.File]::WriteAllText($pdb, 'not the matching symbols')
+        Assert-PackageRejected 'Mismatched game PDB' $copy
         [IO.File]::AppendAllText($copy, 'changed')
         Assert-PackageRejected 'Game image changed after verification' $copy
         $result = & $package -ExecutablePath $ExecutablePath -FFmpegRoot $scratch -OutputDirectory $output
@@ -68,7 +73,7 @@ try {
             if (!$result.StaticMedia -or ($zip.Entries | Where-Object FullName -like '*.dll')) {
                 throw 'Static archive unexpectedly contains runtime DLLs.'
             }
-            foreach ($name in 'gamemd_x64.exe','FFmpeg-LICENSE.txt','ffmpeg/BUILD.txt',
+            foreach ($name in 'gamemd_x64.exe','gamemd_x64.pdb','build.txt','FFmpeg-LICENSE.txt','ffmpeg/BUILD.txt',
                 'ffmpeg/build-ffmpeg-static.sh','ffmpeg/build-ffmpeg-static.ps1','zh-CN/stringtable98.llf') {
                 if (!$zip.GetEntry($name)) { throw "Missing package entry: $name" }
             }

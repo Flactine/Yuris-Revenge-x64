@@ -688,8 +688,11 @@ static void CheckControlAndResources(HouseClass& player)
         using YR::ArchiveAssets::Kind;
         Verify(Classify("strings.CSF")==Kind::Data && Classify("movie.BIK")==Kind::Data &&
             Classify("sound.OGG")==Kind::Data &&
-            Classify("rules.ini")==Kind::NativeOnly && Classify("code.lua")==Kind::NativeOnly &&
-            Classify("game.exe")==Kind::NativeOnly,"passive file tier excludes configuration and code");
+            Classify("rules.ini")==Kind::Config && Classify("parts\\Art.INI")==Kind::Config &&
+            Classify("RA2MD.INI")==Kind::NativeOnly && Classify("spawn.ini")==Kind::NativeOnly &&
+            Classify("spawnmap.ini")==Kind::NativeOnly && Classify("keyboardmd.ini")==Kind::NativeOnly &&
+            Classify("code.lua")==Kind::NativeOnly && Classify("game.exe")==Kind::NativeOnly,
+            "ZIP supports mod configuration but excludes local settings and code");
         LooseAssets::resolve=previousResolver;
         CCINIClass files, unrelated;
         files.Put_String("GlobalControls","Files.IgnoreRoot","Test.shp, Pack.MIX, sub/image.shp");
@@ -826,6 +829,16 @@ static void CheckYardUI(HouseClass& player)
     using namespace GameExtensions;
     CheckFactorySelection();
     CheckControlAndResources(player);
+    {
+        BuildingTypeClass type("GARRISON_TARGET");
+        BuildingClass target;
+        target.Class=&type;
+        type.Risk=0;
+        Verify(!GameExtensions::Garrison::AutomaticTarget(target),"garrisons skip zero-threat buildings");
+        type.Risk=5;
+        Verify(GameExtensions::Garrison::AutomaticTarget(target),"garrisons still acquire armed buildings");
+        target.Class=nullptr;
+    }
     const auto start = AllCommands.Count();
     YR::Display::RegisterZoomCommands();
     const auto* cuts = Lookup<YR_CameraActionV1>(YR_CAMERA_ACTION_SERVICE,1);

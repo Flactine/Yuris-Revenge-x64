@@ -59,14 +59,19 @@ struct Footprint {
         return std::bit_cast<std::uint64_t>(*this) == std::bit_cast<std::uint64_t>(other);
     }
 
+    // Physical bounds, including commands handled outside the raster lists.
+    // The inputs are validated, non-empty, half-open screen coordinates.
+    static Footprint Rectangle(unsigned x, unsigned y, unsigned right, unsigned bottom) noexcept
+    {
+        return {std::uint16_t(x / BinWidth), std::uint16_t(y / GroupHeight),
+            std::uint16_t((right - 1) / BinWidth + 1),
+            std::uint16_t((bottom - 1) / GroupHeight + 1)};
+    }
     static Footprint Of(const SpriteRasterCommand& command) noexcept
     {
         if (command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono
             || command.Ordered_RLE()) return {};
-        return {std::uint16_t(unsigned(command.x) / BinWidth),
-            std::uint16_t(unsigned(command.y) / GroupHeight),
-            std::uint16_t(unsigned(command.x + command.width - 1) / BinWidth + 1),
-            std::uint16_t(unsigned(command.y + command.height - 1) / GroupHeight + 1)};
+        return Rectangle(command.x, command.y, command.x + command.width, command.y + command.height);
     }
 };
 static_assert(sizeof(Footprint) == 8);

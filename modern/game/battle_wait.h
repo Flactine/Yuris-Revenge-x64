@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-#include "battle_pacing.h"
+#include "render_clock.h"
 #include "frame_cost.h"
 #include <windows.h>
 
@@ -14,10 +14,11 @@ class BattleWait {
     long long hz{};
     PacingMode mode = PacingMode::Original;
     BattleSchedule schedule;
+    RenderClock display;
 
     void Disable() noexcept
     {
-        schedule.Reset();
+        Reset();
         if (timer) CloseHandle(timer);
         timer = nullptr;
         mode = PacingMode::Fallback;
@@ -45,43 +46,57 @@ public:
         return schedule.Begin(FrameCost::Now(), hz, generation, frame, delay, mode);
     }
 
-    void Reset() noexcept { schedule.Reset(); }
+    void Reset() noexcept { schedule.Reset(); display.Reset(); }
+
+    RenderInterval Samples(LocalFrame tick, unsigned rate) noexcept
+    { return display.Begin(tick, hz, rate); }
 
     // Return false to use the existing FrameTimer (still armed at frame
     // start). After a failed wait, never add another full period.
     bool Wait(PacingSample& sample) noexcept
+    { return Wait(sample, {}, [](RenderPoint) noexcept { return false; }); }
+
+    template<class Draw>
+    bool Wait(PacingSample& sample, RenderInterval interval, Draw&& draw) noexcept
     {
         auto& tick = sample.tick;
         sample.before = FrameCost::Now();
         if (tick.mode != PacingMode::Deadline) return false;
-        const auto remaining = tick.due - sample.before;
-        if (remaining <= 0) {
-            schedule.Reset();
-            sample.wake = sample.before;
-            return true;
-        }
-        if (timer && remaining <= hz / 10) {
+        auto now = sample.before;
+        for (;;) {
+            if (now >= tick.due) {
+                schedule.Reset();
+                sample.wake = now;
+                return true;
+            }
+            const auto point = interval.Next(now);
+            const auto remaining = (point.date ? point.date : tick.due) - now;
+            if (!timer || remaining <= 0 || remaining > hz / 10) break;
             LARGE_INTEGER due{};
             due.QuadPart = -((remaining * 10'000'000 + hz - 1) / hz);
-            // A finite timeout is essential on the window thread. Unlike
-            // a message pump, this cannot re-enter gameplay inside Sync_Delay.
+            // No message pump and no surface loan across a timer wait.
             const DWORD timeout = static_cast<DWORD>((remaining * 1000 + hz - 1) / hz) + 2;
-            if (SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) {
-                ++sample.waits;
-                const auto status = WaitForSingleObject(timer, timeout);
-                if (status == WAIT_OBJECT_0) {
-                    sample.wake = FrameCost::Now();
-                    schedule.Complete(tick, sample.before, sample.wake);
-                    return true;
-                }
-                // A late signal is local to this frame. Re-arm the same
-                // handle next time instead of abandoning it for the session.
-                if (status == WAIT_TIMEOUT) {
-                    CancelWaitableTimer(timer);
-                    schedule.Reset();
-                    tick.mode = PacingMode::Fallback;
-                    return false;
-                }
+            if (!SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) break;
+            ++sample.waits;
+            const auto status = WaitForSingleObject(timer, timeout);
+            if (status == WAIT_TIMEOUT) {
+                CancelWaitableTimer(timer);
+                Reset();
+                tick.mode = PacingMode::Fallback;
+                return false;
+            }
+            if (status != WAIT_OBJECT_0) break;
+            now = FrameCost::Now();
+            if (!point.date) {
+                sample.wake = now;
+                schedule.Complete(tick, sample.before, sample.wake);
+                return true;
+            }
+            if (interval.Timely(point, now)) {
+                // A busy device, a changed view or any failure drops the
+                // remaining optional samples. Always keep the original due.
+                if (!draw(point)) interval = {};
+                now = FrameCost::Now();
             }
         }
         Disable();

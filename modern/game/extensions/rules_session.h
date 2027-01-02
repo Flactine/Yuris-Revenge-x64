@@ -17,6 +17,8 @@ int RuleTypeKey(const char*);
 const YR_IniKeysV1* IniKeys() noexcept;
 int32_t __cdecl ConfigEntryExists(void*,uint32_t,const char*,const char*);
 bool OfflineSession() noexcept;
+// Rule access includes local YRRP playback. It does not authorize live input.
+bool LocalRulesSession() noexcept;
 bool RulesActive() noexcept;
 bool SyncedRulesActive() noexcept;
 // Only a synchronized AETypes provider, or the existing offline session.

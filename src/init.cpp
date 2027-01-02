@@ -392,6 +392,8 @@ int Init_Game(int, char *[])
 	if (YR::Spawn::Failed() || local_state == LocalMixfileState::Incomplete) return 1;
 	const bool local_mixfiles = local_state == LocalMixfileState::Ready;
 	Trace_Startup(local_mixfiles ? "Using local expansion MIX files" : "Using existing expansion media search", S_OK);
+	// Bootstrap resolves the first INI names and probes startup assets.
+	GameExtensions::LooseAssets::MountArchives();
 #endif
 	Scen = new ScenarioClass;
 	if (Scen == NULL) {
@@ -5804,6 +5806,13 @@ bool Init_Hotkeys(void)
 			if (key && !(key & ~0x7ff)) loaded.push_back({key,found->second});
 		}
 		HotkeyCommands.Replace(loaded);
+		// Stock KeyboardMD.ini contains Delete=110 (VK_DECIMAL). The old
+		// game rebound Delete after loading. Preserve explicit rebindings,
+		// unbound commands and other actions assigned to VK_DELETE.
+		const auto deletion=commands.find("Delete");
+		if (deletion!=commands.end() && HotkeyCommands.Key(deletion->second)==VK_DECIMAL &&
+			!HotkeyCommands.Is_Present(KN_DELETE))
+			HotkeyCommands.Add_Index(KN_DELETE,deletion->second);
 		YR::Input::Clear_Configured_Hotkeys();
 		for (const auto* command : configured) YR::Input::Mark_Configured_Hotkey(command);
 		GameExtensions::SWBar::ClearHotkeys();

@@ -2,6 +2,14 @@
 
 ## 给模组作者的快速入口
 
+### x64 素材扩展
+
+引擎从独立扩展查询 [yr.resource.files v1](game/extensions/resource_files.h)。将支持此服务的 ResourceProvider.dll 和 expandmd00.zip 至 expandmd99.zip 放到主程序旁。散件优先，其次是编号从高到低的 ZIP，最后为原生 MIX。sidebar.zip 仅提供侧栏素材。单项解压后上限 512 MiB。支持由 CCFile 读取的 MOD INI 及其相对路径引用。RA2、RA2MD、Keyboard、KeyboardMD、spawn、spawnmap、ddraw、debug 等本地 INI 仍由原生路径处理，不从 ZIP 加载脚本或可执行文件。使用显式扩展清单时需加入 DLL。
+
+支持可选的 `YR_ResourceBatchV1` 尾部时，引擎在地图地形加载及 INI 引用加载时同步提示最多 32 个路径。扩展可忽略提示，返回前必须完成所有后台工作。引擎仍按原顺序读取并应用数据。只有基础 v1 接口的扩展继续按原路径逐项读取。
+
+首次选择规则文件之前用 begin 建立只读索引，服务重新注册后重新建立。热路径从服务表按名查找，CCFile 持有独立副本。扩展缺失、接口不匹配或读取失败时可以继续走原生路径。万花镜的 yr.loose.assets 仅处理 Files.IgnoreRoot。旧式明文 HPK 与 MIX 中嵌套 ZIP 的加载已移除。
+
 在原生 x64 引擎中，两份扩展可以独立使用。需要共享效果时，同时启用两份扩展。两个扩展使用同一套规则与地图，无需把一个扩展的文件放进另一个扩展的源码目录。
 
 | 要做什么 | 配置位置 | 先查什么 |

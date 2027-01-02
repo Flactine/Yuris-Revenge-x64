@@ -257,7 +257,7 @@ Build label: $Version
 FFmpeg SDK: $sdkName
 
 1. Unzip the package with Extract All.
-2. Copy $copyFiles into a separate local test copy of
+2. Copy gamemd_x64.pdb and $copyFiles into a separate local test copy of
    your legally installed Yuri's Revenge game directory.
 3. Open that test directory in File Explorer and double-click gamemd_x64.exe.
 
@@ -297,6 +297,29 @@ try {
             if ($expected['gamemd_x64.exe'].Hash -ne $verifiedHash) {
                 throw 'Game image changed after verification. Rebuild yr_game_x64 before packaging.'
             }
+            $symbols = [IO.Path]::ChangeExtension($exe, '.pdb')
+            $buildRecord = "$exe.build.txt"
+            if (![IO.File]::Exists($symbols) -or ![IO.File]::Exists($buildRecord)) {
+                throw 'Missing matching PDB or build record. Rebuild yr_game_x64 with the crash index enabled.'
+            }
+            $record = [IO.File]::OpenRead($buildRecord)
+            $reader = [IO.StreamReader]::new($record)
+            try {
+                $metadata = $reader.ReadToEnd()
+                if ($metadata -cnotmatch '\ACommit=([a-f0-9]{40})\r?\nImage=([A-F0-9]{64})\r?\nPDB=([A-F0-9]{64})\r?\n?\z' -or
+                    $Matches[2] -cne $verifiedHash) {
+                    throw 'Uncommitted build or mismatched image record. Build a clean checkout.'
+                }
+                $revision = $Matches[1]
+                $requiredHash = $Matches[3]
+                $record.Position = 0
+                $expected['build.txt'] = Add-CheckedEntry $archive 'build.txt' $record
+            } finally { $reader.Dispose() }
+            $pdb = [IO.File]::OpenRead($symbols)
+            try {
+                $expected['gamemd_x64.pdb'] = Add-CheckedEntry $archive 'gamemd_x64.pdb' $pdb
+                if ($expected['gamemd_x64.pdb'].Hash -cne $requiredHash) { throw 'Mismatched game PDB.' }
+            } finally { $pdb.Dispose() }
             foreach ($name in $binaries.Keys) {
                 $expected[$name] = Add-CheckedEntry $archive $name $binaries[$name]
             }
@@ -357,6 +380,8 @@ try {
         Executable = $exe
         BuildDate = $buildDate
         Version = $Version
+        SourceCommit = $revision
+        SymbolsSHA256 = $requiredHash
         ExecutableSHA256 = $expected['gamemd_x64.exe'].Hash
         StaticMedia = $staticMedia
     }

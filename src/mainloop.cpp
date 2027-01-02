@@ -9,6 +9,7 @@
 #include "game/actor_submit.h"
 #include "display/game_cursor_clip.h"
 #include "display/game_display.h"
+#include "display/battle_samples.h"
 #include "display/render_budget.h"
 #include <chrono>
 #endif
@@ -74,6 +75,11 @@
 #include "../modern/game/frame_trace.h"
 #include "game/frame_cost.h"
 #include "game/battle_wait.h"
+#if defined(YR_X64_DX11)
+#include "game/battle_view.h"
+#include "game/actor_motion.h"
+#include "game/ecs/parallel.h"
+#endif
 #include "game/debug_log.h"
 #include "audattr.h"
 extern AudioAttribs * AudioVoiceAttribs;
@@ -979,8 +985,82 @@ bool Local_Pacing_Allowed()
 		&& Scen && !Scen->HoldCount && !Scen->IsGamePaused && !Session.Play && !Session.Record
 		&& !YR::Spawn::Replay::Playing() && !YR::Spawn::Replay::Active();
 }
+
+// Optional redraws have no input, logic, replay, extension or timer ownership.
+// A tick can make a single offer. Every callback that could have changed the
+// scenario, local audience, dialog or speed is followed by a validation.
+struct LocalRenderWindow {
+#if defined(YR_X64_DX11)
+	YR::Timing::RenderInterval interval{};
+	YR::ECS::BattleView viewer{};
+	std::uint64_t ticket{};
+	int speed{};
+	bool fog{};
+
+	LocalRenderWindow() = default;
+	LocalRenderWindow(const LocalRenderWindow&) = delete;
+	~LocalRenderWindow()
+	{
+		if (!ticket) return;
+		if (YR::ECS::renderMotion) YR::ECS::renderMotion->End(ticket);
+		YR::Display::Retire_Battle_Samples(ticket);
+	}
+
+	void Begin(const YR::Timing::LocalFrame& tick)
+	{
+		if (tick.mode != YR::Timing::PacingMode::Deadline) return;
+		const auto hz = YR::Display::Battle_Sample_Rate();
+		if (!hz || !Local_Pacing_Allowed()) return;
+		interval = Local_Battle_Wait().Samples(tick, hz);
+		if (!interval) return;
+		viewer = YR::Display::CurrentBattleView();
+		speed = Options.GameSpeed;
+		fog = Scen->Special.IsFogOfWar;
+		ticket = YR::Display::Arm_Battle_Samples(tick.frame);
+		// Only an explicitly configured ECS and display clock can offer
+		// motion. Logging is optional and never changes the presented pose.
+		if (ticket && YR::ECS::SimulationConfigured()) {
+			auto& motion = YR::ECS::renderMotion;
+			if (!motion) motion.reset(new (std::nothrow) YR::ECS::RenderMotion);
+			if (motion) motion->Begin(ticket, tick.generation, tick.frame, viewer);
+		}
+	}
+
+	bool Current(const YR::Timing::LocalFrame& tick) const
+	{
+		return ticket && tick.mode == YR::Timing::PacingMode::Deadline && tick.frame + 1 == unsigned(Frame) &&
+			tick.generation == YR::Common::Scenario().generation && Local_Pacing_Allowed() &&
+			Options.GameSpeed == speed && speed > 0 && viewer == YR::Display::CurrentBattleView() &&
+			fog == bool(Scen->Special.IsFogOfWar) && !PlayerWins && !PlayerLoses && !PlayerRestarts &&
+			!PlayerAborts && !GameExit::Has_Match_Close_Request() && !GameExit::Is_Application_Exit_Queued();
+	}
+#endif
+
+	bool Wait(YR::Timing::PacingSample& sample) const
+	{
+		auto& clock = Local_Battle_Wait();
+#if defined(YR_X64_DX11)
+		if (Current(sample.tick) && YR::Display::Battle_Samples_Ready(ticket)) {
+			return clock.Wait(sample, interval, [&](YR::Timing::RenderPoint point) {
+				if (!Current(sample.tick)) return false;
+				if (auto* motion = YR::ECS::renderMotion.get()) {
+					if (motion == YR::ECS::RenderMotion::active) {
+						motion->Seal(ticket, sample.tick.generation, unsigned(Frame), viewer,
+							[&](auto& slot) { return YR::Display::MotionEndpoint(slot, sample.tick.generation); });
+						// Never spend a missed refresh on another composition.
+						if (!interval.Timely(point, FrameCost::Now())) return true;
+					}
+					if (YR::DebugLog::enabled) motion->Sample(ticket, point.fraction);
+				}
+				return YR::Display::Draw_Battle_Sample(ticket, point.fraction);
+			});
+		}
+#endif
+		return clock.Wait(sample);
+	}
+};
 }
-static void Sync_Delay(const YR::Timing::LocalFrame& local);
+static void Sync_Delay(const YR::Timing::LocalFrame& local, const LocalRenderWindow& visuals);
 #endif
 
 // FUNCTION: GAMEMD 0x0055D360
@@ -1083,6 +1163,7 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	YR::Timing::LocalFrame pacing{};
+	LocalRenderWindow visuals{};
 	const auto startLocal = [&](int requested) {
 		const int delay = GameExtensions::Modules::LocalDelay(requested);
 		FrameTimer = delay;
@@ -1348,6 +1429,8 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 #endif
 			{
 #if defined(YR_X64_DX11) && defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (pacing.mode == YR::Timing::PacingMode::Deadline && drawEveryTick &&
+					battlePresent.Local() && tick.OwnsDisplay()) visuals.Begin(pacing);
 				static thread_local unsigned cpuSampleTick{};
 				const bool sampleCPU=renderEstimate.observing && !renderEstimate.actualGPU && cpuSampleTick++%6==0;
 				const auto start=sampleCPU ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -1499,7 +1582,7 @@ bool Main_Battle_Loop(YR::Display::BattlePresentTail* previous)
 		}
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 		FrameCost::Timer sync_cost(FrameCost::Sync);
-		Sync_Delay(pacing);
+		Sync_Delay(pacing, visuals);
 		sync_cost.Stop();
 #else
 		Sync_Delay();
@@ -1653,10 +1736,10 @@ void Keyboard_Process(KeyNumType & input)
 void Sync_Delay(void)
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 {
-	Sync_Delay({});
+	Sync_Delay({}, {});
 }
 
-static void Sync_Delay(const YR::Timing::LocalFrame& local)
+static void Sync_Delay(const YR::Timing::LocalFrame& local, const LocalRenderWindow& visuals)
 #endif
 {
 	SpareTicks += FrameTimer;
@@ -1707,7 +1790,7 @@ static void Sync_Delay(const YR::Timing::LocalFrame& local)
 		if (local.delay && local.frame + 1 == unsigned(Frame) && Local_Pacing_Allowed()
 			&& local.generation == YR::Common::Scenario().generation)
 			sample.tick = local;
-		const bool original = !sample.tick.delay || !Local_Battle_Wait().Wait(sample);
+		const bool original = !sample.tick.delay || !visuals.Wait(sample);
 		if (original && FrameTimer) {
 #else
 		if (FrameTimer) {

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dx11_bloom_color_shader.inc"
 #include "dx11_color_shader.inc"
+#include "dx11_world_ink.inc"
 R"(
-#ifdef DRY_SCENE
+#if defined(DRY_SCENE) || defined(MOTION_SCENE)
 #define SPRITE_SCENE 1
 #endif
 #ifdef SPRITE_SCENE
@@ -24,7 +25,7 @@ cbuffer BloomParameters : register(b1) {
     uint hasBloomVisibility; uint waterEnabled; int2 waterOrigin;
     float waterTime; float waveStrength; float reflectionStrength; uint daylight;
     float relief; float occlusion; float cloudStrength; float cloudTime;
-    float2 sunRay; float sunlight; float pad;
+    float2 sunRay; float sunlight; uint hasMotionInk;
     uint4 bloomBounds;
 };
 #else
@@ -86,7 +87,79 @@ Vertex VS(uint id : SV_VertexID) {
     output.position = float4(output.uv.x * 2 - 1, 1 - output.uv.y * 2, 0, 1);
     return output;
 }
+#ifdef SPRITE_SCENE
+#ifdef MOTION_SCENE
+StructuredBuffer<uint> motionMap : register(t7);
+StructuredBuffer<uint> motionColor : register(t8);
+StructuredBuffer<uint> motionWater : register(t9);
+StructuredBuffer<uint2> motionLight : register(t10);
+StructuredBuffer<uint> motionMirrors : register(t11);
+StructuredBuffer<uint> motionReceivers : register(t12);
+StructuredBuffer<uint> motionInk : register(t13);
+
+uint PagePixel(uint2 at) {
+    // A bin can straddle the radar or shroud. Outside the authorized
+    // rectangle retain the pixel from the last complete native scene.
+    if (any(at < bloomWorld.xy) || any(at >= bloomWorld.zw)) return 0xffffffffu;
+    uint page = motionMap[(at.y >> 3u) * ((frameSize.x + 15u) >> 4u) + (at.x >> 4u)];
+    if (!page || (hasBloomVisibility && !bloomVisibility.Load(int3(at, 0)))) return 0xffffffffu;
+    return (page - 1u) * 128u + (at.y & 7u) * 16u + (at.x & 15u);
+}
+uint MaterialAt(uint i) {
+    uint slot = PagePixel(uint2(i % frameSize.x, i / frameSize.x));
+    [branch] if (slot != 0xffffffffu) return motionWater[slot];
+    return waterPlane[i];
+}
+uint2 EmissionAt(uint2 at) {
+    uint slot = PagePixel(at);
+    [branch] if (slot != 0xffffffffu) return motionLight[slot];
+    return emissionMask[at.y * frameSize.x + at.x];
+}
+uint MirrorAt(uint i) {
+    uint count, stride;
+    motionMirrors.GetDimensions(count, stride);
+    uint nativeRow = reflectionRows[i];
+    // Hull colors and HUD-preserved donors occupy the row slot too.
+    // Never use those packed pixels as addresses in the motion page table.
+    if (!count || nativeRow > frameSize.y) return nativeRow;
+    uint key = i + 1u;
+    uint mask = (count >> 1u) - 1u;
+    uint slot = (key * 0x9e3779b9u) & mask;
+    [loop] for (uint n = 0u; n < 6u; ++n) {
+        uint at = ((slot + n) & mask) * 2u;
+        uint result = motionMirrors[at];
+        if (!result) break;
+        if (result == key) {
+            uint row = motionMirrors[at + 1u];
+            // The old mirror can have a nearer, unaffected source.
+            if (nativeRow > row) {
+                uint tag = MaterialAt((nativeRow - 1u) * frameSize.x + i % frameSize.x);
+                if ((tag & 65535u) == i / frameSize.x + 1u && !(tag & 0xc0000000u))
+                    return nativeRow;
+            }
+            return row;
+        }
+    }
+    return nativeRow;
+}
+#else
+uint MaterialAt(uint i) { return waterPlane[i]; }
+uint2 EmissionAt(uint2 at) { return emissionMask[at.y * frameSize.x + at.x]; }
+uint MirrorAt(uint i) { return reflectionRows[i]; }
+#endif
+#endif
 uint LoadPixel(uint2 pixel) {
+#ifdef MOTION_SCENE
+    uint slot = PagePixel(pixel);
+    [branch] if (hasMotionInk) {
+        // Neighbour-dependent effects can also change OUTSIDE the pages.
+        // Fold the exact native resolve into the host's normal colour lookup.
+        uint i = pixel.y * frameSize.x + pixel.x;
+        uint base = slot != 0xffffffffu ? motionColor[slot] : packedScene[i];
+        return (motionReceivers[i] >> 16u) ? WorldInk(base, motionInk[i], sceneColorFormat == 1u) : base;
+    }
+    [branch] if (slot != 0xffffffffu) return motionColor[slot];
+#endif
 #ifdef SPRITE_SCENE
     return packedScene[pixel.y * frameSize.x + pixel.x];
 #else
@@ -110,7 +183,7 @@ float FlatNeighbours(uint2 at, uint2 radius) {
     uint2 lo = max(at, bloomWorld.xy + radius) - radius;
     uint2 hi = min(at + radius, bloomWorld.zw - 1u);
     uint4 i = uint4(lo.x,hi.x,at.x,at.x) + frameSize.x * uint4(at.y,at.y,lo.y,hi.y);
-    uint4 tags = uint4(waterPlane[i.x],waterPlane[i.y],waterPlane[i.z],waterPlane[i.w]);
+    uint4 tags = uint4(MaterialAt(i.x),MaterialAt(i.y),MaterialAt(i.z),MaterialAt(i.w));
     bool4 flat = ((tags & 0xe0010000u) == 0x20000000u) | ((tags & 0xc0000000u) != 0u);
     return dot(float4(flat),float4(1,1,1,1));
 }
@@ -153,9 +226,9 @@ float3 CompositeBloom(float3 color, float2 pixel) {
     bool ground = relief > 0 || occlusion > 0;
     uint tag = 0;
 #ifdef DRY_SCENE
-    [branch] if (ground) tag = waterPlane[at.y * frameSize.x + at.x];
+    [branch] if (ground) tag = MaterialAt(at.y * frameSize.x + at.x);
 #else
-    [branch] if (waterEnabled || ground) tag = waterPlane[at.y * frameSize.x + at.x];
+    [branch] if (waterEnabled || ground) tag = MaterialAt(at.y * frameSize.x + at.x);
     [branch] if (waterEnabled && (tag & 0x80000000u)) color = ApplyWater(color, pixel, at, tag);
 #endif
     [branch] if (ground || cloudStrength > 0) color = SurfaceDetail(color, pixel, at, tag);
@@ -164,7 +237,7 @@ float3 CompositeBloom(float3 color, float2 pixel) {
     // Outside the filter footprint halo and min(source, halo) are both
     // zero. Preserve water, daylight and surface detail computed above.
     [branch] if (bloomEnabled && all(pixel >= bloomBounds.xy) && all(pixel < bloomBounds.zw)) {
-        float4 source = UnpackEmission(emissionMask[at.y * frameSize.x + at.x]);
+        float4 source = UnpackEmission(EmissionAt(at));
         float visibility = 1 - source.a;
         [branch] if (visibility <= 0) return color;
         [branch] if (hasBloomVisibility) {

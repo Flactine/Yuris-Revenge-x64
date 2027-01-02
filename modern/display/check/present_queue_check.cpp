@@ -4,6 +4,17 @@
 #include "../dxgi_present.h"
 #include "../window_presentation.h"
 #include "../game_display.h"
+#if defined(YR_CHECK_SAMPLES)
+#include "../motion_bins.h"
+#include "../render_pass.h"
+#include "../display_program.h"
+#include "../dx11_world_regions.h"
+#include "game/ecs/world_scene_view.h"
+#include "game/extensions/extension_host.h"
+#include "game/common_scenario.h"
+#include <filesystem>
+#include "../dx11_scene_effects.h"
+#endif
 #include "game/gpu_sprite_test.h"
 #include "game/gpu_actor_commands.h"
 #include "game/battlefield_camera.h"
@@ -40,6 +51,11 @@ bool Check_Battle_Record_Turn(YR::Display::BattlePresentTail& next, const std::f
 bool Check_Battle_Record_Admission(YR::Display::BattlePresentTail& previous,
     const YR::Display::BattlePresentScope& scope, bool skip);
 #endif
+#if defined(YR_CHECK_SAMPLES)
+#include "game/ecs/visible_draw.h"
+bool Check_Local_Sample_Wait(const std::function<bool()>& issue, const std::function<void()>& move);
+bool Check_Actor_Samples();
+#endif
 #if defined(YR_CHECK_OBSERVER_VIEW)
 bool Check_Observer_View(bool (*exercise)(bool (*)()));
 bool Stage_Observer_Panel(bool replacement);
@@ -54,12 +70,14 @@ HRESULT CheckedSwap(IDXGISwapChain&, IDXGISwapChain1*) noexcept;
 BOOL PaintHidden(HWND, const RECT*, HRGN, UINT);
 bool injectMouse{}, checkLayers{}, coverAfterBorrow{}, replacePageAfterBorrow{};
 unsigned char pointerIndex = 1;
+int pointerX = 42;
+int verifyPointerX{};
 unsigned short pointerPalette[256]{};
 YR::Display::CursorView FixtureMouse(POINT* point = nullptr) noexcept
 {
     if (!injectMouse) return YR::Display::Get_Game_Cursor(point);
     if (point) *point = {43, 25};
-    return {42, 24, 1, 1, &pointerIndex, pointerPalette};
+    return {pointerX, 24, 1, 1, &pointerIndex, pointerPalette};
 }
 }
 
@@ -130,6 +148,13 @@ bool borrowed{}, bad{}, reenter{}, refuseRead{}, compare{}, coverDuringProbe{};
 unsigned reads{}, probes{}, syncs{}, accepted{}, busy{}, mismatches{};
 unsigned expected = Red, expectedNeighbor = Red;
 int logicalWidth = Width;
+#if defined(YR_CHECK_SAMPLES)
+struct PoseCheck {
+    int dx{}, dy{};
+    bool vehicle{};
+    unsigned body = Green;
+} poseCheck;
+#endif
 HRESULT probeStatus = S_OK, syncStatus = S_OK;
 long long callUs{};
 Clock::time_point lastAccepted{};
@@ -140,6 +165,29 @@ Clock::time_point lastAccepted{};
 bool Match(const ScreenshotFrame& frame)
 {
     if (frame.width != Width || frame.height != Height) return false;
+    if (verifyPointerX) {
+        const auto* scan = reinterpret_cast<const unsigned*>(static_cast<const unsigned char*>(frame.pixels) + 24 * frame.pitch);
+        if ((scan[verifyPointerX] & 0xffffff) != Blue || (verifyPointerX != 42 && (scan[42] & 0xffffff) != Red))
+            return false;
+    }
+#if defined(YR_CHECK_SAMPLES)
+    if (poseCheck.dx) {
+        const auto get = [&](int x, int y) {
+            const auto* data = static_cast<const unsigned char*>(frame.pixels) + y * frame.pitch;
+            return reinterpret_cast<const unsigned*>(data)[x] & 0xffffff;
+        };
+        const int px = X + poseCheck.dx, py = Y + poseCheck.dy;
+        const auto shadow = get(px, py + 1);
+        const bool lit = poseCheck.vehicle
+            ? shadow >= 0x700000 && shadow <= 0x900000 && !(shadow & 65535u) : shadow == Blue;
+        if (!lit || get(px, py) != poseCheck.body || get(px, py - 1) != Blue || get(px, py + 2) != Blue ||
+            get(X,Y) != Red || get(X,Y-1) != Red || get(X,Y+1) != Red || get(X,Y+2) != Red) {
+            std::fprintf(stderr, "motion swap (%d,%d) old=%06x body=%06x status=%06x shadow=%06x mark=%06x\n",
+                px, py, get(X,Y), get(px,py), get(px,py-1), shadow, get(px,py+2));
+            return false;
+        }
+    }
+#endif
     if (checkLayers || checkRetriedLayers) {
         const auto pixel = [&](int x, int y) {
             const auto* data = static_cast<const unsigned char*>(frame.pixels) + y * frame.pitch;
@@ -841,6 +889,11 @@ struct FixtureFormat final : DSurface {
     }
 };
 
+#if defined(YR_CHECK_SAMPLES)
+#include "motion_region_check.inc"
+#include "motion_tiles_check.inc"
+#include "render_sample_check.inc"
+#endif
 #include "cross_tick_check.inc"
 #if defined(YR_CHECK_CROSS_TICK)
 #include "double_frame_check.inc"
@@ -852,6 +905,7 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
     ViewportCheck viewport = ViewportCheck::None)
 {
     auto& p = display.presenter;
+#if !defined(YR_CHECK_SAMPLES)
     if (!YR::Workers::AllowedHelpers()) {
         CHECK(!crossTick && viewport == ViewportCheck::None); // A synchronous fallback cannot certify the carry path.
 #if defined(YR_CHECK_OBSERVER_VIEW)
@@ -879,6 +933,7 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
         return true;
     }
     CHECK(Dx11Presenter::World_Raster_Enabled());
+#endif
     CHECK(RasterBins::Mode() != RasterBins::PreparationMode::BeforeLogic);
     FixtureFormat::Set565();
     std::unique_ptr<DSurface> storage(DSurface::Create_Memory_Surface(Width, Height));
@@ -969,6 +1024,9 @@ bool CheckWorldOverlap(bool transitionsOnly = false, bool (*changeViewer)() = nu
         Request_Game_Present();
         return true;
     };
+#if defined(YR_CHECK_SAMPLES)
+    if (display.samples.rate) return CheckRenderSamples(seed);
+#endif
     const auto begin = [&]() -> bool {
         // GPU timestamp sample frames are intentionally synchronous. Advance
         // actual draws rather than changing that gate or faking dispatch.
@@ -1908,6 +1966,17 @@ bool Run(bool warp, bool transitionsOnly, bool crossTick, ViewportCheck viewport
         return CheckWorldOverlap(true, nullptr, false, viewport);
     }
 #endif
+#if defined(YR_CHECK_SAMPLES)
+    if (display.samples.rate) {
+        CHECK(display.samples.rate == 120 && p.Uses_Warp() == warp && CheckRenderClock());
+        if (!warp) CHECK(Check_Actor_Samples());
+        pixels.fill(0xf800);
+        Request_Game_Present();
+        Battle(nullptr);
+        CHECK(display.presented && !bad);
+        return CheckWorldOverlap(true);
+    }
+#endif
     if (crossTick) {
         CHECK(p.Uses_Warp() == warp && display.overlap.crossTick && display.overlap.doubleFrame);
         display.overlap.doubleFrame = false; // Exercise the preparation-only baseline first.
@@ -1965,7 +2034,15 @@ int main(int argc, char** argv)
 #else
     constexpr auto viewport = ViewportCheck::None;
 #endif
+#if defined(YR_CHECK_SAMPLES)
+    if (argc != 3 || std::strcmp(argv[2], "--samples")) return 2;
+    SetEnvironmentVariableA("YR_X64_RENDER_HZ", "120");
+    SetEnvironmentVariableA("YR_X64_FRAME_PACING", "1");
+    SetEnvironmentVariableA("YR_X64_ECS_WORKERS", "1");
+#else
     if (!transitionsOnly && !crossTick && viewport == ViewportCheck::None && argc != 2) return 2;
+    SetEnvironmentVariableA("YR_X64_RENDER_HZ", nullptr);
+#endif
     const bool warp = !std::strcmp(argv[1], "warp");
     const bool low = !std::strcmp(argv[1], "power-saving");
     if (!warp && !low && std::strcmp(argv[1], "hardware")) return 2;

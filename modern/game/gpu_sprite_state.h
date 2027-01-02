@@ -25,6 +25,7 @@
 #include "game/terrain_plan.h"
 #include "game/gpu_scene_layers.h"
 #include "game/ecs/actor_layers.h"
+#include "game/ecs/render_motion.h"
 #include "game/gpu_sidebar_hud.h"
 #include "game/sidebar_scale.h"
 #include "display/game_display.h"
@@ -194,7 +195,12 @@ struct ReplayMirror {
 struct ReplaySelection {
     unsigned next{}; // Scratch link valid only while building a dependency page.
     bool selected{};
+    // Fits the alignment gap. The token moves with a retained command,
+    // including compaction for a partial CPU read.
+    std::uint8_t phase{}; // Pre-rounding depth, 255 for a terrain-specific footprint.
+    std::uint16_t motion{};
 };
+static_assert(sizeof(ReplaySelection) == 8);
 
 struct PendingDraw {
     SpriteRasterCommand command;
@@ -544,6 +550,7 @@ struct TerrainBase {
 struct ProducerCommands {
     std::vector<PendingDraw> pending;
     ECS::ActorSources actorSources;
+    std::uint64_t motionTicket{};
     // Non-owning index hints. Revalidate against the current vector on each hit.
     std::array<unsigned, VoxelPose::Buckets> voxelHints{};
     std::vector<SpriteRasterRow> rows;
@@ -615,6 +622,8 @@ struct ProducerCommands {
     void Queue(PendingDraw&& draw)
     {
         draw.afterWorld = localLights.foreground;
+        if (pending.empty()) motionTicket = 0;
+        draw.selection.motion = 0;
         if (const auto* actor = ECS::activeActorDraw) {
             // Preserve the attribution through partial CPU materialization.
             // Foreground passes stay after world lighting even when a nested
@@ -623,6 +632,10 @@ struct ProducerCommands {
             draw.afterWorld |= ECS::AfterWorld(actor->pass);
             if (pending.empty()) actorSources = {};
             actorSources.Include(*actor->source);
+            if (actor->motion && ECS::RenderMotion::active) {
+                draw.selection.motion = actor->motion;
+                ECS::RenderMotion::active->Queue(actor->motion, motionTicket);
+            }
         }
         const auto mode = draw.command.mode;
         if (waterProfile.y >= 0 && draw.command.Can_Reflect() && !Is_Hud_Art(draw.command))
@@ -656,6 +669,7 @@ struct ProducerCommands {
         terrainDestination = nullptr;
         targets = {};
         actorSources = {};
+        motionTicket = 0;
         rows.clear();
         bytes.clear();
         tables.clear();
@@ -1114,6 +1128,23 @@ struct PublishedScene : SceneDrawBuffers, SceneStreams {
 
     HRESULT Submit_Locked(Dx11Presenter& presenter, Rgb565FrameView frame,
         const PauseStorage& pause, PendingWorldRaster* pending);
+
+    ECS::MotionPublication MotionSource() const noexcept
+    {
+        if (hudStart > UINT32_MAX || !publication.Current() || outsideMapping) return {};
+        const auto bounds = World_Rect();
+        return {publication.Owner(), publication.Version(), render.worldEnd, unsigned(hudStart),
+            bounds.left, bounds.top, bounds.right, bounds.bottom};
+    }
+
+    MotionPublication MovingScene() const noexcept
+    {
+        if (auto* motion = ECS::RenderMotion::active) {
+            const auto source = MotionSource();
+            if (motion->Captures(source)) return source;
+        }
+        return {};
+    }
 
     ScenePlaneRect World_Rect() const
     {

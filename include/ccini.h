@@ -78,7 +78,7 @@ class CCINIClass : public INIClass
 		int ReadCCFile(FileClass & file, bool withdigest, bool loadcomments);
 		int Load(FileClass & file, bool withdigest, bool loadcomments = false);
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		void Load_Includes(const char *root);
+		void Load_Includes(const char *root, bool as_defaults = false);
 #endif
 		int Load(Straw & file, bool withdigest, bool loadcomments = false);
 		int Save(FileClass & file, bool withdigest) const;

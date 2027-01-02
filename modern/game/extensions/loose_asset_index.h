@@ -6,6 +6,7 @@
 #include <set>
 class CCINIClass;
 namespace GameExtensions::LooseAssets {
+void MountArchives();
 void Configure(CCINIClass&,bool first);
 struct Less {
     using is_transparent=void;

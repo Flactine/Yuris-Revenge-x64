@@ -5405,7 +5405,8 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 		auto* last=Cargo.Attached_Object();
 		const bool instant=last && !In_Air() && GameExtensions::Counters::Slots::FastTransfer(*this,*last,true);
 		if (Status==INITIAL && instant) {
-			NonPassengerCount=0;
+			if (Locomotion && Locomotion->Is_Moving()) return 10;
+			NonPassengerCount=Class->Gunner && Cargo.How_Many()>1 ? 1 : 0;
 			Status=UNLOADING;
 		}
 #else
@@ -5457,6 +5458,13 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 			break;
 		case UNLOADING:
 			if (Cargo.How_Many() > NonPassengerCount) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				// One visit per rider present on entry. Stop at a blocked exit,
+				// a queued seat or a callback which replenished the hold.
+				bool unloaded=false;
+				int remaining=Cargo.How_Many();
+				do {
+#endif
 				FootClass * passenger = RemoveFirstPassenger();
 				if (passenger != NULL) {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
@@ -5528,6 +5536,9 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 							passenger->Transporter = NULL;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 							passenger->IsInTransport=false;
+							// Custom Unlimbo implementations may bypass TechnoClass::Unlimbo.
+							// Restore the owner only after a successful exit.
+							if (passenger->PassengerOriginalHouse) passenger->Restore_Passenger_Owner();
 #endif
 							if (instant) {
 								passenger->Assign_Destination(NULL,true);
@@ -5553,11 +5564,24 @@ int UnitClass::Do_MISSION_UNLOAD(void)
 						if (Techno_Type_Class()->Gunner) ReceiveGunner(passenger);
 #endif
 						passenger->Hidden();
-					} else if (Techno_Type_Class()->LeaveTransportSound != -1) {
+					} else if (!instant && Techno_Type_Class()->LeaveTransportSound != -1) {
 						VocClass::PlayIndexAtPos(Techno_Type_Class()->LeaveTransportSound, PositionCoord, 0);
 					}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+					if (!placed) break;
+					unloaded=true;
+#endif
 				}
-				if (instant) { Status=INITIAL; return 15; }
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				if (!instant || !passenger || Cargo.How_Many()!=--remaining ||
+					remaining<=NonPassengerCount) break;
+				auto* next=Cargo.Attached_Object();
+				if (!next || !GameExtensions::Counters::Slots::FastTransfer(*this,*next,true)) break;
+				} while (true);
+				if (instant && unloaded && Class->LeaveTransportSound!=-1)
+					VocClass::PlayIndexAtPos(Class->LeaveTransportSound,PositionCoord,0);
+				if (instant) { Status=Cargo.How_Many()<=NonPassengerCount ? CLOSING_DOOR : UNLOADING; return 15; }
+#endif
 			} else {
 				Status = CLOSING_DOOR;
 			}

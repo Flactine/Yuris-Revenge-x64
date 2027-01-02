@@ -58,8 +58,12 @@ namespace NetworkProtocol {
 // C7: player auto-repair, self effects after in-place conversion, and
 // matching underwater attack orders to the selected unit's weapon.
 // C8: armed repair buildings acquire damaged allies out to weapon range.
-// C9: shield clocks, per-target receipt effects and independent AE armor rolls.
-inline constexpr std::int32_t Version = 0x640700C9;
+// C9: moving units unlink their original cell and bridge layer before
+// changing occupancy. This can affect the outcome of a path search.
+// CA: aircraft plans, garrison targeting and immediate passenger transfers.
+// CB: Jumpjet infantry leave barracks for the selected exit or rally point.
+// CC: shield clocks, per-target receipt effects and independent AE armor rolls.
+inline constexpr std::int32_t Version = 0x640700CC;
 
 inline constexpr bool Matches_Build(std::uint32_t build)
 {

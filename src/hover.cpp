@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+#include "game/ecs/render_motion.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/battle_scene.h"
 #endif
@@ -252,6 +255,9 @@ Matrix3DStruct STDMETHODCALLTYPE HoverLocomotionClass::Shadow_Matrix(int *key)
 // FUNCTION: GAMEMD 0x00514310
 boolean STDMETHODCALLTYPE HoverLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	const YR::ECS::RenderMotion::Movement movementStep(LinkedTo);
+#endif
 	if (Is_Moving() && Is_Moving1()) {
 		Motion_AI();
 		if (!LinkedTo->IsActive) {

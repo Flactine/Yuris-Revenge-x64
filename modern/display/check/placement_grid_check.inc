@@ -95,6 +95,39 @@ void Check_Placement_Grid(Scene& scene, HouseClass& owner, TechnoClass& unit)
         tile.IsCursorHere = true;
         tile.Passability = PASSABLE_LAND;
     }
+    // A mouse-held preview is local art. A hidden neighbor, water-only
+    // legality or a missing product for remap must not suppress it.
+    {
+        BuildingTypeClass yard("HUDYARD");
+        yard.BuildupData = shapes;
+        yard.Speed = SPEED_FLOAT;
+        YR_PreviewV1 style{};
+        style.frame = -1;
+        style.remap = 1;
+        style.alpha = 50;
+        const auto oldFog = Scen->Special.IsFogOfWar;
+        Scen->Special.IsFogOfWar = true;
+        Map[east].IsFogged = true;
+        Map[south].IsMapped = false;
+        Point2D anchor;
+        Require(camera.Coord_To_Pixel(entry.Center_Coord(), anchor), "yard cursor in viewport");
+        for (auto land : {LAND_WATER, LAND_CLEAR}) {
+            const auto saved = entry.Land;
+            entry.Land = land;
+            Check_Plan_Replay(scene, unit, [&] {
+                Draw_Shape(*LogicalSurface, *NormalDrawer, shapes, shapes->Get_Count()/2-1, anchor, Window,
+                    ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_NONZERO_ALPHA|SHAPE_TRANSLUCENT50));
+            }, [&] { marker([&] { Draw_Cursor_Image(camera, yard, origin, style); }); });
+            entry.Land = saved;
+        }
+        Reset_Plan_Surface();
+        Draw_Cursor_Image(camera, yard, Cell(-1,8), style);
+        Require(Plan_Surface_Empty(), "invalid cursor origin is clipped");
+        Map[east].IsFogged = false;
+        Map[south].IsMapped = true;
+        Scen->Special.IsFogOfWar = oldFog;
+        yard.BuildupData = nullptr;
+    }
     Map[east].Height = 1;
     Map[south].IsFoundationCopyHere = true;
     entry.Ramp = 2;

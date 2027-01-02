@@ -20,6 +20,7 @@
 #include "settlement_api.h"
 #include "unit_policy.h"
 #include "yrpp_b2_plans.h"
+#include "yrpp_b2_gate.h"
 #include "yrpp_b3_plans.h"
 #include "control_policy.h"
 #include "unit_runtime.h"
@@ -336,10 +337,16 @@ uint32_t CounterReplayMask() {
         (1u<<YR_CT_DAMAGE)|(1u<<YR_CT_HEAL)|(1u<<YR_CT_REBATE)|
         (1u<<YR_CT_ACTION)|(1u<<YR_CT_KILL)|(1u<<YR_CT_QUOTE);
 }
-bool Offline() {
-    // Separate services without replay/network manifests remain offline-only.
-    return !Session.Play && !Session.Record && !YR::Spawn::Replay::Playing() &&
+bool SinglePlayer() {
+    return !Session.Play && !Session.Record &&
         (Session.Type == GAME_NORMAL || Session.Type == GAME_SKIRMISH);
+}
+bool Offline() {
+    return SinglePlayer() && !YR::Spawn::Replay::Playing();
+}
+bool LocalRuleMode() {
+    using namespace YR::Spawn::Replay;
+    return SinglePlayer() && (!Playing() || playback == Playback::Offline);
 }
 
 // Bind local hotkeys once on scenario start or restore. Keep the player
@@ -388,6 +395,14 @@ const YR_IniKeysV1* IniKeys() noexcept {
     return &api;
 }
 bool OfflineSession() noexcept { return Offline(); }
+bool LocalRulesSession() noexcept {
+    if (!LocalRuleMode()) return false;
+    // During early INI reads the launcher may already know the lobby while
+    // Session.Type still describes a local game. Never opt a peer into local rules.
+    const auto* cfg=YR::Spawn::Current();
+    return !cfg || B2::LauncherAllowed(cfg->mode==YR::Spawn::Mode::Network,
+        cfg->replayFile[0]!=0,YR::Spawn::Replay::Playing());
+}
 bool CounterReplayActive() noexcept {
     return counterRevision && counterRevision==GameModule().ServiceRevision() &&
         Modules::Coordinated();
@@ -411,7 +426,7 @@ bool LiftRulesActive() noexcept {
         Modules::SharedRulesConfirmed());
 }
 bool RulesActive() noexcept {
-    return revision && revision == GameModule().ServiceRevision() && Offline();
+    return revision && revision == GameModule().ServiceRevision() && LocalRuleMode();
 }
 bool QueueBuildings() noexcept {
     return queueBuildings && RulesActive();
@@ -530,7 +545,7 @@ static bool HaveTypeRules() {
     if (Modules::NeedsTypes() || Phase3Rules::Available()) return true;
     if (Interceptors()) return true;
     // Standalone providers share the scenario pass. BeginRules gates the
-    // pass before binding any offline service, including launcher recording.
+    // pass before binding any local service.
     if (const auto* p=B3::UnitOverride(true); p && (p->bind || p->decide)) return true;
     if (const auto* p=Policies::Tail<YR_UnitPlansV1>(YR_UNIT_POLICY_SERVICE);
         p && p->semantics==1 && (p->bind || p->decide)) return true;
@@ -616,7 +631,7 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
     if (policy) MapRules::Configure(ConfigView::Map(config.context));
     // Share the existing type pass without enabling legacy offline services.
     const bool coordinated=Modules::NetworkState() && Modules::NeedsTypes() && !Session.Play && !Session.Record;
-    if (!Offline()) {
+    if (!LocalRulesSession()) {
         if (YR::Spawn::Replay::Playing()) {
             if (BeginSharedRules(config,YR::Spawn::Replay::PlayingNetwork())) return true;
         } else if (Session.Type==GAME_IPX) {
@@ -625,11 +640,20 @@ bool BeginRules(const YR_SidebarConfigV2& config) {
         }
         return policy || (coordinated && (Session.Type==GAME_IPX || YR::Spawn::Replay::Playing()));
     }
-    // Launcher recording has its own switch. Decide before the first order,
-    // even though its writer only opens later in scenario initialization.
-    if (const auto* cfg = YR::Spawn::Current(); cfg && cfg->recordReplay && cfg->mode != YR::Spawn::Mode::Load) {
-        if (coordinated) BindPlayerInput(config);
-        return BeginSharedRules(config) || policy || coordinated;
+    // The YRRP writer is an observer. Bind once, with the same configuration
+    // and type pass for ordinary play, capture and revision 5 playback.
+    const auto* launch=YR::Spawn::Current();
+    if (Modules::NetworkState() && (YR::Spawn::Replay::Playing() ||
+        (launch && launch->recordReplay && launch->mode!=YR::Spawn::Mode::Load))) {
+        // Full bindings can read typed INI values directly, outside CounterView.
+        // Use the engine's cached IDs once per bind, never per type or frame.
+        // Player UI choices must not participate in the simulation digest.
+        CP::Mix(0x4C4F4305u);
+        CP::Mix(RuleINI ? uint32_t(RuleINI->Get_Unique_ID()) : 0);
+        CP::Mix(uint32_t(RulesClass::Get_Art_Unique_ID()));
+        CP::Mix(uint32_t(RulesClass::Get_AI_Unique_ID()));
+        const auto* map=ConfigView::Map(config.context);
+        CP::Mix(map ? uint32_t(map->Get_Unique_ID()) : 0);
     }
     if (!HaveTypeRules()) {
         // Event-only providers need the session guard, not a type registry pass.

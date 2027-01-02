@@ -74,6 +74,7 @@
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/airport.h"
 #include "game/extensions/airport_exit.h"
+#include "jumpjet.h"
 #include "game/engine_production.h"
 #include "game/production_index.h"
 #include "game/ecs/house_grid.h"
@@ -5579,6 +5580,12 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						FootClass * foot = (FootClass *)base;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (Class->ToBuild==RTTI_INFANTRYTYPE) PlayFactoryExit(*this,base,true);
+						// A fresh jet has no Move_To. A tether alone cannot start ascent,
+						// and the ascent notice would scatter it off the chosen exit.
+						const auto* productType=base->Techno_Type_Class();
+						auto* jet=base->Fetch_RTTI()==RTTI_INFANTRY && productType->JumpJet &&
+							!productType->Teleporter && !Class->IsHospital && !Class->IsArmory
+							? JumpjetLocomotionClass::From(foot->Locomotion) : nullptr;
 						// Fresh infantry have no NavCom. Always give walkers the first
 						// leg out of the building. ArchiveTarget holds the optional
 						// rally point for FootClass to resume after reaching the exit.
@@ -5611,6 +5618,23 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 							}
 						}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (jet) {
+							auto* destination=base->Fetch_Archive_Target();
+							if (!destination) destination=&Map[cell];
+							const bool human=House->Is_Human_Player();
+							if (human) base->Assign_Archive_Target(nullptr);
+							if (destination->Center_Coord().As_Cell()!=foot->Get_Cell()) {
+								if (human) base->QueueMission(MISSION_MOVE,false);
+								base->Assign_Destination(destination,true);
+							} else {
+								// Infantry ignores a destination in its own cell. Start the
+								// normal climb explicitly, including BalloonHover on arrival.
+								if (human) base->QueueMission(MISSION_GUARD,false);
+								jet->Take_Off_Here();
+							}
+						} else
+#endif
 						if (Transmit_Message(RADIO_HELLO, base) == RADIO_ROGER) {
 							Transmit_Message(RADIO_UNLOAD, base);
 						}
@@ -9369,6 +9393,9 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (IsAbsorbAllowed() && Passenger_Cargo().How_Many() > 0) {
+		const bool fastExit=GameExtensions::Modules::Movement(*Class,YR_MOVE_BUILDING_EXIT,0)!=0;
+		int remaining=Passenger_Cargo().How_Many();
+		do {
 		FootClass * passenger = Passenger_Cargo().Detach_Object();
 		const YR::Common::Engine::UnloadScope unloading(passenger);
 #else
@@ -9448,8 +9475,14 @@ int BuildingClass::Do_MISSION_UNLOAD(void)
 				Cargo.Attach(passenger);
 #endif
 				passenger->Hidden();
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+				break;
+#endif
 			}
 		}
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		} while (fastExit && --remaining>0 && Passenger_Cargo().How_Many()==remaining);
+#endif
 		return(Current_Mission_Control().Normal_Delay() + Random_Pick(0, 2));
 	}
 
@@ -13256,7 +13289,9 @@ off:
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 void AresSensorCoverage(Cell center, int radius, HousesType house, bool add, bool disguise)
 {
-	if (unsigned(house) >= 24 || radius <= 0) return;
+	// Delete_All_Objects retires the whole cell array. Earlier objects may
+	// already be gone and no sensor state survives this pass.
+	if (YR::Common::Engine::MapDisposal::Active() || unsigned(house) >= 24 || radius <= 0) return;
 	const int extent = radius > MAP_CELL_W + MAP_CELL_H ? MAP_CELL_W + MAP_CELL_H : radius;
 	const int x0 = MAX(0, center.X - extent + 1), x1 = MIN(int(MAP_CELL_W), center.X + extent);
 	const int y0 = MAX(0, center.Y - extent + 1), y1 = MIN(int(MAP_CELL_H), center.Y + extent);

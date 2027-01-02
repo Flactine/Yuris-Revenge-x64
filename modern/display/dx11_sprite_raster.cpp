@@ -2,6 +2,7 @@
 #include "vxl_benchmark.h"
 #include "vxl_benchmark_gpu.h"
 #include "dx11_sprite_raster.h"
+#include "motion_bins.h"
 #include "rle_blend.h"
 #include "scene_color.h"
 #include "voxel_pose.h"
@@ -161,19 +162,32 @@ StructuredBuffer<uint> source888 : register(t17);
 // words remain the native-color destination in either high-color variant.
 RWStructuredBuffer<uint> receivers : register(u7);
 StructuredBuffer<uint> surfaceNormals : register(t20);
-uint Receiver(uint offset) { return offset + ((nativePlanes & 16384u) ? width*height : 0u); }
-uint Ground(uint offset) { return Receiver(offset) + ((nativePlanes & 2048u) ? 2u : 1u)*width*height; }
+#ifdef YR_MOTION_TILES
+static uint motionBias = 0;
+// The TMP history is not bound during a detached page replay.
+uint ReceiverPitch() { return terrainBytes; }
+#else
+uint ReceiverPitch() { return width*height; }
+#endif
+uint Receiver(uint offset) { return offset + ((nativePlanes & 16384u) ? ReceiverPitch() : 0u); }
+uint Ground(uint offset) { return Receiver(offset) + ((nativePlanes & 2048u) ? 2u : 1u)*ReceiverPitch(); }
+// A replayable native scene keeps two public shadow words separate from
+// the original strongest contributions. Sparse pages hold just raw inputs.
+uint LightPair(uint offset) { return Ground(offset) + ((nativePlanes & 65536u) ? 4u : 2u)*ReceiverPitch(); }
 void ResetLights(uint offset) {
-    uint pixels = width*height;
+    uint pixels = ReceiverPitch();
     if (nativePlanes & 2048u) receivers[Receiver(offset)+pixels] = 0u;
     if (nativePlanes & 8192u) {
-        uint at = Ground(offset) + 2u*pixels;
+        uint at = LightPair(offset);
         receivers[at] = 0u;
         receivers[at + 2u*pixels] = 0u;
     }
 }
 uint SurfaceNormal(Command cmd, uint offset) {
     if (!(nativePlanes & 32768u)) return 0u;
+#ifdef YR_MOTION_TILES
+    offset += motionBias;
+#endif
     uint2 xy = uint2(offset%width,offset/width) - uint2(cmd.x,cmd.y) + uint2(cmd.voxelX,cmd.voxelY);
     [unroll] for (uint k = 3; k > 0; --k) {
         uint at = cmd.voxelSlot*9u + 3u*(k-1u);
@@ -252,6 +266,11 @@ void Emission(uint offset, uint color, float strength, float transmission, bool 
 // concurrent row scatter and cannot be mistaken for a valid screen row.
 void CoverWater(uint offset) {
     if (!(nativePlanes & 16u)) return;
+#ifdef YR_MOTION_TILES
+    // Sparse pages have a mirror hash, not a per-pixel saved-color plane.
+    // Mask the covered donor instead of storing color over a hash bucket.
+    waterPlane[offset] = 0u;
+#else
     uint tag = waterPlane[offset];
     if (!(nativePlanes & 32u) || !tag || (tag & 0xe0000000u)) {
         waterPlane[offset] = 0u;
@@ -265,6 +284,7 @@ void CoverWater(uint offset) {
         InterlockedExchange(reflectionRows[offset], color | 0x80000000u, ignored);
         waterPlane[offset] = tag | 0x08000000u;
     }
+#endif
 }
 
 void BlockBloom(uint offset, float transmission, bool covered = false) {
@@ -280,7 +300,49 @@ void BlockBloom(uint offset, float transmission, bool covered = false) {
     }
 }
 
+#ifdef YR_MOTION_TILES
+// Each group owns exactly one 16x8 native command bin. Its UAV page is
+// dense; depth tests, alpha reads and illumination use world coordinates.
+StructuredBuffer<uint4> motionLists : register(t21);
+StructuredBuffer<int2> motionOffsets : register(t22);
+StructuredBuffer<uint4> voxelCrops : register(t23);
+StructuredBuffer<uint> savedIndices : register(t24);
+
+// One group per outgoing VXL slot. Pack four adjacent palette indices per
+// word. The unioned crop includes the shadow taps and stays inside 256x256.
+[numthreads(64, 1, 1)]
+void KeepMotionVoxels(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
+    uint4 crop = voxelCrops[voxelBase + group.x];
+    // Re-entering an earlier range cannot change its projections. Copy each
+    // slot at most once, even if successive windows partially overlap.
+    if (!crop.y || (crop.z >> 16u) != threadOrigin.x) return;
+    uint src = group.x * 65536u + crop.x;
+    for (uint i = lane; i < crop.y * (crop.z & 65535u); i += 64u) {
+        uint at = src + (i / crop.y) * 256u + (i % crop.y) * 4u;
+        uint4 ink = uint4(projected[at], projected[at+1u], projected[at+2u], projected[at+3u]) & 255u;
+        warpSnapshot[crop.w + i] = ink.x | (ink.y << 8u) | (ink.z << 16u) | (ink.w << 24u);
+    }
+}
+void AddMirror(uint pixel, uint row) {
+    // Only sparse reflected destinations are writable. The full-resolution
+    // native mirror remains read-only. A crowded bucket omits a glint.
+    uint key = pixel + 1u;
+    uint slot = (key * 0x9e3779b9u) & terrainRows;
+    [allow_uav_condition] for (uint n = 0u; n < 6u; ++n) {
+        uint at = ((slot + n) & terrainRows) * 2u;
+        uint prior;
+        InterlockedCompareExchange(reflectionRows[at], 0u, key, prior);
+        if (!prior || prior == key) {
+            InterlockedMax(reflectionRows[at + 1u], row);
+            break;
+        }
+    }
+}
+#endif
 uint SceneAlpha(uint offset) {
+#ifdef YR_MOTION_TILES
+    offset += motionBias;
+#endif
     if (nativePlanes & 4u) return 127u;
     if (nativePlanes & 1u) return baseAlpha.Load(int3(offset % width, offset / width, 0));
     return alphas[offset];
@@ -678,7 +740,11 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
                                 (index >= 192u && index <= 199u) ? 2u : 0u;
                     if (SceneAlpha(offset) > 0u) tag = 0x10000000u | (id << 2u) | kind;
                 } else {
-                    int y = int(offset / width);
+                    uint worldOffset = offset;
+#ifdef YR_MOTION_TILES
+                    worldOffset += motionBias;
+#endif
+                    int y = int(worldOffset / width);
                     int distance = command.y + int((command.tint >> 16) & 32767u) - y;
                     int wall = 224, shift = 0;
                     uint buildingHeight = 0;
@@ -686,7 +752,7 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
                     // isometric foundation. Do not fold the roof into the lake.
                     if (!ordered && command.voxelSlot == 0xffffffffu && (command.voxelY >> 24)) {
                         int tip = asint(command.voxelY << 20) >> 20;
-                        int dx = int(offset - uint(y) * width) - command.x - tip;
+                        int dx = int(worldOffset - uint(y) * width) - command.x - tip;
                         int cells = int((command.voxelY >> (dx < 0 ? 12 : 18)) & 63u);
                         int rise = min(abs(2 * dx + 1) / 4, cells * 15);
                         distance -= rise;
@@ -705,7 +771,11 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
                     int mirror = y + 2 * distance + 1 - shift;
                     if (distance >= 0 && distance < wall && mirror < int(height) && SceneAlpha(offset) > 0) {
                         tag = (uint(mirror) + 1u) | buildingHeight;
+#ifdef YR_MOTION_TILES
+                        AddMirror(worldOffset + uint(mirror - y) * width, uint(y) + 1u);
+#else
                         InterlockedMax(reflectionRows[offset + uint(mirror - y) * width], uint(y) + 1u);
+#endif
                     }
                 }
             }
@@ -736,7 +806,7 @@ bool CompositePixel(Command command, uint id, uint offset, uint index, int z, ui
                 uint detail = facadeHeight ? ((command.lightStride >> 16u) & 32767u) |
                     (((command.lightStride >> 13u) & 3u) << 15u) : 0u;
                 [branch] if (command.mode == VoxelMode) detail = SurfaceNormal(command, offset);
-                receivers[at + width*height] = detail;
+                receivers[at + ReceiverPitch()] = detail;
             }
             receivers[Receiver(offset)] = visible ? sampleKind : 0u;
             ResetLights(offset);
@@ -1012,7 +1082,7 @@ void Illuminate(Command cmd, uint column, uint y, uint offset) {
     // The worker owns the whole per-pixel command list. No light list,
     // command bounds, source coordinates or hidden pixels cross the ABI.
     [branch] if (nativePlanes & 2048u) {
-        uint pixels = width*height;
+        uint pixels = ReceiverPitch();
         uint i = pixels + Receiver(offset);
         uint3 prior = (receivers[i] >> uint3(20,10,0)) & 1023u;
         uint3 contribution = min(1023u, uint3(light*256.0 + 0.5));
@@ -1020,7 +1090,7 @@ void Illuminate(Command cmd, uint column, uint y, uint offset) {
         receivers[i] = (sum.r << 20) | (sum.g << 10) | sum.b;
         [branch] if (nativePlanes & 8192u) {
             // Keep only the two strongest point/nearest segment samples.
-            uint top = Ground(offset) + 2u*pixels;
+            uint top = LightPair(offset);
             uint second = top + 2u*pixels;
             uint score = contribution.r + contribution.g + contribution.b;
             uint3 other = (receivers[second] >> uint3(20,10,0)) & 1023u;
@@ -1049,6 +1119,21 @@ void Illuminate(Command cmd, uint column, uint y, uint offset) {
 #endif
 }
 
+uint VoxelIndex(uint source) {
+#ifdef YR_MOTION_TILES
+    // A motion address names the global slot, not the final window's slot.
+    uint slot = source >> 16u;
+    [branch] if (slot - voxelBase >= terrainTables) {
+        uint4 crop = voxelCrops[slot];
+        uint at = (source & 65535u) - crop.x;
+        uint packed = savedIndices[crop.w + (at >> 8u) * crop.y + ((at >> 2u) & 63u)];
+        return (packed >> ((at & 3u) * 8u)) & 255u;
+    }
+    source -= voxelBase * 65536u;
+#endif
+    return projected[source] & 255u;
+}
+
 // Projected VXL retains its live HVA pose. Sample only this 256x256
 // slot, including when the visible rectangle is clipped at the screen.
 uint SunVoxel(uint source, int radius) {
@@ -1057,7 +1142,7 @@ uint SunVoxel(uint source, int radius) {
     [loop] for (int j=-radius; j<=radius; ++j) {
         [loop] for (int i=-radius; i<=radius; ++i) {
             if (all(uint2(p+int2(i,j))<256u))
-                sum += (projected[source+j*256+i]&255u)*uint((radius+1-abs(i))*(radius+1-abs(j)));
+                sum += VoxelIndex(source+j*256+i)*uint((radius+1-abs(i))*(radius+1-abs(j)));
         }
     }
     uint side = uint(radius+1);
@@ -1436,7 +1521,7 @@ void StoreTerrain(uint offset, uint alpha, uint tag, bool world, uint geometry) 
         if (nativePlanes & 4096u) {
             uint at = Ground(offset);
             receivers[at] = revealed && kind ? kind | (geometry & 0x00ff0000u) : 0u;
-            receivers[at + width*height] = 0u;
+            receivers[at + ReceiverPitch()] = 0u;
         }
         ResetLights(offset);
     }
@@ -1590,12 +1675,40 @@ void RasterizeTerrain(uint3 thread : SV_DispatchThreadID) {
 #endif
 
 void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
+#ifdef YR_MOTION_TILES
+    uint4 page = motionLists[thread.z];
+    if (!thread.x && !thread.y)
+        warpSnapshot[(page.y / 8u) * binsX + page.x / 16u] = thread.z + 1u;
+    uint pageRow = thread.z * 128u + thread.y * 16u;
+    thread.xy += uint2(page.x / spanWidth, page.y);
+#else
     thread.xy += threadOrigin;
+#endif
     uint firstX = thread.x * spanWidth;
     if (firstX >= width || thread.y >= height) return;
 
     uint lastX = min(firstX + spanWidth, width);
+#ifdef YR_MOTION_TILES
+    uint scanline = pageRow - page.x;
+    motionBias = thread.y * width - scanline;
+    for (uint clearX = firstX; clearX < lastX; ++clearX) {
+        uint local = scanline + clearX;
+        if (worldEnd) {
+            BlockReceiver(local);
+            ResetLights(local);
+            if (nativePlanes & 4096u) {
+                uint at = Ground(local);
+                receivers[at] = 0u;
+                receivers[at + ReceiverPitch()] = 0u;
+            }
+        }
+        if (nativePlanes & 128u) sunPlane[local] = 0u;
+        if (nativePlanes & 16u) waterPlane[local] = 0u;
+        if (nativePlanes & 8u) emissionPlane[local] = 0u;
+    }
+#else
     uint scanline = thread.y * width;
+#endif
     // Each thread owns its entire span, even when its command bin is empty.
     // Restore the new frame under moving sprites before any depth tests.
 #ifdef YR_INDEXED_888
@@ -1639,10 +1752,48 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
             else end = middle;
         }
     }
+#ifdef YR_MOTION_TILES
+    // Merge the sorted moving runs with this bin's immutable static list.
+    // Consume ties once. Source-only pixels disappear, and commands entering
+    // a new tile are still tested at their exact native drawing ordinal.
+    uint nextRun = page.z;
+    uint4 run = motionLists[nextRun];
+    uint moving = run.x;
+    uint original = 0u;
+    [loop] while (original < bin.y || nextRun < page.w) {
+        uint stored = 0xffffffffu;
+        if (original < bin.y) stored = binIndices[bin.x + original];
+        uint commandIndex = min(stored, moving);
+        if (commandIndex >= commandEnd) break;
+        if (stored == commandIndex) ++original;
+        Command command = commands[commandIndex];
+        int depthDelta = 0;
+        if (moving == commandIndex) {
+            int2 delta = motionOffsets[run.z];
+            command.x += delta.x;
+            command.y += delta.y;
+            uint phase = (run.w >> ((commandIndex - run.x) * 2u)) & 3u;
+            // The raw depth is scroll - screenY + adjustment. The two
+            // sloped gradients round it down before stepping the rows.
+            depthDelta = phase ? ((int(phase) - 1 - delta.y + 33) / 3 * 3 - 33) : -delta.y;
+            if (command.shadeOffset == 0xffffffffu && command.baseZ == -1 && !command.depthWrite)
+                depthDelta = 0;
+            if (++moving == run.y) {
+                ++nextRun;
+                moving = 0xffffffffu;
+                if (nextRun < page.w) {
+                    run = motionLists[nextRun];
+                    moving = run.x;
+                }
+            }
+        }
+#else
     for (uint i = begin; i < bin.y; ++i) {
         uint commandIndex = binIndices[bin.x + i];
         if (commandIndex >= commandEnd) break;
         const Command command = commands[commandIndex];
+        const int depthDelta = 0;
+#endif
         uint row = thread.y - uint(command.y);
         uint x = uint(command.x);
         uint end = min(x + uint(command.width), lastX);
@@ -1783,20 +1934,24 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                         if (!projectedVoxel) {
                             index = ReadByte(data.rleOffset + (column - x));
                         } else {
-                            uint source = (command.voxelSlot - voxelBase) * 65536u + (command.voxelY + row) * 256u + command.voxelX;
+                            uint slot = command.voxelSlot;
+#ifndef YR_MOTION_TILES
+                            slot -= voxelBase;
+#endif
+                            uint source = slot * 65536u + (command.voxelY + row) * 256u + command.voxelX;
                             source += column - x;
                             uint radius = command.mode == ShadowMode ? ((command.tint >> 25) & 3u) : 0u;
                             [branch] if (radius) {
                                 // Skip the entire filter kernel under a nearer surface.
-                                int shadowZ = data.baseZ;
+                                int shadowZ = data.baseZ + depthDelta;
                                 if (rawEffect && data.depthOffset != 0xffffffffu)
                                     shadowZ -= int(ReadByte(data.depthOffset + column - x));
                                 if (shadowZ >= int(colorDepth[scanline + column] >> 16)) continue;
                                 index = SunVoxel(source,int(radius));
-                            } else index = projected[source] & 255u;
+                            } else index = VoxelIndex(source);
                         }
                         if (index == 0u) continue;
-                        int z = data.baseZ;
+                        int z = data.baseZ + depthDelta;
                         if (rawEffect && data.depthOffset != 0xffffffffu)
                             z -= int(ReadByte(data.depthOffset + column - x));
                         if (!Composite(command, commandIndex, scanline + column, index, z,
@@ -1829,11 +1984,11 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
                             continue;
                         }
                         if (column >= keptBegin) {
-                            int z = data.baseZ;
+                            int z = data.baseZ + depthDelta;
                             if (hasDepthShape) {
                                 int depth = int(ReadByte(data.depthOffset + column - decodedX));
                                 if (depth >= 128) depth -= 256;
-                                z = command.baseZ - depth;
+                                z = command.baseZ + depthDelta - depth;
                             }
                             uint dest = column - cut;
                             if (!Composite(command, commandIndex, scanline + dest, index, z,
@@ -1846,6 +2001,15 @@ void RasterSpan(uint3 thread, uint spanWidth, bool mixed = false) {
         }
     }
 }
+
+#ifdef YR_MOTION_TILES
+[numthreads(4, 8, 1)]
+#ifdef YR_INDEXED_888
+void RasterMotion888(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 4u); }
+#else
+void RasterMotion(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 4u); }
+#endif
+#endif
 
 [numthreads(8, 8, 1)]
 void Rasterize(uint3 thread : SV_DispatchThreadID) { RasterSpan(thread, 16u); }
@@ -2650,7 +2814,7 @@ template<class Index>
 bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& bins,
     std::vector<Index>& indices, std::vector<ScenePass>* passes, SceneWork& trailing, ProjectionRange range,
     bool atlas, UINT terrainEnd, UINT hudBegin, bool reuse, RasterBins::Footprint* record,
-    RasterBins::Preparation& preparation)
+    RasterBins::Preparation& preparation, MotionProjections* archive)
 {
     SceneWork::Candidates candidate{};
     trailing = {};
@@ -2660,10 +2824,13 @@ bool BuildCommandBins(const SpriteRasterInput& input, std::vector<CommandBin>& b
         if (passes && command.voxelSlot != SpriteRasterCommand::NoVoxel && !range.Contains(command.voxelSlot)) {
             range = NextProjections(input.voxels, command.voxelSlot);
             if (!range.count) return false;
+            if (archive) archive->Switch(range.first, range.count);
             passes->push_back({i, trailing, range});
             candidate = {};
             trailing = {};
         }
+        if (archive && command.voxelSlot != SpriteRasterCommand::NoVoxel)
+            archive->Include(command);
         if (passes && (command.Ordered_RLE() || Is_Warp(command.mode) || Is_Scene_Effect(command.mode) ||
             command.mode == SceneRasterMode::DepthAntialiasLine || command.mode == SceneRasterMode::Chrono)) {
             passes->push_back({i, trailing});
@@ -3239,8 +3406,11 @@ bool CompileSpriteProgram(const char* entry, ID3DBlob** code)
     std::string source;
     try {
         source = TerrainPixelHlsl;
+        if (!std::strcmp(entry, "RasterMotion") || !std::strcmp(entry, "RasterMotion888") ||
+            !std::strcmp(entry, "KeepMotionVoxels"))
+            source += "\n#define YR_MOTION_TILES 1\n";
         if (!std::strcmp(entry, "RasterizeTerrain888")) source += "\n#define YR_TERRAIN_888 1\n";
-        if (!std::strcmp(entry, "Rasterize888") || !std::strcmp(entry, "RasterAntialias888") ||
+        if (!std::strcmp(entry, "RasterMotion888") || !std::strcmp(entry, "Rasterize888") || !std::strcmp(entry, "RasterAntialias888") ||
             !std::strcmp(entry, "RasterizeHud888") || !std::strcmp(entry, "RasterizeFine888") ||
             !std::strcmp(entry, "RasterizeSprites888") || !std::strcmp(entry, "RasterizeVehicles888") ||
             !std::strcmp(entry, "RasterizeBlends888") || !std::strcmp(entry, "RasterizeMixed888") ||
@@ -3396,6 +3566,36 @@ struct Dx11SpriteRaster::State {
         UINT capacity = 0;
         bool ready = false;
     } light, water, reflection, sun, overlay;
+    struct MotionRaster {
+        MotionPublication source{};
+        BatchConstants base{};
+        ID3D11DeviceContext* immediate{}; // Identity only, never dereferenced.
+        ComPtr<ID3D11ShaderResourceView> resources[21];
+        ComPtr<ID3D11ComputeShader> shaders[2];
+        bool indexed{}, live{};
+        std::uint64_t ticket{};
+        MotionBins layout;
+        MotionProjections archive;
+        InputBuffer lists, offsets, crops;
+        AuxiliaryPlane indices;
+        ComPtr<ID3D11ComputeShader> preserve;
+        bool PrepareArchive(State& batch, ID3D11DeviceContext& context);
+        void Preserve(State& batch, ID3D11DeviceContext& context, const BatchConstants& constants,
+            unsigned window, UINT slots) const;
+        AuxiliaryPlane pages, normal, high, water, light, sun, prior, mirrors, origins;
+
+        void Retire() noexcept
+        {
+            if (source) for (auto& view : resources) view.Reset();
+            immediate = nullptr;
+            source = {};
+            live = false;
+            ticket = 0;
+        }
+        MotionTiles Draw(State& batch, ID3D11DeviceContext& context, SceneMotion frame,
+            float fraction, MotionResult& info);
+    };
+    std::unique_ptr<MotionRaster> motion;
     Dx11WorldPlanes visible;
     std::unique_ptr<Dx11SurfaceNormals> normalCache;
     InputBuffer normalStream;
@@ -3816,7 +4016,7 @@ struct Dx11SpriteRaster::State {
 
     bool EnsureInputs(ID3D11DeviceContext& context, const SpriteRasterInput& input, bool split, ProjectionRange range,
         bool atlas, UINT terrainEnd, UINT hudBegin, bool reuse, RasterBins::Footprint* record,
-        RasterBins::Preparation& preparation)
+        RasterBins::Preparation& preparation, MotionProjections* archive)
     {
         // Each width owns a lazily allocated buffer pair so crossing the limit
         // repeatedly cannot cause a reallocation every frame.
@@ -3827,7 +4027,7 @@ struct Dx11SpriteRaster::State {
 #endif
             const auto build = [&](auto& indices) {
                 return BuildCommandBins(input, cpuBins, indices.cpu, split ? &passes : nullptr, trailing, range,
-                    atlas, terrainEnd, hudBegin, reuse, record, preparation);
+                    atlas, terrainEnd, hudBegin, reuse, record, preparation, archive);
             };
             const bool ok = narrow ? build(narrowIndices) : build(wideIndices);
 #if defined(YR_MODERN_BUILD) && defined(YR_X64_DX11)
@@ -3981,13 +4181,16 @@ struct Dx11SpriteRaster::State {
     }
 };
 
+#include "dx11_motion_raster.inc"
+
 Dx11SpriteRaster::Dx11SpriteRaster() = default;
 Dx11SpriteRaster::~Dx11SpriteRaster() = default;
 
 Dx11SpriteRaster::ExtensionViews Dx11SpriteRaster::Extension_Views() const noexcept
 {
     if (!state || !state->visible.ready || !state->extension || !state->extension->Current()) return {};
-    return {state->visible.view.Get(), state->visible.high.Get()};
+    const auto& rendered = state->extension->Output(state->visible);
+    return {rendered.view.Get(), rendered.high.Get()};
 }
 
 void Dx11SpriteRaster::Extension_Presented() noexcept
@@ -4067,6 +4270,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             ColorStatus888::Pending : ColorStatus888::MissingTable;
     }
     if (state) {
+        if (state->motion) state->motion->Retire();
         state->light.ready = state->water.ready = state->reflection.ready = false;
         state->visible.ready = false;
         state->bloomVisibility.Reset();
@@ -4136,7 +4340,8 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
         !CreateRasterProgram<false>(device, "OrderedRLE", batch.orderedRleShader.GetAddressOf()))
         return fail(RasterFailure::Shader);
     const bool specialPass = orderedRle || chrono;
-    const bool split = specialPass || warpPixels || hasAA || initial.count != input.voxels.size();
+    const bool multi = initial.count != input.voxels.size();
+    const bool split = specialPass || warpPixels || hasAA || multi;
     // A split only pays for broad terrain coverage. Keep sparse updates,
     // non-native replays and shader-creation failures on the combined path.
     UINT terrainEnd = 0;
@@ -4171,7 +4376,26 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     }
     const bool reuseBins = effects.layout && !effects.staged;
     auto* record = reuseBins ? nullptr : batch.binLayout.Begin(input.commands.size());
-    if (!batch.EnsureInputs(context, input, split, initial, atlas, terrainEnd, count, reuseBins, record, preparation))
+    // Only collect optional motion metadata for a fully mapped native scene.
+    // Failure here never cancels its ordinary render. Reuse the ordered bin
+    // walk for VXL crops; the last projection window remains resident.
+    const auto& world = input.planes.world;
+    const auto& keep = input.planes.keepColor;
+    State::MotionRaster* sampler{};
+    if (input.motion && input.planes.color && !input.planes.pausePixels && !input.planes.pauseArea.Area() &&
+        (!keep.Area() || keep.left >= world.right || keep.right <= world.left ||
+            keep.top >= world.bottom || keep.bottom <= world.top) &&
+        input.motion.hudBegin <= input.commands.size() && input.motion.worldEnd >= terrainEnd &&
+        world == ScenePlaneRect{input.motion.left, input.motion.top, input.motion.right, input.motion.bottom} &&
+        world.right <= input.width && world.bottom <= input.height) {
+        if (!batch.motion) batch.motion.reset(new (std::nothrow) State::MotionRaster);
+        if (batch.motion && batch.motion->archive.Begin(multi ? input.voxels.size() : 0)) {
+            sampler = batch.motion.get();
+            sampler->layout.barriers.Reset(input.width, input.height);
+        }
+    }
+    if (!batch.EnsureInputs(context, input, split, initial, atlas, terrainEnd, count, reuseBins, record, preparation,
+            sampler && multi ? &sampler->archive : nullptr))
         return fail(RasterFailure::Inputs);
     if (!batch.EnsureWarpSnapshot(warpPixels)) return fail(RasterFailure::WarpSnapshot);
     if (input.radar && !batch.radar.Prepare(device, context, *input.radar)) return fail(RasterFailure::Radar);
@@ -4301,7 +4525,6 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     // expose the unused tail of an older (possibly different player's) view.
     bool admitted = false;
     const auto* render = input.render;
-    const auto& world = input.planes.world;
     if (render && render->count && render->worldEnd && render->worldEnd <= input.commands.size() &&
         terrainEnd <= render->worldEnd && !chrono && !input.planes.pausePixels && input.planes.color &&
         !input.planes.pauseArea.Area() && world.right > world.left && world.bottom > world.top &&
@@ -4345,6 +4568,17 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     }
     if (reflection) {
         constants.nativePlanes |= 32u;
+        // A hull writes packed colors and a contact uses a separate full-frame
+        // resolve. Hold just the movers touching those tiles on the native
+        // frame, so sparse replay never interprets either as a row scatter.
+        if (sampler) {
+            for (const auto& c : input.commands) {
+                if ((c.Hull_Image() || c.Mobile_Water_Contact()) && !sampler->layout.barriers.Add(c)) {
+                    sampler = nullptr;
+                    break;
+                }
+            }
+        }
         context.ClearUnorderedAccessViewUint(batch.reflection.output.Get(), zero);
         context.CSSetUnorderedAccessViews(5, 1, batch.reflection.output.GetAddressOf(), nullptr);
     }
@@ -4388,11 +4622,26 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             chrono ? input.chrono.width * input.chrono.height : 0u, retained888);
     }
     const bool indexed = colors && colors->status == ColorStatus888::Pending;
+    if (sampler && multi && !sampler->PrepareArchive(batch, context)) sampler = nullptr;
     if (admitted) {
         const auto flags = batch.extension->Inputs();
         if (batch.overlay.capacity != pixels) batch.overlay = {};
-        if (batch.visible.Ensure(device, pixels, flags, indexed) && batch.EnsurePlane(batch.overlay, pixels, 4)) {
+        if (!sampler || render->worldEnd != input.motion.worldEnd ||
+            !batch.extension->PrepareReplay(device, *render, pixels, indexed)) sampler = nullptr;
+        const auto ensure = [&](bool keep) {
+            return batch.visible.Ensure(device, pixels, flags, indexed, keep) &&
+                batch.EnsurePlane(batch.overlay, pixels, 4);
+        };
+        bool allocated = ensure(sampler != nullptr);
+        if (!allocated && sampler) {
+            // Optional intermediate views must never displace the native pass.
+            batch.extension->DropReplay();
+            sampler = nullptr;
+            allocated = ensure(false);
+        }
+        if (allocated) {
             constants.worldEnd = render->worldEnd;
+            if (sampler && (flags & YR_RENDER_SHADOWED_LIGHT)) constants.nativePlanes |= 65536u;
             constants.nativePlanes |= 256u;
             if (flags & (YR_RENDER_TILE_GEOMETRY | YR_RENDER_SURFACES)) constants.nativePlanes |= 512u;
             if (flags & YR_RENDER_BUILDING_HEIGHT) constants.nativePlanes |= 1024u;
@@ -4578,12 +4827,16 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     } else {
         UINT first = terrainEnd;
         auto cut = breaks.begin();
+        UINT residentSlots = initial.count;
+        unsigned window = 0;
         for (const auto& pass : batch.passes) {
             const UINT i = pass.command;
             const auto& command = input.commands[i];
             dispatch(first, i, pass.preceding);
             if (pass.projections.count) {
                 YR_VXL_ADD(atlas_splits,1);
+                if (sampler) sampler->Preserve(batch, context, constants, window++, residentSlots);
+                residentSlots = pass.projections.count;
                 // Retain the scene UAV contents, unbind the old atlas before
                 // projecting into it and restore the scene bindings Project uses.
                 context.CSSetShaderResources(7, 1, &nullView);
@@ -4609,6 +4862,9 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
                 first = i;
                 continue;
             }
+            // All remaining split passes own a closed screen footprint.
+            // Intersect it with a swept actor only at the first sample.
+            if (sampler && !sampler->layout.barriers.Add(command)) sampler = nullptr;
             if (command.Ordered_RLE()) {
                 YR_VXL_ADD(rle_splits,1);
                 constants.commandBegin = i;
@@ -4759,6 +5015,30 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
     context.CSSetShaderResources(0, ARRAYSIZE(nullViews), nullViews);
     context.CSSetConstantBuffers(0, 1, &nullBuffer);
     context.CSSetShader(nullptr, nullptr, 0);
+    // Take references before Submitted can discard a spare upload slot.
+    // Motion alone assigns the otherwise unused TMP table-count constant to
+    // the final atlas size. Earlier windows use the compact palette indices.
+    if (sampler && complete) {
+        auto& capture = *sampler;
+        capture.source = input.motion;
+        capture.immediate = &context;
+        capture.base = constants;
+        // Compact pages contain only the four raw light words. The private
+        // full-frame copy also has two extra words for the traced pair.
+        capture.base.nativePlanes &= ~65536u;
+        capture.base.keepColor = {};
+        capture.base.commandBegin = 0;
+        capture.base.voxelBase = capture.archive.resident;
+        capture.base.terrainTables = capture.archive.count ? capture.archive.count : UINT_MAX;
+        capture.base.threadOrigin[0] = capture.base.threadOrigin[1] = 0;
+        capture.base.commandEnd = unsigned(input.commands.size());
+        capture.base.initializeScene = 1;
+        capture.indexed = indexed;
+        static_assert(ARRAYSIZE(views) == 17);
+        for (unsigned i = 0; i != ARRAYSIZE(views); ++i) capture.resources[i] = views[i];
+        if (indexed) capture.resources[17] = batch.indexedTables.srv;
+        if (constants.nativePlanes & 32768u) capture.resources[20] = batch.normalStream.srv;
+    }
     batch.uploads.Submitted(device, context);
 
     if (complete && constants.worldEnd) {
@@ -4768,6 +5048,7 @@ ID3D11ShaderResourceView* Dx11SpriteRaster::Render_Checked(ID3D11Device& device,
             batch.visible, native888, batch.overlay.view.Get(), batch.overlay.output.Get());
     }
     if (FAILED(device.GetDeviceRemovedReason())) {
+        if (batch.motion) batch.motion->Retire();
         batch.visible.ready = false;
         return fail(RasterFailure::DeviceRemoved);
     }

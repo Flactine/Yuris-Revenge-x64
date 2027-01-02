@@ -59,13 +59,14 @@ struct Module {
     }
 };
 void Exercise(bool ai,bool world) {
-    auto* team=Get<YR_TeamPlansV1>(YR_AI_PLANNING_SERVICE);
-    auto* routes=Get<YR_AIPlansV1>(YR_AI_PLANNING_SERVICE);
+    auto* team=Get<YR_TeamPlansV1>(YR_AI_ROUTES_SERVICE);
+    auto* routes=Get<YR_AIPlansV1>(YR_AI_ROUTES_SERVICE);
     auto* map=Get<YR_MapPlansV1>(YR_WORLD_RULES_SERVICE);
     auto* build=Get<YR_BuildPlansV1>(YR_WORLD_RULES_SERVICE);
     auto* sw=Get<YR_SuperPlansV1>(YR_SUPER_RULES_SERVICE);
     assert(bool(team)==ai && bool(routes)==ai && bool(map)==world && bool(build)==world && bool(sw)==world);
-    assert(!Find(nullptr,YR_AI_PLANNING_SERVICE,2,1));
+    assert(!Find(nullptr,YR_AI_PLANNING_SERVICE,1,1));
+    assert(!Find(nullptr,YR_AI_ROUTES_SERVICE,2,1));
     assert(B2::Retry(team,10000,2)==(ai ? 11u : 30u));
     assert(TechRoutes::Rank(routes,0,1,3)==(ai ? 17 : 3));
     assert(B2::Deploy(build,1,2)==(world ? YR_B2_DEPLOY_WAIT : YR_B2_DEPLOY_SEARCH));
@@ -101,9 +102,9 @@ void Exercise(bool ai,bool world) {
         assert(team->raid(nullptr,&flags)==1 && flags==3);
         auto lookup=[](int i,const char** name,int* next) { *name="Sphere"; *next=1; return i==0 ? 1 : 2; };
         assert(team->chrono(nullptr,2,lookup,&lo,&hi)==1 && lo==0 && hi==1);
-        auto& entry=entries.at(YR_AI_PLANNING_SERVICE);
+        auto& entry=entries.at(YR_AI_ROUTES_SERVICE);
         entry.bytes=sizeof(*team)-1;
-        assert(!Get<YR_TeamPlansV1>(YR_AI_PLANNING_SERVICE) && Get<YR_AIPlansV1>(YR_AI_PLANNING_SERVICE));
+        assert(!Get<YR_TeamPlansV1>(YR_AI_ROUTES_SERVICE) && Get<YR_AIPlansV1>(YR_AI_ROUTES_SERVICE));
         entry.bytes=sizeof(*team);
         auto invalid=*team;
         invalid.base.base.struct_size=sizeof(*team)-1;
@@ -157,10 +158,11 @@ void Run(const char* first,const char* second,bool ai,bool world) {
 }
 int main(int argc,char** argv) {
     assert(argc==3);
-    static_assert(!B2::LauncherAllowed(true,false,false,false));
-    static_assert(!B2::LauncherAllowed(false,true,false,true));
-    static_assert(!B2::LauncherAllowed(false,false,true,false));
-    static_assert(B2::LauncherAllowed(false,false,false,false));
+    static_assert(!B2::LauncherAllowed(true,false,false));
+    static_assert(!B2::LauncherAllowed(true,true,true));
+    static_assert(!B2::LauncherAllowed(false,true,false));
+    static_assert(B2::LauncherAllowed(false,true,true));
+    static_assert(B2::LauncherAllowed(false,false,false));
     Exercise(false,false);
     Run(argv[1],nullptr,true,false);
     Run(argv[2],nullptr,false,true);

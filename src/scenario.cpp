@@ -2235,6 +2235,9 @@ bool Read_Scenario_INI(char const * fname, bool)
 	}
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Resolve shared mission rules once before both preview and play.
+	// Network and skirmish maps must not depend on additional local files.
+	if (Session.Type == GAME_NORMAL) ini.Load_Includes(fname, true);
 	if (const auto* cfg = YR::Spawn::Current(); cfg && cfg->HasRoster() &&
 			ini.Get_Bool("Basic", "RandomMap", false)) {
 		if (!RandomMapGen.SeedData.Read_Client_Seed(ini, cfg->seed))

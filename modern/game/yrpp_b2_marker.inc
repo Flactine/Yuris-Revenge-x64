@@ -99,9 +99,17 @@ int32_t __cdecl LocalStamp(const YR_BLocalShapeV1* row) noexcept try {
     return 1;
 } catch (...) { return 0; }
 }
+ArtPass::ArtPass(const TechnoClass* t,int px,int py) noexcept : actor(t),prior(active),x(px),y(py) {
+    if (!actor) return;
+    if (actor->IsSelected) Draw(true);
+    active=this;
+}
 ArtPass::~ArtPass() noexcept {
     if (!actor) return;
     active=prior;
+    Draw(false);
+}
+void ArtPass::Draw(bool before) noexcept {
 #if defined(YR_X64_DX11)
     // Draw_It and its providers have already returned. The original
     // registration may be gone even when the layer and address survived.
@@ -111,11 +119,11 @@ ArtPass::~ArtPass() noexcept {
     if (!Allowed(u)) return;
     const auto* t=u.TClass;
     auto e=Native(YR_B_VISIBLE_ART,0,u.House,&u);
-    e.kind=Flags(u,true);
+    e.kind=Flags(u,true) | (before ? YR_B_SELECTION_BEFORE : 0);
     e.position={x,y,0};
     art.weapon_slots=(std::clamp)(t->WeaponCount,2,int(TechnoTypeClass::MAX_WEAPONS));
     if (t->IsVoxel) art.flags|=YR_B_ART_VOXEL;
-    if (Rule && u.CanOccupyFire() && !(u.Fetch_RTTI()==RTTI_BUILDING &&
+    if (!before && Rule && u.CanOccupyFire() && !(u.Fetch_RTTI()==RTTI_BUILDING &&
         Garrison::Independent(static_cast<const BuildingClass&>(u)))) {
         art.flags|=YR_B_ART_OCCUPY;
         art.occupy_range=int((std::clamp<int64_t>)(int64_t(u.GetOccupyRangeBonus())+Rule->OccupyWeaponRange,0,INT_MAX/256))*256;

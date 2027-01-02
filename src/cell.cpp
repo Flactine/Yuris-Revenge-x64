@@ -7,6 +7,8 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/smudge_fade.h"
+#include "game/cell_membership.h"
+#include "game/engine_scenario.h"
 #include "display/surface_marker.h"
 #endif
 #include <cmath>
@@ -1432,10 +1434,87 @@ void CellClass::Set_Under_Rail_Bridge(FacingType facing, bool state)
 	}
 }
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+namespace YR::CellMembership {
+// Use the existing zero-initialized, previously unused ObjectClass word.
+// No pointer, allocation or object layout change. Zero (including older
+// saves) keeps the original Mark/RemoveContentAt path until the next down.
+constexpr DWORD Bridge = 0x80000000u;
+constexpr DWORD Vehicle = 0x40000000u;
+constexpr DWORD Monolith = 0x20000000u;
+constexpr DWORD Index = 0x1fffffffu;
+static_assert(MAP_CELL_TOTAL < Index);
+
+static DWORD Key(Cell cell, bool bridge)
+{
+	return (1u + cell.Y * MAP_CELL_W + cell.X) | (bridge ? Bridge : 0u);
+}
+
+// Only search the original chain, just as Occupy_Up does. Never chase a
+// passenger list or a different floor using the mover's new coordinates.
+static bool Unlink(CellClass& tile, ObjectClass& object, bool bridge)
+{
+	auto& head = bridge ? tile.BridgeOccupierPtr : tile.OccupierPtr;
+	ObjectClass* next = object.Next;
+	if (next == &object) next = nullptr;
+	if (head == &object) head = next;
+	else {
+		auto* previous = head;
+		while (previous && previous->Next != &object) previous = previous->Next;
+		if (!previous) return false;
+		previous->Next = next;
+	}
+	object.Next = nullptr;
+	return true;
+}
+
+void Release(ObjectClass& object, bool retiring)
+{
+	const DWORD token = object.unknown_7C;
+	object.unknown_7C = 0;
+	if (Common::Engine::MapDisposal::Active()) return;
+	const unsigned index = (token & Index) - 1;
+	if (index >= MAP_CELL_TOTAL || index >= unsigned(Map.Array.Length())) return;
+	auto* tile = Map.Array[index];
+	const bool bridge = (token & Bridge) != 0;
+	if (!tile) return;
+	if (!retiring && object.Get_Cell() == tile->CellID && object.IsOnBridge == bridge) {
+		tile->Occupy_Up(&object, bridge);
+	} else {
+		if (!Unlink(*tile, object, bridge)) return;
+		// Do not call virtual occupancy methods on a retiring object or
+		// clear bits at its new position. Infantry spots belong to locomotion.
+		if (static_cast<FootClass&>(object).IsOccupyingCell) {
+			if (token & Vehicle) {
+				if (bridge) tile->BridgeFlag.Occupy.Vehicle = false;
+				else tile->Flag.Occupy.Vehicle = false;
+			}
+			if (token & Monolith) {
+				if (bridge) tile->BridgeFlag.Occupy.Monolith = false;
+				else tile->Flag.Occupy.Monolith = false;
+			}
+		}
+		if (!tile->Cell_Occupier(bridge)) GameExtensions::RuleViews::WatchOccupation(*tile);
+	}
+	if (Map.CellZones && Map.CellSubzones) tile->Recalc_Attributes();
+}
+}
+#endif
+
 // FUNCTION: GAMEMD 0x0047E8A0
 void CellClass::Occupy_Down(ObjectClass * object, bool bridge)
 {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (object && object->Is_Foot()) {
+		const DWORD key = YR::CellMembership::Key(CellID, bridge);
+		if (object->unknown_7C) {
+			if ((object->unknown_7C & (YR::CellMembership::Bridge | YR::CellMembership::Index)) == key) return;
+			YR::CellMembership::Release(*object);
+		}
+		object->unknown_7C = key;
+		// A pre-C9 save has no token until its first lift or relink.
+		if (Cell_Occupier(bridge) == object) return;
+	}
 	if (object && object->RTTI==RTTI_BUILDING && !bridge && OccupierPtr)
 		GameExtensions::RuleViews::RemoveCovered(*this,object);
 #endif
@@ -1484,6 +1563,15 @@ void CellClass::Occupy_Down(ObjectClass * object, bool bridge)
 		) {
 			object->Set_Occupy_Bit(CellID);
 		} else {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			if (object->Is_Foot()) {
+				if (object->RTTI == RTTI_UNIT) {
+					const auto& unit = *static_cast<UnitClass*>(object);
+					if (!(unit.DiveDepth > 0 && unit.Class && unit.Class->Underwater && !bridge))
+						object->unknown_7C |= YR::CellMembership::Vehicle;
+				} else object->unknown_7C |= YR::CellMembership::Monolith;
+			}
+#endif
 			object->Set_Occupy_Bit(object->Get_Coord());
 		}
 	}
@@ -1494,8 +1582,15 @@ void CellClass::Occupy_Up(ObjectClass * object, bool bridge)
 {
 	if (object == NULL) return;
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	if (object->Is_Foot() && object->unknown_7C) {
+		if ((object->unknown_7C & (YR::CellMembership::Bridge | YR::CellMembership::Index)) !=
+				YR::CellMembership::Key(CellID, bridge)) return;
+		object->unknown_7C = 0;
+	}
+	if (!YR::CellMembership::Unlink(*this, *object, bridge) && object->Is_Foot()) return;
+#else
 	ObjectClass * optr = Cell_Occupier(bridge);
-
 	if (optr == object) {
 		if (bridge) {
 			BridgeOccupierPtr = object->Next;
@@ -1513,6 +1608,7 @@ void CellClass::Occupy_Up(ObjectClass * object, bool bridge)
 			optr = optr->Next;
 		}
 	}
+#endif
 
 	if (object->RTTI != RTTI_INFANTRY && object->Occupies_Cells()) {
 		if (object->RTTI == RTTI_BUILDING

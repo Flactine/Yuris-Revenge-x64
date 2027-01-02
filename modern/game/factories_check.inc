@@ -21,10 +21,11 @@ static void FactoriesChecks(RulesClass &rules)
         UnitTypeClass tankType("P9TANK");
         struct Yard final : BuildingClass {
             using BuildingClass::BuildingClass;
-            int exitResult = 1, signals = 0;
+            int exitResult = 1, signals = 0, handshakes = 0;
             int Exit_Object(TechnoClass *, Cell) override { return exitResult; }
             RadioMessageType Transmit_Message(RadioMessageType msg, RadioClass *to) override {
                 if (msg == RADIO_COMPLETE && to == this) ++signals;
+                if (msg == RADIO_HELLO || msg == RADIO_UNLOAD) ++handshakes;
                 return RADIO_ROGER;
             }
             Coord Exit_Coord(int) const override { return Coord(512,512,0); }
@@ -84,7 +85,15 @@ static void FactoriesChecks(RulesClass &rules)
         struct Recruit final : InfantryClass {
             Recruit() : InfantryClass(nullptr, nullptr) {}
             bool attempted = false;
-            bool Unlimbo(Coord const &, Dir256) override { attempted = true; return false; }
+            Cell spawn = CELL_NONE;
+            AbstractClass *ordered = nullptr;
+            bool Unlimbo(Coord const &, Dir256) override {
+                attempted = true;
+                if (spawn == CELL_NONE) return false;
+                Set_Coord(Coord(spawn, 0));
+                return true;
+            }
+            void Assign_Destination(AbstractClass *target, bool) override { ordered = target; }
             ~Recruit() override { Class = nullptr; House = nullptr; }
         };
         InfantryTypeClass recruitType("P9GI");
@@ -103,6 +112,44 @@ static void FactoriesChecks(RulesClass &rules)
         factory.IndependentInfantry->Completed();
         delete factory.IndependentInfantry;
         factory.IndependentInfantry = nullptr;
+
+        yardType.ToBuild = RTTI_INFANTRYTYPE;
+        yardType.IsWeaponsFactory = false;
+        yardType.IsGDIBarracks = true;
+        factory.SetLinkCount(1);
+        cpu.IsHuman = true;
+        factory.handshakes = 0;
+        recruitType.JumpJet = recruitType.HoverAttack = recruitType.BalloonHover = true;
+        auto *jet = new JumpjetLocomotionClass;
+        recruit.Locomotion = static_cast<ILocomotion *>(jet);
+        jet->Link_To_Object(&recruit);
+        CellClass door, rally;
+        door.CellID = Cell(2,2);
+        rally.CellID = Cell(4,2);
+        const int length = Map.Array.Length(), slot = 2 * MAP_CELL_H + 2;
+        if (length <= slot) Map.Array.Resize(slot + 1);
+        auto *previous = length > slot ? Map.Array[slot] : nullptr;
+        Map.Array[slot] = &door;
+        const auto dispatch = [&](Cell origin, AbstractClass *point) {
+            factory.Assign_Archive_Target(point);
+            recruit.spawn = origin;
+            recruit.ordered = nullptr;
+            recruit.MissionQueue = MISSION_NONE;
+            return factory.BuildingClass::Exit_Object(&recruit, CELL_NONE) == 2 && ScenarioInit == init;
+        };
+        Check(dispatch(Cell(1,2), nullptr) && recruit.MissionQueue == MISSION_MOVE &&
+            recruit.ordered == &door, "Jumpjet infantry without a rally point receives an exit order");
+        Check(dispatch(Cell(1,2), &rally) && recruit.MissionQueue == MISSION_MOVE &&
+            recruit.ordered == &rally && !recruit.Fetch_Archive_Target(),
+            "Jumpjet infantry flies directly to the rally point without queuing it twice");
+        Check(!jet->Is_Moving() && dispatch(door.CellID, nullptr) && !recruit.ordered &&
+            recruit.MissionQueue == MISSION_GUARD && jet->Is_Moving(),
+            "Jumpjet infantry already on the exit cell starts its climb in place");
+        Check(!factory.handshakes, "Jumpjet exit avoids the tether that triggers scatter during ascent");
+        Map.Array[slot] = previous;
+        if (length <= slot) Map.Array.Resize(length);
+        recruit.Locomotion = nullptr;
+        recruit.IsInPlayfield = false;
         factory.IsInLimbo = true;
         Session.Type = mode;
     }

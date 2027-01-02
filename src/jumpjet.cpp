@@ -4,6 +4,9 @@
 // Derived from Electronic Arts source code; EA's GPL Section 7 terms apply (COPYING.md).
 
 #include "always.h"
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+#include "game/ecs/render_motion.h"
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/extensions/rule_views.h"
 #include "game/extensions/yrpp_a.h"
@@ -218,6 +221,9 @@ CoordStruct STDMETHODCALLTYPE JumpjetLocomotionClass::Destination(void)
 // FUNCTION: GAMEMD 0x0054AEC0
 boolean STDMETHODCALLTYPE JumpjetLocomotionClass::Process(void)
 {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64) && defined(YR_X64_DX11)
+	const YR::ECS::RenderMotion::Movement movementStep(LinkedTo);
+#endif
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 	if (CurrentState!=GROUNDED && CurrentState!=CRASHING && GameExtensions::Core::HoldFlight(*LinkedTo) &&
 		!LinkedTo->House->IonSensitivesShouldBeOffline()) return false;

@@ -150,10 +150,11 @@ void Run(const char* first,const char* second,bool ai,bool world) {
 }
 int main(int argc,char** argv) {
     assert(argc==3);
-    static_assert(!B2::LauncherAllowed(true,false,false,false));
-    static_assert(!B2::LauncherAllowed(false,true,false,true));
-    static_assert(!B2::LauncherAllowed(false,false,true,false));
-    static_assert(B2::LauncherAllowed(false,false,false,false));
+    static_assert(!B2::LauncherAllowed(true,false,false));
+    static_assert(!B2::LauncherAllowed(true,true,true));
+    static_assert(!B2::LauncherAllowed(false,true,false));
+    static_assert(B2::LauncherAllowed(false,true,true));
+    static_assert(B2::LauncherAllowed(false,false,false));
     Exercise(false,false);
     Run(argv[1],nullptr,true,false);
     Run(argv[2],nullptr,false,true);

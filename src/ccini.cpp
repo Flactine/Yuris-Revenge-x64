@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/file_names.h"
+#include "game/extensions/archive_file.h"
 #endif
 #include "globals.h"
 #include "geometry.h"
@@ -146,26 +147,26 @@ static struct
 };
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-void CCINIClass::Load_Includes(const char *root)
+void CCINIClass::Load_Includes(const char *root, bool as_defaults)
 {
 	// Consume directives before merging the child. Numbered keys restart in every file.
 	std::vector<std::string> pending;
-	auto enqueue = [&](char const *name) {
-		auto section = Find_Section(name);
+	auto enqueue = [&](CCINIClass& source, char const *name) {
+		auto section = source.Find_Section(name);
 		if (!section) return;
 		auto start = pending.size();
 		for (auto e = section->EntryList.First(); e && e->Is_Valid(); e = e->Next())
 			pending.emplace_back(e->Value);
 		std::reverse(pending.begin() + start, pending.end());
-		Clear(name);
+		source.Clear(name);
 	};
-	auto collect = [&]() {
-		enqueue("$include");
-		enqueue("$Include");
-		enqueue("#Include");
-		enqueue("#include");
+	auto collect = [&](CCINIClass& source) {
+		enqueue(source, "$include");
+		enqueue(source, "$Include");
+		enqueue(source, "#Include");
+		enqueue(source, "#include");
 	};
-	collect();
+	collect(*this);
 	if (pending.empty()) return;
 	std::unordered_set<std::string> seen;
 	auto first = [&](std::string path) {
@@ -176,6 +177,21 @@ void CCINIClass::Load_Includes(const char *root)
 		return seen.insert(path).second;
 	};
 	first(root);
+	// Only hint the first batch of explicit dependencies. Names remain
+	// owned by pending until the synchronous call returns. Merge order and
+	// recursive cycle checks below remain authoritative.
+	if (pending.size()>1 && GameExtensions::LooseAssets::CanPreload()) {
+		const char* batch[32];
+		unsigned count=0;
+		const auto end=pending.rbegin()+std::min<size_t>(32,pending.size());
+		for (auto it=pending.rbegin();it!=end;++it) {
+			if (!it->empty() && it->find("..")==std::string::npos && it->find(':')==std::string::npos)
+				batch[count++]=it->c_str();
+		}
+		GameExtensions::LooseAssets::Preload(batch,count);
+	}
+	CCINIClass defaults;
+	auto& target = as_defaults ? defaults : *this;
 	while (!pending.empty()) {
 		auto path = std::move(pending.back());
 		pending.pop_back();
@@ -186,8 +202,19 @@ void CCINIClass::Load_Includes(const char *root)
 		while (path.starts_with(".\\")) path.erase(0, 2);
 		if (path.empty() || path.front() == '\\' || !first(path)) continue;
 		CCFileClass file(path.c_str());
-		if (file.Is_Available() && Load(file, false, false)) collect();
+		if (file.Is_Available() && target.Load(file, false, false)) collect(target);
 	}
+	if (!as_defaults) return;
+
+	// Mission overrides win over shared campaign settings. Walk only the
+	// included entries once at load time, never the map's packed data.
+	for (auto s = defaults.SectionList.First(); s && s->Is_Valid(); s = s->Next()) {
+		for (auto e = s->EntryList.First(); e && e->Is_Valid(); e = e->Next()) {
+			if (!Is_Present(s->Section, e->Entry))
+				Put_String(s->Section, e->Entry, e->Value);
+		}
+	}
+	Invalidate_Message_Digest();
 }
 #endif
 

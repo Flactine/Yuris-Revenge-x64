@@ -32,7 +32,7 @@ void Request_Game_Present() noexcept;
 void Request_Game_Present(RECT area) noexcept;
 void Request_Cursor_Present() noexcept;
 void Set_Loading_Presentation(bool active) noexcept;
-// Only valid inside the locked Read_Window_Frame callback.
+// Only valid under the window mouse mutex. Do not retain its borrowed pointers.
 CursorView Get_Game_Cursor(POINT* logicalPoint = nullptr) noexcept;
 void Present_Game_Window(HWND window);
 // Explicit screenshot request: final client-size BGRA8, including HUD, excluding cursor.

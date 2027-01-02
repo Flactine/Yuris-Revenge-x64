@@ -104,7 +104,7 @@ struct Reader {
     std::uint64_t remaining{};
     unsigned char block[32768];
     size_t index{}, length{};
-    bool final{}, network{}, incompatible{};
+    bool final{}, network{}, incompatible{}, localRules{};
     int next{}, last{};
     std::uint64_t session{},loadedModules{};
     DecodedFrame staged;
@@ -256,7 +256,8 @@ struct Reader {
             NativeMarker marker;
             if (!Take(&marker, sizeof marker)) return false;
             loadedModules=marker.Loaded();
-            if (!marker.Compatible()) {
+            localRules = marker.tag == NativeMarker::Local;
+            if (!marker.Compatible(network)) {
                 incompatible = true;
                 return false;
             }
@@ -298,6 +299,7 @@ static bool StartReader(HANDLE file, Metadata& out, std::wstring& error)
             : L"Invalid or incomplete x64 YRRP recording. Only native x64 recordings are supported.";
         return false;
     }
+    meta.localRules = reader->localRules;
     out = std::move(meta);
     current = std::move(reader);
     GameExtensions::ModuleProtocol::playback=current->loadedModules;

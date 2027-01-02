@@ -8,10 +8,17 @@ param(
     [switch]$ObserverViewOnly,
     [switch]$CrossTickOnly,
     [switch]$ViewportOnly,
+    [switch]$SamplesOnly,
     [ValidateSet('surface_write_check', 'alpha_surface_check', 'menu_scene_check', 'present_queue_check')][string]$Fixture = 'surface_write_check'
 )
 
 $ErrorActionPreference = 'Stop'
+if ($SamplesOnly) {
+    if ($Fixture -ne 'present_queue_check' -or $TransitionsOnly -or $ObserverViewOnly -or $CrossTickOnly -or $ViewportOnly) {
+        throw '-SamplesOnly requires present_queue_check and cannot be combined with another selection.'
+    }
+    $UseGameShaders = $true
+}
 if ($ViewportOnly) {
     if ($Fixture -ne 'present_queue_check' -or $TransitionsOnly -or $ObserverViewOnly -or $CrossTickOnly) {
         throw '-ViewportOnly requires present_queue_check and cannot be combined with another selection.'
@@ -51,6 +58,11 @@ try {
     }
     if ($Fixture -eq 'present_queue_check') {
         $exclude = 'game_display.obj', 'dx11_presenter.obj'
+        if ($SamplesOnly) {
+            $flags += '/DYR_CHECK_SAMPLES'
+            $sources += "$PSScriptRoot/render_sample_tick.cpp"
+            $exclude += 'mainloop.obj'
+        }
         if ($CrossTickOnly) {
             & cl.exe /nologo /LD /std:c++20 /O2 /MD /EHsc "/I$repo/modern" "$PSScriptRoot/frame_observer_probe.cpp" /Fe:frame_observer_probe.dll /link /INCREMENTAL:NO
             if ($LASTEXITCODE) { throw 'Frame observer DLL compilation failed.' }
@@ -99,7 +111,7 @@ try {
     & link.exe '@surface_write.rsp'
     if ($LASTEXITCODE) { throw 'Surface write link failed.' }
     $devices = 'hardware', 'warp'
-    if ($Fixture -eq 'present_queue_check' -and !$TransitionsOnly -and !$CrossTickOnly -and !$ViewportOnly) { $devices += 'power-saving' }
+    if ($Fixture -eq 'present_queue_check' -and !$TransitionsOnly -and !$CrossTickOnly -and !$ViewportOnly -and !$SamplesOnly) { $devices += 'power-saving' }
     if ($ViewportOnly) {
         # Only this isolated process creates a disposable D3D11-on-12 device.
         Invoke-X64RegressionFixture "$out/$Fixture.exe" $dependencies.RuntimeDirectory @('hardware', '--viewport-device')
@@ -108,6 +120,7 @@ try {
     }
     foreach ($device in $devices) {
         $options = @($device)
+        if ($SamplesOnly) { $options += '--samples' }
         if ($ViewportOnly) { $options += '--viewport' }
         if ($CrossTickOnly) { $options += '--cross-tick' }
         if ($TransitionsOnly -and $Fixture -eq 'present_queue_check') { $options += '--transitions' }

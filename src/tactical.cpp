@@ -162,6 +162,7 @@ namespace FPSCounter { extern unsigned CurrentFrameRate; }
 #include "game/ecs/parallel.h"
 #include "game/draw_projection.h"
 #include "game/render_actor.h"
+#include "game/actor_motion.h"
 #include "game/render_context.h"
 #include "game/render_walk.h"
 #include "game/ecs/tactical_markers.h"
@@ -498,7 +499,7 @@ static void Draw_Form_Direction(Tactical& view,const BuildingTypeClass& form,Cel
         {{pixel.X, pixel.Y}, (std::min)(art.frame, int(image->Get_Count())-1)},
         ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_NONZERO_ALPHA|SHAPE_TRANSLUCENT50));
 }
-static void Draw_Placement_Art(Tactical& view,const BuildingTypeClass& form,Cell origin,PlacementSight& sight,
+static void Draw_Placement_Art(Tactical& view,const BuildingTypeClass& form,Cell origin,
     const GameExtensions::RuleViews::PlacementGrid& grid)
 {
     if (grid.corners && form.Adjacent>=0 && form.Adjacent<MAP_CELL_W) {
@@ -517,10 +518,17 @@ static void Draw_Placement_Art(Tactical& view,const BuildingTypeClass& form,Cell
                 Draw_Corner_Pair(*LogicalSurface, TacticalRect, p, a, b, color);
             });
     }
-    const auto* art=GameExtensions::RuleViews::PreviewArt(&form);
-    if (!art || !NormalDrawer || !Map.PendingObjectPtr || Map.PendingObjectPtr->RTTI!=RTTI_BUILDING ||
-        !sight.Visible(form,origin)) return;
-    const auto* image=static_cast<const ShapeSet*>(AresUI::Shape(art->shape));
+    if (const auto* art=GameExtensions::RuleViews::PreviewArt(&form))
+        YR::Display::Draw_Cursor_Image(view, form, origin, *art);
+}
+
+// This is the player's cursor, independent of legality and sight on the
+// rest of the footprint. No occupier, adjacency or hidden asset is sampled.
+void YR::Display::Draw_Cursor_Image(Tactical& view, const BuildingTypeClass& form, Cell origin,
+    const YR_PreviewV1& art)
+{
+    if (!NormalDrawer || !Map.Is_Valid(origin)) return;
+    const auto* image=static_cast<const ShapeSet*>(AresUI::Shape(art.shape));
     int frame=0;
     if (!image) {
         // Get_Buildup_Data also sets the construction timing. A client-only
@@ -537,23 +545,24 @@ static void Draw_Placement_Art(Tactical& view,const BuildingTypeClass& form,Cell
             }
         }
         if (image) frame=(std::max)(0,int(image->Get_Count())/2-1);
-        else image=static_cast<const ShapeSet*>(form.ImageData);
+        else image=static_cast<const ShapeSet*>(form.Get_Image_Data());
     }
     if (!image || image->Get_Count()<=0) return;
-    if (art->frame>=0) frame=(std::min)(art->frame,int(image->Get_Count())-1);
-    auto world=sight.origin;
-    world.Z+=art->z;
+    if (art.frame>=0) frame=(std::min)(art.frame,int(image->Get_Count())-1);
+    auto world=Map[origin].Center_Coord();
+    world.Z+=art.z;
     Point2D pixel;
     if (!view.Coord_To_Pixel(world,pixel)) return;
-    pixel.X+=art->x;
-    pixel.Y+=art->y;
+    pixel.X+=art.x;
+    pixel.Y+=art.y;
     ConvertClass* drawer=NormalDrawer;
-    if (art->remap) {
-        if (static_cast<BuildingClass*>(Map.PendingObjectPtr)->House)
-            if (auto* own=Map.PendingObjectPtr->GetRemapColour()) drawer=own;
-    } else if (*art->palette) drawer=AresUI::Palette(art->palette,NormalDrawer);
-    const int alpha=art->alpha==75 ? SHAPE_TRANSLUCENT75 : art->alpha==50 ? SHAPE_TRANSLUCENT50 :
-        art->alpha==25 ? SHAPE_TRANSLUCENT25 : 0;
+    if (art.remap) {
+        if (auto* pending=Map.PendingObjectPtr; pending && pending->RTTI==RTTI_BUILDING &&
+            static_cast<BuildingClass*>(pending)->House)
+            if (auto* own=pending->GetRemapColour()) drawer=own;
+    } else if (*art.palette) drawer=AresUI::Palette(art.palette,NormalDrawer);
+    const int alpha=art.alpha==75 ? SHAPE_TRANSLUCENT75 : art.alpha==50 ? SHAPE_TRANSLUCENT50 :
+        art.alpha==25 ? SHAPE_TRANSLUCENT25 : 0;
     Submit_Preview(*LogicalSurface, TacticalRect, *drawer, *image, {{pixel.X, pixel.Y}, frame},
         ShapeFlags_Type(SHAPE_WIN_REL|SHAPE_CENTER|SHAPE_NONZERO_ALPHA|alpha));
 }
@@ -3299,7 +3308,7 @@ void Tactical::Draw_Placement(bool drawtrans)
 					Draw_Placement_Range(*this,const_cast<BuildingTypeClass&>(form),*grid);
 				if (!drawtrans && grid->expand)
 					GameExtensions::BuildRange::PrepareGrid(*PlayerPtr,form,origin.X,origin.Y);
-				if (drawtrans) Draw_Placement_Art(*this, form, origin, sight, *grid);
+				if (drawtrans) Draw_Placement_Art(*this, form, origin, *grid);
 			}
 		}
 		all_valid = YR::Display::Draw_Placement_Footprint(*this, *Map.PendingObject, Map.CursorSize,
@@ -5064,13 +5073,17 @@ void Tactical::Draw_Objects(bool forced)
 						}
 						YR::Display::WaterReflectionScope reflection(profile);
 						YR::Display::SpriteBatchScope sprites(sprite ? LogicalSurface : nullptr);
-#endif
-						obj->Render(TacticalRect, forced, false);
-#if defined(YR_X64_DX11)
+						const bool drawn = obj->Render(TacticalRect, forced, false);
+						if (auto* motion = YR::ECS::RenderMotion::active; motion && drawn && !nested &&
+							sprite && actor && record && currentBody() && YR::Display::MotionCandidate(*actor) &&
+							record->Position(actor->PositionCoord, actor->IsOnBridge))
+							motion->Confirm(*record);
 						// A move inside Render cannot undo the body. Retire its
 						// foreground before a link or status can follow it.
 						if (walk.Live() && (!actor || YR::Display::RenderActorScope::SameRegistration(actor)) &&
 							obj->PositionCoord != position) obj->IsVisible = false;
+#else
+						obj->Render(TacticalRect, forced, false);
 #endif
 					}
 				}

@@ -8,7 +8,7 @@
 class EventClass;
 namespace YR::Spawn::Replay {
 struct DecodedFrame;
-enum class Playback { Inactive, Offline, Multiplayer };
+enum class Playback { Inactive, Offline, Multiplayer, LegacyOffline };
 inline Playback playback = Playback::Inactive;
 inline bool Playing() noexcept { return playback != Playback::Inactive; }
 inline bool PlayingNetwork() noexcept { return playback == Playback::Multiplayer; }
