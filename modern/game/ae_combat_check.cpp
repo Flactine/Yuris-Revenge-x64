@@ -1043,7 +1043,11 @@ int wmain(int argc,wchar_t** argv) {
         CellClass tile;
         tile.CellID=Cell(1,1);tile.Land=LAND_CLEAR;
         const int length=Map.Array.Length(), slot=MAP_CELL_H+1;
-        if (length<=slot) CHECK(Map.Array.Resize(slot+1));
+        if (length<=slot) {
+            CHECK(Map.Array.Resize(slot+1));
+            // The blast also queries adjacent cells. Resize leaves new pointers uninitialized.
+            for (int i=length;i<slot;++i) Map.Array[i]=nullptr;
+        }
         auto* old=length>slot ? Map.Array[slot] : nullptr;
         Map.Array[slot]=&tile;
         Actor actor(gat,*owner),target(type,*enemy);
@@ -1083,13 +1087,27 @@ int wmain(int argc,wchar_t** argv) {
             CHECK(painter.Can_Fire(&target,1,true)==FIRE_OK);
             int paintDamage=1;
             target.TechnoClass::Take_Damage(paintDamage,0,&painterHit,&painter,false,true,owner.get());
+            // The default per-target timing is detonation. A direct receipt
+            // alone must not grant the mark or switch to the missile.
+            CHECK(!G::HasPhobosEffect(target,"AIMAE"));
+            CHECK(painter.What_Weapon_Should_I_Use(&target)==1);
+            CHECK(!target.IsDown && !tile.OccupierPtr);
+            target.IsDown=true;
+            tile.OccupierPtr=&target;
+            Explosion_Damage(target.PositionCoord,laser.Attack,&painter,&painterHit,false,owner.get());
+            tile.OccupierPtr=nullptr;
+            target.IsDown=false;
+            CHECK(G::HasPhobosEffect(target,"AIMAE"));
             CHECK(painter.What_Weapon_Should_I_Use(&target)==0);
             painter.Arm=delay;
             CHECK(painter.Can_Fire(&target,0,true)==FIRE_REARM);
             for(int i=0;i<delay;++i) {++Frame;G::PauseForObservation(target);}
             CHECK(painter.What_Weapon_Should_I_Use(&target)==0);
             CHECK(painter.Can_Fire(&target,0,true)==FIRE_OK);
-            for(int i=delay;i<100;++i) {++Frame;G::PauseForObservation(target);}
+            for(int i=delay;i<99;++i) {++Frame;G::PauseForObservation(target);}
+            CHECK(G::HasPhobosEffect(target,"AIMAE"));
+            CHECK(painter.What_Weapon_Should_I_Use(&target)==0);
+            ++Frame;G::PauseForObservation(target);
             CHECK(!G::HasPhobosEffect(target,"AIMAE"));
             CHECK(painter.What_Weapon_Should_I_Use(&target)==1);
             std::puts("PASS GGIA selects painter, marked missile, then painter again");
