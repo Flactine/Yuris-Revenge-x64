@@ -366,8 +366,9 @@ bool UIWheel(int x, int y, bool up)
         LineCards::Wheel(x,y,up) || SelectedDisplay::Input(x,y,up ? 5 : 6,false,false) ||
         !event.Current() || SWBar::Hit(x,y);
 }
-bool UIInput(unsigned key, int x, int y)
+bool UIInput(unsigned key, int x, int y, bool* overSWBar)
 {
+    if (overSWBar) *overSWBar = false;
     const auto code = key & 0xff;
     if (key && code != KN_LMOUSE && code != KN_RMOUSE) return false;
     const YR::Display::HudEvent event;
@@ -384,8 +385,11 @@ bool UIInput(unsigned key, int x, int y)
         if (!event.Current() || WidgetInput(x,y,0) || Choices::InputHit(x,y) ||
             ObserverCards::InputHit(x,y) || UpgradeCards::InputHit(x,y)) return true;
         const bool selected = SelectedDisplay::Input(x,y,0,false,false);
-        return captured[0] != Panel::None || captured[1] != Panel::None || LineCards::Hit(x,y) ||
-            selected || !event.Current() || SWBar::Hit(x,y);
+        if (captured[0] != Panel::None || captured[1] != Panel::None || LineCards::Hit(x,y) ||
+            selected || !event.Current()) return true;
+        const bool hit = SWBar::Hit(x,y);
+        if (overSWBar) *overSWBar = hit;
+        return hit;
     }
     const int i = code == KN_RMOUSE;
     const bool down = !(key & KN_RLSE_BIT);

@@ -578,9 +578,25 @@ void ScrollClass::Scroll_AI(void)
 		Point2D tacti = TacticalRect.Top_Left();
 		Point2D mouse = MouseCursor->Get_Mouse_Point();
 		Point2D point = mouse - tacti;
+		const auto canScrollEdge = [this]() {
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
-		if (!IsMouseDown && GameExtensions::UIInput(0, mouse.X, mouse.Y)) {
-			Set_Default_Mouse(MOUSE_NORMAL, Map.IsSmall);
+			if (YR::Spawn::clientOptions.disableEdgeScrolling) return false;
+#endif
+			return IsEdgeScrollAllowed && !Debug_Map;
+		};
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		bool overSWBar = false;
+		if (!IsMouseDown && GameExtensions::UIInput(0, mouse.X, mouse.Y, &overSWBar)) {
+			// Keep the map covered. Scroll_Edge also applies inertia off the edge.
+			if (overSWBar && mouse.X == 0 && canScrollEdge() &&
+#if defined(YR_X64_DX11)
+				pressedBy == PressOwner::None &&
+#endif
+				!GetCapture() && !Keyboard->Down(KN_LMOUSE) && !Keyboard->Down(KN_RMOUSE)) {
+				Scroll_Edge(point);
+			} else {
+				Set_Default_Mouse(MOUSE_NORMAL, Map.IsSmall);
+			}
 			return;
 		}
 #endif
@@ -619,10 +635,7 @@ void ScrollClass::Scroll_AI(void)
 				Map.Mouse_Left_Up(cell, shadow, object, What_Action(cell, object, true));
 			}
 #endif
-#if defined(YR_MODERN_BUILD) && defined(_WIN64)
-			if (YR::Spawn::clientOptions.disableEdgeScrolling) return;
-#endif
-			if (IsEdgeScrollAllowed && !Debug_Map) {
+			if (canScrollEdge()) {
 				Scroll_Edge(point);
 			}
 		}

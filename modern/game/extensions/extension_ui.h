@@ -32,5 +32,6 @@ void SelectionChanged();
 void SupersChanged();
 void CancelUIInput();
 bool UIWheel(int x, int y, bool up);
-bool UIInput(unsigned key, int x, int y);
+// Only a hover resolved to the super weapon bar can request edge scrolling.
+bool UIInput(unsigned key, int x, int y, bool* overSWBar = nullptr);
 }
