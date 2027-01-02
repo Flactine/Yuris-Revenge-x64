@@ -73,6 +73,7 @@
 #include "game/extensions/techno_policy.h"
 #include "game/extensions/airport.h"
 #include "game/extensions/airport_exit.h"
+#include "jumpjet.h"
 #include "game/engine_production.h"
 #include "game/production_index.h"
 #include "game/ecs/house_grid.h"
@@ -5576,6 +5577,12 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 						FootClass * foot = (FootClass *)base;
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 						if (Class->ToBuild==RTTI_INFANTRYTYPE) PlayFactoryExit(*this,base,true);
+						// A fresh jet has no Move_To. A tether alone cannot start ascent,
+						// and the ascent notice would scatter it off the chosen exit.
+						const auto* productType=base->Techno_Type_Class();
+						auto* jet=base->Fetch_RTTI()==RTTI_INFANTRY && productType->JumpJet &&
+							!productType->Teleporter && !Class->IsHospital && !Class->IsArmory
+							? JumpjetLocomotionClass::From(foot->Locomotion) : nullptr;
 						// Fresh infantry have no NavCom. Always give walkers the first
 						// leg out of the building. ArchiveTarget holds the optional
 						// rally point for FootClass to resume after reaching the exit.
@@ -5608,6 +5615,23 @@ int BuildingClass::Exit_Object(TechnoClass * base, Cell preferred)
 							}
 						}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (jet) {
+							auto* destination=base->Fetch_Archive_Target();
+							if (!destination) destination=&Map[cell];
+							const bool human=House->Is_Human_Player();
+							if (human) base->Assign_Archive_Target(nullptr);
+							if (destination->Center_Coord().As_Cell()!=foot->Get_Cell()) {
+								if (human) base->QueueMission(MISSION_MOVE,false);
+								base->Assign_Destination(destination,true);
+							} else {
+								// Infantry ignores a destination in its own cell. Start the
+								// normal climb explicitly, including BalloonHover on arrival.
+								if (human) base->QueueMission(MISSION_GUARD,false);
+								jet->Take_Off_Here();
+							}
+						} else
+#endif
 						if (Transmit_Message(RADIO_HELLO, base) == RADIO_ROGER) {
 							Transmit_Message(RADIO_UNLOAD, base);
 						}

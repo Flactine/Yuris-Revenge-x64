@@ -61,6 +61,7 @@ extern DynamicVectorClass<RadBeam *> RadBeamArray;
 #include "anim.h"
 #include "scheme.h"
 #include "infantry.h"
+#include "jumpjet.h"
 #include "lzopipe.h"
 #include "xpipe.h"
 #include <memory>
