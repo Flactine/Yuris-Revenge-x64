@@ -60,7 +60,7 @@ To work with all automated test projects, open the generated `build/v145-x64/yr_
 
 ## Automatic builds
 
-Every push runs the [native x64 build workflow](.github/workflows/build-x64.yml) on GitHub Actions with VS2026/v145. Download the dated game ZIP from **Artifacts**. It includes an EXE with built-in Bink and Ogg decoding. The matching sources, PDB symbols and logs are separate artifacts. [CI details](modern/CI.md)
+Every push runs the [native x64 build workflow](.github/workflows/build-x64.yml) on GitHub Actions with VS2026/v145. Download the dated game ZIP from **Artifacts**. It includes an EXE with built-in Bink and Ogg decoding. The ZIP includes the matching PDB and build.txt with the Git revision and file hashes. Source and log artifacts are available separately. [CI details](modern/CI.md)
 
 ## Run the game
 

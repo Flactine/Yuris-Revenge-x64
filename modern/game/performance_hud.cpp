@@ -13,6 +13,7 @@
 #include <d3dkmthk.h>
 #include <wrl/client.h>
 #include "display/game_display.h"
+#include "display/render_budget.h"
 #include "display/lighting_controls.h"
 
 const char* Get_CPU_Type_Name();
@@ -80,12 +81,11 @@ void Panel::Format(Mode mode, double target, const Frames& frames)
     if (rows >= 3) rate(2, L"1% Low", frames.Low());
 }
 
-void Panel::UpdateLoad(const Load& load, const wchar_t* adapter)
+void Panel::UpdateLoad(const Load& load, const wchar_t* adapter, bool useGPU)
 {
     measured = 0;
     lines[3].Set(L"CPU", load.cpu, LoadLevel(load.cpu), true);
     lines[4].Set(L"RAM", load.memory, LoadLevel(load.memory), true);
-    lines[5].Set(L"GPU", load.gpu, LoadLevel(load.gpu), true);
     // CPUID brand is at most 48 ASCII characters. DXGI allows 128 wide characters.
     auto append = [](Line& line, const wchar_t* model) {
         if (!model || !*model) return;
@@ -100,7 +100,13 @@ void Panel::UpdateLoad(const Load& load, const wchar_t* adapter)
         swprintf_s(size, L"%.1f MiB", load.workingSet / 1048576.0);
         append(lines[4], size);
     }
-    append(lines[5], adapter);
+    if (useGPU) {
+        lines[5].Set(L"GPU", load.gpu, LoadLevel(load.gpu), true);
+        append(lines[5], adapter);
+    } else {
+        lines[5].level = Level::Unknown;
+        wcscpy_s(lines[5].text, L"CPU \u7ed8\u5236");
+    }
 }
 
 namespace {
@@ -114,7 +120,7 @@ struct Hardware {
     {
         static auto query = reinterpret_cast<decltype(&D3DKMTQueryStatistics)>(
             GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "D3DKMTQueryStatistics"));
-        if (!query || (!id.HighPart && !id.LowPart)) {
+        if (!query) {
             nodeCount = 0;
             return -1;
         }
@@ -172,7 +178,8 @@ struct Hardware {
             if (GlobalMemoryStatusEx(&memory) && memory.ullTotalPhys)
                 result.memory = 100.0 * result.workingSet / memory.ullTotalPhys;
         }
-        result.gpu = Gpu(id);
+        if (id.HighPart || id.LowPart) result.gpu = Gpu(id);
+        else nodeCount = 0;
         return result;
     }
 };
@@ -196,7 +203,7 @@ struct Sampler {
     Hardware hardware;
     Load result;
     DXGI_ADAPTER_DESC adapter{};
-    bool reset = true, pending = false;
+    bool reset = true, pending = false, useGPU = true;
     std::atomic<bool> ready{false};
     PTP_WORK work = nullptr;
 
@@ -218,7 +225,7 @@ struct Sampler {
         if (!pending || !ready.load(std::memory_order_acquire)) return false;
         pending = false;
         if (reset) return false;
-        output.UpdateLoad(result, adapter.Description);
+        output.UpdateLoad(result, adapter.Description, useGPU);
         return true;
     }
     void Submit()
@@ -228,7 +235,7 @@ struct Sampler {
         if (!work) return;
         if (reset) hardware = {};
         reset = false;
-        adapter = ActiveAdapter();
+        adapter = useGPU ? ActiveAdapter() : DXGI_ADAPTER_DESC{};
         pending = true;
         ready.store(false, std::memory_order_relaxed);
         SubmitThreadpoolWork(work);
@@ -287,20 +294,27 @@ std::int64_t Tick(double target)
 #endif
     const bool refresh = stamp >= 0 && frames.Sample(stamp);
     if (mode == Mode::Hardware || DebugLog::enabled) {
-        if (changed) {
+        // Auto may draw on the CPU while a DX11 device still presents the window.
+        // Discard an in-flight reading from the previous path before relabeling.
+        const bool useGPU = Display::renderBudget.actualGPU;
+        if (changed || sampler.useGPU != useGPU) {
+            if (sampler.useGPU != useGPU) {
+                sampler.useGPU = useGPU;
+                sampler.reset = true;
+            }
             nextSample = frames.elapsed;
-            panel.UpdateLoad({});
+            panel.UpdateLoad({}, L"", useGPU);
         }
         if (sampler.Poll(panel) && DebugLog::enabled) {
             char gpu[512]{};
             WideCharToMultiByte(CP_UTF8,0,sampler.adapter.Description,-1,gpu,sizeof gpu,nullptr,nullptr);
             const auto& load = sampler.result;
             DebugLog::Write("process: fps=%.2f avg_fps=%.2f low_1pct=%.2f target=%.2f cpu_pct=%.2f "
-                "working_set_mib=%.2f gpu_pct=%.2f fps_clock=%s cpu=\"%s\" gpu=\"%s\" "
+                "working_set_mib=%.2f gpu_pct=%.2f fps_clock=%s renderer=%s cpu=\"%s\" gpu=\"%s\" "
                 "bloom=%d water=%d reflections=%.2f local_lights=%d daylight=%d shadows=%d time_min=%d "
                 "relief=%.2f terrain_ao=%.2f clouds=%.2f cloud_speed=%.2f voxel_gloss=%.2f smaa=%d",
                 frames.fps, frames.Average(), frames.Low(), target, load.cpu,
-                load.workingSet / 1048576.0, load.gpu, clockName, Get_CPU_Type_Name(), gpu,
+                load.workingSet / 1048576.0, load.gpu, clockName, useGPU ? "GPU" : "CPU", Get_CPU_Type_Name(), gpu,
                 int(Display::bloomSettings.enabled.load()), int(Display::waterSettings.enabled.load()),
                 Display::waterSettings.reflection.load(), int(Display::lightingPanel.local),
                 int(Display::sunLight.enabled), int(Display::sunLight.shadows), Display::sunLight.minutes,

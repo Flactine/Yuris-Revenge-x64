@@ -76,6 +76,15 @@ int CCFileClass::Read(void * buffer, int size)
 	bool opened = false;
 
 	if (!Is_Open()) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+		// A one-shot whole-file read closes immediately. Let the provider
+		// copy verified bytes directly, preserving the normal loose override.
+		if (auto resolve=GameExtensions::LooseAssets::resolve; resolve && buffer && size>0 && size<=YR_RESOURCE_LIMIT) {
+			const int n=resolve(File_Name(),nullptr,0);
+			if (n==-size && GameExtensions::LooseAssets::CanPreload() &&
+				!BASECLASS::Is_Available() && resolve(File_Name(),buffer,size)==size) return size;
+		}
+#endif
 		if (Open()) {
 			opened = true;
 		}

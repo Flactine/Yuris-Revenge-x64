@@ -16,7 +16,7 @@
 
 - `Yuris-Revenge-x64-运行编号-提交短哈希` 提供日期命名的 ZIP，含 EXE、可选中文翻译、说明、许可证和媒体构建脚本。
 - `Yuris-Revenge-x64-source-运行编号-提交短哈希` 提供同一提交的引擎源码和所用 FFmpeg 源码。
-- `Yuris-Revenge-x64-symbols-运行编号-提交短哈希`：与该 EXE 对应的 PDB 调试符号。
+- `Yuris-Revenge-x64-symbols-运行编号-提交短哈希`：与该 EXE 对应的 PDB 调试符号。游戏 ZIP 内也附带同一份 PDB 和记录提交号与哈希的 build.txt。
 - `Yuris-Revenge-x64-logs-运行编号`：构建日志、CTest 日志和 JUnit 测试结果。构建失败时也尽量保留已有日志。
 
 产物保留 14 天。压缩包不包含原版游戏或 MOD 素材，运行时仍需自己的游戏数据。CI 的自动回归不代替游戏内的画面、战役和联机验收。

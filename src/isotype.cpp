@@ -45,6 +45,7 @@
 
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/client_assets.h"
+#include "game/extensions/archive_file.h"
 #include "game/light_grid.h"
 #include "game/extensions/battle_visuals.h"
 #include <map>
@@ -1265,9 +1266,25 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 	int tile_count = 0;
 	int bytes = 0;
 	timer = 1;
-
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	// Reuse the existing map-use pass. Stage only tiles the original loop
+	// would load. Commit them in order before callbacks can change the map.
+	const bool batch=GameExtensions::LooseAssets::CanPreload();
+	IsometricTileTypeClass* pending[32];
+	const char* paths[32];
+	unsigned count=0;
+	const auto flush=[&]() {
+		if (!count) return;
+		GameExtensions::LooseAssets::Preload(paths,count);
+		for (unsigned i=0;i<count;++i) bytes+=pending[i]->Load_Tile_Data();
+		count=0;
+	};
+#endif
 	for (int i = 0; i < IsometricTileTypes.Count(); i++) {
 		if (!timer) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+			flush();
+#endif
 			Call_Back();
 			timer = 4;
 		}
@@ -1291,6 +1308,13 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 					}
 				} else {
 					if (ptr->ImageData == NULL) {
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+						if (batch) {
+							pending[count]=ptr;
+							paths[count++]=ptr->Filename;
+							if (count==32) flush();
+						} else
+#endif
 						bytes += ptr->Load_Tile_Data();
 						tile_count++;
 					}
@@ -1300,6 +1324,9 @@ void IsometricTileTypeClass::Load_Tiles(bool skipiteration, bool isrand)
 		}
 	}
 
+#if defined(YR_MODERN_BUILD) && defined(_WIN64)
+	flush();
+#endif
 	DebugString("Loaded %d isometric tiles consuming %d Kb\n", tile_count, bytes / 1024);
 }
 

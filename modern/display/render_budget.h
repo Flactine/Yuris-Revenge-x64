@@ -48,19 +48,36 @@ constexpr Effect ControlEffect(int id)
 struct RenderProfile {
     float cpu{}, shadow{}, gpu{};
     std::array<float,EffectCount> cost{};
-    bool ChooseGPU(RenderMode mode, bool capable, float budget) const
+    struct Choice { bool hardware; const char* reason; };
+
+    Choice Select(RenderMode mode, bool capable, float budget) const noexcept
     {
-        if (!capable || mode == RenderMode::CPU) return false;
-        if (mode == RenderMode::GPU) return true;
-        // Require a material advantage on the basic pass before moving
-        // rendering to the simulation thread. Never drop effects to hit a target.
-        return !(cpu > 0 && gpu > budget && cpu * 1.5f < gpu);
+        if (mode == RenderMode::CPU) return {false,"manual-cpu"};
+        if (!capable) return {false,"no-hardware"};
+        if (mode == RenderMode::GPU) return {true,"manual-gpu"};
+
+        // The small calibration scene is a lower-load comparison, not a
+        // guarantee that the full battle and presentation fit the deadline.
+        // Keep hardware for missing results, close calls and sub-ms wins.
+        if (!(cpu > 0 && cpu < 1000 && gpu > 0 && gpu < 1000))
+            return {true,"no-comparison"};
+        if (cpu * 1.5f >= gpu) return {true,"gpu-preferred"};
+        if (gpu > budget) return {false,"gpu-over-budget"};
+        constexpr float minimumSavingMs = 1.0f;
+        if (gpu - cpu >= minimumSavingMs) return {false,"cpu-advantage"};
+        return {true,"small-difference"};
+    }
+
+    bool ChooseGPU(RenderMode mode, bool capable, float budget) const noexcept
+    {
+        return Select(mode,capable,budget).hardware;
     }
 };
 
 struct RenderBudget {
     RenderProfile profile;
     RenderMode requested = RenderMode::Auto;
+    const char* decision = "unmeasured";
     bool useGPU = true, actualGPU = true, observing{};
     bool uncapped{};
     float budget = 1000.f/60, measured{};
@@ -76,6 +93,12 @@ struct RenderBudget {
     }
     void Path(bool hardware) {
         if (actualGPU!=hardware) { actualGPU=hardware; Restart(); }
+    }
+    void SelectPath(bool capable) noexcept {
+        const auto choice = profile.Select(requested,capable,budget);
+        decision = choice.reason;
+        useGPU = choice.hardware;
+        Path(useGPU);
     }
     void Sample(float ms) {
         if (ms > 0 && ms < 1000) {

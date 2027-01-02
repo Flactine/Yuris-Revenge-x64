@@ -225,6 +225,7 @@ PREVIOUS = {
 # Digests of changed headers in the released kits. A digest only authorizes
 # replacement of the same file name, never arbitrary local changes.
 KIT_HISTORY = {
+    "resource_files.h": ["83c0a55a3ef02f40c5f754f80bc0808a93c80dd25f22ea881042c9e7a04d6dd6"],
     "render_pass.inc": ["266216e6d87503f7f05c97aa091464f00052fd9742fc478bc8be94a80e22ff4a"],
     "render_api.h": ["4a9129367b960d6c6d332e6eb5b32794e0564c1bf7cb0910e3d018ef5e2cdc0a"],
     "weapon_policy.h": [
@@ -356,6 +357,7 @@ KIT_HISTORY = {
         "ed2b35972b9b4a589faaa413c0921d242352953e766d91cf2df4806b39a27bc6"
     ],
     "yrpp_contracts.inc": [
+        "4af2e8e6fc5561ab5f131c809f0525c10dacd9408b2c198fe4b9258c4112f79a",
         "bc14976696c24c3f5faef622700f464e4a0ce1b81763d45376d60ec5c6580ca4",
         "39df7c5264dd2b19f1dd5c54b1fcdf95cfb5a088c403c66bf4267655e694ba45",
         "bbcdff00247489483849bb7abcd26875cf8113f3c0dd9253032d140ab7e06182",

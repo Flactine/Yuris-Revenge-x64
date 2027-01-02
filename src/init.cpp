@@ -392,6 +392,8 @@ int Init_Game(int, char *[])
 	if (YR::Spawn::Failed() || local_state == LocalMixfileState::Incomplete) return 1;
 	const bool local_mixfiles = local_state == LocalMixfileState::Ready;
 	Trace_Startup(local_mixfiles ? "Using local expansion MIX files" : "Using existing expansion media search", S_OK);
+	// Bootstrap resolves the first INI names and probes startup assets.
+	GameExtensions::LooseAssets::MountArchives();
 #endif
 	Scen = new ScenarioClass;
 	if (Scen == NULL) {

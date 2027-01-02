@@ -345,6 +345,15 @@ if(BUILD_TESTING)
 
         add_executable(yr_exception_report_check modern/exception_report_check.cpp)
         target_link_libraries(yr_exception_report_check PRIVATE yr_modern_core)
+        if(YR_CRASH_INDEX)
+            target_compile_options(yr_exception_report_check PRIVATE "$<$<CONFIG:Release>:/Z7>")
+            target_compile_definitions(yr_exception_report_check PRIVATE "$<$<CONFIG:Release,RelWithDebInfo>:YR_CHECK_CRASH_INDEX>")
+            target_link_options(yr_exception_report_check PRIVATE
+                "$<$<CONFIG:Release,RelWithDebInfo>:/DEBUG:FULL;/INCREMENTAL:NO;/PDBALTPATH:$<TARGET_PDB_FILE_NAME:yr_exception_report_check>>")
+            add_custom_command(TARGET yr_exception_report_check POST_BUILD
+                COMMAND "$<TARGET_FILE:yr_build_crash_index>" "${yr_dia}" "$<TARGET_FILE:yr_exception_report_check>"
+                    "$<TARGET_PDB_FILE:yr_exception_report_check>" "$<CONFIG>" VERBATIM)
+        endif()
         add_test(NAME yr_exception_report_check COMMAND yr_exception_report_check)
 
         add_executable(yr_game_exit_check modern/game_exit_check.cpp)

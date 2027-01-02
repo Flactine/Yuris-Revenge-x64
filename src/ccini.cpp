@@ -6,6 +6,7 @@
 #include "always.h"
 #if defined(YR_MODERN_BUILD) && defined(_WIN64)
 #include "game/file_names.h"
+#include "game/extensions/archive_file.h"
 #endif
 #include "globals.h"
 #include "geometry.h"
@@ -176,6 +177,19 @@ void CCINIClass::Load_Includes(const char *root, bool as_defaults)
 		return seen.insert(path).second;
 	};
 	first(root);
+	// Only hint the first batch of explicit dependencies. Names remain
+	// owned by pending until the synchronous call returns. Merge order and
+	// recursive cycle checks below remain authoritative.
+	if (pending.size()>1 && GameExtensions::LooseAssets::CanPreload()) {
+		const char* batch[32];
+		unsigned count=0;
+		const auto end=pending.rbegin()+std::min<size_t>(32,pending.size());
+		for (auto it=pending.rbegin();it!=end;++it) {
+			if (!it->empty() && it->find("..")==std::string::npos && it->find(':')==std::string::npos)
+				batch[count++]=it->c_str();
+		}
+		GameExtensions::LooseAssets::Preload(batch,count);
+	}
 	CCINIClass defaults;
 	auto& target = as_defaults ? defaults : *this;
 	while (!pending.empty()) {

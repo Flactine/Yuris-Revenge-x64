@@ -6,4 +6,6 @@ namespace GameExtensions::LooseAssets {
 // A positive size takes precedence over loose files, a negative size does not.
 using ArchiveResolver=int(*)(const char*,void*,int) noexcept;
 inline thread_local ArchiveResolver resolve{};
+bool CanPreload() noexcept;
+void Preload(const char* const* names,unsigned count) noexcept;
 }

@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <optional>
 #include <thread>
 #include "local_device.h"
@@ -539,7 +540,9 @@ bool AbortedRaster(bool revoke)
 
 bool CpuStartup()
 {
+    namespace Hud = YR::PerfHud;
     stage = "CPU startup";
+    CHECK(SetEnvironmentVariableW(L"YR_X64_FRAME_COST", L"NUL"));
     MainWindow = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, Width, Height, nullptr, nullptr, nullptr, nullptr);
     CHECK(MainWindow);
     std::array<unsigned short, Count> pixels{};
@@ -564,19 +567,23 @@ bool CpuStartup()
             return true;
         };
         const SIZE client{Width,Height};
-        const auto canceled = Present_Game_Frame(&display, MainWindow, client, [&](const auto& consume) {
-            borrow(consume);
-            return false;
-        });
-        CHECK(!canceled.cx && !display.presented);
-        // A window resize can reenter the CPU paint before the source loan
-        // returns. Only a paint for the new fit may unlock tactical input.
-        const auto stale = Present_Game_Frame(&display, MainWindow, client, [&](const auto& consume) {
-            const bool read = borrow(consume);
-            Client_Size_Changed();
-            return read;
-        });
-        CHECK(!stale.cx && !display.presented && !battleCapture.InputReady());
+        Hud::Reset();
+        {
+            Hud::BattleDraw draw;
+            const auto canceled = Present_Game_Frame(&display, MainWindow, client, [&](const auto& consume) {
+                borrow(consume);
+                return false;
+            });
+            CHECK(!canceled.cx && !display.presented && Hud::presentation.stamp < 0);
+            // A window resize can reenter the CPU paint before the source loan
+            // returns. Only a paint for the new fit may unlock tactical input.
+            const auto stale = Present_Game_Frame(&display, MainWindow, client, [&](const auto& consume) {
+                const bool read = borrow(consume);
+                Client_Size_Changed();
+                return read;
+            });
+            CHECK(!stale.cx && !display.presented && !battleCapture.InputReady() && Hud::presentation.stamp < 0);
+        }
         pixels[1] = 0x07e0;
         ScreenshotConsumer capture = [](const ScreenshotFrame& frame) {
             const auto* data = static_cast<const unsigned*>(frame.pixels);
@@ -588,6 +595,53 @@ bool CpuStartup()
         display.screenshot = nullptr;
         CHECK(size.cx == Width && size.cy == Height && request.completed && display.presented);
         CHECK(battleCapture.InputReady());
+        CHECK(Hud::presentation.Take() < 0); // This repaint was outside a battle draw.
+        std::int64_t first;
+        FrameCost::Begin(1);
+        {
+            Hud::BattleDraw draw;
+            CHECK(Present_Game_Frame(&display, MainWindow, client, borrow).cx == Width);
+            first = Hud::presentation.stamp;
+            CHECK(first >= 0);
+            CHECK(Present_Game_Frame(&display, MainWindow, client, borrow).cx == Width);
+            CHECK(Hud::presentation.stamp == first);
+        }
+        // The cost log counts both driver calls, even though the HUD counts
+        // only the first successful submission within a single battle draw.
+        CHECK(FrameCost::metrics[FrameCost::Presents] == 2 && !FrameCost::metrics[FrameCost::WarpPresents]);
+        FrameCost::Finish();
+        CHECK(Hud::Current() == Hud::Mode::Hidden);
+        Hud::Cycle();
+        Hud::Cycle();
+        Hud::Cycle();
+        Hud::Tick(60);
+        CHECK(Hud::presentation.stamp < 0 && Hud::Read().rows == 6);
+        CHECK(!std::wcscmp(Hud::Read().lines[5].text, L"CPU \u7ed8\u5236"));
+        if (mode == RenderMode::CPU) {
+            // Start with the real CPU present above. Advance 100 intervals
+            // deterministically so the low percentile and FPS both warm up.
+            for (int i = 1; i <= 100; ++i) {
+                {
+                    Hud::BattleDraw draw;
+                    Hud::presentation.Submitted(first + i * 20000, true);
+                }
+                Hud::Tick(60);
+            }
+            const auto& panel = Hud::Read();
+            CHECK(std::wcsstr(panel.lines[0].text, L"50.0") && std::wcsstr(panel.lines[1].text, L"50.0") &&
+                std::wcsstr(panel.lines[2].text, L"50.0"));
+            CHECK(!std::wcscmp(panel.lines[5].text, L"CPU \u7ed8\u5236"));
+            Hud::Panel labels;
+            const Hud::Load load{21,12,95,536870912};
+            labels.UpdateLoad(load, L"adapter", false);
+            CHECK(std::wcsstr(labels.lines[3].text, L"21.0%") && std::wcsstr(labels.lines[4].text, L"512.0 MiB"));
+            CHECK(!std::wcscmp(labels.lines[5].text, L"CPU \u7ed8\u5236"));
+            labels.UpdateLoad(load, L"adapter", true);
+            CHECK(std::wcsstr(labels.lines[5].text, L"95.0%") && std::wcsstr(labels.lines[5].text, L"adapter"));
+            std::puts("PASS CPU battle HUD: submission counts, FPS/AVG/1% Low, CPU label and GPU restore");
+        }
+        Hud::Cycle();
+        Hud::Reset();
         std::printf("PASS startup %s -> CPU/%s, no GPU or WARP, canceled borrow, screenshot and restart\n",
             mode == RenderMode::CPU ? "manual" : mode == RenderMode::Auto ? "no hardware" : "feature level 10",
             display.cpu.Uses_DX9() ? "DX9" : "GDI");

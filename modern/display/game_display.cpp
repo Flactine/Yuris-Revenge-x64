@@ -40,6 +40,7 @@
 #include "game/debug_log.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <utility>
@@ -512,9 +513,18 @@ SIZE Present_CPU_Frame(GameDisplay& game, HWND window, SIZE client, const Window
         return {};
     }
     const bool dx9 = game.cpu.Uses_DX9();
+    // Same submission clock as DX11. A driver call may re-enter the window
+    // and invalidate this paint, so publish only after checking the output.
+    auto& sample = PerfHud::presentation;
+    const auto started = sample.drawing && sample.stamp < 0
+        ? std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()
+        : -1;
+    const auto measured = FrameCost::active ? FrameCost::Now() : 0;
     result = game.cpu.Present();
     if (stopPending || game.window != window) return {};
-    if (stamp != battleCapture.Output()) {
+    const bool current = stamp == battleCapture.Output();
+    if (measured) FrameCost::RecordPresent(FrameCost::PresentCall::Sync, measured, current && result == S_OK, false);
+    if (!current) {
         output.Invalidate();
         baseDirty.Invalidate();
         Request_Cursor_Present();
@@ -529,6 +539,7 @@ SIZE Present_CPU_Frame(GameDisplay& game, HWND window, SIZE client, const Window
         game.lastFailure = result;
         return {};
     }
+    if (started >= 0) sample.Submitted(started, result == S_OK);
     game.recovery.Restored();
     game.lastFailure = S_OK;
     if (!game.presented) Trace_Startup(game.cpu.Uses_DX9() ? "DX9 first present" : "GDI first present", S_OK);
@@ -1893,9 +1904,10 @@ void Configure_Battle_Renderer(unsigned width,unsigned height)
         : display.presenter.Calibrate(width, height);
     const auto& p=renderBudget.profile;
     char line[240]{};
-    std::snprintf(line,sizeof line,"Battle renderer %s (%s) %ux%u CPU %.2f ms GPU %.2f ms%s",
+    std::snprintf(line,sizeof line,"Battle renderer %s (%s) %ux%u CPU %.2f ms GPU %.2f ms%s budget=%.2f ms decision=%s output=%s",
         renderBudget.useGPU ? "GPU" : "CPU",renderBudget.requested==RenderMode::Auto ? "Auto" : "manual",
-        width,height,p.cpu,p.gpu,cached ? " cached" : "");
+        width,height,p.cpu,p.gpu,cached ? " cached" : "",renderBudget.budget,renderBudget.decision,
+        display.cpu.Active() ? (display.cpu.Uses_DX9() ? "DX9" : "GDI") : "DX11");
     Trace_Startup(line,S_OK);
 }
 #endif

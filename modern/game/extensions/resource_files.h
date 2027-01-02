@@ -13,4 +13,11 @@ typedef struct YR_ResourceFilesV1 {
     int32_t (__cdecl *size)(const char* path);
     int32_t (__cdecl *read)(const char* path,uint8_t* dst,uint32_t capacity);
 } YR_ResourceFilesV1;
+// Optional v1 tail. The host may offer up to 32 names during loading.
+// All names are borrowed only until return. Hints do not change lookup
+// priority, report read failures, or require a matching subsequent read.
+typedef struct YR_ResourceBatchV1 {
+    YR_ResourceFilesV1 base;
+    void (__cdecl *preload)(const char* const* paths,uint32_t count);
+} YR_ResourceBatchV1;
 #pragma pack(pop)

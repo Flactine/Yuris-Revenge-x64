@@ -183,6 +183,33 @@ option(YR_ZEP_BENCHMARK "Compile the offline ZEP and tank pose benchmark driver"
 if(YR_ZEP_BENCHMARK)
     target_compile_definitions(yr_game_x64 PRIVATE YR_ZEP_BENCHMARK)
 endif()
+# Refresh the revision on incremental builds, but only write on change.
+set(yr_revision "${CMAKE_CURRENT_BINARY_DIR}/generated/yr_crash_revision.h")
+add_custom_target(yr_crash_revision
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_SOURCE_DIR}" "-DOUTPUT=${yr_revision}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/crash_revision.cmake"
+    BYPRODUCTS "${yr_revision}" VERBATIM)
+add_dependencies(yr_modern_core yr_crash_revision)
+target_include_directories(yr_modern_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
+# DIA stays on the build host. Index before verifying the final EXE.
+option(YR_CRASH_INDEX "Embed Release crash locations using the Visual Studio DIA SDK" ON)
+if(YR_CRASH_INDEX)
+    find_path(yr_dia_root NAMES include/dia2.h
+        HINTS "${CMAKE_GENERATOR_INSTANCE}/DIA SDK" "$ENV{VSINSTALLDIR}/DIA SDK"
+        NO_DEFAULT_PATH REQUIRED)
+    set(yr_dia "${yr_dia_root}/bin/amd64/msdia140.dll")
+    set(yr_dia "${yr_dia}" PARENT_SCOPE)
+    add_executable(yr_build_crash_index EXCLUDE_FROM_ALL build_crash_index.cpp)
+    target_compile_features(yr_build_crash_index PRIVATE cxx_std_17)
+    target_include_directories(yr_build_crash_index PRIVATE "${yr_dia_root}/include")
+    target_link_libraries(yr_build_crash_index PRIVATE ole32 oleaut32)
+    add_dependencies(yr_game_x64 yr_build_crash_index)
+    add_custom_command(TARGET yr_game_x64 POST_BUILD
+        COMMAND "$<TARGET_FILE:yr_build_crash_index>" "${yr_dia}" "$<TARGET_FILE:yr_game_x64>"
+            "$<TARGET_PDB_FILE:yr_game_x64>" "$<CONFIG>"
+        COMMENT "Indexing native crash locations" VERBATIM)
+endif()
 # Check the player binary even in builds with tests disabled. An eager
 # import can abort the loader before WindowData can select its legacy path.
 if(MSVC)
@@ -203,6 +230,8 @@ add_custom_command(TARGET yr_game_x64 POST_BUILD
         -File "${PROJECT_SOURCE_DIR}/tools/verify-game-x64.ps1"
         -ExecutablePath "$<TARGET_FILE:yr_game_x64>" -ShaderTool "$<TARGET_FILE:yr_build_raster_shaders>"
         -StaticMedia "${yr_static_media}"
+        -RevisionFile "${yr_revision}" -Symbols "$<TARGET_PDB_FILE:yr_game_x64>"
+        -Indexed "$<IF:$<AND:$<BOOL:${YR_CRASH_INDEX}>,$<CONFIG:Release,RelWithDebInfo>>,ON,OFF>"
     COMMENT "Verifying embedded game shaders and window DPI policy"
     VERBATIM)
 set(YR_GAME_DATA_DIR "" CACHE PATH "Installed Yuri's Revenge game data for Visual Studio debugging")
@@ -232,13 +261,14 @@ if(FFmpeg_ROOT)
 endif()
 target_compile_options(yr_game_x64 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/Zc:strictStrings->")
 # Keep matching symbols on the build machine for postmortem debugging.
-# Release still uses optimization and ships only the PDB filename in the PE.
+# Keep optimized builds debuggable without shipping absolute PDB paths.
 if(MSVC)
     foreach(engine_target IN ITEMS yr_modern_core yr_game_x64)
         target_compile_options(${engine_target} PRIVATE "$<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CXX>>:/Z7>")
     endforeach()
     target_link_options(yr_game_x64 PRIVATE
-        "$<$<CONFIG:Release>:/DEBUG:FULL;/INCREMENTAL:NO;/OPT:REF;/OPT:ICF;/PDBALTPATH:$<TARGET_PDB_FILE_NAME:yr_game_x64>>")
+        "$<$<CONFIG:Release>:/DEBUG:FULL;/INCREMENTAL:NO;/OPT:REF;/OPT:ICF>"
+        "$<$<CONFIG:Release,RelWithDebInfo>:/PDBALTPATH:$<TARGET_PDB_FILE_NAME:yr_game_x64>>")
 endif()
 # Bound CL fan-out independently of project-level /m. Ninja already schedules
 # individual source files. Do not pass compiler options to RC or SDK clients.

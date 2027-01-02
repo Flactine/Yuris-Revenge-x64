@@ -664,6 +664,8 @@ YRPP_TABLE(YR_RenderPassV1, "yr.render.pass", Host, YR_RenderPassV1, true, false
 YRPP_MEMBER(YR_RenderPassV1, install)
 YRPP_MEMBER(YR_RenderPassV1, remove)
 YRPP_MEMBER(YR_RenderPassV1, status)
+YRPP_TABLE(YR_ResourceBatchV1, "yr.resource.files", Extension, YR_ResourceFilesV1, true, false)
+YRPP_MEMBER(YR_ResourceBatchV1, preload)
 YRPP_TABLE(YR_ResourceFilesV1, "yr.resource.files", Extension, YR_ResourceFilesV1, true, false)
 YRPP_MEMBER(YR_ResourceFilesV1, begin)
 YRPP_MEMBER(YR_ResourceFilesV1, size)

@@ -66,20 +66,49 @@ static int ResolveAsset(const char* path,void* dst,int capacity) noexcept
     const auto bytes=files->size(path);
     return bytes>0 && bytes<=YR_RESOURCE_LIMIT ? -bytes : 0;
 }
+static const YR_ResourceBatchV1* BatchReader() noexcept
+{
+    if (resolve!=ResolveAsset) return nullptr;
+    const auto* api=static_cast<const YR_ResourceBatchV1*>(
+        GameModule().FindService(YR_RESOURCE_FILES_SERVICE,1,sizeof(YR_ResourceBatchV1)));
+    return api && api->base.struct_size>=sizeof(*api) && api->preload ? api : nullptr;
+}
+bool CanPreload() noexcept { return BatchReader()!=nullptr; }
+void Preload(const char* const* names,unsigned count) noexcept
+{
+    // Only at load boundaries. A callback may have reloaded the service.
+    const auto* batch=BatchReader();
+    if (!batch || !names || count<2 || count>32) return;
+    const char* assets[32];
+    unsigned n=0;
+    for (unsigned i=0;i<count;++i)
+        if (names[i] && YR::ArchiveAssets::Classify(names[i])!=YR::ArchiveAssets::Kind::NativeOnly)
+            assets[n++]=names[i];
+    if (n>=2) batch->preload(assets,n);
+}
+void MountArchives()
+{
+    // Rule selection precedes Configure. Reuse the same authenticated file
+    // service and index across startup passes, never a borrowed service pointer.
+    static thread_local uint64_t mountedRevision{};
+    const auto revision=GameModule().ServiceRevision();
+    if (resolve==ResolveAsset && mountedRevision==revision) return;
+    mountedRevision=revision;
+    resolve=nullptr;
+    const auto* files=Lookup<YR_ResourceFilesV1>(YR_RESOURCE_FILES_SERVICE,1);
+    if (files && files->begin && files->size && files->read) {
+        wchar_t path[32768]{};
+        const auto n=GetModuleFileNameW(nullptr,path,32768);
+        auto* split=n && n<32768 ? wcsrchr(path,L'\\') : nullptr;
+        if (split) *split=0;
+        if (files->begin(split ? reinterpret_cast<const uint16_t*>(path) : nullptr) && split)
+            resolve=ResolveAsset;
+    }
+}
+
 void Configure(CCINIClass& ini,bool first)
 {
-    if (first) {
-        resolve=nullptr;
-        const auto* files=Lookup<YR_ResourceFilesV1>(YR_RESOURCE_FILES_SERVICE,1);
-        if (files && files->begin && files->size && files->read) {
-            wchar_t path[32768]{};
-            const auto n=GetModuleFileNameW(nullptr,path,32768);
-            auto* split=n && n<32768 ? wcsrchr(path,L'\\') : nullptr;
-            if (split) *split=0;
-            if (files->begin(split ? reinterpret_cast<const uint16_t*>(path) : nullptr) && split)
-                resolve=ResolveAsset;
-        }
-    }
+    if (first) MountArchives();
     const auto* api=Lookup<YR_LooseAssetsV1>(YR_LOOSE_ASSETS_SERVICE,1);
     if (!api || !api->parse) { if (first && active.load()) Publish(); return; }
     constexpr auto section="GlobalControls",key="Files.IgnoreRoot";
